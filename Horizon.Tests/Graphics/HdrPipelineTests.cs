@@ -19,6 +19,7 @@ using Silk.NET.Vulkan;
 
 namespace Horizon.Tests.Graphics;
 
+[Collection("PlatformPower")]
 public sealed class HdrPipelineTests
 {
     /* 1. DisplayColorInfo, WindowManager color contract & Windows headroom math */

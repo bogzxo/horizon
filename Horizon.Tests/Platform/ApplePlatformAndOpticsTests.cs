@@ -8,11 +8,15 @@ using Horizon.Platform.Desktop;
 
 namespace Horizon.Tests.Platform;
 
+[CollectionDefinition("PlatformHaptics", DisableParallelization = true)]
+public sealed class PlatformHapticsCollection { }
+
 /// <summary>
 /// Unit tests covering <see cref="PlatformHaptics"/>, <see cref="MacHapticsRules"/> rate limiting,
 /// <see cref="WindowManager"/> document proxy/edited deduplication, <see cref="IPlatformAttention.SetDockMenu"/>
 /// default safety, and <c>glass.slang</c> rim optics and uniform layout invariants.
 /// </summary>
+[Collection("PlatformHaptics")]
 public sealed class ApplePlatformAndOpticsTests
 {
     private static readonly WindowManagerConfiguration Config = WindowManagerConfiguration.Default1600x900;

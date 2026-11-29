@@ -5,10 +5,14 @@ using Horizon.Platform;
 
 namespace Horizon.Tests;
 
+[CollectionDefinition("PlatformPower", DisableParallelization = true)]
+public sealed class PlatformPowerCollection { }
+
 /// <summary>
 /// Covers <see cref="PlatformPower"/> provider registration, event forwarding, <see cref="PlatformPower.SavesEnergy"/>,
 /// and Low Power Mode calm/idle pacing in <see cref="WindowManager"/>.
 /// </summary>
+[Collection("PlatformPower")]
 public class PlatformPowerTests
 {
     private static long Seconds(double seconds) => (long)(seconds * Stopwatch.Frequency);

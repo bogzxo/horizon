@@ -826,7 +826,7 @@ public class TitleBar : StackPanel
         // When dragging the document proxy icon past the outer edges of the title bar or window bounds, hand off
         // to the native macOS outgoing file drag session and cancel internal drag state cleanly if accepted.
         bool exitedOuterEdge = point.Y >= Bounds.Max.Y || point.X <= Bounds.Min.X || point.X >= Bounds.Max.X;
-        bool exitedWindow = Module is { } module && !module.Frame.Contains(point);
+        bool exitedWindow = Module is { } module && !module.Frame.IsEmpty && !module.Frame.Contains(point);
         bool exitedBarOnly = !Bounds.Contains(point) && OnProxyDrag is null;
         if ((exitedOuterEdge || exitedWindow || exitedBarOnly) && Horizon.Platform.PlatformMacServices.BeginFileDrag(path))
         {
