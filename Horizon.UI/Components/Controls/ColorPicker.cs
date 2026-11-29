@@ -281,8 +281,12 @@ public class ColorPicker : UIComponent
             PaintHdrReadout(list, skin, readoutArea, GamutLabel, intensity, tint);
         }
 
-        // Where in the field the colour is, a ring filled with it, dark round the outside so it shows on white
-        Vector2 at = shade.Min + new Vector2(saturation, brightness) * shade.Size;
+        // Where in the field the colour is, a ring filled with it, dark round the outside so it shows on white.
+        // Inset the knob center by its outer radius so the handle never overhangs the gradient's rounded corners.
+        float handleInset = MathF.Min(FIELD_HANDLE * 0.5f + 1.0f, MathF.Min(shade.Width, shade.Height) * 0.5f);
+        Vector2 at = new(
+            shade.Min.X + handleInset + saturation * MathF.Max(0.0f, shade.Width - handleInset * 2.0f),
+            shade.Min.Y + handleInset + brightness * MathF.Max(0.0f, shade.Height - handleInset * 2.0f));
         UIRect ring = UIRect.FromCenter(at, new Vector2(FIELD_HANDLE));
         list.RoundRect(By(ring, 1.0f), FIELD_HANDLE * 0.5f + 1.0f, new Vector4(0, 0, 0, 0.45f));
         list.RoundRect(ring, FIELD_HANDLE * 0.5f, Vector4.One);

@@ -294,15 +294,14 @@ public class Button : UIComponent
         if (pressSink > 0.01f)
             area = new UIRect(area.Min - Vector2.UnitY * pressSink, area.Max - Vector2.UnitY * pressSink);
         float scale = LabelScale > 0.0f ? LabelScale : skin.TextScale;
+        Vector4 disabledInk = !enabled && !hasArt ? DisabledLabel(skin, primary || !style.EndsWith(FLAT_SUFFIX) ? skin.Palette.Control : skin.Palette.Panel) : default;
         Vector4 colour;
         if (enabled)
             colour = LabelColor ?? (primary ? OnFill(skin, FillOf(skin)) : hasArt ? region.TextOr(skin.ControlTextColor) : skin.ControlTextColor);
         else if (hasArt)
             colour = (LabelColor ?? region.TextOr(skin.ControlTextColor)) * tint;
-        else if (primary)
-            colour = skin.Palette.DimText;
         else
-            colour = skin.Palette.DimText with { W = skin.Palette.DimText.W * 0.85f };
+            colour = disabledInk;
         string label = Resolve(Label);
         if (IconColor is { } iconColour && Icon.Length > 0 && UISymbols.TryGet(Icon, out _) && label.Length > 0 && Align is Origin.Left or Origin.Center or Origin.Right)
         {
@@ -321,7 +320,7 @@ public class Button : UIComponent
                 Origin.Right => area.Max.X - whole,
                 _ => area.Min.X + (area.Size.X - whole) * 0.5f
             };
-            Vector4 iconTint = enabled ? iconColour : hasArt ? iconColour * tint : primary ? skin.Palette.DimText : skin.Palette.DimText with { W = skin.Palette.DimText.W * 0.85f };
+            Vector4 iconTint = enabled ? iconColour : hasArt ? iconColour * tint : disabledInk;
             list.Text(icon, new UIRect(new Vector2(start, area.Min.Y), new Vector2(start + iconWidth, area.Max.Y)), Origin.Left, scale, iconTint);
             list.Text(label, new UIRect(new Vector2(start + iconWidth, area.Min.Y), area.Max with { X = MathF.Max(area.Max.X, start + iconWidth) }), Origin.Left, scale, colour);
         }
@@ -361,10 +360,37 @@ public class Button : UIComponent
     // The fill of a primary button, the accent, or the skin's error red for a dangerous one
     private Vector4 FillOf(UISkin skin) => (Danger ? skin.ErrorColor : skin.AccentColor) with { W = 1.0f };
 
-    // Whichever of the skin's text colours reads on that fill
-    private static Vector4 OnFill(UISkin skin, Vector4 fill) =>
-        Horizon.UI.Skinning.UIPalette.Contrast(skin.BarTextColor, fill) >= Horizon.UI.Skinning.UIPalette.Contrast(skin.TextColor, fill)
+    // Whichever of the skin's text colours reads on that fill; on a bright accent or danger fill in a dark theme,
+    // use the dark surface ink whenever neither light text reaches 4.5:1 and dark ink reads better.
+    private static Vector4 OnFill(UISkin skin, Vector4 fill)
+    {
+        Vector4 best = UIPalette.Contrast(skin.BarTextColor, fill) >= UIPalette.Contrast(skin.TextColor, fill)
             ? skin.BarTextColor : skin.TextColor;
+        Vector4 darkInk = skin.Palette.Field with { W = 1.0f };
+        return UIPalette.Contrast(best, fill) < UIPalette.READS && UIPalette.Contrast(darkInk, fill) > UIPalette.Contrast(best, fill)
+            ? darkInk : best;
+    }
+
+    // Quiet label for a disabled flat/filled button: full DimText (no double-fade), nudged towards the control text
+    // only if a translucent or elevated control surface would pull contrast below 4.5:1.
+    private static Vector4 DisabledLabel(UISkin skin, Vector4 surface)
+    {
+        Vector4 ground = surface with { W = 1.0f };
+        Vector4 dim = skin.Palette.DimText;
+        if (UIPalette.Contrast(dim, ground) >= UIPalette.READS)
+            return dim;
+
+        Vector4 target = skin.ControlTextColor with { W = 1.0f };
+        Vector4 opaqueDim = Vector4.Lerp(ground, dim with { W = 1.0f }, dim.W);
+        for (float share = 0.1f; share <= 1.0f; share += 0.1f)
+        {
+            Vector4 lifted = Vector4.Lerp(opaqueDim, target, share) with { W = 1.0f };
+            if (UIPalette.Contrast(lifted, ground) >= UIPalette.READS)
+                return lifted;
+        }
+
+        return target;
+    }
 
     /// <summary>
     /// Helper method to draw the button for a skin that has no art for it. A box that darkens when it is held down,

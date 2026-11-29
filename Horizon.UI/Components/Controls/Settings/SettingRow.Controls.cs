@@ -3,6 +3,7 @@ using System.Numerics;
 using Horizon.HIDL.Runtime;
 using Horizon.Rendering;
 using Horizon.UI.Drawing;
+using Horizon.UI.Skinning;
 
 namespace Horizon.UI.Components;
 
@@ -177,25 +178,26 @@ internal sealed partial class SettingRow
 
     private static string Invariant(FormattableString text) => FormattableString.Invariant(text);
 
-    // A button a choice, lit when it is one of them, for a list of what there is (plugins, profiles)
+    // A bordered toggle chip per choice, checked and accented when on, for a list of what there is (plugins, profiles)
     private Action<IRuntimeValue?> Flags(UISetting setting, float width)
     {
-        var line = Add(new StackPanel { Direction = UIDirection.Horizontal, Spacing = 4.0f, Anchor = Origin.Left, Pivot = Origin.Left });
+        float chipHeight = MathF.Max(24.0f, page.RowControlHeight);
+        var line = Add(new StackPanel { Direction = UIDirection.Horizontal, Spacing = 6.0f, Anchor = Origin.Left, Pivot = Origin.Left });
         faded.Add(line);
         var buttons = new List<Button>();
         float used = 0.0f;
         foreach (string choice in setting.Choices ?? [])
         {
-            float wide = MathF.Max(70.0f, choice.Length * 9.0f + 20.0f);
+            float wide = MathF.Max(84.0f, choice.Length * 9.0f + 38.0f);
             if (used + wide > width && buttons.Count > 0)
             {
-                line = Add(new StackPanel { Direction = UIDirection.Horizontal, Spacing = 4.0f, Anchor = Origin.Left, Pivot = Origin.Left });
+                line = Add(new StackPanel { Direction = UIDirection.Horizontal, Spacing = 6.0f, Anchor = Origin.Left, Pivot = Origin.Left });
                 faded.Add(line);
                 used = 0.0f;
             }
 
-            used += wide + 4.0f;
-            var button = line.Add(new RowButton(this) { Label = choice, Size = new Vector2(wide, page.RowControlHeight), Style = "button_flat", Animated = false, LabelScale = page.RowBodyScale });
+            used += wide + 6.0f;
+            var button = line.Add(new FlagChipButton(this) { Label = choice, Size = new Vector2(wide, chipHeight), Animated = false, LabelScale = page.RowBodyScale });
             button.OnPressed = () =>
             {
                 button.Selected = !button.Selected;
@@ -205,7 +207,7 @@ internal sealed partial class SettingRow
         }
 
         if (buttons.Count == 0)
-            line.Add(new Label { Text = $"[color:dim]{UIRichText.Literal(page.Texts.NothingToPick)}[/color]", TextScale = page.RowBodyScale, Size = new Vector2(200.0f, page.RowControlHeight), Align = Origin.Left });
+            line.Add(new Label { Text = $"[color:dim]{UIRichText.Literal(page.Texts.NothingToPick)}[/color]", TextScale = page.RowBodyScale, Size = new Vector2(200.0f, chipHeight), Align = Origin.Left });
 
         return value =>
         {
@@ -213,6 +215,64 @@ internal sealed partial class SettingRow
             foreach (Button button in buttons)
                 button.Selected = on.Contains(button.Label);
         };
+    }
+
+    // Bordered interactive chip for multi-option flag settings so unselected options still read unmistakably as controls.
+    private sealed class FlagChipButton(SettingRow row) : Button
+    {
+        protected override long PaintVersion => ButtonPaintVersion();
+
+        protected internal override void OnTextInput(char character)
+        {
+            if (!row.Offer(this, character))
+                base.OnTextInput(character);
+        }
+
+        protected override void Paint(UIDrawList list)
+        {
+            UISkin skin = list.Skin;
+            bool enabled = EnabledInHierarchy;
+            bool down = enabled && IsPressed && IsHovered;
+            bool hovered = enabled && (PointerLit || IsSelected) && !down;
+            float radius = MathF.Min(skin.CornerRadius > 0.0f ? skin.CornerRadius : 6.0f, Bounds.Height * 0.5f);
+
+            list.BeginPart(0);
+            Vector4 fill = !enabled
+                ? skin.Palette.Control with { W = skin.Palette.Control.W * 0.65f }
+                : Selected
+                    ? skin.AccentColor with { W = 0.16f }
+                    : skin.Palette.Control with { W = MathF.Max(0.75f, skin.Palette.Control.W) };
+            list.RoundRect(Bounds, radius, fill);
+            list.RoundRect(Bounds, radius, down ? skin.TextColor with { W = 0.12f } : hovered ? skin.HoverColor : Vector4.Zero);
+
+            Vector4 restEdge = skin.BorderColor.W >= 0.14f ? skin.BorderColor : skin.TextColor with { W = 0.2f };
+            Vector4 edge = Selected && enabled
+                ? skin.AccentColor with { W = 0.85f }
+                : restEdge * new Vector4(1.0f, 1.0f, 1.0f, enabled ? 1.0f : 0.6f);
+            list.RoundOutline(Bounds, radius, Selected && enabled ? 1.5f : 1.0f, edge);
+
+            list.BeginPart(1);
+            float scale = LabelScale > 0.0f ? LabelScale : skin.TextScale;
+            Vector4 textInk = enabled ? skin.ControlTextColor : skin.Palette.DimText;
+            UIRect inner = Bounds.Shrink(new UIEdges(10.0f, 0.0f));
+            string label = Resolve(Label);
+            if (Selected && UISymbols.TryGet("check", out char checkGlyph))
+            {
+                float iconSize = MathF.Round(skin.Font.LineHeight * scale * 0.95f);
+                const float GAP = 5.0f;
+                float labelWidth = skin.Font.Measure(label, scale, markup: false).X;
+                float total = iconSize + GAP + labelWidth;
+                float startX = inner.Min.X + MathF.Max(0.0f, (inner.Width - total) * 0.5f);
+                var iconRect = new UIRect(new Vector2(startX, inner.Center.Y - iconSize * 0.5f), new Vector2(startX + iconSize, inner.Center.Y + iconSize * 0.5f));
+                list.Symbol(checkGlyph, iconRect, enabled ? skin.AccentColor : textInk);
+                list.Text(label, new UIRect(new Vector2(startX + iconSize + GAP, inner.Min.Y), new Vector2(inner.Max.X, inner.Max.Y)), Origin.Left, scale, textInk, markup: false);
+            }
+            else
+            {
+                list.Text(label, inner, Origin.Center, scale, textInk, markup: false);
+            }
+            list.EndParts();
+        }
     }
 
     private Action<IRuntimeValue?> Text(UISetting setting, float width)

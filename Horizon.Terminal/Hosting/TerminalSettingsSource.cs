@@ -48,6 +48,9 @@ public sealed class TerminalSettingsSource(TerminalHost host, string? themeGroup
         var rows = new List<UISetting>();
         foreach (TerminalSettingInfo setting in TerminalSettings.Described)
         {
+            if (setting.WindowsOnly && !OperatingSystem.IsWindows())
+                continue;
+
             // The font and the shell are picked from what there is, a name typed wrong was no font at all or a tab of nothing
             UIFormKind kind = setting.Key is "font" or "profile" ? UIFormKind.Choice : setting.Kind switch
             {

@@ -294,16 +294,18 @@ public partial class TreeView : UIComponent
     /// </summary>
     public UIRect? RowBounds(UITreeItem item)
     {
-        if (Module?.Compositor.Skin is not { } skin || IndexOf(item) < 0)
+        int index = IndexOf(item);
+        if (Module?.Compositor.Skin is not { } skin || index < 0)
             return null;
 
-        float line = LineHeight(skin);
+        float line = LineHeight(skin), wrapLine = WrapLineHeight(skin);
+        float height = RowHeightAt(index, line, wrapLine);
         UIRect area = RowsArea(skin);
-        float rowTop = area.Max.Y - IndexOf(item) * line + scroll;
-        if (rowTop - line < area.Min.Y - 0.5f || rowTop > area.Max.Y + 0.5f)
+        float rowTop = area.Max.Y - RowOffsetAt(index, line, wrapLine) + scroll;
+        if (rowTop - height < area.Min.Y - 0.5f || rowTop > area.Max.Y + 0.5f)
             return null;
 
-        return new UIRect(new Vector2(Bounds.Min.X, rowTop - line), new Vector2(Bounds.Max.X, rowTop));
+        return new UIRect(new Vector2(Bounds.Min.X, rowTop - height), new Vector2(Bounds.Max.X, rowTop));
     }
 
     /// <summary>Scrolls a row into sight, if it is showing.</summary>
@@ -420,7 +422,7 @@ public partial class TreeView : UIComponent
 
     private float ScaleOf(UISkin skin) => TextScale > 0.0f ? TextScale : skin.TextScale;
 
-    private float Travel(UISkin skin) => MathF.Max(0.0f, rows.Count * LineHeight(skin) - RowsArea(skin).Height);
+    private float Travel(UISkin skin) => MathF.Max(0.0f, TotalRowsHeight(LineHeight(skin), WrapLineHeight(skin)) - RowsArea(skin).Height);
 
     /// <summary>The row at a point in the module's units, null for none (under the rows, or the titles of a table).</summary>
     public UITreeItem? RowAt(Vector2 point)
@@ -433,7 +435,7 @@ public partial class TreeView : UIComponent
         if (!area.Contains(point))
             return null;
 
-        int row = (int)((area.Max.Y - point.Y + scroll) / LineHeight(skin));
+        int row = RowIndexAtOffset(area.Max.Y - point.Y + scroll, LineHeight(skin), WrapLineHeight(skin));
         return row >= 0 && row < rows.Count ? rows[row].Item : null;
     }
 
@@ -488,6 +490,8 @@ public partial class TreeView : UIComponent
             return;
 
         if (RowAt(point) is not { } at || Module?.Compositor.Skin is not { } skin)
+            return;
+        if (IsPassiveNote(at))
             return;
 
         // A button on the row does what it does and leaves the row as it was, the way VS Code's stage button does
@@ -712,7 +716,7 @@ public partial class TreeView : UIComponent
     {
         UISkin skin = list.Skin;
         paintedSkin = skin;
-        float line = LineHeight(skin), scale = ScaleOf(skin);
+        float line = LineHeight(skin), wrapLine = WrapLineHeight(skin), scale = ScaleOf(skin);
 
         // The rows go under the titles of a table, all of it otherwise
         UIRect whole = Bounds, bounds = RowsArea(skin);
@@ -731,7 +735,7 @@ public partial class TreeView : UIComponent
         {
             // Eased there when it's a row or a few the keys went, gone to at once when it's further than the tree is
             // tall (a file revealed far down). It jumped a row a press, and the rows smeared across the jump
-            float top = shown * line, bottom = top + line, from = ease.Goal ?? scroll;
+            float top = RowOffsetAt(shown, line, wrapLine), bottom = top + RowHeightAt(shown, line, wrapLine), from = ease.Goal ?? scroll;
             float? wanted = top < from ? top : bottom > from + bounds.Height ? bottom - bounds.Height : null;
             if (wanted is { } goal && MathF.Abs(goal - scroll) > bounds.Height)
             {
@@ -781,18 +785,25 @@ public partial class TreeView : UIComponent
 
         // Stretched past an end it shows more of what's next to the rows in sight, see UIOverscroll
         int beyond = ease.Over.Stretch == 0.0f ? 0 : (int)(MathF.Abs(ease.Over.Stretch) / line) + 1;
-        int first = Math.Max(0, (int)(scroll / line) - beyond);
-        int last = Math.Min(rows.Count - 1, (int)(scroll / line) + (int)(bounds.Height / line) + 1 + beyond);
+        int first = hasWraps ? 0 : Math.Max(0, (int)(scroll / line) - beyond);
+        int last = hasWraps ? rows.Count - 1 : Math.Min(rows.Count - 1, (int)(scroll / line) + (int)(bounds.Height / line) + 1 + beyond);
+        float beyondPx = beyond * line;
 
         // The rows move by the scroll as one, on whole pixels, see UIDrawList.PushFrame
         bool stretched = ease.Over.Begin(list, bounds);
         list.PushFrame(new Vector2(0.0f, scroll));
         bool rowRinged = false;
+        float rowCursor = hasWraps ? 0.0f : first * line;
         for (int i = first; i <= last; i++)
         {
             var (item, depth) = rows[i];
-            float rowTop = bounds.Max.Y - i * line + scroll;
-            UIRect row = new(new Vector2(bounds.Min.X, rowTop - line), new Vector2(right, rowTop));
+            float rowHeight = RowHeightAt(i, line, wrapLine);
+            float rowTop = bounds.Max.Y - rowCursor + scroll;
+            rowCursor += rowHeight;
+            if (hasWraps && (rowTop < bounds.Min.Y - beyondPx || rowTop - rowHeight > bounds.Max.Y + beyondPx))
+                continue;
+
+            UIRect row = new(new Vector2(bounds.Min.X, rowTop - rowHeight), new Vector2(right, rowTop));
 
             // By the row, not by where on screen it is, or every scroll had the letters of one row blended with another's
             list.BeginPart(i);
@@ -801,9 +812,11 @@ public partial class TreeView : UIComponent
             // row's of the tick before, and one that came and went with the pointer had the letters blended with the wrong
             // quads and smeared across the tree as the pointer swept over it
             UIRect pill = row.Shrink(new UIEdges(4.0f, 1.0f));
+            bool passiveNote = IsPassiveNote(item);
             // A row the rows dragged would go into is lit in the accent, and what's showing under it fainter
-            bool into = dragging && drop is { } aimed && aimed.Into == item;
-            Vector4 pillColor = IsSelected(item) && !into ? lit
+            bool into = !passiveNote && dragging && drop is { } aimed && aimed.Into == item;
+            Vector4 pillColor = passiveNote ? skin.HoverColor with { W = 0.0f }
+                : IsSelected(item) && !into ? lit
                 : into ? skin.AccentColor with { W = 0.22f }
                 : InDrop(item) ? skin.AccentColor with { W = 0.09f }
                 : item == hovered && !dragging ? skin.HoverColor : skin.HoverColor with { W = 0.0f };
@@ -820,7 +833,7 @@ public partial class TreeView : UIComponent
             // The picked row of a tree with the keyboard has a ring of what has the keyboard round it, the keys go there.
             // Tab into the keys window's list had nothing on screen change. Only once the keys moved about, the click on
             // the explorer's icon that gave it the keyboard rang its first row. Always painted, see-through when not wanted
-            bool rings = item == selected && keyed && ringed;
+            bool rings = !passiveNote && item == selected && keyed && ringed;
             rowRinged |= rings;
             list.RoundOutline(pill, skin.CornerRadius, FOCUS_RING_WIDTH, into ? skin.AccentColor : skin.Palette.Highlight with { W = rings ? 1.0f : 0.0f });
 

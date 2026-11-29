@@ -40,7 +40,7 @@ let skin = {
     hover_color: vec(1.0, 1.0, 1.0, 0.07),
     accent_color: vec(0.38, 0.62, 1.0, 1.0),
     highlight_color: vec(0.38, 0.62, 1.0, 1.0),
-    disabled_tint: vec(1.0, 1.0, 1.0, 0.52),
+    disabled_tint: vec(1.0, 1.0, 1.0, 0.56),
     bar_text_color: vec(1.0, 1.0, 1.0, 1.0),
 
     button_padding: vec(12, 7),

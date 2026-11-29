@@ -61,9 +61,20 @@ internal static class UIKeycaps
     {
         UISkin skin = list.Skin;
         float alpha = MathF.Min(1.0f, ink.W);
-        Vector4 fill = skin.Palette.Control with { W = skin.Palette.Control.W * alpha };
-        Vector4 text = skin.TextColor with { W = skin.TextColor.W * alpha * 0.85f };
-        list.RoundRect(box, MathF.Min(skin.CornerRadius, 5.0f), fill);
+        float radius = MathF.Min(skin.CornerRadius, 5.0f);
+
+        // Lift the keycap fill away from both the popup background (Solstice Control == Raised) and the
+        // selected-row pill (Fluid Glass), then stroke a 1pt rounded edge so every cap stays sharply defined.
+        Vector4 baseFill = skin.Palette.Control with { W = 1.0f };
+        Vector4 target = skin.TextColor with { W = 1.0f };
+        Vector4 fill = UIPalette.Towards(baseFill, target, chosen ? 0.16f : 0.10f) with { W = (chosen ? 0.92f : 0.88f) * alpha };
+        Vector4 border = skin.TextColor with { W = (chosen ? 0.30f : 0.22f) * alpha };
+        Vector4 text = skin.TextColor with { W = skin.TextColor.W * alpha };
+        if (UIPalette.Contrast(text, fill with { W = 1.0f }) < UIPalette.READS)
+            text = skin.ControlTextColor with { W = alpha };
+
+        list.RoundRect(box, radius, fill);
+        list.RoundOutline(box, radius, 1.0f, border);
         list.Text(cap, box, Origin.Center, scale * SCALE, text, markup: false);
     }
 
@@ -89,6 +100,17 @@ internal static class UIKeycaps
 
     private static bool IsMacModifier(char c) => c is '⌃' or '⌥' or '⇧' or '⌘';
 
+    private static string NormalizeCap(string cap) => cap switch
+    {
+        "⇞" => "PgUp",
+        "⇟" => "PgDn",
+        "↖" => "Home",
+        "↘" => "End",
+        _ when cap.Equals("PageUp", StringComparison.OrdinalIgnoreCase) => "PgUp",
+        _ when cap.Equals("PageDown", StringComparison.OrdinalIgnoreCase) => "PgDn",
+        _ => cap
+    };
+
     private static void AddStrokeCaps(List<string> caps, string stroke)
     {
         int i = 0;
@@ -99,7 +121,7 @@ internal static class UIKeycaps
         }
 
         if (i < stroke.Length)
-            caps.Add(stroke[i..]);
+            caps.Add(NormalizeCap(stroke[i..]));
     }
 
     // Every modifier and key gets its own keycap, on macOS as well as Windows/Linux (e.g. "⌥Space" -> ["⌥", "Space"], "⌘K D" -> ["⌘", "K", "D"])

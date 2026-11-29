@@ -437,6 +437,20 @@ internal sealed partial class MenuPanel
     // The rules between groups, half as strong as the words that can't be picked, enough to group without striping the list
     private static Vector4 RuleTone(Vector4 dim) => dim with { W = dim.W * 0.5f };
 
+    // Disabled items start from TextColor * DisabledTint and lift just enough to stay legible (>= 3.0:1) on popup surfaces
+    private static Vector4 DisabledTone(UISkin skin)
+    {
+        Vector4 surface = skin.Palette.Raised;
+        Vector4 tone = skin.TextColor * skin.DisabledTint;
+        if (UIPalette.Contrast(tone, surface) >= 3.2f)
+            return tone;
+
+        float alpha = tone.W;
+        while (alpha < skin.TextColor.W && UIPalette.Contrast(skin.TextColor with { W = alpha }, surface) < 3.2f)
+            alpha = MathF.Min(skin.TextColor.W, alpha + 0.04f);
+        return skin.TextColor with { W = alpha };
+    }
+
     public void Paint(UIDrawList list, Vector2 pointer, UIGlass? glass = null)
     {
         // Open and closing lists can coexist. Each list owns its quads so interpolation never matches
@@ -452,7 +466,8 @@ internal sealed partial class MenuPanel
         // What every popup sits on, a shadow, the glass when there is any, the panel and a hairline
         list.Popup(bounds, glass);
 
-        Vector4 dim = skin.TextColor * skin.DisabledTint;
+        Vector4 ruleBase = skin.TextColor * skin.DisabledTint;
+        Vector4 disabled = DisabledTone(skin);
         UIRect view = View(skin);
         float row = RowHeight(skin, textScale);
 
@@ -481,7 +496,7 @@ internal sealed partial class MenuPanel
             if (item.IsSeparator)
             {
                 float middle = MathF.Round(area.Center.Y);
-                list.Rect(new UIRect(new Vector2(area.Min.X + HIGHLIGHT_INSET, middle), new Vector2(area.Max.X - HIGHLIGHT_INSET, middle + 1.0f)), RuleTone(dim));
+                list.Rect(new UIRect(new Vector2(area.Min.X + HIGHLIGHT_INSET, middle), new Vector2(area.Max.X - HIGHLIGHT_INSET, middle + 1.0f)), RuleTone(ruleBase));
                 continue;
             }
 
@@ -489,7 +504,7 @@ internal sealed partial class MenuPanel
             bool lit = highlighted && litIndex == i;
 
             UIRect content = area.Shrink(new UIEdges(ITEM_PADDING, 0.0f));
-            Vector4 color = !enabled ? dim : item.IsDestructive ? skin.ErrorColor : skin.TextColor;
+            Vector4 color = !enabled ? disabled : item.IsDestructive ? skin.ErrorColor : skin.TextColor;
             float side = MathF.Round(area.Height * 0.6f);
             UIRect mark = new(new Vector2(content.Min.X - 4.0f, MathF.Round(content.Center.Y - side * 0.5f)), new Vector2(content.Min.X - 4.0f + side, MathF.Round(content.Center.Y + side * 0.5f)));
 
@@ -509,8 +524,8 @@ internal sealed partial class MenuPanel
             string label = naturalWidth <= bounds.Width + 0.5f ? item.Label : Fitted(skin, item.Label, text.Width - EndWidth(skin, item, row));
             list.Text(label, text, Origin.Left, scale, color, markup: false);
 
-            // The keys and the arrow are quiet beside the words, lit with them under the highlight so they read there
-            Vector4 end = lit && enabled ? IconTone(skin, skin.TextColor) : dim;
+            // Enabled shortcuts and arrows use quiet DimTextColor (lit under highlight); disabled rows stay in disabled tone
+            Vector4 end = !enabled ? disabled : lit ? IconTone(skin, skin.TextColor) : skin.DimTextColor;
             if (item.Submenu is not null)
                 list.Symbol(SUBMENU_ARROW, new UIRect(new Vector2(content.Max.X - side, mark.Min.Y), new Vector2(content.Max.X, mark.Max.Y)), end);
             else if (item.Shortcut.Length > 0)
@@ -518,7 +533,7 @@ internal sealed partial class MenuPanel
         }
 
         list.PopClip();
-        PaintStrips(list, skin, pointer, dim);
+        PaintStrips(list, skin, pointer, disabled);
         list.EndParts();
 
         if (entering)

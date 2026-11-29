@@ -229,6 +229,10 @@ public sealed partial class UIPalette
             // The numbers down the side sit on the panel, not the field, and are the text half seen
             Syntax.LineNumber = Text with { W = Text.W * 0.5f };
         }
+        else if (LightField)
+        {
+            Syntax.ApplyLightFallbacks();
+        }
     }
 
     /// <summary>A colour moved part of the way towards another, the alpha of the first kept.</summary>
