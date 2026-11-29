@@ -179,6 +179,13 @@ public partial class TreeView : UIComponent
     private float barGrab;
     private float scrollBarMax;
     private UIRect scrollBarTrack, scrollBarThumb;
+    private UIScrollBarState barState;
+
+    private bool ScrollBarMotionAllowed => UIDrawList.Motion && MotionSpeed > 0.0f;
+
+    private bool IsPointerOverBar() =>
+        IsHovered && Module is { } module && !scrollBarTrack.IsEmpty
+        && ScrollBarGrabZone.Contains(module.ToLocal(module.Compositor.Pointer.Position));
 
     // The icons the tree draws itself, looked up once, and the skin it was last painted with (for PaintVersion)
     private char chevronRight, chevronDown;
@@ -218,6 +225,7 @@ public partial class TreeView : UIComponent
             scroll = MathF.Max(0, float.IsFinite(value) ? value : 0);
             revealSelected = false;
             revealOnly = null;
+            barState.SyncOffset(scroll, ScrollBarMotionAllowed);
         }
     }
 
@@ -570,6 +578,7 @@ public partial class TreeView : UIComponent
         scroll = share * scrollBarMax;
         revealSelected = false;
         revealOnly = null;
+        barState.SyncOffset(scroll, ScrollBarMotionAllowed);
     }
 
     protected internal override bool OnScroll(float delta)
@@ -585,11 +594,13 @@ public partial class TreeView : UIComponent
                 return false;
 
             revealSelected = false;
+            barState.NoteScroll(scroll, ScrollBarMotionAllowed);
             return true;
         }
 
         BeginScrollMotion(ease.Goal is not null || ease.Over.Active);
         ease.Wheel(scroll, -delta * LineHeight(skin) * 3.0f, Travel(skin), MotionSpeed);
+        barState.NoteScroll(scroll, ScrollBarMotionAllowed);
         return true;
     }
 
@@ -606,6 +617,7 @@ public partial class TreeView : UIComponent
         scroll = Math.Clamp(scroll + delta.Y, 0, max);
         revealSelected = false;
         revealOnly = null;
+        barState.NoteScroll(scroll, ScrollBarMotionAllowed);
         return true;
     }
 
@@ -708,6 +720,14 @@ public partial class TreeView : UIComponent
         UpdateFind();
         UpdateEdit();
         UpdateDrag(dt, pointer);
+
+        bool motionAllowed = ScrollBarMotionAllowed;
+        barState.SyncOffset(scroll, motionAllowed);
+        bool hasBar = !scrollBarTrack.IsEmpty;
+        bool keepLit = hasBar && (draggingBar || IsPointerOverBar());
+        bool activeScroll = hasBar && (ease.Goal is not null || ease.Over.Active);
+        if (barState.Step(dt, keepLit, activeScroll, motionAllowed))
+            Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
     }
 
     protected override Vector2 Measure(UISkin skin) => new(DEFAULT_WIDTH, LineHeight(skin) * DEFAULT_ROWS);
@@ -752,7 +772,7 @@ public partial class TreeView : UIComponent
         ease.Clamp(travel);
 
         bool scrolls = travel > 0.0f;
-        float right = scrolls ? bounds.Max.X - BAR_WIDTH * 2.0f : bounds.Max.X;
+        float right = bounds.Max.X;
         float icon = MathF.Round(line * 0.62f);
 
         Vector4 text = skin.TextColor;
@@ -890,9 +910,11 @@ public partial class TreeView : UIComponent
             // edge of the tree, a long line found by Find in Files ran under the side's edge
             // The text comes first, a detail that won't fit beside all of it gets at most a third of the row, cut short
             // itself. A variable's value was cut off to leave its whole type there, "box = geomet...  geometry.shapes.Rect"
-            // The badge has its own room at the right end, and the buttons sit over the end of the text while they show
+            // The badge has its own room at the right end, and while inline actions show the row fits to ActionsLeft so ellipses stay intact
             float badge = BadgeWidth(item, skin, scale);
-            float room = right - x - LEFT_PAD - badge;
+            bool actions = ShowsActions(item);
+            float contentRight = actions ? ActionsLeft(item, row, badge) : right - LEFT_PAD - badge;
+            float room = MathF.Max(0.0f, contentRight - x);
             // The text, the detail and the note each measured once a row, the text only when there's one of the others to
             // fit beside it
             string displayText = item.wrapLine ?? item.Text;
@@ -918,10 +940,9 @@ public partial class TreeView : UIComponent
             Vector2 size = new(rowWidth, rowTextHeight);
             float baseline = MathF.Round(row.Center.Y + size.Y * 0.5f);
 
-            // Cut off rather than fitted again, so the row's letters stay the same ones as the pointer comes and goes
-            bool actions = ShowsActions(item);
+            // Keep the clip guard when actions show so tiny rooms or bold advance never bleed into the action buttons
             if (actions)
-                list.PushClip(new UIRect(row.Min, new Vector2(ActionsLeft(item, row, badge), row.Max.Y)));
+                list.PushClip(new UIRect(row.Min, new Vector2(contentRight, row.Max.Y)));
 
             // What was found lit behind it, the colour of a selection, where it still is after any cut
             if (item.Mark.Length > 0 && item.Mark.Start >= 0 && item.Mark.Start + item.Mark.Length <= rowPrefix.Length)
@@ -967,7 +988,7 @@ public partial class TreeView : UIComponent
 
             if (item.Detail.Length > 0)
             {
-                int detailCut = FittedDetailCutLength(item, skin, scale, right - LEFT_PAD - badge - (x + size.X + noteWidth + DETAIL_GAP), out string detailSource);
+                int detailCut = FittedDetailCutLength(item, skin, scale, contentRight - (x + size.X + noteWidth + DETAIL_GAP), out string detailSource);
                 if (detailCut != -2)
                 {
                     float detailX = x + size.X + noteWidth + DETAIL_GAP;
@@ -1037,10 +1058,10 @@ public partial class TreeView : UIComponent
             float barRight = bounds.Max.X - BAR_WIDTH * 0.5f;
             scrollBarTrack = new UIRect(new Vector2(barRight - BAR_WIDTH, bounds.Min.Y), new Vector2(barRight, bounds.Max.Y));
             scrollBarThumb = new UIRect(new Vector2(barRight - BAR_WIDTH, barTop - thumbLength), new Vector2(barRight, barTop));
-            Vector2 pointer = Module is { } module ? module.ToLocal(module.Compositor.Pointer.Position) : new Vector2(float.NaN);
-            bool barLit = draggingBar || (IsHovered && ScrollBarGrabZone.Contains(pointer));
+            bool barLit = draggingBar || IsPointerOverBar();
+            float visibility = barState.Shown(barLit);
             UIScrollBar.Paint(list, barRight, bounds.Min.Y, bounds.Max.Y, barTop, thumbLength,
-                UIScrollBar.Width(BAR_WIDTH, barLit ? 1.0f : 0.0f), barLit ? 1.0f : 0.0f, draggingBar, skin.TextColor);
+                UIScrollBar.Width(BAR_WIDTH, barLit ? 1.0f : 0.0f), barLit ? 1.0f : 0.0f, draggingBar, skin.TextColor, visibility);
         }
         else
         {

@@ -6,9 +6,9 @@ using Horizon.UI.Skinning;
 namespace Horizon.UI.Components;
 
 /// <summary>
-/// A window onto something taller than itself. Its children are laid out at their full height from the top,
-/// cut off at its edges, and moved up and down with the mouse wheel. A bar along the right shows how far down
-/// it is, and can be dragged.
+/// A window onto something taller than itself. Its children are laid out at their full width and height from the top,
+/// cut off at its edges, and moved up and down with the mouse wheel. An auto-hiding overlay bar along the right shows
+/// how far down it is while scrolled or hovered without reserving layout width, and can be dragged.
 /// It has to be given a height, a scroll panel that is as tall as its content has nothing to scroll.
 /// </summary>
 public partial class ScrollPanel : Panel
@@ -28,6 +28,7 @@ public partial class ScrollPanel : Panel
             ease.Stop();
             held = -1.0f;
             offset = Math.Clamp(value, 0.0f, MaxOffset);
+            barState.SyncOffset(offset, ScrollBarMotionAllowed);
         }
     }
 
@@ -35,8 +36,8 @@ public partial class ScrollPanel : Panel
     public float WheelStep { get; set; } = 48.0f;
 
     /// <summary>
-    /// How much room is kept between the bar and what is in the panel, so a row doesn't run right up against it.
-    /// Kept whether the bar is there or not, or everything would jump sideways when the content outgrows the panel.
+    /// Extra hit-test and hover-growth margin to the left of the overlay scrollbar, so grabbing the bar is forgiving
+    /// without reserving any layout width from child content.
     /// </summary>
     public float BarGap { get; set; } = 6.0f;
 
@@ -130,6 +131,15 @@ public partial class ScrollPanel : Panel
             offset = Math.Clamp(ease.Step(offset, scrollDt), 0.0f, MaxOffset);
         }
         ease.Over.Step(scrollDt, MotionSpeed);
+
+        bool motionAllowed = ScrollBarMotionAllowed;
+        barState.SyncOffset(offset, motionAllowed);
+        UIRect content = Bounds.Shrink(Padding);
+        bool hasBar = HasBar(content);
+        bool keepLit = hasBar && (draggingBar || IsPointerOverBar(content));
+        bool activeScroll = hasBar && (ease.Goal is not null || ease.Over.Active);
+        if (barState.Step(dt, keepLit, activeScroll, motionAllowed))
+            Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
     }
 
     protected override bool HitTestVisible => true;
@@ -138,7 +148,7 @@ public partial class ScrollPanel : Panel
 
     protected override Vector2 Measure(UISkin skin)
     {
-        // As wide as the widest child (and the bar), the height is whoever uses it to say.
+        // As wide as the widest child, the height is whoever uses it to say.
         float width = 0.0f;
         foreach (var child in ChildSpan)
         {
@@ -146,7 +156,7 @@ public partial class ScrollPanel : Panel
                 width = MathF.Max(width, child.DesiredSize.X);
         }
 
-        return new Vector2(width + BarWidth + BarGap, 0.0f) + Padding.Total;
+        return new Vector2(width, 0.0f) + Padding.Total;
     }
 
     protected override void Arrange(UIRect content)
@@ -179,7 +189,7 @@ public partial class ScrollPanel : Panel
             held = -1.0f;
         laidMax = max;
 
-        float width = MathF.Max(0.0f, content.Width - BarWidth - BarGap);
+        float width = MathF.Max(0.0f, content.Width);
         foreach (var child in ChildSpan)
         {
             if (!child.Visible && !child.Sliding)
@@ -245,10 +255,16 @@ public partial class ScrollPanel : Panel
 
         // A trackpad moves it by the pixel, the way a finger's drag does
         if (PreciseWheel)
-            return ease.Precise(ref offset, -delta * UIWheel.NotchUnits, MaxOffset, Bounds.Height, MotionSpeed); // and gives at the ends the way a Mac's own views do
+        {
+            if (!ease.Precise(ref offset, -delta * UIWheel.NotchUnits, MaxOffset, Bounds.Height, MotionSpeed)) // and gives at the ends the way a Mac's own views do
+                return false;
+            barState.NoteScroll(offset, ScrollBarMotionAllowed);
+            return true;
+        }
 
         BeginScrollMotion(ease.Goal is not null || ease.Over.Active);
         ease.Wheel(offset, -delta * WheelStep, MaxOffset, MotionSpeed);
+        barState.NoteScroll(offset, ScrollBarMotionAllowed);
         return true;
     }
 
@@ -274,6 +290,7 @@ public partial class ScrollPanel : Panel
 
         ease.Stop();
         offset = Math.Clamp(wanted, 0.0f, max);
+        barState.NoteScroll(offset, ScrollBarMotionAllowed);
         return true;
     }
 

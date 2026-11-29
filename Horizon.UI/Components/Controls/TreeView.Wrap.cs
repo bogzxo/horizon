@@ -62,9 +62,9 @@ public partial class TreeView
     {
         float scale = ScaleOf(skin), icon = MathF.Round(LineHeight(skin) * 0.62f);
 
-        // From the row's left to the end of its text, the chevron's room, the icon's if it has one and the scroll bar's
+        // From the row's left to the symmetric right padding (the scrollbar overlays without reserving width)
         float left = LEFT_PAD + depth * Indent + icon + ICON_GAP + (item.Icon.Length > 0 ? icon + ICON_GAP : 0.0f);
-        float room = MathF.Max(icon * 4.0f, wrapWidth - left - LEFT_PAD - BAR_WIDTH * 2.0f);
+        float room = MathF.Max(icon * 4.0f, wrapWidth - left - LEFT_PAD);
 
         skin.Font.Wrap(item.Text, scale, room, wrapLines, markup: false);
         item.wrapped = [];

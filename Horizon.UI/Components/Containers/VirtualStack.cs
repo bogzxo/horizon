@@ -151,7 +151,7 @@ public class VirtualStack : ScrollPanel
 
     private long Key(int index) => KeyOf?.Invoke(index) ?? index;
 
-    private float CurrentWidth => MathF.Max(0.0f, Bounds.Shrink(Padding).Width - BarWidth - BarGap);
+    private float CurrentWidth => MathF.Max(0.0f, Bounds.Shrink(Padding).Width);
 
     private static int BucketOf(float width) => (int)MathF.Floor(width / WIDTH_BUCKET);
 
@@ -218,7 +218,7 @@ public class VirtualStack : ScrollPanel
 
     protected override void Arrange(UIRect content)
     {
-        float width = MathF.Max(0.0f, content.Width - BarWidth - BarGap);
+        float width = MathF.Max(0.0f, content.Width);
         float sight = content.Height;
 
         // The row at the top of the view and how far into it the view starts, which stays put as heights are put right

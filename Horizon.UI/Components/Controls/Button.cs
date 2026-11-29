@@ -405,11 +405,13 @@ public class Button : UIComponent
         // A style that calls itself flat has no body. It is a label that lights up, and stays lit while it is the chosen one
         if (style.EndsWith(FLAT_SUFFIX))
         {
+            bool pointerHovered = enabled && PointerLit && !down;
+
             // The chosen one a lighter pill of the text's colour, a segment of a segmented control. It was the accent seen
             // through, gold over Horizon's blue, which came out olive, and the accent is for the indicator when it has one
             if (chosen)
                 list.Box(Bounds, skin.TextColor with { W = CHOSEN_FILL });
-            if (hovered || down)
+            if (pointerHovered || down)
                 list.Box(Bounds, skin.HoverColor);
             return;
         }

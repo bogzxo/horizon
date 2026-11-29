@@ -33,6 +33,13 @@ public partial class ListBox : UIComponent
     private bool draggingBar;
     private float barGrab;
     private UIRect scrollBarTrack, scrollBarThumb;
+    private UIScrollBarState barState;
+
+    private bool ScrollBarMotionAllowed => UIDrawList.Motion && MotionSpeed > 0.0f;
+
+    private bool IsPointerOverBar() =>
+        IsHovered && items.Length > Rows && Module is { } module
+        && ScrollBarGrabZone.Contains(module.ToLocal(module.Compositor.Pointer.Position));
 
     // The first row as it's drawn, gliding to top a fraction of a row at a time. The list jumped a whole row a press or
     // a notch of the wheel, and the rows' letters smeared across the jump between ticks
@@ -70,6 +77,7 @@ public partial class ListBox : UIComponent
 
             // Other items are other rows, they're where they are at once rather than gliding from the last ones' place
             shown = top;
+            barState.Reset(shown);
             selectionY.Snap(index >= 0 ? index : 0.0f);
             selectionPillReady = false;
         }
@@ -335,6 +343,7 @@ public partial class ListBox : UIComponent
                 return false;
 
             top = shown = at / rowHeightSeen;
+            barState.NoteScroll(shown, ScrollBarMotionAllowed);
             return true;
         }
 
@@ -343,6 +352,7 @@ public partial class ListBox : UIComponent
         float wanted = top - rows * Math.Sign(delta);
         top = Math.Clamp(wanted, 0, items.Length - Rows);
         over.Push((wanted - top) * rowHeightSeen, MotionSpeed);
+        barState.NoteScroll(shown, ScrollBarMotionAllowed);
         return true;
     }
 
@@ -356,6 +366,7 @@ public partial class ListBox : UIComponent
         // A continuous gesture moves what is on screen, without waiting for a wheel notch or a whole row.
         over.Stop();
         top = shown = Math.Clamp(shown + delta.Y / rowHeightSeen, 0, max);
+        barState.NoteScroll(shown, ScrollBarMotionAllowed);
         return true;
     }
 
@@ -400,6 +411,7 @@ public partial class ListBox : UIComponent
         float at = Math.Clamp((scrollBarTrack.Max.Y - thumbTop) / travel, 0.0f, 1.0f) * rows;
         top = Math.Clamp((int)MathF.Round(at), 0, items.Length - Rows);
         shown = top;
+        barState.SyncOffset(shown, ScrollBarMotionAllowed);
     }
 
     private UIRect ScrollBarGrabZone => scrollBarTrack.IsEmpty
@@ -443,6 +455,14 @@ public partial class ListBox : UIComponent
             selectionY.Snap(0.0f);
         }
 
+        bool motionAllowed = ScrollBarMotionAllowed;
+        barState.SyncOffset(shown, motionAllowed);
+        bool hasBar = items.Length > Rows;
+        bool keepLit = hasBar && (draggingBar || IsPointerOverBar());
+        bool activeScroll = hasBar && (shown != top || over.Active);
+        if (barState.Step(dt, keepLit, activeScroll, motionAllowed))
+            moving = true;
+
         if (moving)
             Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
     }
@@ -476,7 +496,7 @@ public partial class ListBox : UIComponent
 
         // A click on a row's star presses the star, and chooses nothing
         if (Choice?.Invoke(items[row]) is { Starred: not null, OnStar: { } star }
-            && point.X >= (Plain || items.Length > Rows ? Bounds.Max.X - BAR_WIDTH * 2.0f : Bounds.Max.X) - ROW_INSET - ROW_PADDING - IconSide(skin, TextScale > 0.0f ? TextScale : skin.TextScale) * 1.5f)
+            && point.X >= Bounds.Max.X - ROW_INSET - ROW_PADDING - IconSide(skin, TextScale > 0.0f ? TextScale : skin.TextScale) * 1.5f)
         {
             star();
             return;
@@ -520,7 +540,7 @@ public partial class ListBox : UIComponent
         {
             // Lists driven by external per-item callbacks (Choice/Columns/Icon/Details/Inert) or in active scroll/pill motion
             // opt out so callback-driven content and glides always stay fresh.
-            if (paintedSkin is not { } skin || shown != top || over.Active || draggingBar || !selectionY.IsSettled
+            if (paintedSkin is not { } skin || shown != top || over.Active || draggingBar || barState.IsFading || !selectionY.IsSettled
                 || Choice is not null || Columns is not null || Icon is not null || Details is not null || Inert is not null)
                 return -1;
 
@@ -558,6 +578,7 @@ public partial class ListBox : UIComponent
 
             hash.Add(hoveredRow);
             hash.Add(barLit);
+            hash.Add(barState.PaintVersionBits(barLit));
 
             int from = Math.Clamp((int)MathF.Floor(shown), 0, Math.Max(0, items.Length - 1));
             int last = Math.Min(items.Length, (int)MathF.Floor(shown) + Rows + 1);
@@ -585,10 +606,9 @@ public partial class ListBox : UIComponent
         else if (!Plain)
             list.Box(Bounds, skin.FieldColor * tint);
 
-        // A list on a card (a palette) keeps the bar's room whether it scrolls or not, so a row's highlight is as wide in
-        // a picker of three rows as in one of three hundred
+        // Rows extend across the full width; the scrollbar overlays the right edge without reserving layout width
         bool scrolls = items.Length > Rows;
-        float right = scrolls || Plain ? Bounds.Max.X - BAR_WIDTH * 2.0f : Bounds.Max.X;
+        float right = Bounds.Max.X;
         float headingHeight = HeadingHeight(rowHeight);
 
         list.PushClip(Bounds);
@@ -726,10 +746,10 @@ public partial class ListBox : UIComponent
             float barRight = Bounds.Max.X - BAR_WIDTH * 0.5f;
             scrollBarTrack = new UIRect(new Vector2(barRight - BAR_WIDTH, Bounds.Min.Y), new Vector2(barRight, Bounds.Max.Y - headingHeight));
             scrollBarThumb = new UIRect(new Vector2(barRight - BAR_WIDTH, barTop - thumbLength), new Vector2(barRight, barTop));
-            Vector2 pointer = Module is { } module ? module.ToLocal(module.Compositor.Pointer.Position) : new Vector2(float.NaN);
-            bool barLit = draggingBar || (IsHovered && ScrollBarGrabZone.Contains(pointer));
+            bool barLit = draggingBar || IsPointerOverBar();
+            float visibility = barState.Shown(barLit);
             UIScrollBar.Paint(list, barRight, Bounds.Min.Y, Bounds.Max.Y - headingHeight, barTop, thumbLength,
-                UIScrollBar.Width(BAR_WIDTH, barLit ? 1.0f : 0.0f), barLit ? 1.0f : 0.0f, draggingBar, skin.TextColor);
+                UIScrollBar.Width(BAR_WIDTH, barLit ? 1.0f : 0.0f), barLit ? 1.0f : 0.0f, draggingBar, skin.TextColor, visibility);
         }
         else
             scrollBarTrack = scrollBarThumb = default;

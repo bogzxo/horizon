@@ -16,7 +16,7 @@ public partial class TreeView
         {
             if (paintedSkin is not { } skin)
                 return -1;
-            if (ease.Goal is not null || ease.Over.Active || revealSelected || revealOnly is not null || dragging || draggingBar || edited is not null)
+            if (ease.Goal is not null || ease.Over.Active || revealSelected || revealOnly is not null || dragging || draggingBar || edited is not null || barState.IsFading)
                 return -1;
 
             bool keyed = IsFocused && TakesKeys && EnabledInHierarchy;
@@ -63,10 +63,10 @@ public partial class TreeView
             hash.Add(litLevel);
             hash.Add(litDepth);
 
-            // Scrollbar hover highlight depends on whether the pointer is inside the grab zone
-            bool barLit = IsHovered && Module is { } module && !scrollBarTrack.IsEmpty
-                && ScrollBarGrabZone.Contains(module.ToLocal(module.Compositor.Pointer.Position));
+            // Scrollbar hover highlight and auto-hide visibility
+            bool barLit = IsPointerOverBar();
             hash.Add(barLit);
+            hash.Add(barState.PaintVersionBits(barLit));
 
             // Table columns
             if (Columns is { Count: > 0 } columns)

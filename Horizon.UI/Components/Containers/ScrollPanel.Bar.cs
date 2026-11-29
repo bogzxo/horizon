@@ -16,9 +16,14 @@ public partial class ScrollPanel
     // Where on the thumb it was taken hold of, down from its top
     private float barGrab;
 
+    private UIScrollBarState barState;
+
+    private bool ScrollBarMotionAllowed => UIDrawList.Motion && MotionSpeed > 0.0f;
+
     /// <summary>
-    /// How thick the bar is at rest, in the panel's units. It grows a little under the pointer. A page drawn bigger than
-    /// the skin (the settings zoomed on a big screen) makes it thicker with the rest, a thin bar on a 4K screen is a needle.
+    /// How thick the overlay bar is at rest, in the panel's units. It overlays the right edge without reserving layout
+    /// width, fades in on scroll or hover, and grows a little under the pointer. A page drawn bigger than the skin
+    /// (the settings zoomed on a big screen) makes it thicker with the rest, a thin bar on a 4K screen is a needle.
     /// </summary>
     public float BarWidth { get; set; } = BAR_WIDTH;
 
@@ -67,27 +72,70 @@ public partial class ScrollPanel
         return (top, length);
     }
 
-    // Where a press takes hold of the bar. The bar, the gap before it (nothing in the panel goes there) and whatever
-    // padding is past it, so it isn't a few pixels to hit square on
+    // Where a press or wheel targets the overlay bar: the bar, its forgiving grab margin to the left, and any
+    // padding past it. Intercepted before children in HitTest while the panel overflows.
     private UIRect GrabZone(UIRect content) =>
         new(new Vector2(content.Max.X - BarWidth - BarGap, content.Min.Y), new Vector2(Bounds.Max.X, content.Max.Y));
+
+    private bool IsPointerOverBar(UIRect content)
+    {
+        if (Module is not { } module)
+            return false;
+
+        Vector2 pointer = module.ToLocal(module.Compositor.Pointer.Position);
+        return GrabZone(content).Contains(pointer) && PointerWithin();
+    }
+
+    // Intercept pointer hits on the overlay scrollbar grab zone before children so controls extending underneath
+    // the overlay bar never steal clicks, drags, or wheel turns aimed at the scrollbar.
+    internal override UIComponent? HitTest(Vector2 point, Vector2 moved = default)
+    {
+        if (!Visible || IsOnHiddenLayer)
+            return null;
+
+        Vector2 drawn = Module?.Compositor.DrawnMove(this) ?? Vector2.Zero;
+        Vector2 local = point - (drawn - moved);
+
+        if (VisualOffset != Vector2.Zero || VisualScale != Vector2.One)
+        {
+            if (VisualScale.X == 0.0f || VisualScale.Y == 0.0f)
+                return null;
+
+            local = Bounds.Center + (local - VisualOffset - Bounds.Center) / VisualScale;
+        }
+
+        if (EnabledInHierarchy && Bounds.Contains(local))
+        {
+            UIRect content = Bounds.Shrink(Padding);
+            if (HasBar(content) && GrabZone(content).Contains(local))
+                return this;
+        }
+
+        return base.HitTest(point, moved);
+    }
 
     private void PaintBar(UIDrawList list, UIRect content)
     {
         if (!HasBar(content))
             return;
 
-        // No track to speak of and a thumb in the text's colour seen through, brighter and a bit thicker with the pointer on
-        // the bar and while it's dragged. The thumb was the accent, a bar of gold down the side of every list that meant
-        // nothing, and the track is painted see-through rather than left out so the quads don't shift as it lights. It lit
-        // for the pointer anywhere on the panel that wasn't on a row of it, so a pointer going down a list had it blinking
-        Vector2 pointer = Module is { } module ? module.ToLocal(module.Compositor.Pointer.Position) : new Vector2(float.NaN);
-        bool overBar = GrabZone(content).Contains(pointer) && PointerWithin();
-        bool lit = draggingBar || overBar;
+        // While layout moves (e.g., a neighboring drawer sliding Bounds.Min.X), anchor the right-edge scrollbar to
+        // Bounds.Max.X so a stationary scrollbar is not shifted laterally by UIInBetween.
+        bool rightAnchored = list.LayoutMoves;
+        if (rightAnchored)
+            list.PushLaidFrame(new Vector2(Bounds.Max.X, Bounds.Min.Y));
+
+        // Auto-hiding overlay bar along the right edge, brightening and thickening under the pointer or while dragged.
+        // Track and thumb quads stay emitted with alpha 0 when hidden so draw-list quad counts never shift.
+        bool lit = draggingBar || IsPointerOverBar(content);
+        float visibility = barState.Shown(lit);
 
         float width = lit ? LitWidth : BarWidth;
         var (top, length) = Thumb(content);
-        UIScrollBar.Paint(list, content.Max.X, content.Min.Y, content.Max.Y, top, length, width, lit ? 1.0f : 0.0f, draggingBar, list.Skin.TextColor);
+        UIScrollBar.Paint(list, content.Max.X, content.Min.Y, content.Max.Y, top, length, width, lit ? 1.0f : 0.0f, draggingBar, list.Skin.TextColor, visibility);
+
+        if (rightAnchored)
+            list.PopLaidFrame();
     }
 
     protected internal override void OnPointerDown(Vector2 point)

@@ -192,6 +192,8 @@ public partial class UICompositor : GameComponent, IDisposable
     // through another camera the same list is another picture
     private bool pictureCurrent;
     private ulong pictureGlassGeneration;
+    private Vector2 pictureGlassPointer = new(float.NaN);
+    private Vector2 simGlassPointer = new(float.NaN);
     private Matrix4x4 pictureView, pictureProjection;
     private bool retained = true;
 
@@ -1156,9 +1158,18 @@ public partial class UICompositor : GameComponent, IDisposable
         bool same = paintedFrame > 0 && back.SameAs(front);
         Statistics.CompareMs += UIStatistics.Since(started);
         if (same)
+        {
+            // When retained glass is shown and the pointer moves near a beveled glass pane without changing any
+            // component's quads, still wake rendering so glass.slang's uPointer rim glint tracks smoothly.
+            if (GlassKeepsPicture && !front.GlassPanes.IsEmpty)
+                NoteGlassPointerChange(front.GlassPanes);
             return;
+        }
 
         Statistics.TicksChanged++;
+        simGlassPointer = back.GlassPanes.IsEmpty
+            ? new Vector2(float.NaN)
+            : InputOf?.Mouse?.WindowPosition ?? new Vector2(-10000.0f, -10000.0f);
 
         // Something did, a window that only draws when something changed has frames to draw (see RunMode.Application)
         GameEngine.Instance?.WindowManager?.NoteChange();
@@ -1557,11 +1568,22 @@ public partial class UICompositor : GameComponent, IDisposable
         if (generation != pictureGlassGeneration)
             pictureCurrent = false;
 
+        // If retained glass is cached and the pointer moved over or near a beveled glass pane, re-composite glass
+        // (reusing the cached blur/sharp backdrop) so uPointer's rim glint tracks continuously instead of teleporting.
+        Vector2 liveGlassPointer = new(float.NaN);
+        if (!renderer.Glass.IsEmpty)
+        {
+            liveGlassPointer = GameEngine.Instance?.Input?.Mouse?.WindowPosition ?? new Vector2(-10000.0f, -10000.0f);
+            if (Retained && pictureCurrent
+                && GlassPointerChanged(renderer.Glass, viewportCamera, Renderer2D.OutputSize(Renderer2D.Current), pictureGlassPointer, liveGlassPointer))
+                pictureCurrent = false;
+        }
+
         // Nothing has changed since the picture on the layer was drawn. That is laid over the frame as it is,
         // and none of the UI is drawn again
         if (Retained && pictureCurrent)
         {
-            using (GameEngine.Instance.Graphics.BeginGpuScope(UIStatistics.REPLAY_SCOPE))
+            using (GameEngine.Instance?.Graphics.BeginGpuScope(UIStatistics.REPLAY_SCOPE))
             {
                 if (layer.Replay(dt))
                     return;
@@ -1574,7 +1596,7 @@ public partial class UICompositor : GameComponent, IDisposable
         Renderer2D? output = Renderer2D.Current;
         bool layered = layer.Begin(Retained);
 
-        using (GameEngine.Instance.Graphics.BeginGpuScope(UIStatistics.QUADS_SCOPE))
+        using (GameEngine.Instance?.Graphics.BeginGpuScope(UIStatistics.QUADS_SCOPE))
         {
             if (renderer.Glass.IsEmpty || (!layered && output is { HoldsPicture: false }))
             {
@@ -1588,7 +1610,7 @@ public partial class UICompositor : GameComponent, IDisposable
 
         if (layered)
         {
-            using var laid = GameEngine.Instance.Graphics.BeginGpuScope(UIStatistics.LAYER_SCOPE);
+            using var laid = GameEngine.Instance?.Graphics.BeginGpuScope(UIStatistics.LAYER_SCOPE);
             layer.End(dt);
         }
 
@@ -1596,7 +1618,79 @@ public partial class UICompositor : GameComponent, IDisposable
         // behind the glass, which a scene that moves under it doesn't keep still for, see GlassKeepsPicture
         pictureCurrent = layered && (renderer.Glass.IsEmpty || GlassKeepsPicture);
         pictureGlassGeneration = generation;
+        pictureGlassPointer = liveGlassPointer;
         (pictureView, pictureProjection) = (viewportCamera.View, viewportCamera.Projection);
+    }
+
+    private void NoteGlassPointerChange(ReadOnlySpan<UIGlassPane> panes)
+    {
+        Vector2 pointerPx = InputOf?.Mouse?.WindowPosition ?? new Vector2(-10000.0f, -10000.0f);
+        Vector2 size = GameEngine.Instance?.WindowManager?.ViewportSize is { X: >= 1.0f, Y: >= 1.0f } viewport
+            ? viewport
+            : viewportCamera.ViewSize;
+        if (!GlassPointerChanged(panes, viewportCamera, size, simGlassPointer, pointerPx))
+            return;
+
+        simGlassPointer = pointerPx;
+        GameEngine.Instance?.WindowManager?.RequestFrames();
+    }
+
+    /// <summary>
+    /// Returns true when pointer movement affects <c>glass.slang</c>'s <c>uPointer</c> rim glint on any visible
+    /// beveled glass pane (either the current or previous pointer lies within <c>max(bevelPx * 10, 110)</c> px).
+    /// Returns false for stationary pointers, flat (zero-bend) frosted glass, and motion far from all beveled panes.
+    /// </summary>
+    internal static bool GlassPointerChanged(
+        ReadOnlySpan<UIGlassPane> panes,
+        Camera camera,
+        Vector2 size,
+        Vector2 previousPx,
+        Vector2 currentPx)
+    {
+        if (panes.IsEmpty || size.X < 1.0f || size.Y < 1.0f)
+            return false;
+
+        if (float.IsFinite(previousPx.X) && float.IsFinite(previousPx.Y)
+            && Vector2.DistanceSquared(previousPx, currentPx) < 0.25f)
+            return false;
+
+        float pixelsPerUnit = UIGlassPass.PixelsPerUnit(camera, size);
+        for (int i = 0; i < panes.Length; i++)
+        {
+            ref readonly UIGlassPane pane = ref panes[i];
+            if (pane.Opacity <= 0.0f || pane.Bend <= 0.0f || pane.Lens <= 0.0f)
+                continue;
+
+            var (rect, clip) = UIGlassPass.Pixels(pane, camera, size);
+            float vx0 = MathF.Max(MathF.Max(rect.X, clip.X), 0.0f);
+            float vy0 = MathF.Max(MathF.Max(rect.Y, clip.Y), 0.0f);
+            float vx1 = MathF.Min(MathF.Min(rect.Z, clip.Z), size.X);
+            float vy1 = MathF.Min(MathF.Min(rect.W, clip.W), size.Y);
+            if (vx1 <= vx0 || vy1 <= vy0)
+                continue;
+
+            float minBox = MathF.Min(rect.Z - rect.X, rect.W - rect.Y);
+            float bevelPx = UIGlassOptics.Compute(pane.Bend * pixelsPerUnit, pane.Lens, minBox).BevelWidth;
+            if (bevelPx <= 0.0f)
+                continue;
+
+            float reach = MathF.Max(bevelPx * 10.0f, 110.0f);
+            if (PointerNearRect(currentPx, vx0, vy0, vx1, vy1, reach)
+                || PointerNearRect(previousPx, vx0, vy0, vx1, vy1, reach))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool PointerNearRect(Vector2 p, float x0, float y0, float x1, float y1, float reach)
+    {
+        if (!float.IsFinite(p.X) || !float.IsFinite(p.Y))
+            return false;
+
+        float dx = p.X < x0 ? x0 - p.X : p.X > x1 ? p.X - x1 : 0.0f;
+        float dy = p.Y < y0 ? y0 - p.Y : p.Y > y1 ? p.Y - y1 : 0.0f;
+        return dx * dx + dy * dy <= reach * reach;
     }
 
     /// <summary>

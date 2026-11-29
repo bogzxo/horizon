@@ -60,8 +60,8 @@ public partial class TreeView
         return ActionRect(item, row with { Max = new Vector2(RightOf(skin), row.Max.Y) }, BadgeWidth(item, skin, ScaleOf(skin)), index);
     }
 
-    // Where the rows end on the right, short of the scroll bar when there is one
-    private float RightOf(UISkin skin) => Travel(skin) > 0.0f ? Bounds.Max.X - BAR_WIDTH * 2.0f : Bounds.Max.X;
+    // Rows extend to the full right edge; the scrollbar overlays without reserving layout width
+    private float RightOf(UISkin skin) => Bounds.Max.X;
 
     // Fixed width of the trailing git status column ("M") so badges, folder git dots, and Finder tag rings align across rows.
     private static float GitColumnWidth(UISkin skin, float scale) => skin.Font.Measure("M", scale, markup: false).X;

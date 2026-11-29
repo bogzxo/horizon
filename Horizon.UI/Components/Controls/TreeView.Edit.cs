@@ -146,7 +146,7 @@ public partial class TreeView
         }
 
         float left = TextLeft(skin, index) - EDIT_PAD - 1.0f;
-        float right = (Travel(skin) > 0.0f ? RowsArea(skin).Max.X - BAR_WIDTH * 2.0f : RowsArea(skin).Max.X) - LEFT_PAD;
+        float right = RowsArea(skin).Max.X - LEFT_PAD;
         editBox.Size = new Vector2(MathF.Max(40.0f, right - left), row.Height - 2.0f);
         editBox.TextScale = ScaleOf(skin);
         editBox.ArrangeTree(new UIRect(new Vector2(left, row.Min.Y + 1.0f), new Vector2(MathF.Max(left + 40.0f, right), row.Max.Y - 1.0f)));

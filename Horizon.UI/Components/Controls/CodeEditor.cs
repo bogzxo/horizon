@@ -192,9 +192,19 @@ public partial class CodeEditor : UIComponent
     private CodeLineStart[] lineStarts = [CodeLineStart.First];
     private ICodeHighlighter highlighter = HidlHighlighter.Instance;
     private readonly List<HidlSwatch> swatches = [];
-    private int coloured = -1, changeSeen = -1;
+    private int coloured = -1, changeSeen = -1, colouringVersion;
     private float sinceChange;
     private bool recolourNow = true;
+
+    // Marker list for tail lines left plain by Recolour() until background StartColouring()/TakeColouring() completes.
+    private sealed class PendingLineSpans : List<SyntaxSpan>
+    {
+        public PendingLineSpans(int length) : base(length > 0 ? 1 : 0)
+        {
+            if (length > 0)
+                Add(new SyntaxSpan(0, length, SyntaxKind.Name));
+        }
+    }
 
     // The colouring going on off the editor's thread, and the lines coloured on their own while it does, by their text
     private sealed record Colouring(
@@ -1042,8 +1052,19 @@ public partial class CodeEditor : UIComponent
         return most <= 0.0f ? null : over.Active ? false : delta > 0.0f ? scrollY <= 0.5f : scrollY >= most - 0.5f;
     }
 
-    // A finger on the bar or the minimap drags that, anywhere else it scrolls the code
-    protected internal override bool KeepsTouchDrag(Vector2 point) => (paintedSkin is { } skin && point.X >= TextArea(skin, paintedScale).Max.X) || base.KeepsTouchDrag(point);
+    // A finger on the minimap or an overflowing overlay bar drags that, anywhere else it scrolls the code
+    protected internal override bool KeepsTouchDrag(Vector2 point)
+    {
+        if (paintedSkin is { } skin)
+        {
+            UIRect area = TextArea(skin, paintedScale);
+            if (MinimapShown && point.X >= area.Max.X)
+                return true;
+            if (HasScrollBar(skin, paintedScale, area) && point.X >= Bounds.Shrink(Padding).Max.X - BAR_WIDTH)
+                return true;
+        }
+        return base.KeepsTouchDrag(point);
+    }
 
     /// <summary>
     /// Called as Tab is pressed with one caret and nothing selected, before it indents. True when it took the key (an
@@ -1513,7 +1534,7 @@ public partial class CodeEditor : UIComponent
             // seconds before it showed a thing. A line too long to read on the spot stops the top there, what of it is
             // in sight is read a paint at a time meanwhile (LongColours)
             int now = firstLong >= 0 ? firstLong : COLOUR_AT_ONCE;
-            spans = PlainSpans(longLines: true);
+            spans = PlainSpans(longLines: true, pending: true);
             seededColouring = null;
             seededHighlighter = null;
             if (now > 0)
@@ -1570,6 +1591,7 @@ public partial class CodeEditor : UIComponent
         TookArt();
 
         colouredLines = SnapshotLines();
+        InvalidateMinimapColours();
         FindFoldable();
     }
 
@@ -1732,6 +1754,7 @@ public partial class CodeEditor : UIComponent
         coloured = done.Version;
         fresh.Clear();
         freshText = null;
+        InvalidateMinimapColours();
 
         if (done.ReusedFoldable && ReferenceEquals(done.NativeRanges, nativeFoldingRanges) && done.CompleteNative == completeNativeFolding)
         {
@@ -1908,15 +1931,15 @@ public partial class CodeEditor : UIComponent
         return -1;
     }
 
-    // Every line all one span, for text that isn't coloured as code, or a long line nothing of which is read yet
-    private List<SyntaxSpan>[] PlainSpans(bool longLines = false)
+    // Every line all one span, for text that isn't coloured as code, or a long/tail line not yet coloured on the pool
+    private List<SyntaxSpan>[] PlainSpans(bool longLines = false, bool pending = false)
     {
         var plain = new List<SyntaxSpan>[document.LineCount];
         for (int i = 0; i < plain.Length; i++)
         {
             int length = document.LineAt(i).Length;
             plain[i] = longLines && length > TextMateHighlighter.LONG_LINE ? new LongLineSpans(length)
-                : length > 0 ? [new SyntaxSpan(0, length, SyntaxKind.Name)] : [];
+                : length > 0 ? (pending ? new PendingLineSpans(length) : [new SyntaxSpan(0, length, SyntaxKind.Name)]) : [];
         }
 
         return plain;
@@ -1925,7 +1948,7 @@ public partial class CodeEditor : UIComponent
     private UIRect TextArea(UISkin skin, float scale)
     {
         UIRect content = Bounds.Shrink(Padding);
-        return new UIRect(new Vector2(content.Min.X + GutterWidth(skin, scale), content.Min.Y), new Vector2(content.Max.X - BAR_WIDTH - MinimapWidth, content.Max.Y));
+        return new UIRect(new Vector2(content.Min.X + GutterWidth(skin, scale), content.Min.Y), new Vector2(content.Max.X - MinimapWidth, content.Max.Y));
     }
 
     /// <summary>Where in the text a point is, by where it was last drawn.</summary>
@@ -2189,6 +2212,21 @@ public partial class CodeEditor : UIComponent
 
         UpdateTooltip();
         UpdateMiddleScroll(dt);
+
+        bool motionAllowed = ScrollBarMotionAllowed;
+        barState.SyncOffset(scrollY, motionAllowed);
+        bool keepLit = draggingBar;
+        bool hasBar = false;
+        if (paintedSkin is { } barSkin)
+        {
+            UIRect barArea = TextArea(barSkin, paintedScale);
+            hasBar = HasScrollBar(barSkin, paintedScale, barArea);
+            if (hasBar && !keepLit)
+                keepLit = IsPointerOverBar(barSkin, paintedScale, barArea);
+        }
+        bool activeScroll = hasBar && (scrollGoal is not null || over.Active || middleScroll.Active || draggingMinimap);
+        if (barState.Step(dt, keepLit, activeScroll, motionAllowed))
+            GameEngine.Instance?.WindowManager?.RequestSmooth();
     }
 
     /// <summary>Parses the code now, on the editor's thread, and underlines what the parser didn't like.</summary>
@@ -2275,9 +2313,11 @@ public partial class CodeEditor : UIComponent
         float top = RowOf(caret.Line, caret.Column) * lineHeight;
         float lensTop = top - LensRoomAbove(caret.Line, caret.Column, lineHeight);
         // Pinned scopes cover the top of the text area. Leave one extra row for their
-        // rounded-to-row bottom edge, including when a compact find bar shrinks the view.
+        // rounded-to-row bottom edge (plus a tiny float32 rounding clearance so top - scrollY
+        // never lands ULPs inside the covered zone), including when a compact find bar shrinks the view.
         int pinned = StickyLines(caret.Line).Count;
-        float covered = pinned == 0 ? 0 : MathF.Min(MathF.Max(0, area.Height - lineHeight), (pinned + 1) * lineHeight);
+        float stickyClearance = pinned == 0 ? 0.0f : MathF.Min(lineHeight * 0.25f, MathF.Max(0.01f, MathF.Abs(top) * 5e-7f));
+        float covered = pinned == 0 ? 0 : MathF.Min(MathF.Max(0, area.Height - lineHeight), (pinned + 1) * lineHeight + stickyClearance);
 
         // The caret has the say, wherever the wheel was taking it. A line or a few it went off the edge are eased into
         // sight the way the wheel's are, a page or more away is gone to at once. A line at a time it jumped, and the
@@ -2333,6 +2373,7 @@ public partial class CodeEditor : UIComponent
         {
             scrollGoal = null;
             scrollY = MathF.Max(0.0f, value);
+            barState.SyncOffset(scrollY, ScrollBarMotionAllowed);
         }
     }
 
@@ -3219,7 +3260,9 @@ public partial class CodeEditor : UIComponent
         return 0.0f;
     }
 
-    private UIRect CompletionBounds()
+    private const float COMPLETION_MARGIN = 6.0f;
+
+    internal UIRect CompletionBounds()
     {
         if (paintedSkin is not { } skin || (completions.Count == 0 && !WaitingShown))
             return default;
@@ -3247,12 +3290,26 @@ public partial class CodeEditor : UIComponent
         float width = widest + TEXT_PAD * 4.0f + COMPLETION_PAD * 2.0f + CompletionIconRoom(lineHeight);
         float height = Math.Clamp(completions.Count, 1, COMPLETION_ROWS) * rowHeight + COMPLETION_PAD * 2.0f;
 
-        // Under the line unless that runs off the bottom of the module
+        // Under the line unless that runs off the bottom of the module, and clamped horizontally to the module frame
+        float left = x - TEXT_PAD;
         float top = below;
-        if (Module is { } module && top - height < module.Frame.Min.Y)
-            top = TopOf(area, caret.Line, caret.Column, lineHeight) + height;
+        if (Module is { } module && !module.Frame.IsEmpty)
+        {
+            UIRect frame = module.Frame;
+            if (top - height < frame.Min.Y + COMPLETION_MARGIN)
+                top = TopOf(area, caret.Line, caret.Column, lineHeight) + height;
+            if (top > frame.Max.Y - COMPLETION_MARGIN)
+                top = frame.Max.Y - COMPLETION_MARGIN;
 
-        return new UIRect(new Vector2(x - TEXT_PAD, top - height), new Vector2(x - TEXT_PAD + width, top));
+            float maxWidth = frame.Width - COMPLETION_MARGIN * 2.0f;
+            if (maxWidth > 0.0f && width > maxWidth)
+                width = maxWidth;
+            float minLeft = frame.Min.X + COMPLETION_MARGIN;
+            float maxLeft = MathF.Max(minLeft, frame.Max.X - width - COMPLETION_MARGIN);
+            left = Math.Clamp(left, minLeft, maxLeft);
+        }
+
+        return new UIRect(new Vector2(left, top - height), new Vector2(left + width, top));
     }
 
     protected internal override bool PopupContains(Vector2 point) => CompletionBounds().Contains(point);
@@ -3372,7 +3429,9 @@ public partial class CodeEditor : UIComponent
             docsLines.RemoveRange(DOCS_LINES, docsLines.Count - DOCS_LINES);
 
         float height = docsLines.Count * lineHeight + COMPLETION_PAD * 2.0f + TEXT_PAD;
-        float left = Module is { } module && bounds.Max.X + width + 6.0f > module.Frame.Max.X ? bounds.Min.X - width - 6.0f : bounds.Max.X + 6.0f;
+        float left = Module is { } module && bounds.Max.X + width + COMPLETION_MARGIN > module.Frame.Max.X
+            ? MathF.Max(module.Frame.Min.X + COMPLETION_MARGIN, bounds.Min.X - width - COMPLETION_MARGIN)
+            : bounds.Max.X + COMPLETION_MARGIN;
         var box = new UIRect(new Vector2(left, bounds.Max.Y - height), new Vector2(left + width, bounds.Max.Y));
 
         list.BeginPart(DOCS_PART);
@@ -3448,8 +3507,9 @@ public partial class CodeEditor : UIComponent
     private (UIRect Track, float Length, float Most, float Top) BarGeometry(UISkin skin, float scale)
     {
         float lineHeight = LineHeightOf(skin, scale);
+        UIRect content = Bounds.Shrink(Padding);
         UIRect area = TextArea(skin, scale);
-        UIRect track = new(new Vector2(area.Max.X + MinimapWidth, area.Min.Y), new Vector2(area.Max.X + MinimapWidth + BAR_WIDTH, area.Max.Y));
+        UIRect track = new(new Vector2(content.Max.X - BAR_WIDTH, area.Min.Y), new Vector2(content.Max.X, area.Max.Y));
         float total = Math.Max(1, rows.Count) * lineHeight;
         float length = MathF.Max(UIScrollBar.MIN_THUMB, track.Height * area.Height / MathF.Max(1.0f, total));
         float most = MathF.Max(1.0f, total - area.Height * 0.5f);
@@ -3500,19 +3560,27 @@ public partial class CodeEditor : UIComponent
         wordDrag = null;
         lineDrag = null;
 
+        // Overlay scrollbar at the right edge takes priority over minimap/text only when the document overflows
+        if (paintedSkin is { } skin)
+        {
+            UIRect content = Bounds.Shrink(Padding);
+            UIRect area = TextArea(skin, paintedScale);
+            if (HasScrollBar(skin, paintedScale, area)
+                && point.X >= content.Max.X - BAR_WIDTH && point.X <= Bounds.Max.X
+                && point.Y >= area.Min.Y && point.Y <= area.Max.Y)
+            {
+                // Taken by the thumb it stays where it was taken, anywhere else on the track the thumb's middle goes there
+                var (_, length, _, top) = BarGeometry(skin, paintedScale);
+                barGrab = point.Y <= top && point.Y >= top - length ? top - point.Y : length * 0.5f;
+                draggingBar = true;
+                OnPointerDrag(point);
+                return;
+            }
+        }
+
         // The minimap, its slider taken hold of or the code gone to where it was pressed
         if (PressMinimap(point))
             return;
-
-        if (paintedSkin is { } skin && point.X >= TextArea(skin, paintedScale).Max.X + MinimapWidth)
-        {
-            // Taken by the thumb it stays where it was taken, anywhere else on the track the thumb's middle goes there
-            var (_, length, _, top) = BarGeometry(skin, paintedScale);
-            barGrab = point.Y <= top && point.Y >= top - length ? top - point.Y : length * 0.5f;
-            draggingBar = true;
-            OnPointerDrag(point);
-            return;
-        }
 
         // The lines held at the top go to where they are
         if (PressSticky(point))
@@ -3624,6 +3692,7 @@ public partial class CodeEditor : UIComponent
                 float share = Math.Clamp((track.Max.Y - top) / MathF.Max(1.0f, track.Height - length), 0.0f, 1.0f);
                 scrollGoal = null;
                 scrollY = share * most;
+                barState.SyncOffset(scrollY, ScrollBarMotionAllowed);
             }
 
             return;
@@ -3721,6 +3790,7 @@ public partial class CodeEditor : UIComponent
             float extent = TextArea(skin, paintedScale).Height;
             float move = -delta * UIWheel.NotchUnits;
             over.Scroll(ref scrollY, move, most, extent, MotionSpeed);
+            barState.NoteScroll(scrollY, ScrollBarMotionAllowed);
             if (UIWheel.Tracing)
                 UIWheel.Trace(FormattableString.Invariant($"editor move={move:F2} y={scrollY:F2} most={most:F1} stretch={over.Stretch:F2} velocity={over.Velocity:F1}"));
             return true;
@@ -3731,6 +3801,7 @@ public partial class CodeEditor : UIComponent
         scrollGoal = wanted;
         ClampScroll(skin, paintedScale);
         over.Push(wanted - (scrollGoal ?? scrollY), MotionSpeed);
+        barState.NoteScroll(scrollY, ScrollBarMotionAllowed);
         return true;
     }
 
@@ -4252,13 +4323,23 @@ public partial class CodeEditor : UIComponent
 
         // The bar, as long against its track as what is in sight is against all of it, and the line along the top that
         // says it has the keyboard, a hairline of the accent and not a stripe of it. The thumb is the text seen through,
-        // the way ScrollPanel's is, it was a bar of gold down the side of every file
+        // the way ScrollPanel's is, it was a bar of gold down the side of every file. While layout moves, anchor the
+        // right-side minimap and vertical scrollbar to Bounds.Max.X so resizing Bounds.Min.X does not yank them laterally.
+        bool rightAnchored = list.LayoutMoves;
+        if (rightAnchored)
+            list.PushLaidFrame(new Vector2(Bounds.Max.X, Bounds.Min.Y));
         PaintMinimap(list, skin, scale, colors, lineHeight);
+        if (rightAnchored)
+            list.PopLaidFrame();
 
         list.BeginPart(PART_BAR);
         if (FocusLine && focused)
             list.Rect(new UIRect(new Vector2(Bounds.Min.X, Bounds.Max.Y - 1.0f), Bounds.Max), skin.AccentColor with { W = 0.55f });
+        if (rightAnchored)
+            list.PushLaidFrame(new Vector2(Bounds.Max.X, Bounds.Min.Y));
         PaintBar(list, skin, lineHeight, area);
+        if (rightAnchored)
+            list.PopLaidFrame();
         PaintMiddleScroll(list);
 
         // The art under the pointer, big, over everything

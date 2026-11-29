@@ -52,6 +52,21 @@ public class Dropdown : UIComponent
 
     // Rubber-band give at the ends of a scrollable dropdown list.
     private UIOverscroll over;
+    private UIScrollBarState barState;
+
+    private bool ScrollBarMotionAllowed => UIDrawList.Motion && MotionSpeed > 0.0f;
+
+    private bool IsPointerOverIndicator()
+    {
+        if (!IsOpen || options.Length <= VisibleRows || Module is not { } owner)
+            return false;
+
+        Vector2 pointer = owner.ToLocal(owner.Compositor.Pointer.Position);
+        UIRect bounds = ListBounds;
+        UIRect track = bounds.Shrink(new UIEdges(LIST_BORDER));
+        return pointer.X >= track.Max.X - 10.0f && pointer.X <= bounds.Max.X
+            && pointer.Y >= track.Min.Y && pointer.Y <= track.Max.Y;
+    }
 
     /// <summary>What there is to choose from, in the order it is listed.</summary>
     public string[] Options
@@ -236,6 +251,7 @@ public class Dropdown : UIComponent
         over.Stop();
         firstRow = Math.Clamp(index - VisibleRows / 2, 0, options.Length - VisibleRows);
         shownRow = firstRow;
+        barState.Reset(shownRow);
         OpenPopup();
     }
 
@@ -253,7 +269,7 @@ public class Dropdown : UIComponent
     {
         get
         {
-            if (IsOpen || listOpenedAt >= 0.0f || listClosing || shownRow != firstRow || over.Active)
+            if (IsOpen || listOpenedAt >= 0.0f || listClosing || shownRow != firstRow || over.Active || barState.IsFading)
                 return -1;
 
             var hash = new HashCode();
@@ -361,14 +377,17 @@ public class Dropdown : UIComponent
         list.PopClip();
         list.EndParts();
 
-        // More options than fit. A mark on the side says where in the list this is.
+        // More options than fit. An auto-hiding overlay indicator along the right fades in when scrolled or hovered.
         if (options.Length > VisibleRows)
         {
             UIRect track = bounds.Shrink(new UIEdges(LIST_BORDER));
             float length = track.Height * VisibleRows / options.Length;
             float top = track.Max.Y - (track.Height - length) * shownRow / (options.Length - VisibleRows);
+            bool overIndicator = pointer.X >= track.Max.X - 10.0f && pointer.X <= bounds.Max.X
+                && pointer.Y >= track.Min.Y && pointer.Y <= track.Max.Y;
+            float visibility = barState.Shown(overIndicator);
 
-            list.RoundRect(new UIRect(new Vector2(track.Max.X - 6.0f, top - length + 2.0f), new Vector2(track.Max.X - 2.0f, top - 2.0f)), 2.0f, skin.TextColor with { W = 0.25f });
+            list.RoundRect(new UIRect(new Vector2(track.Max.X - 6.0f, top - length + 2.0f), new Vector2(track.Max.X - 2.0f, top - 2.0f)), 2.0f, skin.TextColor with { W = 0.25f * visibility });
         }
 
         if (entering)
@@ -431,6 +450,7 @@ public class Dropdown : UIComponent
             firstRow = shownRow = at / rowHeight;
             if (UIWheel.Gliding && at == before && !over.Active)
                 return false;
+            barState.NoteScroll(shownRow, ScrollBarMotionAllowed);
             return true;
         }
 
@@ -449,6 +469,7 @@ public class Dropdown : UIComponent
             if (Bounds.Height > 0.0f)
                 over.Push((wanted - firstRow) * Bounds.Height, MotionSpeed);
         }
+        barState.NoteScroll(shownRow, ScrollBarMotionAllowed);
         return true;
     }
 
@@ -460,13 +481,26 @@ public class Dropdown : UIComponent
         base.Update(dt);
         float scrollDt = ScrollMotionDelta(dt);
         over.Step(scrollDt, MotionSpeed);
-        if (shownRow == firstRow)
-            return;
 
-        shownRow += (firstRow - shownRow) * (1.0f - MathF.Exp(-UIScrollEase.RATE * scrollDt));
-        if (MathF.Abs(firstRow - shownRow) < 0.01f)
-            shownRow = firstRow;
-        else
+        bool moving = false;
+        if (shownRow != firstRow)
+        {
+            shownRow += (firstRow - shownRow) * (1.0f - MathF.Exp(-UIScrollEase.RATE * scrollDt));
+            if (MathF.Abs(firstRow - shownRow) < 0.01f)
+                shownRow = firstRow;
+            else
+                moving = true;
+        }
+
+        bool motionAllowed = ScrollBarMotionAllowed;
+        barState.SyncOffset(shownRow, motionAllowed);
+        bool hasBar = IsOpen && options.Length > VisibleRows;
+        bool keepLit = hasBar && IsPointerOverIndicator();
+        bool activeScroll = hasBar && (shownRow != firstRow || over.Active);
+        if (barState.Step(dt, keepLit, activeScroll, motionAllowed))
+            moving = true;
+
+        if (moving)
             Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
     }
 

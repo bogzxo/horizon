@@ -327,6 +327,31 @@ public partial class CodeEditor
         return true;
     }
 
+    /// <summary>
+    /// Computes the code lens ink against the editor surface, starting from the theme's contrast-checked dim text
+    /// colour and lifting towards full text or high-contrast ink whenever needed so every look stays >= 4.5:1.
+    /// </summary>
+    internal static Vector4 LensAboveColor(UISkin skin, Vector4? editorColor, out Vector4 editorBg)
+    {
+        Vector4 panelBg = Vector4.Lerp(new Vector4(0.0f, 0.0f, 0.0f, 1.0f), skin.PanelColor with { W = 1.0f }, skin.PanelColor.W);
+        Vector4 fill = editorColor ?? (skin.FieldColor.W > 0.0f ? skin.FieldColor : new Vector4(0.0f, 0.0f, 0.0f, 0.35f));
+        editorBg = Vector4.Lerp(panelBg, fill with { W = 1.0f }, fill.W);
+
+        Vector4 dim = skin.DimTextColor;
+        if (UIPalette.Contrast(dim, editorBg) >= UIPalette.READS)
+            return dim;
+
+        Vector4 fullText = skin.TextColor with { W = 1.0f };
+        Vector4 away = UIPalette.Contrast(fullText, editorBg) >= UIPalette.READS
+            ? fullText
+            : UIPalette.Luminance(editorBg) > 0.18f
+                ? new Vector4(0.0f, 0.0f, 0.0f, 1.0f)
+                : new Vector4(1.0f, 1.0f, 1.0f, 1.0f);
+        for (float share = 0.05f; share <= 1.001f && UIPalette.Contrast(dim, editorBg) < UIPalette.READS; share += 0.05f)
+            dim = Vector4.Lerp(skin.DimTextColor, away, MathF.Min(share, 1.0f));
+        return dim;
+    }
+
     /// <summary>Helper method to paint the lens rows in sight, each lens small and dim from where its line's text starts.</summary>
     private void PaintLensesAbove(UIDrawList list, UISkin skin, float scale, UIRect area, float left, float lineHeight, int first, int last, UISyntaxColors colors)
     {
@@ -338,10 +363,15 @@ public partial class CodeEditor
         float small = scale * LENS_ABOVE_TEXT;
         float height = font.LineHeight * small;
 
-        // Grey like the line numbers, the way Visual Studio's are, and a little nearer the code's own colour under the pointer
-        Vector4 dim = colors.LineNumber;
-        Vector4 lit = Vector4.Lerp(colors.LineNumber, colors.Name, 0.45f);
-        Vector4 bar = colors.LineNumber with { W = colors.LineNumber.W * 0.5f };
+        // Quiet like the theme's dim text (lifted to >= 4.5:1 on the editor surface), and brighter under the pointer
+        Vector4 dim = LensAboveColor(skin, Color, out Vector4 editorBg);
+        Vector4 hoverTarget = UIPalette.Contrast(colors.Name with { W = 1.0f }, editorBg) >= UIPalette.READS
+            ? colors.Name with { W = 1.0f }
+            : skin.TextColor with { W = 1.0f };
+        Vector4 lit = Vector4.Lerp(dim, hoverTarget, 0.45f);
+        if (UIPalette.Contrast(lit, editorBg) < UIPalette.READS)
+            lit = dim;
+        Vector4 bar = dim with { W = dim.W * 0.5f };
         Vector2 pointer = IsHovered && Module is { } module ? module.ToLocal(module.Compositor.Pointer.Position) : new Vector2(float.MinValue);
         float gap = font.Measure(LENS_GAP, small, markup: false).X;
 

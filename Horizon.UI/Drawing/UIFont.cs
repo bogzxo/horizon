@@ -76,6 +76,11 @@ public sealed class UIFont
     /// <summary>Whether any glyphs loaded for this font.</summary>
     public bool IsLoaded => Field.Glyphs.Count > 0;
 
+    /// <summary>Whether the font has a glyph of its own for <paramref name="character"/> rather than substituting the fallback glyph.</summary>
+    public bool HasGlyph(char character) => character < QUICK
+        ? quickKnown[character] && (quickDrawable[character] || char.IsWhiteSpace(character))
+        : glyphs.TryGetValue(character, out var glyph) && ((glyph.Size.X > 0 && glyph.Size.Y > 0) || char.IsWhiteSpace(character));
+
     /// <summary>How far down from the top of a line the letters sit, at scale 1, in pixels.</summary>
     public float Baseline { get; }
 

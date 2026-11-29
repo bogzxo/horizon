@@ -68,7 +68,7 @@ public sealed class TerminalSettings
     public string Font = "hack";
 
     /// <summary>Whether the WSL distributions are asked for as profiles (wsl -l takes a moment on a machine without it).</summary>
-    public bool Wsl = true;
+    public bool Wsl = OperatingSystem.IsWindows();
 
     /// <summary>Whether a pane closes by itself when its shell ends well, one that ended with an error always stays.</summary>
     public bool CloseOnExit = true;
@@ -126,6 +126,10 @@ public sealed class TerminalSettings
     /// <summary>The themes the theme setting can be, the skin's own, or the ones the engine comes with when there's no such skin.</summary>
     public static string[] Themes => UISkins.Find(Skin) is { Themes.Count: > 0 } skin ? [.. skin.Themes] : Described[0].Choices ?? [];
 
+    /// <summary>Help text for <c>text_scale</c>, formatted with the platform's primary shortcut modifier.</summary>
+    internal static string ZoomHelp(bool mac) =>
+        $"How big the terminals' text is, {UIShortcutText.Shown("Ctrl+Shift+=", mac)} and {UIShortcutText.Shown("Ctrl+Shift+-", mac)} change it.";
+
     /// <summary>Every setting, for an editor's completion, hover and form, and api.hor.</summary>
     public static readonly TerminalSettingInfo[] Described =
     [
@@ -134,7 +138,7 @@ public sealed class TerminalSettings
         new("profile", "text", "\"\"", OperatingSystem.IsWindows()
             ? "The id of the shell a new tab opens with (pwsh, powershell, cmd, git_bash, wsl:Ubuntu), empty for the first one found."
             : "The id of the shell a new tab opens with (zsh, bash, fish), empty for the first one found."),
-        new("text_scale", "number", "0.16", "How big the terminals' text is, Ctrl+Shift+= and - change it.", Least: 0.06f, Most: 0.6f),
+        new("text_scale", "number", "0.16", ZoomHelp(Horizon.Input.Keyboard.PrimaryIsCommand), Least: 0.06f, Most: 0.6f),
         new("scale", "number", "1", "Dusk's interface size, how big the whole window is drawn, its title bar, tabs and bars, on top of the scale the system has for the screen. 1 for 100%. The terminals' text has its own size on top of it.", Least: 0.5f, Most: 3.0f),
         new("scrollback", "whole", "5000", "How many rows every terminal keeps of what went off the top.", Least: 0, Most: 100000),
         new("terminal_minimap", "flag", "true", "Whether every terminal has its rows drawn small down its right, the code editor's minimap for what went off the top. The rows in sight are under a slider that's dragged to scroll, a click anywhere else goes there, and the prompts are marked by how their commands ended."),
@@ -169,7 +173,7 @@ public sealed class TerminalSettings
         new("bell", "choice", "\"flash\"", "What the bell does.", ["flash", "sound", "none"]),
         new("quake_key", "text", "\"\"", OperatingSystem.IsWindows()
             ? "A key anywhere in Windows that drops Dusk's window from the top of the screen and takes it back up (Ctrl+`, F12), empty for none."
-            : "A global shortcut that drops Dusk's window from the top of the screen and takes it back up (Ctrl+`, F12), empty for none."),
+            : $"A global shortcut that drops Dusk's window from the top of the screen and takes it back up ({UIShortcutText.Shown("Ctrl+`")}, F12), empty for none."),
         new("disabled_plugins", "list", "[]", "The plugins of the user's that are switched off, by the name of their folder. The ones the terminal comes with are always on.")
     ];
 
@@ -326,11 +330,18 @@ public sealed class TerminalSettings
     public string OwnText() => new HIDLDocument().Let("terminal", Own()).Write();
 
     // Helper method for the terminal's section, every setting with what it does, then the ones it doesn't know
-    private HIDLObject Own()
+    private HIDLObject Own() => Own(OperatingSystem.IsWindows());
+
+    // Serializes the terminal's section, omitting Windows-only keys (such as wsl) on non-Windows platforms
+    internal HIDLObject Own(bool windows)
     {
         var settings = new HIDLObject();
         foreach (TerminalSettingInfo setting in Described)
+        {
+            if (setting.WindowsOnly && !windows)
+                continue;
             settings.Add(setting.Key, Get(setting.Key)!, setting.Help);
+        }
         foreach (var (key, value) in Extra.OrderBy(pair => pair.Key, StringComparer.Ordinal))
             settings.Add(key, value);
         return settings;

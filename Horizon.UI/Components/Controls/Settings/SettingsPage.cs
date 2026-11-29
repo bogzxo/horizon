@@ -676,8 +676,9 @@ public partial class SettingsPage : UIComponent
         CurrentGroup = current;
     }
 
-    // How much narrower the rows are than the scroll they're in, its bar, the gap before it and a little more
-    private float RowsInset => scroll.BarWidth + scroll.BarGap + 6.0f;
+    // Symmetric horizontal inset (6pt per side) so rows and headers center cleanly without reserving scrollbar width
+    private const float ROWS_INSET = 12.0f;
+    private float RowsInset => ROWS_INSET;
 
     // How wide a row is in rows a width wide, all of it up to MAX_ROW
     private float RowWidth(float width) => MathF.Min(MathF.Max(240.0f, width), MAX_ROW * zoom);
@@ -730,7 +731,7 @@ public partial class SettingsPage : UIComponent
         // The search ends where the rows do, so the box, the rows and the controls down their right share one edge. It ran
         // on to the window's edge past rows held to MAX_ROW and the two edges were a hand apart
         float rowWidth = RowWidth(scrollArea.Width - RowsInset);
-        float left = MathF.Floor(MathF.Max(0.0f, (scrollArea.Width - RowsInset - rowWidth) * 0.5f));
+        float left = MathF.Floor(MathF.Max(0.0f, (scrollArea.Width - rowWidth) * 0.5f));
         if (MathF.Abs(left - rowsLeft) > 0.5f)
         {
             rowsLeft = left;
