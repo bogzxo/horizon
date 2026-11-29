@@ -19,6 +19,7 @@ namespace Horizon.Tests.UI;
 /// unmanaged TerminalCell + sparse combining marks + HasStyledBackground, TerminalPalette 256-colour LUT parity,
 /// TerminalView blink stability &amp; static cell-grid reuse, and settled Lights PaintVersion stability.
 /// </summary>
+[Collection("UI focus restoration")]
 public sealed class Pass6EditorAndTerminalTests
 {
     private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));

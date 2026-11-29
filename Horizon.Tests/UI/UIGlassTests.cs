@@ -12,6 +12,7 @@ namespace Horizon.Tests;
 
 // The glass a component sits on (UIGlass), the sums of it that need no GPU. Where a pane lands in pixels, the
 // background that goes see through over it, and a pane between two ticks.
+[Collection("UI focus restoration")]
 public class UIGlassTests
 {
     [Fact]

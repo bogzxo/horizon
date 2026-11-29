@@ -21,6 +21,7 @@ namespace Horizon.Tests.UI;
 /// whole-pixel translation reuse in <see cref="UIDrawList"/>, terminal vertical resize
 /// array recycling, and lossless bounded <see cref="TerminalView"/> backpressure.
 /// </summary>
+[Collection("UI focus restoration")]
 public sealed class Pass11LspNotebookTerminalTests
 {
     private static UISkin CreateSkin() =>

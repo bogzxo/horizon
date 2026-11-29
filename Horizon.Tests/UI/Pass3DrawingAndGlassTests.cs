@@ -20,6 +20,7 @@ namespace Horizon.Tests.UI;
 /// ASCII fast-path parity, <see cref="UITooltip"/> LRU cache, <see cref="UIInBetween"/> stationary bypass,
 /// <see cref="UISkin.TryGetRegion"/> negative caching, and IL zero-closure checks on modified hot methods.
 /// </summary>
+[Collection("UI focus restoration")]
 public class Pass3DrawingAndGlassTests
 {
     private const BindingFlags ALL_MEMBERS =
