@@ -44,6 +44,7 @@ public sealed partial class DesktopWindow
         frameProcedure = FrameProcedure;
         glfwProcedure = SetWindowLongPtr(frameHandle, GWLP_WNDPROC, Marshal.GetFunctionPointerForDelegate(frameProcedure));
         AddFrameStyles();
+        RefreshDisplayColor();
     }
 
     /// <summary>
@@ -197,6 +198,15 @@ public sealed partial class DesktopWindow
                 NoteInput();
                 break;
 
+            case WM_DISPLAYCHANGE:
+                RefreshDisplayColor();
+                break;
+
+            case WM_MOVE:
+            case WM_WINDOWPOSCHANGED:
+                CheckWindowsMonitorColorChange(window);
+                break;
+
             // The UI's maximise button is the frame's as far as Windows knows, which is what has Snap Layouts come up
             // over it. That makes the pointer over it the frame's as well, which GLFW never hears of, so it is told
             // the pointer moved there and the button went down and up there itself, and the UI's button works the same
@@ -217,6 +227,14 @@ public sealed partial class DesktopWindow
 
             case WM_NCLBUTTONUP when wParam == HTMAXBUTTON:
                 ToClient(window, WM_LBUTTONUP, 0, lParam);
+                return 0;
+
+            case WM_NCRBUTTONDOWN or WM_NCRBUTTONDBLCLK when wParam == HTMAXBUTTON:
+                ToClient(window, WM_RBUTTONDOWN, MK_RBUTTON, lParam);
+                return 0;
+
+            case WM_NCRBUTTONUP when wParam == HTMAXBUTTON:
+                ToClient(window, WM_RBUTTONUP, 0, lParam);
                 return 0;
 
             // A key registered for everywhere (DesktopWindow.Quake)
@@ -314,10 +332,11 @@ public sealed partial class DesktopWindow
     private const int GWL_STYLE = -16, GWLP_WNDPROC = -4;
     private const long WS_CAPTION = 0x00C00000, WS_THICKFRAME = 0x00040000, WS_SYSMENU = 0x00080000, WS_MINIMIZEBOX = 0x00020000, WS_MAXIMIZEBOX = 0x00010000;
     private const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20;
-    private const uint WM_DPICHANGED = 0x02E0, WM_GETDPISCALEDSIZE = 0x02E4;
-    private const uint WM_SIZE = 0x0005, WM_GETMINMAXINFO = 0x0024, WM_NCCALCSIZE = 0x0083, WM_NCHITTEST = 0x0084, WM_NCMOUSEMOVE = 0x00A0, WM_NCLBUTTONDOWN = 0x00A1,
-        WM_NCLBUTTONUP = 0x00A2, WM_NCLBUTTONDBLCLK = 0x00A3, WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_LBUTTONUP = 0x0202;
-    private const int MK_LBUTTON = 0x1, HTMAXBUTTON = 9, HTCAPTION = 2,HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
+    private const uint WM_DPICHANGED = 0x02E0, WM_GETDPISCALEDSIZE = 0x02E4, WM_DISPLAYCHANGE = 0x007E;
+    private const uint WM_MOVE = 0x0003, WM_SIZE = 0x0005, WM_GETMINMAXINFO = 0x0024, WM_WINDOWPOSCHANGED = 0x0047, WM_NCCALCSIZE = 0x0083, WM_NCHITTEST = 0x0084, WM_NCMOUSEMOVE = 0x00A0, WM_NCLBUTTONDOWN = 0x00A1,
+        WM_NCLBUTTONUP = 0x00A2, WM_NCLBUTTONDBLCLK = 0x00A3, WM_NCRBUTTONDOWN = 0x00A4, WM_NCRBUTTONUP = 0x00A5, WM_NCRBUTTONDBLCLK = 0x00A6,
+        WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_LBUTTONUP = 0x0202, WM_RBUTTONDOWN = 0x0204, WM_RBUTTONUP = 0x0205;
+    private const int MK_LBUTTON = 0x1, MK_RBUTTON = 0x2, HTMAXBUTTON = 9, HTCAPTION = 2,HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
     private const int VK_LBUTTON = 0x01, VK_RBUTTON = 0x02, SM_SWAPBUTTON = 23;
     private const uint MONITOR_DEFAULTTONEAREST = 2;
 

@@ -70,6 +70,9 @@ public partial class WindowManager
     /// <summary>Has the window fill the screen it is on, or go back to how it was. From any thread.</summary>
     public void ToggleMaximized() => host.Window?.ToggleMaximized();
 
+    /// <summary>Moves and resizes the window into a tiled region of its display's working area. From any thread.</summary>
+    public void TileWindow(Horizon.Platform.WindowTileKind kind) => host.Window?.TileWindow(kind);
+
     /// <summary>
     /// Starts moving the window with the pointer, for as long as the left button is held, the way dragging a title bar
     /// does. A maximised window comes back to its size first, under the pointer where it was grabbed. From any thread.

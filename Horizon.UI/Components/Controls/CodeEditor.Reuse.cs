@@ -26,6 +26,8 @@ public partial class CodeEditor
                 return -1;
             if (LineNote is { } activeNote && activeNote.Line == document.Caret.Line && lineNoteAge < LineNoteDelay + LINE_NOTE_FADE)
                 return -1;
+            if (pulseLine >= 0 && (!pulseScaleSpring.IsSettled || !pulseAlphaSpring.IsSettled))
+                return -1;
 
             var hash = new HashCode();
 
@@ -76,6 +78,8 @@ public partial class CodeEditor
             hash.Add(columnFrom);
             hash.Add(caretDrawn);
             hash.Add(IsFocused && blink < BLINK);
+            if (IsFocused || swatches.Count > 0)
+                hash.Add(Drawing.UIHdr.EffectiveHeadroom);
             hash.Add(CaretStyle);
             hash.Add(CaretBand);
 

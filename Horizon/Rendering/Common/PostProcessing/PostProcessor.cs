@@ -120,7 +120,7 @@ public sealed class PostProcessor : IDisposable
     /// <param name="bindOutput">Binds where the picture is shown, set up for however it is to be put there.</param>
     /// <param name="outputSize">How big that is.</param>
     /// <param name="logicalSize">The picture's dimensions before render scaling, independent of intermediate textures.</param>
-    internal void Run(Vector2 size, float dt, Texture? picture, Action resolve, Action bindOutput, Vector2 outputSize, Vector2 logicalSize)
+    internal void Run(Vector2 size, float dt, Texture? picture, Action resolve, Action bindOutput, Vector2 outputSize, Vector2 logicalSize, bool linearizeOutput = false)
     {
         int holding = -1;
 
@@ -147,43 +147,49 @@ public sealed class PostProcessor : IDisposable
             int into = holding == 0 ? 1 : 0;
 
             context.Source = picture;
-            context.OutputSize = last ? outputSize : size;
-            context.Into = last ? null : Target(into, size);
+            context.OutputSize = last && !linearizeOutput ? outputSize : size;
+            context.Into = last && !linearizeOutput ? null : Target(into, size);
             context.Output = bindOutput;
             context.PassedOn = false;
 
             active[i].Run(context);
 
             // An effect that had nothing to do left the picture where it was, for the next one to read from there
-            if (!last && !context.PassedOn)
+            if ((!last || linearizeOutput) && !context.PassedOn)
             {
                 holding = into;
                 picture = targets[into]!.Texture;
             }
         }
+
+        if (linearizeOutput && picture is not null)
+            Blit(picture, bindOutput, linearize: true);
     }
 
     private PostTarget Target(int index, Vector2 size)
     {
-        if (targets[index] is { } existing && existing.Fits((uint)size.X, (uint)size.Y))
+        TextureDefinition targetDef = PostLayer.LayerDefinition(PostTarget.PreferHdrTargets, GraphicsDevice.IsAvailable && GraphicsDevice.Current.IsHdrSwapchain);
+        if (targets[index] is { } existing && existing.Fits((uint)size.X, (uint)size.Y, targetDef))
             return existing;
 
         targets[index]?.Dispose();
-        return targets[index] = new PostTarget((uint)size.X, (uint)size.Y);
+        return targets[index] = new PostTarget((uint)size.X, (uint)size.Y, targetDef);
     }
 
     internal PostTechnique CopyTechnique => copy is { IsValid: true } ? copy : copy = new PostTechnique("copy");
 
     /// <summary>
     /// Puts a picture where it is shown as it is, without any effect having a go at it.
+    /// When <paramref name="linearize"/> is true, converts premultiplied extended sRGB into premultiplied extended linear sRGB.
     /// </summary>
     /// <param name="bindOutput">Binds where the picture is shown, set up for however it is to be put there.</param>
-    internal void Blit(Texture picture, Action bindOutput)
+    internal void Blit(Texture picture, Action bindOutput, bool linearize = false)
     {
         PostTechnique technique = CopyTechnique;
         if (!technique.IsValid) return;
 
         technique.Bind();
+        technique.SetUniform("uLinearize", linearize);
         picture.Bind(0);
 
         bindOutput();

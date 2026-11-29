@@ -18,6 +18,9 @@ public sealed class DesktopHost : IPlatformHost, IPlatformLoop
     private IPlatformMenuBar? macMenuBar;
     private IPlatformAppearance? macAppearance;
     private IPlatformDialogs? macDialogs;
+    private IDisposable? macPower;
+    private IDisposable? macNotifications;
+    private IDisposable? macServices;
     private readonly List<SilkGamepadSource> gamepads = [];
     private volatile bool disposed, closed, firstFramePresented;
 
@@ -90,9 +93,28 @@ public sealed class DesktopHost : IPlatformHost, IPlatformLoop
         if (OperatingSystem.IsMacOS())
         {
             MacMain.Poster = Post;
+            MacMain.Wake = Wake;
+            MacMain.MainWindow = window.CocoaHandle;
             macMenuBar = new MacMenuBar();
             macAppearance = MacAppearance.Create();
+            if (macAppearance is not null)
+                PlatformAppearance.Register(macAppearance);
             macDialogs = new MacDialogs();
+            PlatformDialogs.Register(macDialogs);
+            PlatformHaptics.Current = new MacHaptics();
+            var power = new MacPower();
+            macPower = power;
+            PlatformPower.Register(power);
+            var notifications = new MacNotifications();
+            macNotifications = notifications;
+            PlatformNotifications.Register(notifications);
+            PlatformBiometrics.Register(new MacBiometrics());
+            DesktopWindow hostWindow = window;
+            var services = new MacServicesAndShare(() => hostWindow.CocoaHandle, () => hostWindow.State.Display.PixelScale);
+            macServices = services;
+            PlatformMacServices.Register(services);
+            if (PlatformAttention.Current is MacDock dock)
+                dock.AttachDelegateIfNeeded();
             if (DesktopWindow.UsesSdl)
                 MacQuitWatch.Install();
         }
@@ -206,6 +228,18 @@ public sealed class DesktopHost : IPlatformHost, IPlatformLoop
         if (disposed) return;
         disposed = true;
 
+        macServices?.Dispose();
+        macServices = null;
+        macNotifications?.Dispose();
+        macNotifications = null;
+        macPower?.Dispose();
+        macPower = null;
+        if (OperatingSystem.IsMacOS())
+        {
+            MacMain.MainWindow = 0;
+            MacMain.Wake = null;
+            MacMain.Poster = null;
+        }
         dispatcher.Close();
         foreach (var source in gamepads.ToArray())
             source.DisposeHere();

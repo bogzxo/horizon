@@ -149,6 +149,9 @@ public class DeferredRenderer2D : Renderer2D
     internal bool ShownShadowsInsideWalls => shownAfter?.ShadowsInsideWalls ?? ShadowsInsideWalls;
     internal AmbientOcclusion2D.State ShownAmbientOcclusion => shownAfter?.AmbientOcclusion ?? AmbientOcclusion.Capture();
 
+    /// <summary>Peak highlight roll-off ceiling for deferred lighting (<c>1.0</c> for SDR, <c>&gt; 1.0</c> for HDR headroom).</summary>
+    public float MaxPeak { get; set; } = 1.0f;
+
     /// <summary>
     /// The light there is everywhere, before any <see cref="Light2D"/>. At 1 everything looks as it was painted,
     /// the lower it is the more the lights are what there is to see by.

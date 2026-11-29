@@ -44,6 +44,9 @@ internal sealed unsafe class Swapchain : IDisposable
     public ImageView[] Views { get; private set; } = [];
     public ImageLayout[] Layouts { get; private set; } = [];
     public Format Format { get; private set; } = Format.B8G8R8A8Unorm;
+    public ColorSpaceKHR ActiveColorSpace { get; private set; } = ColorSpaceKHR.SpaceSrgbNonlinearKhr;
+    public bool PreferHdr { get; set; }
+    public bool IsHdr => Format == Format.R16G16B16A16Sfloat || ActiveColorSpace is ColorSpaceKHR.SpaceExtendedSrgbLinearExt or ColorSpaceKHR.SpaceHdr10ST2084Ext;
     public Extent2D Extent { get; private set; }
     public bool VSync { get; private set; }
 
@@ -82,6 +85,50 @@ internal sealed unsafe class Swapchain : IDisposable
     public Swapchain(VulkanContext context)
     {
         this.context = context;
+        PreferHdr = Horizon.Core.WindowManager.PreferHdr;
+    }
+
+    /// <summary>
+    /// Selects the surface format and color space for the swapchain. Prefers extended linear FP16 (Windows scRGB /
+    /// macOS EDR) or 10-bit HDR10/P3 only when HDR is requested and <c>VK_EXT_swapchain_colorspace</c> is enabled;
+    /// otherwise selects standard 8-bit sRGB UNORM.
+    /// </summary>
+    internal static SurfaceFormatKHR ChooseSurfaceFormat(
+        ReadOnlySpan<SurfaceFormatKHR> formats,
+        bool preferHdr,
+        bool hasSwapchainColorspace,
+        string? hdrEnvOverride = null)
+    {
+        bool wantHdr = Horizon.Core.WindowManager.ResolveHdrEnabled(preferHdr, hdrEnvOverride) && hasSwapchainColorspace;
+        if (wantHdr)
+        {
+            foreach (var format in formats)
+            {
+                if (format.Format == Format.R16G16B16A16Sfloat && format.ColorSpace == ColorSpaceKHR.SpaceExtendedSrgbLinearExt)
+                    return format;
+            }
+
+            foreach (var format in formats)
+            {
+                if (format.Format == Format.A2B10G10R10UnormPack32 && format.ColorSpace == ColorSpaceKHR.SpaceHdr10ST2084Ext)
+                    return format;
+            }
+
+            foreach (var format in formats)
+            {
+                if (format.Format == Format.A2B10G10R10UnormPack32 && format.ColorSpace == ColorSpaceKHR.SpaceDisplayP3NonlinearExt)
+                    return format;
+            }
+        }
+
+        // Colours as they are, no gamma. The engine does its own sums in whatever space it likes
+        foreach (var format in formats)
+        {
+            if (format.Format is Format.B8G8R8A8Unorm or Format.R8G8B8A8Unorm && format.ColorSpace == ColorSpaceKHR.SpaceSrgbNonlinearKhr)
+                return format;
+        }
+
+        return formats[0];
     }
 
     /// <summary>
@@ -170,16 +217,11 @@ internal sealed unsafe class Swapchain : IDisposable
         if (formatCount == 0)
             return SwapchainStatus.SurfaceLost;
 
-        // Colours as they are, no gamma. The engine does its own sums in whatever space it likes
-        SurfaceFormatKHR chosen = formats[0];
-        foreach (var format in formats)
-        {
-            if (format.Format is Format.B8G8R8A8Unorm or Format.R8G8B8A8Unorm && format.ColorSpace == ColorSpaceKHR.SpaceSrgbNonlinearKhr)
-            {
-                chosen = format;
-                break;
-            }
-        }
+        SurfaceFormatKHR chosen = ChooseSurfaceFormat(
+            formats,
+            PreferHdr,
+            context.HasSwapchainColorspace,
+            Environment.GetEnvironmentVariable(Horizon.Core.WindowManager.HDR_VARIABLE));
 
         // Vsync off means frames go out the moment they are done, which is immediate mode and nothing else. Mailbox
         // still waits for the blank on most drivers (it only swaps the newest frame in at the blank), so on a Windows
@@ -240,6 +282,7 @@ internal sealed unsafe class Swapchain : IDisposable
         Generation++;
         context.Name(ObjectType.SwapchainKhr, handle.Handle, $"swapchain {extent.Width} by {extent.Height}");
         Format = chosen.Format;
+        ActiveColorSpace = chosen.ColorSpace;
         Extent = extent;
         VSync = vsync;
 
@@ -270,7 +313,7 @@ internal sealed unsafe class Swapchain : IDisposable
 
         GrowPresentSemaphores((int)count);
 
-        Log.Info($"[Vulkan] Swapchain of {count} pictures at {extent.Width} by {extent.Height}, {mode}, {Format}.");
+        Log.Info($"[Vulkan] Swapchain of {count} pictures at {extent.Width} by {extent.Height}, {mode}, {Format}, {ActiveColorSpace}.");
         return SwapchainStatus.Ready;
     }
 

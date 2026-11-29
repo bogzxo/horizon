@@ -55,6 +55,138 @@ public sealed partial class DesktopWindow
             SetMaximized(!IsWindowMaximized());
     });
 
+    /// <summary>Moves and resizes the window into a tiled region of its display's working area. From any thread.</summary>
+    public void TileWindow(WindowTileKind kind) => PostToWindow(() => ApplyTileWindow(kind));
+
+    private unsafe void ApplyTileWindow(WindowTileKind kind)
+    {
+        if (_window is null || (UsesSdl && !CanPlaceWindow))
+            return;
+
+        if (OperatingSystem.IsMacOS() && chrome is { IsInFullscreen: true })
+            return;
+
+        if (_window.WindowState == WindowState.Fullscreen)
+            return;
+
+        if (IsWindowMaximized() || _window.WindowState == WindowState.Minimized)
+            SetMaximized(false);
+
+        Rectangle<int> workArea = UsableWorkAreaOfWindow();
+        if (workArea.Size.X <= 0 || workArea.Size.Y <= 0)
+            return;
+
+        Rectangle<int> target = ComputeTileBounds(workArea, kind);
+        if (target.Size.X <= 0 || target.Size.Y <= 0)
+            return;
+
+        if (OperatingSystem.IsWindows())
+        {
+            nint hwnd = frameHandle != 0 ? frameHandle : Win32Handle;
+            if (hwnd != 0)
+            {
+                SetWindowPos(hwnd, 0, target.Origin.X, target.Origin.Y, target.Size.X, target.Size.Y, SWP_NOZORDER | SWP_NOACTIVATE);
+                maximized = IsWindowMaximized();
+                UpdateDisplayScale();
+                UpdateViewport();
+                NoteInput();
+                RequestFrames();
+                return;
+            }
+        }
+
+        if (UsesSdl && SdlWindow is var sdlWindow && sdlWindow != null)
+        {
+            var sdl = Silk.NET.SDL.SdlProvider.SDL.Value;
+            sdl.SetWindowPosition(sdlWindow, target.Origin.X, target.Origin.Y);
+            sdl.SetWindowSize(sdlWindow, target.Size.X, target.Size.Y);
+            if (OperatingSystem.IsMacOS() && NativeChrome)
+                MarkMacChromeDirty();
+        }
+        else
+        {
+            _window.Position = target.Origin;
+            _window.Size = target.Size;
+        }
+
+        maximized = IsWindowMaximized();
+        UpdateDisplayScale();
+        UpdateViewport();
+        NoteInput();
+        RequestFrames();
+    }
+
+    /// <summary>Returns the usable working area of the display holding the window, excluding taskbars, menu bars, and docks.</summary>
+    private unsafe Rectangle<int> UsableWorkAreaOfWindow()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            nint hwnd = frameHandle != 0 ? frameHandle : Win32Handle;
+            if (hwnd != 0 && GetWindowRect(hwnd, out NativeRect rect) && WorkAreaOf(rect) is { } work)
+                return new Rectangle<int>(work.Left, work.Top, work.Right - work.Left, work.Bottom - work.Top);
+        }
+        else if (UsesSdl && SdlWindow is var sdlWindow && sdlWindow != null)
+        {
+            var sdl = Silk.NET.SDL.SdlProvider.SDL.Value;
+            int displayIndex = sdl.GetWindowDisplayIndex(sdlWindow);
+            if (displayIndex >= 0)
+            {
+                Rectangle<int> usable = default;
+                if (sdl.GetDisplayUsableBounds(displayIndex, &usable) == 0 && usable.Size.X > 0 && usable.Size.Y > 0)
+                    return usable;
+            }
+        }
+
+        return ScreenAreaOfWindow();
+    }
+
+    /// <summary>Computes the target window rectangle inside <paramref name="workArea"/> for <paramref name="kind"/>.</summary>
+    internal static Rectangle<int> ComputeTileBounds(Rectangle<int> workArea, WindowTileKind kind)
+    {
+        int x = workArea.Origin.X;
+        int y = workArea.Origin.Y;
+        int width = Math.Max(0, workArea.Size.X);
+        int height = Math.Max(0, workArea.Size.Y);
+        if (width == 0 || height == 0)
+            return new Rectangle<int>(x, y, 0, 0);
+
+        switch (kind)
+        {
+            case WindowTileKind.LeftHalf:
+                return new Rectangle<int>(x, y, Math.Max(1, width / 2), height);
+
+            case WindowTileKind.RightHalf:
+                {
+                    int leftWidth = width / 2;
+                    return new Rectangle<int>(x + leftWidth, y, Math.Max(1, width - leftWidth), height);
+                }
+
+            case WindowTileKind.TopHalf:
+                return new Rectangle<int>(x, y, width, Math.Max(1, height / 2));
+
+            case WindowTileKind.BottomHalf:
+                {
+                    int topHeight = height / 2;
+                    return new Rectangle<int>(x, y + topHeight, width, Math.Max(1, height - topHeight));
+                }
+
+            case WindowTileKind.CenterStage:
+                {
+                    int stageWidth = Math.Clamp((int)MathF.Round(width * 0.80f), 1, width);
+                    int stageHeight = Math.Clamp((int)MathF.Round(height * 0.86f), 1, height);
+                    return new Rectangle<int>(
+                        x + (width - stageWidth) / 2,
+                        y + (height - stageHeight) / 2,
+                        stageWidth,
+                        stageHeight);
+                }
+
+            case WindowTileKind.Fill:
+            default:
+                return new Rectangle<int>(x, y, width, height);
+        }
+    }
+
     /// <summary>
     /// Starts moving the window with the pointer, for as long as the left button is held, the way dragging a title bar
     /// does. A maximised window comes back to its size first, under the pointer where it was grabbed. From any thread.

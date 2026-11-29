@@ -51,8 +51,8 @@ public class GlowField : UIComponent
     public Func<UIRect?>? Hole { get; set; }
 
     /// <summary>
-    /// The base and the blooms out of a skin's colours, the background under them, the accent low down to the left the
-    /// way the sun is on a horizon, and three of the colours its code is in about the rest. Each theme lights its own field.
+    /// The base and the blooms out of a skin's colours: a deepened base under four corner blooms and two diagonal
+    /// cross-canvas aurora ribbons so sidebars and centre floating islands refract rich colour gradients.
     /// </summary>
     public void UseSkin(UISkin skin)
     {
@@ -61,14 +61,18 @@ public class GlowField : UIComponent
 
         // A field that's lighter than its text is a light theme, the blooms are kept fainter on paper
         float strength = palette.IsDark ? 1.0f : 0.55f;
-        Base = Vector4.Lerp(under, palette.Panel with { W = 1.0f }, 0.35f);
+        Base = palette.IsDark
+            ? Vector4.Lerp(under, new Vector4(0.028f, 0.033f, 0.058f, 1.0f), 0.44f)
+            : Vector4.Lerp(under, palette.Panel with { W = 1.0f }, 0.35f);
 
         Blooms.Clear();
-        // Faint, they're what the glass has to show and no more. Brighter, the side panels over them went grey and olive
-        Blooms.Add(new GlowBloom(new Vector2(0.06f, -0.08f), 0.55f, palette.Accent with { W = 0.22f * strength }));
-        Blooms.Add(new GlowBloom(new Vector2(0.98f, 1.05f), 0.6f, palette.Syntax.Type with { W = 0.2f * strength }));
-        Blooms.Add(new GlowBloom(new Vector2(0.12f, 0.95f), 0.42f, palette.Syntax.Keyword with { W = 0.18f * strength }));
-        Blooms.Add(new GlowBloom(new Vector2(1.0f, 0.05f), 0.45f, palette.Syntax.Directive with { W = 0.15f * strength }));
+        // Four corner blooms plus two cross-canvas diagonal ribbons so centre floating glass refracts rich aurora gradients
+        Blooms.Add(new GlowBloom(new Vector2(0.08f, -0.05f), 0.62f, palette.Accent with { W = 0.34f * strength }));
+        Blooms.Add(new GlowBloom(new Vector2(0.95f, 1.02f), 0.64f, palette.Syntax.Type with { W = 0.28f * strength }));
+        Blooms.Add(new GlowBloom(new Vector2(0.14f, 0.92f), 0.48f, palette.Syntax.Keyword with { W = 0.25f * strength }));
+        Blooms.Add(new GlowBloom(new Vector2(0.96f, 0.08f), 0.50f, palette.Syntax.Directive with { W = 0.22f * strength }));
+        Blooms.Add(new GlowBloom(new Vector2(0.28f, 0.62f), 0.56f, palette.Syntax.Method with { W = 0.24f * strength }));
+        Blooms.Add(new GlowBloom(new Vector2(0.74f, 0.38f), 0.58f, palette.Syntax.Type with { W = 0.22f * strength }));
     }
 
     protected override Vector2 Measure(UISkin skin) => Size;
@@ -99,6 +103,7 @@ public class GlowField : UIComponent
             if (Veil.W < OPAQUE_ALPHA)
             {
                 hash.Add(Base);
+                hash.Add(UIHdr.EffectiveHeadroom);
                 hash.Add(Blooms.Count);
                 for (int i = 0; i < Blooms.Count; i++)
                 {
@@ -177,7 +182,7 @@ public class GlowField : UIComponent
         if (opaqueVeil)
         {
             // An opaque veil completely occludes the base and bloom layers underneath it
-            list.Rect(area, Veil);
+            list.Rect(area, Vector4.Clamp(Veil, Vector4.Zero, Vector4.One));
             return;
         }
 
@@ -185,11 +190,12 @@ public class GlowField : UIComponent
             list.PushClip(area);
 
         if (hasBase)
-            list.Rect(area, Base);
+            list.Rect(area, Vector4.Clamp(Base, Vector4.Zero, Vector4.One));
 
         if (hasBlooms)
         {
             float longest = MathF.Max(field.Width, field.Height);
+            float bloomBoost = UIHdr.EmissiveBoost(1.2f, 1.75f);
             for (int i = 0; i < Blooms.Count; i++)
             {
                 GlowBloom bloom = Blooms[i];
@@ -200,12 +206,12 @@ public class GlowField : UIComponent
                 float reach = bloom.Reach * longest;
 
                 // A shadow with no middle to speak of is a disc that fades from its centre out to its reach
-                list.Shadow(UIRect.FromCenter(middle, new Vector2(2.0f)), 0.0f, reach, bloom.Color);
+                list.Shadow(UIRect.FromCenter(middle, new Vector2(2.0f)), 0.0f, reach, UIHdr.BoostRgb(bloom.Color, bloomBoost));
             }
         }
 
         if (hasVeil)
-            list.Rect(area, Veil);
+            list.Rect(area, Vector4.Clamp(Veil, Vector4.Zero, Vector4.One));
 
         if (hasBlooms)
             list.PopClip();

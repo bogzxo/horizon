@@ -25,6 +25,7 @@ public class DeferredRenderer2DTechnique : Renderer2DTechnique
     private const string UNIFORM_AO_STRENGTH = "uAoStrength";
     private const string UNIFORM_AO_BAKED = "uAoBaked";
     private const string UNIFORM_AO_DIRECT = "uAoDirect";
+    private const string UNIFORM_MAX_PEAK = "uMaxPeak";
 
     private const string UNIFORM_HAS_CELLS = "uHasCells";
     private const string UNIFORM_CELL_ORIGIN = "uCellOrigin";
@@ -98,6 +99,7 @@ public class DeferredRenderer2DTechnique : Renderer2DTechnique
             if (occlusion.Show) mode = 3;
         }
 
+        SetUniform(UNIFORM_MAX_PEAK, MathF.Max(renderer.MaxPeak, 0.001f));
         SetUniform(UNIFORM_LIGHTING_MODE, mode);
     }
 }

@@ -83,6 +83,30 @@ public sealed class UIDialog : Panel
 
     // How long it takes to go, a little quicker than it came
     private const float CLOSE_TIME = 0.12f;
+    private const float CLOSE_SPRING_RESPONSE = 0.14f;
+    private const float CLOSE_SPRING_DAMPING = 0.96f;
+    private const float SHEET_INTRO_TIME = 0.22f;
+    private const float SHEET_START_OFFSET_Y = 24.0f;
+    private const float PALETTE_START_SCALE = 0.94f;
+    private const float PALETTE_START_OFFSET_Y = 10.0f;
+    private const float POPOVER_INTRO_TIME = 0.16f;
+    private const float SHAKE_DURATION = 0.34f;
+
+    private enum MotionMode { None, SheetIntro, PopoverIntro, PaletteIntro, Closing }
+
+    // Unified spring state for sheet unfurl, Spotlight-style palette entrance, popover morph,
+    // and velocity-preserving exit retargeting, plus horizontal head-shake state (all zero-allocation).
+    private UISpring offsetYSpring = new(0.0f);
+    private UISpring scaleSpring = new(1.0f);
+    private UISpring opacitySpring = new(1.0f);
+    private MotionMode motionMode;
+    private float shakeElapsed;
+    private bool shaking;
+
+    /// <summary>Whether the dialog is presented as a top-anchored sheet (<see cref="ShowSheet"/>).</summary>
+    public bool IsSheet { get; private set; }
+
+    internal StackPanel Card => card;
 
     protected override bool HitTestVisible => !closing && base.HitTestVisible;
 
@@ -214,6 +238,107 @@ public sealed class UIDialog : Panel
     }
 
     /// <summary>
+    /// Shows a dialog as a top-anchored sheet attached beneath any visible <see cref="TitleBar"/> in the module,
+    /// over a soft scrim, with a spring-driven unfurl entrance when motion is enabled.
+    /// </summary>
+    public static UIDialog ShowSheet(UIModule module, string title, string message, params DialogChoice[] choices)
+    {
+        UIDialog dialog = Show(module, title, message, choices);
+        dialog.IsSheet = true;
+        dialog.Color = UIScrim.Shade * 0.75f;
+        dialog.card.Anchor = Origin.Top;
+        dialog.card.Pivot = Origin.Top;
+
+        float topBar = 0.0f;
+        foreach (UIComponent child in module.Root.Children)
+        {
+            if (child is TitleBar { Visible: true } bar)
+            {
+                topBar = bar.Bounds.Height;
+                break;
+            }
+        }
+
+        dialog.card.Position = new Vector2(0.0f, -topBar);
+        dialog.card.Intro = UIIntro.None;
+        dialog.card.Tweens.KillAll();
+        dialog.card.Opacity = 1.0f;
+        dialog.StartSheetIntro();
+        return dialog;
+    }
+
+    private void StartSheetIntro()
+    {
+        if (!UIDrawList.Motion || MotionTime(SHEET_INTRO_TIME) <= 0.0f)
+        {
+            motionMode = MotionMode.None;
+            offsetYSpring.Snap(0.0f);
+            scaleSpring.Snap(1.0f);
+            opacitySpring.Snap(1.0f);
+            card.VisualOffset = card.VisualOffset with { Y = 0.0f };
+            card.VisualScale = Vector2.One;
+            return;
+        }
+
+        offsetYSpring.Snap(SHEET_START_OFFSET_Y);
+        offsetYSpring.SetTarget(0.0f);
+        scaleSpring.Snap(0.94f);
+        scaleSpring.SetTarget(1.0f);
+        opacitySpring.Snap(1.0f);
+        motionMode = MotionMode.SheetIntro;
+        card.VisualOffset = card.VisualOffset with { Y = SHEET_START_OFFSET_Y };
+        card.VisualScale = new Vector2(1.0f, 0.94f);
+        Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+    }
+
+    private void StartPaletteIntro()
+    {
+        if (!UIDrawList.Motion || MotionSpeed <= 0.0f)
+        {
+            motionMode = MotionMode.None;
+            scaleSpring.Snap(1.0f);
+            offsetYSpring.Snap(0.0f);
+            opacitySpring.Snap(1.0f);
+            card.VisualScale = Vector2.One;
+            card.VisualOffset = card.VisualOffset with { Y = 0.0f };
+            card.Opacity = 1.0f;
+            return;
+        }
+
+        scaleSpring.Snap(PALETTE_START_SCALE);
+        scaleSpring.SetTarget(1.0f);
+        offsetYSpring.Snap(PALETTE_START_OFFSET_Y);
+        offsetYSpring.SetTarget(0.0f);
+        opacitySpring.Snap(0.0f);
+        opacitySpring.SetTarget(1.0f);
+        motionMode = MotionMode.PaletteIntro;
+        card.VisualScale = new Vector2(PALETTE_START_SCALE);
+        card.VisualOffset = card.VisualOffset with { Y = PALETTE_START_OFFSET_Y };
+        card.Opacity = 0.0f;
+        Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+    }
+
+    /// <summary>
+    /// Plays a damped horizontal head-shake on the dialog card and triggers generic haptic feedback,
+    /// snapping cleanly to zero horizontal offset when finished or when motion is disabled.
+    /// </summary>
+    public void Shake()
+    {
+        Horizon.Platform.PlatformHaptics.Perform(Horizon.Platform.HapticPattern.Generic);
+
+        if (MotionTime(SHAKE_DURATION) <= 0.0f)
+        {
+            shaking = false;
+            shakeElapsed = 0.0f;
+            card.VisualOffset = card.VisualOffset with { X = 0.0f };
+            return;
+        }
+
+        shakeElapsed = 0.0f;
+        shaking = true;
+    }
+
+    /// <summary>
     /// Shows a dialog as a palette, Spotlight's and VS Code's, a card hanging under the top of the module with nothing on it
     /// but what is put in its <see cref="Body"/> (a box to type in and a list), no heading, no line and no buttons, over a
     /// shade that hardly darkens what's behind. The choices are still there for whatever presses them, and escape is the
@@ -232,7 +357,12 @@ public sealed class UIDialog : Panel
         dialog.card.Anchor = Origin.Top;
         dialog.card.Pivot = Origin.Top;
         dialog.card.Position = new Vector2(0.0f, -PaletteDrop);
-        dialog.card.IntroTime = 0.16f;
+        dialog.Intro = UIIntro.None;
+        dialog.Tweens.KillAll();
+        dialog.Opacity = 1.0f;
+        dialog.card.Intro = UIIntro.None;
+        dialog.card.Tweens.KillAll();
+        dialog.StartPaletteIntro();
         return dialog;
     }
 
@@ -254,6 +384,133 @@ public sealed class UIDialog : Panel
         placedLine = lineHeight;
         card.Anchor = Origin.TopLeft;
         card.Pivot = Origin.TopLeft;
+
+        if (UIDrawList.Motion && MotionTime(POPOVER_INTRO_TIME) > 0.0f)
+        {
+            card.Tweens.KillAll();
+            card.Opacity = 1.0f;
+            offsetYSpring.Snap(0.0f);
+            card.VisualOffset = card.VisualOffset with { Y = 0.0f };
+            opacitySpring.Snap(1.0f);
+            scaleSpring.Snap(0.90f);
+            scaleSpring.SetTarget(1.0f);
+            motionMode = MotionMode.PopoverIntro;
+            card.VisualScale = new Vector2(0.90f);
+            Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+        }
+        else
+        {
+            motionMode = MotionMode.None;
+            offsetYSpring.Snap(0.0f);
+            scaleSpring.Snap(1.0f);
+            opacitySpring.Snap(1.0f);
+            card.VisualOffset = card.VisualOffset with { Y = 0.0f };
+            card.VisualScale = Vector2.One;
+            card.Opacity = 1.0f;
+        }
+    }
+
+    protected override void Update(float dt)
+    {
+        base.Update(dt);
+
+        if (motionMode != MotionMode.None)
+        {
+            float speed = MotionSpeed;
+            if (!UIDrawList.Motion || speed <= 0.0f)
+            {
+                if (motionMode == MotionMode.Closing)
+                {
+                    motionMode = MotionMode.None;
+                    Parent?.Remove(this);
+                    return;
+                }
+
+                offsetYSpring.Snap(0.0f);
+                scaleSpring.Snap(1.0f);
+                opacitySpring.Snap(1.0f);
+                card.VisualOffset = card.VisualOffset with { Y = 0.0f };
+                card.VisualScale = Vector2.One;
+                card.Opacity = 1.0f;
+                motionMode = MotionMode.None;
+            }
+            else if (motionMode == MotionMode.SheetIntro)
+            {
+                bool movingOffset = offsetYSpring.Step(dt, response: SHEET_INTRO_TIME, dampingRatio: 0.86f, speedScale: speed, positionEpsilon: 0.1f);
+                bool movingScale = scaleSpring.Step(dt, response: SHEET_INTRO_TIME, dampingRatio: 0.86f, speedScale: speed);
+                card.VisualOffset = card.VisualOffset with { Y = offsetYSpring.Value };
+                card.VisualScale = new Vector2(1.0f, scaleSpring.Value);
+                if (movingOffset || movingScale)
+                    Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+                else
+                    motionMode = MotionMode.None;
+            }
+            else if (motionMode == MotionMode.PopoverIntro)
+            {
+                bool movingScale = scaleSpring.Step(dt, response: POPOVER_INTRO_TIME, dampingRatio: 0.86f, speedScale: speed);
+                card.VisualScale = new Vector2(scaleSpring.Value);
+                if (movingScale)
+                    Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+                else
+                    motionMode = MotionMode.None;
+            }
+            else if (motionMode == MotionMode.PaletteIntro)
+            {
+                bool movingScale = scaleSpring.Step(dt, UISpringPreset.Snappy, speed);
+                bool movingOffset = offsetYSpring.Step(dt, UISpringPreset.Snappy, speed, positionEpsilon: 0.1f);
+                bool movingOpacity = opacitySpring.Step(dt, UISpringPreset.Snappy, speed, positionEpsilon: 0.004f);
+                card.VisualScale = new Vector2(scaleSpring.Value);
+                card.VisualOffset = card.VisualOffset with { Y = offsetYSpring.Value };
+                card.Opacity = Math.Clamp(opacitySpring.Value, 0.0f, 1.0f);
+                if (movingScale || movingOffset || movingOpacity)
+                    Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+                else
+                    motionMode = MotionMode.None;
+            }
+            else if (motionMode == MotionMode.Closing)
+            {
+                bool movingScale = scaleSpring.Step(dt, response: CLOSE_SPRING_RESPONSE, dampingRatio: CLOSE_SPRING_DAMPING, speedScale: speed, positionEpsilon: 0.002f);
+                bool movingOffset = offsetYSpring.Step(dt, response: CLOSE_SPRING_RESPONSE, dampingRatio: CLOSE_SPRING_DAMPING, speedScale: speed, positionEpsilon: 0.1f);
+                bool movingOpacity = opacitySpring.Step(dt, response: CLOSE_SPRING_RESPONSE, dampingRatio: CLOSE_SPRING_DAMPING, speedScale: speed, positionEpsilon: 0.005f);
+                card.VisualScale = new Vector2(scaleSpring.Value);
+                card.VisualOffset = card.VisualOffset with { Y = offsetYSpring.Value };
+                Opacity = Math.Clamp(opacitySpring.Value, 0.0f, 1.0f);
+                if (movingScale || movingOffset || movingOpacity)
+                    Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+                else
+                {
+                    motionMode = MotionMode.None;
+                    Parent?.Remove(this);
+                    return;
+                }
+            }
+        }
+
+        if (shaking)
+        {
+            if (MotionTime(SHAKE_DURATION) <= 0.0f)
+            {
+                shaking = false;
+                shakeElapsed = 0.0f;
+                card.VisualOffset = card.VisualOffset with { X = 0.0f };
+            }
+            else
+            {
+                shakeElapsed += Math.Clamp(dt, 0.0f, 0.05f) * MotionSpeed;
+                if (shakeElapsed >= SHAKE_DURATION)
+                {
+                    shaking = false;
+                    shakeElapsed = 0.0f;
+                    card.VisualOffset = card.VisualOffset with { X = 0.0f };
+                }
+                else
+                {
+                    float xOffset = 9.0f * MathF.Exp(-7.0f * shakeElapsed) * MathF.Sin(shakeElapsed * MathF.Tau * 3.5f);
+                    card.VisualOffset = card.VisualOffset with { X = xOffset };
+                    Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+                }
+            }
+        }
     }
 
     protected override void Arrange(UIRect content)
@@ -310,19 +567,44 @@ public sealed class UIDialog : Panel
             ownerModule.Compositor.Focus = CanRestore(focusBefore, ownerModule) && !Contains(focusBefore!) ? focusBefore : null;
 
         closing = true;
+        shaking = false;
         InternalClosed?.Invoke();
         Closed?.Invoke();
 
-        // Faded out and shrunk a touch the way it came, then gone, or gone at once with less motion
+        // Faded out and shrunk via continuous spring retargeting (preserving entrance velocity),
+        // or detached immediately when motion is disabled.
         float time = MotionTime(CLOSE_TIME);
         if (UIDrawList.Motion && Module is not null && time > 0.0f)
         {
-            card.TweenScale(0.97f, time).SetEasing(Horizon.Core.Tweening.Easing.InCubic);
-            card.TweenOffset(new Vector2(0.0f, -6.0f), time).SetEasing(Horizon.Core.Tweening.Easing.InCubic);
-            this.FadeOut(time, easing: Horizon.Core.Tweening.Easing.OutCubic).OnComplete(() => Parent?.Remove(this));
+            Tweens.KillAll();
+            card.Tweens.KillAll();
+
+            if (motionMode == MotionMode.None)
+            {
+                scaleSpring.Snap(card.VisualScale.Y);
+                offsetYSpring.Snap(card.VisualOffset.Y);
+                opacitySpring.Snap(Math.Clamp(Opacity * card.Opacity, 0.0f, 1.0f));
+            }
+            else if (motionMode == MotionMode.PaletteIntro)
+            {
+                // Transfer card opacity onto the dialog root so opacitySpring keeps its current value & velocity.
+                Opacity = Math.Clamp(card.Opacity, 0.0f, 1.0f);
+            }
+            else
+            {
+                opacitySpring.Snap(Math.Clamp(Opacity, 0.0f, 1.0f));
+            }
+
+            card.Opacity = 1.0f;
+            scaleSpring.SetTarget(0.965f);
+            offsetYSpring.SetTarget(IsSheet ? 14.0f : -6.0f);
+            opacitySpring.SetTarget(0.0f);
+            motionMode = MotionMode.Closing;
+            Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
         }
         else
         {
+            motionMode = MotionMode.None;
             owner.Remove(this);
         }
     }
@@ -366,13 +648,15 @@ public sealed class UIDialog : Panel
         // now, the skin can change under a dialog that is up (the one its theme is picked in, say)
         card.Color = list.Skin.TryGetRegion(card.Background, out _) ? null : list.Skin.Palette.Raised;
 
-        // On what every popup sits on, as round, with the hairline and the shadow that lift it off the shade
-        card.Radius = list.Skin.PopupRadius;
-        card.Outline = list.Skin.BorderColor;
-        card.Lift = 28.0f;
-
         // The card is what sits on glass, not the shade over everything else
         card.Glass = Glass ?? Module?.Compositor.PopupGlass;
+
+        // On what every popup sits on, as round, with a luminous crystal rim on glass and deeper lift for attached sheets
+        card.Radius = list.Skin.PopupRadius;
+        card.Outline = card.Glass is not null
+            ? (list.Skin.Palette.IsDark ? new Vector4(1.0f, 1.0f, 1.0f, 0.24f) : new Vector4(1.0f, 1.0f, 1.0f, 0.72f))
+            : list.Skin.BorderColor;
+        card.Lift = IsSheet ? 34.0f : 28.0f;
 
         base.Paint(list);
     }

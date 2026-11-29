@@ -112,12 +112,22 @@ public class Button : UIComponent
     public bool Animated { get; set; } = true;
 
     // Whether the button was lit up on the last update, and whether there has been one yet.
-    private bool wasLit, updated;
+    private bool wasLit, wasPressed, updated, buttonDroveScale;
 
     // Inline zero-allocation hover/click punch state (avoids allocating a TweenContext on first hover of every button).
     private bool punchActive;
     private float punchAmount, punchDuration, punchElapsed;
     private Vector2 punchStartScale;
+
+    // Tactile press-hold squish and smooth label-sink springs (zero-allocation).
+    private UISpring pressScaleSpring = new(1.0f);
+    private UISpring pressDepthSpring = new(0.0f);
+
+    /// <summary>Current tactile press-squish scale multiplier, exposed for tests.</summary>
+    internal float PressScale => pressScaleSpring.Value;
+
+    /// <summary>Current smooth press depth (0 resting, 1 pressed), exposed for tests.</summary>
+    internal float PressDepth => pressDepthSpring.Value;
 
     // Self-invalidating leaf Measure(UISkin) cache keyed on written text, font, style, scale, skin, and padding.
     private string? measuredWritten;
@@ -262,11 +272,14 @@ public class Button : UIComponent
         list.BeginPart(LABEL_PART);
 
         // The label is centred on what the padding leaves over, which is the face of the button when
-        // the art has a lip or a shadow along one side. It sinks with the button.
+        // the art has a lip or a shadow along one side. It sinks smoothly with the button press.
         bool hasArt = stateArt || skin.TryGetRegion(style, out region);
         UIRect area = Bounds.Shrink(hasArt ? region.ContentOr(skin.ButtonPadding) : skin.ButtonPadding);
-        if (down)
-            area = new UIRect(area.Min - Vector2.UnitY * 2.0f, area.Max - Vector2.UnitY * 2.0f);
+        float pressSink = Animated && list.Moves && MotionSpeed > 0.0f
+            ? Math.Clamp(pressDepthSpring.Value, 0.0f, 1.0f) * 2.0f
+            : (down ? 2.0f : 0.0f);
+        if (pressSink > 0.01f)
+            area = new UIRect(area.Min - Vector2.UnitY * pressSink, area.Max - Vector2.UnitY * pressSink);
         float scale = LabelScale > 0.0f ? LabelScale : skin.TextScale;
         Vector4 colour = (LabelColor ?? (primary ? OnFill(skin, FillOf(skin)) : hasArt ? region.TextOr(skin.ControlTextColor) : skin.ControlTextColor)) * tint;
         string label = Resolve(Label);
@@ -300,7 +313,7 @@ public class Button : UIComponent
     /// before. Hovered, focused and enabled are put in by PaintTree, a moving icon (a spinner) says it can't be kept, and a
     /// bump or a squeeze moves it, which isn't kept either. Only a Button itself, one that's more paints what this can't see.
     /// </summary>
-    protected override long PaintVersion => GetType() == typeof(Button) ? ButtonPaintVersion() : -1;
+    protected override long PaintVersion => GetType() == typeof(Button) && pressDepthSpring.IsSettled ? ButtonPaintVersion() : -1;
 
     /// <summary>The button's own paint state hashed for <see cref="PaintVersion"/>, for subclasses that do not change <see cref="Paint"/>.</summary>
     protected long ButtonPaintVersion()
@@ -377,47 +390,84 @@ public class Button : UIComponent
 
     protected override void Update(float dt)
     {
+        float speed = MotionSpeed;
+        float give = Give;
         bool lit = (PointerLit || Chosen) && EnabledInHierarchy;
+        bool pressed = IsPressed && IsHovered && EnabledInHierarchy;
 
         // A button that is lit from the start hasn't changed, there is nothing to bump for.
-        if (lit && !wasLit && updated && Animated && Give > 0.0f && MotionTime(0.2f) is var duration and > 0.0f)
+        if (lit && !wasLit && updated && Animated && give > 0.0f && MotionTime(0.2f) is var duration and > 0.0f)
         {
-            StartPunch(0.05f * Give, duration);
+            StartPunch(0.05f * give, duration);
             Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
         }
 
+        float punchScale = 1.0f;
+        bool animating = false;
         if (punchActive)
         {
             punchElapsed += dt;
             float d1 = punchDuration * 0.3f;
             float d2 = punchDuration * 0.7f;
-            Vector2 peak = new(1.0f + punchAmount);
+            float peak = 1.0f + punchAmount;
             if (punchElapsed < d1 && d1 > 0.0f)
             {
                 float t = Horizon.Core.Tweening.Ease.Apply(Horizon.Core.Tweening.Easing.OutQuad, punchElapsed / d1);
-                VisualScale = Vector2.Lerp(punchStartScale, peak, t);
-                Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+                punchScale = punchStartScale.X + (peak - punchStartScale.X) * t;
+                animating = true;
             }
             else if (punchElapsed < punchDuration && d2 > 0.0f)
             {
                 float t = Horizon.Core.Tweening.Ease.Apply(Horizon.Core.Tweening.Easing.OutBack, (punchElapsed - d1) / d2);
-                VisualScale = Vector2.Lerp(peak, Vector2.One, t);
-                Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+                punchScale = peak + (1.0f - peak) * t;
+                animating = true;
             }
             else
             {
-                VisualScale = Vector2.One;
+                punchScale = 1.0f;
                 punchActive = false;
             }
         }
 
+        float targetPressScale = Animated && pressed && give > 0.0f ? 1.0f - 0.035f * give : 1.0f;
+        float targetPressDepth = pressed ? 1.0f : 0.0f;
+        if (!UIDrawList.Motion || speed <= 0.0f || !Animated)
+        {
+            pressScaleSpring.Snap(1.0f);
+            pressDepthSpring.Snap(targetPressDepth);
+        }
+        else
+        {
+            pressScaleSpring.SetTarget(targetPressScale);
+            pressDepthSpring.SetTarget(targetPressDepth);
+            if (pressScaleSpring.Step(dt, UISpringPreset.Interactive, speed, positionEpsilon: 0.0008f))
+                animating = true;
+            if (pressDepthSpring.Step(dt, UISpringPreset.Interactive, speed, positionEpsilon: 0.005f))
+                animating = true;
+        }
+
+        if (punchActive || !pressScaleSpring.IsSettled || pressScaleSpring.Value != 1.0f)
+        {
+            VisualScale = new Vector2(punchScale * pressScaleSpring.Value);
+            buttonDroveScale = true;
+        }
+        else if (buttonDroveScale)
+        {
+            VisualScale = Vector2.One;
+            buttonDroveScale = false;
+        }
+
+        if (animating)
+            Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+
         wasLit = lit;
+        wasPressed = pressed;
         updated = true;
     }
 
     protected internal override void OnClick()
     {
-        if (Animated && Give > 0.0f && MotionTime(0.2f) is var duration and > 0.0f)
+        if (!wasPressed && Animated && Give > 0.0f && MotionTime(0.2f) is var duration and > 0.0f)
         {
             StartPunch(-0.08f * Give, duration);
             Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();

@@ -12,6 +12,7 @@ namespace Horizon.Platform.Desktop;
 public sealed partial class DesktopWindow
 {
     private MacWindowChrome? chrome;
+    private nint macWindowHandle;
     private int macChromeMaintainPasses;
 
     internal void MarkMacChromeDirty(int passes = 8)
@@ -31,6 +32,104 @@ public sealed partial class DesktopWindow
 
     /// <summary>Maximum refresh rate of the macOS display holding this window (120 on ProMotion Macs, 60 on standard displays, 0 if unavailable). From any thread.</summary>
     public int MacScreenMaxFps => OperatingSystem.IsMacOS() && chrome is { } own ? own.ScreenMaxFramesPerSecond() : 0;
+
+    /// <summary>
+    /// Reads the cached macOS Extended Dynamic Range (EDR) capability of the screen holding this window.
+    /// Safe to call from any thread; returns SDR defaults (<c>hdr=false</c>, headroom <c>1.0</c>) on non-macOS hosts.
+    /// </summary>
+    public void GetMacScreenEdrInfo(out bool hdr, out float currentHeadroom, out float maxHeadroom, out float sdrWhiteNits)
+    {
+        if (OperatingSystem.IsMacOS() && chrome is { } own)
+        {
+            own.GetMacScreenEdrInfo(out hdr, out currentHeadroom, out maxHeadroom, out sdrWhiteNits);
+            return;
+        }
+
+        hdr = false;
+        currentHeadroom = 1.0f;
+        maxHeadroom = 1.0f;
+        sdrWhiteNits = 100.0f;
+    }
+
+    /// <summary>
+    /// Pure helper converting macOS <c>NSScreen</c> EDR readings into a <see cref="DisplayColorInfo"/>.
+    /// </summary>
+    internal static DisplayColorInfo ComputeMacColorInfo(bool hdr, float currentHeadroom, float maxHeadroom, float sdrWhiteNits = 100.0f)
+    {
+        float sdrWhite = float.IsFinite(sdrWhiteNits) && sdrWhiteNits > 0.0f ? sdrWhiteNits : 100.0f;
+        if (!hdr)
+            return new DisplayColorInfo(false, 1.0f, 1.0f, sdrWhite, DisplayColorGamut.Srgb);
+
+        float cur = float.IsFinite(currentHeadroom) ? MathF.Max(1.0f, currentHeadroom) : 1.0f;
+        float max = float.IsFinite(maxHeadroom) ? MathF.Max(cur, maxHeadroom) : cur;
+        if (max <= 1.001f)
+            return new DisplayColorInfo(false, 1.0f, 1.0f, sdrWhite, DisplayColorGamut.Srgb);
+
+        return new DisplayColorInfo(true, cur, max, sdrWhite, DisplayColorGamut.ExtendedLinearSrgb);
+    }
+
+    partial void RefreshPlatformColorInfo()
+    {
+        if (!OperatingSystem.IsMacOS())
+            return;
+
+        if (chrome is { } own)
+        {
+            own.GetMacScreenEdrInfo(out bool hdr, out float cur, out float max, out float sdrWhite);
+            ApplyColorInfo(ComputeMacColorInfo(hdr, cur, max, sdrWhite));
+            return;
+        }
+
+        nint handle = macWindowHandle;
+        if (handle == 0)
+            return;
+
+        MacMain.Run(() =>
+        {
+            if (!OperatingSystem.IsMacOS())
+                return;
+
+            MacWindowChrome.GetScreenEdrHeadroom(handle, out float cur, out float max, out bool hdr);
+            ApplyColorInfo(ComputeMacColorInfo(hdr, cur, max, hdr ? 200.0f : 100.0f));
+        });
+    }
+
+    partial void SetPlatformHdrContentEnabled(bool enabled)
+    {
+        if (!OperatingSystem.IsMacOS())
+            return;
+
+        SetMacEdrEnabled(enabled);
+    }
+
+    /// <summary>
+    /// Enables or disables Extended Dynamic Range (EDR) on SDL's <c>CAMetalLayer</c> on macOS.
+    /// Safe no-op on non-macOS hosts; marshals onto the AppKit main thread.
+    /// </summary>
+    public void SetMacEdrEnabled(bool enabled)
+    {
+        if (!OperatingSystem.IsMacOS())
+            return;
+
+        MacMain.Run(() =>
+        {
+            if (!OperatingSystem.IsMacOS())
+                return;
+
+            if (chrome is { } own)
+            {
+                own.SetEdrEnabled(enabled);
+                own.GetMacScreenEdrInfo(out bool hdr, out float cur, out float max, out float sdrWhite);
+                ApplyColorInfo(ComputeMacColorInfo(hdr, cur, max, sdrWhite));
+            }
+            else if (macWindowHandle != 0)
+            {
+                MacWindowChrome.SetEdrEnabled(macWindowHandle, enabled);
+                MacWindowChrome.GetScreenEdrHeadroom(macWindowHandle, out float cur, out float max, out bool hdr);
+                ApplyColorInfo(ComputeMacColorInfo(hdr, cur, max, hdr ? 200.0f : 100.0f));
+            }
+        });
+    }
 
     /// <summary>What the traffic lights cover of the window's top left corner, in the window's pixels, nothing in fullscreen. From any thread.</summary>
     public PlatformFrameInsets FrameInsets
@@ -60,6 +159,42 @@ public sealed partial class DesktopWindow
         });
     }
 
+    /// <summary>Associates the macOS window with a document path for Cmd-click proxy navigation, or clears it when null or empty. From any thread.</summary>
+    public void SetRepresentedFile(string? path)
+    {
+        if (!OperatingSystem.IsMacOS())
+            return;
+
+        MacMain.Run(() =>
+        {
+            if (!OperatingSystem.IsMacOS())
+                return;
+
+            if (chrome is { } own)
+                own.SetRepresentedFile(path);
+            else if (macWindowHandle != 0)
+                MacWindowChrome.SetRepresentedFile(macWindowHandle, path);
+        });
+    }
+
+    /// <summary>Sets whether the macOS window displays the unsaved-changes dot in the close button. From any thread.</summary>
+    public void SetDocumentEdited(bool edited)
+    {
+        if (!OperatingSystem.IsMacOS())
+            return;
+
+        MacMain.Run(() =>
+        {
+            if (!OperatingSystem.IsMacOS())
+                return;
+
+            if (chrome is { } own)
+                own.SetDocumentEdited(edited);
+            else if (macWindowHandle != 0)
+                MacWindowChrome.SetDocumentEdited(macWindowHandle, edited);
+        });
+    }
+
     /// <summary>Makes the window a titled, full-size-content one once SDL is done with its style. Thread of the window, the main thread.</summary>
     [System.Runtime.Versioning.SupportedOSPlatform("macos")]
     private void SetUpMacChrome()
@@ -67,14 +202,20 @@ public sealed partial class DesktopWindow
         DesktopPower.EnsureInitialized();
 
         nint cocoa = CocoaHandle;
+        macWindowHandle = cocoa;
         if (!MacChromeWanted || !CustomFrame || cocoa == 0)
+        {
+            if (cocoa != 0)
+                RefreshPlatformColorInfo();
             return;
+        }
 
         MacMouseDownWatch.Install();
         MacMain.Run(() =>
         {
-            chrome = MacWindowChrome.Create(cocoa, () => RequestFrames());
+            chrome = MacWindowChrome.Create(cocoa, () => RequestFrames(), RefreshPlatformColorInfo);
             MarkMacChromeDirty(12);
+            RefreshPlatformColorInfo();
         });
     }
 

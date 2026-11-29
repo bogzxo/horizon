@@ -1002,7 +1002,57 @@ public sealed unsafe partial class GraphicsDevice
             sceneTarget = null;
     }
 
-    private ulong WindowFormatKey => 0x57494E444F570000UL ^ (ulong)swapchain.Format;
+    /// <summary>Current Vulkan pixel format of the window swapchain.</summary>
+    internal Format SwapchainFormat => swapchain.Format;
+
+    /// <summary>Current color space of the window swapchain.</summary>
+    public SwapchainColorSpace SwapchainColorSpace => MapColorSpace(swapchain.ActiveColorSpace);
+
+    /// <summary>Whether the active window swapchain is using an HDR/EDR format or color space.</summary>
+    public bool IsHdrSwapchain => swapchain.IsHdr;
+
+    internal static SwapchainColorSpace MapColorSpace(ColorSpaceKHR colorSpace) => colorSpace switch
+    {
+        ColorSpaceKHR.SpaceSrgbNonlinearKhr => SwapchainColorSpace.SrgbNonlinear,
+        ColorSpaceKHR.SpaceExtendedSrgbLinearExt => SwapchainColorSpace.ExtendedSrgbLinear,
+        ColorSpaceKHR.SpaceHdr10ST2084Ext => SwapchainColorSpace.Hdr10St2084,
+        ColorSpaceKHR.SpaceDisplayP3NonlinearExt => SwapchainColorSpace.DisplayP3Nonlinear,
+        _ => SwapchainColorSpace.Other
+    };
+
+    /// <summary>Requests swapchain recreation at the start of the next frame (or immediately between frames on the render thread after waiting idle). From any thread.</summary>
+    public void RequestSwapchainRecreate()
+    {
+        hasLastGraphicsPipeline = false;
+        SurfaceChanged();
+    }
+
+    /// <summary>
+    /// Updates the swapchain HDR preference and triggers swapchain recreation. On the render thread between frames,
+    /// waits for the GPU to go idle and recreates immediately; otherwise marks the swapchain stale for the next frame.
+    /// </summary>
+    public void SetHdrSwapchain(bool enabled)
+    {
+        if (swapchain.PreferHdr == enabled)
+            return;
+
+        swapchain.PreferHdr = enabled;
+        hasLastGraphicsPipeline = false;
+
+        if (IsOnRenderThread && !Frame.HasImage && HasSurface && askedWidth > 0 && askedHeight > 0)
+        {
+            WaitIdle();
+            MakeSwapchain(askedWidth, askedHeight);
+            return;
+        }
+
+        SurfaceChanged();
+    }
+
+    private ulong WindowFormatKey => ComputeWindowFormatKey(swapchain.Format);
+
+    internal static ulong ComputeWindowFormatKey(Format format) =>
+        0x57494E444F570000UL ^ ((ulong)(uint)format * 0x9E3779B97F4A7C15UL);
 
     private static StencilOp Of(StencilAction action) => action switch
     {

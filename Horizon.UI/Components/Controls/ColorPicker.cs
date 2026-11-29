@@ -1,6 +1,7 @@
 using System.Numerics;
 
 using Horizon.HIDL.Runtime;
+using Horizon.Rendering;
 using Horizon.UI.Drawing;
 using Horizon.UI.Skinning;
 
@@ -32,32 +33,55 @@ public class ColorPicker : UIComponent
     private const float FIELD_HANDLE = 14.0f;
     private const float SLIDER_HANDLE = 16.0f;
 
+    /// <summary>Minimum HDR intensity multiplier (standard dynamic range).</summary>
+    public const float MIN_INTENSITY = 1.0f;
+
+    /// <summary>Maximum HDR intensity multiplier exposed by the intensity slider.</summary>
+    public const float MAX_INTENSITY = 4.0f;
+
+    private const float HDR_READOUT_WIDTH = 68.0f;
+
     private enum Zone
     {
         None,
         Shade,
         Hue,
         Alpha,
+        Intensity,
         Original
     }
 
     private IRuntimeValue? changedHandler;
 
     // Kept as hue, saturation and value so the hue isn't lost on the way through black, white and grey
-    private float hue, saturation = 0.0f, brightness = 1.0f, alpha = 1.0f;
+    private float hue, saturation = 0.0f, brightness = 1.0f, alpha = 1.0f, intensity = MIN_INTENSITY;
     private Zone held;
 
-    /// <summary>The colour that is picked, red, green, blue and alpha from 0 to 1.</summary>
+    /// <summary>The colour that is picked, red, green, blue (SDR 0..1 or HDR &gt; 1 when <see cref="Intensity"/> &gt; 1) and alpha from 0 to 1.</summary>
     public Vector4 Color
     {
-        get => new(ToRgb(hue, saturation, brightness), alpha);
+        get => new(ToRgb(hue, saturation, brightness) * intensity, alpha);
         set
         {
             // The same colour back leaves the hue alone, it may well be one this colour can't tell
             if (Vector4.DistanceSquared(value, Color) < 1e-7f)
                 return;
 
-            var (h, s, v) = ToHsv(new Vector3(value.X, value.Y, value.Z));
+            float peak = MathF.Max(value.X, MathF.Max(value.Y, value.Z));
+            Vector3 normalized;
+            if (float.IsFinite(peak) && peak > 1.001f)
+            {
+                intensity = Math.Clamp(peak, MIN_INTENSITY, MAX_INTENSITY);
+                float inv = 1.0f / peak;
+                normalized = new Vector3(value.X * inv, value.Y * inv, value.Z * inv);
+            }
+            else
+            {
+                intensity = MIN_INTENSITY;
+                normalized = new Vector3(value.X, value.Y, value.Z);
+            }
+
+            var (h, s, v) = ToHsv(normalized);
 
             if (s > 0.0f && v > 0.0f)
                 hue = h;
@@ -66,6 +90,35 @@ public class ColorPicker : UIComponent
             brightness = v;
             alpha = Math.Clamp(value.W, 0.0f, 1.0f);
         }
+    }
+
+    /// <summary>
+    /// HDR exposure / intensity multiplier (<c>1.0</c>.. <c>4.0</c>) applied to the picked RGB channels.
+    /// At <c>1.0</c> the picker stays in compact SDR layout unless <see cref="ShowIntensity"/> is set.
+    /// </summary>
+    public float Intensity
+    {
+        get => intensity;
+        set => intensity = float.IsFinite(value) ? Math.Clamp(value, MIN_INTENSITY, MAX_INTENSITY) : MIN_INTENSITY;
+    }
+
+    /// <summary>
+    /// Forces the HDR intensity slider and gamut readout row to show even when editing an SDR colour at <c>1.0×</c>.
+    /// Automatically shown whenever <see cref="Intensity"/> or <see cref="Original"/> exceeds <c>1.0</c>.
+    /// </summary>
+    public bool ShowIntensity { get; set; }
+
+    /// <summary>Gamut classification readout for the current colour (<c>"sRGB"</c>, <c>"P3"</c>, or <c>"HDR"</c>).</summary>
+    public string GamutLabel => ClassifyGamut(Color, Horizon.Core.WindowManager.DisplayColor.Gamut);
+
+    /// <summary>Classifies a colour and active display gamut into a compact badge label (<c>"sRGB"</c>, <c>"P3"</c>, or <c>"HDR"</c>).</summary>
+    public static string ClassifyGamut(Vector4 color, Horizon.Platform.DisplayColorGamut displayGamut = Horizon.Platform.DisplayColorGamut.Srgb)
+    {
+        if (MathF.Max(color.X, MathF.Max(color.Y, color.Z)) > 1.001f)
+            return "HDR";
+        if (MathF.Min(color.X, MathF.Min(color.Y, color.Z)) < -0.001f || displayGamut == Horizon.Platform.DisplayColorGamut.DisplayP3)
+            return "P3";
+        return "sRGB";
     }
 
     /// <summary>
@@ -86,8 +139,13 @@ public class ColorPicker : UIComponent
 
     /* Where everything is. The layout's y goes up, so the field is at the top and the sliders under it */
 
-    // How tall the band of sliders is, one or two of them with a gap between
-    private float SlidersHeight => ShowAlpha ? SLIDER * 2.0f + GAP : SLIDER;
+    private bool ShowsHdrRow => ShowIntensity || intensity > 1.001f
+        || (Original is { } orig && MathF.Max(orig.X, MathF.Max(orig.Y, orig.Z)) > 1.001f);
+
+    private int SliderCount => 1 + (ShowAlpha ? 1 : 0) + (ShowsHdrRow ? 1 : 0);
+
+    // How tall the band of sliders is, one, two, or three of them with gaps between
+    private float SlidersHeight => SLIDER * SliderCount + GAP * (SliderCount - 1);
 
     // The band under the field, as tall as the sliders or the swatch, whichever is taller
     private float BandHeight => MathF.Max(SlidersHeight, 28.0f);
@@ -130,6 +188,20 @@ public class ColorPicker : UIComponent
         }
     }
 
+    /// <summary>The HDR intensity slider (1.0×..4.0×), shown under alpha (or hue) when editing HDR colours or when <see cref="ShowIntensity"/> is set.</summary>
+    public UIRect IntensityBounds
+    {
+        get
+        {
+            if (!ShowsHdrRow)
+                return default;
+
+            UIRect above = ShowAlpha ? AlphaBounds : HueBounds;
+            float maxX = MathF.Max(above.Min.X + SLIDER, above.Max.X - HDR_READOUT_WIDTH);
+            return new UIRect(new Vector2(above.Min.X, above.Min.Y - GAP - SLIDER), new Vector2(maxX, above.Min.Y - GAP));
+        }
+    }
+
     /// <summary>The swatch, the colour picked and, when there's one, the original beside it.</summary>
     public UIRect SwatchBounds
     {
@@ -159,8 +231,12 @@ public class ColorPicker : UIComponent
             hash.Add(saturation);
             hash.Add(brightness);
             hash.Add(alpha);
+            hash.Add(intensity);
             hash.Add(ShowAlpha);
+            hash.Add(ShowIntensity);
             hash.Add(Original);
+            if (ShowsHdrRow)
+                hash.Add(Horizon.Core.WindowManager.DisplayColor.Gamut);
             return hash.ToHashCode() & 0x7FFFFFFF;
         }
     }
@@ -192,6 +268,19 @@ public class ColorPicker : UIComponent
             SliderHandle(list, alphas, alpha, new Vector4(solid, alpha) * tint);
         }
 
+        if (ShowsHdrRow)
+        {
+            UIRect hdrBar = IntensityBounds;
+            PaintIntensityCells(list, hdrBar, solid, tint);
+            Rounded(list, hdrBar, edge);
+            float intensityT = (intensity - MIN_INTENSITY) / (MAX_INTENSITY - MIN_INTENSITY);
+            SliderHandle(list, hdrBar, intensityT, new Vector4(solid * intensity, 1.0f) * tint);
+
+            UIRect above = ShowAlpha ? AlphaBounds : HueBounds;
+            UIRect readoutArea = new(new Vector2(hdrBar.Max.X + 6.0f, hdrBar.Min.Y - 2.0f), new Vector2(above.Max.X + SLIDER_HANDLE * 0.5f, hdrBar.Max.Y + 2.0f));
+            PaintHdrReadout(list, skin, readoutArea, GamutLabel, intensity, tint);
+        }
+
         // Where in the field the colour is, a ring filled with it, dark round the outside so it shows on white
         Vector2 at = shade.Min + new Vector2(saturation, brightness) * shade.Size;
         UIRect ring = UIRect.FromCenter(at, new Vector2(FIELD_HANDLE));
@@ -202,15 +291,16 @@ public class ColorPicker : UIComponent
         // The colour now, and what it was beside it
         UIRect swatch = SwatchBounds;
         Checkers(list, swatch, tint);
+        Vector4 shown = new Vector4(solid * intensity, alpha) * tint;
         if (Original is { } was)
         {
             UIRect now = new(swatch.Min, new Vector2(swatch.Center.X, swatch.Max.Y));
-            list.Rect(now, new Vector4(solid, alpha) * tint);
+            list.Rect(now, shown);
             list.Rect(OriginalBounds, was * tint);
         }
         else
         {
-            list.Rect(swatch, new Vector4(solid, alpha) * tint);
+            list.Rect(swatch, shown);
         }
 
         Rounded(list, swatch, edge);
@@ -271,6 +361,42 @@ public class ColorPicker : UIComponent
         }
     }
 
+    // Helper method to paint the horizontal HDR intensity strip (1.0x..4.0x) without delegate or closure allocations
+    private static void PaintIntensityCells(UIDrawList list, UIRect area, Vector3 solid, Vector4 tint)
+    {
+        int across = Math.Max(1, (int)MathF.Ceiling(area.Width / CELL));
+        float cellWidth = area.Width / across;
+        float invAcross = across == 1 ? 0.0f : 1.0f / (across - 1.0f);
+        float maxY = area.Max.Y + 0.5f;
+
+        for (int x = 0; x < across; x++)
+        {
+            float t = across == 1 ? 0.0f : x * invAcross;
+            float gain = MIN_INTENSITY + t * (MAX_INTENSITY - MIN_INTENSITY);
+            float minX = area.Min.X + x * cellWidth;
+            list.Rect(new UIRect(new Vector2(minX, area.Min.Y), new Vector2(minX + cellWidth + 0.5f, maxY)), new Vector4(solid * gain, 1.0f) * tint);
+        }
+    }
+
+    // Zero-allocation gamut + multiplier readout (e.g. "HDR 2.0×", "P3 1.0×", "sRGB 1.0×").
+    private static void PaintHdrReadout(UIDrawList list, UISkin skin, UIRect area, string gamut, float intensity, Vector4 tint)
+    {
+        Span<char> buffer = stackalloc char[16];
+        int written = 0;
+        for (int i = 0; i < gamut.Length && written < buffer.Length; i++)
+            buffer[written++] = gamut[i];
+        if (written < buffer.Length)
+            buffer[written++] = ' ';
+        if (intensity.TryFormat(buffer[written..], out int numWritten, "0.0", System.Globalization.CultureInfo.InvariantCulture))
+            written += numWritten;
+        if (written < buffer.Length)
+            buffer[written++] = '×';
+
+        float textScale = skin.TextScale * 0.78f;
+        Vector4 textColor = (intensity > 1.001f ? skin.HighlightColor : skin.DimTextColor) * tint;
+        list.Text(buffer[..written], area, Origin.Left, textScale, textColor, markup: false);
+    }
+
     // A thin rounded frame round an area, so the cells' square corners read as the edge of a part
     private static void Rounded(UIDrawList list, UIRect area, Vector4 edge, float radius = RADIUS) =>
         list.RoundOutline(area, MathF.Min(radius, MathF.Min(area.Width, area.Height) * 0.5f), 1.0f, edge);
@@ -316,6 +442,7 @@ public class ColorPicker : UIComponent
             ShadeBounds.Contains(point) ? Zone.Shade
             : By(HueBounds, reach).Contains(point) ? Zone.Hue
             : ShowAlpha && By(AlphaBounds, reach).Contains(point) ? Zone.Alpha
+            : ShowsHdrRow && By(IntensityBounds, reach).Contains(point) ? Zone.Intensity
             : Original is not null && OriginalBounds.Contains(point) ? Zone.Original
             : Zone.None;
 
@@ -352,6 +479,12 @@ public class ColorPicker : UIComponent
             case Zone.Alpha:
                 UIRect alphas = AlphaBounds;
                 alpha = alphas.Width > 0.0f ? Math.Clamp((point.X - alphas.Min.X) / alphas.Width, 0.0f, 1.0f) : 0.0f;
+                break;
+
+            case Zone.Intensity:
+                UIRect hdrBar = IntensityBounds;
+                float t = hdrBar.Width > 0.0f ? Math.Clamp((point.X - hdrBar.Min.X) / hdrBar.Width, 0.0f, 1.0f) : 0.0f;
+                intensity = MIN_INTENSITY + t * (MAX_INTENSITY - MIN_INTENSITY);
                 break;
 
             case Zone.Original when Original is { } was:
@@ -517,6 +650,8 @@ public class ColorPicker : UIComponent
         base.DefineScript();
 
         Expose("color", () => Color, value => Color = value);
+        Expose("intensity", () => Intensity, value => Intensity = value);
+        Expose("show_intensity", () => ShowIntensity, value => ShowIntensity = value);
         Expose("show_alpha", () => ShowAlpha, value => ShowAlpha = value);
         Expose("on_changed", () => changedHandler ?? new NullValue(), value => changedHandler = value);
     }

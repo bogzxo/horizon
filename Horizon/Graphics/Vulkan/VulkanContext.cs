@@ -24,6 +24,8 @@ internal sealed unsafe class VulkanContext : IDisposable
     private const string PORTABILITY_ENUMERATION = "VK_KHR_portability_enumeration";
     private const string PORTABILITY_SUBSET = "VK_KHR_portability_subset";
     private const string PUSH_DESCRIPTOR = "VK_KHR_push_descriptor";
+    private const string SWAPCHAIN_COLORSPACE = "VK_EXT_swapchain_colorspace";
+    private const string HDR_METADATA = "VK_EXT_hdr_metadata";
 
     /// <summary>The Vulkan the instance asks for. A 1.3 card is still made, the device's own version is what it gets.</summary>
     public static readonly uint Version14 = Vk.MakeVersion(1, 4);
@@ -124,6 +126,12 @@ internal sealed unsafe class VulkanContext : IDisposable
     /// <summary>Whether the card supports dual-source colour blending (Src1Color / OneMinusSrc1Color).</summary>
     public bool SupportsDualSourceBlend { get; private set; }
 
+    /// <summary>Whether the instance enabled VK_EXT_swapchain_colorspace for HDR/EDR and wide-gamut swapchains.</summary>
+    public bool HasSwapchainColorspace { get; private set; }
+
+    /// <summary>Whether the logical device enabled VK_EXT_hdr_metadata for SMPTE ST 2086 HDR metadata.</summary>
+    public bool HasHdrMetadata { get; private set; }
+
     // The push descriptor extension's own functions, for a 1.3 card that has it
     private KhrPushDescriptor? khrPushDescriptor;
 
@@ -206,6 +214,7 @@ internal sealed unsafe class VulkanContext : IDisposable
         messenger = default;
         Instance = default;
         debugUtils = null;
+        HasSwapchainColorspace = false;
     }
 
     // How a queue's showing of pictures is asked of the card before there is a surface, for a context made ahead
@@ -292,19 +301,21 @@ internal sealed unsafe class VulkanContext : IDisposable
 #if !DEBUG
         wantLabels = string.Equals(labels, "on", StringComparison.OrdinalIgnoreCase) || labels == "1";
 #endif
-        // Only enumerate instance extensions when validation, labels, or macOS portability need to check them;
-        // skipping it on Release Windows/Linux avoids a 5-20 ms loader scan over every installed layer.
-        HashSet<string>? available = ValidationEnabled || wantLabels || OperatingSystem.IsMacOS() ? InstanceExtensions() : null;
-        bool wantDebugUtils = (ValidationEnabled || wantLabels) && available is not null && available.Contains(ExtDebugUtils.ExtensionName);
+        HashSet<string> available = InstanceExtensions();
+        bool wantDebugUtils = (ValidationEnabled || wantLabels) && available.Contains(ExtDebugUtils.ExtensionName);
 
         var extensions = new List<string>(windowExtensions);
         instanceExtensions = windowExtensions;
         if (wantDebugUtils) extensions.Add(ExtDebugUtils.ExtensionName);
 
+        HasSwapchainColorspace = available.Contains(SWAPCHAIN_COLORSPACE);
+        if (HasSwapchainColorspace && !extensions.Contains(SWAPCHAIN_COLORSPACE, StringComparer.Ordinal))
+            extensions.Add(SWAPCHAIN_COLORSPACE);
+
         // A Mac's Vulkan is MoltenVK, which the loader keeps out of sight as a "portability" driver unless it is
         // asked for by name. Without this a Mac says it has no GPU at all
         var flags = InstanceCreateFlags.None;
-        if (available is not null && available.Contains(PORTABILITY_ENUMERATION))
+        if (available.Contains(PORTABILITY_ENUMERATION))
         {
             extensions.Add(PORTABILITY_ENUMERATION);
             flags |= InstanceCreateFlags.EnumeratePortabilityBitKhr;
@@ -771,6 +782,9 @@ internal sealed unsafe class VulkanContext : IDisposable
 
         var extensions = new List<string> { KhrSwapchain.ExtensionName };
         if (HasPushDescriptors && !Is14) extensions.Add(PUSH_DESCRIPTOR);
+
+        HasHdrMetadata = deviceExtensions.Contains(HDR_METADATA);
+        if (HasHdrMetadata) extensions.Add(HDR_METADATA);
 
         // The spec says a portability card has to be made with this on, and MoltenVK is one
         if (IsPortability) extensions.Add(PORTABILITY_SUBSET);

@@ -47,6 +47,16 @@ internal sealed partial class MenuPanel
     private MenuPanel? child;
     private int childIndex = -1;
 
+    // A submenu that was just closed or replaced, kept painting under BeginExit while logically closed (never hit-tested)
+    private MenuPanel? closingChild;
+    private float closingChildAt = -1.0f;
+
+    /// <summary>Current painted highlight rectangle, exposed for tests.</summary>
+    internal UIRect HighlightRect => highlight;
+
+    /// <summary>Whether a previously open submenu is still animating its exit.</summary>
+    internal bool HasClosingChild => closingChild is not null;
+
     // With a menu open off an item, the pointer has to rest on another for a moment before that one takes over. On its way
     // to a far item of the open menu it crosses the items between, which would swap the menu out from under it, every
     // menu there is waits a little for that reason. Which item is waiting, and since when
@@ -288,6 +298,8 @@ internal sealed partial class MenuPanel
 
     private void Open(UISkin skin, UIRect frame, int index, Menu submenu, UIRect area)
     {
+        if (child is not null)
+            RetireChild();
         childIndex = index;
         child = new MenuPanel(submenu, skin, textScale, MenuPlacement.BesideItem, area, frame, 0.0f, partBase + PARTS_PER_LEVEL, bounds);
     }
@@ -325,16 +337,15 @@ internal sealed partial class MenuPanel
     // Where the highlight is drawn, on its way to the item it's for, and whether it's on one at all
     private UIRect highlight;
     private bool highlighted;
-
-    // How quickly the highlight gets to its item, a share of the way a second as the rate of an exponential
-    private const float HIGHLIGHT_RATE = 30.0f;
+    private UISpring highlightBottomSpring;
+    private UISpring highlightTopSpring;
 
     // Part numbers no item has, the highlight's own and the strips'
     private const int HIGHLIGHT_PART = PARTS_PER_LEVEL - 1;
     private const int STRIPS_PART = PARTS_PER_LEVEL - 2;
 
     /// <summary>Helper method to paint the highlight under the item the pointer is on (or whose submenu is open), eased to it.</summary>
-    private void PaintHighlight(UIDrawList list, UISkin skin, Vector2 pointer)
+    private void PaintHighlight(UIDrawList list, UISkin skin, Vector2 pointer, bool glassy)
     {
         // The item under the pointer first, the one whose list is open when the pointer is on none of this list's
         UIRect target = default;
@@ -376,20 +387,41 @@ internal sealed partial class MenuPanel
             return;
         }
 
-        // Onto the first item it's on at once, from one to the next eased
+        // Onto the first item it's on at once, from one to the next via Snappy spring
         if (!highlighted || !list.Moves)
+        {
+            highlightBottomSpring.Snap(target.Min.Y);
+            highlightTopSpring.Snap(target.Max.Y);
             highlight = target;
+        }
         else
         {
-            float share = 1.0f - MathF.Exp(-HIGHLIGHT_RATE * list.Delta);
-            highlight = new UIRect(Vector2.Lerp(highlight.Min, target.Min, share), Vector2.Lerp(highlight.Max, target.Max, share));
-            if (Vector2.DistanceSquared(highlight.Min, target.Min) < 0.25f)
-                highlight = target;
+            highlightBottomSpring.SetTarget(target.Min.Y);
+            highlightTopSpring.SetTarget(target.Max.Y);
+            bool movingBottom = highlightBottomSpring.Step(list.Delta, UISpringPreset.Snappy, list.MotionSpeed, positionEpsilon: 0.1f);
+            bool movingTop = highlightTopSpring.Step(list.Delta, UISpringPreset.Snappy, list.MotionSpeed, positionEpsilon: 0.1f);
+            highlight = new UIRect(
+                new Vector2(target.Min.X, highlightBottomSpring.Value),
+                new Vector2(target.Max.X, highlightTopSpring.Value));
+            if (movingBottom || movingTop)
+                Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
         }
 
         highlighted = true;
+        bool destructive = menu.Items[litIndex].IsDestructive;
+        float radius = glassy && skin.PopupRadius > 0.0f
+            ? UICorners.Concentric(skin.PopupRadius, HIGHLIGHT_INSET, minRadius: skin.CornerRadius)
+            : skin.CornerRadius;
+        Vector4 fill = destructive
+            ? DangerWash(skin)
+            : glassy
+                ? skin.AccentColor with { W = skin.Palette.IsDark ? 0.26f : 0.18f }
+                : skin.HoverColor;
+
         list.BeginPart(partBase + HIGHLIGHT_PART);
-        list.RoundRect(highlight, skin.CornerRadius, menu.Items[litIndex].IsDestructive ? DangerWash(skin) : skin.HoverColor);
+        list.RoundRect(highlight, radius, fill);
+        if (glassy)
+            list.RoundOutline(highlight, radius, 1.0f, destructive ? Vector4.Zero : skin.AccentColor with { W = 0.36f });
     }
 
     // The item the highlight is on, -1 for none, for its keys to be lit with it
@@ -428,7 +460,7 @@ internal sealed partial class MenuPanel
         list.PushClip(view);
 
         // The highlight glides from the item it was on to the one under the pointer rather than jumping, a part of its own
-        PaintHighlight(list, skin, pointer);
+        PaintHighlight(list, skin, pointer, glass is not null);
 
         float top = view.Max.Y + scroll;
         for (int i = 0; i < menu.Items.Count; i++)
@@ -465,7 +497,12 @@ internal sealed partial class MenuPanel
             if (item.IsChecked?.Invoke() == true)
                 list.Symbol("check", mark, skin.AccentColor);
             else if (item.Icon.Length > 0)
-                list.Symbol(item.Icon, mark, enabled && !item.IsDestructive && !lit ? IconTone(skin, color) : color);
+            {
+                Vector4 iconColor = item.IconColor is { } ownColor
+                    ? (enabled ? ownColor : ownColor * skin.DisabledTint)
+                    : (enabled && !item.IsDestructive && !lit ? IconTone(skin, color) : color);
+                list.Symbol(item.Icon, mark, iconColor);
+            }
 
             UIRect text = new(new Vector2(content.Min.X + Lead(row), content.Min.Y), content.Max);
             // Cut short only in a list narrower than its longest item, the room its keys take measured only then
@@ -488,6 +525,23 @@ internal sealed partial class MenuPanel
             list.EndEntrance();
 
         list.PopOwner();
+
+        if (closingChild is { } going)
+        {
+            bool right = going.bounds.Min.X >= bounds.Center.X;
+            Vector2 exitTo = right ? new Vector2(-6.0f, 0.0f) : new Vector2(6.0f, 0.0f);
+            if (list.BeginExit(ref closingChildAt, new Vector2(going.bounds.Min.X, going.bounds.Max.Y), exitTo))
+            {
+                going.Paint(list, new Vector2(float.NegativeInfinity), glass);
+                list.EndExit();
+                Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+            }
+            else
+            {
+                closingChild = null;
+                closingChildAt = -1.0f;
+            }
+        }
 
         child?.Paint(list, pointer, glass);
     }

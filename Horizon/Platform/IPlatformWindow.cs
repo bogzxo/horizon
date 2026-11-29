@@ -93,6 +93,46 @@ public interface IPlatformWindow
 
     /// <summary>Tells the window how tall the UI's title bar is (in the window's pixels), for the system's frame controls to be centred in it. From any thread.</summary>
     void SetTitleBarHeight(float pixels) { }
+
+    /// <summary>Associates the window with the document file at <paramref name="path"/> (macOS proxy path menu), or clears it when null or empty. From any thread.</summary>
+    void SetRepresentedFile(string? path) { }
+
+    /// <summary>Marks whether the window's active document has unsaved changes (macOS close-button edited dot). From any thread.</summary>
+    void SetDocumentEdited(bool edited) { }
+
+    /// <summary>Moves and resizes the window into a tiled region of its display's working area. From any thread.</summary>
+    void TileWindow(WindowTileKind kind) { }
+
+    /// <summary>The HDR/EDR state, luminance headroom, SDR white level, and color gamut of the display holding this window. From any thread.</summary>
+    DisplayColorInfo ColorInfo => DisplayColorInfo.Sdr;
+
+    /// <summary>Enables or disables extended dynamic range (HDR/EDR) content presentation for this window. From any thread.</summary>
+    void SetHdrContentEnabled(bool enabled) { }
+}
+
+/// <summary>
+/// Regions of a display's usable working area that a desktop window can be tiled into via
+/// <see cref="IPlatformWindow.TileWindow"/>.
+/// </summary>
+public enum WindowTileKind
+{
+    /// <summary>The left half of the working area at full height.</summary>
+    LeftHalf,
+
+    /// <summary>The right half of the working area at full height.</summary>
+    RightHalf,
+
+    /// <summary>The top half of the working area at full width.</summary>
+    TopHalf,
+
+    /// <summary>The bottom half of the working area at full width.</summary>
+    BottomHalf,
+
+    /// <summary>A centred window covering 80% of the working area width and 86% of its height.</summary>
+    CenterStage,
+
+    /// <summary>The entire usable working area without entering the maximized window state.</summary>
+    Fill
 }
 
 /// <summary>

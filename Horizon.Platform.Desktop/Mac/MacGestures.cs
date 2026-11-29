@@ -1,7 +1,7 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using System.Diagnostics;
 
 using Horizon.Input;
 
@@ -9,9 +9,10 @@ namespace Horizon.Platform.Desktop;
 
 /// <summary>
 /// The trackpad's gestures that AppKit sends to a view and SDL has no event for: pinch (<c>magnifyWithEvent:</c>), double tap
-/// with two fingers (smart zoom, <c>smartMagnifyWithEvent:</c>) and the swipe (<c>swipeWithEvent:</c>). The methods are added
-/// with <c>class_addMethod</c> to the class of the window's content view and of the views in it (SDL's, and the Metal view
-/// Vulkan's surface is), where the responder chain finds them, as <c>MacOpenDocuments</c> does for the delegate.
+/// with two fingers (smart zoom, <c>smartMagnifyWithEvent:</c>), swipe (<c>swipeWithEvent:</c>), Force Touch pressure
+/// (<c>pressureChangeWithEvent:</c>), and two-finger rotation (<c>rotateWithEvent:</c>). The methods are added with
+/// <c>class_addMethod</c> to the class of the window's content view and of the views in it (SDL's, and the Metal view
+/// Vulkan's surface is), where the responder chain finds them.
 /// What comes is raised as <see cref="InputEvent"/>s on the main thread.
 /// </summary>
 [SupportedOSPlatform("macos")]
@@ -19,6 +20,7 @@ internal static unsafe class MacGestures
 {
     private static Action<InputEvent>? raise;
     private static int installed;
+    private static int lastPressureStage;
 
     /// <summary>Has the gestures of a window's views raised through <paramref name="said"/>, once.</summary>
     public static void Install(nint window, Action<InputEvent> said)
@@ -27,6 +29,7 @@ internal static unsafe class MacGestures
             return;
 
         raise = said;
+        lastPressureStage = 0;
         try
         {
             using var pool = MacObjC.Pool();
@@ -56,6 +59,8 @@ internal static unsafe class MacGestures
         MacObjC.Runtime.AddMethod(type, MacObjC.Sel("magnifyWithEvent:"), (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, void>)&Magnify, "v@:@");
         MacObjC.Runtime.AddMethod(type, MacObjC.Sel("smartMagnifyWithEvent:"), (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, void>)&SmartMagnify, "v@:@");
         MacObjC.Runtime.AddMethod(type, MacObjC.Sel("swipeWithEvent:"), (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, void>)&Swipe, "v@:@");
+        MacObjC.Runtime.AddMethod(type, MacObjC.Sel("pressureChangeWithEvent:"), (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, void>)&PressureChange, "v@:@");
+        MacObjC.Runtime.AddMethod(type, MacObjC.Sel("rotateWithEvent:"), (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, void>)&Rotate, "v@:@");
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -89,6 +94,52 @@ internal static unsafe class MacGestures
             double x = MacObjC.SendDouble(e, MacObjC.Sel("deltaX"));
             if (x != 0.0)
                 raise?.Invoke(new InputEvent { Kind = InputEventKind.Swipe, SwipeX = x > 0.0 ? 1 : -1, Timestamp = Stopwatch.GetTimestamp() });
+        }
+        catch (Exception) { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void PressureChange(nint self, nint command, nint e)
+    {
+        try
+        {
+            int stage = Math.Clamp((int)MacObjC.SendInt(e, MacObjC.Sel("stage")), 0, 2);
+            float pressure = MacObjC.SendFloat(e, MacObjC.Sel("pressure"));
+            if (!float.IsFinite(pressure))
+                pressure = 0.0f;
+
+            int previous = Interlocked.Exchange(ref lastPressureStage, stage);
+            if (previous < 2 && stage >= 2)
+                PlatformHaptics.Perform(HapticPattern.Generic);
+
+            raise?.Invoke(new InputEvent
+            {
+                Kind = InputEventKind.Pressure,
+                PressureStage = stage,
+                Pressure = Math.Clamp(pressure, 0.0f, 1.0f),
+                Timestamp = Stopwatch.GetTimestamp()
+            });
+            MacMain.WakeHost();
+        }
+        catch (Exception) { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void Rotate(nint self, nint command, nint e)
+    {
+        try
+        {
+            float rotation = MacObjC.SendFloat(e, MacObjC.Sel("rotation"));
+            if (rotation != 0.0f && float.IsFinite(rotation))
+            {
+                raise?.Invoke(new InputEvent
+                {
+                    Kind = InputEventKind.Rotate,
+                    RotationDelta = rotation,
+                    Timestamp = Stopwatch.GetTimestamp()
+                });
+                MacMain.WakeHost();
+            }
         }
         catch (Exception) { }
     }

@@ -37,26 +37,14 @@ internal struct UIOverscroll
     // How far a trackpad's fingers have pulled past the end in all, of which Stretch is the band's give. 0 when nothing holds it
     private float pulled;
 
-    // AppKit's and UIKit's rubber band: pulled x past the end of something d long, it gives (1 - 1 / (x c / d + 1)) d
-    private const float BAND = 0.55f;
-
     /// <summary>Whether a trackpad's fingers are holding it out past an end.</summary>
     public readonly bool Held => pulled != 0.0f;
 
     /// <summary>How far out a pull of <paramref name="pull"/> past the end of something <paramref name="extent"/> long is drawn.</summary>
-    internal static float Band(float pull, float extent)
-    {
-        extent = MathF.Max(1.0f, extent);
-        return MathF.Sign(pull) * (1.0f - 1.0f / (MathF.Abs(pull) * BAND / extent + 1.0f)) * extent;
-    }
+    internal static float Band(float pull, float extent) => UIRubberBand.Clamp(pull, extent);
 
     /// <summary>The pull a stretch of <paramref name="stretch"/> is, what <see cref="Band"/> undoes, for fingers that catch it springing back.</summary>
-    internal static float Unband(float stretch, float extent)
-    {
-        extent = MathF.Max(1.0f, extent);
-        float part = MathF.Min(MathF.Abs(stretch) / extent, 0.99f);
-        return MathF.Sign(stretch) * extent / BAND * (1.0f / (1.0f - part) - 1.0f);
-    }
+    internal static float Unband(float stretch, float extent) => UIRubberBand.Unclamp(stretch, extent);
 
     /// <summary>
     /// A trackpad's fingers moved by <paramref name="move"/> (the scroll's units, down positive) while it's out past an end:
@@ -221,20 +209,15 @@ internal struct UIOverscroll
             UIWheel.Trace(FormattableString.Invariant($"spring dt={dt:F4} stretch={Stretch:F2} velocity={Velocity:F1}"));
         dt = MathF.Min(dt, MAX_STEP);
 
-        // A damped spring, ω from how long a swing takes and ζ how much of it is eaten, a few small steps to the tick so
-        // a slow frame doesn't fling it off. A finger's pull can be further out than a wheel's throw, and goes back from there
-        float omega = MathF.Tau / (RESPONSE / speed);
-        int steps = Math.Max(1, (int)MathF.Ceiling(dt / (1.0f / 240.0f)));
-        float h = dt / steps;
+        // Exact closed-form damped harmonic oscillator via UISpring, preserving RESPONSE/DAMPING without sub-step drift.
+        // A finger's pull can be further out than a wheel's throw, and goes back from there.
         float most = MathF.Max(MOST * 1.25f, MathF.Abs(Stretch));
-        for (int i = 0; i < steps; i++)
-        {
-            float pull = -omega * omega * Stretch - 2.0f * DAMPING * omega * Velocity;
-            Velocity += pull * h;
-            Stretch = Math.Clamp(Stretch + Velocity * h, -most, most);
-        }
+        var spring = new UISpring { Value = Stretch, Target = 0.0f, Velocity = Velocity };
+        bool moving = spring.Step(dt, response: RESPONSE, dampingRatio: DAMPING, speedScale: speed, positionEpsilon: 0.05f);
+        Stretch = Math.Clamp(spring.Value, -most, most);
+        Velocity = spring.Velocity;
 
-        if (MathF.Abs(Stretch) < 0.05f && MathF.Abs(Velocity) < 2.0f)
+        if (!moving || (MathF.Abs(Stretch) < 0.05f && MathF.Abs(Velocity) < 2.0f))
         {
             Stop();
             return;

@@ -58,7 +58,7 @@ public sealed class BlurredBackdrop : GameObject, IDisposable
             RenderState.DepthTest = false;
 
             uint width = (uint)size.X, height = (uint)size.Y;
-            if (sharp is null || !sharp.Fits(width, height))
+            if (sharp is null || !sharp.Fits(width, height, PostTarget.Smooth))
             {
                 sharp?.Dispose();
                 sharp = new PostTarget(width, height);

@@ -86,7 +86,7 @@ The rule is the one from [Threads, entities and components](threads-and-entities
 
 ## A window of its own
 
-With `CustomFrame` the window has no title bar or border of the system's, and the UI draws its own, a `TitleBar` with the window's icon, title and minimise, maximise and close at the right end, dragged to move the window and double clicked to maximise it, with whatever a layout puts in it in between, the way VS Code puts its menus in its title bar.
+With `CustomFrame` the window has no title bar or border of the system's, and the UI draws its own, a `TitleBar` with the window's icon, title, optional document proxy icon (`ProxyIcon`, `ProxyPath`, `DocumentModified`, `OnProxyMenu`/`OnProxyDrag`/`OnProxyDrop`) and `CenterAccessory`, and minimise, maximise and close at the right end, dragged to move the window and double clicked to maximise it, with whatever a layout puts in it in between, the way VS Code puts its menus in its title bar. Right-clicking the maximise button (or calling `TitleBar.ShowTileMenu()`) opens a Liquid Glass tiling `ContextMenu` (`LeftHalf`, `RightHalf`, `TopHalf`, `BottomHalf`, `CenterStage`, `Fill`) backed by `WindowManager.TileWindow(WindowTileKind)` and `IPlatformWindow.TileWindow` (implemented in `DesktopWindow` against the display's usable working area on Windows, macOS, and X11, while keeping Windows 11 Snap Layouts hover intact and skipping Wayland cleanly). On macOS, `IPlatformWindow` forwards `SetRepresentedFile` and `SetDocumentEdited` to the native `NSWindow`, dragging a `TitleBar` proxy icon outside the bar hands off a native Finder file drag through `PlatformMacServices.BeginFileDrag`, `DesktopWindow` queries `MacWindowChrome.GetMacScreenEdrInfo` (reacting to `NSApplicationDidChangeScreenParametersNotification`) and forwards `SetHdrContentEnabled` to `CAMetalLayer.wantsExtendedDynamicRangeContent` so `WindowManager.DisplayColor` tracks live XDR headroom, and `IPlatformHaptics`, `IPlatformPower`, and `IPlatformAttention.SetDockMenu` expose Force Touch haptics, Low Power Mode, and right-click Dock menus. When presenting to an `SpaceExtendedSrgbLinearExt` FP16 HDR swapchain, `PostLayer` compositing in extended sRGB `[0..∞)` linearizes on final presentation while keeping SDR `SpaceSrgbNonlinearKhr` presentation bit-identical.
 
 ```js
 #define layout
@@ -118,7 +118,7 @@ The controls of [UI and HIDL](ui-and-hidl.md) are all there, and an application 
 |---|---|
 | `TreeView` | rows that open and close, an explorer, an outline, search results, painting its rows itself and only the ones in sight, so hundreds of rows cost what the screen shows |
 | `CodeEditor` | the editor of Hex, HIDL coloured by its own lexer, completion, diagnostics with squiggles, folding, a minimap and find |
-| `MenuBar`, `ContextMenu`, `UIDialog` | menus, right click menus and dialogs, all walkable with the keys |
+| `MenuBar`, `ContextMenu`, `UIDialog` | menus, right click menus and modal dialogs or top-attached sheets (`UIDialog.ShowSheet`), all walkable with the keys |
 | `WindowPanel` | a window inside the window, with a title, a close button and a modal mode |
 | `SettingsPage` | a page of settings with search, the one Hex's settings are |
 | `Graph`, `Readout` | graphs, meters and numbers that update every tick without making garbage |

@@ -46,6 +46,7 @@ public sealed partial class DesktopWindow
             : screenScale.X;
 
         ApplyDisplayScale(scale);
+        RefreshDisplayColor();
     }
 
     /// <summary>Updates the cached display scale and notifies the engine when it changed. Thread of the window.</summary>

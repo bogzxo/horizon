@@ -683,8 +683,9 @@ public partial class UICompositor
     }
 
     /// <summary>
-    /// Hands a trackpad's pinch and smart zoom to whatever is under the pointer that has a use for them, the way
-    /// <see cref="RouteScroll"/> does the wheel: the innermost component first, then the ones it is inside of.
+    /// Hands trackpad gestures (pinch, smart zoom, Force Touch click, rotation, and swipe) to whatever is under the
+    /// pointer that has a use for them, the way <see cref="RouteScroll"/> does the wheel: the innermost component first,
+    /// then the ones it is inside of.
     /// </summary>
     private void RouteGestures(UIModule[] snapshot, Vector2 pointer)
     {
@@ -698,7 +699,10 @@ public partial class UICompositor
 
         float amount = mouse.WindowMagnify;
         bool smart = mouse.WindowSmartMagnify;
-        if (amount == 0.0f && !smart)
+        bool forceClicked = mouse.WindowForceClicked;
+        float rotation = mouse.WindowRotationDelta;
+        int swipe = mouse.WindowSwipe;
+        if (amount == 0.0f && !smart && !forceClicked && rotation == 0.0f && swipe == 0)
             return;
 
         for (int i = snapshot.Length - 1; i >= 0; i--)
@@ -706,20 +710,67 @@ public partial class UICompositor
             if (!snapshot[i].Enabled || !snapshot[i].Interactive || snapshot[i].HitTest(pointer) is not { } over)
                 continue;
 
-            bool taken = false;
-            for (UIComponent? component = over; component is not null && !taken; component = component.Parent)
-            {
-                taken = amount != 0.0f && component.OnMagnify(amount);
-                if (!taken && smart)
-                    taken = component.OnSmartMagnify();
-                if (component == snapshot[i].ActivePopup)
-                    break;
-            }
-
-            if (taken)
+            Vector2 localPoint = snapshot[i].ToLocal(pointer);
+            if (DispatchGestures(over, snapshot[i].ActivePopup, localPoint, amount, smart, forceClicked, rotation, swipe))
                 Volatile.Write(ref gestureUsedOn, tick);
             return;
         }
+    }
+
+    /// <summary>
+    /// Dispatches trackpad gestures up the hierarchy starting at <paramref name="over"/>, stopping once each active
+    /// gesture is handled or at <paramref name="activePopup"/>.
+    /// </summary>
+    internal static bool DispatchGestures(
+        UIComponent over,
+        UIComponent? activePopup,
+        Vector2 localPoint,
+        float magnify,
+        bool smartMagnify,
+        bool forceClicked,
+        float rotationDegrees,
+        int swipeDirection)
+    {
+        bool takenMagnify = magnify == 0.0f;
+        bool takenSmart = !smartMagnify;
+        bool takenForce = !forceClicked;
+        bool takenRotate = rotationDegrees == 0.0f;
+        bool takenSwipe = swipeDirection == 0;
+        bool anyTaken = false;
+
+        for (UIComponent? component = over; component is not null; component = component.Parent)
+        {
+            if (!takenMagnify && component.OnMagnify(magnify))
+            {
+                takenMagnify = true;
+                anyTaken = true;
+            }
+            if (!takenSmart && component.OnSmartMagnify())
+            {
+                takenSmart = true;
+                anyTaken = true;
+            }
+            if (!takenForce && component.OnForceClick(localPoint))
+            {
+                takenForce = true;
+                anyTaken = true;
+            }
+            if (!takenRotate && component.OnRotate(rotationDegrees, localPoint))
+            {
+                takenRotate = true;
+                anyTaken = true;
+            }
+            if (!takenSwipe && component.OnSwipe(swipeDirection, localPoint))
+            {
+                takenSwipe = true;
+                anyTaken = true;
+            }
+
+            if ((takenMagnify && takenSmart && takenForce && takenRotate && takenSwipe) || component == activePopup)
+                break;
+        }
+
+        return anyTaken;
     }
 
     /// <summary>

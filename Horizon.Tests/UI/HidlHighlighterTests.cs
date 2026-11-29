@@ -208,12 +208,43 @@ public class HidlHighlighterTests
     }
 
     [Fact]
-    public void A_vec_given_to_a_colour_is_one_even_out_of_range_and_is_clamped()
+    public void A_vec_given_to_a_colour_preserves_hdr_rgb_and_clamps_negatives_and_alpha()
     {
         var swatches = new List<HidlSwatch>();
-        Hidl.Read("let p = { tint: vec(2, 0.5, -1) };", 1, swatches: swatches);
+        Hidl.Read("let p = { tint: vec(2, 0.5, -1), emissive: vec(2.0, 0.8, 0.2, 1.0) };", 1, swatches: swatches);
 
-        Assert.Equal(new Vector4(1.0f, 0.5f, 0.0f, 1.0f), Assert.Single(swatches).Color);
+        Assert.Equal(2, swatches.Count);
+        Assert.Equal(new Vector4(2.0f, 0.5f, 0.0f, 1.0f), swatches[0].Color);
+        Assert.Equal(new Vector4(2.0f, 0.8f, 0.2f, 1.0f), swatches[1].Color);
+    }
+
+    [Fact]
+    public void Unnamed_four_part_hdr_vec_with_unit_alpha_is_swatched_while_shader_float3_and_float4_swatches_are_extracted()
+    {
+        var hidlSwatches = new List<HidlSwatch>();
+        Hidl.Read("emit(vec(2.0, 0.8, 0.2, 1.0));", 1, swatches: hidlSwatches);
+        Assert.Equal(new Vector4(2.0f, 0.8f, 0.2f, 1.0f), Assert.Single(hidlSwatches).Color);
+
+        const string slang = """
+            // float3(9.0, 9.0, 9.0) inside comment is ignored
+            static const float3 HDR_GLOW = float3(2.4, 0.8, 0.2);
+            static const float4 TINT = float4(0.25, 0.5, 1.0, 0.9);
+            static const float4 POS = float4(10.0, 20.0, 30.0, 40.0);
+            """;
+        var shaderSwatches = new List<HidlSwatch>();
+        HidlHighlighter.ExtractShaderSwatches(slang, shaderSwatches);
+
+        Assert.Equal(2, shaderSwatches.Count);
+        Assert.Equal((1, new Vector4(2.4f, 0.8f, 0.2f, 1.0f)), (shaderSwatches[0].Line, shaderSwatches[0].Color));
+        Assert.Equal((2, new Vector4(0.25f, 0.5f, 1.0f, 0.9f)), (shaderSwatches[1].Line, shaderSwatches[1].Color));
+
+        ICodeHighlighter? slangHighlighter = CodeLanguages.ForExtension(".slang");
+        Assert.NotNull(slangHighlighter);
+        var viaHighlighter = new List<HidlSwatch>();
+        slangHighlighter.Read(slang, 4, swatches: viaHighlighter);
+        Assert.Equal(2, viaHighlighter.Count);
+        Assert.Equal(new Vector4(2.4f, 0.8f, 0.2f, 1.0f), viaHighlighter[0].Color);
+        Assert.Equal(new Vector4(0.25f, 0.5f, 1.0f, 0.9f), viaHighlighter[1].Color);
     }
 
     [Fact]

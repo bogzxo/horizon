@@ -433,6 +433,7 @@ public sealed unsafe partial class GraphicsDevice
         PixelFormat.Rgba32Uint => Format.R32G32B32A32Uint,
         PixelFormat.Rgba16F => Format.R16G16B16A16Sfloat,
         PixelFormat.R11G11B10F => Format.B10G11R11UfloatPack32,
+        PixelFormat.Rgb10A2 => Format.A2B10G10R10UnormPack32,
         PixelFormat.Rgba32F => Format.R32G32B32A32Sfloat,
         PixelFormat.Depth24Stencil8 => depthStencilFormat,
         PixelFormat.Depth32F => Format.D32Sfloat,

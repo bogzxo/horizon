@@ -115,6 +115,8 @@ public sealed class TextMateHighlighter : ICodeHighlighter
         }
 
         LastLexedLineCount = lexed;
+        if (swatches is not null && ScopeName is "source.hlsl" or "source.slang")
+            HidlHighlighter.ExtractShaderSwatches(code, swatches);
         return spans;
     }
 
@@ -140,6 +142,8 @@ public sealed class TextMateHighlighter : ICodeHighlighter
         }
 
         LastLexedLineCount = count;
+        if (swatches is not null && ScopeName is "source.hlsl" or "source.slang")
+            HidlHighlighter.ExtractShaderSwatches(lines, swatches);
         return spans;
     }
 
@@ -182,7 +186,10 @@ public sealed class TextMateHighlighter : ICodeHighlighter
     {
         swatches?.Clear();
         art?.Clear();
-        return ReadAgain(lines, starts, last, copyKept: false);
+        List<SyntaxSpan>[] result = ReadAgain(lines, starts, last, copyKept: false);
+        if (swatches is not null && ScopeName is "source.hlsl" or "source.slang")
+            HidlHighlighter.ExtractShaderSwatches(lines, swatches);
+        return result;
     }
 
     /// <summary>

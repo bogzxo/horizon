@@ -119,6 +119,29 @@ public abstract partial class UIComponent
     /// <summary>The trackpad was double tapped with two fingers over this component or something inside it (smart zoom), true when it was used.</summary>
     protected internal virtual bool OnSmartMagnify() => false;
 
+    /// <summary>
+    /// A Force Touch trackpad transitioned into a deep force click (stage 2) over this component or something inside it.
+    /// Return true to stop bubbling up the hierarchy.
+    /// </summary>
+    /// <param name="point">Where the pointer is, in the module's layout units.</param>
+    public virtual bool OnForceClick(Vector2 point) => false;
+
+    /// <summary>
+    /// A two-finger trackpad rotation gesture occurred over this component or something inside it.
+    /// Return true to stop bubbling up the hierarchy.
+    /// </summary>
+    /// <param name="degrees">Rotation delta in degrees since the last update.</param>
+    /// <param name="point">Where the pointer is, in the module's layout units.</param>
+    public virtual bool OnRotate(float degrees, Vector2 point) => false;
+
+    /// <summary>
+    /// A multi-finger trackpad swipe gesture occurred over this component or something inside it.
+    /// Return true to stop bubbling up the hierarchy.
+    /// </summary>
+    /// <param name="direction">Net swipe direction (positive left, negative right).</param>
+    /// <param name="point">Where the pointer is, in the module's layout units.</param>
+    public virtual bool OnSwipe(int direction, Vector2 point) => false;
+
     /// <summary>Whether the delta <see cref="OnScroll"/> or <see cref="OnScrollX"/> is being given is a trackpad's, continuous and in fractions of a notch.</summary>
     protected static bool PreciseWheel => UIWheel.Precise;
 

@@ -84,20 +84,25 @@ public class Renderer2D : GameObject
     /// <summary>Makes what puts the picture on screen, once the render target is there. Render thread.</summary>
     protected virtual Renderer2DTechnique CreateTechnique() => new(FrameBuffer);
 
-    protected virtual RenderTarget CreateFrameBuffer(in uint width, in uint height) =>
-        CreateFrameBuffer(
+    protected virtual RenderTarget CreateFrameBuffer(in uint width, in uint height)
+    {
+        frameBufferHdr = PostTarget.PreferHdrTargets;
+        return CreateFrameBuffer(
             new RenderTargetDescription
             {
                 Width = width,
                 Height = height,
                 Attachments = new()
                 {
-                    { AttachmentPoint.Color0, TextureDefinition.RgbaUnsignedByteNearest },
+                    { AttachmentPoint.Color0, PostTarget.SmoothNearest },
 
                     // Sprite batches cut their sprites out with the stencil
                     { AttachmentPoint.DepthStencil, TextureDefinition.DepthStencil },
                 }
             });
+    }
+
+    private bool frameBufferHdr;
 
     /// <summary>Helper method to make a render target, anything going wrong is logged and thrown, there is no drawing without one.</summary>
     protected static RenderTarget CreateFrameBuffer(in RenderTargetDescription description) => RenderTarget.Create(description);
@@ -141,7 +146,8 @@ public class Renderer2D : GameObject
     {
         width = Math.Max(1, width);
         height = Math.Max(1, height);
-        if (frameBuffer is not null && width == frameBuffer.Width && height == frameBuffer.Height) return;
+        if (frameBuffer is not null && width == frameBuffer.Width && height == frameBuffer.Height
+            && frameBufferHdr == PostTarget.PreferHdrTargets) return;
 
         frameBuffer?.Dispose();
         ViewportSize = new Vector2(width, height);

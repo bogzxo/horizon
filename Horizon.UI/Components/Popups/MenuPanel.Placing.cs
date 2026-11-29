@@ -236,8 +236,24 @@ internal sealed partial class MenuPanel
             CloseChild();
     }
 
-    private void CloseChild()
+    private void RetireChild()
     {
+        if (child is not null && UIDrawList.Motion)
+        {
+            closingChild = child;
+            closingChildAt = -1.0f;
+        }
+        else
+        {
+            closingChild = null;
+            closingChildAt = -1.0f;
+        }
+    }
+
+    internal void CloseChild()
+    {
+        if (child is not null)
+            RetireChild();
         child = null;
         childIndex = -1;
     }

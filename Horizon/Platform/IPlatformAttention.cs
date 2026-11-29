@@ -12,6 +12,9 @@ public interface IPlatformAttention
 
     /// <summary>Puts a short text on the icon, null or empty takes it off (a count of what waits).</summary>
     void SetBadge(string? label);
+
+    /// <summary>Sets the items shown in the application's Dock context menu, or clears them when null or empty. From any thread.</summary>
+    void SetDockMenu(IReadOnlyList<PlatformMenuItem>? items) { }
 }
 
 /// <summary>Where a platform's <see cref="IPlatformAttention"/> is found, set by the platform's own assembly as it loads.</summary>

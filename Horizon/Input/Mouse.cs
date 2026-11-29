@@ -128,6 +128,18 @@ public sealed class Mouse
     /// <summary>The multi finger swipes of a trackpad since the last update, to the left minus to the right.</summary>
     public int Swipe => Withheld ? 0 : WindowSwipe;
 
+    /// <summary>Current Force Touch trackpad pressure (0..1 within the active <see cref="PressureStage"/>), 0 elsewhere.</summary>
+    public float Pressure => Withheld ? 0.0f : WindowPressure;
+
+    /// <summary>Current Force Touch click stage (0 = none, 1 = click, 2 = force click), 0 elsewhere.</summary>
+    public int PressureStage => Withheld ? 0 : WindowPressureStage;
+
+    /// <summary>True on the single update where Force Touch transitioned into stage 2 (deep force click).</summary>
+    public bool ForceClicked => !Withheld && WindowForceClicked;
+
+    /// <summary>Accumulated two-finger trackpad rotation delta (degrees) since the last update.</summary>
+    public float RotationDelta => Withheld ? 0.0f : WindowRotationDelta;
+
     /// <summary>The pinch since the last update, as the change of size (0.05 is five per cent bigger).</summary>
     internal float WindowMagnify { get; private set; }
 
@@ -137,9 +149,26 @@ public sealed class Mouse
     /// <summary>The swipes since the last update, to the left minus to the right.</summary>
     internal int WindowSwipe { get; private set; }
 
+    /// <summary>Latest Force Touch pressure value regardless of <see cref="Withheld"/>.</summary>
+    internal float WindowPressure { get; private set; }
+
+    /// <summary>Latest Force Touch click stage (0..2) regardless of <see cref="Withheld"/>.</summary>
+    internal int WindowPressureStage { get; private set; }
+
+    /// <summary>Whether Force Touch transitioned into stage 2 since the last update.</summary>
+    internal bool WindowForceClicked { get; private set; }
+
+    /// <summary>Accumulated rotation gesture delta since the last update.</summary>
+    internal float WindowRotationDelta { get; private set; }
+
     private float _magnified;
     private bool _smartMagnified;
     private int _swiped;
+    private float _pressure;
+    private int _pressureStage;
+    private int _lastPressureStage;
+    private bool _forceClicked;
+    private float _rotated;
     private float _scrolledX;
     private bool _scrolledPrecise;
     private bool _fingersOn;
@@ -205,6 +234,13 @@ public sealed class Mouse
     {
         _heard.Enqueue((default, false, true));
         ReleaseFingers();
+        lock (_scrollLock)
+        {
+            _pressure = 0.0f;
+            _pressureStage = 0;
+            _lastPressureStage = 0;
+            _forceClicked = false;
+        }
     }
 
     internal void HearScroll(float amount, float across = 0.0f, bool precise = false, ScrollPhase phase = ScrollPhase.None)
@@ -252,6 +288,29 @@ public sealed class Mouse
         lock (_scrollLock) _swiped += direction;
     }
 
+    internal void HearPressure(int stage, float pressure)
+    {
+        int clampedStage = Math.Clamp(stage, 0, 2);
+        float clampedPressure = float.IsFinite(pressure) ? Math.Clamp(pressure, 0.0f, 1.0f) : 0.0f;
+        lock (_scrollLock)
+        {
+            if (clampedStage >= 2 && _lastPressureStage < 2)
+                _forceClicked = true;
+
+            _lastPressureStage = clampedStage;
+            _pressureStage = clampedStage;
+            _pressure = clampedStage == 0 ? 0.0f : clampedPressure;
+        }
+    }
+
+    internal void HearRotate(float delta)
+    {
+        if (!float.IsFinite(delta))
+            return;
+
+        lock (_scrollLock) _rotated += delta;
+    }
+
     internal void Place(Vector2 position)
     {
         long packed = ((long)BitConverter.SingleToInt32Bits(position.X) << 32) | (uint)BitConverter.SingleToInt32Bits(position.Y);
@@ -285,9 +344,15 @@ public sealed class Mouse
             WindowMagnify = _magnified;
             WindowSmartMagnify = _smartMagnified;
             WindowSwipe = _swiped;
+            WindowPressure = _pressure;
+            WindowPressureStage = _pressureStage;
+            WindowForceClicked = _forceClicked;
+            WindowRotationDelta = _rotated;
             _magnified = 0.0f;
             _smartMagnified = false;
             _swiped = 0;
+            _forceClicked = false;
+            _rotated = 0.0f;
         }
 
         if (_changed)

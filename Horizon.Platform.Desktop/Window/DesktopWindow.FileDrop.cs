@@ -18,17 +18,25 @@ public sealed partial class DesktopWindow
     // The window's OLE drop target on Windows, null where there's none
     private WindowsDropTarget? dropTarget;
 
+    // The window's AppKit NSDraggingDestination target on macOS, null where there's none
+    private IDisposable? macDropTarget;
+
     /// <summary>Helper method to start hearing files dropped on the window. Thread of the window, once it is made.</summary>
     private void ListenForFileDrops()
     {
         _window.FileDrop += HeardFileDrop;
         if (OperatingSystem.IsWindows() && Win32Handle is not 0 and var hwnd)
             dropTarget = WindowsDropTarget.Start(hwnd, drop => { if (host.HasEvents) Events.FilesDragged(drop); });
+        else if (OperatingSystem.IsMacOS() && CocoaHandle is not 0 and var cocoa)
+            macDropTarget = MacDragDrop.Install(cocoa, PointerToPixels, drop => { if (host.HasEvents) Events.FilesDragged(drop); }, Wake);
     }
 
     /// <summary>Helper method for files GLFW or SDL said were dropped, kept until the listen is over. Thread of the window.</summary>
     private void HeardFileDrop(string[] paths)
     {
+        if (macDropTarget is not null)
+            return;
+
         foreach (string path in paths)
             if (!string.IsNullOrEmpty(path))
                 droppedFiles.Add(path);
@@ -69,5 +77,7 @@ public sealed partial class DesktopWindow
         if (OperatingSystem.IsWindows())
             dropTarget?.Dispose();
         dropTarget = null;
+        macDropTarget?.Dispose();
+        macDropTarget = null;
     }
 }

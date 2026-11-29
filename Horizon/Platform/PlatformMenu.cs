@@ -73,6 +73,9 @@ public sealed class PlatformMenuItem
     /// <summary>What the item stands for when the system has an action of its own for it.</summary>
     public PlatformMenuRole Role { get; init; }
 
+    /// <summary>Optional SF Symbol name rendered beside the item on macOS (e.g. <c>"folder"</c>). Ignored on other platforms.</summary>
+    public string? SymbolName { get; init; }
+
     /// <summary>The menu the item opens, null for one that does something itself.</summary>
     public PlatformMenu? Submenu { get; init; }
 

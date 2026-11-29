@@ -74,6 +74,11 @@ public sealed class UINotification
 
     // How far up from the bottom of the cards it's drawn, easing to where the cards under it put it, NaN until first placed
     internal float Place = float.NaN;
+
+    // Horizontal swipe-to-dismiss offset (positive rightward) and snap-back spring
+    internal float SwipeOffset;
+    internal UISpring SwipeSpring = new(0.0f);
+
     internal readonly List<(int Start, int Length)> Lines = [];
     internal float WrappedFor = -1.0f;
     internal object? WrappedFont;
@@ -117,10 +122,19 @@ public class Notifications : UIComponent
     // thick and how long the two beats take. A card slid in quietly was read by whoever happened to be looking there
     private const float STRIPE = 3.0f, STRIPE_INSET = 4.0f, RING = 2.0f, CALL = 1.5f;
 
+    // Horizontal swipe-to-dismiss thresholds: start drag after 5px so taps still hit close/action buttons,
+    // dismiss once dragged 88px right, fade over 160px down to 0.25 alpha, and resist leftward pulls
+    private const float SWIPE_START = 5.0f, SWIPE_DISMISS = 88.0f, SWIPE_FADE = 160.0f, SWIPE_MIN_ALPHA = 0.25f, SWIPE_RESIST = 0.22f;
+
     // The clock of the sweep
     private float sweep;
 
     private readonly List<UINotification> shown = [];
+
+    // Card currently tracked by a pointer press for horizontal swipe-to-dismiss
+    private UINotification? dragCard;
+    private float dragStartX;
+    private bool dragSwiping;
 
     /// <summary>How wide a card is.</summary>
     public float Width { get; set; } = 380.0f;
@@ -150,7 +164,14 @@ public class Notifications : UIComponent
 
         shown.Add(card);
         while (shown.Count > MostShown)
+        {
+            if (ReferenceEquals(shown[0], dragCard))
+            {
+                dragCard = null;
+                dragSwiping = false;
+            }
             shown.RemoveAt(0);
+        }
 
         return card;
     }
@@ -196,17 +217,33 @@ public class Notifications : UIComponent
     protected override void Update(float dt)
     {
         sweep = (sweep + dt / SWEEP_SECONDS) % 1.0f;
-        bool held = IsHovered;
+        bool held = IsHovered || dragCard is not null;
         float call = MotionTime(CALL);
         bool calling = false;
 
         // Anything moving wants every frame: an idle window ticks four times a second, and a card sliding in, fading out,
         // making room or sweeping its bar went along in jumps
         bool moving = false;
+        bool springing = false;
         float soonest = float.MaxValue;
         for (int i = shown.Count - 1; i >= 0; i--)
         {
             UINotification card = shown[i];
+
+            // Step swipe snap-back spring while returning to rest; zero work once settled at 0
+            if (!card.Closed && !(ReferenceEquals(card, dragCard) && dragSwiping) && (!card.SwipeSpring.IsSettled || card.SwipeOffset != 0.0f))
+            {
+                if (card.SwipeSpring.Step(dt, response: 0.22f, dampingRatio: 0.86f, speedScale: MotionSpeed))
+                {
+                    card.SwipeOffset = card.SwipeSpring.Value;
+                    moving = true;
+                    springing = true;
+                }
+                else
+                {
+                    card.SwipeOffset = card.SwipeSpring.Value;
+                }
+            }
 
             // Its ring beating, which wants frames from a window that sleeps between keys
             if (card.Lit < call)
@@ -230,6 +267,11 @@ public class Notifications : UIComponent
             card.Alpha = card.Closed ? going : MathF.Min(going, 1.0f - (1.0f - card.In) * (1.0f - card.In) * (1.0f - card.In));
             if (card.Alpha <= 0.0f)
             {
+                if (ReferenceEquals(card, dragCard))
+                {
+                    dragCard = null;
+                    dragSwiping = false;
+                }
                 shown.RemoveAt(i);
                 moving = true;
                 continue;
@@ -262,6 +304,8 @@ public class Notifications : UIComponent
         }
 
         var windows = GameEngine.Instance?.WindowManager;
+        if (springing)
+            windows?.RequestSmooth();
         if (calling || moving)
             windows?.RequestFrames(0.1);
         // A tick on time for the fade to start from its first frame, an idle window's next one could be a quarter second late
@@ -344,8 +388,86 @@ public class Notifications : UIComponent
         action >= 0 && action < card.Actions.Count && CardBoundsOf(card) is { Width: > 0.0f } bounds
             ? ActionBounds(bounds, card, action) : default;
 
+    protected internal override void OnPointerDown(Vector2 point)
+    {
+        dragCard = null;
+        dragSwiping = false;
+
+        if (Module?.Compositor.Skin is not { } skin)
+            return;
+
+        for (int i = 0; i < shown.Count; i++)
+        {
+            UINotification card = shown[i];
+            if (card.Closed)
+                continue;
+
+            UIRect bounds = CardBounds(i, skin);
+            if (!bounds.Contains(point))
+                continue;
+
+            dragCard = card;
+            dragStartX = point.X;
+            return;
+        }
+    }
+
+    protected internal override void OnPointerDrag(Vector2 point)
+    {
+        if (dragCard is null || dragCard.Closed)
+            return;
+
+        float delta = point.X - dragStartX;
+        if (!dragSwiping)
+        {
+            if (MathF.Abs(delta) < SWIPE_START)
+                return;
+            dragSwiping = true;
+        }
+
+        dragCard.SwipeOffset = delta >= 0.0f ? delta : delta * SWIPE_RESIST;
+        dragCard.SwipeSpring.Snap(dragCard.SwipeOffset);
+    }
+
+    protected internal override void OnPointerCancel()
+    {
+        FinishSwipe();
+    }
+
+    private bool FinishSwipe()
+    {
+        UINotification? card = dragCard;
+        bool wasSwiping = dragSwiping;
+        dragCard = null;
+        dragSwiping = false;
+
+        if (card is null || !wasSwiping)
+            return false;
+
+        if (!card.Closed && card.SwipeOffset >= SWIPE_DISMISS)
+        {
+            card.Close();
+            Horizon.Platform.PlatformHaptics.Perform(Horizon.Platform.HapticPattern.Alignment);
+        }
+        else
+        {
+            card.SwipeSpring.Snap(card.SwipeOffset);
+            card.SwipeSpring.SetTarget(0.0f);
+            if (MotionSpeed <= 0.0f)
+            {
+                card.SwipeSpring.Snap(0.0f);
+                card.SwipeOffset = 0.0f;
+            }
+        }
+
+        return true;
+    }
+
     protected internal override void OnPointerUp(Vector2 point)
     {
+        if (FinishSwipe())
+            return;
+
         if (Module?.Compositor.Skin is not { } skin)
             return;
 
@@ -384,15 +506,16 @@ public class Notifications : UIComponent
         {
             UINotification card = shown[i];
             UIRect bounds = CardBounds(i, skin);
-            Vector4 fade = new(1.0f, 1.0f, 1.0f, card.Alpha);
+            float alpha = card.Alpha * Math.Clamp(1.0f - card.SwipeOffset / SWIPE_FADE, SWIPE_MIN_ALPHA, 1.0f);
+            Vector4 fade = new(1.0f, 1.0f, 1.0f, alpha);
 
             list.BeginPart(i);
 
-            // In from the right as it fades in, back out that way as it fades out
-            list.PushVisual(new Vector2((1.0f - card.Alpha) * SLIDE, 0.0f), Vector2.One, bounds.Center, 1.0f);
+            // In from the right as it fades in, back out that way as it fades out, plus live swipe displacement
+            list.PushVisual(new Vector2((1.0f - card.Alpha) * SLIDE + card.SwipeOffset, 0.0f), Vector2.One, bounds.Center, 1.0f);
 
             // On what every popup sits on, faded with the card
-            list.PushVisual(Vector2.Zero, Vector2.One, bounds.Center, card.Alpha);
+            list.PushVisual(Vector2.Zero, Vector2.One, bounds.Center, alpha);
             list.Popup(bounds, Module?.Compositor.PopupGlass);
             list.PopVisual();
 
@@ -408,7 +531,7 @@ public class Notifications : UIComponent
             {
                 float through = card.Lit / call;
                 float beat = (1.0f - through) * (0.5f + 0.5f * MathF.Cos(through * MathF.PI * 4.0f));
-                list.RoundOutline(bounds, skin.PopupRadius, RING, mark with { W = mark.W * beat * card.Alpha });
+                list.RoundOutline(bounds, skin.PopupRadius, RING, mark with { W = mark.W * beat * alpha });
             }
 
             float top = bounds.Max.Y - PADDING;
@@ -416,7 +539,7 @@ public class Notifications : UIComponent
             list.Symbol(card.Icon, new UIRect(new Vector2(left, top - ICON), new Vector2(left + ICON, top)), (card.IconColor ?? skin.AccentColor) * fade);
 
             UIRect close = CloseBounds(bounds);
-            list.Symbol("close", close, skin.TextColor * new Vector4(1.0f, 1.0f, 1.0f, (close.Contains(pointer) ? 0.9f : 0.5f) * card.Alpha));
+            list.Symbol("close", close, skin.TextColor * new Vector4(1.0f, 1.0f, 1.0f, (close.Contains(pointer) ? 0.9f : 0.5f) * alpha));
 
             float textLeft = left + ICON + PADDING;
             for (int l = 0; l < card.Lines.Count; l++)
@@ -432,7 +555,7 @@ public class Notifications : UIComponent
             {
                 float detailScale = scale * DETAIL;
                 list.Text(FittedDetail(card, skin, detailScale, right - textLeft), new Vector2(textLeft, MathF.Round(below)), detailScale,
-                    skin.TextColor * new Vector4(1.0f, 1.0f, 1.0f, 0.6f * card.Alpha), markup: false);
+                    skin.TextColor * new Vector4(1.0f, 1.0f, 1.0f, 0.6f * alpha), markup: false);
                 below -= line * DETAIL + GAP * 0.5f;
             }
 
@@ -440,7 +563,7 @@ public class Notifications : UIComponent
             if (card.Progress is { } progress)
             {
                 var track = new UIRect(new Vector2(textLeft, below - BAR - GAP * 0.5f), new Vector2(bounds.Max.X - PADDING, below - GAP * 0.5f));
-                list.RoundRect(track, BAR * 0.5f, skin.TextColor * new Vector4(1.0f, 1.0f, 1.0f, 0.12f * card.Alpha));
+                list.RoundRect(track, BAR * 0.5f, skin.TextColor * new Vector4(1.0f, 1.0f, 1.0f, 0.12f * alpha));
                 float from = float.IsNaN(progress) ? MathF.Max(0.0f, sweep * (1.0f + SWEEP) - SWEEP) : 0.0f;
                 float to = float.IsNaN(progress) ? MathF.Min(1.0f, sweep * (1.0f + SWEEP)) : Math.Clamp(progress, 0.0f, 1.0f);
                 if (to > from)
@@ -464,7 +587,7 @@ public class Notifications : UIComponent
                 }
                 else
                 {
-                    list.RoundRect(button, skin.CornerRadius, skin.TextColor with { W = (lit ? 0.18f : 0.1f) * card.Alpha });
+                    list.RoundRect(button, skin.CornerRadius, skin.TextColor with { W = (lit ? 0.18f : 0.1f) * alpha });
                     list.Text(card.Buttons[action].Display, button, Origin.Center, scale, skin.TextColor * fade, markup: false);
                 }
             }

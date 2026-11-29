@@ -166,6 +166,15 @@ public static unsafe class MacObjC
     public static extern nint Send(nint receiver, nint selector, double a);
 
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    public static extern nint Send(nint receiver, nint selector, ulong a, nint b);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    public static extern nint Send(nint receiver, nint selector, double a, double b, double c, double d);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    public static extern nint Send(nint receiver, nint selector, nint a, nint b, nint c, nint d);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern nint SendBytes(nint receiver, nint selector, byte* a);
 
     /* SendVoid: returns nothing */
@@ -180,7 +189,16 @@ public static unsafe class MacObjC
     public static extern void SendVoid(nint receiver, nint selector, nint a, nint b);
 
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    public static extern void SendVoid(nint receiver, nint selector, nint a, nint b, nint c);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    public static extern void SendVoid(nint receiver, nint selector, nint a, nint b, nint c, nint d);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     public static extern void SendVoid(nint receiver, nint selector, nuint a);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    public static extern void SendVoid(nint receiver, nint selector, nuint a, nint b);
 
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     public static extern void SendVoid(nint receiver, nint selector, long a);
@@ -190,6 +208,12 @@ public static unsafe class MacObjC
 
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     public static extern void SendVoid(nint receiver, nint selector, MacRect a);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    public static extern void SendVoid(nint receiver, nint selector, MacRect a, nint b);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    public static extern void SendVoid(nint receiver, nint selector, MacRect a, nint b, nuint c);
 
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     public static extern void SendVoid(nint receiver, nint selector, MacPoint a);
@@ -214,12 +238,47 @@ public static unsafe class MacObjC
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern byte SendByte(nint receiver, nint selector, nuint a);
 
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern byte SendByte(nint receiver, nint selector, nint a, nint* b);
+
     /// <summary>A call that returns a <c>BOOL</c>.</summary>
     public static bool SendBool(nint receiver, nint selector) => SendByte(receiver, selector) != 0;
 
     public static bool SendBool(nint receiver, nint selector, nint a) => SendByte(receiver, selector, a) != 0;
 
     public static bool SendBool(nint receiver, nint selector, nuint a) => SendByte(receiver, selector, a) != 0;
+
+    public static bool SendBool(nint receiver, nint selector, nint a, nint* b) => SendByte(receiver, selector, a, b) != 0;
+
+    /// <summary>A call that returns a 32-bit <c>float</c> (e.g. <c>NSEvent.pressure</c> or <c>NSEvent.rotation</c>).</summary>
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    public static extern float SendFloat(nint receiver, nint selector);
+
+    /// <summary>Returns true when running inside a real macOS <c>.app</c> bundle with a non-empty <c>CFBundleIdentifier</c>.</summary>
+    public static bool HasMainBundleIdentifier()
+    {
+        if (!OperatingSystem.IsMacOS())
+            return false;
+
+        try
+        {
+            using var pool = Pool();
+            nint bundleClass = Class("NSBundle");
+            if (bundleClass == 0)
+                return false;
+
+            nint mainBundle = Send(bundleClass, Sel("mainBundle"));
+            if (mainBundle == 0)
+                return false;
+
+            nint identifier = Send(mainBundle, Sel("bundleIdentifier"));
+            return !string.IsNullOrEmpty(ToManaged(identifier));
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
 
     /// <summary>A call that returns an <c>NSUInteger</c> (a style mask, a count).</summary>
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
@@ -304,6 +363,9 @@ public static unsafe class MacObjC
         [DllImport(ObjC, EntryPoint = "class_addMethod")]
         [return: MarshalAs(UnmanagedType.I1)]
         public static extern bool AddMethod(nint type, nint selector, nint implementation, [MarshalAs(UnmanagedType.LPUTF8Str)] string types);
+
+        [DllImport(ObjC, EntryPoint = "class_replaceMethod")]
+        public static extern nint ReplaceMethod(nint type, nint selector, nint implementation, [MarshalAs(UnmanagedType.LPUTF8Str)] string types);
 
         [DllImport(ObjC, EntryPoint = "class_addProtocol")]
         [return: MarshalAs(UnmanagedType.I1)]

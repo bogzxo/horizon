@@ -2,6 +2,7 @@ using System.Numerics;
 
 using Horizon.Graphics;
 using Horizon.Logging;
+using Horizon.Rendering.PostProcessing;
 
 namespace Horizon.Rendering.Scaling;
 
@@ -233,7 +234,9 @@ public sealed partial class FrameScaler : IDisposable
     /// </summary>
     private bool Fit(uint width, uint height)
     {
-        if (scene is { IsValid: true } && scene.Width == width && scene.Height == height)
+        TextureDefinition targetFormat = PostTarget.Smooth;
+        if (scene is { IsValid: true } && scene.Width == width && scene.Height == height
+            && scene.Color.Definition.Format == targetFormat.Format)
             return true;
 
         Release();
@@ -241,7 +244,7 @@ public sealed partial class FrameScaler : IDisposable
         // The engine's own for as long as it lives, never whichever scene happened to be drawing
         using var global = Horizon.Content.AssetScope.EnterGlobal();
         bool made = Engine.GameEngine.Instance.ObjectManager.RenderTargets.TryCreate(
-            RenderTargetDescription.Color(width, height, TextureDefinition.RgbaUnsignedByte),
+            RenderTargetDescription.Color(width, height, targetFormat),
             out var result);
         if (!made)
         {

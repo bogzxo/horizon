@@ -82,6 +82,14 @@ public struct SpriteItem
     public const uint SubpixelEraseFlag = 0x8000000;
     public const uint SubpixelInkFlag = 0x10000000;
 
+    // Top 3 bits of Flags (bits 29..31) encode a discrete HDR emissive RGB gain bucket (0 = SDR 1.0 fast path,
+    // 1..7 = 1.5x..16.0x) without enlarging the 64-byte SpriteItem or conflicting with Ring/Key/ShapeFlag.
+    // Must match HDR_GAIN_SHIFT / HDR_GAIN_MASK / HDR_GAINS in shaders/common/quad.slang.
+    public const int HdrGainShift = 29;
+    public const uint HdrGainMask = 0xE0000000u;
+
+    private static ReadOnlySpan<float> HdrGains => [1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, 10.0f, 16.0f];
+
     public const uint White = 0xFFFFFFFF;
 
     // The bottom left corner of the quad
@@ -180,7 +188,16 @@ public struct SpriteItem
         item.Origin = Interpolate.Linear(from.Origin, to.Origin, amount);
         item.AxisX = Interpolate.Linear(from.AxisX, to.AxisX, amount);
         item.AxisY = Interpolate.Linear(from.AxisY, to.AxisY, amount);
-        item.Color = Interpolate.PackedColor(from.Color, to.Color, amount);
+        if (((from.Flags | to.Flags) & HdrGainMask) != 0u)
+        {
+            Vector4 blended = Vector4.Lerp(UnpackColor(from.Color, from.Flags), UnpackColor(to.Color, to.Flags), amount);
+            item.Color = PackColor(blended, out uint hdrFlags);
+            item.Flags = (from.Flags & ~HdrGainMask) | hdrFlags;
+        }
+        else
+        {
+            item.Color = Interpolate.PackedColor(from.Color, to.Color, amount);
+        }
         item.Ring = Interpolate.Linear(from.Ring, to.Ring, amount);
         return item;
     }
@@ -211,6 +228,53 @@ public struct SpriteItem
     {
         color = Vector4.Clamp(color, Vector4.Zero, Vector4.One) * 255.0f + new Vector4(0.5f);
         return (uint)color.X | (uint)color.Y << 8 | (uint)color.Z << 16 | (uint)color.W << 24;
+    }
+
+    /// <summary>
+    /// Packs an SDR or HDR RGBA colour into a 32-bit colour and optional HDR gain flag bits (<see cref="HdrGainMask"/>).
+    /// Colours with all RGB channels &lt;= 1.001 take the bit-identical zero-overhead SDR fast path (<paramref name="hdrFlags"/> == 0).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint PackColor(Vector4 color, out uint hdrFlags)
+    {
+        float peak = MathF.Max(color.X, MathF.Max(color.Y, color.Z));
+        if (peak <= 1.001f || !float.IsFinite(peak))
+        {
+            hdrFlags = 0u;
+            return PackColor(color);
+        }
+
+        uint code = peak switch
+        {
+            <= 1.5f => 1u,
+            <= 2.0f => 2u,
+            <= 3.0f => 3u,
+            <= 4.0f => 4u,
+            <= 6.0f => 5u,
+            <= 10.0f => 6u,
+            _ => 7u
+        };
+
+        float invGain = 1.0f / HdrGains[(int)code];
+        hdrFlags = code << HdrGainShift;
+        return PackColor(new Vector4(color.X * invGain, color.Y * invGain, color.Z * invGain, color.W));
+    }
+
+    /// <summary>Returns the HDR emissive RGB gain encoded in <paramref name="flags"/> (<c>1.0</c> for SDR).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static float HdrGainOf(uint flags) => HdrGains[(int)(flags >> HdrGainShift)];
+
+    /// <summary>Unpacks a 32-bit packed colour and its <see cref="Flags"/> HDR gain back to RGBA.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector4 UnpackColor(uint packed, uint flags = 0u)
+    {
+        float gain = HdrGainOf(flags);
+        const float inv255 = 1.0f / 255.0f;
+        return new Vector4(
+            (packed & 0xFFu) * inv255 * gain,
+            ((packed >> 8) & 0xFFu) * inv255 * gain,
+            ((packed >> 16) & 0xFFu) * inv255 * gain,
+            (packed >> 24) * inv255);
     }
 }
 

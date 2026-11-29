@@ -76,7 +76,7 @@ Varyings vsMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID, ui
     // texMin is what the top left corner shows, so V runs against Y. Left in texels, the fragment shader turns them
     // into texture coordinates with the size it is handed here
     output.texel = lerp(item.texMin, item.texMax, float2(corner.x, 1.0 - corner.y));
-    output.color = unpackColor(item.color);
+    output.color = unpackColorHdr(item.color, item.flags);
     output.flags = item.flags;
     output.ring = item.ring;
 

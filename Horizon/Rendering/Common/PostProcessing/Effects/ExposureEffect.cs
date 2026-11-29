@@ -27,6 +27,7 @@ public sealed class ExposureEffect : PostEffect
     private const string UNIFORM_GAMMA = "uGamma";
     private const string UNIFORM_KNEE = "uKnee";
     private const string UNIFORM_DARK_GAMMA = "uDarkGamma";
+    private const string UNIFORM_MAX_PEAK = "uMaxPeak";
 
     private const string UNIFORM_DELTA_TIME = "uDeltaTime";
     private const string UNIFORM_KEY = "uKey";
@@ -64,10 +65,13 @@ public sealed class ExposureEffect : PostEffect
     public float DarkGamma { get; set; } = 1.0f;
 
     /// <summary>
-    /// Where the bright end starts to be rolled off towards white rather than cut, 0 to 1. Everything up to it is
+    /// Where the bright end starts to be rolled off towards <see cref="MaxPeak"/> rather than cut, 0 to 1. Everything up to it is
     /// left alone. 1 for no roll off at all.
     /// </summary>
     public float Knee { get; set; } = 0.8f;
+
+    /// <summary>Peak highlight roll-off ceiling (<c>1.0</c> for SDR, <c>&gt; 1.0</c> for HDR headroom).</summary>
+    public float MaxPeak { get; set; } = 1.0f;
 
     /// <summary>
     /// How far the exposure goes towards bringing the average brightness of the picture to <see cref="Key"/>, 0 for
@@ -150,6 +154,7 @@ public sealed class ExposureEffect : PostEffect
         draw.SetUniform(UNIFORM_KNEE, Math.Clamp(Knee, 0.0f, 1.0f));
         draw.SetUniform(UNIFORM_DARK_GAMMA, MathF.Max(DarkGamma, 0.05f));
         draw.SetUniform(UNIFORM_MOST, MathF.Max(MostAdapted, 1.001f));
+        draw.SetUniform(UNIFORM_MAX_PEAK, MathF.Max(MaxPeak, 0.001f));
         if (adapted is { IsValid: true }) draw.BindBuffer(ADAPTED_BINDING, adapted);
         context.Source.Bind(0);
         context.Draw();

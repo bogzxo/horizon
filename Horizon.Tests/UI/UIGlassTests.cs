@@ -181,6 +181,61 @@ public class UIGlassTests
     }
 
     [Fact]
+    public void Glass_optics_compute_clamps_small_and_animating_panes_without_throwing()
+    {
+        float[] minBoxes = [-5.0f, 0.0f, 4.0f, 8.0f, 10.97f, 12.5f, 24.0f, 100.0f];
+        float[] bends = [-1.0f, 0.0f, 0.5f, 4.0f, 16.0f, 24.0f];
+        float[] lenses = [-0.5f, 0.0f, 0.25f, 16.0f / UIGlass.MAX_BEND, 1.0f];
+
+        foreach (float minBox in minBoxes)
+        {
+            foreach (float bend in bends)
+            {
+                foreach (float lens in lenses)
+                {
+                    UIGlassOptics optics = UIGlassOptics.Compute(bend, lens, minBox);
+
+                    Assert.True(float.IsFinite(optics.BevelWidth) && optics.BevelWidth >= 0.0f);
+                    Assert.True(float.IsFinite(optics.Refraction) && optics.Refraction >= 0.0f);
+                    Assert.True(float.IsFinite(optics.BevelDepth) && optics.BevelDepth >= 0.0f);
+                    Assert.True(float.IsFinite(optics.Magnify) && optics.Magnify >= 1.0f);
+                    Assert.True(float.IsFinite(optics.Aberration) && optics.Aberration >= 0.0f);
+                    Assert.True(float.IsFinite(optics.PaddingPixels) && optics.PaddingPixels >= 2.0f);
+
+                    if (minBox < 8.0f || bend <= 0.0f || lens <= 0.0f)
+                    {
+                        Assert.Equal(new UIGlassOptics(0.0f, 0.0f, 0.0f, 1.0f, 0.0f), optics);
+                    }
+                    else
+                    {
+                        float maxBevel = 0.32f * minBox;
+                        Assert.InRange(optics.BevelWidth, MathF.Min(4.0f, maxBevel) - 0.0001f, maxBevel + 0.0001f);
+                        Assert.InRange(optics.Refraction, 0.0f, 0.11f * minBox + 0.0001f);
+                        Assert.InRange(optics.BevelDepth, 0.0f, 0.24f * minBox + 0.0001f);
+                    }
+                }
+            }
+        }
+
+        // Exact crash size from animating small panes (8 <= minBox < 12.5 where 0.32 * minBox < 4).
+        UIGlassOptics animating = UIGlassOptics.Compute(16.0f, 1.0f, 10.97f);
+        Assert.Equal(0.32f * 10.97f, animating.BevelWidth, 0.001f);
+        Assert.Equal(0.11f * 10.97f, animating.Refraction, 0.001f);
+        Assert.Equal(0.24f * 10.97f, animating.BevelDepth, 0.001f);
+
+        UIGlassOptics edgeEight = UIGlassOptics.Compute(1.0f, 0.5f, 8.0f);
+        Assert.Equal(0.32f * 8.0f, edgeEight.BevelWidth, 0.001f);
+
+        UIGlassOptics edgeThreshold = UIGlassOptics.Compute(4.0f, 0.5f, 12.5f);
+        Assert.Equal(4.0f, edgeThreshold.BevelWidth, 0.001f);
+
+        // Non-finite inputs fall back cleanly to flat optics.
+        Assert.Equal(new UIGlassOptics(0.0f, 0.0f, 0.0f, 1.0f, 0.0f), UIGlassOptics.Compute(float.NaN, 1.0f, 64.0f));
+        Assert.Equal(new UIGlassOptics(0.0f, 0.0f, 0.0f, 1.0f, 0.0f), UIGlassOptics.Compute(4.0f, float.PositiveInfinity, 64.0f));
+        Assert.Equal(new UIGlassOptics(0.0f, 0.0f, 0.0f, 1.0f, 0.0f), UIGlassOptics.Compute(4.0f, 1.0f, float.NaN));
+    }
+
+    [Fact]
     public void Popup_excludes_lifted_shadow_from_glass_under_mark_and_resolves_cleanly()
     {
         var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
@@ -329,5 +384,44 @@ public class UIGlassTests
 
         inBetween.Frames(older.FrameList, newer.FrameList, 0.75f);
         Assert.Equal(2, inBetween.FrameMapRebuilds);
+    }
+
+    [Fact]
+    public void GlowField_UseSkin_sets_deepened_dark_base_and_six_aurora_blooms()
+    {
+        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var darkSkin = new UISkin(font);
+        darkSkin.Palette.Panel = new Vector4(0.10f, 0.12f, 0.17f, 1.0f);
+        darkSkin.Palette.Field = new Vector4(0.08f, 0.10f, 0.15f, 1.0f);
+        darkSkin.Palette.Text = new Vector4(0.92f, 0.94f, 0.98f, 1.0f);
+        Assert.True(darkSkin.Palette.IsDark);
+
+        var glow = new GlowField();
+        glow.UseSkin(darkSkin);
+
+        Vector4 expectedDarkBase = Vector4.Lerp(darkSkin.Palette.Field with { W = 1.0f }, new Vector4(0.028f, 0.033f, 0.058f, 1.0f), 0.44f);
+        Assert.Equal(expectedDarkBase.X, glow.Base.X, 0.0001f);
+        Assert.Equal(expectedDarkBase.Y, glow.Base.Y, 0.0001f);
+        Assert.Equal(expectedDarkBase.Z, glow.Base.Z, 0.0001f);
+        Assert.Equal(1.0f, glow.Base.W, 0.0001f);
+        Assert.Equal(6, glow.Blooms.Count);
+        Assert.Equal(new Vector2(0.28f, 0.62f), glow.Blooms[4].At);
+        Assert.Equal(0.56f, glow.Blooms[4].Reach, 0.0001f);
+        Assert.Equal(0.24f, glow.Blooms[4].Color.W, 0.0001f);
+        Assert.Equal(new Vector2(0.74f, 0.38f), glow.Blooms[5].At);
+        Assert.Equal(0.58f, glow.Blooms[5].Reach, 0.0001f);
+        Assert.Equal(0.22f, glow.Blooms[5].Color.W, 0.0001f);
+
+        // Light themes keep all 6 aurora blooms attenuated to 0.55 strength.
+        var lightSkin = new UISkin(font);
+        lightSkin.Palette.Panel = new Vector4(0.95f, 0.96f, 0.98f, 1.0f);
+        lightSkin.Palette.Field = new Vector4(0.95f, 0.96f, 0.98f, 1.0f);
+        lightSkin.Palette.Text = new Vector4(0.10f, 0.12f, 0.16f, 1.0f);
+        glow.UseSkin(lightSkin);
+
+        Assert.False(lightSkin.Palette.IsDark);
+        Assert.Equal(6, glow.Blooms.Count);
+        Assert.Equal(0.24f * 0.55f, glow.Blooms[4].Color.W, 0.0001f);
+        Assert.Equal(0.22f * 0.55f, glow.Blooms[5].Color.W, 0.0001f);
     }
 }

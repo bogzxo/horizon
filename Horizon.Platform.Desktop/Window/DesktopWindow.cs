@@ -497,6 +497,7 @@ public sealed partial class DesktopWindow : IPlatformWindow
             using var pool = MacObjC.Pool();
             chrome?.Dispose();
             chrome = null;
+            macWindowHandle = 0;
             MacMouseDownWatch.Clear();
         }
         _window.Reset();

@@ -150,6 +150,7 @@ public sealed class PostContext
         if (!copy.IsValid) return;
 
         copy.Bind();
+        copy.SetUniform("uLinearize", false);
         Source.Bind(0);
 
         Draw();

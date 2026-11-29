@@ -23,3 +23,18 @@ float4 unpackColor(uint packed)
 {
     return float4(packed & 0xFFu, (packed >> 8) & 0xFFu, (packed >> 16) & 0xFFu, packed >> 24) / 255.0;
 }
+
+// HDR emissive RGB gain buckets encoded in SpriteItem.Flags bits 29..31 (0 = bit-identical SDR 1.0 fast path).
+// Must match SpriteItem.HdrGainShift / HdrGainMask / HdrGains in SpriteItem.cs.
+static const uint HDR_GAIN_SHIFT = 29u;
+static const uint HDR_GAIN_MASK = 0xE0000000u;
+static const float HDR_GAINS[8] = { 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 10.0, 16.0 };
+
+float4 unpackColorHdr(uint packed, uint flags)
+{
+    float4 c = unpackColor(packed);
+    uint code = flags >> HDR_GAIN_SHIFT;
+    if (code != 0u)
+        c.rgb *= HDR_GAINS[code];
+    return c;
+}

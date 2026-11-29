@@ -1054,6 +1054,8 @@ public partial class TerminalView : UIComponent, IDisposable
                 hash.Add(selectionEnd);
             }
             hash.Add(IsFocused);
+            if (IsFocused)
+                hash.Add(UIHdr.EffectiveHeadroom);
             hash.Add(cursorAt);
             bool cursorLit = !IsFocused || blink < BLINK || screen.CursorShape is 2 or 4 or 6;
             hash.Add(cursorLit);
@@ -1202,7 +1204,10 @@ public partial class TerminalView : UIComponent, IDisposable
             list.PopClip();
         }
         if (bell > 0.0f)
-            list.RoundOutline(Bounds, Radius, 2.0f, palette.Foreground with { W = bell / BELL_FLASH });
+        {
+            Vector4 bellColor = UIHdr.BoostRgb(palette.Foreground, UIHdr.EmissiveBoost(1.3f, 2.1f));
+            list.RoundOutline(Bounds, Radius, 2.0f, bellColor with { W = bell / BELL_FLASH });
+        }
 
         int offset = RowOffset();
         float top = paintedArea.Max.Y;
@@ -1268,7 +1273,9 @@ public partial class TerminalView : UIComponent, IDisposable
             else
             {
                 bool cursorLit = blink < BLINK || screen.CursorShape is 2 or 4 or 6;
-                Vector4 drawInk = cursorLit ? ink : ink with { W = 0.0f };
+                Vector4 drawInk = cursorLit
+                    ? UIHdr.BoostRgb(ink, UIHdr.EmissiveBoost(1.25f, 1.85f))
+                    : ink with { W = 0.0f };
                 switch (screen.CursorShape)
                 {
                     case 3 or 4: list.Rect(new UIRect(box.Min, new Vector2(box.Max.X, box.Min.Y + MathF.Max(1.0f, cellHeight * 0.1f))), drawInk); break;

@@ -25,7 +25,7 @@ public readonly record struct UIGlass(float Blur = 18.0f, float Clarity = 0.35f,
     public static UIGlass Frosted => new(Blur: 18.0f, Clarity: 0.35f, Bend: 4.0f);
 
     /// <summary>Clear liquid glass with a strong bevel lens, what Hex's Fluid Glass starts at.</summary>
-    public static UIGlass Clear => new(Blur: 3.0f, Clarity: 0.82f, Bend: 16.0f);
+    public static UIGlass Clear => new(Blur: 10.0f, Clarity: 0.82f, Bend: 16.0f);
 
     /// <summary>The glass of popups (dialogs, menus, a palette) out of three sliders, held to valid bounds.</summary>
     public static UIGlass Lens(float blur, float clarity, float bend) =>
@@ -75,14 +75,16 @@ internal readonly record struct UIGlassOptics(float BevelWidth, float Refraction
 
     public static UIGlassOptics Compute(float bendPx, float lens, float minBox)
     {
-        if (lens <= 0.0f || bendPx <= 0.0f || minBox < 8.0f)
+        float maxBevel = 0.32f * minBox;
+        if (!float.IsFinite(bendPx) || !float.IsFinite(lens) || !float.IsFinite(minBox)
+            || lens <= 0.0f || bendPx <= 0.0f || minBox < 8.0f || maxBevel <= 0.0f)
             return new UIGlassOptics(0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
 
-        float bevelWidth = Math.Clamp(3.0f * bendPx, 4.0f, 0.32f * minBox);
-        float refraction = MathF.Min(2.2f * bendPx, 0.11f * minBox);
+        float bevelWidth = Math.Clamp(3.0f * bendPx, MathF.Min(4.0f, maxBevel), maxBevel);
+        float refraction = MathF.Max(0.0f, MathF.Min(2.2f * bendPx, 0.11f * minBox));
         // The lip folds in what is up to a bevel and a half outside the pane. Further (it was three bevels) squeezed a
         // dozen lines of code into every pixel of the rim, which over text is a shimmer of stripes and not glass
-        float bevelDepth = MathF.Min(4.5f * bendPx, 0.24f * minBox);
+        float bevelDepth = MathF.Max(0.0f, MathF.Min(4.5f * bendPx, 0.24f * minBox));
         float magnify = 1.0f + 0.12f * lens;
 
         // The colours part by a quarter of the bend at the most. At three quarters every letter near the rim was three

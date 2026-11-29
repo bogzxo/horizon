@@ -133,7 +133,7 @@ Varyings vsMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID, ui
 
     Varyings output;
     output.texel = lerp(item.texMin, item.texMax, float2(corner.x, 1.0 - corner.y));
-    output.color = unpackColor(item.color);
+    output.color = unpackColorHdr(item.color, item.flags);
     output.flags = item.flags;
     output.ring = item.ring;
 
@@ -161,7 +161,7 @@ Varyings vsMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID, ui
     else if ((item.flags & (GLYPH_FLAG | SUBPIXEL_ERASE_FLAG | SUBPIXEL_INK_FLAG)) != 0u)
     {
         // Compute glyph gamma once per vertex rather than per pixel/channel in fsMain (shape is unused on glyph quads).
-        float light = dot(output.color.rgb, float3(0.2126, 0.7152, 0.0722));
+        float light = saturate(dot(output.color.rgb, float3(0.2126, 0.7152, 0.0722)));
         output.shape.x = lerp(GLYPH_GAMMA_DARK, GLYPH_GAMMA_LIGHT, light);
     }
 
@@ -256,7 +256,7 @@ GBuffer fsMain(Varyings input)
         if ((input.flags & (SUBPIXEL_ERASE_FLAG | SUBPIXEL_INK_FLAG)) != 0u)
         {
             float3 colour = input.color.rgb;
-            float3 ink = glyphInk3(tex.rgb, input.shape.x) * input.color.a;
+            float3 ink = saturate(glyphInk3(tex.rgb, input.shape.x) * input.color.a);
             if (max(ink.r, max(ink.g, ink.b)) <= 0.0) discard;
             float3 said = (input.flags & SUBPIXEL_ERASE_FLAG) != 0u ? ink : colour * ink;
             return writeFlat(float4(said, 0.0), 0.0);
@@ -289,7 +289,7 @@ GBuffer fsMain(Varyings input)
     if ((input.flags & (SUBPIXEL_ERASE_FLAG | SUBPIXEL_INK_FLAG)) != 0u)
     {
         float3 colour = input.color.rgb;
-        float3 ink = glyphInk3(tex.rgb, input.shape.x) * input.color.a;
+        float3 ink = saturate(glyphInk3(tex.rgb, input.shape.x) * input.color.a);
         if (max(ink.r, max(ink.g, ink.b)) <= 0.0) discard;
         float3 said = (input.flags & SUBPIXEL_ERASE_FLAG) != 0u ? ink : colour * ink;
         return writeFlat(float4(said, 0.0), 0.0);

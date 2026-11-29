@@ -1171,6 +1171,8 @@ public partial class CodeEditor : UIComponent
         bool any = document.Find(findQuery, findOptions, forward);
         revealCaret = true;
         centreOnReveal = true;
+        if (any)
+            TriggerSelectionMatchPulse();
         return any;
     }
 
@@ -1183,6 +1185,8 @@ public partial class CodeEditor : UIComponent
         bool any = document.FindFrom(findQuery, findOptions, from);
         revealCaret = true;
         centreOnReveal = true;
+        if (any)
+            TriggerSelectionMatchPulse();
         return any;
     }
 
@@ -1217,6 +1221,55 @@ public partial class CodeEditor : UIComponent
         document.MoveTo(new UITextPosition(line, column));
         revealCaret = true;
         centreOnReveal = true;
+        TriggerSelectionMatchPulse();
+    }
+
+    // Xcode-style find/jump token bounce state (zero-allocation; inactive once settled).
+    private UISpring pulseScaleSpring = new(1.0f);
+    private UISpring pulseAlphaSpring = new(0.0f);
+    private int pulseLine = -1, pulseStartColumn, pulseEndColumn;
+
+    /// <summary>Whether the find/jump token pulse animation is currently active, exposed for tests.</summary>
+    internal bool IsMatchPulseActive => pulseLine >= 0 && (!pulseScaleSpring.IsSettled || !pulseAlphaSpring.IsSettled);
+
+    /// <summary>
+    /// Triggers an Xcode-style spring-bounced amber/accent highlight pulse around a single-line token range.
+    /// Instant no-op when motion is disabled or the range is invalid.
+    /// </summary>
+    public void TriggerMatchPulse(int line, int startColumn, int endColumn)
+    {
+        if (!UIDrawList.Motion || MotionSpeed <= 0.0f || line < 0 || line >= document.LineCount)
+            return;
+
+        int lineLength = document.LineAt(line).Length;
+        int start = Math.Clamp(startColumn, 0, lineLength);
+        int end = Math.Clamp(endColumn, start, lineLength);
+        if (end <= start)
+        {
+            if (lineLength == 0)
+                return;
+            if (start >= lineLength)
+                start = lineLength - 1;
+            end = start + 1;
+        }
+
+        pulseLine = line;
+        pulseStartColumn = start;
+        pulseEndColumn = end;
+        pulseScaleSpring.Snap(1.28f);
+        pulseScaleSpring.SetTarget(1.0f);
+        pulseAlphaSpring.Snap(0.85f);
+        pulseAlphaSpring.SetTarget(0.0f);
+        GameEngine.Instance?.WindowManager?.RequestSmooth();
+    }
+
+    private void TriggerSelectionMatchPulse()
+    {
+        if (!UIDrawList.Motion || MotionSpeed <= 0.0f)
+            return;
+
+        if (document.HasSelection && document.SelectionStart.Line == document.SelectionEnd.Line)
+            TriggerMatchPulse(document.SelectionStart.Line, document.SelectionStart.Column, document.SelectionEnd.Column);
     }
 
     // Whether the next reveal puts the caret in the middle rather than just inside the edge, for going somewhere far away
@@ -2027,6 +2080,26 @@ public partial class CodeEditor : UIComponent
         }
 
         over.Step(scrollDt, MotionSpeed);
+
+        if (pulseLine >= 0)
+        {
+            float pulseSpeed = MotionSpeed;
+            if (!UIDrawList.Motion || pulseSpeed <= 0.0f || pulseLine >= document.LineCount)
+            {
+                pulseLine = -1;
+                pulseScaleSpring.Snap(1.0f);
+                pulseAlphaSpring.Snap(0.0f);
+            }
+            else
+            {
+                bool movingScale = pulseScaleSpring.Step(dt, UISpringPreset.Bouncy, pulseSpeed, positionEpsilon: 0.004f);
+                bool movingAlpha = pulseAlphaSpring.Step(dt, UISpringPreset.Smooth, pulseSpeed, positionEpsilon: 0.005f);
+                if (movingScale || movingAlpha)
+                    GameEngine.Instance?.WindowManager?.RequestSmooth();
+                else
+                    pulseLine = -1;
+            }
+        }
 
         // On the way to where the wheel wants it
         if (scrollGoal is { } goal)
@@ -3854,6 +3927,35 @@ public partial class CodeEditor : UIComponent
             }
         }
 
+        if (pulseLine >= firstLine && pulseLine <= lastLine && pulseLine < document.LineCount)
+        {
+            float pulseAlpha = Math.Clamp(pulseAlphaSpring.Value, 0.0f, 1.0f);
+            if (pulseAlpha > 0.001f)
+            {
+                int lineLen = document.LineAt(pulseLine).Length;
+                int pStart = Math.Clamp(pulseStartColumn, 0, lineLen);
+                int pEnd = Math.Clamp(pulseEndColumn, pStart, lineLen);
+                if (pEnd > pStart)
+                {
+                    UIRect tokenBox = Piece(skin, scale, area, left, lineHeight, pulseLine, pStart, pEnd);
+                    if (!tokenBox.IsEmpty)
+                    {
+                        float s = MathF.Max(1.0f, pulseScaleSpring.Value);
+                        float padX = MathF.Max(2.0f, tokenBox.Width * (s - 1.0f) * 0.5f + 2.0f);
+                        float padY = MathF.Max(1.0f, tokenBox.Height * (s - 1.0f) * 0.5f + 1.0f);
+                        UIRect badge = new(
+                            new Vector2(tokenBox.Min.X - padX, tokenBox.Min.Y - padY),
+                            new Vector2(tokenBox.Max.X + padX, tokenBox.Max.Y + padY));
+                        float radius = MathF.Min(badge.Height * 0.35f, MathF.Max(3.0f, skin.CornerRadius));
+                        Vector4 baseColor = skin.HighlightColor.W > 0.0f ? skin.HighlightColor : skin.WarningColor;
+                        Vector4 pulseColor = UIHdr.BoostRgb(baseColor, UIHdr.EmissiveBoost(1.35f, 2.2f));
+                        list.RoundRect(badge, radius, pulseColor with { W = pulseAlpha * 0.42f });
+                        list.RoundOutline(badge, radius, 1.0f, pulseColor with { W = pulseAlpha * 0.88f });
+                    }
+                }
+            }
+        }
+
         for (int i = 0; i < nativeOccurrences.Count; i++)
         {
             UICodeOccurrence occurrence = nativeOccurrences[i];
@@ -4018,8 +4120,20 @@ public partial class CodeEditor : UIComponent
                 if (swatch.Line < 0 || swatch.Line >= document.LineCount || IsHidden(swatch.Line, out _)) continue;
 
                 UIRect box = SwatchBounds(skin, scale, area, left, lineHeight, i);
-                list.Rect(box.Shrink(new UIEdges(-1.0f)), skin.TextColor with { W = 0.5f });
-                list.Rect(box, swatch.Color with { W = 1.0f });
+                bool isHdr = MathF.Max(swatch.Color.X, MathF.Max(swatch.Color.Y, swatch.Color.Z)) > 1.001f;
+                if (isHdr)
+                {
+                    Vector4 ringColor = skin.HighlightColor.W > 0.0f ? skin.HighlightColor : skin.AccentColor;
+                    Vector4 badgeRing = UIHdr.BoostRgb(ringColor, UIHdr.EmissiveBoost(1.25f, 1.85f));
+                    list.RoundOutline(box.Grow(new UIEdges(2.0f)), 2.5f, 1.0f, badgeRing with { W = 0.9f });
+                    list.Rect(box.Shrink(new UIEdges(-1.0f)), skin.TextColor with { W = 0.65f });
+                    list.Rect(box, swatch.Color with { W = 1.0f });
+                }
+                else
+                {
+                    list.Rect(box.Shrink(new UIEdges(-1.0f)), skin.TextColor with { W = 0.5f });
+                    list.Rect(box, swatch.Color with { W = 1.0f });
+                }
             }
         }
 
@@ -4413,7 +4527,8 @@ public partial class CodeEditor : UIComponent
         float top = RowTop(area, row, lineHeight);
         float x = left + ColumnX(skin, scale, caret.Line, caret.Column);
         float placedX = x, placedTop = top;
-        if (caret == document.Caret)
+        bool isPrimary = caret == document.Caret;
+        if (isPrimary)
         {
             Vector2 origin = new(left, RowTop(area, 0, lineHeight));
             Vector2 wanted = new Vector2(x, top) - origin;
@@ -4446,9 +4561,13 @@ public partial class CodeEditor : UIComponent
             ReportTextInputRect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + 2.0f, top)));
         }
 
+        Vector4 caretColor = isPrimary
+            ? UIHdr.BoostRgb(skin.HighlightColor, UIHdr.EmissiveBoost(1.25f, 1.85f))
+            : skin.HighlightColor;
+
         if (CaretStyle == UICaretStyle.Line)
         {
-            list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + MathF.Max(1.0f, MathF.Round(scale * 8.0f)), top)), skin.HighlightColor);
+            list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + MathF.Max(1.0f, MathF.Round(scale * 8.0f)), top)), caretColor);
             return;
         }
 
@@ -4463,13 +4582,13 @@ public partial class CodeEditor : UIComponent
         if (CaretStyle == UICaretStyle.Underline)
         {
             float thick = MathF.Max(1.0f, MathF.Round(scale * 8.0f));
-            list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + width, top - lineHeight + thick)), skin.HighlightColor);
+            list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + width, top - lineHeight + thick)), caretColor);
             return;
         }
 
         // The block, and the character under it written again on top in the colour behind the code so it still reads.
         // Where the character really is, the block glides over it
-        list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + width, top)), skin.HighlightColor);
+        list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + width, top)), caretColor);
         if (column < text.Length && text[column] is not ('\t' or ' '))
         {
             Vector4 behind = Color ?? skin.FieldColor;

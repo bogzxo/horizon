@@ -101,6 +101,12 @@ public sealed partial class InputManager
                 case InputEventKind.Swipe:
                     Mouse.HearSwipe(input.SwipeX);
                     break;
+                case InputEventKind.Pressure:
+                    Mouse.HearPressure(input.PressureStage, input.Pressure);
+                    break;
+                case InputEventKind.Rotate:
+                    Mouse.HearRotate(input.RotationDelta);
+                    break;
                 case InputEventKind.GamepadConnected:
                 case InputEventKind.GamepadDisconnected:
                 case InputEventKind.GamepadState:

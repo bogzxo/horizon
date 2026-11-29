@@ -261,7 +261,7 @@ internal sealed class GaussianBlur : IDisposable
     {
         uint width = (uint)MathF.Max(1.0f, pictureSize.X / 2.0f), height = (uint)MathF.Max(1.0f, pictureSize.Y / 2.0f);
 
-        if (target is null || !target.Fits(width, height))
+        if (target is null || !target.Fits(width, height, PostTarget.Smooth))
         {
             target?.Dispose();
             target = new PostTarget(width, height);

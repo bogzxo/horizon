@@ -56,9 +56,49 @@ public partial class WindowManager
     /// <summary>The window off the screen and the taskbar while the program goes on, see BringToFront. From any thread.</summary>
     public void Hide() => host.Window?.Hide();
 
+    private readonly Lock documentStateLock = new();
+    private string? representedFile;
+    private bool documentEdited;
+
+    /// <summary>
+    /// Associates the window with the document file at <paramref name="path"/> (or clears it when null or empty).
+    /// Identical consecutive calls short-circuit without allocating or posting work to the platform thread. From any thread.
+    /// </summary>
+    public void SetRepresentedFile(string? path)
+    {
+        string? normalized = string.IsNullOrEmpty(path) ? null : path;
+        lock (documentStateLock)
+        {
+            if (string.Equals(representedFile, normalized, StringComparison.Ordinal))
+                return;
+
+            representedFile = normalized;
+        }
+
+        host.Window?.SetRepresentedFile(normalized);
+    }
+
+    /// <summary>
+    /// Marks whether the window's active document has unsaved changes (e.g. macOS close-button edited dot).
+    /// Identical consecutive calls short-circuit without allocating or posting work to the platform thread. From any thread.
+    /// </summary>
+    public void SetDocumentEdited(bool edited)
+    {
+        lock (documentStateLock)
+        {
+            if (documentEdited == edited)
+                return;
+
+            documentEdited = edited;
+        }
+
+        host.Window?.SetDocumentEdited(edited);
+    }
+
     /// <summary>Helper method to take in how big things are now. Platform thread.</summary>
     private void TakeDisplay(PlatformDisplay now, bool resized)
     {
+        RegisterColorWindow();
         platformDisplay = now;
         display = new DisplayState(now.ViewportSize, now.WindowSize, now.ScreenSize);
         if (!resized)
@@ -95,5 +135,7 @@ public partial class WindowManager
         public bool Dormant => window.Dormant;
 
         public void FilesDragged(FileDrop drop) => window.PostFileDrop(drop);
+
+        public void DisplayColorChanged(DisplayColorInfo color) => window.TakeDisplayColor(color);
     }
 }

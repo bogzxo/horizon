@@ -1705,6 +1705,7 @@ public partial class UICompositor : GameComponent, IDisposable
     {
         glassPass ??= new UIGlassPass();
         glassPass.Reset();
+        glassPass.Headroom = UIHdr.EffectiveHeadroom;
 
         ReadOnlySpan<UIGlassPane> panes = renderer.Glass;
         ReadOnlySpan<SpriteItem> items = renderer.Uploaded;

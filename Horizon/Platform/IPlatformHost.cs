@@ -141,6 +141,12 @@ public interface IPlatformEvents
     /// thread the platform hears it on. A platform with nothing to drag onto its window never says it.
     /// </summary>
     void FilesDragged(FileDrop drop) { }
+
+    /// <summary>
+    /// The display's HDR/EDR state, luminance headroom, SDR white level, or color gamut changed (e.g. display mode
+    /// switch or moving the window onto another monitor).
+    /// </summary>
+    void DisplayColorChanged(DisplayColorInfo color) { }
 }
 
 /// <summary>

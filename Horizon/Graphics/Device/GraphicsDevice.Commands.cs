@@ -1091,7 +1091,8 @@ public sealed unsafe partial class GraphicsDevice
 
     /// <summary>
     /// Reads the colours of the window as it is right now (or the bound render target's first attachment), four bytes a
-    /// pixel red first, bottom row first. Slow, the GPU is caught up with first. For screenshots and tests.
+    /// pixel red first, bottom row first. Handles 8-bit RGBA/BGRA, 10-bit RGB10A2, and 16-bit/32-bit float formats.
+    /// Slow, the GPU is caught up with first. For screenshots and tests.
     /// </summary>
     public void ReadPixels(int x, int y, uint width, uint height, Span<byte> rgba)
     {
@@ -1099,22 +1100,152 @@ public sealed unsafe partial class GraphicsDevice
             throw new ArgumentException("Not enough room for the pixels.", nameof(rgba));
         if (width == 0 || height == 0) return;
 
+        if (!TryCaptureReadback(x, y, width, height, out Format format, out uint readW, out uint readH, out Buffer staging, out VulkanMemory.Allocation memory))
+            return;
+
+        try
+        {
+            int srcBytesPerTexel = FormatBytesPerTexel(format);
+            int srcRowBytes = (int)readW * srcBytesPerTexel;
+            int dstRowBytes = (int)readW * 4;
+            bool bgra = format is Format.B8G8R8A8Unorm or Format.B8G8R8A8Srgb;
+
+            for (int row = 0; row < readH; row++)
+            {
+                var source = new ReadOnlySpan<byte>(memory.Mapped + (long)row * srcRowBytes, srcRowBytes);
+                var destination = rgba.Slice((int)(readH - 1 - row) * dstRowBytes, dstRowBytes);
+
+                if (format == Format.R16G16B16A16Sfloat)
+                {
+                    ConvertRgba16FToSrgb8(source, destination);
+                }
+                else if (format == Format.R32G32B32A32Sfloat)
+                {
+                    ConvertRgba32FToSrgb8(source, destination);
+                }
+                else if (format == Format.A2B10G10R10UnormPack32)
+                {
+                    ConvertRgb10A2ToRgba8(source, destination);
+                }
+                else
+                {
+                    source.CopyTo(destination);
+                    if (bgra)
+                    {
+                        for (int i = 0; i < dstRowBytes; i += 4)
+                            (destination[i], destination[i + 2]) = (destination[i + 2], destination[i]);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Vk.DestroyBuffer(Device, staging, null);
+            Memory.Free(memory);
+        }
+    }
+
+    /// <summary>
+    /// Reads the entire active window swapchain (or bound render target's first colour attachment) as unclamped
+    /// linear-light <c>RGBA32F</c> pixels (top row first), preserving extended dynamic range (&gt; 1.0) values for
+    /// HDR verification and tests. Returns null when no image is available.
+    /// </summary>
+    public ImagePixelsFloat? ReadPixelsFloat()
+    {
+        uint w, h;
+        if (targetIsWindow)
+        {
+            if (!Frame.HasImage || swapchain.Current < 0) return null;
+            w = swapchain.Width;
+            h = swapchain.Height;
+        }
+        else
+        {
+            if (boundTarget is null || boundTarget.ColorTextures.Length == 0 || boundTarget.ColorTextures[0] is not { } first)
+                return null;
+            w = first.Width;
+            h = first.Height;
+        }
+
+        return ReadPixelsFloat(0, 0, w, h);
+    }
+
+    /// <summary>
+    /// Reads a region of the active window swapchain (or bound render target's first colour attachment) as unclamped
+    /// linear-light <c>RGBA32F</c> pixels (top row first). Returns null when no image is available or the region is empty.
+    /// </summary>
+    public ImagePixelsFloat? ReadPixelsFloat(int x, int y, uint width, uint height)
+    {
+        if (width == 0 || height == 0) return null;
+
+        if (!TryCaptureReadback(x, y, width, height, out Format format, out uint readW, out uint readH, out Buffer staging, out VulkanMemory.Allocation memory))
+            return null;
+
+        try
+        {
+            int srcBytesPerTexel = FormatBytesPerTexel(format);
+            int srcRowBytes = (int)readW * srcBytesPerTexel;
+            int dstRowFloats = (int)readW * 4;
+            var pixels = new float[(int)readW * (int)readH * 4];
+            bool bgra = format is Format.B8G8R8A8Unorm or Format.B8G8R8A8Srgb;
+            bool isSrgb = format is Format.B8G8R8A8Srgb or Format.R8G8B8A8Srgb;
+
+            for (int row = 0; row < readH; row++)
+            {
+                var source = new ReadOnlySpan<byte>(memory.Mapped + (long)row * srcRowBytes, srcRowBytes);
+                var destination = pixels.AsSpan(row * dstRowFloats, dstRowFloats);
+
+                if (format == Format.R16G16B16A16Sfloat)
+                {
+                    ConvertRgba16FToFloat32(source, destination);
+                }
+                else if (format == Format.R32G32B32A32Sfloat)
+                {
+                    System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(source).CopyTo(destination);
+                }
+                else if (format == Format.A2B10G10R10UnormPack32)
+                {
+                    ConvertRgb10A2ToFloat32(source, destination);
+                }
+                else
+                {
+                    ConvertRgba8ToFloat32(source, bgra, isSrgb, destination);
+                }
+            }
+
+            return new ImagePixelsFloat((int)readW, (int)readH, pixels);
+        }
+        finally
+        {
+            Vk.DestroyBuffer(Device, staging, null);
+            Memory.Free(memory);
+        }
+    }
+
+    private bool TryCaptureReadback(
+        int x, int y, uint width, uint height,
+        out Format format, out uint readWidth, out uint readHeight,
+        out Buffer staging, out VulkanMemory.Allocation memory)
+    {
+        format = default;
+        readWidth = readHeight = 0;
+        staging = default;
+        memory = default;
+
         EndRendering();
 
         Image image;
-        Format format;
         ImageLayout restore;
-        Texture? texture = null;
         uint imageWidth, imageHeight;
 
         if (targetIsWindow)
         {
-            if (!Frame.HasImage || swapchain.Current < 0) return;
+            if (!Frame.HasImage || swapchain.Current < 0) return false;
 
             imageWidth = swapchain.Width;
             imageHeight = swapchain.Height;
             var (previewX, previewTop, previewW, previewH) = ClampReadPixels(x, y, width, height, imageWidth, imageHeight);
-            if (previewW == 0 || previewH == 0) return;
+            if (previewW == 0 || previewH == 0) return false;
 
             if (windowPendingClear is { } pending)
             {
@@ -1129,57 +1260,172 @@ public sealed unsafe partial class GraphicsDevice
             image = swapchain.Images[swapchain.Current];
             format = swapchain.Format;
             restore = ImageLayout.ColorAttachmentOptimal;
-            (x, y, width, height) = (previewX, previewTop, previewW, previewH);
+            (x, y, readWidth, readHeight) = (previewX, previewTop, previewW, previewH);
         }
         else
         {
-            if (boundTarget!.ColorTextures.Length == 0 || boundTarget.ColorTextures[0] is not { } first) return;
-            texture = first;
-            imageWidth = texture.Width;
-            imageHeight = texture.Height;
-            var (previewX, previewTop, previewW, previewH) = ClampReadPixels(x, y, width, height, imageWidth, imageHeight);
-            if (previewW == 0 || previewH == 0) return;
+            if (boundTarget is null || boundTarget.ColorTextures.Length == 0 || boundTarget.ColorTextures[0] is not { } first)
+                return false;
 
-            Transition(texture, ImageLayout.TransferSrcOptimal, PipelineStageFlags2.TransferBit, AccessFlags2.TransferReadBit);
-            image = texture.Image;
-            format = texture.VkFormat;
+            imageWidth = first.Width;
+            imageHeight = first.Height;
+            var (previewX, previewTop, previewW, previewH) = ClampReadPixels(x, y, width, height, imageWidth, imageHeight);
+            if (previewW == 0 || previewH == 0) return false;
+
+            Transition(first, ImageLayout.TransferSrcOptimal, PipelineStageFlags2.TransferBit, AccessFlags2.TransferReadBit);
+            image = first.Image;
+            format = first.VkFormat;
             restore = ImageLayout.TransferSrcOptimal;
-            (x, y, width, height) = (previewX, previewTop, previewW, previewH);
+            (x, y, readWidth, readHeight) = (previewX, previewTop, previewW, previewH);
         }
 
-        ulong bytes = (ulong)width * height * 4;
-        var (staging, memory) = MakeHostBuffer(bytes, BufferUsageFlags.TransferDstBit);
+        ulong bytes = (ulong)readWidth * readHeight * (ulong)FormatBytesPerTexel(format);
+        (staging, memory) = MakeHostBuffer(bytes, BufferUsageFlags.TransferDstBit);
 
         var region = new BufferImageCopy
         {
             ImageSubresource = new ImageSubresourceLayers(ImageAspectFlags.ColorBit, 0, 0, 1),
             ImageOffset = new Offset3D(x, y, 0),
-            ImageExtent = new Extent3D(width, height, 1)
+            ImageExtent = new Extent3D(readWidth, readHeight, 1)
         };
         Vk.CmdCopyImageToBuffer(cmd, image, ImageLayout.TransferSrcOptimal, staging, 1, in region);
 
-        if (targetIsWindow) TransitionSwapchainImage(swapchain.Current, restore, PipelineStageFlags2.ColorAttachmentOutputBit, AccessFlags2.ColorAttachmentWriteBit | AccessFlags2.ColorAttachmentReadBit);
+        if (targetIsWindow)
+            TransitionSwapchainImage(swapchain.Current, restore, PipelineStageFlags2.ColorAttachmentOutputBit, AccessFlags2.ColorAttachmentWriteBit | AccessFlags2.ColorAttachmentReadBit);
 
         ulong value = Flush();
         WaitTimeline(value, ulong.MaxValue);
+        return true;
+    }
 
-        bool bgra = format is Format.B8G8R8A8Unorm or Format.B8G8R8A8Srgb;
-        int rowBytes = (int)width * 4;
-        for (int row = 0; row < height; row++)
+    internal static int FormatBytesPerTexel(Format format) => format switch
+    {
+        Format.R16G16B16A16Sfloat => 8,
+        Format.R32G32B32A32Sfloat => 16,
+        Format.A2B10G10R10UnormPack32 or Format.A2R10G10B10UnormPack32 => 4,
+        _ => 4
+    };
+
+    /// <summary>Converts a linear-light channel value to a tone-clipped sRGB 8-bit byte (IEC 61966-2-1).</summary>
+    public static byte LinearToSrgbByte(float linear)
+    {
+        if (float.IsNaN(linear) || linear <= 0.0f) return 0;
+        if (linear >= 1.0f) return 255;
+
+        float srgb = linear <= 0.0031308f
+            ? linear * 12.92f
+            : 1.055f * MathF.Pow(linear, 1.0f / 2.4f) - 0.055f;
+        return (byte)Math.Clamp((int)MathF.Round(srgb * 255.0f), 0, 255);
+    }
+
+    /// <summary>Converts an sRGB 8-bit channel byte to linear light (IEC 61966-2-1).</summary>
+    public static float SrgbByteToLinear(byte value)
+    {
+        float s = value / 255.0f;
+        return s <= 0.04045f ? s / 12.92f : MathF.Pow((s + 0.055f) / 1.055f, 2.4f);
+    }
+
+    /// <summary>
+    /// Converts packed linear-light <c>RGBA16F</c> bytes (8 bytes/pixel) into tone-clipped sRGB <c>RGBA8</c> bytes (4 bytes/pixel).
+    /// </summary>
+    public static void ConvertRgba16FToSrgb8(ReadOnlySpan<byte> srcRgba16F, Span<byte> dstRgba8)
+    {
+        int pixels = Math.Min(srcRgba16F.Length / 8, dstRgba8.Length / 4);
+        ReadOnlySpan<Half> halves = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, Half>(srcRgba16F);
+        for (int i = 0; i < pixels; i++)
         {
-            var source = new ReadOnlySpan<byte>(memory.Mapped + (long)row * rowBytes, rowBytes);
-            var destination = rgba.Slice((int)(height - 1 - row) * rowBytes, rowBytes);
-            source.CopyTo(destination);
-
-            if (bgra)
-            {
-                for (int i = 0; i < rowBytes; i += 4)
-                    (destination[i], destination[i + 2]) = (destination[i + 2], destination[i]);
-            }
+            int si = i * 4;
+            int di = i * 4;
+            dstRgba8[di] = LinearToSrgbByte((float)halves[si]);
+            dstRgba8[di + 1] = LinearToSrgbByte((float)halves[si + 1]);
+            dstRgba8[di + 2] = LinearToSrgbByte((float)halves[si + 2]);
+            float a = (float)halves[si + 3];
+            dstRgba8[di + 3] = !float.IsFinite(a) || a <= 0.0f ? (byte)0 : a >= 1.0f ? (byte)255 : (byte)Math.Clamp((int)MathF.Round(a * 255.0f), 0, 255);
         }
+    }
 
-        Vk.DestroyBuffer(Device, staging, null);
-        Memory.Free(memory);
+    /// <summary>
+    /// Converts packed linear-light <c>RGBA32F</c> bytes (16 bytes/pixel) into tone-clipped sRGB <c>RGBA8</c> bytes (4 bytes/pixel).
+    /// </summary>
+    public static void ConvertRgba32FToSrgb8(ReadOnlySpan<byte> srcRgba32F, Span<byte> dstRgba8)
+    {
+        int pixels = Math.Min(srcRgba32F.Length / 16, dstRgba8.Length / 4);
+        ReadOnlySpan<float> floats = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(srcRgba32F);
+        for (int i = 0; i < pixels; i++)
+        {
+            int si = i * 4;
+            int di = i * 4;
+            dstRgba8[di] = LinearToSrgbByte(floats[si]);
+            dstRgba8[di + 1] = LinearToSrgbByte(floats[si + 1]);
+            dstRgba8[di + 2] = LinearToSrgbByte(floats[si + 2]);
+            float a = floats[si + 3];
+            dstRgba8[di + 3] = !float.IsFinite(a) || a <= 0.0f ? (byte)0 : a >= 1.0f ? (byte)255 : (byte)Math.Clamp((int)MathF.Round(a * 255.0f), 0, 255);
+        }
+    }
+
+    /// <summary>
+    /// Converts packed <c>RGBA16F</c> bytes (8 bytes/pixel) into unclamped <c>RGBA32F</c> floats (4 floats/pixel),
+    /// preserving HDR/EDR values above 1.0 and extended scRGB values below 0.0.
+    /// </summary>
+    public static void ConvertRgba16FToFloat32(ReadOnlySpan<byte> srcRgba16F, Span<float> dstRgba32F)
+    {
+        int channels = Math.Min(srcRgba16F.Length / 2, dstRgba32F.Length);
+        ReadOnlySpan<Half> halves = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, Half>(srcRgba16F);
+        for (int i = 0; i < channels; i++)
+            dstRgba32F[i] = (float)halves[i];
+    }
+
+    /// <summary>
+    /// Converts packed <c>VK_FORMAT_A2B10G10R10_UNORM_PACK32</c> bytes (4 bytes/pixel; R in bits 0..9, G in 10..19,
+    /// B in 20..29, A in 30..31) into <c>RGBA8</c> bytes (4 bytes/pixel).
+    /// </summary>
+    public static void ConvertRgb10A2ToRgba8(ReadOnlySpan<byte> srcRgb10A2, Span<byte> dstRgba8)
+    {
+        int pixels = Math.Min(srcRgb10A2.Length / 4, dstRgba8.Length / 4);
+        ReadOnlySpan<uint> packed = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(srcRgb10A2);
+        for (int i = 0; i < pixels; i++)
+        {
+            uint p = packed[i];
+            int di = i * 4;
+            dstRgba8[di] = (byte)(((p & 0x3FFu) * 255u + 511u) / 1023u);
+            dstRgba8[di + 1] = (byte)((((p >> 10) & 0x3FFu) * 255u + 511u) / 1023u);
+            dstRgba8[di + 2] = (byte)((((p >> 20) & 0x3FFu) * 255u + 511u) / 1023u);
+            dstRgba8[di + 3] = (byte)(((p >> 30) & 0x3u) * 85u);
+        }
+    }
+
+    /// <summary>Converts packed <c>VK_FORMAT_A2B10G10R10_UNORM_PACK32</c> bytes into normalized <c>RGBA32F</c> floats.</summary>
+    public static void ConvertRgb10A2ToFloat32(ReadOnlySpan<byte> srcRgb10A2, Span<float> dstRgba32F)
+    {
+        int pixels = Math.Min(srcRgb10A2.Length / 4, dstRgba32F.Length / 4);
+        ReadOnlySpan<uint> packed = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(srcRgb10A2);
+        for (int i = 0; i < pixels; i++)
+        {
+            uint p = packed[i];
+            int di = i * 4;
+            dstRgba32F[di] = (p & 0x3FFu) / 1023.0f;
+            dstRgba32F[di + 1] = ((p >> 10) & 0x3FFu) / 1023.0f;
+            dstRgba32F[di + 2] = ((p >> 20) & 0x3FFu) / 1023.0f;
+            dstRgba32F[di + 3] = ((p >> 30) & 0x3u) / 3.0f;
+        }
+    }
+
+    private static void ConvertRgba8ToFloat32(ReadOnlySpan<byte> src, bool bgra, bool isSrgb, Span<float> dstRgba32F)
+    {
+        int pixels = Math.Min(src.Length / 4, dstRgba32F.Length / 4);
+        for (int i = 0; i < pixels; i++)
+        {
+            int si = i * 4;
+            int di = i * 4;
+            byte r = bgra ? src[si + 2] : src[si];
+            byte g = src[si + 1];
+            byte b = bgra ? src[si] : src[si + 2];
+            byte a = src[si + 3];
+            dstRgba32F[di] = isSrgb ? SrgbByteToLinear(r) : r / 255.0f;
+            dstRgba32F[di + 1] = isSrgb ? SrgbByteToLinear(g) : g / 255.0f;
+            dstRgba32F[di + 2] = isSrgb ? SrgbByteToLinear(b) : b / 255.0f;
+            dstRgba32F[di + 3] = a / 255.0f;
+        }
     }
 
     /// <summary>Helper method to read a stretch of a buffer back, which waits for the GPU. For tools and tests.</summary>
