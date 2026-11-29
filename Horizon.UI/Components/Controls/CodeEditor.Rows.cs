@@ -897,8 +897,8 @@ public partial class CodeEditor
     {
         // End at a body-row boundary: a half-visible row under the pinned scopes reads as stray glyphs.
         float bottom = area.Max.Y - count * lineHeight;
-        float firstWholeRow = MathF.Ceiling((area.Max.Y + scrollY - bottom) / lineHeight);
-        bottom = area.Max.Y + scrollY - firstWholeRow * lineHeight;
+        float firstWholeRow = MathF.Ceiling((area.Max.Y + scrollY - bottom) / lineHeight - 0.001f);
+        bottom = MathF.Max(area.Min.Y, area.Max.Y + scrollY - firstWholeRow * lineHeight);
         return new UIRect(new Vector2(area.Min.X, bottom), area.Max);
     }
 

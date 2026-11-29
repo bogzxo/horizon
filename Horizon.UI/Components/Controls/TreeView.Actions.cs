@@ -36,8 +36,8 @@ public sealed partial class UITreeItem
 // The badge and the buttons at the right end of a row, and the keys handed to the owner first
 public partial class TreeView
 {
-    // How far the buttons are apart, and how far in from the top and bottom of the row their squares are
-    private const float ACTION_GAP = 1.0f, ACTION_INSET = 2.0f;
+    // How far the buttons are apart, how far in from the top and bottom of the row their squares are, and the gap between Finder tag rings
+    private const float ACTION_GAP = 1.0f, ACTION_INSET = 2.0f, STATUS_DOT_GAP = 4.0f;
 
     // Which button of the row under the pointer the pointer is on, -1 for none
     private int hoveredAction = -1;
@@ -63,11 +63,25 @@ public partial class TreeView
     // Where the rows end on the right, short of the scroll bar when there is one
     private float RightOf(UISkin skin) => Travel(skin) > 0.0f ? Bounds.Max.X - BAR_WIDTH * 2.0f : Bounds.Max.X;
 
-    // How much of the row's right end its badge takes, the gap before it included
-    private static float BadgeWidth(UITreeItem item, UISkin skin, float scale) =>
-        (item.Badge.Length > 0 ? skin.Font.Measure(item.Badge, scale, markup: false).X + DETAIL_GAP : 0.0f)
-        + (item.Dot is not null ? DotSize(skin, scale) + DETAIL_GAP : 0.0f)
-        + (item.StatusDots is { Count: > 0 } dots ? dots.Count * (DotSize(skin, scale) + DETAIL_GAP) : 0.0f);
+    // Fixed width of the trailing git status column ("M") so badges, folder git dots, and Finder tag rings align across rows.
+    private static float GitColumnWidth(UISkin skin, float scale) => skin.Font.Measure("M", scale, markup: false).X;
+
+    // How much of the row's right end its badge and status marks take, the gap before them included
+    private static float BadgeWidth(UITreeItem item, UISkin skin, float scale)
+    {
+        bool hasBadge = item.Badge.Length > 0;
+        bool hasDot = item.Dot is not null;
+        int statusCount = item.StatusDots?.Count ?? 0;
+        if (!hasBadge && !hasDot && statusCount == 0)
+            return 0.0f;
+
+        float mWidth = GitColumnWidth(skin, scale);
+        float gitSlot = (hasBadge ? MathF.Max(skin.Font.Measure(item.Badge, scale, markup: false).X, mWidth) : mWidth) + DETAIL_GAP;
+        float diameter = DotSize(skin, scale);
+        float extraDot = hasBadge && hasDot ? diameter + STATUS_DOT_GAP : 0.0f;
+        float statusWidth = statusCount > 0 ? statusCount * (diameter + STATUS_DOT_GAP) : 0.0f;
+        return gitSlot + extraDot + statusWidth;
+    }
 
     // How wide a row's dot is, a little under half the height of its letters
     private static float DotSize(UISkin skin, float scale) => MathF.Max(4.0f, MathF.Round(skin.Font.LineHeight * scale * 0.38f));
@@ -121,32 +135,51 @@ public partial class TreeView
             Tooltip = hovered!.Actions![hoveredAction].Tooltip;
     }
 
-    // The badge at the right end of a row, in its colour
+    // The badge at the right end of a row, in its fixed trailing column, with Finder tag rings aligned to its left
     private static void PaintBadge(UIDrawList list, UITreeItem item, UIRect row, float scale, Vector4 dim)
     {
+        bool hasBadge = item.Badge.Length > 0;
+        bool hasDot = item.Dot is not null;
+        int statusCount = item.StatusDots?.Count ?? 0;
+        if (!hasBadge && !hasDot && statusCount == 0)
+            return;
+
         UISkin skin = list.Skin;
         float right = row.Max.X - LEFT_PAD;
-        if (item.Badge.Length > 0)
+        float mWidth = GitColumnWidth(skin, scale);
+        float diameter = DotSize(skin, scale), top = MathF.Round(row.Center.Y - diameter * 0.5f);
+
+        if (hasBadge)
         {
             Vector2 size = skin.Font.Measure(item.Badge, scale, markup: false);
             list.Text(item.Badge, new Vector2(right - size.X, MathF.Round(row.Center.Y + size.Y * 0.5f)), scale, item.BadgeColor ?? dim, markup: false);
-            right -= size.X + DETAIL_GAP;
+            right -= MathF.Max(size.X, mWidth) + DETAIL_GAP;
+            if (item.Dot is { } dot)
+            {
+                float left = MathF.Round(right - diameter);
+                list.RoundRect(new UIRect(new Vector2(left, top), new Vector2(left + diameter, top + diameter)), diameter * 0.5f, dot);
+                right -= diameter + STATUS_DOT_GAP;
+            }
+        }
+        else
+        {
+            if (item.Dot is { } dot)
+            {
+                float left = MathF.Round(right - (mWidth + diameter) * 0.5f);
+                list.RoundRect(new UIRect(new Vector2(left, top), new Vector2(left + diameter, top + diameter)), diameter * 0.5f, dot);
+            }
+
+            right -= mWidth + DETAIL_GAP;
         }
 
-        if (item.Dot is null && item.StatusDots is not { Count: > 0 })
-            return;
-        float diameter = DotSize(skin, scale), top = MathF.Round(row.Center.Y - diameter * 0.5f);
-        if (item.Dot is { } dot)
-            PaintDot(dot);
-        if (item.StatusDots is { } dots)
-            for (int index = dots.Count - 1; index >= 0; index--)
-                PaintDot(dots[index]);
-
-        void PaintDot(Vector4 colour)
+        if (item.StatusDots is { Count: > 0 } dots)
         {
-            float left = MathF.Round(right - diameter);
-            list.RoundRect(new UIRect(new Vector2(left, top), new Vector2(left + diameter, top + diameter)), diameter * 0.5f, colour);
-            right -= diameter + DETAIL_GAP;
+            for (int index = dots.Count - 1; index >= 0; index--)
+            {
+                float left = MathF.Round(right - diameter);
+                list.RoundOutline(new UIRect(new Vector2(left, top), new Vector2(left + diameter, top + diameter)), diameter * 0.5f, 1.0f, dots[index]);
+                right -= diameter + STATUS_DOT_GAP;
+            }
         }
     }
 

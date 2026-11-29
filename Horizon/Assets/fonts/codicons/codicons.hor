@@ -96,6 +96,7 @@ let icons = {
     copilot: 60446,
     copy: 60364,
     coverage: 60462,
+    cpu: 60441,
     credit_card: 60105,
     dash: 60108,
     dashboard: 60109,

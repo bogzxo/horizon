@@ -21,7 +21,7 @@ public sealed class StripTab
     /// <summary>
     /// The colour of the title, null for the skin's (bright on the open one, dim on the rest). For saying something about
     /// the file at a glance, changed since the last commit say. The one that isn't open is drawn a little fainter, and
-    /// the open one keeps the skin's text on its lit pill with this as a line under its title.
+    /// the open one keeps the skin's text on its lit pill with a crisp dot beside its title in this colour.
     /// </summary>
     public Vector4? TitleColor { get; set; }
 
@@ -89,8 +89,10 @@ public sealed class StripTab
 /// </summary>
 public class TabStrip : UIComponent
 {
-    private const float TAB_PADDING = 10.0f;
+    internal const float TAB_PADDING = 10.0f;
     private const float GAP = 6.0f;
+    private const float GIT_DOT = 6.0f;
+    private const float GIT_DOT_GAP = 5.0f;
     private const float WHEEL_STEP = 60.0f;
     private const float PRESENCE_DOT = 6.0f;
     private const float PRESENCE_STEP = PRESENCE_DOT + 2.0f;
@@ -108,6 +110,7 @@ public class TabStrip : UIComponent
     private bool pillReady;
     private int revealedSelection = -1;
     private float revealedWidth;
+    private int hoveredTab = -1;
     private int pressedTab = -1;
     private bool pressedClose;
     private float dragStartX;
@@ -180,18 +183,18 @@ public class TabStrip : UIComponent
         float shiftedWidth = 0.0f;
         if (animate)
         {
-            movingWidth = WidthOf(skin!, Tabs[from]);
+            movingWidth = WidthOf(skin!, from);
             if (!draggingTab)
             {
                 if (from < to)
                 {
                     for (int i = from + 1; i <= to; i++)
-                        shiftedWidth += WidthOf(skin!, Tabs[i]);
+                        shiftedWidth += WidthOf(skin!, i);
                 }
                 else
                 {
                     for (int i = to; i < from; i++)
-                        shiftedWidth += WidthOf(skin!, Tabs[i]);
+                        shiftedWidth += WidthOf(skin!, i);
                 }
             }
         }
@@ -262,15 +265,33 @@ public class TabStrip : UIComponent
     private bool HiddenAtEdge(int index, UIRect area) => HideClippedTabs && index != Selected
         && (area.Min.X < Bounds.Min.X - 0.5f || area.Max.X > Bounds.Max.X + 0.5f);
 
-    private float WidthOf(UISkin skin, StripTab tab)
+    // Inactive, unhovered, unmodified, unpinned tabs collapse the trailing close slot down to symmetric TAB_PADDING.
+    private bool HasTrailingSlot(int index)
     {
+        if (index < 0 || index >= Tabs.Count)
+            return false;
+
+        StripTab tab = Tabs[index];
+        return index == Selected
+            || (IsHovered && !draggingTab && index == hoveredTab)
+            || tab.Modified
+            || tab.Pinned;
+    }
+
+    private float WidthOf(UISkin skin, int index)
+    {
+        StripTab tab = Tabs[index];
         float scale = ScaleOf(skin);
-        float raw = CachedRawWidth(skin, tab, scale);
+        float line = skin.Font.LineHeight * scale;
+        float baseWidth = CachedBaseWidth(skin, tab, scale);
+        float trailing = HasTrailingSlot(index) ? GAP + line : 0.0f;
+        float gitDot = index == Selected && tab.TitleColor is not null ? GIT_DOT + GIT_DOT_GAP : 0.0f;
+        float raw = MathF.Round(baseWidth + trailing + gitDot);
         float width = MaxTabWidth > 0.0f ? MathF.Min(raw, MaxTabWidth) : raw;
         return HideClippedTabs && Bounds.Width > 0 ? MathF.Min(width, Bounds.Width) : width;
     }
 
-    private static float CachedRawWidth(UISkin skin, StripTab tab, float scale)
+    private static float CachedBaseWidth(UISkin skin, StripTab tab, float scale)
     {
         IReadOnlyList<Vector4> presence = tab.PresenceColors;
         if (ReferenceEquals(tab.widthOfTitle, tab.Title)
@@ -283,8 +304,8 @@ public class TabStrip : UIComponent
 
         float line = skin.Font.LineHeight * scale;
         float icon = tab.Icon.Length > 0 ? line + GAP : 0.0f;
-        float raw = MathF.Round(TAB_PADDING * 2.0f + icon + skin.Font.Measure(tab.Title, scale, markup: false).X
-            + PresenceWidth(tab, skin, scale) + GAP + line);
+        float raw = TAB_PADDING * 2.0f + icon + skin.Font.Measure(tab.Title, scale, markup: false).X
+            + PresenceWidth(tab, skin, scale);
 
         tab.widthOfTitle = tab.Title;
         tab.widthOfIcon = tab.Icon;
@@ -342,22 +363,22 @@ public class TabStrip : UIComponent
     {
         float x = Bounds.Min.X - scroll;
         for (int i = 0; i < index; i++)
-            x += WidthOf(skin, Tabs[i]);
+            x += WidthOf(skin, i);
 
-        return new UIRect(new Vector2(x, Bounds.Min.Y), new Vector2(x + WidthOf(skin, Tabs[index]), Bounds.Max.Y));
+        return new UIRect(new Vector2(x, Bounds.Min.Y), new Vector2(x + WidthOf(skin, index), Bounds.Max.Y));
     }
 
     private float TotalTabsWidth(UISkin skin)
     {
         float total = 0.0f;
         for (int i = 0; i < Tabs.Count; i++)
-            total += WidthOf(skin, Tabs[i]);
+            total += WidthOf(skin, i);
         return total;
     }
 
     private float DragLeftFor(UISkin skin, int tabIndex, float pointerX)
     {
-        float width = WidthOf(skin, Tabs[tabIndex]);
+        float width = WidthOf(skin, tabIndex);
         float maxLeft = MathF.Max(Bounds.Min.X, Bounds.Max.X - width);
         return Math.Clamp(pointerX - dragGrabOffsetX, Bounds.Min.X, maxLeft);
     }
@@ -371,7 +392,7 @@ public class TabStrip : UIComponent
         float cursor = x;
         for (int i = 0; i < Tabs.Count; i++)
         {
-            float w = WidthOf(skin, Tabs[i]);
+            float w = WidthOf(skin, i);
             if (i > current)
             {
                 if (dragCenter > cursor + w * 0.5f)
@@ -388,11 +409,11 @@ public class TabStrip : UIComponent
         // Otherwise retreat left if the dragged center has crossed preceding neighbor slot midpoints.
         cursor = x;
         for (int i = 0; i < current; i++)
-            cursor += WidthOf(skin, Tabs[i]);
+            cursor += WidthOf(skin, i);
 
         for (int i = current - 1; i >= 0; i--)
         {
-            float w = WidthOf(skin, Tabs[i]);
+            float w = WidthOf(skin, i);
             cursor -= w;
             if (dragCenter < cursor + w * 0.5f)
                 target = i;
@@ -411,9 +432,9 @@ public class TabStrip : UIComponent
 
         float x = Bounds.Min.X - scroll - overscroll.Stretch;
         for (int i = 0; i < index; i++)
-            x += WidthOf(skin, Tabs[i]);
+            x += WidthOf(skin, i);
 
-        return new UIRect(new Vector2(x, Bounds.Min.Y), new Vector2(x + WidthOf(skin, Tabs[index]), Bounds.Max.Y));
+        return new UIRect(new Vector2(x, Bounds.Min.Y), new Vector2(x + WidthOf(skin, index), Bounds.Max.Y));
     }
 
     /// <summary>Where the x that closes a tab is.</summary>
@@ -424,8 +445,14 @@ public class TabStrip : UIComponent
             return default;
 
         float side = MathF.Round(Line(skin));
-        float right = tab.Max.X - TAB_PADDING + side * 0.25f;
-        return new UIRect(new Vector2(right - side, tab.Center.Y - side * 0.5f), new Vector2(right, tab.Center.Y + side * 0.5f));
+        float right = Math.Clamp(
+            HasTrailingSlot(index) ? tab.Max.X - TAB_PADDING + side * 0.25f : tab.Max.X - TAB_PADDING,
+            tab.Min.X,
+            tab.Max.X);
+        float left = MathF.Max(tab.Min.X, right - side);
+        float top = MathF.Max(tab.Min.Y, tab.Center.Y - side * 0.5f);
+        float bottom = MathF.Min(tab.Max.Y, tab.Center.Y + side * 0.5f);
+        return new UIRect(new Vector2(left, top), new Vector2(right, bottom));
     }
 
     /// <summary>Which tab is at a point, in the module's units, -1 for none. For a context menu.</summary>
@@ -449,6 +476,7 @@ public class TabStrip : UIComponent
     protected override void Update(float dt)
     {
         int over = IsHovered ? TabAt(Pointer) : -1;
+        hoveredTab = !draggingTab ? over : -1;
         Tooltip = over >= 0 ? Tabs[over].Tooltip : string.Empty;
 
         var mouse = Horizon.Engine.GameEngine.Instance?.Input.Mouse;
@@ -513,8 +541,8 @@ public class TabStrip : UIComponent
         {
             float tabStart = 0.0f;
             for (int i = 0; i < Selected; i++)
-                tabStart += WidthOf(skin, Tabs[i]);
-            float tabWidth = WidthOf(skin, Tabs[Selected]);
+                tabStart += WidthOf(skin, i);
+            float tabWidth = WidthOf(skin, Selected);
             float baseScroll = scrollAnimating ? scrollSpring.Target : scroll;
             float wantedScroll = baseScroll;
             if (tabStart < baseScroll || tabWidth > Bounds.Width)
@@ -569,8 +597,8 @@ public class TabStrip : UIComponent
         {
             float targetX = 0.0f;
             for (int i = 0; i < Selected; i++)
-                targetX += WidthOf(pillSkin, Tabs[i]);
-            float targetW = WidthOf(pillSkin, Tabs[Selected]);
+                targetX += WidthOf(pillSkin, i);
+            float targetW = WidthOf(pillSkin, Selected);
 
             if (draggingTab && !tornOff && pressedTab == Selected)
             {
@@ -628,7 +656,7 @@ public class TabStrip : UIComponent
             // for the preceding tab. A short final page is preferable to a broken filename.
             float start = 0;
             for (int i = 0; i < Tabs.Count - 1 && start < scroll - 0.5f; i++)
-                start += WidthOf(skin, Tabs[i]);
+                start += WidthOf(skin, i);
             scroll = start;
             scrollSpring.Snap(scroll);
         }
@@ -701,15 +729,16 @@ public class TabStrip : UIComponent
 
             // Tab and close-button hover highlights depend on which tab (and close icon) the pointer is over,
             // not the raw pixel coordinate.
-            int hoveredTab = -1;
+            int pointerTab = -1;
             bool hoveredClose = false;
             if (IsHovered && Module is not null)
             {
                 Vector2 pointer = Pointer;
-                hoveredTab = TabAt(pointer);
-                hoveredClose = hoveredTab >= 0 && CloseBounds(hoveredTab).Contains(pointer);
+                pointerTab = TabAt(pointer);
+                hoveredClose = pointerTab >= 0 && HasTrailingSlot(pointerTab) && CloseBounds(pointerTab).Contains(pointer);
             }
-            hash.Add(hoveredTab);
+            hash.Add(IsHovered && !draggingTab ? hoveredTab : -1);
+            hash.Add(pointerTab);
             hash.Add(hoveredClose);
 
             return hash.ToHashCode() & 0x7FFFFFFF;
@@ -723,6 +752,7 @@ public class TabStrip : UIComponent
         float line = Line(skin);
         Vector2 pointer = Pointer;
         Vector4 dim = skin.DimTextColor;
+        hoveredTab = IsHovered && !draggingTab ? TabAt(pointer) : -1;
 
         int floatingIndex = -1;
         if (draggingTab && !tornOff && pressedTab >= 0 && pressedTab < Tabs.Count)
@@ -758,17 +788,17 @@ public class TabStrip : UIComponent
             if (draggingTab && !tornOff && pressedTab == Selected)
             {
                 activePillX.Snap(DragLeftFor(skin, Selected, dragPointerX) - baseX);
-                activePillW.Snap(WidthOf(skin, Tabs[Selected]));
+                activePillW.Snap(WidthOf(skin, Selected));
                 pillReady = true;
             }
             else if (!pillReady || !list.Moves || MotionSpeed <= 0.0f)
             {
                 float selX = 0.0f;
                 for (int i = 0; i < Selected; i++)
-                    selX += WidthOf(skin, Tabs[i]);
+                    selX += WidthOf(skin, i);
                 selX += Tabs[Selected].slideOffset;
                 activePillX.Snap(selX);
-                activePillW.Snap(WidthOf(skin, Tabs[Selected]));
+                activePillW.Snap(WidthOf(skin, Selected));
                 pillReady = true;
             }
         }
@@ -783,14 +813,18 @@ public class TabStrip : UIComponent
         UIRect activeArea = new(new Vector2(pillLeft, Bounds.Min.Y), new Vector2(pillLeft + activePillW.Value, Bounds.Max.Y));
         UIRect activePill = activeArea.Shrink(new UIEdges(2.0f, 3.0f));
         list.Box(activePill, showPill ? OpenFill(skin) : Vector4.Zero);
+        // Place the 2pt accent bar cleanly inside the active pill, inset past its rounded corners.
+        float accentInset = MathF.Max(skin.CornerRadius, 4.0f);
+        float barMinX = activePill.Min.X + accentInset;
+        float barMaxX = MathF.Max(barMinX, activePill.Max.X - accentInset);
         list.Rect(
-            new UIRect(new Vector2(activeArea.Min.X + 8.0f, activeArea.Min.Y + 1.0f), new Vector2(activeArea.Max.X - 8.0f, activeArea.Min.Y + 3.0f)),
+            new UIRect(new Vector2(barMinX, activePill.Min.Y), new Vector2(barMaxX, activePill.Min.Y + 2.0f)),
             skin.AccentColor with { W = showPill ? 1.0f : 0.0f });
 
         for (int i = 0; i < Tabs.Count; i++)
         {
             StripTab tab = Tabs[i];
-            float tabWidth = WidthOf(skin, tab);
+            float tabWidth = WidthOf(skin, i);
             float slotX = tabX;
             tabX += tabWidth;
 
@@ -843,7 +877,12 @@ public class TabStrip : UIComponent
             list.Box(pill, OpenFill(skin));
             list.RoundOutline(pill, skin.CornerRadius, 1.0f, skin.BorderColor with { W = MathF.Max(skin.BorderColor.W, 0.45f) });
             if (open)
-                list.Rect(new UIRect(new Vector2(area.Min.X + 8.0f, area.Min.Y + 1.0f), new Vector2(area.Max.X - 8.0f, area.Min.Y + 3.0f)), skin.AccentColor);
+            {
+                float accentInset = MathF.Max(skin.CornerRadius, 4.0f);
+                float barMinX = pill.Min.X + accentInset;
+                float barMaxX = MathF.Max(barMinX, pill.Max.X - accentInset);
+                list.Rect(new UIRect(new Vector2(barMinX, pill.Min.Y), new Vector2(barMaxX, pill.Min.Y + 2.0f)), skin.AccentColor);
+            }
         }
         else if (ghost)
         {
@@ -866,9 +905,8 @@ public class TabStrip : UIComponent
         }
 
         // The title in its own colour (git's, say) on the tabs that aren't lit, the dot and the x in the strip's, so a
-        // file that's new to git and one with changes not saved can still be told apart. The open one's title is the
-        // skin's text whatever its own colour, with that colour as a line under it: git's yellow on the lit pill was
-        // all but gone in a light look
+        // file that's new to git and one with changes not saved can still be told apart. The open one's title keeps the
+        // skin's text for contrast on its lit pill, with a crisp 6pt git status dot beside it instead of a bottom bar
         float alphaScale = ghost ? 0.45f : 1.0f;
         Vector4 plain = (open ? skin.TextColor : dim) * new Vector4(1.0f, 1.0f, 1.0f, alphaScale);
         Vector4 text = TitleColorOf(index, skin) * new Vector4(1.0f, 1.0f, 1.0f, alphaScale);
@@ -881,41 +919,50 @@ public class TabStrip : UIComponent
             x += side + GAP;
         }
 
-        // Up to the x, cut in the middle with dots once the tab is at its most
+        // Up to the trailing close/pin/dirty slot when shown, or symmetric TAB_PADDING on resting inactive tabs
+        bool showTrailing = open || over || tab.Pinned || tab.Modified;
         float closeRight = area.Max.X - TAB_PADDING + side * 0.25f;
-        UIRect close = area.IsEmpty ? default : new UIRect(new Vector2(closeRight - side, area.Center.Y - side * 0.5f), new Vector2(closeRight, area.Center.Y + side * 0.5f));
-        float titleRoom = MathF.Max(0.0f, close.Min.X - GAP - x - PresenceWidth(tab, skin, scale));
+        UIRect close = showTrailing && !area.IsEmpty
+            ? new UIRect(new Vector2(closeRight - side, area.Center.Y - side * 0.5f), new Vector2(closeRight, area.Center.Y + side * 0.5f))
+            : default;
+        float trailingEdge = showTrailing ? close.Min.X - GAP : area.Max.X - TAB_PADDING;
+        Vector4 gitMark = open && !ghost && tab.TitleColor is { } marked ? marked : Vector4.Zero;
+        float gitDotRoom = gitMark.W > 0.0f ? GIT_DOT + GIT_DOT_GAP : 0.0f;
+        float titleRoom = MathF.Max(0.0f, trailingEdge - x - gitDotRoom - PresenceWidth(tab, skin, scale));
         string title = Fitted(tab, skin, scale, titleRoom);
         list.Text(title, new UIRect(new Vector2(x, area.Min.Y), new Vector2(area.Max.X, area.Max.Y)), Origin.Left, scale, text, markup: false);
 
-        // The open one's own colour as a line under its title. Always painted, clear when there's none, so the quads
-        // after it don't shift
-        Vector4 underline = open && !ghost && tab.TitleColor is { } marked ? marked : Vector4.Zero;
-        float thick = MathF.Max(2.0f, MathF.Round(line * 0.1f));
-        float under = MathF.Max(MathF.Round(area.Center.Y - line * 0.5f) - thick, area.Min.Y + 5.0f);
-        float titleWidth = tab.PresenceColors.Count > 0 || underline.W > 0.0f
+        // The open tab's own status colour (e.g. git modified) as a 6pt dot beside its title, never colliding with the
+        // bottom accent bar. Always painted, transparent when unused, so the quad count stays invariant per tab.
+        float titleWidth = tab.PresenceColors.Count > 0 || gitMark.W > 0.0f
             ? MathF.Min(skin.Font.Measure(title, scale, markup: false).X, titleRoom) : 0.0f;
-        list.Rect(new UIRect(new Vector2(x, under), new Vector2(x + (underline.W > 0 ? titleWidth : 0), under + thick)), underline);
+        float gitRadius = GIT_DOT * 0.5f;
+        float gitX = x + titleWidth + GIT_DOT_GAP;
+        list.RoundRect(
+            new UIRect(new Vector2(gitX, area.Center.Y - gitRadius), new Vector2(gitX + GIT_DOT, area.Center.Y + gitRadius)),
+            gitRadius,
+            gitMark);
 
         int dots = Math.Min(3, tab.PresenceColors.Count);
-        float mark = x + titleWidth + 4;
+        float mark = x + titleWidth + gitDotRoom + 4.0f;
+        float presenceLimit = showTrailing ? close.Min.X : area.Max.X - TAB_PADDING;
         float radius = PRESENCE_DOT * 0.5f;
-        for (int person = 0; person < dots && mark + PRESENCE_DOT <= close.Min.X; person++, mark += PRESENCE_STEP)
+        for (int person = 0; person < dots && mark + PRESENCE_DOT <= presenceLimit; person++, mark += PRESENCE_STEP)
             list.RoundRect(new UIRect(new(mark, area.Center.Y - radius), new(mark + PRESENCE_DOT, area.Center.Y + radius)),
                 radius, tab.PresenceColors[person] * new Vector4(1.0f, 1.0f, 1.0f, alphaScale));
-        if (tab.PresenceColors.Count > dots && mark < close.Min.X)
+        if (tab.PresenceColors.Count > dots && mark < presenceLimit)
             list.Text(tab.PresenceOverflow,
-                new UIRect(new(mark, area.Min.Y), new(close.Min.X, area.Max.Y)), Origin.Left, scale * 0.8f, plain, markup: false);
+                new UIRect(new(mark, area.Min.Y), new(presenceLimit, area.Max.Y)), Origin.Left, scale * 0.8f, plain, markup: false);
 
         // The x on the one that is open and the one under the pointer, a dot on one with changes otherwise. A pinned
         // one always has its pin there (with a dot in it when it has changes), which unpins it
-        bool onClose = over && close.Contains(pointer);
+        bool onClose = showTrailing && over && close.Contains(pointer);
         if (onClose)
             list.Box(close, skin.HoverColor);
 
         if (tab.Pinned)
             list.Symbol(tab.Modified && !onClose ? "pinned-dirty" : "pinned", close.Shrink(new UIEdges(side * 0.12f)), plain);
-        else if (open || over || elevated)
+        else if (open || over)
             list.Symbol(tab.Modified && !onClose ? "circle-filled" : "close", close.Shrink(new UIEdges(side * 0.12f)), plain);
         else if (tab.Modified)
             list.Symbol("circle-filled", close.Shrink(new UIEdges(side * 0.12f)), plain);
@@ -930,7 +977,7 @@ public class TabStrip : UIComponent
     protected internal override void OnPointerDown(Vector2 point)
     {
         pressedTab = TabAt(point);
-        pressedClose = pressedTab >= 0 && CloseBounds(pressedTab).Contains(point);
+        pressedClose = pressedTab >= 0 && HasTrailingSlot(pressedTab) && CloseBounds(pressedTab).Contains(point);
         dragged = false;
         draggingTab = false;
         tornOff = false;
@@ -992,7 +1039,7 @@ public class TabStrip : UIComponent
             return;
 
         dragPointerX = point.X;
-        float draggedWidth = WidthOf(skin, Tabs[pressedTab]);
+        float draggedWidth = WidthOf(skin, pressedTab);
         float dragCenter = dragPointerX - dragGrabOffsetX + draggedWidth * 0.5f;
 
         int target = FindDropSlot(skin, pressedTab, dragCenter);
@@ -1084,7 +1131,7 @@ public class TabStrip : UIComponent
         if (tab < 0 || tab >= Tabs.Count || TabAt(Pointer) != tab)
             return;
 
-        if (close && CloseBounds(tab).Contains(Pointer))
+        if (close && HasTrailingSlot(tab) && CloseBounds(tab).Contains(Pointer))
         {
             if (Tabs[tab].Pinned)
                 OnUnpin?.Invoke(tab);
@@ -1154,10 +1201,10 @@ public class TabStrip : UIComponent
             float start = 0;
             int first = 0;
             while (first < Tabs.Count - 1 && start < scroll - 0.5f)
-                start += WidthOf(clippedSkin, Tabs[first++]);
+                start += WidthOf(clippedSkin, first++);
             int next = Math.Clamp(first + (delta > 0 ? -1 : 1), 0, Math.Max(0, Tabs.Count - 1));
             scroll = 0;
-            for (int i = 0; i < next; i++) scroll += WidthOf(clippedSkin, Tabs[i]);
+            for (int i = 0; i < next; i++) scroll += WidthOf(clippedSkin, i);
             ClampScroll();
         }
         else

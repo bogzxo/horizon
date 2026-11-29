@@ -205,8 +205,8 @@ public class TitleBar : StackPanel
     /// </summary>
     public string Caption { get; set; } = string.Empty;
 
-    // How much smaller than the title its caption is written, how see-through, and the gap between the two
-    private const float CAPTION_SCALE = 0.86f, CAPTION_ALPHA = 0.42f, CAPTION_GAP = 10.0f;
+    // How much smaller than the title its caption is written, and the gap between the two
+    private const float CAPTION_SCALE = 0.86f, CAPTION_GAP = 10.0f;
 
     // The least room a caption is cut down to fit, in less it isn't written at all. At 48 a narrow window's caption was
     // its first two letters and an ellipsis, which said nothing
@@ -705,7 +705,7 @@ public class TitleBar : StackPanel
             {
                 float at = textLeft + size.X + dotReserve + gap;
                 list.Text(caption, new UIRect(new Vector2(at, Bounds.Min.Y), new Vector2(at + captionSize.X, Bounds.Max.Y)), Origin.Left, captionScale,
-                    skin.TextColor * new Vector4(1, 1, 1, CAPTION_ALPHA), markup: false);
+                    skin.Palette.DimText, markup: false);
             }
         }
 

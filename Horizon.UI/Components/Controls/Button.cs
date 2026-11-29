@@ -50,6 +50,7 @@ public class Button : UIComponent
 
     // The icon and the label written as one text, made again only when either changes
     private string shownIcon = string.Empty, shownLabel = string.Empty, shown = string.Empty;
+    private bool shownIconResolved;
 
     // The icon written on its own for a button whose icon has a colour of its own, made again only when the icon changes
     private string iconOf = string.Empty, iconWritten = string.Empty;
@@ -136,6 +137,7 @@ public class Button : UIComponent
     private UIFont? measuredFont;
     private float measuredScale;
     private int measuredSkinsVersion = -1;
+    private bool measuredSymbolsLoaded;
     private UIEdges measuredPadding;
     private Vector2 measuredSize;
 
@@ -170,17 +172,18 @@ public class Button : UIComponent
     // The body, the marker of the chosen one and the label are counted as parts of their own, see Paint
     private const int BODY_PART = 0, MARKER_PART = 1, LABEL_PART = 2;
 
-    /// <summary>What is written on the button, its icon as $(name) in front of its label.</summary>
+    /// <summary>What is written on the button, its icon as $(name) in front of its label when the icon exists.</summary>
     private string Written()
     {
         string label = Resolve(Label);
-        if (Icon.Length == 0)
+        if (Icon.Length == 0 || !UISymbols.TryGet(Icon, out _))
             return label;
 
-        if (!ReferenceEquals(Icon, shownIcon) || !ReferenceEquals(label, shownLabel))
+        if (!ReferenceEquals(Icon, shownIcon) || !ReferenceEquals(label, shownLabel) || !shownIconResolved)
         {
             shownIcon = Icon;
             shownLabel = label;
+            shownIconResolved = true;
             shown = label.Length > 0 ? $"$({Icon}) {label}" : $"$({Icon})";
         }
 
@@ -197,6 +200,7 @@ public class Button : UIComponent
             && ReferenceEquals(measuredFont, skin.Font)
             && measuredScale == scale
             && measuredSkinsVersion == UISkins.Version
+            && measuredSymbolsLoaded == UISymbols.IsLoaded
             && measuredPadding == skin.ButtonPadding)
             return measuredSize;
 
@@ -211,6 +215,7 @@ public class Button : UIComponent
         measuredFont = skin.Font;
         measuredScale = scale;
         measuredSkinsVersion = UISkins.Version;
+        measuredSymbolsLoaded = UISymbols.IsLoaded;
         measuredPadding = skin.ButtonPadding;
         measuredSize = Vector2.Max(hasArt ? region.Size : Vector2.Zero, label + padding.Total);
         return measuredSize;
@@ -232,20 +237,29 @@ public class Button : UIComponent
 
         // A state the skin has no art of its own for is drawn with the plain button's.
         bool stateArt = skin.TryGetRegion(down ? pressedStyle : hovered ? hoverStyle : style, out var region);
+        bool hasArt = stateArt || skin.TryGetRegion(style, out region);
         bool primary = false;
-        if (stateArt || skin.TryGetRegion(style, out region))
+        if (hasArt)
             list.NineSlice(region, Bounds, tint);
         else if (Primary || Danger)
         {
-            Vector4 accent = FillOf(skin);
-            list.Box(Bounds, (down ? accent * 0.85f : hovered ? Vector4.Lerp(accent, Vector4.One, 0.12f) : accent) with { W = tint.W });
+            if (enabled)
+            {
+                Vector4 accent = FillOf(skin);
+                list.Box(Bounds, (down ? accent * 0.85f : hovered ? Vector4.Lerp(accent, Vector4.One, 0.12f) : accent) with { W = 1.0f });
+            }
+            else
+            {
+                // Drop disabled accent/danger fills to the neutral control surface so fill and label do not converge.
+                list.Box(Bounds, skin.Palette.Control);
+            }
             primary = true;
         }
         else
-            PaintFlat(list, skin, down, hovered, tint);
+            PaintFlat(list, skin, down, hovered, enabled);
 
         // Art that has no look of its own for being lit gets a rim put around it
-        bool flat = !stateArt && !skin.TryGetRegion(style, out _);
+        bool flat = !hasArt;
         if (hovered && !stateArt && !flat)
         {
             list.Rect(Bounds.Shrink(new UIEdges(2.0f)), skin.HoverColor);
@@ -273,7 +287,6 @@ public class Button : UIComponent
 
         // The label is centred on what the padding leaves over, which is the face of the button when
         // the art has a lip or a shadow along one side. It sinks smoothly with the button press.
-        bool hasArt = stateArt || skin.TryGetRegion(style, out region);
         UIRect area = Bounds.Shrink(hasArt ? region.ContentOr(skin.ButtonPadding) : skin.ButtonPadding);
         float pressSink = Animated && list.Moves && MotionSpeed > 0.0f
             ? Math.Clamp(pressDepthSpring.Value, 0.0f, 1.0f) * 2.0f
@@ -281,9 +294,17 @@ public class Button : UIComponent
         if (pressSink > 0.01f)
             area = new UIRect(area.Min - Vector2.UnitY * pressSink, area.Max - Vector2.UnitY * pressSink);
         float scale = LabelScale > 0.0f ? LabelScale : skin.TextScale;
-        Vector4 colour = (LabelColor ?? (primary ? OnFill(skin, FillOf(skin)) : hasArt ? region.TextOr(skin.ControlTextColor) : skin.ControlTextColor)) * tint;
+        Vector4 colour;
+        if (enabled)
+            colour = LabelColor ?? (primary ? OnFill(skin, FillOf(skin)) : hasArt ? region.TextOr(skin.ControlTextColor) : skin.ControlTextColor);
+        else if (hasArt)
+            colour = (LabelColor ?? region.TextOr(skin.ControlTextColor)) * tint;
+        else if (primary)
+            colour = skin.Palette.DimText;
+        else
+            colour = skin.Palette.DimText with { W = skin.Palette.DimText.W * 0.85f };
         string label = Resolve(Label);
-        if (IconColor is { } iconColour && Icon.Length > 0 && label.Length > 0 && Align is Origin.Left or Origin.Center or Origin.Right)
+        if (IconColor is { } iconColour && Icon.Length > 0 && UISymbols.TryGet(Icon, out _) && label.Length > 0 && Align is Origin.Left or Origin.Center or Origin.Right)
         {
             // The icon written on its own in its colour and the label after it, the two placed where the whole would be
             if (!ReferenceEquals(Icon, iconOf))
@@ -300,7 +321,8 @@ public class Button : UIComponent
                 Origin.Right => area.Max.X - whole,
                 _ => area.Min.X + (area.Size.X - whole) * 0.5f
             };
-            list.Text(icon, new UIRect(new Vector2(start, area.Min.Y), new Vector2(start + iconWidth, area.Max.Y)), Origin.Left, scale, iconColour * tint);
+            Vector4 iconTint = enabled ? iconColour : hasArt ? iconColour * tint : primary ? skin.Palette.DimText : skin.Palette.DimText with { W = skin.Palette.DimText.W * 0.85f };
+            list.Text(icon, new UIRect(new Vector2(start, area.Min.Y), new Vector2(start + iconWidth, area.Max.Y)), Origin.Left, scale, iconTint);
             list.Text(label, new UIRect(new Vector2(start + iconWidth, area.Min.Y), area.Max with { X = MathF.Max(area.Max.X, start + iconWidth) }), Origin.Left, scale, colour);
         }
         else
@@ -321,6 +343,7 @@ public class Button : UIComponent
         var hash = new HashCode();
         hash.Add(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Resolve(Label)));
         hash.Add(Icon);
+        hash.Add(UISymbols.IsLoaded);
         hash.Add(IconColor);
         hash.Add(LabelColor);
         hash.Add(Align);
@@ -349,9 +372,9 @@ public class Button : UIComponent
     /// the skin's hairline, a button is told from its panel by its fill the way a Mac's are, and a rim round every one
     /// of a grid of them made a cage of it.
     /// </summary>
-    private void PaintFlat(UIDrawList list, UISkin skin, bool down, bool hovered, Vector4 tint)
+    private void PaintFlat(UIDrawList list, UISkin skin, bool down, bool hovered, bool enabled)
     {
-        bool chosen = Chosen && EnabledInHierarchy;
+        bool chosen = Chosen && enabled;
 
         // A style that calls itself flat has no body. It is a label that lights up, and stays lit while it is the chosen one
         if (style.EndsWith(FLAT_SUFFIX))
@@ -365,7 +388,9 @@ public class Button : UIComponent
             return;
         }
 
-        list.Box(Bounds, skin.ControlColor * (down ? new Vector4(0.8f, 0.8f, 0.8f, 1.0f) : Vector4.One) * tint);
+        list.Box(Bounds, enabled
+            ? skin.ControlColor * (down ? new Vector4(0.8f, 0.8f, 0.8f, 1.0f) : Vector4.One)
+            : skin.Palette.Control with { W = skin.Palette.Control.W * 0.7f });
 
         if (hovered)
             list.Box(Bounds, skin.HoverColor);
@@ -373,7 +398,7 @@ public class Button : UIComponent
         if (chosen)
             list.Frame(Bounds, 1.5f, skin.HighlightColor with { W = 0.8f });
         else if (skin.BorderColor.W > 0.0f)
-            list.Frame(Bounds, 1.0f, skin.BorderColor * new Vector4(1.0f, 1.0f, 1.0f, 0.5f) * tint);
+            list.Frame(Bounds, 1.0f, skin.BorderColor * new Vector4(1.0f, 1.0f, 1.0f, enabled ? 0.5f : 0.35f));
     }
 
     // How much of its give the compositor keeps (UICompositor.ButtonGive), all of it outside of one

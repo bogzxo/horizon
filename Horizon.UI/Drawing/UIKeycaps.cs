@@ -13,7 +13,7 @@ namespace Horizon.UI.Drawing;
 internal static class UIKeycaps
 {
     // How far apart the caps are and how padded, and how much smaller their letters are than the row's
-    public const float GAP = 4.0f, PAD = 6.0f, SCALE = 0.82f;
+    public const float GAP = 3.0f, PAD = 6.0f, SCALE = 0.82f;
 
     /// <summary>Draws keys from the right of an area, giving back where the rest of the row has to stop.</summary>
     public static float PaintRight(UIDrawList list, string keys, UIRect area, float scale, Vector4 ink, bool chosen)
@@ -59,8 +59,12 @@ internal static class UIKeycaps
 
     private static void Paint(UIDrawList list, string cap, UIRect box, float scale, Vector4 ink, bool chosen)
     {
-        list.RoundRect(box, MathF.Min(list.Skin.CornerRadius, 5.0f), ink with { W = chosen ? 0.16f : 0.08f });
-        list.Text(cap, box, Origin.Center, scale * SCALE, ink with { W = ink.W * 0.6f }, markup: false);
+        UISkin skin = list.Skin;
+        float alpha = MathF.Min(1.0f, ink.W);
+        Vector4 fill = skin.Palette.Control with { W = skin.Palette.Control.W * alpha };
+        Vector4 text = skin.TextColor with { W = skin.TextColor.W * alpha * 0.85f };
+        list.RoundRect(box, MathF.Min(skin.CornerRadius, 5.0f), fill);
+        list.Text(cap, box, Origin.Center, scale * SCALE, text, markup: false);
     }
 
     // The caps of some keys, a chord split at its spaces and each part at its pluses, a plus that is the key itself kept
@@ -83,18 +87,38 @@ internal static class UIKeycaps
 
     internal static string[] Split(string keys) => Split(keys, Horizon.Input.Keyboard.PrimaryIsCommand);
 
-    // On a Mac a stroke is one cap, the way its keyboard writes it (⇧⌘P), what is held glued to the key
+    private static bool IsMacModifier(char c) => c is '⌃' or '⌥' or '⇧' or '⌘';
+
+    private static void AddStrokeCaps(List<string> caps, string stroke)
+    {
+        int i = 0;
+        while (i < stroke.Length && IsMacModifier(stroke[i]))
+        {
+            caps.Add(stroke[i].ToString());
+            i++;
+        }
+
+        if (i < stroke.Length)
+            caps.Add(stroke[i..]);
+    }
+
+    // Every modifier and key gets its own keycap, on macOS as well as Windows/Linux (e.g. "⌥Space" -> ["⌥", "Space"], "⌘K D" -> ["⌘", "K", "D"])
     internal static string[] Split(string keys, bool mac)
     {
-        if (mac)
-            return UIShortcutText.Shown(keys, true).Split(' ', StringSplitOptions.RemoveEmptyEntries);
-
         var caps = new List<string>();
+        if (mac)
+        {
+            foreach (string stroke in UIShortcutText.Shown(keys, true).Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                AddStrokeCaps(caps, stroke);
+            return [.. caps];
+        }
+
         foreach (string chord in keys.Split(' ', StringSplitOptions.RemoveEmptyEntries))
         {
             bool plusKey = chord.Length > 1 && chord.EndsWith("++", StringComparison.Ordinal);
             string rest = plusKey ? chord[..^2] : chord;
-            caps.AddRange(rest.Split('+', StringSplitOptions.RemoveEmptyEntries));
+            foreach (string part in rest.Split('+', StringSplitOptions.RemoveEmptyEntries))
+                AddStrokeCaps(caps, part);
             if (plusKey || chord == "+")
                 caps.Add("+");
         }

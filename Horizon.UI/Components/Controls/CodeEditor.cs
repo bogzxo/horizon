@@ -3838,6 +3838,11 @@ public partial class CodeEditor : UIComponent
         int last = Math.Min(rows.Count - 1, first + (int)(area.Height / lineHeight) + 1);
         int firstLine = rows.Count > 0 ? rows[first].Line : 0, lastLine = rows.Count > 0 ? rows[last].Line : 0;
 
+        // Resolve sticky-scroll header stack up front so scrolled body and gutter rows clip strictly beneath it.
+        List<int> stickyHeld = StickyLines(firstLine);
+        UIRect stickyBounds = stickyHeld.Count > 0 ? StickyBounds(area, lineHeight, stickyHeld.Count) : default;
+        float bodyMaxY = stickyHeld.Count > 0 ? MathF.Max(area.Min.Y, MathF.Min(area.Max.Y, stickyBounds.Min.Y)) : area.Max.Y;
+
         // And a few either side of them painted too, out of sight under the clip, so a row scrolled into sight was there
         // the tick before to be blended with. With nothing to blend with it was drawn where the newer tick had it while
         // the row next to it was still on its way, and for a frame the two sat on top of each other
@@ -3860,7 +3865,10 @@ public partial class CodeEditor : UIComponent
         // An editor grown to its code has no rows above or below to hide, and clipped at its padding the tall letters of
         // its first and last rows (p, d, brackets) were cut a little differently every tick it moved. A cut letter can't
         // be blended with the last tick's, so while a notebook scrolled they jumped ahead of the rest of their line
-        list.PushClip(AllInSight ? new UIRect(new Vector2(area.Min.X, area.Min.Y - lineHeight), new Vector2(area.Max.X, area.Max.Y + lineHeight)) : area);
+        UIRect bodyClip = AllInSight
+            ? new UIRect(new Vector2(area.Min.X, area.Min.Y - lineHeight), new Vector2(area.Max.X, stickyHeld.Count > 0 ? bodyMaxY : area.Max.Y + lineHeight))
+            : new UIRect(area.Min, new Vector2(area.Max.X, bodyMaxY));
+        list.PushClip(bodyClip);
 
         // The code moves by the scroll as one, on whole pixels (see UIDrawList.PushFrame), and a frame between two ticks
         // moves it smoothly while what's in it is the newer tick's. Only the code, the box, the bar and the minimap stay
@@ -4219,9 +4227,11 @@ public partial class CodeEditor : UIComponent
         list.PopClip();
 
         // The numbers down the side, the caret's lit, a mark where something is wrong, and a chevron for what folds. They
-        // go up and down with the code and not across with it
+        // go up and down with the code and not across with it, clipped strictly below the sticky-scroll header stack.
         if (LineNumbers)
         {
+            UIRect gutterClip = new(content.Min, new Vector2(area.Min.X, MathF.Min(content.Max.Y, bodyMaxY)));
+            list.PushClip(gutterClip);
             bool gutterStretched = over.Begin(list, new UIRect(new Vector2(content.Min.X, area.Min.Y), area.Max));
             list.PushFrame(new Vector2(0.0f, scrollY), jumped: zoomed);
             // The gutter is the look's and not the language's, C# in Visual Studio's colours had teal numbers on Solstice
@@ -4230,13 +4240,14 @@ public partial class CodeEditor : UIComponent
             list.PopFrame();
             if (gutterStretched)
                 UIOverscroll.End(list);
+            list.PopClip();
         }
 
         EndFlow();
 
         // The lines the top of the view is inside of, held there over the code and its numbers, a click on one going to it
         list.PushClip(new UIRect(content.Min, new Vector2(area.Max.X, content.Max.Y)));
-        PaintSticky(list, skin, scale, content, area, lineHeight, digit, firstLine, colors);
+        PaintSticky(list, skin, scale, content, area, lineHeight, digit, stickyHeld, stickyBounds, colors);
         list.PopClip();
 
         // The bar, as long against its track as what is in sight is against all of it, and the line along the top that
@@ -4761,14 +4772,12 @@ public partial class CodeEditor : UIComponent
     /// <summary>The lines held at the top as they were last painted, outermost first, for a test.</summary>
     public IReadOnlyList<int> StickyShown => sticky;
 
-    private void PaintSticky(UIDrawList list, UISkin skin, float scale, UIRect content, UIRect area, float lineHeight, float digit, int firstLine, UISyntaxColors colors)
+    private void PaintSticky(UIDrawList list, UISkin skin, float scale, UIRect content, UIRect area, float lineHeight, float digit, List<int> held, UIRect strip, UISyntaxColors colors)
     {
-        List<int> held = StickyLines(firstLine);
         if (held.Count == 0)
             return;
 
         list.BeginPart(PART_STICKY);
-        UIRect strip = StickyBounds(area, lineHeight, held.Count);
         strip = new UIRect(new Vector2(content.Min.X, strip.Min.Y), strip.Max);
         // Solid whatever the editor's own colour is, a see-through editor (over Hex's picture) had the lines scrolled under
         // the strip showing through it. A soft shadow under it, VS Code's, lifts it off the code going by under it, a
@@ -4783,6 +4792,10 @@ public partial class CodeEditor : UIComponent
         // Gutter line numbers stay anchored while sticky header code shifts with horizontal scrollX under the code clip.
         if (LineNumbers)
         {
+            float gutterScale = GutterScale(scale);
+            float gutterDigit = gutterScale == scale ? digit : FontOf(skin).Measure("0", gutterScale, markup: false).X;
+            float gutterLineHeight = gutterScale == scale ? lineHeight : FontOf(skin).LineHeight * gutterScale;
+            float gutterBelow = (lineHeight - gutterLineHeight) * 0.5f;
             list.PushClip(new UIRect(new Vector2(content.Min.X, strip.Min.Y), new Vector2(area.Min.X, strip.Max.Y)));
             Span<char> number = stackalloc char[12];
             for (int i = 0; i < held.Count; i++)
@@ -4790,8 +4803,8 @@ public partial class CodeEditor : UIComponent
                 int line = held[i];
                 if ((uint)line >= (uint)document.LineCount)
                     continue;
-                float top = area.Max.Y - i * lineHeight;
-                Number(list, number, diffNumbers is var (_, news) ? (line < news.Length ? news[line] : 0) : line + FirstLineNumber, area.Min.X - digit * GUTTER_GAP, top, scale, digit, skin.Palette.Syntax.LineNumber);
+                float top = area.Max.Y - i * lineHeight - gutterBelow;
+                Number(list, number, diffNumbers is var (_, news) ? (line < news.Length ? news[line] : 0) : line + FirstLineNumber, area.Min.X - gutterDigit * GUTTER_GAP, top, gutterScale, gutterDigit, skin.Palette.Syntax.LineNumber);
             }
             list.PopClip();
         }

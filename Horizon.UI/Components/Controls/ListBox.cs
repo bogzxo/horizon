@@ -790,7 +790,7 @@ public partial class ListBox : UIComponent
     private static void PaintColumns(UIDrawList list, (string Quiet, string Text, string Keys) row, UIRect area, float scale, Vector4 ink, bool chosen)
     {
         UISkin skin = list.Skin;
-        Vector4 quiet = ink with { W = ink.W * 0.6f };
+        Vector4 quiet = chosen ? ink with { W = ink.W * 0.8f } : skin.DimTextColor with { W = skin.DimTextColor.W * ink.W };
         float right = PaintKeys(list, row.Keys, area, scale, ink, chosen);
 
         list.PushClip(new UIRect(area.Min, new Vector2(MathF.Max(area.Min.X, right), area.Max.Y)));

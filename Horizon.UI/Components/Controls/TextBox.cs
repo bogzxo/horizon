@@ -757,12 +757,20 @@ public class TextBox : UIComponent
         // For finding the caret under the pointer later
         (paintedSkin, textLeft, textScale) = (skin, line.Min.X, scale);
 
-        list.PushClip(content);
+        // Clip horizontally to the padded text slot while giving single-line descenders full inner height inside the rim.
+        float clipMinY = MathF.Min(Bounds.Min.Y + 1.0f, Bounds.Center.Y);
+        float clipMaxY = MathF.Max(Bounds.Max.Y - 1.0f, Bounds.Center.Y);
+        var textClip = new UIRect(new Vector2(content.Min.X, clipMinY), new Vector2(content.Max.X, clipMaxY));
+        float lineHeight = skin.Font.LineHeight * scale;
+        float bandMinY = MathF.Max(clipMinY, MathF.Min(content.Min.Y, content.Center.Y - lineHeight * 0.5f));
+        float bandMaxY = MathF.Min(clipMaxY, MathF.Max(content.Max.Y, content.Center.Y + lineHeight * 0.5f));
+
+        list.PushClip(textClip);
 
         if (focused && HasSelection)
         {
             float from = line.Min.X + Offset(skin, scale, SelectionStart), to = line.Min.X + Offset(skin, scale, SelectionEnd);
-            list.Rect(new UIRect(new Vector2(from, content.Min.Y), new Vector2(to, content.Max.Y)), skin.Palette.Selection);
+            list.Rect(new UIRect(new Vector2(from, bandMinY), new Vector2(to, bandMaxY)), skin.Palette.Selection);
         }
 
         // The placeholder stays until something is typed, the caret sitting in front of it, an empty box with the
@@ -784,16 +792,16 @@ public class TextBox : UIComponent
             float compWidth = skin.Font.Measure(compositionText, scale, markup: false).X;
             var compRect = new UIRect(new Vector2(compX, content.Min.Y), new Vector2(compX + compWidth + 4.0f, content.Max.Y));
             list.Text(compositionText, compRect, Origin.Left, scale, ink * tint, markup: false);
-            list.Rect(new UIRect(new Vector2(compX, content.Min.Y + 1.0f), new Vector2(compX + MathF.Max(compWidth, 4.0f), content.Min.Y + 2.5f)), skin.HighlightColor);
+            list.Rect(new UIRect(new Vector2(compX, bandMinY + 1.0f), new Vector2(compX + MathF.Max(compWidth, 4.0f), bandMinY + 2.5f)), skin.HighlightColor);
         }
         list.PopClip();
 
         if (focused)
         {
             float x = Math.Clamp(line.Min.X + caretX, content.Min.X, content.Max.X) - (empty && !hasComposition ? 3.0f : 0.0f);
-            ReportTextInputRect(new UIRect(new Vector2(x, content.Min.Y), new Vector2(x + 2.0f, content.Max.Y)));
+            ReportTextInputRect(new UIRect(new Vector2(x, bandMinY), new Vector2(x + 2.0f, bandMaxY)));
             if (blink < BLINK_INTERVAL)
-                list.Rect(new UIRect(new Vector2(x, content.Min.Y), new Vector2(x + 2.0f, content.Max.Y)), ink);
+                list.Rect(new UIRect(new Vector2(x, bandMinY), new Vector2(x + 2.0f, bandMaxY)), ink);
         }
 
         if (!focused)
