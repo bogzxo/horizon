@@ -20,7 +20,7 @@ namespace Horizon.Tests.UI;
 /// tear-off callbacks, horizontal precise-wheel overscroll) and <see cref="TitleBar"/> document proxy icon
 /// and <see cref="TitleBar.CenterAccessory"/> layout.
 /// </summary>
-[Collection("PlatformMacServices")]
+[Collection("UI focus restoration")]
 public sealed class AppleTabsAndTitleBarTests : IDisposable
 {
     private static UISkin MakeSkin() => new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));

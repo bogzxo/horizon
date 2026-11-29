@@ -14,7 +14,7 @@ namespace Horizon.Tests.UI;
 /// <see cref="UIComponent.OnRotate"/>, <see cref="UIComponent.OnSwipe"/>), and <see cref="TitleBar"/> macOS
 /// native proxy file-drag handoff.
 /// </summary>
-[Collection("PlatformMacServices")]
+[Collection("UI focus restoration")]
 public sealed class HdrUiAndGesturesTests
 {
     private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));

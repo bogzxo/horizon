@@ -6,14 +6,11 @@ using Horizon.Platform.Desktop;
 
 namespace Horizon.Tests.Platform;
 
-[CollectionDefinition("PlatformMacServices", DisableParallelization = true)]
-public sealed class PlatformMacServicesCollection { }
-
 /// <summary>
 /// Unit tests for Wave 1B native macOS bridge abstractions, cross-platform facades, Force Touch / Rotation input
 /// handling, pure macOS helper rules, and safe non-macOS / unbundled no-op fallbacks.
 /// </summary>
-[Collection("PlatformMacServices")]
+[Collection("UI focus restoration")]
 public class MacNativeBridgesTests
 {
     [Fact]

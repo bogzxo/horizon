@@ -18,6 +18,7 @@ namespace Horizon.Tests.UI;
 /// <see cref="UIRenderer"/> common-prefix glass backdrop stability across foreground drags,
 /// invisible subtree layout skip/resume, and <see cref="CodeEditor"/> minimap incremental scroll reuse.
 /// </summary>
+[Collection("UI focus restoration")]
 public sealed class Pass10RenderingAndLayoutTests
 {
     private sealed class CountingControl(Vector2 size) : UIComponent
