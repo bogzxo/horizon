@@ -15,6 +15,12 @@ public static class PlatformNotifications
     /// <summary>Whether native notifications are supported by the active host.</summary>
     public static bool IsSupported => current.IsSupported;
 
+    /// <summary>Current notification permission reported by the active host.</summary>
+    public static NotificationPermission Permission => current.Permission;
+
+    /// <summary>Requests notification permission from the active host when supported.</summary>
+    public static void RequestPermission() => current.RequestPermission();
+
     /// <summary>Raised when the user clicks a notification or one of its action buttons.</summary>
     public static event Action<PlatformNotificationAction>? ActionInvoked;
 
