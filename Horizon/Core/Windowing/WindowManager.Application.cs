@@ -382,7 +382,9 @@ public partial class WindowManager
                 return;
 
             // Dormant there's no heartbeat either, only somebody asking for a frame wakes it
-            if (!frameWanted.WaitOne(hidden && dormant ? Timeout.Infinite : HEARTBEAT_MS) && !hidden)
+            bool signalled = frameWanted.WaitOne(hidden && dormant ? Timeout.Infinite : HEARTBEAT_MS);
+            Interlocked.Increment(ref renderDemandWakes);
+            if (!signalled && !hidden)
                 return;
         }
     }

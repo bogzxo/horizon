@@ -726,13 +726,22 @@ public sealed partial class WindowManager : GameComponent, IDisposable
             AllocationLog.NameThisThread("Render");
             SetUpDrawing();
 
+            if (Environment.GetEnvironmentVariable(FRAME_TRACE_VARIABLE) is { Length: > 0 } tracePath)
+                RecordFramePacing(tracePath, TimeSpan.FromSeconds(10));
+
             long previous = 0;
             while (!renderStopping)
             {
                 renderStatistics.SetState(LoopStatistics.LoopState.Sleeping);
+                FrameTrace? trace = Volatile.Read(ref frameTrace);
+                long waiting = trace is null ? 0 : Stopwatch.GetTimestamp();
                 WaitForDemand();
+                long demanded = trace is null ? 0 : Stopwatch.GetTimestamp();
                 PaceCalmFrames();
+                long paced = trace is null ? 0 : Stopwatch.GetTimestamp();
+                traceTargetTicks = 0;
                 WaitForFrame();
+                long clockReady = trace is null ? 0 : Stopwatch.GetTimestamp();
                 WaitWithoutSurface();
                 renderStatistics.SetState(LoopStatistics.LoopState.Working);
 
@@ -745,16 +754,32 @@ public sealed partial class WindowManager : GameComponent, IDisposable
                 float dt = previous == 0 ? 0.0f : (float)((started - previous) / (double)Stopwatch.Frequency);
                 previous = started;
 
+                tracingPresent = trace is not null;
+                presentCallTicks = 0;
                 Graphics!.BeginFrame((uint)ViewportSize.X, (uint)ViewportSize.Y);
                 Scaling.BeginFrame(Graphics, (uint)ViewportSize.X, (uint)ViewportSize.Y, DisplayScale);
                 DrawFrame(dt);
                 Scaling.EndFrame();
                 Graphics.EndFrame();
+                long presented = trace is null ? 0 : Stopwatch.GetTimestamp();
+                tracingPresent = false;
                 host.Window?.FramePresented();
                 if (StartupTrace.SceneReady)
                     StartupTrace.Finish("first frame of the scene shown");
 
                 long ended = Stopwatch.GetTimestamp();
+                if (trace is not null)
+                {
+                    double calm = CalmNow();
+                    double limit = FramePeriodFor(framePeriod, urgentPeriod, UrgentNow);
+                    string level = Hidden ? "Hidden" : demanded >= Volatile.Read(ref drawUntil) ? "Idle"
+                        : InputLately ? "Interactive" : SmoothNow ? "Animating"
+                        : windowFocused ? "Streaming" : "Unfocused streaming";
+                    double target = level is "Hidden" or "Idle" || UncappedFramesNow ? 0.0
+                        : Math.Max(limit, calm * 0.5) is > 0.0 and var period ? 1.0 / period : 0.0;
+                    trace.Add(new FrameSample(level, target, DisplayTiming.RefreshHz, demanded - waiting, paced - demanded,
+                        clockReady - paced, started, presented, presentCallTicks, traceTargetTicks, TracePresentMode));
+                }
 
                 // With the wait for the screen in it, which is part of what a frame takes when frames are kept in step with it
                 if (lastFrame != 0)

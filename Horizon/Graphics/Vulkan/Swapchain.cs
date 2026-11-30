@@ -280,6 +280,7 @@ internal sealed unsafe class Swapchain : IDisposable
 
         Handle = handle;
         Generation++;
+        Horizon.Core.WindowManager.SetTracePresentMode(mode.ToString());
         context.Name(ObjectType.SwapchainKhr, handle.Handle, $"swapchain {extent.Width} by {extent.Height}");
         Format = chosen.Format;
         ActiveColorSpace = chosen.ColorSpace;
@@ -357,9 +358,11 @@ internal sealed unsafe class Swapchain : IDisposable
             PImageIndices = &index
         };
 
+        long presentStarted = Horizon.Core.WindowManager.BeginTracePresent();
         Result result;
         lock (context.QueueLock)
             result = context.KhrSwapchain.QueuePresent(context.GraphicsQueue, in presentInfo);
+        Horizon.Core.WindowManager.EndTracePresent(presentStarted);
 
         Current = -1;
         return Classify(result, SizedByHand) ?? Fail(result, "presenting");
