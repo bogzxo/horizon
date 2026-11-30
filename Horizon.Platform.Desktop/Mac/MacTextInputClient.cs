@@ -351,20 +351,40 @@ internal static unsafe class MacTextInputClient
                     start < 0 ? NSRange.NotFound : new NSRange((nuint)start, (nuint)length));
                 return !SendBool(responder, Sel("hasMarkedText"));
 
-            case "inspect":
+            case "substring":
                 var proposed = new NSRange((nuint)start, (nuint)length);
                 NSRange actual;
                 nint result = SendSubstring(responder, Sel("attributedSubstringForProposedRange:actualRange:"), proposed, &actual);
-                if (ReadText(result) != text || actual.Location != proposed.Location || actual.Length != proposed.Length)
-                    return false;
-                MacRect screen = SendRect(responder, Sel("firstRectForCharacterRange:actualRange:"), proposed, &actual);
-                return screen.Height > 0 && screen.Width > 0 && actual.Location == proposed.Location
-                    && SendIndex(responder, Sel("characterIndexForPoint:"),
-                        new MacPoint(screen.X + 0.25, screen.Y + screen.Height * 0.5)) == proposed.Location;
+                return ReadText(result) == text && actual.Location == proposed.Location && actual.Length == proposed.Length;
+
+            case "geometry":
+                return CheckGeometry(responder, new NSRange((nuint)start, (nuint)length));
 
             default:
                 return false;
         }
+    }
+
+    private static bool CheckGeometry(nint responder, NSRange requested)
+    {
+        nint rectSelector = Sel("firstRectForCharacterRange:actualRange:");
+        NSRange actual;
+        MacRect screen = SendRect(responder, rectSelector, requested, &actual);
+        if (screen.Width <= 0 || screen.Height <= 0 || actual.Location != requested.Location || actual.Length != requested.Length)
+            return false;
+
+        var point = new MacPoint(screen.X + screen.Width * 0.25, screen.Y + screen.Height * 0.5);
+        nuint index = SendIndex(responder, Sel("characterIndexForPoint:"), point);
+        if (index != requested.Location)
+            return false;
+
+        NSRange returned;
+        MacRect roundTrip = SendRect(responder, rectSelector, new NSRange(index, requested.Length), &returned);
+        return returned.Location == actual.Location && returned.Length == actual.Length
+            && Near(roundTrip.X, screen.X) && Near(roundTrip.Y, screen.Y)
+            && Near(roundTrip.Width, screen.Width) && Near(roundTrip.Height, screen.Height);
+
+        static bool Near(double value, double expected) => Math.Abs(value - expected) <= 0.25;
     }
 
     internal static string Describe()
