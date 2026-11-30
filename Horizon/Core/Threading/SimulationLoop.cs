@@ -250,7 +250,7 @@ public sealed class SimulationLoop : IDisposable
                     // Nothing happening, it sleeps for a while or until it is woken, and the next tick is from then
                     if (IsIdle?.Invoke() == true)
                     {
-                        wake.WaitOne(TimeSpan.FromSeconds(IdleWaitSeconds));
+                        LoopTiming.WaitFor(wake, IdleWaitSeconds);
                         stretch = Math.Clamp((clock() - lastStamp) / frequency, tickPeriod, MAX_STRETCH);
                         next = double.NaN;
                     }
@@ -262,7 +262,7 @@ public sealed class SimulationLoop : IDisposable
                         // asking for ticks), back to the loop's own pace: ticked at once with a tick's time it ran ahead
                         // of the clock, a glide that woke it every tick going several times as fast and off the end
                         double left = calm - (clock() - lastStamp) / frequency;
-                        if (left <= 0.0 || !wake.WaitOne(TimeSpan.FromSeconds(left)))
+                        if (left <= 0.0 || !LoopTiming.WaitFor(wake, left))
                         {
                             stretch = Math.Clamp((clock() - lastStamp) / frequency, tickPeriod, MAX_STRETCH);
                             next = double.NaN;
