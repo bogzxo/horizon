@@ -1,8 +1,10 @@
 using Horizon.Content;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 using Horizon.HIDL;
 using Horizon.HIDL.Runtime;
+using Horizon.Logging;
 using Horizon.Rendering.Spriting;
 using Horizon.UI.Drawing;
 using Horizon.UI.Scripting;
@@ -538,6 +540,37 @@ public sealed partial class UISkin
         var palette = new UIPalette();
         ReadPalette(properties, palette);
         return palette;
+    }
+
+    private static readonly ConditionalWeakTable<UISkinChoice, Dictionary<string, (Vector4 Accent, UIPalette? Palette)>> previewPalettes = new();
+
+    /// <summary>
+    /// Returns a cached, read-only palette for drawing a skin preview from any thread. No GPU assets are loaded.
+    /// Returns null if the skin cannot be read. Reloading the skin list or changing the system accent refreshes the preview.
+    /// </summary>
+    public static UIPalette? PreviewPalette(UISkinChoice choice, string? theme)
+    {
+        var palettes = previewPalettes.GetOrCreateValue(choice);
+        string key = theme ?? string.Empty;
+        lock (palettes)
+        {
+            Vector4 accent = ReadSystemAccent();
+            if (palettes.TryGetValue(key, out var cached) && cached.Accent == accent)
+                return cached.Palette;
+
+            UIPalette? palette = null;
+            try
+            {
+                palette = PaletteOf(choice.Directory, choice.File, theme);
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"[UISkin] Could not read the palette of '{Path.Combine(choice.Directory, choice.File)}': {e.Message}");
+            }
+
+            palettes[key] = (accent, palette);
+            return palette;
+        }
     }
 
     /// <summary>
