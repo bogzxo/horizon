@@ -23,6 +23,7 @@ public sealed partial class DesktopWindow
 
     // How long the window's thread waits for the system while active (woken immediately by OS input or WakeWindow)
     private const double ACTIVE_WAIT = 0.004;
+    private const double MAC_ACTIVE_WAIT = 1.0 / 60.0;
 
     // How long the window's thread waits for the system while idle; WakeWindow (PostEmptyEvent/WakeSdl) wakes it immediately on close/post
     private const double EVENT_WAIT = 0.5;
@@ -144,9 +145,10 @@ public sealed partial class DesktopWindow
 
         // Wait on the OS event queue both while active (short timeout, woken with 0 ms latency by input/WakeWindow
         // without needing timeBeginPeriod(1)) and while idle/dormant (long timeout to avoid needless wakeups).
-        double wait = (behaviour & ApplicationBehaviour.WaitForEvents) == 0 || !Events.MayWaitForEvents
-            ? OperatingSystem.IsMacOS() && !WindowManager.LegacyFramePacing && Events.MayWaitForEvents == false
-                && (behaviour & ApplicationBehaviour.WaitForEvents) != 0 ? 1.0 / 60.0 : ACTIVE_WAIT
+        bool eventDriven = (behaviour & ApplicationBehaviour.WaitForEvents) != 0;
+        double activeWait = eventDriven && OperatingSystem.IsMacOS() && !WindowManager.LegacyFramePacing
+            ? MAC_ACTIVE_WAIT : ACTIVE_WAIT;
+        double wait = !eventDriven || !Events.MayWaitForEvents ? activeWait
             : Events.Dormant ? DORMANT_WAIT : EVENT_WAIT;
         if (sdlWaiting)
             WaitForSdl(Math.Max(1, (int)(wait * 1000.0)));

@@ -198,7 +198,9 @@ public partial class WindowManager
         if (Behaviour == ApplicationBehaviour.None)
             return;
 
-        Volatile.Write(ref lastInput, Stopwatch.GetTimestamp());
+        long now = Stopwatch.GetTimestamp();
+        long previous = Interlocked.Exchange(ref lastInput, now);
+        HintInteractiveRate(now, previous);
         simulation?.Wake();
         calmWake.Set();
         RequestFrames();
@@ -427,7 +429,10 @@ public partial class WindowManager
             long until = calmFrameAt + (long)(calm * 0.5 * Stopwatch.Frequency);
             while (!renderStopping && now < until && CalmNow() > 0.0)
             {
-                calmWake.WaitOne((int)Math.Ceiling((until - now) * 1000.0 / Stopwatch.Frequency));
+                int ms = (int)Math.Ceiling((until - now) * 1000.0 / Stopwatch.Frequency);
+                if (ms <= 0)
+                    break;
+                calmWake.WaitOne(ms);
                 now = Stopwatch.GetTimestamp();
             }
         }

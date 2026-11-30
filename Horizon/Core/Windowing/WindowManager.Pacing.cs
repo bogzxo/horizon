@@ -26,6 +26,7 @@ public partial class WindowManager
     private readonly FramePacer pacer = new();
     private FramePacing pacing;
     private double preferredHz = -1.0;
+    private (FrameDemand Demand, bool Hidden, bool Dormant, bool BackgroundWork)? renderEfficiency;
     private double pacedAt;
     private long lastDisplayTarget;
     private volatile bool windowOccluded;
@@ -57,6 +58,8 @@ public partial class WindowManager
 
     private void WakePacer()
     {
+        if (renderStopping)
+            return;
         frameWanted.Set();
         calmWake.Set();
     }
@@ -111,13 +114,40 @@ public partial class WindowManager
 
     private void UpdatePacing(FrameDemand demand)
     {
-        double configuredHz = framePeriod > 0.0 ? 1.0 / framePeriod : 0.0;
-        double limit = ApplicationFrameRateLimit?.Invoke() ?? 0.0;
-        if (limit > 0.0)
-            configuredHz = configuredHz > 0.0 ? Math.Min(configuredHz, limit) : limit;
-        pacing = pacer.Update(Stopwatch.GetTimestamp(), demand, ReportedRefreshHz, configuredHz,
+        pacing = pacer.Update(Stopwatch.GetTimestamp(), demand, ReportedRefreshHz, ConfiguredRate(),
             PlatformPower.IsLowPowerMode, PlatformPower.IsOnBattery, PlatformPower.Thermal);
         SetDisplayHint(pacing.TargetHz);
+
+        // A dormant application has put its scene away. Outside that state the render loop cannot
+        // tell whether a task, agent or terminal is still working, so treat that work as active.
+        bool asleep = dormant;
+        var efficiency = (Demand: pacing.Demand, Hidden: PacingHidden, Dormant: asleep, BackgroundWork: !asleep || HiddenFrameWork);
+        if (renderEfficiency != efficiency)
+        {
+            renderEfficiency = efficiency;
+            SimulationLoop.UpdateRenderEfficiency(efficiency.Hidden, efficiency.Dormant, efficiency.BackgroundWork);
+        }
+    }
+
+    private double ConfiguredRate()
+    {
+        double period = framePeriod;
+        double limit = ApplicationFrameRateLimit?.Invoke() ?? 0.0;
+        if (period <= 0.0)
+            return limit;
+        return limit > 0.0 ? Math.Min(1.0 / period, limit) : 1.0 / period;
+    }
+
+    private void HintInteractiveRate(long now, long previousInput)
+    {
+        if (!OperatingSystem.IsMacOS() || !UsesDisplayPacing || PacingHidden
+            || now - previousInput < IDLE_AFTER * Stopwatch.Frequency)
+            return;
+
+        // Interrupt a slow display link with the new rate before waiting for the next render turn.
+        double rate = FramePacer.TargetRate(FrameDemand.Interactive, ReportedRefreshHz, ConfiguredRate(),
+            PlatformPower.IsLowPowerMode, PlatformPower.IsOnBattery, PlatformPower.Thermal);
+        host.Window?.SetPreferredFrameRate(rate);
     }
 
     private void SetDisplayHint(double hz)
@@ -148,17 +178,24 @@ public partial class WindowManager
         if (host.Window is { HasVsyncSignal: true } window)
         {
             double until = now + 2.0 * period;
-            long eligible = lastDisplayTarget == 0 ? 0 : lastDisplayTarget + (long)((period - 0.0005) * frequency);
             while (!renderStopping && !PacingHidden)
             {
                 double remaining = until - Stopwatch.GetTimestamp() / frequency;
                 if (remaining <= 0.0 || !window.WaitForVsync((int)Math.Ceiling(remaining * 1000.0), out long target))
                     break;
 
-                if (target == 0 || target >= eligible)
+                long heardAt = Stopwatch.GetTimestamp();
+                if (calmWake.WaitOne(0))
+                    UpdatePacing(DemandFor(heardAt));
+
+                period = 1.0 / pacing.TargetHz;
+                long eligible = lastDisplayTarget == 0 ? 0 : lastDisplayTarget + (long)((period - 0.0005) * frequency);
+                long available = target == 0 ? heardAt : target;
+                if (available >= eligible)
                 {
-                    traceTargetTicks = lastDisplayTarget = target;
-                    pacedAt = Stopwatch.GetTimestamp() / frequency;
+                    traceTargetTicks = target;
+                    lastDisplayTarget = available;
+                    pacedAt = heardAt / frequency;
                     return;
                 }
             }
