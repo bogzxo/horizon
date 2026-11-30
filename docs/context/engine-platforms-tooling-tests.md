@@ -419,3 +419,7 @@ Mirror Android/iOS: `IPlatform` + `IPlatformHost` + `IPlatformSurface` + `IPlatf
 - Release signing for Android/iOS (only debug auto-signing documented).
 - Location of the referenced `notes/android-plan.md`, `android-host-results.md`.
 - Desktop Linux Wayland/X11: `WaylandTouchpad.cs`, `X11Touchpad.cs`, `LinuxTouchpadState.cs` are implemented and verified; `ConfigureLinuxSdlLoader` prefers system Wayland-capable SDL2 on Wayland sessions.
+
+### Trackpad and pointer routing
+
+`MacGestures` translates Cocoa responder calls into `InputEvent` values, including three-finger Look Up as a Force Click edge. `MacScrollWatch` routes precise Cocoa deltas and their phases directly, including zero-delta phase changes, then ignores the SDL copies. `UICompositor.Input` gives native momentum 30 ms to arrive after a lift and uses a motion lease while a glide moves. `InputManager.Events` supplies the gesture gate for `PlatformHaptics`. On Windows, `Win32Pen` sends pressure, tilt and eraser state, and `Win32Wheel` sends page counts to be measured against each receiving control.

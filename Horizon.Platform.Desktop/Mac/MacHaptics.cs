@@ -1,12 +1,12 @@
-using System.Diagnostics;
 using System.Runtime.Versioning;
+
+using Horizon.Logging;
 
 namespace Horizon.Platform.Desktop;
 
 /// <summary>
 /// macOS Force Touch trackpad haptics backed by AppKit's <c>NSHapticFeedbackManager</c>.
-/// Calls are rate-limited to at least 25 ms apart to prevent rapid drag ticks from flooding AppKit
-/// and dispatched to the main thread through <see cref="MacMain"/>.
+/// The shared gesture and per-pattern rate gate runs before the call is dispatched to the main thread.
 /// </summary>
 [SupportedOSPlatform("macos")]
 public sealed class MacHaptics : IPlatformHaptics
@@ -14,18 +14,10 @@ public sealed class MacHaptics : IPlatformHaptics
     // NSHapticFeedbackPerformanceTimeNow = 1
     private const nint PERFORMANCE_TIME_NOW = 1;
 
-    internal const double MIN_INTERVAL_SECONDS = 0.025;
-    private static readonly long MinIntervalTicks = Math.Max(1L, (long)(Stopwatch.Frequency * MIN_INTERVAL_SECONDS));
-
-    private long lastPerformTicks = long.MinValue;
-
     /// <inheritdoc />
     public void Perform(HapticPattern pattern)
     {
         if (!OperatingSystem.IsMacOS())
-            return;
-
-        if (!MacHapticsRules.TryConsume(Stopwatch.GetTimestamp(), MinIntervalTicks, ref lastPerformTicks))
             return;
 
         MacMain.Run(() => PerformOnMainThread(pattern));
@@ -53,22 +45,9 @@ public sealed class MacHaptics : IPlatformHaptics
 
             MacObjC.SendVoid(performer, performSel, (nint)pattern, PERFORMANCE_TIME_NOW);
         }
-        catch (Exception)
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
         {
-            // Ignore missing AppKit classes or selectors so haptic feedback never disrupts the application.
+            Log.Warning($"[Mac] Could not perform trackpad haptic feedback: {error.Message}");
         }
-    }
-}
-
-/// <summary>Pure rate-limit logic for <see cref="MacHaptics"/>, testable independently of AppKit.</summary>
-internal static class MacHapticsRules
-{
-    internal static bool TryConsume(long nowTicks, long minIntervalTicks, ref long lastPerformTicks)
-    {
-        long previous = Volatile.Read(ref lastPerformTicks);
-        if (previous != long.MinValue && nowTicks - previous < minIntervalTicks)
-            return false;
-
-        return Interlocked.CompareExchange(ref lastPerformTicks, nowTicks, previous) == previous;
     }
 }

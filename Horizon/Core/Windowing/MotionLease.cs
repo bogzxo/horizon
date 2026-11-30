@@ -42,6 +42,16 @@ public struct MotionLease
         renewalEpoch = epoch;
     }
 
+    /// <summary>Ends this lease immediately when the motion explicitly stops.</summary>
+    public void Release()
+    {
+        if (renewalEpoch == 0)
+            return;
+
+        Active.Release(renewalEpoch, EpochNow());
+        renewalEpoch = 0;
+    }
+
     internal static int ActiveCount => Active.ActiveAt(EpochNow());
 
     private static long EpochNow() => Stopwatch.GetTimestamp() / WindowTicks + 1;
@@ -67,6 +77,18 @@ public struct MotionLease
                 {
                     previous++;
                 }
+            }
+        }
+
+        internal void Release(long old, long now)
+        {
+            lock (gate)
+            {
+                Advance(now);
+                if (old == epoch && current > 0)
+                    current--;
+                else if (old == epoch - 1 && previous > 0)
+                    previous--;
             }
         }
 

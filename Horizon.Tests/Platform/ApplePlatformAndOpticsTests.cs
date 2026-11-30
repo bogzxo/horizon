@@ -12,7 +12,7 @@ namespace Horizon.Tests.Platform;
 public sealed class PlatformHapticsCollection { }
 
 /// <summary>
-/// Unit tests covering <see cref="PlatformHaptics"/>, <see cref="MacHapticsRules"/> rate limiting,
+/// Unit tests covering <see cref="PlatformHaptics"/> rate limiting,
 /// <see cref="WindowManager"/> document proxy/edited deduplication, <see cref="IPlatformAttention.SetDockMenu"/>
 /// default safety, and <c>glass.slang</c> rim optics and uniform layout invariants.
 /// </summary>
@@ -65,23 +65,6 @@ public sealed class ApplePlatformAndOpticsTests
         }
 
         Assert.Same(original, PlatformHaptics.Current);
-    }
-
-    [Fact]
-    public void MacHapticsRules_rate_limits_calls_within_25ms_window()
-    {
-        long last = long.MinValue;
-        const long interval = 250;
-
-        Assert.True(MacHapticsRules.TryConsume(1_000, interval, ref last));
-        Assert.Equal(1_000, last);
-
-        Assert.False(MacHapticsRules.TryConsume(1_000, interval, ref last));
-        Assert.False(MacHapticsRules.TryConsume(1_249, interval, ref last));
-        Assert.Equal(1_000, last);
-
-        Assert.True(MacHapticsRules.TryConsume(1_250, interval, ref last));
-        Assert.Equal(1_250, last);
     }
 
     [Fact]

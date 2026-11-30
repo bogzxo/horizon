@@ -1,6 +1,7 @@
 using System.Numerics;
 
 using Horizon.HIDL.Runtime;
+using Horizon.Platform;
 using Horizon.UI.Drawing;
 using Horizon.UI.Skinning;
 
@@ -61,14 +62,14 @@ public class Slider : ProgressBar
         wheelRemainder += delta;
         int steps = (int)wheelRemainder;
         wheelRemainder -= steps;
-        if (steps != 0) AdjustBy(steps);
+        if (steps != 0) AdjustBy(steps, wheel: true);
         return true;
     }
 
     protected internal override bool OnAdjust(int step)
         => AdjustBy(Math.Sign(step));
 
-    private bool AdjustBy(int step)
+    private bool AdjustBy(int step, bool wheel = false)
     {
         if (!EnabledInHierarchy || Max == Min)
             return false;
@@ -78,13 +79,7 @@ public class Slider : ProgressBar
         float by = Step > 0.0f ? Step : (Max - Min) / 20.0f;
         Value = Math.Clamp(previous + step * by, MathF.Min(Min, Max), MathF.Max(Min, Max));
 
-        if (Value != previous)
-        {
-            Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestUrgentFrames();
-            OnChanged?.Invoke(Value);
-            InvokeScript(changedHandler, new NumberValue(Value));
-        }
-
+        ReportChange(previous, haptic: wheel && !UIWheel.Gliding);
         return true;
     }
 
@@ -208,12 +203,19 @@ public class Slider : ProgressBar
         float previous = Value;
         Value = Min + Math.Clamp((point.X - track.Min.X) / track.Width, 0.0f, 1.0f) * (Max - Min);
 
-        if (Value != previous)
-        {
-            Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestUrgentFrames();
-            OnChanged?.Invoke(Value);
-            InvokeScript(changedHandler, new NumberValue(Value));
-        }
+        ReportChange(previous, haptic: true);
+    }
+
+    private void ReportChange(float previous, bool haptic)
+    {
+        if (Value == previous)
+            return;
+
+        if (haptic && Step > 0.0f)
+            PlatformHaptics.Perform(HapticPattern.LevelChange);
+        Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestUrgentFrames();
+        OnChanged?.Invoke(Value);
+        InvokeScript(changedHandler, new NumberValue(Value));
     }
 
     protected override void DefineScript()

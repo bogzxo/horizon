@@ -319,13 +319,11 @@ public sealed class UIDialog : Panel
     }
 
     /// <summary>
-    /// Plays a damped horizontal head-shake on the dialog card and triggers generic haptic feedback,
-    /// snapping cleanly to zero horizontal offset when finished or when motion is disabled.
+    /// Plays a damped horizontal head-shake on the dialog card, snapping back to zero horizontal offset when
+    /// finished or when motion is disabled.
     /// </summary>
     public void Shake()
     {
-        Horizon.Platform.PlatformHaptics.Perform(Horizon.Platform.HapticPattern.Generic);
-
         if (MotionTime(SHAKE_DURATION) <= 0.0f)
         {
             shaking = false;

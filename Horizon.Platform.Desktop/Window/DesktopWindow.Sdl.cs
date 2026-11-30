@@ -15,6 +15,10 @@ namespace Horizon.Platform.Desktop;
 public sealed partial class DesktopWindow
 {
     private static int linuxSdlResolverInstalled;
+    private static int macMomentumConfigured;
+
+    /// <summary>Overrides AppKit scrolling momentum for the process, before the first SDL window is created.</summary>
+    public static bool? MacSystemMomentum { get; set; }
 
     /// <summary>Whether the window is SDL's, rather than GLFW's.</summary>
     public static bool UsesSdl { get; } = Environment.GetEnvironmentVariable("HORIZON_WINDOWING")?.ToLowerInvariant() switch
@@ -33,6 +37,9 @@ public sealed partial class DesktopWindow
     {
         if (UsesSdl)
         {
+            if (OperatingSystem.IsMacOS() && MacSystemMomentum is { } enabled &&
+                Interlocked.Exchange(ref macMomentumConfigured, 1) == 0)
+                MacScrollWatch.ConfigureMomentum(enabled);
             LoadMoltenVK();
             ConfigureSdl(appId);
             ConfigureLinuxSdlLoader();

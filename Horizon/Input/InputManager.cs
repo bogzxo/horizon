@@ -169,6 +169,7 @@ public sealed partial class InputManager : GameComponent, IDisposable
 
         Mouse.Attach(input, window.PostToWindow);
         if (_source is null) AttachSource(input);
+        PlatformHaptics.GestureActive = HapticGestureActive;
 
         // Before the gamepads of the platform are let in, so the one of a script is the first there is
         PlayScriptOfEnvironment();
@@ -211,6 +212,8 @@ public sealed partial class InputManager : GameComponent, IDisposable
         _source = null;
         _gamepadSource = null;
         _window = null;
+        if (PlatformHaptics.GestureActive == HapticGestureActive)
+            PlatformHaptics.GestureActive = null;
         Platform = null;
         EventReceived = null;
     }

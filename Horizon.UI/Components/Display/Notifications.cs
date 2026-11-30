@@ -447,7 +447,6 @@ public class Notifications : UIComponent
         if (!card.Closed && card.SwipeOffset >= SWIPE_DISMISS)
         {
             card.Close();
-            Horizon.Platform.PlatformHaptics.Perform(Horizon.Platform.HapticPattern.Alignment);
         }
         else
         {
