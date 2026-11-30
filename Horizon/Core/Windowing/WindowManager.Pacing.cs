@@ -137,7 +137,7 @@ public partial class WindowManager
     private FrameDemand DemandFor(long now)
     {
         if (UncappedFramesFor(now, Volatile.Read(ref uncappedUntil))
-            || now - Volatile.Read(ref lastInput) < IDLE_AFTER * Stopwatch.Frequency)
+            || now - Volatile.Read(ref lastInput) < IdleThreshold(PlatformPower.IsLowPowerMode) * Stopwatch.Frequency)
             return FrameDemand.Interactive;
 
         if (now < Volatile.Read(ref smoothUntil) || MotionLease.ActiveCount > 0 || HiddenFrameWork)
@@ -175,7 +175,7 @@ public partial class WindowManager
     private void HintInteractiveRate(long now, long previousInput)
     {
         if (!OperatingSystem.IsMacOS() || !UsesDisplayPacing || PacingHidden
-            || now - previousInput < IDLE_AFTER * Stopwatch.Frequency)
+            || now - previousInput < IdleThreshold(PlatformPower.IsLowPowerMode) * Stopwatch.Frequency)
             return;
 
         // Interrupt a slow display link with the new rate before waiting for the next render turn.
@@ -260,7 +260,7 @@ public partial class WindowManager
 
         // A forced rate can be slower than the native display link. When the previous frame
         // started late, keep starts separated even if the next native deadline comes early.
-        double earliest = lastFrame / (double)Stopwatch.Frequency + 0.9 / DisplayHzOverride;
+        double earliest = lastFrame / (double)Stopwatch.Frequency + 0.912 / DisplayHzOverride;
         while (!renderStopping && !PacingHidden)
         {
             double left = earliest - Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
@@ -271,6 +271,12 @@ public partial class WindowManager
     }
 
     private FrameTrace? frameTrace;
+    private static FrameTrace? motionTrace;
+
+    internal static void TraceMotion(string file, string member)
+    {
+        Volatile.Read(ref motionTrace)?.AddMotion(file, member);
+    }
     private long renderDemandWakes;
     private long traceTargetTicks;
 
@@ -287,6 +293,7 @@ public partial class WindowManager
         if (Interlocked.CompareExchange(ref frameTrace, trace, null) is not null)
             return false;
 
+        Volatile.Write(ref motionTrace, trace);
         _ = FinishFrameTrace(trace);
         return true;
     }
@@ -335,7 +342,15 @@ public partial class WindowManager
 
     private async Task FinishFrameTrace(FrameTrace trace)
     {
-        await Task.Delay(trace.Duration).ConfigureAwait(false);
+        int seconds = (int)Math.Ceiling(trace.Duration.TotalSeconds);
+        for (int second = 0; second < seconds; second++)
+        {
+            await Task.Delay(trace.TimeUntilSecond(second + 1)).ConfigureAwait(false);
+            string sources = trace.MotionAt(second);
+            Log.Info($"[Frame pacing] Second {second + 1} motion requests and renewals: {sources}.");
+        }
+
+        Interlocked.CompareExchange(ref motionTrace, null, trace);
         Interlocked.CompareExchange(ref frameTrace, null, trace);
         try
         {
@@ -356,10 +371,43 @@ public partial class WindowManager
     private sealed class FrameTrace(string path, TimeSpan duration, long started, long firstWake, double displayHz, string presentMode)
     {
         private readonly List<FrameSample> frames = [];
+        private readonly Dictionary<(int Second, string File, string Member), int> motion = [];
         private readonly Lock gate = new();
 
         public string Path { get; } = path;
         public TimeSpan Duration { get; } = duration;
+
+        public TimeSpan TimeUntilSecond(int second)
+        {
+            TimeSpan deadline = TimeSpan.FromSeconds(Math.Min(second, Duration.TotalSeconds));
+            TimeSpan left = deadline - Stopwatch.GetElapsedTime(started);
+            return left > TimeSpan.Zero ? left : TimeSpan.Zero;
+        }
+
+        public void AddMotion(string file, string member)
+        {
+            double elapsed = Stopwatch.GetElapsedTime(started).TotalSeconds;
+            if (elapsed >= Duration.TotalSeconds)
+                return;
+
+            var key = ((int)elapsed, file, member);
+            lock (gate)
+                motion[key] = motion.GetValueOrDefault(key) + 1;
+        }
+
+        public string MotionAt(int second)
+        {
+            lock (gate)
+                return Describe(motion.Where(entry => entry.Key.Second == second)
+                    .Select(entry => (entry.Key.File, entry.Key.Member, entry.Value)));
+        }
+
+        private static string Describe(IEnumerable<(string File, string Member, int Count)> entries)
+        {
+            string sources = string.Join(", ", entries.OrderByDescending(entry => entry.Count)
+                .Select(entry => $"{System.IO.Path.GetFileNameWithoutExtension(entry.File)}.{entry.Member}={entry.Count}"));
+            return sources.Length == 0 ? "none" : sources;
+        }
 
         public void Add(FrameSample frame)
         {
@@ -377,7 +425,13 @@ public partial class WindowManager
         public void Write(long finalWake)
         {
             FrameSample[] samples;
-            lock (gate) samples = [.. frames];
+            string motionSummary;
+            lock (gate)
+            {
+                samples = [.. frames];
+                motionSummary = Describe(motion.GroupBy(entry => (entry.Key.File, entry.Key.Member))
+                    .Select(group => (group.Key.File, group.Key.Member, group.Sum(entry => entry.Value))));
+            }
 
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
             using var file = new StreamWriter(Path);
@@ -416,11 +470,14 @@ public partial class WindowManager
                     $"{key.Level} @ {key.Hz:F2} Hz: frames={level.Frames}, p95={Percentile(level.Intervals, 0.95):F2} ms, missed={late}/{level.Intervals.Count}, within_2ms={within}/{level.Intervals.Count}"));
             }
 
+            for (int second = 0; second < Math.Ceiling(Duration.TotalSeconds); second++)
+                file.WriteLine($"Motion at second {second + 1}: {MotionAt(second)}");
+
             double lastHz = samples.Length > 0 ? samples[^1].DisplayHz : displayHz;
             string lastMode = samples.Length > 0 ? samples[^1].PresentMode : presentMode;
             double wakeRate = (finalWake - firstWake) / Duration.TotalSeconds;
             file.WriteLine(FormattableString.Invariant(
-                $"Summary: frames={samples.Length}, fps={samples.Length / Duration.TotalSeconds:F2}, interval p50/p95/p99={Percentile(intervals, 0.50):F2}/{Percentile(intervals, 0.95, sorted: true):F2}/{Percentile(intervals, 0.99, sorted: true):F2} ms, missed={missed}/{eligible}, render_demand_wakes/s={wakeRate:F2}, present={lastMode}, display={lastHz:F2} Hz"));
+                $"Summary: frames={samples.Length}, fps={samples.Length / Duration.TotalSeconds:F2}, interval p50/p95/p99={Percentile(intervals, 0.50):F2}/{Percentile(intervals, 0.95, sorted: true):F2}/{Percentile(intervals, 0.99, sorted: true):F2} ms, missed={missed}/{eligible}, render_demand_wakes/s={wakeRate:F2}, present={lastMode}, display={lastHz:F2} Hz, motion={motionSummary}"));
         }
 
         private static (int Missed, int Within) CountIntervals(List<double> intervals, double hz)

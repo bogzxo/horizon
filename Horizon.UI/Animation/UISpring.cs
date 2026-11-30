@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 using Horizon.Core;
 
@@ -123,14 +124,16 @@ public struct UISpring
     /// Advances the spring by <paramref name="dt"/> seconds using a calibrated <see cref="UISpringPreset"/>.
     /// Returns true while still moving and false once settled.
     /// </summary>
-    public bool Step(float dt, UISpringPreset preset, float speedScale = 1.0f, float positionEpsilon = POSITION_EPSILON) =>
-        Step(dt, preset.Response, preset.DampingRatio, speedScale, positionEpsilon);
+    public bool Step(float dt, UISpringPreset preset, float speedScale = 1.0f, float positionEpsilon = POSITION_EPSILON,
+        [CallerFilePath] string file = "", [CallerMemberName] string member = "") =>
+        Step(dt, preset.Response, preset.DampingRatio, speedScale, positionEpsilon, file, member);
 
     /// <summary>
     /// Advances the spring by <paramref name="dt"/> seconds using the exact closed-form damped harmonic
     /// oscillator solution. Returns true while still moving and false once settled.
     /// </summary>
-    public bool Step(float dt, float response = 0.26f, float dampingRatio = 0.86f, float speedScale = 1.0f, float positionEpsilon = POSITION_EPSILON)
+    public bool Step(float dt, float response = 0.26f, float dampingRatio = 0.86f, float speedScale = 1.0f, float positionEpsilon = POSITION_EPSILON,
+        [CallerFilePath] string file = "", [CallerMemberName] string member = "")
     {
         if (!initialized)
         {
@@ -208,7 +211,7 @@ public struct UISpring
             return false;
         }
 
-        motion.Renew();
+        motion.Renew(file, member);
         return true;
     }
 }
@@ -283,18 +286,20 @@ public struct UISpring2D
     }
 
     /// <summary>Steps both axes using a calibrated <see cref="UISpringPreset"/> and returns true if either axis is still moving.</summary>
-    public bool Step(float dt, UISpringPreset preset, float speedScale = 1.0f, float positionEpsilon = UISpring.POSITION_EPSILON)
+    public bool Step(float dt, UISpringPreset preset, float speedScale = 1.0f, float positionEpsilon = UISpring.POSITION_EPSILON,
+        [CallerFilePath] string file = "", [CallerMemberName] string member = "")
     {
-        bool movingX = X.Step(dt, preset, speedScale, positionEpsilon);
-        bool movingY = Y.Step(dt, preset, speedScale, positionEpsilon);
+        bool movingX = X.Step(dt, preset, speedScale, positionEpsilon, file, member);
+        bool movingY = Y.Step(dt, preset, speedScale, positionEpsilon, file, member);
         return movingX || movingY;
     }
 
     /// <summary>Steps both axes and returns true if either axis is still moving.</summary>
-    public bool Step(float dt, float response = 0.26f, float dampingRatio = 0.86f, float speedScale = 1.0f, float positionEpsilon = UISpring.POSITION_EPSILON)
+    public bool Step(float dt, float response = 0.26f, float dampingRatio = 0.86f, float speedScale = 1.0f, float positionEpsilon = UISpring.POSITION_EPSILON,
+        [CallerFilePath] string file = "", [CallerMemberName] string member = "")
     {
-        bool movingX = X.Step(dt, response, dampingRatio, speedScale, positionEpsilon);
-        bool movingY = Y.Step(dt, response, dampingRatio, speedScale, positionEpsilon);
+        bool movingX = X.Step(dt, response, dampingRatio, speedScale, positionEpsilon, file, member);
+        bool movingY = Y.Step(dt, response, dampingRatio, speedScale, positionEpsilon, file, member);
         return movingX || movingY;
     }
 }

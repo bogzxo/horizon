@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 
 using Horizon.Platform;
 
@@ -148,8 +149,10 @@ public partial class WindowManager
     /// that started them was old (see CalmNow), smooth under the fingers and choppy after. Text coming
     /// in, a spinner, a clock don't ask, they're fine at the calm rate. From any thread, every tick it goes on moving.
     /// </summary>
-    public void RequestSmooth(double seconds = FRAMES_AFTER)
+    public void RequestSmooth(double seconds = FRAMES_AFTER,
+        [CallerFilePath] string file = "", [CallerMemberName] string member = "")
     {
+        TraceMotion(file, member);
         // When transitioning from calm/idle into smooth, wake both loops immediately so the animation
         // never stalls waiting out a 41 ms / 100 ms calm sleep.
         if (ExtendDeadline(ref smoothUntil, Stopwatch.GetTimestamp(), seconds))
@@ -179,6 +182,15 @@ public partial class WindowManager
     /// </summary>
     public void Wake()
     {
+        if (UsesDisplayPacing && simulation is not null)
+        {
+            // The queued work can only change what is shown after the next capture.
+            // One fresh snapshot is enough unless that update starts a run of changes.
+            Interlocked.Exchange(ref isolatedPaintPending, 1);
+            simulation.Wake();
+            return;
+        }
+
         simulation?.Wake();
         RequestFrames();
     }

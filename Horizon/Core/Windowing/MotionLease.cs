@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 
 using Horizon.Engine;
 using Horizon.Platform;
@@ -22,7 +23,15 @@ public struct MotionLease
             && GameEngine.Instance?.WindowManager.Mode == RunMode.Application ? 2.0f : 1.0f;
 
     /// <summary>Reports this motion once per time window while it is advancing.</summary>
-    public void Renew() => Renew(Active, EpochNow());
+    public void Renew([CallerFilePath] string file = "", [CallerMemberName] string member = "")
+    {
+        long epoch = EpochNow();
+        if (renewalEpoch == epoch)
+            return;
+
+        WindowManager.TraceMotion(file, member);
+        Renew(Active, epoch);
+    }
 
     internal void Renew(Counter counter, long epoch)
     {
