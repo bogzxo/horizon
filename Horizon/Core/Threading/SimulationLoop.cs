@@ -46,6 +46,45 @@ public interface ISimulationHost
 /// </summary>
 public sealed class SimulationLoop : IDisposable
 {
+    /// <summary>Optional platform integration for the application render and simulation threads.</summary>
+    public interface IPlatformThreading
+    {
+        /// <summary>Captures the calling simulation thread until the returned registration is disposed.</summary>
+        IDisposable? RegisterSimulationThread();
+
+        /// <summary>Called on the application render thread when its work or visibility changes.</summary>
+        void UpdateRenderEfficiency(bool hidden, bool dormant, bool backgroundWorkActive);
+
+        /// <summary>Reports which timer path the calling thread actually took.</summary>
+        void WaitTimerChanged(string mode);
+    }
+
+    private static IPlatformThreading? platformThreading;
+
+    /// <summary>Installs the host's thread integration for as long as the registration is held.</summary>
+    public static IDisposable RegisterPlatformThreading(IPlatformThreading provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        return new PlatformThreadingRegistration(provider, Interlocked.Exchange(ref platformThreading, provider));
+    }
+
+    private sealed class PlatformThreadingRegistration(IPlatformThreading provider, IPlatformThreading? previous) : IDisposable
+    {
+        public void Dispose() => Interlocked.CompareExchange(ref platformThreading, previous, provider);
+    }
+
+    /// <summary>The available interruptible timer path before the first wait on a loop thread.</summary>
+    public static string WaitTimerMode => LoopTiming.AvailableWaitTimerMode;
+
+    internal static void ReportWaitTimerMode(string mode) => Volatile.Read(ref platformThreading)?.WaitTimerChanged(mode);
+
+    /// <summary>
+    /// Supplies the current application state from the render thread, including before a dormant wait.
+    /// Treat unknown background work as active.
+    /// </summary>
+    public static void UpdateRenderEfficiency(bool hidden, bool dormant, bool backgroundWorkActive) =>
+        Volatile.Read(ref platformThreading)?.UpdateRenderEfficiency(hidden, dormant, backgroundWorkActive);
+
     // The most ticks made in a row to catch up after falling behind, what is left after that is let go
     private const int MAX_CATCH_UP = 4;
 
@@ -227,6 +266,7 @@ public sealed class SimulationLoop : IDisposable
     private void Run()
     {
         Diagnostics.AllocationLog.NameThisThread(thread?.Name ?? "Simulation");
+        using IDisposable? efficiency = PrecisePacing ? null : Volatile.Read(ref platformThreading)?.RegisterSimulationThread();
         // Games keep the global 1 ms timer sharp; applications rely on high-resolution waitable timers so
         // Windows laptops don't sit at a 1000 Hz global OS timer interrupt while idle.
         bool sharpened = LoopTiming.NeedsSharpTimer(PrecisePacing);
