@@ -157,7 +157,7 @@ public sealed partial class DesktopWindow
     {
         MonitorInfoEx info = default;
         info.Size = sizeof(MonitorInfoEx);
-        if (!GetMonitorInfoExW(monitor, ref info))
+        if (GetMonitorInfoExW(monitor, &info) == 0)
             return null;
 
         return ReadFixedNullTerminated(info.DeviceName, 32);
@@ -458,8 +458,8 @@ public sealed partial class DesktopWindow
     private static extern nint MonitorFromWindow(nint hwnd, uint flags);
 
     [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetMonitorInfoExW(nint monitor, ref MonitorInfoEx info);
+    // Pass the fixed UTF-16 device buffer directly to Win32.
+    private static extern unsafe int GetMonitorInfoExW(nint monitor, MonitorInfoEx* info);
 
     [DllImport("user32.dll")]
     private static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPathArrayElements, out uint numModeInfoArrayElements);
