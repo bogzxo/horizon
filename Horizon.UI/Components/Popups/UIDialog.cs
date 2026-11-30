@@ -624,7 +624,7 @@ public sealed class UIDialog : Panel
 
     private void Pick(int index)
     {
-        if (!IsOpen)
+        if (!IsOpen || !Buttons[index].EnabledInHierarchy)
             return;
 
         Close();
