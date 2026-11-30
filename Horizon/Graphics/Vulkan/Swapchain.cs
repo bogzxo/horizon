@@ -237,6 +237,8 @@ internal sealed unsafe class Swapchain : IDisposable
 
         // Mailbox where it's there, and fifo where it isn't, which every driver has (a phone mostly has nothing else)
         if (!modes.Contains(mode)) mode = PresentModeKHR.FifoKhr;
+        if (WindowsBackdrop.ProbeEnabled && Environment.GetEnvironmentVariable("HORIZON_WIN_BACKDROP_FIFO") == "on")
+            mode = PresentModeKHR.FifoKhr;
 
         // The size of the surface where the surface has one, which is the only size most drivers take. MoltenVK takes
         // any and stretches it over the layer, which is how a fullscreen window on a Retina screen is drawn at the
@@ -255,6 +257,10 @@ internal sealed unsafe class Swapchain : IDisposable
         uint imageCount = capabilities.MinImageCount + 1;
         if (capabilities.MaxImageCount > 0 && imageCount > capabilities.MaxImageCount) imageCount = capabilities.MaxImageCount;
 
+        // This experiment validates the SDR Win32 BGRA path only. Keep other formats and drivers on their normal path.
+        bool backdropAlpha = WindowsBackdrop.Requested != WindowsBackdrop.Kind.None &&
+            chosen.Format == Format.B8G8R8A8Unorm && chosen.ColorSpace == ColorSpaceKHR.SpaceSrgbNonlinearKhr &&
+            (capabilities.SupportedCompositeAlpha & CompositeAlphaFlagsKHR.PreMultipliedBitKhr) != 0;
         var createInfo = new SwapchainCreateInfoKHR
         {
             SType = StructureType.SwapchainCreateInfoKhr,
@@ -267,7 +273,7 @@ internal sealed unsafe class Swapchain : IDisposable
             ImageUsage = ImageUsageFlags.ColorAttachmentBit | ImageUsageFlags.TransferSrcBit | ImageUsageFlags.TransferDstBit,
             ImageSharingMode = SharingMode.Exclusive,
             PreTransform = PickTransform(context.TransformPolicy, capabilities.SupportedTransforms, capabilities.CurrentTransform),
-            CompositeAlpha = PickCompositeAlpha(capabilities.SupportedCompositeAlpha),
+            CompositeAlpha = backdropAlpha ? CompositeAlphaFlagsKHR.PreMultipliedBitKhr : PickCompositeAlpha(capabilities.SupportedCompositeAlpha),
             PresentMode = mode,
             Clipped = true,
             OldSwapchain = old
@@ -277,6 +283,11 @@ internal sealed unsafe class Swapchain : IDisposable
         if (result == Result.ErrorSurfaceLostKhr)
             return SwapchainStatus.SurfaceLost;
         VulkanContext.Check(result, "making the swapchain");
+        if (WindowsBackdrop.ProbeEnabled)
+        {
+            WindowsBackdrop.SetSurfaceReady(backdropAlpha);
+            Log.Info($"[Vulkan] Backdrop probe: {WindowsBackdrop.Requested}, {chosen.Format}, {chosen.ColorSpace}, {createInfo.CompositeAlpha}, {mode}.");
+        }
 
         Handle = handle;
         Generation++;
