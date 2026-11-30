@@ -53,6 +53,28 @@ public sealed class ChooserInteractionTests : IDisposable
     }
 
     [Fact]
+    public void Disabled_dialog_choices_cannot_be_picked_or_cancelled()
+    {
+        int accepted = 0, cancelled = 0;
+        var dialog = UIDialog.Show(module, "Confirm", "",
+            new DialogChoice("Pair", () => accepted++), new DialogChoice("Cancel", () => cancelled++));
+        dialog.Buttons[0].Enabled = false;
+        dialog.Buttons[1].Enabled = false;
+
+        dialog.Buttons[0].OnPressed!();
+        dialog.Cancel();
+
+        Assert.True(dialog.IsOpen);
+        Assert.Equal((0, 0), (accepted, cancelled));
+
+        dialog.Buttons[1].Enabled = true;
+        dialog.Cancel();
+
+        Assert.False(dialog.IsOpen);
+        Assert.Equal((0, 1), (accepted, cancelled));
+    }
+
+    [Fact]
     public void Outside_press_does_not_answer_confirmation()
     {
         int picked = 0;
