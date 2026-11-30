@@ -1,4 +1,5 @@
 using System.Numerics;
+using Horizon.Input;
 using Horizon.Rendering.Spriting;
 using Horizon.UI;
 using Horizon.UI.Components;
@@ -59,6 +60,41 @@ public class MenuDesignTests
         MenuPanel panel = Panel(menu);
         Assert.True(panel.Bounds.Width <= panel.MaxWidth(Skin) + 0.5f, $"{panel.Bounds.Width} is wider than {panel.MaxWidth(Skin)}");
         Assert.True(panel.Bounds.Width >= panel.MinWidth(Skin));
+    }
+
+    [Theory]
+    [InlineData(120f)]
+    [InlineData(1000f)]
+    public void A_tall_list_fits_a_scaled_viewport_and_follows_precise_scroll(float framebufferHeight)
+    {
+        const float displayScale = 2f, uiScale = 2f;
+        var skin = new UISkin(Skin.Font) { RowHeight = 28f };
+        var frame = new UIRect(Vector2.Zero, new Vector2(800f, framebufferHeight) / uiScale);
+        var at = frame.Min + new Vector2(frame.Width - 10f, 8f);
+        var menu = new Menu("tall");
+        for (int row = 0; row < 60; row++)
+            menu.Add($"Row {row + 1}", () => { });
+
+        var panel = new MenuPanel(menu, skin, 0, MenuPlacement.AtPoint, new UIRect(at, at), frame);
+        Assert.True(panel.Scrolls);
+        Assert.True(frame.Contains(panel.Bounds.Min));
+        Assert.True(frame.Contains(panel.Bounds.Max));
+
+        float before = panel.ItemBounds(skin, 0).Max.Y;
+        float delta = PreciseScroll.ToNotches(-0.5f, mac: true, unitsPerPoint: displayScale / uiScale);
+        bool wasPrecise = UIWheel.Precise;
+        try
+        {
+            UIWheel.Precise = true;
+            Assert.True(panel.Wheel(skin, panel.Bounds.Center, delta));
+        }
+        finally
+        {
+            UIWheel.Precise = wasPrecise;
+        }
+
+        Assert.Equal(-delta * UIWheel.NotchUnits, panel.ItemBounds(skin, 0).Max.Y - before, 3);
+        Assert.True(frame.Contains(panel.ItemBounds(skin, "Row 60").Center));
     }
 
     [Fact]

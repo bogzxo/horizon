@@ -218,6 +218,14 @@ public sealed partial class UIDrawList
                 continue;
             }
 
+            if (character >= '\u2000' && !font.HasGlyph(character)
+                && DrawEmoji(text[i..], pen, lineHeight, scale, boldAdvance, color, out int units, out float emojiAdvance))
+            {
+                pen.X += emojiAdvance;
+                i += units - 1;
+                continue;
+            }
+
             if (font.Resolve(character, out var glyph) && madeSize != 0
                 && Glyph(glyphs, outlines!, asciiPage!, glyph.Id, madeSize, glyphStyle, glyphBold, slant, pen, font.Baseline * scale, packed, fadedPacked, glyphTexture, subpixels, pixels, invPixels, clipMinX, clipMinY, clipMaxX, clipMaxY))
             {

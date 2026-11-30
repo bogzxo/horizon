@@ -254,7 +254,7 @@ public sealed class UIFont
 
     // Helper method to get a character's advance at scale 1 without copying the full CharDefinition struct
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    private float AdvanceOf(char character)
+    internal float AdvanceOf(char character)
     {
         if (character < QUICK)
             return quickAdvance[character];
