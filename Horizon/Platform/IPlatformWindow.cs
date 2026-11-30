@@ -108,6 +108,36 @@ public interface IPlatformWindow
 
     /// <summary>Enables or disables extended dynamic range (HDR/EDR) content presentation for this window. From any thread.</summary>
     void SetHdrContentEnabled(bool enabled) { }
+
+    /// <summary>
+    /// What the screen holding this window can do: its refresh rate, the least it can drop to, and whether it varies.
+    /// <see cref="DisplayTimingInfo.Unknown"/> where the platform can't say. From any thread.
+    /// </summary>
+    DisplayTimingInfo TimingInfo => DisplayTimingInfo.Unknown;
+
+    /// <summary>
+    /// Blocks the render thread until the next refresh of the window's screen, or until <paramref name="timeoutMs"/>
+    /// passes. True when a refresh came; false when there is no display clock or the wait timed out.
+    /// <paramref name="targetTicks"/> is when that refresh reaches the screen, in <see cref="System.Diagnostics.Stopwatch"/>
+    /// ticks, 0 when unknown. A provider never returns early: one that cannot wait on the display (no clock, the
+    /// display off, the output gone) sleeps out the timeout itself and returns false, so a render loop calling it can't
+    /// spin. The default, for a host with no display clock, returns false at once, and callers check
+    /// <see cref="HasVsyncSignal"/> before relying on it. Render thread.
+    /// </summary>
+    bool WaitForVsync(int timeoutMs, out long targetTicks)
+    {
+        targetTicks = 0;
+        return false;
+    }
+
+    /// <summary>Whether <see cref="WaitForVsync"/> waits on a real display clock. False for the default. From any thread.</summary>
+    bool HasVsyncSignal => false;
+
+    /// <summary>
+    /// How often frames will come, 0 for none. A hint that lets a variable-rate screen lower its own refresh; a
+    /// fixed-rate screen ignores it. From any thread.
+    /// </summary>
+    void SetPreferredFrameRate(double framesPerSecond) { }
 }
 
 /// <summary>

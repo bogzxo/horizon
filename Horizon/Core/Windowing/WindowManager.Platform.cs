@@ -99,6 +99,7 @@ public partial class WindowManager
     private void TakeDisplay(PlatformDisplay now, bool resized)
     {
         RegisterColorWindow();
+        ReadDisplayTiming();
         platformDisplay = now;
         display = new DisplayState(now.ViewportSize, now.WindowSize, now.ScreenSize);
         if (!resized)
@@ -137,5 +138,7 @@ public partial class WindowManager
         public void FilesDragged(FileDrop drop) => window.PostFileDrop(drop);
 
         public void DisplayColorChanged(DisplayColorInfo color) => window.TakeDisplayColor(color);
+
+        public void DisplayTimingChanged(DisplayTimingInfo timing) => PublishDisplayTiming(timing);
     }
 }
