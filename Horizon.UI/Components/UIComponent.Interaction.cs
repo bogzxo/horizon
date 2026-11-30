@@ -148,6 +148,9 @@ public abstract partial class UIComponent
     /// <summary>Whether wheel input represents scrolling distance, rather than zooming or editing a value.</summary>
     protected internal virtual bool UsesScrollSpeed => false;
 
+    /// <summary>The visible content area that defines one page of wheel movement.</summary>
+    internal virtual UIRect WheelViewport => Bounds;
+
     /// <summary>Whether an end spring has taken over from scrolling, so a released finger must stop pushing it.</summary>
     protected internal virtual bool HasOverscroll => false;
 

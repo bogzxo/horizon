@@ -693,6 +693,10 @@ public partial class UICompositor
             return false;
         }
 
+        if (glideAfter != 0 && UIWheel.Tracing)
+            UIWheel.Trace(FormattableString.Invariant($"fallback glide started at {now * 1000.0 / Stopwatch.Frequency:F3} ms"));
+        glideAfter = 0;
+
         // A tick's worth of it, slowing as it goes
         float dt = Math.Clamp(UIWheel.Seconds, 0.0f, 1.0f / 30.0f);
         delta += glideY * dt;
@@ -954,8 +958,11 @@ public partial class UICompositor
             return delta;
 
         // Page turns count the viewport of each candidate, including when an inner view passes the turn on.
-        return page ? delta * (horizontal ? component.Bounds.Width : component.Bounds.Height) / UIWheel.NotchUnits
-            : delta * scrollSpeed;
+        if (!page)
+            return delta * scrollSpeed;
+
+        var viewport = component.WheelViewport;
+        return delta * (horizontal ? viewport.Width : viewport.Height) / UIWheel.NotchUnits;
     }
 
     private static bool HasOpenDialog(UIModule[] snapshot)

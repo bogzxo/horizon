@@ -42,7 +42,7 @@ internal sealed class DesktopInput : IPlatformInput, IDisposable
             });
             // Heard as input, as the wheel is, which wakes an application gone quiet. The fingers coming off a stretch
             // held still say nothing to SDL, and without it the spring back waited for the next slow tick and leapt
-            source.EventReceived += WakeForMacScroll;
+            source.ScrollHeard = WakeForMacScroll;
             MacScrollWatch.Monitor(cocoaWindow, source.Raise);
         }
         if (OperatingSystem.IsLinux() && DesktopWindow.UsesSdl && sdlWindow != 0)
@@ -59,11 +59,9 @@ internal sealed class DesktopInput : IPlatformInput, IDisposable
         if (OperatingSystem.IsWindows() && windowHandle != 0) touch = new WindowsTouch(windowHandle, toPixels);
     }
 
-    private void WakeForMacScroll(InputEvent input)
+    private void WakeForMacScroll(ScrollPhase phase)
     {
-        if (input.Kind != InputEventKind.Scroll)
-            return;
-        if (input.ScrollPhase is ScrollPhase.Momentum or ScrollPhase.MomentumEnded)
+        if (phase is ScrollPhase.Momentum or ScrollPhase.MomentumEnded)
             host.Events.Wake();
         else
             host.Events.InputHeard();

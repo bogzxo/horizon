@@ -26,6 +26,7 @@ internal static unsafe class MacScrollWatch
 
     private static readonly ScrollTurnQueue turns = new();
     private static int installed;
+    private static bool allowNativeMomentum = true;
 
     // Cached Objective-C class and selectors so 120-240 Hz ProMotion scroll callbacks avoid per-event dictionary lookups
     private static nint clsNSApplication;
@@ -57,6 +58,7 @@ internal static unsafe class MacScrollWatch
     [SupportedOSPlatform("macos")]
     internal static void ConfigureMomentum(bool enabled)
     {
+        allowNativeMomentum = enabled;
         try
         {
             using var pool = MacObjC.Pool();
@@ -279,7 +281,8 @@ internal static unsafe class MacScrollWatch
                 float x = (float)(MacObjC.SendDouble(e, selScrollingDeltaX) / Horizon.Input.PreciseScroll.MacPointsPerUnit);
                 float y = (float)(MacObjC.SendDouble(e, selScrollingDeltaY) / Horizon.Input.PreciseScroll.MacPointsPerUnit);
                 var said = Horizon.Input.PreciseScroll.PhaseOf(phase, momentum);
-                if (x != 0.0f || y != 0.0f || said is not Horizon.Input.ScrollPhase.None)
+                bool enabled = allowNativeMomentum || said is not (Horizon.Input.ScrollPhase.Momentum or Horizon.Input.ScrollPhase.MomentumEnded);
+                if (enabled && (x != 0.0f || y != 0.0f || said is not Horizon.Input.ScrollPhase.None))
                 {
                     raise?.Invoke(new Horizon.Input.InputEvent
                     {

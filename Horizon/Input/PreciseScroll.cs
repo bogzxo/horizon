@@ -43,11 +43,12 @@ public static class PreciseScroll
     /// </summary>
     public static ScrollPhase PhaseOf(long phase, long momentum)
     {
+        if ((phase & 1) != 0) return ScrollPhase.Touching;
+        if ((phase & 32) != 0) return ScrollPhase.MayBegin;
         if ((momentum & (1 | 4 | 2)) != 0) return ScrollPhase.Momentum;
         if ((momentum & (8 | 16)) != 0) return ScrollPhase.MomentumEnded;
         if ((phase & (8 | 16)) != 0) return ScrollPhase.Released;
-        if ((phase & (1 | 2 | 4)) != 0) return ScrollPhase.Touching;
-        if ((phase & 32) != 0) return ScrollPhase.MayBegin;
+        if ((phase & (2 | 4)) != 0) return ScrollPhase.Touching;
         return ScrollPhase.None;
     }
 

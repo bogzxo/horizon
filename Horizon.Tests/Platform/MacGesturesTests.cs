@@ -73,7 +73,7 @@ public sealed class MacGesturesTests
         Assert.True(mouse.WindowScrollGliding);
 
         mouse.HearScroll(-1, precise: true, phase: PreciseScroll.PhaseOf(0, 4));
-        mouse.HearScroll(0, precise: true, phase: PreciseScroll.PhaseOf(32, 0));
+        mouse.HearScroll(0, precise: true, phase: PreciseScroll.PhaseOf(32, 4));
         mouse.HearScroll(-1, precise: true, phase: PreciseScroll.PhaseOf(0, 4));
         mouse.Update();
         Assert.Equal(0, mouse.WindowScroll);

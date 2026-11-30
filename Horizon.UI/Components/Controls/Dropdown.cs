@@ -475,6 +475,7 @@ public class Dropdown : UIComponent
 
     private float wheelRemainder;
     protected internal override bool UsesScrollSpeed => true;
+    internal override UIRect WheelViewport => IsOpen ? ListBounds.Shrink(new UIEdges(LIST_BORDER)) : Bounds;
 
     protected override void Update(float dt)
     {
