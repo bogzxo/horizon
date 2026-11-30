@@ -93,6 +93,9 @@ Directory: `Horizon.Platform.Desktop/`.
   and 3+ finger swipe), `X11Touchpad` (`libXi.so.6` XInput 2.4 `XI_GesturePinch*` / `XI_GestureSwipe*` via `SDL_SYSWMEVENT`).
 - `Mac/` - `MacMain.cs`, `MacScrollWatch.cs`, `MacHaptics.cs` (`NSHapticFeedbackManager`), `MacPower.cs` (`NSProcessInfo` Low Power + `IOPSCopyPowerSourcesInfo`), `MacWindowChrome.cs` (`setRepresentedFilename:` / `setDocumentEdited:`), `MacDock.cs` (`SetDockMenu` dynamic `applicationDockMenu:`), and native AppKit window/menu/chrome/dialog/appearance helpers.
 - `Power/DesktopPower.cs` - `[ModuleInitializer]` OS Low Power Mode observer across Windows, Linux, and macOS.
+- `Horizon/Platform/WindowsBackdrop.cs` and `Window/DesktopWindow.Backdrop.Windows.cs` negotiate DWM materials with
+  Vulkan's premultiplied SDR surface. Windows Energy Saver comes through `PlatformPower.IsLowPowerMode`. The report
+  records `chrome.backdrop_requested`, `chrome.backdrop_state` and `chrome.swapchain_creations`.
 - `SdlAudioOutput.cs` - SDL audio, `IAudioOutput`.
 
 Windowing backend choice (`Window/DesktopWindow.Sdl.cs:15`): `HORIZON_WINDOWING=glfw|sdl`; default is **GLFW on Windows,
@@ -224,6 +227,9 @@ Core types (all `Horizon.Terminal/`):
 
 Tests: `Horizon.Tests/UI/Terminal*Tests.cs` (~25 files: Screen, Host, Tui, LineEditor, Find, Links, Profiles, ...) plus `Horizon.Tests/Core/PseudoTerminalTests.cs`,
 `UnixPseudoTerminalTests.cs`, `ShellIntegrationTests.cs`, `RealProgramsTests.cs`.
+
+`TerminalSettings.Theme` resolves the saved `ThemeChoice` when it is `match`. Running hosts reapply a changed palette
+when the application calls `TerminalSettings.MatchThemeChanged()`.
 
 ## 8. Horizon.Tooling
 

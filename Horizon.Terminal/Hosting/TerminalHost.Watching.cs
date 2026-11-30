@@ -289,6 +289,8 @@ public sealed partial class TerminalHost
     /// <summary>The watchers let go of.</summary>
     public void Dispose()
     {
+        TerminalSettings.MatchedPaletteChanged -= ApplyMatchedPalette;
+        watchingMatchedPalette = false;
         if (saveSettingsPending)
             SaveSettings();
 

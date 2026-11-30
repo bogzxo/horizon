@@ -141,6 +141,17 @@ files.OnItemContextMenu = (item, point) => ShowFileMenu(item, point);
 
 A tree's rows are the program's, handed over, changed and refreshed, and a row that `Expandable` says has children it has not made yet gets `OnExpanding` the moment it is opened, which is when a folder is read off the disk.
 
+A settings row can use `UIFormKind.Cards` for a single choice with previews supplied by
+`SettingsPage.CardPreviewOf`. Use `ChoiceDisabledReasonOf` when a card is unavailable and `StatusOf` for text about the
+current result. Call `Refresh` when these facts change. Rows marked `UISetting.Advanced` appear under their section's
+Advanced disclosure and are still found by search.
+
+On Windows 11 22H2 and later, `WindowsBackdrop.Request` asks for a system material. `HORIZON_WIN_BACKDROP` overrides
+that request. Set `WindowsBackdrop.PreferSdr` when a compatible SDR surface should take priority over HDR for the
+material. Read `WindowsBackdrop.State` for readiness and fallback reasons. Its `Changed` event can arrive off the UI
+thread, so queue a refresh for the UI thread. A match-capable terminal host can set `TerminalSettings.MatchTheme` to
+return the editor's palette and call `TerminalSettings.MatchThemeChanged()` on the UI thread after the palette changes.
+
 ## Why it stays fast
 
 - **Two loops that never wait on each other.** Drawing has its own thread and the application's logic another, frames are drawn between ticks and blended from the last two, so a slow piece of work in the application never stalls a frame already on its way to the screen.

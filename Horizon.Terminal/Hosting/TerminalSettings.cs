@@ -16,7 +16,7 @@ public sealed record TerminalSettingInfo(string Key, string Kind, string Default
     /// What it can be now. The theme is one of the themes of the skin the terminals are drawn in, files that come with
     /// the program and not a list the engine knows, the rest are what they were described with.
     /// </summary>
-    public string[]? ChoicesNow => Key == "theme" ? TerminalSettings.Themes : Choices;
+    public string[]? ChoicesNow => Key == "theme" ? TerminalSettings.ThemeChoices : Choices;
 }
 
 /// <summary>
@@ -30,8 +30,28 @@ public sealed class TerminalSettings
 {
     public const string FILE = "settings.hor";
 
-    /// <summary>Which theme of the flat skin the window and the terminals are in, Dusk's, Hex has its own.</summary>
-    public string Theme = UsualTheme;
+    private string theme = UsualTheme;
+
+    /// <summary>The palette in use, resolving the saved match choice through the application when possible.</summary>
+    public string Theme
+    {
+        get => theme == "match" ? ResolveMatchedTheme() : theme;
+        set => theme = value;
+    }
+
+    /// <summary>The selected theme as saved in settings, including the match choice.</summary>
+    public string ThemeChoice => theme;
+
+    /// <summary>Returns the editor's terminal palette when the selected theme is match.</summary>
+    public static Func<string?>? MatchTheme { get; set; }
+
+    /// <summary>Applies a changed editor palette to running terminals that match it. Call on the UI thread.</summary>
+    public static void MatchThemeChanged() => MatchedPaletteChanged?.Invoke();
+
+    internal static event Action? MatchedPaletteChanged;
+
+    private static string ResolveMatchedTheme() =>
+        MatchTheme?.Invoke() is { Length: > 0 } palette && palette != "match" ? palette : UsualTheme;
 
     /// <summary>
     /// The theme a terminal is in when its settings say none, the skin's own unless the program has another (Hex's is
@@ -126,6 +146,9 @@ public sealed class TerminalSettings
     /// <summary>The themes the theme setting can be, the skin's own, or the ones the engine comes with when there's no such skin.</summary>
     public static string[] Themes => UISkins.Find(Skin) is { Themes.Count: > 0 } skin ? [.. skin.Themes] : Described[0].Choices ?? [];
 
+    // Standalone hosts can read the shared setting. Show the choice when a host can match an editor.
+    internal static string[] ThemeChoices => MatchTheme is null ? Themes : ["match", .. Themes];
+
     /// <summary>Help text for <c>text_scale</c>, formatted with the platform's primary shortcut modifier.</summary>
     internal static string ZoomHelp(bool mac) =>
         $"How big the terminals' text is, {UIShortcutText.Shown("Ctrl+Shift+=", mac)} and {UIShortcutText.Shown("Ctrl+Shift+-", mac)} change it.";
@@ -212,7 +235,7 @@ public sealed class TerminalSettings
     /// <summary>Takes the settings out of an object, what it doesn't say staying as it was.</summary>
     public void Read(Dictionary<string, IRuntimeValue> values)
     {
-        Theme = Text(values, "theme", Theme);
+        Theme = Text(values, "theme", ThemeChoice);
         Profile = Text(values, "profile", Profile);
         TextScale = Math.Clamp(Number(values, "text_scale", TextScale), 0.06f, 0.6f);
         Scale = Math.Clamp(Number(values, "scale", Scale), 0.5f, 3.0f);
@@ -271,7 +294,7 @@ public sealed class TerminalSettings
     /// <summary>One setting by its key, as a plugin asks for it, null for a key that isn't one.</summary>
     public IRuntimeValue? Get(string key) => key switch
     {
-        "theme" => new StringValue(Theme),
+        "theme" => new StringValue(ThemeChoice),
         "profile" => new StringValue(Profile),
         "text_scale" => new NumberValue(TextScale),
         "scale" => new NumberValue(Scale),

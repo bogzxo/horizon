@@ -316,6 +316,12 @@ public sealed partial class TerminalHost : IDisposable
         if (!Panel.Profiles.Exists(profile => profile.Id == HIDL_PROFILE))
             Panel.Profiles.Add(new TerminalProfile("HIDL", string.Empty, "symbol-namespace", HIDL_PROFILE) { Kind = TerminalProfileKind.Embedded });
 
+        if (!watchingMatchedPalette)
+        {
+            TerminalSettings.MatchedPaletteChanged += ApplyMatchedPalette;
+            watchingMatchedPalette = true;
+        }
+
         ApplySettings();
         if (options.DeferStartup)
         {
@@ -652,6 +658,15 @@ public sealed partial class TerminalHost : IDisposable
 
     /* Settings */
 
+    private bool watchingMatchedPalette;
+    private string? appliedMatchedPalette;
+
+    private void ApplyMatchedPalette()
+    {
+        if (Settings.ThemeChoice == "match" && Settings.Theme != appliedMatchedPalette)
+            ApplySettings();
+    }
+
     /// <summary>The settings put onto the panel and every terminal there is, and the program told.</summary>
     public void ApplySettings()
     {
@@ -675,6 +690,7 @@ public sealed partial class TerminalHost : IDisposable
             }
         }
 
+        appliedMatchedPalette = Settings.ThemeChoice == "match" ? Settings.Theme : null;
         options.SettingsChanged?.Invoke();
     }
 
