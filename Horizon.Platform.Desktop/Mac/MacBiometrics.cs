@@ -9,15 +9,15 @@ namespace Horizon.Platform.Desktop;
 /// Falls back cleanly to <c>false</c> on CI, headless runs, or machines without authentication hardware.
 /// </summary>
 [SupportedOSPlatform("macos")]
-internal sealed unsafe class MacBiometrics : IPlatformBiometrics
+internal sealed class MacBiometrics : IPlatformBiometrics
 {
     private const string LocalAuthenticationFramework = "/System/Library/Frameworks/LocalAuthentication.framework/LocalAuthentication";
 
-    // LAPolicyDeviceOwnerAuthenticationWithBiometrics = 1, LAPolicyDeviceOwnerAuthentication = 2
-    private const nint PolicyBiometrics = 1;
+    // LAPolicyDeviceOwnerAuthentication tries Touch ID and provides the system password fallback.
     private const nint PolicyDeviceOwner = 2;
 
-    private static int frameworkLoaded;
+    private static readonly Lazy<bool> FrameworkLoaded =
+        new(() => NativeLibrary.TryLoad(LocalAuthenticationFramework, out _));
 
     /// <inheritdoc />
     public bool IsAvailable
@@ -36,7 +36,7 @@ internal sealed unsafe class MacBiometrics : IPlatformBiometrics
 
                 try
                 {
-                    return CanEvaluate(context, PolicyBiometrics) || CanEvaluate(context, PolicyDeviceOwner);
+                    return CanEvaluate(context);
                 }
                 finally
                 {
@@ -51,88 +51,85 @@ internal sealed unsafe class MacBiometrics : IPlatformBiometrics
     }
 
     /// <inheritdoc />
-    public Task<bool> AuthenticateAsync(string reason)
+    public Task<bool> AuthenticateAsync(string reason) => AuthenticateAsync(reason, CancellationToken.None);
+
+    /// <inheritdoc />
+    public async Task<bool> AuthenticateAsync(string reason, CancellationToken cancellationToken)
     {
         if (!OperatingSystem.IsMacOS() || !MacBlocks.IsAvailable)
-            return Task.FromResult(false);
+            return false;
 
-        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        cancellationToken.ThrowIfCancellationRequested();
+        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        nint context = 0; // Assigned, invalidated and released only on the main thread.
         string localizedReason = string.IsNullOrWhiteSpace(reason) ? "Authenticate to continue" : reason;
 
-        try
+        void Complete(bool success)
         {
-            using var pool = MacObjC.Pool();
-            nint context = CreateContext();
-            if (context == 0)
-            {
-                tcs.TrySetResult(false);
-                return tcs.Task;
-            }
-
-            nint policy = CanEvaluate(context, PolicyBiometrics)
-                ? PolicyBiometrics
-                : CanEvaluate(context, PolicyDeviceOwner) ? PolicyDeviceOwner : 0;
-
-            if (policy == 0)
-            {
-                MacObjC.Release(context);
-                tcs.TrySetResult(false);
-                return tcs.Task;
-            }
-
-            bool started = MacBlocks.InvokeWithBoolErrorCallback(
-                (success, _) =>
-                {
-                    try { tcs.TrySetResult(success); }
-                    finally
-                    {
-                        MacObjC.Release(context);
-                        MacMain.WakeHost();
-                    }
-                },
-                onDropped: () =>
-                {
-                    try { tcs.TrySetResult(false); }
-                    finally
-                    {
-                        MacObjC.Release(context);
-                        MacMain.WakeHost();
-                    }
-                },
-                block => MacObjC.SendVoid(
-                    context,
-                    MacObjC.Sel("evaluatePolicy:localizedReason:reply:"),
-                    policy,
-                    MacObjC.NSString(localizedReason),
-                    block));
-
-            if (!started)
-            {
-                MacObjC.Release(context);
-                tcs.TrySetResult(false);
-            }
-        }
-        catch (Exception)
-        {
-            tcs.TrySetResult(false);
+            nint finished = context;
+            context = 0;
+            MacObjC.Release(finished);
+            done.TrySetResult(success);
             MacMain.WakeHost();
         }
 
-        return tcs.Task;
+        using CancellationTokenRegistration cancellation = cancellationToken.Register(() => MacMain.Run(() =>
+        {
+            // Invalidation can complete the block synchronously.
+            nint cancelled = context;
+            context = 0;
+            if (cancelled != 0)
+            {
+                MacObjC.SendVoid(cancelled, MacObjC.Sel("invalidate"));
+                MacObjC.Release(cancelled);
+            }
+            Complete(false);
+        }));
+
+        MacMain.Run(() =>
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return;
+
+            try
+            {
+                context = CreateContext();
+                if (context == 0 || !CanEvaluate(context))
+                {
+                    Complete(false);
+                    return;
+                }
+
+                bool started = MacBlocks.InvokeWithBoolErrorCallback(
+                    (success, _) => MacMain.Run(() => Complete(success)),
+                    onDropped: () => MacMain.Run(() => Complete(false)),
+                    block => MacObjC.SendVoid(
+                        context, MacObjC.Sel("evaluatePolicy:localizedReason:reply:"),
+                        PolicyDeviceOwner, MacObjC.NSString(localizedReason), block));
+                if (!started)
+                    Complete(false);
+            }
+            catch (Exception)
+            {
+                Complete(false);
+            }
+        });
+
+        return await done.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static nint CreateContext()
     {
-        if (Interlocked.Exchange(ref frameworkLoaded, 1) == 0)
-            _ = NativeLibrary.TryLoad(LocalAuthenticationFramework, out _);
+        if (!FrameworkLoaded.Value)
+            return 0;
 
         nint cls = MacObjC.Class("LAContext");
         return cls == 0 ? 0 : MacObjC.New(cls);
     }
 
-    private static bool CanEvaluate(nint context, nint policy)
+    private static unsafe bool CanEvaluate(nint context)
     {
         nint error = 0;
-        return MacObjC.SendBool(context, MacObjC.Sel("canEvaluatePolicy:error:"), policy, &error);
+        return MacObjC.SendBool(context, MacObjC.Sel("canEvaluatePolicy:error:"), PolicyDeviceOwner, &error);
     }
 }
