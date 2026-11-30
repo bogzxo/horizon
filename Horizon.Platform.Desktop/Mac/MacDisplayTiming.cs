@@ -60,6 +60,8 @@ internal sealed unsafe class MacDisplayTiming : IDisposable
             if (observerClass == 0)
                 observerClass = new MacClassBuilder("HorizonDisplayTimingObserver")
                     .AddMethod("displayChanged:", (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, void>)&DisplayChanged, "v@:@")
+                    .AddMethod("resized:", (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, void>)&Resized, "v@:@")
+                    .AddMethod("liveResizeEnded:", (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, void>)&LiveResizeEnded, "v@:@")
                     .AddMethod("occlusionChanged:", (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, void>)&OcclusionChanged, "v@:@")
                     .Register();
         }
@@ -70,6 +72,8 @@ internal sealed unsafe class MacDisplayTiming : IDisposable
 
         Observe("displayChanged:", "NSWindowDidChangeScreenNotification", handle);
         Observe("displayChanged:", "NSApplicationDidChangeScreenParametersNotification", 0);
+        Observe("resized:", "NSWindowDidResizeNotification", handle);
+        Observe("liveResizeEnded:", "NSWindowDidEndLiveResizeNotification", handle);
         Observe("occlusionChanged:", "NSWindowDidChangeOcclusionStateNotification", handle);
         Observe("occlusionChanged:", "NSApplicationDidChangeOcclusionStateNotification", 0);
         Observe("occlusionChanged:", "NSWindowDidBecomeKeyNotification", handle);
@@ -221,10 +225,35 @@ internal sealed unsafe class MacDisplayTiming : IDisposable
             if (active is { } current && current.observer == self)
             {
                 current.RefreshTiming();
-                current.window.RefreshMacEdrHeadroom();
+                current.RefreshEdr("screen changed");
             }
         }
         catch (Exception e) { Log.Warning($"[Display timing] Could not read the screen: {e.Message}"); }
+    }
+
+    private void RefreshEdr(string reason)
+    {
+        window.RefreshMacEdrHeadroom();
+        DisplayColorInfo color = window.ColorInfo;
+        Log.Info(FormattableString.Invariant(
+            $"[EDR] macOS {reason}: potential={color.MaxPotentialHeadroom:F2}x, current={color.CurrentHeadroom:F2}x."));
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void Resized(nint self, nint selector, nint notification) => ReportResize(self, liveEnded: false);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void LiveResizeEnded(nint self, nint selector, nint notification) => ReportResize(self, liveEnded: true);
+
+    private static void ReportResize(nint self, bool liveEnded)
+    {
+        try
+        {
+            if (active is { } current && current.observer == self
+                && (liveEnded || !MacObjC.SendBool(current.handle, MacObjC.Sel("inLiveResize"))))
+                current.RefreshEdr("window resized");
+        }
+        catch (Exception e) { Log.Warning($"[EDR] Could not read headroom after resize: {e.Message}"); }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
