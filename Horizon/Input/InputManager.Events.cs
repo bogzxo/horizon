@@ -61,7 +61,7 @@ public sealed partial class InputManager
         if (input.PointerKind == PointerKind.Mouse)
         {
             if (input.Kind is InputEventKind.PointerDown or InputEventKind.PointerMove or InputEventKind.PointerUp ||
-                input.Kind == InputEventKind.ForceClick && input.HasGesturePosition)
+                input.Kind is InputEventKind.ForceClick or InputEventKind.Pressure && input.HasGesturePosition)
                 Mouse.Place(input.Position);
             if (input.Kind is InputEventKind.PointerDown or InputEventKind.PointerUp)
                 Mouse.SetLiveButton(input.Button, input.Kind == InputEventKind.PointerDown);

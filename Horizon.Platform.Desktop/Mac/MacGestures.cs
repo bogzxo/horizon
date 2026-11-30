@@ -21,6 +21,7 @@ internal static unsafe class MacGestures
 
     private static Action<InputEvent>? raise;
     private static nint installedWindow;
+    private static int tracedPressureStage;
 
     /// <summary>Routes the current Cocoa window's gestures through <paramref name="said"/>.</summary>
     public static void Install(nint window, Action<InputEvent> said)
@@ -46,6 +47,7 @@ internal static unsafe class MacGestures
             }
 
             installedWindow = window;
+            tracedPressureStage = 0;
             raise = said;
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
@@ -108,6 +110,8 @@ internal static unsafe class MacGestures
             {
                 Kind = InputEventKind.Pressure,
                 PressureStage = stage,
+                Position = stage == 2 ? PositionOf(e) : default,
+                HasGesturePosition = stage == 2,
                 Pressure = float.IsFinite(pressure) ? Math.Clamp(pressure, 0.0f, 1.0f) : 0.0f
             });
         }
@@ -131,16 +135,19 @@ internal static unsafe class MacGestures
     {
         try
         {
-            nint content = MacObjC.Send(installedWindow, MacObjC.Sel("contentView"));
-            MacPoint location = MacObjC.SendPoint(e, MacObjC.Sel("locationInWindow"));
-            MacPoint local = ConvertPoint(content, MacObjC.Sel("convertPoint:fromView:"), location, 0);
-            MacRect bounds = MacObjC.SendRect(content, MacObjC.Sel("bounds"));
-            bool flipped = MacObjC.SendBool(content, MacObjC.Sel("isFlipped"));
-            float x = (float)(local.X - bounds.X);
-            float y = (float)(flipped ? local.Y - bounds.Y : bounds.Y + bounds.Height - local.Y);
-            Emit(self, new InputEvent { Kind = InputEventKind.ForceClick, HasGesturePosition = true, Position = new Vector2(x, y) });
+            Emit(self, new InputEvent { Kind = InputEventKind.ForceClick, HasGesturePosition = true, Position = PositionOf(e) });
         }
         catch (Exception ex) { ReportFailure(ex); }
+    }
+
+    private static Vector2 PositionOf(nint e)
+    {
+        nint content = MacObjC.Send(installedWindow, MacObjC.Sel("contentView"));
+        MacPoint location = MacObjC.SendPoint(e, MacObjC.Sel("locationInWindow"));
+        MacPoint local = ConvertPoint(content, MacObjC.Sel("convertPoint:fromView:"), location, 0);
+        MacRect bounds = MacObjC.SendRect(content, MacObjC.Sel("bounds"));
+        bool flipped = MacObjC.SendBool(content, MacObjC.Sel("isFlipped"));
+        return new Vector2((float)(local.X - bounds.X), (float)(flipped ? local.Y - bounds.Y : bounds.Y + bounds.Height - local.Y));
     }
 
     private static void Emit(nint view, InputEvent input)
@@ -151,9 +158,19 @@ internal static unsafe class MacGestures
         input = input with { Timestamp = Stopwatch.GetTimestamp() };
         raise?.Invoke(input);
 
-        if (TracePath is { } path)
-            File.AppendAllText(path, FormattableString.Invariant(
-                $"{input.Timestamp * 1000.0 / Stopwatch.Frequency:F3} {input.Kind} pinch={input.Magnification:F4} rotate={input.RotationDelta:F3} swipe={input.SwipeX} stage={input.PressureStage} pressure={input.Pressure:F3} x={input.Position.X:F2} y={input.Position.Y:F2}\n"));
+        if (TracePath is not { } path)
+            return;
+
+        bool pressureEdge = input.Kind == InputEventKind.Pressure && tracedPressureStage < 2 && input.PressureStage == 2;
+        if (input.Kind == InputEventKind.Pressure)
+            tracedPressureStage = input.PressureStage;
+
+        double ms = input.Timestamp * 1000.0 / Stopwatch.Frequency;
+        string trace = FormattableString.Invariant(
+            $"{ms:F3} {input.Kind} pinch={input.Magnification:F4} rotate={input.RotationDelta:F3} swipe={input.SwipeX} stage={input.PressureStage} pressure={input.Pressure:F3} x={input.Position.X:F2} y={input.Position.Y:F2}\n");
+        if (pressureEdge)
+            trace += FormattableString.Invariant($"{ms:F3} ForceClick source=pressure x={input.Position.X:F2} y={input.Position.Y:F2}\n");
+        File.AppendAllText(path, trace);
     }
 
     private static void ReportFailure(Exception error) => Log.Warning($"[Mac] Could not read a trackpad gesture: {error.Message}");
