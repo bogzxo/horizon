@@ -42,6 +42,8 @@ static const uint TEXTURE_MASK = 0xFFFFu;
 static const uint COVERAGE_FLAG = 0x10000u;
 static const uint SMOOTH_FLAG = 0x20000u;
 static const uint CORNER_FLAG = 0x40000u;
+// The sprite batch uses this bit for flashes. In UI draws it marks a rotated image.
+static const uint ROTATED_IMAGE_FLAG = 0x80000u;
 static const uint FIELD_FLAG = 0x200000u;
 static const uint BOLD_FLAG = 0x800000u;
 
@@ -143,7 +145,16 @@ Varyings vsMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID, ui
     {
         uint width, height;
         uTextures[NonUniformResourceIndex(texture)].GetDimensions(width, height);
-        output.texelSize = 1.0 / float2(max(width, 1u), max(height, 1u));
+        float2 size = float2(max(width, 1u), max(height, 1u));
+        output.texelSize = 1.0 / size;
+        if ((item.flags & ROTATED_IMAGE_FLAG) != 0u)
+        {
+            float sine, cosine;
+            sincos(item.ring, sine, cosine);
+            float2 point = output.texel;
+            // Texture Y increases downwards. Undo the layout rotation in this coordinate space.
+            output.texel = float2(cosine * point.x - sine * point.y, sine * point.x + cosine * point.y) + size * 0.5;
+        }
     }
 
     float2 at = item.origin + item.axisX * corner.x + item.axisY * corner.y;
@@ -274,6 +285,9 @@ GBuffer fsMain(Varyings input)
     float2 uv = input.texel * input.texelSize;
     float2 uvAcross = ddx(uv), uvDown = ddy(uv);
     float texelsAPixel = max(length(ddx(input.texel)), length(ddy(input.texel)));
+
+    if ((input.flags & ROTATED_IMAGE_FLAG) != 0u && (any(uv < 0.0) || any(uv > 1.0)))
+        discard;
 
     float4 tex = float4(1.0, 1.0, 1.0, 1.0);
     // A field with its slope supplied only uses the four samples below. Sampling the colour here makes a fifth
