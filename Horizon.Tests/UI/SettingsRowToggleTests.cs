@@ -1,6 +1,9 @@
 using System.Numerics;
+using System.Reflection;
 
 using Horizon.HIDL.Runtime;
+using Horizon.Platform;
+using Horizon.Rendering;
 using Horizon.UI;
 using Horizon.UI.Components;
 using Horizon.UI.Drawing;
@@ -13,6 +16,7 @@ namespace Horizon.Tests.UI;
 /// clicks toggle once, reset resets without re-toggling, right-clicks/cancellations do not toggle, and disabled rows
 /// ignore clicks.
 /// </summary>
+[Collection("PlatformHaptics")]
 public sealed class SettingsRowToggleTests
 {
     private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
@@ -85,19 +89,33 @@ public sealed class SettingsRowToggleTests
     [Fact]
     public void Settings_slider_retains_the_declared_detent()
     {
-        var page = new SettingsPage
+        var compositor = new UICompositor(new Camera2D(new Vector2(1040, 600)));
+        typeof(UICompositor).GetField("skin", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(compositor, Skin);
+        float value = 0.0f;
+        var page = compositor.CreateModule().AddComponent(new SettingsPage
         {
             Settings = [new("level", "Level", UIFormKind.Number, "", "Editor",
                 Least: 0.0f, Most: 1.0f, Step: 0.25f, Slider: true)],
-            ValueOf = _ => new NumberValue(0.0f)
-        };
+            ValueOf = _ => new NumberValue(value),
+            OnChanged = (_, changed) => value = ((NumberValue)changed).Value
+        });
         Layout(page);
 
-        var row = RowOf(page, "level");
-        Slider slider = FindSlider(row);
+        Slider slider = FindSlider(RowOf(page, "level"));
         Assert.Equal(0.25f, slider.Step);
-        Assert.True(slider.OnScroll(1.0f));
-        Assert.Equal(0.25f, slider.Value);
+
+        var haptics = new DetentHaptics();
+        using var scope = PlatformHaptics.UseForTesting(haptics, HapticPolicy.Snaps, testGestureActive: () => true);
+        Vector2 At(float fraction) => new(slider.Bounds.Min.X + slider.Bounds.Width * fraction, slider.Bounds.Center.Y);
+        slider.OnPointerDown(At(0.0f));
+        slider.OnPointerDrag(At(0.5f));
+        slider.OnPointerDrag(At(0.5f));
+        Assert.Equal(0.5f, value);
+        Assert.Single(haptics.Patterns);
+        slider.OnPointerDrag(At(1.0f));
+        slider.OnPointerUp(At(1.0f));
+        Assert.Equal(1.0f, value);
+        Assert.Equal([HapticPattern.LevelChange, HapticPattern.LevelChange], haptics.Patterns);
 
         static Slider FindSlider(UIComponent root)
         {
@@ -113,6 +131,12 @@ public sealed class SettingsRowToggleTests
 
             throw new InvalidOperationException("The settings row has no slider.");
         }
+    }
+
+    private sealed class DetentHaptics : IPlatformHaptics
+    {
+        public List<HapticPattern> Patterns { get; } = [];
+        public void Perform(HapticPattern pattern) => Patterns.Add(pattern);
     }
 
     [Fact]
