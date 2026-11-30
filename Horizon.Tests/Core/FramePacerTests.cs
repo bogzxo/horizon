@@ -70,6 +70,22 @@ public class FramePacerTests
     }
 
     [Fact]
+    public void Sustained_streaming_survives_long_gaps_and_lowers_after_it_ends()
+    {
+        var pacer = new FramePacer();
+        long Milliseconds(int ms) => Stopwatch.Frequency * ms / 1000;
+
+        Assert.False(pacer.HasStreamingDemand(0));
+        Assert.True(pacer.SetStreaming(true, 0));
+        Assert.True(pacer.HasStreamingDemand(Milliseconds(500)));
+        Assert.False(pacer.SetStreaming(true, Milliseconds(600)));
+        Assert.True(pacer.SetStreaming(false, Milliseconds(800)));
+        Assert.False(pacer.SetStreaming(false, Milliseconds(900)));
+        Assert.True(pacer.HasStreamingDemand(Milliseconds(949)));
+        Assert.False(pacer.HasStreamingDemand(Milliseconds(950)));
+    }
+
+    [Fact]
     public void Power_cap_changes_immediately_even_during_the_lowering_delay()
     {
         var pacer = new FramePacer();

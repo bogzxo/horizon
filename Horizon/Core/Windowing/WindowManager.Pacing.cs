@@ -23,6 +23,14 @@ public partial class WindowManager
     /// <summary>Additional application frame ceiling, in Hz. Return zero to follow the display.</summary>
     public Func<double>? ApplicationFrameRateLimit { private get; set; }
 
+    /// <summary>Keeps streaming frames scheduled between updates while the scene has visible streaming work.
+    /// Clear when the work ends or the scene leaves. Call from the simulation thread.</summary>
+    public void SetStreamingFrames(bool active)
+    {
+        if (pacer.SetStreaming(active, Stopwatch.GetTimestamp()) && UsesDisplayPacing)
+            WakePacer();
+    }
+
     private readonly FramePacer pacer = new();
     private FramePacing pacing;
     private double preferredHz = -1.0;
@@ -106,7 +114,7 @@ public partial class WindowManager
             }
 
             long now = Stopwatch.GetTimestamp();
-            if (now < Volatile.Read(ref drawUntil) || HiddenFrameWork || MotionLease.ActiveCount > 0)
+            if (now < Volatile.Read(ref drawUntil) || pacer.HasStreamingDemand(now) || HiddenFrameWork || MotionLease.ActiveCount > 0)
             {
                 Interlocked.Exchange(ref isolatedPaintReady, 0);
                 UpdatePacing(DemandFor(now));

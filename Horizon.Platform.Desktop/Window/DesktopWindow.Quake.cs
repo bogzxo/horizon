@@ -257,6 +257,7 @@ public sealed partial class DesktopWindow
 
         // Out of hiding it's shown covered until there are frames in it (see DesktopWindow.Reveal), and put in front then
         bool cloaked = ShowCloaked();
+        PrepareToShowMacBackgroundWindow();
         _window.IsVisible = true;
         if (!cloaked)
             Foreground();

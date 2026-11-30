@@ -33,7 +33,7 @@ public sealed partial class DesktopWindow
     /// the first window is made. GLFW has no Vulkan to offer on a Mac (cheers, Apple), SDL has (through a Metal surface)
     /// and can be told where MoltenVK is.
     /// </summary>
-    internal static void RegisterPlatform(string? appId)
+    internal static void RegisterPlatform(string? appId, bool startHidden)
     {
         if (UsesSdl)
         {
@@ -43,6 +43,7 @@ public sealed partial class DesktopWindow
             LoadMoltenVK();
             ConfigureSdl(appId);
             ConfigureLinuxSdlLoader();
+            ApplySdlVideoHints(OperatingSystem.IsMacOS() && startHidden);
             Silk.NET.Windowing.Sdl.SdlWindowing.RegisterPlatform();
             Silk.NET.Input.Sdl.SdlInput.RegisterPlatform();
         }
@@ -160,14 +161,23 @@ public sealed partial class DesktopWindow
         // Every pixel the screen has, scaled by Horizon's UI rather than stretched by the compositor
         Default("SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY", "1");
 
-        // The screen stays on while a game runs, an editor isn't one
-        Default("SDL_VIDEO_ALLOW_SCREENSAVER", "1");
-
         static void Default(string name, string value)
         {
             if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name)))
                 Environment.SetEnvironmentVariable(name, value);
         }
+    }
+
+    internal static void ApplySdlVideoHints(bool backgroundOnMac)
+    {
+        // The usual Silk.NET accessor initializes video as soon as it is read.
+        var sdl = SdlProvider.UninitializedSDL.Value;
+        // SDL disables display sleep by default. Allow it even if a host has already initialized video.
+        sdl.SetHintWithPriority("SDL_VIDEO_ALLOW_SCREENSAVER", "1", HintPriority.Override);
+        if (sdl.WasInit(Sdl.InitVideo) != 0)
+            sdl.EnableScreenSaver();
+        if (backgroundOnMac)
+            sdl.SetHintWithPriority("SDL_MAC_BACKGROUND_APP", "1", HintPriority.Override);
     }
 
     /// <summary>
