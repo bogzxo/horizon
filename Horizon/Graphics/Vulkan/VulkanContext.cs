@@ -129,6 +129,8 @@ internal sealed unsafe class VulkanContext : IDisposable
     /// <summary>Whether the instance enabled VK_EXT_swapchain_colorspace for HDR/EDR and wide-gamut swapchains.</summary>
     public bool HasSwapchainColorspace { get; private set; }
 
+    internal delegate* unmanaged[Cdecl]<Device, SwapchainKHR, uint*, PastPresentationTimingGOOGLE*, Result> ReadPresentTimings { get; private set; }
+
     /// <summary>Whether the logical device enabled VK_EXT_hdr_metadata for SMPTE ST 2086 HDR metadata.</summary>
     public bool HasHdrMetadata { get; private set; }
 
@@ -789,6 +791,12 @@ internal sealed unsafe class VulkanContext : IDisposable
         // The spec says a portability card has to be made with this on, and MoltenVK is one
         if (IsPortability) extensions.Add(PORTABILITY_SUBSET);
 
+        const string displayTiming = "VK_GOOGLE_display_timing";
+        bool moltenVk = OperatingSystem.IsMacOS() && IsPortability;
+        bool displayTimingOff = moltenVk && string.Equals(Environment.GetEnvironmentVariable("HORIZON_DISPLAY_TIMING"), "off", StringComparison.OrdinalIgnoreCase);
+        bool enableDisplayTiming = moltenVk && !displayTimingOff && deviceExtensions.Contains(displayTiming);
+        if (enableDisplayTiming) extensions.Add(displayTiming);
+
         fixed (DeviceQueueCreateInfo* queues = queueInfos)
         {
             var createInfo = new DeviceCreateInfo
@@ -809,6 +817,14 @@ internal sealed unsafe class VulkanContext : IDisposable
         if (!Vk.TryGetDeviceExtension(Instance, Device, out KhrSwapchain khrSwapchain))
             throw new InvalidOperationException("The device has no swapchain extension.");
         KhrSwapchain = khrSwapchain;
+
+        if (enableDisplayTiming)
+        {
+            var function = Vk.GetDeviceProcAddr(Device, "vkGetPastPresentationTimingGOOGLE");
+            ReadPresentTimings = (delegate* unmanaged[Cdecl]<Device, SwapchainKHR, uint*, PastPresentationTimingGOOGLE*, Result>)function.Handle;
+        }
+        if (moltenVk)
+            Log.Info($"[Vulkan] Display timing: {(displayTimingOff ? "off" : ReadPresentTimings != null ? "enabled" : "unavailable")}.");
 
         if (HasPushDescriptors && !Is14)
         {

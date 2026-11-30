@@ -139,6 +139,13 @@ public partial class WindowManager
 
         public void DisplayColorChanged(DisplayColorInfo color) => window.TakeDisplayColor(color);
 
-        public void DisplayTimingChanged(DisplayTimingInfo timing) => PublishDisplayTiming(timing);
+        public void DisplayTimingChanged(DisplayTimingInfo timing)
+        {
+            PublishDisplayTiming(timing);
+            if (window.UsesDisplayPacing)
+                window.WakePacer();
+        }
+
+        public void OcclusionChanged(bool occluded) => window.TakeOcclusion(occluded);
     }
 }

@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using System.Globalization;
+using Horizon.Core.Threading;
 
 using Horizon.Logging;
 using Horizon.Platform;
@@ -9,6 +9,178 @@ namespace Horizon.Core;
 public partial class WindowManager
 {
     private const string FRAME_TRACE_VARIABLE = "HORIZON_FRAME_TRACE";
+    private const string DISPLAY_HZ_VARIABLE = "HORIZON_DISPLAY_HZ";
+
+    private static readonly double DisplayHzOverride = double.TryParse(
+        Environment.GetEnvironmentVariable(DISPLAY_HZ_VARIABLE), System.Globalization.NumberStyles.Float,
+        System.Globalization.CultureInfo.InvariantCulture, out double hz) && double.IsFinite(hz) && hz > 0.0
+        ? hz : 0.0;
+
+    /// <summary>Uses the previous application pacing policy for comparison when requested at launch.</summary>
+    public static bool LegacyFramePacing { get; } = string.Equals(
+        Environment.GetEnvironmentVariable("HORIZON_PACING"), "legacy", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Additional application frame ceiling, in Hz. Return zero to follow the display.</summary>
+    public Func<double>? ApplicationFrameRateLimit { private get; set; }
+
+    private readonly FramePacer pacer = new();
+    private FramePacing pacing;
+    private double preferredHz = -1.0;
+    private double pacedAt;
+    private long lastDisplayTarget;
+    private volatile bool windowOccluded;
+
+    private bool UsesDisplayPacing => !LegacyFramePacing && Mode == RunMode.Application && Display.VSync
+        && (Behaviour & ApplicationBehaviour.DrawOnChange) != 0;
+
+    private bool PacingHidden => dormant || windowMinimised || windowOccluded;
+
+    private bool HiddenFrameWork => simulation is null || exclusiveRequested || EntityLifecycle.HasWork
+        || !surfaceRequests.IsEmpty;
+
+    private double ReportedRefreshHz => DisplayHzOverride > 0.0 ? DisplayHzOverride : DisplayTiming.RefreshHz;
+
+    private void TakeOcclusion(bool occluded)
+    {
+        if (windowOccluded == occluded)
+            return;
+
+        windowOccluded = occluded;
+        if (!UsesDisplayPacing)
+            return;
+
+        UpdateIdlePeriod();
+        WakePacer();
+        if (!occluded)
+            Wake();
+    }
+
+    private void WakePacer()
+    {
+        frameWanted.Set();
+        calmWake.Set();
+    }
+
+    private void WaitForDisplayDemand()
+    {
+        while (!renderStopping)
+        {
+            if (PacingHidden)
+            {
+                UpdatePacing(FrameDemand.Hidden);
+                if (HiddenFrameWork)
+                    return;
+
+                frameWanted.WaitOne();
+                Interlocked.Increment(ref renderDemandWakes);
+                continue;
+            }
+
+            long now = Stopwatch.GetTimestamp();
+            if (now < Volatile.Read(ref drawUntil) || HiddenFrameWork || MotionLease.ActiveCount > 0)
+            {
+                UpdatePacing(DemandFor(now));
+                return;
+            }
+
+            // There is nothing to draw while the lowering delay runs. Park the display clock
+            // right away and keep the heartbeat available for the next visible change.
+            UpdatePacing(FrameDemand.Idle);
+            SetDisplayHint(0.0);
+            bool signalled = LoopTiming.WaitFor(frameWanted, HEARTBEAT_MS / 1000.0);
+            Interlocked.Increment(ref renderDemandWakes);
+            if (!signalled && !PacingHidden)
+            {
+                pacing = new FramePacing(FrameDemand.Idle, 0.0);
+                return;
+            }
+        }
+    }
+
+    private FrameDemand DemandFor(long now)
+    {
+        if (UncappedFramesFor(now, Volatile.Read(ref uncappedUntil))
+            || now - Volatile.Read(ref lastInput) < IDLE_AFTER * Stopwatch.Frequency)
+            return FrameDemand.Interactive;
+
+        if (now < Volatile.Read(ref smoothUntil) || MotionLease.ActiveCount > 0 || HiddenFrameWork)
+            return FrameDemand.Animating;
+
+        return windowFocused ? FrameDemand.Streaming : FrameDemand.UnfocusedStreaming;
+    }
+
+    private void UpdatePacing(FrameDemand demand)
+    {
+        double configuredHz = framePeriod > 0.0 ? 1.0 / framePeriod : 0.0;
+        double limit = ApplicationFrameRateLimit?.Invoke() ?? 0.0;
+        if (limit > 0.0)
+            configuredHz = configuredHz > 0.0 ? Math.Min(configuredHz, limit) : limit;
+        pacing = pacer.Update(Stopwatch.GetTimestamp(), demand, ReportedRefreshHz, configuredHz,
+            PlatformPower.IsLowPowerMode, PlatformPower.IsOnBattery, PlatformPower.Thermal);
+        SetDisplayHint(pacing.TargetHz);
+    }
+
+    private void SetDisplayHint(double hz)
+    {
+        if (preferredHz == hz)
+            return;
+
+        preferredHz = hz;
+        lastDisplayTarget = 0;
+        if (hz <= 0.0)
+            pacedAt = 0.0;
+
+        host.Window?.SetPreferredFrameRate(hz);
+    }
+
+    private void WaitForDisplayFrame()
+    {
+        if (pacing.TargetHz <= 0.0)
+            return;
+
+        double period = 1.0 / pacing.TargetHz;
+        double frequency = Stopwatch.Frequency;
+        double now = Stopwatch.GetTimestamp() / frequency;
+        double due = pacedAt == 0.0 ? now : pacedAt + period;
+
+        // Vsync providers can run faster than the preferred rate (for example, on fixed-rate displays).
+        // Accept only a refresh on or after our chosen divisor, with a small tolerance for clock conversion.
+        if (host.Window is { HasVsyncSignal: true } window)
+        {
+            double until = now + 2.0 * period;
+            long eligible = lastDisplayTarget == 0 ? 0 : lastDisplayTarget + (long)((period - 0.0005) * frequency);
+            while (!renderStopping && !PacingHidden)
+            {
+                double remaining = until - Stopwatch.GetTimestamp() / frequency;
+                if (remaining <= 0.0 || !window.WaitForVsync((int)Math.Ceiling(remaining * 1000.0), out long target))
+                    break;
+
+                if (target == 0 || target >= eligible)
+                {
+                    traceTargetTicks = lastDisplayTarget = target;
+                    pacedAt = Stopwatch.GetTimestamp() / frequency;
+                    return;
+                }
+            }
+        }
+
+        // Keep an absolute schedule on the timer path. If we fall a full frame behind, start again
+        // from now so one late frame cannot trigger a burst of catch-up frames.
+        while (!renderStopping && !PacingHidden)
+        {
+            now = Stopwatch.GetTimestamp() / frequency;
+            if (now >= due)
+                break;
+
+            if (LoopTiming.WaitFor(calmWake, due - now))
+            {
+                UpdatePacing(DemandFor(Stopwatch.GetTimestamp()));
+                period = 1.0 / pacing.TargetHz;
+                due = pacedAt == 0.0 ? now : pacedAt + period;
+            }
+        }
+        pacedAt = Math.Max(due, now - period * 0.5);
+    }
 
     private FrameTrace? frameTrace;
     private long renderDemandWakes;
@@ -23,7 +195,7 @@ public partial class WindowManager
 
         var trace = new FrameTrace(
             Path.GetFullPath(path), duration, Stopwatch.GetTimestamp(),
-            Interlocked.Read(ref renderDemandWakes), DisplayTiming.RefreshHz, TracePresentMode);
+            Interlocked.Read(ref renderDemandWakes), ReportedRefreshHz, TracePresentMode);
         if (Interlocked.CompareExchange(ref frameTrace, trace, null) is not null)
             return false;
 
@@ -34,6 +206,9 @@ public partial class WindowManager
     // Swapchain creation and presentation run on the render thread. The recorder also reads the last mode
     // from the command thread, so a trace of a fully covered window can report it without waiting for a frame.
     [ThreadStatic] private static long presentCallTicks;
+    [ThreadStatic] private static long presentReturned;
+    [ThreadStatic] private static long acquireCallTicks;
+    [ThreadStatic] private static PresentFeedback presentFeedback;
     [ThreadStatic] private static bool tracingPresent;
     private static string? tracePresentMode;
 
@@ -47,13 +222,28 @@ public partial class WindowManager
         Log.Info($"[Window Manager] Vulkan present mode {mode}.");
     }
 
+    internal static bool IsRecordingPresentation => tracingPresent;
+
     internal static long BeginTracePresent() => tracingPresent ? Stopwatch.GetTimestamp() : 0;
 
     internal static void EndTracePresent(long started)
     {
-        if (started != 0)
-            presentCallTicks = Stopwatch.GetTimestamp() - started;
+        if (started == 0)
+            return;
+        presentReturned = Stopwatch.GetTimestamp();
+        presentCallTicks = presentReturned - started;
     }
+
+    internal static void EndTraceAcquire(long started)
+    {
+        if (started != 0)
+            acquireCallTicks = Stopwatch.GetTimestamp() - started;
+    }
+
+    internal static void RecordPresentFeedback(uint submittedId, uint completedId, ulong actualTime, ulong earliestTime, ulong margin) =>
+        presentFeedback = new PresentFeedback(submittedId, completedId, actualTime, earliestTime, margin);
+
+    private readonly record struct PresentFeedback(uint SubmittedId, uint CompletedId, ulong ActualTime, ulong EarliestTime, ulong Margin);
 
     private async Task FinishFrameTrace(FrameTrace trace)
     {
@@ -72,7 +262,8 @@ public partial class WindowManager
 
     private readonly record struct FrameSample(
         string Level, double TargetHz, double DisplayHz, long DemandTicks, long CalmTicks, long ClockTicks,
-        long Started, long Ended, long PresentTicks, long TargetTicks, string PresentMode);
+        long Started, long Ended, long AcquireTicks, long PresentTicks, long PresentReturned, long TargetTicks,
+        string PresentMode, PresentFeedback Feedback);
 
     private sealed class FrameTrace(string path, TimeSpan duration, long started, long firstWake, double displayHz, string presentMode)
     {
@@ -103,7 +294,7 @@ public partial class WindowManager
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
             using var file = new StreamWriter(Path);
             file.WriteLine($"Frame pacing trace ({Duration.TotalSeconds:F0} s, stopwatch frequency {Stopwatch.Frequency} Hz)");
-            file.WriteLine("time_ms\tlevel\ttarget_hz\tdisplay_hz\tdemand_wait_ms\tcalm_wait_ms\tclock_wait_ms\tcpu_ms\tpresent_ms\tpresent_return_ms\tdisplay_target_ticks");
+            file.WriteLine("time_ms\tlevel\ttarget_hz\tdisplay_hz\tdemand_wait_ms\tcalm_wait_ms\tclock_wait_ms\tcpu_ms\tacquire_ms\tpresent_ms\tpresent_return_ms\tdisplay_target_ticks\tsubmitted_present_id\tcompleted_present_id\tactual_present_ns\tearliest_present_ns\tpresent_margin_ns");
             List<double> intervals = [];
             Dictionary<(string Level, double Hz), (int Frames, List<double> Intervals)> levels = [];
             for (int i = 0; i < samples.Length; i++)
@@ -124,7 +315,7 @@ public partial class WindowManager
                 }
 
                 file.WriteLine(FormattableString.Invariant(
-                    $"{Ms(frame.Started - started):F3}\t{frame.Level}\t{frame.TargetHz:F2}\t{frame.DisplayHz:F2}\t{Ms(frame.DemandTicks):F3}\t{Ms(frame.CalmTicks):F3}\t{Ms(frame.ClockTicks):F3}\t{Ms(frame.Ended - frame.Started - frame.PresentTicks):F3}\t{Ms(frame.PresentTicks):F3}\t{Ms(frame.Ended - started):F3}\t{frame.TargetTicks}"));
+                    $"{Ms(frame.Started - started):F3}\t{frame.Level}\t{frame.TargetHz:F2}\t{frame.DisplayHz:F2}\t{Ms(frame.DemandTicks):F3}\t{Ms(frame.CalmTicks):F3}\t{Ms(frame.ClockTicks):F3}\t{Ms(frame.Ended - frame.Started - frame.PresentTicks - frame.AcquireTicks):F3}\t{Ms(frame.AcquireTicks):F3}\t{Ms(frame.PresentTicks):F3}\t{(frame.PresentReturned == 0 ? 0.0 : Ms(frame.PresentReturned - started)):F3}\t{frame.TargetTicks}\t{frame.Feedback.SubmittedId}\t{frame.Feedback.CompletedId}\t{frame.Feedback.ActualTime}\t{frame.Feedback.EarliestTime}\t{frame.Feedback.Margin}"));
             }
 
             int missed = 0, eligible = 0;

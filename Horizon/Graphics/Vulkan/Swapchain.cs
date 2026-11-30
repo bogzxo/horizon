@@ -74,6 +74,7 @@ internal sealed unsafe class Swapchain : IDisposable
     // They're kept when the swapchain goes or is made anew, which is only ever done with the device idle, and grow
     // when a swapchain has more pictures than any before it
     private Semaphore[] presentSemaphores = [];
+    private uint tracePresentId;
 
     /// <summary>The semaphore the picture acquired this frame is shown behind, see <see cref="presentSemaphores"/>.</summary>
     public Semaphore RenderFinished => Current >= 0 ? presentSemaphores[Current] : default;
@@ -236,7 +237,8 @@ internal sealed unsafe class Swapchain : IDisposable
         }
 
         // Mailbox where it's there, and fifo where it isn't, which every driver has (a phone mostly has nothing else)
-        if (!modes.Contains(mode)) mode = PresentModeKHR.FifoKhr;
+        if (!modes.Contains(mode) || vsync && OperatingSystem.IsMacOS() && !Horizon.Core.WindowManager.LegacyFramePacing)
+            mode = PresentModeKHR.FifoKhr;
 
         // The size of the surface where the surface has one, which is the only size most drivers take. MoltenVK takes
         // any and stretches it over the layer, which is how a fullscreen window on a Retina screen is drawn at the
@@ -329,7 +331,9 @@ internal sealed unsafe class Swapchain : IDisposable
             return SwapchainStatus.Empty;
 
         uint index = 0;
+        long acquireStarted = Horizon.Core.WindowManager.BeginTracePresent();
         Result result = context.KhrSwapchain.AcquireNextImage(context.Device, Handle, ulong.MaxValue, signal, default, &index);
+        Horizon.Core.WindowManager.EndTraceAcquire(acquireStarted);
         SwapchainStatus status = Classify(result, SizedByHand) ?? Fail(result, "acquiring a swapchain image");
 
         if (status is SwapchainStatus.Ready or SwapchainStatus.Suboptimal)
@@ -358,14 +362,54 @@ internal sealed unsafe class Swapchain : IDisposable
             PImageIndices = &index
         };
 
+        bool recordingTiming = Horizon.Core.WindowManager.IsRecordingPresentation && context.ReadPresentTimings != null;
+        PresentTimeGOOGLE timing = default;
+        PresentTimesInfoGOOGLE timings = default;
+        if (recordingTiming)
+        {
+            if (++tracePresentId == 0)
+                tracePresentId++;
+            timing.PresentID = tracePresentId;
+            timings = new PresentTimesInfoGOOGLE
+            {
+                SType = StructureType.PresentTimesInfoGoogle,
+                SwapchainCount = 1,
+                PTimes = &timing
+            };
+            presentInfo.PNext = &timings;
+        }
+
         long presentStarted = Horizon.Core.WindowManager.BeginTracePresent();
         Result result;
         lock (context.QueueLock)
             result = context.KhrSwapchain.QueuePresent(context.GraphicsQueue, in presentInfo);
         Horizon.Core.WindowManager.EndTracePresent(presentStarted);
+        if (recordingTiming && result is Result.Success or Result.SuboptimalKhr)
+            RecordPresentFeedback();
 
         Current = -1;
         return Classify(result, SizedByHand) ?? Fail(result, "presenting");
+    }
+
+    private void RecordPresentFeedback()
+    {
+        const int capacity = 16;
+        uint count = capacity;
+        PastPresentationTimingGOOGLE* timings = stackalloc PastPresentationTimingGOOGLE[capacity];
+        Result result = context.ReadPresentTimings(context.Device, Handle, &count, timings);
+        PastPresentationTimingGOOGLE newest = default;
+        if (result is Result.Success or Result.Incomplete)
+        {
+            for (int i = 0; i < Math.Min(count, capacity); i++)
+            {
+                PastPresentationTimingGOOGLE candidate = timings[i];
+                if (candidate.ActualPresentTime > newest.ActualPresentTime)
+                    newest = candidate;
+            }
+        }
+
+        Horizon.Core.WindowManager.RecordPresentFeedback(tracePresentId, newest.PresentID, newest.ActualPresentTime,
+            newest.EarliestPresentTime, newest.PresentMargin);
     }
 
     // Throws with what came back, for anything that isn't about the swapchain or the surface (a lost device)

@@ -670,6 +670,8 @@ public sealed partial class WindowManager : GameComponent, IDisposable
         StartupTrace.Mark("window being made");
         host.Initialize();
         TakeState(host.State);
+        ReadDisplayTiming();
+        PlatformPower.Changed += WakePacer;
         StartupTrace.Mark("window made");
 
         renderThread = new Thread(DrawFrames)
@@ -737,10 +739,21 @@ public sealed partial class WindowManager : GameComponent, IDisposable
                 long waiting = trace is null ? 0 : Stopwatch.GetTimestamp();
                 WaitForDemand();
                 long demanded = trace is null ? 0 : Stopwatch.GetTimestamp();
-                PaceCalmFrames();
+                bool displayPaced = UsesDisplayPacing;
+                if (!displayPaced)
+                    PaceCalmFrames();
                 long paced = trace is null ? 0 : Stopwatch.GetTimestamp();
                 traceTargetTicks = 0;
-                WaitForFrame();
+                if (displayPaced)
+                    WaitForDisplayFrame();
+                else
+                    WaitForFrame();
+
+                if (renderStopping)
+                    break;
+                if (displayPaced && PacingHidden && !HiddenFrameWork)
+                    continue;
+
                 long clockReady = trace is null ? 0 : Stopwatch.GetTimestamp();
                 WaitWithoutSurface();
                 renderStatistics.SetState(LoopStatistics.LoopState.Working);
@@ -755,7 +768,8 @@ public sealed partial class WindowManager : GameComponent, IDisposable
                 previous = started;
 
                 tracingPresent = trace is not null;
-                presentCallTicks = 0;
+                acquireCallTicks = presentCallTicks = presentReturned = 0;
+                presentFeedback = default;
                 Graphics!.BeginFrame((uint)ViewportSize.X, (uint)ViewportSize.Y);
                 Scaling.BeginFrame(Graphics, (uint)ViewportSize.X, (uint)ViewportSize.Y, DisplayScale);
                 DrawFrame(dt);
@@ -777,8 +791,13 @@ public sealed partial class WindowManager : GameComponent, IDisposable
                         : windowFocused ? "Streaming" : "Unfocused streaming";
                     double target = level is "Hidden" or "Idle" || UncappedFramesNow ? 0.0
                         : Math.Max(limit, calm * 0.5) is > 0.0 and var period ? 1.0 / period : 0.0;
-                    trace.Add(new FrameSample(level, target, DisplayTiming.RefreshHz, demanded - waiting, paced - demanded,
-                        clockReady - paced, started, presented, presentCallTicks, traceTargetTicks, TracePresentMode));
+                    if (displayPaced)
+                    {
+                        level = pacing.Demand.ToString();
+                        target = pacing.TargetHz;
+                    }
+                    trace.Add(new FrameSample(level, target, ReportedRefreshHz, demanded - waiting, paced - demanded,
+                        clockReady - paced, started, presented, acquireCallTicks, presentCallTicks, presentReturned, traceTargetTicks, TracePresentMode, presentFeedback));
                 }
 
                 // With the wait for the screen in it, which is part of what a frame takes when frames are kept in step with it
@@ -1010,6 +1029,7 @@ public sealed partial class WindowManager : GameComponent, IDisposable
             EntityLifecycle.ClaimRenderThread();
         }
 
+        PlatformPower.Changed -= WakePacer;
         simulation?.Dispose();
 
         // A device made ahead for a window that never ran

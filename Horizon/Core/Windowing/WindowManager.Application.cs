@@ -65,6 +65,8 @@ public partial class WindowManager
         private set
         {
             dormant = value;
+            if (UsesDisplayPacing)
+                WakePacer();
             UpdateIdlePeriod();
             host.Window?.WakeWindowThread();
             Wake();
@@ -112,7 +114,8 @@ public partial class WindowManager
             return;
 
         ExtendDeadline(ref drawUntil, Stopwatch.GetTimestamp(), seconds);
-        frameWanted.Set();
+        if (!UsesDisplayPacing || !PacingHidden || HiddenFrameWork)
+            frameWanted.Set();
     }
 
     /// <summary>
@@ -180,7 +183,7 @@ public partial class WindowManager
     /// <summary>Schedules the next timed UI change without requesting unchanged frames. Simulation thread only.</summary>
     public void RequestTickIn(double seconds)
     {
-        if ((Behaviour & ApplicationBehaviour.SlowWhenIdle) != 0 && !windowMinimised && !dormant)
+        if ((Behaviour & ApplicationBehaviour.SlowWhenIdle) != 0 && !windowMinimised && !dormant && (!UsesDisplayPacing || !windowOccluded))
             simulation?.RequestTickIn(seconds);
     }
 
@@ -215,7 +218,10 @@ public partial class WindowManager
 
     /// <summary>Whether nothing is happening, no input lately, no active smooth motion, no UI changed for a couple of ticks, nothing waiting to be done.</summary>
     private bool IdleNow() =>
-        !InputLately && !SmoothNow && Tick - Volatile.Read(ref lastChangeTick) > IDLE_TICKS && !exclusiveRequested && !EntityLifecycle.HasWork;
+        !exclusiveRequested && !EntityLifecycle.HasWork
+        && (UsesDisplayPacing && PacingHidden
+            || !InputLately && !SmoothNow && (!UsesDisplayPacing || MotionLease.ActiveCount == 0)
+                && Tick - Volatile.Read(ref lastChangeTick) > IDLE_TICKS);
 
     // How far apart ticks are while the screen changes with nobody touching it: a film's 24 a second in front (the lowest a
     // Mac's ProMotion goes for motion, and the frames between two ticks blend what moves), 10 behind other windows. In Low
@@ -230,7 +236,7 @@ public partial class WindowManager
     /// really changes (NoteChange), down to 24 a second in front and 10 behind other windows (12 / 4 in Low Power Mode).
     /// Input, an animation asking for ticks (RequestSmooth) and work waiting have the full rate at once.
     /// </summary>
-    internal double CalmNow() => CalmPeriodFor(
+    internal double CalmNow() => UsesDisplayPacing && MotionLease.ActiveCount > 0 ? 0.0 : CalmPeriodFor(
         Stopwatch.GetTimestamp(),
         Volatile.Read(ref lastInput),
         Volatile.Read(ref smoothUntil),
@@ -311,6 +317,8 @@ public partial class WindowManager
         if (minimised && !windowMinimised)
             Volatile.Write(ref minimisedAt, Stopwatch.GetTimestamp());
         windowMinimised = minimised;
+        if (UsesDisplayPacing)
+            WakePacer();
         if (Behaviour == ApplicationBehaviour.None)
             return;
 
@@ -348,7 +356,8 @@ public partial class WindowManager
 
         // Minimised or hidden, nothing on screen, it looks in now and then. What wakes it (input, queued work, Wake)
         // still does at once
-        loop.IdlePeriod = dormant ? IDLE_PERIOD_DORMANT : windowMinimised ? IDLE_PERIOD_MINIMISED : IDLE_PERIOD;
+        bool hidden = windowMinimised || UsesDisplayPacing && windowOccluded;
+        loop.IdlePeriod = dormant ? IDLE_PERIOD_DORMANT : hidden ? IDLE_PERIOD_MINIMISED : IDLE_PERIOD;
     }
 
     /// <summary>
@@ -370,6 +379,12 @@ public partial class WindowManager
     {
         if ((Behaviour & ApplicationBehaviour.DrawOnChange) == 0)
             return;
+
+        if (UsesDisplayPacing)
+        {
+            WaitForDisplayDemand();
+            return;
+        }
 
         while (!renderStopping)
         {
@@ -412,10 +427,7 @@ public partial class WindowManager
             long until = calmFrameAt + (long)(calm * 0.5 * Stopwatch.Frequency);
             while (!renderStopping && now < until && CalmNow() > 0.0)
             {
-                int ms = (int)Math.Ceiling((until - now) * 1000.0 / Stopwatch.Frequency);
-                if (ms <= 0)
-                    break;
-                calmWake.WaitOne(ms);
+                calmWake.WaitOne((int)Math.Ceiling((until - now) * 1000.0 / Stopwatch.Frequency));
                 now = Stopwatch.GetTimestamp();
             }
         }
