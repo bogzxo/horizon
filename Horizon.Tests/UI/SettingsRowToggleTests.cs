@@ -83,6 +83,39 @@ public sealed class SettingsRowToggleTests
     }
 
     [Fact]
+    public void Settings_slider_retains_the_declared_detent()
+    {
+        var page = new SettingsPage
+        {
+            Settings = [new("level", "Level", UIFormKind.Number, "", "Editor",
+                Least: 0.0f, Most: 1.0f, Step: 0.25f, Slider: true)],
+            ValueOf = _ => new NumberValue(0.0f)
+        };
+        Layout(page);
+
+        var row = RowOf(page, "level");
+        Slider slider = FindSlider(row);
+        Assert.Equal(0.25f, slider.Step);
+        Assert.True(slider.OnScroll(1.0f));
+        Assert.Equal(0.25f, slider.Value);
+
+        static Slider FindSlider(UIComponent root)
+        {
+            var pending = new Queue<UIComponent>();
+            pending.Enqueue(root);
+            while (pending.TryDequeue(out UIComponent? component))
+            {
+                if (component is Slider found)
+                    return found;
+                foreach (UIComponent child in component.Children)
+                    pending.Enqueue(child);
+            }
+
+            throw new InvalidOperationException("The settings row has no slider.");
+        }
+    }
+
+    [Fact]
     public void Clicking_row_empty_title_help_and_note_toggles_flag_and_preserves_tooltips()
     {
         var (page, values, changes) = MakePage(initial: false, note: "Restart required", noteTip: "Restart to apply.");

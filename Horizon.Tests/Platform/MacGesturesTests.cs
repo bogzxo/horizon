@@ -42,6 +42,15 @@ public sealed class MacGesturesTests
     }
 
     [Fact]
+    public void A_scripted_pointer_snapshot_remains_valid_for_the_next_input_pass_only()
+    {
+        Assert.True(InputManager.ScriptedHapticGesture(10, 10));
+        Assert.True(InputManager.ScriptedHapticGesture(10, 11));
+        Assert.False(InputManager.ScriptedHapticGesture(10, 12));
+        Assert.False(InputManager.ScriptedHapticGesture(long.MinValue, 0));
+    }
+
+    [Fact]
     public void Recent_trackpad_gestures_have_a_bounded_haptic_window()
     {
         long at = Stopwatch.Frequency;
