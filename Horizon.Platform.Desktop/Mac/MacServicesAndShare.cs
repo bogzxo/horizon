@@ -10,7 +10,7 @@ namespace Horizon.Platform.Desktop;
 /// <list type="bullet">
 /// <item><c>NSSharingServicePicker</c> for sharing files or text anchored to window coordinates</item>
 /// <item><c>NSServices</c> provider registered on <c>NSApp</c> (<c>askHexAgent:userData:error:</c> and <c>openInHex:userData:error:</c>)</item>
-/// <item>Continuity Camera (<c>validRequestorForSendType:returnType:</c> + <c>readSelectionFromPasteboard:</c>) writing imported PNG/TIFF/PDF captures from iPhone/iPad into a temp file</item>
+/// <item>Services requests for the editor's plain text selection and Continuity Camera imports</item>
 /// <item>Coordination with <see cref="MacDragDrop"/>, <see cref="MacStatusItem"/>, <see cref="MacColorPanel"/>, and <see cref="MacPower"/> App Nap tokens</item>
 /// </list>
 /// </summary>
@@ -18,7 +18,7 @@ namespace Horizon.Platform.Desktop;
 internal sealed unsafe class MacServicesAndShare : IPlatformMacServices, IDisposable
 {
     private const nuint NSRectEdgeMinY = 1;
-    private const string PasteboardTypeString = "public.utf8-plain-text";
+    private const string PasteboardTypeString = MacSelectionService.PlainText;
     private const string PasteboardTypeFileUrl = "public.file-url";
     private const string PasteboardTypePng = "public.png";
     private const string PasteboardTypeTiff = "public.tiff";
@@ -26,15 +26,16 @@ internal sealed unsafe class MacServicesAndShare : IPlatformMacServices, IDispos
 
     private static MacServicesAndShare? active;
     private static nint servicesProviderClass;
+    private static readonly HashSet<nint> requestorClasses = [];
 
     private readonly Func<nint> getWindow;
     private readonly Func<Vector2> getPixelScale;
     private readonly MacStatusItem statusItem;
     private readonly MacColorPanel colorPanel;
+    private readonly MacSelectionService selectionService = new();
 
     private nint servicesProvider;
     private nint activeSharePicker;
-    private int continuityInstalled;
     private int disposed;
 
     /// <inheritdoc />
@@ -102,9 +103,7 @@ internal sealed unsafe class MacServicesAndShare : IPlatformMacServices, IDispos
 
     public T? InvokeOnMain<T>(Func<T> work) => MacServices.InvokeOnMain(work);
 
-    // TODO: Register Services send and return types once the focused control publishes P5's text context.
-
-    /// <summary>Ensures Continuity Camera methods are attached once the window's contentView exists. Main thread.</summary>
+    /// <summary>Installs the Services requestor once the window's content view exists. Main thread.</summary>
     internal void InstallServicesAndContinuityOnMainThread()
     {
         if (Volatile.Read(ref disposed) != 0)
@@ -113,7 +112,7 @@ internal sealed unsafe class MacServicesAndShare : IPlatformMacServices, IDispos
         try
         {
             RegisterServicesProvider();
-            InstallContinuityCamera(getWindow());
+            InstallServicesRequestor(getWindow());
         }
         catch (Exception)
         {
@@ -149,24 +148,39 @@ internal sealed unsafe class MacServicesAndShare : IPlatformMacServices, IDispos
             MacObjC.SendVoid(app, MacObjC.Sel("setServicesProvider:"), servicesProvider);
     }
 
-    private void InstallContinuityCamera(nint nsWindow)
+    private static void InstallServicesRequestor(nint nsWindow)
     {
-        if (nsWindow == 0 || Interlocked.CompareExchange(ref continuityInstalled, 1, 0) != 0)
+        if (nsWindow == 0)
             return;
 
         nint contentView = MacObjC.Send(nsWindow, MacObjC.Sel("contentView"));
         if (contentView == 0)
-        {
-            Volatile.Write(ref continuityInstalled, 0);
             return;
-        }
 
-        nint viewClass = MacObjC.ClassOf(contentView);
-        if (viewClass == 0)
+        // SDL can switch first responder between the content view and its field editor.
+        AttachRequestor(MacObjC.ClassOf(contentView));
+        AttachRequestor(MacObjC.Class("SDLTranslatorResponder"));
+
+        using var pool = MacObjC.Pool();
+        nint arrayClass = MacObjC.Class("NSMutableArray");
+        nint sendTypes = MacObjC.Send(arrayClass, MacObjC.Sel("array"));
+        nint returnTypes = MacObjC.Send(arrayClass, MacObjC.Sel("array"));
+        nint add = MacObjC.Sel("addObject:");
+        foreach (string type in (ReadOnlySpan<string>)[PasteboardTypeString, MacSelectionService.LegacyPlainText])
         {
-            Volatile.Write(ref continuityInstalled, 0);
-            return;
+            nint nativeType = MacObjC.NSString(type);
+            MacObjC.SendVoid(sendTypes, add, nativeType);
+            MacObjC.SendVoid(returnTypes, add, nativeType);
         }
+        foreach (string type in (ReadOnlySpan<string>)[PasteboardTypePng, PasteboardTypeTiff, PasteboardTypePdf])
+            MacObjC.SendVoid(returnTypes, add, MacObjC.NSString(type));
+        MacObjC.SendVoid(MacObjC.SharedApplication, MacObjC.Sel("registerServicesMenuSendTypes:returnTypes:"), sendTypes, returnTypes);
+    }
+
+    private static void AttachRequestor(nint viewClass)
+    {
+        if (viewClass == 0 || !requestorClasses.Add(viewClass))
+            return;
 
         nint protocol = MacObjC.Runtime.GetProtocol("NSServicesMenuRequestor");
         if (protocol != 0)
@@ -179,9 +193,14 @@ internal sealed unsafe class MacServicesAndShare : IPlatformMacServices, IDispos
             "@@:@@");
         MacObjC.Runtime.ReplaceMethod(
             viewClass,
+            MacObjC.Sel("writeSelectionToPasteboard:types:"),
+            (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, byte>)&WriteSelectionToPasteboard,
+            "B@:@@");
+        MacObjC.Runtime.ReplaceMethod(
+            viewClass,
             MacObjC.Sel("readSelectionFromPasteboard:"),
             (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, byte>)&ReadSelectionFromPasteboard,
-            "c@:@");
+            "B@:@");
     }
 
     private void ShowSharePickerOnMainThread(nint nsWindow, string? filePath, string? text, float windowX, float windowY)
@@ -356,16 +375,83 @@ internal sealed unsafe class MacServicesAndShare : IPlatformMacServices, IDispos
     {
         try
         {
-            if (returnType == 0)
-                return 0;
+            if (ForRequestor(self, out nint window) is not null)
+            {
+                string? send = MacObjC.ToManaged(sendType);
+                string? receive = MacObjC.ToManaged(returnType);
+                if ((string.IsNullOrEmpty(send) && ExtensionForContinuityType(receive) is not null) ||
+                    MacSelectionService.CanRequest(MacTextInputClient.FocusedContext(window), send, receive))
+                    return self;
+            }
 
-            string? uti = MacObjC.ToManaged(returnType);
-            return ExtensionForContinuityType(uti) is not null ? self : 0;
+            nint next = MacObjC.Send(self, MacObjC.Sel("nextResponder"));
+            return MacObjC.Send(next, selector, sendType, returnType);
         }
         catch (Exception)
         {
             return 0;
         }
+    }
+
+    private static MacServicesAndShare? ForRequestor(nint view, out nint window)
+    {
+        window = MacObjC.Send(view, MacObjC.Sel("window"));
+        return window != 0 && active is { } current &&
+            Volatile.Read(ref current.disposed) == 0 && window == current.getWindow() ? current : null;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static byte WriteSelectionToPasteboard(nint self, nint selector, nint pasteboard, nint types)
+    {
+        try
+        {
+            using var pool = MacObjC.Pool();
+            if (ForRequestor(self, out nint window) is not { } current || pasteboard == 0 ||
+                MacObjC.ToManaged(MacObjC.Send(pasteboard, MacObjC.Sel("name"))) is not { } name)
+                return 0;
+
+            return current.selectionService.Write(MacTextInputClient.FocusedContext(window), name,
+                text => WriteServiceText(pasteboard, types, text)) ? (byte)1 : (byte)0;
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
+    }
+
+    private static bool WriteServiceText(nint pasteboard, nint requestedTypes, string text)
+    {
+        nint declared = MacObjC.Send(MacObjC.Class("NSMutableArray"), MacObjC.Sel("array"));
+        nint contains = MacObjC.Sel("containsObject:");
+        nint add = MacObjC.Sel("addObject:");
+        foreach (string type in (ReadOnlySpan<string>)[PasteboardTypeString, MacSelectionService.LegacyPlainText])
+        {
+            nint nativeType = MacObjC.NSString(type);
+            if (MacObjC.SendBool(requestedTypes, contains, nativeType))
+                MacObjC.SendVoid(declared, add, nativeType);
+        }
+
+        nuint count = MacObjC.SendUInt(declared, MacObjC.Sel("count"));
+        if (count == 0)
+            return false;
+
+        MacObjC.Send(pasteboard, MacObjC.Sel("declareTypes:owner:"), declared, 0);
+        nint value = MacObjC.NSString(text);
+        nint at = MacObjC.Sel("objectAtIndex:");
+        nint set = MacObjC.Sel("setString:forType:");
+        bool wrote = false;
+        for (nuint i = 0; i < count; i++)
+            wrote |= (byte)MacObjC.Send(pasteboard, set, value, MacObjC.Send(declared, at, i)) != 0;
+        return wrote;
+    }
+
+    private static string? ReadServiceText(nint pasteboard)
+    {
+        nint get = MacObjC.Sel("stringForType:");
+        nint value = MacObjC.Send(pasteboard, get, MacObjC.NSString(PasteboardTypeString));
+        if (value == 0)
+            value = MacObjC.Send(pasteboard, get, MacObjC.NSString(MacSelectionService.LegacyPlainText));
+        return MacObjC.ToManaged(value);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -374,8 +460,12 @@ internal sealed unsafe class MacServicesAndShare : IPlatformMacServices, IDispos
         try
         {
             using var pool = MacObjC.Pool();
-            if (active is not { } current || Volatile.Read(ref current.disposed) != 0 || pasteboard == 0)
+            if (ForRequestor(self, out _) is not { } current || pasteboard == 0)
                 return 0;
+
+            if (MacObjC.ToManaged(MacObjC.Send(pasteboard, MacObjC.Sel("name"))) is { } name &&
+                current.selectionService.IsAwaiting(name))
+                return current.selectionService.Read(name, () => ReadServiceText(pasteboard)) ? (byte)1 : (byte)0;
 
             nint dataForType = MacObjC.Sel("dataForType:");
             foreach (string uti in (ReadOnlySpan<string>)[PasteboardTypePng, PasteboardTypePdf, PasteboardTypeTiff])

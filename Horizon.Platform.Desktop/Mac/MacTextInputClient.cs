@@ -120,6 +120,9 @@ internal static unsafe class MacTextInputClient
     private static TextInputContext? Context(nint responder) =>
         window != 0 && Send(responder, Sel("window")) == window ? published : null;
 
+    internal static TextInputContext? FocusedContext(nint cocoaWindow) =>
+        window != 0 && cocoaWindow == window ? published : null;
+
     private static TextInputState Current(TextInputContext context) => pending?.State ?? context.State;
 
     // SDL posts physical keys before it asks Cocoa's input manager to interpret them. Check at that point, so the
