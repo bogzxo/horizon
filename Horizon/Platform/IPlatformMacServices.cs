@@ -41,4 +41,16 @@ public interface IPlatformMacServices
 
     /// <summary>Begins an OS background-activity assertion (preventing App Nap) until the returned token is disposed.</summary>
     IDisposable? BeginBackgroundActivity(string reason);
+
+    /// <summary>Reveals all supplied paths as a selection in Finder.</summary>
+    bool RevealInFinder(IReadOnlyList<string> paths) => false;
+
+    /// <summary>Opens or closes the system Quick Look panel for a file.</summary>
+    bool ToggleQuickLook(string path) => false;
+
+    /// <summary>The general pasteboard's change count, if the platform can read it.</summary>
+    long? PasteboardChangeCount => null;
+
+    /// <summary>Runs native work on the main thread. Returns the default value if the host cannot start it.</summary>
+    T? InvokeOnMain<T>(Func<T> work) => default;
 }

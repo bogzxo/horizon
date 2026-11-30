@@ -252,6 +252,11 @@ internal sealed unsafe class MacMenuBar : IPlatformMenuBar
             if (!SafeVisibleItem(source))
                 continue;
 
+            // Sequoia and later supply the localized system tiling submenu in the Window menu.
+            if (OperatingSystem.IsMacOSVersionAtLeast(15) && node.Source.Role == PlatformMenuRole.WindowList &&
+                source.Submenu?.Title == "Move & Resize")
+                continue;
+
             ItemNode made = BuildItem(source);
             node.Items.Add(made);
             itemsByPointer[made.Item] = made;

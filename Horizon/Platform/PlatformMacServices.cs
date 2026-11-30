@@ -49,6 +49,14 @@ public static class PlatformMacServices
     /// <summary>Begins an App Nap prevention activity token until disposed.</summary>
     public static IDisposable? BeginBackgroundActivity(string reason) => current.BeginBackgroundActivity(reason);
 
+    public static bool RevealInFinder(IReadOnlyList<string> paths) => current.RevealInFinder(paths);
+
+    public static bool ToggleQuickLook(string path) => current.ToggleQuickLook(path);
+
+    public static long? PasteboardChangeCount => current.PasteboardChangeCount;
+
+    public static T? InvokeOnMain<T>(Func<T> work) => current.InvokeOnMain(work);
+
     /// <summary>Replaces the active provider and forwards its events.</summary>
     public static void Register(IPlatformMacServices provider)
     {

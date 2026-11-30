@@ -13,6 +13,17 @@ namespace Horizon.Tests.Platform;
 [Collection("UI focus restoration")]
 public class MacNativeBridgesTests
 {
+    [Theory]
+    [InlineData("public.tiff,public.png", "public.png")]
+    [InlineData("public.png,public.tiff", "public.png")]
+    [InlineData("public.file-url,public.tiff", "public.tiff")]
+    [InlineData("public.file-url,public.jpeg", null)]
+    [InlineData("", null)]
+    public void Mac_picture_paste_prefers_png_and_can_convert_tiff(string types, string? expected)
+    {
+        Assert.Equal(expected, MacClipboard.PictureType(types.Split(',', StringSplitOptions.RemoveEmptyEntries)));
+    }
+
     [Fact]
     public void PlatformAppearance_defaults_to_safe_noop_and_forwards_accessibility_and_events()
     {

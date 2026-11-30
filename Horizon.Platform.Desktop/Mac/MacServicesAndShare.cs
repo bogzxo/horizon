@@ -94,6 +94,16 @@ internal sealed unsafe class MacServicesAndShare : IPlatformMacServices, IDispos
     /// <inheritdoc />
     public IDisposable? BeginBackgroundActivity(string reason) => MacPower.BeginBackgroundActivityScope(reason);
 
+    public bool RevealInFinder(IReadOnlyList<string> paths) => InvokeOnMain(() => MacWorkspace.Reveal(paths));
+
+    public bool ToggleQuickLook(string path) => InvokeOnMain(() => MacQuickLook.Toggle(MacMain.MainWindow, path));
+
+    public long? PasteboardChangeCount => InvokeOnMain(MacClipboard.ChangeCount);
+
+    public T? InvokeOnMain<T>(Func<T> work) => MacServices.InvokeOnMain(work);
+
+    // TODO: Register Services send and return types once the focused control publishes P5's text context.
+
     /// <summary>Ensures Continuity Camera methods are attached once the window's contentView exists. Main thread.</summary>
     internal void InstallServicesAndContinuityOnMainThread()
     {
