@@ -45,7 +45,10 @@ internal sealed class SilkInputSource : IInputSource, IDisposable
         {
             keyboard.KeyDown += OnKeyDown;
             keyboard.KeyUp += OnKeyUp;
-            keyboard.KeyChar += OnCharacter;
+            if (keyboard is GlfwKeyboard { UsesWholeText: true } glfw)
+                glfw.TextEntered += OnTextEntered;
+            else
+                keyboard.KeyChar += OnCharacter;
         }
         foreach (var mouse in mice)
         {
@@ -91,6 +94,8 @@ internal sealed class SilkInputSource : IInputSource, IDisposable
 
         EventReceived?.Invoke(InputEvent.Typed(CharToString(character)));
     }
+    private void OnTextEntered(string text) => EventReceived?.Invoke(InputEvent.Typed(text));
+
     private void OnMove(IMouse device, Vector2 position) => EventReceived?.Invoke(InputEvent.Pointer(InputEventKind.PointerMove, toPixels(position)));
     private void OnMouseDown(IMouse device, Silk.NET.Input.MouseButton button) => EventReceived?.Invoke(InputEvent.Pointer(InputEventKind.PointerDown, toPixels(device.Position), button: (MouseButton)button));
     private void OnMouseUp(IMouse device, Silk.NET.Input.MouseButton button) => EventReceived?.Invoke(InputEvent.Pointer(InputEventKind.PointerUp, toPixels(device.Position), button: (MouseButton)button));
@@ -138,7 +143,10 @@ internal sealed class SilkInputSource : IInputSource, IDisposable
         {
             keyboard.KeyDown -= OnKeyDown;
             keyboard.KeyUp -= OnKeyUp;
-            keyboard.KeyChar -= OnCharacter;
+            if (keyboard is GlfwKeyboard { UsesWholeText: true } glfw)
+                glfw.TextEntered -= OnTextEntered;
+            else
+                keyboard.KeyChar -= OnCharacter;
         }
         foreach (var mouse in mice)
         {
