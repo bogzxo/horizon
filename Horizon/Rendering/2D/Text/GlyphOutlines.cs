@@ -261,6 +261,17 @@ public sealed unsafe class GlyphOutlines
         return true;
     }
 
+    // Combining marks use the image atlas rather than the text atlas. Avoid sharing its mutable index cache.
+    internal bool RasterizeMark(int codepoint, float pixelHeight, ref byte[] into, out GlyphBox box)
+    {
+        box = default;
+        int glyph = StbTrueType.stbtt_FindGlyphIndex(info, codepoint);
+        if (glyph == 0 || !FillGlyph(glyph, pixelHeight, 0, 0, 0, false, 1, ref into, out int left, out int top, out int width, out int height))
+            return false;
+        box = new GlyphBox(left, top, width, height);
+        return true;
+    }
+
     // FreeType's default LCD filter, how much of each of five subpixels around one goes into it, out of 256. Without it
     // every edge has a red or blue fringe a whole subpixel wide, with it the colour is spread so it reads as a sharper grey
     private static ReadOnlySpan<byte> LcdFilter => [8, 77, 86, 77, 8];
@@ -334,12 +345,20 @@ public sealed unsafe class GlyphOutlines
     private bool Fill(int character, float pixelHeight, float shift, float bold, float slant, bool hint, int across,
         ref byte[] into, out int left, out int top, out int width, out int height)
     {
-        left = top = width = height = 0;
         if (!indices.TryGetValue(character, out int glyph))
             indices[character] = glyph = StbTrueType.stbtt_FindGlyphIndex(info, character);
         if (glyph == 0 && character != '?')
+        {
+            left = top = width = height = 0;
             return false;
+        }
+        return FillGlyph(glyph, pixelHeight, shift, bold, slant, hint, across, ref into, out left, out top, out width, out height);
+    }
 
+    private bool FillGlyph(int glyph, float pixelHeight, float shift, float bold, float slant, bool hint, int across,
+        ref byte[] into, out int left, out int top, out int width, out int height)
+    {
+        left = top = width = height = 0;
         StbTrueType.stbtt_vertex* vertices;
         int count = StbTrueType.stbtt_GetGlyphShape(info, glyph, &vertices);
         if (count <= 0 || vertices == null)

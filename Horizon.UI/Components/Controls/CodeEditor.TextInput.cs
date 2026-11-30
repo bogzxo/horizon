@@ -139,8 +139,8 @@ public partial class CodeEditor
         TextInputLine? markedLine = null;
         if (mark.HasValue)
         {
-            markedLine = transform.Line(target.Start, caretX, top, height, compositionText, font, scale);
-            caretX += font.Measure(compositionText.AsSpan(0, compositionCursor), scale, markup: false).X;
+            markedLine = transform.Line(target.Start, caretX, top, height, compositionText, font, scale, code: true);
+            caretX += MeasurePiece(font, scale, compositionText.AsSpan(0, TextGraphemes.Snap(compositionText, compositionCursor)));
         }
         var caretRect = new UIRect(new Vector2(caretX, top - height), new Vector2(caretX + 2, top));
         PublishTextInput(state, transform.Rect(caretRect), [.. geometry], markedLine);

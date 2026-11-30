@@ -68,6 +68,42 @@ public class Pass4CodeEditorTests
         Assert.Single(list.Items.ToArray());
     }
 
+    [Theory]
+    [InlineData("e\u0301", 'é', false)]
+    [InlineData("a\u0308\u0301", 'a', true)]
+    [InlineData("\u0378\u0301", '?', true)]
+    public void Combining_clusters_display_in_one_cell_and_keep_the_original_text(string cluster, char glyph, bool needsOverlay)
+    {
+        char display = CodeTextClusters.DisplayBase(Skin.Font, cluster, out bool overlay);
+        Assert.Equal(needsOverlay, overlay);
+        Assert.True(Skin.Font.Resolve(display, out var definition));
+        Assert.Equal(glyph, definition.Id);
+
+        string original = $"a{cluster}b";
+        var editor = new CodeEditor(original) { Size = new Vector2(820, 520) };
+        Paint(new UIDrawList(), editor);
+
+        Vector2 start = editor.PlaceOf(new(0, 1)), end = editor.PlaceOf(new(0, 1 + cluster.Length));
+        float cell = start.X - editor.PlaceOf(default).X;
+        Assert.True(cell > 0);
+        Assert.Equal(cell, end.X - start.X, 3);
+        Assert.Equal(new UITextPosition(0, 1), editor.PositionAt(Vector2.Lerp(start, end, 0.25f)));
+        Assert.Equal(new UITextPosition(0, 1 + cluster.Length), editor.PositionAt(Vector2.Lerp(start, end, 0.75f)));
+        Assert.Equal(original, editor.Document.Text);
+    }
+
+    [Theory]
+    [InlineData(0x0301)]
+    [InlineData(0x0308)]
+    public void The_code_font_rasterizes_combining_marks_outside_the_field_atlas(int codepoint)
+    {
+        byte[] mask = [];
+        Assert.NotNull(Skin.Font.Outlines);
+        Assert.True(Skin.Font.Outlines.RasterizeMark(codepoint, 64, ref mask, out var box));
+        Assert.False(box.IsEmpty);
+        Assert.Contains(mask, value => value > 0);
+    }
+
     [Fact]
     public void UpdateFolds_shifts_and_clamps_foldable_and_folded_intervals_across_line_inserts_and_deletes()
     {
