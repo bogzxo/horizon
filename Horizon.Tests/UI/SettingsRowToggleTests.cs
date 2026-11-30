@@ -1,9 +1,9 @@
 using System.Numerics;
 using System.Reflection;
 
+using Horizon.Engine;
 using Horizon.HIDL.Runtime;
 using Horizon.Platform;
-using Horizon.Rendering;
 using Horizon.UI;
 using Horizon.UI.Components;
 using Horizon.UI.Drawing;
