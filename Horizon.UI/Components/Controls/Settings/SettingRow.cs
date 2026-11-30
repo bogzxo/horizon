@@ -194,7 +194,7 @@ internal sealed partial class SettingRow : StackPanel
 
         // Under the sentence, what sets it and its buttons on one line, a slider with the number it's at beside it. A list
         // of choices makes lines of its own
-        if (!sideways && (setting.Kind is not (UIFormKind.Flags or UIFormKind.Pairs or UIFormKind.List) || setting.Buttons is { Length: > 0 }))
+        if (!sideways && (setting.Kind is not (UIFormKind.Flags or UIFormKind.Pairs or UIFormKind.List or UIFormKind.Cards) || setting.Buttons is { Length: > 0 }))
         {
             line = Add(new StackPanel { Direction = UIDirection.Horizontal, Spacing = 8.0f, Anchor = Origin.Left, Pivot = Origin.Left });
             faded.Add(line);
@@ -209,7 +209,12 @@ internal sealed partial class SettingRow : StackPanel
         // page whether a row has two or three. Sized to the room it left they wandered by a few pixels row to row
         if (widths.Length > 1)
             buttonsTake = MathF.Max(buttonsTake, ButtonColumn);
-        float room = sideways ? ControlColumn : setting.Kind is UIFormKind.Pairs or UIFormKind.List ? MathF.Max(240.0f, helpWidth) : Math.Clamp(inner - buttonsTake, 160.0f, 420.0f);
+        float room = sideways ? ControlColumn : setting.Kind switch
+        {
+            UIFormKind.Cards => inner,
+            UIFormKind.Pairs or UIFormKind.List => MathF.Max(240.0f, helpWidth),
+            _ => Math.Clamp(inner - buttonsTake, 160.0f, 420.0f)
+        };
         show = setting.ButtonsOnly ? _ => { } : MakeControl(setting, room);
 
         for (int i = 0; i < widths.Length; i++)
@@ -269,6 +274,30 @@ internal sealed partial class SettingRow : StackPanel
     }
 
     // Where what sets it goes, the column down the right or a line under the sentence, the row itself for a list of choices
+    private Label? status;
+    private string? statusText;
+    internal string? StatusText => statusText;
+
+    private void ShowStatus(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+            message = null;
+        if (message == statusText)
+            return;
+        statusText = message;
+        status ??= Add(new Label
+        {
+            TextScale = page.RowBodyScale,
+            Wrap = true,
+            Align = Origin.TopLeft,
+            Anchor = Origin.Left,
+            Pivot = Origin.Left,
+            Size = new Vector2(textWidth, 0.0f)
+        });
+        status.Text = message is null ? string.Empty : $"[icon:info] {UIRichText.Literal(message)}";
+        status.Visible = message is not null;
+    }
+
     private StackPanel? line;
 
     private T Put<T>(T control) where T : UIComponent => line is not null ? line.Add(control) : Add(control);
@@ -285,6 +314,7 @@ internal sealed partial class SettingRow : StackPanel
         if (isModified && (!wasModified || reset.Tooltip.Length == 0))
             reset.Tooltip = page.ResetText(Setting.Key);
         show(value);
+        ShowStatus(page.StatusOf?.Invoke(Setting.Key));
         ShowNote(disabledReason ?? page.NoteOf?.Invoke(Setting.Key), disabledReason ?? page.NoteTipOf?.Invoke(Setting.Key));
     }
 

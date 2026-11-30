@@ -291,6 +291,9 @@ colours if `skin.TryGetRegion` fails.
 - **Terminal memory & paint efficiency**: `TerminalCell` (`horizon/Horizon.Terminal/TerminalCell.cs`) is packed to
   32 bytes with scrollback blank-tail compaction, paired with `TerminalView.PaintVersion` reuse.
 - **Settings virtualization**: `SettingsPage.RowsStack` (`Components/Controls/Settings/SettingsPage.Rows.cs`) keeps only viewport-visible rows (+ buffer and focused/flashing/popup rows) attached as live children when a page exceeds 24 items, avoiding ~1,500-component measure/arrange/update overhead per tick. `SettingsPage.RowItems` exposes the full list (attached and detached) for tests/automation (e.g. `DawnScene.SelfTest.cs:Descendants`).
+- **Settings appearance controls**: `SettingsPage.StatusOf` provides a status line below a row. `UISetting.Advanced`
+  groups less-used rows under a per-section disclosure that search and reveal can open. `UIFormKind.Cards` uses
+  `CardPreviewOf` for previews and `ChoiceDisabledReasonOf` for unavailable choices.
 - **Native dialogs**: `UIFileDialogs` (`Components/Popups/UIFileDialogs.cs`) delegates to `IPlatformDialogs` (`MacDialogs` on macOS when `PlatformFeatures.NativeDialogs` is available) and falls back to the in-app `UIFileBrowser`.
 - Zero-alloc conventions: use `ChildSpan`, cache composed strings (`Button.Written` reference-equality cache),
   reuse scratch `List`s (`TooltipLines`), `FrozenDictionary` strings, `GetAlternateLookup<ReadOnlySpan<char>>`.

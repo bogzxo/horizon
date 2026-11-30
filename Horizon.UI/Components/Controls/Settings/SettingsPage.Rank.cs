@@ -29,6 +29,7 @@ public partial class SettingsPage
 
         public Label Header { get; } = header;
 
+        public Button? Advanced { get; set; }
         public List<SettingRow> Rows { get; } = [];
 
         public List<UIComponent> Panels { get; } = [];
@@ -213,10 +214,22 @@ public partial class SettingsPage
         foreach (BuiltSection section in sections)
         {
             ordered.Add(section.Header);
-            foreach (SettingRow row in rowsOf(section))
+            if (!searching && section.Advanced is { } disclosure)
             {
-                if (!placed.Contains(row))
-                    ordered.Add(row);
+                ordered.AddRange(section.Rows.Where(row => !row.Setting.Advanced));
+                ordered.Add(disclosure);
+                ordered.AddRange(section.Rows.Where(row => row.Setting.Advanced));
+            }
+            else
+            {
+                foreach (SettingRow row in rowsOf(section))
+                {
+                    if (!placed.Contains(row))
+                        ordered.Add(row);
+                }
+
+                if (section.Advanced is { } hiddenDisclosure)
+                    ordered.Add(hiddenDisclosure);
             }
             foreach (UIComponent panel in section.Panels)
                 ordered.Add(panel);

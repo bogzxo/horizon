@@ -14,6 +14,7 @@ internal sealed partial class SettingRow
     {
         UIFormKind.Flag => Toggle(setting),
         UIFormKind.Choice => Choice(setting, width),
+        UIFormKind.Cards => Cards(setting, width),
         UIFormKind.Number or UIFormKind.Whole when setting.Slider && setting.Most > setting.Least => SliderFor(setting, width),
         UIFormKind.Number or UIFormKind.Whole => Number(setting, width),
         UIFormKind.Flags => Flags(setting, width),

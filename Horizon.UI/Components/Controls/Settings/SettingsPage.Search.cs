@@ -113,7 +113,8 @@ public partial class SettingsPage
             if (row.Visible)
             {
                 seen.Add(setting.Group);
-                shown++;
+                if (searching || !setting.Advanced || advancedOpen.Contains(setting.Group))
+                    shown++;
 
                 // What was typed lit in its name and its sentence the way VS Code does, so the eye lands on why it's here,
                 // and the keyword or choice it was found by after its key when that's nowhere it shows
@@ -121,8 +122,18 @@ public partial class SettingsPage
                 row.ShowFoundBy((FoundBy(setting, words) ?? PairFoundBy(row, words)) is { } by ? Highlighted(by, words) : null);
 
                 // A folded section keeps its heading and hides its rows, till a search looks in it
-                row.Visible = searching || !folded.Contains(setting.Group);
+                row.Visible = searching || !folded.Contains(setting.Group) &&
+                    (!setting.Advanced || advancedOpen.Contains(setting.Group));
             }
+        }
+
+        foreach (BuiltSection section in built)
+        {
+            if (section.Advanced is not { } disclosure)
+                continue;
+            disclosure.Icon = advancedOpen.Contains(section.Group) ? "chevron-down" : "chevron-right";
+            disclosure.Visible = !searching && !folded.Contains(section.Group) &&
+                section.Rows.Any(row => row.Setting.Advanced && !hiddenNow.Contains(row.Setting.Key));
         }
 
         // A panel by the name of its section or by what's written in it, it has no rows to search. Only its section's name

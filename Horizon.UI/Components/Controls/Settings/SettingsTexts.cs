@@ -42,6 +42,9 @@ public sealed class SettingsTexts
     /// <summary>What a section with no name of its own is called.</summary>
     public string General { get; init; } = "General";
 
+    /// <summary>The section disclosure for less commonly used settings.</summary>
+    public string Advanced { get; init; } = "Advanced";
+
     /// <summary>A section's right click, every change in it reset, {count} and {section}.</summary>
     public string ResetSectionOne { get; init; } = "Reset {count} setting in {section}";
 

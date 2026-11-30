@@ -14,7 +14,8 @@ public enum UIFormKind
     Vec,     // a number box a component, two of them unless it says how many
     Pairs,   // a list of key = value lines, an object of texts by text (*.orig as csharp)
     List,    // a list of texts, a line each, globs to leave out say (**/node_modules, **/bin)
-    Secret   // a text box that shows a star a letter and won't copy out, for a key or a password
+    Secret,  // a text box that shows a star a letter and won't copy out, for a key or a password
+    Cards    // a single choice shown as cards on a settings page
 }
 
 /// <summary>
