@@ -56,7 +56,7 @@ engine.Run<NotesScene>();
 
 The UI says when it changed by itself, so a caret's blink, a spinner that is turning or a list that scrolled keeps the frames coming for exactly as long as it moves, and nothing more.
 
-On macOS, set `DesktopWindow.MacSystemMomentum` before creating the desktop host to choose whether AppKit sends trackpad momentum. Horizon waits 30 ms after lift for native momentum before it starts a fallback glide. Touching the trackpad again interrupts the glide. Set `HORIZON_SCROLL_TRACE` or `HORIZON_GESTURE_TRACE` to a file path before launch to record scrolling or gestures. A three-finger Look Up tap produces the same `Mouse.ForceClicked` edge as a deep click.
+On macOS, set `DesktopWindow.MacSystemMomentum` before creating the desktop host to choose whether AppKit sends trackpad momentum. Horizon waits 30 ms after the UI sees the lift for native momentum before it starts a fallback glide. Touching the trackpad again interrupts the glide. Elastic edge feedback uses precise trackpad gestures and stays within a small distance. Set `HORIZON_SCROLL_TRACE` or `HORIZON_GESTURE_TRACE` to a file path before launch to record scrolling or gestures. A three-finger Look Up tap produces the same `Mouse.ForceClicked` edge as a deep click.
 
 For a Windows wheel set to page mode, `InputEvent.ScrollByPage` carries a page count to the receiving view, whose viewport determines the distance. Pen events carry `PenTilt`, `PenEraser` and normalized pressure. Read the most recent pen sample from the corresponding properties on `Mouse`.
 

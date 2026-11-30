@@ -106,8 +106,7 @@ internal struct UIOverscroll
     /// <paramref name="extent"/> is how long the view is, the band gives less on a short one.
     /// </summary>
     /// <returns>
-    /// False for a turn that says no phase (a trackpad that isn't a Mac's) at an end it's going on past, which is for whatever
-    /// this is inside of, as a finger's drag is.
+    /// False when a discrete or unphased scroll cannot move any farther, so an enclosing scroll control can take it.
     /// </returns>
     public bool Scroll(ref float position, float move, float most, float extent, float speed)
     {
