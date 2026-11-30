@@ -137,9 +137,15 @@ public partial class ScrollPanel : Panel
         UIRect content = Bounds.Shrink(Padding);
         bool hasBar = HasBar(content);
         bool keepLit = hasBar && (draggingBar || IsPointerOverBar(content));
-        bool activeScroll = hasBar && (ease.Goal is not null || ease.Over.Active);
-        if (barState.Step(dt, keepLit, activeScroll, motionAllowed))
-            Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+        bool scrolling = ease.Goal is not null || ease.Over.Active;
+        bool barMoving = barState.Step(dt, keepLit, hasBar && scrolling, motionAllowed);
+        if (Horizon.Engine.GameEngine.Instance?.WindowManager is { } window)
+        {
+            if (scrolling || (Horizon.Core.WindowManager.LegacyFramePacing && barMoving))
+                window.RequestSmooth();
+            else if (barState.IsFading)
+                window.RequestTickIn(1.0 / 30.0);
+        }
     }
 
     protected override bool HitTestVisible => true;
