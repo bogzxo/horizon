@@ -30,6 +30,9 @@ public partial class WindowManager
     private double pacedAt;
     private long lastDisplayTarget;
     private volatile bool windowOccluded;
+    private long lastPaintChange;
+    private int isolatedPaintPending, isolatedPaintReady;
+    private bool useLatestSnapshot;
 
     private bool UsesDisplayPacing => !LegacyFramePacing && Mode == RunMode.Application && Display.VSync
         && (Behaviour & ApplicationBehaviour.DrawOnChange) != 0;
@@ -64,6 +67,29 @@ public partial class WindowManager
         calmWake.Set();
     }
 
+    private bool DeferIsolatedPaint()
+    {
+        long now = Stopwatch.GetTimestamp();
+        long previous = Interlocked.Exchange(ref lastPaintChange, now);
+
+        // A caret blink or other isolated update needs one fresh snapshot. A run of paint changes
+        // still gets a frame window so the compositor can interpolate between snapshots.
+        if (now - previous < Stopwatch.Frequency / 4 || InputLately || SmoothNow || MotionLease.ActiveCount > 0)
+            return false;
+
+        Interlocked.Exchange(ref isolatedPaintPending, 1);
+        return true;
+    }
+
+    private void WakeForIsolatedPaint()
+    {
+        if (Interlocked.Exchange(ref isolatedPaintPending, 0) == 0 || PacingHidden)
+            return;
+
+        Volatile.Write(ref isolatedPaintReady, 1);
+        frameWanted.Set();
+    }
+
     private void WaitForDisplayDemand()
     {
         while (!renderStopping)
@@ -82,7 +108,17 @@ public partial class WindowManager
             long now = Stopwatch.GetTimestamp();
             if (now < Volatile.Read(ref drawUntil) || HiddenFrameWork || MotionLease.ActiveCount > 0)
             {
+                Interlocked.Exchange(ref isolatedPaintReady, 0);
                 UpdatePacing(DemandFor(now));
+                return;
+            }
+
+            if (Interlocked.Exchange(ref isolatedPaintReady, 0) != 0)
+            {
+                UpdatePacing(FrameDemand.Idle);
+                SetDisplayHint(0.0);
+                pacing = new FramePacing(FrameDemand.Idle, 0.0);
+                useLatestSnapshot = true;
                 return;
             }
 
@@ -94,7 +130,7 @@ public partial class WindowManager
             Interlocked.Increment(ref renderDemandWakes);
             if (!signalled && !PacingHidden)
             {
-                pacing = new FramePacing(FrameDemand.Idle, 0.0);
+                UpdatePacing(FrameDemand.Idle);
                 return;
             }
         }

@@ -453,7 +453,7 @@ public sealed partial class WindowManager : GameComponent, IDisposable
             DoExclusiveWork(dt, always: simulation is null);
         }
 
-        DrawFrom(snapshots.Acquire(PresentationNow), dt);
+        DrawFrom(snapshots.Acquire(useLatestSnapshot ? PresentationMode.Latest : PresentationNow), dt);
     }
 
     /// <summary>
@@ -737,6 +737,7 @@ public sealed partial class WindowManager : GameComponent, IDisposable
                 renderStatistics.SetState(LoopStatistics.LoopState.Sleeping);
                 FrameTrace? trace = Volatile.Read(ref frameTrace);
                 long waiting = trace is null ? 0 : Stopwatch.GetTimestamp();
+                useLatestSnapshot = false;
                 WaitForDemand();
                 long demanded = trace is null ? 0 : Stopwatch.GetTimestamp();
                 bool displayPaced = UsesDisplayPacing;
@@ -897,6 +898,8 @@ public sealed partial class WindowManager : GameComponent, IDisposable
             {
                 window.snapshots.EndCapture(stamp, time);
             }
+            if (Volatile.Read(ref window.isolatedPaintPending) != 0)
+                window.WakeForIsolatedPaint();
 
             // Whatever has to be done on the thread of the window without anybody touching the game, done before the next tick
             if (window.exclusiveRequested || EntityLifecycle.HasWork)

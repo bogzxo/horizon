@@ -124,7 +124,10 @@ public partial class WindowManager
     /// </summary>
     public void NoteChange()
     {
-        Volatile.Write(ref lastChangeTick, Tick);
+        long tick = Tick;
+        long previous = Interlocked.Exchange(ref lastChangeTick, tick);
+        if (UsesDisplayPacing && simulation is not null && (tick == previous || DeferIsolatedPaint()))
+            return;
 
         // While calm, keep drawing for a full calm period (2x PaceCalmFrames' half-period) so a change never expires
         // before PaceCalmFrames lets the frame through and UIInBetween finishes blending cleanly without stutter.
