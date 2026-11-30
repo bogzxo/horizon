@@ -79,6 +79,7 @@ public sealed partial class DesktopWindow
     /// <summary>Helper method to stop listening for the engine. Thread of the window, as it goes.</summary>
     private void StopListening()
     {
+        StopWatchingWindowsBackdrop();
         _window.StateChanged -= OnState;
         if (!listening || _input is null)
             return;
@@ -117,6 +118,8 @@ public sealed partial class DesktopWindow
     {
         if (OperatingSystem.IsMacOS())
             MarkMacChromeDirty();
+        if (watchingBackdrop)
+            Horizon.Platform.WindowsBackdrop.SetWindowFocus(focused);
         Events.FocusChanged(focused);
     }
 

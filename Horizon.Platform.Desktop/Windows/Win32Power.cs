@@ -59,6 +59,15 @@ internal sealed unsafe partial class Win32Power : IPlatformPower, IDisposable
 
     internal void Install()
     {
+        // Seed startup state before the asynchronous power-setting notifications arrive.
+        if (GetSystemPowerStatus(out SystemPowerStatus power) != 0)
+        {
+            state = state with
+            {
+                Source = power.Ac == 0 ? Win32PowerSource.Battery : Win32PowerSource.Ac,
+                Saver = power.EnergySaver == 1 ? Win32EnergySaver.Standard : Win32EnergySaver.Off
+            };
+        }
         previous = PlatformPower.Current;
         PlatformPower.Register(this);
         Report(state);
@@ -151,6 +160,13 @@ internal sealed unsafe partial class Win32Power : IPlatformPower, IDisposable
         if (previous is not null && ReferenceEquals(PlatformPower.Current, this))
             PlatformPower.Register(previous);
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct SystemPowerStatus(byte Ac, byte Battery, byte Percent, byte EnergySaver,
+        uint BatteryLifeSeconds, uint FullBatteryLifeSeconds);
+
+    [LibraryImport("kernel32.dll")]
+    private static partial int GetSystemPowerStatus(out SystemPowerStatus status);
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static uint OnNotification(nint context, uint type, PowerBroadcastSetting* setting)

@@ -98,8 +98,18 @@ internal sealed unsafe class Swapchain : IDisposable
         ReadOnlySpan<SurfaceFormatKHR> formats,
         bool preferHdr,
         bool hasSwapchainColorspace,
-        string? hdrEnvOverride = null)
+        string? hdrEnvOverride = null,
+        bool preferBackdropSdr = false)
     {
+        if (preferBackdropSdr)
+        {
+            foreach (SurfaceFormatKHR format in formats)
+            {
+                if (IsBackdropSdrFormat(format))
+                    return format;
+            }
+        }
+
         bool wantHdr = Horizon.Core.WindowManager.ResolveHdrEnabled(preferHdr, hdrEnvOverride) && hasSwapchainColorspace;
         if (wantHdr)
         {
@@ -131,6 +141,9 @@ internal sealed unsafe class Swapchain : IDisposable
 
         return formats[0];
     }
+
+    private static bool IsBackdropSdrFormat(SurfaceFormatKHR format) =>
+        format.Format == Format.B8G8R8A8Unorm && format.ColorSpace == ColorSpaceKHR.SpaceSrgbNonlinearKhr;
 
     /// <summary>
     /// Sorts what Vulkan said about a picture into what's to be done. Suboptimal is no news where the swapchain is
@@ -218,11 +231,14 @@ internal sealed unsafe class Swapchain : IDisposable
         if (formatCount == 0)
             return SwapchainStatus.SurfaceLost;
 
+        bool backdropRequested = WindowsBackdrop.WantsAlpha;
+        bool premultipliedAvailable = (capabilities.SupportedCompositeAlpha & CompositeAlphaFlagsKHR.PreMultipliedBitKhr) != 0;
         SurfaceFormatKHR chosen = ChooseSurfaceFormat(
             formats,
             PreferHdr,
             context.HasSwapchainColorspace,
-            Environment.GetEnvironmentVariable(Horizon.Core.WindowManager.HDR_VARIABLE));
+            Environment.GetEnvironmentVariable(Horizon.Core.WindowManager.HDR_VARIABLE),
+            preferBackdropSdr: backdropRequested && premultipliedAvailable && WindowsBackdrop.PreferSdr);
 
         // Vsync off means frames go out the moment they are done, which is immediate mode and nothing else. Mailbox
         // still waits for the blank on most drivers (it only swaps the newest frame in at the blank), so on a Windows
@@ -260,10 +276,7 @@ internal sealed unsafe class Swapchain : IDisposable
         if (capabilities.MaxImageCount > 0 && imageCount > capabilities.MaxImageCount) imageCount = capabilities.MaxImageCount;
 
         // DWM's premultiplied composition is validated on the SDR Windows BGRA surface.
-        bool backdropRequested = WindowsBackdrop.WantsAlpha;
-        bool backdropAlpha = backdropRequested &&
-            chosen.Format == Format.B8G8R8A8Unorm && chosen.ColorSpace == ColorSpaceKHR.SpaceSrgbNonlinearKhr &&
-            (capabilities.SupportedCompositeAlpha & CompositeAlphaFlagsKHR.PreMultipliedBitKhr) != 0;
+        bool backdropAlpha = backdropRequested && premultipliedAvailable && IsBackdropSdrFormat(chosen);
         var createInfo = new SwapchainCreateInfoKHR
         {
             SType = StructureType.SwapchainCreateInfoKhr,
@@ -286,8 +299,6 @@ internal sealed unsafe class Swapchain : IDisposable
         if (result == Result.ErrorSurfaceLostKhr)
             return SwapchainStatus.SurfaceLost;
         VulkanContext.Check(result, "making the swapchain");
-        if (OperatingSystem.IsWindows())
-            WindowsBackdrop.SetSurfaceReady(backdropAlpha, backdropRequested);
         if (WindowsBackdrop.ProbeEnabled || backdropRequested)
         {
             Log.Info($"[Vulkan] Backdrop probe: {WindowsBackdrop.Requested}, {chosen.Format}, {chosen.ColorSpace}, {createInfo.CompositeAlpha}, {mode}.");
@@ -295,6 +306,8 @@ internal sealed unsafe class Swapchain : IDisposable
 
         Handle = handle;
         Generation++;
+        if (OperatingSystem.IsWindows())
+            WindowsBackdrop.SetSurfaceReady(backdropAlpha, backdropRequested);
         Horizon.Core.WindowManager.SetTracePresentMode(mode.ToString());
         context.Name(ObjectType.SwapchainKhr, handle.Handle, $"swapchain {extent.Width} by {extent.Height}");
         Format = chosen.Format;

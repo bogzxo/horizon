@@ -1,4 +1,7 @@
+using Horizon.Graphics.Vulkan;
 using Horizon.Platform;
+
+using Silk.NET.Vulkan;
 
 namespace Horizon.Tests.Platform;
 
@@ -42,11 +45,25 @@ public sealed class WindowsBackdropTests
         Assert.Equal(expected, WindowsBackdrop.ResolveWantsAlpha(WindowsBackdrop.Kind.Acrylic, policy, surfaceReady));
 
     [Theory]
-    [InlineData(false, WindowsBackdrop.Kind.None, false, WindowsBackdrop.Kind.None)]
-    [InlineData(false, WindowsBackdrop.Kind.None, true, WindowsBackdrop.Kind.Acrylic)]
-    [InlineData(false, WindowsBackdrop.Kind.Mica, true, WindowsBackdrop.Kind.Mica)]
-    [InlineData(true, WindowsBackdrop.Kind.None, true, WindowsBackdrop.Kind.None)]
-    public void The_selected_look_requests_acrylic_and_an_explicit_override_takes_priority(
-        bool forceOff, WindowsBackdrop.Kind forced, bool selected, WindowsBackdrop.Kind expected) =>
+    [InlineData(false, WindowsBackdrop.Kind.None, WindowsBackdrop.Kind.None, WindowsBackdrop.Kind.None)]
+    [InlineData(false, WindowsBackdrop.Kind.None, WindowsBackdrop.Kind.Acrylic, WindowsBackdrop.Kind.Acrylic)]
+    [InlineData(false, WindowsBackdrop.Kind.None, WindowsBackdrop.Kind.Mica, WindowsBackdrop.Kind.Mica)]
+    [InlineData(false, WindowsBackdrop.Kind.Mica, WindowsBackdrop.Kind.Acrylic, WindowsBackdrop.Kind.Mica)]
+    [InlineData(false, WindowsBackdrop.Kind.Acrylic, WindowsBackdrop.Kind.None, WindowsBackdrop.Kind.Acrylic)]
+    [InlineData(true, WindowsBackdrop.Kind.None, WindowsBackdrop.Kind.Mica, WindowsBackdrop.Kind.None)]
+    public void The_application_can_request_any_material_and_the_environment_override_takes_priority(
+        bool forceOff, WindowsBackdrop.Kind forced, WindowsBackdrop.Kind selected, WindowsBackdrop.Kind expected) =>
         Assert.Equal(expected, WindowsBackdrop.ResolveRequest(forceOff, forced, selected));
+
+    [Fact]
+    public void A_backdrop_can_prefer_compatible_sdr_and_hdr_remains_available_without_it()
+    {
+        var hdr = new SurfaceFormatKHR(Format.R16G16B16A16Sfloat, ColorSpaceKHR.SpaceExtendedSrgbLinearExt);
+        var sdr = new SurfaceFormatKHR(Format.B8G8R8A8Unorm, ColorSpaceKHR.SpaceSrgbNonlinearKhr);
+        var rgba = new SurfaceFormatKHR(Format.R8G8B8A8Unorm, ColorSpaceKHR.SpaceSrgbNonlinearKhr);
+
+        Assert.Equal(hdr, Swapchain.ChooseSurfaceFormat([hdr, rgba, sdr], true, true, "on"));
+        Assert.Equal(sdr, Swapchain.ChooseSurfaceFormat([hdr, rgba, sdr], true, true, "on", preferBackdropSdr: true));
+        Assert.Equal(hdr, Swapchain.ChooseSurfaceFormat([hdr, rgba], true, true, "on", preferBackdropSdr: true));
+    }
 }

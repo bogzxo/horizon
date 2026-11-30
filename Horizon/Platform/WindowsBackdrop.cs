@@ -1,4 +1,7 @@
-using System.Runtime.InteropServices;
+using System.Numerics;
+
+using Horizon.Engine;
+using Horizon.Graphics;
 
 namespace Horizon.Platform;
 
@@ -23,33 +26,85 @@ public static class WindowsBackdrop
     private static readonly bool SupportedSystem = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621);
     private static readonly Kind Override = Parse(Setting);
     private static volatile Surface surface;
-    private static volatile bool acrylicLook, windowActive = true, frameReady, frameFailed;
-    private static volatile bool systemSavesEnergy;
-    private static long nextPowerSample;
+    private static volatile Kind material = Kind.None;
+    private static volatile bool windowActive = !MockInactive, frameFailed;
+    private static volatile Kind frameMaterial = Kind.None;
+    private static volatile bool preferSdr;
+    private static int requestedSurface;
+
+    static WindowsBackdrop()
+    {
+        if (!SupportedSystem)
+            return;
+        PlatformPower.Changed += PolicyChanged;
+        PlatformAppearance.Changed += PolicyChanged;
+    }
 
     /// <summary>The requested material for this process.</summary>
-    public static Kind Requested => ResolveRequest(Setting == "off", Override, acrylicLook);
+    public static Kind Requested => ResolveRequest(Setting == "off", Override, material);
 
     /// <summary>Whether this process was started as a backdrop measurement, including an explicit opaque control.</summary>
     public static bool ProbeEnabled => SupportedSystem && (Override != Kind.None || Setting == "off");
 
-    /// <summary>Updates material selection and activation on the window thread.</summary>
+    /// <summary>Requests a window material from the application. An explicit environment override takes precedence.</summary>
+    public static void Request(Kind kind)
+    {
+        if (material == kind)
+            return;
+        material = kind;
+        PolicyChanged();
+    }
+
+    /// <summary>Whether the Windows window has focus, taking the diagnostic focus override into account.</summary>
+    public static bool WindowFocused => windowActive;
+
+    /// <summary>Called by the platform when the window gains or loses focus.</summary>
+    public static void SetWindowFocus(bool focused)
+    {
+        bool active = focused && !MockInactive;
+        if (windowActive == active)
+            return;
+        windowActive = active;
+        PolicyChanged();
+    }
+
+    /// <summary>Raised when focus, the request, the policy or the presentation surface changes. May fire on any thread.</summary>
+    public static event Action? Changed;
+
+    /// <summary>The opaque sRGB tint matching Windows Acrylic's light or dark base colour.</summary>
+    public static Vector4 InactiveTint(bool dark) =>
+        dark ? new(32 / 255f, 33 / 255f, 33 / 255f, 1) : new(242 / 255f, 247 / 255f, 252 / 255f, 1);
+
+    /// <summary>Compatibility entry point for clients that still choose Acrylic with their look.</summary>
     public static void SetAcrylicLook(bool selected, bool active)
     {
-        acrylicLook = selected;
-        windowActive = active && !MockInactive;
+        SetWindowFocus(active);
+        Request(selected ? Kind.Acrylic : Kind.None);
+    }
 
-        // Read startup state too, before a Windows power provider has delivered its first notification.
-        if (!SupportedSystem || Requested == Kind.None)
-            return;
-
-        long now = Environment.TickCount64;
-        if (now >= nextPowerSample)
+    /// <summary>Prefers a compatible SDR presentation surface when a Windows backdrop can be used.</summary>
+    public static bool PreferSdr
+    {
+        get => preferSdr;
+        set
         {
-            nextPowerSample = now + 1_000;
-            if (GetSystemPowerStatus(out SystemPowerStatus power) != 0)
-                systemSavesEnergy = power.EnergySaver == 1;
+            if (preferSdr == value)
+                return;
+            preferSdr = value;
+            PolicyChanged();
         }
+    }
+
+    // When support or focus changes, the renderer only needs a new swapchain if its configuration changes.
+    private static void PolicyChanged()
+    {
+        int next = !WantsAlpha ? 0 : PreferSdr ? 2 : 1;
+        if (Interlocked.Exchange(ref requestedSurface, next) != next && GraphicsDevice.IsAvailable)
+        {
+            GraphicsDevice.Current.RequestSwapchainRecreate();
+            GameEngine.Instance?.WindowManager.Wake();
+        }
+        Changed?.Invoke();
     }
 
     private static Status Policy
@@ -58,9 +113,9 @@ public static class WindowsBackdrop
         {
             Kind requested = Requested;
             return requested == Kind.None || !SupportedSystem
-                ? ResolvePolicy(requested, Setting == "off" && acrylicLook, SupportedSystem, false, false, false, true)
+                ? ResolvePolicy(requested, Setting == "off" && material != Kind.None, SupportedSystem, false, false, false, true)
                 : ResolvePolicy(requested, false, true, PlatformAppearance.ReduceTransparency || MockReduceTransparency,
-                    PlatformAppearance.IncreaseContrast, PlatformPower.IsLowPowerMode || systemSavesEnergy, windowActive);
+                    PlatformAppearance.IncreaseContrast, PlatformPower.IsLowPowerMode, windowActive);
         }
     }
 
@@ -75,7 +130,7 @@ public static class WindowsBackdrop
     public static bool Desired => !frameFailed && surface == Surface.Ready && Policy == Status.WaitingForSurface;
 
     /// <summary>Whether the active client can draw translucent pixels over the system material.</summary>
-    public static bool Active => Desired && frameReady;
+    public static bool Active => Desired && frameMaterial == Requested;
 
     /// <summary>The current activation or fallback reason.</summary>
     public static Status State
@@ -89,7 +144,7 @@ public static class WindowsBackdrop
                 return Status.FrameUnavailable;
             return surface switch
             {
-                Surface.Ready => frameReady ? Status.Active : Status.WaitingForFrame,
+                Surface.Ready => frameMaterial == Requested ? Status.Active : Status.WaitingForFrame,
                 Surface.Unsupported => Status.SurfaceUnsupported,
                 _ => Status.WaitingForSurface
             };
@@ -97,17 +152,27 @@ public static class WindowsBackdrop
     }
 
     /// <summary>Called on the window thread when DWM has applied or removed the material.</summary>
-    public static void SetFrameReady(bool ready) => frameReady = ready;
+    public static void SetFrameReady(Kind applied)
+    {
+        if (frameMaterial == applied)
+            return;
+        frameMaterial = applied;
+        Changed?.Invoke();
+    }
 
     /// <summary>Marks a failed DWM setup so the next swapchain uses normal opaque composition.</summary>
     public static void SetFrameFailed()
     {
-        frameReady = false;
+        frameMaterial = Kind.None;
         frameFailed = true;
+        PolicyChanged();
     }
 
-    internal static void SetSurfaceReady(bool enabled, bool requested = true) =>
+    internal static void SetSurfaceReady(bool enabled, bool requested = true)
+    {
         surface = !requested ? Surface.Pending : enabled ? Surface.Ready : Surface.Unsupported;
+        Changed?.Invoke();
+    }
 
     internal static Kind Parse(string? name) => name switch
     {
@@ -117,8 +182,8 @@ public static class WindowsBackdrop
         _ => Kind.None
     };
 
-    internal static Kind ResolveRequest(bool forceOff, Kind forced, bool selected) =>
-        forceOff ? Kind.None : forced != Kind.None ? forced : selected ? Kind.Acrylic : Kind.None;
+    internal static Kind ResolveRequest(bool forceOff, Kind forced, Kind selected) =>
+        forceOff ? Kind.None : forced != Kind.None ? forced : selected;
 
     internal static Status ResolvePolicy(Kind requested, bool forceOff, bool supported,
         bool reduceTransparency, bool highContrast, bool savesEnergy, bool active)
@@ -137,11 +202,4 @@ public static class WindowsBackdrop
             return Status.EnergySaver;
         return requested == Kind.Acrylic && !active ? Status.Inactive : Status.WaitingForSurface;
     }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private readonly record struct SystemPowerStatus(byte Ac, byte Battery, byte Percent, byte EnergySaver,
-        uint BatteryLifeSeconds, uint FullBatteryLifeSeconds);
-
-    [DllImport("kernel32.dll", ExactSpelling = true)]
-    private static extern int GetSystemPowerStatus(out SystemPowerStatus status);
 }

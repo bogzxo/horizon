@@ -30,6 +30,7 @@ public sealed partial class DesktopWindow
         if (!SystemFrame)
             return;
 
+        WatchWindowsBackdrop();
         Win32Report.Set("chrome.caption", windowsCaption ? "native" : "ui");
         Win32Report.Set("chrome.frame", windowsInsetFrame ? "inset" : "full");
         Win32Report.Set("chrome.system_menu_shown", 0L);

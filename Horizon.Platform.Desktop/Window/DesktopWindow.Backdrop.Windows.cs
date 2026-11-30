@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
+using Horizon.Graphics;
 using Horizon.Logging;
 using Horizon.Platform;
 
@@ -12,17 +13,60 @@ public sealed partial class DesktopWindow
     private bool appliedAcrylicDark;
     private bool backdropFailed;
 
+    private bool watchingBackdrop;
+
+    [SupportedOSPlatform("windows")]
+    private void WatchWindowsBackdrop()
+    {
+        watchingBackdrop = true;
+        WindowsBackdrop.Changed += QueueWindowsBackdrop;
+        WindowsBackdrop.SetWindowFocus(GetForegroundWindow() == frameHandle);
+        RefreshWindowsBackdrop();
+    }
+
+    private void StopWatchingWindowsBackdrop()
+    {
+        if (!watchingBackdrop)
+            return;
+        WindowsBackdrop.Changed -= QueueWindowsBackdrop;
+        watchingBackdrop = false;
+    }
+
+    private void QueueWindowsBackdrop() => PostToWindow(RefreshWindowsBackdropOnWindow);
+
+    private void RefreshWindowsBackdropOnWindow()
+    {
+        if (watchingBackdrop && OperatingSystem.IsWindows())
+            RefreshWindowsBackdrop();
+    }
+
+    private static void ReportWindowsBackdrop()
+    {
+        if (!Win32Report.Enabled)
+            return;
+        Win32Report.Set("chrome.backdrop_requested", WindowsBackdrop.Requested.ToString());
+        Win32Report.Set("chrome.backdrop_state", WindowsBackdrop.State.ToString());
+        if (GraphicsDevice.IsAvailable)
+            Win32Report.Set("chrome.swapchain_creations", GraphicsDevice.Current.SwapchainGeneration);
+    }
+
     [SupportedOSPlatform("windows")]
     private unsafe void RefreshWindowsBackdrop()
     {
         if (backdropFailed || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621))
+        {
+            ReportWindowsBackdrop();
             return;
+        }
 
         WindowsBackdrop.Kind next = WindowsBackdrop.Desired ? WindowsBackdrop.Requested : WindowsBackdrop.Kind.None;
         bool acrylic = next == WindowsBackdrop.Kind.Acrylic;
         bool dark = darkFrame == true;
         if (appliedBackdrop == next && (!acrylic || appliedAcrylicDark == dark))
+        {
+            ReportWindowsBackdrop();
             return;
+        }
 
         bool translucent = next != WindowsBackdrop.Kind.None;
         bool wasAcrylic = appliedBackdrop == WindowsBackdrop.Kind.Acrylic;
@@ -53,14 +97,16 @@ public sealed partial class DesktopWindow
             Win32.DwmSetWindowAttribute(frameHandle, Win32.DWMWA_SYSTEMBACKDROP_TYPE, &off, sizeof(WindowsBackdrop.Kind));
             Log.Warning($"[Windows] DWM backdrop unavailable: frame {Win32.Hr(extended)}, material {Win32.Hr(changed)}, alpha {Win32.Hr(alpha)}, acrylic accent {accent}.");
             Win32Report.Set("chrome.backdrop", "unavailable");
+            ReportWindowsBackdrop();
             return;
         }
 
         appliedBackdrop = next;
         appliedAcrylicDark = dark;
-        WindowsBackdrop.SetFrameReady(translucent);
+        WindowsBackdrop.SetFrameReady(next);
         Win32Report.Set("chrome.backdrop", next.ToString());
         Win32Report.Set("chrome.acrylic_accent", acrylic);
+        ReportWindowsBackdrop();
     }
 
     [SupportedOSPlatform("windows")]
@@ -113,6 +159,9 @@ public sealed partial class DesktopWindow
 
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct WindowCompositionAttribute(int Attribute, nint Data, nuint Size);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint GetForegroundWindow();
 
     [DllImport("dwmapi.dll", ExactSpelling = true)]
     private static extern int DwmExtendFrameIntoClientArea(nint window, in FrameMargins margins);
