@@ -1,6 +1,8 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
+using Horizon.Logging;
+
 namespace Horizon.Platform.Desktop;
 
 /// <summary>
@@ -15,6 +17,7 @@ internal sealed class MacBiometrics : IPlatformBiometrics
 
     // LAPolicyDeviceOwnerAuthentication tries Touch ID and provides the system password fallback.
     private const nint PolicyDeviceOwner = 2;
+    private const nint UserCancel = -2, SystemCancel = -4, AppCancel = -9;
 
     private static readonly Lazy<bool> FrameworkLoaded =
         new(() => NativeLibrary.TryLoad(LocalAuthenticationFramework, out _));
@@ -54,22 +57,27 @@ internal sealed class MacBiometrics : IPlatformBiometrics
     public Task<bool> AuthenticateAsync(string reason) => AuthenticateAsync(reason, CancellationToken.None);
 
     /// <inheritdoc />
-    public async Task<bool> AuthenticateAsync(string reason, CancellationToken cancellationToken)
+    public async Task<bool> AuthenticateAsync(string reason, CancellationToken cancellationToken) =>
+        await AuthenticateWithResultAsync(reason, cancellationToken).ConfigureAwait(false) == BiometricAuthenticationResult.Succeeded;
+
+    /// <inheritdoc />
+    public async Task<BiometricAuthenticationResult> AuthenticateWithResultAsync(string reason, CancellationToken cancellationToken)
     {
         if (!OperatingSystem.IsMacOS() || !MacBlocks.IsAvailable)
-            return false;
+            return BiometricAuthenticationResult.Failed;
 
         cancellationToken.ThrowIfCancellationRequested();
-        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var done = new TaskCompletionSource<BiometricAuthenticationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         nint context = 0; // Assigned, invalidated and released only on the main thread.
         string localizedReason = string.IsNullOrWhiteSpace(reason) ? "Authenticate to continue" : reason;
 
-        void Complete(bool success)
+        void Complete(BiometricAuthenticationResult result)
         {
             nint finished = context;
             context = 0;
             MacObjC.Release(finished);
-            done.TrySetResult(success);
+            if (done.TrySetResult(result))
+                Log.Info($"[Biometrics] macOS authentication result: {result}.");
             MacMain.WakeHost();
         }
 
@@ -83,7 +91,9 @@ internal sealed class MacBiometrics : IPlatformBiometrics
                 MacObjC.SendVoid(cancelled, MacObjC.Sel("invalidate"));
                 MacObjC.Release(cancelled);
             }
-            Complete(false);
+            if (cancellationToken.IsCancellationRequested)
+                done.TrySetCanceled(cancellationToken);
+            MacMain.WakeHost();
         }));
 
         MacMain.Run(() =>
@@ -96,26 +106,40 @@ internal sealed class MacBiometrics : IPlatformBiometrics
                 context = CreateContext();
                 if (context == 0 || !CanEvaluate(context))
                 {
-                    Complete(false);
+                    Complete(BiometricAuthenticationResult.Failed);
                     return;
                 }
 
                 bool started = MacBlocks.InvokeWithBoolErrorCallback(
-                    (success, _) => MacMain.Run(() => Complete(success)),
-                    onDropped: () => MacMain.Run(() => Complete(false)),
+                    (success, error) =>
+                    {
+                        // The NSError belongs to the callback. Copy its outcome before posting to AppKit.
+                        BiometricAuthenticationResult result = ReadResult(success, error);
+                        MacMain.Run(() => Complete(result));
+                    },
+                    onDropped: () => MacMain.Run(() => Complete(BiometricAuthenticationResult.Failed)),
                     block => MacObjC.SendVoid(
                         context, MacObjC.Sel("evaluatePolicy:localizedReason:reply:"),
                         PolicyDeviceOwner, MacObjC.NSString(localizedReason), block));
                 if (!started)
-                    Complete(false);
+                    Complete(BiometricAuthenticationResult.Failed);
             }
             catch (Exception)
             {
-                Complete(false);
+                Complete(BiometricAuthenticationResult.Failed);
             }
         });
 
         return await done.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static BiometricAuthenticationResult ReadResult(bool success, nint error)
+    {
+        if (success)
+            return BiometricAuthenticationResult.Succeeded;
+        nint code = error == 0 ? 0 : MacObjC.SendInt(error, MacObjC.Sel("code"));
+        return code is UserCancel or SystemCancel or AppCancel
+            ? BiometricAuthenticationResult.Cancelled : BiometricAuthenticationResult.Failed;
     }
 
     private static nint CreateContext()
