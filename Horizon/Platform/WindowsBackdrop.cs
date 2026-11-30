@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace Horizon.Platform;
 
 /// <summary>Negotiates the Windows compositor backdrop with the current look, presentation surface and window.</summary>
@@ -22,6 +24,8 @@ public static class WindowsBackdrop
     private static readonly Kind Override = Parse(Setting);
     private static volatile Surface surface;
     private static volatile bool acrylicLook, windowActive = true, frameReady, frameFailed;
+    private static volatile bool systemSavesEnergy;
+    private static long nextPowerSample;
 
     /// <summary>The requested material for this process.</summary>
     public static Kind Requested => ResolveRequest(Setting == "off", Override, acrylicLook);
@@ -34,6 +38,18 @@ public static class WindowsBackdrop
     {
         acrylicLook = selected;
         windowActive = active && !MockInactive;
+
+        // Read startup state too, before a Windows power provider has delivered its first notification.
+        if (!SupportedSystem || Requested == Kind.None)
+            return;
+
+        long now = Environment.TickCount64;
+        if (now >= nextPowerSample)
+        {
+            nextPowerSample = now + 1_000;
+            if (GetSystemPowerStatus(out SystemPowerStatus power) != 0)
+                systemSavesEnergy = power.EnergySaver == 1;
+        }
     }
 
     private static Status Policy
@@ -44,7 +60,7 @@ public static class WindowsBackdrop
             return requested == Kind.None || !SupportedSystem
                 ? ResolvePolicy(requested, Setting == "off" && acrylicLook, SupportedSystem, false, false, false, true)
                 : ResolvePolicy(requested, false, true, PlatformAppearance.ReduceTransparency || MockReduceTransparency,
-                    PlatformAppearance.IncreaseContrast, PlatformPower.IsLowPowerMode, windowActive);
+                    PlatformAppearance.IncreaseContrast, PlatformPower.IsLowPowerMode || systemSavesEnergy, windowActive);
         }
     }
 
@@ -117,4 +133,11 @@ public static class WindowsBackdrop
             return Status.EnergySaver;
         return requested == Kind.Acrylic && !active ? Status.Inactive : Status.WaitingForSurface;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct SystemPowerStatus(byte Ac, byte Battery, byte Percent, byte EnergySaver,
+        uint BatteryLifeSeconds, uint FullBatteryLifeSeconds);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern int GetSystemPowerStatus(out SystemPowerStatus status);
 }
