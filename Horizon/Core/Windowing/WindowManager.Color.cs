@@ -13,6 +13,19 @@ public partial class WindowManager
     private static DisplayColorInfo displayColor = DisplayColorInfo.Sdr;
     private static bool preferHdr;
     private static WeakReference<WindowManager>? colorWindow;
+    private int edrSwapchainGeneration;
+
+    private void SyncMacEdrLayer()
+    {
+        if (!OperatingSystem.IsMacOS() || Graphics is not { } graphics || edrSwapchainGeneration == graphics.SwapchainGeneration)
+            return;
+
+        edrSwapchainGeneration = graphics.SwapchainGeneration;
+        // SDL and MoltenVK may initialize the layer after the preference was posted. Set it on
+        // the platform thread again once the first EDR swapchain or a replacement has presented.
+        if (graphics.SwapchainColorSpace == SwapchainColorSpace.ExtendedSrgbLinear && PreferHdr)
+            host.Window?.SetHdrContentEnabled(true);
+    }
 
     /// <summary>
     /// Latest HDR/EDR state, luminance headroom, SDR white reference level, and color gamut reported by the display

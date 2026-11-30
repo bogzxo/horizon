@@ -746,7 +746,10 @@ public sealed partial class WindowManager : GameComponent, IDisposable
                 long paced = trace is null ? 0 : Stopwatch.GetTimestamp();
                 traceTargetTicks = 0;
                 if (displayPaced)
+                {
                     WaitForDisplayFrame();
+                    WaitForForcedDisplaySpacing();
+                }
                 else
                     WaitForFrame();
 
@@ -779,6 +782,7 @@ public sealed partial class WindowManager : GameComponent, IDisposable
                 long presented = trace is null ? 0 : Stopwatch.GetTimestamp();
                 tracingPresent = false;
                 host.Window?.FramePresented();
+                SyncMacEdrLayer();
                 if (StartupTrace.SceneReady)
                     StartupTrace.Finish("first frame of the scene shown");
 

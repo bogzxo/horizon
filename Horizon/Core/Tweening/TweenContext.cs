@@ -506,7 +506,7 @@ public sealed class TweenContext
             Tween tween = ticking[i];
             if (tween.Loops > 0 && !tween.IsFinished)
                 MovedFinite = true;
-            if (tween.IsPlaying && !tween.IsFinished)
+            if (tween.Loops > 0 && tween.IsPlaying && !tween.IsFinished)
                 objectTweenMotion.Renew();
             tween.Tick(dt * MotionLease.PlaybackSpeed);
         }
@@ -848,7 +848,8 @@ public sealed class TweenContext
             target = s.Target;
             getter = s.Getter;
             onStart = needStart ? s.OnStart : null;
-            s.Motion.Renew();
+            if (s.Loops > 0)
+                s.Motion.Renew();
         }
 
         if (needStart)

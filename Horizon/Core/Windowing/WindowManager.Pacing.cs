@@ -13,7 +13,7 @@ public partial class WindowManager
 
     private static readonly double DisplayHzOverride = double.TryParse(
         Environment.GetEnvironmentVariable(DISPLAY_HZ_VARIABLE), System.Globalization.NumberStyles.Float,
-        System.Globalization.CultureInfo.InvariantCulture, out double hz) && double.IsFinite(hz) && hz > 0.0
+        System.Globalization.CultureInfo.InvariantCulture, out double hz) && hz is >= 1.0 and <= 1000.0
         ? hz : 0.0;
 
     /// <summary>Uses the previous application pacing policy for comparison when requested at launch.</summary>
@@ -116,7 +116,6 @@ public partial class WindowManager
             if (Interlocked.Exchange(ref isolatedPaintReady, 0) != 0)
             {
                 UpdatePacing(FrameDemand.Idle);
-                SetDisplayHint(0.0);
                 pacing = new FramePacing(FrameDemand.Idle, 0.0);
                 useLatestSnapshot = true;
                 return;
@@ -125,7 +124,6 @@ public partial class WindowManager
             // There is nothing to draw while the lowering delay runs. Park the display clock
             // right away and keep the heartbeat available for the next visible change.
             UpdatePacing(FrameDemand.Idle);
-            SetDisplayHint(0.0);
             bool signalled = LoopTiming.WaitFor(frameWanted, HEARTBEAT_MS / 1000.0);
             Interlocked.Increment(ref renderDemandWakes);
             if (!signalled && !PacingHidden)
@@ -152,7 +150,7 @@ public partial class WindowManager
     {
         pacing = pacer.Update(Stopwatch.GetTimestamp(), demand, ReportedRefreshHz, ConfiguredRate(),
             PlatformPower.IsLowPowerMode, PlatformPower.IsOnBattery, PlatformPower.Thermal);
-        SetDisplayHint(pacing.TargetHz);
+        SetDisplayHint(demand == FrameDemand.Idle ? 0.0 : pacing.TargetHz);
 
         // A dormant application has put its scene away. Outside that state the render loop cannot
         // tell whether a task, agent or terminal is still working, so treat that work as active.
@@ -253,6 +251,23 @@ public partial class WindowManager
             }
         }
         pacedAt = Math.Max(due, now - period * 0.5);
+    }
+
+    private void WaitForForcedDisplaySpacing()
+    {
+        if (DisplayHzOverride <= 0.0 || lastFrame == 0)
+            return;
+
+        // A forced rate can be slower than the native display link. When the previous frame
+        // started late, keep starts separated even if the next native deadline comes early.
+        double earliest = lastFrame / (double)Stopwatch.Frequency + 0.9 / DisplayHzOverride;
+        while (!renderStopping && !PacingHidden)
+        {
+            double left = earliest - Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+            if (left <= 0.0)
+                return;
+            LoopTiming.WaitFor(calmWake, left);
+        }
     }
 
     private FrameTrace? frameTrace;
