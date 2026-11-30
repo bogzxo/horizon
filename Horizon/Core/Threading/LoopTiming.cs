@@ -20,6 +20,12 @@ internal static partial class LoopTiming
 
     private static readonly bool LegacyWaits =
         string.Equals(Environment.GetEnvironmentVariable("HORIZON_WIN_WAITS"), "legacy", StringComparison.OrdinalIgnoreCase);
+    [ThreadStatic] private static string? lastWaitTimerMode;
+    [ThreadStatic] private static bool interruptibleTimerFailed;
+    private static int waitFailureLogged;
+
+    internal static string AvailableWaitTimerMode => LegacyWaits ? "legacy" :
+        HasHighResolutionTimer ? "high_resolution" : "fallback";
 
     /// <summary>
     /// Waits on the calling thread until <paramref name="wake"/> is signalled or the timeout in seconds expires.
@@ -27,12 +33,15 @@ internal static partial class LoopTiming
     /// </summary>
     public static unsafe bool WaitFor(WaitHandle wake, double seconds)
     {
-        if (LegacyWaits || seconds <= 0 || seconds > int.MaxValue / 1000.0 || !double.IsFinite(seconds))
+        if (seconds <= 0 || seconds > int.MaxValue / 1000.0 || !double.IsFinite(seconds) || !OperatingSystem.IsWindows())
             return wake.WaitOne(TimeSpan.FromSeconds(seconds));
 
-        nint timer = PreciseTimer();
+        nint timer = LegacyWaits || interruptibleTimerFailed ? 0 : PreciseTimer();
         if (timer == 0)
+        {
+            ReportWaitTimer(LegacyWaits ? "legacy" : "fallback");
             return wake.WaitOne(TimeSpan.FromSeconds(seconds));
+        }
 
         var handle = wake.SafeWaitHandle;
         bool addedRef = false;
@@ -47,7 +56,10 @@ internal static partial class LoopTiming
                 if (result != 1)
                     CancelWaitableTimer(timer);
                 if (result <= 1)
+                {
+                    ReportWaitTimer("high_resolution");
                     return result == 0;
+                }
                 if (result == 0x80)
                     throw new AbandonedMutexException();
             }
@@ -58,7 +70,19 @@ internal static partial class LoopTiming
                 handle.DangerousRelease();
         }
 
+        interruptibleTimerFailed = true;
+        if (Interlocked.Exchange(ref waitFailureLogged, 1) == 0)
+            Logging.Log.Warning("[Windows] The high-resolution interruptible wait failed. Using the managed wait.");
+        ReportWaitTimer("fallback");
         return wake.WaitOne(TimeSpan.FromSeconds(seconds));
+    }
+
+    private static void ReportWaitTimer(string mode)
+    {
+        if (lastWaitTimerMode == mode)
+            return;
+        lastWaitTimerMode = mode;
+        SimulationLoop.ReportWaitTimerMode(mode);
     }
 
     /// <summary>
