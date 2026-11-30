@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -31,6 +32,10 @@ internal sealed class WindowsTouch : IInputSource, IDisposable
     // The id the subclass is known by to comctl32, anything that's ours
     private static readonly nuint SubclassId = 0x48_5A_54_43; // "HZTC"
 
+    // Every live one by its window, so the other Windows integrations can raise their events through the source
+    // DesktopInput already listens to (Win32Services.RaiseInput)
+    private static readonly ConcurrentDictionary<nint, WindowsTouch> byWindow = new();
+
     private readonly nint window;
     private readonly Func<Vector2, Vector2> toPixels;
     private readonly SubclassProcedure procedure;
@@ -53,6 +58,21 @@ internal sealed class WindowsTouch : IInputSource, IDisposable
         this.toPixels = toPixels;
         procedure = Procedure;
         installed = window != 0 && SetWindowSubclass(window, Marshal.GetFunctionPointerForDelegate(procedure), SubclassId, 0);
+        if (window != 0)
+            byWindow[window] = this;
+    }
+
+    /// <summary>
+    /// Raises an event made by another integration from a window message to whoever listens to this window's touch,
+    /// which is DesktopInput. Thread of the window. False when there's no such window or nobody listens yet.
+    /// </summary>
+    internal static bool TryRaise(nint window, InputEvent input)
+    {
+        if (!byWindow.TryGetValue(window, out WindowsTouch? touch) || touch.EventReceived is not { } listeners)
+            return false;
+
+        listeners(input);
+        return true;
     }
 
     /// <summary>Whether the window is heard, false where Windows wouldn't have the subclass.</summary>
@@ -143,6 +163,7 @@ internal sealed class WindowsTouch : IInputSource, IDisposable
     public void Dispose()
     {
         CancelAll();
+        byWindow.TryRemove(new KeyValuePair<nint, WindowsTouch>(window, this));
         if (installed) RemoveWindowSubclass(window, Marshal.GetFunctionPointerForDelegate(procedure), SubclassId);
         installed = false;
         EventReceived = null;
