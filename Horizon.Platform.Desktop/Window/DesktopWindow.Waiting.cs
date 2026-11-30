@@ -116,6 +116,7 @@ public sealed partial class DesktopWindow
 
     private void OnState(WindowState state)
     {
+        RefreshFullscreen();
         if (OperatingSystem.IsMacOS())
             MarkMacChromeDirty();
         Events.MinimizedChanged(state == WindowState.Minimized);

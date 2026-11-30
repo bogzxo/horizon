@@ -213,10 +213,16 @@ public sealed partial class DesktopWindow
         MacMouseDownWatch.Install();
         MacMain.Run(() =>
         {
-            chrome = MacWindowChrome.Create(cocoa, () => RequestFrames(), RefreshPlatformColorInfo);
+            chrome = MacWindowChrome.Create(cocoa, MacChromeChanged, RefreshPlatformColorInfo);
             MarkMacChromeDirty(12);
             RefreshPlatformColorInfo();
         });
+    }
+
+    private void MacChromeChanged()
+    {
+        RefreshFullscreen();
+        RequestFrames();
     }
 
     /// <summary>Puts the style mask back if SDL changed it. Thread of the window, every tick.</summary>

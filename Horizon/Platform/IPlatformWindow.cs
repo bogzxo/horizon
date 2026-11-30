@@ -18,6 +18,9 @@ public interface IPlatformWindow
     /// <summary>Whether the window fills the screen it is on (the room the taskbar leaves). From any thread.</summary>
     bool IsMaximized { get; }
 
+    /// <summary>Whether the window is fullscreen, including fullscreen entered through the system. From any thread.</summary>
+    bool IsFullscreen => false;
+
     /// <summary>Puts the window down to the taskbar.</summary>
     void Minimize();
 
