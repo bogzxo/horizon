@@ -319,7 +319,8 @@ internal sealed unsafe class MacDragDrop : IDisposable
 
             Vector2 pos = target.LocationInPixels(self, sender);
             target.lastPosition = pos;
-            target.Notify(new FileDrop(FileDropKind.Enter, paths, pos));
+            long sequence = MacObjC.SendInt(sender, MacObjC.Sel("draggingSequenceNumber"));
+            target.Notify(new FileDrop(FileDropKind.Enter, paths, pos) { SessionId = sequence });
             return NSDragOperationCopy;
         }
         catch (Exception)
