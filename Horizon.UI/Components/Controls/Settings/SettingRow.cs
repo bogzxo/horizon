@@ -152,10 +152,11 @@ internal sealed partial class SettingRow : StackPanel
         // a search leaves). The key's always there, even when it reads the same as the name, it's what the file has
         var top = text.Add(new StackPanel { Direction = UIDirection.Horizontal, Spacing = 8.0f, Anchor = Origin.Left, Pivot = Origin.Left });
         float side = MathF.Max(26.0f, page.RowTitleScale + 10.0f);
-        float keyRoom = page.CompactRows ? 0.0f : MathF.Min(textWidth * 0.4f, Room(setting.Key));
+        bool showKey = !page.CompactRows && !page.NarrowRows;
+        float keyRoom = showKey ? MathF.Min(textWidth * 0.4f, Room(setting.Key)) : 0.0f;
         nameRoom = textWidth - side - 8.0f - keyRoom - 8.0f;
         name = top.Add(new RowTitle(this, nameRoom) { Text = $"[b]{UIRichText.Literal(setting.Title)}[/b]", TextScale = page.RowTitleScale, Align = Origin.Left, Size = new Vector2(0.0f, page.RowControlHeight) });
-        key = top.Add(new RowTitle(this, keyRoom) { Text = UIRichText.Literal(setting.Key), Visible = !page.CompactRows, TextScale = page.RowBodyScale * 0.85f, Align = Origin.Left, Opacity = KEY_FAINT, Size = new Vector2(0.0f, page.RowControlHeight) });
+        key = top.Add(new RowTitle(this, keyRoom) { Text = UIRichText.Literal(setting.Key), Visible = showKey, TextScale = page.RowBodyScale * 0.85f, Align = Origin.Left, Opacity = KEY_FAINT, Size = new Vector2(0.0f, page.RowControlHeight) });
         foundBy = top.Add(new RowPill(this, textWidth * 0.3f, accent: false) { TextScale = page.RowBodyScale * 0.85f, Align = Origin.Center, Visible = false });
         note = top.Add(new RowPill(this, textWidth * 0.3f, accent: true) { TextScale = page.RowBodyScale * 0.85f, Align = Origin.Center, Visible = false });
 

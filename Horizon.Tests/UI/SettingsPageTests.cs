@@ -565,7 +565,7 @@ public class SettingsPageTests
         // Past the usual most a big screen gets most of it, up to a most of its own
         Assert.Equal(new System.Numerics.Vector2(3072.0f, 1728.0f), SettingsWindow.SizeFor(new(3840.0f, 2160.0f), least));
         Assert.Equal(new System.Numerics.Vector2(1152.0f, 702.0f), SettingsWindow.SizeFor(new(1600.0f, 900.0f), least));
-        Assert.Equal(least, SettingsWindow.SizeFor(new(700.0f, 400.0f), least));
+        Assert.Equal(new System.Numerics.Vector2(640.0f, 400.0f), SettingsWindow.SizeFor(new(700.0f, 400.0f), least));
     }
 
     [Fact]

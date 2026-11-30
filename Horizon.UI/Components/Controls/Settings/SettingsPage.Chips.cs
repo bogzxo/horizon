@@ -87,7 +87,7 @@ public partial class SettingsPage
         chipAll.Selected = !modified && !common;
         chipModified.Selected = modified;
         chipCommon.Selected = common;
-        chipCommon.Visible = this.common.Length > 0;
+        chipCommon.Visible = this.common.Length > 0 && !NarrowRows;
 
         chipCounted += dt;
         if (chipCount < 0 || chipCounted >= 0.5f || navStale)

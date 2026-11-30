@@ -1,3 +1,5 @@
+using System.Numerics;
+
 using Horizon.HIDL.Runtime;
 using Horizon.UI;
 using Horizon.UI.Components;
@@ -59,6 +61,33 @@ public class SettingsWindowTests
         window.Window.Size = new System.Numerics.Vector2(800.0f, 500.0f);
         screen.UpdateTree(1.0f / 60.0f);
         Assert.Equal(new System.Numerics.Vector2(800.0f, 500.0f), window.Window.Size);
+    }
+
+    [Theory]
+    [InlineData(450, 300)]
+    [InlineData(600, 500)]
+    [InlineData(800, 380)]
+    public void The_window_minimum_and_title_stay_inside_a_smaller_viewport(int width, int height)
+    {
+        var settings = new SettingsWindow([new Source("editor", Row("theme", "Appearance · Theme"))], () => { });
+        var screen = new Panel();
+        screen.Add(settings.Window);
+        screen.ArrangeTree(new UIRect(Vector2.Zero, new Vector2(1600, 900)));
+        screen.UpdateTree(1 / 60f);
+        settings.Window.Position = new Vector2(200, 100);
+
+        Vector2 room = new(width, height);
+        var viewport = new UIRect(Vector2.Zero, room);
+        screen.ArrangeTree(viewport);
+        screen.UpdateTree(1 / 60f);
+        screen.ArrangeTree(viewport);
+
+        Assert.True(settings.Window.MinSize.X <= room.X);
+        Assert.True(settings.Window.MinSize.Y <= room.Y);
+        Assert.True(settings.Window.Size.X <= room.X);
+        Assert.True(settings.Window.Size.Y <= room.Y);
+        Assert.True(viewport.Contains(settings.Window.TitleBounds.Min));
+        Assert.True(viewport.Contains(settings.Window.TitleBounds.Max));
     }
 
     [Fact]

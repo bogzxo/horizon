@@ -128,7 +128,9 @@ public partial class SettingsPage : UIComponent
     }
 
     // The page's sizes at its zoom
-    private float NavWidth => NAV_WIDTH * zoom;
+    internal bool NarrowRows => ShowNav && Bounds.Width is > 0.0f and < 560.0f;
+    private float NavWidth => NarrowRows ? MathF.Min(152.0f, Bounds.Width * 0.37f) : NAV_WIDTH * zoom;
+    private float MinRowWidth => NarrowRows ? 1.0f : 240.0f;
 
     // What the sections down the left and the gap after them take of the width, nothing on a page without them
     private float NavRoom => ShowNav ? NavWidth + GAP : 0.0f;
@@ -695,7 +697,7 @@ public partial class SettingsPage : UIComponent
     private float RowsInset => ROWS_INSET;
 
     // How wide a row is in rows a width wide, all of it up to MAX_ROW
-    private float RowWidth(float width) => MathF.Min(MathF.Max(240.0f, width), MAX_ROW * zoom);
+    private float RowWidth(float width) => MathF.Min(MathF.Max(MinRowWidth, width), MAX_ROW * zoom);
 
     protected override void Update(float dt)
     {
@@ -712,7 +714,7 @@ public partial class SettingsPage : UIComponent
         if (dirty || width > 0.0f && MathF.Abs(width - builtWidth) > 1.0f)
         {
             dirty = false;
-            Build(MathF.Max(240.0f, width > 0.0f ? width : Size.X - NavRoom - GAP));
+            Build(MathF.Max(MinRowWidth, width > 0.0f ? width : Size.X - NavRoom - GAP));
         }
 
         // A part asked for while the page was being made, its first section, and a section once its heading is laid out
