@@ -24,6 +24,7 @@ public static class WindowsBackdrop
     private static readonly Kind Override = Parse(Setting);
     private static volatile Surface surface;
     private static volatile bool acrylicLook, windowActive = true, frameReady, frameFailed;
+    private static readonly bool retainInactiveSurface = Environment.GetEnvironmentVariable("HORIZON_ACRYLIC_TRIAL") == "focus";
     private static volatile bool systemSavesEnergy;
     private static long nextPowerSample;
 
@@ -65,10 +66,20 @@ public static class WindowsBackdrop
     }
 
     /// <summary>Whether the next swapchain should request premultiplied composition.</summary>
-    public static bool WantsAlpha => Requested != Kind.None && Policy == Status.WaitingForSurface && !frameFailed;
+    public static bool WantsAlpha
+    {
+        get
+        {
+            if (Requested == Kind.None || frameFailed)
+                return false;
+            Status policy = Policy;
+            return policy == Status.WaitingForSurface ||
+                retainInactiveSurface && Requested == Kind.Acrylic && policy == Status.Inactive && surface == Surface.Ready;
+        }
+    }
 
     /// <summary>Whether the current swapchain and system preferences allow the material.</summary>
-    public static bool Desired => WantsAlpha && surface == Surface.Ready;
+    public static bool Desired => !frameFailed && surface == Surface.Ready && Policy == Status.WaitingForSurface;
 
     /// <summary>Whether the active client can draw translucent pixels over the system material.</summary>
     public static bool Active => Desired && frameReady;
