@@ -6,6 +6,16 @@ public partial class TerminalView
 {
     private bool offscreenOutputChanged;
 
+    /// <summary>Replaces an interactive shell with a task whose exit status comes directly from its process.</summary>
+    public void StartTaskProcess(string command, string workingDirectory, IReadOnlyDictionary<string, string>? environment)
+    {
+        // A late exit from the replaced shell must not mark the new task as ended.
+        if (process is not null)
+            process.Exited -= Ended;
+        sendWhenReady = null;
+        Start(command, workingDirectory, environment);
+    }
+
     // Called on the simulation thread, the same thread that normally drains terminal output in Update.
     internal bool SampleForegroundJob(bool offscreen)
     {
