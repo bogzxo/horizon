@@ -115,7 +115,14 @@ public sealed partial class UIDrawList
     /// <see cref="UIFont.MeasureLine"/> knows about.
     /// </summary>
     /// <param name="icons">The set of icons the text is written in from the start, for a piece of a longer text that said so earlier.</param>
-    public void Text(ReadOnlySpan<char> text, Vector2 position, float scale, Vector4 color, bool markup, UITextStyle style, ReadOnlySpan<char> icons)
+    public void Text(ReadOnlySpan<char> text, Vector2 position, float scale, Vector4 color, bool markup, UITextStyle style, ReadOnlySpan<char> icons) =>
+        DrawText(text, position, scale, color, markup, style, icons, code: false);
+
+    internal void CodeText(ReadOnlySpan<char> text, Vector2 position, float scale, Vector4 color) =>
+        DrawText(text, position, scale, color, markup: false, UITextStyle.None, default, code: true);
+
+    private void DrawText(ReadOnlySpan<char> text, Vector2 position, float scale, Vector4 color, bool markup,
+        UITextStyle style, ReadOnlySpan<char> icons, bool code)
     {
         UIFont font = Font;
         bool own = this.font is null;
@@ -218,10 +225,15 @@ public sealed partial class UIDrawList
                 continue;
             }
 
-            if (character >= '\u2000' && !font.HasGlyph(character)
-                && DrawEmoji(text[i..], pen, lineHeight, scale, boldAdvance, color, out int units, out float emojiAdvance))
+            int units = character >= '\u2300' ? EmojiText.Length(font, text[i..]) : 0;
+            if (units != 0)
             {
-                pen.X += emojiAdvance;
+                if (subpixelGlyphs.Count > 0)
+                    FlushSubpixels(packed, fadedPacked);
+                ReadOnlySpan<char> element = text.Slice(i, units);
+                float advance = code ? EmojiText.CodeAdvance(font, scale) : EmojiText.PlainAdvance(font, element, scale) + units * boldAdvance;
+                DrawEmoji(element, pen, lineHeight, advance, color);
+                pen.X += advance;
                 i += units - 1;
                 continue;
             }

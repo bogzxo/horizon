@@ -32,7 +32,7 @@ public sealed partial class UITextDocument
             Anchor = Anchor with { Line = Anchor.Line + count };
         }
 
-        preferredColumn = Caret.Column;
+        preferredColumn = GraphemeColumn(Caret);
         Touched();
     }
 
@@ -114,7 +114,7 @@ public sealed partial class UITextDocument
             found[0] = (found[0].Selection, true);
 
         SetCarets(found);
-        preferredColumn = Caret.Column;
+        preferredColumn = GraphemeColumn(Caret);
         lastKind = EditKind.Other;
         return true;
     }

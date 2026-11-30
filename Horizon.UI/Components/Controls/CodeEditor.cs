@@ -1339,7 +1339,7 @@ public partial class CodeEditor : UIComponent
         if (monoAscii && IsPrintableAscii(text))
             return text.Length * monoCellWidth;
 
-        return font.Measure(text, scale, markup: false).X;
+        return EmojiText.MeasureCode(font, text, scale);
     }
 
     private void UpdateMonoCache(UIFont font, float scale)
@@ -1411,7 +1411,7 @@ public partial class CodeEditor : UIComponent
             if (tab > 0)
             {
                 ReadOnlySpan<char> piece = text[..tab];
-                list.Text(piece, new Vector2(x, top), scale, color, markup: false);
+                list.CodeText(piece, new Vector2(x, top), scale, color);
                 x += MeasurePiece(font, scale, piece);
             }
 
@@ -1421,7 +1421,7 @@ public partial class CodeEditor : UIComponent
 
         if (!text.IsEmpty)
         {
-            list.Text(text, new Vector2(x, top), scale, color, markup: false);
+            list.CodeText(text, new Vector2(x, top), scale, color);
             x += MeasurePiece(font, scale, text);
         }
 
@@ -1445,10 +1445,10 @@ public partial class CodeEditor : UIComponent
         int at = 0;
         while (at < text.Length && x <= to)
         {
-            // Never between the two halves of a letter outside the basic plane
+            // A piece ends at a grapheme boundary, including when a cluster straddles the nominal limit.
             int end = Math.Min(text.Length, at + DRAWN_PIECE);
-            if (end < text.Length && char.IsHighSurrogate(text[end - 1]))
-                end--;
+            if (end < text.Length)
+                end = TextGraphemes.Snap(document.LineAt(line), column + end, forward: true) - column;
 
             ReadOnlySpan<char> piece = text[at..end];
             float past = x < from ? DrawWithInlays(list, skin, scale, line, column + at, piece, x, top, color, left, origin, colors, draw: false) : float.NaN;
@@ -1952,7 +1952,9 @@ public partial class CodeEditor : UIComponent
     }
 
     /// <summary>Where in the text a point is, by where it was last drawn.</summary>
-    public UITextPosition PositionAt(Vector2 point)
+    public UITextPosition PositionAt(Vector2 point) => PositionAt(point, nearest: true);
+
+    private UITextPosition PositionAt(Vector2 point, bool nearest)
     {
         if (paintedSkin is not { } skin)
             return default;
@@ -1994,8 +1996,9 @@ public partial class CodeEditor : UIComponent
         float inlaySum = 0.0f;
         char prevChar = '\0';
         bool hasPrev = false;
-        for (int col = row.Start; col < rowEnd; col++)
+        for (int col = row.Start; col < rowEnd;)
         {
+            int next = TextGraphemes.Next(text, col);
             if (lineInlays is not null)
             {
                 while (inlayIdx < lineInlays.Count && lineInlays[inlayIdx].Column == col)
@@ -2016,16 +2019,17 @@ public partial class CodeEditor : UIComponent
             else
             {
                 float kern = hasPrev ? font.Kerning(prevChar, current) * scale : 0.0f;
-                step = kern + font.Measure(text.AsSpan(col, 1), scale, markup: false).X;
-                prevChar = current;
+                step = kern + MeasurePiece(font, scale, text.AsSpan(col, next - col));
+                prevChar = text[next - 1];
                 hasPrev = true;
             }
 
             float charRight = charLeft + step;
-            if (wanted < (charLeft + charRight) * 0.5f)
+            if (wanted < (nearest ? (charLeft + charRight) * 0.5f : charRight))
                 return new UITextPosition(line, col);
 
             textWidth += step;
+            col = next;
         }
 
         // Past the end of a row that isn't the last of its line is the start of the next, which is the same place
@@ -3637,9 +3641,10 @@ public partial class CodeEditor : UIComponent
         }
 
         wordPress = -1.0;
-        if (now - lastPress < DOUBLE_CLICK && at == lastPressAt)
+        UITextPosition pressedText = PositionAt(point, nearest: false);
+        if (now - lastPress < DOUBLE_CLICK && pressedText == lastPressAt)
         {
-            document.SelectWordAt(at);
+            document.SelectWordAt(pressedText);
             wordDrag = (document.Anchor, document.Caret);
             lastPress = -1.0;
             wordPress = now;
@@ -3648,7 +3653,7 @@ public partial class CodeEditor : UIComponent
         }
 
         lastPress = now;
-        lastPressAt = at;
+        lastPressAt = pressedText;
 
         // Alt puts down another caret, alt and shift dragged makes a column of them. With Visual Studio's keys alt dragged
         // makes the column and it's control and alt that puts down a caret
@@ -3704,7 +3709,7 @@ public partial class CodeEditor : UIComponent
         else if (lineDrag is { } line)
             SelectLines(line, PositionAt(point).Line);
         else if (wordDrag is { } word)
-            document.SelectWordsTo(word.From, word.To, PositionAt(point));
+            document.SelectWordsTo(word.From, word.To, PositionAt(point, nearest: false));
         else if (!document.HasExtraCarets)
             document.MoveTo(PositionAt(point), selecting: true);
         revealCaret = true;
@@ -4142,6 +4147,10 @@ public partial class CodeEditor : UIComponent
                     // Only what of the span is on this row, clamped to [at..rowEnd] so stale or overlapping spans never index out of bounds
                     int from = Math.Max(Math.Max(span.Start, row.Start), at);
                     int to = Math.Min(span.Start + span.Length, rowEnd);
+                    if (to <= from)
+                        continue;
+                    from = TextGraphemes.Snap(written, from, forward: true);
+                    to = TextGraphemes.Snap(written, to, forward: true);
                     if (to <= from)
                         continue;
 
@@ -4679,8 +4688,9 @@ public partial class CodeEditor : UIComponent
         // A block or an underline is as wide as the character it's on, a tab's room for a tab and a digit at the end
         string text = document.LineAt(caret.Line);
         int column = Math.Clamp(caret.Column, 0, text.Length);
-        float width = column < text.Length && RowOf(caret.Line, column + 1) == row
-            ? ColumnX(skin, scale, caret.Line, column + 1) - ColumnX(skin, scale, caret.Line, column)
+        int next = TextGraphemes.Next(text, column);
+        float width = column < text.Length && RowOf(caret.Line, next) == row
+            ? ColumnX(skin, scale, caret.Line, next) - ColumnX(skin, scale, caret.Line, column)
             : FontOf(skin).Measure("0", scale, markup: false).X;
         width = MathF.Max(width, 1.0f);
 
@@ -4698,7 +4708,7 @@ public partial class CodeEditor : UIComponent
         {
             Vector4 behind = Color ?? skin.FieldColor;
             behind = behind.W > 0.0f ? behind with { W = 1.0f } : new Vector4(0.0f, 0.0f, 0.0f, 1.0f);
-            list.Text(text.AsSpan(column, char.IsHighSurrogate(text[column]) && column + 1 < text.Length ? 2 : 1), new Vector2(placedX, placedTop), scale, behind, markup: false);
+            list.CodeText(text.AsSpan(column, next - column), new Vector2(placedX, placedTop), scale, behind);
         }
     }
 
@@ -4964,8 +4974,8 @@ public partial class CodeEditor : UIComponent
         while (at < text.Length)
         {
             char c = text[at];
-            int len = c == '\t' ? 1 : (char.IsHighSurrogate(c) && at + 1 < text.Length ? 2 : 1);
-            float w = c == '\t' ? tab : font.Measure(text.Slice(at, len), scale, markup: false).X;
+            int len = System.Globalization.StringInfo.GetNextTextElementLength(text[at..]);
+            float w = c == '\t' ? tab : MeasurePiece(font, scale, text.Slice(at, len));
             if (x + w > minX)
                 break;
             x += w;

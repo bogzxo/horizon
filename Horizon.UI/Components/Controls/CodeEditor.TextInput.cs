@@ -12,7 +12,7 @@ public partial class CodeEditor
     private int compositionLength;
     private TextInputRange? compositionReplacement;
     private UITextPosition CompositionStart => compositionReplacement is { } at
-        ? document.PositionOf(at.Start) : document.SelectionStart;
+        ? document.SnapCaret(document.PositionOf(at.Start)) : document.SelectionStart;
 
     private (UITextDocument Document, int Version, UITextPosition Caret, UITextPosition Anchor, TextInputRange? Replacement,
         string Marked, int Cursor, int Length, UISkin Skin, float Scale, UIRect Area, float Left, float Scroll,
@@ -75,12 +75,7 @@ public partial class CodeEditor
 
     private TextInputRange ContextSelection()
     {
-        UITextPosition from = document.SelectionStart, to = document.SelectionEnd;
-        int start = document.OffsetOf(from), end = document.OffsetOf(to);
-        if (InsideSurrogatePair(from))
-            start--;
-        if (InsideSurrogatePair(to))
-            end += from == to ? -1 : 1;
+        int start = document.OffsetOf(document.SelectionStart), end = document.OffsetOf(document.SelectionEnd);
         return new TextInputRange(start, end - start);
     }
 
@@ -98,19 +93,9 @@ public partial class CodeEditor
         lastTextContext = key;
         TextInputRange selection = ContextSelection();
         TextInputRange target = compositionReplacement ?? selection;
-        int start = document.OffsetOf(document.PositionOf(Math.Max(0, Math.Min(selection.Start, target.Start) - TextContextMargin)));
-        int end = document.OffsetOf(document.PositionOf(Math.Max(selection.End, target.End) + TextContextMargin));
-        UITextPosition fromPosition = document.PositionOf(start), toPosition = document.PositionOf(end);
-        if (InsideSurrogatePair(fromPosition))
-        {
-            fromPosition = fromPosition with { Column = fromPosition.Column - 1 };
-            start--;
-        }
-        if (InsideSurrogatePair(toPosition))
-        {
-            toPosition = toPosition with { Column = toPosition.Column + 1 };
-            end++;
-        }
+        UITextPosition fromPosition = document.SnapCaret(document.PositionOf(Math.Max(0, Math.Min(selection.Start, target.Start) - TextContextMargin)));
+        UITextPosition toPosition = document.SnapCaret(document.PositionOf(Math.Max(selection.End, target.End) + TextContextMargin), forward: true);
+        int start = document.OffsetOf(fromPosition), end = document.OffsetOf(toPosition);
 
         string text = document.TextBetween(fromPosition, toPosition);
         TextInputMark? mark = compositionText.Length == 0 ? null : new TextInputMark(
@@ -145,7 +130,7 @@ public partial class CodeEditor
             int atColumn = column, atLine = row.Line;
             geometry.Add(transform.Line(lineStart + column, x, RowTop(area, i, height), height, piece, font, scale, tab,
                 n => InlaysWidth(skin, scale, atLine, atColumn + n, atColumn + n + 1)
-                    + (n == 0 && HasKerningAcrossStart(atColumn, row.Start, line) ? font.Kerning(line[atColumn - 1], line[atColumn]) * scale : 0)));
+                    + (n == 0 && HasKerningAcrossStart(atColumn, row.Start, line) ? font.Kerning(line[atColumn - 1], line[atColumn]) * scale : 0), code: true));
         }
 
         UITextPosition caret = mark.HasValue ? CompositionStart : document.Caret;
@@ -164,9 +149,4 @@ public partial class CodeEditor
             column > rowStart && column < line.Length && line[column - 1] != '\t' && line[column] != '\t';
     }
 
-    private bool InsideSurrogatePair(UITextPosition at)
-    {
-        string line = document.LineAt(at.Line);
-        return at.Column > 0 && at.Column < line.Length && char.IsSurrogatePair(line, at.Column - 1);
-    }
 }

@@ -669,21 +669,19 @@ public partial class CodeEditor
             int room = RoomOn(rows.Count, firstRow ? 0.0f : indentColumns * digit, firstRow ? columns : columns - indentColumns, digit, out float rowIndent);
             int end = start, used = 0;
             // A hint just before a character takes its room along with it
-            while (end < text.Length && used + (text[end] == '\t' ? TabSize : 1) + InlayColumnsAt(line, end) <= room)
+            while (end < text.Length)
             {
-                used += (text[end] == '\t' ? TabSize : 1) + InlayColumnsAt(line, end);
-                end++;
+                int next = TextGraphemes.Next(text, end);
+                int width = Columns(text, end, next) + InlayColumnsAt(line, end);
+                if (used + width > room)
+                    break;
+                used += width;
+                end = next;
             }
 
-            if (end < text.Length)
-            {
-                int space = text.LastIndexOf(' ', end - 1, end - start);
-                if (space > start)
-                    end = space + 1;
-            }
-
-            rows.Add(new CodeRow(line, start, Math.Max(end, start + 1), rowIndent));
-            start = Math.Max(end, start + 1);
+            end = WrapEnd(text, start, end);
+            rows.Add(new CodeRow(line, start, end, rowIndent));
+            start = end;
             firstRow = false;
         }
     }
@@ -693,8 +691,12 @@ public partial class CodeEditor
     private void AddMeasuredRows(int line, string text, int columns, float digit)
     {
         float whole = InlayColumnsOf(line) * digit;
-        foreach (char letter in text)
-            whole += LetterWidth(letter);
+        for (int scan = 0; scan < text.Length;)
+        {
+            int end = TextGraphemes.Next(text, scan);
+            whole += WrapWidth(text.AsSpan(scan, end - scan));
+            scan = end;
+        }
         if (whole <= RoomOn(rows.Count, 0.0f, columns, digit, out float at) * digit)
         {
             rows.Add(new CodeRow(line, 0, text.Length, at));
@@ -715,25 +717,36 @@ public partial class CodeEditor
             int end = start;
             while (end < text.Length)
             {
-                float next = LetterWidth(text[end]) + InlayColumnsAt(line, end) * digit;
-                if (used + next > fits)
+                int next = TextGraphemes.Next(text, end);
+                float width = WrapWidth(text.AsSpan(end, next - end)) + InlayColumnsAt(line, end) * digit;
+                if (used + width > fits)
                     break;
-                used += next;
-                end++;
+                used += width;
+                end = next;
             }
 
-            if (end < text.Length)
-            {
-                int space = text.LastIndexOf(' ', end - 1, end - start);
-                if (space > start)
-                    end = space + 1;
-            }
-
-            rows.Add(new CodeRow(line, start, Math.Max(end, start + 1), rowIndent));
-            start = Math.Max(end, start + 1);
+            end = WrapEnd(text, start, end);
+            rows.Add(new CodeRow(line, start, end, rowIndent));
+            start = end;
             firstRow = false;
         }
     }
+
+    private static int WrapEnd(string text, int start, int end)
+    {
+        if (end == start)
+            return TextGraphemes.Next(text, start);
+        if (end < text.Length)
+        {
+            int space = text.LastIndexOf(' ', end - 1, end - start);
+            if (space > start)
+                return TextGraphemes.Snap(text, space + 1, forward: true);
+        }
+        return end;
+    }
+
+    private float WrapWidth(ReadOnlySpan<char> element) =>
+        element.Length == 1 && element[0] < '\u2300' ? LetterWidth(element[0]) : MeasurePiece(wrapFont!, wrapScale, element);
 
     // How many columns the row about to be made has, and how far in it starts, with the shapes on its height taken out of
     // it. A shape with room before it cuts the row short there, one at the left of it has the row start after it, and one
@@ -771,7 +784,16 @@ public partial class CodeEditor
     {
         int columns = 0;
         for (int i = from; i < to; i++)
-            columns += text[i] == '\t' ? TabSize : 1;
+        {
+            int units = text[i] >= '\u2300' ? EmojiText.Length(wrapFont!, text.AsSpan(i, to - i)) : 0;
+            if (units > 0)
+            {
+                columns += 2;
+                i += units - 1;
+            }
+            else
+                columns += text[i] == '\t' ? TabSize : 1;
+        }
         return columns;
     }
 
@@ -807,7 +829,7 @@ public partial class CodeEditor
     private float ColumnX(UISkin skin, float scale, int line, int column)
     {
         string text = document.LineAt(line);
-        column = Math.Clamp(column, 0, text.Length);
+        column = TextGraphemes.Snap(text, Math.Clamp(column, 0, text.Length));
         if (rows.Count == 0)
             return column <= 0 ? 0.0f : Width(skin, scale, text.AsSpan(0, column));
 

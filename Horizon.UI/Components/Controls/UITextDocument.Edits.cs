@@ -19,7 +19,7 @@ public sealed partial class UITextDocument
                 caret += edit.Text.Length - (OffsetOf(edit.End) - OffsetOf(edit.Start));
 
         ApplyPreparedEdits(edits);
-        MoveTo(PositionOf(caret));
+        MoveTo(SnapCaret(PositionOf(caret), forward: true));
         if (selectionStart is {} start)
         {
             int insertedAt = caret - completion.Text.ReplaceLineEndings("\n").Length;
@@ -43,8 +43,7 @@ public sealed partial class UITextDocument
             anchor = MapOffset(anchor, start, end, length);
         }
         ApplyPreparedEdits(edits);
-        MoveTo(PositionOf(anchor));
-        MoveTo(PositionOf(caret), selecting: true);
+        Select(PositionOf(anchor), PositionOf(caret));
         Touched();
         return true;
     }

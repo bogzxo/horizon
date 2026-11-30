@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 
 namespace Horizon.UI.Components;
 
-/// <summary>A place in a text of lines, which line and how far along it, both counted from 0.</summary>
+/// <summary>A zero-based line and UTF-16 column.</summary>
 public readonly record struct UITextPosition(int Line, int Column) : IComparable<UITextPosition>
 {
     public int CompareTo(UITextPosition other) => Line != other.Line ? Line.CompareTo(other.Line) : Column.CompareTo(other.Column);
@@ -76,7 +76,7 @@ public sealed partial class UITextDocument
     private readonly List<Snapshot> redo = [];
     private EditKind lastKind = EditKind.Other;
 
-    // The column up and down try to keep to, the one the caret was put at last by anything that wasn't up or down
+    // The grapheme column up and down try to keep to, last set by anything that wasn't up or down.
     private int preferredColumn;
 
     // The carets past the first, each with its selection, and whether an edit or a move is going round all of them, when
@@ -308,11 +308,11 @@ public sealed partial class UITextDocument
         if (!batching)
             extras.Clear();
 
-        Caret = Clamp(position);
+        Caret = SnapCaret(position);
         if (!selecting)
             Anchor = Caret;
 
-        preferredColumn = Caret.Column;
+        preferredColumn = GraphemeColumn(Caret);
         lastKind = EditKind.Other;
     }
 
@@ -322,15 +322,14 @@ public sealed partial class UITextDocument
         if (!batching)
             extras.Clear();
 
-        Anchor = Clamp(from);
-        Caret = Clamp(to);
-        preferredColumn = Caret.Column;
+        (Caret, Anchor) = SnapSelection(to, from);
+        preferredColumn = GraphemeColumn(Caret);
         lastKind = EditKind.Other;
     }
 
     public void SelectAll() => Select(default, new UITextPosition(lines.Count - 1, lines[^1].Length));
 
-    /// <summary>A character to the left or the right, over the end of a line onto the next. Without shift a selection is left at the end the arrow points at.</summary>
+    /// <summary>A grapheme to the left or the right, over the end of a line onto the next. Without shift a selection is left at the end the arrow points at.</summary>
     public void MoveHorizontally(int direction, bool selecting)
     {
         if (extras.Count > 0 && !batching)
@@ -366,14 +365,14 @@ public sealed partial class UITextDocument
 
         UITextPosition to = line < 0 ? default
             : line >= lines.Count ? new UITextPosition(lines.Count - 1, lines[^1].Length)
-            : new UITextPosition(line, Math.Min(keep, lines[line].Length));
+            : new UITextPosition(line, TextGraphemes.OffsetOfColumn(lines[line], keep));
 
         Caret = to;
         if (!selecting)
             Anchor = Caret;
 
         // Up and down remember where they started out from, the ends of the text aside
-        preferredColumn = line < 0 || line >= lines.Count ? Caret.Column : keep;
+        preferredColumn = line < 0 || line >= lines.Count ? GraphemeColumn(Caret) : keep;
         lastKind = EditKind.Other;
     }
 
@@ -428,7 +427,7 @@ public sealed partial class UITextDocument
     /// <summary>Selects the word at a place, or the run of whatever else is there.</summary>
     public void SelectWordAt(UITextPosition at)
     {
-        at = Clamp(at);
+        at = SnapCaret(at);
         var (start, end) = RunAt(at);
         Select(new UITextPosition(at.Line, start), new UITextPosition(at.Line, end));
     }
@@ -439,7 +438,7 @@ public sealed partial class UITextDocument
     /// </summary>
     public void SelectWordsTo(UITextPosition from, UITextPosition to, UITextPosition at)
     {
-        at = Clamp(at);
+        at = SnapCaret(at);
         var (start, end) = RunAt(at);
         var wordStart = new UITextPosition(at.Line, start);
         var wordEnd = new UITextPosition(at.Line, end);
@@ -456,23 +455,29 @@ public sealed partial class UITextDocument
         if (line.Length == 0)
             return (0, 0);
 
-        int probe = Math.Min(at.Column, line.Length - 1);
-        bool word = IsWordChar(line[probe]);
-        int start = probe, end = probe;
+        int start = at.Column == line.Length ? TextGraphemes.Previous(line, at.Column) : at.Column;
+        int end = TextGraphemes.Next(line, start);
+        WordPart part = PartAt(line, start);
+        if (part is WordPart.Symbol)
+            return (start, end);
 
-        while (start > 0 && IsWordChar(line[start - 1]) == word && !char.IsWhiteSpace(line[start - 1])) start--;
-        while (end < line.Length && IsWordChar(line[end]) == word && !char.IsWhiteSpace(line[end])) end++;
+        while (start > 0 && PartAt(line, TextGraphemes.Previous(line, start)) == part)
+            start = TextGraphemes.Previous(line, start);
+        while (end < line.Length && PartAt(line, end) == part)
+            end = TextGraphemes.Next(line, end);
         return (start, end);
     }
 
     /// <summary>The word at a place, where it starts and ends on its line, both the same for none.</summary>
     public (int Start, int End) WordAt(UITextPosition at)
     {
-        at = Clamp(at);
+        at = SnapCaret(at);
         string line = lines[at.Line];
         int start = at.Column, end = at.Column;
-        while (start > 0 && IsWordChar(line[start - 1])) start--;
-        while (end < line.Length && IsWordChar(line[end])) end++;
+        while (start > 0 && PartAt(line, TextGraphemes.Previous(line, start)) == WordPart.Word)
+            start = TextGraphemes.Previous(line, start);
+        while (end < line.Length && PartAt(line, end) == WordPart.Word)
+            end = TextGraphemes.Next(line, end);
         return (start, end);
     }
 
@@ -481,7 +486,8 @@ public sealed partial class UITextDocument
     {
         string line = lines[Caret.Line];
         int start = Caret.Column;
-        while (start > 0 && IsWordChar(line[start - 1])) start--;
+        while (start > 0 && PartAt(line, TextGraphemes.Previous(line, start)) == WordPart.Word)
+            start = TextGraphemes.Previous(line, start);
         return line[start..Caret.Column];
     }
 
@@ -491,11 +497,11 @@ public sealed partial class UITextDocument
     {
         if (direction < 0)
         {
-            if (origin.Column > 0) return origin with { Column = origin.Column - 1 };
+            if (origin.Column > 0) return origin with { Column = TextGraphemes.Previous(lines[origin.Line], origin.Column) };
             return origin.Line > 0 ? new UITextPosition(origin.Line - 1, lines[origin.Line - 1].Length) : origin;
         }
 
-        if (origin.Column < lines[origin.Line].Length) return origin with { Column = origin.Column + 1 };
+        if (origin.Column < lines[origin.Line].Length) return origin with { Column = TextGraphemes.Next(lines[origin.Line], origin.Column) };
         return origin.Line + 1 < lines.Count ? new UITextPosition(origin.Line + 1, 0) : origin;
     }
 
@@ -512,21 +518,26 @@ public sealed partial class UITextDocument
 
         if (direction < 0)
         {
-            while (column > 0 && char.IsWhiteSpace(line[column - 1])) column--;
+            while (column > 0 && PartAt(line, TextGraphemes.Previous(line, column)) == WordPart.Space)
+                column = TextGraphemes.Previous(line, column);
             if (column > 0)
             {
-                bool word = IsWordChar(line[column - 1]);
-                while (column > 0 && !char.IsWhiteSpace(line[column - 1]) && IsWordChar(line[column - 1]) == word) column--;
+                column = TextGraphemes.Previous(line, column);
+                WordPart part = PartAt(line, column);
+                while (part != WordPart.Symbol && column > 0 && PartAt(line, TextGraphemes.Previous(line, column)) == part)
+                    column = TextGraphemes.Previous(line, column);
             }
         }
         else
         {
-            if (column < line.Length && !char.IsWhiteSpace(line[column]))
+            if (column < line.Length && PartAt(line, column) is var part && part != WordPart.Space)
             {
-                bool word = IsWordChar(line[column]);
-                while (column < line.Length && !char.IsWhiteSpace(line[column]) && IsWordChar(line[column]) == word) column++;
+                column = TextGraphemes.Next(line, column);
+                while (part != WordPart.Symbol && column < line.Length && PartAt(line, column) == part)
+                    column = TextGraphemes.Next(line, column);
             }
-            while (column < line.Length && char.IsWhiteSpace(line[column])) column++;
+            while (column < line.Length && PartAt(line, column) == WordPart.Space)
+                column = TextGraphemes.Next(line, column);
         }
 
         return at with { Column = column };
@@ -557,7 +568,7 @@ public sealed partial class UITextDocument
         // Typing the closing half of a pair that is already there steps over it
         if (ClosePairs && !HasSelection && next == character && character is ')' or ']' or '}' or '"')
         {
-            MoveTo(Caret with { Column = Caret.Column + 1 });
+            MoveTo(Step(Caret, 1));
             lastKind = EditKind.Typing;
             return;
         }
@@ -590,7 +601,7 @@ public sealed partial class UITextDocument
         Record(EditKind.Typing);
         DeleteSelectionRaw();
         UITextPosition after = InsertCharRaw(Caret, character);
-        MoveTo(after);
+        MoveTo(SnapCaret(after, forward: true));
         lastKind = EditKind.Typing;
 
         // A closing bracket typed on a line of nothing but indentation goes back out a level
@@ -613,7 +624,7 @@ public sealed partial class UITextDocument
 
         Record(EditKind.Other);
         DeleteSelectionRaw();
-        MoveTo(InsertRaw(Caret, NormalizeLineEndings(text)));
+        MoveTo(SnapCaret(InsertRaw(Caret, NormalizeLineEndings(text)), forward: true));
         Touched();
     }
 
@@ -644,21 +655,27 @@ public sealed partial class UITextDocument
         {
             UITextPosition inside = InsertRaw(Caret, "\n" + indent + Indent);
             InsertRaw(inside, "\n" + indent);
-            MoveTo(inside);
+            MoveTo(SnapCaret(inside, forward: true));
         }
         else
         {
             // The spaces the caret leaves behind it at the end of the line go, they would only be trailing
-            int trailingSpaces = 0;
-            while (Caret.Column + trailingSpaces < line.Length && char.IsWhiteSpace(line[Caret.Column + trailingSpaces]))
-                trailingSpaces++;
-
-            MoveTo(InsertRaw(Caret, "\n" + indent + (opens ? Indent : string.Empty)));
+            int endOfSpaces = Caret.Column;
+            while (endOfSpaces < line.Length && char.IsWhiteSpace(line[endOfSpaces]))
+            {
+                int next = TextGraphemes.Next(line, endOfSpaces);
+                if (!line.AsSpan(endOfSpaces, next - endOfSpaces).IsWhiteSpace())
+                    break;
+                endOfSpaces = next;
+            }
+            int trailingSpaces = endOfSpaces - Caret.Column;
+            UITextPosition inserted = InsertRaw(Caret, "\n" + indent + (opens ? Indent : string.Empty));
             if (trailingSpaces > 0)
             {
-                RecordSingleLine(Caret.Line);
-                lines[Caret.Line] = lines[Caret.Line].Remove(Caret.Column, trailingSpaces);
+                RecordSingleLine(inserted.Line);
+                lines[inserted.Line] = lines[inserted.Line].Remove(inserted.Column, trailingSpaces);
             }
+            MoveTo(SnapCaret(inserted, forward: true));
         }
 
         lastKind = EditKind.Other;
@@ -694,7 +711,8 @@ public sealed partial class UITextDocument
             string line = lines[Caret.Line];
             int column = Caret.Column;
 
-            if (column > 0 && column < line.Length && Pairs.TryGetValue(line[column - 1], out char closing) && line[column] == closing)
+            if (column > 0 && column < line.Length && Pairs.TryGetValue(line[column - 1], out char closing) && line[column] == closing
+                && TextGraphemes.Previous(line, column) == column - 1 && TextGraphemes.Next(line, column) == column + 1)
             {
                 DeleteRaw(Caret with { Column = column - 1 }, Caret with { Column = column + 1 });
                 MoveTo(Caret with { Column = column - 1 });
@@ -871,7 +889,7 @@ public sealed partial class UITextDocument
 
         Caret = Clamp(Caret with { Column = Math.Max(0, Caret.Column - caretTaken) });
         Anchor = Clamp(Anchor with { Column = Math.Max(0, Anchor.Column - anchorTaken) });
-        preferredColumn = Caret.Column;
+        preferredColumn = GraphemeColumn(Caret);
         Touched();
     }
 
@@ -959,7 +977,7 @@ public sealed partial class UITextDocument
         if (Anchor.Line >= first && Anchor.Line <= last && lines[Anchor.Line].Length > 0) Anchor = Anchor with { Column = Anchor.Column + by };
         Caret = Clamp(Caret);
         Anchor = Clamp(Anchor);
-        preferredColumn = Caret.Column;
+        preferredColumn = GraphemeColumn(Caret);
     }
 
     /* Finding */
@@ -1354,15 +1372,14 @@ public sealed partial class UITextDocument
     {
         joined = null;
         ApplyDeltasReverse(lines, snapshot.Deltas, inverseDeltas);
-        Caret = Clamp(snapshot.Caret);
-        Anchor = Clamp(snapshot.Anchor);
+        (Caret, Anchor) = SnapSelection(snapshot.Caret, snapshot.Anchor);
         extras.Clear();
         if (snapshot.ExtraCarets is { Length: > 0 } savedExtras)
         {
             for (int i = 0; i < savedExtras.Length; i++)
-                extras.Add(new UITextSelection(Clamp(savedExtras[i].Caret), Clamp(savedExtras[i].Anchor)));
+                extras.Add(SnapSelection(savedExtras[i].Caret, savedExtras[i].Anchor));
         }
-        preferredColumn = Caret.Column;
+        preferredColumn = GraphemeColumn(Caret);
         lastKind = EditKind.Other;
         if (reverse)
         {
@@ -1514,9 +1531,12 @@ public sealed partial class UITextDocument
     private void Touched()
     {
         joined = null;
+        (Caret, Anchor) = SnapSelection(Caret, Anchor);
         if (batching)
             return;
 
+        for (int i = 0; i < extras.Count; i++)
+            extras[i] = SnapSelection(extras[i].Caret, extras[i].Anchor);
         Version++;
         Changed?.Invoke();
     }
@@ -1558,7 +1578,7 @@ public sealed partial class UITextDocument
             {
                 Caret = selection.Caret;
                 Anchor = selection.Anchor;
-                preferredColumn = primary ? keep : selection.Caret.Column;
+                preferredColumn = primary ? keep : GraphemeColumn(selection.Caret);
                 single();
                 if (primary)
                     primaryKeeps = preferredColumn;
@@ -1597,9 +1617,8 @@ public sealed partial class UITextDocument
         {
             foreach (var (selection, primary) in all)
             {
-                Caret = Clamp(selection.Caret);
-                Anchor = Clamp(selection.Anchor);
-                preferredColumn = Caret.Column;
+                (Caret, Anchor) = SnapSelection(selection.Caret, selection.Anchor);
+                preferredColumn = GraphemeColumn(Caret);
 
                 int prevLineCount = lines.Count;
                 int lo = Math.Max(0, Math.Min(Caret.Line, Anchor.Line) - 1);
@@ -1647,7 +1666,7 @@ public sealed partial class UITextDocument
         }
 
         SetCarets(placed);
-        preferredColumn = Caret.Column;
+        preferredColumn = GraphemeColumn(Caret);
         lastKind = kind;
         Touched();
     }
@@ -1731,8 +1750,9 @@ public sealed partial class UITextDocument
     {
         carets.Sort(static (a, b) => a.Selection.Start.CompareTo(b.Selection.Start));
         var merged = new List<(UITextSelection Selection, bool Primary)>(carets.Count);
-        foreach (var (selection, primary) in carets)
+        foreach (var (asked, primary) in carets)
         {
+            var selection = SnapSelection(asked.Caret, asked.Anchor);
             if (merged.Count > 0)
             {
                 var (last, wasPrimary) = merged[^1];
@@ -1756,13 +1776,12 @@ public sealed partial class UITextDocument
         {
             if (primary && !primarySet)
             {
-                Caret = Clamp(selection.Caret);
-                Anchor = Clamp(selection.Anchor);
+                (Caret, Anchor) = selection;
                 primarySet = true;
             }
             else
             {
-                extras.Add(new UITextSelection(Clamp(selection.Caret), Clamp(selection.Anchor)));
+                extras.Add(selection);
             }
         }
     }
@@ -1812,7 +1831,7 @@ public sealed partial class UITextDocument
             extras.Clear();
             Anchor = new UITextPosition(Caret.Line, start);
             Caret = new UITextPosition(Caret.Line, end);
-            preferredColumn = Caret.Column;
+            preferredColumn = GraphemeColumn(Caret);
             return true;
         }
 
@@ -1831,13 +1850,14 @@ public sealed partial class UITextDocument
             for (int at = text.IndexOf(query, step == 0 ? Math.Min(from.Column, text.Length) : 0, StringComparison.Ordinal); at >= 0; at = text.IndexOf(query, at + 1, StringComparison.Ordinal))
             {
                 var start = new UITextPosition(line, at);
-                if (IsCaretAt(start))
+                var end = new UITextPosition(line, at + query.Length);
+                if (SnapCaret(start) != start || SnapCaret(end) != end || IsCaretAt(start))
                     continue;
 
                 extras.Add(new UITextSelection(Caret, Anchor));
                 Anchor = start;
-                Caret = new UITextPosition(line, at + query.Length);
-                preferredColumn = Caret.Column;
+                Caret = end;
+                preferredColumn = GraphemeColumn(Caret);
                 return true;
             }
         }
@@ -1864,7 +1884,7 @@ public sealed partial class UITextDocument
     /// </summary>
     public void AddCaret(UITextPosition at)
     {
-        at = Clamp(at);
+        at = SnapCaret(at);
         int there = extras.FindIndex(extra => extra.IsEmpty && extra.Caret == at);
         if (there >= 0)
         {
@@ -1886,7 +1906,7 @@ public sealed partial class UITextDocument
 
         extras.Add(new UITextSelection(Caret, Anchor));
         Caret = Anchor = at;
-        preferredColumn = at.Column;
+        preferredColumn = GraphemeColumn(at);
     }
 
     /// <summary>Replaces the carets other than the primary one with these selections.</summary>
@@ -1912,7 +1932,7 @@ public sealed partial class UITextDocument
             return;
 
         extras.Add(new UITextSelection(Caret, Anchor));
-        Caret = Anchor = new UITextPosition(line, Math.Min(preferredColumn, lines[line].Length));
+        Caret = Anchor = new UITextPosition(line, TextGraphemes.OffsetOfColumn(lines[line], preferredColumn));
     }
 
     /// <summary>Control, shift and L, the selection split into a caret at the end of every line it runs over (Sublime's).</summary>
@@ -1930,7 +1950,7 @@ public sealed partial class UITextDocument
         }
 
         Caret = Anchor = new UITextPosition(last, lines[last].Length);
-        preferredColumn = Caret.Column;
+        preferredColumn = GraphemeColumn(Caret);
     }
 
     /// <summary>
@@ -1976,13 +1996,12 @@ public sealed partial class UITextDocument
         for (int line = from.Line; line != to.Line; line += step)
         {
             int length = lines[line].Length;
-            extras.Add(new UITextSelection(new UITextPosition(line, Math.Min(to.Column, length)), new UITextPosition(line, Math.Min(from.Column, length))));
+            extras.Add(SnapSelection(new UITextPosition(line, Math.Min(to.Column, length)), new UITextPosition(line, Math.Min(from.Column, length))));
         }
 
         int last = lines[to.Line].Length;
-        Anchor = new UITextPosition(to.Line, Math.Min(from.Column, last));
-        Caret = new UITextPosition(to.Line, Math.Min(to.Column, last));
-        preferredColumn = to.Column;
+        (Caret, Anchor) = SnapSelection(new UITextPosition(to.Line, Math.Min(to.Column, last)), new UITextPosition(to.Line, Math.Min(from.Column, last)));
+        preferredColumn = GraphemeColumn(Caret);
     }
 
     /// <summary>What every caret has selected, the first in the text first, a line each, for copying the lot.</summary>
