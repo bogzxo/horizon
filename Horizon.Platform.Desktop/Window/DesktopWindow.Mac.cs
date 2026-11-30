@@ -302,6 +302,7 @@ public sealed partial class DesktopWindow
         }
         // Current headroom can rise after the first EDR drawable and change with display brightness.
         // AppKit reports screen capability changes but has no notification for every headroom change.
+        macTiming?.PollVisibility();
         if (macEdrEnabled && Stopwatch.GetTimestamp() >= nextMacHeadroomCheck)
         {
             RefreshMacEdrHeadroom();

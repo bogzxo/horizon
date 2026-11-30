@@ -196,11 +196,20 @@ internal sealed unsafe class MacWindowChrome : IDisposable
             using var pool = MacObjC.Pool();
             nint layer = FindMetalLayer(nsWindow);
             if (layer == 0)
+            {
+                if (enabled)
+                    Horizon.Logging.Log.Warning("[EDR] The window has no CAMetalLayer yet.");
                 return false;
+            }
 
             nint setWantsEdr = MacObjC.Sel("setWantsExtendedDynamicRangeContent:");
             if (MacObjC.RespondsTo(layer, setWantsEdr))
+            {
                 MacObjC.SendVoid(layer, setWantsEdr, enabled);
+                nint wantsEdr = MacObjC.Sel("wantsExtendedDynamicRangeContent");
+                if (enabled && MacObjC.RespondsTo(layer, wantsEdr))
+                    Horizon.Logging.Log.Info($"[EDR] CAMetalLayer wants EDR: {MacObjC.SendBool(layer, wantsEdr)}.");
+            }
 
             EnsureCoreGraphicsLoaded();
             if (cgColorSpaceCreateWithName != null && cgColorSpaceRelease != null)

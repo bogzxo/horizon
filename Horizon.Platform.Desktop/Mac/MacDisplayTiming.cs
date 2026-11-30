@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -12,6 +13,9 @@ namespace Horizon.Platform.Desktop;
 internal sealed unsafe class MacDisplayTiming : IDisposable
 {
     private const int OCCLUSION_VISIBLE = 1 << 1;
+    private const uint ON_SCREEN_ABOVE_AND_INCLUDING = 1 | 2 | 8 | 16;
+    private const string CoreGraphics = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
+    private const string CoreFoundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
 
     private static MacDisplayTiming? active;
     private static nint observerClass;
@@ -22,6 +26,8 @@ internal sealed unsafe class MacDisplayTiming : IDisposable
     private readonly Lock timingLock = new();
     private nint observer;
     private DisplayTimingInfo timing;
+    private bool? occluded;
+    private long nextVisibilityPoll;
 
     public MacDisplayLink? Link { get; }
 
@@ -65,6 +71,9 @@ internal sealed unsafe class MacDisplayTiming : IDisposable
         Observe("displayChanged:", "NSWindowDidChangeScreenNotification", handle);
         Observe("displayChanged:", "NSApplicationDidChangeScreenParametersNotification", 0);
         Observe("occlusionChanged:", "NSWindowDidChangeOcclusionStateNotification", handle);
+        Observe("occlusionChanged:", "NSApplicationDidChangeOcclusionStateNotification", 0);
+        Observe("occlusionChanged:", "NSWindowDidBecomeKeyNotification", handle);
+        Observe("occlusionChanged:", "NSWindowDidResignKeyNotification", handle);
     }
 
     private void Observe(string callback, string notification, nint sender) => MacObjC.SendVoid(
@@ -104,12 +113,105 @@ internal sealed unsafe class MacDisplayTiming : IDisposable
         return double.IsFinite(interval) && interval > 0.0 ? interval : 0.0;
     }
 
+    internal void PollVisibility()
+    {
+        long now = Stopwatch.GetTimestamp();
+        if (!WindowManager.LegacyFramePacing && now >= nextVisibilityPoll)
+            RefreshOcclusion();
+    }
+
     private void RefreshOcclusion()
     {
+        if (WindowManager.LegacyFramePacing)
+            return;
+
+        nextVisibilityPoll = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 2;
         nint selector = MacObjC.Sel("occlusionState");
-        if (MacObjC.RespondsTo(handle, selector))
-            window.ReportMacOcclusion((MacObjC.SendInt(handle, selector) & OCCLUSION_VISIBLE) == 0);
+        if (!MacObjC.RespondsTo(handle, selector))
+            return;
+
+        nint state = MacObjC.SendInt(handle, selector);
+        bool appKitHidden = (state & OCCLUSION_VISIBLE) == 0;
+        // AppKit sometimes keeps the visible flag on for an inactive window. Confirm complete
+        // coverage from window-server bounds. A partially covered window keeps drawing.
+        bool covered = !appKitHidden && !MacObjC.SendBool(handle, MacObjC.Sel("isKeyWindow")) && CoveredByAnotherWindow();
+        bool hidden = appKitHidden || covered;
+        if (occluded == hidden)
+            return;
+
+        occluded = hidden;
+        Log.Info($"[Display timing] macOS occlusion {(hidden ? "hidden" : "visible")}, state=0x{state:X}, covered={covered}.");
+        window.ReportMacOcclusion(hidden);
     }
+
+    private bool CoveredByAnotherWindow()
+    {
+        nint number = MacObjC.SendInt(handle, MacObjC.Sel("windowNumber"));
+        if (number <= 0)
+            return false;
+
+        nint windows = CGWindowListCopyWindowInfo(ON_SCREEN_ABOVE_AND_INCLUDING, (uint)number);
+        if (windows == 0)
+            return false;
+
+        try
+        {
+            nint count = MacObjC.SendInt(windows, MacObjC.Sel("count"));
+            if (count < 2)
+                return false;
+
+            nint at = MacObjC.Sel("objectAtIndex:");
+            nint key = MacObjC.Sel("objectForKey:");
+            nint bounds = MacObjC.NSString("kCGWindowBounds");
+            nint windowId = MacObjC.NSString("kCGWindowNumber");
+            nint authority = MacObjC.Sel("unsignedIntValue");
+            nint own = MacObjC.Send(windows, at, count - 1);
+            if (MacObjC.SendInt(MacObjC.Send(own, key, windowId), authority) != number
+                || !TryReadBounds(MacObjC.Send(own, key, bounds), out MacRect area))
+                return false;
+
+            nint layer = MacObjC.NSString("kCGWindowLayer");
+            nint alpha = MacObjC.NSString("kCGWindowAlpha");
+            nint owner = MacObjC.NSString("kCGWindowOwnerPID");
+            for (nint i = 0; i < count - 1; i++)
+            {
+                nint front = MacObjC.Send(windows, at, i);
+                if (MacObjC.SendInt(MacObjC.Send(front, key, layer), MacObjC.Sel("intValue")) != 0
+                    || MacObjC.SendInt(MacObjC.Send(front, key, owner), MacObjC.Sel("intValue")) == Environment.ProcessId
+                    || MacObjC.SendDouble(MacObjC.Send(front, key, alpha), MacObjC.Sel("doubleValue")) < 1.0)
+                    continue;
+
+                if (TryReadBounds(MacObjC.Send(front, key, bounds), out MacRect frame)
+                    && frame.X <= area.X && frame.Y <= area.Y
+                    && frame.X + frame.Width >= area.X + area.Width
+                    && frame.Y + frame.Height >= area.Y + area.Height)
+                    return true;
+            }
+
+            return false;
+        }
+        finally
+        {
+            CFRelease(windows);
+        }
+    }
+
+    private static bool TryReadBounds(nint dictionary, out MacRect bounds)
+    {
+        bounds = default;
+        return dictionary != 0 && CGRectMakeWithDictionaryRepresentation(dictionary, out bounds)
+            && bounds.Width > 0.0 && bounds.Height > 0.0;
+    }
+
+    [DllImport(CoreGraphics)]
+    private static extern nint CGWindowListCopyWindowInfo(uint option, uint relativeToWindow);
+
+    [DllImport(CoreGraphics)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static extern bool CGRectMakeWithDictionaryRepresentation(nint dictionary, out MacRect bounds);
+
+    [DllImport(CoreFoundation)]
+    private static extern void CFRelease(nint value);
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void DisplayChanged(nint self, nint selector, nint notification)

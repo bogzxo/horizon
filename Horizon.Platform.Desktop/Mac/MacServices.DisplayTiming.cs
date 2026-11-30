@@ -9,6 +9,7 @@ internal static partial class MacServices
         if (window.CocoaHandle == 0)
             return;
 
+        using var pool = MacObjC.Pool();
         window.InstallMacTiming();
         displayTimingWindow = window;
     }
