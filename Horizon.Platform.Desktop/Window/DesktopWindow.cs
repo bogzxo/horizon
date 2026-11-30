@@ -181,6 +181,7 @@ public sealed partial class DesktopWindow : IPlatformWindow
         if (OperatingSystem.IsMacOS())
             SetUpMacChrome();
         ListenForFileDrops();
+        if (OperatingSystem.IsWindows()) Win32Services.Install(this, NoteInput);
 
         // Only now, a frameless window on Windows is maximised by SetUpFrame and the engine has to start from that
         // size, not the one it loaded at
@@ -488,6 +489,7 @@ public sealed partial class DesktopWindow : IPlatformWindow
     /// <summary>Lets go of the input and the native window, last, once the GPU has let go of its surface. Thread of the window.</summary>
     internal void Dispose()
     {
+        if (OperatingSystem.IsWindows()) Win32Services.Uninstall(this);
         StopListeningForFileDrops();
         StopListening();
         ReleaseFrame();
