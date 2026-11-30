@@ -15,7 +15,7 @@ public static class WindowsBackdrop
     public enum Status
     {
         Off, OverriddenOff, UnsupportedSystem, TransparencyDisabled, HighContrast, EnergySaver,
-        Inactive, WaitingForSurface, SurfaceUnsupported, WaitingForFrame, FrameUnavailable, Active
+        Inactive, WaitingForSurface, SurfaceUnsupported, WaitingForFrame, FrameUnavailable, Active, Thermal
     }
 
     private enum Surface { Pending, Unsupported, Ready }
@@ -26,7 +26,9 @@ public static class WindowsBackdrop
     private static readonly bool SupportedSystem = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621);
     private static readonly Kind Override = Parse(Setting);
     private static volatile Surface surface;
-    private static volatile Kind material = Kind.None;
+    private sealed record ApplicationRequest(Kind Material, Status Pause);
+
+    private static volatile ApplicationRequest application = new(Kind.None, Status.Off);
     private static volatile bool windowActive = !MockInactive, frameFailed;
     private static volatile Kind frameMaterial = Kind.None;
     private static volatile bool preferSdr;
@@ -41,17 +43,21 @@ public static class WindowsBackdrop
     }
 
     /// <summary>The requested material for this process.</summary>
-    public static Kind Requested => ResolveRequest(Setting == "off", Override, material);
+    public static Kind Requested => ResolveRequest(Setting == "off", Override, application.Material);
 
     /// <summary>Whether this process was started as a backdrop measurement, including an explicit opaque control.</summary>
     public static bool ProbeEnabled => SupportedSystem && (Override != Kind.None || Setting == "off");
 
     /// <summary>Requests a window material from the application. An explicit environment override takes precedence.</summary>
-    public static void Request(Kind kind)
+    public static void Request(Kind kind) => Request(kind, Status.Off);
+
+    /// <summary>Requests a material and supplies any effective application policy that pauses it.</summary>
+    public static void Request(Kind kind, Status pause)
     {
-        if (material == kind)
+        ApplicationRequest previous = application;
+        if (previous.Material == kind && previous.Pause == pause)
             return;
-        material = kind;
+        application = new(kind, pause);
         PolicyChanged();
     }
 
@@ -111,9 +117,12 @@ public static class WindowsBackdrop
     {
         get
         {
-            Kind requested = Requested;
+            ApplicationRequest current = application;
+            Kind requested = ResolveRequest(Setting == "off", Override, current.Material);
+            if (requested != Kind.None && current.Pause != Status.Off)
+                return current.Pause;
             return requested == Kind.None || !SupportedSystem
-                ? ResolvePolicy(requested, Setting == "off" && material != Kind.None, SupportedSystem, false, false, false, true)
+                ? ResolvePolicy(requested, Setting == "off" && current.Material != Kind.None, SupportedSystem, false, false, false, true)
                 : ResolvePolicy(requested, false, true, PlatformAppearance.ReduceTransparency || MockReduceTransparency,
                     PlatformAppearance.IncreaseContrast, PlatformPower.IsLowPowerMode, windowActive);
         }
