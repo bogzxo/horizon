@@ -262,6 +262,9 @@ public partial class SettingsPage : UIComponent
     /// <summary>A line below the row explaining the current result. Null or empty hides the line. Read on refresh.</summary>
     public Func<string, string?>? StatusOf { get; set; }
 
+    /// <summary>A labelled action below a visible status line. Null leaves the status as plain text. Read on refresh.</summary>
+    public Func<string, (string Label, Action Invoke)?>? StatusActionOf { get; set; }
+
     /// <summary>Paints a card's preview with the setting key and choice. Called only for visible cards.</summary>
     public Action<string, string, UIDrawList, UIRect>? CardPreviewOf { get; set; }
 

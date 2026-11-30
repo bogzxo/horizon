@@ -276,6 +276,7 @@ internal sealed partial class SettingRow : StackPanel
 
     // Where what sets it goes, the column down the right or a line under the sentence, the row itself for a list of choices
     private Label? status;
+    private Button? statusAction;
     private string? statusText;
     internal string? StatusText => statusText;
 
@@ -299,6 +300,32 @@ internal sealed partial class SettingRow : StackPanel
         status.Visible = message is not null;
     }
 
+    private void ShowStatusAction((string Label, Action Invoke)? action)
+    {
+        if (action is not { } target || string.IsNullOrWhiteSpace(target.Label))
+        {
+            if (statusAction is not null)
+            {
+                statusAction.Visible = false;
+                statusAction.OnPressed = null;
+            }
+            return;
+        }
+
+        statusAction ??= Add(new Button
+        {
+            LabelScale = page.RowBodyScale,
+            Anchor = Origin.Left,
+            Pivot = Origin.Left,
+            Align = Origin.Left,
+            Style = "button_flat",
+            Animated = false
+        });
+        statusAction.Label = target.Label;
+        statusAction.OnPressed = target.Invoke;
+        statusAction.Visible = true;
+    }
+
     private StackPanel? line;
 
     private T Put<T>(T control) where T : UIComponent => line is not null ? line.Add(control) : Add(control);
@@ -316,6 +343,7 @@ internal sealed partial class SettingRow : StackPanel
             reset.Tooltip = page.ResetText(Setting.Key);
         show(value);
         ShowStatus(page.StatusOf?.Invoke(Setting.Key));
+        ShowStatusAction(statusText is null ? null : page.StatusActionOf?.Invoke(Setting.Key));
         ShowNote(disabledReason ?? page.NoteOf?.Invoke(Setting.Key), disabledReason ?? page.NoteTipOf?.Invoke(Setting.Key));
     }
 

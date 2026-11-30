@@ -143,7 +143,7 @@ A tree's rows are the program's, handed over, changed and refreshed, and a row t
 
 A settings row can use `UIFormKind.Cards` for a single choice with previews supplied by
 `SettingsPage.CardPreviewOf`. Use `ChoiceDisabledReasonOf` when a card is unavailable and `StatusOf` for text about the
-current result. Call `Refresh` when these facts change. Rows marked `UISetting.Advanced` appear under their section's
+current result. Set `StatusActionOf` to offer an optional labelled button with a status line. Call `Refresh` when these facts change. Rows marked `UISetting.Advanced` appear under their section's
 Advanced disclosure and are still found by search.
 
 On Windows 11 22H2 and later, `WindowsBackdrop.Request` asks for a system material. `HORIZON_WIN_BACKDROP` overrides

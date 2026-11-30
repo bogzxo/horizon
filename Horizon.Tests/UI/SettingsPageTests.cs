@@ -113,6 +113,44 @@ public class SettingsPageTests
     }
 
     [Fact]
+    public void A_status_action_appears_only_with_its_message_and_follows_refreshes()
+    {
+        var page = new SettingsPage { Settings = [Row("motion", "Appearance")] };
+        string? message = "Motion is reduced.";
+        page.StatusOf = _ => message;
+        page.UpdateTree(1.0f / 60.0f);
+
+        var row = Assert.Single(page.RowItems.OfType<SettingRow>());
+        Assert.Equal(message, page.StatusShown("motion"));
+        Assert.DoesNotContain(row.Children.OfType<Button>(), button => button.Label == "Open accessibility settings");
+
+        var activations = new List<string>();
+        page.StatusActionOf = key => ("Open accessibility settings", () => activations.Add(key));
+        page.Refresh("motion");
+        var button = Assert.Single(row.Children.OfType<Button>(), button => button.Label == "Open accessibility settings");
+        Assert.True(button.Visible);
+        button.OnActivate();
+        Assert.Equal(["motion"], activations);
+
+        page.StatusActionOf = _ => ("Open display settings", () => activations.Add("display"));
+        page.Refresh("motion");
+        Assert.Equal("Open display settings", button.Label);
+        button.OnActivate();
+        Assert.Equal(["motion", "display"], activations);
+
+        message = null;
+        page.Refresh("motion");
+        Assert.False(button.Visible);
+        Assert.Null(button.OnPressed);
+
+        message = "Motion is reduced.";
+        page.StatusActionOf = null;
+        page.Refresh("motion");
+        Assert.Equal(message, page.StatusShown("motion"));
+        Assert.False(button.Visible);
+    }
+
+    [Fact]
     public void A_search_can_prefer_a_different_part_without_changing_the_page_home()
     {
         var page = new SettingsPage
