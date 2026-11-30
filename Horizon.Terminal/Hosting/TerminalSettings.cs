@@ -30,7 +30,7 @@ public sealed class TerminalSettings
 {
     public const string FILE = "settings.hor";
 
-    private string theme = UsualTheme;
+    private string theme = DefaultThemeChoice;
 
     /// <summary>The palette in use, resolving the saved match choice through the application when possible.</summary>
     public string Theme
@@ -58,6 +58,11 @@ public sealed class TerminalSettings
     /// its Solstice). Set before any settings are read, as the program starts.
     /// </summary>
     public static string UsualTheme { get; set; } = "horizon";
+
+    /// <summary>Lets an application opt into matching its palette when no terminal theme is stored.</summary>
+    public static bool MatchThemeByDefault { get; set; }
+
+    private static string DefaultThemeChoice => MatchThemeByDefault ? "match" : UsualTheme;
 
     /// <summary>The id of the profile a new tab opens with, empty for the first one found.</summary>
     public string Profile = string.Empty;
