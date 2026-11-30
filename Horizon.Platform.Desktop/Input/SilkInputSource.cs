@@ -71,6 +71,9 @@ internal sealed class SilkInputSource : IInputSource, IDisposable
 
     private void OnKeyDown(IKeyboard device, Silk.NET.Input.Key key, int code)
     {
+        if (OperatingSystem.IsMacOS() && DesktopWindow.UsesSdl && SdlTextEditing.ConsumedKeyDown(code))
+            return;
+
         var input = InputEvent.KeyChange((Key)key, true) with { Modifiers = ModifiersOf(device), HasModifierSnapshot = true };
         if ((Key)key == Key.V && PrimaryHeld(device))
         {
