@@ -19,7 +19,7 @@ public static class WindowsBackdrop
 
     /// <summary>Whether the current swapchain and system preferences allow the material.</summary>
     public static bool Desired => Requested != Kind.None && surfaceReady &&
-        IsAllowed(PlatformAppearance.ReduceTransparency, PlatformAppearance.IncreaseContrast, PlatformPower.SavesEnergy);
+        IsAllowed(PlatformAppearance.ReduceTransparency, PlatformAppearance.IncreaseContrast, PlatformPower.IsLowPowerMode);
 
     /// <summary>Whether the active client can draw translucent pixels over the system material.</summary>
     public static bool Active => Desired && frameReady;
