@@ -962,13 +962,27 @@ public abstract partial class UIComponent
         }
 
         public TextInputLine Line(int start, float x, float top, float height, ReadOnlySpan<char> text, UIFont font,
-            float scale, float tabWidth = 0, Func<int, float>? extraWidth = null)
+            float scale, float tabWidth = 0, Func<int, float>? extraWidth = null, bool code = false)
         {
             var boundaries = new float[text.Length + 1];
             boundaries[0] = Origin.X + x * Scale.X;
             for (int i = 0; i < text.Length; i++)
             {
                 char current = text[i];
+                int units = code && current >= '\u2300' ? EmojiText.Length(font, text[i..]) : 0;
+                if (units > 0)
+                {
+                    // Native APIs still address this cluster in UTF-16. Interpolate its full visual width over that range.
+                    float unitWidth = EmojiText.CodeAdvance(font, scale) / units;
+                    int end = i + units;
+                    for (; i < end; i++)
+                    {
+                        x += unitWidth + (extraWidth?.Invoke(i) ?? 0);
+                        boundaries[i + 1] = Origin.X + x * Scale.X;
+                    }
+                    i--;
+                    continue;
+                }
                 if (current == '\t' && tabWidth > 0)
                     x += tabWidth;
                 else if (current != '\n')

@@ -13,6 +13,36 @@ public class SystemEmojiFontTests
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP438DwHwAGgAJ/EEwb4QAAAABJRU5ErkJggg==");
 
     [Theory]
+    [InlineData("🙂")]
+    [InlineData("👍🏽")]
+    [InlineData("🇬🇧")]
+    [InlineData("👨‍👩‍👧")]
+    public void CoreText_rasterizes_supported_sequences_as_one_color_glyph(string cluster)
+    {
+        var image = MacEmojiRasterizer.Read(cluster, 64);
+        if (OperatingSystem.IsMacOS())
+        {
+            Assert.NotNull(image);
+            Assert.InRange(image.Value.Width, 1, 127);
+            Assert.InRange(image.Value.Height, 1, 127);
+        }
+        else
+            Assert.Null(image);
+    }
+
+    [Fact]
+    public void CoreText_pixels_crop_and_unpremultiply_for_the_atlas()
+    {
+        byte[] pixels = new byte[4 * 4 * 4];
+        new byte[] { 64, 32, 0, 128 }.CopyTo(pixels, (4 + 2) * 4);
+        var image = MacEmojiRasterizer.Crop(pixels, 4);
+        Assert.NotNull(image);
+        Assert.Equal(1, image.Value.Width);
+        Assert.Equal(1, image.Value.Height);
+        Assert.Equal(new byte[] { 128, 64, 0, 128 }, image.Value.Pixels);
+    }
+
+    [Theory]
     [InlineData("OSX", "/System/Library/Fonts/Apple Color Emoji.ttc")]
     [InlineData("LINUX", "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf")]
     [InlineData("WINDOWS", "Fonts/seguiemj.ttf")]
