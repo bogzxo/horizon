@@ -434,7 +434,7 @@ public sealed partial class UIDrawList
     /// <summary>A capture point in the draw list before a pane's own drop shadow is painted, see <see cref="GlassMark"/>.</summary>
     internal readonly record struct UIGlassMark(int Items, int Quads);
 
-    /// <summary>Marks the current quad counts so a following <see cref="Glass(UIRect, float, float, float, uint, UIGlassMark)"/> captures only what was painted before this point.</summary>
+    /// <summary>Marks the current quad counts so glass captures only what was painted before this point.</summary>
     internal UIGlassMark GlassMark() => new(itemCount, frameList.QuadCount);
 
     /// <summary>
@@ -452,19 +452,19 @@ public sealed partial class UIDrawList
     /// Puts a tinted pane of frosted or liquid glass down using <paramref name="glass"/>'s blur, bevel bend, and dye strength.
     /// </summary>
     public void Glass(UIRect rect, float radius, UIGlass glass, Vector4 tint) =>
-        Glass(rect, radius, glass.Blur, glass.Bend, SpriteItem.PackColor(glass.DyeColor(tint)), GlassMark());
+        Glass(rect, radius, glass, tint, GlassMark());
 
     internal void Glass(UIRect rect, float radius, UIGlass glass, Vector4 tint, UIGlassMark under) =>
-        Glass(rect, radius, glass.Blur, glass.Bend, SpriteItem.PackColor(glass.DyeColor(tint)), under);
+        Glass(rect, radius, glass.Blur, glass.Bend, SpriteItem.PackColor(glass.DyeColor(tint)), under, glass.IsAcrylic);
 
-    internal void Glass(UIRect rect, float radius, float blur, float bend, uint tint, UIGlassMark under)
+    internal void Glass(UIRect rect, float radius, float blur, float bend, uint tint, UIGlassMark under, bool acrylic = false)
     {
         if (rect.IsEmpty || opacity <= 0.0f || (blur <= 0.0f && bend <= 0.0f))
             return;
 
         blur = MathF.Max(0.0f, blur);
         bend = MathF.Max(0.0f, bend);
-        float lens = Math.Clamp(bend / UIGlass.MAX_BEND, 0.0f, 1.0f);
+        float lens = acrylic ? UIGlass.ACRYLIC_LENS : Math.Clamp(bend / UIGlass.MAX_BEND, 0.0f, 1.0f);
 
         // Kept in its frame even cut away, a frame between two ticks can bring it into sight
         Vector2 drawn = visualScale * scale;

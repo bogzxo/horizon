@@ -155,6 +155,34 @@ public class UIGlassTests
     }
 
     [Fact]
+    public void Acrylic_uses_a_distinct_pane_marker_in_live_and_retained_draw_lists()
+    {
+        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var skin = new UISkin(font);
+        var rect = new UIRect(Vector2.Zero, new Vector2(180, 90));
+        var list = new UIDrawList();
+        UIGlass acrylic = UIGlass.Acrylic;
+
+        list.Begin(skin);
+        list.Glass(rect, 8.0f, acrylic, Vector4.One);
+        list.End();
+        UIGlassPane pane = list.GlassPanes[0];
+
+        Assert.Equal(UIGlass.ACRYLIC_LENS, pane.Lens);
+        Assert.Equal(0.0f, pane.Bend);
+        Assert.Equal(0.0f, acrylic.Over(Vector4.One).W);
+        Assert.Null(list.FramesDiffer());
+        Assert.Equal(UIGlass.ACRYLIC_LENS, UIGlassPane.Blend(pane with { Lens = 0 }, pane, 0.5f).Lens);
+
+        list.Begin(skin);
+        list.Glass(rect, 8.0f, UIGlass.Lens(acrylic.Blur, acrylic.Clarity, 0.0f), Vector4.One);
+        list.End();
+
+        Assert.Equal(0.0f, list.GlassPanes[0].Lens);
+        Assert.Null(list.FramesDiffer());
+    }
+
+    [Fact]
     public void Glass_optics_scale_with_pane_size_and_pad_for_refraction_and_aberration()
     {
         float lens = 16.0f / UIGlass.MAX_BEND;

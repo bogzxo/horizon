@@ -27,7 +27,7 @@ struct Params
     float  uAberration;  // 100: bidirectional RGB chromatic dispersion factor
     float2 uPointer;     // 104: pointer position in pixels from top-left (off-screen when inactive)
     float  uHeadroom;    // 112: effective EDR/HDR display headroom (1.0 for SDR, > 1.0 for HDR/EDR)
-    float  _pad0;        // 116: explicit 16-byte std140 alignment padding
+    float  uAcrylic;     // 116: in-app acrylic instead of frosted or liquid glass
     float  _pad1;        // 120
     float  _pad2;        // 124 (total 128 bytes)
 };
@@ -167,6 +167,22 @@ float3 sampleParted(float2 uv, float2 chroma)
     return float3(sampleOne(uv - chroma).r, sampleOne(uv).g, sampleOne(uv + chroma).b);
 }
 
+float3 inAppAcrylic(float2 uv, float2 pixel)
+{
+    float4 app = uSource.Sample(clamp(uv, params.uTexel * 0.5, 1.0 - params.uTexel * 0.5));
+    bool light = dot(params.uTint.rgb, float3(0.2126, 0.7152, 0.0722)) > 0.5;
+    float tint = light ? 0.98824 : 0.17255;
+    // The capture contains premultiplied app pixels. Cover any unpainted area with the solid tint.
+    float3 backing = saturate(app.rgb + tint * (1.0 - app.a));
+    const float exclusion = 0.08;
+    float3 contrast = backing + exclusion - 2.0 * backing * exclusion;
+    float3 luminosity = lerp(contrast, tint, light ? 0.85 : 0.96);
+    float3 colour = lerp(luminosity, tint, light ? 0.0 : 0.15);
+    // Stable, screen-space grain to mask banding without temporal redraws.
+    float noise = frac(52.9829189 * frac(dot(floor(pixel), float2(0.06711056, 0.00583715)))) - 0.5;
+    return saturate(colour + noise * 0.025);
+}
+
 [shader("fragment")]
 float4 fsMain(ScreenVaryings input) : SV_Target0
 {
@@ -187,6 +203,9 @@ float4 fsMain(ScreenVaryings input) : SV_Target0
 
     float mag = max(params.uMagnify, 0.001);
     float2 mapped = (middle + local / mag) * params.uTexel;
+
+    if (params.uAcrylic > 0.5)
+        return float4(inAppAcrylic(mapped, p), coverage);
 
     float headroom = params.uHeadroom > 0.001 ? params.uHeadroom : 1.0;
 
