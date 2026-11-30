@@ -145,7 +145,8 @@ public sealed partial class DesktopWindow
         // Wait on the OS event queue both while active (short timeout, woken with 0 ms latency by input/WakeWindow
         // without needing timeBeginPeriod(1)) and while idle/dormant (long timeout to avoid needless wakeups).
         double wait = (behaviour & ApplicationBehaviour.WaitForEvents) == 0 || !Events.MayWaitForEvents
-            ? ACTIVE_WAIT
+            ? OperatingSystem.IsMacOS() && !WindowManager.LegacyFramePacing && Events.MayWaitForEvents == false
+                && (behaviour & ApplicationBehaviour.WaitForEvents) != 0 ? 1.0 / 60.0 : ACTIVE_WAIT
             : Events.Dormant ? DORMANT_WAIT : EVENT_WAIT;
         if (sdlWaiting)
             WaitForSdl(Math.Max(1, (int)(wait * 1000.0)));

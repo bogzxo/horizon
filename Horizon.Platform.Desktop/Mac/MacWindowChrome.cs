@@ -320,6 +320,11 @@ internal sealed unsafe class MacWindowChrome : IDisposable
             screenMaxFps = 0;
         }
 
+        RefreshEdrInfo();
+    }
+
+    internal void RefreshEdrInfo()
+    {
         GetScreenEdrHeadroom(window, out float currentHeadroom, out float maxHeadroom, out bool supportsEdr);
         float sdrWhite = supportsEdr ? 200.0f : 100.0f;
         bool edrChanged = edrSupported != supportsEdr

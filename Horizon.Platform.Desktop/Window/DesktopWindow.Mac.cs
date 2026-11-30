@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 
 using Silk.NET.SDL;
@@ -14,6 +15,74 @@ public sealed partial class DesktopWindow
     private MacWindowChrome? chrome;
     private nint macWindowHandle;
     private int macChromeMaintainPasses;
+    private MacDisplayTiming? macTiming;
+    private bool macEdrEnabled;
+    private long nextMacHeadroomCheck;
+
+    [System.Runtime.Versioning.SupportedOSPlatform("macos")]
+    internal void InstallMacTiming() => macTiming = new MacDisplayTiming(this);
+
+    [System.Runtime.Versioning.SupportedOSPlatform("macos")]
+    internal void DisposeMacTiming()
+    {
+        Interlocked.Exchange(ref macTiming, null)?.Dispose();
+    }
+
+    internal void ReportMacTiming(DisplayTimingInfo timing) => Events.DisplayTimingChanged(timing);
+    internal void ReportMacOcclusion(bool occluded) => Events.OcclusionChanged(occluded);
+
+    partial void MacTimingTimingInfo(ref DisplayTimingInfo result, ref bool handled)
+    {
+        if (OperatingSystem.IsMacOS() && Volatile.Read(ref macTiming) is { } timing)
+        {
+            handled = true;
+            result = timing.Current;
+        }
+    }
+
+    partial void MacTimingHasVsyncSignal(ref bool result, ref bool handled)
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            handled = true;
+            result = Volatile.Read(ref macTiming)?.Link is { IsNativeLinkActive: true };
+        }
+    }
+
+    partial void MacTimingWaitForVsync(int timeoutMs, ref long targetTicks, ref bool result, ref bool handled)
+    {
+        if (OperatingSystem.IsMacOS() && Volatile.Read(ref macTiming)?.Link is { } link)
+        {
+            handled = true;
+            result = link.Wait(timeoutMs, out targetTicks);
+        }
+    }
+
+    partial void MacTimingSetPreferredFrameRate(double framesPerSecond, ref bool handled)
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            handled = true;
+            Volatile.Read(ref macTiming)?.Link?.SetPreferredRate(framesPerSecond);
+        }
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("macos")]
+    internal void RefreshMacEdrHeadroom()
+    {
+        nint handle = macWindowHandle;
+        if (handle == 0)
+            return;
+
+        if (chrome is { } own)
+        {
+            own.RefreshEdrInfo();
+            return;
+        }
+
+        MacWindowChrome.GetScreenEdrHeadroom(handle, out float cur, out float max, out bool hdr);
+        ApplyColorInfo(ComputeMacColorInfo(hdr, cur, max, hdr ? 200.0f : 100.0f));
+    }
 
     internal void MarkMacChromeDirty(int passes = 8)
     {
@@ -116,6 +185,8 @@ public sealed partial class DesktopWindow
             if (!OperatingSystem.IsMacOS())
                 return;
 
+            macEdrEnabled = enabled;
+            nextMacHeadroomCheck = 0;
             if (chrome is { } own)
             {
                 own.SetEdrEnabled(enabled);
@@ -228,6 +299,13 @@ public sealed partial class DesktopWindow
             if (macChromeMaintainPasses > 0)
                 macChromeMaintainPasses--;
             own.Maintain();
+        }
+        // Current headroom can rise after the first EDR drawable and change with display brightness.
+        // AppKit reports screen capability changes but has no notification for every headroom change.
+        if (macEdrEnabled && Stopwatch.GetTimestamp() >= nextMacHeadroomCheck)
+        {
+            RefreshMacEdrHeadroom();
+            nextMacHeadroomCheck = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 2;
         }
         GiveBackRelease();
         SyncMinimized();
