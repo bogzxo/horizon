@@ -407,35 +407,8 @@ public partial class TerminalView : UIComponent, IDisposable
         program?.Update(dt);
         UpdateBadge();
 
-        bool changed = false;
-        while (TryDequeueArrived(out var chunk))
-        {
-            ReadOnlySpan<byte> span = chunk.Buffer.AsSpan(0, chunk.Length);
-            // A frame the program asked to have shown whole (mode 2026) is held until its end or a tenth of a second,
-            // then fed all at once, so a paint never shows half of it
-            if (screen.SynchronizedOutput && heldFor < SYNC_MOST && span.IndexOf(SyncEnd) < 0)
-            {
-                held.Add(chunk);
-                continue;
-            }
-
-            FeedHeld();
-            screen.Feed(span);
-            if (OnOutput is { } onOutput)
-                onOutput(span.ToArray());
-            ArrayPool<byte>.Shared.Return(chunk.Buffer);
-            changed = true;
-        }
-
-        if (held.Count > 0)
-        {
-            heldFor += dt;
-            if (heldFor >= SYNC_MOST || !screen.SynchronizedOutput)
-            {
-                FeedHeld();
-                changed = true;
-            }
-        }
+        bool changed = DrainProcessOutput(dt) | offscreenOutputChanged;
+        offscreenOutputChanged = false;
 
         // What the shell asked the program round it for, the dawn command
         while (screen.TryTakeRequest(out string request))
