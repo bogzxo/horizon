@@ -599,7 +599,7 @@ public partial class TreeView : UIComponent
         }
 
         BeginScrollMotion(ease.Goal is not null || ease.Over.Active);
-        ease.Wheel(scroll, -delta * LineHeight(skin) * 3.0f, Travel(skin), MotionSpeed);
+        ease.Wheel(scroll, -delta * LineHeight(skin) * 3.0f, Travel(skin));
         barState.NoteScroll(scroll, ScrollBarMotionAllowed);
         return true;
     }

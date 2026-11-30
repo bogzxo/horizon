@@ -25,18 +25,16 @@ internal struct UIScrollEase
     public UIOverscroll Over;
 
     /// <summary>
-    /// A turn of the wheel, from where it was going if it hadn't got there yet, so quick turns add up. Whatever of it
-    /// would go past an end is thrown into <see cref="Over"/> instead, as hard as the UI's <paramref name="speed"/> lets it.
+    /// A turn of the wheel, from where it was going if it hadn't got there yet, so quick turns add up.
     /// </summary>
-    public void Wheel(float now, float by, float most, float speed = 1.0f)
+    public void Wheel(float now, float by, float most)
     {
+        Over.Stop();
         most = MathF.Max(0.0f, most);
 
         // From where it can be: a log scrolled to its end is at float.MaxValue until it's laid out, see UIOverscroll.Scroll
         float wanted = Math.Clamp(Goal ?? now, 0.0f, most) + by;
         Goal = Math.Clamp(wanted, 0.0f, most);
-        if (most > 0.0f)
-            Over.Push(wanted - Goal.Value, speed);
     }
 
     /// <summary>
@@ -50,7 +48,11 @@ internal struct UIScrollEase
     }
 
     /// <summary>Eases to a place of its own, a row the keys moved to brought into sight.</summary>
-    public void To(float goal, float most) => Goal = Math.Clamp(goal, 0.0f, MathF.Max(0.0f, most));
+    public void To(float goal, float most)
+    {
+        Over.Stop();
+        Goal = Math.Clamp(goal, 0.0f, MathF.Max(0.0f, most));
+    }
 
     /// <summary>Somebody else has said where it is (a drag of the bar, a row being shown), the wheel's say is over.</summary>
     public void Stop()

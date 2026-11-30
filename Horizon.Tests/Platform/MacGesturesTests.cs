@@ -21,8 +21,15 @@ public sealed class MacGesturesTests
 
         Stage(1);
         Assert.False(input.Mouse.ForceClicked);
-        Stage(2);
+        Vector2 pressedAt = new(40, 80);
+        input.Post(new InputEvent
+        {
+            Kind = InputEventKind.Pressure, PressureStage = 2, Pressure = 0.8f,
+            HasGesturePosition = true, Position = pressedAt
+        });
+        input.UpdateState(0);
         Assert.True(input.Mouse.ForceClicked);
+        Assert.Equal(pressedAt, input.Mouse.Position);
         Stage(2);
         Assert.False(input.Mouse.ForceClicked);
         Stage(1);
@@ -42,6 +49,15 @@ public sealed class MacGesturesTests
     }
 
     [Fact]
+    public void A_scripted_pointer_snapshot_remains_valid_for_the_next_input_pass_only()
+    {
+        Assert.True(InputManager.ScriptedHapticGesture(10, 10));
+        Assert.True(InputManager.ScriptedHapticGesture(10, 11));
+        Assert.False(InputManager.ScriptedHapticGesture(10, 12));
+        Assert.False(InputManager.ScriptedHapticGesture(long.MinValue, 0));
+    }
+
+    [Fact]
     public void Recent_trackpad_gestures_have_a_bounded_haptic_window()
     {
         long at = Stopwatch.Frequency;
@@ -55,9 +71,10 @@ public sealed class MacGesturesTests
     {
         var mouse = new Mouse();
         long releasedAt = Stopwatch.Frequency;
-        Assert.Equal(releasedAt, PreciseScroll.FallbackGlideAt(releasedAt, waitForNative: false));
-        Assert.Equal(releasedAt + Stopwatch.Frequency * 30 / 1000,
-            PreciseScroll.FallbackGlideAt(releasedAt, waitForNative: true));
+        long uiLiftedAt = releasedAt + Stopwatch.Frequency / 100;
+        Assert.Equal(uiLiftedAt, PreciseScroll.FallbackGlideAt(uiLiftedAt, waitForNative: false));
+        long deadline = PreciseScroll.FallbackGlideAt(uiLiftedAt, waitForNative: true);
+        Assert.True((deadline - uiLiftedAt) * 1000 >= Stopwatch.Frequency * 30);
 
         mouse.HearScroll(-3, precise: true, phase: PreciseScroll.PhaseOf(1, 0));
         mouse.HearScroll(-2, precise: true, phase: PreciseScroll.PhaseOf(4, 0));

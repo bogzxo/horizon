@@ -464,11 +464,8 @@ public class Dropdown : UIComponent
         float wanted = MathF.Round(firstRow) - rows;
         firstRow = Math.Clamp(wanted, 0, options.Length - VisibleRows);
         if (wanted != firstRow)
-        {
             wheelRemainder = 0.0f;
-            if (Bounds.Height > 0.0f)
-                over.Push((wanted - firstRow) * Bounds.Height, MotionSpeed);
-        }
+        over.Stop();
         barState.NoteScroll(shownRow, ScrollBarMotionAllowed);
         return true;
     }

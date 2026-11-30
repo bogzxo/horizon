@@ -677,11 +677,13 @@ public partial class UICompositor
             (glideY, glideX) = (sumY / span, sumX / span);
             if (MathF.Sqrt(glideY * glideY + glideX * glideX) < GLIDE_FROM)
                 glideX = glideY = 0.0f;
-            glideAfter = PreciseScroll.FallbackGlideAt(liftedAt, OperatingSystem.IsMacOS());
             Array.Clear(flickAt);
 
             if (UIWheel.Tracing)
                 UIWheel.Trace(FormattableString.Invariant($"lifted glide={glideX:F2},{glideY:F2} notches/s over {span:F3}s"));
+
+            // The native timestamp measures finger speed. The fallback deadline starts when this UI sees the lift.
+            glideAfter = PreciseScroll.FallbackGlideAt(Stopwatch.GetTimestamp(), OperatingSystem.IsMacOS());
         }
 
         if ((glideX == 0.0f && glideY == 0.0f) || held)
@@ -810,7 +812,8 @@ public partial class UICompositor
     /// </summary>
     internal static UIComponent? GiveWheel(UIComponent over, UIComponent? popup, float delta, float scrollSpeed = 1, bool precise = false, bool page = false)
     {
-        bool before = UIWheel.Precise;
+        bool before = UIWheel.Precise, beforePage = UIWheel.Page;
+        UIWheel.Page = page;
         try
         {
             for (UIComponent? component = over; component is not null; component = component.Parent)
@@ -844,6 +847,7 @@ public partial class UICompositor
         finally
         {
             UIWheel.Precise = before;
+            UIWheel.Page = beforePage;
         }
     }
 
@@ -867,7 +871,8 @@ public partial class UICompositor
     /// <summary>The same for a sideways turn, to whoever scrolls across (<see cref="UIComponent.OnScrollX"/>).</summary>
     internal static UIComponent? GiveWheelX(UIComponent over, UIComponent? popup, float delta, float scrollSpeed = 1, bool precise = false, bool page = false)
     {
-        bool before = UIWheel.Precise;
+        bool before = UIWheel.Precise, beforePage = UIWheel.Page;
+        UIWheel.Page = page;
         try
         {
             for (UIComponent? component = over; component is not null; component = component.Parent)
@@ -885,6 +890,7 @@ public partial class UICompositor
         finally
         {
             UIWheel.Precise = before;
+            UIWheel.Page = beforePage;
         }
     }
 

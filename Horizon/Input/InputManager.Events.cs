@@ -24,9 +24,13 @@ public sealed partial class InputManager
 
     internal bool HapticGestureActive() => Enabled &&
         (Mouse.AnyLiveButtonDown || Volatile.Read(ref _hapticContactDown) ||
-         _window is { } window && (Volatile.Read(ref _hapticScriptedOn) == window.Tick ||
+         _window is { } window && (ScriptedHapticGesture(Volatile.Read(ref _hapticScriptedOn), window.Tick) ||
              window.FileDrag is { Paths.Count: > 0 }) ||
          RecentTrackpadGesture(Volatile.Read(ref _hapticTrackpadAt), Stopwatch.GetTimestamp()));
+
+    // Some editor callbacks read the compositor's last pointer snapshot before this tick's input pass.
+    internal static bool ScriptedHapticGesture(long observedTick, long currentTick) =>
+        observedTick >= 0 && (observedTick == currentTick || observedTick == currentTick - 1);
 
     internal static bool RecentTrackpadGesture(long at, long now) =>
         at > 0 && now >= at && now - at <= Stopwatch.Frequency / 10;
@@ -57,7 +61,7 @@ public sealed partial class InputManager
         if (input.PointerKind == PointerKind.Mouse)
         {
             if (input.Kind is InputEventKind.PointerDown or InputEventKind.PointerMove or InputEventKind.PointerUp ||
-                input.Kind == InputEventKind.ForceClick && input.HasGesturePosition)
+                input.Kind is InputEventKind.ForceClick or InputEventKind.Pressure && input.HasGesturePosition)
                 Mouse.Place(input.Position);
             if (input.Kind is InputEventKind.PointerDown or InputEventKind.PointerUp)
                 Mouse.SetLiveButton(input.Button, input.Kind == InputEventKind.PointerDown);

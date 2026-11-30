@@ -82,6 +82,11 @@ public sealed class Mouse
     /// </summary>
     public float ScrollNotches => Withheld ? 0.0f : WindowScrollPrecise ? PreciseScroll.ToNotches(WindowScroll) : WindowScroll;
 
+    /// <summary>Precise wheel movement on both axes in notches, converted to the receiving UI scale.</summary>
+    public Vector2 PreciseScrollNotchesAt(float unitsPerPoint) => !Withheld && WindowScrollPrecise
+        ? new Vector2(PreciseScroll.ToNotchesAt(WindowScrollX, unitsPerPoint), PreciseScroll.ToNotchesAt(WindowScroll, unitsPerPoint))
+        : Vector2.Zero;
+
     public bool IsDown(MouseButton button) => !Withheld && HeldInWindow(button);
 
     /// <summary>

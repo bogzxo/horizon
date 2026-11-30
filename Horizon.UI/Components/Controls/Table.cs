@@ -456,7 +456,7 @@ public class Table : UIComponent
         else
         {
             BeginScrollMotion(ease.Goal is not null || ease.Over.Active);
-            ease.Wheel(scrollY, -by, TravelY(skin), MotionSpeed);
+            ease.Wheel(scrollY, -by, TravelY(skin));
         }
         return true;
     }

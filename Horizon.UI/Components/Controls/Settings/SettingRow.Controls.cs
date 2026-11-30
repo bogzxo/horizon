@@ -140,7 +140,8 @@ internal sealed partial class SettingRow
         const float SAID = 70.0f;
         Label? before = sideways ? Put(new Label { TextScale = page.RowBodyScale, Align = Origin.Right, Size = new Vector2(SAID, page.RowControlHeight) }) : null;
         float wide = sideways ? width - SAID - 8.0f : MathF.Min(width - SAID - 8.0f, 260.0f);
-        var slider = Put(new RowSlider(this) { Min = setting.Least, Max = setting.Most, Size = new Vector2(wide, page.RowControlHeight), Anchor = Origin.Left, Pivot = Origin.Left });
+        float step = setting.Kind == UIFormKind.Whole ? MathF.Max(1.0f, setting.Step) : setting.Step;
+        var slider = Put(new RowSlider(this) { Min = setting.Least, Max = setting.Most, Step = step, Size = new Vector2(wide, page.RowControlHeight), Anchor = Origin.Left, Pivot = Origin.Left });
         var said = before ?? Put(new Label { TextScale = page.RowBodyScale, Align = Origin.Left, Size = new Vector2(SAID, page.RowControlHeight) });
         bool showing = false;
         slider.OnChanged = number =>

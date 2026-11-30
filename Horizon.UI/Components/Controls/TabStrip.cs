@@ -1178,18 +1178,7 @@ public class TabStrip : UIComponent
                 float speed = MotionSpeed;
 
                 BeginScrollMotion(overscroll.Active);
-                if (UIWheel.Held || UIWheel.Gliding || overscroll.Active)
-                {
-                    overscroll.Scroll(ref scroll, move, maxScroll, extent, speed);
-                }
-                else
-                {
-                    float target = scroll + move;
-                    scroll = Math.Clamp(target, 0.0f, maxScroll);
-                    float excess = target - scroll;
-                    if (excess != 0.0f && speed > 0.0f)
-                        overscroll.Pull(excess, extent);
-                }
+                overscroll.Scroll(ref scroll, move, maxScroll, extent, speed);
                 scrollSpring.Snap(scroll);
                 return true;
             }

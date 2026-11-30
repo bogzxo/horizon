@@ -26,6 +26,9 @@ public enum FileDropKind
 /// </summary>
 public sealed record FileDrop(FileDropKind Kind, IReadOnlyList<string> Paths, Vector2 Position, bool HasPosition = true)
 {
+    /// <summary>The platform's drag session identifier, if it can track a drag across window exits and re-entry.</summary>
+    public long? SessionId { get; init; }
+
     /// <summary>A drag that left the window, or was called off.</summary>
     public static FileDrop Left { get; } = new(FileDropKind.Leave, [], Vector2.Zero, HasPosition: false);
 }
