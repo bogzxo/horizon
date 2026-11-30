@@ -37,7 +37,8 @@ internal sealed class UIGlassPass : IDisposable
         public float Aberration;    // 100
         public Vector2 Pointer;     // 104
         public float Headroom;      // 112
-        public Vector3 Padding0;    // 116..127 (total 128 bytes)
+        public float Acrylic;      // 116
+        public Vector2 Padding0;    // 120..127 (total 128 bytes)
     }
 
     private const string UNIFORM_RECT = "uRect";
@@ -391,6 +392,7 @@ internal sealed class UIGlassPass : IDisposable
         Vector2 pointerPx = GameEngine.Instance?.Input?.Mouse?.WindowPosition ?? new Vector2(-10000.0f, -10000.0f);
         glass.SetUniform(UNIFORM_POINTER, in pointerPx);
         glass.SetUniform(UNIFORM_HEADROOM, MathF.Max(Headroom, 1.0f));
+        glass.SetUniform("uAcrylic", pane.Lens == UIGlass.ACRYLIC_LENS ? 1.0f : 0.0f);
 
         try
         {

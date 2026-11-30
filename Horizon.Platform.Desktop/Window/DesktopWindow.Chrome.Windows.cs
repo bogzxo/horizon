@@ -78,6 +78,8 @@ public sealed partial class DesktopWindow
                     Win32Report.Set("chrome.border", color == DWM_COLOR_DEFAULT ? "default" : $"#{color & 0xFF:x2}{(color >> 8) & 0xFF:x2}{color >> 16:x2}");
             }
         }
+
+        RefreshWindowsBackdrop();
     }
 
     internal static uint EncodeBorder((float R, float G, float B) rgb)

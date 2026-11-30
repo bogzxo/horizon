@@ -21,6 +21,14 @@ public readonly record struct UIGlass(float Blur = 18.0f, float Clarity = 0.35f,
     /// <summary>Maximum bevel bend strength, in UI pixels.</summary>
     public const float MAX_BEND = 24.0f;
 
+    // Pane lenses use [0, 1]; -1 requests the bend-derived default.
+    internal const float ACRYLIC_LENS = -2.0f;
+
+    internal bool IsAcrylic { get; init; }
+
+    /// <summary>Flat in-app acrylic, with a tinted, opaque blur over the application's own content.</summary>
+    public static UIGlass Acrylic => new(Blur: 30.0f, Clarity: 1.0f, Bend: 0.0f) { IsAcrylic = true };
+
     /// <summary>What a component sits on unless it says otherwise, a fair smear and most of its colour kept.</summary>
     public static UIGlass Frosted => new(Blur: 18.0f, Clarity: 0.35f, Bend: 4.0f);
 
@@ -114,7 +122,9 @@ internal readonly record struct UIGlassPane(
     uint Tint = 0u)
 {
     public int Under { get; init; } = Under < 0 ? Start : Under;
-    public float Lens { get; init; } = Lens < 0.0f ? Math.Clamp(Bend / UIGlass.MAX_BEND, 0.0f, 1.0f) : Lens;
+    public float Lens { get; init; } = Lens < 0.0f && Lens != UIGlass.ACRYLIC_LENS
+        ? Math.Clamp(Bend / UIGlass.MAX_BEND, 0.0f, 1.0f)
+        : Lens;
 
     public static UIGlassPane Blend(in UIGlassPane a, in UIGlassPane b, float t) => b with
     {
@@ -122,6 +132,8 @@ internal readonly record struct UIGlassPane(
         Max = Vector2.Lerp(a.Max, b.Max, t),
         Opacity = a.Opacity + (b.Opacity - a.Opacity) * t,
         Bend = a.Bend + (b.Bend - a.Bend) * t,
-        Lens = a.Lens + (b.Lens - a.Lens) * t
+        Lens = a.Lens == UIGlass.ACRYLIC_LENS || b.Lens == UIGlass.ACRYLIC_LENS
+            ? b.Lens
+            : a.Lens + (b.Lens - a.Lens) * t
     };
 }
