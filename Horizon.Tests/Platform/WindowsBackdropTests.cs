@@ -32,6 +32,16 @@ public sealed class WindowsBackdropTests
         Assert.Equal(expected, WindowsBackdrop.ResolvePolicy(requested, false, true, false, false, false, active: false));
 
     [Theory]
+    [InlineData(WindowsBackdrop.Status.Inactive, true, true)]
+    [InlineData(WindowsBackdrop.Status.Inactive, false, false)]
+    [InlineData(WindowsBackdrop.Status.WaitingForSurface, true, true)]
+    [InlineData(WindowsBackdrop.Status.EnergySaver, true, false)]
+    [InlineData(WindowsBackdrop.Status.TransparencyDisabled, true, false)]
+    public void Acrylic_keeps_a_working_surface_across_focus_changes(
+        WindowsBackdrop.Status policy, bool surfaceReady, bool expected) =>
+        Assert.Equal(expected, WindowsBackdrop.ResolveWantsAlpha(WindowsBackdrop.Kind.Acrylic, policy, surfaceReady));
+
+    [Theory]
     [InlineData(false, WindowsBackdrop.Kind.None, false, WindowsBackdrop.Kind.None)]
     [InlineData(false, WindowsBackdrop.Kind.None, true, WindowsBackdrop.Kind.Acrylic)]
     [InlineData(false, WindowsBackdrop.Kind.Mica, true, WindowsBackdrop.Kind.Mica)]
