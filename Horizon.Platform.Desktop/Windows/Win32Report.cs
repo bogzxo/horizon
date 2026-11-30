@@ -21,6 +21,7 @@ internal static class Win32Report
     private static readonly SortedDictionary<string, string> values = new(StringComparer.Ordinal);
     private static string? path = Read();
     private static int writes;
+    private static bool pendingWrite;
 
     /// <summary>Whether there's a report to write, the variable being set.</summary>
     public static bool Enabled => path is not null;
@@ -38,7 +39,7 @@ internal static class Win32Report
         value = CleanValue(value);
         lock (Gate)
         {
-            if (values.TryGetValue(key, out string? had) && had == value)
+            if (!pendingWrite && values.TryGetValue(key, out string? had) && had == value)
                 return;
 
             values[key] = value;
@@ -78,7 +79,7 @@ internal static class Win32Report
 
         lock (Gate)
         {
-            if (values.Remove(CleanKey(key)))
+            if ((values.Remove(CleanKey(key)) || pendingWrite))
                 WriteLocked();
         }
     }
@@ -104,10 +105,11 @@ internal static class Win32Report
     {
         lock (Gate)
         {
-            var scope = new TestingScope(path, new Dictionary<string, string>(values, StringComparer.Ordinal), writes);
+            var scope = new TestingScope(path, new Dictionary<string, string>(values, StringComparer.Ordinal), writes, pendingWrite);
             path = file;
             values.Clear();
             writes = 0;
+            pendingWrite = false;
             return scope;
         }
     }
@@ -138,8 +140,9 @@ internal static class Win32Report
 
             string temporary = target + ".tmp";
             File.WriteAllText(temporary, Format(values), new UTF8Encoding(false));
-            File.Move(temporary, target, overwrite: true);
-            writes++;
+            pendingWrite = !ReplaceReport(temporary, target);
+            if (!pendingWrite)
+                writes++;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -149,7 +152,29 @@ internal static class Win32Report
         }
     }
 
-    private sealed class TestingScope(string? previousPath, Dictionary<string, string> previousValues, int previousWrites) : IDisposable
+    private static bool ReplaceReport(string temporary, string target)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Move(temporary, target, overwrite: true);
+                return true;
+            }
+            catch (Exception e) when (e.HResult is unchecked((int)0x80070005) // ERROR_ACCESS_DENIED
+                or unchecked((int)0x80070020) // ERROR_SHARING_VIOLATION
+                or unchecked((int)0x80070021)) // ERROR_LOCK_VIOLATION
+            {
+                // A reader may hold the old name briefly. Keep the report enabled even if it outlasts these retries.
+                if (attempt == 3)
+                    return false;
+                Thread.Sleep(1 << attempt);
+            }
+        }
+    }
+
+    private sealed class TestingScope(string? previousPath, Dictionary<string, string> previousValues,
+        int previousWrites, bool previousPendingWrite) : IDisposable
     {
         private bool done;
 
@@ -166,6 +191,7 @@ internal static class Win32Report
                 foreach ((string key, string value) in previousValues)
                     values[key] = value;
                 writes = previousWrites;
+                pendingWrite = previousPendingWrite;
             }
         }
     }
