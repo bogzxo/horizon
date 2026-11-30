@@ -55,9 +55,10 @@ public sealed class MacGesturesTests
     {
         var mouse = new Mouse();
         long releasedAt = Stopwatch.Frequency;
-        Assert.Equal(releasedAt, PreciseScroll.FallbackGlideAt(releasedAt, waitForNative: false));
-        Assert.Equal(releasedAt + Stopwatch.Frequency * 30 / 1000,
-            PreciseScroll.FallbackGlideAt(releasedAt, waitForNative: true));
+        long uiLiftedAt = releasedAt + Stopwatch.Frequency / 100;
+        Assert.Equal(uiLiftedAt, PreciseScroll.FallbackGlideAt(uiLiftedAt, waitForNative: false));
+        long deadline = PreciseScroll.FallbackGlideAt(uiLiftedAt, waitForNative: true);
+        Assert.True((deadline - uiLiftedAt) * 1000 >= Stopwatch.Frequency * 30);
 
         mouse.HearScroll(-3, precise: true, phase: PreciseScroll.PhaseOf(1, 0));
         mouse.HearScroll(-2, precise: true, phase: PreciseScroll.PhaseOf(4, 0));

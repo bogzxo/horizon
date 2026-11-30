@@ -52,10 +52,10 @@ public static class PreciseScroll
         return ScrollPhase.None;
     }
 
-    /// <summary>The earliest time fallback momentum may start after a release, in Stopwatch ticks.</summary>
-    public static long FallbackGlideAt(long releasedAt, bool waitForNative) => waitForNative
-        ? releasedAt + System.Diagnostics.Stopwatch.Frequency * 30 / 1000
-        : releasedAt;
+    /// <summary>The earliest time fallback momentum may start after the UI observes a release, in Stopwatch ticks.</summary>
+    public static long FallbackGlideAt(long uiLiftedAt, bool waitForNative) => waitForNative
+        ? uiLiftedAt + (System.Diagnostics.Stopwatch.Frequency * 30 + 999) / 1000
+        : uiLiftedAt;
 
     /// <summary>Layout units one notch of a wheel scrolls, the same as the finger distance for a notch of a pan.</summary>
     public const float NotchPoints = 48.0f;

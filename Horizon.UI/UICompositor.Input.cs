@@ -677,11 +677,13 @@ public partial class UICompositor
             (glideY, glideX) = (sumY / span, sumX / span);
             if (MathF.Sqrt(glideY * glideY + glideX * glideX) < GLIDE_FROM)
                 glideX = glideY = 0.0f;
-            glideAfter = PreciseScroll.FallbackGlideAt(liftedAt, OperatingSystem.IsMacOS());
             Array.Clear(flickAt);
 
             if (UIWheel.Tracing)
                 UIWheel.Trace(FormattableString.Invariant($"lifted glide={glideX:F2},{glideY:F2} notches/s over {span:F3}s"));
+
+            // The native timestamp measures finger speed. The fallback deadline starts when this UI sees the lift.
+            glideAfter = PreciseScroll.FallbackGlideAt(Stopwatch.GetTimestamp(), OperatingSystem.IsMacOS());
         }
 
         if ((glideX == 0.0f && glideY == 0.0f) || held)
