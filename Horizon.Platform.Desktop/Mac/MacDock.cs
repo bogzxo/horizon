@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
+using Horizon.Logging;
 using Horizon.Platform;
 
 namespace Horizon.Platform.Desktop;
@@ -83,8 +84,32 @@ public sealed unsafe class MacDock : IPlatformAttention
                 nint cls = MacObjC.ClassOf(appDelegate);
                 if (cls != 0 && cls != attachedDelegateClass)
                 {
-                    if (!MacObjC.RespondsTo(appDelegate, sel))
-                        MacObjC.Runtime.AddMethod(cls, sel, imp, "@@:@");
+                    if (MacObjC.RespondsTo(appDelegate, sel))
+                    {
+                        Log.Info("[Dock] The application delegate already handles applicationDockMenu:.");
+                    }
+                    else if (MacObjC.Runtime.AddMethod(cls, sel, imp, "@@:@"))
+                    {
+                        // AppKit saw the SDL delegate before it had this optional method. Reattach the
+                        // same object so AppKit refreshes its delegate capabilities and keeps SDL's callbacks.
+                        nint setDelegate = MacObjC.Sel("setDelegate:");
+                        MacObjC.Retain(appDelegate);
+                        try
+                        {
+                            MacObjC.SendVoid(app, setDelegate, (nint)0);
+                            MacObjC.SendVoid(app, setDelegate, appDelegate);
+                        }
+                        finally
+                        {
+                            MacObjC.Release(appDelegate);
+                        }
+                        Log.Info("[Dock] Reattached the application delegate with applicationDockMenu:.");
+                    }
+                    else
+                    {
+                        Log.Warning("[Dock] Could not install applicationDockMenu: on the application delegate.");
+                        return;
+                    }
 
                     attachedDelegateClass = cls;
                 }
@@ -108,11 +133,12 @@ public sealed unsafe class MacDock : IPlatformAttention
             {
                 MacObjC.SendVoid(app, MacObjC.Sel("setDelegate:"), fallbackDelegate);
                 attachedDelegateClass = MacObjC.ClassOf(fallbackDelegate);
+                Log.Info("[Dock] Installed a delegate with applicationDockMenu:.");
             }
         }
-        catch (Exception)
+        catch (Exception e)
         {
-            // Ignore Objective-C runtime issues so Dock menu setup never crashes AppKit.
+            Log.Warning($"[Dock] Could not attach the Dock menu delegate: {e.Message}");
         }
     }
 

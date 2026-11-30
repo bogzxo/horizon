@@ -10,4 +10,8 @@ public interface IPlatformBiometrics
 
     /// <summary>Prompts the user to authenticate for <paramref name="reason"/>, returning true on success.</summary>
     Task<bool> AuthenticateAsync(string reason);
+
+    /// <summary>Prompts for authentication while the operation still needs a decision.</summary>
+    Task<bool> AuthenticateAsync(string reason, CancellationToken cancellationToken) =>
+        AuthenticateAsync(reason).WaitAsync(cancellationToken);
 }
