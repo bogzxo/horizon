@@ -38,6 +38,9 @@ public sealed partial class DesktopWindow : IPlatformWindow
     private volatile bool closing;
     private volatile string title;
     private volatile bool titleChanged;
+    private volatile bool fullscreen;
+
+    bool IPlatformWindow.IsFullscreen => fullscreen;
 
     /// <summary>The Silk window underneath, for whoever needs something native. Thread of the window.</summary>
     public IWindow Native => _window;
@@ -205,6 +208,7 @@ public sealed partial class DesktopWindow : IPlatformWindow
     /// <summary>Helper method to tell the engine how big things are now. Thread of the window.</summary>
     private void Publish(bool resized = false)
     {
+        RefreshFullscreen();
         if (host.HasEvents)
             Events.DisplayChanged(Display(), resized);
     }
@@ -310,15 +314,15 @@ public sealed partial class DesktopWindow : IPlatformWindow
     {
         this.settings = settings;
 
-        bool fullscreen = IsFullscreen();
+        bool wasFullscreen = IsFullscreen();
         if (settings.Fullscreen)
         {
-            if (!fullscreen)
+            if (!wasFullscreen)
                 SetFullscreen(true);
         }
         else
         {
-            if (fullscreen)
+            if (wasFullscreen)
                 SetFullscreen(false);
 
             var size = InPoints(settings.WindowSize);
@@ -336,6 +340,17 @@ public sealed partial class DesktopWindow : IPlatformWindow
 
     // What SDL calls a window that is fullscreen at all, and one that is so by covering the desktop as it is
     private const uint SDL_FULLSCREEN = 0x1, SDL_FULLSCREEN_DESKTOP = 0x1001;
+
+    private void RefreshFullscreen()
+    {
+        bool now = IsFullscreen();
+        if (fullscreen == now)
+            return;
+
+        fullscreen = now;
+        if (host.HasEvents)
+            Wake();
+    }
 
     /// <summary>
     /// Helper method to say whether the window is fullscreen. Thread of the window.

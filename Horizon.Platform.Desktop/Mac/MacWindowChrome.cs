@@ -90,6 +90,7 @@ internal sealed unsafe class MacWindowChrome : IDisposable
 
     private volatile bool exact;
     private bool publishedExact;
+    private bool publishedFullscreen;
 
     // How tall the system's title bar is, read while windowed (the strip that slides down in full screen is as tall)
     private volatile float systemBar = 28.0f;
@@ -622,7 +623,7 @@ internal sealed unsafe class MacWindowChrome : IDisposable
             // taken off it: the two line up
             float own = OwnLightsRight();
             exact = own > 0;
-            Publish(own > 0 ? own + (float)LIGHTS_GAP : 0, own > 0 ? systemBar : 0);
+            Publish(own > 0 ? own + (float)LIGHTS_GAP : 0, own > 0 ? systemBar : 0, fullscreen: true);
             return;
         }
 
@@ -631,17 +632,18 @@ internal sealed unsafe class MacWindowChrome : IDisposable
         ReadLights(out float right, out float bar);
         if (bar > 0)
             systemBar = bar;
-        Publish(right > 0 ? right + (float)LIGHTS_GAP : 0, bar);
+        Publish(right > 0 ? right + (float)LIGHTS_GAP : 0, bar, fullscreen: false);
     }
 
-    private void Publish(float newLeading, float newHeight)
+    private void Publish(float newLeading, float newHeight, bool fullscreen)
     {
-        if (leading == newLeading && height == newHeight && publishedExact == exact)
+        if (leading == newLeading && height == newHeight && publishedExact == exact && publishedFullscreen == fullscreen)
             return;
 
         leading = newLeading;
         height = newHeight;
         publishedExact = exact;
+        publishedFullscreen = fullscreen;
         changed();
     }
 
