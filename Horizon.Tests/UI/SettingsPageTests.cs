@@ -46,7 +46,7 @@ public class SettingsPageTests
     [Fact]
     public void Advanced_rows_are_collapsed_by_section_and_search_and_reveal_can_reach_them()
     {
-        const string material = "Appearance ? Material", display = "Appearance ? Display";
+        const string material = "Appearance · Material", display = "Appearance · Display";
         var page = new SettingsPage
         {
             Settings =
