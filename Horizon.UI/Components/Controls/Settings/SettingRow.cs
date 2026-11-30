@@ -294,7 +294,7 @@ internal sealed partial class SettingRow : StackPanel
             Pivot = Origin.Left,
             Size = new Vector2(textWidth, 0.0f)
         });
-        status.Text = message is null ? string.Empty : $"[icon:info] {UIRichText.Literal(message)}";
+        status.Text = message is null ? string.Empty : $"$(info) {UIRichText.Literal(message)}";
         status.Visible = message is not null;
     }
 

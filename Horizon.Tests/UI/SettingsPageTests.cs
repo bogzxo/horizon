@@ -1,6 +1,7 @@
 using Horizon.HIDL.Runtime;
 using Horizon.UI;
 using Horizon.UI.Components;
+using Horizon.UI.Drawing;
 
 namespace Horizon.Tests.UI;
 
@@ -94,6 +95,12 @@ public class SettingsPageTests
 
         Assert.False(glass.Enabled);
         Assert.Equal("Glass is paused.", page.StatusShown("material"));
+        Label statusLabel = Assert.Single(row.Children.OfType<Label>(), label => label.Text.EndsWith(status, StringComparison.Ordinal));
+        UISymbols.EnsureLoaded();
+        Assert.True(UISymbols.TryGet("info", out char info));
+        Assert.True(UISymbols.TryRead(statusLabel.Text, 16, out char icon, out int consumed, out _));
+        Assert.Equal(info, icon);
+        Assert.Equal(status, statusLabel.Text[consumed..].Trim());
         status = null;
         page.Refresh("material");
         Assert.Null(page.StatusShown("material"));
