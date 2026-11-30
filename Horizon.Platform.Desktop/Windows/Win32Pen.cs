@@ -17,7 +17,7 @@ internal readonly record struct Win32PenSample(float Pressure, int TiltX, int Ti
 
     internal InputEvent Event(InputEventKind kind, Vector2 position, int contactId) =>
         InputEvent.Pointer(kind, position, PointerKind.Pen, contactId, Barrel ? MouseButton.Right : MouseButton.Left)
-            with { Pressure = Pressure };
+            with { Pressure = Pressure, PenTilt = new Vector2(TiltX, TiltY), PenEraser = Eraser };
 }
 
 [SupportedOSPlatform("windows")]
@@ -91,7 +91,7 @@ internal sealed partial class Win32Pen(Action<InputEvent> publish)
         if (!contacts.Remove(pointer, out var held))
             return false;
 
-        publish(InputEvent.Pointer(InputEventKind.PointerCancel, held.Position, PointerKind.Pen, held.PointerId, held.Button));
+        publish(held with { Kind = InputEventKind.PointerCancel, Timestamp = System.Diagnostics.Stopwatch.GetTimestamp(), Pressure = 0 });
         return true;
     }
 

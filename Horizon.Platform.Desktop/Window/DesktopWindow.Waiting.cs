@@ -105,7 +105,12 @@ public sealed partial class DesktopWindow
     // Methods rather than lambdas, handed over once, a frame allocates nothing
     private void OnMouseMove(IMouse mouse, System.Numerics.Vector2 at) => NoteInput();
     private void OnMouseButton(IMouse mouse, Silk.NET.Input.MouseButton button) => NoteInput();
-    private void OnScroll(IMouse mouse, ScrollWheel wheel) => NoteInput();
+    private void OnScroll(IMouse mouse, ScrollWheel wheel)
+    {
+        // DesktopInput routes the Mac wheel after ignoring SDL's copies of native trackpad events.
+        if (!OperatingSystem.IsMacOS() || !UsesSdl || CocoaHandle == 0)
+            NoteInput();
+    }
     private void OnKey(IKeyboard keyboard, Silk.NET.Input.Key key, int code) => NoteInput();
     private void OnChar(IKeyboard keyboard, char character) => NoteInput();
     private void OnFocus(bool focused)

@@ -537,6 +537,9 @@ public sealed class AppleSpringsAndSheetsTests : IDisposable
             toasts.OnPointerDown(cardBounds.Center);
             toasts.OnPointerDrag(cardBounds.Center + new Vector2(92.0f, 0.0f));
             Assert.Equal(92.0f, swipeCard.SwipeOffset, 4);
+            Assert.Single(haptics.Patterns);
+            toasts.OnPointerDrag(cardBounds.Center + new Vector2(100.0f, 0.0f));
+            Assert.Single(haptics.Patterns);
 
             // Painting while swiped exercises the drag alpha fade and offset path cleanly.
             var draw = new UIDrawList();
@@ -549,7 +552,7 @@ public sealed class AppleSpringsAndSheetsTests : IDisposable
             Assert.Single(haptics.Patterns);
             Assert.Equal(HapticPattern.Alignment, haptics.Patterns[0]);
 
-            // OnPointerCancel past 88px also dismisses with Alignment haptics.
+            // A second drag sends its pulse before the cancellation dismisses the card.
             UINotification cancelCard = toasts.Show("Cancel dismiss");
             mod.Root.MeasureTree(skin);
             mod.Root.ArrangeTree(UIRect.FromCenter(Vector2.Zero, new Vector2(800, 600)));
@@ -558,6 +561,7 @@ public sealed class AppleSpringsAndSheetsTests : IDisposable
 
             toasts.OnPointerDown(cancelBounds.Center);
             toasts.OnPointerDrag(cancelBounds.Center + new Vector2(88.0f, 0.0f));
+            Assert.Equal(2, haptics.Patterns.Count);
             toasts.OnPointerCancel();
             Assert.True(cancelCard.Closed);
             Assert.Equal(2, haptics.Patterns.Count);

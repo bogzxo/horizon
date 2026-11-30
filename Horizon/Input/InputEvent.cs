@@ -18,7 +18,9 @@ public enum InputEventKind
     /// <summary>A two-finger trackpad rotation gesture, carrying <see cref="InputEvent.RotationDelta"/> in degrees.</summary>
     Rotate,
     /// <summary>An IME preedit composition update, <see cref="InputEvent.Text"/> is the marked text.</summary>
-    Composition
+    Composition,
+    /// <summary>A trackpad Look Up gesture that produces the same edge as Force Click.</summary>
+    ForceClick
 }
 public enum PointerKind { Mouse, Touch, Pen }
 
@@ -40,7 +42,13 @@ public readonly record struct InputEvent
     public PointerKind PointerKind { get; init; }
     public int PointerId { get; init; }
     public Vector2 Position { get; init; }
+    /// <summary>For ForceClick, whether the platform supplied the position of the gesture.</summary>
+    public bool HasGesturePosition { get; init; }
     public MouseButton Button { get; init; }
+    /// <summary>Tilt of a pen on the X and Y axes, in degrees from perpendicular.</summary>
+    public Vector2 PenTilt { get; init; }
+    /// <summary>Whether the pen is inverted or its eraser is active.</summary>
+    public bool PenEraser { get; init; }
     public float ScrollY { get; init; }
     /// <summary>Horizontal wheel or trackpad delta, positive to the right (content follows the finger to the right, as ScrollY positive moves it up). Zero on a plain mouse.</summary>
     public float ScrollX { get; init; }
@@ -49,6 +57,8 @@ public readonly record struct InputEvent
     /// whole notches of a wheel. See <see cref="PreciseScroll"/> for the units.
     /// </summary>
     public bool ScrollPrecise { get; init; }
+    /// <summary>ScrollX and ScrollY count pages of the receiving control instead of wheel notches.</summary>
+    public bool ScrollByPage { get; init; }
     /// <summary>
     /// Where a trackpad's gesture is, when the platform says (a Mac's <c>phase</c> and <c>momentumPhase</c>): the fingers on it,
     /// just lifted, or the glide after. Such an event can have no delta at all, it only says the fingers went.
@@ -60,7 +70,7 @@ public readonly record struct InputEvent
     public int SwipeX { get; init; }
     /// <summary>For <see cref="InputEventKind.Pressure"/>: Force Touch click stage (0 = released, 1 = click, 2 = deep force click).</summary>
     public int PressureStage { get; init; }
-    /// <summary>For <see cref="InputEventKind.Pressure"/>: normalized pressure value (0..1) within <see cref="PressureStage"/>.</summary>
+    /// <summary>For <see cref="InputEventKind.Pressure"/>: normalized pressure within <see cref="PressureStage"/>, or pen contact pressure for a pen pointer event (0..1).</summary>
     public float Pressure { get; init; }
     /// <summary>For <see cref="InputEventKind.Rotate"/>: rotation delta in degrees since the previous gesture event.</summary>
     public float RotationDelta { get; init; }

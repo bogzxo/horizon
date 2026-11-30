@@ -22,9 +22,7 @@ internal readonly record struct Win32WheelDelta(float Notches, bool Precise)
     }
 
     // Horizon's discrete scroll consumers already move three lines per notch.
-    internal float Scale(uint count, float pagePoints) => count == PageScroll
-        ? Notches * pagePoints / PreciseScroll.NotchPoints
-        : Notches * count / DefaultCount;
+    internal float Scale(uint count) => count == PageScroll ? Notches : Notches * count / DefaultCount;
 }
 
 [SupportedOSPlatform("windows")]
@@ -90,19 +88,7 @@ internal sealed unsafe partial class Win32Wheel(Win32Window window)
             return Disable("ScreenToClient");
 
         bool page = count == Win32WheelDelta.PageScroll;
-        float pagePoints = 0;
-        if (page)
-        {
-            Win32.RECT client;
-            uint dpi = Win32.GetDpiForWindow(window.Handle);
-            if (dpi == 0 || !Win32.GetClientRect(window.Handle, &client))
-                return Disable("reading the window page size");
-
-            // The input event has no page unit. Use the client extent in layout points.
-            pagePoints = (horizontal ? client.Right - client.Left : client.Bottom - client.Top) * (96f / dpi);
-        }
-
-        float amount = delta.Scale(count, pagePoints);
+        float amount = delta.Scale(count);
         return window.RaiseInput(new InputEvent
         {
             Kind = InputEventKind.Scroll,
@@ -110,7 +96,8 @@ internal sealed unsafe partial class Win32Wheel(Win32Window window)
             Position = window.Window.PointerToPixels(new Vector2(point.X, point.Y)),
             ScrollX = horizontal ? amount : 0,
             ScrollY = horizontal ? 0 : amount,
-            ScrollPrecise = delta.Precise || page
+            ScrollPrecise = delta.Precise && !page,
+            ScrollByPage = page
         });
     }
 

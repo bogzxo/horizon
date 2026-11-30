@@ -425,8 +425,12 @@ public class Notifications : UIComponent
             dragSwiping = true;
         }
 
+        // The dismissal threshold is a detent while the user is still holding the card.
+        bool reachedDismiss = delta >= SWIPE_DISMISS && dragCard.SwipeOffset < SWIPE_DISMISS;
         dragCard.SwipeOffset = delta >= 0.0f ? delta : delta * SWIPE_RESIST;
         dragCard.SwipeSpring.Snap(dragCard.SwipeOffset);
+        if (reachedDismiss)
+            Horizon.Platform.PlatformHaptics.Perform(Horizon.Platform.HapticPattern.Alignment);
     }
 
     protected internal override void OnPointerCancel()
@@ -447,7 +451,6 @@ public class Notifications : UIComponent
         if (!card.Closed && card.SwipeOffset >= SWIPE_DISMISS)
         {
             card.Close();
-            Horizon.Platform.PlatformHaptics.Perform(Horizon.Platform.HapticPattern.Alignment);
         }
         else
         {

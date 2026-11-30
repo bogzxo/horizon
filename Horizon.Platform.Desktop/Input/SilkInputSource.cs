@@ -60,7 +60,14 @@ internal sealed class SilkInputSource : IInputSource, IDisposable
     }
 
     /// <summary>Says an event of the platform's own (a gesture) as if it came from a device.</summary>
-    internal void Raise(InputEvent input) => EventReceived?.Invoke(input);
+    internal Action<ScrollPhase>? ScrollHeard { get; set; }
+
+    internal void Raise(InputEvent input)
+    {
+        EventReceived?.Invoke(input);
+        if (input.Kind == InputEventKind.Scroll)
+            ScrollHeard?.Invoke(input.ScrollPhase);
+    }
 
     private void OnKeyDown(IKeyboard device, Silk.NET.Input.Key key, int code)
     {
@@ -110,7 +117,7 @@ internal sealed class SilkInputSource : IInputSource, IDisposable
         if (turn.X == 0.0f && turn.Y == 0.0f)
             return;
 
-        EventReceived?.Invoke(new InputEvent
+        Raise(new InputEvent
         {
             Kind = InputEventKind.Scroll, ScrollY = turn.Y, ScrollX = turn.X,
             ScrollPrecise = turn.Precise, Position = toPixels(device.Position), Timestamp = Stopwatch.GetTimestamp()

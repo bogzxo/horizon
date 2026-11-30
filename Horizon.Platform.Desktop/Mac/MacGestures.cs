@@ -1,35 +1,33 @@
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
 using Horizon.Input;
+using Horizon.Logging;
 
 namespace Horizon.Platform.Desktop;
 
 /// <summary>
-/// The trackpad's gestures that AppKit sends to a view and SDL has no event for: pinch (<c>magnifyWithEvent:</c>), double tap
-/// with two fingers (smart zoom, <c>smartMagnifyWithEvent:</c>), swipe (<c>swipeWithEvent:</c>), Force Touch pressure
-/// (<c>pressureChangeWithEvent:</c>), and two-finger rotation (<c>rotateWithEvent:</c>). The methods are added with
-/// <c>class_addMethod</c> to the class of the window's content view and of the views in it (SDL's, and the Metal view
-/// Vulkan's surface is), where the responder chain finds them.
-/// What comes is raised as <see cref="InputEvent"/>s on the main thread.
+/// Trackpad gestures AppKit sends to a view and SDL does not report. Adds the responder methods to the
+/// window's content view and its subviews, then raises input events on the main thread.
 /// </summary>
 [SupportedOSPlatform("macos")]
 internal static unsafe class MacGestures
 {
-    private static Action<InputEvent>? raise;
-    private static int installed;
-    private static int lastPressureStage;
+    private static readonly string? TracePath =
+        Environment.GetEnvironmentVariable("HORIZON_GESTURE_TRACE") is { Length: > 0 } path ? path : null;
 
-    /// <summary>Has the gestures of a window's views raised through <paramref name="said"/>, once.</summary>
+    private static Action<InputEvent>? raise;
+    private static nint installedWindow;
+
+    /// <summary>Routes the current Cocoa window's gestures through <paramref name="said"/>.</summary>
     public static void Install(nint window, Action<InputEvent> said)
     {
-        if (!OperatingSystem.IsMacOS() || window == 0 || Interlocked.Exchange(ref installed, 1) != 0)
+        if (!OperatingSystem.IsMacOS() || window == 0)
             return;
 
-        raise = said;
-        lastPressureStage = 0;
         try
         {
             using var pool = MacObjC.Pool();
@@ -46,21 +44,25 @@ internal static unsafe class MacGestures
                 if (view != 0)
                     AddTo(MacObjC.ClassOf(view));
             }
+
+            installedWindow = window;
+            raise = said;
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
         {
-            // no Objective-C, no gestures
+            Log.Warning($"[Mac] Could not install trackpad gestures: {e.Message}");
         }
     }
 
     private static void AddTo(nint type)
     {
-        // Each says false when the class has the method already (a superclass's doesn't count, it is overridden)
+        // Leave methods already implemented by this class in place. Inherited responder methods can be overridden.
         MacObjC.Runtime.AddMethod(type, MacObjC.Sel("magnifyWithEvent:"), (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, void>)&Magnify, "v@:@");
         MacObjC.Runtime.AddMethod(type, MacObjC.Sel("smartMagnifyWithEvent:"), (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, void>)&SmartMagnify, "v@:@");
         MacObjC.Runtime.AddMethod(type, MacObjC.Sel("swipeWithEvent:"), (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, void>)&Swipe, "v@:@");
         MacObjC.Runtime.AddMethod(type, MacObjC.Sel("pressureChangeWithEvent:"), (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, void>)&PressureChange, "v@:@");
         MacObjC.Runtime.AddMethod(type, MacObjC.Sel("rotateWithEvent:"), (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, void>)&Rotate, "v@:@");
+        MacObjC.Runtime.AddMethod(type, MacObjC.Sel("quickLookWithEvent:"), (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, void>)&QuickLook, "v@:@");
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -68,21 +70,18 @@ internal static unsafe class MacGestures
     {
         try
         {
-            // The change of size since the last event, 0.02 for two per cent bigger
             float amount = (float)MacObjC.SendDouble(e, MacObjC.Sel("magnification"));
-            raise?.Invoke(new InputEvent { Kind = InputEventKind.Magnify, Magnification = amount, Timestamp = Stopwatch.GetTimestamp() });
+            if (float.IsFinite(amount))
+                Emit(self, new InputEvent { Kind = InputEventKind.Magnify, Magnification = amount });
         }
-        catch (Exception)
-        {
-            // a gesture that couldn't be read is one that didn't happen
-        }
+        catch (Exception ex) { ReportFailure(ex); }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void SmartMagnify(nint self, nint command, nint e)
     {
-        try { raise?.Invoke(new InputEvent { Kind = InputEventKind.SmartMagnify, Timestamp = Stopwatch.GetTimestamp() }); }
-        catch (Exception) { }
+        try { Emit(self, new InputEvent { Kind = InputEventKind.SmartMagnify }); }
+        catch (Exception ex) { ReportFailure(ex); }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -90,12 +89,12 @@ internal static unsafe class MacGestures
     {
         try
         {
-            // deltaX is 1 for a swipe to the left and -1 for one to the right (the way a page goes forward and back)
+            // AppKit says 1 for a swipe to the left and -1 for one to the right.
             double x = MacObjC.SendDouble(e, MacObjC.Sel("deltaX"));
-            if (x != 0.0)
-                raise?.Invoke(new InputEvent { Kind = InputEventKind.Swipe, SwipeX = x > 0.0 ? 1 : -1, Timestamp = Stopwatch.GetTimestamp() });
+            if (x != 0.0 && double.IsFinite(x))
+                Emit(self, new InputEvent { Kind = InputEventKind.Swipe, SwipeX = Math.Sign(x) });
         }
-        catch (Exception) { }
+        catch (Exception ex) { ReportFailure(ex); }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -105,23 +104,14 @@ internal static unsafe class MacGestures
         {
             int stage = Math.Clamp((int)MacObjC.SendInt(e, MacObjC.Sel("stage")), 0, 2);
             float pressure = MacObjC.SendFloat(e, MacObjC.Sel("pressure"));
-            if (!float.IsFinite(pressure))
-                pressure = 0.0f;
-
-            int previous = Interlocked.Exchange(ref lastPressureStage, stage);
-            if (previous < 2 && stage >= 2)
-                PlatformHaptics.Perform(HapticPattern.Generic);
-
-            raise?.Invoke(new InputEvent
+            Emit(self, new InputEvent
             {
                 Kind = InputEventKind.Pressure,
                 PressureStage = stage,
-                Pressure = Math.Clamp(pressure, 0.0f, 1.0f),
-                Timestamp = Stopwatch.GetTimestamp()
+                Pressure = float.IsFinite(pressure) ? Math.Clamp(pressure, 0.0f, 1.0f) : 0.0f
             });
-            MacMain.WakeHost();
         }
-        catch (Exception) { }
+        catch (Exception ex) { ReportFailure(ex); }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -131,16 +121,43 @@ internal static unsafe class MacGestures
         {
             float rotation = MacObjC.SendFloat(e, MacObjC.Sel("rotation"));
             if (rotation != 0.0f && float.IsFinite(rotation))
-            {
-                raise?.Invoke(new InputEvent
-                {
-                    Kind = InputEventKind.Rotate,
-                    RotationDelta = rotation,
-                    Timestamp = Stopwatch.GetTimestamp()
-                });
-                MacMain.WakeHost();
-            }
+                Emit(self, new InputEvent { Kind = InputEventKind.Rotate, RotationDelta = rotation });
         }
-        catch (Exception) { }
+        catch (Exception ex) { ReportFailure(ex); }
     }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void QuickLook(nint self, nint command, nint e)
+    {
+        try
+        {
+            nint content = MacObjC.Send(installedWindow, MacObjC.Sel("contentView"));
+            MacPoint location = MacObjC.SendPoint(e, MacObjC.Sel("locationInWindow"));
+            MacPoint local = ConvertPoint(content, MacObjC.Sel("convertPoint:fromView:"), location, 0);
+            MacRect bounds = MacObjC.SendRect(content, MacObjC.Sel("bounds"));
+            bool flipped = MacObjC.SendBool(content, MacObjC.Sel("isFlipped"));
+            float x = (float)(local.X - bounds.X);
+            float y = (float)(flipped ? local.Y - bounds.Y : bounds.Y + bounds.Height - local.Y);
+            Emit(self, new InputEvent { Kind = InputEventKind.ForceClick, HasGesturePosition = true, Position = new Vector2(x, y) });
+        }
+        catch (Exception ex) { ReportFailure(ex); }
+    }
+
+    private static void Emit(nint view, InputEvent input)
+    {
+        if (installedWindow == 0 || MacObjC.Send(view, MacObjC.Sel("window")) != installedWindow)
+            return;
+
+        input = input with { Timestamp = Stopwatch.GetTimestamp() };
+        raise?.Invoke(input);
+
+        if (TracePath is { } path)
+            File.AppendAllText(path, FormattableString.Invariant(
+                $"{input.Timestamp * 1000.0 / Stopwatch.Frequency:F3} {input.Kind} pinch={input.Magnification:F4} rotate={input.RotationDelta:F3} swipe={input.SwipeX} stage={input.PressureStage} pressure={input.Pressure:F3} x={input.Position.X:F2} y={input.Position.Y:F2}\n"));
+    }
+
+    private static void ReportFailure(Exception error) => Log.Warning($"[Mac] Could not read a trackpad gesture: {error.Message}");
+
+    [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]
+    private static extern MacPoint ConvertPoint(nint receiver, nint selector, MacPoint point, nint view);
 }

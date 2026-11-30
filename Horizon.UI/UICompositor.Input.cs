@@ -465,6 +465,7 @@ public partial class UICompositor
 
     // Weak, it's only for a test to look at, and it kept a closed file's whole editor alive until the wheel turned again
     private readonly WeakReference<UIComponent?> wheelTakenBy = new(null);
+    private static long scrollPagesUsedOn = -1;
 
     /// <summary>
     /// Hands the mouse wheel to whatever is under the pointer that has a use for it. The innermost component
@@ -479,12 +480,16 @@ public partial class UICompositor
         // The trackpad's part of it, fractional notches that are sideways as well as up and down. Its tick's turn is
         // read once by whichever UI has the pointer, the way the vertical one is
         float across = 0.0f;
+        Vector2 pages = default;
         bool precise = false;
         long tick = -1;
+        Mouse? mouse = null;
         if (GameEngine.Instance is { } engine)
         {
             tick = engine.WindowManager.Tick;
-            Mouse mouse = engine.Input.Mouse;
+            mouse = engine.Input.Mouse;
+            if (Volatile.Read(ref scrollPagesUsedOn) != tick && (ReadsWindowMouse || !mouse.Withheld))
+                pages = mouse.WindowScrollPages;
 
             // Where a trackpad's gesture is, for the rubber band at the ends, which the springs read on their ticks too
             UIWheel.Held = mouse.WindowFingersOn;
@@ -519,7 +524,9 @@ public partial class UICompositor
         }
 
         bool hasDirectInput = delta != 0.0f || across != 0.0f;
-        bool glided = Glide(ref delta, ref across, ref precise);
+        bool glided = Glide(mouse, ref delta, ref across, ref precise);
+        if (mouse?.WindowNativeGlideEnded == true)
+            scrollMotion.Release();
 
         UIComponent? currentPopup = null;
         for (int i = snapshot.Length - 1; i >= 0; i--)
@@ -533,14 +540,14 @@ public partial class UICompositor
         {
             lastScrollPopup = currentPopup;
             StopGlide();
-            if (glided && !hasDirectInput)
+            if (glided && !hasDirectInput && pages == Vector2.Zero)
                 return;
         }
 
         if (UIWheel.Tracing && (delta != 0.0f || across != 0.0f || UIWheel.Held || UIWheel.Gliding))
             UIWheel.Trace(FormattableString.Invariant($"tick={tick} dt={UIWheel.Seconds:F4} delta={delta:F4} across={across:F4} precise={precise} held={UIWheel.Held} gliding={UIWheel.Gliding}"));
 
-        if (delta == 0.0f && across == 0.0f)
+        if (delta == 0.0f && across == 0.0f && pages == Vector2.Zero)
             return;
 
         WheelTakenBy = null;
@@ -564,6 +571,7 @@ public partial class UICompositor
                     StopGlide();
                 if (wheel != 0.0f) UIKeyboard.UseScroll();
                 if (across != 0.0f && tick >= 0) Volatile.Write(ref scrollXUsedOn, tick);
+                if (pages != Vector2.Zero) Volatile.Write(ref scrollPagesUsedOn, tick);
                 return;
             }
 
@@ -572,22 +580,26 @@ public partial class UICompositor
             UIComponent? taken = null;
             if (delta != 0.0f) taken = GiveWheel(over, activePopup, delta, ScrollSpeed, precise);
             if (across != 0.0f) taken = GiveWheelX(over, activePopup, across, ScrollSpeed, precise) ?? taken;
+            if (pages.Y != 0.0f) taken = GiveWheel(over, activePopup, pages.Y, page: true) ?? taken;
+            if (pages.X != 0.0f) taken = GiveWheelX(over, activePopup, pages.X, page: true) ?? taken;
             WheelTakenBy = taken;
+
+            bool nativeMovement = mouse is { WindowScrollGliding: true, WindowNativeGlideEnded: false };
+            if (taken is not null && (nativeMovement || glided && (glideX != 0 || glideY != 0)))
+                scrollMotion.Renew();
 
             // The glide is over once it has nowhere to go: nobody took it, or it ran into an end and bounced
             if (glided && (taken is null || taken.HasOverscroll))
                 StopGlide();
             if (wheel != 0.0f) UIKeyboard.UseScroll();
             if (across != 0.0f && tick >= 0) Volatile.Write(ref scrollXUsedOn, tick);
+            if (pages != Vector2.Zero) Volatile.Write(ref scrollPagesUsedOn, tick);
             return;
         }
     }
 
-    /* The glide after a flick, Safari's. A Mac sends this window no momentum events (none at all came, a trace of a real
-       trackpad showed: each flick ended on its last move, the fingers lifting at full speed and the code stopping dead),
-       so it is made here. How fast the fingers were going over the last moments before they lifted carries on, slowing
-       the way AppKit's scroll views slow (0.998 a millisecond), as precise turns of the glide (UIWheel.Gliding, so an end
-       bounces it). Fingers back on stop it, and so does the system's own momentum if it ever comes */
+    /* If a release is followed by native momentum, use those turns. Otherwise the speed over the last few moments
+       carries on and slows like an AppKit scroll view (0.998 a millisecond). A new touch interrupts either kind of glide. */
 
     // How far back the fingers' speed is measured from when they lift, the slowest a flick has to be to glide (notches a
     // second, about 100 points), and where a glide stops (about 15 points a second)
@@ -601,14 +613,17 @@ public partial class UICompositor
     private readonly float[] flickY = new float[32], flickX = new float[32];
     private int flickNext;
 
-    // Whether the fingers were on the trackpad the tick before, and the glide's speed in notches a second
-    private bool fingersWereOn;
+    // The glide's speed in notches a second, and when the fallback can take over from native momentum.
     private float glideX, glideY;
+    private long glideAfter;
+    private MotionLease scrollMotion;
     private UIComponent? lastScrollPopup;
 
     private void StopGlide()
     {
         glideX = glideY = 0.0f;
+        glideAfter = 0;
+        scrollMotion.Release();
         Array.Clear(flickAt);
     }
 
@@ -616,16 +631,24 @@ public partial class UICompositor
     /// Keeps the fingers' moves, starts a glide as they lift, and adds this tick's part of one that's going to the turn.
     /// True when the turn handed out is the glide's.
     /// </summary>
-    private bool Glide(ref float delta, ref float across, ref bool precise)
+    private bool Glide(Mouse? mouse, ref float delta, ref float across, ref bool precise)
     {
+        if (mouse is null)
+            return false;
+
         bool held = UIWheel.Held;
         long now = Stopwatch.GetTimestamp();
+        if (mouse.WindowScrollInterrupted || mouse.WindowNativeGlideEnded)
+            StopGlide();
 
-        // The system glides by itself, or the fingers are back: nothing of ours goes on
-        if (held || UIWheel.Gliding)
+        if (mouse.WindowNativeGlideObserved)
+        {
             glideX = glideY = 0.0f;
+            glideAfter = 0;
+            return false;
+        }
 
-        if (precise && !UIWheel.Gliding && (delta != 0.0f || across != 0.0f))
+        if (precise && (held || mouse.WindowScrollReleasedAt != 0) && (delta != 0.0f || across != 0.0f))
         {
             flickAt[flickNext] = now;
             flickY[flickNext] = delta;
@@ -633,12 +656,12 @@ public partial class UICompositor
             flickNext = (flickNext + 1) % flickAt.Length;
         }
 
-        bool lifted = fingersWereOn && !held && !UIWheel.Gliding;
-        fingersWereOn = held;
+        long liftedAt = mouse.WindowScrollReleasedAt;
+        bool lifted = liftedAt != 0;
         if (lifted)
         {
-            // How far they went over the last moments, over how long that was
-            long from = now - (long)(FLICK_WINDOW * Stopwatch.Frequency), earliest = now;
+            // How far they went over the last moments, over how long that was.
+            long from = liftedAt - (long)(FLICK_WINDOW * Stopwatch.Frequency), earliest = liftedAt;
             float sumY = 0.0f, sumX = 0.0f;
             for (int i = 0; i < flickAt.Length; i++)
             {
@@ -654,14 +677,25 @@ public partial class UICompositor
             (glideY, glideX) = (sumY / span, sumX / span);
             if (MathF.Sqrt(glideY * glideY + glideX * glideX) < GLIDE_FROM)
                 glideX = glideY = 0.0f;
+            glideAfter = PreciseScroll.FallbackGlideAt(liftedAt, OperatingSystem.IsMacOS());
             Array.Clear(flickAt);
 
             if (UIWheel.Tracing)
                 UIWheel.Trace(FormattableString.Invariant($"lifted glide={glideX:F2},{glideY:F2} notches/s over {span:F3}s"));
         }
 
-        if ((glideX == 0.0f && glideY == 0.0f) || held || lifted)
+        if ((glideX == 0.0f && glideY == 0.0f) || held)
             return false;
+
+        if (lifted || now < glideAfter)
+        {
+            GameEngine.Instance?.WindowManager.RequestTickIn(Math.Max(0.001, (glideAfter - now) / (double)Stopwatch.Frequency));
+            return false;
+        }
+
+        if (glideAfter != 0 && UIWheel.Tracing)
+            UIWheel.Trace(FormattableString.Invariant($"fallback glide started at {now * 1000.0 / Stopwatch.Frequency:F3} ms"));
+        glideAfter = 0;
 
         // A tick's worth of it, slowing as it goes
         float dt = Math.Clamp(UIWheel.Seconds, 0.0f, 1.0f / 30.0f);
@@ -676,9 +710,6 @@ public partial class UICompositor
         if (MathF.Sqrt(glideY * glideY + glideX * glideX) < GLIDE_UNTIL)
             glideX = glideY = 0.0f;
 
-        // Every frame of it drawn, and the ticks kept at their rate however quiet the input is
-        GameEngine.Instance?.WindowManager?.RequestSmooth();
-        GameEngine.Instance?.WindowManager?.Wake();
         return true;
     }
 
@@ -777,26 +808,26 @@ public partial class UICompositor
     /// Helper method to hand a turn of the wheel to the innermost component that has a use for it, starting at what the
     /// pointer is over and going out through what that's inside of. Returns whoever took it, null for nobody.
     /// </summary>
-    internal static UIComponent? GiveWheel(UIComponent over, UIComponent? popup, float delta, float scrollSpeed = 1, bool precise = false)
+    internal static UIComponent? GiveWheel(UIComponent over, UIComponent? popup, float delta, float scrollSpeed = 1, bool precise = false, bool page = false)
     {
         bool before = UIWheel.Precise;
-        UIWheel.Precise = precise;
         try
         {
             for (UIComponent? component = over; component is not null; component = component.Parent)
             {
+                float turn = WheelFor(component, delta, scrollSpeed, precise, page, horizontal: false);
                 // A trackpad's turn going on past the end of something scrolled inside something else that can still go
                 // that way is the outer one's, the way a page scrolls on past the end of a box of code in it. It gave at
                 // its own end instead (the rubber band), and a code block or a tool's output in a chat scrolled to its top
                 // stretched while the chat it was in didn't move
-                if (precise && component.ScrollEnd(delta) == true && OuterCanScroll(component, delta, popup))
+                if (UIWheel.Precise && component.ScrollEnd(turn) == true && OuterCanScroll(component, turn, popup))
                 {
                     if (UIWheel.Tracing)
                         UIWheel.Trace($"wheel passed on by {component.GetType().Name} at its end, delta={delta:F3}");
                     continue;
                 }
 
-                if (component.OnScroll(component.UsesScrollSpeed ? delta * scrollSpeed : delta))
+                if (component.OnScroll(turn))
                 {
                     if (UIWheel.Tracing)
                         UIWheel.Trace($"wheel taken by {component.GetType().Name} end={component.ScrollEnd(delta)?.ToString() ?? "-"} delta={delta:F3}");
@@ -834,15 +865,15 @@ public partial class UICompositor
     }
 
     /// <summary>The same for a sideways turn, to whoever scrolls across (<see cref="UIComponent.OnScrollX"/>).</summary>
-    internal static UIComponent? GiveWheelX(UIComponent over, UIComponent? popup, float delta, float scrollSpeed = 1, bool precise = false)
+    internal static UIComponent? GiveWheelX(UIComponent over, UIComponent? popup, float delta, float scrollSpeed = 1, bool precise = false, bool page = false)
     {
         bool before = UIWheel.Precise;
-        UIWheel.Precise = precise;
         try
         {
             for (UIComponent? component = over; component is not null; component = component.Parent)
             {
-                if (component.OnScrollX(component.UsesScrollSpeed ? delta * scrollSpeed : delta))
+                float turn = WheelFor(component, delta, scrollSpeed, precise, page, horizontal: true);
+                if (component.OnScrollX(turn))
                     return component;
 
                 if (component == popup)
@@ -919,6 +950,21 @@ public partial class UICompositor
         }
     }
 
+    private static float WheelFor(UIComponent component, float delta, float scrollSpeed, bool precise, bool page, bool horizontal)
+    {
+        bool scrollsContent = component.UsesScrollSpeed;
+        UIWheel.Precise = precise || page && scrollsContent;
+        if (!scrollsContent)
+            return delta;
+
+        // Page turns count the viewport of each candidate, including when an inner view passes the turn on.
+        if (!page)
+            return delta * scrollSpeed;
+
+        var viewport = component.WheelViewport;
+        return delta * (horizontal ? viewport.Width : viewport.Height) / UIWheel.NotchUnits;
+    }
+
     private static bool HasOpenDialog(UIModule[] snapshot)
     {
         for (int i = 0; i < snapshot.Length; i++)
@@ -940,6 +986,10 @@ public partial class UICompositor
         UIPointer pointer = PointerSource?.Invoke() ?? ReadPointer();
         lastPointer = pointer.Position;
         Pointer = pointer;
+        if (PointerSource is not null && !pointer.Cancelled && (pointer.Down || pointer.SecondaryDown)
+            && GameEngine.Instance is { } engine)
+            engine.Input.NoteScriptedHapticGesture(engine.WindowManager.Tick);
+
         RouteMiddleScroll(snapshot, pointer, dt);
 
         if (chooserClickPending && (Environment.TickCount64 - chooserClickAt > 500 ||
