@@ -81,13 +81,6 @@ public static class WindowsBackdrop
     public static Vector4 InactiveTint(bool dark) =>
         dark ? new(32 / 255f, 33 / 255f, 33 / 255f, 1) : new(242 / 255f, 247 / 255f, 252 / 255f, 1);
 
-    /// <summary>Compatibility entry point for clients that still choose Acrylic with their look.</summary>
-    public static void SetAcrylicLook(bool selected, bool active)
-    {
-        SetWindowFocus(active);
-        Request(selected ? Kind.Acrylic : Kind.None);
-    }
-
     /// <summary>Prefers a compatible SDR presentation surface when a Windows backdrop can be used.</summary>
     public static bool PreferSdr
     {
