@@ -278,6 +278,9 @@ public partial class SettingsPage : UIComponent
     /// </summary>
     public string? HomePart { get; set; }
 
+    /// <summary>Chooses a preferred part for particular search words. Null uses <see cref="HomePart"/>.</summary>
+    public Func<IReadOnlyList<string>, string?>? SearchHomePartOf { get; set; }
+
     /// <summary>Everything the page says of its own, English unless a program gives it its own words.</summary>
     public SettingsTexts Texts
     {

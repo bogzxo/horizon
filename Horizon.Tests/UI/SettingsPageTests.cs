@@ -113,6 +113,31 @@ public class SettingsPageTests
     }
 
     [Fact]
+    public void A_search_can_prefer_a_different_part_without_changing_the_page_home()
+    {
+        var page = new SettingsPage
+        {
+            HomePart = "Editor",
+            Settings =
+            [
+                Row("layout_skin", "Editor · Designer", "Sets the acrylic colour."),
+                Row("material", "Appearance · Material") with { Keywords = "acrylic" }
+            ]
+        };
+        page.UpdateTree(1.0f / 60.0f);
+        page.Find("acrylic");
+        Assert.Equal(["layout_skin", "material"], page.KeysShown);
+
+        page.SearchHomePartOf = words => words.SequenceEqual(["acrylic"]) ? "Appearance" : null;
+        page.Find("acrylic");
+        Assert.Equal(["material", "layout_skin"], page.KeysShown);
+        Assert.Equal("Editor", page.HomePart);
+
+        page.Find("colour");
+        Assert.Equal(["layout_skin"], page.KeysShown);
+    }
+
+    [Fact]
     public void Modified_leaves_only_the_changed_rows_and_words_narrow_it_further()
     {
         var (page, _, _) = Made("wrap_code", "scrollback");
