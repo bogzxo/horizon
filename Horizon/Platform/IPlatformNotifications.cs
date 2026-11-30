@@ -44,6 +44,9 @@ public sealed record PlatformNotificationRequest(
                 : NotificationUrgency.Active;
 }
 
+/// <summary>A notification currently held by the system's notification center.</summary>
+public sealed record PlatformDeliveredNotification(string Id, string Title, string Group);
+
 /// <summary>Describes a user interaction with a delivered OS notification.</summary>
 public sealed record PlatformNotificationAction(string NotificationId, string ActionId);
 
@@ -61,6 +64,10 @@ public interface IPlatformNotifications
 
     /// <summary>Requests notification authorization from the OS when supported.</summary>
     void RequestPermission() { }
+
+    /// <summary>Lists notifications currently held by the system's notification center.</summary>
+    Task<IReadOnlyList<PlatformDeliveredNotification>> GetDeliveredAsync() =>
+        Task.FromResult<IReadOnlyList<PlatformDeliveredNotification>>([]);
 
     /// <summary>Posts or replaces a notification identified by <see cref="PlatformNotificationRequest.Id"/>.</summary>
     void Post(PlatformNotificationRequest req);
