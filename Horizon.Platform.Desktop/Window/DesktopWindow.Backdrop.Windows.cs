@@ -14,7 +14,7 @@ public sealed partial class DesktopWindow
     [SupportedOSPlatform("windows")]
     private unsafe void RefreshWindowsBackdrop()
     {
-        if (!WindowsBackdrop.ProbeEnabled || backdropFailed)
+        if (backdropFailed || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621))
             return;
 
         WindowsBackdrop.Kind next = WindowsBackdrop.Desired ? WindowsBackdrop.Requested : WindowsBackdrop.Kind.None;
@@ -29,7 +29,7 @@ public sealed partial class DesktopWindow
         if (!Win32.Succeeded(extended) || !Win32.Succeeded(changed))
         {
             backdropFailed = true;
-            WindowsBackdrop.SetFrameReady(false);
+            WindowsBackdrop.SetFrameFailed();
             var off = WindowsBackdrop.Kind.None;
             margins = default;
             DwmExtendFrameIntoClientArea(frameHandle, in margins);
