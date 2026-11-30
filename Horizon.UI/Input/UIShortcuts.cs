@@ -217,8 +217,7 @@ public sealed class UIShortcuts
             return;
         }
 
-        Update(wasPressed, keyboard.Primary, keyboard.IsDown(Key.ShiftLeft) || keyboard.IsDown(Key.ShiftRight),
-            keyboard.IsDown(Key.AltLeft) || keyboard.IsDown(Key.AltRight), typing);
+        Update(wasPressed, keyboard.Primary, keyboard.Shift, keyboard.Alt, typing, keyboard.HasExtraShortcutModifier);
 
         // A key of a chord types nothing, the z of Ctrl+K Z went into the code as Zen Mode came on
         if (Swallowed)
@@ -229,7 +228,10 @@ public sealed class UIShortcuts
     /// What the other Update does, with what was pressed and what's held said rather than read off a keyboard, for a test
     /// with no window. Ctrl in a shortcut is command on a Mac, see Keyboard.Primary, and that's what control is.
     /// </summary>
-    public void Update(Func<Key, bool> wasPressed, bool control, bool shift, bool alt, bool typing)
+    public void Update(Func<Key, bool> wasPressed, bool control, bool shift, bool alt, bool typing) =>
+        Update(wasPressed, control, shift, alt, typing, extraModifier: false);
+
+    internal void Update(Func<Key, bool> wasPressed, bool control, bool shift, bool alt, bool typing, bool extraModifier)
     {
         taken.Clear();
         Swallowed = false;
@@ -238,6 +240,13 @@ public sealed class UIShortcuts
         {
             pending = null;
             OnChordEnded?.Invoke();
+        }
+
+        if (extraModifier)
+        {
+            if (pending is not null && Pressable.Any(wasPressed))
+                CancelChord();
+            return;
         }
 
         if (pending is { } first)
