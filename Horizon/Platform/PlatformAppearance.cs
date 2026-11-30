@@ -12,6 +12,12 @@ public static class PlatformAppearance
     /// <summary>The active platform appearance provider.</summary>
     public static IPlatformAppearance Current => current;
 
+    /// <summary>
+    /// Whether a platform registered a provider of its own, so the values here are the system's and not the light,
+    /// do-nothing default's. Something that follows the system's light and dark asks this first.
+    /// </summary>
+    public static bool IsSupported => current is not NoopAppearance;
+
     /// <summary>Whether the system is currently in dark appearance.</summary>
     public static bool IsDark => current.IsDark;
 
