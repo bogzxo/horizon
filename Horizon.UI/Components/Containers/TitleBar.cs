@@ -128,6 +128,14 @@ public class TitleBar : StackPanel
     /// <summary>Optional centred accessory control in the title bar; the title stays clear of it while visible.</summary>
     public UIComponent? CenterAccessory { get; set; }
 
+    /// <summary>
+    /// A fixed-size child reserved even when hidden. It follows the window menu, or comes before it beside native
+    /// macOS window controls. Its explicit <see cref="UIComponent.Size"/> sets the slot size.
+    /// </summary>
+    public UIComponent? LeadingAccessory { get; set; }
+
+    private float leadingSlotEnd;
+
     /// <summary>The interactive hit area of the document proxy icon from the last paint, or empty when none is shown.</summary>
     public UIRect ProxyBounds { get; private set; }
 
@@ -401,15 +409,61 @@ public class TitleBar : StackPanel
         float gap = Spacing >= 0 ? Spacing : Module?.Compositor.Skin?.Spacing ?? 0;
         UIComponent? centerAccessory = CenterAccessory is { Visible: true } visibleAccessory ? visibleAccessory : null;
 
-        // Lay out left-side children in stack order, keeping right-anchored children and CenterAccessory separate.
+        UIComponent? leading = LeadingAccessory is { } accessory && ReferenceEquals(accessory.Parent, this) ? accessory : null;
+        UISkin? skin = Module?.Compositor.Skin;
+
+        // Lay out right-anchored controls first, so the menu and the fixed slot can leave room to drag.
+        float right = inside.Max.X;
+        for (int i = ChildSpan.Length - 1; i >= 0; i--)
+        {
+            var child = ChildSpan[i];
+            if (!child.Visible || ReferenceEquals(child, centerAccessory) || ReferenceEquals(child, leading) || child.Anchor.ToVector().X <= 0)
+                continue;
+
+            var size = child.DesiredSize;
+            child.ArrangeTree(UIRect.FromCenter(new Vector2(right - size.X * 0.5f, inside.Center.Y), size));
+            right -= size.X + gap;
+        }
+
+        bool nativeLeading = leading is not null && OperatingSystem.IsMacOS()
+            && GameEngine.Instance?.WindowManager is { NativeChrome: true };
+        float slotGap = MathF.Max(gap, 6.0f * Unit);
+        float dragRight = right - 48.0f * Unit;
         float cursor = inside.Min.X;
+        bool hasWindowMenu = false;
+        foreach (UIComponent child in ChildSpan)
+            hasWindowMenu |= child is MenuBar { Visible: true } && child.Anchor.ToVector().X <= 0;
+
+        float menuMinimum = hasWindowMenu ? 48.0f * Unit : 0.0f;
+        bool slotFits = leading is not null && leading.Size.X > 0.0f
+            && cursor + leading.Size.X + slotGap + menuMinimum <= dragRight;
+
+        leadingSlotEnd = cursor;
+        if (nativeLeading && slotFits)
+        {
+            ArrangeLeading(leading!, inside, cursor);
+            leadingSlotEnd = cursor + leading!.Size.X;
+            cursor = leadingSlotEnd + slotGap;
+        }
+
+        float menuLimit = dragRight;
+        if (slotFits && !nativeLeading)
+            menuLimit -= leading!.Size.X + slotGap;
+
+        // Place the menu and other leading children. A folded menu is measured before placing the next child.
         for (int i = 0; i < ChildSpan.Length; i++)
         {
             var child = ChildSpan[i];
-            if (!child.Visible || ReferenceEquals(child, centerAccessory) || child.Anchor.ToVector().X > 0)
+            if (!child.Visible || ReferenceEquals(child, centerAccessory) || ReferenceEquals(child, leading) || child.Anchor.ToVector().X > 0)
                 continue;
 
             Vector2 size = child.DesiredSize;
+            if (leading is not null && child is MenuBar menu && skin is not null)
+            {
+                menu.Room = MathF.Max(1.0f, MathF.Floor(menuLimit - cursor));
+                size.X = MathF.Min(menu.ShownWidth(skin), menu.Room);
+            }
+
             Vector2 side = child.Anchor.ToVector();
             if (Stretch || (child.Fill & UIFill.Vertical) != 0)
             {
@@ -422,18 +476,20 @@ public class TitleBar : StackPanel
             cursor += size.X + gap;
         }
 
-        // Right-anchored accessories live beside the window controls, independently of the menus on the left.
-        float right = inside.Max.X;
-        for (int i = ChildSpan.Length - 1; i >= 0; i--)
+        if (leading is not null && !nativeLeading && slotFits)
         {
-            var child = ChildSpan[i];
-            if (!child.Visible || ReferenceEquals(child, centerAccessory) || child.Anchor.ToVector().X <= 0)
-                continue;
+            if (cursor > inside.Min.X)
+                cursor += slotGap - gap;
 
-            var size = child.DesiredSize;
-            child.ArrangeTree(UIRect.FromCenter(new Vector2(right - size.X * 0.5f, inside.Center.Y), size));
-            right -= size.X + gap;
+            slotFits = cursor + leading.Size.X <= dragRight;
+            if (slotFits)
+            {
+                ArrangeLeading(leading, inside, cursor);
+                leadingSlotEnd = cursor + leading.Size.X;
+            }
         }
+        if (leading is not null && !slotFits)
+            leading.ArrangeTree(default);
 
         // Place the optional CenterAccessory horizontally centred in the bar while staying inside the available span.
         float menuRight = right;
@@ -452,7 +508,7 @@ public class TitleBar : StackPanel
 
         // The menus have what's left before those, the ones that don't fit go into the bar's last menu. They were laid
         // out as wide as all of them and ran under the buttons at the right end at 200%
-        if (Module?.Compositor.Skin is not { } skin)
+        if (leading is not null || skin is null)
             return;
 
         for (int i = 0; i < ChildSpan.Length; i++)
@@ -466,6 +522,13 @@ public class TitleBar : StackPanel
             if (MathF.Abs(width - at.Width) > 0.5f)
                 bar.ArrangeTree(new UIRect(at.Min, new Vector2(at.Min.X + width, at.Max.Y)));
         }
+    }
+
+    private static void ArrangeLeading(UIComponent accessory, UIRect inside, float start)
+    {
+        Vector2 size = accessory.Size;
+        size.Y = MathF.Min(size.Y, inside.Height);
+        accessory.ArrangeTree(UIRect.FromCenter(new Vector2(start + size.X * 0.5f, inside.Center.Y), size));
     }
 
     /// <summary>Where one of the window's buttons is, in the module's units.</summary>
@@ -542,6 +605,8 @@ public class TitleBar : StackPanel
             hash.Add(TextScale);
             hash.Add(LeadingInset);
             hash.Add(WindowCorner);
+            hash.Add(leadingSlotEnd);
+            hash.Add(LeadingAccessory?.Visible ?? false);
             hash.Add(CenterAccessory?.Visible ?? false);
             if (CenterAccessory is { Visible: true } accessory)
                 hash.Add(accessory.Bounds);
@@ -590,7 +655,7 @@ public class TitleBar : StackPanel
         string title = Title.Length > 0 ? Resolve(Title) : GameEngine.Instance?.WindowManager?.Title ?? string.Empty;
         if (title.Length > 0)
         {
-            float contentEnd = Bounds.Min.X + IconRoom;
+            float contentEnd = MathF.Max(Bounds.Min.X + IconRoom, leadingSlotEnd);
             float titleEnd = Bounds.Max.X - ButtonsRoom;
             UIComponent? centerAccessory = CenterAccessory is { Visible: true } visibleAccessory ? visibleAccessory : null;
 
