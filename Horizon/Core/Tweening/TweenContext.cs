@@ -167,6 +167,7 @@ public sealed class TweenContext
         public bool IsCompleted;
         public bool IsKilled;
         public bool Step2Begun;
+        public MotionLease Motion;
 
         public Action? OnStart;
         public Action? OnComplete;
@@ -180,6 +181,7 @@ public sealed class TweenContext
 
     private readonly Lock tweensLock = new();
     private readonly List<Tween> tweens = [];
+    private MotionLease objectTweenMotion;
 
     // Struct-backed zero-allocation tween slots
     private TweenSlot[]? slots;
@@ -501,9 +503,12 @@ public sealed class TweenContext
 
         for (int i = 0; i < tweenCount; i++)
         {
-            if (ticking[i].Loops > 0 && !ticking[i].IsFinished)
+            Tween tween = ticking[i];
+            if (tween.Loops > 0 && !tween.IsFinished)
                 MovedFinite = true;
-            ticking[i].Tick(dt);
+            if (tween.IsPlaying && !tween.IsFinished)
+                objectTweenMotion.Renew();
+            tween.Tick(dt * MotionLease.PlaybackSpeed);
         }
 
         if (tweenCount > 0)
@@ -516,7 +521,7 @@ public sealed class TweenContext
 
         for (int i = 0; i < slotTickCount; i++)
         {
-            TickSlot(tickingSlotIndices[i], tickingSlotGenerations[i], dt);
+            TickSlot(tickingSlotIndices[i], tickingSlotGenerations[i], dt * MotionLease.PlaybackSpeed);
         }
     }
 
@@ -843,6 +848,7 @@ public sealed class TweenContext
             target = s.Target;
             getter = s.Getter;
             onStart = needStart ? s.OnStart : null;
+            s.Motion.Renew();
         }
 
         if (needStart)

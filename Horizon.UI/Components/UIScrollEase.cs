@@ -1,3 +1,4 @@
+using Horizon.Core;
 using Horizon.Engine;
 
 namespace Horizon.UI.Components;
@@ -14,6 +15,8 @@ internal struct UIScrollEase
 {
     /// <summary>How quickly it gets there, a share of the way left every second, most of it in a tenth.</summary>
     public const float RATE = 22.0f;
+
+    private MotionLease motion;
 
     /// <summary>Where it's going, null while it's where it's wanted.</summary>
     public float? Goal;
@@ -68,7 +71,7 @@ internal struct UIScrollEase
         if (Goal is not { } goal)
             return now;
 
-        now += (goal - now) * (1.0f - MathF.Exp(-RATE * dt));
+        now += (goal - now) * (1.0f - MathF.Exp(-RATE * dt * MotionLease.PlaybackSpeed));
         if (MathF.Abs(goal - now) < 0.5f)
         {
             Goal = null;
@@ -76,6 +79,7 @@ internal struct UIScrollEase
         }
 
         // Keep full tick and frame rate while the scroll is still easing toward its target.
+        motion.Renew();
         GameEngine.Instance?.WindowManager?.RequestSmooth();
         return now;
     }

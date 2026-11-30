@@ -1,5 +1,7 @@
 using System.Numerics;
 
+using Horizon.Core;
+
 namespace Horizon.UI;
 
 /// <summary>
@@ -37,6 +39,7 @@ public struct UISpring
     private float value;
     private float target;
     private bool initialized;
+    private MotionLease motion;
 
     /// <summary>Current spring position.</summary>
     public float Value
@@ -144,7 +147,7 @@ public struct UISpring
         if (dt <= 0.0f)
             return !IsSettledWithin(positionEpsilon);
 
-        float clampedDt = Math.Clamp(dt, 0.0f, MAX_STEP);
+        float clampedDt = Math.Clamp(dt * MotionLease.PlaybackSpeed, 0.0f, MAX_STEP);
         float zeta = MathF.Max(0.01f, dampingRatio);
         float omega = MathF.Tau / MathF.Max(0.001f, response / speedScale);
 
@@ -205,6 +208,7 @@ public struct UISpring
             return false;
         }
 
+        motion.Renew();
         return true;
     }
 }
