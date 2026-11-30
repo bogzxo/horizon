@@ -51,6 +51,9 @@ internal sealed unsafe class GlfwKeyboard : IKeyboard
     public event Action<IKeyboard, Silk.NET.Input.Key, int>? KeyDown;
     public event Action<IKeyboard, Silk.NET.Input.Key, int>? KeyUp;
     public event Action<IKeyboard, char>? KeyChar;
+    internal event Action<string>? TextEntered;
+
+    internal bool UsesWholeText { get; } = OperatingSystem.IsWindows() && Win32Services.WindowsTextInputEnabled;
 
     public bool IsKeyPressed(Silk.NET.Input.Key key) => key != Silk.NET.Input.Key.Unknown && glfw.GetKey(window, ToGlfw(key)) == (int)InputAction.Press;
 
@@ -86,7 +89,7 @@ internal sealed unsafe class GlfwKeyboard : IKeyboard
 
     internal void HearChar(uint codepoint)
     {
-        if (KeyChar is null) return;
+        if (KeyChar is null && TextEntered is null) return;
 
         // Ctrl with a letter is a shortcut, never a letter. A real one comes as a control code GLFW drops already, a key
         // posted to the window (a script driving it) came through as the letter and Ctrl+A typed an a. Ctrl with Alt is
@@ -94,16 +97,30 @@ internal sealed unsafe class GlfwKeyboard : IKeyboard
         if (Held(Keys.ControlLeft, Keys.ControlRight) && !Held(Keys.AltLeft, Keys.AltRight))
             return;
 
+        if (TextEntered is { } entered && ScalarText(codepoint) is { } text)
+            entered(text);
+
+        if (KeyChar is not { } keyChar)
+            return;
+
         // Past the first plane (an emoji) it's two chars, which Silk's cuts down to one that means nothing
         if (codepoint > char.MaxValue && codepoint <= 0x10FFFF)
         {
             string pair = char.ConvertFromUtf32((int)codepoint);
-            KeyChar(this, pair[0]);
-            KeyChar(this, pair[1]);
+            keyChar(this, pair[0]);
+            keyChar(this, pair[1]);
         }
         else
         {
-            KeyChar(this, (char)codepoint);
+            keyChar(this, (char)codepoint);
         }
     }
+
+    // GLFW calls back with a Unicode scalar. Keep it whole when passing it to the engine.
+    internal static string? ScalarText(uint codepoint) => codepoint switch
+    {
+        >= 0xD800 and <= 0xDFFF or > 0x10FFFF => null,
+        <= char.MaxValue => SilkInputSource.CharToString((char)codepoint),
+        _ => char.ConvertFromUtf32((int)codepoint),
+    };
 }
