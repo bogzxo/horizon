@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 
+using Horizon.Logging;
 using Microsoft.Win32.SafeHandles;
 
 namespace Horizon.Core.Processes;
@@ -22,6 +23,8 @@ internal sealed partial class WindowsPseudoTerminal : PseudoTerminal
     private static readonly IntPtr PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = (IntPtr)0x00020016;
 
     private readonly IntPtr console;
+    private readonly BundledConPty? bundled;
+    private static int resizeFailureLogged;
     private readonly SafeFileHandle inputWrite = null!, outputRead = null!;
     private readonly FileStream input = null!, output = null!;
     private readonly Process process = null!;
@@ -42,9 +45,24 @@ internal sealed partial class WindowsPseudoTerminal : PseudoTerminal
             if (!CreatePipe(out inputRead, out inputWrite, IntPtr.Zero, 0) || !CreatePipe(out outputRead, out outputWrite, IntPtr.Zero, 0))
                 throw new InvalidOperationException($"The pipes for the console couldn't be made, {new Win32Exception().Message}");
 
-            int made = CreatePseudoConsole(new COORD((short)columns, (short)rows), inputRead, outputWrite, 0, out console);
-            if (made != 0)
-                throw new InvalidOperationException($"CreatePseudoConsole failed with {made}, Windows 10 1809 or newer is wanted.");
+            var sizeInCells = new COORD((short)columns, (short)rows);
+            bundled = BundledConPty.Available;
+            int made;
+            if (bundled is not null)
+            {
+                made = bundled.Create(sizeInCells, inputRead, outputWrite, out console);
+                if (made < 0)
+                {
+                    BundledConPty.Disable(made);
+                    bundled = null;
+                }
+            }
+            if (bundled is null)
+                made = CreatePseudoConsole(sizeInCells, inputRead, outputWrite, 0, out console);
+            else
+                made = 0;
+            if (made < 0)
+                throw new InvalidOperationException($"CreatePseudoConsole failed with 0x{made:X8}, Windows 10 1809 or newer is wanted.");
 
             // The console has its own handles on those two ends now
             inputRead.Dispose();
@@ -177,7 +195,10 @@ internal sealed partial class WindowsPseudoTerminal : PseudoTerminal
             if (console != IntPtr.Zero && !disposed)
             {
                 disposed = true;
-                ClosePseudoConsole(console);
+                if (bundled is null)
+                    ClosePseudoConsole(console);
+                else
+                    bundled.Close(console);
             }
         }
     }
@@ -218,7 +239,18 @@ internal sealed partial class WindowsPseudoTerminal : PseudoTerminal
         }
     }
 
-    protected override void ResizeTerminal(int columns, int rows) => ResizePseudoConsole(console, new COORD((short)columns, (short)rows));
+    protected override void ResizeTerminal(int columns, int rows)
+    {
+        lock (this)
+        {
+            if (disposed || console == 0)
+                return;
+            var size = new COORD((short)columns, (short)rows);
+            int hr = bundled is null ? ResizePseudoConsole(console, size) : bundled.Resize(console, size);
+            if (hr < 0 && Interlocked.Exchange(ref resizeFailureLogged, 1) == 0)
+                Log.Warning($"[Windows] ConPTY resize failed (0x{hr:X8}).");
+        }
+    }
 
     public override void Dispose()
     {
@@ -244,6 +276,67 @@ internal sealed partial class WindowsPseudoTerminal : PseudoTerminal
         try { input.Dispose(); } catch (Exception) { }
         try { output.Dispose(); } catch (Exception) { }
         process.Dispose();
+    }
+
+    // A pseudo console must be created, resized and closed by the same implementation.
+    private sealed unsafe class BundledConPty(nint create, nint resize, nint close)
+    {
+        private static readonly Lazy<BundledConPty?> Loaded = new(Load);
+        private static int disabled;
+
+        public static BundledConPty? Available => Volatile.Read(ref disabled) == 0 ? Loaded.Value : null;
+
+        private static BundledConPty? Load()
+        {
+            if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763) ||
+                string.Equals(Environment.GetEnvironmentVariable("HORIZON_WIN_CONPTY"), "inbox", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            string platform = RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "arm64" : "x64";
+            string library = Path.Combine(AppContext.BaseDirectory, "conpty.dll");
+            if (!File.Exists(library))
+                return null;
+            if (!File.Exists(Path.Combine(AppContext.BaseDirectory, platform, "OpenConsole.exe")) ||
+                !NativeLibrary.TryLoad(library, out nint module))
+            {
+                Log.Warning("[Windows] Bundled ConPTY is unavailable, using Windows ConPTY.");
+                return null;
+            }
+
+            // Keep the module loaded while any terminal can hold its pointers.
+            if (NativeLibrary.TryGetExport(module, "ConptyCreatePseudoConsole", out nint create) &&
+                NativeLibrary.TryGetExport(module, "ConptyResizePseudoConsole", out nint resize) &&
+                NativeLibrary.TryGetExport(module, "ConptyClosePseudoConsole", out nint close))
+                return new BundledConPty(create, resize, close);
+
+            NativeLibrary.Free(module);
+            Log.Warning("[Windows] Bundled ConPTY exports are unavailable, using Windows ConPTY.");
+            return null;
+        }
+
+        public static void Disable(int hr)
+        {
+            if (Interlocked.Exchange(ref disabled, 1) == 0)
+                Log.Warning($"[Windows] Bundled ConPTY failed to start (0x{hr:X8}), using Windows ConPTY.");
+        }
+
+        public int Create(COORD size, SafeFileHandle input, SafeFileHandle output, out nint console)
+        {
+            nint made = 0;
+            // Windows Terminal removed PSEUDOCONSOLE_RESIZE_QUIRK in 2024 (microsoft/terminal#20876).
+            int hr = ((delegate* unmanaged[Stdcall]<COORD, nint, nint, uint, nint*, int>)create)(
+                size, input.DangerousGetHandle(), output.DangerousGetHandle(), 0, &made);
+            GC.KeepAlive(input);
+            GC.KeepAlive(output);
+            console = made;
+            return hr;
+        }
+
+        public int Resize(nint console, COORD size) =>
+            ((delegate* unmanaged[Stdcall]<nint, COORD, int>)resize)(console, size);
+
+        public void Close(nint console) =>
+            ((delegate* unmanaged[Stdcall]<nint, void>)close)(console);
     }
 
     /* Windows */

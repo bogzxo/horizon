@@ -143,6 +143,37 @@ public sealed unsafe class Win32BaseTests
     }
 
     [Fact]
+    public void Report_recovers_after_a_reader_blocks_replacing_the_file()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string folder = Directory.CreateTempSubdirectory("horizon-report-reader-").FullName;
+        string file = Path.Combine(folder, "report.txt");
+        try
+        {
+            using var scope = Win32Report.UseForTesting(file);
+            Win32Report.Set("test.state", "before");
+            using (var reader = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Win32Report.Set("test.state", "after");
+                Assert.True(Win32Report.Enabled);
+                Assert.Equal(1, Win32Report.Writes);
+                Assert.Equal("test.state=before\n", File.ReadAllText(file));
+            }
+
+            Win32Report.Set("test.state", "after");
+            Assert.Equal(2, Win32Report.Writes);
+            Assert.Equal("test.state=after\n", File.ReadAllText(file));
+            Assert.False(File.Exists(file + ".tmp"));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Report_format_is_one_line_per_key()
     {
         Assert.Equal("", Win32Report.Format([]));
