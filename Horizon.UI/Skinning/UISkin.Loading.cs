@@ -403,7 +403,7 @@ public sealed partial class UISkin
         if (properties.TryGetValue("art_scale", out var artScale))
             skin.ArtScale = UIScript.ToNumber(artScale, "art_scale");
 
-        ReadPalette(properties, skin.Palette);
+        skin.LoadedSystemAccent = ReadPalette(properties, skin.Palette);
 
         foreach (var (key, value) in properties)
         {
@@ -544,16 +544,18 @@ public sealed partial class UISkin
     /// Helper method to read every colour a skin file (with its theme over it) wrote into a palette, the colours of
     /// code with them, and have the palette work out the rest.
     /// </summary>
-    private static void ReadPalette(Dictionary<string, IRuntimeValue> properties, UIPalette palette)
+    private static Vector4? ReadPalette(Dictionary<string, IRuntimeValue> properties, UIPalette palette)
     {
         var given = new Dictionary<string, Vector4>();
+        Vector4? systemAccent = null;
         foreach (string key in UIPalette.Keys)
         {
             if (!properties.TryGetValue(key, out var value))
                 continue;
 
             // accent_color: "system" is whatever accent the system has, see UIPalette.SystemAccent
-            Vector4 color = key == "accent_color" && value is StringValue { Value: "system" } ? UIPalette.SystemAccent : UIScript.ToColor(value, key);
+            Vector4 color = key == "accent_color" && value is StringValue { Value: "system" }
+                ? (systemAccent = ReadSystemAccent()).Value : UIScript.ToColor(value, key);
             given[key] = color;
             palette.Set(key, color);
         }
@@ -565,6 +567,7 @@ public sealed partial class UISkin
             ReadTerminal(palette, terminal);
 
         palette.Derive(given, syntaxGiven);
+        return systemAccent;
     }
 
     /// <summary>
