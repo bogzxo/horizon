@@ -1,8 +1,19 @@
 namespace Horizon.Platform;
 
 /// <summary>
-/// Reports the host machine's power source and energy-saving state so the engine can pace idle and calm work more
-/// aggressively on battery or in Low Power Mode / Battery Saver without slowing down active input or animations.
+/// Coarse thermal pressure level reported by the host OS (matches macOS <c>NSProcessInfoThermalState</c>).
+/// </summary>
+public enum ThermalLevel
+{
+    Nominal = 0,
+    Fair = 1,
+    Serious = 2,
+    Critical = 3
+}
+
+/// <summary>
+/// Reports the host machine's power source, energy-saving state, and thermal pressure so the engine can pace idle
+/// and calm work more aggressively on battery, in Low Power Mode / Battery Saver, or under thermal pressure.
 /// </summary>
 public interface IPlatformPower
 {
@@ -12,7 +23,10 @@ public interface IPlatformPower
     /// <summary>Whether the OS energy-saving mode (macOS Low Power Mode, Windows Battery/Energy Saver, Linux low-power profile) is active.</summary>
     bool IsLowPowerMode { get; }
 
-    /// <summary>Raised when <see cref="IsOnBattery"/> or <see cref="IsLowPowerMode"/> changes. May fire on any thread.</summary>
+    /// <summary>Current thermal pressure level reported by the OS. Defaults to <see cref="ThermalLevel.Nominal"/>.</summary>
+    ThermalLevel Thermal => ThermalLevel.Nominal;
+
+    /// <summary>Raised when <see cref="IsOnBattery"/>, <see cref="IsLowPowerMode"/>, or <see cref="Thermal"/> changes. May fire on any thread.</summary>
     event Action? Changed;
 }
 
@@ -33,6 +47,30 @@ public static class PlatformPower
 
     /// <summary>Whether the OS Low Power Mode / Battery Saver is currently active.</summary>
     public static bool IsLowPowerMode => current.IsLowPowerMode;
+
+    /// <summary>The environment variable that forces <see cref="Thermal"/>, 0 to 3, for checks that can't heat a machine.</summary>
+    public const string THERMAL_VARIABLE = "HORIZON_THERMAL";
+
+    private static readonly Lazy<ThermalLevel?> ThermalOverride = new(() => ParseThermalOverride(Environment.GetEnvironmentVariable(THERMAL_VARIABLE)));
+
+    /// <summary>
+    /// Current thermal pressure level reported by the active provider, or the level <c>HORIZON_THERMAL</c> forces
+    /// when it is set to 0 (nominal) to 3 (critical).
+    /// </summary>
+    public static ThermalLevel Thermal => ThermalOverride.Value ?? current.Thermal;
+
+    /// <summary>The level a <c>HORIZON_THERMAL</c> value forces: 0 to 3, or a level's name; null for unset or anything else.</summary>
+    public static ThermalLevel? ParseThermalOverride(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+
+        string text = value.Trim();
+        if (int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int number))
+            return number is >= 0 and <= 3 ? (ThermalLevel)number : null;
+
+        return Enum.TryParse(text, ignoreCase: true, out ThermalLevel level) && Enum.IsDefined(level) ? level : null;
+    }
 
     /// <summary>Whether the engine should conserve energy (either Low Power Mode is active or the machine is on battery).</summary>
     public static bool SavesEnergy
