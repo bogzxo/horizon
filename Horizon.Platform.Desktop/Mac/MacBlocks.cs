@@ -126,6 +126,10 @@ internal static unsafe class MacBlocks
         return true;
     }
 
+    /// <summary>Invokes <paramref name="callWithBlock"/> with a stack Objective-C block of signature <c>void (^)(id)</c>.</summary>
+    public static bool InvokeWithObjectCallback(Action<nint> onResult, Action? onDropped, Action<nint> callWithBlock) =>
+        InvokeWithErrorCallback(onResult, onDropped, callWithBlock);
+
     /// <summary>Invokes a zero-argument Objective-C block supplied by AppKit/UserNotifications (<c>void (^)(void)</c>).</summary>
     public static void InvokeExternalBlock(nint block)
     {

@@ -39,6 +39,17 @@ public sealed class MacClassBuilder
     /// <summary>The class of a name that was made, 0 if there isn't one.</summary>
     public static nint Find(string name) => MacObjC.Class(name);
 
+    /// <summary>Whether instances of <paramref name="cls"/> respond to <paramref name="selector"/>.</summary>
+    public static bool InstancesRespondTo(nint cls, string selector) =>
+        cls != 0 && MacObjC.SendBool(cls, MacObjC.Sel("instancesRespondToSelector:"), MacObjC.Sel(selector));
+
+    /// <summary>
+    /// Replaces a method implementation on an existing Objective-C class via <c>class_replaceMethod</c> and returns
+    /// the previous <c>IMP</c> (or 0 if none was present or <paramref name="cls"/> is 0).
+    /// </summary>
+    public static nint ReplaceMethod(nint cls, string selector, nint implementation, string types) =>
+        cls == 0 ? 0 : MacObjC.Runtime.ReplaceMethod(cls, MacObjC.Sel(selector), implementation, types);
+
     /// <summary>Gives the class a method. <paramref name="implementation"/> is the address of an <c>[UnmanagedCallersOnly]</c> static method.</summary>
     /// <param name="selector">What it's called, "pick:".</param>
     /// <param name="types">The type encoding, the return, then <c>@:</c> for self and the selector, then each argument ("v@:@", "c@:@" for a <c>BOOL</c> back).</param>
