@@ -1775,7 +1775,7 @@ public sealed partial class UITextDocument
         return length;
     }
 
-    private int OffsetOf(UITextPosition at)
+    internal int OffsetOf(UITextPosition at)
     {
         at = Clamp(at);
         int offset = 0;
@@ -1784,7 +1784,7 @@ public sealed partial class UITextDocument
         return offset + at.Column;
     }
 
-    private UITextPosition PositionOf(int offset)
+    internal UITextPosition PositionOf(int offset)
     {
         for (int line = 0; line < lines.Count; line++)
         {

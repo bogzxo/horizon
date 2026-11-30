@@ -24,7 +24,9 @@ internal sealed class DesktopInput : IPlatformInput, IDisposable
     private readonly WaylandTouchpad? waylandTouchpad;
     private readonly X11Touchpad? x11Touchpad;
 
-    // Last IME candidate rect sent to SDL, so unchanged caret frames allocate nothing
+    private TextInputContext? textInputContext;
+
+    // Last candidate rectangle sent to the platform.
     private int lastImeX = int.MinValue, lastImeY, lastImeW, lastImeH;
 
     public DesktopInput(DesktopHost host, IInputContext context, Func<Vector2, Vector2> toPixels, nint windowHandle = 0, nint cocoaWindow = 0, nint sdlWindow = 0)
@@ -159,9 +161,61 @@ internal sealed class DesktopInput : IPlatformInput, IDisposable
 
     public IPlatformGamepads? OpenGamepads() => host.OpenGamepads(context);
 
-    public void SetTextInputRect(int x, int y, int width, int height)
+    public void SetTextInputContext(object owner, TextInputContext? context)
     {
-        if (!DesktopWindow.UsesSdl)
+        if (context is null && !ReferenceEquals(textInputContext?.Owner, owner))
+            return;
+
+        textInputContext = context;
+        if (context is not null)
+            SetCandidateRect(context.Caret);
+
+        if (OperatingSystem.IsMacOS() && DesktopWindow.UsesSdl)
+            host.Post(() => { if (OperatingSystem.IsMacOS()) MacTextInputClient.Publish(context); });
+    }
+
+    public void SetTextInputActive(bool active)
+    {
+        if (OperatingSystem.IsWindows())
+            Win32Services.TextInputActive?.Invoke(active);
+    }
+
+    public bool ShowTextDefinition(string word, Vector2 point)
+    {
+        if (!OperatingSystem.IsMacOS() || !DesktopWindow.UsesSdl)
+            return false;
+        host.Post(() => { if (OperatingSystem.IsMacOS()) MacTextInputClient.ShowDefinition(word, point); });
+        return true;
+    }
+
+    public void DescribeTextInput(Action<string> report)
+    {
+        if (OperatingSystem.IsMacOS() && DesktopWindow.UsesSdl)
+            host.Post(() => { if (OperatingSystem.IsMacOS()) report(MacTextInputClient.Describe()); });
+        else
+            report("No focused Cocoa text client.");
+    }
+
+    public void SetTextInputRect(int x, int y, int width, int height) =>
+        SetCandidateRect(new TextInputRect(x, y, width, height));
+
+    private void SetCandidateRect(TextInputRect rect)
+    {
+        Vector2 origin = new(rect.X, rect.Y);
+        Vector2 size = new(rect.Width, rect.Height);
+        if (OperatingSystem.IsWindows())
+        {
+            origin = toPixels(origin);
+            size = toPixels(size);
+        }
+
+        SetCandidateRect((int)MathF.Round(origin.X), (int)MathF.Round(origin.Y),
+            Math.Max(1, (int)MathF.Round(size.X)), Math.Max(1, (int)MathF.Round(size.Y)));
+    }
+
+    private void SetCandidateRect(int x, int y, int width, int height)
+    {
+        if (!DesktopWindow.UsesSdl && !OperatingSystem.IsWindows())
             return;
 
         if (x == lastImeX && y == lastImeY && width == lastImeW && height == lastImeH)
@@ -172,7 +226,9 @@ internal sealed class DesktopInput : IPlatformInput, IDisposable
         lastImeW = width;
         lastImeH = height;
 
-        if (host.IsPlatformThread)
+        if (OperatingSystem.IsWindows())
+            Win32Services.TextInputRect?.Invoke(x, y, width, height);
+        else if (host.IsPlatformThread)
             SdlTextEditing.SetTextInputRect(x, y, width, height);
         else
             host.Post(() => SdlTextEditing.SetTextInputRect(x, y, width, height));
