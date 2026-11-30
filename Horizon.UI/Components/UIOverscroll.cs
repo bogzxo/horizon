@@ -3,21 +3,15 @@ using Horizon.Engine;
 namespace Horizon.UI.Components;
 
 /// <summary>
-/// The give at the ends of something that scrolls, iOS's rubber band. The wheel turned on past the top or the bottom
-/// throws what's scrolled a little further the way it was going, harder to pull the further out it already is, and a
-/// spring brings it back with whatever speed it had, settling with the faintest bounce rather than easing in on a curve.
+/// The elastic give at the ends of precise trackpad scrolling. A small pull or momentum impact moves the
+/// drawing past its end, and a spring brings it back without overshooting the resting position.
 /// It's only how the content is drawn (see <see cref="Shift"/>), where it is and what the pointer hits stay where the
 /// scroll is. As quick as the compositor's AnimationSpeed says, and none of it at 0.
 /// </summary>
 internal struct UIOverscroll
 {
-    // How long the spring takes to swing back, in seconds at the usual speed, and how much of its bounce it eats. 1 would
-    // settle without going past at all, SwiftUI's smooth spring, a touch under has it land the way a thing with weight does
-    private const float RESPONSE = 0.42f, DAMPING = 0.84f;
-
-    // How hard a turn of the wheel past the end throws it, per unit it wanted to go too far, and how far out it can be
-    // pulled before it won't give any more
-    private const float GAIN = 9.0f, MOST = 110.0f;
+    private const float RESPONSE = 0.27f, DAMPING = 1.0f;
+    private const float MOST = 32.0f, MAX_IMPACT_SPEED = 240.0f;
 
     // How long frames keep coming after a tick it moved in, so a Hex that sleeps between keys sees it settle
     private const double FRAMES = 0.12;
@@ -41,10 +35,10 @@ internal struct UIOverscroll
     public readonly bool Held => pulled != 0.0f;
 
     /// <summary>How far out a pull of <paramref name="pull"/> past the end of something <paramref name="extent"/> long is drawn.</summary>
-    internal static float Band(float pull, float extent) => UIRubberBand.Clamp(pull, extent);
+    internal static float Band(float pull, float extent) => UIRubberBand.Clamp(pull, MathF.Min(extent, MOST));
 
     /// <summary>The pull a stretch of <paramref name="stretch"/> is, what <see cref="Band"/> undoes, for fingers that catch it springing back.</summary>
-    internal static float Unband(float stretch, float extent) => UIRubberBand.Unclamp(stretch, extent);
+    internal static float Unband(float stretch, float extent) => UIRubberBand.Unclamp(stretch, MathF.Min(extent, MOST));
 
     /// <summary>
     /// A trackpad's fingers moved by <paramref name="move"/> (the scroll's units, down positive) while it's out past an end:
@@ -101,15 +95,15 @@ internal struct UIOverscroll
             return;
 
         // Some of the glide's speed goes into the band, enough to show it went out and not so much it flies off
-        Velocity = Math.Clamp(velocity * 0.6f, -4000.0f, 4000.0f);
+        Velocity = Math.Clamp(velocity * 0.25f, -MAX_IMPACT_SPEED, MAX_IMPACT_SPEED);
         GameEngine.Instance?.WindowManager?.RequestSmooth(FRAMES);
     }
 
     /// <summary>
     /// A trackpad's turn moving <paramref name="position"/> (0 to <paramref name="most"/>) by <paramref name="move"/>, down
     /// positive, with the band at the ends the way a Mac's own views have it: held out by the fingers with more give the further
-    /// it goes, sprung back once they lift, bounced by the glide after a flick, and thrown a little by a turn that says neither
-    /// (a trackpad elsewhere). <paramref name="extent"/> is how long the view is, the band gives less on a short one.
+    /// it goes, sprung back once they lift, and nudged by the glide after a flick.
+    /// <paramref name="extent"/> is how long the view is, the band gives less on a short one.
     /// </summary>
     /// <returns>
     /// False for a turn that says no phase (a trackpad that isn't a Mac's) at an end it's going on past, which is for whatever
@@ -131,11 +125,19 @@ internal struct UIOverscroll
         if ((Stretch < 0.0f && position > 0.5f) || (Stretch > 0.0f && position < most - 0.5f))
             Stop();
 
-        if (!UIWheel.Held && !UIWheel.Gliding && !Active
-            && ((move < 0.0f && position <= 0.0f) || (move > 0.0f && position >= most)))
-            return false;
+        bool elastic = UIWheel.Precise && !UIWheel.Page;
+        if (!elastic || !UIWheel.Held && !UIWheel.Gliding)
+        {
+            // Only an active touch or a precise glide can add energy to the band.
+            if (!elastic)
+                Stop();
+            float next = Math.Clamp(position + move, 0.0f, most);
+            bool moved = next != position;
+            position = next;
+            return moved;
+        }
 
-        if (UIWheel.Held)
+        if (UIWheel.Held && speed > 0.0f)
             move = Hold(move, extent);
         if (move == 0.0f)
             return true;
@@ -148,34 +150,13 @@ internal struct UIOverscroll
 
         if (UIWheel.Held)
             Pull(excess, extent);
-        else if (UIWheel.Gliding)
-            Bounce(move / MathF.Max(UIWheel.Seconds, 1.0f / 240.0f), speed);
         else
-            Push(excess, speed);
+            Bounce(move / MathF.Max(UIWheel.Seconds, 1.0f / 240.0f), speed);
         return true;
     }
 
     /// <summary>The fingers let go of what they held, the spring takes it back from where it is.</summary>
     private void Let() => pulled = 0.0f;
-
-    /// <summary>
-    /// The scroll wanted to go this much further than it can (negative past the top), a throw past the end with less to it
-    /// the further out it is already. Pulling back the other way gets all of it.
-    /// </summary>
-    public void Push(float excess, float speed)
-    {
-        if (excess == 0.0f || speed <= 0.0f)
-            return;
-
-        float give = 1.0f;
-        if (MathF.Sign(excess) == MathF.Sign(Stretch))
-        {
-            give = 1.0f - MathF.Min(1.0f, MathF.Abs(Stretch) / MOST);
-            give *= give;
-        }
-
-        Velocity += excess * GAIN * give;
-    }
 
     /// <summary>A tick of the spring, back towards the end it went past.</summary>
     public void Step(float dt, float speed)
@@ -210,8 +191,7 @@ internal struct UIOverscroll
         dt = MathF.Min(dt, MAX_STEP);
 
         // Exact closed-form damped harmonic oscillator via UISpring, preserving RESPONSE/DAMPING without sub-step drift.
-        // A finger's pull can be further out than a wheel's throw, and goes back from there.
-        float most = MathF.Max(MOST * 1.25f, MathF.Abs(Stretch));
+        float most = MathF.Max(MOST, MathF.Abs(Stretch));
         var spring = new UISpring { Value = Stretch, Target = 0.0f, Velocity = Velocity };
         bool moving = spring.Step(dt, response: RESPONSE, dampingRatio: DAMPING, speedScale: speed, positionEpsilon: 0.05f);
         Stretch = Math.Clamp(spring.Value, -most, most);

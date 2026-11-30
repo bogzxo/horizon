@@ -812,7 +812,8 @@ public partial class UICompositor
     /// </summary>
     internal static UIComponent? GiveWheel(UIComponent over, UIComponent? popup, float delta, float scrollSpeed = 1, bool precise = false, bool page = false)
     {
-        bool before = UIWheel.Precise;
+        bool before = UIWheel.Precise, beforePage = UIWheel.Page;
+        UIWheel.Page = page;
         try
         {
             for (UIComponent? component = over; component is not null; component = component.Parent)
@@ -846,6 +847,7 @@ public partial class UICompositor
         finally
         {
             UIWheel.Precise = before;
+            UIWheel.Page = beforePage;
         }
     }
 
@@ -869,7 +871,8 @@ public partial class UICompositor
     /// <summary>The same for a sideways turn, to whoever scrolls across (<see cref="UIComponent.OnScrollX"/>).</summary>
     internal static UIComponent? GiveWheelX(UIComponent over, UIComponent? popup, float delta, float scrollSpeed = 1, bool precise = false, bool page = false)
     {
-        bool before = UIWheel.Precise;
+        bool before = UIWheel.Precise, beforePage = UIWheel.Page;
+        UIWheel.Page = page;
         try
         {
             for (UIComponent? component = over; component is not null; component = component.Parent)
@@ -887,6 +890,7 @@ public partial class UICompositor
         finally
         {
             UIWheel.Precise = before;
+            UIWheel.Page = beforePage;
         }
     }
 

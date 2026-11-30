@@ -3800,7 +3800,7 @@ public partial class CodeEditor : UIComponent
         float wanted = (scrollGoal ?? scrollY) - delta * WHEEL_LINES * FontOf(skin).LineHeight * paintedScale;
         scrollGoal = wanted;
         ClampScroll(skin, paintedScale);
-        over.Push(wanted - (scrollGoal ?? scrollY), MotionSpeed);
+        over.Stop();
         barState.NoteScroll(scrollY, ScrollBarMotionAllowed);
         return true;
     }

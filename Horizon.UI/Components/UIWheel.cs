@@ -17,6 +17,9 @@ internal static class UIWheel
     /// <summary>Whether the delta being handed out is a continuous one.</summary>
     [ThreadStatic] public static bool Precise;
 
+    /// <summary>Whether this turn came from a wheel configured to move a page at a time.</summary>
+    [ThreadStatic] public static bool Page;
+
     /// <summary>
     /// Whether a trackpad's fingers are on it, scrolling, this tick: what's pulled past an end is held there with the give of
     /// a rubber band, and springs back once they lift. Only a Mac says, elsewhere it's never held. For the whole tick.

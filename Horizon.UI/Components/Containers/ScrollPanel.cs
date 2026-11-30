@@ -269,7 +269,7 @@ public partial class ScrollPanel : Panel
         }
 
         BeginScrollMotion(ease.Goal is not null || ease.Over.Active);
-        ease.Wheel(offset, -delta * WheelStep, MaxOffset, MotionSpeed);
+        ease.Wheel(offset, -delta * WheelStep, MaxOffset);
         barState.NoteScroll(offset, ScrollBarMotionAllowed);
         return true;
     }

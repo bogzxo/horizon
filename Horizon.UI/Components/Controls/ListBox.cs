@@ -351,7 +351,7 @@ public partial class ListBox : UIComponent
         BeginScrollMotion(shown != top || over.Active);
         float wanted = top - rows * Math.Sign(delta);
         top = Math.Clamp(wanted, 0, items.Length - Rows);
-        over.Push((wanted - top) * rowHeightSeen, MotionSpeed);
+        over.Stop();
         barState.NoteScroll(shown, ScrollBarMotionAllowed);
         return true;
     }
