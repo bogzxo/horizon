@@ -101,6 +101,9 @@ internal static unsafe class MacClipboard
     [SupportedOSPlatform("macos")]
     private static List<string> ReadStrings(nint values)
     {
+        if (values == 0 || !MacObjC.SendBool(values, MacObjC.Sel("isKindOfClass:"), MacObjC.Class("NSArray")))
+            return [];
+
         var result = new List<string>();
         nint stringClass = MacObjC.Class("NSString");
         nuint count = MacObjC.SendUInt(values, MacObjC.Sel("count"));
