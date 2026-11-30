@@ -468,6 +468,9 @@ public class TitleBar : StackPanel
         }
     }
 
+    /// <summary>The trailing edge for title-bar children, before the window buttons or native frame inset.</summary>
+    public float ContentRight => Bounds.Shrink(Padding).Max.X - ButtonsRoom;
+
     /// <summary>Where one of the window's buttons is, in the module's units.</summary>
     public UIRect ButtonBounds(int index)
     {
