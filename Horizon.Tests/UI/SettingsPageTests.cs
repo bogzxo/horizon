@@ -78,6 +78,19 @@ public class SettingsPageTests
     }
 
     [Fact]
+    public void Escape_closes_the_settings_window_with_a_search_active()
+    {
+        int closed = 0;
+        var settings = new SettingsWindow([], () => closed++);
+        settings.Page.Find("size");
+
+        Assert.True(settings.Page.Escape());
+        Assert.False(settings.Window.Visible);
+        Assert.Equal(1, closed);
+        Assert.Equal("size", settings.Page.Search.Text);
+    }
+
+    [Fact]
     public void The_sections_down_the_left_narrow_to_what_the_search_found_and_dot_the_changed_ones()
     {
         var (page, _, _) = Made("scrollback");

@@ -525,14 +525,13 @@ public partial class SettingsPage
         search.Focus();
     }
 
-    /// <summary>
-    /// What Escape does on the page. With something in the search it's emptied and the page stays, with nothing in it the
-    /// page closes. True when it did either. It closed at once whatever was typed, and a search typed wrong took the whole
-    /// window with it.
-    /// </summary>
+    // A settings window handles Escape like its title-bar close button, even during a search.
+    internal bool CloseOnEscapeWithSearch { get; init; }
+
+    /// <summary>Clears the search or closes the page. True if Escape did either.</summary>
     public bool Escape()
     {
-        if (search.Text.Length > 0)
+        if (search.Text.Length > 0 && !CloseOnEscapeWithSearch)
         {
             Find(string.Empty);
             return true;

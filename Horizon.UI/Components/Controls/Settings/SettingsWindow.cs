@@ -69,6 +69,7 @@ public sealed class SettingsWindow
 
             // Escape closes it the way the window's x does, so it goes the same way too rather than vanishing
             OnClose = () => Window!.Close(),
+            CloseOnEscapeWithSearch = true,
             GroupOrder = OrderOf
         };
         Page.HideClose = true;
