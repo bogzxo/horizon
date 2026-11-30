@@ -77,7 +77,7 @@ public sealed class TextureAtlas : IDisposable
     public bool Smooth { get; set; }
     private const int MAX_HEIGHT = 16384;   // As tall as it is allowed to grow, or what the card takes if that's less
 
-    private readonly record struct Pending(string Key, FoundContent File, int X, int Y, int Width, int Height, string? Layer, int Most = 0);
+    private readonly record struct Pending(string Key, FoundContent File, int X, int Y, int Width, int Height, string? Layer, int Most = 0, SpritePixels? Pixels = null);
 
     // The top edge of what's been packed, left to right, as a run of flat segments. A new region goes on the
     // lowest segment it fits on (the skyline packer), which fills the holes rows would leave
@@ -195,6 +195,13 @@ public sealed class TextureAtlas : IDisposable
         {
             _pending.Enqueue(new Pending(key, file, x, y, width, height, layer, most));
         }
+    }
+
+    /// <summary>Queues decoded pixels for packing. The atlas takes ownership of the pixel array.</summary>
+    internal void Request(string key, SpritePixels pixels, int most)
+    {
+        if (_requested.TryAdd(key, 0))
+            _pending.Enqueue(new Pending(key, default, 0, 0, pixels.Width, pixels.Height, null, most, pixels));
     }
 
     /// <summary>
@@ -352,19 +359,8 @@ public sealed class TextureAtlas : IDisposable
             // Out of the sheet, or out of the Aseprite file's frame, either way the part that was asked for. One brought
             // down to fit is kept on the disk as it came out (ShrunkCache), the big picture behind it (a program's icon
             // shown small) decoded and shrunk was a sixth of a second of an editor's first frame every launch
-            string? shrunkFile = pending.Most > 0 ? ShrunkCache.FileOf(pending.File, pending.X, pending.Y, pending.Width, pending.Height, pending.Layer, pending.Most) : null;
-            SpritePixels part;
-            if (shrunkFile is not null && ShrunkCache.Read(shrunkFile) is { } kept)
-                part = kept;
-            else
-            {
-                if (SpriteImages.Read(pending.File, pending.X, pending.Y, pending.Width, pending.Height, pending.Layer) is not { } read) continue;
-                part = read;
-                if (pending.Most > 0 && (part.Width > pending.Most || part.Height > pending.Most))
-                    part = Shrink(part, pending.Most);
-                if (shrunkFile is not null)
-                    ShrunkCache.Write(shrunkFile, part);
-            }
+            if (ReadPart(pending) is not { } part)
+                continue;
 
             // Only the pixels that are anything, if asked. A frame of nothing at all keeps one clear texel so it's drawn as nothing
             int left = 0, top = 0, width = part.Width, height = part.Height;
@@ -393,6 +389,24 @@ public sealed class TextureAtlas : IDisposable
         _packed = regions;
         _grew = grown;
         return batch.Count > 0;
+    }
+
+    private static SpritePixels? ReadPart(in Pending pending)
+    {
+        string? shrunkFile = pending.Pixels is null && pending.Most > 0
+            ? ShrunkCache.FileOf(pending.File, pending.X, pending.Y, pending.Width, pending.Height, pending.Layer, pending.Most)
+            : null;
+        if (shrunkFile is not null && ShrunkCache.Read(shrunkFile) is { } kept)
+            return kept;
+
+        if ((pending.Pixels ?? SpriteImages.Read(pending.File, pending.X, pending.Y, pending.Width, pending.Height, pending.Layer)) is not { } part)
+            return null;
+
+        if (pending.Most > 0 && (part.Width > pending.Most || part.Height > pending.Most))
+            part = Shrink(part, pending.Most);
+        if (shrunkFile is not null)
+            ShrunkCache.Write(shrunkFile, part);
+        return part;
     }
 
     // The smallest box around the pixels that aren't fully transparent
