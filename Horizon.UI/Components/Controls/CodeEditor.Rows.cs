@@ -783,16 +783,12 @@ public partial class CodeEditor
     private int Columns(string text, int from, int to)
     {
         int columns = 0;
-        for (int i = from; i < to; i++)
+        for (int i = from; i < to;)
         {
-            int units = text[i] >= '\u2300' ? EmojiText.Length(wrapFont!, text.AsSpan(i, to - i)) : 0;
-            if (units > 0)
-            {
-                columns += 2;
-                i += units - 1;
-            }
-            else
-                columns += text[i] == '\t' ? TabSize : 1;
+            int next = Math.Min(to, TextGraphemes.Next(text, i));
+            columns += text[i] == '\t' ? TabSize
+                : CodeTextClusters.IsEmoji(wrapFont!, text.AsSpan(i, next - i)) ? 2 : 1;
+            i = next;
         }
         return columns;
     }

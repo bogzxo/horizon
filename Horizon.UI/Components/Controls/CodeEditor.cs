@@ -1339,7 +1339,7 @@ public partial class CodeEditor : UIComponent
         if (monoAscii && IsPrintableAscii(text))
             return text.Length * monoCellWidth;
 
-        return EmojiText.MeasureCode(font, text, scale);
+        return CodeTextClusters.Measure(font, text, scale);
     }
 
     private void UpdateMonoCache(UIFont font, float scale)
@@ -2020,7 +2020,7 @@ public partial class CodeEditor : UIComponent
             {
                 float kern = hasPrev ? font.Kerning(prevChar, current) * scale : 0.0f;
                 step = kern + MeasurePiece(font, scale, text.AsSpan(col, next - col));
-                prevChar = text[next - 1];
+                prevChar = current;
                 hasPrev = true;
             }
 
@@ -4616,18 +4616,20 @@ public partial class CodeEditor : UIComponent
         float top = RowTop(area, row, lineHeight);
         float x = left + ColumnX(skin, scale, caret.Line, caret.Column);
         UIFont font = FontOf(skin);
-        float compWidth = font.Measure(compositionText, scale, markup: false).X;
-        float markedCaret = x + font.Measure(compositionText.AsSpan(0, compositionCursor), scale, markup: false).X;
+        float compWidth = MeasurePiece(font, scale, compositionText);
+        int markedColumn = TextGraphemes.Snap(compositionText, compositionCursor);
+        float markedCaret = x + MeasurePiece(font, scale, compositionText.AsSpan(0, markedColumn));
         float boxWidth = MathF.Max(compWidth, 4.0f);
 
         // Cover existing characters behind the inline preedit text so marked text reads cleanly
         list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + boxWidth, top)), Color ?? skin.FieldColor);
         if (compositionLength > 0)
         {
-            float selectionEnd = x + font.Measure(compositionText.AsSpan(0, compositionCursor + compositionLength), scale, markup: false).X;
+            int selectionColumn = TextGraphemes.Snap(compositionText, compositionCursor + compositionLength, forward: true);
+            float selectionEnd = x + MeasurePiece(font, scale, compositionText.AsSpan(0, selectionColumn));
             list.Rect(new UIRect(new Vector2(markedCaret, top - lineHeight), new Vector2(selectionEnd, top)), skin.Palette.Selection);
         }
-        list.Text(compositionText, new Vector2(x, top), scale, skin.TextColor, markup: false);
+        list.CodeText(compositionText, new Vector2(x, top), scale, skin.TextColor);
         if (compositionLength == 0)
             list.Rect(new UIRect(new Vector2(markedCaret, top - lineHeight), new Vector2(markedCaret + 2, top)), skin.HighlightColor);
         list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + boxWidth, top - lineHeight + 1.5f)), skin.HighlightColor);
@@ -4935,6 +4937,10 @@ public partial class CodeEditor : UIComponent
 
                     int from = Math.Max(span.Start, at);
                     int to = Math.Min(span.Start + span.Length, written.Length);
+                    if (to <= from)
+                        continue;
+                    from = TextGraphemes.Snap(written, from, forward: true);
+                    to = TextGraphemes.Snap(written, to, forward: true);
                     if (to <= from)
                         continue;
 

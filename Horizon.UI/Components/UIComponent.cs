@@ -966,14 +966,17 @@ public abstract partial class UIComponent
         {
             var boundaries = new float[text.Length + 1];
             boundaries[0] = Origin.X + x * Scale.X;
+            char previous = '\0';
             for (int i = 0; i < text.Length; i++)
             {
                 char current = text[i];
-                int units = code && current >= '\u2300' ? EmojiText.Length(font, text[i..]) : 0;
-                if (units > 0)
+                int units = code ? CodeTextClusters.Length(text[i..]) : 1;
+                if (code && current is not ('\t' or '\n'))
                 {
                     // Native APIs still address this cluster in UTF-16. Interpolate its full visual width over that range.
-                    float unitWidth = EmojiText.CodeAdvance(font, scale) / units;
+                    if (i > 0 && previous != '\t')
+                        x += font.Kerning(previous, current) * scale;
+                    float unitWidth = CodeTextClusters.Advance(font, text.Slice(i, units), scale) / units;
                     int end = i + units;
                     for (; i < end; i++)
                     {
@@ -981,6 +984,7 @@ public abstract partial class UIComponent
                         boundaries[i + 1] = Origin.X + x * Scale.X;
                     }
                     i--;
+                    previous = current;
                     continue;
                 }
                 if (current == '\t' && tabWidth > 0)
@@ -993,6 +997,7 @@ public abstract partial class UIComponent
                 }
                 x += extraWidth?.Invoke(i) ?? 0;
                 boundaries[i + 1] = Origin.X + x * Scale.X;
+                previous = current;
             }
             return new TextInputLine(start, Origin.Y + top * Scale.Y, -height * Scale.Y, boundaries);
         }

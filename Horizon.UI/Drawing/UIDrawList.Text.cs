@@ -225,20 +225,25 @@ public sealed partial class UIDrawList
                 continue;
             }
 
-            int units = character >= '\u2300' ? EmojiText.Length(font, text[i..]) : 0;
-            if (units != 0)
+            int codeUnits = code ? CodeTextClusters.Length(text[i..]) : 1;
+            int emojiUnits = character >= '\u2300' ? EmojiText.Length(font, text[i..]) : 0;
+            if (emojiUnits != 0)
             {
                 if (subpixelGlyphs.Count > 0)
                     FlushSubpixels(packed, fadedPacked);
-                ReadOnlySpan<char> element = text.Slice(i, units);
-                float advance = code ? EmojiText.CodeAdvance(font, scale) : EmojiText.PlainAdvance(font, element, scale) + units * boldAdvance;
+                ReadOnlySpan<char> element = text.Slice(i, emojiUnits);
+                float advance = code ? EmojiText.CodeAdvance(font, scale) : EmojiText.PlainAdvance(font, element, scale) + emojiUnits * boldAdvance;
                 DrawEmoji(element, pen, lineHeight, advance, color);
                 pen.X += advance;
-                i += units - 1;
+                i += emojiUnits - 1;
+                if (code && i + 1 < text.Length)
+                    pen.X += font.Kerning(character, text[i + 1]) * scale;
                 continue;
             }
 
-            if (font.Resolve(character, out var glyph) && madeSize != 0
+            bool overlay = false;
+            char shown = code ? CodeTextClusters.DisplayBase(font, text.Slice(i, codeUnits), out overlay) : character;
+            if (font.Resolve(shown, out var glyph) && madeSize != 0
                 && Glyph(glyphs, outlines!, asciiPage!, glyph.Id, madeSize, glyphStyle, glyphBold, slant, pen, font.Baseline * scale, packed, fadedPacked, glyphTexture, subpixels, pixels, invPixels, clipMinX, clipMinY, clipMaxX, clipMaxY))
             {
                 // Made at its size, see Glyph
@@ -264,7 +269,15 @@ public sealed partial class UIDrawList
                     Quad(box, glyph.Position, glyph.Position + glyph.TexelSize, packed, flags, font.FieldSlope, slant, pen.Y - font.Baseline * scale);
             }
 
-            pen.X += glyph.XAdvance * scale + boldAdvance;
+            float glyphAdvance = (code && shown != character ? font.AdvanceOf(CodeTextClusters.Base(character)) : glyph.XAdvance) * scale;
+            if (overlay)
+            {
+                if (subpixelGlyphs.Count > 0)
+                    FlushSubpixels(packed, fadedPacked);
+                DrawCombiningMarks(text.Slice(i, codeUnits), font, glyph, pen, scale, glyphAdvance, packed);
+            }
+            pen.X += glyphAdvance + boldAdvance;
+            i += codeUnits - 1;
             if (i + 1 < text.Length) pen.X += font.Kerning(character, text[i + 1]) * scale;
         }
 
