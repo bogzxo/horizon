@@ -1,4 +1,5 @@
 using Horizon.Core;
+using Horizon.Logging;
 
 namespace Horizon.Platform.Desktop;
 
@@ -18,7 +19,6 @@ public sealed class DesktopHost : IPlatformHost, IPlatformLoop
     private IPlatformMenuBar? macMenuBar;
     private IPlatformAppearance? macAppearance;
     private IPlatformDialogs? macDialogs;
-    private IDisposable? macPower;
     private IDisposable? macNotifications;
     private IDisposable? macServices;
     private readonly List<SilkGamepadSource> gamepads = [];
@@ -102,9 +102,8 @@ public sealed class DesktopHost : IPlatformHost, IPlatformLoop
             macDialogs = new MacDialogs();
             PlatformDialogs.Register(macDialogs);
             PlatformHaptics.Current = new MacHaptics();
-            var power = new MacPower();
-            macPower = power;
-            PlatformPower.Register(power);
+            DesktopPower.EnsureInitialized();
+            Log.Info($"[Power] {PlatformPower.Current.GetType().Name}: low power mode {PlatformPower.IsLowPowerMode}, on battery {PlatformPower.IsOnBattery}, thermal {PlatformPower.Thermal}");
             var notifications = new MacNotifications();
             macNotifications = notifications;
             PlatformNotifications.Register(notifications);
@@ -117,6 +116,7 @@ public sealed class DesktopHost : IPlatformHost, IPlatformLoop
                 dock.AttachDelegateIfNeeded();
             if (DesktopWindow.UsesSdl)
                 MacQuitWatch.Install();
+            MacServices.Install(window);
         }
 
         var context = window.NativeInput ?? throw new InvalidOperationException("The desktop window loaded without an input context.");
@@ -232,10 +232,10 @@ public sealed class DesktopHost : IPlatformHost, IPlatformLoop
         macServices = null;
         macNotifications?.Dispose();
         macNotifications = null;
-        macPower?.Dispose();
-        macPower = null;
         if (OperatingSystem.IsMacOS())
         {
+            MacServices.Dispose();
+            DesktopPower.DisposeMac();
             MacMain.MainWindow = 0;
             MacMain.Wake = null;
             MacMain.Poster = null;

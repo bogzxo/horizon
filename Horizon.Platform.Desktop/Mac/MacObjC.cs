@@ -19,11 +19,33 @@ public struct MacSize(double width, double height)
     public double Width = width, Height = height;
 }
 
-/// <summary>A rectangle of Cocoa's, in its points (<c>CGRect</c>, an origin and a size, four doubles).</summary>
+/// <summary>A rectangle of Cocoa's, in its points (<c>CGRect</c>, which is <c>NSRect</c>: an origin and a size, four doubles).</summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct MacRect(double x, double y, double width, double height)
 {
     public double X = x, Y = y, Width = width, Height = height;
+}
+
+/// <summary>A Foundation <c>NSRange</c> (two unsigned pointer-sized integers: location and length).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct NSRange(nuint location, nuint length)
+{
+    /// <summary>Foundation <c>NSNotFound</c> (<c>NSIntegerMax</c> on 64-bit macOS).</summary>
+    public static readonly nuint NotFoundLocation = unchecked((nuint)nint.MaxValue);
+
+    /// <summary>Sentinel range representing "not found" (<c>{ NSNotFound, 0 }</c>).</summary>
+    public static NSRange NotFound => new(NotFoundLocation, 0);
+
+    public nuint Location = location, Length = length;
+
+    public readonly bool IsNotFound => Location == NotFoundLocation;
+}
+
+/// <summary>CoreAnimation <c>CAFrameRateRange</c> (three 32-bit floats: minimum, maximum, preferred Hz).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct CAFrameRateRange(float minimum, float maximum, float preferred)
+{
+    public float Minimum = minimum, Maximum = maximum, Preferred = preferred;
 }
 
 /// <summary>
@@ -175,6 +197,9 @@ public static unsafe class MacObjC
     public static extern nint Send(nint receiver, nint selector, nint a, nint b, nint c, nint d);
 
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    public static extern nint Send(nint receiver, nint selector, NSRange a, NSRange* b);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern nint SendBytes(nint receiver, nint selector, byte* a);
 
     /* SendVoid: returns nothing */
@@ -219,13 +244,25 @@ public static unsafe class MacObjC
     public static extern void SendVoid(nint receiver, nint selector, MacPoint a);
 
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    public static extern void SendVoid(nint receiver, nint selector, nint a, MacPoint b);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     public static extern void SendVoid(nint receiver, nint selector, MacSize a);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    public static extern void SendVoid(nint receiver, nint selector, CAFrameRateRange a);
 
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern void SendVoidByte(nint receiver, nint selector, byte a);
 
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern void SendVoidByteObj(nint receiver, nint selector, byte a, nint b);
+
     /// <summary>A call that takes a <c>BOOL</c> and returns nothing, <c>[window setOpaque:NO]</c>.</summary>
     public static void SendVoid(nint receiver, nint selector, bool a) => SendVoidByte(receiver, selector, a ? (byte)1 : (byte)0);
+
+    /// <summary>A call that takes a <c>BOOL</c> and an object and returns nothing, e.g. <c>[defaults setBool:YES forKey:key]</c>.</summary>
+    public static void SendVoid(nint receiver, nint selector, bool a, nint b) => SendVoidByteObj(receiver, selector, a ? (byte)1 : (byte)0, b);
 
     /* Values back */
 
@@ -291,6 +328,9 @@ public static unsafe class MacObjC
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     public static extern nuint SendUInt(nint receiver, nint selector, nuint a);
 
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    public static extern nuint SendUInt(nint receiver, nint selector, MacPoint a);
+
     /// <summary>A call that returns a <c>CGFloat</c>.</summary>
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     public static extern double SendDouble(nint receiver, nint selector);
@@ -302,16 +342,53 @@ public static unsafe class MacObjC
     private static extern MacSize SendSizeRaw(nint receiver, nint selector);
 
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern NSRange SendRangeRaw(nint receiver, nint selector);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern NSRange SendRangeRaw(nint receiver, nint selector, nint a);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern NSRange SendRangeRaw(nint receiver, nint selector, nint a, nint b);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern NSRange SendRangeSpellRaw(nint receiver, nint selector, nint str, nint startingAt, nint language, byte wrap, nint tag, nint* wordCount);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern MacRect SendRectRaw(nint receiver, nint selector);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern MacRect SendRectRaw(nint receiver, nint selector, MacRect a);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern MacRect SendRectRangeRaw(nint receiver, nint selector, NSRange a, NSRange* b);
 
     // x64 returns a structure bigger than two registers through memory, by way of its own entry point. arm64 doesn't
     // have one, objc_msgSend does for every structure there
     [DllImport(ObjC, EntryPoint = "objc_msgSend_stret")]
     private static extern void SendRectStret(MacRect* result, nint receiver, nint selector);
 
+    [DllImport(ObjC, EntryPoint = "objc_msgSend_stret")]
+    private static extern void SendRectStret(MacRect* result, nint receiver, nint selector, MacRect a);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend_stret")]
+    private static extern void SendRectRangeStret(MacRect* result, nint receiver, nint selector, NSRange a, NSRange* b);
+
     private static bool UsesStret => RuntimeInformation.ProcessArchitecture == Architecture.X64;
 
-    /// <summary>A call that returns a <c>CGRect</c>, <c>[window frame]</c>.</summary>
+    /// <summary>A call that returns an <c>NSRange</c> (16 bytes: returned in registers on both x64 and arm64).</summary>
+    public static NSRange SendRange(nint receiver, nint selector) => SendRangeRaw(receiver, selector);
+
+    /// <summary>A call that takes one object/integer argument and returns an <c>NSRange</c>.</summary>
+    public static NSRange SendRange(nint receiver, nint selector, nint a) => SendRangeRaw(receiver, selector, a);
+
+    /// <summary>A call that takes two object/integer arguments and returns an <c>NSRange</c>.</summary>
+    public static NSRange SendRange(nint receiver, nint selector, nint a, nint b) => SendRangeRaw(receiver, selector, a, b);
+
+    /// <summary>Calls <c>NSSpellChecker</c>'s <c>checkSpellingOfString:startingAt:language:wrap:inSpellDocumentWithTag:wordCount:</c>.</summary>
+    public static NSRange SendRange(nint receiver, nint selector, nint str, nint startingAt, nint language, bool wrap, nint tag, nint* wordCount) =>
+        SendRangeSpellRaw(receiver, selector, str, startingAt, language, wrap ? (byte)1 : (byte)0, tag, wordCount);
+
+    /// <summary>A call that returns a <c>CGRect</c>/<c>NSRect</c>, <c>[window frame]</c>.</summary>
     public static MacRect SendRect(nint receiver, nint selector)
     {
         if (!UsesStret)
@@ -320,6 +397,171 @@ public static unsafe class MacObjC
         MacRect result = default;
         SendRectStret(&result, receiver, selector);
         return result;
+    }
+
+    /// <summary>A call that takes a <c>CGRect</c>/<c>NSRect</c> and returns one, e.g. <c>[window convertRectToScreen:]</c>.</summary>
+    public static MacRect SendRect(nint receiver, nint selector, MacRect a)
+    {
+        if (!UsesStret)
+            return SendRectRaw(receiver, selector, a);
+
+        MacRect result = default;
+        SendRectStret(&result, receiver, selector, a);
+        return result;
+    }
+
+    /// <summary>A call that takes <c>(NSRange, NSRange*)</c> and returns an <c>NSRect</c>, e.g. <c>firstRectForCharacterRange:actualRange:</c>.</summary>
+    public static MacRect SendRect(nint receiver, nint selector, NSRange a, NSRange* b)
+    {
+        if (!UsesStret)
+            return SendRectRangeRaw(receiver, selector, a, b);
+
+        MacRect result = default;
+        SendRectRangeStret(&result, receiver, selector, a, b);
+        return result;
+    }
+
+    /* NSUserDefaults */
+
+    /// <summary>The process's <c>[NSUserDefaults standardUserDefaults]</c>, or 0 if Foundation is unavailable.</summary>
+    public static nint StandardUserDefaults()
+    {
+        nint cls = Class("NSUserDefaults");
+        return cls != 0 ? Send(cls, Sel("standardUserDefaults")) : 0;
+    }
+
+    /// <summary>Reads a boolean from <c>NSUserDefaults.standardUserDefaults</c>, returning <paramref name="defaultValue"/> when the key is unset.</summary>
+    public static bool GetUserDefaultBool(string key, bool defaultValue = false)
+    {
+        if (!OperatingSystem.IsMacOS() || string.IsNullOrEmpty(key))
+            return defaultValue;
+
+        try
+        {
+            using var pool = Pool();
+            nint defaults = StandardUserDefaults();
+            if (defaults == 0)
+                return defaultValue;
+
+            nint nsKey = NSString(key);
+            if (Send(defaults, Sel("objectForKey:"), nsKey) == 0)
+                return defaultValue;
+
+            return SendBool(defaults, Sel("boolForKey:"), nsKey);
+        }
+        catch (Exception)
+        {
+            return defaultValue;
+        }
+    }
+
+    /// <summary>Writes a boolean to <c>NSUserDefaults.standardUserDefaults</c>.</summary>
+    public static void SetUserDefaultBool(string key, bool value)
+    {
+        if (!OperatingSystem.IsMacOS() || string.IsNullOrEmpty(key))
+            return;
+
+        try
+        {
+            using var pool = Pool();
+            nint defaults = StandardUserDefaults();
+            if (defaults != 0)
+                SendVoid(defaults, Sel("setBool:forKey:"), value, NSString(key));
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    /// <summary>Registers a boolean in the <c>NSRegistrationDomain</c> of <c>NSUserDefaults.standardUserDefaults</c>.</summary>
+    public static void RegisterUserDefaultBool(string key, bool value)
+    {
+        if (!OperatingSystem.IsMacOS() || string.IsNullOrEmpty(key))
+            return;
+
+        try
+        {
+            using var pool = Pool();
+            nint defaults = StandardUserDefaults();
+            nint numberClass = Class("NSNumber");
+            nint dictClass = Class("NSDictionary");
+            if (defaults == 0 || numberClass == 0 || dictClass == 0)
+                return;
+
+            nint num = Send(numberClass, Sel("numberWithBool:"), value ? (nint)1 : 0);
+            if (num == 0)
+                return;
+
+            nint dict = Send(dictClass, Sel("dictionaryWithObject:forKey:"), num, NSString(key));
+            if (dict != 0)
+                SendVoid(defaults, Sel("registerDefaults:"), dict);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    /// <summary>Reads a string from <c>NSUserDefaults.standardUserDefaults</c>, returning null when unset.</summary>
+    public static string? GetUserDefaultString(string key)
+    {
+        if (!OperatingSystem.IsMacOS() || string.IsNullOrEmpty(key))
+            return null;
+
+        try
+        {
+            using var pool = Pool();
+            nint defaults = StandardUserDefaults();
+            if (defaults == 0)
+                return null;
+
+            return ToManaged(Send(defaults, Sel("stringForKey:"), NSString(key)));
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Writes a string to <c>NSUserDefaults.standardUserDefaults</c>, or removes the key when <paramref name="value"/> is null.</summary>
+    public static void SetUserDefaultString(string key, string? value)
+    {
+        if (!OperatingSystem.IsMacOS() || string.IsNullOrEmpty(key))
+            return;
+
+        try
+        {
+            using var pool = Pool();
+            nint defaults = StandardUserDefaults();
+            if (defaults == 0)
+                return;
+
+            nint nsKey = NSString(key);
+            if (value is null)
+                SendVoid(defaults, Sel("removeObjectForKey:"), nsKey);
+            else
+                SendVoid(defaults, Sel("setObject:forKey:"), NSString(value), nsKey);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    /// <summary>Removes a key from <c>NSUserDefaults.standardUserDefaults</c>.</summary>
+    public static void RemoveUserDefault(string key)
+    {
+        if (!OperatingSystem.IsMacOS() || string.IsNullOrEmpty(key))
+            return;
+
+        try
+        {
+            using var pool = Pool();
+            nint defaults = StandardUserDefaults();
+            if (defaults != 0)
+                SendVoid(defaults, Sel("removeObjectForKey:"), NSString(key));
+        }
+        catch (Exception)
+        {
+        }
     }
 
     /// <summary>A call that returns a <c>CGPoint</c> (two doubles come back in registers on both architectures).</summary>

@@ -147,6 +147,18 @@ public interface IPlatformEvents
     /// switch or moving the window onto another monitor).
     /// </summary>
     void DisplayColorChanged(DisplayColorInfo color) { }
+
+    /// <summary>
+    /// The refresh rate or range of the screen holding the window changed (the window moved to another screen, or the
+    /// screen's mode changed). From whichever thread the platform hears it on.
+    /// </summary>
+    void DisplayTimingChanged(DisplayTimingInfo timing) { }
+
+    /// <summary>
+    /// Whether nobody can see the window now: covered whole, on another virtual desktop, the session locked or the
+    /// display off (a Mac's occlusion state, Windows' cloaking). From whichever thread the platform hears it on.
+    /// </summary>
+    void OcclusionChanged(bool occluded) { }
 }
 
 /// <summary>

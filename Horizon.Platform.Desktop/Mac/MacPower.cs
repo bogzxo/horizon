@@ -2,11 +2,14 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
+using Horizon.Logging;
+
 namespace Horizon.Platform.Desktop;
 
 /// <summary>
-/// macOS implementation of <see cref="IPlatformPower"/>. Queries <c>NSProcessInfo.isLowPowerModeEnabled</c>,
-/// observes <c>NSProcessInfoPowerStateDidChangeNotification</c> via an Objective-C observer registered with
+/// macOS implementation of <see cref="IPlatformPower"/>. Queries <c>NSProcessInfo.isLowPowerModeEnabled</c> and
+/// <c>NSProcessInfo.thermalState</c>, observes <c>NSProcessInfoPowerStateDidChangeNotification</c> and
+/// <c>NSProcessInfoThermalStateDidChangeNotification</c> via a single Objective-C observer registered with
 /// <see cref="MacClassBuilder"/>, and reads battery status safely through IOKit's <c>IOPSCopyPowerSourcesInfo</c>.
 /// </summary>
 [SupportedOSPlatform("macos")]
@@ -30,6 +33,7 @@ public sealed unsafe class MacPower : IPlatformPower, IDisposable
 
     private volatile bool lowPower;
     private volatile bool onBattery;
+    private volatile int thermal;
     private long nextBatteryCheckMs;
     private nint observer;
     private int disposed;
@@ -37,14 +41,15 @@ public sealed unsafe class MacPower : IPlatformPower, IDisposable
     /// <inheritdoc />
     public event Action? Changed;
 
-    /// <summary>Creates the macOS power monitor, reads the current state, and subscribes to Low Power Mode changes.</summary>
+    /// <summary>Creates the macOS power monitor, reads the current state, and subscribes to power and thermal notifications.</summary>
     public MacPower()
     {
         active = this;
         lowPower = QueryLowPowerMode();
         onBattery = QueryOnBattery();
+        thermal = (int)QueryThermalLevel();
         Volatile.Write(ref nextBatteryCheckMs, Environment.TickCount64 + BATTERY_CACHE_MS);
-        MacMain.Run(SubscribeOnMainThread);
+        EnsureSubscribed();
     }
 
     /// <inheritdoc />
@@ -59,6 +64,27 @@ public sealed unsafe class MacPower : IPlatformPower, IDisposable
 
     /// <inheritdoc />
     public bool IsLowPowerMode => lowPower;
+
+    /// <inheritdoc />
+    public ThermalLevel Thermal => (ThermalLevel)thermal;
+
+    /// <summary>Maps macOS <c>NSProcessInfoThermalState</c> (<c>NSInteger</c>) to <see cref="ThermalLevel"/>.</summary>
+    internal static ThermalLevel MapThermalState(nint raw) => raw switch
+    {
+        <= 0 => ThermalLevel.Nominal,
+        1 => ThermalLevel.Fair,
+        2 => ThermalLevel.Serious,
+        _ => ThermalLevel.Critical
+    };
+
+    /// <summary>Ensures the Foundation notification observer is registered once the main-thread poster is available.</summary>
+    internal void EnsureSubscribed()
+    {
+        if (Volatile.Read(ref disposed) != 0 || Volatile.Read(ref observer) != 0)
+            return;
+
+        MacMain.Run(SubscribeOnMainThread);
+    }
 
     /// <summary>
     /// Begins a macOS <c>NSProcessInfo</c> background activity assertion preventing App Nap for critical work.
@@ -135,7 +161,7 @@ public sealed unsafe class MacPower : IPlatformPower, IDisposable
 
     private void SubscribeOnMainThread()
     {
-        if (Volatile.Read(ref disposed) != 0 || observer != 0)
+        if (Volatile.Read(ref disposed) != 0 || Volatile.Read(ref observer) != 0)
             return;
 
         try
@@ -162,13 +188,10 @@ public sealed unsafe class MacPower : IPlatformPower, IDisposable
                 return;
             }
 
-            AddObserver(
-                center,
-                MacObjC.Sel("addObserver:selector:name:object:"),
-                obs,
-                MacObjC.Sel("powerStateChanged:"),
-                MacObjC.NSString("NSProcessInfoPowerStateDidChangeNotification"),
-                0);
+            nint addSel = MacObjC.Sel("addObserver:selector:name:object:");
+            nint actionSel = MacObjC.Sel("powerStateChanged:");
+            AddObserver(center, addSel, obs, actionSel, MacObjC.NSString("NSProcessInfoPowerStateDidChangeNotification"), 0);
+            AddObserver(center, addSel, obs, actionSel, MacObjC.NSString("NSProcessInfoThermalStateDidChangeNotification"), 0);
 
             if (Volatile.Read(ref disposed) != 0)
             {
@@ -177,7 +200,7 @@ public sealed unsafe class MacPower : IPlatformPower, IDisposable
                 return;
             }
 
-            observer = obs;
+            Volatile.Write(ref observer, obs);
             Refresh(raiseIfChanged: true);
         }
         catch (Exception)
@@ -190,14 +213,19 @@ public sealed unsafe class MacPower : IPlatformPower, IDisposable
     {
         bool nextLowPower = QueryLowPowerMode();
         bool nextOnBattery = QueryOnBattery();
+        ThermalLevel nextThermal = QueryThermalLevel();
         Volatile.Write(ref nextBatteryCheckMs, Environment.TickCount64 + BATTERY_CACHE_MS);
 
-        bool flipped = nextLowPower != lowPower || nextOnBattery != onBattery;
+        bool flipped = nextLowPower != lowPower || nextOnBattery != onBattery || (int)nextThermal != thermal;
         lowPower = nextLowPower;
         onBattery = nextOnBattery;
+        thermal = (int)nextThermal;
 
         if (raiseIfChanged && flipped)
+        {
+            Log.Info($"[MacPower] power changed: lowPower={lowPower}, onBattery={onBattery}, thermal={Thermal}");
             Changed?.Invoke();
+        }
     }
 
     private void RefreshBatteryIfStale()
@@ -211,6 +239,7 @@ public sealed unsafe class MacPower : IPlatformPower, IDisposable
         if (nextOnBattery != onBattery)
         {
             onBattery = nextOnBattery;
+            Log.Info($"[MacPower] power changed: lowPower={lowPower}, onBattery={onBattery}, thermal={Thermal}");
             Changed?.Invoke();
         }
     }
@@ -231,6 +260,27 @@ public sealed unsafe class MacPower : IPlatformPower, IDisposable
         catch (Exception)
         {
             return false;
+        }
+    }
+
+    private static ThermalLevel QueryThermalLevel()
+    {
+        try
+        {
+            using var pool = MacObjC.Pool();
+            nint processInfoClass = MacObjC.Class("NSProcessInfo");
+            if (processInfoClass == 0)
+                return ThermalLevel.Nominal;
+
+            nint info = MacObjC.Send(processInfoClass, MacObjC.Sel("processInfo"));
+            nint sel = MacObjC.Sel("thermalState");
+            return info != 0 && MacObjC.RespondsTo(info, sel)
+                ? MapThermalState(MacObjC.SendInt(info, sel))
+                : ThermalLevel.Nominal;
+        }
+        catch (Exception)
+        {
+            return ThermalLevel.Nominal;
         }
     }
 
