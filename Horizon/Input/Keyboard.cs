@@ -69,6 +69,9 @@ public sealed class Keyboard
     /// </summary>
     public bool Primary => PrimaryIsCommand ? IsDown(Key.SuperLeft) || IsDown(Key.SuperRight) : Control;
 
+    /// <summary>The modifier outside the application's shortcut set: Control on Mac, Super elsewhere.</summary>
+    public bool HasExtraShortcutModifier => PrimaryIsCommand ? Control : IsDown(Key.SuperLeft) || IsDown(Key.SuperRight);
+
     public bool Alt => IsDown(Key.AltLeft) || IsDown(Key.AltRight);
 
     /// <summary>

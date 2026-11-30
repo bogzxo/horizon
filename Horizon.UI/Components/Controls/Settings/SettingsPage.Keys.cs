@@ -18,7 +18,7 @@ public partial class SettingsPage
     private void UpdateKeys()
     {
         bool has = HasKeyboard();
-        if (GameEngine.Instance?.Input.Keyboard is { } keyboard && keyboard.Primary && keyboard.WasPressed(Key.F) && (has || hadKeyboard))
+        if (GameEngine.Instance?.Input.Keyboard is { } keyboard && keyboard.Primary && !keyboard.HasExtraShortcutModifier && keyboard.WasPressed(Key.F) && (has || hadKeyboard))
             findFor = 2;
 
         if (findFor > 0)

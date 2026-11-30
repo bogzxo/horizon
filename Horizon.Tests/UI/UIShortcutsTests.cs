@@ -33,6 +33,63 @@ public class UIShortcutsTests
         Assert.Equal(1, invoked);
     }
 
+    [Fact]
+    public void A_native_fullscreen_stroke_neither_opens_find_nor_completes_a_chord()
+    {
+        var shortcuts = new UIShortcuts();
+        int findPressed = 0, chordPressed = 0;
+        shortcuts.Add(Key.F, () => findPressed++, control: true, shift: false);
+        shortcuts.Add(Key.K, () => chordPressed++, control: true, shift: false,
+            then: new UIKeyStroke(Key.F, true, false, false));
+
+        shortcuts.Update(key => key == Key.F, true, false, false, false, extraModifier: true);
+        Assert.Equal(0, findPressed);
+        shortcuts.Update(key => key == Key.K, true, false, false, false, extraModifier: true);
+        Assert.Null(shortcuts.Pending);
+
+        shortcuts.Update(key => key == Key.K, true, false, false, false);
+        Assert.NotNull(shortcuts.Pending);
+        shortcuts.Update(key => key == Key.F, true, false, false, false, extraModifier: true);
+        Assert.Null(shortcuts.Pending);
+        Assert.Equal(0, chordPressed);
+        Assert.False(shortcuts.Swallowed);
+
+        shortcuts.Update(key => key == Key.F, true, false, false, false);
+        Assert.Equal(1, findPressed);
+    }
+
+    [Fact]
+    public void Shortcut_matching_uses_both_physical_control_and_super()
+    {
+        var keyboard = new Keyboard();
+        var shortcuts = new UIShortcuts();
+        int findPressed = 0;
+        shortcuts.Add(Key.F, () => findPressed++, control: true, whileTyping: true, shift: false);
+
+        keyboard.Tap([Key.ControlLeft, Key.SuperLeft, Key.F]);
+        keyboard.Update();
+        shortcuts.Update(keyboard, typing: true);
+        Assert.Equal(0, findPressed);
+        Assert.False(shortcuts.Swallowed);
+
+        keyboard.Update();
+        keyboard.Tap([Keyboard.PrimaryIsCommand ? Key.SuperLeft : Key.ControlLeft, Key.F]);
+        keyboard.Update();
+        shortcuts.Update(keyboard, typing: true);
+        Assert.Equal(1, findPressed);
+    }
+
+    [Fact]
+    public void A_shortcut_with_unspecified_shift_still_accepts_either_shift_state()
+    {
+        var shortcuts = new UIShortcuts();
+        int pressed = 0;
+        shortcuts.Add(Key.Right, () => pressed++);
+        shortcuts.Update(key => key == Key.Right, false, false, false, false);
+        shortcuts.Update(key => key == Key.Right, false, true, false, false);
+        Assert.Equal(2, pressed);
+    }
+
     // Ctrl+Shift+G pressed this update, nothing else
     private static void PressCtrlShiftG(UIShortcuts shortcuts, bool typing = false) =>
         shortcuts.Update(key => key == Key.G, control: true, shift: true, alt: false, typing);
