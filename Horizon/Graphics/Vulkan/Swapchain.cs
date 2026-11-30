@@ -257,8 +257,9 @@ internal sealed unsafe class Swapchain : IDisposable
         uint imageCount = capabilities.MinImageCount + 1;
         if (capabilities.MaxImageCount > 0 && imageCount > capabilities.MaxImageCount) imageCount = capabilities.MaxImageCount;
 
-        // This experiment validates the SDR Win32 BGRA path only. Keep other formats and drivers on their normal path.
-        bool backdropAlpha = WindowsBackdrop.Requested != WindowsBackdrop.Kind.None &&
+        // DWM's premultiplied composition is validated on the SDR Windows BGRA surface.
+        bool backdropRequested = WindowsBackdrop.WantsAlpha;
+        bool backdropAlpha = backdropRequested &&
             chosen.Format == Format.B8G8R8A8Unorm && chosen.ColorSpace == ColorSpaceKHR.SpaceSrgbNonlinearKhr &&
             (capabilities.SupportedCompositeAlpha & CompositeAlphaFlagsKHR.PreMultipliedBitKhr) != 0;
         var createInfo = new SwapchainCreateInfoKHR
@@ -283,9 +284,10 @@ internal sealed unsafe class Swapchain : IDisposable
         if (result == Result.ErrorSurfaceLostKhr)
             return SwapchainStatus.SurfaceLost;
         VulkanContext.Check(result, "making the swapchain");
-        if (WindowsBackdrop.ProbeEnabled)
+        if (OperatingSystem.IsWindows())
+            WindowsBackdrop.SetSurfaceReady(backdropAlpha, backdropRequested);
+        if (WindowsBackdrop.ProbeEnabled || backdropRequested)
         {
-            WindowsBackdrop.SetSurfaceReady(backdropAlpha);
             Log.Info($"[Vulkan] Backdrop probe: {WindowsBackdrop.Requested}, {chosen.Format}, {chosen.ColorSpace}, {createInfo.CompositeAlpha}, {mode}.");
         }
 
