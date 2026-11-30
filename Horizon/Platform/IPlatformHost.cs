@@ -153,6 +153,12 @@ public interface IPlatformEvents
     /// screen's mode changed). From whichever thread the platform hears it on.
     /// </summary>
     void DisplayTimingChanged(DisplayTimingInfo timing) { }
+
+    /// <summary>
+    /// Whether nobody can see the window now: covered whole, on another virtual desktop, the session locked or the
+    /// display off (a Mac's occlusion state, Windows' cloaking). From whichever thread the platform hears it on.
+    /// </summary>
+    void OcclusionChanged(bool occluded) { }
 }
 
 /// <summary>

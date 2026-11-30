@@ -138,6 +138,12 @@ public interface IPlatformWindow
     /// fixed-rate screen ignores it. From any thread.
     /// </summary>
     void SetPreferredFrameRate(double framesPerSecond) { }
+
+    /// <summary>
+    /// How the system's own frame is drawn around a window whose title bar the UI draws (Windows 11's border and dark
+    /// frame). Nothing where the system draws no such frame, a Mac. From any thread.
+    /// </summary>
+    void SetFrameAppearance(PlatformFrameAppearance appearance) { }
 }
 
 /// <summary>

@@ -27,7 +27,7 @@ public sealed class PlatformSharedTypesTests
     }
 
     [Fact]
-    public void IPlatformWindow_timing_defaults_do_nothing()
+    public void IPlatformWindow_and_IPlatformEvents_additions_default_to_nothing()
     {
         IPlatformWindow window = new BareWindow();
         Assert.Equal(DisplayTimingInfo.Unknown, window.TimingInfo);
@@ -35,9 +35,11 @@ public sealed class PlatformSharedTypesTests
         Assert.False(window.WaitForVsync(16, out long target));
         Assert.Equal(0, target);
         window.SetPreferredFrameRate(30.0);
+        window.SetFrameAppearance(new PlatformFrameAppearance(Dark: true, Border: (0.2f, 0.4f, 0.8f)));
 
         IPlatformEvents events = new BareEvents();
         events.DisplayTimingChanged(new DisplayTimingInfo(60.0, 60.0, false));
+        events.OcclusionChanged(true);
     }
 
     [Fact]
