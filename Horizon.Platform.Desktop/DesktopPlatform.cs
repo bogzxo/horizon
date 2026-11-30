@@ -23,7 +23,7 @@ public sealed class DesktopPlatform : IPlatform
     public IPlatformHost CreateHost(PlatformHostRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        DesktopWindow.RegisterPlatform(request.Window.AppId);
+        DesktopWindow.RegisterPlatform(request.Window.AppId, request.Window.StartHidden);
         return new DesktopHost(request);
     }
 

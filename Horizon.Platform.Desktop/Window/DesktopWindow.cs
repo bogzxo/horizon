@@ -54,10 +54,13 @@ public sealed partial class DesktopWindow : IPlatformWindow
     /// <summary>The window's HWND on Windows, 0 anywhere else or before it is made.</summary>
     public nint Win32Handle => _window.Native?.Win32 is { Hwnd: not 0 } win32 ? win32.Hwnd : 0;
 
+    private bool firstMacBackgroundShow;
+
     internal DesktopWindow(DesktopHost host, PlatformHostRequest request)
     {
         this.host = host;
         WindowManagerConfiguration config = request.Window;
+        firstMacBackgroundShow = OperatingSystem.IsMacOS() && UsesSdl && config.StartHidden;
         behaviour = request.Behaviour;
         readsGamepads = request.ReadsGamepads;
         title = config.WindowTitle ?? string.Empty;
@@ -98,15 +101,22 @@ public sealed partial class DesktopWindow : IPlatformWindow
             Samples = 0,
 
             // Not shown until there is a picture in it, see Show. A window that is up before its first frame shows
-            // whatever the system had lying around in it. A Mac gets it shown as it always was, nobody has ever made
-            // SDL's window hidden there and the first run is not the time to find out
-            IsVisible = OperatingSystem.IsMacOS(),
+            // whatever the system had lying around in it. Ordinary launches on a Mac still show their window at creation.
+            IsVisible = OperatingSystem.IsMacOS() && !config.StartHidden,
 
             // Without the system's frame the UI draws a title bar of its own (TitleBar), see DesktopWindow.Frame
             WindowBorder = config.CustomFrame ? WindowBorder.Hidden : WindowBorder.Resizable,
         };
 
         _window = Silk.NET.Windowing.Window.Create(options);
+        if (OperatingSystem.IsMacOS() && firstMacBackgroundShow)
+        {
+            // A bare executable may be Prohibited. Allow SDL to create its hidden window without activating.
+            const nint prohibited = 2, accessory = 1;
+            nint app = MacObjC.SharedApplication;
+            if (MacObjC.SendInt(app, MacObjC.Sel("activationPolicy")) == prohibited)
+                MacObjC.SendBool(app, MacObjC.Sel("setActivationPolicy:"), accessory);
+        }
         SubscribeWindowEvents();
     }
 
@@ -403,11 +413,26 @@ public sealed partial class DesktopWindow : IPlatformWindow
             AddFrameStyles();
     }
 
-    /// <summary>Shows the window, which is made hidden on all but a Mac. Thread of the window.</summary>
+    /// <summary>Shows a window made hidden. Thread of the window.</summary>
     public void Show()
     {
         if (!options.IsVisible)
+        {
+            PrepareToShowMacBackgroundWindow();
             _window.IsVisible = true;
+        }
+    }
+
+    private void PrepareToShowMacBackgroundWindow()
+    {
+        if (!OperatingSystem.IsMacOS() || !firstMacBackgroundShow)
+            return;
+        firstMacBackgroundShow = false;
+        // SDL skips making a background app Regular. A raw executable may still need it for its Dock icon and menu.
+        const nint regular = 0;
+        nint app = MacObjC.SharedApplication;
+        if (MacObjC.SendInt(app, MacObjC.Sel("activationPolicy")) != regular)
+            MacObjC.SendBool(app, MacObjC.Sel("setActivationPolicy:"), regular);
     }
 
     /// <summary>Changes what the title bar says, at the window's next look at the system. From any thread.</summary>

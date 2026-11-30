@@ -31,20 +31,4 @@ internal static class EmojiText
         return width;
     }
 
-    internal static float MeasureCode(UIFont font, ReadOnlySpan<char> text, float scale)
-    {
-        int start = 0;
-        float width = 0;
-        for (int i = 0; i < text.Length; i++)
-        {
-            int units = text[i] >= '\u2300' ? Length(font, text[i..]) : 0;
-            if (units == 0)
-                continue;
-
-            width += font.Measure(text[start..i], scale, markup: false).X + CodeAdvance(font, scale);
-            start = i + units;
-            i = start - 1;
-        }
-        return width + font.Measure(text[start..], scale, markup: false).X;
-    }
 }

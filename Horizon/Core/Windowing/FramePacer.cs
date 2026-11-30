@@ -21,7 +21,20 @@ internal sealed class FramePacer
 {
     private static readonly long LoweringDelay = Stopwatch.Frequency * 150 / 1000;
     private long lastDemand;
+    private long streamingUntil;
     private FrameDemand demand;
+
+    // The scene updates this on the simulation thread. The render thread reads it between frames.
+    internal bool SetStreaming(bool active, long now)
+    {
+        if (active == (Volatile.Read(ref streamingUntil) == long.MaxValue))
+            return false;
+
+        Volatile.Write(ref streamingUntil, active ? long.MaxValue : now + LoweringDelay);
+        return true;
+    }
+
+    internal bool HasStreamingDemand(long now) => now < Volatile.Read(ref streamingUntil);
 
     internal FramePacing Update(long now, FrameDemand requested, double refreshHz, double configuredHz,
         bool lowPower, bool battery, ThermalLevel thermal)

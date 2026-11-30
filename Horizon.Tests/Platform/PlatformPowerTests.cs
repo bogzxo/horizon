@@ -2,6 +2,9 @@ using System.Diagnostics;
 
 using Horizon.Core;
 using Horizon.Platform;
+using Horizon.Platform.Desktop;
+
+using Silk.NET.SDL;
 
 namespace Horizon.Tests;
 
@@ -16,6 +19,40 @@ public sealed class PlatformPowerCollection { }
 public class PlatformPowerTests
 {
     private static long Seconds(double seconds) => (long)(seconds * Stopwatch.Frequency);
+
+    [Fact]
+    public void Sdl_video_allows_the_display_to_sleep()
+    {
+        const string hint = "SDL_VIDEO_ALLOW_SCREENSAVER";
+        const string videoDriver = "SDL_VIDEODRIVER";
+        var sdl = SdlProvider.UninitializedSDL.Value;
+        Assert.Equal(0u, sdl.WasInit(Sdl.InitVideo));
+        sdl.SetHintWithPriority(videoDriver, "dummy", HintPriority.Override);
+        sdl.SetHintWithPriority(hint, "0", HintPriority.Override);
+        try
+        {
+            DesktopWindow.ApplySdlVideoHints(backgroundOnMac: false);
+            Assert.Equal(0u, sdl.WasInit(Sdl.InitVideo));
+            Assert.Equal(0, sdl.InitSubSystem(Sdl.InitVideo));
+            try
+            {
+                Assert.Equal(SdlBool.True, sdl.IsScreenSaverEnabled());
+                sdl.DisableScreenSaver();
+                Assert.Equal(SdlBool.False, sdl.IsScreenSaverEnabled());
+                DesktopWindow.ApplySdlVideoHints(backgroundOnMac: false);
+                Assert.Equal(SdlBool.True, sdl.IsScreenSaverEnabled());
+            }
+            finally
+            {
+                sdl.QuitSubSystem(Sdl.InitVideo);
+            }
+        }
+        finally
+        {
+            sdl.ResetHint(hint);
+            sdl.ResetHint(videoDriver);
+        }
+    }
 
     [Fact]
     public void UseForTesting_overrides_and_restores_provider_and_forwards_Changed()
