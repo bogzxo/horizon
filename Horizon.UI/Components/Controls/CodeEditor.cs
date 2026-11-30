@@ -175,7 +175,7 @@ public partial class CodeEditor : UIComponent
     /// <summary>Caret offset within <see cref="CompositionText"/>.</summary>
     public int CompositionCursor => compositionCursor;
 
-    protected override int CompositionPaintStamp => compositionText.Length == 0 ? 0 : HashCode.Combine(compositionText, compositionCursor);
+    protected override int CompositionPaintStamp => HashCode.Combine(compositionText, compositionCursor, compositionLength, compositionReplacement, LastTextInputEdit);
 
     // The colouring of every line, and the colours written in it. Worked out for the whole file, 1.7 ms and a megabyte for
     // two thousand lines, on a thread of the pool once the text has been left alone RECOLOUR_DELAY (a new text straight
@@ -2746,20 +2746,21 @@ public partial class CodeEditor : UIComponent
 
         compositionText = text ?? string.Empty;
         compositionCursor = Math.Clamp(cursor, 0, compositionText.Length);
+        compositionLength = Math.Clamp(length, 0, compositionText.Length - compositionCursor);
+        compositionReplacement = null;
         blink = 0.0f;
         revealCaret = true;
     }
 
     public override void OnFocusLost()
     {
-        compositionText = string.Empty;
-        compositionCursor = 0;
+        base.OnFocusLost();
+        ClearComposition();
     }
 
     protected internal override void OnTextInput(char character)
     {
-        compositionText = string.Empty;
-        compositionCursor = 0;
+        ClearComposition();
 
         char? typed = null;
         middleScroll.Cancel();
@@ -3922,11 +3923,13 @@ public partial class CodeEditor : UIComponent
 
         // The caret is the sign that it has the keyboard, lit or between blinks
         bool focused = IsFocused;
-        if (!focused && compositionText.Length > 0)
+        if (!focused)
         {
-            compositionText = string.Empty;
-            compositionCursor = 0;
+            ClearComposition();
+            ClearTextInput();
         }
+        else if (ReadOnly)
+            ClearTextInput();
         if (focused)
             ShowingFocus();
         UITextPosition start = document.SelectionStart, end = document.SelectionEnd;
@@ -4280,17 +4283,20 @@ public partial class CodeEditor : UIComponent
         if (focused && compositionText.Length > 0)
         {
             list.BeginPart(PART_CARET);
-            PaintComposition(list, skin, scale, area, left, lineHeight, first, last, document.Caret);
+            PaintComposition(list, skin, scale, area, left, lineHeight, first, last, CompositionStart);
         }
 
         // The caret, which blinks, and stays lit while it is moved or typed with, and every other caret there is
-        if (focused && blink < BLINK)
+        if (focused && compositionText.Length == 0 && blink < BLINK)
         {
             list.BeginPart(PART_CARET);
             PaintCaret(list, skin, scale, area, left, lineHeight, first, last, document.Caret);
             for (int i = 0; i < extras.Count; i++)
                 PaintCaret(list, skin, scale, area, left, lineHeight, first, last, extras[i].Caret);
         }
+
+        if (focused && !ReadOnly)
+            CaptureTextInput(skin, scale, area, left, lineHeight, first, last);
 
         list.PopFrame();
         if (stretched)
@@ -4600,14 +4606,22 @@ public partial class CodeEditor : UIComponent
 
         float top = RowTop(area, row, lineHeight);
         float x = left + ColumnX(skin, scale, caret.Line, caret.Column);
-        float compWidth = FontOf(skin).Measure(compositionText, scale, markup: false).X;
+        UIFont font = FontOf(skin);
+        float compWidth = font.Measure(compositionText, scale, markup: false).X;
+        float markedCaret = x + font.Measure(compositionText.AsSpan(0, compositionCursor), scale, markup: false).X;
         float boxWidth = MathF.Max(compWidth, 4.0f);
 
         // Cover existing characters behind the inline preedit text so marked text reads cleanly
         list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + boxWidth, top)), Color ?? skin.FieldColor);
+        if (compositionLength > 0)
+        {
+            float selectionEnd = x + font.Measure(compositionText.AsSpan(0, compositionCursor + compositionLength), scale, markup: false).X;
+            list.Rect(new UIRect(new Vector2(markedCaret, top - lineHeight), new Vector2(selectionEnd, top)), skin.Palette.Selection);
+        }
         list.Text(compositionText, new Vector2(x, top), scale, skin.TextColor, markup: false);
+        if (compositionLength == 0)
+            list.Rect(new UIRect(new Vector2(markedCaret, top - lineHeight), new Vector2(markedCaret + 2, top)), skin.HighlightColor);
         list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + boxWidth, top - lineHeight + 1.5f)), skin.HighlightColor);
-        ReportTextInputRect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + boxWidth, top)));
     }
 
     private void PaintCaret(UIDrawList list, UISkin skin, float scale, UIRect area, float left, float lineHeight, int first, int last, UITextPosition caret)
@@ -4650,7 +4664,6 @@ public partial class CodeEditor : UIComponent
             top = origin.Y + caretDrawn.Y;
             CaretPoint = new Vector2(x, top - lineHeight * 0.5f);
             CaretLineHeight = lineHeight;
-            ReportTextInputRect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + 2.0f, top)));
         }
 
         Vector4 caretColor = isPrimary
