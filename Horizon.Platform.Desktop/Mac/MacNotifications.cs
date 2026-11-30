@@ -20,6 +20,8 @@ internal sealed unsafe class MacNotifications : IPlatformNotifications, IDisposa
 
     // UNAuthorizationOptions: Badge (1<<0) | Sound (1<<1) | Alert (1<<2)
     private const nuint AuthOptions = 1 | 2 | 4;
+    // UNNotificationPresentationOptions: Sound, Alert and Banner.
+    private const nuint PresentationOptions = (1 << 1) | (1 << 2) | (1 << 4);
     private const nuint ActionOptionAuthenticationRequired = 1;
     private const nuint ActionOptionForeground = 1 << 2;
 
@@ -203,7 +205,8 @@ internal sealed unsafe class MacNotifications : IPlatformNotifications, IDisposa
             awaitingPermission[id] = req with { Id = id };
         }
 
-        CheckPermission(request: false);
+        // Keep the first-post authorization path for hosts that do not request permission on startup.
+        CheckPermission(request: true);
     }
 
     private void CheckPermission(bool request)
@@ -482,8 +485,7 @@ internal sealed unsafe class MacNotifications : IPlatformNotifications, IDisposa
     {
         try
         {
-            // The scene posts only for background work. Suppress a banner if Hex regained focus in transit.
-            MacBlocks.InvokeExternalBlock(completionHandler, (nuint)0);
+            MacBlocks.InvokeExternalBlock(completionHandler, PresentationOptions);
         }
         catch (Exception)
         {
