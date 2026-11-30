@@ -923,6 +923,7 @@ public partial class UICompositor : GameComponent, IDisposable
 
     private void LoadRequestedSkin()
     {
+        if (LoadRequestedPaletteSkin()) return;
         (string Directory, string File, string? Theme)? request;
         lock (skinLock)
         {

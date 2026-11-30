@@ -7,7 +7,8 @@ namespace Horizon.Platform.Desktop;
 public sealed partial class DesktopWindow
 {
     /// <summary>Clips a custom window to rounded corners, in logical display units. Maximized windows stay square.
-    /// Windows and X11 use a native shape; macOS clips its content layer. Wayland leaves decoration to its compositor.</summary>
+    /// Windows 11 uses the system's radius, older Windows and X11 use a native shape, and macOS clips its content layer.
+    /// Wayland leaves decoration to its compositor.</summary>
     public void SetCornerRadius(float radius)
     {
         radius = float.IsFinite(radius) ? Math.Clamp(radius, 0, 200) : 0;
@@ -17,6 +18,13 @@ public sealed partial class DesktopWindow
     private void ApplyCornerRadius(float radius)
     {
         if (!CustomFrame) return;
+        if (OperatingSystem.IsWindows() && SystemFrame && Win32Version.Build >= 22000)
+        {
+            // DWM suppresses rounding while maximized or fullscreen and restores it afterwards.
+            if (!IsWindowMaximized() && !IsFullscreen())
+                SetWindowsCorners(radius > 0 ? DWM_ROUND : DWM_DONOTROUND);
+            return;
+        }
         if (IsWindowMaximized() || IsFullscreen()) radius = 0;
         if (OperatingSystem.IsWindows() && _window.Native?.Win32 is { Hwnd: not 0 } win32)
         {

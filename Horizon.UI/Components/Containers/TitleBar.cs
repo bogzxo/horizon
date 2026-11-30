@@ -788,11 +788,11 @@ public class TitleBar : StackPanel
         }
 
         // The window is told where its maximise button is, for Windows 11 to bring Snap Layouts up over it, and where the
-        // bar is and what on it isn't, for the desktop to move the window by it (SDL's, see WindowManager.HitTest)
+        // bar is and what on it isn't, for the system caption hit test on Windows and SDL's drag area elsewhere.
         if (GameEngine.Instance?.WindowManager is { CustomFrame: true } window && Module is { } module)
         {
             window.MaximizeButton = ShowsWindowButtons ? InWindow(module, ButtonBounds(1)) : default;
-            if ((window.Features & Horizon.Platform.PlatformFeatures.DragArea) != 0)
+            if (WindowsCaption || (window.Features & Horizon.Platform.PlatformFeatures.DragArea) != 0)
                 window.SetDragArea(Visible ? InWindow(module, Bounds) : default, Holes(module));
         }
 
@@ -802,6 +802,8 @@ public class TitleBar : StackPanel
     // What on the bar a press goes to rather than moving the window, its buttons and whatever is in it (a menu bar, tabs),
     // into a list kept from one paint to the next
     private readonly List<System.Drawing.RectangleF> holes = [];
+    private static readonly bool WindowsCaption = OperatingSystem.IsWindows() &&
+        Environment.GetEnvironmentVariable("HORIZON_WIN_CAPTION") != "ui";
 
     private ReadOnlySpan<System.Drawing.RectangleF> Holes(UIModule module)
     {
