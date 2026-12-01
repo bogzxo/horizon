@@ -3,6 +3,8 @@ using System.Numerics;
 using Horizon.HIDL.Runtime;
 using Horizon.UI;
 using Horizon.UI.Components;
+using Horizon.UI.Drawing;
+using Horizon.UI.Skinning;
 
 namespace Horizon.Tests.UI;
 
@@ -22,6 +24,9 @@ public class SettingsWindowTests
     }
 
     private static UISetting Row(string key, string group) => new(key, key, UIFormKind.Text, string.Empty, group);
+
+    private static UISkin CreateSkin() =>
+        new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
 
     [Fact]
     public void The_parts_go_in_the_order_given_whichever_source_they_came_from_the_rest_after()
@@ -69,6 +74,7 @@ public class SettingsWindowTests
     [InlineData(800, 380)]
     public void The_window_minimum_and_title_stay_inside_a_smaller_viewport(int width, int height)
     {
+        UISkin skin = CreateSkin();
         var settings = new SettingsWindow([new Source("editor", Row("theme", "Appearance · Theme"))], () => { });
         var screen = new Panel();
         screen.Add(settings.Window);
@@ -80,14 +86,51 @@ public class SettingsWindowTests
         var viewport = new UIRect(Vector2.Zero, room);
         screen.ArrangeTree(viewport);
         screen.UpdateTree(1 / 60f);
+        screen.MeasureTree(skin);
         screen.ArrangeTree(viewport);
 
         Assert.True(settings.Window.MinSize.X <= room.X);
         Assert.True(settings.Window.MinSize.Y <= room.Y);
         Assert.True(settings.Window.Size.X <= room.X);
         Assert.True(settings.Window.Size.Y <= room.Y);
+        Assert.False(settings.Window.TitleBounds.IsEmpty);
         Assert.True(viewport.Contains(settings.Window.TitleBounds.Min));
         Assert.True(viewport.Contains(settings.Window.TitleBounds.Max));
+    }
+
+    [Theory]
+    [InlineData(-350, 0)]
+    [InlineData(350, 0)]
+    [InlineData(0, -200)]
+    [InlineData(0, 200)]
+    public void A_title_drag_can_cross_the_viewport_edge_and_stays_there_after_release(int x, int y)
+    {
+        const float dt = 1 / 60f;
+        UISkin skin = CreateSkin();
+        var settings = new SettingsWindow([], () => { });
+        WindowPanel window = settings.Window;
+        var screen = new Panel();
+        var viewport = new UIRect(Vector2.Zero, new Vector2(2000, 1200));
+        screen.Add(window);
+        screen.ArrangeTree(viewport);
+        screen.UpdateTree(dt);
+        screen.MeasureTree(skin);
+        screen.ArrangeTree(viewport);
+
+        Vector2 from = window.TitleBounds.Center;
+        Vector2 moved = new(x, y);
+        window.OnPointerDown(from);
+        Assert.True(window.FollowsPointer);
+        window.OnPointerDrag(from + moved);
+        screen.UpdateTree(dt);
+        Assert.Equal(moved, window.Position);
+
+        window.OnPointerUp(from + moved);
+        screen.UpdateTree(dt);
+        screen.ArrangeTree(viewport);
+        Assert.Equal(moved, window.Position);
+        Assert.NotEqual(window.Bounds, window.Bounds.Intersect(viewport));
+        Assert.False(window.Bounds.Intersect(viewport).IsEmpty);
     }
 
     [Fact]

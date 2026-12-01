@@ -214,6 +214,7 @@ public sealed class SettingsWindow
         private bool sized;
         private Vector2 naturalMinimum;
         private Vector2 naturalMaximum;
+        private Vector2 previousRoom;
 
         // Called every update, for the window to keep what it goes by
         public Action? Ticked { get; init; }
@@ -248,8 +249,15 @@ public sealed class SettingsWindow
                     naturalMaximum.Y > 0 ? MathF.Min(naturalMaximum.Y, room.Y) : room.Y);
                 MinSize = Vector2.Min(naturalMinimum, MaxSize);
                 Size = Vector2.Clamp(Size, MinSize, MaxSize);
+
+                // A smaller viewport brings the window back into view on that axis. During an ordinary drag the
+                // window can cross the edge, so the painted position still matches the pointer that moved it.
                 Vector2 travel = (room - Size) * 0.5f;
-                Position = Vector2.Clamp(Position, -travel, travel);
+                if (room.X < previousRoom.X)
+                    Position = Position with { X = Math.Clamp(Position.X, -travel.X, travel.X) };
+                if (room.Y < previousRoom.Y)
+                    Position = Position with { Y = Math.Clamp(Position.Y, -travel.Y, travel.Y) };
+                previousRoom = room;
             }
 
             base.Update(dt);
