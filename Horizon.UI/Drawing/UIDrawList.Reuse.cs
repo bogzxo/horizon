@@ -82,6 +82,7 @@ public sealed partial class UIDrawList
         hash.Add(visualScale);
         hash.Add(scale);
         hash.Add(origin);
+        hash.Add(pixelGridPhase);
         hash.Add(opacity);
         hash.Add(shift);
         hash.Add(laid);
@@ -124,6 +125,7 @@ public sealed partial class UIDrawList
             float.IsFinite(clip.Max.Y) ? clip.Max.Y - bounds.Min.Y : clip.Max.Y);
         hash.Add(relClipMin);
         hash.Add(relClipMax);
+        hash.Add(pixelGridPhase);
         hash.Add(visualScale);
         hash.Add(scale);
         hash.Add(opacity);

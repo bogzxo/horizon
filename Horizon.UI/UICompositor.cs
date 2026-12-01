@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 
@@ -889,7 +889,7 @@ public partial class UICompositor : GameComponent, IDisposable
 
         aside.Previous = front;
         aside.MotionSpeed = AnimationSpeed;
-        aside.Begin(painted, paintFrame, 0.0f, paintClock);
+        aside.Begin(painted, paintFrame, 0.0f, paintClock, PixelGridPhase(lastScreen));
         foreach (var module in modules)
         {
             if (!module.Enabled)
@@ -1041,6 +1041,17 @@ public partial class UICompositor : GameComponent, IDisposable
     private PendingPaint? pending;
     private bool capturedBefore;
 
+    private Vector2 PixelGridPhase(UIRect screen)
+    {
+        Vector2 size = viewportCamera.ViewSize;
+        if (!drawnNative || viewportCamera.Zoom != 1.0f || GameEngine.Instance?.WindowManager?.ViewportSize != size)
+            return Vector2.Zero;
+
+        // A camera centered at zero has half-integer pixel corners on an odd-sized target.
+        Vector2 corner = screen.Center - size * 0.5f;
+        return corner - new Vector2(MathF.Floor(corner.X), MathF.Floor(corner.Y));
+    }
+
     /// <summary>
     /// Helper method to lay the UI out and paint it into the list the next frame is drawn from, with whatever the
     /// last update handed out. Simulation thread.
@@ -1066,7 +1077,7 @@ public partial class UICompositor : GameComponent, IDisposable
         long started = Stopwatch.GetTimestamp();
         back.Previous = front;
         back.MotionSpeed = AnimationSpeed;
-        back.Begin(skin, paintFrame, dt, paintClock);
+        back.Begin(skin, paintFrame, dt, paintClock, PixelGridPhase(screen));
         backTag = TraceTag;
         backPainted++;
 

@@ -178,7 +178,8 @@ public sealed partial class UIDrawList
     /// a popup that started coming in by one list's clock was a moment ahead or behind by the other's. Every other frame
     /// it was all the way in, a submenu blinked in rather than faded, and the icons that animate went in jerks.
     /// </param>
-    internal void Begin(UISkin skin, int frame = 0, float dt = 0.0f, float? clock = null)
+    /// <param name="pixelGridPhase">The fractional camera coordinates of a framebuffer pixel corner.</param>
+    internal void Begin(UISkin skin, int frame = 0, float dt = 0.0f, float? clock = null, Vector2 pixelGridPhase = default)
     {
         Skin = skin;
         // Its colours hashed once a paint rather than for every component (see PaintContext), the theme only changes between
@@ -210,6 +211,7 @@ public sealed partial class UIDrawList
 
         origin = Vector2.Zero;
         scale = Vector2.One;
+        this.pixelGridPhase = pixelGridPhase;
 
         visuals.Clear();
         visualOffset = Vector2.Zero;
@@ -365,6 +367,8 @@ public sealed partial class UIDrawList
         PopVisualFrame();
     }
 
+    private Vector2 pixelGridPhase;
+
     /// <summary>
     /// A place of the layout moved onto the nearest corner of the screen's pixels, through the animations and the module
     /// it's painted in.
@@ -376,7 +380,8 @@ public sealed partial class UIDrawList
             return Vector2.Round(layout);
 
         Vector2 screen = (layout * visualScale + visualOffset) * scale + origin;
-        return ((Vector2.Round(screen) - origin) / scale - visualOffset) / visualScale;
+        Vector2 corner = Vector2.Round(screen - pixelGridPhase) + pixelGridPhase;
+        return ((corner - origin) / scale - visualOffset) / visualScale;
     }
 
     /// <summary>

@@ -469,7 +469,7 @@ public sealed partial class UIDrawList
         float clipMaxY)
     {
         // The pen on the screen, which pixel and how far into it, and the baseline on the row nearest it
-        float screenPenX = (pen.X + visualOffset.X) * pixels + origin.X;
+        float screenPenX = (pen.X + visualOffset.X) * pixels + origin.X - pixelGridPhase.X;
         float column = MathF.Floor(screenPenX);
         int phase = (int)MathF.Round((screenPenX - column) * GlyphAtlas.PHASES);
         if (phase == GlyphAtlas.PHASES)
@@ -477,7 +477,8 @@ public sealed partial class UIDrawList
             column += 1.0f;
             phase = 0;
         }
-        float row = MathF.Round(((pen.Y - baseline) + visualOffset.Y) * pixels + origin.Y);
+        float screenBaseline = ((pen.Y - baseline) + visualOffset.Y) * pixels + origin.Y - pixelGridPhase.Y;
+        float row = MathF.Round(screenBaseline) + pixelGridPhase.Y;
 
         if (!glyphs.TryGet(outlines, asciiPage, character, size, (byte)phase, style, bold, slant, out GlyphSlot slot))
         {
@@ -489,7 +490,7 @@ public sealed partial class UIDrawList
 
         // The picture's rows go down from its top and the screen's up
         GlyphBox box = slot.Box;
-        float minX = column + box.Left;
+        float minX = column + box.Left + pixelGridPhase.X;
         float maxX = minX + box.Width;
         float maxY = row - box.Top;
         float minY = maxY - box.Height;
