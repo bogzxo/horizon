@@ -50,7 +50,7 @@ The core engine never names a platform head. Contracts live in `Horizon/Platform
 | `Horizon/Platform/PlatformFeatures.cs` | `[Flags]` capability set: Window, WindowFrame, DragArea, HotKeys, DropDown, CornerRadius, DisplaySettings, PointerCapture, Clipboard, Gamepads, FileSystem, AutomaticRenderScale (720p default scale, phones). UI asks these before drawing buttons |
 | `Horizon/Platform/IPlatformSurface.cs` | `IPlatformSurface` (VulkanInstanceExtensions, IsAvailable, PixelSize, `CreateVulkanSurface(instance, instanceFunction)`), `IPlatformSurfaceAhead` |
 | `Horizon/Platform/IPlatformInput.cs`, `IPlatformWindow.cs` | input feed and optional desktop-window ops (including `SetRepresentedFile` and `SetDocumentEdited`) |
-| `Horizon/Platform/IPlatformHaptics.cs`, `IPlatformAttention.cs` | `HapticPattern` (`Generic`, `Alignment`, `LevelChange`) + `PlatformHaptics`; `SetDockMenu` on `IPlatformAttention` |
+| `Horizon/Platform/IPlatformHaptics.cs`, `IPlatformAttention.cs` | `HapticPattern` (`Generic`, `Alignment`, `LevelChange`) with `PlatformHaptics.Perform` for gestures and `PerformDiscrete` for actions such as a drawer landing; `SetDockMenu` on `IPlatformAttention` |
 | `Horizon/Platform/IPlatformStorage.cs`, `PlatformStorage.cs`, `DiskStorage.cs` | `Config/Data/State/Cache(name)`, `OpenRead`, atomic `BeginWrite` -> `IStorageWrite.Commit()`; `PlatformStorage.Current` is a static assigned by the head |
 | `Horizon/Platform/IAudioOutput.cs` | `Open(AudioFormat)`, `Start(AudioRender)`, `Pause`, `Resume`; render callback `bool(Span<float>)` |
 | `Horizon/Platform/PlatformDispatcher.cs` | Post/Invoke/Drain queue bound to the platform thread, used by every host |

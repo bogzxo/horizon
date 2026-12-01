@@ -188,6 +188,31 @@ public sealed class AppleSpringsAndSheetsTests : IDisposable
     }
 
     [Fact]
+    public void A_drawer_surface_slides_with_its_full_width_content()
+    {
+        var row = new StackPanel { Direction = UIDirection.Horizontal, Spacing = 0.0f };
+        var side = row.Add(new MovingSurfacePanel { Slide = UISlide.Left, SlideAsUnit = true, Inset = 5.0f });
+        var child = side.Add(new Block { Size = new Vector2(100.0f, 50.0f) });
+        var middle = row.Add(new Panel { Size = new Vector2(200.0f, 50.0f) });
+        Layout(row);
+
+        side.Show(false);
+        row.UpdateTree(1.0f / 30.0f);
+        Layout(row);
+
+        Assert.InRange(side.Bounds.Width, 5.0f, 95.0f);
+        Assert.Equal(100.0f, child.Bounds.Width, 3);
+        Assert.Equal(child.Bounds.Min.X + 5.0f, side.Surface.Min.X, 3);
+        Assert.Equal(child.Bounds.Max.X - 5.0f, side.Surface.Max.X, 3);
+        Assert.Equal(side.Bounds.Max.X, middle.Bounds.Min.X, 3);
+    }
+
+    private sealed class MovingSurfacePanel : Panel
+    {
+        internal UIRect Surface => SurfaceBounds;
+    }
+
+    [Fact]
     public void WindowPanel_motion_is_interruptible_without_snapping_on_reopen()
     {
         var host = new Panel();

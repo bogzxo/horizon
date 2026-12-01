@@ -68,6 +68,30 @@ public sealed class ApplePlatformAndOpticsTests
     }
 
     [Fact]
+    public void Discrete_haptics_respect_policy_and_share_the_rate_limit_with_gestures()
+    {
+        var provider = new RecordingHaptics();
+        bool gesture = false;
+        long tick = 0;
+        using var scope = PlatformHaptics.UseForTesting(provider, HapticPolicy.Snaps,
+            testGestureActive: () => gesture, testClock: () => tick, testIntervalTicks: 50);
+
+        PlatformHaptics.Perform(HapticPattern.LevelChange);
+        PlatformHaptics.PerformDiscrete(HapticPattern.Generic);
+        Assert.Empty(provider.Patterns);
+
+        PlatformHaptics.PerformDiscrete(HapticPattern.LevelChange);
+        gesture = true;
+        PlatformHaptics.Perform(HapticPattern.LevelChange);
+        Assert.Equal([HapticPattern.LevelChange], provider.Patterns);
+
+        tick = 50;
+        PlatformHaptics.Policy = HapticPolicy.Off;
+        PlatformHaptics.PerformDiscrete(HapticPattern.LevelChange);
+        Assert.Equal(1, PlatformHaptics.PerformedTotal);
+    }
+
+    [Fact]
     public void WindowManager_deduplicates_SetRepresentedFile_and_SetDocumentEdited()
     {
         var window = new RecordingPlatformWindow();

@@ -44,7 +44,7 @@ public interface IPlatformHaptics
 /// <summary>
 /// Global access point for the active <see cref="IPlatformHaptics"/> implementation. Null on platforms without
 /// native haptic feedback until a platform package registers its provider. Every pulse passes a gate first: the
-/// <see cref="Policy"/>, whether a gesture is in progress (<see cref="GestureActive"/>), and a rate limit per pattern.
+/// <see cref="Policy"/>, a rate limit per pattern, and for gesture feedback an active gesture (<see cref="GestureActive"/>).
 /// </summary>
 public static class PlatformHaptics
 {
@@ -84,8 +84,8 @@ public static class PlatformHaptics
 
     /// <summary>
     /// Whether a pointer or trackpad gesture is in progress (a button down, or a trackpad phase in the last moment),
-    /// set by the input manager. A pulse with no gesture in progress isn't felt. Null, as it is until something sets
-    /// it, lets every pulse through.
+    /// set by the input manager. <see cref="Perform(HapticPattern)"/> skips feedback while this test returns false.
+    /// Null, as it is until something sets it, lets every pulse through this check.
     /// </summary>
     public static Func<bool>? GestureActive
     {
@@ -106,13 +106,21 @@ public static class PlatformHaptics
     /// <see cref="Policy"/> allows the pattern, a gesture is in progress, and the same pattern wasn't performed in the
     /// last 50 ms. From any thread.
     /// </summary>
-    public static void Perform(HapticPattern pattern)
+    public static void Perform(HapticPattern pattern) => Perform(pattern, requireGesture: true);
+
+    /// <summary>
+    /// Performs feedback for a discrete action, such as a drawer landing after the pointer has been released or after a
+    /// keyboard shortcut. Respects the same platform availability, policy and rate limit as <see cref="Perform(HapticPattern)"/>.
+    /// </summary>
+    public static void PerformDiscrete(HapticPattern pattern) => Perform(pattern, requireGesture: false);
+
+    private static void Perform(HapticPattern pattern, bool requireGesture)
     {
         IPlatformHaptics? provider = current;
         if (provider is null || !IsAllowed(pattern, Policy))
             return;
 
-        Func<bool>? gesture = Volatile.Read(ref gestureActive);
+        Func<bool>? gesture = requireGesture ? Volatile.Read(ref gestureActive) : null;
         if (gesture is not null && !gesture())
             return;
 

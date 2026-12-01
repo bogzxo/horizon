@@ -592,8 +592,11 @@ public abstract partial class UIComponent
     /// <summary>How round the corners of the glass under the component are, as round as the box it paints over it.</summary>
     protected virtual float GlassRadius(UISkin skin) => skin.CornerRadius;
 
-    /// <summary>Where its shadow, its glass and the lining of the glass go, its bounds unless it draws itself further in (a Panel's Inset).</summary>
-    protected virtual UIRect SurfaceBounds => Bounds;
+    /// <summary>
+    /// Where its shadow, glass and lining go. A drawer with <see cref="SlideAsUnit"/> uses its full moving bounds.
+    /// A component can draw further in, as a panel does with <see cref="Panel.Inset"/>.
+    /// </summary>
+    protected virtual UIRect SurfaceBounds => SlideAsUnit && Sliding ? SlidContent(Bounds) : Bounds;
 
     // The ring round a control the keyboard is on, its part (out of the way of any a component numbers its own) and how
     // far out of it it is
@@ -675,8 +678,8 @@ public abstract partial class UIComponent
         if (laidOut)
             list.PushLaidFrame(Bounds.Min);
 
-        // A drawer on its way in or out fades a little with it as well, so it eases into view rather than wiping across
-        float opacity = slideWanted is null ? Opacity : Opacity * (SLIDE_FADE + (1.0f - SLIDE_FADE) * SlideAmount);
+        // Fade drawers a little during the slide unless the surface and contents travel together at full opacity.
+        float opacity = slideWanted is null || SlideAsUnit ? Opacity : Opacity * (SLIDE_FADE + (1.0f - SLIDE_FADE) * SlideAmount);
         bool animated = offset != Vector2.Zero || scale != Vector2.One || opacity < 1.0f;
         if (animated)
             list.PushVisual(offset, scale, Bounds.Center, opacity);

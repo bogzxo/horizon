@@ -41,7 +41,14 @@ public class Panel : UIComponent
     /// </summary>
     public Func<UIRect?>? Hole { get; set; }
 
-    protected override UIRect SurfaceBounds => Inset > 0.0f ? Bounds.Shrink(new UIEdges(Inset)) : Bounds;
+    protected override UIRect SurfaceBounds
+    {
+        get
+        {
+            UIRect surface = base.SurfaceBounds;
+            return Inset > 0.0f ? surface.Shrink(new UIEdges(Inset)) : surface;
+        }
+    }
 
     /// <summary>
     /// For a container whose content isn't known until the program runs (a row per save game, a cell per

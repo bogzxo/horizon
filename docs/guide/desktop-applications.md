@@ -114,6 +114,8 @@ Menu recent = file.AddMenu("Open recent");
 
 `Maximized` starts the window filling its screen, `StartHidden` makes it and leaves it hidden for a program that starts with the system and shows itself later, and `WindowIcon` names the picture for its corner and the taskbar.
 
+Use `PlatformHaptics.PerformDiscrete(HapticPattern.LevelChange)` when a discrete action settles, for example when a drawer lands after a click or keyboard shortcut. It uses the shared snap policy and rate limit. Drag and scroll feedback continues to use `PlatformHaptics.Perform` while the gesture is active.
+
 ## The parts an application is made of
 
 The controls of [UI and HIDL](ui-and-hidl.md) are all there, and an application gets the ones Hex is built from as well, each a part of Horizon.UI.

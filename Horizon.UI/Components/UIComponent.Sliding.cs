@@ -50,6 +50,9 @@ public abstract partial class UIComponent
     /// <summary>Which way it goes when <see cref="Show"/> puts it away, and comes from when it brings it back. None, unless it says.</summary>
     public UISlide Slide { get; set; }
 
+    /// <summary>Moves the full surface with the contents and clips both at the drawer's edge, without fading.</summary>
+    public bool SlideAsUnit { get; set; }
+
     /// <summary>How many seconds a slide takes, in or out. Quick, a drawer that takes its time is one somebody waits for.</summary>
     public float SlideTime { get; set; } = DEFAULT_SLIDE_TIME;
 
@@ -146,6 +149,7 @@ public abstract partial class UIComponent
         switch (name)
         {
             case "slide": Slide = UIScript.ToEnum<UISlide>(value, name); return true;
+            case "slide_as_unit": SlideAsUnit = UIScript.ToBoolean(value, name); return true;
             case "slide_time": SlideTime = MathF.Max(0.0f, UIScript.ToNumber(value, name)); return true;
             case "shown": Show(UIScript.ToBoolean(value, name)); return true;
             default: return false;
@@ -159,6 +163,7 @@ public abstract partial class UIComponent
             () => UIScript.FromEnum(Slide),
             value => Slide = UIScript.ToEnum<UISlide>(value, "slide"));
         Expose("slide_time", () => SlideTime, value => SlideTime = MathF.Max(0.0f, value));
+        Expose("slide_as_unit", () => SlideAsUnit, value => SlideAsUnit = value);
         Expose("shown", () => Shown, value => Show(value));
     }
 }
