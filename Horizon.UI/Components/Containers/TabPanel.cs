@@ -358,8 +358,10 @@ public class TabPanel : UIComponent
         return false;
     }
 
-    // Folded all the way the page isn't there to be seen or clicked or tabbed to, only its tab
-    protected internal override bool ShowsChild(UIComponent child) => child == SelectedPage && FoldAmount < 1.0f;
+    // Folded all the way the page isn't there to be seen or clicked or tabbed to, only its tab. On its way open it is,
+    // from the moment it's told: the keyboard put in the page as it's opened (a terminal brought up by a key) was
+    // taken back the same tick, the page counted as gone until the fold had eased a step
+    protected internal override bool ShowsChild(UIComponent child) => child == SelectedPage && (FoldAmount < 1.0f || !folded);
 
     private float TextScaleOf(UISkin skin) => TextScale > 0.0f ? TextScale : skin.TextScale;
 
