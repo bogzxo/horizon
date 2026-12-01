@@ -57,6 +57,34 @@ public sealed class AppleTabsAndTitleBarTests : IDisposable
     }
 
     [Fact]
+    public void TabStrip_hovering_a_resting_tab_does_not_shift_the_tabs_after_it()
+    {
+        var (_, module, skin) = MakeHost();
+        var strip = module.AddComponent(new InspectableTabStrip
+        {
+            Size = new Vector2(600.0f, 32.0f),
+            Selected = 0
+        });
+        strip.Tabs.Add(new StripTab { Title = "Alpha.cs" });
+        strip.Tabs.Add(new StripTab { Title = "BetaDocument.cs" });
+        strip.Tabs.Add(new StripTab { Title = "Gamma.cs" });
+        module.Root.MeasureTree(skin);
+        module.Root.ArrangeTree(new UIRect(Vector2.Zero, new Vector2(600.0f, 32.0f)));
+
+        UIRect restingHovered = strip.TabBounds(1), restingNext = strip.TabBounds(2);
+
+        // The pointer over the middle tab, which is neither open, changed nor pinned
+        strip.IsHovered = true;
+        typeof(TabStrip).GetField("hoveredTab", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(strip, 1);
+
+        Assert.Equal(restingHovered.Width, strip.TabBounds(1).Width, 3);
+        Assert.Equal(restingNext.Min.X, strip.TabBounds(2).Min.X, 3);
+        UIRect close = strip.CloseBounds(1);
+        Assert.False(close.IsEmpty);
+        Assert.True(close.Max.X <= strip.TabBounds(1).Max.X + 0.001f);
+    }
+
+    [Fact]
     public void TabStrip_move_and_drag_seed_neighbor_slide_offsets_and_settle_to_zero()
     {
         var (compositor, module, skin) = MakeHost();

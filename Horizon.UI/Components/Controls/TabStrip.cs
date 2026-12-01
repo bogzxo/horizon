@@ -266,16 +266,18 @@ public class TabStrip : UIComponent
         && (area.Min.X < Bounds.Min.X - 0.5f || area.Max.X > Bounds.Max.X + 0.5f);
 
     // Inactive, unhovered, unmodified, unpinned tabs collapse the trailing close slot down to symmetric TAB_PADDING.
-    private bool HasTrailingSlot(int index)
+    private bool HasTrailingSlot(int index) =>
+        ReservesTrailingSlot(index) || (index >= 0 && index < Tabs.Count && IsHovered && !draggingTab && index == hoveredTab);
+
+    // The tabs whose width keeps room for the trailing slot. Hovering doesn't widen a tab: its x is drawn over the end of
+    // the title instead, so the tabs after it don't shift along while the pointer passes over the strip
+    private bool ReservesTrailingSlot(int index)
     {
         if (index < 0 || index >= Tabs.Count)
             return false;
 
         StripTab tab = Tabs[index];
-        return index == Selected
-            || (IsHovered && !draggingTab && index == hoveredTab)
-            || tab.Modified
-            || tab.Pinned;
+        return index == Selected || tab.Modified || tab.Pinned;
     }
 
     private float WidthOf(UISkin skin, int index)
@@ -284,7 +286,7 @@ public class TabStrip : UIComponent
         float scale = ScaleOf(skin);
         float line = skin.Font.LineHeight * scale;
         float baseWidth = CachedBaseWidth(skin, tab, scale);
-        float trailing = HasTrailingSlot(index) ? GAP + line : 0.0f;
+        float trailing = ReservesTrailingSlot(index) ? GAP + line : 0.0f;
         float gitDot = index == Selected && tab.TitleColor is not null ? GIT_DOT + GIT_DOT_GAP : 0.0f;
         float raw = MathF.Round(baseWidth + trailing + gitDot);
         float width = MaxTabWidth > 0.0f ? MathF.Min(raw, MaxTabWidth) : raw;
@@ -920,17 +922,25 @@ public class TabStrip : UIComponent
         }
 
         // Up to the trailing close/pin/dirty slot when shown, or symmetric TAB_PADDING on resting inactive tabs
-        bool showTrailing = open || over || tab.Pinned || tab.Modified;
+        bool reserved = open || tab.Pinned || tab.Modified;
+        bool showTrailing = reserved || over;
         float closeRight = area.Max.X - TAB_PADDING + side * 0.25f;
         UIRect close = showTrailing && !area.IsEmpty
             ? new UIRect(new Vector2(closeRight - side, area.Center.Y - side * 0.5f), new Vector2(closeRight, area.Center.Y + side * 0.5f))
             : default;
-        float trailingEdge = showTrailing ? close.Min.X - GAP : area.Max.X - TAB_PADDING;
+        // The title is fitted to the room the tab keeps, so it doesn't change as the pointer passes. A hovered tab with no
+        // room kept for its x has the x over the end of its title, the title clipped short of it
+        float trailingEdge = reserved ? close.Min.X - GAP : area.Max.X - TAB_PADDING;
+        bool overlaid = showTrailing && !reserved;
         Vector4 gitMark = open && !ghost && tab.TitleColor is { } marked ? marked : Vector4.Zero;
         float gitDotRoom = gitMark.W > 0.0f ? GIT_DOT + GIT_DOT_GAP : 0.0f;
         float titleRoom = MathF.Max(0.0f, trailingEdge - x - gitDotRoom - PresenceWidth(tab, skin, scale));
         string title = Fitted(tab, skin, scale, titleRoom);
+        // Always clipped, to the whole tab when nothing is over the title, so what's painted keeps the same shape
+        float titleClip = overlaid ? MathF.Max(area.Min.X, close.Min.X - GAP * 0.5f) : area.Max.X;
+        list.PushClip(new UIRect(area.Min, new Vector2(titleClip, area.Max.Y)));
         list.Text(title, new UIRect(new Vector2(x, area.Min.Y), new Vector2(area.Max.X, area.Max.Y)), Origin.Left, scale, text, markup: false);
+        list.PopClip();
 
         // The open tab's own status colour (e.g. git modified) as a 6pt dot beside its title, never colliding with the
         // bottom accent bar. Always painted, transparent when unused, so the quad count stays invariant per tab.
