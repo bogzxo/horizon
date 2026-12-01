@@ -332,8 +332,12 @@ public partial class TerminalPanel : UIComponent, IDisposable
 
     /* Tabs */
 
-    /// <summary>Opens a tab with a terminal of a profile (the usual one when none is given) in it, selects it and gives it the keyboard.</summary>
-    public TerminalTab NewTab(TerminalProfile? profile = null, string? workingDirectory = null)
+    /// <summary>
+    /// Opens a tab with a terminal of a profile (the usual one when none is given) in it, selects it and gives it the
+    /// keyboard. In the background it's added behind the tab that's up and takes nothing, not the strip and not the keyboard
+    /// (made the current one without the keyboard when there's no other), for a shell somebody else is running things in.
+    /// </summary>
+    public TerminalTab NewTab(TerminalProfile? profile = null, string? workingDirectory = null, bool background = false)
     {
         profile ??= DefaultProfile ?? Profiles.FirstOrDefault();
         var tab = new TerminalTab { Profile = profile };
@@ -341,7 +345,16 @@ public partial class TerminalPanel : UIComponent, IDisposable
         tab.Focused = tab.Tree.Add(view);
         tab.Refresh();
         tabs.Add(tab);
-        Select(tab);
+        if (!background)
+            Select(tab);
+        else if (current is null)
+            Select(tab, 0, focus: false);
+        else
+        {
+            stripDirty = true;
+            OnChanged?.Invoke();
+            RequestFrame();
+        }
         StartIn(view, profile, workingDirectory);
         return tab;
     }
@@ -418,7 +431,7 @@ public partial class TerminalPanel : UIComponent, IDisposable
 
     public void Select(int index) => Select(index >= 0 && index < tabs.Count ? tabs[index] : null);
 
-    private void Select(TerminalTab? tab, int from)
+    private void Select(TerminalTab? tab, int from, bool focus = true)
     {
         if (tab == current)
             return;
@@ -434,7 +447,8 @@ public partial class TerminalPanel : UIComponent, IDisposable
         {
             ShowPanes(tab);
 
-            tab.FocusedView?.Focus();
+            if (focus)
+                tab.FocusedView?.Focus();
 
             if (Animated && from != 0)
             {
