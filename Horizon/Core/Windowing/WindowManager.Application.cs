@@ -304,7 +304,7 @@ public partial class WindowManager
     private void TakeState(Horizon.Platform.PlatformState state)
     {
         platformDisplay = state.Display;
-        display = new DisplayState(state.Display.ViewportSize, state.Display.WindowSize, state.Display.ScreenSize);
+        display = new DisplayState(state.Display);
 
         if (Behaviour == ApplicationBehaviour.None)
             return;

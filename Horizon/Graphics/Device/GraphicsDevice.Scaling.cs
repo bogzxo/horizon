@@ -34,12 +34,15 @@ public sealed unsafe partial class GraphicsDevice
     internal RenderTarget? WindowStandIn => sceneTarget;
 
     /// <summary>
-    /// How big what binding the window draws into is right now, in pixels. The swapchain's size, or the scene's while
-    /// it's drawn small.
+    /// How big what binding the window draws into is right now, in pixels. The visible part of the window image,
+    /// or the scene's size while it's drawn small.
     /// </summary>
     public Vector2 WindowTargetSize => sceneTarget is { } scene
         ? new Vector2(scene.Width, scene.Height)
-        : new Vector2(swapchain.Width, swapchain.Height);
+        : new Vector2(WindowImageWidth, WindowImageHeight);
+
+    internal uint WindowImageWidth => Frame.HasImage ? windowExtent.Width : swapchain.Width;
+    internal uint WindowImageHeight => Frame.HasImage ? windowExtent.Height : swapchain.Height;
 
     /// <summary>Helper method for <see cref="CopyWindow"/> while the scene stands in for the window, a blit of its colours.</summary>
     private void CopySceneTarget(RenderTarget scene, RenderTarget into, uint width, uint height)

@@ -205,7 +205,7 @@ public partial class WindowManager
         host.Window?.SetPreferredFrameRate(hz);
     }
 
-    private void WaitForDisplayFrame()
+    private void WaitForDisplayFrame(bool liveResize)
     {
         if (pacing.TargetHz <= 0.0)
             return;
@@ -217,7 +217,7 @@ public partial class WindowManager
 
         // Vsync providers can run faster than the preferred rate (for example, on fixed-rate displays).
         // Accept only a refresh on or after our chosen divisor, with a small tolerance for clock conversion.
-        if (host.Window is { HasVsyncSignal: true } window)
+        if (!liveResize && host.Window is { HasVsyncSignal: true } window)
         {
             double until = now + 2.0 * period;
             while (!renderStopping && !PacingHidden)
@@ -251,7 +251,17 @@ public partial class WindowManager
             if (now >= due)
                 break;
 
-            if (LoopTiming.WaitFor(calmWake, due - now))
+            if (liveResize)
+            {
+                // Submit the new geometry as soon as layout finishes. Waiting for the display's
+                // next signal would leave DWM one more refresh with the old client image.
+                if (LoopTiming.WaitFor(resizeLayoutPublished, due - now))
+                {
+                    pacedAt = Stopwatch.GetTimestamp() / frequency;
+                    return;
+                }
+            }
+            else if (LoopTiming.WaitFor(calmWake, due - now))
             {
                 UpdatePacing(DemandFor(Stopwatch.GetTimestamp()));
                 period = 1.0 / pacing.TargetHz;

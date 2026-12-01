@@ -1403,7 +1403,7 @@ public partial class UICompositor : GameComponent, IDisposable
         warmSkin?.Update();
 
         RenderFrame frame = RenderFrame.Active;
-        bool due = NoteFrame();
+        bool due = NoteFrame() || (frame.IsDecoupled && GameEngine.Instance.WindowManager.DrawingResizeSnapshot);
         Statistics.Frames++;
         Statistics.CountGpu();
 

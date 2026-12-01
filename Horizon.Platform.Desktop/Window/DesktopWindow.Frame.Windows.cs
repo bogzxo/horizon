@@ -206,8 +206,10 @@ public sealed partial class DesktopWindow
             case WM_SIZE:
                 if (inSizeMove && wParam == SIZE_RESTORED)
                     windowsResizing = true;
+                // GLFW publishes the size from its callbacks. Wake the simulation once that size is visible.
+                nint sized = CallWindowProc(glfwProcedure, window, message, wParam, lParam);
                 NoteInput();
-                break;
+                return sized;
 
             case WM_ENTERSIZEMOVE:
                 inSizeMove = true;

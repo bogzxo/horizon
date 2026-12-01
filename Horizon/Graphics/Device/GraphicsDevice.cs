@@ -350,11 +350,12 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
     // is, a Wayland compositor that kept the window at another size than it was told), so a new one is made when what's
     // asked for changes and not every frame the two differ
     private uint askedWidth, askedHeight;
-    private long swapchainCreated;
-    private static readonly TimeSpan LiveResizeInterval = TimeSpan.FromMilliseconds(100);
+    // The client rectangle drawn into the current image. The image can be larger during a live resize.
+    private Extent2D windowExtent;
 
-    internal static bool DeferLiveResize(bool liveResize, bool canScale, bool vsyncChanged, TimeSpan sinceCreation) =>
-        liveResize && canScale && !vsyncChanged && sinceCreation < LiveResizeInterval;
+    internal static bool CanReuseResizeCapacity(bool liveResize, bool hasCapacity, bool vsyncChanged, Extent2D capacity,
+        uint width, uint height) =>
+        liveResize && hasCapacity && !vsyncChanged && width <= capacity.Width && height <= capacity.Height;
 
     /// <summary>
     /// Starts a frame for a window of a size. Takes the next picture of the swapchain (made anew if the window
@@ -383,17 +384,17 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
         // Keep presenting while the compositor is moving the window edges. Replacing the swapchain for every
         // pixel interrupts queued presents. Keep explicit recreate requests and driver out-of-date handling.
         bool vsyncChanged = swapchain.VSync != vsync;
-        bool deferResize = DeferLiveResize(liveResize, swapchain.ScalesDuringResize, vsyncChanged,
-            liveResize ? Stopwatch.GetElapsedTime(swapchainCreated) : default);
+        bool reuseCapacity = CanReuseResizeCapacity(liveResize, swapchain.UsesResizeCapacity, vsyncChanged,
+            swapchain.Extent, width, height);
         bool windowResized = Interlocked.Exchange(ref liveWindowResized, 0) != 0;
-        if (Interlocked.Exchange(ref surfaceChanged, 0) != 0 || (windowResized && !deferResize))
+        if (Interlocked.Exchange(ref surfaceChanged, 0) != 0 || (windowResized && !reuseCapacity))
         {
             swapchainStale = true;
             unfitSwapchains = 0;
         }
 
-        bool resized = vsyncChanged || (!liveResize && swapchain.ScalesDuringResize)
-            || (!deferResize && (askedWidth != width || askedHeight != height));
+        bool resized = vsyncChanged || (!liveResize && swapchain.UsesResizeCapacity)
+            || (!reuseCapacity && (askedWidth != width || askedHeight != height));
         if (resized)
             unfitSwapchains = 0;
 
@@ -405,13 +406,13 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
                 return;
         }
 
-        SwapchainStatus status = swapchain.Acquire(Frame.ImageAvailable);
+        SwapchainStatus status = AcquireWindowImage(width, height, liveResize);
         if (status == SwapchainStatus.OutOfDate)
         {
             // Out of date, so it is made anew and tried once more
             if (!MakeSwapchain(width, height, liveResize))
                 return;
-            status = swapchain.Acquire(Frame.ImageAvailable);
+            status = AcquireWindowImage(width, height, liveResize);
         }
 
         switch (status)
@@ -430,9 +431,27 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
         swapchainStale = suboptimal;
         if (!suboptimal)
             unfitSwapchains = 0;
+        Extent2D nextWindowExtent = swapchain.UsesResizeCapacity
+            ? new Extent2D(width, height)
+            : swapchain.Extent;
+        if (targetIsWindow && viewportX == 0 && viewportY == 0
+            && viewportWidth == Math.Max(1, windowExtent.Width) && viewportHeight == Math.Max(1, windowExtent.Height))
+            SetViewport(0, 0, nextWindowExtent.Width, nextWindowExtent.Height);
+        windowExtent = nextWindowExtent;
         Frame.HasImage = true;
         Frame.AcquireWaited = false;
         windowPendingClear = null;
+    }
+
+    private SwapchainStatus AcquireWindowImage(uint width, uint height, bool liveResize)
+    {
+        // The native surface can move again between layout and swapchain creation.
+        if (liveResize && !swapchain.FitsResizeClient(width, height))
+        {
+            swapchainStale = true;
+            return SwapchainStatus.NotReady;
+        }
+        return swapchain.Acquire(Frame.ImageAvailable);
     }
 
     /// <summary>

@@ -35,22 +35,24 @@ public class SurfaceTests
         Assert.Null(Swapchain.Classify(result, false));
 
     [Theory]
-    [InlineData(true, true, false, 0, true)]
-    [InlineData(true, true, false, 99, true)]
-    [InlineData(true, true, false, 100, false)]
-    [InlineData(false, true, false, 1, false)]
-    [InlineData(true, false, false, 1, false)]
-    [InlineData(true, true, true, 1, false)]
-    public void Live_resize_reuses_a_scalable_swapchain_only_until_its_next_update(
-        bool liveResize, bool canScale, bool vsyncChanged, int ageMs, bool expected) =>
-        Assert.Equal(expected, GraphicsDevice.DeferLiveResize(liveResize, canScale, vsyncChanged, TimeSpan.FromMilliseconds(ageMs)));
+    [InlineData(true, true, false, 1200, 800, true)]
+    [InlineData(true, true, false, 1000, 600, true)]
+    [InlineData(true, true, false, 1201, 800, false)]
+    [InlineData(true, true, false, 1200, 801, false)]
+    [InlineData(false, true, false, 1000, 600, false)]
+    [InlineData(true, false, false, 1000, 600, false)]
+    [InlineData(true, true, true, 1000, 600, false)]
+    public void Live_resize_reuses_an_image_as_long_as_it_fits(
+        bool liveResize, bool hasCapacity, bool vsyncChanged, uint width, uint height, bool expected) =>
+        Assert.Equal(expected, GraphicsDevice.CanReuseResizeCapacity(liveResize, hasCapacity, vsyncChanged,
+            new Extent2D(1200, 800), width, height));
 
     [Fact]
-    public void Live_resize_scaling_requires_stretch_gravity_and_a_supported_image_size()
+    public void Live_resize_capacity_requires_one_to_one_top_left_presentation()
     {
         var scaling = new SurfacePresentScalingCapabilitiesEXT
         {
-            SupportedPresentScaling = PresentScalingFlagsKHR.StretchBitKhr,
+            SupportedPresentScaling = PresentScalingFlagsKHR.OneToOneBitKhr,
             SupportedPresentGravityX = PresentGravityFlagsKHR.MinBitKhr,
             SupportedPresentGravityY = PresentGravityFlagsKHR.MinBitKhr,
             MinScaledImageExtent = new Extent2D(640, 480),
@@ -58,12 +60,15 @@ public class SurfaceTests
         };
         var extent = new Extent2D(1280, 720);
 
-        Assert.True(Swapchain.SupportsResizeScaling(scaling, extent));
-        Assert.False(Swapchain.SupportsResizeScaling(scaling, new Extent2D(639, 720)));
-        Assert.False(Swapchain.SupportsResizeScaling(scaling, new Extent2D(1280, 2161)));
-        Assert.False(Swapchain.SupportsResizeScaling(scaling with { SupportedPresentScaling = 0 }, extent));
-        Assert.False(Swapchain.SupportsResizeScaling(scaling with { SupportedPresentGravityX = 0 }, extent));
-        Assert.False(Swapchain.SupportsResizeScaling(scaling with { SupportedPresentGravityY = 0 }, extent));
+        Assert.True(Swapchain.TryPickResizeExtent(scaling, extent, 1500, out var capacity));
+        Assert.Equal(new Extent2D(1500, 1104), capacity);
+        Assert.True(Swapchain.TryPickResizeExtent(scaling, new Extent2D(100, 100), 4096, out capacity));
+        Assert.Equal(new Extent2D(640, 484), capacity);
+        Assert.False(Swapchain.TryPickResizeExtent(scaling, new Extent2D(1280, 2161), 4096, out _));
+        Assert.False(Swapchain.TryPickResizeExtent(scaling, extent, 1000, out _));
+        Assert.False(Swapchain.TryPickResizeExtent(scaling with { SupportedPresentScaling = PresentScalingFlagsKHR.StretchBitKhr }, extent, 4096, out _));
+        Assert.False(Swapchain.TryPickResizeExtent(scaling with { SupportedPresentGravityX = 0 }, extent, 4096, out _));
+        Assert.False(Swapchain.TryPickResizeExtent(scaling with { SupportedPresentGravityY = 0 }, extent, 4096, out _));
     }
 
     [Fact]

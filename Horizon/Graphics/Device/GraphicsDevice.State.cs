@@ -394,7 +394,7 @@ public sealed unsafe partial class GraphicsDevice
         boundIsWindow = logicalWindow;
         Statistics.Counting.RenderTargetBinds++;
 
-        if (window) SetViewport(0, 0, swapchain.Width, swapchain.Height);
+        if (window) SetViewport(0, 0, WindowImageWidth, WindowImageHeight);
         else SetViewport(0, 0, target!.Width, target.Height);
     }
 
@@ -569,8 +569,8 @@ public sealed unsafe partial class GraphicsDevice
 
         if (scissorDirty)
         {
-            uint targetW = targetIsWindow ? swapchain.Width : boundTarget!.Width;
-            uint targetH = targetIsWindow ? swapchain.Height : boundTarget!.Height;
+            uint targetW = targetIsWindow ? WindowImageWidth : boundTarget!.Width;
+            uint targetH = targetIsWindow ? WindowImageHeight : boundTarget!.Height;
             var (sx, sy, sw, sh) = ClampScissor(customScissor, scissorX, scissorY, scissorWidth, scissorHeight, viewportX, viewportY, viewportWidth, viewportHeight, targetW, targetH);
             var scissor = new Rect2D(new Offset2D(sx, sy), new Extent2D(sw, sh));
             Vk.CmdSetScissor(cmd, 0, 1, in scissor);

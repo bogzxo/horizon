@@ -118,11 +118,11 @@ public sealed partial class FrameScaler : IDisposable
             version = settingsVersion;
         }
 
-        // What the frame ends up as is the swapchain when there is one, it's what is drawn into
+        // Use the part of the window image this frame draws into, which can be smaller during live resize.
         if (graphics.HasWindowImage)
         {
-            width = graphics.SwapchainWidth;
-            height = graphics.SwapchainHeight;
+            width = graphics.WindowImageWidth;
+            height = graphics.WindowImageHeight;
         }
 
         outputWidth = width;

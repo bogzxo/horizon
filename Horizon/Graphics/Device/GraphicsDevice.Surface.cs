@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 using Horizon.Graphics.Vulkan;
 using Horizon.Logging;
 using Horizon.Platform;
@@ -102,7 +100,6 @@ public sealed partial class GraphicsDevice
             Context.WaitIdle();
 
         SwapchainStatus made = swapchain.Make(width, height, vsync, liveResize);
-        swapchainCreated = Stopwatch.GetTimestamp();
         (askedWidth, askedHeight) = (width, height);
         swapchainStale = false;
 

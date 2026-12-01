@@ -1,3 +1,4 @@
+using Horizon.Core.Threading;
 using Horizon.Platform;
 
 namespace Horizon.Core;
@@ -17,7 +18,7 @@ public partial class WindowManager
     /// How many pixels of what is drawn there are to one of the system's units on the screen the window is on right now,
     /// 1 at 100%, 1.5 at 150%, 2 on a Retina screen. Kept up by the platform as the window moves between screens, read from any thread.
     /// </summary>
-    public float DisplayScale => platformDisplay.DisplayScale;
+    public float DisplayScale => DisplayState.Density;
 
     /// <summary>
     /// How many of the system's units on the screen the window is on there are to whatever it counts the window and the
@@ -101,7 +102,7 @@ public partial class WindowManager
         RegisterColorWindow();
         ReadDisplayTiming();
         platformDisplay = now;
-        display = new DisplayState(now.ViewportSize, now.WindowSize, now.ScreenSize);
+        display = new DisplayState(now);
         if (!resized)
             return;
 
@@ -115,7 +116,10 @@ public partial class WindowManager
             Graphics?.SurfaceChanged();
     }
 
-    private bool IsLiveResize => Mode == RunMode.Application && host.Window?.IsResizing == true;
+    private bool IsLiveResize => OperatingSystem.IsWindows() && Mode == RunMode.Application && host.Window?.IsResizing == true;
+
+    // Only set on the render thread while drawing a resize snapshot.
+    internal bool DrawingResizeSnapshot => scopedDisplay.Window == this && RenderFrame.Active.HasSnapshot;
 
     /// <summary>What the host tells the window manager, kept off its public face.</summary>
     private sealed class HostEvents(WindowManager window) : IPlatformEvents

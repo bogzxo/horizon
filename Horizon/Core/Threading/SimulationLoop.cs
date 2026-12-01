@@ -114,6 +114,10 @@ public sealed class SimulationLoop : IDisposable
     private readonly AutoResetEvent wake = new(false);
     private double stretch = double.NaN;
     private long lastStamp;
+    private bool advanceLogic;
+
+    // A desktop resize needs layout as soon as its new size arrives, even between regular ticks.
+    internal Func<bool>? LayoutPending { get; init; }
 
     /// <summary>
     /// Asked after every tick whether nothing is happening, for a program that isn't a game (an editor) and has no need of
@@ -312,6 +316,10 @@ public sealed class SimulationLoop : IDisposable
                             LoopTiming.WaitUntil(next / frequency, spin: PrecisePacing);
                         }
                     }
+                    else if (LayoutPending is { } layoutPending)
+                    {
+                        WaitForLayoutOrTick(layoutPending);
+                    }
                     else
                     {
                         LoopTiming.WaitUntil(next / frequency, spin: PrecisePacing);
@@ -336,6 +344,27 @@ public sealed class SimulationLoop : IDisposable
                 SharpenedTimer = false;
                 LoopTiming.SharpenTimer(false);
             }
+        }
+    }
+
+    private void WaitForLayoutOrTick(Func<bool> layoutPending)
+    {
+        while (running)
+        {
+            long now = clock();
+            double remaining = (next - now) / frequency;
+            if (remaining <= 0.0)
+                return;
+            if (layoutPending())
+            {
+                // Account for the time since the last tick, and leave physics on its fixed step.
+                stretch = Math.Clamp((now - lastStamp) / frequency, 0.0, MAX_STRETCH);
+                advanceLogic = true;
+                next = double.NaN;
+                return;
+            }
+            if (!LoopTiming.WaitFor(wake, remaining))
+                return;
         }
     }
 
@@ -421,7 +450,8 @@ public sealed class SimulationLoop : IDisposable
         logicOwed += length;
         physicsOwed += length;
 
-        bool logicDue = logicOwed + DUE_SLACK >= logicPeriod;
+        bool logicDue = advanceLogic || logicOwed + DUE_SLACK >= logicPeriod;
+        advanceLogic = false;
         bool physicsDue = physicsOwed + DUE_SLACK >= physicsPeriod;
 
         if (logicDue || physicsDue)

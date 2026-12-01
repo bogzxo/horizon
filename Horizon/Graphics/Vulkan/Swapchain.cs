@@ -75,13 +75,17 @@ internal sealed unsafe class Swapchain : IDisposable
     // when a swapchain has more pictures than any before it
     private Semaphore[] presentSemaphores = [];
     private uint tracePresentId;
-    internal bool ScalesDuringResize { get; private set; }
+    internal bool UsesResizeCapacity { get; private set; }
 
     /// <summary>The semaphore the picture acquired this frame is shown behind, see <see cref="presentSemaphores"/>.</summary>
     public Semaphore RenderFinished => Current >= 0 ? presentSemaphores[Current] : default;
 
     public uint Width => Extent.Width;
     public uint Height => Extent.Height;
+
+    internal bool FitsResizeClient(uint width, uint height) => UsesResizeCapacity
+        ? width <= Width && height <= Height
+        : width == Width && height == Height;
 
     /// <summary>A swapchain for the context's surface, which is made by <see cref="Make"/>.</summary>
     public Swapchain(VulkanContext context)
@@ -199,7 +203,7 @@ internal sealed unsafe class Swapchain : IDisposable
         }
 
         Handle = default;
-        ScalesDuringResize = false;
+        UsesResizeCapacity = false;
         SwapchainStatus made = Create(width, height, vsync, liveResize, old);
         if (old.Handle != 0) context.KhrSwapchain.DestroySwapchain(context.Device, old, null);
         return made;
@@ -297,17 +301,20 @@ internal sealed unsafe class Swapchain : IDisposable
             OldSwapchain = old
         };
 
-        // Only the temporary chain used during a live resize can stretch to match the current client area.
+        // The client clips the extra pixels. Drawing uses the live client size within this image.
         SwapchainPresentScalingCreateInfoEXT scale = default;
-        bool resizeScaling = liveResize && TryGetResizeScaling(mode, extent, out scale);
-        if (resizeScaling)
+        bool resizeCapacity = liveResize && TryGetResizeCapacity(mode, ref extent, out scale);
+        if (resizeCapacity)
+        {
+            createInfo.ImageExtent = extent;
             createInfo.PNext = &scale;
+        }
 
         Result result = context.KhrSwapchain.CreateSwapchain(context.Device, in createInfo, null, out SwapchainKHR handle);
         if (result == Result.ErrorSurfaceLostKhr)
             return SwapchainStatus.SurfaceLost;
         VulkanContext.Check(result, "making the swapchain");
-        ScalesDuringResize = resizeScaling;
+        UsesResizeCapacity = resizeCapacity;
         if (WindowsBackdrop.ProbeEnabled || backdropRequested)
         {
             Log.Info($"[Vulkan] Backdrop probe: {WindowsBackdrop.Requested}, {chosen.Format}, {chosen.ColorSpace}, {createInfo.CompositeAlpha}, {mode}.");
@@ -355,7 +362,7 @@ internal sealed unsafe class Swapchain : IDisposable
         return SwapchainStatus.Ready;
     }
 
-    private bool TryGetResizeScaling(PresentModeKHR mode, Extent2D extent, out SwapchainPresentScalingCreateInfoEXT scale)
+    private bool TryGetResizeCapacity(PresentModeKHR mode, ref Extent2D extent, out SwapchainPresentScalingCreateInfoEXT scale)
     {
         scale = default;
         if (context.ResizeSurfaceCapabilities is not { } surfaceCaps)
@@ -375,25 +382,40 @@ internal sealed unsafe class Swapchain : IDisposable
         var scaling = new SurfacePresentScalingCapabilitiesEXT { SType = StructureType.SurfacePresentScalingCapabilitiesExt };
         var capabilities = new SurfaceCapabilities2KHR { SType = StructureType.SurfaceCapabilities2Khr, PNext = &scaling };
         if (surfaceCaps.GetPhysicalDeviceSurfaceCapabilities2(context.PhysicalDevice, &surfaceInfo, &capabilities) != Result.Success
-            || !SupportsResizeScaling(scaling, extent))
+            || !TryPickResizeExtent(scaling, extent, context.Limits.MaxImageDimension2D, out Extent2D capacity))
             return false;
 
+        extent = capacity;
         scale = new SwapchainPresentScalingCreateInfoEXT
         {
             SType = StructureType.SwapchainPresentScalingCreateInfoExt,
-            ScalingBehavior = PresentScalingFlagsKHR.StretchBitKhr,
+            ScalingBehavior = PresentScalingFlagsKHR.OneToOneBitKhr,
             PresentGravityX = PresentGravityFlagsKHR.MinBitKhr,
             PresentGravityY = PresentGravityFlagsKHR.MinBitKhr
         };
         return true;
     }
 
-    internal static bool SupportsResizeScaling(in SurfacePresentScalingCapabilitiesEXT scaling, Extent2D extent) =>
-        (scaling.SupportedPresentScaling & PresentScalingFlagsKHR.StretchBitKhr) != 0
-        && (scaling.SupportedPresentGravityX & PresentGravityFlagsKHR.MinBitKhr) != 0
-        && (scaling.SupportedPresentGravityY & PresentGravityFlagsKHR.MinBitKhr) != 0
-        && extent.Width >= scaling.MinScaledImageExtent.Width && extent.Width <= scaling.MaxScaledImageExtent.Width
-        && extent.Height >= scaling.MinScaledImageExtent.Height && extent.Height <= scaling.MaxScaledImageExtent.Height;
+    internal static bool TryPickResizeExtent(in SurfacePresentScalingCapabilitiesEXT scaling, Extent2D client,
+        uint maxImageDimension, out Extent2D capacity)
+    {
+        capacity = default;
+        uint maxWidth = Math.Min(scaling.MaxScaledImageExtent.Width, maxImageDimension);
+        uint maxHeight = Math.Min(scaling.MaxScaledImageExtent.Height, maxImageDimension);
+        if ((scaling.SupportedPresentScaling & PresentScalingFlagsKHR.OneToOneBitKhr) == 0
+            || (scaling.SupportedPresentGravityX & PresentGravityFlagsKHR.MinBitKhr) == 0
+            || (scaling.SupportedPresentGravityY & PresentGravityFlagsKHR.MinBitKhr) == 0
+            || client.Width > maxWidth || client.Height > maxHeight
+            || scaling.MinScaledImageExtent.Width > maxWidth || scaling.MinScaledImageExtent.Height > maxHeight)
+            return false;
+
+        // Reserve a modest amount of growth. Smaller clients reuse the same image until the drag ends.
+        const uint reserve = 384;
+        capacity = new Extent2D(
+            Math.Max(scaling.MinScaledImageExtent.Width, client.Width + Math.Min(reserve, maxWidth - client.Width)),
+            Math.Max(scaling.MinScaledImageExtent.Height, client.Height + Math.Min(reserve, maxHeight - client.Height)));
+        return true;
+    }
 
     /// <summary>
     /// Takes the next picture to draw into. Only Ready and Suboptimal have one, and only then is the semaphore going to
@@ -409,7 +431,7 @@ internal sealed unsafe class Swapchain : IDisposable
         long acquireStarted = Horizon.Core.WindowManager.BeginTracePresent();
         Result result = context.KhrSwapchain.AcquireNextImage(context.Device, Handle, ulong.MaxValue, signal, default, &index);
         Horizon.Core.WindowManager.EndTraceAcquire(acquireStarted);
-        SwapchainStatus status = Classify(result, SizedByHand || ScalesDuringResize) ?? Fail(result, "acquiring a swapchain image");
+        SwapchainStatus status = Classify(result, SizedByHand || UsesResizeCapacity) ?? Fail(result, "acquiring a swapchain image");
 
         if (status is SwapchainStatus.Ready or SwapchainStatus.Suboptimal)
             Current = (int)index;
@@ -463,7 +485,7 @@ internal sealed unsafe class Swapchain : IDisposable
             RecordPresentFeedback();
 
         Current = -1;
-        return Classify(result, SizedByHand || ScalesDuringResize) ?? Fail(result, "presenting");
+        return Classify(result, SizedByHand || UsesResizeCapacity) ?? Fail(result, "presenting");
     }
 
     private void RecordPresentFeedback()
@@ -506,7 +528,7 @@ internal sealed unsafe class Swapchain : IDisposable
         Images = [];
         Layouts = [];
         Current = -1;
-        ScalesDuringResize = false;
+        UsesResizeCapacity = false;
     }
 
     private void DestroyViews()

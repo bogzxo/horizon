@@ -799,7 +799,7 @@ public sealed unsafe partial class GraphicsDevice
             DstSubresource = new ImageSubresourceLayers(ImageAspectFlags.ColorBit, 0, 0, 1)
         };
         blit.SrcOffsets[0] = new Offset3D(0, 0, 0);
-        blit.SrcOffsets[1] = new Offset3D((int)Math.Min(windowWidth, swapchain.Width), (int)Math.Min(windowHeight, swapchain.Height), 1);
+        blit.SrcOffsets[1] = new Offset3D((int)Math.Min(windowWidth, WindowImageWidth), (int)Math.Min(windowHeight, WindowImageHeight), 1);
         blit.DstOffsets[0] = new Offset3D(0, 0, 0);
         blit.DstOffsets[1] = new Offset3D((int)Math.Min(width, destination.Width), (int)Math.Min(height, destination.Height), 1);
 
@@ -1156,8 +1156,8 @@ public sealed unsafe partial class GraphicsDevice
         if (targetIsWindow)
         {
             if (!Frame.HasImage || swapchain.Current < 0) return null;
-            w = swapchain.Width;
-            h = swapchain.Height;
+            w = WindowImageWidth;
+            h = WindowImageHeight;
         }
         else
         {
@@ -1242,8 +1242,8 @@ public sealed unsafe partial class GraphicsDevice
         {
             if (!Frame.HasImage || swapchain.Current < 0) return false;
 
-            imageWidth = swapchain.Width;
-            imageHeight = swapchain.Height;
+            imageWidth = WindowImageWidth;
+            imageHeight = WindowImageHeight;
             var (previewX, previewTop, previewW, previewH) = ClampReadPixels(x, y, width, height, imageWidth, imageHeight);
             if (previewW == 0 || previewH == 0) return false;
 
