@@ -11,7 +11,12 @@ public sealed class BodyData
     public double Y { get; set; }
     public double VX { get; set; }
     public double VY { get; set; }
-    public double Radius { get; set; } = 0.05;
+    /// <summary>Zero or missing for the size a body of its mass gets.</summary>
+    public double Radius { get; set; }
+    /// <summary>Name of a <see cref="BodyKind"/> value.</summary>
+    public string Kind { get; set; } = nameof(BodyKind.Body);
+    /// <summary>In Suns, for a star.</summary>
+    public double Luminosity { get; set; }
     /// <summary>RGBA, 0 to 1.</summary>
     public float[] Color { get; set; } = [1f, 1f, 1f, 1f];
 }
@@ -25,6 +30,8 @@ public sealed class ScenarioData
     /// <summary>Name of a <see cref="CollisionMode"/> value.</summary>
     public string Collisions { get; set; } = nameof(CollisionMode.None);
     public double TimeScale { get; set; } = 1.0;
+    /// <summary>The name of a <see cref="UnitSystem"/>, empty for bare numbers.</summary>
+    public string Units { get; set; } = "";
     public List<BodyData> Bodies { get; set; } = new();
 }
 
@@ -47,12 +54,14 @@ public static class ScenarioStore
             Integrator = sim.Integrator.ToString(),
             Collisions = sim.Collisions.ToString(),
             TimeScale = sim.TimeScale,
+            Units = sim.Units?.Name ?? "",
         };
         foreach (var b in sim.Bodies)
         {
             data.Bodies.Add(new BodyData
             {
                 Name = b.Name, Mass = b.Mass, X = b.X, Y = b.Y, VX = b.VX, VY = b.VY, Radius = b.Radius,
+                Kind = b.Kind.ToString(), Luminosity = b.Luminosity,
                 Color = [b.Color.X, b.Color.Y, b.Color.Z, b.Color.W],
             });
         }
@@ -73,9 +82,10 @@ public static class ScenarioStore
             data.Name ??= "";
             data.Integrator ??= nameof(Simulation.Integrator.VelocityVerlet);
             data.Collisions ??= nameof(CollisionMode.None);
+            data.Units ??= "";
             data.Bodies ??= new();
             data.Bodies.RemoveAll(b => b == null);
-            foreach (var b in data.Bodies) b.Name ??= "";
+            foreach (var b in data.Bodies) { b.Name ??= ""; b.Kind ??= nameof(BodyKind.Body); }
             return data;
         }
         catch (Exception e) when (e is JsonException or NotSupportedException or ArgumentException)
