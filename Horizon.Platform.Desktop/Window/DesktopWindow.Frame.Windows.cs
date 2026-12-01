@@ -26,6 +26,10 @@ public sealed partial class DesktopWindow
     private nint frameHandle, glfwProcedure;
     private WindowProcedure? frameProcedure;
     private bool handlingDpiChange;
+    private bool inSizeMove;
+    private volatile bool windowsResizing;
+
+    bool IPlatformWindow.IsResizing => windowsResizing;
 
     private delegate nint WindowProcedure(nint window, uint message, nint wParam, nint lParam);
 
@@ -200,7 +204,23 @@ public sealed partial class DesktopWindow
             // The move loop has the mouse and the window hears none of it, so an application gone quiet is woken to lay
             // itself out for every size the window is dragged through
             case WM_SIZE:
+                if (inSizeMove && wParam == SIZE_RESTORED)
+                    windowsResizing = true;
                 NoteInput();
+                break;
+
+            case WM_ENTERSIZEMOVE:
+                inSizeMove = true;
+                break;
+
+            case WM_EXITSIZEMOVE:
+                inSizeMove = false;
+                if (windowsResizing)
+                {
+                    windowsResizing = false;
+                    Publish(resized: true);
+                    RequestFrames();
+                }
                 break;
 
             case WM_DISPLAYCHANGE:
@@ -320,6 +340,8 @@ public sealed partial class DesktopWindow
     private const long WS_CAPTION = 0x00C00000, WS_THICKFRAME = 0x00040000, WS_SYSMENU = 0x00080000, WS_MINIMIZEBOX = 0x00020000, WS_MAXIMIZEBOX = 0x00010000;
     private const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20;
     private const uint WM_DPICHANGED = 0x02E0, WM_GETDPISCALEDSIZE = 0x02E4, WM_DISPLAYCHANGE = 0x007E;
+    private const uint WM_ENTERSIZEMOVE = 0x0231, WM_EXITSIZEMOVE = 0x0232;
+    private const int SIZE_RESTORED = 0;
     private const uint WM_MOVE = 0x0003, WM_SIZE = 0x0005, WM_GETMINMAXINFO = 0x0024, WM_WINDOWPOSCHANGED = 0x0047, WM_NCCALCSIZE = 0x0083, WM_NCHITTEST = 0x0084, WM_NCMOUSEMOVE = 0x00A0, WM_NCLBUTTONDOWN = 0x00A1,
         WM_NCLBUTTONUP = 0x00A2, WM_NCLBUTTONDBLCLK = 0x00A3, WM_NCRBUTTONDOWN = 0x00A4, WM_NCRBUTTONUP = 0x00A5, WM_NCRBUTTONDBLCLK = 0x00A6,
         WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_LBUTTONUP = 0x0202, WM_RBUTTONDOWN = 0x0204, WM_RBUTTONUP = 0x0205;

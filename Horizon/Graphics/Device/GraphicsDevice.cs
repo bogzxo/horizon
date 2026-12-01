@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Numerics;
 
 using Horizon.Graphics.Vulkan;
@@ -333,9 +334,11 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
     /// Says that the window underneath changed in a way the size of what is drawn doesn't show, so the swapchain is
     /// made anew at the start of the next frame whatever size it is. From any thread.
     /// </summary>
-    public void SurfaceChanged() => surfaceChanged = true;
+    public void SurfaceChanged() => Interlocked.Exchange(ref surfaceChanged, 1);
 
-    private volatile bool surfaceChanged;
+    internal void LiveWindowResized() => Interlocked.Exchange(ref liveWindowResized, 1);
+
+    private int surfaceChanged, liveWindowResized;
 
     // How many times in a row the swapchain was made anew at the same size and was still no fit. A Wayland compositor
     // that gave the window another size than the window was told it has says so at every picture, and making it anew
@@ -347,12 +350,19 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
     // is, a Wayland compositor that kept the window at another size than it was told), so a new one is made when what's
     // asked for changes and not every frame the two differ
     private uint askedWidth, askedHeight;
+    private long swapchainCreated;
+    private static readonly TimeSpan LiveResizeInterval = TimeSpan.FromMilliseconds(100);
+
+    internal static bool DeferLiveResize(bool liveResize, bool canScale, bool vsyncChanged, TimeSpan sinceCreation) =>
+        liveResize && canScale && !vsyncChanged && sinceCreation < LiveResizeInterval;
 
     /// <summary>
     /// Starts a frame for a window of a size. Takes the next picture of the swapchain (made anew if the window
     /// changed size) and starts the clocks. Nothing is drawn into the window until this has been called.
     /// </summary>
-    public void BeginFrame(uint width, uint height)
+    public void BeginFrame(uint width, uint height) => BeginFrame(width, height, liveResize: false);
+
+    internal void BeginFrame(uint width, uint height, bool liveResize)
     {
         renderThreadId = Environment.CurrentManagedThreadId;
         FlushPendingRetires();
@@ -370,14 +380,20 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
         if (surfaceLife.State != SurfaceState.Attached || width == 0 || height == 0)
             return;
 
-        if (surfaceChanged)
+        // Keep presenting while the compositor is moving the window edges. Replacing the swapchain for every
+        // pixel interrupts queued presents. Keep explicit recreate requests and driver out-of-date handling.
+        bool vsyncChanged = swapchain.VSync != vsync;
+        bool deferResize = DeferLiveResize(liveResize, swapchain.ScalesDuringResize, vsyncChanged,
+            liveResize ? Stopwatch.GetElapsedTime(swapchainCreated) : default);
+        bool windowResized = Interlocked.Exchange(ref liveWindowResized, 0) != 0;
+        if (Interlocked.Exchange(ref surfaceChanged, 0) != 0 || (windowResized && !deferResize))
         {
-            surfaceChanged = false;
             swapchainStale = true;
             unfitSwapchains = 0;
         }
 
-        bool resized = askedWidth != width || askedHeight != height || swapchain.VSync != vsync;
+        bool resized = vsyncChanged || (!liveResize && swapchain.ScalesDuringResize)
+            || (!deferResize && (askedWidth != width || askedHeight != height));
         if (resized)
             unfitSwapchains = 0;
 
@@ -385,7 +401,7 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
         {
             if (!resized && swapchain.IsLive)
                 unfitSwapchains++;
-            if (!MakeSwapchain(width, height))
+            if (!MakeSwapchain(width, height, liveResize))
                 return;
         }
 
@@ -393,7 +409,7 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
         if (status == SwapchainStatus.OutOfDate)
         {
             // Out of date, so it is made anew and tried once more
-            if (!MakeSwapchain(width, height))
+            if (!MakeSwapchain(width, height, liveResize))
                 return;
             status = swapchain.Acquire(Frame.ImageAvailable);
         }

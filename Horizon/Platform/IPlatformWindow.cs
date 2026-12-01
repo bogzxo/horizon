@@ -21,6 +21,9 @@ public interface IPlatformWindow
     /// <summary>Whether the window is fullscreen, including fullscreen entered through the system. From any thread.</summary>
     bool IsFullscreen => false;
 
+    /// <summary>Whether the window is being resized in the system's live sizing loop. Read from any thread.</summary>
+    bool IsResizing => false;
+
     /// <summary>Puts the window down to the taskbar.</summary>
     void Minimize();
 

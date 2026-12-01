@@ -19,7 +19,9 @@ public class SurfaceTests
     [InlineData(Result.SuboptimalKhr, false, (int)SwapchainStatus.Suboptimal)]
     [InlineData(Result.SuboptimalKhr, true, (int)SwapchainStatus.Ready)]
     [InlineData(Result.ErrorOutOfDateKhr, false, (int)SwapchainStatus.OutOfDate)]
+    [InlineData(Result.ErrorOutOfDateKhr, true, (int)SwapchainStatus.OutOfDate)]
     [InlineData(Result.ErrorSurfaceLostKhr, false, (int)SwapchainStatus.SurfaceLost)]
+    [InlineData(Result.ErrorSurfaceLostKhr, true, (int)SwapchainStatus.SurfaceLost)]
     [InlineData(Result.NotReady, false, (int)SwapchainStatus.NotReady)]
     [InlineData(Result.Timeout, false, (int)SwapchainStatus.NotReady)]
     public void Swapchain_results_are_told_apart(Result result, bool sizedByHand, int expected) =>
@@ -31,6 +33,38 @@ public class SurfaceTests
     [InlineData(Result.ErrorInitializationFailed)]
     public void Results_that_are_not_about_the_surface_are_left_to_throw(Result result) =>
         Assert.Null(Swapchain.Classify(result, false));
+
+    [Theory]
+    [InlineData(true, true, false, 0, true)]
+    [InlineData(true, true, false, 99, true)]
+    [InlineData(true, true, false, 100, false)]
+    [InlineData(false, true, false, 1, false)]
+    [InlineData(true, false, false, 1, false)]
+    [InlineData(true, true, true, 1, false)]
+    public void Live_resize_reuses_a_scalable_swapchain_only_until_its_next_update(
+        bool liveResize, bool canScale, bool vsyncChanged, int ageMs, bool expected) =>
+        Assert.Equal(expected, GraphicsDevice.DeferLiveResize(liveResize, canScale, vsyncChanged, TimeSpan.FromMilliseconds(ageMs)));
+
+    [Fact]
+    public void Live_resize_scaling_requires_stretch_gravity_and_a_supported_image_size()
+    {
+        var scaling = new SurfacePresentScalingCapabilitiesEXT
+        {
+            SupportedPresentScaling = PresentScalingFlagsKHR.StretchBitKhr,
+            SupportedPresentGravityX = PresentGravityFlagsKHR.MinBitKhr,
+            SupportedPresentGravityY = PresentGravityFlagsKHR.MinBitKhr,
+            MinScaledImageExtent = new Extent2D(640, 480),
+            MaxScaledImageExtent = new Extent2D(3840, 2160)
+        };
+        var extent = new Extent2D(1280, 720);
+
+        Assert.True(Swapchain.SupportsResizeScaling(scaling, extent));
+        Assert.False(Swapchain.SupportsResizeScaling(scaling, new Extent2D(639, 720)));
+        Assert.False(Swapchain.SupportsResizeScaling(scaling, new Extent2D(1280, 2161)));
+        Assert.False(Swapchain.SupportsResizeScaling(scaling with { SupportedPresentScaling = 0 }, extent));
+        Assert.False(Swapchain.SupportsResizeScaling(scaling with { SupportedPresentGravityX = 0 }, extent));
+        Assert.False(Swapchain.SupportsResizeScaling(scaling with { SupportedPresentGravityY = 0 }, extent));
+    }
 
     [Fact]
     public void Identity_is_only_asked_for_where_the_surface_can_do_it()

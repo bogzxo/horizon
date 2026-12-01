@@ -109,8 +109,13 @@ public partial class WindowManager
 
         // SDL sets the layer's drawables to the size of the window whenever that changes, and a swapchain that stays
         // the size it was (a window going fullscreen on a Mac) is then shown small in a corner of them until it is made anew
-        Graphics?.SurfaceChanged();
+        if (IsLiveResize)
+            Graphics?.LiveWindowResized();
+        else
+            Graphics?.SurfaceChanged();
     }
+
+    private bool IsLiveResize => Mode == RunMode.Application && host.Window?.IsResizing == true;
 
     /// <summary>What the host tells the window manager, kept off its public face.</summary>
     private sealed class HostEvents(WindowManager window) : IPlatformEvents

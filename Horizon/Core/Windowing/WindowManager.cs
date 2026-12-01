@@ -774,8 +774,9 @@ public sealed partial class WindowManager : GameComponent, IDisposable
                 tracingPresent = trace is not null;
                 acquireCallTicks = presentCallTicks = presentReturned = 0;
                 presentFeedback = default;
-                Graphics!.BeginFrame((uint)ViewportSize.X, (uint)ViewportSize.Y);
-                Scaling.BeginFrame(Graphics, (uint)ViewportSize.X, (uint)ViewportSize.Y, DisplayScale);
+                Vector2 frameViewport = ViewportSize;
+                Graphics!.BeginFrame((uint)frameViewport.X, (uint)frameViewport.Y, IsLiveResize);
+                Scaling.BeginFrame(Graphics, (uint)frameViewport.X, (uint)frameViewport.Y, DisplayScale);
                 DrawFrame(dt);
                 Scaling.EndFrame();
                 Graphics.EndFrame();

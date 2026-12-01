@@ -75,6 +75,7 @@ internal sealed unsafe class Swapchain : IDisposable
     // when a swapchain has more pictures than any before it
     private Semaphore[] presentSemaphores = [];
     private uint tracePresentId;
+    internal bool ScalesDuringResize { get; private set; }
 
     /// <summary>The semaphore the picture acquired this frame is shown behind, see <see cref="presentSemaphores"/>.</summary>
     public Semaphore RenderFinished => Current >= 0 ? presentSemaphores[Current] : default;
@@ -183,7 +184,7 @@ internal sealed unsafe class Swapchain : IDisposable
     /// Makes the swapchain, anew if there is one for a size or a vsync setting. The device has to be idle. Empty if the
     /// surface is nothing by nothing, which leaves no swapchain at all, SurfaceLost if the surface is gone.
     /// </summary>
-    public SwapchainStatus Make(uint width, uint height, bool vsync)
+    public SwapchainStatus Make(uint width, uint height, bool vsync, bool liveResize)
     {
         SwapchainKHR old = Handle;
         DestroyViews();
@@ -198,12 +199,13 @@ internal sealed unsafe class Swapchain : IDisposable
         }
 
         Handle = default;
-        SwapchainStatus made = Create(width, height, vsync, old);
+        ScalesDuringResize = false;
+        SwapchainStatus made = Create(width, height, vsync, liveResize, old);
         if (old.Handle != 0) context.KhrSwapchain.DestroySwapchain(context.Device, old, null);
         return made;
     }
 
-    private SwapchainStatus Create(uint width, uint height, bool vsync, SwapchainKHR old)
+    private SwapchainStatus Create(uint width, uint height, bool vsync, bool liveResize, SwapchainKHR old)
     {
         var vk = context.Vk;
         var surface = context.KhrSurface;
@@ -295,10 +297,17 @@ internal sealed unsafe class Swapchain : IDisposable
             OldSwapchain = old
         };
 
+        // Only the temporary chain used during a live resize can stretch to match the current client area.
+        SwapchainPresentScalingCreateInfoEXT scale = default;
+        bool resizeScaling = liveResize && TryGetResizeScaling(mode, extent, out scale);
+        if (resizeScaling)
+            createInfo.PNext = &scale;
+
         Result result = context.KhrSwapchain.CreateSwapchain(context.Device, in createInfo, null, out SwapchainKHR handle);
         if (result == Result.ErrorSurfaceLostKhr)
             return SwapchainStatus.SurfaceLost;
         VulkanContext.Check(result, "making the swapchain");
+        ScalesDuringResize = resizeScaling;
         if (WindowsBackdrop.ProbeEnabled || backdropRequested)
         {
             Log.Info($"[Vulkan] Backdrop probe: {WindowsBackdrop.Requested}, {chosen.Format}, {chosen.ColorSpace}, {createInfo.CompositeAlpha}, {mode}.");
@@ -346,6 +355,46 @@ internal sealed unsafe class Swapchain : IDisposable
         return SwapchainStatus.Ready;
     }
 
+    private bool TryGetResizeScaling(PresentModeKHR mode, Extent2D extent, out SwapchainPresentScalingCreateInfoEXT scale)
+    {
+        scale = default;
+        if (context.ResizeSurfaceCapabilities is not { } surfaceCaps)
+            return false;
+
+        var surfaceMode = new SurfacePresentModeEXT
+        {
+            SType = StructureType.SurfacePresentModeExt,
+            PresentMode = mode
+        };
+        var surfaceInfo = new PhysicalDeviceSurfaceInfo2KHR
+        {
+            SType = StructureType.PhysicalDeviceSurfaceInfo2Khr,
+            PNext = &surfaceMode,
+            Surface = context.Surface
+        };
+        var scaling = new SurfacePresentScalingCapabilitiesEXT { SType = StructureType.SurfacePresentScalingCapabilitiesExt };
+        var capabilities = new SurfaceCapabilities2KHR { SType = StructureType.SurfaceCapabilities2Khr, PNext = &scaling };
+        if (surfaceCaps.GetPhysicalDeviceSurfaceCapabilities2(context.PhysicalDevice, &surfaceInfo, &capabilities) != Result.Success
+            || !SupportsResizeScaling(scaling, extent))
+            return false;
+
+        scale = new SwapchainPresentScalingCreateInfoEXT
+        {
+            SType = StructureType.SwapchainPresentScalingCreateInfoExt,
+            ScalingBehavior = PresentScalingFlagsKHR.StretchBitKhr,
+            PresentGravityX = PresentGravityFlagsKHR.MinBitKhr,
+            PresentGravityY = PresentGravityFlagsKHR.MinBitKhr
+        };
+        return true;
+    }
+
+    internal static bool SupportsResizeScaling(in SurfacePresentScalingCapabilitiesEXT scaling, Extent2D extent) =>
+        (scaling.SupportedPresentScaling & PresentScalingFlagsKHR.StretchBitKhr) != 0
+        && (scaling.SupportedPresentGravityX & PresentGravityFlagsKHR.MinBitKhr) != 0
+        && (scaling.SupportedPresentGravityY & PresentGravityFlagsKHR.MinBitKhr) != 0
+        && extent.Width >= scaling.MinScaledImageExtent.Width && extent.Width <= scaling.MaxScaledImageExtent.Width
+        && extent.Height >= scaling.MinScaledImageExtent.Height && extent.Height <= scaling.MaxScaledImageExtent.Height;
+
     /// <summary>
     /// Takes the next picture to draw into. Only Ready and Suboptimal have one, and only then is the semaphore going to
     /// be signalled, which is what keeps it free for the next try whatever else came back.
@@ -360,7 +409,7 @@ internal sealed unsafe class Swapchain : IDisposable
         long acquireStarted = Horizon.Core.WindowManager.BeginTracePresent();
         Result result = context.KhrSwapchain.AcquireNextImage(context.Device, Handle, ulong.MaxValue, signal, default, &index);
         Horizon.Core.WindowManager.EndTraceAcquire(acquireStarted);
-        SwapchainStatus status = Classify(result, SizedByHand) ?? Fail(result, "acquiring a swapchain image");
+        SwapchainStatus status = Classify(result, SizedByHand || ScalesDuringResize) ?? Fail(result, "acquiring a swapchain image");
 
         if (status is SwapchainStatus.Ready or SwapchainStatus.Suboptimal)
             Current = (int)index;
@@ -414,7 +463,7 @@ internal sealed unsafe class Swapchain : IDisposable
             RecordPresentFeedback();
 
         Current = -1;
-        return Classify(result, SizedByHand) ?? Fail(result, "presenting");
+        return Classify(result, SizedByHand || ScalesDuringResize) ?? Fail(result, "presenting");
     }
 
     private void RecordPresentFeedback()
@@ -457,6 +506,7 @@ internal sealed unsafe class Swapchain : IDisposable
         Images = [];
         Layouts = [];
         Current = -1;
+        ScalesDuringResize = false;
     }
 
     private void DestroyViews()

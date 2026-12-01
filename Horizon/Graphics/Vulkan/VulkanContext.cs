@@ -26,6 +26,8 @@ internal sealed unsafe class VulkanContext : IDisposable
     private const string PUSH_DESCRIPTOR = "VK_KHR_push_descriptor";
     private const string SWAPCHAIN_COLORSPACE = "VK_EXT_swapchain_colorspace";
     private const string HDR_METADATA = "VK_EXT_hdr_metadata";
+    private const string SURFACE_MAINTENANCE = "VK_EXT_surface_maintenance1";
+    private const string SWAPCHAIN_MAINTENANCE = "VK_EXT_swapchain_maintenance1";
 
     /// <summary>The Vulkan the instance asks for. A 1.3 card is still made, the device's own version is what it gets.</summary>
     public static readonly uint Version14 = Vk.MakeVersion(1, 4);
@@ -128,6 +130,7 @@ internal sealed unsafe class VulkanContext : IDisposable
 
     /// <summary>Whether the instance enabled VK_EXT_swapchain_colorspace for HDR/EDR and wide-gamut swapchains.</summary>
     public bool HasSwapchainColorspace { get; private set; }
+    internal KhrGetSurfaceCapabilities2? ResizeSurfaceCapabilities { get; private set; }
 
     internal delegate* unmanaged[Cdecl]<Device, SwapchainKHR, uint*, PastPresentationTimingGOOGLE*, Result> ReadPresentTimings { get; private set; }
 
@@ -217,6 +220,7 @@ internal sealed unsafe class VulkanContext : IDisposable
         Instance = default;
         debugUtils = null;
         HasSwapchainColorspace = false;
+        ResizeSurfaceCapabilities = null;
     }
 
     // How a queue's showing of pictures is asked of the card before there is a surface, for a context made ahead
@@ -313,6 +317,15 @@ internal sealed unsafe class VulkanContext : IDisposable
         HasSwapchainColorspace = available.Contains(SWAPCHAIN_COLORSPACE);
         if (HasSwapchainColorspace && !extensions.Contains(SWAPCHAIN_COLORSPACE, StringComparer.Ordinal))
             extensions.Add(SWAPCHAIN_COLORSPACE);
+        bool surfaceMaintenance = OperatingSystem.IsWindows() && available.Contains(SURFACE_MAINTENANCE)
+            && available.Contains(KhrGetSurfaceCapabilities2.ExtensionName);
+        if (surfaceMaintenance)
+        {
+            if (!extensions.Contains(KhrGetSurfaceCapabilities2.ExtensionName))
+                extensions.Add(KhrGetSurfaceCapabilities2.ExtensionName);
+            if (!extensions.Contains(SURFACE_MAINTENANCE))
+                extensions.Add(SURFACE_MAINTENANCE);
+        }
 
         // A Mac's Vulkan is MoltenVK, which the loader keeps out of sight as a "portability" driver unless it is
         // asked for by name. Without this a Mac says it has no GPU at all
@@ -348,7 +361,6 @@ internal sealed unsafe class VulkanContext : IDisposable
 
         Check(Vk.CreateInstance(in createInfo, null, out Instance instance), "creating the instance");
         Instance = instance;
-
         SilkMarshal.Free((nint)appInfo.PApplicationName);
         SilkMarshal.Free((nint)appInfo.PEngineName);
         SilkMarshal.Free((nint)createInfo.PpEnabledExtensionNames);
@@ -357,6 +369,8 @@ internal sealed unsafe class VulkanContext : IDisposable
         if (!Vk.TryGetInstanceExtension(Instance, out KhrSurface khrSurface))
             throw new InvalidOperationException("The Vulkan instance has no surface extension, there is nothing to draw into.");
         KhrSurface = khrSurface;
+        if (surfaceMaintenance && Vk.TryGetInstanceExtension(Instance, out KhrGetSurfaceCapabilities2 surfaceCaps))
+            ResizeSurfaceCapabilities = surfaceCaps;
 
         if (wantDebugUtils && Vk.TryGetInstanceExtension(Instance, out ExtDebugUtils utils))
         {
@@ -783,6 +797,25 @@ internal sealed unsafe class VulkanContext : IDisposable
         };
 
         var extensions = new List<string> { KhrSwapchain.ExtensionName };
+        var resize = new PhysicalDeviceSwapchainMaintenance1FeaturesEXT
+        {
+            SType = StructureType.PhysicalDeviceSwapchainMaintenance1FeaturesExt
+        };
+        if (ResizeSurfaceCapabilities is not null && deviceExtensions.Contains(SWAPCHAIN_MAINTENANCE))
+        {
+            var resizeFeatures = new PhysicalDeviceFeatures2 { SType = StructureType.PhysicalDeviceFeatures2, PNext = &resize };
+            Vk.GetPhysicalDeviceFeatures2(PhysicalDevice, &resizeFeatures);
+        }
+        if (resize.SwapchainMaintenance1)
+        {
+            extensions.Add(SWAPCHAIN_MAINTENANCE);
+            resize.PNext = features.PNext;
+            features.PNext = &resize;
+        }
+        else
+        {
+            ResizeSurfaceCapabilities = null;
+        }
         if (HasPushDescriptors && !Is14) extensions.Add(PUSH_DESCRIPTOR);
 
         HasHdrMetadata = deviceExtensions.Contains(HDR_METADATA);
