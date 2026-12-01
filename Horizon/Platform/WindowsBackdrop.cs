@@ -74,6 +74,25 @@ public static class WindowsBackdrop
         PolicyChanged();
     }
 
+    private static volatile bool focusFromApplication;
+
+    /// <summary>
+    /// Whether the application says when an unfocused window's Acrylic goes off, by requesting it with
+    /// <see cref="Status.Inactive"/> as the pause, rather than the platform switching it the moment focus goes. An
+    /// application that fades its own surface to opaque first keeps the material live until the fade has finished.
+    /// </summary>
+    public static bool FocusFromApplication
+    {
+        get => focusFromApplication;
+        set
+        {
+            if (focusFromApplication == value)
+                return;
+            focusFromApplication = value;
+            PolicyChanged();
+        }
+    }
+
     /// <summary>Raised when focus, the request, the policy or the presentation surface changes. May fire on any thread.</summary>
     public static event Action? Changed;
 
@@ -117,7 +136,7 @@ public static class WindowsBackdrop
             return requested == Kind.None || !SupportedSystem
                 ? ResolvePolicy(requested, Setting == "off" && current.Material != Kind.None, SupportedSystem, false, false, false, true)
                 : ResolvePolicy(requested, false, true, PlatformAppearance.ReduceTransparency || MockReduceTransparency,
-                    PlatformAppearance.IncreaseContrast, PlatformPower.IsLowPowerMode, windowActive);
+                    PlatformAppearance.IncreaseContrast, PlatformPower.IsLowPowerMode, windowActive || focusFromApplication);
         }
     }
 
