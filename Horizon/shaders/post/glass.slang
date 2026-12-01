@@ -27,7 +27,7 @@ struct Params
     float  uAberration;  // 100: bidirectional RGB chromatic dispersion factor
     float2 uPointer;     // 104: pointer position in pixels from top-left (off-screen when inactive)
     float  uHeadroom;    // 112: effective EDR/HDR display headroom (1.0 for SDR, > 1.0 for HDR/EDR)
-    float  uAcrylic;     // 116: in-app acrylic instead of frosted or liquid glass
+    float  uAcrylic;     // 116: 1 in-app acrylic instead of frosted or liquid glass, 2 see-through to the window's system acrylic
     float  _pad1;        // 120
     float  _pad2;        // 124 (total 128 bytes)
 };
@@ -183,6 +183,22 @@ float3 inAppAcrylic(float2 uv, float2 pixel)
     return saturate(colour + noise * 0.025);
 }
 
+// Acrylic that replaces what the UI drew under the pane (blending is off), premultiplied, so the system acrylic of the
+// window behind shows through it. The tint is the pane's own colour, a flyout's density over the window's thinner one.
+// The edge's coverage is cut at half, there being nothing under it to blend with.
+float4 seeThroughAcrylic(float2 pixel, float coverage)
+{
+    if (coverage < 0.5)
+        discard;
+
+    float3 tint = params.uTint.rgb;
+    bool light = dot(tint, float3(0.2126, 0.7152, 0.0722)) > 0.5;
+    float alpha = (light ? 0.72 : 0.80) * params.uOpacity;
+    float noise = frac(52.9829189 * frac(dot(floor(pixel), float2(0.06711056, 0.00583715)))) - 0.5;
+    float3 colour = saturate(tint + noise * 0.02);
+    return float4(colour * alpha, alpha);
+}
+
 [shader("fragment")]
 float4 fsMain(ScreenVaryings input) : SV_Target0
 {
@@ -204,6 +220,8 @@ float4 fsMain(ScreenVaryings input) : SV_Target0
     float mag = max(params.uMagnify, 0.001);
     float2 mapped = (middle + local / mag) * params.uTexel;
 
+    if (params.uAcrylic > 1.5)
+        return seeThroughAcrylic(p, coverage);
     if (params.uAcrylic > 0.5)
         return float4(inAppAcrylic(mapped, p), coverage);
 

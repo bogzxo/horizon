@@ -342,9 +342,15 @@ internal sealed class UIGlassPass : IDisposable
 
         using var nobody = Horizon.Content.AssetScope.EnterGlobal();
 
+        // Acrylic over a window on the system's own acrylic is see-through to it, the way a Windows flyout is: the pane
+        // takes the place of what the UI drew under it, its tint at the pane's own translucency, rather than being laid
+        // over it, so the window's blurred desktop is what shows through the popup
+        bool acrylic = pane.Lens == UIGlass.ACRYLIC_LENS;
+        bool seeThrough = acrylic && Platform.WindowsBackdrop.Active;
+
         var before = RenderState.Save();
         RenderState.DepthTest = false;
-        RenderState.Blend = true;
+        RenderState.Blend = !seeThrough;
         RenderState.BlendMode = BlendMode.Alpha;
 
         if (layer is not null)
@@ -392,7 +398,7 @@ internal sealed class UIGlassPass : IDisposable
         Vector2 pointerPx = GameEngine.Instance?.Input?.Mouse?.WindowPosition ?? new Vector2(-10000.0f, -10000.0f);
         glass.SetUniform(UNIFORM_POINTER, in pointerPx);
         glass.SetUniform(UNIFORM_HEADROOM, MathF.Max(Headroom, 1.0f));
-        glass.SetUniform("uAcrylic", pane.Lens == UIGlass.ACRYLIC_LENS ? 1.0f : 0.0f);
+        glass.SetUniform("uAcrylic", seeThrough ? 2.0f : acrylic ? 1.0f : 0.0f);
 
         try
         {
