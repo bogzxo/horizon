@@ -10,7 +10,7 @@ namespace Horizon.Platform.Desktop;
 public sealed partial class DesktopWindow
 {
     private WindowsBackdrop.Kind appliedBackdrop = WindowsBackdrop.Kind.None;
-    private bool appliedAcrylicDark;
+    private uint appliedAcrylicGradient;
     private bool backdropFailed;
 
     private bool watchingBackdrop;
@@ -53,6 +53,9 @@ public sealed partial class DesktopWindow
     [SupportedOSPlatform("windows")]
     private unsafe void RefreshWindowsBackdrop()
     {
+        // A refusal is tried again once WindowsBackdrop says so (a change of request or of look), from nothing applied
+        if (backdropFailed && !WindowsBackdrop.FrameFailed)
+            backdropFailed = false;
         if (backdropFailed || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621))
         {
             ReportWindowsBackdrop();
@@ -62,7 +65,9 @@ public sealed partial class DesktopWindow
         WindowsBackdrop.Kind next = WindowsBackdrop.Desired ? WindowsBackdrop.Requested : WindowsBackdrop.Kind.None;
         bool acrylic = next == WindowsBackdrop.Kind.Acrylic;
         bool dark = darkFrame == true;
-        if (appliedBackdrop == next && (!acrylic || appliedAcrylicDark == dark))
+        // The tint is the look's own (WindowsBackdrop.AcrylicTint), applied again whenever it changes, not only light and dark
+        uint gradient = WindowsBackdrop.GradientNow(dark);
+        if (appliedBackdrop == next && (!acrylic || appliedAcrylicGradient == gradient))
         {
             ReportWindowsBackdrop();
             return;
@@ -80,15 +85,16 @@ public sealed partial class DesktopWindow
         int changed = Win32.DwmSetWindowAttribute(frameHandle, Win32.DWMWA_SYSTEMBACKDROP_TYPE, &systemBackdrop, sizeof(WindowsBackdrop.Kind));
 
         bool accent = acrylic || wasAcrylic
-            ? SetWindowsAcrylicAccent(acrylic, dark)
+            ? SetWindowsAcrylicAccent(acrylic, gradient)
             : true;
         if (!Win32.Succeeded(extended) || !Win32.Succeeded(changed) || !Win32.Succeeded(alpha) || !accent)
         {
             backdropFailed = true;
+            appliedBackdrop = WindowsBackdrop.Kind.None;
             WindowsBackdrop.SetFrameFailed();
             if (acrylic || wasAcrylic)
             {
-                SetWindowsAcrylicAccent(false, dark);
+                SetWindowsAcrylicAccent(false, gradient);
                 SetWindowsBackdropAlpha(false);
             }
             var off = WindowsBackdrop.Kind.None;
@@ -102,7 +108,7 @@ public sealed partial class DesktopWindow
         }
 
         appliedBackdrop = next;
-        appliedAcrylicDark = dark;
+        appliedAcrylicGradient = gradient;
         WindowsBackdrop.SetFrameReady(next);
         Win32Report.Set("chrome.backdrop", next.ToString());
         Win32Report.Set("chrome.acrylic_accent", acrylic);
@@ -130,12 +136,11 @@ public sealed partial class DesktopWindow
     }
 
     [SupportedOSPlatform("windows")]
-    private unsafe bool SetWindowsAcrylicAccent(bool enabled, bool dark)
+    private unsafe bool SetWindowsAcrylicAccent(bool enabled, uint tint)
     {
         const uint ACCENT_ENABLE_ACRYLIC_BLUR_BEHIND = 4, ACCENT_USE_TINT = 2;
         const int WCA_ACCENT_POLICY = 19;
-        // The gradient uses ABGR, including the opacity of the system's own tint layer.
-        uint tint = dark ? 0x3B212120u : 0x48FCF7F2u;
+        // The gradient uses ABGR, including the opacity of the system's own tint layer (WindowsBackdrop.GradientNow).
         var policy = enabled ? new AcrylicAccent(ACCENT_ENABLE_ACRYLIC_BLUR_BEHIND, ACCENT_USE_TINT, tint, 0) : default;
         var data = new WindowCompositionAttribute(WCA_ACCENT_POLICY, (nint)(&policy), (nuint)sizeof(AcrylicAccent));
         try

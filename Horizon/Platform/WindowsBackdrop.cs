@@ -58,6 +58,57 @@ public static class WindowsBackdrop
         if (previous.Material == kind && previous.Pause == pause)
             return;
         application = new(kind, pause);
+        RetryFailedFrame();
+        PolicyChanged();
+    }
+
+    private static Vector4? acrylicTint;
+
+    /// <summary>
+    /// The tint of the system's own layer of Acrylic, straight sRGB with its opacity, the application's from its look
+    /// (its window's tone). Null for the system's light or dark grey by the frame's dark flag. Changed, the material is
+    /// applied again with it.
+    /// </summary>
+    public static Vector4? AcrylicTint
+    {
+        get => acrylicTint;
+        set
+        {
+            if (acrylicTint == value)
+                return;
+            acrylicTint = value;
+            // Read on the window's thread, as one word
+            Interlocked.Exchange(ref tintGradient, value is null ? -1L : AcrylicGradient(value, dark: false));
+            LookChanged();
+        }
+    }
+
+    private static long tintGradient = -1L;
+
+    /// <summary>The accent policy's gradient colour now, ABGR, the application's tint or the frame's default. From any thread.</summary>
+    public static uint GradientNow(bool dark)
+    {
+        long tint = Interlocked.Read(ref tintGradient);
+        return tint >= 0 ? (uint)tint : AcrylicGradient(null, dark);
+    }
+
+    /// <summary>The accent policy's gradient colour, ABGR, for a tint or the default of the frame's dark flag.</summary>
+    public static uint AcrylicGradient(Vector4? tint, bool dark)
+    {
+        if (tint is not { } colour)
+            return dark ? 0x3B212120u : 0x48FCF7F2u;
+
+        static uint Channel(float value) => (uint)MathF.Round(float.IsFinite(value) ? Math.Clamp(value, 0.0f, 1.0f) * 255.0f : 0.0f);
+        return Channel(colour.X) | (Channel(colour.Y) << 8) | (Channel(colour.Z) << 16) | (Channel(colour.W) << 24);
+    }
+
+    /// <summary>
+    /// Says the look changed (a theme, light or dark), which applies the material again with its new tint, and tries a
+    /// material DWM refused once more.
+    /// </summary>
+    public static void LookChanged()
+    {
+        RetryFailedFrame();
         PolicyChanged();
     }
 
@@ -186,7 +237,27 @@ public static class WindowsBackdrop
     {
         frameMaterial = Kind.None;
         frameFailed = true;
+        frameFailures++;
         PolicyChanged();
+    }
+
+    // How many times DWM has refused the material, it's tried again on the next change of request until it has this often
+    private static volatile int frameFailures;
+    private const int MOST_FRAME_FAILURES = 3;
+
+    /// <summary>Whether DWM refused the material and it isn't to be tried again until the request changes.</summary>
+    public static bool FrameFailed => frameFailed;
+
+    /// <summary>
+    /// A refused material tried once more, on a change of what's asked for (a theme, a material, the window's focus). One
+    /// refusal took the material away for the rest of the session: a few changes of theme in quick succession and Acrylic
+    /// was gone until Hex started again. Not past <see cref="MOST_FRAME_FAILURES"/> refusals, a system that never takes it
+    /// isn't asked forever.
+    /// </summary>
+    private static void RetryFailedFrame()
+    {
+        if (frameFailed && frameFailures < MOST_FRAME_FAILURES)
+            frameFailed = false;
     }
 
     internal static void SetSurfaceReady(bool enabled, bool requested = true)
