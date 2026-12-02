@@ -277,7 +277,15 @@ public class VirtualStack : ScrollPanel
 
     protected override void Arrange(UIRect content)
     {
-        float width = MathF.Max(0.0f, content.Width);
+        if (content.IsEmpty)
+        {
+            if (realized.Count > 0)
+                ReleaseAll();
+            Realized = (0, -1);
+            return;
+        }
+
+        float width = content.Width;
         float sight = content.Height;
 
         // The row at the top of the view and how far into it the view starts, which stays put as heights are put right

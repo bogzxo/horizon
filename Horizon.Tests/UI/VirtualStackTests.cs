@@ -61,6 +61,36 @@ public class VirtualStackTests
         Assert.Equal(20, top.Bounds.Height, 1);
     }
 
+    [Theory]
+    [InlineData(10)]
+    [InlineData(20)]
+    public void An_empty_padded_view_recycles_rows_and_makes_no_new_ones(int height)
+    {
+        var made = new List<Panel>();
+        VirtualStack stack = Rows(50, 20, 20, made);
+        stack.Padding = new UIEdges(0, 10, 0, 10);
+        var recycled = new List<UIComponent>();
+        stack.Recycle = (_, row) => recycled.Add(row);
+
+        UIRect empty = UIRect.FromCenter(Vector2.Zero, new Vector2(300, height));
+        stack.ArrangeTree(empty);
+        Assert.Equal((0, -1), stack.Realized);
+        Assert.Empty(made);
+
+        Lay(stack);
+        int count = stack.Children.Count;
+        Assert.True(count > 0);
+        stack.ArrangeTree(empty);
+
+        Assert.Equal((0, -1), stack.Realized);
+        Assert.Empty(stack.Children);
+        Assert.Equal(count, recycled.Count);
+        Assert.Equal(count, made.Count);
+
+        Lay(stack);
+        Assert.Equal(count, stack.Children.Count);
+    }
+
     [Fact]
     public void The_row_at_the_top_stays_put_as_heights_come_in()
     {
