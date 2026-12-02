@@ -251,4 +251,129 @@ public class VirtualStackTests
 
         Assert.InRange(from - TopRow(stack), 46, 50);
     }
+
+    // Rows put in at a place in a list laid out, renumbering the ones after it the way the Agents panel's list does
+    private static void PutIn(VirtualStack stack, int index, int count)
+    {
+        stack.ItemCount += count;
+        stack.ItemsInserted(index, count);
+        stack.Rebind();
+    }
+
+    [Fact]
+    public void Rows_put_in_above_leave_what_is_in_sight_where_it_is()
+    {
+        VirtualStack stack = Rows(200, 20, 20);
+        Lay(stack);
+        stack.Offset = 1010;
+        Lay(stack);
+        float was = stack.ComponentOf(50)!.Bounds.Max.Y;
+
+        PutIn(stack, 0, 10);
+        Lay(stack);
+
+        Assert.Equal(1210, stack.Offset, 1);
+        Assert.Equal(was, stack.ComponentOf(60)!.Bounds.Max.Y, 1);
+    }
+
+    [Fact]
+    public void Rows_put_in_below_never_move_the_view()
+    {
+        VirtualStack stack = Rows(200, 20, 20);
+        Lay(stack);
+        stack.Offset = 1010;
+        Lay(stack);
+
+        PutIn(stack, 150, 10);
+        Lay(stack);
+        Assert.Equal(1010, stack.Offset, 1);
+    }
+
+    [Fact]
+    public void Rows_taken_out_above_leave_what_is_in_sight_where_it_is()
+    {
+        VirtualStack stack = Rows(200, 20, 20);
+        Lay(stack);
+        stack.Offset = 1010;
+        Lay(stack);
+        float was = stack.ComponentOf(50)!.Bounds.Max.Y;
+
+        stack.ItemCount -= 10;
+        stack.ItemsRemoved(0, 10);
+        stack.Rebind();
+        Lay(stack);
+
+        Assert.Equal(810, stack.Offset, 1);
+        Assert.Equal(was, stack.ComponentOf(40)!.Bounds.Max.Y, 1);
+    }
+
+    [Fact]
+    public void A_scroll_between_two_layouts_goes_on_from_where_the_rows_put_in_above_left_it()
+    {
+        VirtualStack stack = Rows(200, 20, 20);
+        Lay(stack);
+        stack.Offset = 1010;
+        Lay(stack);
+        float was = stack.ComponentOf(50)!.Bounds.Max.Y;
+
+        // Fifteen pixels up by the middle button or a finger, and ten rows come in over it before it's laid out
+        Assert.True(stack.Pan(new Vector2(0, -15)));
+        PutIn(stack, 0, 10);
+        Lay(stack);
+
+        Assert.Equal(1010 - 15 + 200, stack.Offset, 1);
+        Assert.Equal(was - 15, stack.ComponentOf(60)!.Bounds.Max.Y, 1);
+    }
+
+    [Fact]
+    public void A_row_held_stays_put_as_rows_estimated_short_come_in_over_it_and_measure_taller()
+    {
+        // At the very top, rows read back go in between the first row (a button) and the second, estimated at 10 and 30
+        // once they're made. The second row stays where it was on screen, not the first
+        VirtualStack stack = Rows(40, 30, 10);
+        Lay(stack);
+        float was = stack.ComponentOf(1)!.Bounds.Max.Y;
+
+        stack.AnchorTo(1);
+        PutIn(stack, 1, 50);
+        Lay(stack);
+
+        Assert.NotNull(stack.ComponentOf(51));
+        Assert.Equal(was, stack.ComponentOf(51)!.Bounds.Max.Y, 1);
+        Assert.True(stack.Offset > 30 * 5, $"offset {stack.Offset}");
+
+        // Laid out again, nothing moves
+        float offset = stack.Offset;
+        Lay(stack);
+        Assert.Equal(offset, stack.Offset, 1);
+        Assert.Equal(was, stack.ComponentOf(51)!.Bounds.Max.Y, 1);
+    }
+
+    [Fact]
+    public void Following_its_end_it_stays_there_as_rows_come_in_above()
+    {
+        VirtualStack stack = Rows(100, 20, 20);
+        stack.StickToEnd = true;
+        stack.ScrollToEnd();
+        Lay(stack);
+        Assert.Equal(2000 - 200, stack.Offset, 1);
+
+        PutIn(stack, 0, 20);
+        Lay(stack);
+        Assert.Equal(2400 - 200, stack.Offset, 1);
+    }
+
+    [Fact]
+    public void An_offset_said_outright_is_taken_as_it_is_with_rows_put_in_above()
+    {
+        VirtualStack stack = Rows(200, 20, 20);
+        Lay(stack);
+        stack.Offset = 1010;
+        Lay(stack);
+
+        PutIn(stack, 0, 10);
+        stack.Offset = 500;
+        Lay(stack);
+        Assert.Equal(500, stack.Offset, 1);
+    }
 }

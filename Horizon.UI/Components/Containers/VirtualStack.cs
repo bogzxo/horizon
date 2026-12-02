@@ -72,6 +72,15 @@ public class VirtualStack : ScrollPanel
     private bool dirty = true;
     private UISkin? skin;
 
+    // The row at the top of the view as it was last laid out and where its top was then, -1 for none. Rows put in, taken
+    // out or measured again above it before the next layout move the offset by as much as they moved it, so the one writer
+    // of the offset between two layouts (the wheel, a finger, the middle button) goes on from where it was on screen
+    private int anchorRow = -1;
+    private float anchorTopWas;
+
+    // The row was held by AnchorTo, kept in place through the next layout's measuring rather than the one at the top
+    private bool anchorHeld;
+
     /// <summary>The rows that have components now, first and last, (0, -1) for none.</summary>
     public (int First, int Last) Realized { get; private set; } = (0, -1);
 
@@ -109,6 +118,55 @@ public class VirtualStack : ScrollPanel
     /// <summary>The rows changed in number, the ones there were left as they were (rows put on at the end).</summary>
     public void ItemsChanged() => dirty = true;
 
+    /// <summary>
+    /// Rows put in at a place. Put in above the row at the top of the view, they move the offset by how tall they are as
+    /// they're laid out, so what's on screen stays where it is (older rows of a chat read back over the ones in sight).
+    /// </summary>
+    public void ItemsInserted(int index, int count)
+    {
+        if (count > 0 && anchorRow >= 0 && index <= anchorRow)
+            anchorRow += count;
+        dirty = true;
+    }
+
+    /// <summary>
+    /// Rows taken out from a place. Taken out above the row at the top of the view the offset moves up by them, the row
+    /// staying where it is on screen; the row itself taken out, the one after it takes its place.
+    /// </summary>
+    public void ItemsRemoved(int index, int count)
+    {
+        if (count > 0 && anchorRow >= 0)
+        {
+            if (anchorRow >= index + count)
+                anchorRow -= count;
+            else if (anchorRow >= index)
+            {
+                // The row that comes after them is put where the first of them was
+                if (index <= laidCount && index < tops.Length)
+                    anchorTopWas = tops[index];
+                anchorRow = index;
+            }
+        }
+        dirty = true;
+    }
+
+    /// <summary>
+    /// A row held where it is on screen through the rows put in, taken out or measured again before the next layout, in
+    /// place of the one at the top of the view: one just under it when what's put in goes between the two (a chat's rows
+    /// read back from its file under the button at its very top).
+    /// </summary>
+    public void AnchorTo(int index)
+    {
+        if (index < 0 || index >= ItemCount)
+            return;
+        anchorTopWas = TopOf(index);
+        anchorRow = index;
+        anchorHeld = true;
+    }
+
+    /// <summary>No row held in place through the next layout, for rows made again altogether.</summary>
+    public void Unanchor() => anchorRow = -1;
+
     /// <summary>A row's component asked for again as it's laid out next, the row having another now.</summary>
     public void Refresh(int index)
     {
@@ -136,6 +194,7 @@ public class VirtualStack : ScrollPanel
     {
         ReleaseAll();
         heights.Clear();
+        anchorRow = -1;
         Realized = (0, -1);
         dirty = true;
     }
@@ -224,7 +283,28 @@ public class VirtualStack : ScrollPanel
         // The row at the top of the view and how far into it the view starts, which stays put as heights are put right
         EnsureTops(width);
         bool atEnd = StickToEnd && offset >= laidMax - 0.5f;
-        int anchor = ItemCount > 0 ? RowAt(offset) : 0;
+
+        // Rows put in, taken out or measured again above the row that was at the top since the last layout move the offset
+        // by as much, in the same layout, on top of however far it was scrolled meanwhile. Left as it was, a chat's earlier
+        // rows read back over it, or rows measured up there, slid what was on screen away under a scroll going on
+        if (!atEnd && !offsetSaid && anchorRow >= 0 && ItemCount > 0)
+        {
+            float shift = tops[Math.Min(anchorRow, ItemCount - 1)] - anchorTopWas;
+            if (MathF.Abs(shift) >= 0.01f)
+            {
+                offset += shift;
+                if (ease.Goal is { } was)
+                    ease.Goal = was + shift;
+                if (UIWheel.Tracing)
+                    UIWheel.Trace(FormattableString.Invariant($"virtual anchor row {anchorRow} shift {shift:F1} -> offset {offset:F1}"));
+            }
+        }
+        bool holding = anchorHeld && !offsetSaid && !atEnd && anchorRow >= 0 && anchorRow < ItemCount;
+        offsetSaid = false;
+        anchorHeld = false;
+
+        // A row held by AnchorTo stays put as the rows round it measure as well, the one at the top otherwise
+        int anchor = ItemCount <= 0 ? 0 : holding ? anchorRow : RowAt(offset);
         float into = ItemCount > 0 ? offset - tops[anchor] : 0.0f;
 
         // At its end it's the end of the rows as they are now that's in sight, the rows made for it are the last ones
@@ -258,6 +338,10 @@ public class VirtualStack : ScrollPanel
         if (UIWheel.Tracing && (MathF.Abs(before - offset) > 0.5f || MathF.Abs(laidMax - max) > 0.5f))
             UIWheel.Trace(FormattableString.Invariant($"virtual arrange offset {before:F1} -> {offset:F1} atEnd={atEnd} stick={StickToEnd} max {laidMax:F1} -> {max:F1} items={ItemCount} stretch={ease.Over.Stretch:F2}"));
         laidMax = max;
+
+        // The row at the top now, what the next layout keeps in place
+        anchorRow = ItemCount > 0 ? RowAt(offset) : -1;
+        anchorTopWas = anchorRow >= 0 ? tops[anchorRow] : 0.0f;
 
         // Rows in sight at their places, from the top less the offset
         foreach (var (index, component) in realized)

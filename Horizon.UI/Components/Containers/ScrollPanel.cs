@@ -27,10 +27,21 @@ public partial class ScrollPanel : Panel
             // Said by somebody, not eased to by the wheel
             ease.Stop();
             held = -1.0f;
+            offsetSaid = true;
             offset = Math.Clamp(value, 0.0f, MaxOffset);
             barState.SyncOffset(offset, ScrollBarMotionAllowed);
         }
     }
+
+    // The offset was said outright since the last layout (Offset, ScrollToEnd), a place in the rows as they are now that a
+    // list keeping the row at its top in place (VirtualStack) doesn't move with rows put in above it
+    private protected bool offsetSaid;
+
+    /// <summary>
+    /// How many times somebody has scrolled it themselves, the wheel, a finger or the middle button's autoscroll, or its
+    /// bar dragged. What was going to put it somewhere (a chat going back to where it was read to) leaves it where they took it.
+    /// </summary>
+    public int Scrolls { get; private set; }
 
     /// <summary>How far one notch of the wheel moves the content.</summary>
     public float WheelStep { get; set; } = 48.0f;
@@ -56,6 +67,7 @@ public partial class ScrollPanel : Panel
         // Said by somebody as well, a wheel still easing to a place in what was shown before would pull it back up
         ease.Stop();
         held = -1.0f;
+        offsetSaid = true;
         offset = float.MaxValue;
     }
 
@@ -264,12 +276,14 @@ public partial class ScrollPanel : Panel
         {
             if (!ease.Precise(ref offset, -delta * UIWheel.NotchUnits, MaxOffset, Bounds.Height, MotionSpeed)) // and gives at the ends the way a Mac's own views do
                 return false;
+            Scrolls++;
             barState.NoteScroll(offset, ScrollBarMotionAllowed);
             return true;
         }
 
         BeginScrollMotion(ease.Goal is not null || ease.Over.Active);
         ease.Wheel(offset, -delta * WheelStep, MaxOffset);
+        Scrolls++;
         barState.NoteScroll(offset, ScrollBarMotionAllowed);
         return true;
     }
@@ -296,6 +310,7 @@ public partial class ScrollPanel : Panel
 
         ease.Stop();
         offset = Math.Clamp(wanted, 0.0f, max);
+        Scrolls++;
         barState.NoteScroll(offset, ScrollBarMotionAllowed);
         return true;
     }

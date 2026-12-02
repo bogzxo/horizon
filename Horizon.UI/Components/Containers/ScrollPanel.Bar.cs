@@ -164,7 +164,10 @@ public partial class ScrollPanel
         float travel = content.Height - length;
 
         if (travel > 0.0f)
+        {
             Offset = (content.Max.Y - (point.Y + barGrab)) / travel * MaxOffset;
+            Scrolls++;
+        }
     }
 
     protected internal override void OnPointerUp(Vector2 point) => draggingBar = false;
