@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -176,7 +177,7 @@ public sealed partial class DesktopWindow
                         bool canApply = TryComputeDpiSuggestedRect(
                             suggested->Left, suggested->Top, suggested->Right, suggested->Bottom,
                             minW, minH,
-                            IsZoomed(window), IsIconic(window), _window.WindowState == WindowState.Fullscreen,
+                            IsZoomed(window), IsIconic(window), IsFullscreen(),
                             handlingDpiChange,
                             out int x, out int y, out int width, out int height);
 
@@ -231,6 +232,8 @@ public sealed partial class DesktopWindow
 
             case WM_MOVE:
             case WM_WINDOWPOSCHANGED:
+                if (message == WM_WINDOWPOSCHANGED)
+                    ClipMaximised(window);
                 CheckWindowsMonitorColorChange(window);
                 break;
 
@@ -333,6 +336,73 @@ public sealed partial class DesktopWindow
         return monitor != 0 && GetMonitorInfo(monitor, ref info) ? info.Work : null;
     }
 
+    // A fallback region in window coordinates, empty when the real bounds already fit.
+    private Rectangle maximisedRegion;
+    private bool fittingMaximised;
+
+    /// <summary>Fit the maximised HWND itself. Clipping its pixels alone leaves DWM's shadow on the next monitor.</summary>
+    private void ClipMaximised(nint window)
+    {
+        if (fittingMaximised)
+            return;
+
+        Rectangle wanted = Rectangle.Empty;
+        if (IsZoomed(window) && !IsFullscreen() && GetWindowRect(window, out NativeRect rect) && WorkAreaOf(rect) is { } work)
+        {
+            if (ToRectangle(rect) != ToRectangle(work))
+            {
+                FitMaximised(window, work);
+                if (GetWindowRect(window, out NativeRect fitted))
+                    rect = fitted;
+            }
+            wanted = MaximisedRegion(ToRectangle(rect), ToRectangle(work));
+        }
+
+        if (wanted == maximisedRegion)
+            return;
+
+        maximisedRegion = wanted;
+        nint region = wanted.IsEmpty ? 0 : CreateRectRgn(wanted.Left, wanted.Top, wanted.Right, wanted.Bottom);
+        // The system owns the region once it's set, and lets go of the one before
+        SetWindowRgn(window, region, true);
+    }
+
+    private void FitMaximised(nint window, NativeRect work)
+    {
+        // Windows expands a maximised captioned HWND by its sizing frame. Position it with the caption bits cleared,
+        // then put the original style back without sizing the window again. The native maximised state stays set.
+        const uint position = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+        nint style = GetWindowLongPtr(window, GWL_STYLE);
+        fittingMaximised = true;
+        try
+        {
+            SetWindowLongPtr(window, GWL_STYLE, style & ~(nint)WS_CAPTION);
+            SetWindowPos(window, 0, work.Left, work.Top, work.Right - work.Left, work.Bottom - work.Top, position);
+        }
+        finally
+        {
+            SetWindowLongPtr(window, GWL_STYLE, style);
+            SetWindowPos(window, 0, 0, 0, 0, 0, position | SWP_NOMOVE | SWP_NOSIZE);
+            fittingMaximised = false;
+        }
+    }
+
+    /// <summary>
+    /// The region a maximised window is clipped to, in its own coordinates: the part of it on its screen's work area,
+    /// empty for none (the window wholly on the work area already, or not overlapping it).
+    /// </summary>
+    internal static Rectangle MaximisedRegion(Rectangle window, Rectangle work)
+    {
+        Rectangle on = Rectangle.Intersect(window, work);
+        if (on.IsEmpty || on == window)
+            return Rectangle.Empty;
+        on.Offset(-window.Left, -window.Top);
+        return on;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowRgn(nint window, nint region, bool redraw);
+
     private static nint PackPoint(int x, int y) => ((y & 0xFFFF) << 16) | (x & 0xFFFF);
 
     // Signed, a screen left of or above the main one has its pointer at less than nothing
@@ -350,6 +420,33 @@ public sealed partial class DesktopWindow
     private const int MK_LBUTTON = 0x1, MK_RBUTTON = 0x2, HTMAXBUTTON = 9, HTCAPTION = 2,HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
     private const int VK_LBUTTON = 0x01, VK_RBUTTON = 0x02, SM_SWAPBUTTON = 23;
     private const uint MONITOR_DEFAULTTONEAREST = 2;
+
+    /// <summary>
+    /// The work area of the screen a rectangle is on the most of, the way Windows picks the screen a window maximises on
+    /// (MonitorFromRect, nearest when on none), for the tests of the arithmetic with screens of their own.
+    /// </summary>
+    internal static Rectangle WorkAreaFor(Rectangle rect, ReadOnlySpan<(Rectangle Monitor, Rectangle Work)> screens)
+    {
+        int best = -1;
+        long most = -1;
+        double nearest = double.MaxValue;
+        for (int i = 0; i < screens.Length; i++)
+        {
+            Rectangle overlap = Rectangle.Intersect(rect, screens[i].Monitor);
+            long area = overlap.IsEmpty ? 0 : (long)overlap.Width * overlap.Height;
+            double dx = Math.Max(0, Math.Max(screens[i].Monitor.Left - rect.Right, rect.Left - screens[i].Monitor.Right));
+            double dy = Math.Max(0, Math.Max(screens[i].Monitor.Top - rect.Bottom, rect.Top - screens[i].Monitor.Bottom));
+            double distance = dx * dx + dy * dy;
+            if (area > most || (area == 0 && most == 0 && distance < nearest))
+            {
+                best = i;
+                most = area;
+                nearest = distance;
+            }
+        }
+
+        return best < 0 ? Rectangle.Empty : screens[best].Work;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativePoint

@@ -66,7 +66,7 @@ public sealed partial class DesktopWindow
         if (OperatingSystem.IsMacOS() && chrome is { IsInFullscreen: true })
             return;
 
-        if (_window.WindowState == WindowState.Fullscreen)
+        if (IsFullscreen())
             return;
 
         if (IsWindowMaximized() || _window.WindowState == WindowState.Minimized)

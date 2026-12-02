@@ -48,6 +48,9 @@ internal sealed unsafe class Win32Subclass : IDisposable
 
         /// <summary>Package W6's.</summary>
         public const nuint System = 0x48_5A_53_59; // "HZSY"
+
+        /// <summary>The borderless fullscreen window's display-change observer.</summary>
+        public const nuint Fullscreen = 0x48_5A_46_53; // "HZFS"
     }
 
     /// <summary>

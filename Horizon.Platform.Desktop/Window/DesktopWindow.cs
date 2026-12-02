@@ -85,8 +85,8 @@ public sealed partial class DesktopWindow : IPlatformWindow
             API = GraphicsAPI.DefaultVulkan,
             Title = config.WindowTitle ?? string.Empty,
             // A frameless window on Windows is maximised once Windows has its frame, see SetUpFrame
-            WindowState = config.Fullscreen ? WindowState.Fullscreen
-                : config.Maximized && !(config.CustomFrame && OperatingSystem.IsWindows()) ? WindowState.Maximized
+            WindowState = config.Fullscreen && !UsesWindowsFullscreen ? WindowState.Fullscreen
+                : !config.Fullscreen && config.Maximized && !(config.CustomFrame && OperatingSystem.IsWindows()) ? WindowState.Maximized
                 : WindowState.Normal,
             Size = new Silk.NET.Maths.Vector2D<int>(
                 (int)config.WindowSize.X,
@@ -189,6 +189,12 @@ public sealed partial class DesktopWindow : IPlatformWindow
     {
         _window.Initialize();
         SetUpFrame();
+        if (settings.Fullscreen && UsesWindowsFullscreen)
+        {
+            SetWindowsFullscreen(true);
+            UpdateViewport();
+            UpdateScreenSize();
+        }
 
         // After SetUpFrame, which has SDL set the style of the window again
         if (OperatingSystem.IsMacOS())
@@ -322,6 +328,7 @@ public sealed partial class DesktopWindow : IPlatformWindow
     /// </summary>
     public void ApplyDisplay(DisplaySettings settings)
     {
+        bool restorePlacement = WindowsFullscreen && this.settings.WindowSize == settings.WindowSize;
         this.settings = settings;
 
         bool wasFullscreen = IsFullscreen();
@@ -336,7 +343,7 @@ public sealed partial class DesktopWindow : IPlatformWindow
                 SetFullscreen(false);
 
             var size = InPoints(settings.WindowSize);
-            if (_window.Size != size)
+            if (!restorePlacement && _window.Size != size)
             {
                 _window.Size = size;
                 _window.Center();
@@ -367,6 +374,9 @@ public sealed partial class DesktopWindow : IPlatformWindow
     /// </summary>
     private unsafe bool IsFullscreen()
     {
+        if (WindowsFullscreen)
+            return true;
+
         if (SdlWindow is var handle && handle != null)
         {
             if ((Silk.NET.SDL.SdlProvider.SDL.Value.GetWindowFlags(handle) & SDL_FULLSCREEN) != 0)
@@ -398,6 +408,12 @@ public sealed partial class DesktopWindow : IPlatformWindow
     /// </summary>
     private unsafe void SetFullscreen(bool fullscreen)
     {
+        if (UsesWindowsFullscreen)
+        {
+            SetWindowsFullscreen(fullscreen);
+            return;
+        }
+
         if (SdlWindow is var handle && handle != null)
         {
             Silk.NET.SDL.SdlProvider.SDL.Value.SetWindowFullscreen(handle, fullscreen ? SDL_FULLSCREEN_DESKTOP : 0);
