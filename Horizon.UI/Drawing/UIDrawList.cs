@@ -373,7 +373,7 @@ public sealed partial class UIDrawList
     /// A place of the layout moved onto the nearest corner of the screen's pixels, through the animations and the module
     /// it's painted in.
     /// </summary>
-    internal Vector2 OnScreenPixel(Vector2 layout)
+    public Vector2 OnScreenPixel(Vector2 layout)
     {
         Vector2 across = visualScale * scale;
         if (across.X == 0.0f || across.Y == 0.0f)
