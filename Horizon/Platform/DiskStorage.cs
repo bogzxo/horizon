@@ -10,7 +10,7 @@ public sealed class DiskStorage : IPlatformStorage
     public string State(string name) => PlatformPaths.State(name);
     public string Cache(string name) => PlatformPaths.Cache(name);
     public bool Exists(string path) => File.Exists(path);
-    public Stream OpenRead(string path) => File.OpenRead(path);
+    public Stream OpenRead(string path) => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
     public IStorageWrite BeginWrite(string path) => new Write(path);
     public void Delete(string path) => File.Delete(path);
 

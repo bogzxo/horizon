@@ -218,12 +218,16 @@ public sealed class TerminalSettings
     /// <summary>Reads the file again, what it doesn't say left as it is. False with the reason logged when it doesn't read.</summary>
     public bool Reload()
     {
-        if (Path is null || !File.Exists(Path))
+        if (Path is null)
             return true;
 
         try
         {
-            Read(ReadObject(File.ReadAllText(Path)));
+            Read(ReadObject(SettingsSections.ReadFileText(Path)));
+            return true;
+        }
+        catch (Exception missing) when (missing is FileNotFoundException or DirectoryNotFoundException)
+        {
             return true;
         }
         catch (Exception e)
@@ -388,7 +392,7 @@ public sealed class TerminalSettings
         {
             if (System.IO.Path.GetDirectoryName(Path) is { Length: > 0 } folder)
                 Directory.CreateDirectory(folder);
-            File.WriteAllText(Path, written ?? Write());
+            SettingsSections.SaveFileText(Path, written ?? Write());
             return null;
         }
         catch (Exception e)

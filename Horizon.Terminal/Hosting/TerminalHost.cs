@@ -694,13 +694,37 @@ public sealed partial class TerminalHost : IDisposable
         options.SettingsChanged?.Invoke();
     }
 
+    private bool settingsSaveWarned;
+
     public void SaveSettings()
     {
         saveSettingsPending = false;
-        // What was written is kept, so the watcher seeing the file change doesn't take the program's own save back in
-        writtenSettings = Settings.Write();
-        if (Settings.Save(writtenSettings) is { } problem)
+        string? problem;
+        try
+        {
+            string text = Settings.Write();
+            problem = Settings.Save(text);
+            if (problem is null)
+            {
+                // Remember only what reached disk, so the watcher can recognise the host's own save.
+                writtenSettings = text;
+                settingsSaveWarned = false;
+                return;
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            problem = $"couldn't keep the terminal settings: {error.Message}";
+        }
+
+        saveSettingsPending = true;
+        saveSettingsWait = 1.0f;
+        Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestTickIn(saveSettingsWait);
+        if (!settingsSaveWarned)
+        {
+            settingsSaveWarned = true;
             Say(problem, true);
+        }
     }
 
     /// <summary>Defers writing settings to disk until the pointer is released or a brief pause elapses, so dragging a slider does not parse and flush the file on every pixel.</summary>

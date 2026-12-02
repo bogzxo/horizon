@@ -17,6 +17,17 @@ public static class SettingsSections
 
     private static readonly string[] Order = [TERMINAL, EDITOR, EXTENSIONS];
 
+    /// <summary>Reads the complete file, allowing a concurrent save to replace it.</summary>
+    public static string ReadFileText(string path) => FileAccessRetry.Run(() => PlatformStorage.ReadAllText(path), retryMissing: true);
+
+    /// <summary>Atomically saves settings through the host's storage, retrying temporary sharing conflicts.</summary>
+    public static void SaveFileText(string path, string text)
+    {
+        if (File.Exists(path) && new FileInfo(path).ResolveLinkTarget(true) is { } linked)
+            path = linked.FullName;
+        FileAccessRetry.Run(() => PlatformStorage.WriteAllText(path, text));
+    }
+
     /// <summary>The settings object a file declares, null for a file that isn't there or doesn't read.</summary>
     public static Dictionary<string, IRuntimeValue>? Read(string? path) => TryRead(path, out _);
 
@@ -27,11 +38,15 @@ public static class SettingsSections
     public static Dictionary<string, IRuntimeValue>? TryRead(string? path, out string? error)
     {
         error = null;
-        if (path is null || !PlatformStorage.Exists(path))
+        if (path is null)
             return null;
         try
         {
-            return ReadText(PlatformStorage.ReadAllText(path));
+            return ReadText(ReadFileText(path));
+        }
+        catch (Exception missing) when (missing is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
         }
         catch (Exception e)
         {
@@ -126,7 +141,7 @@ public static class SettingsSections
     /// </summary>
     public static string Write(string? path, params (string Name, HIDLObject Section)[] sections)
     {
-        var kept = Read(path) ?? [];
+        var kept = ReadKeptSections(path);
         var settings = new HIDLObject();
         var written = new HashSet<string>(StringComparer.Ordinal);
 
@@ -156,6 +171,21 @@ public static class SettingsSections
             .Define("hex_settings")
             .Let("settings", settings)
             .Write();
+    }
+
+    private static Dictionary<string, IRuntimeValue> ReadKeptSections(string? path)
+    {
+        if (path is null)
+            return [];
+        try
+        {
+            return ReadText(ReadFileText(path));
+        }
+        catch (Exception error) when (error is SettingsReadException or FileNotFoundException or DirectoryNotFoundException)
+        {
+            // A missing or malformed file can be recreated. An unreadable file may still contain sections to keep.
+            return [];
+        }
     }
 
     // the sections an old or a sectioned file has, an old one's being the terminal's

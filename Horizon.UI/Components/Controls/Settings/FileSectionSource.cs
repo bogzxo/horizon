@@ -1,6 +1,5 @@
 using Horizon.HIDL;
 using Horizon.HIDL.Runtime;
-using Horizon.Platform;
 
 namespace Horizon.UI.Components;
 
@@ -19,30 +18,38 @@ public sealed class FileSectionSource(string? path, string section, IReadOnlyLis
     /// <summary>Called after a change was written, for the mode showing it to put what's its own in force (Dusk's effects and picture).</summary>
     public Action? Changed { get; set; }
 
+    /// <summary>Reports the first failed save while values are waiting to be kept.</summary>
+    public Action<string>? SaveFailed { get; set; }
+
     public string Section => section;
 
     public IReadOnlyList<UISetting> Settings => settings;
 
     private Dictionary<string, IRuntimeValue>? cachedValues;
+    private Dictionary<string, IRuntimeValue>? pendingValues;
     private string? cachedText;
 
     private Dictionary<string, IRuntimeValue> Values()
     {
-        if (path is null || !PlatformStorage.Exists(path))
-        {
-            cachedText = null;
-            cachedValues = [];
-            return cachedValues;
-        }
+        if (pendingValues is not null)
+            return pendingValues;
+        if (path is null)
+            return [];
 
         try
         {
-            string text = PlatformStorage.ReadAllText(path);
+            string text = SettingsSections.ReadFileText(path);
             if (cachedValues is not null && string.Equals(text, cachedText, StringComparison.Ordinal))
                 return cachedValues;
 
             cachedValues = SettingsSections.Section(SettingsSections.ReadText(text), section);
             cachedText = text;
+            return cachedValues;
+        }
+        catch (Exception missing) when (missing is FileNotFoundException or DirectoryNotFoundException)
+        {
+            cachedText = null;
+            cachedValues = [];
             return cachedValues;
         }
         catch (Exception)
@@ -74,12 +81,24 @@ public sealed class FileSectionSource(string? path, string section, IReadOnlyLis
         try
         {
             string composed = SettingsSections.Write(path, (section, written));
-            PlatformStorage.WriteAllText(path, composed);
+            SettingsSections.SaveFileText(path, composed);
             cachedText = composed;
             cachedValues = values;
+            pendingValues = null;
         }
-        catch (IOException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
+            bool first = pendingValues is null;
+            pendingValues = values;
+            if (first)
+            {
+                string notice = $"couldn't keep the settings for next time: {error.Message}";
+                if (SaveFailed is { } report)
+                    report(notice);
+                else
+                    Horizon.Logging.Log.Warning(notice);
+            }
+            return;
         }
 
         Changed?.Invoke();
