@@ -62,9 +62,9 @@ public partial class TreeView
     {
         float scale = ScaleOf(skin), icon = MathF.Round(LineHeight(skin) * 0.62f);
 
-        // From the row's left to the end of its text, the chevron's room, the icon's if it has one and the scroll bar's
+        // From the row's left to the symmetric right padding (the scrollbar overlays without reserving width)
         float left = LEFT_PAD + depth * Indent + icon + ICON_GAP + (item.Icon.Length > 0 ? icon + ICON_GAP : 0.0f);
-        float room = MathF.Max(icon * 4.0f, wrapWidth - left - LEFT_PAD - BAR_WIDTH * 2.0f);
+        float room = MathF.Max(icon * 4.0f, wrapWidth - left - LEFT_PAD);
 
         skin.Font.Wrap(item.Text, scale, room, wrapLines, markup: false);
         item.wrapped = [];
@@ -103,6 +103,60 @@ public partial class TreeView
 
     // An icon nobody has, so the rows after a note's first leave the room its icon took and line up with its text
     private const string WRAP_ICON = " ";
+
+    // Whether a row is part of a wrapped prose note (the note itself or one of its continuation lines)
+    private static bool IsWrapLine(UITreeItem item) => item.Wraps || item.wrapOwner is not null;
+
+    // A wrapped note with no interactive tag or children reads as prose rather than a clickable tree item
+    private static bool IsPassiveNote(UITreeItem item) => IsWrapLine(item) && item.Tag is null && !item.HasChildren;
+
+    // Wrapped note lines use compact paragraph line spacing instead of full 28pt clickable row height
+    private float WrapLineHeight(UISkin skin) => MathF.Min(LineHeight(skin), MathF.Round(skin.Font.LineHeight * ScaleOf(skin) + 4.0f));
+
+    private float RowHeightAt(int index, float line, float wrapLine) => IsWrapLine(rows[index].Item) ? wrapLine : line;
+
+    private float RowOffsetAt(int index, float line, float wrapLine)
+    {
+        if (!hasWraps)
+            return index * line;
+
+        float y = 0.0f;
+        for (int i = 0; i < index && i < rows.Count; i++)
+            y += RowHeightAt(i, line, wrapLine);
+        return y;
+    }
+
+    private float TotalRowsHeight(float line, float wrapLine)
+    {
+        if (!hasWraps)
+            return rows.Count * line;
+
+        float total = 0.0f;
+        for (int i = 0; i < rows.Count; i++)
+            total += RowHeightAt(i, line, wrapLine);
+        return total;
+    }
+
+    private int RowIndexAtOffset(float offset, float line, float wrapLine)
+    {
+        if (offset < 0.0f || rows.Count == 0)
+            return -1;
+        if (!hasWraps)
+        {
+            int row = (int)(offset / line);
+            return row >= 0 && row < rows.Count ? row : -1;
+        }
+
+        float y = 0.0f;
+        for (int i = 0; i < rows.Count; i++)
+        {
+            float height = RowHeightAt(i, line, wrapLine);
+            if (offset < y + height)
+                return i;
+            y += height;
+        }
+        return -1;
+    }
 
     /// <summary>Helper method to break the notes again when the tree's width changed since they were.</summary>
     private void RewrapNotes()

@@ -136,7 +136,6 @@ public partial class CodeEditor
         float digit = scale == codeScale ? codeDigit : FontOf(skin).Measure("0", scale, markup: false).X;
         float lineHeight = scale == codeScale ? codeLineHeight : FontOf(skin).LineHeight * scale;
         float below = (codeLineHeight - lineHeight) * 0.5f;
-        list.PushClip(new UIRect(content.Min, new Vector2(area.Min.X, content.Max.Y)));
         Vector2 pointerAt = Module is { } module ? module.ToLocal(module.Compositor.Pointer.Position) : Vector2.Zero;
         bool overGutter = IsHovered && pointerAt.X < area.Min.X;
         float pointerY = pointerAt.Y;
@@ -230,6 +229,5 @@ public partial class CodeEditor
         }
 
         PaintRemoteGutter(list, content, codeLineHeight, first, last, area);
-        list.PopClip();
     }
 }

@@ -20,11 +20,13 @@ public partial class CodeEditor
         get
         {
             // A long line read a paint at a time is still short of what of it is in sight too (see LongColours)
-            if (scrollGoal is not null || over.Active || flowMoving || completions.Count > 0 || WaitingShown || draggingMinimap || draggingBar || longReading || middleScroll.Active || scaleSetAt != 0)
+            if (scrollGoal is not null || over.Active || flowMoving || completions.Count > 0 || WaitingShown || draggingMinimap || draggingBar || barState.IsFading || longReading || middleScroll.Active || scaleSetAt != 0)
                 return -1;
             if (caretSeen && CaretGlide > 0.0f && glideTime < CaretGlide)
                 return -1;
             if (LineNote is { } activeNote && activeNote.Line == document.Caret.Line && lineNoteAge < LineNoteDelay + LINE_NOTE_FADE)
+                return -1;
+            if (pulseLine >= 0 && (!pulseScaleSpring.IsSettled || !pulseAlphaSpring.IsSettled))
                 return -1;
 
             var hash = new HashCode();
@@ -32,8 +34,10 @@ public partial class CodeEditor
             // The code and how it looks
             hash.Add(document.Version);
             hash.Add(coloured);
+            hash.Add(colouringVersion);
             hash.Add(spans);
             hash.Add(semanticList);
+            hash.Add(semanticVersion);
             hash.Add(Highlight);
             hash.Add(highlighter);
             hash.Add(Font);
@@ -76,6 +80,8 @@ public partial class CodeEditor
             hash.Add(columnFrom);
             hash.Add(caretDrawn);
             hash.Add(IsFocused && blink < BLINK);
+            if (IsFocused || swatches.Count > 0)
+                hash.Add(Drawing.UIHdr.EffectiveHeadroom);
             hash.Add(CaretStyle);
             hash.Add(CaretBand);
 
@@ -161,6 +167,7 @@ public partial class CodeEditor
             // Only the pointer regions that actually change painted quads invalidate reuse:
             // gutter fold chevrons / breakpoint hover dot, minimap slider highlight, scrollbar hover,
             // interactive code lenses, and remote caret labels. Moving the pointer over plain code reuses.
+            bool overBar = false;
             if (IsHovered && Module is { } module)
             {
                 Vector2 pointer = module.ToLocal(module.Compositor.Pointer.Position);
@@ -186,10 +193,7 @@ public partial class CodeEditor
                     }
                     hash.Add(overMinimap);
 
-                    float trackMinX = area.Max.X + MinimapWidth;
-                    bool overBar = rows.Count * lineHeight > area.Height
-                        && pointer.X >= trackMinX && pointer.X <= Bounds.Max.X
-                        && pointer.Y >= area.Min.Y && pointer.Y <= area.Max.Y;
+                    overBar = IsPointerOverBar(hoveredSkin, paintedScale, area);
                     hash.Add(overBar);
 
                     if (OnLensPressed is not null && lenses.Count > 0)
@@ -224,6 +228,7 @@ public partial class CodeEditor
                         hash.Add(Vector2.Round(pointer));
                 }
             }
+            hash.Add(barState.PaintVersionBits(overBar));
 
             return hash.ToHashCode() & 0x7FFFFFFF;
         }

@@ -9,89 +9,70 @@ namespace ThreeBody.Rendering;
 /// <summary>Short flashes and expanding rings where bodies collide.</summary>
 public sealed class Effects
 {
-    private const float Lifetime = 0.9f;        // seconds an effect lives
-    private const float FlashPart = 0.25f;      // share of the lifetime the flash is visible
+    private const float Lifetime = 1.1f;        // seconds an effect lives
+    private const float FlashPart = 0.3f;       // share of the lifetime the flash is visible
     private const float RepeatWindow = 0.15f;   // seconds in which a nearby repeat contact is ignored
-    private const float RepeatReach = 3.0f;     // in sizes of the new contact
     private const int MaxActive = 64;
-    private const int RingSegments = 48;
 
     private struct Effect
     {
         public float Age;
-        public Vector2 Pos;
+        public double X, Y;
         public float Size;
         public bool Merged;
     }
 
-    private readonly List<Effect> _active = new();
+    private readonly List<Effect> active = new();
 
-    /// <summary>Takes new collisions from the simulation, ages the active effects by dt (real seconds) and drops the finished ones.</summary>
-    public void Drain(NBodySystem sim, float dt)
+    public void Clear() => active.Clear();
+
+    /// <summary>Ages the active effects by dt (real seconds) and drops the finished ones.</summary>
+    public void Update(float dt)
     {
-        // Age first, so an effect added below starts at age zero
-        for (int i = _active.Count - 1; i >= 0; i--)
+        for (int i = active.Count - 1; i >= 0; i--)
         {
-            var e = _active[i];
+            var e = active[i];
             e.Age += dt;
-            if (e.Age >= Lifetime) _active.RemoveAt(i);
-            else _active[i] = e;
-        }
-
-        // The queue is always emptied, even when the list is full
-        while (sim.CollisionEvents.TryDequeue(out var ev))
-        {
-            if (_active.Count >= MaxActive) continue;
-
-            var pos = new Vector2((float)ev.X, (float)ev.Y);
-            float size = (float)ev.Size;
-            if (IsRepeat(pos, size)) continue;
-
-            _active.Add(new Effect { Age = 0.0f, Pos = pos, Size = size, Merged = ev.Merged });
+            if (e.Age >= Lifetime) active.RemoveAt(i);
+            else active[i] = e;
         }
     }
 
-    /// <summary>Writes the flash and ring of every active effect. upp is world units per pixel.</summary>
-    public void Describe(ShapeList shapes, float upp)
+    /// <summary>A contact to show.</summary>
+    public void Add(in SimEvent ev)
     {
-        foreach (var e in _active)
+        if (ev.Kind == SimEventKind.Escape || active.Count >= MaxActive) return;
+        foreach (var e in active)
+            if (e.Age < RepeatWindow && Math.Abs(e.X - ev.X) + Math.Abs(e.Y - ev.Y) < 3.0 * ev.Size) return;
+        active.Add(new Effect { X = ev.X, Y = ev.Y, Size = (float)ev.Size, Merged = ev.Kind == SimEventKind.Merge });
+    }
+
+    /// <summary>Writes the flash and rings of every active effect. upp is view units per pixel.</summary>
+    public void Describe(ShapeList shapes, in Frame frame, float upp)
+    {
+        foreach (var e in active)
         {
             float t = Math.Clamp(e.Age / Lifetime, 0.0f, 1.0f);
+            var p = frame.ToView(e.X, e.Y);
+            float size = MathF.Max((float)(e.Size * frame.Zoom), upp * 7.0f);
 
             // Merges are white-gold, bounces cyan
-            var rgb = e.Merged ? new Vector3(1.0f, 0.92f, 0.65f) : new Vector3(0.35f, 0.9f, 1.0f);
+            var rgb = e.Merged ? new Vector3(1.0f, 0.9f, 0.6f) : new Vector3(0.35f, 0.9f, 1.0f);
 
-            // Bright flash, gone after the first quarter
             if (t < FlashPart)
             {
                 float f = 1.0f - t / FlashPart;
-                shapes.FillCircle(e.Pos, e.Size * (1.0f + 1.5f * t / FlashPart), new Vector4(1.0f, 1.0f, 1.0f, f * f));
-                shapes.FillCircle(e.Pos, e.Size * 2.5f, new Vector4(rgb, f * 0.35f));
+                shapes.FillCircle(p, size * 4.0f, new Vector4(rgb, f * 0.25f));
+                shapes.FillCircle(p, size * (1.0f + 2.0f * t / FlashPart), new Vector4(1.0f, 1.0f, 1.0f, f * f));
             }
 
-            // Ring growing outward and fading
-            float radius = e.Size * (0.5f + 5.5f * t);
-            var colour = new Vector4(rgb, 1.0f - t);
-            float width = upp * 2.5f;
-            var prev = e.Pos + new Vector2(radius, 0.0f);
-            for (int k = 1; k <= RingSegments; k++)
+            // Two rings going out, the second behind the first
+            for (int ring = 0; ring < 2; ring++)
             {
-                float a = k * (MathF.Tau / RingSegments);
-                var next = e.Pos + new Vector2(MathF.Cos(a), MathF.Sin(a)) * radius;
-                shapes.Line(prev, next, width, colour);
-                prev = next;
+                float s = t - ring * 0.18f;
+                if (s <= 0.0f) continue;
+                shapes.Circle(p, size * (0.6f + 7.0f * s), upp * (2.5f - ring), new Vector4(rgb, (1.0f - t) * (ring == 0 ? 1.0f : 0.5f)));
             }
         }
-    }
-
-    // True when a fresh effect already sits close to this spot
-    private bool IsRepeat(Vector2 pos, float size)
-    {
-        float reach = size * RepeatReach;
-        foreach (var e in _active)
-        {
-            if (e.Age < RepeatWindow && Vector2.DistanceSquared(e.Pos, pos) < reach * reach) return true;
-        }
-        return false;
     }
 }

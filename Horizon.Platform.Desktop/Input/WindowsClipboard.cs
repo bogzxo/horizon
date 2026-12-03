@@ -1,4 +1,9 @@
+using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Text;
+
+using Horizon.Graphics;
 
 namespace Horizon.Platform.Desktop;
 
@@ -128,26 +133,207 @@ internal static partial class WindowsClipboard
     /// </summary>
     public static byte[]? Png()
     {
-        if (pngFormat == 0)
-            pngFormat = RegisterClipboardFormatW("PNG");
-        bool png = pngFormat != 0 && IsClipboardFormatAvailable(pngFormat);
-        if (!png && !IsClipboardFormatAvailable(CF_DIB))
+        uint format = PngFormat();
+        if ((format == 0 || !IsClipboardFormatAvailable(format)) &&
+            !IsClipboardFormatAvailable(CF_DIBV5) && !IsClipboardFormatAvailable(CF_DIB))
             return null;
         if (!Open())
             return null;
 
         try
         {
-            byte[]? bytes = Bytes(png ? pngFormat : CF_DIB);
-            if (bytes is null)
-                return null;
-            return png ? bytes : PngOfBitmap(bytes);
+            foreach (uint candidate in PictureFormats(format))
+            {
+                if (candidate == 0 || !IsClipboardFormatAvailable(candidate) || Bytes(candidate) is not { } bytes)
+                    continue;
+                if (candidate == format && bytes.AsSpan().StartsWith(PngSignature))
+                    return bytes;
+                if (candidate != format && PngOfBitmap(bytes) is { } png)
+                    return png;
+            }
+            return null;
         }
         finally
         {
             CloseClipboard();
         }
     }
+
+    internal static uint[] PictureFormats(uint registeredPng) => [registeredPng, CF_DIBV5, CF_DIB];
+
+    private static uint PngFormat()
+    {
+        if (pngFormat == 0)
+            pngFormat = RegisterClipboardFormatW("PNG");
+        return pngFormat;
+    }
+
+    private const uint CF_DIBV5 = 17, CF_HDROP = 15;
+    private const int BITMAPV5HEADER_SIZE = 124, DROPFILES_SIZE = 20;
+    private static ReadOnlySpan<byte> PngSignature => [137, 80, 78, 71, 13, 10, 26, 10];
+
+    /// <summary>The clipboard's CF_HDROP file list, with Windows doing the path decoding.</summary>
+    [SupportedOSPlatform("windows")]
+    internal static unsafe IReadOnlyList<string> Files()
+    {
+        if (!IsClipboardFormatAvailable(CF_HDROP) || !Open())
+            return [];
+
+        try
+        {
+            nint drop = GetClipboardData(CF_HDROP);
+            if (drop == 0)
+                return [];
+
+            List<string> paths = [];
+            uint count = DragQueryFileW(drop, uint.MaxValue, null, 0);
+            for (uint i = 0; i < count; i++)
+            {
+                uint length = DragQueryFileW(drop, i, null, 0);
+                if (length == 0 || length >= int.MaxValue)
+                    continue;
+
+                var path = new char[length + 1];
+                fixed (char* buffer = path)
+                {
+                    uint copied = DragQueryFileW(drop, i, buffer, (uint)path.Length);
+                    if (copied > 0 && copied < path.Length)
+                        paths.Add(new string(buffer, 0, (int)copied));
+                }
+            }
+            return paths;
+        }
+        finally
+        {
+            CloseClipboard();
+        }
+    }
+
+    internal static (byte[] Png, byte[] Dib) EncodePicture(ReadOnlyMemory<byte> data)
+    {
+        if (!data.Span.StartsWith(PngSignature))
+            throw new ArgumentException("A clipboard picture must be a PNG.", nameof(data));
+
+        byte[] png = data.ToArray();
+        using var stream = new MemoryStream(png, writable: false);
+        return (png, DibV5(ImageFile.Load(stream)));
+    }
+
+    // A top-down sRGB DIB with straight alpha. Windows expects the pixels' bytes in B, G, R, A order.
+    internal static byte[] DibV5(ImagePixels image)
+    {
+        byte[] result = new byte[checked(BITMAPV5HEADER_SIZE + image.Width * image.Height * 4)];
+        Span<byte> header = result.AsSpan(0, BITMAPV5HEADER_SIZE);
+        BinaryPrimitives.WriteInt32LittleEndian(header, BITMAPV5HEADER_SIZE);
+        BinaryPrimitives.WriteInt32LittleEndian(header[4..], image.Width);
+        BinaryPrimitives.WriteInt32LittleEndian(header[8..], -image.Height);
+        BinaryPrimitives.WriteUInt16LittleEndian(header[12..], 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(header[14..], 32);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[16..], 3); // BI_BITFIELDS
+        BinaryPrimitives.WriteInt32LittleEndian(header[20..], result.Length - BITMAPV5HEADER_SIZE);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[40..], 0x00FF0000);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[44..], 0x0000FF00);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[48..], 0x000000FF);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[52..], 0xFF000000);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[56..], 0x73524742); // LCS_sRGB
+        BinaryPrimitives.WriteUInt32LittleEndian(header[108..], 4); // LCS_GM_IMAGES
+
+        for (int from = 0, to = BITMAPV5HEADER_SIZE; to < result.Length; from += 4, to += 4)
+        {
+            result[to] = image.Pixels[from + 2];
+            result[to + 1] = image.Pixels[from + 1];
+            result[to + 2] = image.Pixels[from];
+            result[to + 3] = image.Pixels[from + 3];
+        }
+        return result;
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static void WritePicture(nint window, byte[] png, byte[] dib)
+    {
+        uint format = PngFormat();
+        if (format == 0)
+            throw new InvalidOperationException("Windows could not register the PNG clipboard format.");
+
+        WriteFormats(window, [(format, png), (CF_DIBV5, dib)]);
+    }
+
+    // Only the self-test publishes a file list. Production callers use the shared read delegate.
+    [SupportedOSPlatform("windows")]
+    internal static void WriteFilesForTesting(nint window, string[] paths)
+    {
+        // DROPFILES followed by a double-nul-terminated UTF-16 list.
+        byte[] names = Encoding.Unicode.GetBytes(string.Join('\0', paths) + "\0\0");
+        byte[] bytes = new byte[DROPFILES_SIZE + names.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(bytes, DROPFILES_SIZE);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(16), 1);
+        names.CopyTo(bytes, DROPFILES_SIZE);
+        WriteFormats(window, [(CF_HDROP, bytes)]);
+    }
+
+    private static unsafe void WriteFormats(nint window, (uint Format, byte[] Bytes)[] formats)
+    {
+        if (window == 0)
+            throw new InvalidOperationException("Writing the clipboard requires an owner window.");
+
+        Span<nint> handles = stackalloc nint[formats.Length];
+        handles.Clear();
+        try
+        {
+            // Prepare every format before opening or emptying the clipboard.
+            for (int i = 0; i < formats.Length; i++)
+            {
+                byte[] bytes = formats[i].Bytes;
+                handles[i] = GlobalAlloc(GMEM_MOVEABLE, (nuint)bytes.Length);
+                if (handles[i] == 0)
+                    throw new InvalidOperationException("Windows could not allocate clipboard data.");
+
+                nint address = GlobalLock(handles[i]);
+                if (address == 0)
+                    throw new InvalidOperationException("Windows could not lock clipboard data.");
+
+                try
+                {
+                    bytes.AsSpan().CopyTo(new Span<byte>((void*)address, bytes.Length));
+                }
+                finally
+                {
+                    GlobalUnlock(handles[i]);
+                }
+            }
+
+            if (!Open(window))
+                throw new InvalidOperationException("Windows could not open the clipboard for writing.");
+
+            try
+            {
+                if (!EmptyClipboard())
+                    throw new InvalidOperationException("Windows could not empty the clipboard.");
+
+                for (int i = 0; i < formats.Length; i++)
+                {
+                    if (SetClipboardData(formats[i].Format, handles[i]) == 0)
+                        throw new InvalidOperationException($"Windows could not publish clipboard format {formats[i].Format}.");
+
+                    handles[i] = 0; // Windows owns this handle now.
+                }
+            }
+            finally
+            {
+                CloseClipboard();
+            }
+        }
+        finally
+        {
+            foreach (nint handle in handles)
+                if (handle != 0)
+                    GlobalFree(handle);
+        }
+    }
+
+    [LibraryImport("shell32.dll")]
+    private static unsafe partial uint DragQueryFileW(nint drop, uint index, char* buffer, uint length);
+
 
     // What's on the clipboard in a format, as bytes. The clipboard is open
     private static byte[]? Bytes(uint format)
@@ -184,19 +370,22 @@ internal static partial class WindowsClipboard
         int header = BitConverter.ToInt32(dib, 0), width = BitConverter.ToInt32(dib, 4), height = BitConverter.ToInt32(dib, 8);
         int bits = BitConverter.ToUInt16(dib, 14), compression = BitConverter.ToInt32(dib, 16);
         const int BI_RGB = 0, BI_BITFIELDS = 3;
-        if (header < 40 || width <= 0 || height == 0 || (bits != 24 && bits != 32) || (compression != BI_RGB && compression != BI_BITFIELDS))
+        if (header < 40 || header > dib.Length || width <= 0 || height is 0 or int.MinValue || (bits != 24 && bits != 32) || (compression != BI_RGB && compression != BI_BITFIELDS))
             return null;
 
         // A plain header with masks has them after it, the bigger headers have them inside
         int pixelsAt = header + (compression == BI_BITFIELDS && header == 40 ? 12 : 0);
         bool bottomUp = height > 0;
-        int rows = Math.Abs(height), stride = (width * bits / 8 + 3) & ~3;
-        if (pixelsAt + (long)stride * rows > dib.Length)
+        int rows = Math.Abs(height);
+        long strideBytes = ((long)width * bits / 8 + 3) & ~3L;
+        if (pixelsAt < header || strideBytes > (dib.Length - pixelsAt) / rows ||
+            (long)width * rows > int.MaxValue / 4)
             return null;
+        int stride = (int)strideBytes;
 
         // A 32 bit picture whose alpha is nothing everywhere had none, and is drawn opaque rather than not at all
-        bool alpha = false;
-        if (bits == 32)
+        bool alpha = header >= BITMAPV5HEADER_SIZE && BitConverter.ToUInt32(dib, 52) == 0xFF000000;
+        if (bits == 32 && !alpha)
         {
             for (int y = 0; y < rows && !alpha; y++)
             {
@@ -243,11 +432,11 @@ internal static partial class WindowsClipboard
     }
 
     // Opened for the thread asking, tried again briefly while another program holds it
-    private static bool Open()
+    private static bool Open(nint owner = 0)
     {
         for (int i = 0; i < TRIES; i++)
         {
-            if (OpenClipboard(IntPtr.Zero))
+            if (OpenClipboard(owner))
                 return true;
 
             int delay = RetryDelayMs(i, TRIES);

@@ -20,6 +20,7 @@ namespace Horizon.Tests.UI;
 /// ASCII fast-path parity, <see cref="UITooltip"/> LRU cache, <see cref="UIInBetween"/> stationary bypass,
 /// <see cref="UISkin.TryGetRegion"/> negative caching, and IL zero-closure checks on modified hot methods.
 /// </summary>
+[Collection("UI focus restoration")]
 public class Pass3DrawingAndGlassTests
 {
     private const BindingFlags ALL_MEMBERS =
@@ -44,6 +45,28 @@ public class Pass3DrawingAndGlassTests
         protected override long PaintVersion => Version;
 
         protected override void Paint(UIDrawList list) => paint(list, Bounds);
+    }
+
+    [Theory]
+    [InlineData(0.5f, 0.0f)]
+    [InlineData(0.0f, 0.5f)]
+    [InlineData(0.5f, 0.5f)]
+    public void UIDrawList_snaps_transformed_text_to_the_framebuffer_grid(float phaseX, float phaseY)
+    {
+        var list = new UIDrawList();
+        var shift = new Vector2(2.0f, -3.0f);
+        var scale = new Vector2(1.25f);
+        var start = new Vector2(4.5f, 6.5f);
+        list.Begin(TestSkin);
+        list.SetTransform(shift, scale);
+        Vector2 even = list.OnScreenPixel(start) * scale + shift;
+        Assert.Equal(Vector2.Round(even), even);
+
+        var phase = new Vector2(phaseX, phaseY);
+        list.Begin(TestSkin, pixelGridPhase: phase);
+        list.SetTransform(shift, scale);
+        Vector2 odd = list.OnScreenPixel(start) * scale + shift - phase;
+        Assert.Equal(Vector2.Round(odd), odd);
     }
 
     [Fact]

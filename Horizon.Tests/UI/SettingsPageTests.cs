@@ -1,6 +1,7 @@
 using Horizon.HIDL.Runtime;
 using Horizon.UI;
 using Horizon.UI.Components;
+using Horizon.UI.Drawing;
 
 namespace Horizon.Tests.UI;
 
@@ -44,6 +45,137 @@ public class SettingsPageTests
     }
 
     [Fact]
+    public void Advanced_rows_are_collapsed_by_section_and_search_and_reveal_can_reach_them()
+    {
+        const string material = "Appearance · Material", display = "Appearance · Display";
+        var page = new SettingsPage
+        {
+            Settings =
+            [
+                Row("blur", material) with { Advanced = true },
+                Row("material", material),
+                Row("brightness", display) with { Advanced = true }
+            ]
+        };
+        page.UpdateTree(1.0f / 60.0f);
+
+        Assert.Equal(["material"], page.KeysShown);
+        page.ToggleAdvanced(material);
+        Assert.Equal(["material", "blur"], page.KeysShown);
+        page.Find("brightness");
+        Assert.Equal(["brightness"], page.KeysShown);
+        page.Find(string.Empty);
+        Assert.Equal(["material", "blur"], page.KeysShown);
+
+        Assert.True(page.Reveal("brightness"));
+        Assert.Equal(["material", "blur", "brightness"], page.KeysShown);
+    }
+
+    [Fact]
+    public void Card_choices_write_one_value_and_refresh_the_label_help_and_status()
+    {
+        IRuntimeValue chosen = new StringValue("solid");
+        string? status = "Glass is paused.";
+        var page = new SettingsPage
+        {
+            Settings =
+            [
+                new UISetting("material", "Material", UIFormKind.Cards, "",
+                    Choices: ["solid", "glass"], ChoiceHelp: ["Opaque panels.", "Translucent panels."])
+            ],
+            ValueOf = _ => chosen,
+            OnChanged = (_, value) => chosen = value,
+            StatusOf = _ => status,
+            ChoiceDisabledReasonOf = (_, value) => value == "glass" ? status : null
+        };
+        page.UpdateTree(1.0f / 60.0f);
+        var row = Assert.Single(page.RowItems.OfType<SettingRow>());
+        var grid = Assert.Single(row.Children.OfType<GridPanel>());
+        var glass = Assert.Single(grid.Children.OfType<Button>(), card => card.Label == "Glass");
+
+        Assert.False(glass.Enabled);
+        Assert.Equal("Glass is paused.", page.StatusShown("material"));
+        Label statusLabel = Assert.Single(row.Children.OfType<Label>(), label => label.Text.EndsWith(status, StringComparison.Ordinal));
+        UISymbols.EnsureLoaded();
+        Assert.True(UISymbols.TryGet("info", out char info));
+        Assert.True(UISymbols.TryRead(statusLabel.Text, 16, out char icon, out int consumed, out _));
+        Assert.Equal(info, icon);
+        Assert.Equal(status, statusLabel.Text[consumed..].Trim());
+        status = null;
+        page.Refresh("material");
+        Assert.Null(page.StatusShown("material"));
+        Assert.True(glass.Enabled);
+
+        glass.OnActivate();
+        Assert.Equal("glass", Assert.IsType<StringValue>(chosen).Value);
+        Assert.True(glass.Selected);
+        Assert.Equal(("Glass", "Translucent panels."), page.ChoiceShown("material"));
+    }
+
+    [Fact]
+    public void A_status_action_appears_only_with_its_message_and_follows_refreshes()
+    {
+        var page = new SettingsPage { Settings = [Row("motion", "Appearance")] };
+        string? message = "Motion is reduced.";
+        page.StatusOf = _ => message;
+        page.UpdateTree(1.0f / 60.0f);
+
+        var row = Assert.Single(page.RowItems.OfType<SettingRow>());
+        Assert.Equal(message, page.StatusShown("motion"));
+        Assert.DoesNotContain(row.Children.OfType<Button>(), button => button.Label == "Open accessibility settings");
+
+        var activations = new List<string>();
+        page.StatusActionOf = key => ("Open accessibility settings", () => activations.Add(key));
+        page.Refresh("motion");
+        var button = Assert.Single(row.Children.OfType<Button>(), button => button.Label == "Open accessibility settings");
+        Assert.True(button.Visible);
+        button.OnActivate();
+        Assert.Equal(["motion"], activations);
+
+        page.StatusActionOf = _ => ("Open display settings", () => activations.Add("display"));
+        page.Refresh("motion");
+        Assert.Equal("Open display settings", button.Label);
+        button.OnActivate();
+        Assert.Equal(["motion", "display"], activations);
+
+        message = null;
+        page.Refresh("motion");
+        Assert.False(button.Visible);
+        Assert.Null(button.OnPressed);
+
+        message = "Motion is reduced.";
+        page.StatusActionOf = null;
+        page.Refresh("motion");
+        Assert.Equal(message, page.StatusShown("motion"));
+        Assert.False(button.Visible);
+    }
+
+    [Fact]
+    public void A_search_can_prefer_a_different_part_without_changing_the_page_home()
+    {
+        var page = new SettingsPage
+        {
+            HomePart = "Editor",
+            Settings =
+            [
+                Row("layout_skin", "Editor · Designer", "Sets the acrylic colour."),
+                Row("material", "Appearance · Material") with { Keywords = "acrylic" }
+            ]
+        };
+        page.UpdateTree(1.0f / 60.0f);
+        page.Find("acrylic");
+        Assert.Equal(["layout_skin", "material"], page.KeysShown);
+
+        page.SearchHomePartOf = words => words.SequenceEqual(["acrylic"]) ? "Appearance" : null;
+        page.Find("acrylic");
+        Assert.Equal(["material", "layout_skin"], page.KeysShown);
+        Assert.Equal("Editor", page.HomePart);
+
+        page.Find("colour");
+        Assert.Equal(["layout_skin"], page.KeysShown);
+    }
+
+    [Fact]
     public void Modified_leaves_only_the_changed_rows_and_words_narrow_it_further()
     {
         var (page, _, _) = Made("wrap_code", "scrollback");
@@ -75,6 +207,19 @@ public class SettingsPageTests
 
         Assert.True(page.Escape());
         Assert.Single(closed);
+    }
+
+    [Fact]
+    public void Escape_closes_the_settings_window_with_a_search_active()
+    {
+        int closed = 0;
+        var settings = new SettingsWindow([], () => closed++);
+        settings.Page.Find("size");
+
+        Assert.True(settings.Page.Escape());
+        Assert.False(settings.Window.Visible);
+        Assert.Equal(1, closed);
+        Assert.Equal("size", settings.Page.Search.Text);
     }
 
     [Fact]
@@ -458,7 +603,7 @@ public class SettingsPageTests
         // Past the usual most a big screen gets most of it, up to a most of its own
         Assert.Equal(new System.Numerics.Vector2(3072.0f, 1728.0f), SettingsWindow.SizeFor(new(3840.0f, 2160.0f), least));
         Assert.Equal(new System.Numerics.Vector2(1152.0f, 702.0f), SettingsWindow.SizeFor(new(1600.0f, 900.0f), least));
-        Assert.Equal(least, SettingsWindow.SizeFor(new(700.0f, 400.0f), least));
+        Assert.Equal(new System.Numerics.Vector2(640.0f, 400.0f), SettingsWindow.SizeFor(new(700.0f, 400.0f), least));
     }
 
     [Fact]

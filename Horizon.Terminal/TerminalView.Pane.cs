@@ -174,7 +174,7 @@ public partial class TerminalView
     private bool badgeLit;
 
     // How tall the header is, a line of the UI's caption it's written in and a little round it
-    private static float HeaderHeight(UISkin skin) => MathF.Round(skin.Font.LineHeight * skin.TextSize(UITextRole.Caption) + 10.0f);
+    internal static float HeaderHeight(UISkin skin) => MathF.Round(skin.Font.LineHeight * skin.TextSize(UITextRole.Caption) + 10.0f);
 
     // the pointer coming onto the pane or going off it lights the header's title, in a window that only draws on change
     private void UpdateBadge()
@@ -192,7 +192,9 @@ public partial class TerminalView
         UIFont font = skin.Font;
         string title = PaneTitle;
         float small = skin.TextSize(UITextRole.Caption), height = HeaderHeight(skin), line = font.LineHeight * small;
-        float pad = MathF.Max(PADDING, Radius * 0.6f);
+        float pad = MathF.Max(PADDING, Radius * 0.85f);
+        float titleLeft = screen.MarksSeen ? pad + GUTTER : pad;
+        float ruleInset = Radius > 0.0f ? pad : 0.0f;
         badge = ShowPaneTitle ? new UIRect(new Vector2(Bounds.Min.X, Bounds.Max.Y - height), Bounds.Max) : default;
         badgeLit = IsHovered || draggingPane;
         if (!ShowPaneTitle)
@@ -200,9 +202,9 @@ public partial class TerminalView
 
         list.PushFont(font);
         list.BeginPart(-4);
-        list.Rect(new UIRect(new Vector2(badge.Min.X + pad, badge.Min.Y), new Vector2(badge.Max.X - pad, badge.Min.Y + 1.0f)), palette.Foreground with { W = 0.08f });
+        list.Rect(new UIRect(new Vector2(badge.Min.X + ruleInset, badge.Min.Y), new Vector2(badge.Max.X - ruleInset, badge.Min.Y + 1.0f)), palette.Foreground with { W = 0.08f });
         Vector4 ink = Vector4.Lerp(palette.Foreground, palette.Background, badgeLit ? 0.1f : 0.3f);
-        list.Text(title.AsSpan(), new Vector2(badge.Min.X + pad, MathF.Round(badge.Center.Y + line * 0.5f)), small, ink, false, default, default);
+        list.Text(title.AsSpan(), new Vector2(badge.Min.X + titleLeft, MathF.Round(badge.Center.Y + line * 0.5f)), small, ink, false, default, default);
 
         // dragged, the title goes along under the pointer in a pill
         if (draggingPane)

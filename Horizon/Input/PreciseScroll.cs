@@ -17,6 +17,8 @@ public enum ScrollPhase : byte
 
     /// <summary>The glide is over.</summary>
     MomentumEnded,
+    /// <summary>Fingers touched down and may start scrolling, interrupting the previous glide.</summary>
+    MayBegin,
 }
 
 /// <summary>
@@ -41,12 +43,19 @@ public static class PreciseScroll
     /// </summary>
     public static ScrollPhase PhaseOf(long phase, long momentum)
     {
+        if ((phase & 1) != 0) return ScrollPhase.Touching;
+        if ((phase & 32) != 0) return ScrollPhase.MayBegin;
         if ((momentum & (1 | 4 | 2)) != 0) return ScrollPhase.Momentum;
         if ((momentum & (8 | 16)) != 0) return ScrollPhase.MomentumEnded;
-        if ((phase & (1 | 2 | 4 | 32)) != 0) return ScrollPhase.Touching;
         if ((phase & (8 | 16)) != 0) return ScrollPhase.Released;
+        if ((phase & (2 | 4)) != 0) return ScrollPhase.Touching;
         return ScrollPhase.None;
     }
+
+    /// <summary>The earliest time fallback momentum may start after the UI observes a release, in Stopwatch ticks.</summary>
+    public static long FallbackGlideAt(long uiLiftedAt, bool waitForNative) => waitForNative
+        ? uiLiftedAt + (System.Diagnostics.Stopwatch.Frequency * 30 + 999) / 1000
+        : uiLiftedAt;
 
     /// <summary>Layout units one notch of a wheel scrolls, the same as the finger distance for a notch of a pan.</summary>
     public const float NotchPoints = 48.0f;

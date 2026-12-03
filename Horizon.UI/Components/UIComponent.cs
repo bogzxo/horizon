@@ -1,5 +1,7 @@
 ﻿using Horizon.Rendering;
 using System.Numerics;
+using Horizon.Core.Threading;
+using Horizon.Platform;
 using System.Runtime.CompilerServices;
 
 using Horizon.Logging;
@@ -268,6 +270,14 @@ public abstract partial class UIComponent
         }
     }
 
+    private IRuntimeValue? scriptValue;
+
+    /// <summary>Cached boxed <see cref="IRuntimeValue"/> wrapper for <see cref="Object"/>.</summary>
+    [Horizon.Core.HideInInspector]
+    public IRuntimeValue ScriptValue => scriptValue ??= Object;
+
+    internal bool HasScriptDictionary => script is not null;
+
     /// <summary>The component a script object belongs to, null if it isn't one of ours.</summary>
     public static UIComponent? FromScript(IRuntimeValue? value) =>
         value is ObjectValue { Properties: not null } obj && scripted.TryGetValue(obj.Properties, out var component)
@@ -465,12 +475,18 @@ public abstract partial class UIComponent
         if (Diagnostics.UIPaintProfile.On)
         {
             for (int i = 0; i < snapshot.Length; i++)
-                snapshot[i].MeasureTree(skin);
+            {
+                if (MeasuresChild(snapshot[i]))
+                    snapshot[i].MeasureTree(skin);
+            }
         }
         else
         {
             for (int i = 0; i < snapshot.Length; i++)
-                snapshot[i].MeasureTreeUntimed(skin);
+            {
+                if (MeasuresChild(snapshot[i]))
+                    snapshot[i].MeasureTreeUntimed(skin);
+            }
         }
 
         Vector2 automatic = Measure(skin) * Scale;
@@ -488,6 +504,9 @@ public abstract partial class UIComponent
         DesiredSize = desired;
         return desired;
     }
+
+    /// <summary>Whether <see cref="MeasureTree"/> recurses into <paramref name="child"/>.</summary>
+    protected internal virtual bool MeasuresChild(UIComponent child) => true;
 
     /// <summary>The component and everything in it put in a place, the second half of a layout pass after measuring.</summary>
     public void ArrangeTree(UIRect bounds)
@@ -573,8 +592,11 @@ public abstract partial class UIComponent
     /// <summary>How round the corners of the glass under the component are, as round as the box it paints over it.</summary>
     protected virtual float GlassRadius(UISkin skin) => skin.CornerRadius;
 
-    /// <summary>Where its shadow, its glass and the lining of the glass go, its bounds unless it draws itself further in (a Panel's Inset).</summary>
-    protected virtual UIRect SurfaceBounds => Bounds;
+    /// <summary>
+    /// Where its shadow, glass and lining go. A drawer with <see cref="SlideAsUnit"/> uses its full moving bounds.
+    /// A component can draw further in, as a panel does with <see cref="Panel.Inset"/>.
+    /// </summary>
+    protected virtual UIRect SurfaceBounds => SlideAsUnit && Sliding ? SlidContent(Bounds) : Bounds;
 
     // The ring round a control the keyboard is on, its part (out of the way of any a component numbers its own) and how
     // far out of it it is
@@ -638,9 +660,9 @@ public abstract partial class UIComponent
                 HashCode.Combine(version, isFocused, IsHovered, EnabledInHierarchy, focusVisible, ResizePaintStamp, Lift, CompositionPaintStamp),
                 Glass);
             context = list.PaintContext(Bounds);
-            if (list.TryReuse(PaintId, version, context))
+            if (list.TryReuse(PaintId, version, context, Bounds))
                 return;
-            list.BeginRecord();
+            list.BeginRecord(Bounds);
         }
 
         // Timed while somebody's finding out what's slow, see UIPaintProfile
@@ -656,8 +678,8 @@ public abstract partial class UIComponent
         if (laidOut)
             list.PushLaidFrame(Bounds.Min);
 
-        // A drawer on its way in or out fades a little with it as well, so it eases into view rather than wiping across
-        float opacity = slideWanted is null ? Opacity : Opacity * (SLIDE_FADE + (1.0f - SLIDE_FADE) * SlideAmount);
+        // Fade drawers a little during the slide unless the surface and contents travel together at full opacity.
+        float opacity = slideWanted is null || SlideAsUnit ? Opacity : Opacity * (SLIDE_FADE + (1.0f - SLIDE_FADE) * SlideAmount);
         bool animated = offset != Vector2.Zero || scale != Vector2.One || opacity < 1.0f;
         if (animated)
             list.PushVisual(offset, scale, Bounds.Center, opacity);
@@ -737,11 +759,14 @@ public abstract partial class UIComponent
     protected bool TryReuseSlice(UIDrawList list, UIRect bounds, long version, out int context)
     {
         context = list.PaintContext(bounds);
-        return PaintId != 0.0f && list.TryReuse(-PaintId, version, context);
+        return PaintId != 0.0f && list.TryReuse(-PaintId, version, context, bounds);
     }
 
     /// <summary>Starts recording a component sub-slice after <see cref="TryReuseSlice"/> returns false.</summary>
     protected static void BeginSliceRecord(UIDrawList list) => list.BeginRecord();
+
+    /// <summary>Starts recording a component sub-slice with translation metadata after <see cref="TryReuseSlice"/> returns false.</summary>
+    protected static void BeginSliceRecord(UIDrawList list, UIRect bounds) => list.BeginRecord(bounds);
 
     /// <summary>Ends a sub-slice recording started by <see cref="BeginSliceRecord"/>.</summary>
     protected void EndSliceRecord(UIDrawList list, long version, int context)
@@ -840,50 +865,144 @@ public abstract partial class UIComponent
     { }
 
     /// <summary>Called when this component loses keyboard focus.</summary>
-    public virtual void OnFocusLost()
-    { }
+    public virtual void OnFocusLost() => ClearTextInput();
 
     /// <summary>Extra paint-cache stamp for transient state not in <see cref="PaintVersion"/> (such as IME preedit).</summary>
     protected virtual int CompositionPaintStamp => 0;
 
-    private (int X, int Y, int W, int H)? lastTextInputRect;
+    private IPlatformInput? textInputPlatform;
+    private Action<TextInputEdit>? textInputEdit;
+    private object? lastTextInputEdit;
 
-    /// <summary>
-    /// Reports the focused text caret rectangle (in this component's module space, Y-up) to the platform's IME
-    /// in window points, throttled so unchanged coordinates make zero platform calls.
-    /// </summary>
-    protected void ReportTextInputRect(UIRect localRect)
+    /// <summary>The latest text context of this focused control, if it publishes one.</summary>
+    public TextInputContext? TextContext { get; private set; }
+
+    private protected object? LastTextInputEdit => lastTextInputEdit;
+
+    private protected void ClearTextInput()
     {
-        if (Module is not { } owner || Horizon.Engine.GameEngine.Instance?.WindowManager is not { IsRunning: true } window)
+        if (TextContext is null)
             return;
+
+        TextContext = null;
+        textInputEdit = null;
+        lastTextInputEdit = null;
+        textInputPlatform?.SetTextInputContext(this, null);
+        textInputPlatform = null;
+    }
+
+    private protected void PublishTextInput(TextInputState state, TextInputRect caret, TextInputLine[] lines, TextInputLine? marked)
+    {
+        if (textInputEdit is null)
+        {
+            if (SynchronizationContext.Current is not SimulationContext simulation)
+                return;
+            // This delegate belongs to this focus session. A callback already posted when focus changes must not edit a
+            // control that has since regained focus, even when it still shows the same text.
+            Action<TextInputEdit>? session = null;
+            session = request => simulation.Post(_ =>
+            {
+                if (!ReferenceEquals(textInputEdit, session) || !IsFocused || !VisibleInHierarchy || !EnabledInHierarchy)
+                    return;
+                ApplyTextInput(request);
+                lastTextInputEdit = request;
+            }, null);
+            textInputEdit = session;
+        }
+
+        TextContext = new TextInputContext(this, state, caret, lines, marked, textInputEdit, lastTextInputEdit);
+        textInputPlatform = Horizon.Engine.GameEngine.Instance?.WindowManager.Host.Input;
+        textInputPlatform?.SetTextInputContext(this, TextContext);
+    }
+
+    private protected virtual void ApplyTextInput(TextInputEdit edit) { }
+
+    /// <summary>Converts a point in this component's module (Y-up) to a top-left-origin window point.</summary>
+    public Vector2 TextInputWindowPoint(Vector2 point) =>
+        TryTextInputTransform(out var transform) ? transform.Point(point) : point;
+
+    /// <summary>Reports a caret in module coordinates without publishing the text behind it.</summary>
+    protected void ReportTextInputRect(UIRect caret)
+    {
+        if (TryTextInputTransform(out var transform))
+        {
+            var rect = transform.Rect(caret);
+            Horizon.Engine.GameEngine.Instance?.WindowManager.Host.Input.SetTextInputRect(
+                (int)MathF.Round(rect.X), (int)MathF.Round(rect.Y),
+                Math.Max(1, (int)MathF.Round(rect.Width)), Math.Max(1, (int)MathF.Round(rect.Height)));
+        }
+    }
+
+    private protected bool TryTextInputTransform(out TextInputTransform transform)
+    {
+        transform = default;
+        if (Module is not { } owner || Horizon.Engine.GameEngine.Instance?.WindowManager is not { IsRunning: true } window)
+            return false;
 
         Vector2 viewport = window.ViewportSize;
-        var cam = owner.Compositor.viewportCamera.Bounds;
-        if (cam.Width <= 0.0f || cam.Height <= 0.0f || viewport.X <= 0.0f || viewport.Y <= 0.0f)
-            return;
+        var camera = owner.Compositor.viewportCamera.Bounds;
+        if (camera.Width <= 0 || camera.Height <= 0 || viewport.X <= 0 || viewport.Y <= 0)
+            return false;
 
-        Vector2 worldMin = owner.ToWorld(localRect.Min);
-        Vector2 worldMax = owner.ToWorld(localRect.Max);
+        Vector2 scale = viewport / Vector2.Max(window.PixelScale, new Vector2(0.01f));
+        Vector2 world = owner.ToWorld(Vector2.Zero);
+        Vector2 units = owner.ToWorld(Vector2.One) - world;
+        var origin = new Vector2((world.X - camera.X) / camera.Width * scale.X,
+            (1 - (world.Y - camera.Y) / camera.Height) * scale.Y);
+        transform = new TextInputTransform(origin, new Vector2(
+            units.X / camera.Width * scale.X, -units.Y / camera.Height * scale.Y));
+        return true;
+    }
 
-        float pxX = (worldMin.X - cam.X) / cam.Width * viewport.X;
-        float pxY = (1.0f - (worldMax.Y - cam.Y) / cam.Height) * viewport.Y;
-        float pxW = (worldMax.X - worldMin.X) / cam.Width * viewport.X;
-        float pxH = (worldMax.Y - worldMin.Y) / cam.Height * viewport.Y;
+    private protected readonly record struct TextInputTransform(Vector2 Origin, Vector2 Scale)
+    {
+        public Vector2 Point(Vector2 at) => Origin + at * Scale;
 
-        Vector2 pixelScale = window.PixelScale;
-        float sx = pixelScale.X > 0.01f ? pixelScale.X : 1.0f;
-        float sy = pixelScale.Y > 0.01f ? pixelScale.Y : 1.0f;
+        public TextInputRect Rect(UIRect rect)
+        {
+            Vector2 topLeft = Point(new Vector2(rect.Min.X, rect.Max.Y));
+            return new TextInputRect(topLeft.X, topLeft.Y, rect.Width * Scale.X, -rect.Height * Scale.Y);
+        }
 
-        var rect = (
-            X: (int)MathF.Round(pxX / sx),
-            Y: (int)MathF.Round(pxY / sy),
-            W: Math.Max(1, (int)MathF.Round(pxW / sx)),
-            H: Math.Max(1, (int)MathF.Round(pxH / sy)));
-
-        if (lastTextInputRect == rect)
-            return;
-
-        lastTextInputRect = rect;
-        window.Host.Input.SetTextInputRect(rect.X, rect.Y, rect.W, rect.H);
+        public TextInputLine Line(int start, float x, float top, float height, ReadOnlySpan<char> text, UIFont font,
+            float scale, float tabWidth = 0, Func<int, float>? extraWidth = null, bool code = false)
+        {
+            var boundaries = new float[text.Length + 1];
+            boundaries[0] = Origin.X + x * Scale.X;
+            char previous = '\0';
+            for (int i = 0; i < text.Length; i++)
+            {
+                char current = text[i];
+                int units = code ? CodeTextClusters.Length(text[i..]) : 1;
+                if (code && current is not ('\t' or '\n'))
+                {
+                    // Native APIs still address this cluster in UTF-16. Interpolate its full visual width over that range.
+                    if (i > 0 && previous != '\t')
+                        x += font.Kerning(previous, current) * scale;
+                    float unitWidth = CodeTextClusters.Advance(font, text.Slice(i, units), scale) / units;
+                    int end = i + units;
+                    for (; i < end; i++)
+                    {
+                        x += unitWidth + (extraWidth?.Invoke(i) ?? 0);
+                        boundaries[i + 1] = Origin.X + x * Scale.X;
+                    }
+                    i--;
+                    previous = current;
+                    continue;
+                }
+                if (current == '\t' && tabWidth > 0)
+                    x += tabWidth;
+                else if (current != '\n')
+                {
+                    if (i > 0 && text[i - 1] != '\t')
+                        x += font.Kerning(text[i - 1], current) * scale;
+                    x += font.Measure(text.Slice(i, 1), scale, markup: false).X;
+                }
+                x += extraWidth?.Invoke(i) ?? 0;
+                boundaries[i + 1] = Origin.X + x * Scale.X;
+                previous = current;
+            }
+            return new TextInputLine(start, Origin.Y + top * Scale.Y, -height * Scale.Y, boundaries);
+        }
     }
 }

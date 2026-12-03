@@ -248,7 +248,11 @@ public class InBetweenTests
         static SpriteItem[] Rows(SpriteItem[] items) => [.. items.Where(item => item.Origin.X < 250)];
         Painted before = Tick(list, screen, 1);
         float original = Drawn(Rows(before.Items), Skin.TextColor).Max.Y;
-        Assert.True(list.OnScroll(bottom ? -1 : 1));
+        bool scrolled;
+        (UIWheel.Precise, UIWheel.Held) = (true, true);
+        try { scrolled = list.OnScroll(bottom ? -1 : 1); }
+        finally { (UIWheel.Precise, UIWheel.Held) = (false, false); }
+        Assert.True(scrolled);
         bool moved = false;
         for (int tick = 2; tick <= 180; tick++)
         {

@@ -45,7 +45,10 @@ internal sealed class SilkInputSource : IInputSource, IDisposable
         {
             keyboard.KeyDown += OnKeyDown;
             keyboard.KeyUp += OnKeyUp;
-            keyboard.KeyChar += OnCharacter;
+            if (keyboard is GlfwKeyboard { UsesWholeText: true } glfw)
+                glfw.TextEntered += OnTextEntered;
+            else
+                keyboard.KeyChar += OnCharacter;
         }
         foreach (var mouse in mice)
         {
@@ -57,10 +60,20 @@ internal sealed class SilkInputSource : IInputSource, IDisposable
     }
 
     /// <summary>Says an event of the platform's own (a gesture) as if it came from a device.</summary>
-    internal void Raise(InputEvent input) => EventReceived?.Invoke(input);
+    internal Action<ScrollPhase>? ScrollHeard { get; set; }
+
+    internal void Raise(InputEvent input)
+    {
+        EventReceived?.Invoke(input);
+        if (input.Kind == InputEventKind.Scroll)
+            ScrollHeard?.Invoke(input.ScrollPhase);
+    }
 
     private void OnKeyDown(IKeyboard device, Silk.NET.Input.Key key, int code)
     {
+        if (OperatingSystem.IsMacOS() && DesktopWindow.UsesSdl && SdlTextEditing.ConsumedKeyDown(code))
+            return;
+
         var input = InputEvent.KeyChange((Key)key, true) with { Modifiers = ModifiersOf(device), HasModifierSnapshot = true };
         if ((Key)key == Key.V && PrimaryHeld(device))
         {
@@ -84,6 +97,8 @@ internal sealed class SilkInputSource : IInputSource, IDisposable
 
         EventReceived?.Invoke(InputEvent.Typed(CharToString(character)));
     }
+    private void OnTextEntered(string text) => EventReceived?.Invoke(InputEvent.Typed(text));
+
     private void OnMove(IMouse device, Vector2 position) => EventReceived?.Invoke(InputEvent.Pointer(InputEventKind.PointerMove, toPixels(position)));
     private void OnMouseDown(IMouse device, Silk.NET.Input.MouseButton button) => EventReceived?.Invoke(InputEvent.Pointer(InputEventKind.PointerDown, toPixels(device.Position), button: (MouseButton)button));
     private void OnMouseUp(IMouse device, Silk.NET.Input.MouseButton button) => EventReceived?.Invoke(InputEvent.Pointer(InputEventKind.PointerUp, toPixels(device.Position), button: (MouseButton)button));
@@ -105,7 +120,7 @@ internal sealed class SilkInputSource : IInputSource, IDisposable
         if (turn.X == 0.0f && turn.Y == 0.0f)
             return;
 
-        EventReceived?.Invoke(new InputEvent
+        Raise(new InputEvent
         {
             Kind = InputEventKind.Scroll, ScrollY = turn.Y, ScrollX = turn.X,
             ScrollPrecise = turn.Precise, Position = toPixels(device.Position), Timestamp = Stopwatch.GetTimestamp()
@@ -131,7 +146,10 @@ internal sealed class SilkInputSource : IInputSource, IDisposable
         {
             keyboard.KeyDown -= OnKeyDown;
             keyboard.KeyUp -= OnKeyUp;
-            keyboard.KeyChar -= OnCharacter;
+            if (keyboard is GlfwKeyboard { UsesWholeText: true } glfw)
+                glfw.TextEntered -= OnTextEntered;
+            else
+                keyboard.KeyChar -= OnCharacter;
         }
         foreach (var mouse in mice)
         {

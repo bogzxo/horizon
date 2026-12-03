@@ -89,7 +89,10 @@ public enum BarrierTargets
     VertexAttributes = 4,
 
     /// <summary>Images written by a shader.</summary>
-    ShaderImages = 8
+    ShaderImages = 8,
+
+    /// <summary>Indirect draw command buffers read by a previous draw before a compute shader writes them again.</summary>
+    Indirect = 16
 }
 
 /// <summary>How much the device's own debugging (the validation layer, the driver) is worried about something it was asked to do.</summary>
@@ -128,6 +131,9 @@ public enum PixelFormat
 
     /// <summary>Packed 11-11-10 unsigned float RGB (4 bytes), for HDR colour without alpha (bloom).</summary>
     R11G11B10F,
+
+    /// <summary>Packed 10-10-10-2 unsigned normalized RGBA (4 bytes), for HDR10 / wide-gamut output.</summary>
+    Rgb10A2,
 
     /// <summary>Four floats, for data rather than colour.</summary>
     Rgba32F,
@@ -251,4 +257,31 @@ public enum GraphicsFeature
 
     /// <summary>Timestamps on the GPU, for how long a frame took there.</summary>
     GpuTimer
+}
+
+/// <summary>One sub-rectangle inside a batched <see cref="GraphicsDevice.UploadTexelRegions"/> transfer.</summary>
+/// <param name="X">Destination texel X coordinate.</param>
+/// <param name="Y">Destination texel Y coordinate.</param>
+/// <param name="Width">Width in texels.</param>
+/// <param name="Height">Height in texels.</param>
+/// <param name="DataOffset">Byte offset into the shared upload buffer where this region's tight row data starts.</param>
+public readonly record struct TexelRegion(int X, int Y, uint Width, uint Height, int DataOffset);
+
+/// <summary>Color space of the active window swapchain, independent of Vulkan types.</summary>
+public enum SwapchainColorSpace
+{
+    /// <summary>Standard non-linear sRGB.</summary>
+    SrgbNonlinear,
+
+    /// <summary>Extended linear sRGB (Windows scRGB / macOS EDR) expecting linear output values.</summary>
+    ExtendedSrgbLinear,
+
+    /// <summary>HDR10 PQ (ST.2084) wide-gamut color space.</summary>
+    Hdr10St2084,
+
+    /// <summary>Display P3 non-linear wide-gamut color space.</summary>
+    DisplayP3Nonlinear,
+
+    /// <summary>Any other swapchain color space reported by the platform.</summary>
+    Other
 }

@@ -1,5 +1,8 @@
 using System.Diagnostics;
 
+using Horizon.Logging;
+using Horizon.Logging.Loggers;
+
 namespace Horizon.Core.Threading;
 
 /// <summary>
@@ -43,6 +46,45 @@ public interface ISimulationHost
 /// </summary>
 public sealed class SimulationLoop : IDisposable
 {
+    /// <summary>Optional platform integration for the application render and simulation threads.</summary>
+    public interface IPlatformThreading
+    {
+        /// <summary>Captures the calling simulation thread until the returned registration is disposed.</summary>
+        IDisposable? RegisterSimulationThread();
+
+        /// <summary>Called on the application render thread when its work or visibility changes.</summary>
+        void UpdateRenderEfficiency(bool hidden, bool dormant, bool backgroundWorkActive);
+
+        /// <summary>Reports which timer path the calling thread actually took.</summary>
+        void WaitTimerChanged(string mode);
+    }
+
+    private static IPlatformThreading? platformThreading;
+
+    /// <summary>Installs the host's thread integration for as long as the registration is held.</summary>
+    public static IDisposable RegisterPlatformThreading(IPlatformThreading provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        return new PlatformThreadingRegistration(provider, Interlocked.Exchange(ref platformThreading, provider));
+    }
+
+    private sealed class PlatformThreadingRegistration(IPlatformThreading provider, IPlatformThreading? previous) : IDisposable
+    {
+        public void Dispose() => Interlocked.CompareExchange(ref platformThreading, previous, provider);
+    }
+
+    /// <summary>The available interruptible timer path before the first wait on a loop thread.</summary>
+    public static string WaitTimerMode => LoopTiming.AvailableWaitTimerMode;
+
+    internal static void ReportWaitTimerMode(string mode) => Volatile.Read(ref platformThreading)?.WaitTimerChanged(mode);
+
+    /// <summary>
+    /// Supplies the current application state from the render thread, including before a dormant wait.
+    /// Treat unknown background work as active.
+    /// </summary>
+    public static void UpdateRenderEfficiency(bool hidden, bool dormant, bool backgroundWorkActive) =>
+        Volatile.Read(ref platformThreading)?.UpdateRenderEfficiency(hidden, dormant, backgroundWorkActive);
+
     // The most ticks made in a row to catch up after falling behind, what is left after that is let go
     private const int MAX_CATCH_UP = 4;
 
@@ -72,6 +114,10 @@ public sealed class SimulationLoop : IDisposable
     private readonly AutoResetEvent wake = new(false);
     private double stretch = double.NaN;
     private long lastStamp;
+    private bool advanceLogic;
+
+    // A desktop resize needs layout as soon as its new size arrives, even between regular ticks.
+    internal Func<bool>? LayoutPending { get; init; }
 
     /// <summary>
     /// Asked after every tick whether nothing is happening, for a program that isn't a game (an editor) and has no need of
@@ -224,6 +270,7 @@ public sealed class SimulationLoop : IDisposable
     private void Run()
     {
         Diagnostics.AllocationLog.NameThisThread(thread?.Name ?? "Simulation");
+        using IDisposable? efficiency = PrecisePacing ? null : Volatile.Read(ref platformThreading)?.RegisterSimulationThread();
         // Games keep the global 1 ms timer sharp; applications rely on high-resolution waitable timers so
         // Windows laptops don't sit at a 1000 Hz global OS timer interrupt while idle.
         bool sharpened = LoopTiming.NeedsSharpTimer(PrecisePacing);
@@ -247,7 +294,7 @@ public sealed class SimulationLoop : IDisposable
                     // Nothing happening, it sleeps for a while or until it is woken, and the next tick is from then
                     if (IsIdle?.Invoke() == true)
                     {
-                        wake.WaitOne(TimeSpan.FromSeconds(IdleWaitSeconds));
+                        LoopTiming.WaitFor(wake, IdleWaitSeconds);
                         stretch = Math.Clamp((clock() - lastStamp) / frequency, tickPeriod, MAX_STRETCH);
                         next = double.NaN;
                     }
@@ -259,7 +306,7 @@ public sealed class SimulationLoop : IDisposable
                         // asking for ticks), back to the loop's own pace: ticked at once with a tick's time it ran ahead
                         // of the clock, a glide that woke it every tick going several times as fast and off the end
                         double left = calm - (clock() - lastStamp) / frequency;
-                        if (left <= 0.0 || !wake.WaitOne(TimeSpan.FromSeconds(left)))
+                        if (left <= 0.0 || !LoopTiming.WaitFor(wake, left))
                         {
                             stretch = Math.Clamp((clock() - lastStamp) / frequency, tickPeriod, MAX_STRETCH);
                             next = double.NaN;
@@ -268,6 +315,10 @@ public sealed class SimulationLoop : IDisposable
                         {
                             LoopTiming.WaitUntil(next / frequency, spin: PrecisePacing);
                         }
+                    }
+                    else if (LayoutPending is { } layoutPending)
+                    {
+                        WaitForLayoutOrTick(layoutPending);
                     }
                     else
                     {
@@ -278,6 +329,13 @@ public sealed class SimulationLoop : IDisposable
                 Step();
             }
         }
+        catch (Exception ex)
+        {
+            Log.Error($"[Simulation] Unhandled exception: {ex}");
+            if (Logger.Instance is ConcurrentLogger concurrent)
+                concurrent.Flush();
+            throw;
+        }
         finally
         {
             Ticks.SetState(LoopStatistics.LoopState.Stopped);
@@ -286,6 +344,27 @@ public sealed class SimulationLoop : IDisposable
                 SharpenedTimer = false;
                 LoopTiming.SharpenTimer(false);
             }
+        }
+    }
+
+    private void WaitForLayoutOrTick(Func<bool> layoutPending)
+    {
+        while (running)
+        {
+            long now = clock();
+            double remaining = (next - now) / frequency;
+            if (remaining <= 0.0)
+                return;
+            if (layoutPending())
+            {
+                // Account for the time since the last tick, and leave physics on its fixed step.
+                stretch = Math.Clamp((now - lastStamp) / frequency, 0.0, MAX_STRETCH);
+                advanceLogic = true;
+                next = double.NaN;
+                return;
+            }
+            if (!LoopTiming.WaitFor(wake, remaining))
+                return;
         }
     }
 
@@ -371,7 +450,8 @@ public sealed class SimulationLoop : IDisposable
         logicOwed += length;
         physicsOwed += length;
 
-        bool logicDue = logicOwed + DUE_SLACK >= logicPeriod;
+        bool logicDue = advanceLogic || logicOwed + DUE_SLACK >= logicPeriod;
+        advanceLogic = false;
         bool physicsDue = physicsOwed + DUE_SLACK >= physicsPeriod;
 
         if (logicDue || physicsDue)

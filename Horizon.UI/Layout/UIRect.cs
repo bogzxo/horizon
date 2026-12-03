@@ -37,6 +37,12 @@ public readonly record struct UIRect(Vector2 Min, Vector2 Max)
             new Vector2(Min.X + edges.Left, Min.Y + edges.Bottom),
             new Vector2(Max.X - edges.Right, Max.Y - edges.Top));
 
+    /// <summary>Moves every edge outwards.</summary>
+    public UIRect Grow(UIEdges edges) =>
+        new(
+            new Vector2(Min.X - edges.Left, Min.Y - edges.Bottom),
+            new Vector2(Max.X + edges.Right, Max.Y + edges.Top));
+
     /// <summary>The point of this rectangle an origin names, e.g. its top left corner.</summary>
     public Vector2 PointAt(Origin origin) => Center + origin.ToVector() * Size;
 }

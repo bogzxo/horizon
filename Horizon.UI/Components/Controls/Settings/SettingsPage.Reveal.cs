@@ -4,6 +4,19 @@ namespace Horizon.UI.Components;
 // emptied, its section scrolled to, the row brought into sight and flashed in the accent, and the keyboard on what sets it
 public partial class SettingsPage
 {
+    private readonly HashSet<string> advancedOpen = new(StringComparer.Ordinal);
+
+    /// <summary>Opens or closes the advanced rows of one section.</summary>
+    public void ToggleAdvanced(string group)
+    {
+        if (!advancedOpen.Remove(group))
+            advancedOpen.Add(group);
+        Filter(search.Text);
+    }
+
+    /// <summary>The plain status text on a row, null for no current status.</summary>
+    public string? StatusShown(string key) => rowOf.TryGetValue(key, out SettingRow? row) ? row.StatusText : null;
+
     // The setting being gone to, and how many updates it's waited for the page to be laid out around it since
     private string? revealing;
     private int revealSteps;
@@ -16,8 +29,16 @@ public partial class SettingsPage
     /// </summary>
     public bool Reveal(string key)
     {
-        if (!settings.Any(setting => setting.Key == key))
+        UISetting? setting = settings.FirstOrDefault(row => row.Key == key);
+        if (setting is null)
             return false;
+
+        if (setting.Advanced)
+        {
+            advancedOpen.Add(setting.Group);
+            folded.Remove(setting.Group);
+            Filter(search.Text);
+        }
 
         if (search.Text.Length > 0)
             Find(string.Empty);

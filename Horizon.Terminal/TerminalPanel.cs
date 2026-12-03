@@ -86,7 +86,10 @@ public partial class TerminalPanel : UIComponent, IDisposable
     /// <summary>How long the animations take when nobody says, in seconds.</summary>
     public const float DEFAULT_ANIMATION_TIME = 0.16f;
 
-    private const float GAP = 4.0f, FRAME = 1.5f, SLIDE_DISTANCE = 28.0f;
+    private const float GAP = 4.0f, FLUSH_GAP = 1.0f, FRAME = 1.5f, SLIDE_DISTANCE = 28.0f;
+
+    // Floating rounded pane cards use a 4pt gutter; flush square panes use a crisp 1pt seam matching Dawn splitters.
+    private float SplitGap => paneRadius > 0.0f ? GAP : FLUSH_GAP;
 
     // How much of the background is laid over a pane that hasn't the keyboard, while a tab is split
     private const float UNFOCUSED_DIM = 0.28f;
@@ -329,8 +332,12 @@ public partial class TerminalPanel : UIComponent, IDisposable
 
     /* Tabs */
 
-    /// <summary>Opens a tab with a terminal of a profile (the usual one when none is given) in it, selects it and gives it the keyboard.</summary>
-    public TerminalTab NewTab(TerminalProfile? profile = null, string? workingDirectory = null)
+    /// <summary>
+    /// Opens a tab with a terminal of a profile (the usual one when none is given) in it, selects it and gives it the
+    /// keyboard. In the background it's added behind the tab that's up and takes nothing, not the strip and not the keyboard
+    /// (made the current one without the keyboard when there's no other), for a shell somebody else is running things in.
+    /// </summary>
+    public TerminalTab NewTab(TerminalProfile? profile = null, string? workingDirectory = null, bool background = false)
     {
         profile ??= DefaultProfile ?? Profiles.FirstOrDefault();
         var tab = new TerminalTab { Profile = profile };
@@ -338,7 +345,16 @@ public partial class TerminalPanel : UIComponent, IDisposable
         tab.Focused = tab.Tree.Add(view);
         tab.Refresh();
         tabs.Add(tab);
-        Select(tab);
+        if (!background)
+            Select(tab);
+        else if (current is null)
+            Select(tab, 0, focus: false);
+        else
+        {
+            stripDirty = true;
+            OnChanged?.Invoke();
+            RequestFrame();
+        }
         StartIn(view, profile, workingDirectory);
         return tab;
     }
@@ -415,7 +431,7 @@ public partial class TerminalPanel : UIComponent, IDisposable
 
     public void Select(int index) => Select(index >= 0 && index < tabs.Count ? tabs[index] : null);
 
-    private void Select(TerminalTab? tab, int from)
+    private void Select(TerminalTab? tab, int from, bool focus = true)
     {
         if (tab == current)
             return;
@@ -431,7 +447,8 @@ public partial class TerminalPanel : UIComponent, IDisposable
         {
             ShowPanes(tab);
 
-            tab.FocusedView?.Focus();
+            if (focus)
+                tab.FocusedView?.Focus();
 
             if (Animated && from != 0)
             {
@@ -1044,22 +1061,22 @@ public partial class TerminalPanel : UIComponent, IDisposable
         {
             SplitDirection side = (grip & UIResize.Right) != 0 ? SplitDirection.Right : SplitDirection.Left;
             if (tab.Tree.EdgeOwner(leaf, side) is var (split, inFirst))
-                Shift(split, inFirst ? moved.X : -moved.X, split.Bounds.Width);
+                Shift(split, inFirst ? moved.X : -moved.X, split.Bounds.Width, SplitGap);
         }
 
         if ((grip & UIResize.Vertical) != 0 && moved.Y != 0.0f)
         {
             SplitDirection side = (grip & UIResize.Top) != 0 ? SplitDirection.Up : SplitDirection.Down;
             if (tab.Tree.EdgeOwner(leaf, side) is var (split, inFirst))
-                Shift(split, inFirst ? moved.Y : -moved.Y, split.Bounds.Height);
+                Shift(split, inFirst ? moved.Y : -moved.Y, split.Bounds.Height, SplitGap);
         }
 
         RequestFrame();
     }
 
-    private static void Shift(SplitNode<TerminalView> split, float by, float length)
+    private static void Shift(SplitNode<TerminalView> split, float by, float length, float gap)
     {
-        float room = length - GAP;
+        float room = length - gap;
         if (room <= 0.0f)
             return;
 
@@ -1097,10 +1114,11 @@ public partial class TerminalPanel : UIComponent, IDisposable
     /// <summary>The panes of the open tab laid out by its tree, the others out of sight where they were.</summary>
     private void ArrangeRoom(UIRect content)
     {
+        float gap = SplitGap;
         for (int t = 0; t < tabs.Count; t++)
         {
             TerminalTab tab = tabs[t];
-            tab.Tree.Layout(content, GAP, MinPane);
+            tab.Tree.Layout(content, gap, MinPane);
             if (tab != current && !closing.Contains(tab))
                 continue;
 
@@ -1137,9 +1155,29 @@ public partial class TerminalPanel : UIComponent, IDisposable
         // The row of tabs tinted when it's asked for, always painted so the quads after it don't shift
         list.Rect(new UIRect(new Vector2(Bounds.Min.X, room.Bounds.Max.Y), Bounds.Max), StripColor ?? Vector4.Zero);
 
-        // The room's dark behind the panes, so the gaps between them read as gaps, nothing when the panes are cards of
-        // their own and the gaps show what's behind the panel
-        list.Rect(room.Bounds, Palette.Background with { W = paneRadius > 0.0f ? 0.0f : 0.6f });
+        // The room's background behind flush panes so the 1pt split seams composite cleanly, nothing when the panes are
+        // rounded cards of their own and the gaps show what's behind the panel
+        list.Rect(room.Bounds, Palette.Background with { W = paneRadius > 0.0f ? 0.0f : 1.0f });
+    }
+
+    private static void PaintSplitSeams(UIDrawList list, SplitNode<TerminalView> node, Vector4 color)
+    {
+        if (node.IsLeaf || node.First is null || node.Second is null)
+            return;
+
+        if (node.Orientation == SplitOrientation.Horizontal)
+        {
+            float x = node.First.Bounds.Max.X;
+            list.Rect(new UIRect(new Vector2(x, node.Bounds.Min.Y), new Vector2(x + FLUSH_GAP, node.Bounds.Max.Y)), color);
+        }
+        else
+        {
+            float y = node.Second.Bounds.Max.Y;
+            list.Rect(new UIRect(new Vector2(node.Bounds.Min.X, y), new Vector2(node.Bounds.Max.X, y + FLUSH_GAP)), color);
+        }
+
+        PaintSplitSeams(list, node.First, color);
+        PaintSplitSeams(list, node.Second, color);
     }
 
     protected override void PaintChildren(UIDrawList list)
@@ -1149,6 +1187,8 @@ public partial class TerminalPanel : UIComponent, IDisposable
         // Panes that are cards have the same quiet hairline round every one of them, one pane or several, the way Dawn's
         // cards have their edge. A lone pane had none and split ones had theirs only while they had the keyboard
         bool split = current is { Focused: { Content.Visible: true }, Tree.Count: > 1, Zoomed: null };
+        if (split && paneRadius <= 0.0f && current is { Tree.Root: { } splitRoot } && list.Skin.BorderColor.W > 0.0f)
+            PaintSplitSeams(list, splitRoot, list.Skin.BorderColor);
         if (current is { } shown && paneRadius > 0.0f)
         {
             var leaves = shown.Leaves;

@@ -113,7 +113,8 @@ public partial class SettingsPage
             if (row.Visible)
             {
                 seen.Add(setting.Group);
-                shown++;
+                if (searching || !setting.Advanced || advancedOpen.Contains(setting.Group))
+                    shown++;
 
                 // What was typed lit in its name and its sentence the way VS Code does, so the eye lands on why it's here,
                 // and the keyword or choice it was found by after its key when that's nowhere it shows
@@ -121,8 +122,18 @@ public partial class SettingsPage
                 row.ShowFoundBy((FoundBy(setting, words) ?? PairFoundBy(row, words)) is { } by ? Highlighted(by, words) : null);
 
                 // A folded section keeps its heading and hides its rows, till a search looks in it
-                row.Visible = searching || !folded.Contains(setting.Group);
+                row.Visible = searching || !folded.Contains(setting.Group) &&
+                    (!setting.Advanced || advancedOpen.Contains(setting.Group));
             }
+        }
+
+        foreach (BuiltSection section in built)
+        {
+            if (section.Advanced is not { } disclosure)
+                continue;
+            disclosure.Icon = advancedOpen.Contains(section.Group) ? "chevron-down" : "chevron-right";
+            disclosure.Visible = !searching && !folded.Contains(section.Group) &&
+                section.Rows.Any(row => row.Setting.Advanced && !hiddenNow.Contains(row.Setting.Key));
         }
 
         // A panel by the name of its section or by what's written in it, it has no rows to search. Only its section's name
@@ -525,14 +536,13 @@ public partial class SettingsPage
         search.Focus();
     }
 
-    /// <summary>
-    /// What Escape does on the page. With something in the search it's emptied and the page stays, with nothing in it the
-    /// page closes. True when it did either. It closed at once whatever was typed, and a search typed wrong took the whole
-    /// window with it.
-    /// </summary>
+    // A settings window handles Escape like its title-bar close button, even during a search.
+    internal bool CloseOnEscapeWithSearch { get; init; }
+
+    /// <summary>Clears the search or closes the page. True if Escape did either.</summary>
     public bool Escape()
     {
-        if (search.Text.Length > 0)
+        if (search.Text.Length > 0 && !CloseOnEscapeWithSearch)
         {
             Find(string.Empty);
             return true;

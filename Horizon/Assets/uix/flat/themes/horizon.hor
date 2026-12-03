@@ -27,7 +27,7 @@ let theme = {
         number: vec(1.0, 0.6, 0.55, 1.0),
         comment: vec(0.48, 0.6, 0.66, 1.0),
         punctuation: vec(0.6, 0.7, 0.76, 1.0),
-        line_number: vec(0.38, 0.48, 0.55, 1.0),
+        line_number: vec(0.44, 0.55, 0.62, 1.0),
         directive: vec(0.95, 0.6, 0.8, 1.0),
         declaration: vec(0.75, 0.9, 1.0, 1.0),
         builtin: vec(1.0, 0.52, 0.34, 1.0),

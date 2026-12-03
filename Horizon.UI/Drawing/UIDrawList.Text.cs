@@ -115,7 +115,14 @@ public sealed partial class UIDrawList
     /// <see cref="UIFont.MeasureLine"/> knows about.
     /// </summary>
     /// <param name="icons">The set of icons the text is written in from the start, for a piece of a longer text that said so earlier.</param>
-    public void Text(ReadOnlySpan<char> text, Vector2 position, float scale, Vector4 color, bool markup, UITextStyle style, ReadOnlySpan<char> icons)
+    public void Text(ReadOnlySpan<char> text, Vector2 position, float scale, Vector4 color, bool markup, UITextStyle style, ReadOnlySpan<char> icons) =>
+        DrawText(text, position, scale, color, markup, style, icons, code: false);
+
+    internal void CodeText(ReadOnlySpan<char> text, Vector2 position, float scale, Vector4 color) =>
+        DrawText(text, position, scale, color, markup: false, UITextStyle.None, default, code: true);
+
+    private void DrawText(ReadOnlySpan<char> text, Vector2 position, float scale, Vector4 color, bool markup,
+        UITextStyle style, ReadOnlySpan<char> icons, bool code)
     {
         UIFont font = Font;
         bool own = this.font is null;
@@ -218,7 +225,25 @@ public sealed partial class UIDrawList
                 continue;
             }
 
-            if (font.Resolve(character, out var glyph) && madeSize != 0
+            int codeUnits = code ? CodeTextClusters.Length(text[i..]) : 1;
+            int emojiUnits = character >= '\u2300' ? EmojiText.Length(font, text[i..]) : 0;
+            if (emojiUnits != 0)
+            {
+                if (subpixelGlyphs.Count > 0)
+                    FlushSubpixels(packed, fadedPacked);
+                ReadOnlySpan<char> element = text.Slice(i, emojiUnits);
+                float advance = code ? EmojiText.CodeAdvance(font, scale) : EmojiText.PlainAdvance(font, element, scale) + emojiUnits * boldAdvance;
+                DrawEmoji(element, pen, lineHeight, advance, color);
+                pen.X += advance;
+                i += emojiUnits - 1;
+                if (code && i + 1 < text.Length)
+                    pen.X += font.Kerning(character, text[i + 1]) * scale;
+                continue;
+            }
+
+            bool overlay = false;
+            char shown = code ? CodeTextClusters.DisplayBase(font, text.Slice(i, codeUnits), out overlay) : character;
+            if (font.Resolve(shown, out var glyph) && madeSize != 0
                 && Glyph(glyphs, outlines!, asciiPage!, glyph.Id, madeSize, glyphStyle, glyphBold, slant, pen, font.Baseline * scale, packed, fadedPacked, glyphTexture, subpixels, pixels, invPixels, clipMinX, clipMinY, clipMaxX, clipMaxY))
             {
                 // Made at its size, see Glyph
@@ -244,7 +269,15 @@ public sealed partial class UIDrawList
                     Quad(box, glyph.Position, glyph.Position + glyph.TexelSize, packed, flags, font.FieldSlope, slant, pen.Y - font.Baseline * scale);
             }
 
-            pen.X += glyph.XAdvance * scale + boldAdvance;
+            float glyphAdvance = (code && shown != character ? font.AdvanceOf(CodeTextClusters.Base(character)) : glyph.XAdvance) * scale;
+            if (overlay)
+            {
+                if (subpixelGlyphs.Count > 0)
+                    FlushSubpixels(packed, fadedPacked);
+                DrawCombiningMarks(text.Slice(i, codeUnits), font, glyph, pen, scale, glyphAdvance, packed);
+            }
+            pen.X += glyphAdvance + boldAdvance;
+            i += codeUnits - 1;
             if (i + 1 < text.Length) pen.X += font.Kerning(character, text[i + 1]) * scale;
         }
 
@@ -436,7 +469,7 @@ public sealed partial class UIDrawList
         float clipMaxY)
     {
         // The pen on the screen, which pixel and how far into it, and the baseline on the row nearest it
-        float screenPenX = (pen.X + visualOffset.X) * pixels + origin.X;
+        float screenPenX = (pen.X + visualOffset.X) * pixels + origin.X - pixelGridPhase.X;
         float column = MathF.Floor(screenPenX);
         int phase = (int)MathF.Round((screenPenX - column) * GlyphAtlas.PHASES);
         if (phase == GlyphAtlas.PHASES)
@@ -444,7 +477,8 @@ public sealed partial class UIDrawList
             column += 1.0f;
             phase = 0;
         }
-        float row = MathF.Round(((pen.Y - baseline) + visualOffset.Y) * pixels + origin.Y);
+        float screenBaseline = ((pen.Y - baseline) + visualOffset.Y) * pixels + origin.Y - pixelGridPhase.Y;
+        float row = MathF.Round(screenBaseline) + pixelGridPhase.Y;
 
         if (!glyphs.TryGet(outlines, asciiPage, character, size, (byte)phase, style, bold, slant, out GlyphSlot slot))
         {
@@ -456,7 +490,7 @@ public sealed partial class UIDrawList
 
         // The picture's rows go down from its top and the screen's up
         GlyphBox box = slot.Box;
-        float minX = column + box.Left;
+        float minX = column + box.Left + pixelGridPhase.X;
         float maxX = minX + box.Width;
         float maxY = row - box.Top;
         float minY = maxY - box.Height;

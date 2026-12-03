@@ -88,6 +88,19 @@ public partial class SettingsPage
                 shown.TryAdd(group, 0);
         }
 
+        // The sections with something in them while nothing's typed: a row the program hasn't hidden (HiddenOf) or a panel.
+        // One whose every row is hidden (Hex's Photos with its module off) had its link left down the left to nowhere, its
+        // heading gone. A folded section or one of only advanced rows is still there, its rows are only put away
+        var present = new HashSet<string>(StringComparer.Ordinal);
+        foreach (SettingRow row in rowOf.Values)
+        {
+            if (!hiddenNow.Contains(row.Setting.Key))
+                present.Add(row.Setting.Group);
+        }
+        foreach (var (group, _) in panels)
+            present.Add(group);
+        bool Has(string group) => searching ? shown.ContainsKey(group) : present.Contains(group);
+
         // A search typed afresh opens every part it found something in, a folded part with hits in it wasn't any use.
         // Only while it's up, emptied the parts it opened fold back the way they were
         bool fresh = false;
@@ -115,7 +128,7 @@ public partial class SettingsPage
             int hits = 0, changes = 0;
             foreach (SectionLink link in links)
             {
-                any |= !searching || shown.ContainsKey(link.Group);
+                any |= Has(link.Group);
                 hits += shown.GetValueOrDefault(link.Group);
                 changes += changed.GetValueOrDefault(link.Group);
             }
@@ -126,7 +139,7 @@ public partial class SettingsPage
             bool open = !IsPartCollapsed(part);
             foreach (SectionLink link in links)
             {
-                link.Visible = open && (!searching || shown.ContainsKey(link.Group));
+                link.Visible = open && Has(link.Group);
                 link.Count = searching ? shown.GetValueOrDefault(link.Group) : 0;
                 link.Changed = !searching && changed.ContainsKey(link.Group);
             }

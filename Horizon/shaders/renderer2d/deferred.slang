@@ -36,6 +36,8 @@ struct Params
     float uAoStrength;
     float uAoBaked;
     float uAoDirect;
+    // Peak highlight roll-off ceiling (1.0 for SDR, > 1.0 for HDR headroom).
+    float uMaxPeak;
 };
 
 BIND_UNIFORM(1) ConstantBuffer<Params> params;
@@ -59,17 +61,19 @@ BIND_TEXTURE(7) Sampler2D uTexCellsExtra;
 // Every unit of this shader is spoken for, so the air comes in through the bindless table, see uAirSlot
 BINDLESS_TEXTURES(uTextures);
 
-// Leaves a colour as it is up to here, and rolls whatever is over off towards 1. Lights can be a lot brighter
-// than white without everything they touch turning into a flat patch. It is the colour as a whole that is brought
+// Leaves a colour as it is up to 80% of maxPeak, and rolls whatever is over off towards maxPeak. Lights can be a lot
+// brighter than white without everything they touch turning into a flat patch. It is the colour as a whole that is brought
 // down, by its brightest channel, so what is lit too brightly keeps the colour of the light instead of going white.
-float3 rollOff(float3 color)
+float3 rollOff(float3 color, float maxPeak)
 {
-    const float knee = 0.8;
+    float peak = maxPeak > 0.001 ? maxPeak : 1.0;
+    float knee = 0.8 * peak;
 
     float brightest = max(color.r, max(color.g, color.b));
     if (brightest <= knee) return color;
 
-    float rolled = knee + (1.0 - knee) * (1.0 - exp(-(brightest - knee) / (1.0 - knee)));
+    float head = max(peak - knee, 0.001);
+    float rolled = knee + head * (1.0 - exp(-(brightest - knee) / head));
     return color * (rolled / brightest);
 }
 
@@ -164,5 +168,5 @@ float4 fsMain(ScreenVaryings input) : SV_Target0
     // What is emissive shows as it was drawn no matter the light
     float3 color = albedo * lerp(light, float3(1.0, 1.0, 1.0), emissive) + extra;
 
-    return float4(rollOff(color), 1.0);
+    return float4(rollOff(color, params.uMaxPeak), 1.0);
 }

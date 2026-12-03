@@ -93,7 +93,7 @@ public partial class FormPanel
     {
         UIFormKind.Number or UIFormKind.Whole => NumberEditor(field, row, width),
         UIFormKind.Flag => FlagEditor(field, row, width),
-        UIFormKind.Choice => ChoiceEditor(field, row, width),
+        UIFormKind.Choice or UIFormKind.Cards => ChoiceEditor(field, row, width),
         UIFormKind.Flags => FlagsEditor(field, row, width),
         UIFormKind.Vec => VecEditor(field, row, width),
         UIFormKind.Pairs => PairsEditor(field, row, width),

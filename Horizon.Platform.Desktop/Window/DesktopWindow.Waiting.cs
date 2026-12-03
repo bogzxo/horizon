@@ -23,6 +23,7 @@ public sealed partial class DesktopWindow
 
     // How long the window's thread waits for the system while active (woken immediately by OS input or WakeWindow)
     private const double ACTIVE_WAIT = 0.004;
+    private const double MAC_ACTIVE_WAIT = 1.0 / 60.0;
 
     // How long the window's thread waits for the system while idle; WakeWindow (PostEmptyEvent/WakeSdl) wakes it immediately on close/post
     private const double EVENT_WAIT = 0.5;
@@ -78,6 +79,7 @@ public sealed partial class DesktopWindow
     /// <summary>Helper method to stop listening for the engine. Thread of the window, as it goes.</summary>
     private void StopListening()
     {
+        StopWatchingWindowsBackdrop();
         _window.StateChanged -= OnState;
         if (!listening || _input is null)
             return;
@@ -104,11 +106,30 @@ public sealed partial class DesktopWindow
     // Methods rather than lambdas, handed over once, a frame allocates nothing
     private void OnMouseMove(IMouse mouse, System.Numerics.Vector2 at) => NoteInput();
     private void OnMouseButton(IMouse mouse, Silk.NET.Input.MouseButton button) => NoteInput();
-    private void OnScroll(IMouse mouse, ScrollWheel wheel) => NoteInput();
+    private void OnScroll(IMouse mouse, ScrollWheel wheel)
+    {
+        // DesktopInput routes the Mac wheel after ignoring SDL's copies of native trackpad events.
+        if (!OperatingSystem.IsMacOS() || !UsesSdl || CocoaHandle == 0)
+            NoteInput();
+    }
     private void OnKey(IKeyboard keyboard, Silk.NET.Input.Key key, int code) => NoteInput();
     private void OnChar(IKeyboard keyboard, char character) => NoteInput();
-    private void OnFocus(bool focused) => Events.FocusChanged(focused);
-    private void OnState(WindowState state) => Events.MinimizedChanged(state == WindowState.Minimized);
+    private void OnFocus(bool focused)
+    {
+        if (OperatingSystem.IsMacOS())
+            MarkMacChromeDirty();
+        if (watchingBackdrop)
+            Horizon.Platform.WindowsBackdrop.SetWindowFocus(focused);
+        Events.FocusChanged(focused);
+    }
+
+    private void OnState(WindowState state)
+    {
+        RefreshFullscreen();
+        if (OperatingSystem.IsMacOS())
+            MarkMacChromeDirty();
+        Events.MinimizedChanged(state == WindowState.Minimized);
+    }
 
     /// <summary>
     /// Helper method for the window's thread to wait between two looks at the system. A moment, woken early by whoever
@@ -133,8 +154,10 @@ public sealed partial class DesktopWindow
 
         // Wait on the OS event queue both while active (short timeout, woken with 0 ms latency by input/WakeWindow
         // without needing timeBeginPeriod(1)) and while idle/dormant (long timeout to avoid needless wakeups).
-        double wait = (behaviour & ApplicationBehaviour.WaitForEvents) == 0 || !Events.MayWaitForEvents
-            ? ACTIVE_WAIT
+        bool eventDriven = (behaviour & ApplicationBehaviour.WaitForEvents) != 0;
+        double activeWait = eventDriven && OperatingSystem.IsMacOS() && !WindowManager.LegacyFramePacing
+            ? MAC_ACTIVE_WAIT : ACTIVE_WAIT;
+        double wait = !eventDriven || !Events.MayWaitForEvents ? activeWait
             : Events.Dormant ? DORMANT_WAIT : EVENT_WAIT;
         if (sdlWaiting)
             WaitForSdl(Math.Max(1, (int)(wait * 1000.0)));

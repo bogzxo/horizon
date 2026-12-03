@@ -178,7 +178,8 @@ public sealed partial class UIDrawList
     /// a popup that started coming in by one list's clock was a moment ahead or behind by the other's. Every other frame
     /// it was all the way in, a submenu blinked in rather than faded, and the icons that animate went in jerks.
     /// </param>
-    internal void Begin(UISkin skin, int frame = 0, float dt = 0.0f, float? clock = null)
+    /// <param name="pixelGridPhase">The fractional camera coordinates of a framebuffer pixel corner.</param>
+    internal void Begin(UISkin skin, int frame = 0, float dt = 0.0f, float? clock = null, Vector2 pixelGridPhase = default)
     {
         Skin = skin;
         // Its colours hashed once a paint rather than for every component (see PaintContext), the theme only changes between
@@ -210,6 +211,7 @@ public sealed partial class UIDrawList
 
         origin = Vector2.Zero;
         scale = Vector2.One;
+        this.pixelGridPhase = pixelGridPhase;
 
         visuals.Clear();
         visualOffset = Vector2.Zero;
@@ -365,18 +367,21 @@ public sealed partial class UIDrawList
         PopVisualFrame();
     }
 
+    private Vector2 pixelGridPhase;
+
     /// <summary>
     /// A place of the layout moved onto the nearest corner of the screen's pixels, through the animations and the module
     /// it's painted in.
     /// </summary>
-    internal Vector2 OnScreenPixel(Vector2 layout)
+    public Vector2 OnScreenPixel(Vector2 layout)
     {
         Vector2 across = visualScale * scale;
         if (across.X == 0.0f || across.Y == 0.0f)
             return Vector2.Round(layout);
 
         Vector2 screen = (layout * visualScale + visualOffset) * scale + origin;
-        return ((Vector2.Round(screen) - origin) / scale - visualOffset) / visualScale;
+        Vector2 corner = Vector2.Round(screen - pixelGridPhase) + pixelGridPhase;
+        return ((corner - origin) / scale - visualOffset) / visualScale;
     }
 
     /// <summary>
@@ -434,7 +439,7 @@ public sealed partial class UIDrawList
     /// <summary>A capture point in the draw list before a pane's own drop shadow is painted, see <see cref="GlassMark"/>.</summary>
     internal readonly record struct UIGlassMark(int Items, int Quads);
 
-    /// <summary>Marks the current quad counts so a following <see cref="Glass(UIRect, float, float, float, uint, UIGlassMark)"/> captures only what was painted before this point.</summary>
+    /// <summary>Marks the current quad counts so glass captures only what was painted before this point.</summary>
     internal UIGlassMark GlassMark() => new(itemCount, frameList.QuadCount);
 
     /// <summary>
@@ -452,19 +457,19 @@ public sealed partial class UIDrawList
     /// Puts a tinted pane of frosted or liquid glass down using <paramref name="glass"/>'s blur, bevel bend, and dye strength.
     /// </summary>
     public void Glass(UIRect rect, float radius, UIGlass glass, Vector4 tint) =>
-        Glass(rect, radius, glass.Blur, glass.Bend, SpriteItem.PackColor(glass.DyeColor(tint)), GlassMark());
+        Glass(rect, radius, glass, tint, GlassMark());
 
     internal void Glass(UIRect rect, float radius, UIGlass glass, Vector4 tint, UIGlassMark under) =>
-        Glass(rect, radius, glass.Blur, glass.Bend, SpriteItem.PackColor(glass.DyeColor(tint)), under);
+        Glass(rect, radius, glass.Blur, glass.Bend, SpriteItem.PackColor(glass.DyeColor(tint)), under, glass.IsAcrylic);
 
-    internal void Glass(UIRect rect, float radius, float blur, float bend, uint tint, UIGlassMark under)
+    internal void Glass(UIRect rect, float radius, float blur, float bend, uint tint, UIGlassMark under, bool acrylic = false)
     {
         if (rect.IsEmpty || opacity <= 0.0f || (blur <= 0.0f && bend <= 0.0f))
             return;
 
         blur = MathF.Max(0.0f, blur);
         bend = MathF.Max(0.0f, bend);
-        float lens = Math.Clamp(bend / UIGlass.MAX_BEND, 0.0f, 1.0f);
+        float lens = acrylic ? UIGlass.ACRYLIC_LENS : Math.Clamp(bend / UIGlass.MAX_BEND, 0.0f, 1.0f);
 
         // Kept in its frame even cut away, a frame between two ticks can bring it into sight
         Vector2 drawn = visualScale * scale;
@@ -524,7 +529,10 @@ public sealed partial class UIDrawList
         // A pixel of the screen wide, a hairline whatever the UI is scaled by
         Vector2 drawnScale = Vector2.Abs(visualScale * scale);
         float hairline = 1.0f / MathF.Max(0.01f, MathF.Min(drawnScale.X, drawnScale.Y));
-        RoundOutline(rect, radius, hairline, Skin.BorderColor);
+        Vector4 outline = glass is not null
+            ? (Skin.Palette.IsDark ? new Vector4(1.0f, 1.0f, 1.0f, 0.20f) : new Vector4(1.0f, 1.0f, 1.0f, 0.62f))
+            : Skin.BorderColor;
+        RoundOutline(rect, radius, hairline, outline);
     }
 
     /// <summary>
@@ -564,7 +572,8 @@ public sealed partial class UIDrawList
 
         // One shape, solid inside of the box the fade reaches in to and fading out from there, see Shape. It was nine
         // quads, a solid middle, four edges and four soft corners
-        Shape(new UIRect(min, max), SpriteItem.PackColor(color), reach, 0.0f, shadow: true);
+        uint packed = SpriteItem.PackColor(color, out uint hdrFlags);
+        Shape(new UIRect(min, max), packed, reach, 0.0f, shadow: true, hdrFlags);
     }
 
     // What a shape's clip comes to where there's none, as far out as a float goes without being infinite
@@ -577,9 +586,9 @@ public sealed partial class UIDrawList
     /// </summary>
     /// <param name="radius">How round its corners are, for a shadow how far it fades out.</param>
     /// <param name="thickness">How thick its edge is, 0 for the whole box filled in.</param>
-    private void Shape(UIRect rect, uint color, float radius, float thickness, bool shadow)
+    private void Shape(UIRect rect, uint color, float radius, float thickness, bool shadow, uint hdrFlags = 0u)
     {
-        const uint flags = SpriteItem.NoTexture | SpriteItem.ShapeFlag;
+        uint flags = SpriteItem.NoTexture | SpriteItem.ShapeFlag | hdrFlags;
         var form = new Vector2(thickness, shadow ? 1.0f : 0.0f);
         UIRect visible = rect.Intersect(clip);
         if (visible.IsEmpty)
@@ -603,7 +612,7 @@ public sealed partial class UIDrawList
         }
 
         ref SpriteItem item = ref items[itemCount++];
-        item = ScreenShape(rect, clip, form, radius, color, visualScale, visualOffset, scale, origin);
+        item = ScreenShape(rect, clip, form, radius, color, visualScale, visualOffset, scale, origin, flags);
         KeepFrameQuad(rect, form, Vector2.Zero, asked, flags, radius, 0.0f, 0.0f, fade, itemCount - 1);
         ownerPainted++;
     }
@@ -612,7 +621,7 @@ public sealed partial class UIDrawList
     /// A shape as the UI's shader takes it (see <see cref="SpriteItem.ShapeFlag"/>), on screen through a transform,
     /// its sizes in pixels and its clip in the Key and TexMax. For both the list and its frames, so the two agree.
     /// </summary>
-    internal static SpriteItem ScreenShape(UIRect rect, UIRect cut, Vector2 form, float radius, uint color, Vector2 visualScale, Vector2 visualOffset, Vector2 scale, Vector2 origin)
+    internal static SpriteItem ScreenShape(UIRect rect, UIRect cut, Vector2 form, float radius, uint color, Vector2 visualScale, Vector2 visualOffset, Vector2 scale, Vector2 origin, uint flags = SpriteItem.NoTexture | SpriteItem.ShapeFlag)
     {
         Vector2 screenMin = (rect.Min * visualScale + visualOffset) * scale + origin;
         Vector2 screenMax = (rect.Max * visualScale + visualOffset) * scale + origin;
@@ -639,26 +648,30 @@ public sealed partial class UIDrawList
         if (clipMin.X > clipMax.X) (clipMin.X, clipMax.X) = (clipMax.X, clipMin.X);
         if (clipMin.Y > clipMax.Y) (clipMin.Y, clipMax.Y) = (clipMax.Y, clipMin.Y);
 
-        SpriteItem item = SpriteItem.Rectangle(low, high, new Vector2(screenThickness, form.Y), clipMax, color, SpriteItem.NoTexture | SpriteItem.ShapeFlag);
+        SpriteItem item = SpriteItem.Rectangle(low, high, new Vector2(screenThickness, form.Y), clipMax, color, flags);
         item.Ring = screenRadius;
         item.Key = clipMin;
         return item;
     }
 
     /// <summary>Fills a rectangle with a colour.</summary>
-    public void Rect(UIRect rect, Vector4 color) =>
-        Quad(rect, Vector2.Zero, Vector2.Zero, SpriteItem.PackColor(color), SpriteItem.NoTexture);
+    public void Rect(UIRect rect, Vector4 color)
+    {
+        uint packed = SpriteItem.PackColor(color, out uint hdrFlags);
+        Quad(rect, Vector2.Zero, Vector2.Zero, packed, SpriteItem.NoTexture | hdrFlags);
+    }
 
     /// <summary>Draws the edge of a rectangle, on the inside.</summary>
     public void Outline(UIRect rect, float thickness, Vector4 color)
     {
-        uint packed = SpriteItem.PackColor(color);
+        uint packed = SpriteItem.PackColor(color, out uint hdrFlags);
+        uint flags = SpriteItem.NoTexture | hdrFlags;
         var (min, max) = rect;
 
-        Quad(new UIRect(new Vector2(min.X, max.Y - thickness), max), Vector2.Zero, Vector2.Zero, packed, SpriteItem.NoTexture);
-        Quad(new UIRect(min, new Vector2(max.X, min.Y + thickness)), Vector2.Zero, Vector2.Zero, packed, SpriteItem.NoTexture);
-        Quad(new UIRect(new Vector2(min.X, min.Y + thickness), new Vector2(min.X + thickness, max.Y - thickness)), Vector2.Zero, Vector2.Zero, packed, SpriteItem.NoTexture);
-        Quad(new UIRect(new Vector2(max.X - thickness, min.Y + thickness), new Vector2(max.X, max.Y - thickness)), Vector2.Zero, Vector2.Zero, packed, SpriteItem.NoTexture);
+        Quad(new UIRect(new Vector2(min.X, max.Y - thickness), max), Vector2.Zero, Vector2.Zero, packed, flags);
+        Quad(new UIRect(min, new Vector2(max.X, min.Y + thickness)), Vector2.Zero, Vector2.Zero, packed, flags);
+        Quad(new UIRect(new Vector2(min.X, min.Y + thickness), new Vector2(min.X + thickness, max.Y - thickness)), Vector2.Zero, Vector2.Zero, packed, flags);
+        Quad(new UIRect(new Vector2(max.X - thickness, min.Y + thickness), new Vector2(max.X, max.Y - thickness)), Vector2.Zero, Vector2.Zero, packed, flags);
     }
 
     /// <summary>
@@ -678,10 +691,10 @@ public sealed partial class UIDrawList
             return;
         }
 
-        uint packed = SpriteItem.PackColor(color);
+        uint packed = SpriteItem.PackColor(color, out uint hdrFlags);
 
         // One shape the shader works out, see Shape. It was seven quads, a column, two strips and four corners
-        Shape(rect, packed, radius, 0.0f, shadow: false);
+        Shape(rect, packed, radius, 0.0f, shadow: false, hdrFlags);
     }
 
     /// <summary>Draws the edge of a rectangle with rounded corners, on the inside. See <see cref="RoundRect"/>.</summary>
@@ -699,10 +712,10 @@ public sealed partial class UIDrawList
 
         thickness = MathF.Min(thickness, radius);
 
-        uint packed = SpriteItem.PackColor(color);
+        uint packed = SpriteItem.PackColor(color, out uint hdrFlags);
 
         // One shape, see Shape. It was eight quads, four strips and four rings
-        Shape(rect, packed, radius, thickness, shadow: false);
+        Shape(rect, packed, radius, thickness, shadow: false, hdrFlags);
     }
 
     /// <summary>

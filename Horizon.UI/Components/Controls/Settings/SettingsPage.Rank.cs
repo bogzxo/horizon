@@ -29,6 +29,7 @@ public partial class SettingsPage
 
         public Label Header { get; } = header;
 
+        public Button? Advanced { get; set; }
         public List<SettingRow> Rows { get; } = [];
 
         public List<UIComponent> Panels { get; } = [];
@@ -96,8 +97,8 @@ public partial class SettingsPage
     }
 
     // A row's score on this page, a row of the part it's for a little over the rest
-    private int RowScore(UISetting setting, string[] words) =>
-        Score(setting, words) + (HomePart is { } home && PartOf(setting.Group, texts.General) == home ? HOME : 0);
+    private int RowScore(UISetting setting, string[] words, string? home) =>
+        Score(setting, words) + (home is not null && PartOf(setting.Group, texts.General) == home ? HOME : 0);
 
     // The choice a word is in, as it's written or as its dropdown says it, null for none
     private static string? ChoiceLabelOf(UISetting setting, string word)
@@ -182,11 +183,12 @@ public partial class SettingsPage
             return;
         }
 
+        string? home = SearchHomePartOf?.Invoke(words) ?? HomePart;
         var scores = new Dictionary<SettingRow, int>();
         foreach (SettingRow row in rowOf.Values)
         {
             if (row.Visible)
-                scores[row] = RowScore(row.Setting, words) + words.Count(word => Score(row.Setting, word) == 0 && row.PairsMatch(word)) * IN_KEYWORDS;
+                scores[row] = RowScore(row.Setting, words, home) + words.Count(word => Score(row.Setting, word) == 0 && row.PairsMatch(word)) * IN_KEYWORDS;
         }
 
         // A section by its best row, one that's showing only for its panel last of those showing
@@ -213,10 +215,22 @@ public partial class SettingsPage
         foreach (BuiltSection section in sections)
         {
             ordered.Add(section.Header);
-            foreach (SettingRow row in rowsOf(section))
+            if (!searching && section.Advanced is { } disclosure)
             {
-                if (!placed.Contains(row))
-                    ordered.Add(row);
+                ordered.AddRange(section.Rows.Where(row => !row.Setting.Advanced));
+                ordered.Add(disclosure);
+                ordered.AddRange(section.Rows.Where(row => row.Setting.Advanced));
+            }
+            else
+            {
+                foreach (SettingRow row in rowsOf(section))
+                {
+                    if (!placed.Contains(row))
+                        ordered.Add(row);
+                }
+
+                if (section.Advanced is { } hiddenDisclosure)
+                    ordered.Add(hiddenDisclosure);
             }
             foreach (UIComponent panel in section.Panels)
                 ordered.Add(panel);

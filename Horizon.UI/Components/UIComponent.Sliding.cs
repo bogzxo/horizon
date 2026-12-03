@@ -1,6 +1,5 @@
 using System.Numerics;
 
-using Horizon.Core.Tweening;
 using Horizon.UI.Scripting;
 
 namespace Horizon.UI.Components;
@@ -28,10 +27,11 @@ public enum UISlide
 }
 
 // A component slid in and out like a drawer. Not the tweens, which move how it is drawn and leave the layout alone, this
-// is the room it takes. While it slides the size it asks its parent for goes from all of it to nothing (or back), eased,
-// so whatever is next to it in a stack makes room or takes it as it goes. What is in it keeps its whole size, laid out
-// where it would be with the part that's gone hanging off the edge it's going out of, and is cut off at the component's
-// bounds. A side bar shut to the left has its contents slide left with it, a tab panel shut downwards isn't squashed.
+// is the room it takes. While it slides the size it asks its parent for goes from all of it to nothing (or back), driven
+// by a symmetric velocity-preserving spring, so whatever is next to it in a stack makes room or takes it as it goes. What
+// is in it keeps its whole size, laid out where it would be with the part that's gone hanging off the edge it's going out
+// of, and is cut off at the component's bounds. A side bar shut to the left has its contents slide left with it, a tab
+// panel shut downwards isn't squashed.
 public abstract partial class UIComponent
 {
     public const float DEFAULT_SLIDE_TIME = 0.16f;
@@ -39,9 +39,9 @@ public abstract partial class UIComponent
     // How see-through a drawer is when it is all the way shut, it fades up from this as it slides out
     private const float SLIDE_FADE = 0.35f;
 
-    // How far out it is, 0 put away and 1 all of it, at a steady rate (eased where it's used), and where it's going while
-    // it moves, null when it isn't moving and Visible is all there is to it
-    private float slideProgress = 1.0f;
+    // Symmetric velocity-preserving spring for how far out the drawer is (0 put away, 1 all of it), and where it's going
+    // while it moves, null when it isn't moving and Visible is all there is to it
+    private UISpring slideSpring = new(1.0f);
     private bool? slideWanted;
 
     // How big it is all the way out, measured as it would be if it weren't sliding
@@ -49,6 +49,9 @@ public abstract partial class UIComponent
 
     /// <summary>Which way it goes when <see cref="Show"/> puts it away, and comes from when it brings it back. None, unless it says.</summary>
     public UISlide Slide { get; set; }
+
+    /// <summary>Moves the full surface with the contents and clips both at the drawer's edge, without fading.</summary>
+    public bool SlideAsUnit { get; set; }
 
     /// <summary>How many seconds a slide takes, in or out. Quick, a drawer that takes its time is one somebody waits for.</summary>
     public float SlideTime { get; set; } = DEFAULT_SLIDE_TIME;
@@ -62,8 +65,8 @@ public abstract partial class UIComponent
     /// <summary>Whether it is sliding right now.</summary>
     public bool Sliding => slideWanted is not null;
 
-    /// <summary>How much of it is out, eased, 0 put away and 1 all of it. For a program sizing things round it by hand.</summary>
-    public float SlideAmount => slideWanted is null ? (Visible ? 1.0f : 0.0f) : Ease.Apply(Easing.OutCubic, slideProgress);
+    /// <summary>How much of it is out, 0 put away and 1 all of it. For a program sizing things round it by hand.</summary>
+    public float SlideAmount => slideWanted is null ? (Visible ? 1.0f : 0.0f) : Math.Clamp(slideSpring.Value, 0.0f, 1.0f);
 
     /// <summary>
     /// Shows it or puts it away, sliding the way <see cref="Slide"/> says, or at once when it says none, when it's told to
@@ -74,17 +77,18 @@ public abstract partial class UIComponent
         if (Slide == UISlide.None || MotionTime(SlideTime) <= 0.0f || instantly || (!Visible && !shown))
         {
             slideWanted = null;
-            slideProgress = shown ? 1.0f : 0.0f;
+            slideSpring.Snap(shown ? 1.0f : 0.0f);
             Visible = shown;
             return;
         }
 
-        // Hidden and asked back it comes in from nothing, wherever it was left
+        // Hidden and asked back it comes in from nothing; mid-flight reversals keep position and velocity
         if (!Visible)
-            slideProgress = 0.0f;
+            slideSpring.Snap(0.0f);
 
         Visible = true;
-        slideWanted = shown && slideProgress >= 1.0f ? null : shown;
+        slideSpring.SetTarget(shown ? 1.0f : 0.0f);
+        slideWanted = shown && slideSpring.IsSettled ? null : shown;
     }
 
     /// <summary>
@@ -107,11 +111,8 @@ public abstract partial class UIComponent
     private void StepSlide(float dt)
     {
         bool wanted = slideWanted!.Value;
-        float time = MotionTime(SlideTime);
-        float step = time > 0.0f ? dt / time : 1.0f;
-        slideProgress = wanted ? MathF.Min(1.0f, slideProgress + step) : MathF.Max(0.0f, slideProgress - step);
-
-        if (slideProgress is > 0.0f and < 1.0f)
+        float response = SlideTime > 0.0f ? MathF.Max(0.04f, SlideTime * 0.62f) : 0.0f;
+        if (slideSpring.Step(dt, response: response, dampingRatio: 0.95f, speedScale: MotionSpeed))
         {
             // Keep full tick and frame rate while the drawer is actively sliding in or out.
             Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
@@ -126,7 +127,7 @@ public abstract partial class UIComponent
     private Vector2 SlidSize(Vector2 measured)
     {
         slideFull = measured;
-        float amount = Ease.Apply(Easing.OutCubic, slideProgress);
+        float amount = SlideAmount;
         return Slide is UISlide.Left or UISlide.Right ? measured with { X = measured.X * amount } : measured with { Y = measured.Y * amount };
     }
 
@@ -143,6 +144,18 @@ public abstract partial class UIComponent
         _ => bounds
     };
 
+    private bool TrySetSlideScriptProperty(string name, Horizon.HIDL.Runtime.IRuntimeValue value)
+    {
+        switch (name)
+        {
+            case "slide": Slide = UIScript.ToEnum<UISlide>(value, name); return true;
+            case "slide_as_unit": SlideAsUnit = UIScript.ToBoolean(value, name); return true;
+            case "slide_time": SlideTime = MathF.Max(0.0f, UIScript.ToNumber(value, name)); return true;
+            case "shown": Show(UIScript.ToBoolean(value, name)); return true;
+            default: return false;
+        }
+    }
+
     private void DefineSlideScript()
     {
         Expose(
@@ -150,6 +163,7 @@ public abstract partial class UIComponent
             () => UIScript.FromEnum(Slide),
             value => Slide = UIScript.ToEnum<UISlide>(value, "slide"));
         Expose("slide_time", () => SlideTime, value => SlideTime = MathF.Max(0.0f, value));
+        Expose("slide_as_unit", () => SlideAsUnit, value => SlideAsUnit = value);
         Expose("shown", () => Shown, value => Show(value));
     }
 }

@@ -1,5 +1,6 @@
 using System.Numerics;
 
+using Horizon.Rendering;
 using Horizon.UI;
 using Horizon.UI.Components;
 using Horizon.UI.Drawing;
@@ -88,5 +89,101 @@ public sealed class ScrollBarInteractionTests
         tree.OnPointerUp(grab);
 
         Assert.Equal(0.0f, tree.ScrollOffset, 0.01f);
+    }
+
+    [Fact]
+    public void Overlay_scrollbar_reserves_no_layout_width_and_keeps_centered_children_centered()
+    {
+        var scroll = new ScrollPanel { Padding = default };
+        var content = scroll.Add(new StackPanel { Spacing = 0.0f });
+        var centered = content.Add(new Panel { Size = new Vector2(100.0f, 40.0f), Anchor = Origin.Center });
+        content.Add(new Panel { Size = new Vector2(200.0f, 600.0f), Anchor = Origin.Center });
+
+        scroll.MeasureTree(Skin);
+        Assert.Equal(200.0f, scroll.DesiredSize.X, 0.01f);
+
+        UIRect bounds = UIRect.FromCenter(Vector2.Zero, new Vector2(300.0f, 120.0f));
+        Paint(scroll, bounds);
+
+        Assert.True(scroll.MaxOffset > 0.0f);
+        Assert.False(scroll.TrackBounds.IsEmpty);
+        Assert.Equal(bounds.Width, content.Bounds.Width, 0.01f);
+        Assert.Equal(scroll.Bounds.Center.X, content.Bounds.Center.X, 0.01f);
+        Assert.Equal(scroll.Bounds.Center.X, centered.Bounds.Center.X, 0.01f);
+    }
+
+    [Fact]
+    public void Scrollbar_state_is_hidden_at_rest_reveals_on_hover_or_scroll_holds_and_fades_smoothly()
+    {
+        Assert.Equal(0.85f, UIScrollBarState.HOLD_SECONDS, 0.001f);
+        Assert.Equal(0.20f, UIScrollBarState.FADE_SECONDS, 0.001f);
+
+        var state = new UIScrollBarState();
+        state.SyncOffset(0.0f, motionAllowed: true);
+        Assert.Equal(0.0f, state.Visibility, 0.001f);
+        Assert.Equal(0.0f, state.Shown(keepLit: false), 0.001f);
+        Assert.False(state.IsFading);
+        Assert.False(state.Step(0.016f, keepLit: false, activeScroll: false, motionAllowed: true));
+        Assert.Equal(0.0f, state.Visibility, 0.001f);
+
+        // Hover reveals immediately to 1.0 and fades back over FADE_SECONDS once the pointer leaves
+        Assert.Equal(1.0f, state.Shown(keepLit: true), 0.001f);
+        Assert.False(state.Step(0.016f, keepLit: true, activeScroll: false, motionAllowed: true));
+        Assert.Equal(1.0f, state.Visibility, 0.001f);
+        Assert.True(state.Step(UIScrollBarState.FADE_SECONDS * 0.5f, keepLit: false, activeScroll: false, motionAllowed: true));
+        Assert.Equal(0.5f, state.Visibility, 0.01f);
+        Assert.True(state.IsFading);
+        Assert.False(state.Step(UIScrollBarState.FADE_SECONDS * 0.5f, keepLit: false, activeScroll: false, motionAllowed: true));
+        Assert.Equal(0.0f, state.Visibility, 0.001f);
+        Assert.False(state.IsFading);
+
+        // Scroll offset change jumps to 1.0, holds for HOLD_SECONDS (0.85s), then fades over FADE_SECONDS (0.20s)
+        state.SyncOffset(48.0f, motionAllowed: true);
+        Assert.Equal(1.0f, state.Visibility, 0.001f);
+        Assert.True(state.Step(0.50f, keepLit: false, activeScroll: false, motionAllowed: true));
+        Assert.Equal(1.0f, state.Visibility, 0.001f);
+        Assert.True(state.Step(0.35f, keepLit: false, activeScroll: false, motionAllowed: true));
+        Assert.Equal(1.0f, state.Visibility, 0.001f);
+
+        Assert.True(state.Step(0.10f, keepLit: false, activeScroll: false, motionAllowed: true));
+        Assert.Equal(0.5f, state.Visibility, 0.01f);
+        Assert.True(state.IsFading);
+        Assert.False(state.Step(0.10f, keepLit: false, activeScroll: false, motionAllowed: true));
+        Assert.Equal(0.0f, state.Visibility, 0.001f);
+        Assert.False(state.IsFading);
+
+        // Reduced motion keeps scrollbars hidden when not hovered or dragged
+        state.SyncOffset(96.0f, motionAllowed: false);
+        Assert.Equal(0.0f, state.Visibility, 0.001f);
+    }
+
+    [Fact]
+    public void HitTest_claims_overlay_grab_zone_before_overlapping_full_width_children_and_allows_drag()
+    {
+        var scroll = new ScrollPanel();
+        var content = scroll.Add(new StackPanel { Stretch = true, Spacing = 0.0f });
+        var topRow = content.Add(new Slider { Size = new Vector2(260.0f, 120.0f), Value = 0.5f });
+        content.Add(new Panel { Size = new Vector2(260.0f, 480.0f) });
+        Paint(scroll, UIRect.FromCenter(Vector2.Zero, new Vector2(260.0f, 120.0f)));
+
+        UIRect track = scroll.TrackBounds;
+        UIRect thumb = scroll.ThumbBounds;
+        Assert.False(track.IsEmpty);
+        Assert.Equal(scroll.Bounds.Width, topRow.Bounds.Width, 0.01f);
+
+        // GrabZone extends left of TrackBounds by at least BarGap * 0.5f and intercepts before full-width children
+        Vector2 grabPoint = new(track.Min.X - scroll.BarGap * 0.5f, thumb.Center.Y);
+        Assert.True(topRow.Bounds.Contains(grabPoint));
+        Assert.Same(scroll, scroll.HitTest(grabPoint));
+        Assert.Same(topRow, scroll.HitTest(new Vector2(scroll.Bounds.Center.X, thumb.Center.Y)));
+
+        scroll.OnPointerDown(grabPoint);
+        Assert.True(scroll.IsDraggingBar);
+        scroll.OnPointerDrag(new Vector2(grabPoint.X, track.Min.Y));
+        scroll.OnPointerUp(new Vector2(grabPoint.X, track.Min.Y));
+
+        Assert.False(scroll.IsDraggingBar);
+        Assert.True(scroll.Offset > 0.0f);
+        Assert.Equal(0.5f, topRow.Value);
     }
 }

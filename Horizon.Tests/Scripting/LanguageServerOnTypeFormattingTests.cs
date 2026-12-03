@@ -1,6 +1,7 @@
 using System.IO.Pipes;
 using System.Text.Json.Nodes;
 
+using Horizon.UI.Components;
 using Horizon.UI.Scripting;
 
 namespace Horizon.Tests.Scripting;
@@ -27,7 +28,12 @@ public partial class LanguageServerTests
         Assert.True(server.TriggersFormatting('}'));
         Assert.False(server.TriggersFormatting(':'));
         Assert.Null(await server.FormatOnType("main.cs", 2, 9, ':', 2, true));
-        var formatting = server.FormatOnType("main.cs", 2, 9, ';', 2, false);
+        var document = new UITextDocument { Text = "\n\naa🙂👍🏽;z" };
+        document.MoveTo(new(2, 0));
+        for (int i = 0; i < 5; i++)
+            document.MoveHorizontally(1, selecting: false);
+        Assert.Equal(5, document.GraphemeColumn(document.Caret));
+        var formatting = server.FormatOnType("main.cs", document.Caret.Line, document.Caret.Column, ';', 2, false);
         var request = ReadMessage(serverIn);
         Assert.Equal("textDocument/onTypeFormatting", request["method"]!.GetValue<string>());
         Assert.Equal(2, request["params"]!["position"]!["line"]!.GetValue<int>());
@@ -36,9 +42,13 @@ public partial class LanguageServerTests
         Assert.Equal(2, request["params"]!["options"]!["tabSize"]!.GetValue<int>());
         Assert.False(request["params"]!["options"]!["insertSpaces"]!.GetValue<bool>());
         Write(fromServer, new JsonObject { ["id"] = request["id"]!.DeepClone(), ["result"] = JsonNode.Parse("""
-            [{"range":{"start":{"line":2,"character":4},"end":{"line":2,"character":5}},"newText":" = "}]
+            [{"range":{"start":{"line":2,"character":6},"end":{"line":2,"character":8}},"newText":""}]
             """) }.ToJsonString());
-        Assert.Equal(new LanguageServerEdit(2, 4, 2, 5, " = "), Assert.Single((await formatting)!));
+        var edit = Assert.Single((await formatting)!);
+        Assert.Equal(new LanguageServerEdit(2, 6, 2, 8, ""), edit);
+        Assert.True(document.ApplyEdits([new UITextEdit(new(2, 6), new(2, 8), "")]));
+        Assert.Equal("aa🙂👍;z", document.LineAt(2));
+        Assert.Equal(new UITextPosition(2, 7), document.Caret);
         fromServer.Dispose();
         Assert.True(await Task.Run(() => WaitFor(() => server.Failure is not null)));
     }

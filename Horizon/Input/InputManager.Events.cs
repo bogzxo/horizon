@@ -1,4 +1,7 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
+
+using Horizon.Platform;
 
 namespace Horizon.Input;
 
@@ -13,6 +16,26 @@ public sealed partial class InputManager
     private int _keysLogged;
     private readonly bool[] _eventKeys = new bool[512];
     private IInputSource? _source;
+    private long _hapticTrackpadAt;
+    private long _hapticScriptedOn = long.MinValue;
+    private bool _hapticContactDown;
+
+    internal void NoteScriptedHapticGesture(long tick) => Volatile.Write(ref _hapticScriptedOn, tick);
+
+    internal bool HapticGestureActive() => Enabled &&
+        (Mouse.AnyLiveButtonDown || Volatile.Read(ref _hapticContactDown) ||
+         _window is { } window && (ScriptedHapticGesture(Volatile.Read(ref _hapticScriptedOn), window.Tick) ||
+             window.FileDrag is { Paths.Count: > 0 }) ||
+         RecentTrackpadGesture(Volatile.Read(ref _hapticTrackpadAt), Stopwatch.GetTimestamp()));
+
+    // Some editor callbacks read the compositor's last pointer snapshot before this tick's input pass.
+    internal static bool ScriptedHapticGesture(long observedTick, long currentTick) =>
+        observedTick >= 0 && (observedTick == currentTick || observedTick == currentTick - 1);
+
+    internal static bool RecentTrackpadGesture(long at, long now) =>
+        at > 0 && now >= at && now - at <= Stopwatch.Frequency / 10;
+
+    private void NoteHapticTrackpadGesture() => Volatile.Write(ref _hapticTrackpadAt, Stopwatch.GetTimestamp());
 
     /// <summary>
     /// What pointed at the screen last, the mouse or a finger (or a pen). Moves on as the events of a tick are taken
@@ -37,7 +60,8 @@ public sealed partial class InputManager
     {
         if (input.PointerKind == PointerKind.Mouse)
         {
-            if (input.Kind is InputEventKind.PointerDown or InputEventKind.PointerMove or InputEventKind.PointerUp)
+            if (input.Kind is InputEventKind.PointerDown or InputEventKind.PointerMove or InputEventKind.PointerUp ||
+                input.Kind is InputEventKind.ForceClick or InputEventKind.Pressure && input.HasGesturePosition)
                 Mouse.Place(input.Position);
             if (input.Kind is InputEventKind.PointerDown or InputEventKind.PointerUp)
                 Mouse.SetLiveButton(input.Button, input.Kind == InputEventKind.PointerDown);
@@ -64,6 +88,10 @@ public sealed partial class InputManager
         Touch.BeginTick();
         while (_events.TryDequeue(out var input))
         {
+            if (input.Kind is InputEventKind.PointerDown or InputEventKind.PointerUp or
+                InputEventKind.PointerMove or InputEventKind.PointerCancel)
+                Mouse.HearPen(input);
+
             switch (input.Kind)
             {
                 case InputEventKind.KeyDown:
@@ -85,21 +113,43 @@ public sealed partial class InputManager
                 case InputEventKind.PointerMove:
                 case InputEventKind.PointerCancel:
                     if (input.PointerKind != PointerKind.Mouse) Touch.Apply(input);
-                    else if (input.Kind == InputEventKind.PointerCancel) Mouse.Cancel();
+                    else if (input.Kind == InputEventKind.PointerCancel)
+                    {
+                        Mouse.Cancel();
+                        Volatile.Write(ref _hapticTrackpadAt, 0);
+                    }
                     if (input.Kind == InputEventKind.PointerMove) LastPointerKind = input.PointerKind;
                     break;
                 case InputEventKind.Scroll:
-                    Mouse.HearScroll(input.ScrollY, input.ScrollX, input.ScrollPrecise, input.ScrollPhase);
+                    Mouse.HearScroll(input.ScrollY, input.ScrollX, input.ScrollPrecise, input.ScrollPhase, input.ScrollByPage, input.Timestamp);
+                    if (input.ScrollPhase is ScrollPhase.Touching or ScrollPhase.Released or ScrollPhase.MayBegin)
+                        NoteHapticTrackpadGesture();
                     LastPointerKind = PointerKind.Mouse;
                     break;
                 case InputEventKind.Magnify:
+                    NoteHapticTrackpadGesture();
                     Mouse.HearMagnify(input.Magnification);
                     break;
                 case InputEventKind.SmartMagnify:
+                    NoteHapticTrackpadGesture();
                     Mouse.HearSmartMagnify();
                     break;
                 case InputEventKind.Swipe:
+                    NoteHapticTrackpadGesture();
                     Mouse.HearSwipe(input.SwipeX);
+                    break;
+                case InputEventKind.Pressure:
+                    if (input.PressureStage > 0)
+                        NoteHapticTrackpadGesture();
+                    Mouse.HearPressure(input.PressureStage, input.Pressure);
+                    break;
+                case InputEventKind.ForceClick:
+                    NoteHapticTrackpadGesture();
+                    Mouse.HearForceClick();
+                    break;
+                case InputEventKind.Rotate:
+                    NoteHapticTrackpadGesture();
+                    Mouse.HearRotate(input.RotationDelta);
                     break;
                 case InputEventKind.GamepadConnected:
                 case InputEventKind.GamepadDisconnected:
@@ -109,6 +159,7 @@ public sealed partial class InputManager
             }
             EventReceived?.Invoke(input);
         }
+        Volatile.Write(ref _hapticContactDown, Touch.Count > 0);
     }
 
     private KeyModifiers CurrentModifiers() =>

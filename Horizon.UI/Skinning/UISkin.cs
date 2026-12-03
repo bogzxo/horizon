@@ -62,6 +62,23 @@ public sealed partial class UISkin : IUIIconSource, IDisposable
 
     // The skins that have been loaded, by where they are from and their theme
     private static readonly Dictionary<(string Path, string? Theme), UISkin> shared = [];
+    internal Vector4? LoadedSystemAccent { get; set; }
+
+    /// <summary>Sets the accent for skins that request the system colour. They refresh at their next normal skin load.</summary>
+    public static void SetSystemAccent(Vector4 accent)
+    {
+        lock (shared)
+            UIPalette.SystemAccent = accent;
+    }
+
+    private static Vector4 ReadSystemAccent()
+    {
+        lock (shared)
+            return UIPalette.SystemAccent;
+    }
+
+    // Called under the shared lock. Fixed accents are independent of the platform colour.
+    private bool HasCurrentAccent => LoadedSystemAccent is null || LoadedSystemAccent == UIPalette.SystemAccent;
 
     // Filled in as names are asked for. A name that stands for nothing is remembered as null, as
     // components ask for art a skin might not have on every single frame.
@@ -605,19 +622,21 @@ public sealed partial class UISkin : IUIIconSource, IDisposable
     /// whoever asks next (the next screen) finds it as it was left, with all the art that was ever drawn from it
     /// in its atlas already. Null if the skin can't be loaded, which has been logged, and is tried again the next time.
     /// </summary>
-    public static UISkin? Shared(string directory, string file, string? theme = null)
+    public static UISkin? Shared(string directory, string file, string? theme = null) => Shared(directory, file, theme, Load);
+
+    internal static UISkin? Shared(string directory, string file, string? theme, Func<string, string, string?, UISkin?> load)
     {
         var key = (ContentFiles.CacheKey(Path.Combine(directory, file)), theme);
         lock (shared)
         {
-            if (shared.TryGetValue(key, out UISkin? known))
+            if (shared.TryGetValue(key, out UISkin? known) && known.HasCurrentAccent)
                 return known;
         }
 
         // Whatever it makes on the GPU stays for good, whichever scene is being set up right now
         using var nobody = Horizon.Content.AssetScope.EnterGlobal();
 
-        if (Load(directory, file, theme) is not { } skin)
+        if (load(directory, file, theme) is not { } skin)
             return null;
 
         // Its art packed on the pool from now, while the UI has its first updates. Packed on this thread by the first
@@ -637,7 +656,7 @@ public sealed partial class UISkin : IUIIconSource, IDisposable
     {
         var key = (ContentFiles.CacheKey(Path.Combine(directory, file)), theme);
         lock (shared)
-            return shared.TryGetValue(key, out UISkin? known) ? known : null;
+            return shared.TryGetValue(key, out UISkin? known) && known.HasCurrentAccent ? known : null;
     }
 
     /// <summary>

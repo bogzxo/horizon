@@ -24,6 +24,10 @@ internal sealed unsafe class VulkanContext : IDisposable
     private const string PORTABILITY_ENUMERATION = "VK_KHR_portability_enumeration";
     private const string PORTABILITY_SUBSET = "VK_KHR_portability_subset";
     private const string PUSH_DESCRIPTOR = "VK_KHR_push_descriptor";
+    private const string SWAPCHAIN_COLORSPACE = "VK_EXT_swapchain_colorspace";
+    private const string HDR_METADATA = "VK_EXT_hdr_metadata";
+    private const string SURFACE_MAINTENANCE = "VK_EXT_surface_maintenance1";
+    private const string SWAPCHAIN_MAINTENANCE = "VK_EXT_swapchain_maintenance1";
 
     /// <summary>The Vulkan the instance asks for. A 1.3 card is still made, the device's own version is what it gets.</summary>
     public static readonly uint Version14 = Vk.MakeVersion(1, 4);
@@ -124,6 +128,15 @@ internal sealed unsafe class VulkanContext : IDisposable
     /// <summary>Whether the card supports dual-source colour blending (Src1Color / OneMinusSrc1Color).</summary>
     public bool SupportsDualSourceBlend { get; private set; }
 
+    /// <summary>Whether the instance enabled VK_EXT_swapchain_colorspace for HDR/EDR and wide-gamut swapchains.</summary>
+    public bool HasSwapchainColorspace { get; private set; }
+    internal KhrGetSurfaceCapabilities2? ResizeSurfaceCapabilities { get; private set; }
+
+    internal delegate* unmanaged[Cdecl]<Device, SwapchainKHR, uint*, PastPresentationTimingGOOGLE*, Result> ReadPresentTimings { get; private set; }
+
+    /// <summary>Whether the logical device enabled VK_EXT_hdr_metadata for SMPTE ST 2086 HDR metadata.</summary>
+    public bool HasHdrMetadata { get; private set; }
+
     // The push descriptor extension's own functions, for a 1.3 card that has it
     private KhrPushDescriptor? khrPushDescriptor;
 
@@ -206,6 +219,8 @@ internal sealed unsafe class VulkanContext : IDisposable
         messenger = default;
         Instance = default;
         debugUtils = null;
+        HasSwapchainColorspace = false;
+        ResizeSurfaceCapabilities = null;
     }
 
     // How a queue's showing of pictures is asked of the card before there is a surface, for a context made ahead
@@ -292,19 +307,30 @@ internal sealed unsafe class VulkanContext : IDisposable
 #if !DEBUG
         wantLabels = string.Equals(labels, "on", StringComparison.OrdinalIgnoreCase) || labels == "1";
 #endif
-        // Only enumerate instance extensions when validation, labels, or macOS portability need to check them;
-        // skipping it on Release Windows/Linux avoids a 5-20 ms loader scan over every installed layer.
-        HashSet<string>? available = ValidationEnabled || wantLabels || OperatingSystem.IsMacOS() ? InstanceExtensions() : null;
-        bool wantDebugUtils = (ValidationEnabled || wantLabels) && available is not null && available.Contains(ExtDebugUtils.ExtensionName);
+        HashSet<string> available = InstanceExtensions();
+        bool wantDebugUtils = (ValidationEnabled || wantLabels) && available.Contains(ExtDebugUtils.ExtensionName);
 
         var extensions = new List<string>(windowExtensions);
         instanceExtensions = windowExtensions;
         if (wantDebugUtils) extensions.Add(ExtDebugUtils.ExtensionName);
 
+        HasSwapchainColorspace = available.Contains(SWAPCHAIN_COLORSPACE);
+        if (HasSwapchainColorspace && !extensions.Contains(SWAPCHAIN_COLORSPACE, StringComparer.Ordinal))
+            extensions.Add(SWAPCHAIN_COLORSPACE);
+        bool surfaceMaintenance = OperatingSystem.IsWindows() && available.Contains(SURFACE_MAINTENANCE)
+            && available.Contains(KhrGetSurfaceCapabilities2.ExtensionName);
+        if (surfaceMaintenance)
+        {
+            if (!extensions.Contains(KhrGetSurfaceCapabilities2.ExtensionName))
+                extensions.Add(KhrGetSurfaceCapabilities2.ExtensionName);
+            if (!extensions.Contains(SURFACE_MAINTENANCE))
+                extensions.Add(SURFACE_MAINTENANCE);
+        }
+
         // A Mac's Vulkan is MoltenVK, which the loader keeps out of sight as a "portability" driver unless it is
         // asked for by name. Without this a Mac says it has no GPU at all
         var flags = InstanceCreateFlags.None;
-        if (available is not null && available.Contains(PORTABILITY_ENUMERATION))
+        if (available.Contains(PORTABILITY_ENUMERATION))
         {
             extensions.Add(PORTABILITY_ENUMERATION);
             flags |= InstanceCreateFlags.EnumeratePortabilityBitKhr;
@@ -335,7 +361,6 @@ internal sealed unsafe class VulkanContext : IDisposable
 
         Check(Vk.CreateInstance(in createInfo, null, out Instance instance), "creating the instance");
         Instance = instance;
-
         SilkMarshal.Free((nint)appInfo.PApplicationName);
         SilkMarshal.Free((nint)appInfo.PEngineName);
         SilkMarshal.Free((nint)createInfo.PpEnabledExtensionNames);
@@ -344,6 +369,8 @@ internal sealed unsafe class VulkanContext : IDisposable
         if (!Vk.TryGetInstanceExtension(Instance, out KhrSurface khrSurface))
             throw new InvalidOperationException("The Vulkan instance has no surface extension, there is nothing to draw into.");
         KhrSurface = khrSurface;
+        if (surfaceMaintenance && Vk.TryGetInstanceExtension(Instance, out KhrGetSurfaceCapabilities2 surfaceCaps))
+            ResizeSurfaceCapabilities = surfaceCaps;
 
         if (wantDebugUtils && Vk.TryGetInstanceExtension(Instance, out ExtDebugUtils utils))
         {
@@ -770,10 +797,38 @@ internal sealed unsafe class VulkanContext : IDisposable
         };
 
         var extensions = new List<string> { KhrSwapchain.ExtensionName };
+        var resize = new PhysicalDeviceSwapchainMaintenance1FeaturesEXT
+        {
+            SType = StructureType.PhysicalDeviceSwapchainMaintenance1FeaturesExt
+        };
+        if (ResizeSurfaceCapabilities is not null && deviceExtensions.Contains(SWAPCHAIN_MAINTENANCE))
+        {
+            var resizeFeatures = new PhysicalDeviceFeatures2 { SType = StructureType.PhysicalDeviceFeatures2, PNext = &resize };
+            Vk.GetPhysicalDeviceFeatures2(PhysicalDevice, &resizeFeatures);
+        }
+        if (resize.SwapchainMaintenance1)
+        {
+            extensions.Add(SWAPCHAIN_MAINTENANCE);
+            resize.PNext = features.PNext;
+            features.PNext = &resize;
+        }
+        else
+        {
+            ResizeSurfaceCapabilities = null;
+        }
         if (HasPushDescriptors && !Is14) extensions.Add(PUSH_DESCRIPTOR);
+
+        HasHdrMetadata = deviceExtensions.Contains(HDR_METADATA);
+        if (HasHdrMetadata) extensions.Add(HDR_METADATA);
 
         // The spec says a portability card has to be made with this on, and MoltenVK is one
         if (IsPortability) extensions.Add(PORTABILITY_SUBSET);
+
+        const string displayTiming = "VK_GOOGLE_display_timing";
+        bool moltenVk = OperatingSystem.IsMacOS() && IsPortability;
+        bool displayTimingOff = moltenVk && string.Equals(Environment.GetEnvironmentVariable("HORIZON_DISPLAY_TIMING"), "off", StringComparison.OrdinalIgnoreCase);
+        bool enableDisplayTiming = moltenVk && !displayTimingOff && deviceExtensions.Contains(displayTiming);
+        if (enableDisplayTiming) extensions.Add(displayTiming);
 
         fixed (DeviceQueueCreateInfo* queues = queueInfos)
         {
@@ -795,6 +850,14 @@ internal sealed unsafe class VulkanContext : IDisposable
         if (!Vk.TryGetDeviceExtension(Instance, Device, out KhrSwapchain khrSwapchain))
             throw new InvalidOperationException("The device has no swapchain extension.");
         KhrSwapchain = khrSwapchain;
+
+        if (enableDisplayTiming)
+        {
+            var function = Vk.GetDeviceProcAddr(Device, "vkGetPastPresentationTimingGOOGLE");
+            ReadPresentTimings = (delegate* unmanaged[Cdecl]<Device, SwapchainKHR, uint*, PastPresentationTimingGOOGLE*, Result>)function.Handle;
+        }
+        if (moltenVk)
+            Log.Info($"[Vulkan] Display timing: {(displayTimingOff ? "off" : ReadPresentTimings != null ? "enabled" : "unavailable")}.");
 
         if (HasPushDescriptors && !Is14)
         {

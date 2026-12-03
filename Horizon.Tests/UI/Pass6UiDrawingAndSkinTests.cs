@@ -20,6 +20,7 @@ namespace Horizon.Tests.UI;
 /// multi-run/glass <see cref="UIInBetween"/> stationary bypass, lazy single-theme <see cref="UISkin"/> loading,
 /// and lazy <see cref="UIModule.Runtime"/> isolation.
 /// </summary>
+[Collection("UI focus restoration")]
 public class Pass6UiDrawingAndSkinTests
 {
     private const BindingFlags ALL_MEMBERS =

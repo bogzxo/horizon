@@ -229,10 +229,14 @@ internal static class UILayoutOverlay
         public Vector2 Size;
         public UIEdges Padding;
         public float Gap = float.NaN;
+        public char Separator;
         public string Text = string.Empty;
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UIComponent, LabelText> labels = [];
+
+    /// <summary>The multiplication sign when the font can draw it, falling back to plain ASCII 'x' when it cannot.</summary>
+    internal static char DimensionsSeparator(UIFont font) => font.HasGlyph('\u00d7') ? '\u00d7' : 'x';
 
     private static void PaintLabel(UIDrawList list, UIComponent component)
     {
@@ -240,18 +244,19 @@ internal static class UILayoutOverlay
         UIEdges padding = component.Padding;
         float gap = component is StackPanel stack && stack.Children.Count > 1 ? MathF.Round(GapOf(stack)) : float.NaN;
         Vector2 size = new(MathF.Round(bounds.Width), MathF.Round(bounds.Height));
+        char separator = DimensionsSeparator(list.Skin.Font);
 
         // Written out every tick, for every highlight, it was the garbage an editor made sitting there with something selected
         LabelText label = labels.GetValue(component, static _ => new LabelText());
-        if (label.Text.Length == 0 || label.Size != size || label.Padding != padding || !label.Gap.Equals(gap))
+        if (label.Text.Length == 0 || label.Size != size || label.Padding != padding || !label.Gap.Equals(gap) || label.Separator != separator)
         {
-            string written = $"{component.GetType().Name}  {size.X:0} × {size.Y:0}";
+            string written = $"{component.GetType().Name}  {size.X:0} {separator} {size.Y:0}";
             if (padding != default)
                 written += $"  pad {padding.Left:0} {padding.Top:0} {padding.Right:0} {padding.Bottom:0}";
             if (!float.IsNaN(gap))
                 written += $"  gap {gap:0}";
 
-            (label.Size, label.Padding, label.Gap, label.Text) = (size, padding, gap, written);
+            (label.Size, label.Padding, label.Gap, label.Separator, label.Text) = (size, padding, gap, separator, written);
         }
 
         string text = label.Text;

@@ -34,8 +34,8 @@ public class Collapsible : StackPanel
     private bool expanded = true;
     private IRuntimeValue? toggledHandler;
 
-    // How far open it is, 0 folded to 1 open, and whether it has had an update to settle that from yet
-    private float openness = 1.0f;
+    // Linear normalized progress (0 folded to 1 open), smoothly eased in Openness, and whether it has had an update yet
+    private float progress = 1.0f;
     private bool settled;
 
     // What is below the bar at its full height, padding and all, from the last measure
@@ -59,8 +59,8 @@ public class Collapsible : StackPanel
             expanded = value;
 
             // A layout that says so before anything has been drawn starts that way, not folding away in front of everybody
-            if (!settled)
-                openness = value ? 1.0f : 0.0f;
+            if (!settled || !UIDrawList.Motion || MotionTime(CollapseTime) <= 0.0f)
+                progress = value ? 1.0f : 0.0f;
 
             OnToggled?.Invoke(value);
             InvokeScript(toggledHandler, new BooleanValue(value));
@@ -96,8 +96,8 @@ public class Collapsible : StackPanel
     /// <summary>Called with whether it is open now, every time it is folded or opened, from code or by a click.</summary>
     public Action<bool>? OnToggled { get; set; }
 
-    /// <summary>How far open it is right now, 0 folded away and 1 all the way out, in between while it moves.</summary>
-    public float Openness => openness;
+    /// <summary>How far open it is right now, smoothly eased from 0 folded away to 1 all the way out.</summary>
+    public float Openness => progress * progress * (3.0f - 2.0f * progress);
 
     public Collapsible()
     { }
@@ -113,11 +113,11 @@ public class Collapsible : StackPanel
     protected override bool HitTestVisible => true;
 
     // Cut off at the bottom while it is folding, and with nothing below the bar to hit while it is folded
-    protected override bool ClipsChildren => openness < 1.0f;
+    protected override bool ClipsChildren => progress < 1.0f;
 
-    protected internal override bool LaysOutMoving => base.LaysOutMoving || openness != (expanded ? 1.0f : 0.0f);
+    protected internal override bool LaysOutMoving => base.LaysOutMoving || progress != (expanded ? 1.0f : 0.0f);
 
-    protected internal override bool ShowsChild(UIComponent child) => openness > 0.0f;
+    protected internal override bool ShowsChild(UIComponent child) => progress > 0.0f;
 
     protected internal override bool Navigable => true;
 
@@ -151,7 +151,7 @@ public class Collapsible : StackPanel
         float header = HeaderOf(skin);
         float title = skin.Font.Measure(Resolve(Title), TextScaleOf(skin), markup: false).X + header * 1.5f;
 
-        return new Vector2(MathF.Max(content.X, title), header + content.Y * openness);
+        return new Vector2(MathF.Max(content.X, title), header + content.Y * Openness);
     }
 
     protected override void Arrange(UIRect content)
@@ -204,7 +204,7 @@ public class Collapsible : StackPanel
 
         // Without art of the skin's for it, the chevron a tree opens with, so every group of a side bar opens the one way.
         // The filled arrow of steps over a tree of chevrons was two kinds of the same thing
-        if (!art && UISymbols.TryGet(openness >= 0.5f ? "chevron-down" : "chevron-right", out char chevron))
+        if (!art && UISymbols.TryGet(Openness >= 0.5f ? "chevron-down" : "chevron-right", out char chevron))
         {
             float side = MathF.Round(header.Height * CHEVRON_SHARE);
             list.Symbol(chevron, UIRect.FromCenter(arrow, new Vector2(side)), color);
@@ -219,7 +219,7 @@ public class Collapsible : StackPanel
 
     protected override void PaintChildren(UIDrawList list)
     {
-        if (openness >= 1.0f)
+        if (progress >= 1.0f)
         {
             base.PaintChildren(list);
             return;
@@ -238,7 +238,7 @@ public class Collapsible : StackPanel
     private void PaintArrow(UIDrawList list, Vector2 center, float size, Vector4 color)
     {
         float bar = size / ARROW_STEPS;
-        bool down = openness >= 0.5f;
+        bool down = Openness >= 0.5f;
 
         for (int i = 0; i < ARROW_STEPS; i++)
         {
@@ -260,11 +260,14 @@ public class Collapsible : StackPanel
         settled = true;
 
         float target = expanded ? 1.0f : 0.0f;
-        if (openness == target)
+        if (progress == target)
             return;
 
-        float step = CollapseTime > 0.0f ? dt / CollapseTime : 1.0f;
-        openness = expanded ? MathF.Min(1.0f, openness + step) : MathF.Max(0.0f, openness - step);
+        float time = UIDrawList.Motion ? MotionTime(CollapseTime) : 0.0f;
+        float step = time > 0.0f ? dt / time : 1.0f;
+        progress = expanded ? MathF.Min(1.0f, progress + step) : MathF.Max(0.0f, progress - step);
+        if (progress != target)
+            Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
     }
 
     protected internal override void OnPointerDown(Vector2 point) => pressedOnHeader = HeaderBounds.Contains(point);

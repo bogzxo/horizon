@@ -65,7 +65,7 @@ public partial class CodeEditor
                 else if (texts is null && inlay.Line < document.LineCount)
                     inlaysText[inlay.Line] = document.LineAt(inlay.Line);
             }
-            on.Add(inlay);
+            on.Add(inlaysText.TryGetValue(inlay.Line, out string? text) ? AtBoundary(inlay, text) : inlay);
         }
 
         foreach (List<UICodeInlay> on in inlays.Values)
@@ -101,14 +101,18 @@ public partial class CodeEditor
         foreach (UICodeInlay inlay in on)
         {
             if (inlay.Column < same)
-                kept.Add(inlay);
+                kept.Add(AtBoundary(inlay, now));
             else if (inlay.Column >= was.Length - tail)
-                kept.Add(inlay with { Column = inlay.Column + now.Length - was.Length });
+                kept.Add(AtBoundary(inlay with { Column = inlay.Column + now.Length - was.Length }, now));
         }
 
         inlaysShifted[line] = (now, kept);
         return kept;
     }
+
+    private static UICodeInlay AtBoundary(UICodeInlay inlay, string text) =>
+        inlay.Column > 0 && inlay.Column < text.Length
+            ? inlay with { Column = TextGraphemes.Snap(text, inlay.Column) } : inlay;
 
     /// <summary>The hints a line is drawn with now, for the tests.</summary>
     internal IReadOnlyList<UICodeInlay> InlaysShownOn(int line) => InlaysOn(line) ?? [];

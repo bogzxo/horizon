@@ -53,7 +53,12 @@ internal sealed partial class MenuPanel
     public bool Scrolls => scrolls;
 
     // The strips at the top and the bottom of one that scrolls
-    private float StripHeight(UISkin skin) => MathF.Round(RowHeight(skin, textScale) * 0.6f);
+    private float StripHeight(UISkin skin)
+    {
+        float row = RowHeight(skin, textScale);
+        float room = MathF.Max(0.0f, (bounds.Height - BORDER * 2.0f - row) * 0.5f);
+        return MathF.Min(MathF.Round(row * 0.6f), room);
+    }
 
     // Where the rows are, inside the border and the strips
     private UIRect View(UISkin skin)
@@ -120,7 +125,7 @@ internal sealed partial class MenuPanel
         // than a list can be read across, a long file name in an item is cut short with dots rather than stretching it
         float roomX = MathF.Max(MathF.Min(frame.Width - MARGIN * 2.0f, MaxWidth(skin)), 1.0f);
         float roomY = placement == MenuPlacement.Below ? anchor.Min.Y - frame.Min.Y - MARGIN : frame.Height - MARGIN * 2.0f;
-        roomY = MathF.Max(roomY, row * 3.0f);
+        roomY = MathF.Max(roomY, 0.0f);
 
         Vector2 size = new(MathF.Min(naturalWidth, roomX), MathF.Min(height + BORDER * 2.0f, roomY));
         scrolls = height + BORDER * 2.0f > roomY + 0.5f;
@@ -236,8 +241,24 @@ internal sealed partial class MenuPanel
             CloseChild();
     }
 
-    private void CloseChild()
+    private void RetireChild()
     {
+        if (child is not null && UIDrawList.Motion)
+        {
+            closingChild = child;
+            closingChildAt = -1.0f;
+        }
+        else
+        {
+            closingChild = null;
+            closingChildAt = -1.0f;
+        }
+    }
+
+    internal void CloseChild()
+    {
+        if (child is not null)
+            RetireChild();
         child = null;
         childIndex = -1;
     }

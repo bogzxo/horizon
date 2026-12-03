@@ -12,6 +12,49 @@ public class TerminalHostTests
     private static string Temp(string name) => Path.Combine(Path.GetTempPath(), $"terminal-host-test-{Guid.NewGuid():N}-{name}");
 
     [Fact]
+    public void A_matching_terminal_uses_the_default_or_live_editor_palette_and_saves_the_choice()
+    {
+        Func<string?>? previous = TerminalSettings.MatchTheme;
+        string? palette = null;
+        int changes = 0;
+        using var host = new TerminalHost(new TerminalPanel(), new TerminalHostOptions
+        {
+            DeferStartup = true,
+            DiscoverProfiles = false,
+            SettingsChanged = () => changes++
+        });
+        try
+        {
+            TerminalSettings.MatchTheme = null;
+            host.Settings.Read(TerminalSettings.ReadObject("let settings = { theme: \"match\" };"));
+            host.Start();
+            Assert.Equal(TerminalSettings.UsualTheme, host.Settings.Theme);
+            Assert.Equal("match", Assert.IsType<StringValue>(host.Settings.Get("theme")).Value);
+
+            palette = "midnight";
+            TerminalSettings.MatchTheme = () => palette;
+            TerminalSettings.MatchThemeChanged();
+            Assert.Equal(2, changes);
+            Assert.Equal("midnight", host.Settings.Theme);
+            Assert.Equal("match", Assert.IsType<StringValue>(TerminalSettings.ReadObject(host.Settings.Write())["theme"]).Value);
+
+            TerminalSettings.MatchThemeChanged();
+            Assert.Equal(2, changes);
+            host.Settings.Theme = "light";
+            host.ApplySettings();
+            palette = "dark";
+            TerminalSettings.MatchThemeChanged();
+            Assert.Equal(3, changes);
+            Assert.Equal("light", host.Settings.Theme);
+            Assert.Contains("match", Assert.Single(new TerminalSettingsSource(host).Settings, row => row.Key == "theme").Choices!);
+        }
+        finally
+        {
+            TerminalSettings.MatchTheme = previous;
+        }
+    }
+
+    [Fact]
     public void A_keys_file_wins_over_the_key_a_command_asks_for_whenever_it_is_registered()
     {
         string file = Temp("keys.hor");
@@ -126,7 +169,38 @@ public class TerminalHostTests
         }
 
         var written = TerminalSettings.ReadObject(settings.Write());
-        Assert.Equal(TerminalSettings.Described.Select(info => info.Key).Order(), written.Keys.Order());
+        Assert.Equal(TerminalSettings.Described.Where(info => !info.WindowsOnly || OperatingSystem.IsWindows()).Select(info => info.Key).Order(), written.Keys.Order());
+    }
+
+    [Fact]
+    public void Non_windows_settings_omit_wsl_on_write_while_preserving_deserialization_and_mac_zoom_shortcuts()
+    {
+        var settings = new TerminalSettings(null);
+        string nonWindows = new Horizon.HIDL.HIDLDocument().Let("terminal", settings.Own(windows: false)).Write();
+        var nonWindowsKeys = TerminalSettings.ReadObject(nonWindows);
+        Assert.DoesNotContain("wsl", nonWindowsKeys.Keys);
+        Assert.DoesNotContain("WSL distributions", nonWindows, StringComparison.Ordinal);
+
+        string windows = new Horizon.HIDL.HIDLDocument().Let("terminal", settings.Own(windows: true)).Write();
+        var windowsKeys = TerminalSettings.ReadObject(windows);
+        Assert.Contains("wsl", windowsKeys.Keys);
+
+        // Deserializing a settings file that specifies wsl remains backward-compatible on every OS
+        settings.Read(TerminalSettings.ReadObject("let settings = { wsl: true };"));
+        Assert.True(settings.Wsl);
+        settings.Read(TerminalSettings.ReadObject("let settings = { wsl: false };"));
+        Assert.False(settings.Wsl);
+        Assert.DoesNotContain("wsl", settings.Extra.Keys);
+
+        // Zoom shortcut description uses Command/Shift symbols on macOS and canonical Ctrl+Shift+= / Ctrl+Shift+- elsewhere
+        string macHelp = TerminalSettings.ZoomHelp(mac: true);
+        Assert.Contains("⇧⌘=", macHelp, StringComparison.Ordinal);
+        Assert.Contains("⇧⌘-", macHelp, StringComparison.Ordinal);
+        Assert.DoesNotContain("Ctrl+", macHelp, StringComparison.Ordinal);
+
+        string nonMacHelp = TerminalSettings.ZoomHelp(mac: false);
+        Assert.Contains("Ctrl+Shift+=", nonMacHelp, StringComparison.Ordinal);
+        Assert.Contains("Ctrl+Shift+-", nonMacHelp, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -175,7 +175,7 @@ public partial class CodeEditor : UIComponent
     /// <summary>Caret offset within <see cref="CompositionText"/>.</summary>
     public int CompositionCursor => compositionCursor;
 
-    protected override int CompositionPaintStamp => compositionText.Length == 0 ? 0 : HashCode.Combine(compositionText, compositionCursor);
+    protected override int CompositionPaintStamp => HashCode.Combine(compositionText, compositionCursor, compositionLength, compositionReplacement, LastTextInputEdit);
 
     // The colouring of every line, and the colours written in it. Worked out for the whole file, 1.7 ms and a megabyte for
     // two thousand lines, on a thread of the pool once the text has been left alone RECOLOUR_DELAY (a new text straight
@@ -185,16 +185,26 @@ public partial class CodeEditor : UIComponent
     private const float RECOLOUR_DELAY = 0.05f;
 
     // How many lines a new text has coloured on the spot, a screen or so, the rest is coloured on the pool
-    private const int COLOUR_AT_ONCE = 300;
+    private const int COLOUR_AT_ONCE = 96;
 
     private List<SyntaxSpan>[] spans = [[]];
     private string[] colouredLines = [];
     private CodeLineStart[] lineStarts = [CodeLineStart.First];
     private ICodeHighlighter highlighter = HidlHighlighter.Instance;
     private readonly List<HidlSwatch> swatches = [];
-    private int coloured = -1, changeSeen = -1;
+    private int coloured = -1, changeSeen = -1, colouringVersion;
     private float sinceChange;
     private bool recolourNow = true;
+
+    // Marker list for tail lines left plain by Recolour() until background StartColouring()/TakeColouring() completes.
+    private sealed class PendingLineSpans : List<SyntaxSpan>
+    {
+        public PendingLineSpans(int length) : base(length > 0 ? 1 : 0)
+        {
+            if (length > 0)
+                Add(new SyntaxSpan(0, length, SyntaxKind.Name));
+        }
+    }
 
     // The colouring going on off the editor's thread, and the lines coloured on their own while it does, by their text
     private sealed record Colouring(
@@ -229,6 +239,8 @@ public partial class CodeEditor : UIComponent
     // What the colours there are now were worked out by, null for none (plain text), the next colouring goes on from them
     // when it's the same
     private ICodeHighlighter? colouredWith;
+    private CodeColouring? seededColouring;
+    private ICodeHighlighter? seededHighlighter;
 
     // The art named in the code, found with the colours, where the last paint put each of it (nothing for what it couldn't
     // draw), which of it the pointer is on, and where the pictures named in it are on disk by the name, asked once a name
@@ -793,6 +805,8 @@ public partial class CodeEditor : UIComponent
     // The font the code is measured and written in
     private UIFont FontOf(UISkin skin) => Font ?? skin.Font;
 
+    private float LineHeightOf(UISkin skin, float scale) => MathF.Max(1.0f, FontOf(skin).LineHeight * scale);
+
     protected internal override UIFont? TooltipCodeFont(UISkin skin) => FontOf(skin);
 
     /// <summary>Whether guides are drawn down the indentation.</summary>
@@ -1038,8 +1052,19 @@ public partial class CodeEditor : UIComponent
         return most <= 0.0f ? null : over.Active ? false : delta > 0.0f ? scrollY <= 0.5f : scrollY >= most - 0.5f;
     }
 
-    // A finger on the bar or the minimap drags that, anywhere else it scrolls the code
-    protected internal override bool KeepsTouchDrag(Vector2 point) => (paintedSkin is { } skin && point.X >= TextArea(skin, paintedScale).Max.X) || base.KeepsTouchDrag(point);
+    // A finger on the minimap or an overflowing overlay bar drags that, anywhere else it scrolls the code
+    protected internal override bool KeepsTouchDrag(Vector2 point)
+    {
+        if (paintedSkin is { } skin)
+        {
+            UIRect area = TextArea(skin, paintedScale);
+            if (MinimapShown && point.X >= area.Max.X)
+                return true;
+            if (HasScrollBar(skin, paintedScale, area) && point.X >= Bounds.Shrink(Padding).Max.X - BAR_WIDTH)
+                return true;
+        }
+        return base.KeepsTouchDrag(point);
+    }
 
     /// <summary>
     /// Called as Tab is pressed with one caret and nothing selected, before it indents. True when it took the key (an
@@ -1167,6 +1192,8 @@ public partial class CodeEditor : UIComponent
         bool any = document.Find(findQuery, findOptions, forward);
         revealCaret = true;
         centreOnReveal = true;
+        if (any)
+            TriggerSelectionMatchPulse();
         return any;
     }
 
@@ -1179,6 +1206,8 @@ public partial class CodeEditor : UIComponent
         bool any = document.FindFrom(findQuery, findOptions, from);
         revealCaret = true;
         centreOnReveal = true;
+        if (any)
+            TriggerSelectionMatchPulse();
         return any;
     }
 
@@ -1213,6 +1242,55 @@ public partial class CodeEditor : UIComponent
         document.MoveTo(new UITextPosition(line, column));
         revealCaret = true;
         centreOnReveal = true;
+        TriggerSelectionMatchPulse();
+    }
+
+    // Xcode-style find/jump token bounce state (zero-allocation; inactive once settled).
+    private UISpring pulseScaleSpring = new(1.0f);
+    private UISpring pulseAlphaSpring = new(0.0f);
+    private int pulseLine = -1, pulseStartColumn, pulseEndColumn;
+
+    /// <summary>Whether the find/jump token pulse animation is currently active, exposed for tests.</summary>
+    internal bool IsMatchPulseActive => pulseLine >= 0 && (!pulseScaleSpring.IsSettled || !pulseAlphaSpring.IsSettled);
+
+    /// <summary>
+    /// Triggers an Xcode-style spring-bounced amber/accent highlight pulse around a single-line token range.
+    /// Instant no-op when motion is disabled or the range is invalid.
+    /// </summary>
+    public void TriggerMatchPulse(int line, int startColumn, int endColumn)
+    {
+        if (!UIDrawList.Motion || MotionSpeed <= 0.0f || line < 0 || line >= document.LineCount)
+            return;
+
+        int lineLength = document.LineAt(line).Length;
+        int start = Math.Clamp(startColumn, 0, lineLength);
+        int end = Math.Clamp(endColumn, start, lineLength);
+        if (end <= start)
+        {
+            if (lineLength == 0)
+                return;
+            if (start >= lineLength)
+                start = lineLength - 1;
+            end = start + 1;
+        }
+
+        pulseLine = line;
+        pulseStartColumn = start;
+        pulseEndColumn = end;
+        pulseScaleSpring.Snap(1.28f);
+        pulseScaleSpring.SetTarget(1.0f);
+        pulseAlphaSpring.Snap(0.85f);
+        pulseAlphaSpring.SetTarget(0.0f);
+        GameEngine.Instance?.WindowManager?.RequestSmooth();
+    }
+
+    private void TriggerSelectionMatchPulse()
+    {
+        if (!UIDrawList.Motion || MotionSpeed <= 0.0f)
+            return;
+
+        if (document.HasSelection && document.SelectionStart.Line == document.SelectionEnd.Line)
+            TriggerMatchPulse(document.SelectionStart.Line, document.SelectionStart.Column, document.SelectionEnd.Column);
     }
 
     // Whether the next reveal puts the caret in the middle rather than just inside the edge, for going somewhere far away
@@ -1261,7 +1339,7 @@ public partial class CodeEditor : UIComponent
         if (monoAscii && IsPrintableAscii(text))
             return text.Length * monoCellWidth;
 
-        return font.Measure(text, scale, markup: false).X;
+        return CodeTextClusters.Measure(font, text, scale);
     }
 
     private void UpdateMonoCache(UIFont font, float scale)
@@ -1333,7 +1411,7 @@ public partial class CodeEditor : UIComponent
             if (tab > 0)
             {
                 ReadOnlySpan<char> piece = text[..tab];
-                list.Text(piece, new Vector2(x, top), scale, color, markup: false);
+                list.CodeText(piece, new Vector2(x, top), scale, color);
                 x += MeasurePiece(font, scale, piece);
             }
 
@@ -1343,7 +1421,7 @@ public partial class CodeEditor : UIComponent
 
         if (!text.IsEmpty)
         {
-            list.Text(text, new Vector2(x, top), scale, color, markup: false);
+            list.CodeText(text, new Vector2(x, top), scale, color);
             x += MeasurePiece(font, scale, text);
         }
 
@@ -1367,10 +1445,10 @@ public partial class CodeEditor : UIComponent
         int at = 0;
         while (at < text.Length && x <= to)
         {
-            // Never between the two halves of a letter outside the basic plane
+            // A piece ends at a grapheme boundary, including when a cluster straddles the nominal limit.
             int end = Math.Min(text.Length, at + DRAWN_PIECE);
-            if (end < text.Length && char.IsHighSurrogate(text[end - 1]))
-                end--;
+            if (end < text.Length)
+                end = TextGraphemes.Snap(document.LineAt(line), column + end, forward: true) - column;
 
             ReadOnlySpan<char> piece = text[at..end];
             float past = x < from ? DrawWithInlays(list, skin, scale, line, column + at, piece, x, top, color, left, origin, colors, draw: false) : float.NaN;
@@ -1456,11 +1534,27 @@ public partial class CodeEditor : UIComponent
             // seconds before it showed a thing. A line too long to read on the spot stops the top there, what of it is
             // in sight is read a paint at a time meanwhile (LongColours)
             int now = firstLong >= 0 ? firstLong : COLOUR_AT_ONCE;
-            spans = PlainSpans(longLines: true);
+            spans = PlainSpans(longLines: true, pending: true);
+            seededColouring = null;
+            seededHighlighter = null;
             if (now > 0)
             {
-                List<SyntaxSpan>[] top = highlighter.Read(JoinFirstLines(now), now, lineStarts, swatches, art);
-                Array.Copy(top, spans, Math.Min(Math.Min(top.Length, now), spans.Length));
+                var topStarts = new CodeLineStart[now];
+                List<SyntaxSpan>[] top = highlighter.Read(JoinFirstLines(now), now, topStarts, swatches, art);
+                int copied = Math.Min(Math.Min(top.Length, now), spans.Length);
+                Array.Copy(top, spans, copied);
+                Array.Copy(topStarts, lineStarts, copied);
+
+                // Keep a length-matched prefix snapshot so the background StartColouring pass resumes at line `now - 1`
+                // instead of re-tokenizing lines 0..now-2 from scratch.
+                if (copied == now && top.Length == now)
+                {
+                    var topLines = new string[now];
+                    for (int i = 0; i < now; i++)
+                        topLines[i] = document.LineAt(i);
+                    seededColouring = new CodeColouring(topLines, top, topStarts);
+                    seededHighlighter = highlighter;
+                }
             }
 
             colouredWith = null;
@@ -1470,10 +1564,14 @@ public partial class CodeEditor : UIComponent
         {
             // Nothing to colour, and nothing asked of the grammar. An empty box made the grammar get going on the spot, the
             // agents' box was Markdown's (and every language it can hold) at 70 ms and 24 MB of an editor's start for one empty line
+            seededColouring = null;
+            seededHighlighter = null;
             spans = PlainSpans();
         }
         else if (Highlight)
         {
+            seededColouring = null;
+            seededHighlighter = null;
             long started = System.Diagnostics.Stopwatch.GetTimestamp();
             spans = highlighter.Read(JoinFirstLines(count), count, lineStarts, swatches, art);
             if (Horizon.Core.Diagnostics.StartupTrace.On && !Horizon.Core.Diagnostics.StartupTrace.SceneReady)
@@ -1481,6 +1579,8 @@ public partial class CodeEditor : UIComponent
         }
         else
         {
+            seededColouring = null;
+            seededHighlighter = null;
             spans = PlainSpans();
             swatches.Clear();
             art.Clear();
@@ -1491,6 +1591,7 @@ public partial class CodeEditor : UIComponent
         TookArt();
 
         colouredLines = SnapshotLines();
+        InvalidateMinimapColours();
         FindFoldable();
     }
 
@@ -1534,7 +1635,11 @@ public partial class CodeEditor : UIComponent
             && completeNative == foldableCompleteNative;
 
         // Gone on from the last colouring when it was this highlighter's, only the lines from the edit on read again
-        CodeColouring? last = ReferenceEquals(colouredWith, reader) ? new CodeColouring(colouredLines, spans, lineStarts) : null;
+        CodeColouring? last = ReferenceEquals(colouredWith, reader)
+            ? new CodeColouring(colouredLines, spans, lineStarts)
+            : ReferenceEquals(seededHighlighter, reader) ? seededColouring : null;
+        seededColouring = null;
+        seededHighlighter = null;
         colouring = Task.Run(() =>
         {
             var found = swatchesBuf ?? new List<HidlSwatch>();
@@ -1639,6 +1744,8 @@ public partial class CodeEditor : UIComponent
         colouredLines = done.Lines;
         lineStarts = done.Starts;
         colouredWith = done.Reader;
+        seededColouring = null;
+        seededHighlighter = null;
         swatches.Clear();
         swatches.AddRange(done.Swatches);
         art.Clear();
@@ -1647,6 +1754,7 @@ public partial class CodeEditor : UIComponent
         coloured = done.Version;
         fresh.Clear();
         freshText = null;
+        InvalidateMinimapColours();
 
         if (done.ReusedFoldable && ReferenceEquals(done.NativeRanges, nativeFoldingRanges) && done.CompleteNative == completeNativeFolding)
         {
@@ -1823,15 +1931,15 @@ public partial class CodeEditor : UIComponent
         return -1;
     }
 
-    // Every line all one span, for text that isn't coloured as code, or a long line nothing of which is read yet
-    private List<SyntaxSpan>[] PlainSpans(bool longLines = false)
+    // Every line all one span, for text that isn't coloured as code, or a long/tail line not yet coloured on the pool
+    private List<SyntaxSpan>[] PlainSpans(bool longLines = false, bool pending = false)
     {
         var plain = new List<SyntaxSpan>[document.LineCount];
         for (int i = 0; i < plain.Length; i++)
         {
             int length = document.LineAt(i).Length;
             plain[i] = longLines && length > TextMateHighlighter.LONG_LINE ? new LongLineSpans(length)
-                : length > 0 ? [new SyntaxSpan(0, length, SyntaxKind.Name)] : [];
+                : length > 0 ? (pending ? new PendingLineSpans(length) : [new SyntaxSpan(0, length, SyntaxKind.Name)]) : [];
         }
 
         return plain;
@@ -1840,17 +1948,19 @@ public partial class CodeEditor : UIComponent
     private UIRect TextArea(UISkin skin, float scale)
     {
         UIRect content = Bounds.Shrink(Padding);
-        return new UIRect(new Vector2(content.Min.X + GutterWidth(skin, scale), content.Min.Y), new Vector2(content.Max.X - BAR_WIDTH - MinimapWidth, content.Max.Y));
+        return new UIRect(new Vector2(content.Min.X + GutterWidth(skin, scale), content.Min.Y), new Vector2(content.Max.X - MinimapWidth, content.Max.Y));
     }
 
     /// <summary>Where in the text a point is, by where it was last drawn.</summary>
-    public UITextPosition PositionAt(Vector2 point)
+    public UITextPosition PositionAt(Vector2 point) => PositionAt(point, nearest: true);
+
+    private UITextPosition PositionAt(Vector2 point, bool nearest)
     {
         if (paintedSkin is not { } skin)
             return default;
 
         float scale = paintedScale;
-        float lineHeight = FontOf(skin).LineHeight * scale;
+        float lineHeight = LineHeightOf(skin, scale);
         UIRect area = TextArea(skin, scale);
         EnsureRows(skin, scale);
 
@@ -1886,8 +1996,9 @@ public partial class CodeEditor : UIComponent
         float inlaySum = 0.0f;
         char prevChar = '\0';
         bool hasPrev = false;
-        for (int col = row.Start; col < rowEnd; col++)
+        for (int col = row.Start; col < rowEnd;)
         {
+            int next = TextGraphemes.Next(text, col);
             if (lineInlays is not null)
             {
                 while (inlayIdx < lineInlays.Count && lineInlays[inlayIdx].Column == col)
@@ -1908,16 +2019,17 @@ public partial class CodeEditor : UIComponent
             else
             {
                 float kern = hasPrev ? font.Kerning(prevChar, current) * scale : 0.0f;
-                step = kern + font.Measure(text.AsSpan(col, 1), scale, markup: false).X;
+                step = kern + MeasurePiece(font, scale, text.AsSpan(col, next - col));
                 prevChar = current;
                 hasPrev = true;
             }
 
             float charRight = charLeft + step;
-            if (wanted < (charLeft + charRight) * 0.5f)
+            if (wanted < (nearest ? (charLeft + charRight) * 0.5f : charRight))
                 return new UITextPosition(line, col);
 
             textWidth += step;
+            col = next;
         }
 
         // Past the end of a row that isn't the last of its line is the start of the next, which is the same place
@@ -1931,7 +2043,7 @@ public partial class CodeEditor : UIComponent
             return default;
 
         float scale = paintedScale;
-        float lineHeight = FontOf(skin).LineHeight * scale;
+        float lineHeight = LineHeightOf(skin, scale);
         UIRect area = TextArea(skin, scale);
         EnsureRows(skin, scale);
 
@@ -1995,6 +2107,26 @@ public partial class CodeEditor : UIComponent
         }
 
         over.Step(scrollDt, MotionSpeed);
+
+        if (pulseLine >= 0)
+        {
+            float pulseSpeed = MotionSpeed;
+            if (!UIDrawList.Motion || pulseSpeed <= 0.0f || pulseLine >= document.LineCount)
+            {
+                pulseLine = -1;
+                pulseScaleSpring.Snap(1.0f);
+                pulseAlphaSpring.Snap(0.0f);
+            }
+            else
+            {
+                bool movingScale = pulseScaleSpring.Step(dt, UISpringPreset.Bouncy, pulseSpeed, positionEpsilon: 0.004f);
+                bool movingAlpha = pulseAlphaSpring.Step(dt, UISpringPreset.Smooth, pulseSpeed, positionEpsilon: 0.005f);
+                if (movingScale || movingAlpha)
+                    GameEngine.Instance?.WindowManager?.RequestSmooth();
+                else
+                    pulseLine = -1;
+            }
+        }
 
         // On the way to where the wheel wants it
         if (scrollGoal is { } goal)
@@ -2084,6 +2216,21 @@ public partial class CodeEditor : UIComponent
 
         UpdateTooltip();
         UpdateMiddleScroll(dt);
+
+        bool motionAllowed = ScrollBarMotionAllowed;
+        barState.SyncOffset(scrollY, motionAllowed);
+        bool keepLit = draggingBar;
+        bool hasBar = false;
+        if (paintedSkin is { } barSkin)
+        {
+            UIRect barArea = TextArea(barSkin, paintedScale);
+            hasBar = HasScrollBar(barSkin, paintedScale, barArea);
+            if (hasBar && !keepLit)
+                keepLit = IsPointerOverBar(barSkin, paintedScale, barArea);
+        }
+        bool activeScroll = hasBar && (scrollGoal is not null || over.Active || middleScroll.Active || draggingMinimap);
+        if (barState.Step(dt, keepLit, activeScroll, motionAllowed))
+            GameEngine.Instance?.WindowManager?.RequestSmooth();
     }
 
     /// <summary>Parses the code now, on the editor's thread, and underlines what the parser didn't like.</summary>
@@ -2160,7 +2307,7 @@ public partial class CodeEditor : UIComponent
         revealCaret = false;
 
         float scale = ScaleOf(skin);
-        float lineHeight = FontOf(skin).LineHeight * scale;
+        float lineHeight = LineHeightOf(skin, scale);
         UIRect area = TextArea(skin, scale);
         if (area.Height <= 0.0f)
             return;
@@ -2170,9 +2317,11 @@ public partial class CodeEditor : UIComponent
         float top = RowOf(caret.Line, caret.Column) * lineHeight;
         float lensTop = top - LensRoomAbove(caret.Line, caret.Column, lineHeight);
         // Pinned scopes cover the top of the text area. Leave one extra row for their
-        // rounded-to-row bottom edge, including when a compact find bar shrinks the view.
+        // rounded-to-row bottom edge (plus a tiny float32 rounding clearance so top - scrollY
+        // never lands ULPs inside the covered zone), including when a compact find bar shrinks the view.
         int pinned = StickyLines(caret.Line).Count;
-        float covered = pinned == 0 ? 0 : MathF.Min(MathF.Max(0, area.Height - lineHeight), (pinned + 1) * lineHeight);
+        float stickyClearance = pinned == 0 ? 0.0f : MathF.Min(lineHeight * 0.25f, MathF.Max(0.01f, MathF.Abs(top) * 5e-7f));
+        float covered = pinned == 0 ? 0 : MathF.Min(MathF.Max(0, area.Height - lineHeight), (pinned + 1) * lineHeight + stickyClearance);
 
         // The caret has the say, wherever the wheel was taking it. A line or a few it went off the edge are eased into
         // sight the way the wheel's are, a page or more away is gone to at once. A line at a time it jumped, and the
@@ -2228,6 +2377,7 @@ public partial class CodeEditor : UIComponent
         {
             scrollGoal = null;
             scrollY = MathF.Max(0.0f, value);
+            barState.SyncOffset(scrollY, ScrollBarMotionAllowed);
         }
     }
 
@@ -2244,7 +2394,7 @@ public partial class CodeEditor : UIComponent
     // How far down the code goes
     private float MaxScroll(UISkin skin, float scale)
     {
-        float lineHeight = FontOf(skin).LineHeight * scale;
+        float lineHeight = LineHeightOf(skin, scale);
         UIRect area = TextArea(skin, scale);
         return MathF.Max(0.0f, Math.Max(1, rows.Count) * lineHeight - area.Height * (FitRows > 0 ? 1.0f : 0.5f));
     }
@@ -2600,20 +2750,21 @@ public partial class CodeEditor : UIComponent
 
         compositionText = text ?? string.Empty;
         compositionCursor = Math.Clamp(cursor, 0, compositionText.Length);
+        compositionLength = Math.Clamp(length, 0, compositionText.Length - compositionCursor);
+        compositionReplacement = null;
         blink = 0.0f;
         revealCaret = true;
     }
 
     public override void OnFocusLost()
     {
-        compositionText = string.Empty;
-        compositionCursor = 0;
+        base.OnFocusLost();
+        ClearComposition();
     }
 
     protected internal override void OnTextInput(char character)
     {
-        compositionText = string.Empty;
-        compositionCursor = 0;
+        ClearComposition();
 
         char? typed = null;
         middleScroll.Cancel();
@@ -3114,13 +3265,15 @@ public partial class CodeEditor : UIComponent
         return 0.0f;
     }
 
-    private UIRect CompletionBounds()
+    private const float COMPLETION_MARGIN = 6.0f;
+
+    internal UIRect CompletionBounds()
     {
         if (paintedSkin is not { } skin || (completions.Count == 0 && !WaitingShown))
             return default;
 
         float scale = paintedScale;
-        float lineHeight = FontOf(skin).LineHeight * scale;
+        float lineHeight = LineHeightOf(skin, scale);
         float rowHeight = CompletionRow(skin);
         UIRect area = TextArea(skin, scale);
         UITextPosition caret = document.Caret;
@@ -3142,12 +3295,26 @@ public partial class CodeEditor : UIComponent
         float width = widest + TEXT_PAD * 4.0f + COMPLETION_PAD * 2.0f + CompletionIconRoom(lineHeight);
         float height = Math.Clamp(completions.Count, 1, COMPLETION_ROWS) * rowHeight + COMPLETION_PAD * 2.0f;
 
-        // Under the line unless that runs off the bottom of the module
+        // Under the line unless that runs off the bottom of the module, and clamped horizontally to the module frame
+        float left = x - TEXT_PAD;
         float top = below;
-        if (Module is { } module && top - height < module.Frame.Min.Y)
-            top = TopOf(area, caret.Line, caret.Column, lineHeight) + height;
+        if (Module is { } module && !module.Frame.IsEmpty)
+        {
+            UIRect frame = module.Frame;
+            if (top - height < frame.Min.Y + COMPLETION_MARGIN)
+                top = TopOf(area, caret.Line, caret.Column, lineHeight) + height;
+            if (top > frame.Max.Y - COMPLETION_MARGIN)
+                top = frame.Max.Y - COMPLETION_MARGIN;
 
-        return new UIRect(new Vector2(x - TEXT_PAD, top - height), new Vector2(x - TEXT_PAD + width, top));
+            float maxWidth = frame.Width - COMPLETION_MARGIN * 2.0f;
+            if (maxWidth > 0.0f && width > maxWidth)
+                width = maxWidth;
+            float minLeft = frame.Min.X + COMPLETION_MARGIN;
+            float maxLeft = MathF.Max(minLeft, frame.Max.X - width - COMPLETION_MARGIN);
+            left = Math.Clamp(left, minLeft, maxLeft);
+        }
+
+        return new UIRect(new Vector2(left, top - height), new Vector2(left + width, top));
     }
 
     protected internal override bool PopupContains(Vector2 point) => CompletionBounds().Contains(point);
@@ -3175,7 +3342,7 @@ public partial class CodeEditor : UIComponent
         }
 
         float scale = paintedScale;
-        float lineHeight = FontOf(skin).LineHeight * scale;
+        float lineHeight = LineHeightOf(skin, scale);
         UISyntaxColors colors = CodeLanguages.ColorsFor(Highlighter, skin.Palette);
 
         // On what every popup sits on, coming in out of the line it's for
@@ -3267,7 +3434,9 @@ public partial class CodeEditor : UIComponent
             docsLines.RemoveRange(DOCS_LINES, docsLines.Count - DOCS_LINES);
 
         float height = docsLines.Count * lineHeight + COMPLETION_PAD * 2.0f + TEXT_PAD;
-        float left = Module is { } module && bounds.Max.X + width + 6.0f > module.Frame.Max.X ? bounds.Min.X - width - 6.0f : bounds.Max.X + 6.0f;
+        float left = Module is { } module && bounds.Max.X + width + COMPLETION_MARGIN > module.Frame.Max.X
+            ? MathF.Max(module.Frame.Min.X + COMPLETION_MARGIN, bounds.Min.X - width - COMPLETION_MARGIN)
+            : bounds.Max.X + COMPLETION_MARGIN;
         var box = new UIRect(new Vector2(left, bounds.Max.Y - height), new Vector2(left + width, bounds.Max.Y));
 
         list.BeginPart(DOCS_PART);
@@ -3307,7 +3476,7 @@ public partial class CodeEditor : UIComponent
         if (paintedSkin is not { } skin)
             return 20;
 
-        float lineHeight = FontOf(skin).LineHeight * paintedScale;
+        float lineHeight = LineHeightOf(skin, paintedScale);
         return Math.Max(1, (int)(TextArea(skin, paintedScale).Height / lineHeight) - 1);
     }
 
@@ -3342,9 +3511,10 @@ public partial class CodeEditor : UIComponent
     /// </summary>
     private (UIRect Track, float Length, float Most, float Top) BarGeometry(UISkin skin, float scale)
     {
-        float lineHeight = FontOf(skin).LineHeight * scale;
+        float lineHeight = LineHeightOf(skin, scale);
+        UIRect content = Bounds.Shrink(Padding);
         UIRect area = TextArea(skin, scale);
-        UIRect track = new(new Vector2(area.Max.X + MinimapWidth, area.Min.Y), new Vector2(area.Max.X + MinimapWidth + BAR_WIDTH, area.Max.Y));
+        UIRect track = new(new Vector2(content.Max.X - BAR_WIDTH, area.Min.Y), new Vector2(content.Max.X, area.Max.Y));
         float total = Math.Max(1, rows.Count) * lineHeight;
         float length = MathF.Max(UIScrollBar.MIN_THUMB, track.Height * area.Height / MathF.Max(1.0f, total));
         float most = MathF.Max(1.0f, total - area.Height * 0.5f);
@@ -3395,19 +3565,27 @@ public partial class CodeEditor : UIComponent
         wordDrag = null;
         lineDrag = null;
 
+        // Overlay scrollbar at the right edge takes priority over minimap/text only when the document overflows
+        if (paintedSkin is { } skin)
+        {
+            UIRect content = Bounds.Shrink(Padding);
+            UIRect area = TextArea(skin, paintedScale);
+            if (HasScrollBar(skin, paintedScale, area)
+                && point.X >= content.Max.X - BAR_WIDTH && point.X <= Bounds.Max.X
+                && point.Y >= area.Min.Y && point.Y <= area.Max.Y)
+            {
+                // Taken by the thumb it stays where it was taken, anywhere else on the track the thumb's middle goes there
+                var (_, length, _, top) = BarGeometry(skin, paintedScale);
+                barGrab = point.Y <= top && point.Y >= top - length ? top - point.Y : length * 0.5f;
+                draggingBar = true;
+                OnPointerDrag(point);
+                return;
+            }
+        }
+
         // The minimap, its slider taken hold of or the code gone to where it was pressed
         if (PressMinimap(point))
             return;
-
-        if (paintedSkin is { } skin && point.X >= TextArea(skin, paintedScale).Max.X + MinimapWidth)
-        {
-            // Taken by the thumb it stays where it was taken, anywhere else on the track the thumb's middle goes there
-            var (_, length, _, top) = BarGeometry(skin, paintedScale);
-            barGrab = point.Y <= top && point.Y >= top - length ? top - point.Y : length * 0.5f;
-            draggingBar = true;
-            OnPointerDrag(point);
-            return;
-        }
 
         // The lines held at the top go to where they are
         if (PressSticky(point))
@@ -3463,9 +3641,10 @@ public partial class CodeEditor : UIComponent
         }
 
         wordPress = -1.0;
-        if (now - lastPress < DOUBLE_CLICK && at == lastPressAt)
+        UITextPosition pressedText = PositionAt(point, nearest: false);
+        if (now - lastPress < DOUBLE_CLICK && pressedText == lastPressAt)
         {
-            document.SelectWordAt(at);
+            document.SelectWordAt(pressedText);
             wordDrag = (document.Anchor, document.Caret);
             lastPress = -1.0;
             wordPress = now;
@@ -3474,7 +3653,7 @@ public partial class CodeEditor : UIComponent
         }
 
         lastPress = now;
-        lastPressAt = at;
+        lastPressAt = pressedText;
 
         // Alt puts down another caret, alt and shift dragged makes a column of them. With Visual Studio's keys alt dragged
         // makes the column and it's control and alt that puts down a caret
@@ -3519,6 +3698,7 @@ public partial class CodeEditor : UIComponent
                 float share = Math.Clamp((track.Max.Y - top) / MathF.Max(1.0f, track.Height - length), 0.0f, 1.0f);
                 scrollGoal = null;
                 scrollY = share * most;
+                barState.SyncOffset(scrollY, ScrollBarMotionAllowed);
             }
 
             return;
@@ -3529,7 +3709,7 @@ public partial class CodeEditor : UIComponent
         else if (lineDrag is { } line)
             SelectLines(line, PositionAt(point).Line);
         else if (wordDrag is { } word)
-            document.SelectWordsTo(word.From, word.To, PositionAt(point));
+            document.SelectWordsTo(word.From, word.To, PositionAt(point, nearest: false));
         else if (!document.HasExtraCarets)
             document.MoveTo(PositionAt(point), selecting: true);
         revealCaret = true;
@@ -3616,6 +3796,7 @@ public partial class CodeEditor : UIComponent
             float extent = TextArea(skin, paintedScale).Height;
             float move = -delta * UIWheel.NotchUnits;
             over.Scroll(ref scrollY, move, most, extent, MotionSpeed);
+            barState.NoteScroll(scrollY, ScrollBarMotionAllowed);
             if (UIWheel.Tracing)
                 UIWheel.Trace(FormattableString.Invariant($"editor move={move:F2} y={scrollY:F2} most={most:F1} stretch={over.Stretch:F2} velocity={over.Velocity:F1}"));
             return true;
@@ -3625,7 +3806,8 @@ public partial class CodeEditor : UIComponent
         float wanted = (scrollGoal ?? scrollY) - delta * WHEEL_LINES * FontOf(skin).LineHeight * paintedScale;
         scrollGoal = wanted;
         ClampScroll(skin, paintedScale);
-        over.Push(wanted - (scrollGoal ?? scrollY), MotionSpeed);
+        over.Stop();
+        barState.NoteScroll(scrollY, ScrollBarMotionAllowed);
         return true;
     }
 
@@ -3710,7 +3892,7 @@ public partial class CodeEditor : UIComponent
     private void PaintCodeLaidOut(UIDrawList list, UISkin skin, UISyntaxColors colors, float scale, bool zoomed)
     {
 
-        float lineHeight = FontOf(skin).LineHeight * scale;
+        float lineHeight = LineHeightOf(skin, scale);
         float digit = FontOf(skin).Measure("0", scale, markup: false).X;
         UIRect content = Bounds.Shrink(Padding);
         UIRect area = TextArea(skin, scale);
@@ -3733,6 +3915,11 @@ public partial class CodeEditor : UIComponent
         int last = Math.Min(rows.Count - 1, first + (int)(area.Height / lineHeight) + 1);
         int firstLine = rows.Count > 0 ? rows[first].Line : 0, lastLine = rows.Count > 0 ? rows[last].Line : 0;
 
+        // Resolve sticky-scroll header stack up front so scrolled body and gutter rows clip strictly beneath it.
+        List<int> stickyHeld = StickyLines(firstLine);
+        UIRect stickyBounds = stickyHeld.Count > 0 ? StickyBounds(area, lineHeight, stickyHeld.Count) : default;
+        float bodyMaxY = stickyHeld.Count > 0 ? MathF.Max(area.Min.Y, MathF.Min(area.Max.Y, stickyBounds.Min.Y)) : area.Max.Y;
+
         // And a few either side of them painted too, out of sight under the clip, so a row scrolled into sight was there
         // the tick before to be blended with. With nothing to blend with it was drawn where the newer tick had it while
         // the row next to it was still on its way, and for a frame the two sat on top of each other
@@ -3741,11 +3928,13 @@ public partial class CodeEditor : UIComponent
 
         // The caret is the sign that it has the keyboard, lit or between blinks
         bool focused = IsFocused;
-        if (!focused && compositionText.Length > 0)
+        if (!focused)
         {
-            compositionText = string.Empty;
-            compositionCursor = 0;
+            ClearComposition();
+            ClearTextInput();
         }
+        else if (ReadOnly)
+            ClearTextInput();
         if (focused)
             ShowingFocus();
         UITextPosition start = document.SelectionStart, end = document.SelectionEnd;
@@ -3755,7 +3944,10 @@ public partial class CodeEditor : UIComponent
         // An editor grown to its code has no rows above or below to hide, and clipped at its padding the tall letters of
         // its first and last rows (p, d, brackets) were cut a little differently every tick it moved. A cut letter can't
         // be blended with the last tick's, so while a notebook scrolled they jumped ahead of the rest of their line
-        list.PushClip(AllInSight ? new UIRect(new Vector2(area.Min.X, area.Min.Y - lineHeight), new Vector2(area.Max.X, area.Max.Y + lineHeight)) : area);
+        UIRect bodyClip = AllInSight
+            ? new UIRect(new Vector2(area.Min.X, area.Min.Y - lineHeight), new Vector2(area.Max.X, stickyHeld.Count > 0 ? bodyMaxY : area.Max.Y + lineHeight))
+            : new UIRect(area.Min, new Vector2(area.Max.X, bodyMaxY));
+        list.PushClip(bodyClip);
 
         // The code moves by the scroll as one, on whole pixels (see UIDrawList.PushFrame), and a frame between two ticks
         // moves it smoothly while what's in it is the newer tick's. Only the code, the box, the bar and the minimap stay
@@ -3819,6 +4011,35 @@ public partial class CodeEditor : UIComponent
                 UIRect box = Piece(skin, scale, area, left, lineHeight, at.Line, at.Column, at.Column + at.Length);
                 list.Rect(box, selected ? current : lit);
                 list.Outline(box, 1.0f, selected ? skin.HighlightColor : edge);
+            }
+        }
+
+        if (pulseLine >= firstLine && pulseLine <= lastLine && pulseLine < document.LineCount)
+        {
+            float pulseAlpha = Math.Clamp(pulseAlphaSpring.Value, 0.0f, 1.0f);
+            if (pulseAlpha > 0.001f)
+            {
+                int lineLen = document.LineAt(pulseLine).Length;
+                int pStart = Math.Clamp(pulseStartColumn, 0, lineLen);
+                int pEnd = Math.Clamp(pulseEndColumn, pStart, lineLen);
+                if (pEnd > pStart)
+                {
+                    UIRect tokenBox = Piece(skin, scale, area, left, lineHeight, pulseLine, pStart, pEnd);
+                    if (!tokenBox.IsEmpty)
+                    {
+                        float s = MathF.Max(1.0f, pulseScaleSpring.Value);
+                        float padX = MathF.Max(2.0f, tokenBox.Width * (s - 1.0f) * 0.5f + 2.0f);
+                        float padY = MathF.Max(1.0f, tokenBox.Height * (s - 1.0f) * 0.5f + 1.0f);
+                        UIRect badge = new(
+                            new Vector2(tokenBox.Min.X - padX, tokenBox.Min.Y - padY),
+                            new Vector2(tokenBox.Max.X + padX, tokenBox.Max.Y + padY));
+                        float radius = MathF.Min(badge.Height * 0.35f, MathF.Max(3.0f, skin.CornerRadius));
+                        Vector4 baseColor = skin.HighlightColor.W > 0.0f ? skin.HighlightColor : skin.WarningColor;
+                        Vector4 pulseColor = UIHdr.BoostRgb(baseColor, UIHdr.EmissiveBoost(1.35f, 2.2f));
+                        list.RoundRect(badge, radius, pulseColor with { W = pulseAlpha * 0.42f });
+                        list.RoundOutline(badge, radius, 1.0f, pulseColor with { W = pulseAlpha * 0.88f });
+                    }
+                }
             }
         }
 
@@ -3928,6 +4149,10 @@ public partial class CodeEditor : UIComponent
                     int to = Math.Min(span.Start + span.Length, rowEnd);
                     if (to <= from)
                         continue;
+                    from = TextGraphemes.Snap(written, from, forward: true);
+                    to = TextGraphemes.Snap(written, to, forward: true);
+                    if (to <= from)
+                        continue;
 
                     // The gap before it is spaces in code a grammar coloured, stepped over. Text a terminal coloured
                     // has words in its gaps, the plain ones between two coloured, and a traceback's code went missing
@@ -3986,8 +4211,20 @@ public partial class CodeEditor : UIComponent
                 if (swatch.Line < 0 || swatch.Line >= document.LineCount || IsHidden(swatch.Line, out _)) continue;
 
                 UIRect box = SwatchBounds(skin, scale, area, left, lineHeight, i);
-                list.Rect(box.Shrink(new UIEdges(-1.0f)), skin.TextColor with { W = 0.5f });
-                list.Rect(box, swatch.Color with { W = 1.0f });
+                bool isHdr = MathF.Max(swatch.Color.X, MathF.Max(swatch.Color.Y, swatch.Color.Z)) > 1.001f;
+                if (isHdr)
+                {
+                    Vector4 ringColor = skin.HighlightColor.W > 0.0f ? skin.HighlightColor : skin.AccentColor;
+                    Vector4 badgeRing = UIHdr.BoostRgb(ringColor, UIHdr.EmissiveBoost(1.25f, 1.85f));
+                    list.RoundOutline(box.Grow(new UIEdges(2.0f)), 2.5f, 1.0f, badgeRing with { W = 0.9f });
+                    list.Rect(box.Shrink(new UIEdges(-1.0f)), skin.TextColor with { W = 0.65f });
+                    list.Rect(box, swatch.Color with { W = 1.0f });
+                }
+                else
+                {
+                    list.Rect(box.Shrink(new UIEdges(-1.0f)), skin.TextColor with { W = 0.5f });
+                    list.Rect(box, swatch.Color with { W = 1.0f });
+                }
             }
         }
 
@@ -4055,11 +4292,11 @@ public partial class CodeEditor : UIComponent
         if (focused && compositionText.Length > 0)
         {
             list.BeginPart(PART_CARET);
-            PaintComposition(list, skin, scale, area, left, lineHeight, first, last, document.Caret);
+            PaintComposition(list, skin, scale, area, left, lineHeight, first, last, CompositionStart);
         }
 
         // The caret, which blinks, and stays lit while it is moved or typed with, and every other caret there is
-        if (focused && blink < BLINK)
+        if (focused && compositionText.Length == 0 && blink < BLINK)
         {
             list.BeginPart(PART_CARET);
             PaintCaret(list, skin, scale, area, left, lineHeight, first, last, document.Caret);
@@ -4067,15 +4304,20 @@ public partial class CodeEditor : UIComponent
                 PaintCaret(list, skin, scale, area, left, lineHeight, first, last, extras[i].Caret);
         }
 
+        if (focused && !ReadOnly)
+            CaptureTextInput(skin, scale, area, left, lineHeight, first, last);
+
         list.PopFrame();
         if (stretched)
             UIOverscroll.End(list);
         list.PopClip();
 
         // The numbers down the side, the caret's lit, a mark where something is wrong, and a chevron for what folds. They
-        // go up and down with the code and not across with it
+        // go up and down with the code and not across with it, clipped strictly below the sticky-scroll header stack.
         if (LineNumbers)
         {
+            UIRect gutterClip = new(content.Min, new Vector2(area.Min.X, MathF.Min(content.Max.Y, bodyMaxY)));
+            list.PushClip(gutterClip);
             bool gutterStretched = over.Begin(list, new UIRect(new Vector2(content.Min.X, area.Min.Y), area.Max));
             list.PushFrame(new Vector2(0.0f, scrollY), jumped: zoomed);
             // The gutter is the look's and not the language's, C# in Visual Studio's colours had teal numbers on Solstice
@@ -4084,24 +4326,35 @@ public partial class CodeEditor : UIComponent
             list.PopFrame();
             if (gutterStretched)
                 UIOverscroll.End(list);
+            list.PopClip();
         }
 
         EndFlow();
 
         // The lines the top of the view is inside of, held there over the code and its numbers, a click on one going to it
         list.PushClip(new UIRect(content.Min, new Vector2(area.Max.X, content.Max.Y)));
-        PaintSticky(list, skin, scale, content, area, lineHeight, digit, firstLine, colors);
+        PaintSticky(list, skin, scale, content, area, lineHeight, digit, stickyHeld, stickyBounds, colors);
         list.PopClip();
 
         // The bar, as long against its track as what is in sight is against all of it, and the line along the top that
         // says it has the keyboard, a hairline of the accent and not a stripe of it. The thumb is the text seen through,
-        // the way ScrollPanel's is, it was a bar of gold down the side of every file
+        // the way ScrollPanel's is, it was a bar of gold down the side of every file. While layout moves, anchor the
+        // right-side minimap and vertical scrollbar to Bounds.Max.X so resizing Bounds.Min.X does not yank them laterally.
+        bool rightAnchored = list.LayoutMoves;
+        if (rightAnchored)
+            list.PushLaidFrame(new Vector2(Bounds.Max.X, Bounds.Min.Y));
         PaintMinimap(list, skin, scale, colors, lineHeight);
+        if (rightAnchored)
+            list.PopLaidFrame();
 
         list.BeginPart(PART_BAR);
         if (FocusLine && focused)
             list.Rect(new UIRect(new Vector2(Bounds.Min.X, Bounds.Max.Y - 1.0f), Bounds.Max), skin.AccentColor with { W = 0.55f });
+        if (rightAnchored)
+            list.PushLaidFrame(new Vector2(Bounds.Max.X, Bounds.Min.Y));
         PaintBar(list, skin, lineHeight, area);
+        if (rightAnchored)
+            list.PopLaidFrame();
         PaintMiddleScroll(list);
 
         // The art under the pointer, big, over everything
@@ -4145,7 +4398,7 @@ public partial class CodeEditor : UIComponent
         if (paintedSkin is not { } skin)
             return default;
         float scale = paintedScale;
-        float lineHeight = FontOf(skin).LineHeight * scale;
+        float lineHeight = LineHeightOf(skin, scale);
         UIRect area = TextArea(skin, scale);
         EnsureRows(skin, scale);
         return Piece(skin, scale, area, area.Min.X + TEXT_PAD - scrollX, lineHeight, line, from, to);
@@ -4362,14 +4615,24 @@ public partial class CodeEditor : UIComponent
 
         float top = RowTop(area, row, lineHeight);
         float x = left + ColumnX(skin, scale, caret.Line, caret.Column);
-        float compWidth = FontOf(skin).Measure(compositionText, scale, markup: false).X;
+        UIFont font = FontOf(skin);
+        float compWidth = MeasurePiece(font, scale, compositionText);
+        int markedColumn = TextGraphemes.Snap(compositionText, compositionCursor);
+        float markedCaret = x + MeasurePiece(font, scale, compositionText.AsSpan(0, markedColumn));
         float boxWidth = MathF.Max(compWidth, 4.0f);
 
         // Cover existing characters behind the inline preedit text so marked text reads cleanly
         list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + boxWidth, top)), Color ?? skin.FieldColor);
-        list.Text(compositionText, new Vector2(x, top), scale, skin.TextColor, markup: false);
+        if (compositionLength > 0)
+        {
+            int selectionColumn = TextGraphemes.Snap(compositionText, compositionCursor + compositionLength, forward: true);
+            float selectionEnd = x + MeasurePiece(font, scale, compositionText.AsSpan(0, selectionColumn));
+            list.Rect(new UIRect(new Vector2(markedCaret, top - lineHeight), new Vector2(selectionEnd, top)), skin.Palette.Selection);
+        }
+        list.CodeText(compositionText, new Vector2(x, top), scale, skin.TextColor);
+        if (compositionLength == 0)
+            list.Rect(new UIRect(new Vector2(markedCaret, top - lineHeight), new Vector2(markedCaret + 2, top)), skin.HighlightColor);
         list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + boxWidth, top - lineHeight + 1.5f)), skin.HighlightColor);
-        ReportTextInputRect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + boxWidth, top)));
     }
 
     private void PaintCaret(UIDrawList list, UISkin skin, float scale, UIRect area, float left, float lineHeight, int first, int last, UITextPosition caret)
@@ -4381,7 +4644,8 @@ public partial class CodeEditor : UIComponent
         float top = RowTop(area, row, lineHeight);
         float x = left + ColumnX(skin, scale, caret.Line, caret.Column);
         float placedX = x, placedTop = top;
-        if (caret == document.Caret)
+        bool isPrimary = caret == document.Caret;
+        if (isPrimary)
         {
             Vector2 origin = new(left, RowTop(area, 0, lineHeight));
             Vector2 wanted = new Vector2(x, top) - origin;
@@ -4411,38 +4675,42 @@ public partial class CodeEditor : UIComponent
             top = origin.Y + caretDrawn.Y;
             CaretPoint = new Vector2(x, top - lineHeight * 0.5f);
             CaretLineHeight = lineHeight;
-            ReportTextInputRect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + 2.0f, top)));
         }
+
+        Vector4 caretColor = isPrimary
+            ? UIHdr.BoostRgb(skin.HighlightColor, UIHdr.EmissiveBoost(1.25f, 1.85f))
+            : skin.HighlightColor;
 
         if (CaretStyle == UICaretStyle.Line)
         {
-            list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + MathF.Max(1.0f, MathF.Round(scale * 8.0f)), top)), skin.HighlightColor);
+            list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + MathF.Max(1.0f, MathF.Round(scale * 8.0f)), top)), caretColor);
             return;
         }
 
         // A block or an underline is as wide as the character it's on, a tab's room for a tab and a digit at the end
         string text = document.LineAt(caret.Line);
         int column = Math.Clamp(caret.Column, 0, text.Length);
-        float width = column < text.Length && RowOf(caret.Line, column + 1) == row
-            ? ColumnX(skin, scale, caret.Line, column + 1) - ColumnX(skin, scale, caret.Line, column)
+        int next = TextGraphemes.Next(text, column);
+        float width = column < text.Length && RowOf(caret.Line, next) == row
+            ? ColumnX(skin, scale, caret.Line, next) - ColumnX(skin, scale, caret.Line, column)
             : FontOf(skin).Measure("0", scale, markup: false).X;
         width = MathF.Max(width, 1.0f);
 
         if (CaretStyle == UICaretStyle.Underline)
         {
             float thick = MathF.Max(1.0f, MathF.Round(scale * 8.0f));
-            list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + width, top - lineHeight + thick)), skin.HighlightColor);
+            list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + width, top - lineHeight + thick)), caretColor);
             return;
         }
 
         // The block, and the character under it written again on top in the colour behind the code so it still reads.
         // Where the character really is, the block glides over it
-        list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + width, top)), skin.HighlightColor);
+        list.Rect(new UIRect(new Vector2(x, top - lineHeight), new Vector2(x + width, top)), caretColor);
         if (column < text.Length && text[column] is not ('\t' or ' '))
         {
             Vector4 behind = Color ?? skin.FieldColor;
             behind = behind.W > 0.0f ? behind with { W = 1.0f } : new Vector4(0.0f, 0.0f, 0.0f, 1.0f);
-            list.Text(text.AsSpan(column, char.IsHighSurrogate(text[column]) && column + 1 < text.Length ? 2 : 1), new Vector2(placedX, placedTop), scale, behind, markup: false);
+            list.CodeText(text.AsSpan(column, next - column), new Vector2(placedX, placedTop), scale, behind);
         }
     }
 
@@ -4610,14 +4878,12 @@ public partial class CodeEditor : UIComponent
     /// <summary>The lines held at the top as they were last painted, outermost first, for a test.</summary>
     public IReadOnlyList<int> StickyShown => sticky;
 
-    private void PaintSticky(UIDrawList list, UISkin skin, float scale, UIRect content, UIRect area, float lineHeight, float digit, int firstLine, UISyntaxColors colors)
+    private void PaintSticky(UIDrawList list, UISkin skin, float scale, UIRect content, UIRect area, float lineHeight, float digit, List<int> held, UIRect strip, UISyntaxColors colors)
     {
-        List<int> held = StickyLines(firstLine);
         if (held.Count == 0)
             return;
 
         list.BeginPart(PART_STICKY);
-        UIRect strip = StickyBounds(area, lineHeight, held.Count);
         strip = new UIRect(new Vector2(content.Min.X, strip.Min.Y), strip.Max);
         // Solid whatever the editor's own colour is, a see-through editor (over Hex's picture) had the lines scrolled under
         // the strip showing through it. A soft shadow under it, VS Code's, lifts it off the code going by under it, a
@@ -4632,6 +4898,10 @@ public partial class CodeEditor : UIComponent
         // Gutter line numbers stay anchored while sticky header code shifts with horizontal scrollX under the code clip.
         if (LineNumbers)
         {
+            float gutterScale = GutterScale(scale);
+            float gutterDigit = gutterScale == scale ? digit : FontOf(skin).Measure("0", gutterScale, markup: false).X;
+            float gutterLineHeight = gutterScale == scale ? lineHeight : FontOf(skin).LineHeight * gutterScale;
+            float gutterBelow = (lineHeight - gutterLineHeight) * 0.5f;
             list.PushClip(new UIRect(new Vector2(content.Min.X, strip.Min.Y), new Vector2(area.Min.X, strip.Max.Y)));
             Span<char> number = stackalloc char[12];
             for (int i = 0; i < held.Count; i++)
@@ -4639,8 +4909,8 @@ public partial class CodeEditor : UIComponent
                 int line = held[i];
                 if ((uint)line >= (uint)document.LineCount)
                     continue;
-                float top = area.Max.Y - i * lineHeight;
-                Number(list, number, diffNumbers is var (_, news) ? (line < news.Length ? news[line] : 0) : line + FirstLineNumber, area.Min.X - digit * GUTTER_GAP, top, scale, digit, skin.Palette.Syntax.LineNumber);
+                float top = area.Max.Y - i * lineHeight - gutterBelow;
+                Number(list, number, diffNumbers is var (_, news) ? (line < news.Length ? news[line] : 0) : line + FirstLineNumber, area.Min.X - gutterDigit * GUTTER_GAP, top, gutterScale, gutterDigit, skin.Palette.Syntax.LineNumber);
             }
             list.PopClip();
         }
@@ -4667,6 +4937,10 @@ public partial class CodeEditor : UIComponent
 
                     int from = Math.Max(span.Start, at);
                     int to = Math.Min(span.Start + span.Length, written.Length);
+                    if (to <= from)
+                        continue;
+                    from = TextGraphemes.Snap(written, from, forward: true);
+                    to = TextGraphemes.Snap(written, to, forward: true);
                     if (to <= from)
                         continue;
 
@@ -4706,8 +4980,8 @@ public partial class CodeEditor : UIComponent
         while (at < text.Length)
         {
             char c = text[at];
-            int len = c == '\t' ? 1 : (char.IsHighSurrogate(c) && at + 1 < text.Length ? 2 : 1);
-            float w = c == '\t' ? tab : font.Measure(text.Slice(at, len), scale, markup: false).X;
+            int len = System.Globalization.StringInfo.GetNextTextElementLength(text[at..]);
+            float w = c == '\t' ? tab : MeasurePiece(font, scale, text.Slice(at, len));
             if (x + w > minX)
                 break;
             x += w;

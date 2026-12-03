@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 using Horizon.Engine;
 using Horizon.Graphics;
@@ -15,6 +16,31 @@ namespace Horizon.UI.Drawing;
 /// </summary>
 internal sealed class UIGlassPass : IDisposable
 {
+    /// <summary>
+    /// CPU-side std140 mirror of <c>Params</c> in <c>shaders/post/glass.slang</c> (128 bytes, exact 16-byte alignment).
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential, Pack = 4, Size = 128)]
+    internal struct GlassParams
+    {
+        public Vector4 Rect;        //   0
+        public Vector4 Clip;        //  16
+        public Vector4 SharpRect;   //  32
+        public Vector4 Tint;        //  48
+        public Vector2 Texel;       //  64
+        public float Radius;        //  72
+        public float Opacity;       //  76
+        public float Share;         //  80
+        public float Refraction;    //  84
+        public float BevelDepth;    //  88
+        public float BevelWidth;    //  92
+        public float Magnify;       //  96
+        public float Aberration;    // 100
+        public Vector2 Pointer;     // 104
+        public float Headroom;      // 112
+        public float Acrylic;      // 116
+        public Vector2 Padding0;    // 120..127 (total 128 bytes)
+    }
+
     private const string UNIFORM_RECT = "uRect";
     private const string UNIFORM_CLIP = "uClip";
     private const string UNIFORM_SHARP_RECT = "uSharpRect";
@@ -28,6 +54,24 @@ internal sealed class UIGlassPass : IDisposable
     private const string UNIFORM_BEVEL_WIDTH = "uBevelWidth";
     private const string UNIFORM_MAGNIFY = "uMagnify";
     private const string UNIFORM_ABERRATION = "uAberration";
+    private const string UNIFORM_POINTER = "uPointer";
+    internal const string UNIFORM_HEADROOM = "uHeadroom";
+
+    /// <summary>
+    /// Effective HDR/EDR display headroom forwarded to <c>glass.slang</c> (<c>1.0</c> for SDR soft-knee rolloff,
+    /// <c>&gt; 1.0</c> for specular Fresnel bevel highlights up to <c>min(Headroom, 2.4)</c>).
+    /// </summary>
+    public float Headroom { get; set; } = 1.0f;
+
+    /// <summary>
+    /// Returns the capture target format for glass backdrops: promotes <c>sharp</c> and <c>keptSharp</c> to
+    /// <see cref="PostTarget.Precise"/> (<c>Rgba16Float</c>) whenever HDR targets or an HDR swapchain are active.
+    /// </summary>
+    internal static TextureDefinition CaptureTargetDefinition(bool preferHdrTargets, bool isHdrSwapchain) =>
+        preferHdrTargets || isHdrSwapchain ? PostTarget.Precise : PostTarget.Smooth;
+
+    private static TextureDefinition ActiveCaptureDefinition() =>
+        CaptureTargetDefinition(PostTarget.PreferHdrTargets, GraphicsDevice.IsAvailable && GraphicsDevice.Current.IsHdrSwapchain);
 
     // The panes of a UI that keep their blur from one frame to the next, keyed by spatial backdrop hash
     private const int KEPT = 16;
@@ -173,13 +217,14 @@ internal sealed class UIGlassPass : IDisposable
         bool needsSharp = share < 0.999f;
         uint halfWidth = (uint)MathF.Max(1.0f, size.X / 2.0f), halfHeight = (uint)MathF.Max(1.0f, size.Y / 2.0f);
 
+        TextureDefinition captureDef = ActiveCaptureDefinition();
         if (madeOf != 0)
         {
             for (int s = 0; s < KEPT; s++)
             {
                 if (keptOf[s] == madeOf
-                    && (!blurNeeded || (keptBlurValid[s] && kept[s] is { } had && had.Fits(halfWidth, halfHeight)))
-                    && (!needsSharp || (keptSharpValid[s] && keptSharp[s] is { } hadSharp && hadSharp.Fits((uint)region.W, (uint)region.H))))
+                    && (!blurNeeded || (keptBlurValid[s] && kept[s] is { } had && had.Fits(halfWidth, halfHeight, PostTarget.Smooth)))
+                    && (!needsSharp || (keptSharpValid[s] && keptSharp[s] is { } hadSharp && hadSharp.Fits((uint)region.W, (uint)region.H, captureDef))))
                 {
                     lastUsedFrame[s] = frameCounter;
                     current = blurNeeded ? kept[s] : null;
@@ -223,10 +268,10 @@ internal sealed class UIGlassPass : IDisposable
 
                 if (needsSharp)
                 {
-                    if (keptSharp[slot] is null || !keptSharp[slot]!.Fits(rw, rh))
+                    if (keptSharp[slot] is null || !keptSharp[slot]!.Fits(rw, rh, captureDef))
                     {
                         keptSharp[slot]?.Dispose();
-                        keptSharp[slot] = new PostTarget(rw, rh);
+                        keptSharp[slot] = new PostTarget(rw, rh, captureDef);
                     }
                     GameEngine.Instance.Graphics.CopyTexels(sharp!.Texture, region.X, region.Y, keptSharp[slot]!.Texture, 0, 0, rw, rh);
                     keptSharpOrigin[slot] = new Vector2(region.X, region.Y);
@@ -297,9 +342,15 @@ internal sealed class UIGlassPass : IDisposable
 
         using var nobody = Horizon.Content.AssetScope.EnterGlobal();
 
+        // Acrylic over a window on the system's own acrylic is see-through to it, the way a Windows flyout is: the pane
+        // takes the place of what the UI drew under it, its tint at the pane's own translucency, rather than being laid
+        // over it, so the window's blurred desktop is what shows through the popup
+        bool acrylic = pane.Lens == UIGlass.ACRYLIC_LENS;
+        bool seeThrough = acrylic && Platform.WindowsBackdrop.Active;
+
         var before = RenderState.Save();
         RenderState.DepthTest = false;
-        RenderState.Blend = true;
+        RenderState.Blend = !seeThrough;
         RenderState.BlendMode = BlendMode.Alpha;
 
         if (layer is not null)
@@ -344,6 +395,10 @@ internal sealed class UIGlassPass : IDisposable
         glass.SetUniform(UNIFORM_BEVEL_WIDTH, optics.BevelWidth);
         glass.SetUniform(UNIFORM_MAGNIFY, optics.Magnify);
         glass.SetUniform(UNIFORM_ABERRATION, optics.Aberration);
+        Vector2 pointerPx = GameEngine.Instance?.Input?.Mouse?.WindowPosition ?? new Vector2(-10000.0f, -10000.0f);
+        glass.SetUniform(UNIFORM_POINTER, in pointerPx);
+        glass.SetUniform(UNIFORM_HEADROOM, MathF.Max(Headroom, 1.0f));
+        glass.SetUniform("uAcrylic", seeThrough ? 2.0f : acrylic ? 1.0f : 0.0f);
 
         try
         {
@@ -414,11 +469,12 @@ internal sealed class UIGlassPass : IDisposable
         if (region.W <= 0 || region.H <= 0)
             return;
 
+        TextureDefinition captureDef = ActiveCaptureDefinition();
         uint width = (uint)size.X, height = (uint)size.Y;
-        if (sharp is null || !sharp.Fits(width, height))
+        if (sharp is null || !sharp.Fits(width, height, captureDef))
         {
             sharp?.Dispose();
-            sharp = new PostTarget(width, height);
+            sharp = new PostTarget(width, height, captureDef);
         }
         sharpLastUsedFrame = frameCounter;
 

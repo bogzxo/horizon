@@ -76,12 +76,29 @@ public class TabPanel : UIComponent
 
     // How long folding it down or opening it up takes, a drawer's time, see UIComponent.Sliding
     private const float FOLD_TIME = DEFAULT_SLIDE_TIME + 0.04f;
+    private const float FOLD_SPRING_RESPONSE = 0.20f;
+    private const float FOLD_SPRING_EPSILON = 0.002f;
+    private const int PILL_PART = -1;
 
-    // How far folded it is, 0 open and 1 down to its strip, at a steady rate and eased where it's used, where it's going,
-    // and how tall it was before any of it was folded away
-    private float foldProgress;
+    // Critically damped fold spring (0 open, 1 folded down to its strip) and how tall it was before any of it was folded away
+    private UISpring foldSpring = new(0.0f);
     private bool folded;
     private float openHeight;
+
+    // Matched-geometry sliding selection pill in header-local X coordinates
+    private UISpring pillX;
+    private UISpring pillW;
+    private UISpring pillAlpha = new(1.0f);
+    private bool pillReady;
+
+    /// <summary>Current header-local X of the sliding selection pill, exposed for tests.</summary>
+    internal float ActivePillX => pillX.Value;
+
+    /// <summary>Current width of the sliding selection pill, exposed for tests.</summary>
+    internal float ActivePillWidth => pillW.Value;
+
+    /// <summary>Whether the sliding selection pill is currently animating.</summary>
+    internal bool IsActivePillMoving => !pillX.IsSettled || !pillW.IsSettled || !pillAlpha.IsSettled;
 
     /// <summary>
     /// Whether it's folded down to its strip of tabs, which way the chevron points. It eases there, a little shorter every
@@ -95,11 +112,11 @@ public class TabPanel : UIComponent
         set => Fold(value);
     }
 
-    /// <summary>How far folded it is, eased, 0 open and 1 down to its strip. For a program sizing things round it by hand.</summary>
-    public float FoldAmount => Ease.Apply(Easing.OutCubic, foldProgress);
+    /// <summary>How far folded it is, critically damped, 0 open and 1 down to its strip. For a program sizing things round it by hand.</summary>
+    public float FoldAmount => Math.Clamp(foldSpring.Value, 0.0f, 1.0f);
 
     /// <summary>Whether it's on its way up or down.</summary>
-    public bool IsFolding => foldProgress != (folded ? 1.0f : 0.0f);
+    public bool IsFolding => !foldSpring.IsSettled;
 
     protected internal override bool LaysOutMoving => base.LaysOutMoving || IsFolding;
 
@@ -110,8 +127,11 @@ public class TabPanel : UIComponent
     public void Fold(bool fold, bool instantly = false)
     {
         folded = fold;
-        if (instantly || MotionTime(FOLD_TIME) <= 0.0f)
-            foldProgress = fold ? 1.0f : 0.0f;
+        float target = fold ? 1.0f : 0.0f;
+        if (instantly || !UIDrawList.Motion || MotionTime(FOLD_TIME) <= 0.0f)
+            foldSpring.Snap(target);
+        else
+            foldSpring.SetTarget(target);
     }
 
     /// <summary>How tall it is folded, its strip and the room round it.</summary>
@@ -119,12 +139,55 @@ public class TabPanel : UIComponent
 
     protected override void Update(float dt)
     {
-        if (IsFolding)
+        float speed = MotionSpeed;
+        bool animating = false;
+
+        if (!foldSpring.IsSettled)
         {
-            float time = MotionTime(FOLD_TIME);
-            float step = time > 0.0f ? dt / time : 1.0f;
-            foldProgress = folded ? MathF.Min(1.0f, foldProgress + step) : MathF.Max(0.0f, foldProgress - step);
+            if (!UIDrawList.Motion || speed <= 0.0f)
+                foldSpring.Snap(folded ? 1.0f : 0.0f);
+            else if (foldSpring.Step(dt, response: FOLD_SPRING_RESPONSE, dampingRatio: 1.0f, speedScale: speed, positionEpsilon: FOLD_SPRING_EPSILON))
+                animating = true;
         }
+
+        if (ChildSpan.Length > 0 && Module?.Compositor.Skin is { } skin)
+        {
+            EnsureTabMetrics(skin, TextScaleOf(skin));
+            UIRect header = HeaderBounds;
+            UIRect selTab = TabBoundsCached(header, Selected);
+            float tx = selTab.Min.X - header.Min.X;
+            float tw = selTab.Width;
+            float ta = folded ? 0.0f : 1.0f;
+
+            if (!pillReady || !UIDrawList.Motion || speed <= 0.0f)
+            {
+                pillX.Snap(tx);
+                pillW.Snap(tw);
+                pillAlpha.Snap(ta);
+                pillReady = true;
+            }
+            else
+            {
+                pillX.SetTarget(tx);
+                pillW.SetTarget(tw);
+                pillAlpha.SetTarget(ta);
+                bool mx = pillX.Step(dt, UISpringPreset.Snappy, speed, positionEpsilon: 0.1f);
+                bool mw = pillW.Step(dt, UISpringPreset.Snappy, speed, positionEpsilon: 0.1f);
+                bool ma = pillAlpha.Step(dt, UISpringPreset.Smooth, speed, positionEpsilon: 0.01f);
+                if (mx || mw || ma)
+                    animating = true;
+            }
+        }
+        else
+        {
+            pillReady = false;
+            pillX.Snap(pillX.Value);
+            pillW.Snap(pillW.Value);
+            pillAlpha.Snap(0.0f);
+        }
+
+        if (animating)
+            Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
 
         // The chevron's tooltip while the pointer is on it, the panel's own (none) anywhere else
         if (OnFold is not null && Module is { } module)
@@ -295,8 +358,10 @@ public class TabPanel : UIComponent
         return false;
     }
 
-    // Folded all the way the page isn't there to be seen or clicked or tabbed to, only its tab
-    protected internal override bool ShowsChild(UIComponent child) => child == SelectedPage && foldProgress < 1.0f;
+    // Folded all the way the page isn't there to be seen or clicked or tabbed to, only its tab. On its way open it is,
+    // from the moment it's told: the keyboard put in the page as it's opened (a terminal brought up by a key) was
+    // taken back the same tick, the page counted as gone until the fold had eased a step
+    protected internal override bool ShowsChild(UIComponent child) => child == SelectedPage && (FoldAmount < 1.0f || !folded);
 
     private float TextScaleOf(UISkin skin) => TextScale > 0.0f ? TextScale : skin.TextScale;
 
@@ -484,6 +549,25 @@ public class TabPanel : UIComponent
         Vector4 dim = Color ?? skin.TextColor * skin.DisabledTint;
         Vector2 pointer = Module is { } module ? module.ToLocal(module.Compositor.Pointer.Position) : default;
 
+        // Shared matched-geometry sliding selection pill across tab header bounds (snaps on first paint, fades cleanly when Folded).
+        if (ChildSpan.Length > 0 && (!pillReady || !list.Moves || MotionSpeed <= 0.0f))
+        {
+            UIRect selTab = TabBoundsCached(header, Selected);
+            pillX.Snap(selTab.Min.X - header.Min.X);
+            pillW.Snap(selTab.Width);
+            pillAlpha.Snap(Folded ? 0.0f : 1.0f);
+            pillReady = true;
+        }
+
+        list.BeginPart(PILL_PART);
+        float alpha = ChildSpan.Length > 0 ? Math.Clamp(pillAlpha.Value, 0.0f, 1.0f) : 0.0f;
+        UIRect activeTab = new(
+            new Vector2(header.Min.X + pillX.Value, header.Min.Y),
+            new Vector2(header.Min.X + pillX.Value + pillW.Value, header.Max.Y));
+        UIRect activePill = activeTab.Shrink(new UIEdges(2.0f, 3.0f));
+        Vector4 activeFill = (AccentColor is { } givenAccent ? givenAccent : skin.TextColor) with { W = ListBox.PICKED * alpha };
+        list.Box(activePill, activeFill);
+
         for (int i = 0; i < ChildSpan.Length; i++)
         {
             list.BeginPart(i);
@@ -491,11 +575,10 @@ public class TabPanel : UIComponent
             // Folded no page is showing, so none has the pill of the one open. It kept it and read as a page that was up
             bool open = i == Selected && !Folded;
 
-            // A pill under the open one, the same as a tab strip's and a picked row's, a fainter one under the pointer.
+            // Hover pill only; the open tab fill glides via the shared PILL_PART behind the tabs.
             // Always there, see-through when not lit, or the quads after it shift (ToggleButton has why)
             UIRect pill = tab.Shrink(new UIEdges(2.0f, 3.0f));
-            list.Box(pill, open ? (AccentColor is { } given ? given with { W = ListBox.PICKED } : skin.TextColor with { W = ListBox.PICKED })
-                : IsHovered && tab.Contains(pointer) ? skin.HoverColor : skin.HoverColor with { W = 0.0f });
+            list.Box(pill, !open && IsHovered && tab.Contains(pointer) ? skin.HoverColor : skin.HoverColor with { W = 0.0f });
 
             list.Text(cachedTitles[i], tab, Origin.Center, scale, open ? accent : dim);
         }

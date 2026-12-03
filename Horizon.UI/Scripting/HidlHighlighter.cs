@@ -1217,17 +1217,29 @@ public sealed class HidlHighlighter : ICodeHighlighter
                 case TokenType.CloseParenthesis when count >= 3:
                     if (!named)
                     {
-                        for (int part = 0; part < count; part++)
+                        if (numbers[0] < 0.0f || numbers[1] < 0.0f || numbers[2] < 0.0f)
+                            return;
+
+                        if (count == 3)
                         {
-                            if (numbers[part] is < 0.0f or > 1.0f) return;
+                            // Unnamed 3-component vectors only qualify in [0..1] so layout/geometry vec3s aren't swatched.
+                            if (numbers[0] > 1.0f || numbers[1] > 1.0f || numbers[2] > 1.0f)
+                                return;
+                        }
+                        else
+                        {
+                            // 4-component RGBA vectors allow unclamped HDR RGB (0..16) as long as alpha stays in [0..1].
+                            if (numbers[3] is < 0.0f or > 1.0f || numbers[0] > 16.0f || numbers[1] > 16.0f || numbers[2] > 16.0f)
+                                return;
                         }
                     }
 
                     Token vec = tokens[vector];
                     int line = vec.Line - 1;
                     int length = token.Line == vec.Line ? token.Index + token.Length - vec.Index : vec.Length;
-                    Vector4 color = new(numbers[0], numbers[1], numbers[2], count == 4 ? numbers[3] : 1.0f);
-                    swatches.Add(new HidlSwatch(line, vec.Col - 1, length, Vector4.Clamp(color, Vector4.Zero, Vector4.One)));
+                    float alpha = count == 4 ? Math.Clamp(numbers[3], 0.0f, 1.0f) : 1.0f;
+                    Vector4 color = new(MathF.Max(0.0f, numbers[0]), MathF.Max(0.0f, numbers[1]), MathF.Max(0.0f, numbers[2]), alpha);
+                    swatches.Add(new HidlSwatch(line, vec.Col - 1, length, color));
                     return;
 
                 default:
@@ -1239,5 +1251,192 @@ public sealed class HidlHighlighter : ICodeHighlighter
     // Whether a name says it's a colour, or a set of them
     private static bool IsColourName(string name) =>
         name.Contains("color", StringComparison.OrdinalIgnoreCase) || name.Contains("colour", StringComparison.OrdinalIgnoreCase)
-        || name.Contains("tint", StringComparison.OrdinalIgnoreCase);
+        || name.Contains("tint", StringComparison.OrdinalIgnoreCase) || name.Contains("emissive", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("glow", StringComparison.OrdinalIgnoreCase) || name.Contains("bloom", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Extracts <c>float3(r, g, b)</c> and <c>float4(r, g, b, a)</c> SDR and HDR colour literals from Slang/HLSL shader
+    /// source text, skipping comments and string literals, with unclamped HDR RGB values.
+    /// </summary>
+    public static void ExtractShaderSwatches(string code, List<HidlSwatch> swatches)
+    {
+        swatches.Clear();
+        if (string.IsNullOrEmpty(code))
+            return;
+
+        bool inBlockComment = false;
+        int lineIndex = 0;
+        int at = 0;
+        while (at <= code.Length)
+        {
+            int end = at < code.Length ? code.IndexOf('\n', at) : -1;
+            if (end < 0)
+                end = code.Length;
+
+            ReadOnlySpan<char> line = code.AsSpan(at, end - at);
+            if (line.Length > 0 && line[^1] == '\r')
+                line = line[..^1];
+
+            ExtractShaderSwatchesLine(line, lineIndex, ref inBlockComment, swatches);
+            lineIndex++;
+            if (end >= code.Length)
+                break;
+            at = end + 1;
+        }
+    }
+
+    internal static void ExtractShaderSwatches(string[] lines, List<HidlSwatch> swatches)
+    {
+        swatches.Clear();
+        bool inBlockComment = false;
+        for (int line = 0; line < lines.Length; line++)
+            ExtractShaderSwatchesLine(lines[line].AsSpan(), line, ref inBlockComment, swatches);
+    }
+
+    private static void ExtractShaderSwatchesLine(ReadOnlySpan<char> line, int lineIndex, ref bool inBlockComment, List<HidlSwatch> swatches)
+    {
+        int i = 0;
+        int len = line.Length;
+        while (i < len)
+        {
+            if (inBlockComment)
+            {
+                int close = line[i..].IndexOf("*/", StringComparison.Ordinal);
+                if (close < 0)
+                    return;
+                i += close + 2;
+                inBlockComment = false;
+                continue;
+            }
+
+            char c = line[i];
+            char next = i + 1 < len ? line[i + 1] : '\0';
+            if (c == '/' && next == '/')
+                return;
+            if (c == '/' && next == '*')
+            {
+                inBlockComment = true;
+                i += 2;
+                continue;
+            }
+            if (c == '"')
+            {
+                i++;
+                while (i < len)
+                {
+                    if (line[i] == '\\' && i + 1 < len)
+                        i += 2;
+                    else if (line[i] == '"')
+                    {
+                        i++;
+                        break;
+                    }
+                    else
+                        i++;
+                }
+                continue;
+            }
+
+            if (c == 'f' && (i == 0 || !IsIdentPart(line[i - 1])) && i + 6 < len)
+            {
+                int expectedArgs = 0;
+                if (line.Slice(i, 6).SequenceEqual("float3"))
+                    expectedArgs = 3;
+                else if (line.Slice(i, 6).SequenceEqual("float4"))
+                    expectedArgs = 4;
+
+                if (expectedArgs != 0)
+                {
+                    int open = SkipSpaces(line, i + 6);
+                    if (open < len && line[open] == '('
+                        && TryParseShaderVector(line, open, expectedArgs, out int closeParen, out Vector4 color))
+                    {
+                        swatches.Add(new HidlSwatch(lineIndex, i, closeParen - i + 1, color));
+                        i = closeParen + 1;
+                        continue;
+                    }
+                }
+            }
+
+            i++;
+        }
+    }
+
+    private static bool TryParseShaderVector(ReadOnlySpan<char> line, int openParen, int expectedArgs, out int closeParen, out Vector4 color)
+    {
+        closeParen = -1;
+        color = default;
+
+        Span<float> values = stackalloc float[4];
+        int count = 0;
+        int i = openParen + 1;
+        int len = line.Length;
+
+        while (i < len)
+        {
+            i = SkipSpaces(line, i);
+            if (i >= len)
+                return false;
+
+            if (line[i] == ')')
+            {
+                if (count != expectedArgs)
+                    return false;
+
+                if (values[0] is < 0.0f or > 16.0f || values[1] is < 0.0f or > 16.0f || values[2] is < 0.0f or > 16.0f)
+                    return false;
+                if (expectedArgs == 4 && values[3] is < 0.0f or > 1.0f)
+                    return false;
+
+                closeParen = i;
+                color = new Vector4(values[0], values[1], values[2], expectedArgs == 4 ? values[3] : 1.0f);
+                return true;
+            }
+
+            if (count >= expectedArgs)
+                return false;
+
+            int numStart = i;
+            if (line[i] is '+' or '-')
+                i++;
+            bool hasDigit = false;
+            bool hasDot = false;
+            while (i < len)
+            {
+                char ch = line[i];
+                if (char.IsAsciiDigit(ch))
+                {
+                    hasDigit = true;
+                    i++;
+                }
+                else if (ch == '.' && !hasDot)
+                {
+                    hasDot = true;
+                    i++;
+                }
+                else
+                    break;
+            }
+
+            if (!hasDigit)
+                return false;
+
+            ReadOnlySpan<char> numSpan = line.Slice(numStart, i - numStart);
+            if (i < len && line[i] is 'f' or 'F' or 'h' or 'H')
+                i++;
+
+            if (!float.TryParse(numSpan, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed) || !float.IsFinite(parsed))
+                return false;
+
+            values[count++] = parsed;
+
+            i = SkipSpaces(line, i);
+            if (i < len && line[i] == ',')
+                i++;
+            else if (i < len && line[i] != ')')
+                return false;
+        }
+
+        return false;
+    }
 }

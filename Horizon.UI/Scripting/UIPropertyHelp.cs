@@ -43,6 +43,7 @@ public static class UIPropertyHelp
         ["hover_amount"] = "how much of the hover, 0 for what suits it, a fraction of its size for grow, shrink and pulse, units for lift and nudge, times the skin's hover colour for glow",
         ["hover_time"] = "how many seconds the hover takes to come on, and to go off again",
         ["slide"] = "which way it goes when it's put away (shown set to false), left, right, up or down, the room it takes going with it, none for at once",
+        ["slide_as_unit"] = "whether its whole surface (shadow, glass and lining) slides with what's in it, cut off at its edge rather than fading, the way a drawer does",
         ["slide_time"] = "how many seconds sliding in or out takes",
         ["shown"] = "whether it's wanted on screen, set it and it slides in or out the way slide says, at once without one",
         ["intro_easing"] ="how the entrance is timed, out_cubic, out_back and the rest of them, empty for what the entrance does by itself",
@@ -185,6 +186,8 @@ public static class UIPropertyHelp
         ["button_width"] = "how wide the button in the box is",
         ["drag_step"] = "how much dragging across the box by a unit changes the number",
         ["show_alpha"] = "whether it has a strip for how see-through the colour is",
+        ["intensity"] = "the HDR brightness multiplier applied to the colour, from 1 for standard range up to 4",
+        ["show_intensity"] = "whether it shows the HDR intensity strip and gamut readout even for a standard range colour",
 
         // ---- bars, numbers and pictures ----
 

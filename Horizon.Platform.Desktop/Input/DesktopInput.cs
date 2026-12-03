@@ -24,7 +24,9 @@ internal sealed class DesktopInput : IPlatformInput, IDisposable
     private readonly WaylandTouchpad? waylandTouchpad;
     private readonly X11Touchpad? x11Touchpad;
 
-    // Last IME candidate rect sent to SDL, so unchanged caret frames allocate nothing
+    private TextInputContext? textInputContext;
+
+    // Last candidate rectangle sent to the platform.
     private int lastImeX = int.MinValue, lastImeY, lastImeW, lastImeH;
 
     public DesktopInput(DesktopHost host, IInputContext context, Func<Vector2, Vector2> toPixels, nint windowHandle = 0, nint cocoaWindow = 0, nint sdlWindow = 0)
@@ -35,14 +37,15 @@ internal sealed class DesktopInput : IPlatformInput, IDisposable
         source = new SilkInputSource(context, toPixels);
         if (OperatingSystem.IsMacOS() && DesktopWindow.UsesSdl && cocoaWindow != 0)
         {
-            MacGestures.Install(cocoaWindow, input => source.Raise(input));
-            // Heard as input, as the wheel is, which wakes an application gone quiet. The fingers coming off a stretch
-            // held still say nothing to SDL, and without it the spring back waited for the next slow tick and leapt
-            MacScrollWatch.Monitor(cocoaWindow, input =>
+            MacGestures.Install(cocoaWindow, input =>
             {
-                source.Raise(input);
+                source.Raise(input.HasGesturePosition ? input with { Position = toPixels(input.Position) } : input);
                 host.Events.InputHeard();
             });
+            // Heard as input, as the wheel is, which wakes an application gone quiet. The fingers coming off a stretch
+            // held still say nothing to SDL, and without it the spring back waited for the next slow tick and leapt
+            source.ScrollHeard = WakeForMacScroll;
+            MacScrollWatch.Monitor(cocoaWindow, source.Raise);
         }
         if (OperatingSystem.IsLinux() && DesktopWindow.UsesSdl && sdlWindow != 0)
         {
@@ -56,6 +59,14 @@ internal sealed class DesktopInput : IPlatformInput, IDisposable
                 x11Touchpad = X11Touchpad.TryCreate(sdlWindow, onLinuxTouchpad);
         }
         if (OperatingSystem.IsWindows() && windowHandle != 0) touch = new WindowsTouch(windowHandle, toPixels);
+    }
+
+    private void WakeForMacScroll(ScrollPhase phase)
+    {
+        if (phase is ScrollPhase.Momentum or ScrollPhase.MomentumEnded)
+            host.Events.Wake();
+        else
+            host.Events.InputHeard();
     }
 
     public event Action<InputEvent>? EventReceived
@@ -150,9 +161,61 @@ internal sealed class DesktopInput : IPlatformInput, IDisposable
 
     public IPlatformGamepads? OpenGamepads() => host.OpenGamepads(context);
 
-    public void SetTextInputRect(int x, int y, int width, int height)
+    public void SetTextInputContext(object owner, TextInputContext? context)
     {
-        if (!DesktopWindow.UsesSdl)
+        if (context is null && !ReferenceEquals(textInputContext?.Owner, owner))
+            return;
+
+        textInputContext = context;
+        if (context is not null)
+            SetCandidateRect(context.Caret);
+
+        if (OperatingSystem.IsMacOS() && DesktopWindow.UsesSdl)
+            host.Post(() => { if (OperatingSystem.IsMacOS()) MacTextInputClient.Publish(context); });
+    }
+
+    public void SetTextInputActive(bool active)
+    {
+        if (OperatingSystem.IsWindows())
+            Win32Services.TextInputActive?.Invoke(active);
+    }
+
+    public bool ShowTextDefinition(string word, Vector2 point)
+    {
+        if (!OperatingSystem.IsMacOS() || !DesktopWindow.UsesSdl)
+            return false;
+        host.Post(() => { if (OperatingSystem.IsMacOS()) MacTextInputClient.ShowDefinition(word, point); });
+        return true;
+    }
+
+    public void DescribeTextInput(Action<string> report)
+    {
+        if (OperatingSystem.IsMacOS() && DesktopWindow.UsesSdl)
+            host.Post(() => { if (OperatingSystem.IsMacOS()) report(MacTextInputClient.Describe()); });
+        else
+            report("No focused Cocoa text client.");
+    }
+
+    public void SetTextInputRect(int x, int y, int width, int height) =>
+        SetCandidateRect(new TextInputRect(x, y, width, height));
+
+    private void SetCandidateRect(TextInputRect rect)
+    {
+        Vector2 origin = new(rect.X, rect.Y);
+        Vector2 size = new(rect.Width, rect.Height);
+        if (OperatingSystem.IsWindows())
+        {
+            origin = toPixels(origin);
+            size = toPixels(size);
+        }
+
+        SetCandidateRect((int)MathF.Round(origin.X), (int)MathF.Round(origin.Y),
+            Math.Max(1, (int)MathF.Round(size.X)), Math.Max(1, (int)MathF.Round(size.Y)));
+    }
+
+    private void SetCandidateRect(int x, int y, int width, int height)
+    {
+        if (!DesktopWindow.UsesSdl && !OperatingSystem.IsWindows())
             return;
 
         if (x == lastImeX && y == lastImeY && width == lastImeW && height == lastImeH)
@@ -163,7 +226,9 @@ internal sealed class DesktopInput : IPlatformInput, IDisposable
         lastImeW = width;
         lastImeH = height;
 
-        if (host.IsPlatformThread)
+        if (OperatingSystem.IsWindows())
+            Win32Services.TextInputRect?.Invoke(x, y, width, height);
+        else if (host.IsPlatformThread)
             SdlTextEditing.SetTextInputRect(x, y, width, height);
         else
             host.Post(() => SdlTextEditing.SetTextInputRect(x, y, width, height));

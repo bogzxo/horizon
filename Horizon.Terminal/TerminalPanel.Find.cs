@@ -154,7 +154,8 @@ public partial class TerminalPanel
         float query = Math.Clamp(room - (findCount.Visible ? FIND_COUNT : 0.0f), 24.0f, FIND_QUERY);
         findText!.Size = new Vector2(query, FIND_ROW);
         float width = query + (findCount.Visible ? FIND_COUNT : 0.0f) + buttons, height = FIND_ROW + FIND_PADDING * 2.0f;
-        float right = pane.Max.X - FIND_IN, top = pane.Max.Y - FIND_IN;
+        float header = view.ShowPaneTitle && Module?.Compositor.Skin is { } skin ? TerminalView.HeaderHeight(skin) : 0.0f;
+        float right = pane.Max.X - FIND_IN, top = MathF.Max(pane.Min.Y + height, pane.Max.Y - header - FIND_IN);
         findBar.ArrangeTree(new UIRect(new Vector2(MathF.Max(pane.Min.X, right - width), top - height), new Vector2(right, top)));
     }
 }

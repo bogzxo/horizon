@@ -27,7 +27,8 @@ public partial class WindowManager
     /// Whether what a person does gets to the screen as soon as it can rather than as smoothly and cheaply as it can.
     /// On, frames show the newest tick whatever <see cref="Presentation"/> says, and frames that are urgent
     /// (<see cref="RequestUrgentFrames"/>) are drawn at <see cref="UrgentFramesPerSecond"/> rather than at the limit
-    /// of the display's settings. Off unless it's switched on. From any thread, it takes hold at the next frame.
+    /// of the display's settings when using legacy pacing. Display-paced applications keep the display rate
+    /// and still show the newest tick. Off unless switched on. From any thread, it takes hold at the next frame.
     /// </summary>
     public bool LowLatency
     {

@@ -50,6 +50,7 @@ public class Button : UIComponent
 
     // The icon and the label written as one text, made again only when either changes
     private string shownIcon = string.Empty, shownLabel = string.Empty, shown = string.Empty;
+    private bool shownIconResolved;
 
     // The icon written on its own for a button whose icon has a colour of its own, made again only when the icon changes
     private string iconOf = string.Empty, iconWritten = string.Empty;
@@ -112,12 +113,22 @@ public class Button : UIComponent
     public bool Animated { get; set; } = true;
 
     // Whether the button was lit up on the last update, and whether there has been one yet.
-    private bool wasLit, updated;
+    private bool wasLit, wasPressed, updated, buttonDroveScale;
 
     // Inline zero-allocation hover/click punch state (avoids allocating a TweenContext on first hover of every button).
     private bool punchActive;
     private float punchAmount, punchDuration, punchElapsed;
     private Vector2 punchStartScale;
+
+    // Tactile press-hold squish and smooth label-sink springs (zero-allocation).
+    private UISpring pressScaleSpring = new(1.0f);
+    private UISpring pressDepthSpring = new(0.0f);
+
+    /// <summary>Current tactile press-squish scale multiplier, exposed for tests.</summary>
+    internal float PressScale => pressScaleSpring.Value;
+
+    /// <summary>Current smooth press depth (0 resting, 1 pressed), exposed for tests.</summary>
+    internal float PressDepth => pressDepthSpring.Value;
 
     // Self-invalidating leaf Measure(UISkin) cache keyed on written text, font, style, scale, skin, and padding.
     private string? measuredWritten;
@@ -126,6 +137,7 @@ public class Button : UIComponent
     private UIFont? measuredFont;
     private float measuredScale;
     private int measuredSkinsVersion = -1;
+    private bool measuredSymbolsLoaded;
     private UIEdges measuredPadding;
     private Vector2 measuredSize;
 
@@ -160,17 +172,18 @@ public class Button : UIComponent
     // The body, the marker of the chosen one and the label are counted as parts of their own, see Paint
     private const int BODY_PART = 0, MARKER_PART = 1, LABEL_PART = 2;
 
-    /// <summary>What is written on the button, its icon as $(name) in front of its label.</summary>
+    /// <summary>What is written on the button, its icon as $(name) in front of its label when the icon exists.</summary>
     private string Written()
     {
         string label = Resolve(Label);
-        if (Icon.Length == 0)
+        if (Icon.Length == 0 || !UISymbols.TryGet(Icon, out _))
             return label;
 
-        if (!ReferenceEquals(Icon, shownIcon) || !ReferenceEquals(label, shownLabel))
+        if (!ReferenceEquals(Icon, shownIcon) || !ReferenceEquals(label, shownLabel) || !shownIconResolved)
         {
             shownIcon = Icon;
             shownLabel = label;
+            shownIconResolved = true;
             shown = label.Length > 0 ? $"$({Icon}) {label}" : $"$({Icon})";
         }
 
@@ -187,6 +200,7 @@ public class Button : UIComponent
             && ReferenceEquals(measuredFont, skin.Font)
             && measuredScale == scale
             && measuredSkinsVersion == UISkins.Version
+            && measuredSymbolsLoaded == UISymbols.IsLoaded
             && measuredPadding == skin.ButtonPadding)
             return measuredSize;
 
@@ -201,6 +215,7 @@ public class Button : UIComponent
         measuredFont = skin.Font;
         measuredScale = scale;
         measuredSkinsVersion = UISkins.Version;
+        measuredSymbolsLoaded = UISymbols.IsLoaded;
         measuredPadding = skin.ButtonPadding;
         measuredSize = Vector2.Max(hasArt ? region.Size : Vector2.Zero, label + padding.Total);
         return measuredSize;
@@ -222,20 +237,29 @@ public class Button : UIComponent
 
         // A state the skin has no art of its own for is drawn with the plain button's.
         bool stateArt = skin.TryGetRegion(down ? pressedStyle : hovered ? hoverStyle : style, out var region);
+        bool hasArt = stateArt || skin.TryGetRegion(style, out region);
         bool primary = false;
-        if (stateArt || skin.TryGetRegion(style, out region))
+        if (hasArt)
             list.NineSlice(region, Bounds, tint);
         else if (Primary || Danger)
         {
-            Vector4 accent = FillOf(skin);
-            list.Box(Bounds, (down ? accent * 0.85f : hovered ? Vector4.Lerp(accent, Vector4.One, 0.12f) : accent) with { W = tint.W });
+            if (enabled)
+            {
+                Vector4 accent = FillOf(skin);
+                list.Box(Bounds, (down ? accent * 0.85f : hovered ? Vector4.Lerp(accent, Vector4.One, 0.12f) : accent) with { W = 1.0f });
+            }
+            else
+            {
+                // Drop disabled accent/danger fills to the neutral control surface so fill and label do not converge.
+                list.Box(Bounds, skin.Palette.Control);
+            }
             primary = true;
         }
         else
-            PaintFlat(list, skin, down, hovered, tint);
+            PaintFlat(list, skin, down, hovered, enabled);
 
         // Art that has no look of its own for being lit gets a rim put around it
-        bool flat = !stateArt && !skin.TryGetRegion(style, out _);
+        bool flat = !hasArt;
         if (hovered && !stateArt && !flat)
         {
             list.Rect(Bounds.Shrink(new UIEdges(2.0f)), skin.HoverColor);
@@ -262,15 +286,24 @@ public class Button : UIComponent
         list.BeginPart(LABEL_PART);
 
         // The label is centred on what the padding leaves over, which is the face of the button when
-        // the art has a lip or a shadow along one side. It sinks with the button.
-        bool hasArt = stateArt || skin.TryGetRegion(style, out region);
+        // the art has a lip or a shadow along one side. It sinks smoothly with the button press.
         UIRect area = Bounds.Shrink(hasArt ? region.ContentOr(skin.ButtonPadding) : skin.ButtonPadding);
-        if (down)
-            area = new UIRect(area.Min - Vector2.UnitY * 2.0f, area.Max - Vector2.UnitY * 2.0f);
+        float pressSink = Animated && list.Moves && MotionSpeed > 0.0f
+            ? Math.Clamp(pressDepthSpring.Value, 0.0f, 1.0f) * 2.0f
+            : (down ? 2.0f : 0.0f);
+        if (pressSink > 0.01f)
+            area = new UIRect(area.Min - Vector2.UnitY * pressSink, area.Max - Vector2.UnitY * pressSink);
         float scale = LabelScale > 0.0f ? LabelScale : skin.TextScale;
-        Vector4 colour = (LabelColor ?? (primary ? OnFill(skin, FillOf(skin)) : hasArt ? region.TextOr(skin.ControlTextColor) : skin.ControlTextColor)) * tint;
+        Vector4 disabledInk = !enabled && !hasArt ? DisabledLabel(skin, primary || !style.EndsWith(FLAT_SUFFIX) ? skin.Palette.Control : skin.Palette.Panel) : default;
+        Vector4 colour;
+        if (enabled)
+            colour = LabelColor ?? (primary ? OnFill(skin, FillOf(skin)) : hasArt ? region.TextOr(skin.ControlTextColor) : skin.ControlTextColor);
+        else if (hasArt)
+            colour = (LabelColor ?? region.TextOr(skin.ControlTextColor)) * tint;
+        else
+            colour = disabledInk;
         string label = Resolve(Label);
-        if (IconColor is { } iconColour && Icon.Length > 0 && label.Length > 0 && Align is Origin.Left or Origin.Center or Origin.Right)
+        if (IconColor is { } iconColour && Icon.Length > 0 && UISymbols.TryGet(Icon, out _) && label.Length > 0 && Align is Origin.Left or Origin.Center or Origin.Right)
         {
             // The icon written on its own in its colour and the label after it, the two placed where the whole would be
             if (!ReferenceEquals(Icon, iconOf))
@@ -287,7 +320,8 @@ public class Button : UIComponent
                 Origin.Right => area.Max.X - whole,
                 _ => area.Min.X + (area.Size.X - whole) * 0.5f
             };
-            list.Text(icon, new UIRect(new Vector2(start, area.Min.Y), new Vector2(start + iconWidth, area.Max.Y)), Origin.Left, scale, iconColour * tint);
+            Vector4 iconTint = enabled ? iconColour : hasArt ? iconColour * tint : disabledInk;
+            list.Text(icon, new UIRect(new Vector2(start, area.Min.Y), new Vector2(start + iconWidth, area.Max.Y)), Origin.Left, scale, iconTint);
             list.Text(label, new UIRect(new Vector2(start + iconWidth, area.Min.Y), area.Max with { X = MathF.Max(area.Max.X, start + iconWidth) }), Origin.Left, scale, colour);
         }
         else
@@ -300,7 +334,7 @@ public class Button : UIComponent
     /// before. Hovered, focused and enabled are put in by PaintTree, a moving icon (a spinner) says it can't be kept, and a
     /// bump or a squeeze moves it, which isn't kept either. Only a Button itself, one that's more paints what this can't see.
     /// </summary>
-    protected override long PaintVersion => GetType() == typeof(Button) ? ButtonPaintVersion() : -1;
+    protected override long PaintVersion => GetType() == typeof(Button) && pressDepthSpring.IsSettled ? ButtonPaintVersion() : -1;
 
     /// <summary>The button's own paint state hashed for <see cref="PaintVersion"/>, for subclasses that do not change <see cref="Paint"/>.</summary>
     protected long ButtonPaintVersion()
@@ -308,6 +342,7 @@ public class Button : UIComponent
         var hash = new HashCode();
         hash.Add(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Resolve(Label)));
         hash.Add(Icon);
+        hash.Add(UISymbols.IsLoaded);
         hash.Add(IconColor);
         hash.Add(LabelColor);
         hash.Add(Align);
@@ -325,10 +360,37 @@ public class Button : UIComponent
     // The fill of a primary button, the accent, or the skin's error red for a dangerous one
     private Vector4 FillOf(UISkin skin) => (Danger ? skin.ErrorColor : skin.AccentColor) with { W = 1.0f };
 
-    // Whichever of the skin's text colours reads on that fill
-    private static Vector4 OnFill(UISkin skin, Vector4 fill) =>
-        Horizon.UI.Skinning.UIPalette.Contrast(skin.BarTextColor, fill) >= Horizon.UI.Skinning.UIPalette.Contrast(skin.TextColor, fill)
+    // Whichever of the skin's text colours reads on that fill; on a bright accent or danger fill in a dark theme,
+    // use the dark surface ink whenever neither light text reaches 4.5:1 and dark ink reads better.
+    private static Vector4 OnFill(UISkin skin, Vector4 fill)
+    {
+        Vector4 best = UIPalette.Contrast(skin.BarTextColor, fill) >= UIPalette.Contrast(skin.TextColor, fill)
             ? skin.BarTextColor : skin.TextColor;
+        Vector4 darkInk = skin.Palette.Field with { W = 1.0f };
+        return UIPalette.Contrast(best, fill) < UIPalette.READS && UIPalette.Contrast(darkInk, fill) > UIPalette.Contrast(best, fill)
+            ? darkInk : best;
+    }
+
+    // Quiet label for a disabled flat/filled button: full DimText (no double-fade), nudged towards the control text
+    // only if a translucent or elevated control surface would pull contrast below 4.5:1.
+    private static Vector4 DisabledLabel(UISkin skin, Vector4 surface)
+    {
+        Vector4 ground = surface with { W = 1.0f };
+        Vector4 dim = skin.Palette.DimText;
+        if (UIPalette.Contrast(dim, ground) >= UIPalette.READS)
+            return dim;
+
+        Vector4 target = skin.ControlTextColor with { W = 1.0f };
+        Vector4 opaqueDim = Vector4.Lerp(ground, dim with { W = 1.0f }, dim.W);
+        for (float share = 0.1f; share <= 1.0f; share += 0.1f)
+        {
+            Vector4 lifted = Vector4.Lerp(opaqueDim, target, share) with { W = 1.0f };
+            if (UIPalette.Contrast(lifted, ground) >= UIPalette.READS)
+                return lifted;
+        }
+
+        return target;
+    }
 
     /// <summary>
     /// Helper method to draw the button for a skin that has no art for it. A box that darkens when it is held down,
@@ -336,23 +398,27 @@ public class Button : UIComponent
     /// the skin's hairline, a button is told from its panel by its fill the way a Mac's are, and a rim round every one
     /// of a grid of them made a cage of it.
     /// </summary>
-    private void PaintFlat(UIDrawList list, UISkin skin, bool down, bool hovered, Vector4 tint)
+    private void PaintFlat(UIDrawList list, UISkin skin, bool down, bool hovered, bool enabled)
     {
-        bool chosen = Chosen && EnabledInHierarchy;
+        bool chosen = Chosen && enabled;
 
         // A style that calls itself flat has no body. It is a label that lights up, and stays lit while it is the chosen one
         if (style.EndsWith(FLAT_SUFFIX))
         {
+            bool pointerHovered = enabled && PointerLit && !down;
+
             // The chosen one a lighter pill of the text's colour, a segment of a segmented control. It was the accent seen
             // through, gold over Horizon's blue, which came out olive, and the accent is for the indicator when it has one
             if (chosen)
                 list.Box(Bounds, skin.TextColor with { W = CHOSEN_FILL });
-            if (hovered || down)
+            if (pointerHovered || down)
                 list.Box(Bounds, skin.HoverColor);
             return;
         }
 
-        list.Box(Bounds, skin.ControlColor * (down ? new Vector4(0.8f, 0.8f, 0.8f, 1.0f) : Vector4.One) * tint);
+        list.Box(Bounds, enabled
+            ? skin.ControlColor * (down ? new Vector4(0.8f, 0.8f, 0.8f, 1.0f) : Vector4.One)
+            : skin.Palette.Control with { W = skin.Palette.Control.W * 0.7f });
 
         if (hovered)
             list.Box(Bounds, skin.HoverColor);
@@ -360,7 +426,7 @@ public class Button : UIComponent
         if (chosen)
             list.Frame(Bounds, 1.5f, skin.HighlightColor with { W = 0.8f });
         else if (skin.BorderColor.W > 0.0f)
-            list.Frame(Bounds, 1.0f, skin.BorderColor * new Vector4(1.0f, 1.0f, 1.0f, 0.5f) * tint);
+            list.Frame(Bounds, 1.0f, skin.BorderColor * new Vector4(1.0f, 1.0f, 1.0f, enabled ? 0.5f : 0.35f));
     }
 
     // How much of its give the compositor keeps (UICompositor.ButtonGive), all of it outside of one
@@ -377,47 +443,84 @@ public class Button : UIComponent
 
     protected override void Update(float dt)
     {
+        float speed = MotionSpeed;
+        float give = Give;
         bool lit = (PointerLit || Chosen) && EnabledInHierarchy;
+        bool pressed = IsPressed && IsHovered && EnabledInHierarchy;
 
         // A button that is lit from the start hasn't changed, there is nothing to bump for.
-        if (lit && !wasLit && updated && Animated && Give > 0.0f && MotionTime(0.2f) is var duration and > 0.0f)
+        if (lit && !wasLit && updated && Animated && give > 0.0f && MotionTime(0.2f) is var duration and > 0.0f)
         {
-            StartPunch(0.05f * Give, duration);
+            StartPunch(0.05f * give, duration);
             Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
         }
 
+        float punchScale = 1.0f;
+        bool animating = false;
         if (punchActive)
         {
             punchElapsed += dt;
             float d1 = punchDuration * 0.3f;
             float d2 = punchDuration * 0.7f;
-            Vector2 peak = new(1.0f + punchAmount);
+            float peak = 1.0f + punchAmount;
             if (punchElapsed < d1 && d1 > 0.0f)
             {
                 float t = Horizon.Core.Tweening.Ease.Apply(Horizon.Core.Tweening.Easing.OutQuad, punchElapsed / d1);
-                VisualScale = Vector2.Lerp(punchStartScale, peak, t);
-                Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+                punchScale = punchStartScale.X + (peak - punchStartScale.X) * t;
+                animating = true;
             }
             else if (punchElapsed < punchDuration && d2 > 0.0f)
             {
                 float t = Horizon.Core.Tweening.Ease.Apply(Horizon.Core.Tweening.Easing.OutBack, (punchElapsed - d1) / d2);
-                VisualScale = Vector2.Lerp(peak, Vector2.One, t);
-                Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+                punchScale = peak + (1.0f - peak) * t;
+                animating = true;
             }
             else
             {
-                VisualScale = Vector2.One;
+                punchScale = 1.0f;
                 punchActive = false;
             }
         }
 
+        float targetPressScale = Animated && pressed && give > 0.0f ? 1.0f - 0.035f * give : 1.0f;
+        float targetPressDepth = pressed ? 1.0f : 0.0f;
+        if (!UIDrawList.Motion || speed <= 0.0f || !Animated)
+        {
+            pressScaleSpring.Snap(1.0f);
+            pressDepthSpring.Snap(targetPressDepth);
+        }
+        else
+        {
+            pressScaleSpring.SetTarget(targetPressScale);
+            pressDepthSpring.SetTarget(targetPressDepth);
+            if (pressScaleSpring.Step(dt, UISpringPreset.Interactive, speed, positionEpsilon: 0.0008f))
+                animating = true;
+            if (pressDepthSpring.Step(dt, UISpringPreset.Interactive, speed, positionEpsilon: 0.005f))
+                animating = true;
+        }
+
+        if (punchActive || !pressScaleSpring.IsSettled || pressScaleSpring.Value != 1.0f)
+        {
+            VisualScale = new Vector2(punchScale * pressScaleSpring.Value);
+            buttonDroveScale = true;
+        }
+        else if (buttonDroveScale)
+        {
+            VisualScale = Vector2.One;
+            buttonDroveScale = false;
+        }
+
+        if (animating)
+            Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+
         wasLit = lit;
+        wasPressed = pressed;
         updated = true;
     }
 
     protected internal override void OnClick()
     {
-        if (Animated && Give > 0.0f && MotionTime(0.2f) is var duration and > 0.0f)
+        if (!wasPressed && Animated && Give > 0.0f && MotionTime(0.2f) is var duration and > 0.0f)
         {
             StartPunch(-0.08f * Give, duration);
             Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
@@ -434,6 +537,29 @@ public class Button : UIComponent
     {
         if (character is UIKeyboard.ENTER or ' ' && EnabledInHierarchy)
             OnClick();
+    }
+
+    protected override bool TrySetScriptProperty(string name, Horizon.HIDL.Runtime.IRuntimeValue value)
+    {
+        switch (name)
+        {
+            case "label": Label = Horizon.UI.Scripting.UIScript.ToText(value, name); return true;
+            case "icon": Icon = Horizon.UI.Scripting.UIScript.ToText(value, name); return true;
+            case "align": Align = Horizon.UI.Scripting.UIScript.ToEnum<Origin>(value, name); return true;
+            case "lbl_scale": LabelScale = Horizon.UI.Scripting.UIScript.ToNumber(value, name); return true;
+            case "style": Style = Horizon.UI.Scripting.UIScript.ToText(value, name); return true;
+            case "selected": Selected = Horizon.UI.Scripting.UIScript.ToBoolean(value, name); return true;
+            case "primary": Primary = Horizon.UI.Scripting.UIScript.ToBoolean(value, name); return true;
+            case "danger": Danger = Horizon.UI.Scripting.UIScript.ToBoolean(value, name); return true;
+            case "indicator": Indicator = Horizon.UI.Scripting.UIScript.ToEnum<UIResize>(value, name); return true;
+            case "animated": Animated = Horizon.UI.Scripting.UIScript.ToBoolean(value, name); return true;
+            case "spr_scale": Scale = Horizon.UI.Scripting.UIScript.ToVector2(value, name); return true;
+            case "on_pressed":
+            case "on_press":
+                pressedHandler = value;
+                return true;
+            default: return base.TrySetScriptProperty(name, value);
+        }
     }
 
     protected override void DefineScript()
@@ -453,7 +579,7 @@ public class Button : UIComponent
 
         // Scale used to be called spr_scale, and the handler could only be given as on_press up front.
         Expose("spr_scale", () => Scale, value => Scale = value);
-        Expose("on_pressed", () => pressedHandler ?? new NullValue(), value => pressedHandler = value);
-        Expose("on_press", () => pressedHandler ?? new NullValue(), value => pressedHandler = value);
+        Expose("on_pressed", () => pressedHandler ?? Horizon.HIDL.Runtime.Values.Null, value => pressedHandler = value);
+        Expose("on_press", () => pressedHandler ?? Horizon.HIDL.Runtime.Values.Null, value => pressedHandler = value);
     }
 }

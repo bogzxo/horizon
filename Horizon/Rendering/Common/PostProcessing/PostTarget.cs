@@ -11,8 +11,20 @@ namespace Horizon.Rendering.PostProcessing;
 /// </summary>
 public sealed class PostTarget : IDisposable
 {
-    /// <summary>Colours, blended between the pixels when read at another size. What a picture is usually kept in.</summary>
-    public static TextureDefinition Smooth => TextureDefinition.RgbaUnsignedByte;
+    /// <summary>
+    /// When enabled, <see cref="Smooth"/> and default offscreen post-processing/scene targets promote from 8-bit UNORM
+    /// to 16-bit floating point (<see cref="Precise"/>) so HDR/EDR values above 1.0 survive blurs, layers, backdrops,
+    /// and render scaling. Off by default so SDR rendering pays zero extra memory or bandwidth.
+    /// </summary>
+    public static bool PreferHdrTargets { get; set; }
+
+    /// <summary>Colours, blended between the pixels when read at another size. Promotes to <see cref="Precise"/> when <see cref="PreferHdrTargets"/> is enabled.</summary>
+    public static TextureDefinition Smooth => PreferHdrTargets ? Precise : TextureDefinition.RgbaUnsignedByte;
+
+    /// <summary>Nearest-filtered colour format for pixel-art renderers, promoting to nearest <see cref="PixelFormat.Rgba16F"/> when <see cref="PreferHdrTargets"/> is enabled.</summary>
+    public static TextureDefinition SmoothNearest => PreferHdrTargets
+        ? new TextureDefinition(PixelFormat.Rgba16F, Smooth: false)
+        : TextureDefinition.RgbaUnsignedByteNearest;
 
     /// <summary>Read back exactly as written, for what holds data rather than a picture.</summary>
     public static TextureDefinition Exact => TextureDefinition.RgbaUnsignedByteNearest;
@@ -68,6 +80,10 @@ public sealed class PostTarget : IDisposable
 
     /// <summary>Whether this is the size somebody wants, who would otherwise make another.</summary>
     public bool Fits(uint width, uint height) => (uint)Size.X == Math.Max(1, width) && (uint)Size.Y == Math.Max(1, height);
+
+    /// <summary>Whether this target matches both the requested dimensions and pixel format.</summary>
+    public bool Fits(uint width, uint height, TextureDefinition definition) =>
+        Fits(width, height) && Texture.Definition.Format == definition.Format;
 
     /// <summary>Makes this what is drawn into, all of it.</summary>
     public void Bind() => frameBuffer.Bind();

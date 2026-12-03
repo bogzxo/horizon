@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Numerics;
 
 using Horizon.Graphics.Vulkan;
@@ -90,7 +92,33 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
 
     private readonly Dictionary<SamplerSettings, Sampler> samplersBySettings = [];
     private readonly Dictionary<uint, Sampler> samplersById = [];
+    private readonly Lock samplerLock = new();
     private uint nextSamplerId = 1;
+
+    private readonly record struct PendingTextureOp(
+        Texture Texture,
+        byte[]? Pixels,
+        TexelFormat TexelFormat,
+        bool UploadPixels,
+        bool ClearZero,
+        bool GenerateMipmaps,
+        bool TransitionSampled);
+
+    private int renderThreadId;
+    private int liveBuffers, liveTextures;
+    private long offThreadHostBytes;
+    private int offThreadHostCopies;
+    private readonly ConcurrentQueue<PendingTextureOp> pendingTextureOps = new();
+    private int pendingTextureOpCount;
+    private readonly ConcurrentQueue<GpuResource> pendingUnbinds = new();
+    private int pendingUnbindCount;
+    private readonly ConcurrentQueue<(Buffer Buffer, VulkanMemory.Allocation Memory)> pendingRetireBuffers = new();
+    private readonly ConcurrentQueue<FrameResources.RetiredTexture> pendingRetireTextures = new();
+    private readonly ConcurrentQueue<FrameResources.RetiredShader> pendingRetireShaders = new();
+    private readonly ConcurrentQueue<Action> pendingRetires = new();
+    private int pendingRetireCount;
+
+    internal bool IsOnRenderThread => Environment.CurrentManagedThreadId == Volatile.Read(ref renderThreadId);
 
     /// <summary>The Vulkan API, for whoever goes underneath.</summary>
     public Vk Vk => Context.Vk;
@@ -208,7 +236,7 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
         VulkanContext.Check(Vk.CreateSemaphore(Device, in semaphoreInfo, null, out timeline), "making the timeline");
 
         for (int i = 0; i < FRAMES_IN_FLIGHT; i++)
-            frames[i] = new FrameResources(Context, Memory, i);
+            frames[i] = new FrameResources(Context, Memory, Bindless, i);
 
         // The swapchain once the timeline is there, a surface that turns out gone at once is let go of through it
         if (!Context.HasSurface)
@@ -238,6 +266,7 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
 
         // The first frame is open from here on, so whatever is made before the first BeginFrame has somewhere to go
         frameIndex = 0;
+        renderThreadId = Environment.CurrentManagedThreadId;
         OpenFrame();
 
         current = this;
@@ -305,9 +334,11 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
     /// Says that the window underneath changed in a way the size of what is drawn doesn't show, so the swapchain is
     /// made anew at the start of the next frame whatever size it is. From any thread.
     /// </summary>
-    public void SurfaceChanged() => surfaceChanged = true;
+    public void SurfaceChanged() => Interlocked.Exchange(ref surfaceChanged, 1);
 
-    private volatile bool surfaceChanged;
+    internal void LiveWindowResized() => Interlocked.Exchange(ref liveWindowResized, 1);
+
+    private int surfaceChanged, liveWindowResized;
 
     // How many times in a row the swapchain was made anew at the same size and was still no fit. A Wayland compositor
     // that gave the window another size than the window was told it has says so at every picture, and making it anew
@@ -319,13 +350,24 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
     // is, a Wayland compositor that kept the window at another size than it was told), so a new one is made when what's
     // asked for changes and not every frame the two differ
     private uint askedWidth, askedHeight;
+    // The client rectangle drawn into the current image. The image can be larger during a live resize.
+    private Extent2D windowExtent;
+
+    internal static bool CanReuseResizeCapacity(bool liveResize, bool hasCapacity, bool vsyncChanged, Extent2D capacity,
+        uint width, uint height) =>
+        liveResize && hasCapacity && !vsyncChanged && width <= capacity.Width && height <= capacity.Height;
 
     /// <summary>
     /// Starts a frame for a window of a size. Takes the next picture of the swapchain (made anew if the window
     /// changed size) and starts the clocks. Nothing is drawn into the window until this has been called.
     /// </summary>
-    public void BeginFrame(uint width, uint height)
+    public void BeginFrame(uint width, uint height) => BeginFrame(width, height, liveResize: false);
+
+    internal void BeginFrame(uint width, uint height, bool liveResize)
     {
+        renderThreadId = Environment.CurrentManagedThreadId;
+        FlushPendingRetires();
+        FlushPendingTextureOps();
         surfaceLife.EnterFrame();
         FrameNumber++;
         Frame.HasImage = false;
@@ -339,14 +381,20 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
         if (surfaceLife.State != SurfaceState.Attached || width == 0 || height == 0)
             return;
 
-        if (surfaceChanged)
+        // Keep presenting while the compositor is moving the window edges. Replacing the swapchain for every
+        // pixel interrupts queued presents. Keep explicit recreate requests and driver out-of-date handling.
+        bool vsyncChanged = swapchain.VSync != vsync;
+        bool reuseCapacity = CanReuseResizeCapacity(liveResize, swapchain.UsesResizeCapacity, vsyncChanged,
+            swapchain.Extent, width, height);
+        bool windowResized = Interlocked.Exchange(ref liveWindowResized, 0) != 0;
+        if (Interlocked.Exchange(ref surfaceChanged, 0) != 0 || (windowResized && !reuseCapacity))
         {
-            surfaceChanged = false;
             swapchainStale = true;
             unfitSwapchains = 0;
         }
 
-        bool resized = askedWidth != width || askedHeight != height || swapchain.VSync != vsync;
+        bool resized = vsyncChanged || (!liveResize && swapchain.UsesResizeCapacity)
+            || (!reuseCapacity && (askedWidth != width || askedHeight != height));
         if (resized)
             unfitSwapchains = 0;
 
@@ -354,17 +402,17 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
         {
             if (!resized && swapchain.IsLive)
                 unfitSwapchains++;
-            if (!MakeSwapchain(width, height))
+            if (!MakeSwapchain(width, height, liveResize))
                 return;
         }
 
-        SwapchainStatus status = swapchain.Acquire(Frame.ImageAvailable);
+        SwapchainStatus status = AcquireWindowImage(width, height, liveResize);
         if (status == SwapchainStatus.OutOfDate)
         {
             // Out of date, so it is made anew and tried once more
-            if (!MakeSwapchain(width, height))
+            if (!MakeSwapchain(width, height, liveResize))
                 return;
-            status = swapchain.Acquire(Frame.ImageAvailable);
+            status = AcquireWindowImage(width, height, liveResize);
         }
 
         switch (status)
@@ -383,9 +431,27 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
         swapchainStale = suboptimal;
         if (!suboptimal)
             unfitSwapchains = 0;
+        Extent2D nextWindowExtent = swapchain.UsesResizeCapacity
+            ? new Extent2D(width, height)
+            : swapchain.Extent;
+        if (targetIsWindow && viewportX == 0 && viewportY == 0
+            && viewportWidth == Math.Max(1, windowExtent.Width) && viewportHeight == Math.Max(1, windowExtent.Height))
+            SetViewport(0, 0, nextWindowExtent.Width, nextWindowExtent.Height);
+        windowExtent = nextWindowExtent;
         Frame.HasImage = true;
         Frame.AcquireWaited = false;
         windowPendingClear = null;
+    }
+
+    private SwapchainStatus AcquireWindowImage(uint width, uint height, bool liveResize)
+    {
+        // The native surface can move again between layout and swapchain creation.
+        if (liveResize && !swapchain.FitsResizeClient(width, height))
+        {
+            swapchainStale = true;
+            return SwapchainStatus.NotReady;
+        }
+        return swapchain.Acquire(Frame.ImageAvailable);
     }
 
     /// <summary>
@@ -395,6 +461,7 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
     public void EndFrame()
     {
         EndRendering();
+        FlushPendingTextureOps();
 
         FrameResources frame = Frame;
         if (frame.HasImage && swapchain.Current >= 0)
@@ -434,6 +501,12 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
             }
         }
 
+        long offBytes = Interlocked.Exchange(ref offThreadHostBytes, 0);
+        int offCopies = Interlocked.Exchange(ref offThreadHostCopies, 0);
+        if (offBytes > 0) Statistics.Counting.BytesUploaded += offBytes;
+        if (offCopies > 0) Statistics.Counting.HostCopies += offCopies;
+        Statistics.Buffers = Volatile.Read(ref liveBuffers);
+        Statistics.Textures = Volatile.Read(ref liveTextures);
         Statistics.Pipelines = Pipelines.Count;
         Statistics.MemoryInUse = (long)Memory.InUse;
         Statistics.MemoryBlocks = Memory.BlockCount;
@@ -452,6 +525,7 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
     /// </summary>
     private void OpenFrame()
     {
+        renderThreadId = Environment.CurrentManagedThreadId;
         FrameResources frame = Frame;
         if (frame.TimelineValue != 0)
         {
@@ -461,6 +535,7 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
 
         completed = Math.Max(completed, QueryCompleted());
         frame.Reset();
+        FlushPendingRetires();
         ResetFrameDescriptorCache();
 
         cmd = frame.BeginCommandBuffer();
@@ -676,14 +751,27 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
     { }
 
     /// <summary>Has something freed once the GPU is done with the frame being recorded.</summary>
-    internal void Retire(Action free) => Frame.Retired.Add(free);
+    internal void Retire(Action free)
+    {
+        if (IsOnRenderThread)
+        {
+            Frame.Retired.Add(free);
+            return;
+        }
+
+        pendingRetires.Enqueue(free);
+        Interlocked.Increment(ref pendingRetireCount);
+    }
 
     public void Dispose()
     {
         if (current != this) return;
 
         Log.Info("[Graphics] Shutting the device down.");
+        renderThreadId = Environment.CurrentManagedThreadId;
         Context.WaitIdle();
+        ClearPendingTextureOps();
+        FlushPendingRetires();
 
         // Everything that is still out there goes now, GPU and all
         foreach (var frame in frames) frame.Dispose();

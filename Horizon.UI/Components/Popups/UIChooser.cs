@@ -57,6 +57,9 @@ public static partial class UIChooser
         string[] texts = [];
         var byText = new Dictionary<string, UIChoice>();
         char showing = '￿';
+        bool baseIconRoom = false;
+        string? inlineId = null;
+        UIChoice? replacedInlineChoice = null;
         ListBox list = null!;
         Label nothing = null!;
         UIDialog shown = null!;
@@ -69,15 +72,77 @@ public static partial class UIChooser
         string lookingFor = string.Empty;
         bool pickWhenFound = false;
 
+        void ClearInline()
+        {
+            if (inlineId is not { } previousId)
+                return;
+
+            if (replacedInlineChoice is { } previousChoice)
+                byText[previousId] = previousChoice;
+            else
+                byText.Remove(previousId);
+
+            inlineId = null;
+            replacedInlineChoice = null;
+            list.IconRoom = baseIconRoom;
+        }
+
+        // Prepends an inline evaluated result at row 0 for non-empty unprefixed queries without leaking stale entries.
+        void ApplyInlineEvaluate(string query, string[] items, int leadCount)
+        {
+            ClearInline();
+
+            UIChoice? inlineChoice = showing == '\0' && query.Trim().Length > 0
+                ? OnInlineEvaluate?.Invoke(query)
+                : null;
+            if (inlineChoice is null)
+            {
+                list.Lead = leadCount;
+                list.Items = items;
+                return;
+            }
+
+            string id = inlineChoice.Id;
+            if (byText.TryGetValue(id, out UIChoice? existing))
+                replacedInlineChoice = existing;
+            byText[id] = inlineChoice;
+            inlineId = id;
+            list.IconRoom = baseIconRoom || inlineChoice.Icon.Length > 0;
+
+            int existingIndex = Array.IndexOf(items, id);
+            if (existingIndex < 0)
+            {
+                string[] merged = new string[items.Length + 1];
+                merged[0] = id;
+                Array.Copy(items, 0, merged, 1, items.Length);
+                list.Items = merged;
+                list.Lead = leadCount > 0 ? leadCount + 1 : 1;
+            }
+            else
+            {
+                string[] merged = new string[items.Length];
+                merged[0] = id;
+                if (existingIndex > 0)
+                    Array.Copy(items, 0, merged, 1, existingIndex);
+                if (existingIndex + 1 < items.Length)
+                    Array.Copy(items, existingIndex + 1, merged, existingIndex + 1, items.Length - existingIndex - 1);
+                list.Items = merged;
+                list.Lead = leadCount > 0 ? (existingIndex < leadCount ? leadCount : leadCount + 1) : 1;
+            }
+        }
+
         // The list that is being narrowed down, the one the dialog started with or another for a prefix
         void Use(char prefix, List<UIChoice> from)
         {
             showing = prefix;
+            inlineId = null;
+            replacedInlineChoice = null;
             byText.Clear();
             foreach (UIChoice choice in from)
                 byText.TryAdd(choice.Id, choice);
             texts = [.. byText.Keys];
-            list.IconRoom = byText.Values.Any(choice => choice.Icon.Length > 0);
+            baseIconRoom = byText.Values.Any(choice => choice.Icon.Length > 0);
+            list.IconRoom = baseIconRoom;
         }
 
         void PickChosen()
@@ -88,7 +153,7 @@ public static partial class UIChooser
                 return;
 
             // Remembered before it runs, what it runs might well open another chooser
-            if (showing == '\0')
+            if (showing == '\0' && !string.Equals(list.Items[list.Index], inlineId, StringComparison.Ordinal))
                 recent?.Remember(list.Items[list.Index]);
             picked.Picked();
         }
@@ -96,6 +161,8 @@ public static partial class UIChooser
         // What is left for what was typed, the ones picked last first when it's the list the dialog started with
         void Narrow(string query)
         {
+            ClearInline();
+
             // The best matches first, what starts with what was typed, then what has a word starting with it, then what has
             // it whole, then the first letters of its words, then the letters in a few pieces. Dusk's "dawn" had Dawn, the
             // editor under a command that only had the letters
@@ -123,11 +190,14 @@ public static partial class UIChooser
             string[] lead = showing == '\0' && recent is not null
                 ? [.. recent.Items.Where(text => byText.ContainsKey(text) && Matches(text, query))]
                 : [];
-            list.Lead = lead.Length;
             list.Query = query;
             string[] pinned = [.. texts.Where(text => byText.TryGetValue(text, out UIChoice? kind) && kind.Pinned)];
-            list.Items = lead.Length == 0 ? [.. left.Take(MOST), .. pinned] : [.. lead, .. left.Where(text => !lead.Contains(text)).Take(MOST), .. pinned];
-            if (list.Items.Length > 0 && list.NextChoosable(0, 1) is >= 0 and var first) list.Choose(first);
+            string[] items = lead.Length == 0 ? [.. left.Take(MOST), .. pinned] : [.. lead, .. left.Where(text => !lead.Contains(text)).Take(MOST), .. pinned];
+            ApplyInlineEvaluate(query, items, lead.Length);
+            if (inlineId is not null)
+                list.Choose(0);
+            else if (list.Items.Length > 0 && list.NextChoosable(0, 1) is >= 0 and var first)
+                list.Choose(first);
 
             // The card as tall as what's left and no taller, Spotlight's, and a line saying so when nothing is
             list.Rows = Math.Clamp(list.Items.Length, 1, ROWS);
@@ -193,14 +263,16 @@ public static partial class UIChooser
             if (!done.IsCompletedSuccessfully)
                 return;
 
+            inlineId = null;
+            replacedInlineChoice = null;
             byText.Clear();
             foreach (UIChoice choice in done.Result)
                 byText.TryAdd(choice.Id, choice);
             texts = [.. byText.Keys];
-            list.IconRoom = byText.Values.Any(choice => choice.Icon.Length > 0);
-            list.Lead = 0;
+            baseIconRoom = byText.Values.Any(choice => choice.Icon.Length > 0);
+            list.IconRoom = baseIconRoom;
             list.Query = lookingFor;
-            list.Items = [.. texts.Take(MOST)];
+            ApplyInlineEvaluate(lookingFor, [.. texts.Take(MOST)], 0);
             if (list.Items.Length > 0) list.Choose(0);
             list.Visible = list.Items.Length > 0;
             nothing.Visible = !list.Visible;
@@ -226,7 +298,7 @@ public static partial class UIChooser
         }));
         shown.InternalClosed = CancelSearch;
         Vector4 edge = module.Compositor.Skin?.BorderColor ?? new Vector4(1.0f, 1.0f, 1.0f, 0.1f);
-        var picking = shown.Body.Add(new ChooserPanel { Spacing = 6.0f });
+        var picking = shown.Body.Add(new ChooserPanel { Spacing = 6.0f, Owner = shown });
         TextBox box = picking.Add(new TextBox
         {
             Size = new Vector2(WIDTH, BOX_HEIGHT),
@@ -310,11 +382,39 @@ public static partial class UIChooser
                 list.Index = list.Index; // Keep the selection visible when fewer rows fit.
             }
         }
+        long updateTick = 0;
+        long quickLookTick = -1;
+
+        bool TriggerQuickLook()
+        {
+            if (OnQuickLook is not { } quickLook || !shown.IsOpen)
+                return false;
+            if (list.Index < 0 || list.Index >= list.Items.Length
+                || !byText.TryGetValue(list.Items[list.Index], out UIChoice? selected)
+                || selected.Header)
+                return false;
+
+            quickLook(selected, shown.Card.Bounds);
+            return true;
+        }
+
         picking.OnFit = () =>
         {
+            updateTick++;
             TakeFound();
             ShowPreview();
             Fit();
+
+            if (OnQuickLook is not null
+                && shown.IsOpen
+                && Horizon.Engine.GameEngine.Instance?.Input?.Keyboard is { } keyboard
+                && (keyboard.DownRegardless(Horizon.Input.Key.AltLeft) || keyboard.DownRegardless(Horizon.Input.Key.AltRight))
+                && keyboard.PressedRegardless(Horizon.Input.Key.Space)
+                && quickLookTick != updateTick)
+            {
+                quickLookTick = updateTick;
+                TriggerQuickLook();
+            }
         };
 
         // A list that's searched starts with what it was handed (the files picked last, say) until something's typed
@@ -379,6 +479,31 @@ public static partial class UIChooser
             box.OnChanged(typed);
         }
 
+        // Quick Look: Alt+Space always triggers when hooked; plain Space triggers only when the filter box is empty
+        box.TakeKey = character =>
+        {
+            if (OnQuickLook is null)
+                return false;
+
+            bool altDown = Horizon.Engine.GameEngine.Instance?.Input?.Keyboard is { } kb
+                && (kb.DownRegardless(Horizon.Input.Key.AltLeft) || kb.DownRegardless(Horizon.Input.Key.AltRight));
+
+            if (altDown && character is ' ' or '\u00A0')
+            {
+                if (quickLookTick != updateTick)
+                {
+                    quickLookTick = updateTick;
+                    TriggerQuickLook();
+                }
+                return true;
+            }
+
+            if (character == ' ' && box.Text.Length == 0)
+                return TriggerQuickLook();
+
+            return false;
+        };
+
         // The arrows and the pages go up and down the list while the box has the keyboard
         box.OnKey = key =>
         {
@@ -426,6 +551,17 @@ public static partial class UIChooser
     }
 
     /// <summary>
+    /// Optional Quick Look handler invoked with the highlighted choice and dialog card bounds when Alt+Space is pressed,
+    /// or when Space is pressed while the filter box is empty.
+    /// </summary>
+    public static Action<UIChoice, UIRect>? OnQuickLook { get; set; }
+
+    /// <summary>
+    /// Optional inline evaluator invoked for non-empty unprefixed queries to prepend a live result row at index 0.
+    /// </summary>
+    public static Func<string, UIChoice?>? OnInlineEvaluate { get; set; }
+
+    /// <summary>
     /// What is typed in the chooser shown last and the id of the row highlighted in it, for a row's star to show the list again
     /// as it was (the filter and the row kept) rather than from the start.
     /// </summary>
@@ -433,12 +569,60 @@ public static partial class UIChooser
 
     private sealed class ChooserPanel : StackPanel
     {
+        private const float HEIGHT_RESPONSE = 0.20f;
+        private const float HEIGHT_DAMPING = 0.96f;
+        private const float HEIGHT_EPSILON = 0.25f;
+
         internal Action? OnFit;
+        internal UIDialog? Owner;
+        private UISpring heightSpring;
+        private bool heightReady;
+
+        protected override bool ClipsChildren => !heightSpring.IsSettled;
+
+        protected internal override bool LaysOutMoving => base.LaysOutMoving || !heightSpring.IsSettled;
+
+        protected override Vector2 Measure(Skinning.UISkin skin)
+        {
+            Vector2 measured = base.Measure(skin);
+            if (!heightReady || !Drawing.UIDrawList.Motion || MotionSpeed <= 0.0f)
+            {
+                heightSpring.Snap(measured.Y);
+                heightReady = true;
+                return measured;
+            }
+
+            heightSpring.SetTarget(measured.Y);
+            return measured with { Y = MathF.Max(1.0f, MathF.Round(heightSpring.Value)) };
+        }
+
+        protected override void Arrange(UIRect content)
+        {
+            // Keep children top-anchored from content.Max.Y at their natural heights so rows and preview
+            // reveal cleanly under the animated clip without squishing.
+            base.Arrange(content);
+        }
 
         protected override void Update(float dt)
         {
             base.Update(dt);
             OnFit?.Invoke();
+
+            if (!heightReady)
+                return;
+
+            if (!Drawing.UIDrawList.Motion || MotionSpeed <= 0.0f)
+            {
+                heightSpring.Snap(heightSpring.Target);
+                return;
+            }
+
+            if (!heightSpring.IsSettled)
+            {
+                bool moving = heightSpring.Step(dt, response: HEIGHT_RESPONSE, dampingRatio: HEIGHT_DAMPING, speedScale: MotionSpeed, positionEpsilon: HEIGHT_EPSILON);
+                if (moving && Owner is { IsOpen: true })
+                    Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+            }
         }
     }
 

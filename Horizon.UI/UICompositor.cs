@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 
@@ -192,6 +192,8 @@ public partial class UICompositor : GameComponent, IDisposable
     // through another camera the same list is another picture
     private bool pictureCurrent;
     private ulong pictureGlassGeneration;
+    private Vector2 pictureGlassPointer = new(float.NaN);
+    private Vector2 simGlassPointer = new(float.NaN);
     private Matrix4x4 pictureView, pictureProjection;
     private bool retained = true;
 
@@ -553,13 +555,21 @@ public partial class UICompositor : GameComponent, IDisposable
     /// Which theme of the skin to draw the UI in ("red", "gold"), null for the one the game is set to. A skin
     /// that has no theme of that name is drawn in the one the game is set to as well.
     /// </param>
+    private bool followsSkinsResolved;
+    private bool initialized;
+    private bool resourcesInitialized;
+
+    /// <summary>Whether the default skin source has been resolved yet (deferred while disabled).</summary>
+    internal bool IsSkinSourceResolved => followsSkinsResolved;
+
     public UICompositor(in Camera2D viewportCamera, string? theme = null)
     {
         this.viewportCamera = viewportCamera;
         followsSkins = true;
         wantedTheme = theme;
-        skinsVersion = UISkins.Version;
-        (skinDirectory, skinFile, skinTheme) = UISkins.Resolve(theme);
+        skinDirectory = string.Empty;
+        skinFile = string.Empty;
+        skinTheme = theme;
     }
 
     /// <param name="viewportCamera">The camera the UI is drawn with. What it sees is the screen the modules are laid out against.</param>
@@ -735,16 +745,47 @@ public partial class UICompositor : GameComponent, IDisposable
             Highlighted = null;
     }
 
-    public override void Initialize()
+    private void EnsureSkinSourceResolved()
     {
-        // The one every UI with this skin draws with, see UISkin.Shared
+        lock (skinLock)
+        {
+            if (followsSkins && (!followsSkinsResolved || skinsVersion != UISkins.Version))
+            {
+                skinsVersion = UISkins.Version;
+                (skinDirectory, skinFile, skinTheme) = UISkins.Resolve(wantedTheme);
+                followsSkinsResolved = true;
+            }
+        }
+    }
+
+    private void EnsureSkinLoaded()
+    {
+        if (Skin is not null)
+            return;
+        EnsureSkinSourceResolved();
         Skin = UISkin.Shared(skinDirectory, skinFile, skinTheme);
+    }
+
+    private void EnsureResourcesInitialized()
+    {
+        if (resourcesInitialized)
+            return;
+
+        resourcesInitialized = true;
+        EnsureSkinLoaded();
 
         renderer.Initialize();
 
         UIKeyboard.Hook();
         if (InputOf is { } input)
             HookComposition(input);
+    }
+
+    public override void Initialize()
+    {
+        initialized = true;
+        if (Enabled)
+            EnsureResourcesInitialized();
     }
 
     /// <summary>
@@ -848,7 +889,7 @@ public partial class UICompositor : GameComponent, IDisposable
 
         aside.Previous = front;
         aside.MotionSpeed = AnimationSpeed;
-        aside.Begin(painted, paintFrame, 0.0f, paintClock);
+        aside.Begin(painted, paintFrame, 0.0f, paintClock, PixelGridPhase(lastScreen));
         foreach (var module in modules)
         {
             if (!module.Enabled)
@@ -882,14 +923,16 @@ public partial class UICompositor : GameComponent, IDisposable
 
     private void LoadRequestedSkin()
     {
+        if (LoadRequestedPaletteSkin()) return;
         (string Directory, string File, string? Theme)? request;
         lock (skinLock)
         {
             // The game was set to another skin since this UI last looked
-            if (followsSkins && skinsVersion != UISkins.Version)
+            if (followsSkins && (!followsSkinsResolved || skinsVersion != UISkins.Version))
             {
                 skinsVersion = UISkins.Version;
                 requestedSkin = UISkins.Resolve(wantedTheme);
+                followsSkinsResolved = true;
             }
 
             request = requestedSkin;
@@ -916,6 +959,9 @@ public partial class UICompositor : GameComponent, IDisposable
 
     public override void UpdateState(float dt)
     {
+        if (initialized && Skin is null && Enabled)
+            EnsureSkinLoaded();
+
         // A camera of its own is kept the size of the window, here on the simulation thread where it is read
         if (ownsCamera && GameEngine.Instance.WindowManager.ViewportSize is { X: > 0.0f, Y: > 0.0f } window && viewportCamera.ViewSize != window)
             viewportCamera.ViewSize = window;
@@ -995,6 +1041,17 @@ public partial class UICompositor : GameComponent, IDisposable
     private PendingPaint? pending;
     private bool capturedBefore;
 
+    private Vector2 PixelGridPhase(UIRect screen)
+    {
+        Vector2 size = viewportCamera.ViewSize;
+        if (!drawnNative || viewportCamera.Zoom != 1.0f || GameEngine.Instance?.WindowManager?.ViewportSize != size)
+            return Vector2.Zero;
+
+        // A camera centered at zero has half-integer pixel corners on an odd-sized target.
+        Vector2 corner = screen.Center - size * 0.5f;
+        return corner - new Vector2(MathF.Floor(corner.X), MathF.Floor(corner.Y));
+    }
+
     /// <summary>
     /// Helper method to lay the UI out and paint it into the list the next frame is drawn from, with whatever the
     /// last update handed out. Simulation thread.
@@ -1020,7 +1077,7 @@ public partial class UICompositor : GameComponent, IDisposable
         long started = Stopwatch.GetTimestamp();
         back.Previous = front;
         back.MotionSpeed = AnimationSpeed;
-        back.Begin(skin, paintFrame, dt, paintClock);
+        back.Begin(skin, paintFrame, dt, paintClock, PixelGridPhase(screen));
         backTag = TraceTag;
         backPainted++;
 
@@ -1113,9 +1170,18 @@ public partial class UICompositor : GameComponent, IDisposable
         bool same = paintedFrame > 0 && back.SameAs(front);
         Statistics.CompareMs += UIStatistics.Since(started);
         if (same)
+        {
+            // When retained glass is shown and the pointer moves near a beveled glass pane without changing any
+            // component's quads, still wake rendering so glass.slang's uPointer rim glint tracks smoothly.
+            if (GlassKeepsPicture && !front.GlassPanes.IsEmpty)
+                NoteGlassPointerChange(front.GlassPanes);
             return;
+        }
 
         Statistics.TicksChanged++;
+        simGlassPointer = back.GlassPanes.IsEmpty
+            ? new Vector2(float.NaN)
+            : InputOf?.Mouse?.WindowPosition ?? new Vector2(-10000.0f, -10000.0f);
 
         // Something did, a window that only draws when something changed has frames to draw (see RunMode.Application)
         GameEngine.Instance?.WindowManager?.NoteChange();
@@ -1334,6 +1400,9 @@ public partial class UICompositor : GameComponent, IDisposable
 
     public override void Render(float dt)
     {
+        if (!resourcesInitialized)
+            EnsureResourcesInitialized();
+
         LoadRequestedSkin();
         if (warmRequest is not null)
             LoadWarmSkin();
@@ -1345,7 +1414,7 @@ public partial class UICompositor : GameComponent, IDisposable
         warmSkin?.Update();
 
         RenderFrame frame = RenderFrame.Active;
-        bool due = NoteFrame();
+        bool due = NoteFrame() || (frame.IsDecoupled && GameEngine.Instance.WindowManager.DrawingResizeSnapshot);
         Statistics.Frames++;
         Statistics.CountGpu();
 
@@ -1511,11 +1580,22 @@ public partial class UICompositor : GameComponent, IDisposable
         if (generation != pictureGlassGeneration)
             pictureCurrent = false;
 
+        // If retained glass is cached and the pointer moved over or near a beveled glass pane, re-composite glass
+        // (reusing the cached blur/sharp backdrop) so uPointer's rim glint tracks continuously instead of teleporting.
+        Vector2 liveGlassPointer = new(float.NaN);
+        if (!renderer.Glass.IsEmpty)
+        {
+            liveGlassPointer = GameEngine.Instance?.Input?.Mouse?.WindowPosition ?? new Vector2(-10000.0f, -10000.0f);
+            if (Retained && pictureCurrent
+                && GlassPointerChanged(renderer.Glass, viewportCamera, Renderer2D.OutputSize(Renderer2D.Current), pictureGlassPointer, liveGlassPointer))
+                pictureCurrent = false;
+        }
+
         // Nothing has changed since the picture on the layer was drawn. That is laid over the frame as it is,
         // and none of the UI is drawn again
         if (Retained && pictureCurrent)
         {
-            using (GameEngine.Instance.Graphics.BeginGpuScope(UIStatistics.REPLAY_SCOPE))
+            using (GameEngine.Instance?.Graphics.BeginGpuScope(UIStatistics.REPLAY_SCOPE))
             {
                 if (layer.Replay(dt))
                     return;
@@ -1528,7 +1608,7 @@ public partial class UICompositor : GameComponent, IDisposable
         Renderer2D? output = Renderer2D.Current;
         bool layered = layer.Begin(Retained);
 
-        using (GameEngine.Instance.Graphics.BeginGpuScope(UIStatistics.QUADS_SCOPE))
+        using (GameEngine.Instance?.Graphics.BeginGpuScope(UIStatistics.QUADS_SCOPE))
         {
             if (renderer.Glass.IsEmpty || (!layered && output is { HoldsPicture: false }))
             {
@@ -1542,7 +1622,7 @@ public partial class UICompositor : GameComponent, IDisposable
 
         if (layered)
         {
-            using var laid = GameEngine.Instance.Graphics.BeginGpuScope(UIStatistics.LAYER_SCOPE);
+            using var laid = GameEngine.Instance?.Graphics.BeginGpuScope(UIStatistics.LAYER_SCOPE);
             layer.End(dt);
         }
 
@@ -1550,7 +1630,79 @@ public partial class UICompositor : GameComponent, IDisposable
         // behind the glass, which a scene that moves under it doesn't keep still for, see GlassKeepsPicture
         pictureCurrent = layered && (renderer.Glass.IsEmpty || GlassKeepsPicture);
         pictureGlassGeneration = generation;
+        pictureGlassPointer = liveGlassPointer;
         (pictureView, pictureProjection) = (viewportCamera.View, viewportCamera.Projection);
+    }
+
+    private void NoteGlassPointerChange(ReadOnlySpan<UIGlassPane> panes)
+    {
+        Vector2 pointerPx = InputOf?.Mouse?.WindowPosition ?? new Vector2(-10000.0f, -10000.0f);
+        Vector2 size = GameEngine.Instance?.WindowManager?.ViewportSize is { X: >= 1.0f, Y: >= 1.0f } viewport
+            ? viewport
+            : viewportCamera.ViewSize;
+        if (!GlassPointerChanged(panes, viewportCamera, size, simGlassPointer, pointerPx))
+            return;
+
+        simGlassPointer = pointerPx;
+        GameEngine.Instance?.WindowManager?.RequestFrames();
+    }
+
+    /// <summary>
+    /// Returns true when pointer movement affects <c>glass.slang</c>'s <c>uPointer</c> rim glint on any visible
+    /// beveled glass pane (either the current or previous pointer lies within <c>max(bevelPx * 10, 110)</c> px).
+    /// Returns false for stationary pointers, flat (zero-bend) frosted glass, and motion far from all beveled panes.
+    /// </summary>
+    internal static bool GlassPointerChanged(
+        ReadOnlySpan<UIGlassPane> panes,
+        Camera camera,
+        Vector2 size,
+        Vector2 previousPx,
+        Vector2 currentPx)
+    {
+        if (panes.IsEmpty || size.X < 1.0f || size.Y < 1.0f)
+            return false;
+
+        if (float.IsFinite(previousPx.X) && float.IsFinite(previousPx.Y)
+            && Vector2.DistanceSquared(previousPx, currentPx) < 0.25f)
+            return false;
+
+        float pixelsPerUnit = UIGlassPass.PixelsPerUnit(camera, size);
+        for (int i = 0; i < panes.Length; i++)
+        {
+            ref readonly UIGlassPane pane = ref panes[i];
+            if (pane.Opacity <= 0.0f || pane.Bend <= 0.0f || pane.Lens <= 0.0f)
+                continue;
+
+            var (rect, clip) = UIGlassPass.Pixels(pane, camera, size);
+            float vx0 = MathF.Max(MathF.Max(rect.X, clip.X), 0.0f);
+            float vy0 = MathF.Max(MathF.Max(rect.Y, clip.Y), 0.0f);
+            float vx1 = MathF.Min(MathF.Min(rect.Z, clip.Z), size.X);
+            float vy1 = MathF.Min(MathF.Min(rect.W, clip.W), size.Y);
+            if (vx1 <= vx0 || vy1 <= vy0)
+                continue;
+
+            float minBox = MathF.Min(rect.Z - rect.X, rect.W - rect.Y);
+            float bevelPx = UIGlassOptics.Compute(pane.Bend * pixelsPerUnit, pane.Lens, minBox).BevelWidth;
+            if (bevelPx <= 0.0f)
+                continue;
+
+            float reach = MathF.Max(bevelPx * 10.0f, 110.0f);
+            if (PointerNearRect(currentPx, vx0, vy0, vx1, vy1, reach)
+                || PointerNearRect(previousPx, vx0, vy0, vx1, vy1, reach))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool PointerNearRect(Vector2 p, float x0, float y0, float x1, float y1, float reach)
+    {
+        if (!float.IsFinite(p.X) || !float.IsFinite(p.Y))
+            return false;
+
+        float dx = p.X < x0 ? x0 - p.X : p.X > x1 ? p.X - x1 : 0.0f;
+        float dy = p.Y < y0 ? y0 - p.Y : p.Y > y1 ? p.Y - y1 : 0.0f;
+        return dx * dx + dy * dy <= reach * reach;
     }
 
     /// <summary>
@@ -1594,23 +1746,34 @@ public partial class UICompositor : GameComponent, IDisposable
     private ulong glassCameraRevision = 1;
     private Matrix4x4 glassHashView, glassHashProjection;
 
-    private bool TryGetCachedGlassHash(ulong revision, ulong seed, ulong cameraRev, int paneIndex, int under, (int X, int Y, int W, int H) region, uint blurBits, out ulong hash)
+    private bool TryGetCachedGlassHash(ulong revision, UIRenderer renderer, ulong seed, ulong cameraRev, int paneIndex, int under, (int X, int Y, int W, int H) region, uint blurBits, out ulong hash)
     {
         for (int c = 0; c < glassHashCache.Length; c++)
         {
-            ref readonly GlassHashEntry entry = ref glassHashCache[c];
-            if (entry.Hash != 0
-                && entry.Revision == revision
-                && entry.Seed == seed
-                && entry.CameraRevision == cameraRev
-                && entry.PaneIndex == paneIndex
-                && entry.Under == under
-                && entry.RegionX == region.X
-                && entry.RegionY == region.Y
-                && entry.RegionW == region.W
-                && entry.RegionH == region.H
-                && entry.BlurBits == blurBits)
+            ref GlassHashEntry entry = ref glassHashCache[c];
+            if (entry.Hash == 0
+                || entry.Seed != seed
+                || entry.CameraRevision != cameraRev
+                || entry.PaneIndex != paneIndex
+                || entry.Under != under
+                || entry.RegionX != region.X
+                || entry.RegionY != region.Y
+                || entry.RegionW != region.W
+                || entry.RegionH != region.H
+                || entry.BlurBits != blurBits)
             {
+                continue;
+            }
+
+            if (entry.Revision == revision)
+            {
+                hash = entry.Hash;
+                return true;
+            }
+
+            if (under <= renderer.FirstChangedItemSince(entry.Revision))
+            {
+                entry.Revision = revision;
                 hash = entry.Hash;
                 return true;
             }
@@ -1648,6 +1811,7 @@ public partial class UICompositor : GameComponent, IDisposable
     {
         glassPass ??= new UIGlassPass();
         glassPass.Reset();
+        glassPass.Headroom = UIHdr.EffectiveHeadroom;
 
         ReadOnlySpan<UIGlassPane> panes = renderer.Glass;
         ReadOnlySpan<SpriteItem> items = renderer.Uploaded;
@@ -1703,7 +1867,8 @@ public partial class UICompositor : GameComponent, IDisposable
             float share = GaussianBlur.Share(radius);
             int margin = share > 0.001f ? GaussianBlur.Margin(radius, size) : 2;
             int maxW = (int)size.X, maxH = (int)size.Y;
-            var region = GlassCaptureRegion(pVis, margin, maxW, maxH, followingPointer && GlassKeepsPicture);
+            bool draggingGlass = (followingPointer || pressed is not null || gripped is not null) && GlassKeepsPicture;
+            var region = GlassCaptureRegion(pVis, margin, maxW, maxH, draggingGlass);
 
             var (rWorldMin, rWorldMax) = hasInverse
                 ? RegionWorldBounds(region, fromClip, size)
@@ -1719,7 +1884,7 @@ public partial class UICompositor : GameComponent, IDisposable
             if (seed != 0)
             {
                 uint blurBits = BitConverter.SingleToUInt32Bits(pane.Blur);
-                if (!TryGetCachedGlassHash(uploadRev, seed, camRev, i, under, region, blurBits, out madeOf))
+                if (!TryGetCachedGlassHash(uploadRev, renderer, seed, camRev, i, under, region, blurBits, out madeOf))
                 {
                     madeOf = Mix(seed, ((ulong)(uint)region.X << 32) | (uint)region.Y);
                     madeOf = Mix(madeOf, ((ulong)(uint)region.W << 32) | (uint)region.H);
@@ -1794,6 +1959,9 @@ public partial class UICompositor : GameComponent, IDisposable
             renderer.DrawRange(from, items.Length, viewportCamera);
 
         renderer.End();
+        if (seed != 0)
+            renderer.AcknowledgeGlassBaseline(uploadRev);
+
         GlassDrawn = (panes.Length, blurs);
     }
 
@@ -1994,6 +2162,8 @@ public partial class UICompositor : GameComponent, IDisposable
         pictureCurrent = false;
 
         renderer.Dispose();
+        initialized = false;
+        resourcesInitialized = false;
         Skin = null;
 
         GC.SuppressFinalize(this);

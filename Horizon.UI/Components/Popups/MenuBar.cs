@@ -23,6 +23,9 @@ public sealed class MenuItem
     public string Icon { get => icon; set => icon = value ?? string.Empty; }
     private string icon = string.Empty;
 
+    /// <summary>Optional colour override for <see cref="Icon"/>; null uses the menu's default icon tone.</summary>
+    public Vector4? IconColor { get; set; }
+
     /// <summary>What picking the item does.</summary>
     public Action? OnPicked { get; set; }
 
@@ -133,10 +136,11 @@ public sealed class Menu(string title)
     /// <summary>Adds something to do at the end of the menu.</summary>
     /// <param name="icon">One of the icons every skin has (<see cref="UISymbols"/>) in front of it.</param>
     /// <param name="destructive">Whether it throws something away, see <see cref="MenuItem.IsDestructive"/>.</param>
+    /// <param name="iconColor">Optional colour override for <paramref name="icon"/>; null uses the menu's default icon tone.</param>
     /// <returns>The item, to say more about (when it can be picked, whether it is checked).</returns>
-    public MenuItem Add(string label, Action picked, string shortcut = "", string icon = "", bool destructive = false)
+    public MenuItem Add(string label, Action picked, string shortcut = "", string icon = "", bool destructive = false, Vector4? iconColor = null)
     {
-        var item = new MenuItem { Label = label, OnPicked = picked, Shortcut = shortcut, Icon = icon, IsDestructive = destructive };
+        var item = new MenuItem { Label = label, OnPicked = picked, Shortcut = shortcut, Icon = icon, IsDestructive = destructive, IconColor = iconColor };
         items.Add(item);
         return item;
     }
@@ -154,10 +158,10 @@ public sealed class Menu(string title)
 
     /// <summary>Adds a menu of its own at the end of this one, which opens to the side when the pointer rests on it.</summary>
     /// <returns>The menu, to add to.</returns>
-    public Menu AddMenu(string title, string icon = "")
+    public Menu AddMenu(string title, string icon = "", Vector4? iconColor = null)
     {
         var submenu = new Menu(title);
-        items.Add(new MenuItem { Label = title, Icon = icon, Submenu = submenu });
+        items.Add(new MenuItem { Label = title, Icon = icon, IconColor = iconColor, Submenu = submenu });
         return submenu;
     }
 
@@ -467,6 +471,7 @@ public partial class MenuBar : UIComponent
     // The wheel scrolls the list under the pointer, one too tall for the window
     protected internal override bool OnScroll(float delta) => Skin is { } skin && Panel is { } shown && shown.Wheel(skin, Pointer, delta);
     protected internal override bool UsesScrollSpeed => true;
+    internal override UIRect WheelViewport => ListBounds;
 
     /// <summary>Where one of the items of the open menu is, counted from the top and with the separators counted too.</summary>
     public UIRect ItemBounds(int index) => Skin is { } skin && Panel is { } shown ? shown.ItemBounds(skin, index) : default;

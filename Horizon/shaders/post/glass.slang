@@ -25,7 +25,11 @@ struct Params
     float  uBevelWidth;  //  92: bevel width in pixels (0 = flat frosted)
     float  uMagnify;     //  96: center magnification (>= 1.0)
     float  uAberration;  // 100: bidirectional RGB chromatic dispersion factor
-    float2 uPad;         // 104: alignment pad (total 112 bytes)
+    float2 uPointer;     // 104: pointer position in pixels from top-left (off-screen when inactive)
+    float  uHeadroom;    // 112: effective EDR/HDR display headroom (1.0 for SDR, > 1.0 for HDR/EDR)
+    float  uAcrylic;     // 116: 1 in-app acrylic instead of frosted or liquid glass, 2 see-through to the window's system acrylic
+    float  _pad1;        // 120
+    float  _pad2;        // 124 (total 128 bytes)
 };
 
 BIND_UNIFORM(1) ConstantBuffer<Params> params;
@@ -71,15 +75,49 @@ float2 sharpUV(float2 fullUV)
     return clamp(uv, halfTexel, float2(1.0, 1.0) - halfTexel);
 }
 
-// Applies light-screen / dark-multiply dye tinting.
+// Applies subtle optical vibrancy saturation boost and light-screen / dark-multiply dye tinting.
 float3 dye(float3 c)
 {
+    float lum = dot(c, float3(0.2126, 0.7152, 0.0722));
+    c = max(float3(0.0, 0.0, 0.0), lerp(float3(lum, lum, lum), c, 1.22));
     if (params.uTint.a <= 0.001)
         return c;
     float3 t = params.uTint.rgb;
     float light = dot(t, float3(0.2126, 0.7152, 0.0722));
-    float3 dyed = light > 0.5 ? 1.0 - (1.0 - c) * (1.0 - t) : c * t;
+    // Extended-range screen blend: equivalent to 1 - (1 - c)*(1 - t) on [0..1] without inverting HDR values > 1.0.
+    float3 dyed = light > 0.5 ? c + t * max(1.0 - c, 0.0) : c * t;
     return lerp(c, dyed, params.uTint.a);
+}
+
+// Smooth exponential soft-knee highlight compression from 0.85 -> 1.0 for SDR output.
+float3 softKneeSdr(float3 color)
+{
+    const float knee = 0.85;
+    float3 c = max(color, 0.0);
+    float peak = max(c.r, max(c.g, c.b));
+    if (peak <= knee)
+        return c;
+    float rolled = knee + (1.0 - knee) * (1.0 - exp(-(peak - knee) / (1.0 - knee)));
+    return c * (rolled / peak);
+}
+
+// Applies specular Fresnel highlights over an SDR-bounded frosted body: scales specular lip up to min(headroom, 2.4)
+// on HDR/EDR displays, or rolls off smoothly (0.85 -> 1.0) on SDR displays.
+float3 finishGlass(float3 body, float3 specular, float headroom)
+{
+    float3 base = clamp(body, 0.0, 1.0);
+    if (headroom > 1.001)
+    {
+        float lipCap = min(headroom, 2.4);
+        float specScale = lerp(1.0, lipCap, 0.65);
+        float3 combined = base + max(specular, 0.0) * specScale;
+        float peak = max(combined.r, max(combined.g, combined.b));
+        if (peak > lipCap)
+            combined *= lipCap / peak;
+        return combined;
+    }
+
+    return softKneeSdr(base + max(specular, 0.0));
 }
 
 // 5-tap crisp cross sample of the sharp backdrop, matching liquidGL when u_frost == 0.
@@ -129,6 +167,38 @@ float3 sampleParted(float2 uv, float2 chroma)
     return float3(sampleOne(uv - chroma).r, sampleOne(uv).g, sampleOne(uv + chroma).b);
 }
 
+float3 inAppAcrylic(float2 uv, float2 pixel)
+{
+    float4 app = uSource.Sample(clamp(uv, params.uTexel * 0.5, 1.0 - params.uTexel * 0.5));
+    bool light = dot(params.uTint.rgb, float3(0.2126, 0.7152, 0.0722)) > 0.5;
+    float tint = light ? 0.98824 : 0.17255;
+    // The capture contains premultiplied app pixels. Cover any unpainted area with the solid tint.
+    float3 backing = saturate(app.rgb + tint * (1.0 - app.a));
+    const float exclusion = 0.08;
+    float3 contrast = backing + exclusion - 2.0 * backing * exclusion;
+    float3 luminosity = lerp(contrast, tint, light ? 0.85 : 0.96);
+    float3 colour = lerp(luminosity, tint, light ? 0.0 : 0.15);
+    // Stable, screen-space grain to mask banding without temporal redraws.
+    float noise = frac(52.9829189 * frac(dot(floor(pixel), float2(0.06711056, 0.00583715)))) - 0.5;
+    return saturate(colour + noise * 0.025);
+}
+
+// Acrylic that replaces what the UI drew under the pane (blending is off), premultiplied, so the system acrylic of the
+// window behind shows through it. The tint is the pane's own colour, a flyout's density over the window's thinner one.
+// The edge's coverage is cut at half, there being nothing under it to blend with.
+float4 seeThroughAcrylic(float2 pixel, float coverage)
+{
+    if (coverage < 0.5)
+        discard;
+
+    float3 tint = params.uTint.rgb;
+    bool light = dot(tint, float3(0.2126, 0.7152, 0.0722)) > 0.5;
+    float alpha = (light ? 0.72 : 0.80) * params.uOpacity;
+    float noise = frac(52.9829189 * frac(dot(floor(pixel), float2(0.06711056, 0.00583715)))) - 0.5;
+    float3 colour = saturate(tint + noise * 0.02);
+    return float4(colour * alpha, alpha);
+}
+
 [shader("fragment")]
 float4 fsMain(ScreenVaryings input) : SV_Target0
 {
@@ -150,9 +220,30 @@ float4 fsMain(ScreenVaryings input) : SV_Target0
     float mag = max(params.uMagnify, 0.001);
     float2 mapped = (middle + local / mag) * params.uTexel;
 
+    if (params.uAcrylic > 1.5)
+        return seeThroughAcrylic(p, coverage);
+    if (params.uAcrylic > 0.5)
+        return float4(inAppAcrylic(mapped, p), coverage);
+
+    float headroom = params.uHeadroom > 0.001 ? params.uHeadroom : 1.0;
+
     float bevelPx = params.uBevelWidth;
     if (bevelPx <= 0.0)
-        return float4(dye(sampleFlat(mapped, params.uShare)), coverage);
+    {
+        float3 frostedBase = dye(sampleFlat(mapped, params.uShare));
+        float flatIsLight = step(0.55, dot(frostedBase, float3(0.2126, 0.7152, 0.0722)));
+        float2 nFlat = lensNormal(local, extent, max(radius, 1.0));
+        float flatDot = dot(nFlat, float2(-0.4472136, -0.8944272));
+        float flatRimSharp = exp(-max(-d - 0.35, 0.0) * 1.85);
+        float flatRimWide = exp(-max(-d - 0.5, 0.0) * 0.75);
+        float flatKey = pow(saturate(flatDot * 0.6 + 0.4), 1.4);
+        float flatBounce = pow(saturate(-flatDot), 2.0);
+        float3 flatCatch = float3(1.03, 1.00, 0.96) * (flatRimSharp * (0.08 + 0.14 * flatKey) + flatRimWide * 0.04 * flatKey);
+        float3 flatCool = float3(0.64, 0.85, 1.00) * (flatRimWide * flatBounce * 0.09);
+        float flatShadow = flatIsLight * flatRimSharp * pow(saturate(-flatDot), 1.6) * 0.045;
+        float3 frosted = finishGlass(frostedBase * (1.0 - flatShadow), (flatCatch + flatCool) * lerp(1.0, 0.80, flatIsLight), headroom);
+        return float4(frosted, coverage);
+    }
 
     // The lens is the pane with corners no tighter than its bevel is wide, a square pane's glass still rounds its
     // corners the way a drop of water does. In the tip of a square corner, outside that lens, the bend is at its most
@@ -160,7 +251,7 @@ float4 fsMain(ScreenVaryings input) : SV_Target0
     float t = saturate(-roundedBoxDistance(local, extent, lensRadius) / bevelPx);
     float edge = 1.0 - t * t * (3.0 - 2.0 * t);
     if (edge <= 0.0)
-        return float4(dye(sampleFlat(mapped, params.uShare)), coverage);
+        return float4(clamp(dye(sampleFlat(mapped, params.uShare)), 0.0, 1.0), coverage);
 
     // The same bend on every side: as far as the depth under the edge says, straight across the nearest edge
     float lip = pow(edge, 9.0);
@@ -187,5 +278,29 @@ float4 fsMain(ScreenVaryings input) : SV_Target0
         colour += sampleParted(mirrored(sampleUV + along * halfSpan), chroma);
     colour /= float(taps);
 
-    return float4(dye(colour), coverage);
+    float3 dyed = dye(colour);
+    float isLight = step(0.55, dot(dyed, float3(0.2126, 0.7152, 0.0722)));
+
+    // Inner meniscus thickness absorption ring just inside the bright outer lip gives curved glass physical depth.
+    float meniscus = exp(-pow((t - 0.16) / 0.11, 2.0));
+    dyed *= 1.0 - meniscus * lerp(0.09, 0.055, isLight);
+
+    // Dual-lobe directional Fresnel with warm key highlight, opposite cool sky bounce, and subtle shadow separation on light backdrops.
+    float lightDot = dot(dir, float2(-0.4472136, -0.8944272));
+    float rimSharp = exp(-max(-d - 0.35, 0.0) * 1.85);
+    float rimWide = exp(-max(-d - 0.5, 0.0) * 0.65);
+    float rimBand = rimSharp * 0.65 + rimWide * 0.35;
+    float keyLight = pow(saturate(lightDot * 0.6 + 0.4), 1.5);
+    float sheen = pow(edge, 3.0);
+    float domeSpec = pow(saturate(lightDot), 1.6) * sheen * lerp(0.13, 0.09, isLight);
+    float caustic = exp(-pow((t - 0.26) / 0.16, 2.0)) * pow(saturate(-lightDot), 1.4) * lerp(0.06, 0.04, isLight);
+    float rimWarm = (rimSharp * (0.10 + 0.28 * keyLight) + rimWide * (0.05 + 0.12 * keyLight)) * lerp(1.0, 0.82, isLight);
+    float rimCool = pow(saturate(-lightDot), 2.2) * (sheen * 0.065 + rimBand * 0.11) * lerp(1.0, 0.78, isLight);
+    float shadowRim = isLight * rimSharp * pow(saturate(-lightDot), 1.6) * 0.075;
+    float ptrProx = saturate(1.0 - length(p - params.uPointer) / max(bevelPx * 10.0, 110.0));
+    float ptrGlint = ptrProx * ptrProx * (rimBand * 0.24 + sheen * 0.12);
+    float3 warmSplit = float3(1.03, 1.00, 0.96) * (rimWarm + domeSpec + caustic + ptrGlint);
+    float3 coolSplit = float3(0.64, 0.85, 1.00) * rimCool;
+    dyed = finishGlass(dyed * (1.0 - shadowRim), warmSplit + coolSplit, headroom);
+    return float4(dyed, coverage);
 }

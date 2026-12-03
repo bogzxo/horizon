@@ -5,18 +5,18 @@ namespace Horizon.Tests.UI;
 /// <summary>The rubber band at the ends for a Mac's trackpad: held by the fingers, sprung back when they lift, bounced by the glide.</summary>
 public class UIOverscrollBandTests : IDisposable
 {
-    public UIOverscrollBandTests() => (UIWheel.Held, UIWheel.Gliding, UIWheel.Seconds) = (false, false, 1.0f / 120.0f);
+    public UIOverscrollBandTests() => (UIWheel.Precise, UIWheel.Page, UIWheel.Held, UIWheel.Gliding, UIWheel.Seconds) = (true, false, false, false, 1.0f / 120.0f);
 
-    public void Dispose() => (UIWheel.Held, UIWheel.Gliding, UIWheel.Seconds) = (false, false, 0.0f);
+    public void Dispose() => (UIWheel.Precise, UIWheel.Page, UIWheel.Held, UIWheel.Gliding, UIWheel.Seconds) = (false, false, false, false, 0.0f);
 
     [Fact]
     public void The_band_gives_less_the_further_it_is_pulled_and_undoes()
     {
         Assert.Equal(0.0f, UIOverscroll.Band(0.0f, 600.0f));
         float near = UIOverscroll.Band(50.0f, 600.0f), far = UIOverscroll.Band(500.0f, 600.0f) - UIOverscroll.Band(450.0f, 600.0f);
-        Assert.InRange(near, 20.0f, 50.0f);
+        Assert.InRange(near, 10.0f, 20.0f);
         Assert.True(far < near);
-        Assert.True(UIOverscroll.Band(100000.0f, 600.0f) < 600.0f);
+        Assert.True(UIOverscroll.Band(100000.0f, 600.0f) < 32.0f);
         Assert.Equal(-UIOverscroll.Band(80.0f, 600.0f), UIOverscroll.Band(-80.0f, 600.0f), 4);
         Assert.Equal(80.0f, UIOverscroll.Unband(UIOverscroll.Band(80.0f, 600.0f), 600.0f), 2);
     }
@@ -32,7 +32,7 @@ public class UIOverscrollBandTests : IDisposable
         Assert.True(over.Scroll(ref position, -40.0f, 1000.0f, 600.0f, 1.0f));
         Assert.Equal(0.0f, position);
         Assert.True(over.Held);
-        Assert.InRange(over.Stretch, -30.0f, -10.0f);
+        Assert.InRange(over.Stretch, -16.0f, -6.0f);
 
         // Held still for a while, it stays out
         float held = over.Stretch;
@@ -83,7 +83,7 @@ public class UIOverscrollBandTests : IDisposable
             furthest = MathF.Max(furthest, over.Stretch);
         }
 
-        Assert.True(furthest > 5.0f);
+        Assert.InRange(furthest, 0.5f, 12.0f);
         Assert.False(over.Active);
     }
 
@@ -114,6 +114,24 @@ public class UIOverscrollBandTests : IDisposable
         Assert.True(over.Scroll(ref position, -12.0f, 1000.0f, 600.0f, 1.0f));
         Assert.Equal(988.0f, position);
         Assert.False(over.Active);
+    }
+
+    [Fact]
+    public void Page_wheel_and_keyboard_stop_the_band_even_with_a_trackpad_phase()
+    {
+        var ease = new UIScrollEase { Over = new UIOverscroll { Stretch = -5.0f } };
+        ease.Wheel(0.0f, -48.0f, 1000.0f);
+        Assert.False(ease.Over.Active);
+        ease.Over.Stretch = -5.0f;
+        ease.To(0.0f, 1000.0f);
+        Assert.False(ease.Over.Active);
+
+        UIWheel.Held = true;
+        UIWheel.Page = true;
+        float position = 2.0f;
+        Assert.True(ease.Over.Scroll(ref position, -600.0f, 1000.0f, 600.0f, 1.0f));
+        Assert.Equal(0.0f, position);
+        Assert.False(ease.Over.Active);
     }
 
     [Fact]

@@ -69,6 +69,7 @@ public sealed class SettingsWindow
 
             // Escape closes it the way the window's x does, so it goes the same way too rather than vanishing
             OnClose = () => Window!.Close(),
+            CloseOnEscapeWithSearch = true,
             GroupOrder = OrderOf
         };
         Page.HideClose = true;
@@ -180,8 +181,8 @@ public sealed class SettingsWindow
     /// </summary>
     /// <param name="scale">How many units of what it's in there are to one of the system's, the most is in the system's.</param>
     public static Vector2 SizeFor(Vector2 room, Vector2 least, float scale = 1.0f) => new(
-        Fit(room.X, SHARE.X, least.X, MOST_WIDTH * scale, BIG_WIDTH * scale),
-        Fit(room.Y, SHARE.Y, least.Y, MOST_HEIGHT * scale, BIG_HEIGHT * scale));
+        MathF.Min(room.X, Fit(room.X, SHARE.X, least.X, MOST_WIDTH * scale, BIG_WIDTH * scale)),
+        MathF.Min(room.Y, Fit(room.Y, SHARE.Y, least.Y, MOST_HEIGHT * scale, BIG_HEIGHT * scale)));
 
     // The most of a big screen it opens at, and how much of it, once the share above would run past the usual most. On
     // a 4K screen that most left the window at a third of it, and the rows a strip down its left
@@ -207,11 +208,13 @@ public sealed class SettingsWindow
         return MathF.Max(1.0f, screen / MathF.Max(0.01f, module?.UnitScale ?? 1.0f));
     }
 
-    // The window, sized to what it's in the first update it's in something laid out, in the middle of it. Once only, a
-    // size dragged with its corner stays
+    // The window opens centred. A size picked with its corner stays while there is room for it.
     private sealed class SizedWindow(string title) : WindowPanel(title)
     {
         private bool sized;
+        private Vector2 naturalMinimum;
+        private Vector2 naturalMaximum;
+        private Vector2 previousRoom;
 
         // Called every update, for the window to keep what it goes by
         public Action? Ticked { get; init; }
@@ -229,11 +232,32 @@ public sealed class SettingsWindow
             TitleHeight = MathF.Round(TITLE_HEIGHT * zoom);
             if (Module?.Compositor.Skin is { } skin)
                 TextScale = skin.TextScale * TITLE_TEXT * zoom;
-            if (!sized && Parent is { Bounds.IsEmpty: false } parent)
+            if (Parent is { Bounds.IsEmpty: false } parent)
             {
-                sized = true;
-                Size = SizeFor(parent.Bounds.Size, MinSize, ScaleIn(Module));
-                Position = Vector2.Zero;
+                Vector2 room = parent.Bounds.Size;
+                if (!sized)
+                {
+                    sized = true;
+                    naturalMinimum = MinSize;
+                    naturalMaximum = MaxSize;
+                    Size = SizeFor(room, naturalMinimum, ScaleIn(Module));
+                    Position = Vector2.Zero;
+                }
+
+                // The same physical window can have less logical room when the interface scale increases.
+                MaxSize = new Vector2(naturalMaximum.X > 0 ? MathF.Min(naturalMaximum.X, room.X) : room.X,
+                    naturalMaximum.Y > 0 ? MathF.Min(naturalMaximum.Y, room.Y) : room.Y);
+                MinSize = Vector2.Min(naturalMinimum, MaxSize);
+                Size = Vector2.Clamp(Size, MinSize, MaxSize);
+
+                // A smaller viewport brings the window back into view on that axis. During an ordinary drag the
+                // window can cross the edge, so the painted position still matches the pointer that moved it.
+                Vector2 travel = (room - Size) * 0.5f;
+                if (room.X < previousRoom.X)
+                    Position = Position with { X = Math.Clamp(Position.X, -travel.X, travel.X) };
+                if (room.Y < previousRoom.Y)
+                    Position = Position with { Y = Math.Clamp(Position.Y, -travel.Y, travel.Y) };
+                previousRoom = room;
             }
 
             base.Update(dt);

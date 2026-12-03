@@ -50,9 +50,13 @@ public partial class CodeEditor
     /// <summary>A precomputed TODO or FIXME mark on a visible minimap row.</summary>
     private readonly record struct MinimapTodoMark(int RowIndex, bool Urgent);
 
+    private readonly record struct MinimapRowSlice(int StartRun, int Count);
+
     private readonly record struct MinimapCacheKey(
         int DocumentVersion,
         int ColouredVersion,
+        int ColouringVersion,
+        int SemanticVersion,
         List<SyntaxSpan>[]? Spans,
         UISyntaxColors? Colors,
         int LanguagesVersion,
@@ -79,25 +83,85 @@ public partial class CodeEditor
         float Gap,
         float Character,
         float Pixels,
-        float ScreenTop);
+        float ScreenTop)
+    {
+        public bool MatchesBase(in MinimapCacheKey other) =>
+            DocumentVersion == other.DocumentVersion
+            && ColouredVersion == other.ColouredVersion
+            && ColouringVersion == other.ColouringVersion
+            && SemanticVersion == other.SemanticVersion
+            && ReferenceEquals(Spans, other.Spans)
+            && ReferenceEquals(Colors, other.Colors)
+            && LanguagesVersion == other.LanguagesVersion
+            && ColorsFingerprint == other.ColorsFingerprint
+            && Highlight == other.Highlight
+            && HighlightTodos == other.HighlightTodos
+            && RowsCount == other.RowsCount
+            && FoldsChanged == other.FoldsChanged
+            && WordWrap == other.WordWrap
+            && RowsWidth == other.RowsWidth
+            && RowsScale == other.RowsScale
+            && RowsShapes == other.RowsShapes
+            && RowsScrolled == other.RowsScrolled
+            && RowsInlays == other.RowsInlays
+            && RowsLenses == other.RowsLenses
+            && RowsPredicted == other.RowsPredicted
+            && RowsBlocks == other.RowsBlocks
+            && Left == other.Left
+            && Top == other.Top
+            && Row == other.Row
+            && Gap == other.Gap
+            && Character == other.Character
+            && Pixels == other.Pixels
+            && ScreenTop == other.ScreenTop;
+    }
 
-    private readonly List<MinimapRun> minimapRuns = [];
-    private readonly List<MinimapTodoMark> minimapTodoMarks = [];
+    private List<MinimapRun> minimapRuns = [];
+    private List<MinimapRun> minimapRunsScratch = [];
+    private List<MinimapRowSlice> minimapRowSlices = [];
+    private List<MinimapRowSlice> minimapSlicesScratch = [];
+    private List<MinimapTodoMark> minimapTodoMarks = [];
+    private List<MinimapTodoMark> minimapTodoScratch = [];
     private readonly List<MinimapWord> minimapWordScratch = [];
+    private readonly List<SyntaxSpan> minimapSpanScratch = [];
     private MinimapCacheKey minimapCacheKey;
     private bool minimapCacheValid;
     private bool minimapLastWordsUncoloured;
 
     internal int MinimapCacheHits { get; private set; }
+    internal int MinimapIncrementalHits { get; private set; }
     internal int MinimapCacheMisses { get; private set; }
     internal void ClearMinimapCache()
     {
         minimapCacheValid = false;
         minimapSlotGen++;
+        minimapWordsLine = -1;
+        minimapWordsText = null;
+        minimapWordsLast = null;
     }
 
-    // Small direct-mapped per-line reference cache so typing/scrolling avoids hashing 300+ unchanged line strings every paint.
-    private struct MinimapSlot
+    private void InvalidateMinimapColours()
+    {
+        colouringVersion++;
+        minimapSlotGen++;
+        minimapCacheValid = false;
+        minimapWordsLine = -1;
+        minimapWordsText = null;
+        minimapWordsLast = null;
+    }
+
+    private void InvalidateMinimapSemantics()
+    {
+        minimapSlotGen++;
+        minimapCacheValid = false;
+        minimapWordsLine = -1;
+        minimapWordsText = null;
+        minimapWordsLast = null;
+    }
+
+    // Per-line slot cache so typing/scrolling avoids recomputing unchanged lines and never collides across lines
+    // with identical text (e.g. inside vs outside multi-line comments/strings or differing per-line SemanticSpans).
+    private struct MinimapLineSlot
     {
         public int Generation;
         public string? Text;
@@ -106,9 +170,19 @@ public partial class CodeEditor
         public bool HasTodo;
     }
 
-    private const int MINIMAP_SLOTS = 512;
-    private readonly MinimapSlot[] minimapSlots = new MinimapSlot[MINIMAP_SLOTS];
+    private MinimapLineSlot[] minimapSlots = [];
     private int minimapSlotGen = 1;
+
+    private void EnsureMinimapSlots(int count)
+    {
+        if (minimapSlots.Length >= count)
+            return;
+
+        int next = minimapSlots.Length == 0 ? 64 : minimapSlots.Length;
+        while (next < count)
+            next *= 2;
+        Array.Resize(ref minimapSlots, next);
+    }
 
     // Where the slider was taken from, as a share of the slider's height, while it's dragged
     private bool draggingMinimap;
@@ -199,15 +273,16 @@ public partial class CodeEditor
         if (!fits)
             list.Rect(map, skin.TextColor with { W = 0.025f });
 
-        // The words of a line are worked out once and kept by its text, typing into a big file paints a few hundred rows
-        // of these every tick and going through every span of every row again was most of a tick. Kept across colourings,
-        // which every key starts, and let go of when the theme's colours change
-        if (!ReferenceEquals(minimapColoursFor, colors) || minimapHighlightFor != Highlight)
+        // The words of each line are worked out once per colouring/semantic revision and kept per line in minimapSlots,
+        // invalidated whenever the theme's colours, highlight flag, grammar spans, or semantic spans change.
+        int colorsFingerprint = colors.Fingerprint();
+        if (!ReferenceEquals(minimapColoursFor, colors) || minimapHighlightFor != Highlight || minimapColorsFingerprintFor != colorsFingerprint)
         {
-            minimapWords.Clear();
-            minimapTodos.Clear();
             minimapColoursFor = colors;
             minimapHighlightFor = Highlight;
+            minimapColorsFingerprintFor = colorsFingerprint;
+            minimapWordsLine = -1;
+            minimapWordsText = null;
             minimapWordsLast = null;
             minimapCacheValid = false;
             minimapSlotGen++;
@@ -220,10 +295,12 @@ public partial class CodeEditor
         var key = new MinimapCacheKey(
             document.Version,
             coloured,
+            colouringVersion,
+            semanticVersion,
             spans,
             colors,
             CodeLanguages.Version,
-            colors.Fingerprint(),
+            colorsFingerprint,
             Highlight,
             HighlightTodos,
             rows.Count,
@@ -252,61 +329,28 @@ public partial class CodeEditor
         {
             MinimapCacheHits++;
         }
+        else if (TryShiftMinimapScroll(in key, colors, first, last, scrolledRows, left, top, row, gap, character))
+        {
+            MinimapIncrementalHits++;
+        }
         else
         {
             MinimapCacheMisses++;
             minimapRowTops.Clear();
+            minimapRowSlices.Clear();
             minimapRuns.Clear();
             minimapTodoMarks.Clear();
 
             bool cacheable = !longReading;
-
-            // Where the row before ended, in its line and in columns, a wrapped line's rows each counted on from there. Every
-            // row of a line of a fifth of a megabyte counted its columns from the start of the line, and again for every word
             int countedLine = -1, countedAt = 0, countedColumn = 0;
             for (int index = first; index <= last; index++)
             {
-                CodeRow shown = rows[index];
                 float rowTop = top - (index - scrolledRows) * row;
                 minimapRowTops.Add(ScreenY(rowTop));
 
-                // A lens row is a gap in the minimap, its line is drawn on the row after it, and so is a prediction's row
-                if (shown.Virtual)
-                    continue;
-
-                string text = document.LineAt(shown.Line);
-                MinimapWord[] words = WordsOf(shown.Line, text, colors);
-                if (minimapLastWordsUncoloured)
-                    cacheable = false;
-
-                // A wrapped row starts its columns again where it starts in the line
-                if (countedLine != shown.Line || countedAt > shown.Start)
-                    (countedLine, countedAt, countedColumn) = (shown.Line, 0, 0);
-                int rowColumn = countedColumn + Column(text, countedAt, shown.Start);
-                int endColumn = shown.End >= text.Length ? int.MaxValue : rowColumn + Column(text, shown.Start, shown.End);
-                (countedAt, countedColumn) = (Math.Min(shown.End, text.Length), endColumn == int.MaxValue ? 0 : endColumn);
-                if (endColumn == int.MaxValue)
-                    countedLine = -1;
-
-                // From the first word that reaches into the row, they're in the order of the line
-                for (int w = FirstWordTo(words, shown.Start); w < words.Length && words[w].Start < shown.End; w++)
-                {
-                    MinimapWord word = words[w];
-                    int from = Math.Max(word.StartColumn, rowColumn) - rowColumn;
-                    if (from >= MINIMAP_COLUMNS)
-                        break;
-                    int to = Math.Min(Math.Min(word.EndColumn, endColumn) - rowColumn, MINIMAP_COLUMNS);
-                    if (to > from)
-                    {
-                        var rect = new UIRect(
-                            new Vector2(left + from * character, rowTop - row + gap),
-                            new Vector2(left + to * character, rowTop));
-                        minimapRuns.Add(new MinimapRun(rect, word.Colour with { W = word.Colour.W * 0.42f }));
-                    }
-                }
-
-                if (HighlightTodos && shown.Start == 0 && TodoKindOf(shown.Line) is var todo and >= 0)
-                    minimapTodoMarks.Add(new MinimapTodoMark(index, todo > 0));
+                int runStart = minimapRuns.Count;
+                cacheable &= EmitMinimapRow(index, rowTop, left, row, gap, character, colors, minimapRuns, minimapTodoMarks, ref countedLine, ref countedAt, ref countedColumn);
+                minimapRowSlices.Add(new MinimapRowSlice(runStart, minimapRuns.Count - runStart));
             }
 
             minimapCacheKey = key;
@@ -332,88 +376,340 @@ public partial class CodeEditor
         list.PopClip();
     }
 
+    private bool EmitMinimapRow(
+        int index,
+        float rowTop,
+        float left,
+        float row,
+        float gap,
+        float character,
+        UISyntaxColors colors,
+        List<MinimapRun> runsOut,
+        List<MinimapTodoMark> todosOut,
+        ref int countedLine,
+        ref int countedAt,
+        ref int countedColumn)
+    {
+        CodeRow shown = rows[index];
+        if (shown.Virtual)
+            return true;
 
-    /// <summary>A word of a line as the minimap draws it, where it starts and ends in the line and its colour.</summary>
+        string text = document.LineAt(shown.Line);
+        MinimapWord[] words = WordsOf(shown.Line, text, colors);
+        bool cacheable = !minimapLastWordsUncoloured;
+
+        // A wrapped row starts its columns again where it starts in the line.
+        if (countedLine != shown.Line || countedAt > shown.Start)
+            (countedLine, countedAt, countedColumn) = (shown.Line, 0, 0);
+        int rowColumn = countedColumn + Column(text, countedAt, shown.Start);
+        int endColumn = shown.End >= text.Length ? int.MaxValue : rowColumn + Column(text, shown.Start, shown.End);
+        (countedAt, countedColumn) = (Math.Min(shown.End, text.Length), endColumn == int.MaxValue ? 0 : endColumn);
+        if (endColumn == int.MaxValue)
+            countedLine = -1;
+
+        for (int w = FirstWordTo(words, shown.Start); w < words.Length && words[w].Start < shown.End; w++)
+        {
+            MinimapWord word = words[w];
+            int from = Math.Max(word.StartColumn, rowColumn) - rowColumn;
+            if (from >= MINIMAP_COLUMNS)
+                break;
+            int to = Math.Min(Math.Min(word.EndColumn, endColumn) - rowColumn, MINIMAP_COLUMNS);
+            if (to > from)
+            {
+                var rect = new UIRect(
+                    new Vector2(left + from * character, rowTop - row + gap),
+                    new Vector2(left + to * character, rowTop));
+                runsOut.Add(new MinimapRun(rect, word.Colour with { W = word.Colour.W * 0.42f }));
+            }
+        }
+
+        if (HighlightTodos && shown.Start == 0 && TodoKindOf(shown.Line) is var todo and >= 0)
+            todosOut.Add(new MinimapTodoMark(index, todo > 0));
+
+        return cacheable;
+    }
+
+    private bool TryShiftMinimapScroll(
+        in MinimapCacheKey key,
+        UISyntaxColors colors,
+        int first,
+        int last,
+        int scrolledRows,
+        float left,
+        float top,
+        float row,
+        float gap,
+        float character)
+    {
+        if (!minimapCacheValid || longReading || !minimapCacheKey.MatchesBase(in key))
+            return false;
+
+        int prevFirst = minimapCacheKey.First;
+        int prevLast = minimapCacheKey.Last;
+        if (minimapRowSlices.Count != prevLast - prevFirst + 1)
+            return false;
+
+        int overlapFirst = Math.Max(first, prevFirst);
+        int overlapLast = Math.Min(last, prevLast);
+        if (overlapFirst > overlapLast)
+            return false;
+
+        float dy = (scrolledRows - minimapCacheKey.ScrolledRows) * row;
+        minimapRowTops.Clear();
+        minimapRunsScratch.Clear();
+        minimapSlicesScratch.Clear();
+        minimapTodoScratch.Clear();
+
+        for (int index = first; index <= last; index++)
+            minimapRowTops.Add(ScreenY(top - (index - scrolledRows) * row));
+
+        bool cacheable = true;
+        int countedLine = -1, countedAt = 0, countedColumn = 0;
+
+        // Newly revealed rows above the previous window (ascending order for PaintMinimapMarks).
+        for (int index = first; index < overlapFirst; index++)
+        {
+            float rowTop = top - (index - scrolledRows) * row;
+            int runStart = minimapRunsScratch.Count;
+            cacheable &= EmitMinimapRow(index, rowTop, left, row, gap, character, colors, minimapRunsScratch, minimapTodoScratch, ref countedLine, ref countedAt, ref countedColumn);
+            minimapSlicesScratch.Add(new MinimapRowSlice(runStart, minimapRunsScratch.Count - runStart));
+        }
+
+        // Overlapping rows retain their cached colour runs translated by dy.
+        ReadOnlySpan<MinimapRun> oldRuns = CollectionsMarshal.AsSpan(minimapRuns);
+        ReadOnlySpan<MinimapRowSlice> oldSlices = CollectionsMarshal.AsSpan(minimapRowSlices);
+        for (int index = overlapFirst; index <= overlapLast; index++)
+        {
+            MinimapRowSlice prevSlice = oldSlices[index - prevFirst];
+            int newStart = minimapRunsScratch.Count;
+            for (int r = 0; r < prevSlice.Count; r++)
+            {
+                MinimapRun run = oldRuns[prevSlice.StartRun + r];
+                if (dy != 0.0f)
+                {
+                    run = run with
+                    {
+                        Rect = new UIRect(
+                            new Vector2(run.Rect.Min.X, run.Rect.Min.Y + dy),
+                            new Vector2(run.Rect.Max.X, run.Rect.Max.Y + dy))
+                    };
+                }
+                minimapRunsScratch.Add(run);
+            }
+            minimapSlicesScratch.Add(new MinimapRowSlice(newStart, prevSlice.Count));
+        }
+
+        ReadOnlySpan<MinimapTodoMark> oldTodos = CollectionsMarshal.AsSpan(minimapTodoMarks);
+        for (int t = 0; t < oldTodos.Length; t++)
+        {
+            MinimapTodoMark mark = oldTodos[t];
+            if (mark.RowIndex >= overlapFirst && mark.RowIndex <= overlapLast)
+                minimapTodoScratch.Add(mark);
+        }
+
+        // Newly revealed rows below the previous window.
+        countedLine = -1;
+        countedAt = 0;
+        countedColumn = 0;
+        for (int index = overlapLast + 1; index <= last; index++)
+        {
+            float rowTop = top - (index - scrolledRows) * row;
+            int runStart = minimapRunsScratch.Count;
+            cacheable &= EmitMinimapRow(index, rowTop, left, row, gap, character, colors, minimapRunsScratch, minimapTodoScratch, ref countedLine, ref countedAt, ref countedColumn);
+            minimapSlicesScratch.Add(new MinimapRowSlice(runStart, minimapRunsScratch.Count - runStart));
+        }
+
+        (minimapRuns, minimapRunsScratch) = (minimapRunsScratch, minimapRuns);
+        (minimapRowSlices, minimapSlicesScratch) = (minimapSlicesScratch, minimapRowSlices);
+        (minimapTodoMarks, minimapTodoScratch) = (minimapTodoScratch, minimapTodoMarks);
+
+        minimapCacheKey = key;
+        minimapCacheValid = cacheable && !longReading;
+        return true;
+    }
+
+
+    /// <summary>A word segment of a line as the minimap draws it, where it starts and ends in the line and its colour.</summary>
     private readonly record struct MinimapWord(int Start, int End, int StartColumn, int EndColumn, Vector4 Colour);
 
-    // The words of the lines drawn, by the line's text, for the colours they were worked out with
-    private readonly Dictionary<string, MinimapWord[]> minimapWords = new(StringComparer.Ordinal);
-
-    // Whether a line has a TODO (0) or a FIXME (1) or neither (-1), by its text, kept like its words
-    private readonly Dictionary<string, sbyte> minimapTodos = new(StringComparer.Ordinal);
     private object? minimapColoursFor;
     private bool minimapHighlightFor = true;
+    private int minimapColorsFingerprintFor;
 
     /// <summary>
-    /// Helper method for the words of a line, every run of what isn't white space one bar, the colour of its first piece
-    /// that isn't punctuation. A word of five tokens (thing_1: {) is one bar, not five.
+    /// Helper method for the coloured segments of a line: every non-whitespace run is split at distinct token colour
+    /// boundaries (with punctuation absorbed into adjacent tokens of the same run) so multi-token expressions like
+    /// <c>target.SetValue("key",123);</c> keep each token's highlight colour.
     /// </summary>
     private MinimapWord[] WordsOf(int line, string text, UISyntaxColors colors)
     {
         minimapLastWordsUncoloured = false;
 
-        // The line of the row before again, every row of a wrapped line asks for it, by its text it was hashed whole each
-        // time. Words not kept (the line isn't coloured yet) are only for the rows of this paint
-        if (ReferenceEquals(text, minimapWordsText) && minimapWordsLast is { } last && (minimapWordsKept || minimapWordsPaint == flowPaint))
+        // The line of the row before again, every row of a wrapped line asks for it. Keyed by line index as well as
+        // text reference so identical strings on neighbouring lines with different multi-line or semantic state never collide.
+        if (minimapWordsLine == line && ReferenceEquals(text, minimapWordsText) && minimapWordsLast is { } last && (minimapWordsKept || minimapWordsPaint == flowPaint))
             return last;
 
-        ref MinimapSlot slot = ref minimapSlots[line & (MINIMAP_SLOTS - 1)];
+        EnsureMinimapSlots(line + 1);
+        ref MinimapLineSlot slot = ref minimapSlots[line];
         if (slot.Generation == minimapSlotGen && ReferenceEquals(slot.Text, text) && slot.Words is { } slotted)
         {
-            (minimapWordsText, minimapWordsLast, minimapWordsKept) = (text, slotted, true);
+            (minimapWordsLine, minimapWordsText, minimapWordsLast, minimapWordsKept) = (line, text, slotted, true);
             return slotted;
         }
 
-        if (minimapWords.TryGetValue(text, out MinimapWord[]? known))
-        {
-            slot.Generation = minimapSlotGen;
-            slot.Text = text;
-            slot.Words = known;
-            slot.HasTodo = false;
-            (minimapWordsText, minimapWordsLast, minimapWordsKept) = (text, known, true);
-            return known;
-        }
-
-        // Typed into, the line's colours are the ones worked out for it alone. Without them every row of a long line went
-        // through all of it again every paint until the colouring came back, a second a paint for a fifth of a megabyte.
-        // Those are only for this paint, the colouring may yet start the line otherwise
-        List<SyntaxSpan>? coloured = ColoursOf(line, text), spans = coloured ?? FreshColours(line, text);
-        minimapLastWordsUncoloured = coloured is null && spans is null && Highlight && text.Length > 0;
+        // Pull both grammar and overlaid semantic spans without allocating. Lines still carrying PendingLineSpans or
+        // single-line FreshColours are marked pending so they are never persisted into minimapSlots.
+        List<SyntaxSpan>? lineSpans = DrawnColoursInto(line, text, minimapSpanScratch, out bool pending, out bool uncoloured);
+        minimapLastWordsUncoloured = uncoloured;
         minimapWordScratch.Clear();
-        int at = 0, column = 0, span = 0;
+        Vector4 defaultColour = Faded(colors.Of(SyntaxKind.Name));
+        Vector4 punctColour = Faded(colors.Of(SyntaxKind.Punctuation));
+        int at = 0, column = 0, spanCursor = 0;
         while (at < text.Length)
         {
             while (at < text.Length && char.IsWhiteSpace(text[at]))
                 column += text[at++] == '\t' ? 4 : 1;
-            int start = at, startColumn = column;
+            int runStart = at, runStartCol = column;
             while (at < text.Length && !char.IsWhiteSpace(text[at]))
             {
                 at++;
                 column++;
             }
-            if (at > start)
-                minimapWordScratch.Add(new MinimapWord(start, at, startColumn, column, Faded(KindAt(spans, ref span, start, at), colors)));
+            if (at > runStart)
+                EmitRunWords(lineSpans, ref spanCursor, runStart, at, runStartCol, colors, defaultColour, punctColour);
         }
 
         MinimapWord[] made = minimapWordScratch.Count == 0 ? [] : [.. minimapWordScratch];
 
-        // Lines not coloured yet aren't kept, they'd stay plain once they are
-        if (coloured is not null)
+        // Lines not coloured yet (or still holding PendingLineSpans) aren't kept, they'd stay plain once TakeColouring finishes
+        if (!pending)
         {
-            if (minimapWords.Count > 20000)
-                minimapWords.Clear();
-            minimapWords[text] = made;
             slot.Generation = minimapSlotGen;
             slot.Text = text;
             slot.Words = made;
             slot.HasTodo = false;
         }
 
-        (minimapWordsText, minimapWordsLast, minimapWordsKept, minimapWordsPaint) = (text, made, coloured is not null, flowPaint);
+        (minimapWordsLine, minimapWordsText, minimapWordsLast, minimapWordsKept, minimapWordsPaint) = (line, text, made, !pending, flowPaint);
         return made;
     }
 
-    // The words WordsOf last gave, the very string they're of, whether they're kept and the paint they were worked out in
+    // Splits one contiguous non-whitespace run at distinct token colour boundaries while absorbing punctuation into
+    // neighbouring tokens of the run so expressions keep distinct colours without 1-column punctuation fragmentation.
+    private void EmitRunWords(
+        List<SyntaxSpan>? lineSpans,
+        ref int spanCursor,
+        int runStart,
+        int runEnd,
+        int runStartCol,
+        UISyntaxColors colors,
+        Vector4 defaultColour,
+        Vector4 punctColour)
+    {
+        if (lineSpans is null || lineSpans.Count == 0)
+        {
+            minimapWordScratch.Add(new MinimapWord(runStart, runEnd, runStartCol, runStartCol + (runEnd - runStart), defaultColour));
+            return;
+        }
+
+        while (spanCursor < lineSpans.Count && lineSpans[spanCursor].Start + lineSpans[spanCursor].Length <= runStart)
+            spanCursor++;
+
+        if (spanCursor >= lineSpans.Count || lineSpans[spanCursor].Start >= runEnd)
+        {
+            minimapWordScratch.Add(new MinimapWord(runStart, runEnd, runStartCol, runStartCol + (runEnd - runStart), defaultColour));
+            return;
+        }
+
+        int segStart = -1, segEnd = -1;
+        bool segIsPunct = false;
+        Vector4 segColour = default;
+        int cursor = runStart;
+
+        for (int i = spanCursor; i < lineSpans.Count; i++)
+        {
+            SyntaxSpan span = lineSpans[i];
+            int sStart = span.Start;
+            if (sStart >= runEnd)
+                break;
+
+            int sEnd = Math.Min(sStart + span.Length, runEnd);
+            if (sEnd <= cursor)
+                continue;
+
+            if (sStart > cursor)
+                AppendRunPiece(cursor, sStart, isPunct: false, defaultColour, runStart, runStartCol, ref segStart, ref segEnd, ref segIsPunct, ref segColour);
+
+            int pStart = Math.Max(cursor, sStart);
+            if (span.Kind == SyntaxKind.Punctuation)
+                AppendRunPiece(pStart, sEnd, isPunct: true, punctColour, runStart, runStartCol, ref segStart, ref segEnd, ref segIsPunct, ref segColour);
+            else
+                AppendRunPiece(pStart, sEnd, isPunct: false, Faded(ColourOf(colors, in span)), runStart, runStartCol, ref segStart, ref segEnd, ref segIsPunct, ref segColour);
+
+            cursor = sEnd;
+        }
+
+        if (cursor < runEnd)
+            AppendRunPiece(cursor, runEnd, isPunct: false, defaultColour, runStart, runStartCol, ref segStart, ref segEnd, ref segIsPunct, ref segColour);
+
+        if (segStart >= 0 && segEnd > segStart)
+            minimapWordScratch.Add(new MinimapWord(segStart, segEnd, runStartCol + (segStart - runStart), runStartCol + (segEnd - runStart), segColour));
+    }
+
+    private void AppendRunPiece(
+        int pieceStart,
+        int pieceEnd,
+        bool isPunct,
+        Vector4 pieceColour,
+        int runStart,
+        int runStartCol,
+        ref int segStart,
+        ref int segEnd,
+        ref bool segIsPunct,
+        ref Vector4 segColour)
+    {
+        if (pieceEnd <= pieceStart)
+            return;
+
+        if (segStart < 0)
+        {
+            segStart = pieceStart;
+            segEnd = pieceEnd;
+            segIsPunct = isPunct;
+            segColour = pieceColour;
+            return;
+        }
+
+        if (isPunct)
+        {
+            segEnd = pieceEnd;
+            return;
+        }
+
+        if (segIsPunct)
+        {
+            segEnd = pieceEnd;
+            segIsPunct = false;
+            segColour = pieceColour;
+            return;
+        }
+
+        if (segColour == pieceColour)
+        {
+            segEnd = pieceEnd;
+            return;
+        }
+
+        minimapWordScratch.Add(new MinimapWord(segStart, segEnd, runStartCol + (segStart - runStart), runStartCol + (segEnd - runStart), segColour));
+        segStart = pieceStart;
+        segEnd = pieceEnd;
+        segIsPunct = false;
+        segColour = pieceColour;
+    }
+
+    // The words WordsOf last gave, the line and very string they're of, whether they're kept and the paint they were worked out in
+    private int minimapWordsLine = -1;
     private string? minimapWordsText;
     private MinimapWord[]? minimapWordsLast;
     private bool minimapWordsKept;
@@ -433,61 +729,22 @@ public partial class CodeEditor
         return low;
     }
 
-    // The kind of the first piece of a word that isn't punctuation, a name for one that's all punctuation or not coloured.
-    // The words are asked for in order, so the spans before the word's are stepped over once and not for every word
-    private static SyntaxKind KindAt(List<SyntaxSpan>? spans, ref int from, int start, int end)
-    {
-        if (spans is null)
-            return SyntaxKind.Name;
+    private static Vector4 Faded(Vector4 colour) => colour with { W = colour.W * 0.65f };
 
-        while (from < spans.Count && spans[from].Start + spans[from].Length <= start)
-            from++;
-
-        SyntaxKind? punctuation = null;
-        for (int i = from; i < spans.Count; i++)
-        {
-            SyntaxSpan span = spans[i];
-            if (span.Start + span.Length <= start) continue;
-            if (span.Start >= end) break;
-            if (span.Kind != SyntaxKind.Punctuation) return span.Kind;
-            punctuation ??= span.Kind;
-        }
-
-        return punctuation ?? SyntaxKind.Name;
-    }
-
-    private static Vector4 Faded(SyntaxKind kind, UISyntaxColors colors)
-    {
-        Vector4 colour = colors.Of(kind);
-        return colour with { W = colour.W * 0.65f };
-    }
-
-    /// <summary>Helper method for whether a line has a FIXME (1), a TODO (0) or neither (-1), worked out once a text and kept.</summary>
+    /// <summary>Helper method for whether a line has a FIXME (1), a TODO (0) or neither (-1), worked out once per line and kept.</summary>
     private sbyte TodoKindOf(int line)
     {
         string text = document.LineAt(line);
-        ref MinimapSlot slot = ref minimapSlots[line & (MINIMAP_SLOTS - 1)];
+        EnsureMinimapSlots(line + 1);
+        ref MinimapLineSlot slot = ref minimapSlots[line];
         if (slot.Generation == minimapSlotGen && ReferenceEquals(slot.Text, text) && slot.HasTodo)
             return slot.Todo;
 
-        if (minimapTodos.TryGetValue(text, out sbyte known))
-        {
-            if (slot.Generation == minimapSlotGen && ReferenceEquals(slot.Text, text))
-            {
-                slot.Todo = known;
-                slot.HasTodo = true;
-            }
-            return known;
-        }
-
         sbyte kind = TodoKindOn(line, text);
 
-        // A line not coloured yet isn't kept, it can't be told whether its TODO is in a comment
-        if (ColoursOf(line, text) is not null)
+        // A line not coloured yet (or still pending background colouring) isn't kept, it can't be told whether its TODO is in a comment
+        if (ColoursOf(line, text) is { } lineSpans && lineSpans is not PendingLineSpans)
         {
-            if (minimapTodos.Count > 20000)
-                minimapTodos.Clear();
-            minimapTodos[text] = kind;
             if (slot.Generation == minimapSlotGen && ReferenceEquals(slot.Text, text))
             {
                 slot.Todo = kind;

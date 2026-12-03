@@ -22,6 +22,7 @@ namespace Horizon.UI.Components;
 /// switch is off. A row of <see cref="UIFormKind.Pairs"/> has <paramref name="KeyPlaceholder"/> and
 /// <paramref name="ValuePlaceholder"/> in the two boxes of a pair being typed, what one looks like (*.orig and csharp).
 /// A row that is <paramref name="ReadOnly"/> is a value to read, select and copy (a file's path), never typed into.
+/// A row marked <paramref name="Advanced"/> goes under its section's Advanced disclosure and remains searchable.
 /// </summary>
 public sealed record UISetting(
     string Key,
@@ -44,7 +45,8 @@ public sealed record UISetting(
     string DependsOn = "",
     string KeyPlaceholder = "",
     string ValuePlaceholder = "",
-    bool ReadOnly = false)
+    bool ReadOnly = false,
+    bool Advanced = false)
 {
     /// <summary>What a choice says in its dropdown, its label when it has one and otherwise the choice with a capital.</summary>
     public string LabelOf(string choice) => LabelAt(Choices is null ? -1 : Array.IndexOf(Choices, choice), choice);
@@ -126,7 +128,9 @@ public partial class SettingsPage : UIComponent
     }
 
     // The page's sizes at its zoom
-    private float NavWidth => NAV_WIDTH * zoom;
+    internal bool NarrowRows => ShowNav && Bounds.Width is > 0.0f and < 560.0f;
+    private float NavWidth => NarrowRows ? MathF.Min(152.0f, Bounds.Width * 0.37f) : NAV_WIDTH * zoom;
+    private float MinRowWidth => NarrowRows ? 1.0f : 240.0f;
 
     // What the sections down the left and the gap after them take of the width, nothing on a page without them
     private float NavRoom => ShowNav ? NavWidth + GAP : 0.0f;
@@ -255,6 +259,18 @@ public partial class SettingsPage : UIComponent
     /// </summary>
     public Func<string, string?>? NoteOf { get; set; }
 
+    /// <summary>A line below the row explaining the current result. Null or empty hides the line. Read on refresh.</summary>
+    public Func<string, string?>? StatusOf { get; set; }
+
+    /// <summary>A labelled action below a visible status line. Null leaves the status as plain text. Read on refresh.</summary>
+    public Func<string, (string Label, Action Invoke)?>? StatusActionOf { get; set; }
+
+    /// <summary>Paints a card's preview with the setting key and choice. Called only for visible cards.</summary>
+    public Action<string, string, UIDrawList, UIRect>? CardPreviewOf { get; set; }
+
+    /// <summary>Explains why a card choice cannot be selected. Null leaves the choice enabled.</summary>
+    public Func<string, string, string?>? ChoiceDisabledReasonOf { get; set; }
+
     /// <summary>Explains why a setting cannot be edited, or returns null when its controls are enabled.</summary>
     public Func<string, string?>? DisabledReasonOf { get; set; }
 
@@ -266,6 +282,9 @@ public partial class SettingsPage : UIComponent
     /// the left so they all fit, and a search ranks its rows a little over the rest. Null for none.
     /// </summary>
     public string? HomePart { get; set; }
+
+    /// <summary>Chooses a preferred part for particular search words. Null uses <see cref="HomePart"/>.</summary>
+    public Func<IReadOnlyList<string>, string?>? SearchHomePartOf { get; set; }
 
     /// <summary>Everything the page says of its own, English unless a program gives it its own words.</summary>
     public SettingsTexts Texts
@@ -536,7 +555,7 @@ public partial class SettingsPage : UIComponent
         UISetting? setting = rowOf.TryGetValue(key, out SettingRow? row) ? row.Setting : null;
         return value switch
         {
-            StringValue text when setting?.Kind == UIFormKind.Choice => setting.LabelOf(text.Value),
+            StringValue text when setting?.Kind is UIFormKind.Choice or UIFormKind.Cards => setting.LabelOf(text.Value),
             StringValue text => text.Value,
             BooleanValue flag => flag.Value ? texts.On : texts.Off,
             NumberValue number => number.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -676,11 +695,12 @@ public partial class SettingsPage : UIComponent
         CurrentGroup = current;
     }
 
-    // How much narrower the rows are than the scroll they're in, its bar, the gap before it and a little more
-    private float RowsInset => scroll.BarWidth + scroll.BarGap + 6.0f;
+    // Symmetric horizontal inset (6pt per side) so rows and headers center cleanly without reserving scrollbar width
+    private const float ROWS_INSET = 12.0f;
+    private float RowsInset => ROWS_INSET;
 
     // How wide a row is in rows a width wide, all of it up to MAX_ROW
-    private float RowWidth(float width) => MathF.Min(MathF.Max(240.0f, width), MAX_ROW * zoom);
+    private float RowWidth(float width) => MathF.Min(MathF.Max(MinRowWidth, width), MAX_ROW * zoom);
 
     protected override void Update(float dt)
     {
@@ -697,7 +717,7 @@ public partial class SettingsPage : UIComponent
         if (dirty || width > 0.0f && MathF.Abs(width - builtWidth) > 1.0f)
         {
             dirty = false;
-            Build(MathF.Max(240.0f, width > 0.0f ? width : Size.X - NavRoom - GAP));
+            Build(MathF.Max(MinRowWidth, width > 0.0f ? width : Size.X - NavRoom - GAP));
         }
 
         // A part asked for while the page was being made, its first section, and a section once its heading is laid out
@@ -730,7 +750,7 @@ public partial class SettingsPage : UIComponent
         // The search ends where the rows do, so the box, the rows and the controls down their right share one edge. It ran
         // on to the window's edge past rows held to MAX_ROW and the two edges were a hand apart
         float rowWidth = RowWidth(scrollArea.Width - RowsInset);
-        float left = MathF.Floor(MathF.Max(0.0f, (scrollArea.Width - RowsInset - rowWidth) * 0.5f));
+        float left = MathF.Floor(MathF.Max(0.0f, (scrollArea.Width - rowWidth) * 0.5f));
         if (MathF.Abs(left - rowsLeft) > 0.5f)
         {
             rowsLeft = left;
@@ -841,9 +861,28 @@ public partial class SettingsPage : UIComponent
                             dependentsOf[setting.DependsOn] = deps = [];
                         deps.Add(row);
                     }
-                    nextRows.Add(row);
                     section.Rows.Add(row);
                 }
+            }
+
+            nextRows.AddRange(section.Rows.Where(row => !row.Setting.Advanced));
+            if (section.Rows.Any(row => row.Setting.Advanced))
+            {
+                var disclosure = new Button
+                {
+                    Label = texts.Advanced,
+                    Style = "button_flat",
+                    Align = Origin.Left,
+                    Anchor = Origin.TopLeft,
+                    Pivot = Origin.TopLeft,
+                    LabelScale = nameSize,
+                    Size = new Vector2(rowWidth, RowControlHeight),
+                    Animated = false,
+                    OnPressed = () => ToggleAdvanced(group)
+                };
+                section.Advanced = disclosure;
+                nextRows.Add(disclosure);
+                nextRows.AddRange(section.Rows.Where(row => row.Setting.Advanced));
             }
 
             foreach (var (of, content) in panels)

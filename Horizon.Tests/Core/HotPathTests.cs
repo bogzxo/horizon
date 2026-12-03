@@ -43,7 +43,9 @@ public class HotPathTests
         // The frame itself
         { typeof(WindowManager), "ApplyPendingDisplay" },
         { typeof(WindowManager), "DoExclusiveWorkTimed" },
-        { typeof(WindowManager), "DrawFrame" },
+        { typeof(WindowManager), "PrepareDraw" },
+        { typeof(WindowManager), "AcquireDrawFrame" },
+        { typeof(WindowManager), "TryTakeResizeFrame" },
         { typeof(WindowManager), "CalmNow" },
         { typeof(WindowManager), "IdleNow" },
         { typeof(WindowManager), "NoteChange" },

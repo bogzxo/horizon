@@ -1,5 +1,9 @@
+using System.Numerics;
+
 using Horizon.UI.Components;
+using Horizon.UI.Drawing;
 using Horizon.UI.Scripting;
+using Horizon.UI.Skinning;
 
 namespace Horizon.Tests.UI;
 
@@ -121,5 +125,46 @@ public class CodeEditorLensesAboveTests
 
         editor.LensesAbove = [];
         Assert.Empty(editor.LensesAbove);
+    }
+
+    [Fact]
+    public void Code_lens_ink_meets_4_5_contrast_across_dark_light_and_translucent_palettes()
+    {
+        static UISkin MakeSkin(Vector4 background, Vector4 surface, Vector4 text, Vector4 accent, Vector4? dimOverride = null)
+        {
+            var skin = new UISkin(new UIFont(Path.GetTempPath(), "no-font-here.ttf"));
+            var given = new Dictionary<string, Vector4>
+            {
+                ["background"] = background,
+                ["surface"] = surface,
+                ["text_color"] = text,
+                ["accent_color"] = accent
+            };
+            skin.Palette.Text = text;
+            skin.Palette.Accent = accent;
+            skin.Palette.Derive(given, syntaxGiven: false);
+            if (dimOverride is { } dim)
+                skin.DimTextColor = dim;
+            return skin;
+        }
+
+        // Solstice/Flat-like dark, Fluid-like translucent, Day-like light, and explicit low-contrast dim overrides
+        UISkin[] skins =
+        [
+            MakeSkin(new(0.11f, 0.12f, 0.14f, 1.0f), new(0.14f, 0.15f, 0.18f, 1.0f), new(0.88f, 0.90f, 0.94f, 1.0f), new(0.95f, 0.55f, 0.25f, 1.0f)),
+            MakeSkin(new(0.08f, 0.09f, 0.11f, 0.55f), new(0.13f, 0.14f, 0.17f, 0.85f), new(0.86f, 0.88f, 0.92f, 1.0f), new(0.30f, 0.60f, 1.0f, 1.0f)),
+            MakeSkin(new(0.98f, 0.98f, 0.99f, 1.0f), new(0.94f, 0.95f, 0.96f, 1.0f), new(0.12f, 0.14f, 0.18f, 1.0f), new(0.10f, 0.45f, 0.85f, 1.0f)),
+            MakeSkin(new(0.11f, 0.12f, 0.14f, 1.0f), new(0.14f, 0.15f, 0.18f, 1.0f), new(0.88f, 0.90f, 0.94f, 1.0f), new(0.95f, 0.55f, 0.25f, 1.0f),
+                dimOverride: new(0x60 / 255.0f, 0x63 / 255.0f, 0x66 / 255.0f, 1.0f)),
+            MakeSkin(new(0.98f, 0.98f, 0.99f, 1.0f), new(0.94f, 0.95f, 0.96f, 1.0f), new(0.12f, 0.14f, 0.18f, 1.0f), new(0.10f, 0.45f, 0.85f, 1.0f),
+                dimOverride: new(0x2B / 255.0f, 0x91 / 255.0f, 0xAF / 255.0f, 1.0f))
+        ];
+
+        foreach (UISkin skin in skins)
+        {
+            Vector4 ink = CodeEditor.LensAboveColor(skin, editorColor: null, out Vector4 editorBg);
+            Assert.True(UIPalette.Contrast(ink, editorBg) >= UIPalette.READS,
+                $"Expected lens contrast >= {UIPalette.READS}:1, got {UIPalette.Contrast(ink, editorBg):0.00}:1.");
+        }
     }
 }

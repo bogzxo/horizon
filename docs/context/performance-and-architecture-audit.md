@@ -286,3 +286,120 @@
 - **`HexStartup`** (3 cold runs, median):
   - `Dawn`: **`380 ms`** first frame (`376, 380, 388`) | WS **`162.0 MiB`** (**-8.1 MiB** vs P6) | Priv `194.1 MiB` | Idle CPU `0.977%` (`0.974, 0.977, 3.427`)
   - `Dusk`: **`302 ms`** first frame (`299, 302, 305`) | WS `122.5 MiB` | Priv `155.5 MiB` | Idle CPU **`6.406%`** (**-31.3%** vs P6 `9.323%`; samples: `0.493%`, `6.875%`, `6.406%`)
+
+
+## Pass 8 — macOS New File Crash Fixes & Vulkan Thread Safety
+
+- **Root causes eliminated for macOS "New File" crash**:
+  - Guarded `VulkanMemory`, `BindlessTextures`, and `GraphicsDevice` off-render-thread texture/buffer creation, transition/upload queueing (`PendingTextureOp`), deferred retirement (`RetiredTexture` / `RetiredShader` structs in `FrameResources.Reset()`), and `samplerLock` synchronization; shrunk `FrameResources` default `LinearArena` chunks (`Uniforms` 256 KiB, `Staging` 2 MiB) and gated debug labels behind `Context.LabelsEnabled`.
+  - Added `.ttc` TrueType Collection offset validation in `DistanceFieldFont` / `GlyphOutlines`, exposed `UIFont.IsLoaded`, clamped `CodeEditor.LineHeightOf >= 1.0f`, and fell back from unloaded code fonts in `HexCodeEditing.ResolveConfiguredCodeFont`.
+  - Fixed `MacMenuBar` open-menu/submenu UAF via `openMenus` set + `helpMenuHandle` tracking (`MacMenuBarRules.ShouldRefillMenu`), added `MacObjC.Pool()` around pump/chrome maintenance, cached selectors and event-gated `MaintainMacChrome`, implemented `MacWindowChrome.Dispose()`, used local `GetMouseState` in `HitTest`, guarded `SdlTextEditing.StartTextInput()`, added unhandled `SimulationLoop` exception logging/flushing, fixed `"File/new"` empty-workspace scratchpad handling in `DawnScene.Documents`, and guarded `HexDiskWatch` errors/empty paths.
+- **Pass 8 NativeAOT Verification (`results-pass8.json`)**:
+  - `Horizon.Tests` Release: 2,649 / 2,649 passed; `Hex.Tests` Debug: 3,419 / 3,419 passed (`2` skipped); `Horizon.Testing --checks`: 848 / 848 passed; `Hex --selftest`: 7 / 7 passed.
+  - `Hex` UI frame GPU: `idle` 0.138 ms (-83%), `typing` 0.130 ms (-88%), `wheel` 0.128 ms (-87%), `drag` 0.221 ms (-88%), `notebook` 0.140 ms (-88%).
+  - `Hex` startup & idle: Dawn 380 ms / 171.5 MiB WS / 187.6 MiB Private / 0.981% idle CPU; Dusk 288 ms / 131.9 MiB WS / 148.9 MiB Private / 0.491% idle CPU.
+  - `dungeon` scene settled memory: 147.4 MiB WS (-27.5 MiB) / 316.6 MiB Private (-35.6 MiB).
+
+
+## Pass 9 — Startup Deferral & Working-Set Trim (`results-pass9.json`)
+
+- **Changes**:
+  - Lazy skin metadata discovery via `UISkin.DescribeMetadata` (`ReadAndApplyThemeLazy`) in `UISkins.Scan()`, evaluating only the usual theme instead of all theme files at startup; deferred disabled `UICompositor` skin loading and GPU/hook initialization until enabled (`EnsureSkinLoaded` / `EnsureResourcesInitialized`).
+  - Lazy `devicon.ttf` file-kind glyph atlas loading in `UISymbols` (`EnsureFileKindsLoaded` on `filetype_` / `filetype-` / `Names`), separated `fileKindNames` map, and O(1) `HashSet<char> usedKeys`.
+  - Deferred `PerformanceFace` card layout & `performance_card.hor` construction until `PerformanceDetail.Full`, hiding the card on lower detail modes while preserving `SetKey` state.
+  - Lowered `CodeEditor.COLOUR_AT_ONCE` to `96` lines with prefix colouring snapshot handoff (`seededColouring` / `seededHighlighter`) so synchronous UI ticks stay short and background passes resume from `[0..now-2]`; added `TerminalHostOptions.DeferStartup`, lazy `TerminalHistory` disk reads, and deferred Dawn `AgentsPanel`, `CommandPalette`, and `TerminalHost` initialization.
+- **Pass 9 NativeAOT Verification (`results-pass9.json`)**:
+  - `Horizon.Tests` Release: 2,655 / 2,655 passed (`0` failed, `0` skipped); `Hex.Tests` Debug: 3,419 / 3,419 passed (`0` failed, `2` skipped); `Horizon.Testing --checks`: 848 / 848 passed (`0` failures); `Hex --selftest`: 7 / 7 passed.
+  - `Hex` startup & idle: Dawn `369 ms` (`-11 ms` vs Pass 8) / `156.2 MiB` WS (`-15.3 MiB` vs Pass 8) / `174.6 MiB` Private (`-13.0 MiB` vs Pass 8) / `0.983%` idle CPU; Dusk `287 ms` / `130.1 MiB` WS (`-1.8 MiB`) / `149.7 MiB` Private / `5.910%` idle CPU.
+  - `Hex` UI Cost & Typing: `idle` `0.133 ms` GPU (`0.310 ms` Paint), `typing` `0.134 ms` GPU (`0.312 ms` Paint), `wheel` `0.132 ms` GPU (`0.304 ms` Paint), `drag` `0.221 ms` GPU (`0.427 ms` Paint, `-9.7%`), `notebook` `0.138 ms` GPU (`0.425 ms` Paint); C# typing p95 `5.2 ms` / worst `15.1 ms` (`-57.2%` vs Pass 8 `35.3 ms`).
+  - `Horizon.Testing` scenes: `dungeon` `493 ms` / `2.613 ms` GPU (`-14.5%` vs Pass 8) / `355.3 Hz`; `meshes` `305 ms` / `0.090 ms` GPU / `4804.3 Hz` (`128.4 MiB` WS / `196.0 MiB` Private).
+
+
+## Pass 10 — Shader Gamma Curve, Vulkan State Caching, Prefix Glass Capture & Minimap Scroll Reuse (`results-pass10.json`)
+
+- **ShaderPack & Binaries**:
+  - `horizon.hzshaders`: `509,343 bytes` (`44` programs, `44` modules), SHA-256 `1F788D3EE2849B8D0CA680A272441F23ACF6F28B911B2EE3FB1E0415AB11908E`
+  - `Horizon.Testing.exe`: `25.05 MiB` | `Hex.exe`: `60.45 MiB`
+- **Verification**:
+  - `Horizon.Tests` Release: `2,660 / 2,660` passed (`0` failed, `0` skipped)
+  - `Hex.Tests` Debug: `3,419 / 3,421` passed (`0` failed, `2` skipped)
+  - `Horizon.Testing --checks`: `848 / 848` passed (`0` failed, `MedianWallMs: 37189.0`)
+  - `Hex --selftest`: `7 / 7` passed (`WallMs: 53286.5`)
+- **`HexStartup`** (3 cold runs, median):
+  - `Dawn`: `375 ms` | WS `156.1 MiB` | Priv `172.4 MiB` | Idle CPU `0.981%`
+  - `Dusk`: `293 ms` | WS `129.7 MiB` | Priv `148.2 MiB` | Idle CPU `2.455%`
+- **`HexSelfTest`** (`uicost`, `typing`, `garbage`):
+  - `idle`: Paint `0.226 ms` (`Layout 0.030`, `Draw 0.074`), `3389` quads/tick, `FrameGpu 0.168 ms`
+  - `typing`: Paint `0.279 ms` (`Layout 0.018`, `Draw 0.044`), `3430` quads/tick, `FrameGpu 0.237 ms`
+  - `wheel`: Paint `0.285 ms` (`Layout 0.016`, `Draw 0.041`), `3426` quads/tick, `FrameGpu 0.224 ms`
+  - `drag`: Paint `0.400 ms` (`Layout 0.077`, `Draw 0.069`), `4504` quads/tick, `FrameGpu 0.603 ms`
+  - `notebook`: Paint `0.408 ms` (`Layout 0.033`, `Draw 0.038`), `2234` quads/tick, `FrameGpu 0.210 ms`
+  - `typing csharp`: `Avg 4.2 / Med 4.2 / P95 5.3 / Worst 13.0 ms` | `typing hor`: `Avg 4.2 / Med 4.2 / P95 4.4 / Worst 11.1 ms`
+  - `garbage`: `designer 57 B/tick` | `code 73 B/tick` | `layoutCode 32 B/tick`
+- **`Horizon.TestingScenes`** (medians):
+  - `dungeon`: `451 ms` / `3.213 ms` GPU / `334.0 Hz` (`3.003 ms`) / `144.7 MiB` WS (`315.7 MiB` Private)
+  - `fluid`: `297 ms` / `0.070 ms` GPU / `4354.0 Hz` (`0.247 ms`, Physics `0.590 ms`) / `146.0 MiB` WS (`217.0 MiB` Private)
+  - `meshes`: `314 ms` / `0.090 ms` GPU / `4705.0 Hz` (`0.227 ms`) / `141.2 MiB` WS (`210.4 MiB` Private)
+  - `ui-controls`: `322 ms` / `0.070 ms` GPU / `4834.3 Hz` (`0.203 ms`) / `128.8 MiB` WS (`194.3 MiB` Private)
+
+## Pass 11 — Zero-DOM LSP & Diff Marshalling, Whole-Pixel Translation Reuse, Terminal Pooling & Editor/Notebook Dirty Gating (`results-pass11.json`)
+
+- **Binaries**:
+  - `Horizon.Testing.exe`: `25.07 MiB` | `Hex.exe`: `60.52 MiB`
+- **Changes**:
+  - **LSP & Diffs (`Horizon.Tooling`, `Hex.Dawn`)**: Unified `IRawPendingRequest` tracking and raw `Utf8JsonReader` + `ArrayPool<int>` semantic tokens parsing (`LanguageServer.Semantic.cs`, `JsonRpcConnection.cs`), coalesced/cancelled background `(Method, Uri)` requests (`LanguageServer.Questions.cs`), `ConcurrentDictionary` in-flight tracking (`LanguageServer.cs`), and zero-join `string[]` `Open`/`Change` sync (`LanguageServer.Synchronization.cs`, `LanguageServer.Edits.cs`, `UITextDocument.CopyLines()`, `HexLanguages*.cs`, `DawnScene.Code.cs`, `HexGit.Changes.cs`).
+  - **UI Translation Reuse & Tab Strip (`Horizon.UI`, `Hex.Dawn`)**: Added whole-pixel translation fast-path reuse in `UIDrawList.Reuse.cs` (`TranslationFreeContext`, shifted sprite/clip/quad/glass rebasing, and translation-tolerant `CheckReuse`/`Differs`), cached `TabStrip` tab measurements, reused breadcrumb arrays in `DawnScene.Tabs.cs`, and dirty-gated `FitChrome()` in `DawnScene.Chrome.cs`.
+  - **Terminal Backpressure & Resize (`Horizon`, `Horizon.Terminal`)**: Added `PooledOutput` (`ArrayPool<byte>.Shared`) and lossless bounded chunk waiting (`MAX_PENDING_CHUNKS = 4096`) in `PseudoTerminal.cs` and `TerminalView.cs`, reused row/resize buffers in `TerminalScreen.cs`, and kept existing `alternate` screen rows on vertical resize (`columns == Columns`).
+  - **Notebook & Git Background Hygiene (`Hex.Core`, `Hex.Dawn`)**: Added `NotebookCell.OutputsRevision` (`Notebook*.cs`, `DawnScene.Notebook*.cs`, `DawnScene.McpNotebook.cs`) to replace full-output string hashing in `OutputsSignature`, dirty-gated `FitNotebook()`/`FitNotebookWrap()` + `TextEquals` change guards, and moved periodic `HexGit` `ForgetNone`/`LookAtNewFolders`/`LookForMoves` into `StartMoveProbe` on background work (`workLock` / `watchLock`).
+- **Verification**:
+  - `Horizon.Tests` Release: `2,666 / 2,666` passed (`0` failed, `0` skipped)
+  - `Hex.Tests` Debug: `3,419 / 3,421` passed (`0` failed, `2` skipped)
+  - `Horizon.Testing --checks`: `848 / 848` passed (`0` failed, `MedianWallMs: 37540.3`)
+  - `Hex --selftest`: passed (`WallMs: 52661.8`)
+- **`HexStartup`** (3 cold runs, median):
+  - `Dawn`: `380 ms` | WS `156.2 MiB` | Priv `171.5 MiB` | Idle CPU `0.989%`
+  - `Dusk`: `287 ms` | WS `128.4 MiB` | Priv `146.9 MiB` | Idle CPU `10.821%`
+- **`HexSelfTest`** (`uicost`, `typing`, `garbage`):
+  - `idle`: Paint `0.232 ms` (`Layout 0.030`, `Compare 0.011`, `Draw 0.077`), `3405` quads/tick, `10/30` frames uploaded, `FrameGpu 1.357 ms`
+  - `typing`: Paint `0.296 ms` (`Layout 0.019`, `Compare 0.009`, `Draw 0.049`), `3449` quads/tick, `138/331` frames uploaded, `FrameGpu 1.319 ms`
+  - `wheel`: Paint `0.430 ms` (`Layout 0.032`, `Compare 0.002`, `Draw 0.076`), `3445` quads/tick, `281/579` frames uploaded, `FrameGpu 1.238 ms`
+  - `drag`: Paint `0.588 ms` (`Layout 0.118`, `Compare 0.020`, `Draw 0.126`), `4523` quads/tick, `51/61` frames uploaded, `FrameGpu 2.198 ms`
+  - `notebook`: Paint `0.504 ms` (`Layout 0.041`, `Compare 0.001`, `Draw 0.053`), `2481` quads/tick, `222/435` frames uploaded, `FrameGpu 1.307 ms`
+  - `typing csharp`: `Avg 4.2 / Med 4.2 / P95 4.4 / Worst 11.9 ms` | `typing hor`: `Avg 4.2 / Med 4.2 / P95 4.3 / Worst 12.8 ms`
+  - `garbage`: `designer 70 B/tick` | `code 97 B/tick` | `layoutCode 32 B/tick`
+- **`Horizon.TestingScenes`** (medians):
+  - `dungeon`: `457 ms` / `1.620 ms` GPU / `646.7 Hz` (`1.557 ms`) / `183.5 MiB` WS (`349.0 MiB` Private)
+  - `fluid`: `295 ms` / `0.067 ms` GPU / `6163.3 Hz` (`0.163 ms`, Physics `0.633 ms`) / `133.2 MiB` WS (`202.2 MiB` Private)
+  - `meshes`: `302 ms` / `0.090 ms` GPU / `7130.0 Hz` (`0.143 ms`) / `132.0 MiB` WS (`199.6 MiB` Private)
+  - `ui-controls`: `361 ms` / `0.060 ms` GPU / `7360.3 Hz` (`0.137 ms`) / `145.5 MiB` WS (`215.5 MiB` Private)
+
+## Pass 12 — HIDL Unboxed Numerics & Scope Pooling, Allocation-Free UI Script Apply, Indirect WAR Barrier, Row-Major TileMap/SDF & Sparse Physics/Audio (`results-pass12.json`)
+
+- **Binaries**:
+  - `Horizon.Testing.exe`: `25.09 MiB` | `Hex.exe`: `60.53 MiB`
+- **Changes**:
+  - **HIDL Runtime & Writer (`Horizon.HIDL`)**: Expanded `Values.SmallNumbers` cache to `[-16..512]` (keeping `-0.0f` separate) and made `Values.Number` public (`Values.cs`); added side-effect-free `TryEvaluateNumber` + unboxed arithmetic (`+ - * / %`), unary `+`/`-`, and numeric comparisons (`< > <= >= == !=`), `Environment.Captured` closure tracking with `MarkCaptured()`, and interpreter-local `scopePool` reuse in `Run` and `EvaluateForIn` (`Environment.cs`, `HIDLInterpreter.cs`); replaced `Lexer.Tokenize` in `HIDLWriter.IsIdentifier` with zero-alloc character scanning and switched `Vector2`/`3`/`4` serialization to `stackalloc float` (`HIDLWriter.cs`).
+  - **UI Script Property Application (`Horizon.UI`)**: Added cached boxed `UIComponent.ScriptValue` (`UIComponent.cs`, `.Scripting.cs`, `Label.cs`) and virtual `TrySetScriptProperty` fast paths across `UIComponent` (`Scripting`/`Hover`/`Sliding`/`Resizing`), `Panel`, `StackPanel`, `GridPanel`, `ScrollPanel`, `Label`, `Image`, and `Button` so `ApplyScript` updates built-in properties without allocating the lazy `script` dictionary or closures unless unknown/accessed.
+  - **Graphics, TileMap Occlusion & SDF Envelopes (`Horizon`)**: Added `BarrierTargets.Indirect` (`DrawIndirectBit` -> `ComputeShaderBit` / `ShaderStorageWriteBit`) for `TileMapBatch` indirect command buffer WAR hazards (`GraphicsEnums.cs`, `GraphicsDevice.Commands.cs`, `TileMapBatch.cs`); replaced strided column `Smear` in `TileMapGeometryOcclusion.cs` with row-major `SmearVertical` running column sums; added float-precision `OcclusionMap2D.EnvelopeFloat` for grids with `Math.Max(width, height) <= 2048`.
+  - **Sparse Physics Contact Reset & Audio Fast Paths (`Horizon`)**: Tracked touched static fixtures in `PhysicsWorld.touchedStaticFixtures` so step resets touch only static fixtures contacted in the prior step (`PhysicsWorld.cs`); added little-endian bulk `MemoryMarshal.Cast` decoding loops for 16-bit PCM and 32-bit float mono/stereo/multi-channel WAV payloads (`WaveFile.cs`); made `AudioDevice.IsPaused` lock-free via `volatile bool paused` (`AudioDevice.cs`); added `Pass12HidlTileMapPhysicsTests.cs`.
+- **Verification**:
+  - `Horizon.Tests` Release: `2,679 / 2,679` passed (`0` failed, `0` skipped, `19 s`)
+  - `Hex.Tests` Debug: `3,419 / 3,421` passed (`0` failed, `2` skipped, `2 m 9 s`)
+  - `Horizon.Testing --checks`: `848 / 848` passed (`0` failed, `MedianWallMs: 37126.9`)
+  - `Hex --selftest`: passed (`WallMs: 51804.9`)
+- **`HexStartup`** (3 cold runs, median):
+  - `Dawn`: `379 ms` | WS `155.8 MiB` | Priv `172.4 MiB` | Idle CPU `0.493%`
+  - `Dusk`: `286 ms` | WS `128.4 MiB` | Priv `146.2 MiB` | Idle CPU `8.398%`
+- **`HexSelfTest`** (`uicost`, `typing`, `garbage`):
+  - `idle`: Paint `0.232 ms` (`Layout 0.029`, `Compare 0.014`, `Draw 0.066`), `3439` quads/tick, `11/35` frames uploaded, `FrameGpu 1.338 ms`
+  - `typing`: Paint `0.251 ms` (`Layout 0.015`, `Compare 0.009`, `Draw 0.040`), `3481` quads/tick, `134/331` frames uploaded, `FrameGpu 1.443 ms`
+  - `wheel`: Paint `0.258 ms` (`Layout 0.015`, `Compare 0.001`, `Draw 0.044`), `3477` quads/tick, `282/579` frames uploaded, `FrameGpu 1.181 ms`
+  - `drag`: Paint `0.379 ms` (`Layout 0.062`, `Compare 0.012`, `Draw 0.085`), `4554` quads/tick, `55/65` frames uploaded, `FrameGpu 3.056 ms`
+  - `notebook`: Paint `0.442 ms` (`Layout 0.031`, `Compare 0.001`, `Draw 0.041`), `2513` quads/tick, `222/435` frames uploaded, `FrameGpu 1.271 ms`
+  - `typing csharp`: `Avg 4.2 / Med 4.2 / P95 4.4 / Worst 14.0 ms` | `typing hor`: `Avg 4.2 / Med 4.2 / P95 4.3 / Worst 24.6 ms`
+  - `garbage`: `designer 70 B/tick` | `code 112 B/tick` | `layoutCode 98 B/tick`
+- **`Horizon.TestingScenes`** (medians):
+  - `dungeon`: `460 ms` / `2.033 ms` GPU / `584.0 Hz` (`1.737 ms`) / `146.7 MiB` WS (`315.4 MiB` Private)
+  - `fluid`: `319 ms` / `0.067 ms` GPU / `6413.0 Hz` (`0.157 ms`, Physics `0.620 ms`, `0.0 B` Physics alloc) / `146.9 MiB` WS (`217.3 MiB` Private)
+  - `meshes`: `296 ms` / `0.090 ms` GPU / `6597.7 Hz` (`0.150 ms`) / `141.1 MiB` WS (`209.2 MiB` Private)
+  - `ui-controls`: `323 ms` / `0.070 ms` GPU / `8343.0 Hz` (`0.120 ms`) / `146.4 MiB` WS (`215.6 MiB` Private)

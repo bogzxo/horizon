@@ -170,7 +170,7 @@ public partial class TreeView
 
             if (column == 1 && item.DetailKeys)
             {
-                UIKeycaps.PaintLeft(list, item.Detail, new UIRect(new Vector2(x, row.Min.Y), new Vector2(x + room, row.Max.Y)), scale, item.DetailColor ?? text, false);
+                UIKeycaps.PaintLeft(list, item.Detail, new UIRect(new Vector2(x, row.Min.Y), new Vector2(x + room, row.Max.Y)), scale, item.DetailColor ?? text, IsSelected(item));
                 continue;
             }
 

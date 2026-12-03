@@ -13,9 +13,27 @@ public partial class CodeEditor
     // How tall a tick is at the least and the most, in units
     private const float TICK_LEAST = 2.0f, TICK_MOST = 4.0f;
 
+    private UIScrollBarState barState;
+
+    private bool ScrollBarMotionAllowed => UIDrawList.Motion && MotionSpeed > 0.0f;
+
+    private bool HasScrollBar(UISkin skin, float scale, UIRect area) =>
+        rows.Count * LineHeightOf(skin, scale) > area.Height;
+
+    private bool IsPointerOverBar(UISkin skin, float scale, UIRect area)
+    {
+        if (!IsHovered || Module is not { } module || !HasScrollBar(skin, scale, area))
+            return false;
+
+        Vector2 pointer = module.ToLocal(module.Compositor.Pointer.Position);
+        float trackMinX = Bounds.Shrink(Padding).Max.X - BAR_WIDTH;
+        return pointer.X >= trackMinX && pointer.X <= Bounds.Max.X
+            && pointer.Y >= area.Min.Y && pointer.Y <= area.Max.Y;
+    }
+
     /// <summary>
     /// Where the code itself is drawn as it was last painted, between the gutter and the minimap, so whatever is laid over
-    /// the editor (a find bar) can keep clear of the minimap and the bar. The editor's bounds before it's been painted.
+    /// the editor (a find bar) can keep clear of the minimap. The editor's bounds before it's been painted.
     /// </summary>
     public UIRect CodeBounds => paintedSkin is { } skin ? TextArea(skin, paintedScale) : Bounds;
 
@@ -27,7 +45,7 @@ public partial class CodeEditor
     {
         get
         {
-            if (paintedSkin is not { } skin || rows.Count * FontOf(skin).LineHeight * paintedScale <= TextArea(skin, paintedScale).Height)
+            if (paintedSkin is not { } skin || !HasScrollBar(skin, paintedScale, TextArea(skin, paintedScale)))
                 return default;
 
             var (track, length, _, top) = BarGeometry(skin, paintedScale);
@@ -35,7 +53,7 @@ public partial class CodeEditor
         }
     }
 
-    /// <summary>Helper method to paint the bar, its ticks under the thumb, lit with the pointer on it and while it's dragged.</summary>
+    /// <summary>Helper method to paint the overlay bar, its ticks under the thumb, lit with the pointer on it and while it's dragged.</summary>
     private void PaintBar(UIDrawList list, UISkin skin, float lineHeight, UIRect area)
     {
         var (track, length, _, topOfThumb) = BarGeometry(skin, paintedScale);
@@ -44,10 +62,11 @@ public partial class CodeEditor
         if (rows.Count * lineHeight <= area.Height)
             return;
 
-        Vector2 pointer = Module is { } module ? module.ToLocal(module.Compositor.Pointer.Position) : new Vector2(float.NaN);
-        bool over = IsHovered && pointer.X >= track.Min.X && pointer.X <= Bounds.Max.X && pointer.Y >= track.Min.Y && pointer.Y <= track.Max.Y;
-        float lit = draggingBar || over ? 1.0f : 0.0f;
-        UIScrollBar.Paint(list, track.Max.X, track.Min.Y, track.Max.Y, topOfThumb, length, UIScrollBar.Width(BAR_WIDTH, lit), lit, draggingBar, skin.TextColor);
+        bool over = IsPointerOverBar(skin, paintedScale, area);
+        bool keepLit = draggingBar || over;
+        float lit = keepLit ? 1.0f : 0.0f;
+        float visibility = barState.Shown(keepLit);
+        UIScrollBar.Paint(list, track.Max.X, track.Min.Y, track.Max.Y, topOfThumb, length, UIScrollBar.Width(BAR_WIDTH, lit), lit, draggingBar, skin.TextColor, visibility);
     }
 
     /// <summary>

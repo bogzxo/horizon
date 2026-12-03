@@ -23,7 +23,25 @@ internal static unsafe class SdlTextEditing
     private const uint SDL_TEXTEDITING_EXT = 0x305;
 
     private static int installed;
+    private static bool textInputStarted;
     private static Action<InputEvent>? listener;
+    private static readonly System.Collections.Concurrent.ConcurrentQueue<(int Key, bool Consumed)> macKeys = new();
+
+    internal static bool ConsumedKeyDown(int scancode)
+    {
+        if (!IsCompositionKey((Scancode)scancode))
+            return false;
+        while (macKeys.TryDequeue(out var key))
+            if (key.Key == scancode)
+                return key.Consumed;
+        return false;
+    }
+
+    private static bool IsCompositionKey(Scancode code) => code is
+        Scancode.ScancodeReturn or Scancode.ScancodeKPEnter or Scancode.ScancodeEscape or Scancode.ScancodeSpace
+        or Scancode.ScancodeBackspace or Scancode.ScancodeDelete or Scancode.ScancodeTab
+        or Scancode.ScancodeUp or Scancode.ScancodeDown or Scancode.ScancodeLeft or Scancode.ScancodeRight
+        or Scancode.ScancodePageup or Scancode.ScancodePagedown or Scancode.ScancodeHome or Scancode.ScancodeEnd;
 
     /// <summary>True once the SDL event watch has been installed.</summary>
     public static bool Active { get; private set; }
@@ -43,11 +61,24 @@ internal static unsafe class SdlTextEditing
             SdlProvider.SDL.Value.SetHint("SDL_IME_SUPPORT_EXTENDED_TEXT", "1");
             SdlProvider.SDL.Value.AddEventWatch(new PfnEventFilter(&Watch), null);
             Active = true;
+            EnsureTextInputStarted();
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
         {
             // No SDL native library available; SilkInputSource falls back to keyboard.KeyChar
         }
+    }
+
+    private static void EnsureTextInputStarted()
+    {
+        if (textInputStarted || !Active)
+            return;
+
+        // Initializing SDL text input ensures Cocoa's SDLTranslatorResponder exists before SDL_SetTextInputRect runs on macOS.
+        textInputStarted = true;
+        SdlProvider.SDL.Value.StartTextInput();
+        if (OperatingSystem.IsMacOS())
+            MacTextInputClient.InstallResponder();
     }
 
     /// <summary>Detaches <paramref name="onEvent"/> if it is the current listener.</summary>
@@ -62,6 +93,7 @@ internal static unsafe class SdlTextEditing
 
         try
         {
+            EnsureTextInputStarted();
             var rect = new Rectangle<int>(x, y, Math.Max(1, width), Math.Max(1, height));
             SdlProvider.SDL.Value.SetTextInputRect(&rect);
         }
@@ -83,7 +115,15 @@ internal static unsafe class SdlTextEditing
                 return 1;
 
             uint type = e->Type;
-            if (type == SDL_TEXTEDITING)
+            if (type == (uint)EventType.Keydown && OperatingSystem.IsMacOS() && e->Key.Repeat != 1
+                && IsCompositionKey(e->Key.Keysym.Scancode))
+            {
+                // Cocoa interprets the key after pushing it. Silk reads it later, after a Return can have committed.
+                const int Command = 0x0c00;
+                macKeys.Enqueue(((int)e->Key.Keysym.Scancode,
+                    (e->Key.Keysym.Mod & Command) == 0 && MacTextInputClient.Composing));
+            }
+            else if (type == SDL_TEXTEDITING)
             {
                 string text = Marshal.PtrToStringUTF8((nint)e->Edit.Text) ?? string.Empty;
                 sink(InputEvent.Composition(text, e->Edit.Start, e->Edit.Length));

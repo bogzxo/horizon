@@ -56,6 +56,10 @@ engine.Run<NotesScene>();
 
 The UI says when it changed by itself, so a caret's blink, a spinner that is turning or a list that scrolled keeps the frames coming for exactly as long as it moves, and nothing more.
 
+On macOS, set `DesktopWindow.MacSystemMomentum` before creating the desktop host to choose whether AppKit sends trackpad momentum. Horizon waits 30 ms after the UI sees the lift for native momentum before it starts a fallback glide. Touching the trackpad again interrupts the glide. Elastic edge feedback uses precise trackpad gestures and stays within a small distance. Set `HORIZON_SCROLL_TRACE` or `HORIZON_GESTURE_TRACE` to a file path before launch to record scrolling or gestures. A three-finger Look Up tap produces the same `Mouse.ForceClicked` edge as a deep click.
+
+For a Windows wheel set to page mode, `InputEvent.ScrollByPage` carries a page count to the receiving view, whose viewport determines the distance. Pen events carry `PenTilt`, `PenEraser` and normalized pressure. Read the most recent pen sample from the corresponding properties on `Mouse`.
+
 ## Work off the simulation thread
 
 An application that has gone quiet ticks a few times a second, so a result that finishes somewhere else, a search, a file read, a language server's answer, would wait for the next slow tick to be taken in. `Wake` asks for a tick at once, and is safe from any thread.
@@ -86,7 +90,7 @@ The rule is the one from [Threads, entities and components](threads-and-entities
 
 ## A window of its own
 
-With `CustomFrame` the window has no title bar or border of the system's, and the UI draws its own, a `TitleBar` with the window's icon, title and minimise, maximise and close at the right end, dragged to move the window and double clicked to maximise it, with whatever a layout puts in it in between, the way VS Code puts its menus in its title bar.
+With `CustomFrame` the window has no title bar or border of the system's, and the UI draws its own, a `TitleBar` with the window's icon, title, optional document proxy icon (`ProxyIcon`, `ProxyPath`, `DocumentModified`, `OnProxyMenu`/`OnProxyDrag`/`OnProxyDrop`) and `CenterAccessory`, and minimise, maximise and close at the right end, dragged to move the window and double clicked to maximise it, with whatever a layout puts in it in between, the way VS Code puts its menus in its title bar. Right-clicking the maximise button (or calling `TitleBar.ShowTileMenu()`) opens a Liquid Glass tiling `ContextMenu` (`LeftHalf`, `RightHalf`, `TopHalf`, `BottomHalf`, `CenterStage`, `Fill`) backed by `WindowManager.TileWindow(WindowTileKind)` and `IPlatformWindow.TileWindow` (implemented in `DesktopWindow` against the display's usable working area on Windows, macOS, and X11, while keeping Windows 11 Snap Layouts hover intact and skipping Wayland cleanly). On macOS, `IPlatformWindow` forwards `SetRepresentedFile` and `SetDocumentEdited` to the native `NSWindow`, dragging a `TitleBar` proxy icon outside the bar hands off a native Finder file drag through `PlatformMacServices.BeginFileDrag`, `DesktopWindow` queries `MacWindowChrome.GetMacScreenEdrInfo` (reacting to `NSApplicationDidChangeScreenParametersNotification`) and forwards `SetHdrContentEnabled` to `CAMetalLayer.wantsExtendedDynamicRangeContent` so `WindowManager.DisplayColor` tracks live XDR headroom, and `IPlatformHaptics`, `IPlatformPower`, and `IPlatformAttention.SetDockMenu` expose Force Touch haptics, Low Power Mode, and right-click Dock menus. When presenting to an `SpaceExtendedSrgbLinearExt` FP16 HDR swapchain, `PostLayer` compositing in extended sRGB `[0..∞)` linearizes on final presentation while keeping SDR `SpaceSrgbNonlinearKhr` presentation bit-identical.
 
 ```js
 #define layout
@@ -110,6 +114,8 @@ Menu recent = file.AddMenu("Open recent");
 
 `Maximized` starts the window filling its screen, `StartHidden` makes it and leaves it hidden for a program that starts with the system and shows itself later, and `WindowIcon` names the picture for its corner and the taskbar.
 
+Use `PlatformHaptics.PerformDiscrete(HapticPattern.LevelChange)` when a discrete action settles, for example when a drawer lands after a click or keyboard shortcut. It uses the shared snap policy and rate limit. Drag and scroll feedback continues to use `PlatformHaptics.Perform` while the gesture is active.
+
 ## The parts an application is made of
 
 The controls of [UI and HIDL](ui-and-hidl.md) are all there, and an application gets the ones Hex is built from as well, each a part of Horizon.UI.
@@ -118,7 +124,7 @@ The controls of [UI and HIDL](ui-and-hidl.md) are all there, and an application 
 |---|---|
 | `TreeView` | rows that open and close, an explorer, an outline, search results, painting its rows itself and only the ones in sight, so hundreds of rows cost what the screen shows |
 | `CodeEditor` | the editor of Hex, HIDL coloured by its own lexer, completion, diagnostics with squiggles, folding, a minimap and find |
-| `MenuBar`, `ContextMenu`, `UIDialog` | menus, right click menus and dialogs, all walkable with the keys |
+| `MenuBar`, `ContextMenu`, `UIDialog` | menus, right click menus and modal dialogs or top-attached sheets (`UIDialog.ShowSheet`), all walkable with the keys |
 | `WindowPanel` | a window inside the window, with a title, a close button and a modal mode |
 | `SettingsPage` | a page of settings with search, the one Hex's settings are |
 | `Graph`, `Readout` | graphs, meters and numbers that update every tick without making garbage |
@@ -136,6 +142,17 @@ files.OnItemContextMenu = (item, point) => ShowFileMenu(item, point);
 ```
 
 A tree's rows are the program's, handed over, changed and refreshed, and a row that `Expandable` says has children it has not made yet gets `OnExpanding` the moment it is opened, which is when a folder is read off the disk.
+
+A settings row can use `UIFormKind.Cards` for a single choice with previews supplied by
+`SettingsPage.CardPreviewOf`. Use `ChoiceDisabledReasonOf` when a card is unavailable and `StatusOf` for text about the
+current result. Set `StatusActionOf` to offer an optional labelled button with a status line. Call `Refresh` when these facts change. Rows marked `UISetting.Advanced` appear under their section's
+Advanced disclosure and are still found by search.
+
+On Windows 11 22H2 and later, `WindowsBackdrop.Request` asks for a system material. `HORIZON_WIN_BACKDROP` overrides
+that request. Set `WindowsBackdrop.PreferSdr` when a compatible SDR surface should take priority over HDR for the
+material. Read `WindowsBackdrop.State` for readiness and fallback reasons. Its `Changed` event can arrive off the UI
+thread, so queue a refresh for the UI thread. A match-capable terminal host can set `TerminalSettings.MatchTheme` to
+return the editor's palette and call `TerminalSettings.MatchThemeChanged()` on the UI thread after the palette changes.
 
 ## Why it stays fast
 

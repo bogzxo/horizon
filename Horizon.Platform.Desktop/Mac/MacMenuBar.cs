@@ -59,13 +59,16 @@ internal sealed unsafe class MacMenuBar : IPlatformMenuBar
     // There is one main menu in a process, so there is one of these and what AppKit calls goes to it
     private static MacMenuBar? current;
     private static nint targetClass, target;
+    private static nint helpSearchHandlerClass, helpSearchHandler;
 
     private readonly Dictionary<nint, MenuNode> menusByPointer = [];
     private readonly Dictionary<nint, ItemNode> itemsByPointer = [];
+    private readonly Dictionary<string, MacHelpSearchMatch> helpSearchResults = new(StringComparer.Ordinal);
     private readonly List<(nint Item, PlatformMenu Source)> topLevel = [];
+    private readonly HashSet<nint> openMenus = [];
     private nint mainMenu;
+    private nint helpMenuHandle;
     private IReadOnlyList<PlatformMenu> wanted = [];
-    private int open;
     private volatile bool installed;
 
     public bool IsNative => installed;
@@ -128,6 +131,9 @@ internal sealed unsafe class MacMenuBar : IPlatformMenuBar
             if (help != 0)
                 MacObjC.SendVoid(application, MacObjC.Sel("setHelpMenu:"), help);
 
+            EnsureHelpSearchHandlerRegistered(application);
+
+            helpMenuHandle = help;
             MacObjC.Release(mainMenu);
             mainMenu = newBar;
             installed = true;
@@ -169,6 +175,8 @@ internal sealed unsafe class MacMenuBar : IPlatformMenuBar
         menusByPointer.Clear();
         itemsByPointer.Clear();
         topLevel.Clear();
+        openMenus.Clear();
+        helpMenuHandle = 0;
     }
 
     private static void EnsureTarget()
@@ -244,6 +252,11 @@ internal sealed unsafe class MacMenuBar : IPlatformMenuBar
             if (!SafeVisibleItem(source))
                 continue;
 
+            // Sequoia and later supply the localized system tiling submenu in the Window menu.
+            if (OperatingSystem.IsMacOSVersionAtLeast(15) && node.Source.Role == PlatformMenuRole.WindowList &&
+                source.Submenu?.Title == "Move & Resize")
+                continue;
+
             ItemNode made = BuildItem(source);
             node.Items.Add(made);
             itemsByPointer[made.Item] = made;
@@ -275,12 +288,14 @@ internal sealed unsafe class MacMenuBar : IPlatformMenuBar
         if (SystemAction(source.Role) is { } system)
         {
             nint item = NewItem(source.Label, MacObjC.Sel(system.Action), system.Key, system.Mask);
+            ApplySymbol(item, source.SymbolName);
             return new ItemNode(item, source, system: true, hasKey: system.Key.Length > 0);
         }
 
         if (source.Role == PlatformMenuRole.Services)
         {
             nint item = NewItem(source.Label, 0, string.Empty, 0);
+            ApplySymbol(item, source.SymbolName);
             nint services = MacObjC.Send(MacObjC.Send(MacObjC.Class("NSMenu"), MacObjC.Sel("alloc")), MacObjC.Sel("initWithTitle:"), MacObjC.NSString(source.Label));
             MacObjC.SendVoid(item, MacObjC.Sel("setSubmenu:"), services);
             MacObjC.SendVoid(MacObjC.SharedApplication, MacObjC.Sel("setServicesMenu:"), services);
@@ -291,6 +306,7 @@ internal sealed unsafe class MacMenuBar : IPlatformMenuBar
         if (source.Submenu is { } submenu)
         {
             nint item = NewItem(source.Label, 0, string.Empty, 0);
+            ApplySymbol(item, source.SymbolName);
             MenuNode inside = BuildMenu(submenu);
             MacObjC.SendVoid(item, MacObjC.Sel("setSubmenu:"), inside.Menu);
             MacObjC.Release(inside.Menu);
@@ -304,11 +320,68 @@ internal sealed unsafe class MacMenuBar : IPlatformMenuBar
             title = $"{title}  {MacKeyEquivalents.Glyphs(source.Shortcut)}";
 
         nint picked = NewItem(title, MacObjC.Sel("pick:"), equivalent?.Key ?? string.Empty, equivalent?.Modifiers ?? 0);
+        ApplySymbol(picked, source.SymbolName);
         MacObjC.SendVoid(picked, MacObjC.Sel("setTarget:"), target);
         if (SafeChecked(source))
             MacObjC.SendVoid(picked, MacObjC.Sel("setState:"), (long)1);
 
         return new ItemNode(picked, source, system: false, hasKey: equivalent is not null);
+    }
+
+    private static void ApplySymbol(nint menuItem, string? symbolName)
+    {
+        if (menuItem == 0 || string.IsNullOrWhiteSpace(symbolName))
+            return;
+
+        try
+        {
+            nint imageClass = MacObjC.Class("NSImage");
+            nint symbolSel = MacObjC.Sel("imageWithSystemSymbolName:accessibilityDescription:");
+            if (imageClass == 0 || !MacObjC.RespondsTo(imageClass, symbolSel))
+                return;
+
+            nint image = MacObjC.Send(imageClass, symbolSel, MacObjC.NSString(symbolName), 0);
+            if (image != 0)
+                MacObjC.SendVoid(menuItem, MacObjC.Sel("setImage:"), image);
+        }
+        catch (Exception)
+        {
+            // Ignore missing SF Symbol names or older macOS runtimes without SF Symbols.
+        }
+    }
+
+    private static void EnsureHelpSearchHandlerRegistered(nint application)
+    {
+        if (application == 0 || helpSearchHandler != 0)
+            return;
+
+        nint registerSel = MacObjC.Sel("registerUserInterfaceItemSearchHandler:");
+        if (!MacObjC.RespondsTo(application, registerSel))
+            return;
+
+        helpSearchHandlerClass = MacClassBuilder.Find("HorizonHelpSearchHandler");
+        if (helpSearchHandlerClass == 0)
+        {
+            helpSearchHandlerClass = new MacClassBuilder("HorizonHelpSearchHandler")
+                .AddMethod(
+                    "searchForItemsWithSearchString:resultLimit:matchedItemHandler:",
+                    (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, void>)&HelpSearchForItems,
+                    "v@:@q?")
+                .AddMethod(
+                    "localizedTitlesForItem:",
+                    (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, nint>)&HelpLocalizedTitlesForItem,
+                    "@@:@")
+                .AddMethod(
+                    "performActionForItem:",
+                    (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, void>)&HelpPerformActionForItem,
+                    "v@:@")
+                .AddProtocol("NSUserInterfaceItemSearching")
+                .Register();
+        }
+
+        helpSearchHandler = MacObjC.New(helpSearchHandlerClass);
+        if (helpSearchHandler != 0)
+            MacObjC.SendVoid(application, registerSel, helpSearchHandler);
     }
 
     private static bool SafeChecked(PlatformMenuItem source)
@@ -334,19 +407,33 @@ internal sealed unsafe class MacMenuBar : IPlatformMenuBar
         if (item.Submenu is { } inside)
         {
             menusByPointer.Remove(inside.Menu);
+            openMenus.Remove(inside.Menu);
             foreach (ItemNode deeper in inside.Items)
                 Forget(deeper);
         }
     }
 
-    // Whether AppKit is only matching a key press to an item and not showing a menu, which is when the program's keys answer
-    private bool MatchingKey()
+    // Whether the current Cocoa event is a key-down press (independent of whether any menu is open).
+    private static bool CurrentEventIsKeyDown()
     {
-        if (open > 0)
-            return false;
-
         nint ev = MacObjC.Send(MacObjC.SharedApplication, MacObjC.Sel("currentEvent"));
         return ev != 0 && MacObjC.SendUInt(ev, MacObjC.Sel("type")) == KEY_DOWN;
+    }
+
+    // Whether AppKit is only matching a key press to an item and not showing a menu, which is when the program's keys answer
+    private bool MatchingKey() => openMenus.Count == 0 && CurrentEventIsKeyDown();
+
+    private bool IsMenuOrSubtreeOpen(MenuNode node)
+    {
+        if (openMenus.Contains(node.Menu))
+            return true;
+
+        foreach (ItemNode item in node.Items)
+        {
+            if (item.Submenu is { } child && IsMenuOrSubtreeOpen(child))
+                return true;
+        }
+        return false;
     }
 
     /* What AppKit calls. Main thread, and nothing is let out of them */
@@ -405,9 +492,9 @@ internal sealed unsafe class MacMenuBar : IPlatformMenuBar
             if (current is not { } bar || !bar.menusByPointer.TryGetValue(menu, out MenuNode? node))
                 return;
 
-            // The system adds to a Window or Help menu itself, those are left as they were made. Nor is a key press's look at
-            // the menus worth a new set of items
-            if (node.Source.IsDynamic && node.Source.Role == PlatformMenuRole.None && !bar.MatchingKey())
+            // The system adds to a Window or Help menu itself; never clear an open menu or open Help-search subtree mid-event.
+            bool helpOpen = bar.helpMenuHandle != 0 && bar.openMenus.Contains(bar.helpMenuHandle);
+            if (MacMenuBarRules.ShouldRefillMenu(node.Source.IsDynamic, node.Source.Role, CurrentEventIsKeyDown(), bar.IsMenuOrSubtreeOpen(node), helpOpen))
                 bar.Refill(node);
         }
         catch (Exception e)
@@ -419,14 +506,175 @@ internal sealed unsafe class MacMenuBar : IPlatformMenuBar
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void MenuWillOpen(nint self, nint command, nint menu)
     {
-        if (current is { } bar)
-            bar.open++;
+        if (current is { } bar && menu != 0)
+            bar.openMenus.Add(menu);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void MenuDidClose(nint self, nint command, nint menu)
     {
-        if (current is { } bar && bar.open > 0)
-            bar.open--;
+        if (current is { } bar && menu != 0)
+            bar.openMenus.Remove(menu);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void HelpSearchForItems(nint self, nint command, nint searchString, nint resultLimit, nint matchedItemHandler)
+    {
+        try
+        {
+            using var pool = MacObjC.Pool();
+            nint resultArray = MacObjC.Send(MacObjC.Class("NSMutableArray"), MacObjC.Sel("array"));
+            if (current is { } bar)
+            {
+                string query = MacObjC.ToManaged(searchString) ?? string.Empty;
+                int limit = (int)Math.Clamp((long)resultLimit, 1, 64);
+                IReadOnlyList<MacHelpSearchMatch> matches = MacMenuBarRules.SearchMenuItems(bar.wanted, query, limit);
+                bar.helpSearchResults.Clear();
+
+                nint addObject = MacObjC.Sel("addObject:");
+                for (int i = 0; i < matches.Count; i++)
+                {
+                    MacHelpSearchMatch match = matches[i];
+                    bar.helpSearchResults[match.Key] = match;
+                    MacObjC.SendVoid(resultArray, addObject, MacObjC.NSString(match.Key));
+                }
+            }
+
+            MacBlocks.InvokeExternalBlock(matchedItemHandler, resultArray);
+        }
+        catch (Exception)
+        {
+            // Never allow managed exceptions to cross an UnmanagedCallersOnly boundary.
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static nint HelpLocalizedTitlesForItem(nint self, nint command, nint item)
+    {
+        try
+        {
+            string? key = MacObjC.ToManaged(item);
+            nint titles = MacObjC.Send(MacObjC.Class("NSMutableArray"), MacObjC.Sel("array"));
+            if (key is not null && current is { } bar && bar.helpSearchResults.TryGetValue(key, out MacHelpSearchMatch? match))
+            {
+                nint addObject = MacObjC.Sel("addObject:");
+                for (int i = 0; i < match.Breadcrumb.Length; i++)
+                    MacObjC.SendVoid(titles, addObject, MacObjC.NSString(match.Breadcrumb[i]));
+            }
+            return titles;
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void HelpPerformActionForItem(nint self, nint command, nint item)
+    {
+        try
+        {
+            using var pool = MacObjC.Pool();
+            string? key = MacObjC.ToManaged(item);
+            if (key is null || current is not { } bar || !bar.helpSearchResults.TryGetValue(key, out MacHelpSearchMatch? match))
+                return;
+
+            if (match.Item.Picked is not { } picked)
+                return;
+
+            if (bar.RunPicked is { } run)
+                run(picked);
+            else
+                picked();
+
+            MacMain.WakeHost();
+        }
+        catch (Exception)
+        {
+        }
+    }
+}
+
+/// <summary>One Help-menu search match linking a stable key to its breadcrumb trail and item action.</summary>
+internal sealed record MacHelpSearchMatch(string Key, string[] Breadcrumb, PlatformMenuItem Item);
+
+/// <summary>Pure decision rules for <see cref="MacMenuBar"/> updates and Help search, testable independently of AppKit.</summary>
+internal static class MacMenuBarRules
+{
+    internal static bool ShouldRefillMenu(bool isDynamic, PlatformMenuRole role, bool isKeyDown, bool menuOrSubtreeOpen, bool helpMenuOpen) =>
+        isDynamic && role == PlatformMenuRole.None && !isKeyDown && !menuOrSubtreeOpen && !helpMenuOpen;
+
+    /// <summary>Searches dynamic and static <see cref="PlatformMenu"/> trees for enabled items matching <paramref name="query"/>.</summary>
+    internal static IReadOnlyList<MacHelpSearchMatch> SearchMenuItems(IReadOnlyList<PlatformMenu> menus, string query, int limit)
+    {
+        if (menus.Count == 0 || string.IsNullOrWhiteSpace(query) || limit <= 0)
+            return [];
+
+        string trimmed = query.Trim();
+        var results = new List<MacHelpSearchMatch>(Math.Min(limit, 32));
+        var path = new List<string>(4);
+
+        for (int i = 0; i < menus.Count && results.Count < limit; i++)
+        {
+            PlatformMenu menu = menus[i];
+            if (!SafeVisible(menu))
+                continue;
+
+            path.Add(menu.Title);
+            CollectMatches(menu, trimmed, limit, path, results);
+            path.RemoveAt(path.Count - 1);
+        }
+
+        return results;
+    }
+
+    private static void CollectMatches(PlatformMenu menu, string query, int limit, List<string> path, List<MacHelpSearchMatch> results)
+    {
+        IReadOnlyList<PlatformMenuItem> items;
+        try { items = menu.Items; }
+        catch (Exception) { return; }
+
+        for (int i = 0; i < items.Count && results.Count < limit; i++)
+        {
+            PlatformMenuItem item = items[i];
+            if (item.IsSeparator || !SafeVisible(item))
+                continue;
+
+            if (item.Submenu is { } sub)
+            {
+                path.Add(item.Label);
+                CollectMatches(sub, query, limit, path, results);
+                path.RemoveAt(path.Count - 1);
+                continue;
+            }
+
+            if (item.Picked is null || !SafeEnabled(item))
+                continue;
+
+            if (item.Label.Contains(query, StringComparison.OrdinalIgnoreCase))
+            {
+                string[] breadcrumb = [.. path, item.Label];
+                string key = string.Join(" > ", breadcrumb);
+                results.Add(new MacHelpSearchMatch(key, breadcrumb, item));
+            }
+        }
+    }
+
+    private static bool SafeVisible(PlatformMenu menu)
+    {
+        try { return menu.IsVisible(); }
+        catch (Exception) { return true; }
+    }
+
+    private static bool SafeVisible(PlatformMenuItem item)
+    {
+        try { return item.IsVisible(); }
+        catch (Exception) { return true; }
+    }
+
+    private static bool SafeEnabled(PlatformMenuItem item)
+    {
+        try { return item.IsEnabled(); }
+        catch (Exception) { return false; }
     }
 }

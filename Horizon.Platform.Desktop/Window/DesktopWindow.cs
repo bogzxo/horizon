@@ -38,6 +38,9 @@ public sealed partial class DesktopWindow : IPlatformWindow
     private volatile bool closing;
     private volatile string title;
     private volatile bool titleChanged;
+    private volatile bool fullscreen;
+
+    bool IPlatformWindow.IsFullscreen => fullscreen;
 
     /// <summary>The Silk window underneath, for whoever needs something native. Thread of the window.</summary>
     public IWindow Native => _window;
@@ -51,10 +54,13 @@ public sealed partial class DesktopWindow : IPlatformWindow
     /// <summary>The window's HWND on Windows, 0 anywhere else or before it is made.</summary>
     public nint Win32Handle => _window.Native?.Win32 is { Hwnd: not 0 } win32 ? win32.Hwnd : 0;
 
+    private bool firstMacBackgroundShow;
+
     internal DesktopWindow(DesktopHost host, PlatformHostRequest request)
     {
         this.host = host;
         WindowManagerConfiguration config = request.Window;
+        firstMacBackgroundShow = OperatingSystem.IsMacOS() && UsesSdl && config.StartHidden;
         behaviour = request.Behaviour;
         readsGamepads = request.ReadsGamepads;
         title = config.WindowTitle ?? string.Empty;
@@ -79,8 +85,8 @@ public sealed partial class DesktopWindow : IPlatformWindow
             API = GraphicsAPI.DefaultVulkan,
             Title = config.WindowTitle ?? string.Empty,
             // A frameless window on Windows is maximised once Windows has its frame, see SetUpFrame
-            WindowState = config.Fullscreen ? WindowState.Fullscreen
-                : config.Maximized && !(config.CustomFrame && OperatingSystem.IsWindows()) ? WindowState.Maximized
+            WindowState = config.Fullscreen && !UsesWindowsFullscreen ? WindowState.Fullscreen
+                : !config.Fullscreen && config.Maximized && !(config.CustomFrame && OperatingSystem.IsWindows()) ? WindowState.Maximized
                 : WindowState.Normal,
             Size = new Silk.NET.Maths.Vector2D<int>(
                 (int)config.WindowSize.X,
@@ -95,15 +101,22 @@ public sealed partial class DesktopWindow : IPlatformWindow
             Samples = 0,
 
             // Not shown until there is a picture in it, see Show. A window that is up before its first frame shows
-            // whatever the system had lying around in it. A Mac gets it shown as it always was, nobody has ever made
-            // SDL's window hidden there and the first run is not the time to find out
-            IsVisible = OperatingSystem.IsMacOS(),
+            // whatever the system had lying around in it. Ordinary launches on a Mac still show their window at creation.
+            IsVisible = OperatingSystem.IsMacOS() && !config.StartHidden,
 
             // Without the system's frame the UI draws a title bar of its own (TitleBar), see DesktopWindow.Frame
             WindowBorder = config.CustomFrame ? WindowBorder.Hidden : WindowBorder.Resizable,
         };
 
         _window = Silk.NET.Windowing.Window.Create(options);
+        if (OperatingSystem.IsMacOS() && firstMacBackgroundShow)
+        {
+            // A bare executable may be Prohibited. Allow SDL to create its hidden window without activating.
+            const nint prohibited = 2, accessory = 1;
+            nint app = MacObjC.SharedApplication;
+            if (MacObjC.SendInt(app, MacObjC.Sel("activationPolicy")) == prohibited)
+                MacObjC.SendBool(app, MacObjC.Sel("setActivationPolicy:"), accessory);
+        }
         SubscribeWindowEvents();
     }
 
@@ -176,11 +189,18 @@ public sealed partial class DesktopWindow : IPlatformWindow
     {
         _window.Initialize();
         SetUpFrame();
+        if (settings.Fullscreen && UsesWindowsFullscreen)
+        {
+            SetWindowsFullscreen(true);
+            UpdateViewport();
+            UpdateScreenSize();
+        }
 
         // After SetUpFrame, which has SDL set the style of the window again
         if (OperatingSystem.IsMacOS())
             SetUpMacChrome();
         ListenForFileDrops();
+        if (OperatingSystem.IsWindows()) Win32Services.Install(this, NoteInput);
 
         // Only now, a frameless window on Windows is maximised by SetUpFrame and the engine has to start from that
         // size, not the one it loaded at
@@ -204,6 +224,7 @@ public sealed partial class DesktopWindow : IPlatformWindow
     /// <summary>Helper method to tell the engine how big things are now. Thread of the window.</summary>
     private void Publish(bool resized = false)
     {
+        RefreshFullscreen();
         if (host.HasEvents)
             Events.DisplayChanged(Display(), resized);
     }
@@ -283,6 +304,8 @@ public sealed partial class DesktopWindow : IPlatformWindow
 
         UpdateViewport();
         UpdateDisplayScale();
+        if (OperatingSystem.IsMacOS())
+            MarkMacChromeDirty();
 
         // The engine hears the size changed, and has the surface made anew for it
         Publish(resized: true);
@@ -305,21 +328,22 @@ public sealed partial class DesktopWindow : IPlatformWindow
     /// </summary>
     public void ApplyDisplay(DisplaySettings settings)
     {
+        bool restorePlacement = WindowsFullscreen && this.settings.WindowSize == settings.WindowSize;
         this.settings = settings;
 
-        bool fullscreen = IsFullscreen();
+        bool wasFullscreen = IsFullscreen();
         if (settings.Fullscreen)
         {
-            if (!fullscreen)
+            if (!wasFullscreen)
                 SetFullscreen(true);
         }
         else
         {
-            if (fullscreen)
+            if (wasFullscreen)
                 SetFullscreen(false);
 
             var size = InPoints(settings.WindowSize);
-            if (_window.Size != size)
+            if (!restorePlacement && _window.Size != size)
             {
                 _window.Size = size;
                 _window.Center();
@@ -334,11 +358,25 @@ public sealed partial class DesktopWindow : IPlatformWindow
     // What SDL calls a window that is fullscreen at all, and one that is so by covering the desktop as it is
     private const uint SDL_FULLSCREEN = 0x1, SDL_FULLSCREEN_DESKTOP = 0x1001;
 
+    private void RefreshFullscreen()
+    {
+        bool now = IsFullscreen();
+        if (fullscreen == now)
+            return;
+
+        fullscreen = now;
+        if (host.HasEvents)
+            Wake();
+    }
+
     /// <summary>
     /// Helper method to say whether the window is fullscreen. Thread of the window.
     /// </summary>
     private unsafe bool IsFullscreen()
     {
+        if (WindowsFullscreen)
+            return true;
+
         if (SdlWindow is var handle && handle != null)
         {
             if ((Silk.NET.SDL.SdlProvider.SDL.Value.GetWindowFlags(handle) & SDL_FULLSCREEN) != 0)
@@ -346,7 +384,7 @@ public sealed partial class DesktopWindow : IPlatformWindow
 
             // The green button takes a window into a fullscreen of the system's own that SDL was never asked for
             // and doesn't count, the window itself knows
-            return OperatingSystem.IsMacOS() && _window.Native?.Cocoa is { } cocoa && cocoa != 0 && (MsgSend(cocoa, RegisterSelector("styleMask")) & NS_FULLSCREEN) != 0;
+            return OperatingSystem.IsMacOS() && _window.Native?.Cocoa is { } cocoa && cocoa != 0 && (MsgSend(cocoa, macStyleMaskSelector) & NS_FULLSCREEN) != 0;
         }
 
         return _window.WindowState == WindowState.Fullscreen;
@@ -354,6 +392,7 @@ public sealed partial class DesktopWindow : IPlatformWindow
 
     // NSWindowStyleMaskFullScreen
     private const ulong NS_FULLSCREEN = 1ul << 14;
+    private static readonly nint macStyleMaskSelector = OperatingSystem.IsMacOS() ? RegisterSelector("styleMask") : 0;
 
     [System.Runtime.InteropServices.DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]
     private static extern nuint MsgSend(nint receiver, nint selector);
@@ -369,9 +408,17 @@ public sealed partial class DesktopWindow : IPlatformWindow
     /// </summary>
     private unsafe void SetFullscreen(bool fullscreen)
     {
+        if (UsesWindowsFullscreen)
+        {
+            SetWindowsFullscreen(fullscreen);
+            return;
+        }
+
         if (SdlWindow is var handle && handle != null)
         {
             Silk.NET.SDL.SdlProvider.SDL.Value.SetWindowFullscreen(handle, fullscreen ? SDL_FULLSCREEN_DESKTOP : 0);
+            if (OperatingSystem.IsMacOS())
+                MarkMacChromeDirty(12);
             return;
         }
 
@@ -382,11 +429,26 @@ public sealed partial class DesktopWindow : IPlatformWindow
             AddFrameStyles();
     }
 
-    /// <summary>Shows the window, which is made hidden on all but a Mac. Thread of the window.</summary>
+    /// <summary>Shows a window made hidden. Thread of the window.</summary>
     public void Show()
     {
         if (!options.IsVisible)
+        {
+            PrepareToShowMacBackgroundWindow();
             _window.IsVisible = true;
+        }
+    }
+
+    private void PrepareToShowMacBackgroundWindow()
+    {
+        if (!OperatingSystem.IsMacOS() || !firstMacBackgroundShow)
+            return;
+        firstMacBackgroundShow = false;
+        // SDL skips making a background app Regular. A raw executable may still need it for its Dock icon and menu.
+        const nint regular = 0;
+        nint app = MacObjC.SharedApplication;
+        if (MacObjC.SendInt(app, MacObjC.Sel("activationPolicy")) != regular)
+            MacObjC.SendBool(app, MacObjC.Sel("setActivationPolicy:"), regular);
     }
 
     /// <summary>Changes what the title bar says, at the window's next look at the system. From any thread.</summary>
@@ -449,9 +511,16 @@ public sealed partial class DesktopWindow : IPlatformWindow
         host.SampleGamepads();
         Events.EventsProcessed();
 
-        host.DoWork();
         if (OperatingSystem.IsMacOS())
+        {
+            using var pool = MacObjC.Pool();
+            host.DoWork();
             MaintainMacChrome();
+        }
+        else
+        {
+            host.DoWork();
+        }
         TrackFrame();
         StepSlide();
 
@@ -476,12 +545,19 @@ public sealed partial class DesktopWindow : IPlatformWindow
     /// <summary>Lets go of the input and the native window, last, once the GPU has let go of its surface. Thread of the window.</summary>
     internal void Dispose()
     {
+        if (OperatingSystem.IsWindows()) Win32Services.Uninstall(this);
         StopListeningForFileDrops();
         StopListening();
         ReleaseFrame();
         ReleaseHitTesting();
         if (OperatingSystem.IsMacOS())
+        {
+            using var pool = MacObjC.Pool();
+            chrome?.Dispose();
+            chrome = null;
+            macWindowHandle = 0;
             MacMouseDownWatch.Clear();
+        }
         _window.Reset();
         _window.Dispose();
         windowWake.Dispose();

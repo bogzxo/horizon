@@ -27,6 +27,8 @@ public class GridPanel : Panel
     /// <summary>The gap between two cells, both ways. A negative number uses the skin's.</summary>
     public float Spacing { get; set; } = -1.0f;
 
+    protected internal override bool MeasuresChild(UIComponent child) => child.Visible;
+
     protected override Vector2 Measure(UISkin skin)
     {
         gap = Spacing >= 0.0f ? Spacing : skin.Spacing;
@@ -79,6 +81,16 @@ public class GridPanel : Panel
             Vector2 center = area.Center + side * (area.Size - size);
 
             child.ArrangeTree(UIRect.FromCenter(center, size));
+        }
+    }
+
+    protected override bool TrySetScriptProperty(string name, Horizon.HIDL.Runtime.IRuntimeValue value)
+    {
+        switch (name)
+        {
+            case "columns": Columns = (int)Horizon.UI.Scripting.UIScript.ToNumber(value, name); return true;
+            case "spacing": Spacing = Horizon.UI.Scripting.UIScript.ToNumber(value, name); return true;
+            default: return base.TrySetScriptProperty(name, value);
         }
     }
 

@@ -9,9 +9,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="bogzxo.Horizon.Engine" Version="1.5.0" />
-    <PackageReference Include="bogzxo.Horizon.Platform.Desktop" Version="1.5.0" />
-    <PackageReference Include="bogzxo.Horizon.UI" Version="1.5.0" />
+    <PackageReference Include="bogzxo.Horizon.Engine" Version="2.0.0" />
+    <PackageReference Include="bogzxo.Horizon.Platform.Desktop" Version="2.0.0" />
+    <PackageReference Include="bogzxo.Horizon.UI" Version="2.0.0" />
   </ItemGroup>
 
   <ItemGroup>

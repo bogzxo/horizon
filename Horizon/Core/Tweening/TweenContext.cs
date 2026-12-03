@@ -61,6 +61,13 @@ public readonly struct TweenHandle
         return this;
     }
 
+    /// <summary>Plays a cosmetic tween at the window's existing cadence without asking for full-rate motion.</summary>
+    public TweenHandle UseStreamingCadence()
+    {
+        context?.UseStreamingCadence(slot, generation);
+        return this;
+    }
+
     public TweenHandle SetTimeScale(float timeScale)
     {
         context?.SetSlotTimeScale(slot, generation, timeScale);
@@ -167,6 +174,8 @@ public sealed class TweenContext
         public bool IsCompleted;
         public bool IsKilled;
         public bool Step2Begun;
+        public MotionLease Motion;
+        public bool StreamingCadence;
 
         public Action? OnStart;
         public Action? OnComplete;
@@ -180,6 +189,7 @@ public sealed class TweenContext
 
     private readonly Lock tweensLock = new();
     private readonly List<Tween> tweens = [];
+    private MotionLease objectTweenMotion;
 
     // Struct-backed zero-allocation tween slots
     private TweenSlot[]? slots;
@@ -501,9 +511,12 @@ public sealed class TweenContext
 
         for (int i = 0; i < tweenCount; i++)
         {
-            if (ticking[i].Loops > 0 && !ticking[i].IsFinished)
+            Tween tween = ticking[i];
+            if (tween.Loops > 0 && !tween.IsFinished)
                 MovedFinite = true;
-            ticking[i].Tick(dt);
+            if (tween.Loops > 0 && tween.IsPlaying && !tween.IsFinished)
+                objectTweenMotion.Renew();
+            tween.Tick(dt * MotionLease.PlaybackSpeed);
         }
 
         if (tweenCount > 0)
@@ -516,7 +529,7 @@ public sealed class TweenContext
 
         for (int i = 0; i < slotTickCount; i++)
         {
-            TickSlot(tickingSlotIndices[i], tickingSlotGenerations[i], dt);
+            TickSlot(tickingSlotIndices[i], tickingSlotGenerations[i], dt * MotionLease.PlaybackSpeed);
         }
     }
 
@@ -819,7 +832,8 @@ public sealed class TweenContext
             if (s.Generation != gen || !s.IsPlaying || s.IsFinished)
                 return;
 
-            if (s.Loops > 0)
+            bool fullRate = s.Loops > 0 && (!s.StreamingCadence || WindowManager.LegacyFramePacing);
+            if (fullRate)
                 MovedFinite = true;
 
             dt *= s.TimeScale;
@@ -843,6 +857,8 @@ public sealed class TweenContext
             target = s.Target;
             getter = s.Getter;
             onStart = needStart ? s.OnStart : null;
+            if (fullRate)
+                s.Motion.Renew();
         }
 
         if (needStart)
@@ -1168,6 +1184,15 @@ public sealed class TweenContext
             if (slots is null || (uint)idx >= (uint)slots.Length || slots[idx].Generation != gen) return;
             slots[idx].Loops = loops == 0 ? 1 : loops;
             slots[idx].LoopMode = mode;
+        }
+    }
+
+    internal void UseStreamingCadence(int idx, int gen)
+    {
+        lock (tweensLock)
+        {
+            if (slots is not null && (uint)idx < (uint)slots.Length && slots[idx].Generation == gen)
+                slots[idx].StreamingCadence = true;
         }
     }
 

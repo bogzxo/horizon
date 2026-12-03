@@ -48,6 +48,9 @@ public sealed class TerminalSettingsSource(TerminalHost host, string? themeGroup
         var rows = new List<UISetting>();
         foreach (TerminalSettingInfo setting in TerminalSettings.Described)
         {
+            if (setting.WindowsOnly && !OperatingSystem.IsWindows())
+                continue;
+
             // The font and the shell are picked from what there is, a name typed wrong was no font at all or a tab of nothing
             UIFormKind kind = setting.Key is "font" or "profile" ? UIFormKind.Choice : setting.Kind switch
             {
@@ -72,7 +75,11 @@ public sealed class TerminalSettingsSource(TerminalHost host, string? themeGroup
 
             // A theme by every word of its name, Visual Studio and not Visual studio
             if (theme && choices is not null)
-                labels = [.. choices.Select(name => string.Join(' ', name.Split('_', StringSplitOptions.RemoveEmptyEntries).Select(word => char.ToUpperInvariant(word[0]) + word[1..])))];
+            {
+                if (host.Settings.ThemeChoice == "match" && !choices.Contains("match"))
+                    choices = ["match", .. choices];
+                labels = [.. choices.Select(name => name == "match" ? "Match the editor" : string.Join(' ', name.Split('_', StringSplitOptions.RemoveEmptyEntries).Select(word => char.ToUpperInvariant(word[0]) + word[1..])))];
+            }
 
             // A number between two that aren't far apart is a slider, the way Dawn's caret glide is. Cursor glide was a box
             // to type into under a slider that did the same for the caret

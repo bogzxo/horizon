@@ -12,7 +12,7 @@ namespace Horizon.Platform.Desktop;
 /// publishes are read from any.
 /// </summary>
 [SupportedOSPlatform("macos")]
-internal sealed unsafe class MacWindowChrome
+internal sealed unsafe class MacWindowChrome : IDisposable
 {
     // NSWindowStyleMask
     private const nuint TITLED = 1 << 0, CLOSABLE = 1 << 1, MINIATURIZABLE = 1 << 2, RESIZABLE = 1 << 3, FULL_SIZE_CONTENT = 1 << 15, FULLSCREEN = 1 << 14;
@@ -34,10 +34,21 @@ internal sealed unsafe class MacWindowChrome
 
     private readonly nint window;
     private readonly Action changed;
+    private readonly Action? colorChanged;
 
     private volatile float leading, height;
     private volatile bool titled;
     private volatile int screenMaxFps;
+    private volatile bool edrSupported;
+    private volatile float edrCurrentHeadroom = 1.0f;
+    private volatile float edrMaxHeadroom = 1.0f;
+    private volatile float edrSdrWhiteNits = 100.0f;
+
+    private static int coreGraphicsLoaded;
+    private static delegate* unmanaged[Cdecl]<nint, nint> cgColorSpaceCreateWithName;
+    private static delegate* unmanaged[Cdecl]<nint, void> cgColorSpaceRelease;
+    private static nint cgColorSpaceExtendedLinearSrgbName;
+    private static nint cgColorSpaceSrgbName;
 
     // How tall the UI's title bar is, in points, 0 until it says
     private double barPoints;
@@ -49,10 +60,11 @@ internal sealed unsafe class MacWindowChrome
     private double centeredForBar;
     private double centeredWindowHeight;
 
-    private MacWindowChrome(nint window, Action changed)
+    private MacWindowChrome(nint window, Action changed, Action? colorChanged)
     {
         this.window = window;
         this.changed = changed;
+        this.colorChanged = colorChanged;
     }
 
     /// <summary>Whether the window has been made a titled one, which is when the system rounds and shades it.</summary>
@@ -78,17 +90,18 @@ internal sealed unsafe class MacWindowChrome
 
     private volatile bool exact;
     private bool publishedExact;
+    private bool publishedFullscreen;
 
     // How tall the system's title bar is, read while windowed (the strip that slides down in full screen is as tall)
     private volatile float systemBar = 28.0f;
 
     /// <summary>Makes the window's chrome, main thread. Null when there is no NSWindow.</summary>
-    public static MacWindowChrome? Create(nint window, Action changed)
+    public static MacWindowChrome? Create(nint window, Action changed, Action? colorChanged = null)
     {
         if (!OperatingSystem.IsMacOS() || window == 0)
             return null;
 
-        var chrome = new MacWindowChrome(window, changed);
+        var chrome = new MacWindowChrome(window, changed, colorChanged);
         current = chrome;
         chrome.Apply();
         chrome.Observe();
@@ -104,6 +117,206 @@ internal sealed unsafe class MacWindowChrome
     /// </summary>
     public int ScreenMaxFramesPerSecond() => screenMaxFps;
 
+    /// <summary>
+    /// Returns cached macOS Extended Dynamic Range (EDR) capability for this window's display. Safe to call from any thread.
+    /// </summary>
+    public void GetMacScreenEdrInfo(out bool hdr, out float currentHeadroom, out float maxHeadroom, out float sdrWhiteNits)
+    {
+        hdr = edrSupported;
+        currentHeadroom = edrCurrentHeadroom;
+        maxHeadroom = edrMaxHeadroom;
+        sdrWhiteNits = edrSdrWhiteNits;
+    }
+
+    /// <summary>
+    /// Queries <c>NSScreen</c> Extended Dynamic Range headroom for <paramref name="nsWindow"/> on the AppKit main thread.
+    /// </summary>
+    public static void GetScreenEdrHeadroom(nint nsWindow, out float currentHeadroom, out float maxHeadroom, out bool supportsEdr)
+    {
+        currentHeadroom = 1.0f;
+        maxHeadroom = 1.0f;
+        supportsEdr = false;
+
+        if (!OperatingSystem.IsMacOS())
+            return;
+
+        try
+        {
+            using var pool = MacObjC.Pool();
+            nint screen = nsWindow != 0 ? MacObjC.Send(nsWindow, MacObjC.Sel("screen")) : 0;
+            if (screen == 0)
+            {
+                nint screenClass = MacObjC.Class("NSScreen");
+                if (screenClass != 0)
+                    screen = MacObjC.Send(screenClass, MacObjC.Sel("mainScreen"));
+            }
+
+            if (screen == 0)
+                return;
+
+            nint curSel = MacObjC.Sel("maximumExtendedDynamicRangeColorComponentValue");
+            if (MacObjC.RespondsTo(screen, curSel))
+            {
+                double val = MacObjC.SendDouble(screen, curSel);
+                if (double.IsFinite(val) && val > 1.0)
+                    currentHeadroom = (float)val;
+            }
+
+            nint maxSel = MacObjC.Sel("maximumPotentialExtendedDynamicRangeColorComponentValue");
+            if (MacObjC.RespondsTo(screen, maxSel))
+            {
+                double val = MacObjC.SendDouble(screen, maxSel);
+                if (double.IsFinite(val) && val > 1.0)
+                    maxHeadroom = (float)val;
+            }
+
+            if (maxHeadroom < currentHeadroom)
+                maxHeadroom = currentHeadroom;
+
+            supportsEdr = maxHeadroom > 1.001f || currentHeadroom > 1.001f;
+        }
+        catch (Exception)
+        {
+            currentHeadroom = 1.0f;
+            maxHeadroom = 1.0f;
+            supportsEdr = false;
+        }
+    }
+
+    /// <summary>
+    /// Configures SDL's <c>CAMetalLayer</c> on <paramref name="nsWindow"/> for macOS Extended Dynamic Range (EDR) output
+    /// (<c>wantsExtendedDynamicRangeContent</c> + <c>kCGColorSpaceExtendedLinearSRGB</c> vs <c>kCGColorSpaceSRGB</c>). Main thread.
+    /// </summary>
+    public static bool SetEdrEnabled(nint nsWindow, bool enabled)
+    {
+        if (!OperatingSystem.IsMacOS() || nsWindow == 0)
+            return false;
+
+        try
+        {
+            using var pool = MacObjC.Pool();
+            nint layer = FindMetalLayer(nsWindow);
+            if (layer == 0)
+            {
+                if (enabled)
+                    Horizon.Logging.Log.Warning("[EDR] The window has no CAMetalLayer yet.");
+                return false;
+            }
+
+            nint setWantsEdr = MacObjC.Sel("setWantsExtendedDynamicRangeContent:");
+            if (MacObjC.RespondsTo(layer, setWantsEdr))
+            {
+                MacObjC.SendVoid(layer, setWantsEdr, enabled);
+                nint wantsEdr = MacObjC.Sel("wantsExtendedDynamicRangeContent");
+                if (enabled && MacObjC.RespondsTo(layer, wantsEdr))
+                    Horizon.Logging.Log.Info($"[EDR] CAMetalLayer wants EDR: {MacObjC.SendBool(layer, wantsEdr)}.");
+            }
+
+            EnsureCoreGraphicsLoaded();
+            if (cgColorSpaceCreateWithName != null && cgColorSpaceRelease != null)
+            {
+                nint name = enabled
+                    ? (cgColorSpaceExtendedLinearSrgbName != 0 ? cgColorSpaceExtendedLinearSrgbName : MacObjC.NSString("kCGColorSpaceExtendedLinearSRGB"))
+                    : (cgColorSpaceSrgbName != 0 ? cgColorSpaceSrgbName : MacObjC.NSString("kCGColorSpaceSRGB"));
+
+                if (name != 0)
+                {
+                    nint colorSpace = cgColorSpaceCreateWithName(name);
+                    if (colorSpace != 0)
+                    {
+                        try
+                        {
+                            nint setCs = MacObjC.Sel("setColorspace:");
+                            if (MacObjC.RespondsTo(layer, setCs))
+                                MacObjC.SendVoid(layer, setCs, colorSpace);
+                        }
+                        finally
+                        {
+                            cgColorSpaceRelease(colorSpace);
+                        }
+                    }
+                }
+            }
+
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Configures EDR on this window's Metal layer and refreshes cached display EDR metrics. Main thread.</summary>
+    public bool SetEdrEnabled(bool enabled)
+    {
+        if (disposed)
+            return false;
+
+        bool applied = SetEdrEnabled(window, enabled);
+        RefreshScreenMaxFps();
+        return applied;
+    }
+
+    private static nint FindMetalLayer(nint nsWindow)
+    {
+        nint content = MacObjC.Send(nsWindow, MacObjC.Sel("contentView"));
+        if (content == 0)
+            return 0;
+
+        nint metalLayerClass = MacObjC.Class("CAMetalLayer");
+        nint candidate = ExtractMetalLayer(content, metalLayerClass);
+        if (candidate != 0)
+            return candidate;
+
+        nint subviews = MacObjC.Send(content, MacObjC.Sel("subviews"));
+        long count = subviews == 0 ? 0 : MacObjC.SendInt(subviews, MacObjC.Sel("count"));
+        for (long i = 0; i < count; i++)
+        {
+            nint sub = MacObjC.Send(subviews, MacObjC.Sel("objectAtIndex:"), (nuint)i);
+            candidate = ExtractMetalLayer(sub, metalLayerClass);
+            if (candidate != 0)
+                return candidate;
+        }
+
+        return 0;
+    }
+
+    private static nint ExtractMetalLayer(nint view, nint metalLayerClass)
+    {
+        if (view == 0)
+            return 0;
+
+        nint layer = MacObjC.Send(view, MacObjC.Sel("layer"));
+        if (layer == 0)
+            return 0;
+
+        if (metalLayerClass != 0 && MacObjC.SendBool(layer, MacObjC.Sel("isKindOfClass:"), metalLayerClass))
+            return layer;
+
+        return MacObjC.RespondsTo(layer, MacObjC.Sel("setWantsExtendedDynamicRangeContent:")) ? layer : 0;
+    }
+
+    private static void EnsureCoreGraphicsLoaded()
+    {
+        if (Interlocked.Exchange(ref coreGraphicsLoaded, 1) != 0)
+            return;
+
+        if (!NativeLibrary.TryLoad("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", out nint cg))
+            return;
+
+        if (NativeLibrary.TryGetExport(cg, "CGColorSpaceCreateWithName", out nint createFn)
+            && NativeLibrary.TryGetExport(cg, "CGColorSpaceRelease", out nint releaseFn))
+        {
+            cgColorSpaceCreateWithName = (delegate* unmanaged[Cdecl]<nint, nint>)createFn;
+            cgColorSpaceRelease = (delegate* unmanaged[Cdecl]<nint, void>)releaseFn;
+        }
+
+        if (NativeLibrary.TryGetExport(cg, "kCGColorSpaceExtendedLinearSRGB", out nint extSrgbSym) && extSrgbSym != 0)
+            cgColorSpaceExtendedLinearSrgbName = *(nint*)extSrgbSym;
+        if (NativeLibrary.TryGetExport(cg, "kCGColorSpaceSRGB", out nint srgbSym) && srgbSym != 0)
+            cgColorSpaceSrgbName = *(nint*)srgbSym;
+    }
+
     private void RefreshScreenMaxFps()
     {
         nint screen = MacObjC.Send(window, MacObjC.Sel("screen"));
@@ -116,9 +329,33 @@ internal sealed unsafe class MacWindowChrome
         {
             screenMaxFps = 0;
         }
+
+        RefreshEdrInfo();
+    }
+
+    internal void RefreshEdrInfo()
+    {
+        GetScreenEdrHeadroom(window, out float currentHeadroom, out float maxHeadroom, out bool supportsEdr);
+        float sdrWhite = supportsEdr ? 200.0f : 100.0f;
+        bool edrChanged = edrSupported != supportsEdr
+            || edrCurrentHeadroom != currentHeadroom
+            || edrMaxHeadroom != maxHeadroom
+            || edrSdrWhiteNits != sdrWhite;
+
+        edrCurrentHeadroom = currentHeadroom;
+        edrMaxHeadroom = maxHeadroom;
+        edrSupported = supportsEdr;
+        edrSdrWhiteNits = sdrWhite;
+
+        if (edrChanged)
+            colorChanged?.Invoke();
     }
 
     private bool InFullscreen => (StyleMask & FULLSCREEN) != 0;
+
+    internal bool IsInFullscreen => InFullscreen;
+
+    internal bool IsMetalViewPatched => metalViewPatched;
 
     // SDL's views say a press on them can move the window, which AppKit then takes as a drag of its own where it can (the strip of
     // the title bar), and SDL hears a press at 0,0 or none. They say no: the UI has the system drag the window, see TryDrag
@@ -386,7 +623,7 @@ internal sealed unsafe class MacWindowChrome
             // taken off it: the two line up
             float own = OwnLightsRight();
             exact = own > 0;
-            Publish(own > 0 ? own + (float)LIGHTS_GAP : 0, own > 0 ? systemBar : 0);
+            Publish(own > 0 ? own + (float)LIGHTS_GAP : 0, own > 0 ? systemBar : 0, fullscreen: true);
             return;
         }
 
@@ -395,17 +632,18 @@ internal sealed unsafe class MacWindowChrome
         ReadLights(out float right, out float bar);
         if (bar > 0)
             systemBar = bar;
-        Publish(right > 0 ? right + (float)LIGHTS_GAP : 0, bar);
+        Publish(right > 0 ? right + (float)LIGHTS_GAP : 0, bar, fullscreen: false);
     }
 
-    private void Publish(float newLeading, float newHeight)
+    private void Publish(float newLeading, float newHeight, bool fullscreen)
     {
-        if (leading == newLeading && height == newHeight && publishedExact == exact)
+        if (leading == newLeading && height == newHeight && publishedExact == exact && publishedFullscreen == fullscreen)
             return;
 
         leading = newLeading;
         height = newHeight;
         publishedExact = exact;
+        publishedFullscreen = fullscreen;
         changed();
     }
 
@@ -418,6 +656,42 @@ internal sealed unsafe class MacWindowChrome
         barPoints = points;
         lightsDirty = true;
         Refresh();
+    }
+
+    /// <summary>Associates the window with a file path for macOS Cmd-click proxy navigation, or clears it when null or empty. Main thread.</summary>
+    public void SetRepresentedFile(string? path)
+    {
+        if (disposed)
+            return;
+
+        SetRepresentedFile(window, path);
+    }
+
+    /// <summary>Sets whether the window displays macOS's unsaved-changes dot in the close button. Main thread.</summary>
+    public void SetDocumentEdited(bool edited)
+    {
+        if (disposed)
+            return;
+
+        SetDocumentEdited(window, edited);
+    }
+
+    /// <summary>Associates an <c>NSWindow</c> with a file path, or clears it when null or empty. Main thread.</summary>
+    public static void SetRepresentedFile(nint window, string? path)
+    {
+        if (window == 0)
+            return;
+
+        MacObjC.SendVoid(window, MacObjC.Sel("setRepresentedFilename:"), MacObjC.NSString(path ?? string.Empty));
+    }
+
+    /// <summary>Sets whether an <c>NSWindow</c> displays macOS's unsaved-changes dot in the close button. Main thread.</summary>
+    public static void SetDocumentEdited(nint window, bool edited)
+    {
+        if (window == 0)
+            return;
+
+        MacObjC.SendVoid(window, MacObjC.Sel("setDocumentEdited:"), edited);
     }
 
     private nint Button(int which) => MacObjC.Send(window, MacObjC.Sel("standardWindowButton:"), (nint)which);
@@ -596,6 +870,9 @@ internal sealed unsafe class MacWindowChrome
                      "NSWindowDidResizeNotification", "NSWindowDidEndLiveResizeNotification", "NSWindowDidChangeScreenNotification",
                      "NSWindowDidChangeBackingPropertiesNotification"])
             AddObserver(centre, observer, MacObjC.Sel("windowChanged:"), MacObjC.NSString(name), window);
+
+        // Screen parameters (HDR headroom, ProMotion refresh rate, display reconfiguration) post globally on NSApp.
+        AddObserver(centre, observer, MacObjC.Sel("windowChanged:"), MacObjC.NSString("NSApplicationDidChangeScreenParametersNotification"), 0);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -622,4 +899,43 @@ internal sealed unsafe class MacWindowChrome
 
     private static void AddObserver(nint centre, nint target, nint action, nint name, nint source) =>
         AddObserver(centre, MacObjC.Sel("addObserver:selector:name:object:"), target, action, name, source);
+
+    [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]
+    private static extern void RemoveObserver(nint centre, nint selector, nint observer, nint name, nint source);
+
+    private bool disposed;
+
+    /// <summary>Detaches window observers and releases full-screen replacement traffic lights. Main thread.</summary>
+    public void Dispose()
+    {
+        if (disposed)
+            return;
+        disposed = true;
+
+        if (ReferenceEquals(current, this))
+            current = null;
+
+        if (observer != 0 && window != 0)
+        {
+            nint centre = MacObjC.Send(MacObjC.Class("NSNotificationCenter"), MacObjC.Sel("defaultCenter"));
+            if (centre != 0)
+            {
+                RemoveObserver(centre, MacObjC.Sel("removeObserver:name:object:"), observer, 0, window);
+                RemoveObserver(centre, MacObjC.Sel("removeObserver:name:object:"), observer,
+                    MacObjC.NSString("NSApplicationDidChangeScreenParametersNotification"), 0);
+            }
+        }
+
+        for (int i = 0; i < ownLights.Length; i++)
+        {
+            if (ownLights[i] == 0)
+                continue;
+
+            if (MacObjC.Send(ownLights[i], MacObjC.Sel("superview")) != 0)
+                MacObjC.SendVoid(ownLights[i], MacObjC.Sel("removeFromSuperview"));
+            MacObjC.Release(ownLights[i]);
+            ownLights[i] = 0;
+        }
+        ownLightsOn = false;
+    }
 }

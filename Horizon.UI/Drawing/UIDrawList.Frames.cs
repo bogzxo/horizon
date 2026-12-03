@@ -353,7 +353,7 @@ internal sealed class UIFrameList
                     faded = (faded & 0x00FFFFFF) | alpha << 24;
                 }
 
-                into[count++] = UIDrawList.ScreenShape(rect, cut, geom.TexMin, geom.Ring, faded, frame.VisualScale, frame.VisualOffset, frame.Scale, frame.Origin);
+                into[count++] = UIDrawList.ScreenShape(rect, cut, geom.TexMin, geom.Ring, faded, frame.VisualScale, frame.VisualOffset, frame.Scale, frame.Origin, quad.Flags);
                 continue;
             }
 

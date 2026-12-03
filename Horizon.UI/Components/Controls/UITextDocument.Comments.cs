@@ -88,7 +88,7 @@ public sealed partial class UITextDocument
 
         Caret = Clamp(Caret with { Column = Math.Max(0, Caret.Column + caretShift) });
         Anchor = Clamp(Anchor with { Column = Math.Max(0, Anchor.Column + anchorShift) });
-        preferredColumn = Caret.Column;
+        preferredColumn = GraphemeColumn(Caret);
         Touched();
     }
 
@@ -155,7 +155,7 @@ public sealed partial class UITextDocument
             }
         }
 
-        preferredColumn = Caret.Column;
+        preferredColumn = GraphemeColumn(Caret);
         Touched();
     }
 
@@ -188,7 +188,7 @@ public sealed partial class UITextDocument
         else
             Wrap(start, end);
 
-        preferredColumn = Caret.Column;
+        preferredColumn = GraphemeColumn(Caret);
         Touched();
     }
 

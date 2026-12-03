@@ -30,6 +30,8 @@ public class StackPanel : Panel
     // The spacing the last measure settled on, for arrange to use.
     private float gap;
 
+    protected internal override bool MeasuresChild(UIComponent child) => child.Visible;
+
     protected override Vector2 Measure(UISkin skin)
     {
         gap = Spacing >= 0.0f ? Spacing : skin.Spacing;
@@ -97,6 +99,17 @@ public class StackPanel : Panel
 
                 cursor += size.X + gap;
             }
+        }
+    }
+
+    protected override bool TrySetScriptProperty(string name, Horizon.HIDL.Runtime.IRuntimeValue value)
+    {
+        switch (name)
+        {
+            case "spacing": Spacing = Horizon.UI.Scripting.UIScript.ToNumber(value, name); return true;
+            case "stretch": Stretch = Horizon.UI.Scripting.UIScript.ToBoolean(value, name); return true;
+            case "direction": Direction = Horizon.UI.Scripting.UIScript.ToEnum<UIDirection>(value, name); return true;
+            default: return base.TrySetScriptProperty(name, value);
         }
     }
 

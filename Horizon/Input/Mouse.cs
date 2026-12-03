@@ -82,6 +82,11 @@ public sealed class Mouse
     /// </summary>
     public float ScrollNotches => Withheld ? 0.0f : WindowScrollPrecise ? PreciseScroll.ToNotches(WindowScroll) : WindowScroll;
 
+    /// <summary>Precise wheel movement on both axes in notches, converted to the receiving UI scale.</summary>
+    public Vector2 PreciseScrollNotchesAt(float unitsPerPoint) => !Withheld && WindowScrollPrecise
+        ? new Vector2(PreciseScroll.ToNotchesAt(WindowScrollX, unitsPerPoint), PreciseScroll.ToNotchesAt(WindowScroll, unitsPerPoint))
+        : Vector2.Zero;
+
     public bool IsDown(MouseButton button) => !Withheld && HeldInWindow(button);
 
     /// <summary>
@@ -113,6 +118,22 @@ public sealed class Mouse
 
     internal float WindowScroll { get; private set; }
 
+    /// <summary>Wheel movement in pages, independently of this tick's notched or precise input.</summary>
+    internal Vector2 WindowScrollPages { get; private set; }
+
+    /// <summary>The last pen sample's tilt in degrees from perpendicular.</summary>
+    public Vector2 PenTilt => Withheld ? Vector2.Zero : _penTilt;
+
+    /// <summary>Whether the last pen sample was from an inverted pen or its eraser.</summary>
+    public bool PenEraser => !Withheld && _penEraser;
+
+    /// <summary>Normalized pressure from the last pen sample, zero outside contact.</summary>
+    public float PenPressure => Withheld ? 0 : _penPressure;
+
+    private Vector2 _penTilt;
+    private bool _penEraser;
+    private float _penPressure;
+
     /// <summary>Horizontal wheel or trackpad turn since the last update, positive to the right.</summary>
     internal float WindowScrollX { get; private set; }
 
@@ -128,6 +149,18 @@ public sealed class Mouse
     /// <summary>The multi finger swipes of a trackpad since the last update, to the left minus to the right.</summary>
     public int Swipe => Withheld ? 0 : WindowSwipe;
 
+    /// <summary>Current Force Touch trackpad pressure (0..1 within the active <see cref="PressureStage"/>), 0 elsewhere.</summary>
+    public float Pressure => Withheld ? 0.0f : WindowPressure;
+
+    /// <summary>Current Force Touch click stage (0 = none, 1 = click, 2 = force click), 0 elsewhere.</summary>
+    public int PressureStage => Withheld ? 0 : WindowPressureStage;
+
+    /// <summary>True on the single update where Force Touch transitioned into stage 2 (deep force click).</summary>
+    public bool ForceClicked => !Withheld && WindowForceClicked;
+
+    /// <summary>Accumulated two-finger trackpad rotation delta (degrees) since the last update.</summary>
+    public float RotationDelta => Withheld ? 0.0f : WindowRotationDelta;
+
     /// <summary>The pinch since the last update, as the change of size (0.05 is five per cent bigger).</summary>
     internal float WindowMagnify { get; private set; }
 
@@ -137,19 +170,43 @@ public sealed class Mouse
     /// <summary>The swipes since the last update, to the left minus to the right.</summary>
     internal int WindowSwipe { get; private set; }
 
+    /// <summary>Latest Force Touch pressure value regardless of <see cref="Withheld"/>.</summary>
+    internal float WindowPressure { get; private set; }
+
+    /// <summary>Latest Force Touch click stage (0..2) regardless of <see cref="Withheld"/>.</summary>
+    internal int WindowPressureStage { get; private set; }
+
+    /// <summary>Whether Force Touch transitioned into stage 2 since the last update.</summary>
+    internal bool WindowForceClicked { get; private set; }
+
+    /// <summary>Accumulated rotation gesture delta since the last update.</summary>
+    internal float WindowRotationDelta { get; private set; }
+
     private float _magnified;
     private bool _smartMagnified;
     private int _swiped;
+    private float _pressure;
+    private int _pressureStage;
+    private int _lastPressureStage;
+    private bool _forceClicked;
+    private float _rotated;
     private float _scrolledX;
     private bool _scrolledPrecise;
     private bool _fingersOn;
-    private bool _gliding;
+    private Vector2 _pageScrolled, _nativeGlide;
+    private bool _nativeGlideObserved, _nativeGlideEnded, _scrollInterrupted, _ignoreNativeGlide;
+    private long _scrollReleasedAt;
 
     /// <summary>Whether a trackpad's fingers are on it, scrolling, as of the last update (a Mac says, elsewhere always false).</summary>
     internal bool WindowFingersOn { get; private set; }
 
     /// <summary>Whether what was turned since the last update was the glide after a flick, the system's momentum.</summary>
     internal bool WindowScrollGliding { get; private set; }
+
+    internal bool WindowNativeGlideObserved { get; private set; }
+    internal bool WindowNativeGlideEnded { get; private set; }
+    internal bool WindowScrollInterrupted { get; private set; }
+    internal long WindowScrollReleasedAt { get; private set; }
 
     /// <summary>The top left corner of the part of the window the game is shown in, and how much bigger the window is than that part.</summary>
     internal Vector2 ViewOrigin { get; set; }
@@ -167,6 +224,16 @@ public sealed class Mouse
 
     /// <summary>Whether the window currently reports a held button, without waiting for the next input update.</summary>
     public bool IsLiveDown(MouseButton button) => Known(button) && (Volatile.Read(ref _liveButtons) & (1 << (int)button)) != 0;
+
+    internal bool AnyLiveButtonDown => Volatile.Read(ref _liveButtons) != 0;
+
+    internal void HearPen(InputEvent input)
+    {
+        bool pen = input.PointerKind == PointerKind.Pen && input.Kind != InputEventKind.PointerCancel;
+        _penTilt = pen ? input.PenTilt : Vector2.Zero;
+        _penEraser = pen && input.PenEraser;
+        _penPressure = pen && input.Kind != InputEventKind.PointerUp ? input.Pressure : 0;
+    }
 
     private static bool Known(MouseButton button) => (uint)button < BUTTONS;
 
@@ -205,36 +272,71 @@ public sealed class Mouse
     {
         _heard.Enqueue((default, false, true));
         ReleaseFingers();
+        lock (_scrollLock)
+        {
+            _pressure = 0.0f;
+            _pressureStage = 0;
+            _lastPressureStage = 0;
+            _forceClicked = false;
+        }
     }
 
-    internal void HearScroll(float amount, float across = 0.0f, bool precise = false, ScrollPhase phase = ScrollPhase.None)
+    internal void HearScroll(float amount, float across = 0.0f, bool precise = false, ScrollPhase phase = ScrollPhase.None,
+        bool byPage = false, long timestamp = 0)
     {
         lock (_scrollLock)
         {
-            _scrolled += amount;
-            _scrolledX += across;
-            _scrolledPrecise |= precise;
+            if (byPage)
+            {
+                _pageScrolled += new Vector2(across, amount);
+                return;
+            }
+
             switch (phase)
             {
+                case ScrollPhase.MayBegin:
                 case ScrollPhase.Touching:
-                    _fingersOn = true;
+                    _scrollInterrupted |= phase == ScrollPhase.MayBegin || !_fingersOn;
+                    _fingersOn = phase == ScrollPhase.Touching;
+                    _ignoreNativeGlide = true;
+                    _nativeGlideObserved = false;
+                    _nativeGlide = Vector2.Zero;
+                    _scrollReleasedAt = 0;
                     break;
                 case ScrollPhase.Momentum:
-                    _fingersOn = false;
-                    _gliding = true;
-                    break;
-                case ScrollPhase.Released:
                 case ScrollPhase.MomentumEnded:
+                    if (_ignoreNativeGlide)
+                        return;
                     _fingersOn = false;
+                    _nativeGlideObserved = true;
+                    _nativeGlideEnded = phase == ScrollPhase.MomentumEnded;
+                    _nativeGlide += new Vector2(across, amount);
+                    return;
+                case ScrollPhase.Released:
+                    if (_fingersOn)
+                        _scrollReleasedAt = timestamp > 0 ? timestamp : System.Diagnostics.Stopwatch.GetTimestamp();
+                    _fingersOn = false;
+                    _ignoreNativeGlide = false;
                     break;
             }
+            _scrolled += amount;
+            _scrolledX += across;
+            _scrolledPrecise |= precise && (amount != 0 || across != 0);
         }
     }
 
     /// <summary>Lets go of a trackpad's fingers that were never said to come off (the window lost the pointer).</summary>
     internal void ReleaseFingers()
     {
-        lock (_scrollLock) _fingersOn = false;
+        lock (_scrollLock)
+        {
+            _fingersOn = false;
+            _ignoreNativeGlide = true;
+            _nativeGlide = Vector2.Zero;
+            _nativeGlideObserved = false;
+            _scrollReleasedAt = 0;
+            _scrollInterrupted = true;
+        }
     }
 
     internal void HearMagnify(float amount)
@@ -250,6 +352,34 @@ public sealed class Mouse
     internal void HearSwipe(int direction)
     {
         lock (_scrollLock) _swiped += direction;
+    }
+
+    internal void HearPressure(int stage, float pressure)
+    {
+        int clampedStage = Math.Clamp(stage, 0, 2);
+        float clampedPressure = float.IsFinite(pressure) ? Math.Clamp(pressure, 0.0f, 1.0f) : 0.0f;
+        lock (_scrollLock)
+        {
+            if (clampedStage >= 2 && _lastPressureStage < 2)
+                _forceClicked = true;
+
+            _lastPressureStage = clampedStage;
+            _pressureStage = clampedStage;
+            _pressure = clampedStage == 0 ? 0.0f : clampedPressure;
+        }
+    }
+
+    internal void HearForceClick()
+    {
+        lock (_scrollLock) _forceClicked = true;
+    }
+
+    internal void HearRotate(float delta)
+    {
+        if (!float.IsFinite(delta))
+            return;
+
+        lock (_scrollLock) _rotated += delta;
     }
 
     internal void Place(Vector2 position)
@@ -273,21 +403,35 @@ public sealed class Mouse
 
         lock (_scrollLock)
         {
-            WindowScroll = _scrolled;
-            WindowScrollX = _scrolledX;
-            WindowScrollPrecise = _scrolledPrecise;
+            WindowScroll = _scrolled + _nativeGlide.Y;
+            WindowScrollX = _scrolledX + _nativeGlide.X;
+            WindowScrollPrecise = _scrolledPrecise || _nativeGlide != Vector2.Zero;
+            WindowScrollPages = _pageScrolled;
+            _pageScrolled = Vector2.Zero;
             _scrolled = 0.0f;
             _scrolledX = 0.0f;
             _scrolledPrecise = false;
             WindowFingersOn = _fingersOn;
-            WindowScrollGliding = _gliding;
-            _gliding = false;
+            WindowScrollGliding = _nativeGlide != Vector2.Zero;
+            WindowNativeGlideObserved = _nativeGlideObserved;
+            WindowNativeGlideEnded = _nativeGlideEnded;
+            WindowScrollInterrupted = _scrollInterrupted;
+            WindowScrollReleasedAt = _scrollReleasedAt;
+            _nativeGlide = Vector2.Zero;
+            _nativeGlideEnded = _scrollInterrupted = false;
+            _scrollReleasedAt = 0;
             WindowMagnify = _magnified;
             WindowSmartMagnify = _smartMagnified;
             WindowSwipe = _swiped;
+            WindowPressure = _pressure;
+            WindowPressureStage = _pressureStage;
+            WindowForceClicked = _forceClicked;
+            WindowRotationDelta = _rotated;
             _magnified = 0.0f;
             _smartMagnified = false;
             _swiped = 0;
+            _forceClicked = false;
+            _rotated = 0.0f;
         }
 
         if (_changed)

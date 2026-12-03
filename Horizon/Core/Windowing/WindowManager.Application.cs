@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 
 using Horizon.Platform;
 
@@ -65,6 +66,8 @@ public partial class WindowManager
         private set
         {
             dormant = value;
+            if (UsesDisplayPacing)
+                WakePacer();
             UpdateIdlePeriod();
             host.Window?.WakeWindowThread();
             Wake();
@@ -112,7 +115,8 @@ public partial class WindowManager
             return;
 
         ExtendDeadline(ref drawUntil, Stopwatch.GetTimestamp(), seconds);
-        frameWanted.Set();
+        if (!UsesDisplayPacing || !PacingHidden || HiddenFrameWork)
+            frameWanted.Set();
     }
 
     /// <summary>
@@ -121,7 +125,10 @@ public partial class WindowManager
     /// </summary>
     public void NoteChange()
     {
-        Volatile.Write(ref lastChangeTick, Tick);
+        long tick = Tick;
+        long previous = Interlocked.Exchange(ref lastChangeTick, tick);
+        if (UsesDisplayPacing && simulation is not null && (tick == previous || DeferIsolatedPaint()))
+            return;
 
         // While calm, keep drawing for a full calm period (2x PaceCalmFrames' half-period) so a change never expires
         // before PaceCalmFrames lets the frame through and UIInBetween finishes blending cleanly without stutter.
@@ -142,8 +149,10 @@ public partial class WindowManager
     /// that started them was old (see CalmNow), smooth under the fingers and choppy after. Text coming
     /// in, a spinner, a clock don't ask, they're fine at the calm rate. From any thread, every tick it goes on moving.
     /// </summary>
-    public void RequestSmooth(double seconds = FRAMES_AFTER)
+    public void RequestSmooth(double seconds = FRAMES_AFTER,
+        [CallerFilePath] string file = "", [CallerMemberName] string member = "")
     {
+        TraceMotion(file, member);
         // When transitioning from calm/idle into smooth, wake both loops immediately so the animation
         // never stalls waiting out a 41 ms / 100 ms calm sleep.
         if (ExtendDeadline(ref smoothUntil, Stopwatch.GetTimestamp(), seconds))
@@ -173,6 +182,15 @@ public partial class WindowManager
     /// </summary>
     public void Wake()
     {
+        if (UsesDisplayPacing && simulation is not null)
+        {
+            // The queued work can only change what is shown after the next capture.
+            // One fresh snapshot is enough unless that update starts a run of changes.
+            Interlocked.Exchange(ref isolatedPaintPending, 1);
+            simulation.Wake();
+            return;
+        }
+
         simulation?.Wake();
         RequestFrames();
     }
@@ -180,7 +198,7 @@ public partial class WindowManager
     /// <summary>Schedules the next timed UI change without requesting unchanged frames. Simulation thread only.</summary>
     public void RequestTickIn(double seconds)
     {
-        if ((Behaviour & ApplicationBehaviour.SlowWhenIdle) != 0 && !windowMinimised && !dormant)
+        if ((Behaviour & ApplicationBehaviour.SlowWhenIdle) != 0 && !windowMinimised && !dormant && (!UsesDisplayPacing || !windowOccluded))
             simulation?.RequestTickIn(seconds);
     }
 
@@ -195,7 +213,9 @@ public partial class WindowManager
         if (Behaviour == ApplicationBehaviour.None)
             return;
 
-        Volatile.Write(ref lastInput, Stopwatch.GetTimestamp());
+        long now = Stopwatch.GetTimestamp();
+        long previous = Interlocked.Exchange(ref lastInput, now);
+        HintInteractiveRate(now, previous);
         simulation?.Wake();
         calmWake.Set();
         RequestFrames();
@@ -215,7 +235,10 @@ public partial class WindowManager
 
     /// <summary>Whether nothing is happening, no input lately, no active smooth motion, no UI changed for a couple of ticks, nothing waiting to be done.</summary>
     private bool IdleNow() =>
-        !InputLately && !SmoothNow && Tick - Volatile.Read(ref lastChangeTick) > IDLE_TICKS && !exclusiveRequested && !EntityLifecycle.HasWork;
+        !exclusiveRequested && !EntityLifecycle.HasWork
+        && (UsesDisplayPacing && PacingHidden
+            || !InputLately && !SmoothNow && (!UsesDisplayPacing || MotionLease.ActiveCount == 0)
+                && Tick - Volatile.Read(ref lastChangeTick) > IDLE_TICKS);
 
     // How far apart ticks are while the screen changes with nobody touching it: a film's 24 a second in front (the lowest a
     // Mac's ProMotion goes for motion, and the frames between two ticks blend what moves), 10 behind other windows. In Low
@@ -230,7 +253,7 @@ public partial class WindowManager
     /// really changes (NoteChange), down to 24 a second in front and 10 behind other windows (12 / 4 in Low Power Mode).
     /// Input, an animation asking for ticks (RequestSmooth) and work waiting have the full rate at once.
     /// </summary>
-    internal double CalmNow() => CalmPeriodFor(
+    internal double CalmNow() => UsesDisplayPacing && MotionLease.ActiveCount > 0 ? 0.0 : CalmPeriodFor(
         Stopwatch.GetTimestamp(),
         Volatile.Read(ref lastInput),
         Volatile.Read(ref smoothUntil),
@@ -281,7 +304,7 @@ public partial class WindowManager
     private void TakeState(Horizon.Platform.PlatformState state)
     {
         platformDisplay = state.Display;
-        display = new DisplayState(state.Display.ViewportSize, state.Display.WindowSize, state.Display.ScreenSize);
+        display = new DisplayState(state.Display);
 
         if (Behaviour == ApplicationBehaviour.None)
             return;
@@ -311,6 +334,8 @@ public partial class WindowManager
         if (minimised && !windowMinimised)
             Volatile.Write(ref minimisedAt, Stopwatch.GetTimestamp());
         windowMinimised = minimised;
+        if (UsesDisplayPacing)
+            WakePacer();
         if (Behaviour == ApplicationBehaviour.None)
             return;
 
@@ -348,7 +373,8 @@ public partial class WindowManager
 
         // Minimised or hidden, nothing on screen, it looks in now and then. What wakes it (input, queued work, Wake)
         // still does at once
-        loop.IdlePeriod = dormant ? IDLE_PERIOD_DORMANT : windowMinimised ? IDLE_PERIOD_MINIMISED : IDLE_PERIOD;
+        bool hidden = windowMinimised || UsesDisplayPacing && windowOccluded;
+        loop.IdlePeriod = dormant ? IDLE_PERIOD_DORMANT : hidden ? IDLE_PERIOD_MINIMISED : IDLE_PERIOD;
     }
 
     /// <summary>
@@ -371,6 +397,12 @@ public partial class WindowManager
         if ((Behaviour & ApplicationBehaviour.DrawOnChange) == 0)
             return;
 
+        if (UsesDisplayPacing)
+        {
+            WaitForDisplayDemand();
+            return;
+        }
+
         while (!renderStopping)
         {
             bool hidden = Hidden;
@@ -382,7 +414,9 @@ public partial class WindowManager
                 return;
 
             // Dormant there's no heartbeat either, only somebody asking for a frame wakes it
-            if (!frameWanted.WaitOne(hidden && dormant ? Timeout.Infinite : HEARTBEAT_MS) && !hidden)
+            bool signalled = frameWanted.WaitOne(hidden && dormant ? Timeout.Infinite : HEARTBEAT_MS);
+            Interlocked.Increment(ref renderDemandWakes);
+            if (!signalled && !hidden)
                 return;
         }
     }

@@ -44,6 +44,9 @@ internal sealed unsafe class Swapchain : IDisposable
     public ImageView[] Views { get; private set; } = [];
     public ImageLayout[] Layouts { get; private set; } = [];
     public Format Format { get; private set; } = Format.B8G8R8A8Unorm;
+    public ColorSpaceKHR ActiveColorSpace { get; private set; } = ColorSpaceKHR.SpaceSrgbNonlinearKhr;
+    public bool PreferHdr { get; set; }
+    public bool IsHdr => Format == Format.R16G16B16A16Sfloat || ActiveColorSpace is ColorSpaceKHR.SpaceExtendedSrgbLinearExt or ColorSpaceKHR.SpaceHdr10ST2084Ext;
     public Extent2D Extent { get; private set; }
     public bool VSync { get; private set; }
 
@@ -71,6 +74,8 @@ internal sealed unsafe class Swapchain : IDisposable
     // They're kept when the swapchain goes or is made anew, which is only ever done with the device idle, and grow
     // when a swapchain has more pictures than any before it
     private Semaphore[] presentSemaphores = [];
+    private uint tracePresentId;
+    internal bool UsesResizeCapacity { get; private set; }
 
     /// <summary>The semaphore the picture acquired this frame is shown behind, see <see cref="presentSemaphores"/>.</summary>
     public Semaphore RenderFinished => Current >= 0 ? presentSemaphores[Current] : default;
@@ -78,11 +83,72 @@ internal sealed unsafe class Swapchain : IDisposable
     public uint Width => Extent.Width;
     public uint Height => Extent.Height;
 
+    internal bool FitsResizeClient(uint width, uint height) => UsesResizeCapacity
+        ? width <= Width && height <= Height
+        : width == Width && height == Height;
+
     /// <summary>A swapchain for the context's surface, which is made by <see cref="Make"/>.</summary>
     public Swapchain(VulkanContext context)
     {
         this.context = context;
+        PreferHdr = Horizon.Core.WindowManager.PreferHdr;
     }
+
+    /// <summary>
+    /// Selects the surface format and color space for the swapchain. Prefers extended linear FP16 (Windows scRGB /
+    /// macOS EDR) or 10-bit HDR10/P3 only when HDR is requested and <c>VK_EXT_swapchain_colorspace</c> is enabled;
+    /// otherwise selects standard 8-bit sRGB UNORM.
+    /// </summary>
+    internal static SurfaceFormatKHR ChooseSurfaceFormat(
+        ReadOnlySpan<SurfaceFormatKHR> formats,
+        bool preferHdr,
+        bool hasSwapchainColorspace,
+        string? hdrEnvOverride = null,
+        bool preferBackdropSdr = false)
+    {
+        if (preferBackdropSdr)
+        {
+            foreach (SurfaceFormatKHR format in formats)
+            {
+                if (IsBackdropSdrFormat(format))
+                    return format;
+            }
+        }
+
+        bool wantHdr = Horizon.Core.WindowManager.ResolveHdrEnabled(preferHdr, hdrEnvOverride) && hasSwapchainColorspace;
+        if (wantHdr)
+        {
+            foreach (var format in formats)
+            {
+                if (format.Format == Format.R16G16B16A16Sfloat && format.ColorSpace == ColorSpaceKHR.SpaceExtendedSrgbLinearExt)
+                    return format;
+            }
+
+            foreach (var format in formats)
+            {
+                if (format.Format == Format.A2B10G10R10UnormPack32 && format.ColorSpace == ColorSpaceKHR.SpaceHdr10ST2084Ext)
+                    return format;
+            }
+
+            foreach (var format in formats)
+            {
+                if (format.Format == Format.A2B10G10R10UnormPack32 && format.ColorSpace == ColorSpaceKHR.SpaceDisplayP3NonlinearExt)
+                    return format;
+            }
+        }
+
+        // Colours as they are, no gamma. The engine does its own sums in whatever space it likes
+        foreach (var format in formats)
+        {
+            if (format.Format is Format.B8G8R8A8Unorm or Format.R8G8B8A8Unorm && format.ColorSpace == ColorSpaceKHR.SpaceSrgbNonlinearKhr)
+                return format;
+        }
+
+        return formats[0];
+    }
+
+    private static bool IsBackdropSdrFormat(SurfaceFormatKHR format) =>
+        format.Format == Format.B8G8R8A8Unorm && format.ColorSpace == ColorSpaceKHR.SpaceSrgbNonlinearKhr;
 
     /// <summary>
     /// Sorts what Vulkan said about a picture into what's to be done. Suboptimal is no news where the swapchain is
@@ -122,7 +188,7 @@ internal sealed unsafe class Swapchain : IDisposable
     /// Makes the swapchain, anew if there is one for a size or a vsync setting. The device has to be idle. Empty if the
     /// surface is nothing by nothing, which leaves no swapchain at all, SurfaceLost if the surface is gone.
     /// </summary>
-    public SwapchainStatus Make(uint width, uint height, bool vsync)
+    public SwapchainStatus Make(uint width, uint height, bool vsync, bool liveResize)
     {
         SwapchainKHR old = Handle;
         DestroyViews();
@@ -137,12 +203,13 @@ internal sealed unsafe class Swapchain : IDisposable
         }
 
         Handle = default;
-        SwapchainStatus made = Create(width, height, vsync, old);
+        UsesResizeCapacity = false;
+        SwapchainStatus made = Create(width, height, vsync, liveResize, old);
         if (old.Handle != 0) context.KhrSwapchain.DestroySwapchain(context.Device, old, null);
         return made;
     }
 
-    private SwapchainStatus Create(uint width, uint height, bool vsync, SwapchainKHR old)
+    private SwapchainStatus Create(uint width, uint height, bool vsync, bool liveResize, SwapchainKHR old)
     {
         var vk = context.Vk;
         var surface = context.KhrSurface;
@@ -170,16 +237,14 @@ internal sealed unsafe class Swapchain : IDisposable
         if (formatCount == 0)
             return SwapchainStatus.SurfaceLost;
 
-        // Colours as they are, no gamma. The engine does its own sums in whatever space it likes
-        SurfaceFormatKHR chosen = formats[0];
-        foreach (var format in formats)
-        {
-            if (format.Format is Format.B8G8R8A8Unorm or Format.R8G8B8A8Unorm && format.ColorSpace == ColorSpaceKHR.SpaceSrgbNonlinearKhr)
-            {
-                chosen = format;
-                break;
-            }
-        }
+        bool backdropRequested = WindowsBackdrop.WantsAlpha;
+        bool premultipliedAvailable = (capabilities.SupportedCompositeAlpha & CompositeAlphaFlagsKHR.PreMultipliedBitKhr) != 0;
+        SurfaceFormatKHR chosen = ChooseSurfaceFormat(
+            formats,
+            PreferHdr,
+            context.HasSwapchainColorspace,
+            Environment.GetEnvironmentVariable(Horizon.Core.WindowManager.HDR_VARIABLE),
+            preferBackdropSdr: backdropRequested && premultipliedAvailable && WindowsBackdrop.PreferSdr);
 
         // Vsync off means frames go out the moment they are done, which is immediate mode and nothing else. Mailbox
         // still waits for the blank on most drivers (it only swaps the newest frame in at the blank), so on a Windows
@@ -194,7 +259,10 @@ internal sealed unsafe class Swapchain : IDisposable
         }
 
         // Mailbox where it's there, and fifo where it isn't, which every driver has (a phone mostly has nothing else)
-        if (!modes.Contains(mode)) mode = PresentModeKHR.FifoKhr;
+        if (!modes.Contains(mode) || vsync && OperatingSystem.IsMacOS() && !Horizon.Core.WindowManager.LegacyFramePacing)
+            mode = PresentModeKHR.FifoKhr;
+        if (WindowsBackdrop.ProbeEnabled && Environment.GetEnvironmentVariable("HORIZON_WIN_BACKDROP_FIFO") == "on")
+            mode = PresentModeKHR.FifoKhr;
 
         // The size of the surface where the surface has one, which is the only size most drivers take. MoltenVK takes
         // any and stretches it over the layer, which is how a fullscreen window on a Retina screen is drawn at the
@@ -213,6 +281,8 @@ internal sealed unsafe class Swapchain : IDisposable
         uint imageCount = capabilities.MinImageCount + 1;
         if (capabilities.MaxImageCount > 0 && imageCount > capabilities.MaxImageCount) imageCount = capabilities.MaxImageCount;
 
+        // DWM's premultiplied composition is validated on the SDR Windows BGRA surface.
+        bool backdropAlpha = backdropRequested && premultipliedAvailable && IsBackdropSdrFormat(chosen);
         var createInfo = new SwapchainCreateInfoKHR
         {
             SType = StructureType.SwapchainCreateInfoKhr,
@@ -225,21 +295,39 @@ internal sealed unsafe class Swapchain : IDisposable
             ImageUsage = ImageUsageFlags.ColorAttachmentBit | ImageUsageFlags.TransferSrcBit | ImageUsageFlags.TransferDstBit,
             ImageSharingMode = SharingMode.Exclusive,
             PreTransform = PickTransform(context.TransformPolicy, capabilities.SupportedTransforms, capabilities.CurrentTransform),
-            CompositeAlpha = PickCompositeAlpha(capabilities.SupportedCompositeAlpha),
+            CompositeAlpha = backdropAlpha ? CompositeAlphaFlagsKHR.PreMultipliedBitKhr : PickCompositeAlpha(capabilities.SupportedCompositeAlpha),
             PresentMode = mode,
             Clipped = true,
             OldSwapchain = old
         };
 
+        // The client clips the extra pixels. Drawing uses the live client size within this image.
+        SwapchainPresentScalingCreateInfoEXT scale = default;
+        bool resizeCapacity = liveResize && TryGetResizeCapacity(mode, ref extent, out scale);
+        if (resizeCapacity)
+        {
+            createInfo.ImageExtent = extent;
+            createInfo.PNext = &scale;
+        }
+
         Result result = context.KhrSwapchain.CreateSwapchain(context.Device, in createInfo, null, out SwapchainKHR handle);
         if (result == Result.ErrorSurfaceLostKhr)
             return SwapchainStatus.SurfaceLost;
         VulkanContext.Check(result, "making the swapchain");
+        UsesResizeCapacity = resizeCapacity;
+        if (WindowsBackdrop.ProbeEnabled || backdropRequested)
+        {
+            Log.Info($"[Vulkan] Backdrop probe: {WindowsBackdrop.Requested}, {chosen.Format}, {chosen.ColorSpace}, {createInfo.CompositeAlpha}, {mode}.");
+        }
 
         Handle = handle;
         Generation++;
+        if (OperatingSystem.IsWindows())
+            WindowsBackdrop.SetSurfaceReady(backdropAlpha, backdropRequested);
+        Horizon.Core.WindowManager.SetTracePresentMode(mode.ToString());
         context.Name(ObjectType.SwapchainKhr, handle.Handle, $"swapchain {extent.Width} by {extent.Height}");
         Format = chosen.Format;
+        ActiveColorSpace = chosen.ColorSpace;
         Extent = extent;
         VSync = vsync;
 
@@ -270,8 +358,63 @@ internal sealed unsafe class Swapchain : IDisposable
 
         GrowPresentSemaphores((int)count);
 
-        Log.Info($"[Vulkan] Swapchain of {count} pictures at {extent.Width} by {extent.Height}, {mode}, {Format}.");
+        Log.Info($"[Vulkan] Swapchain of {count} pictures at {extent.Width} by {extent.Height}, {mode}, {Format}, {ActiveColorSpace}.");
         return SwapchainStatus.Ready;
+    }
+
+    private bool TryGetResizeCapacity(PresentModeKHR mode, ref Extent2D extent, out SwapchainPresentScalingCreateInfoEXT scale)
+    {
+        scale = default;
+        if (context.ResizeSurfaceCapabilities is not { } surfaceCaps)
+            return false;
+
+        var surfaceMode = new SurfacePresentModeEXT
+        {
+            SType = StructureType.SurfacePresentModeExt,
+            PresentMode = mode
+        };
+        var surfaceInfo = new PhysicalDeviceSurfaceInfo2KHR
+        {
+            SType = StructureType.PhysicalDeviceSurfaceInfo2Khr,
+            PNext = &surfaceMode,
+            Surface = context.Surface
+        };
+        var scaling = new SurfacePresentScalingCapabilitiesEXT { SType = StructureType.SurfacePresentScalingCapabilitiesExt };
+        var capabilities = new SurfaceCapabilities2KHR { SType = StructureType.SurfaceCapabilities2Khr, PNext = &scaling };
+        if (surfaceCaps.GetPhysicalDeviceSurfaceCapabilities2(context.PhysicalDevice, &surfaceInfo, &capabilities) != Result.Success
+            || !TryPickResizeExtent(scaling, extent, context.Limits.MaxImageDimension2D, out Extent2D capacity))
+            return false;
+
+        extent = capacity;
+        scale = new SwapchainPresentScalingCreateInfoEXT
+        {
+            SType = StructureType.SwapchainPresentScalingCreateInfoExt,
+            ScalingBehavior = PresentScalingFlagsKHR.OneToOneBitKhr,
+            PresentGravityX = PresentGravityFlagsKHR.MinBitKhr,
+            PresentGravityY = PresentGravityFlagsKHR.MinBitKhr
+        };
+        return true;
+    }
+
+    internal static bool TryPickResizeExtent(in SurfacePresentScalingCapabilitiesEXT scaling, Extent2D client,
+        uint maxImageDimension, out Extent2D capacity)
+    {
+        capacity = default;
+        uint maxWidth = Math.Min(scaling.MaxScaledImageExtent.Width, maxImageDimension);
+        uint maxHeight = Math.Min(scaling.MaxScaledImageExtent.Height, maxImageDimension);
+        if ((scaling.SupportedPresentScaling & PresentScalingFlagsKHR.OneToOneBitKhr) == 0
+            || (scaling.SupportedPresentGravityX & PresentGravityFlagsKHR.MinBitKhr) == 0
+            || (scaling.SupportedPresentGravityY & PresentGravityFlagsKHR.MinBitKhr) == 0
+            || client.Width > maxWidth || client.Height > maxHeight
+            || scaling.MinScaledImageExtent.Width > maxWidth || scaling.MinScaledImageExtent.Height > maxHeight)
+            return false;
+
+        // Reserve a modest amount of growth. Smaller clients reuse the same image until the drag ends.
+        const uint reserve = 384;
+        capacity = new Extent2D(
+            Math.Max(scaling.MinScaledImageExtent.Width, client.Width + Math.Min(reserve, maxWidth - client.Width)),
+            Math.Max(scaling.MinScaledImageExtent.Height, client.Height + Math.Min(reserve, maxHeight - client.Height)));
+        return true;
     }
 
     /// <summary>
@@ -285,8 +428,10 @@ internal sealed unsafe class Swapchain : IDisposable
             return SwapchainStatus.Empty;
 
         uint index = 0;
+        long acquireStarted = Horizon.Core.WindowManager.BeginTracePresent();
         Result result = context.KhrSwapchain.AcquireNextImage(context.Device, Handle, ulong.MaxValue, signal, default, &index);
-        SwapchainStatus status = Classify(result, SizedByHand) ?? Fail(result, "acquiring a swapchain image");
+        Horizon.Core.WindowManager.EndTraceAcquire(acquireStarted);
+        SwapchainStatus status = Classify(result, SizedByHand || UsesResizeCapacity) ?? Fail(result, "acquiring a swapchain image");
 
         if (status is SwapchainStatus.Ready or SwapchainStatus.Suboptimal)
             Current = (int)index;
@@ -314,12 +459,54 @@ internal sealed unsafe class Swapchain : IDisposable
             PImageIndices = &index
         };
 
+        bool recordingTiming = Horizon.Core.WindowManager.IsRecordingPresentation && context.ReadPresentTimings != null;
+        PresentTimeGOOGLE timing = default;
+        PresentTimesInfoGOOGLE timings = default;
+        if (recordingTiming)
+        {
+            if (++tracePresentId == 0)
+                tracePresentId++;
+            timing.PresentID = tracePresentId;
+            timings = new PresentTimesInfoGOOGLE
+            {
+                SType = StructureType.PresentTimesInfoGoogle,
+                SwapchainCount = 1,
+                PTimes = &timing
+            };
+            presentInfo.PNext = &timings;
+        }
+
+        long presentStarted = Horizon.Core.WindowManager.BeginTracePresent();
         Result result;
         lock (context.QueueLock)
             result = context.KhrSwapchain.QueuePresent(context.GraphicsQueue, in presentInfo);
+        Horizon.Core.WindowManager.EndTracePresent(presentStarted);
+        if (recordingTiming && result is Result.Success or Result.SuboptimalKhr)
+            RecordPresentFeedback();
 
         Current = -1;
-        return Classify(result, SizedByHand) ?? Fail(result, "presenting");
+        return Classify(result, SizedByHand || UsesResizeCapacity) ?? Fail(result, "presenting");
+    }
+
+    private void RecordPresentFeedback()
+    {
+        const int capacity = 16;
+        uint count = capacity;
+        PastPresentationTimingGOOGLE* timings = stackalloc PastPresentationTimingGOOGLE[capacity];
+        Result result = context.ReadPresentTimings(context.Device, Handle, &count, timings);
+        PastPresentationTimingGOOGLE newest = default;
+        if (result is Result.Success or Result.Incomplete)
+        {
+            for (int i = 0; i < Math.Min(count, capacity); i++)
+            {
+                PastPresentationTimingGOOGLE candidate = timings[i];
+                if (candidate.ActualPresentTime > newest.ActualPresentTime)
+                    newest = candidate;
+            }
+        }
+
+        Horizon.Core.WindowManager.RecordPresentFeedback(tracePresentId, newest.PresentID, newest.ActualPresentTime,
+            newest.EarliestPresentTime, newest.PresentMargin);
     }
 
     // Throws with what came back, for anything that isn't about the swapchain or the surface (a lost device)
@@ -341,6 +528,7 @@ internal sealed unsafe class Swapchain : IDisposable
         Images = [];
         Layouts = [];
         Current = -1;
+        UsesResizeCapacity = false;
     }
 
     private void DestroyViews()

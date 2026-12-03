@@ -31,8 +31,8 @@ public interface IPlatformInput : IInputSource
 
     /// <summary>
     /// Puts the platform's soft keyboard (and its IME) up while something that takes text has a focus a finger gave
-    /// it, or takes it down again. What it types comes back as text and key events like a real keyboard's. Nothing
-    /// where the keyboard is a real one (a desktop). From any thread, done on the platform's.
+    /// it, or takes it down again. What it types comes back as text and key events like a real keyboard's.
+    /// From any thread, done on the platform's.
     /// </summary>
     void SetTextInputActive(bool active) { }
 
@@ -41,6 +41,20 @@ public interface IPlatformInput : IInputSource
     /// From any thread, done on the platform's.
     /// </summary>
     void SetTextInputRect(int x, int y, int width, int height) { }
+
+    /// <summary>Publishes the focused control's text and geometry, or clears it for the given owner.</summary>
+    void SetTextInputContext(object owner, TextInputContext? context)
+    {
+        if (context is { Caret: var rect })
+            SetTextInputRect((int)MathF.Round(rect.X), (int)MathF.Round(rect.Y),
+                Math.Max(1, (int)MathF.Round(rect.Width)), Math.Max(1, (int)MathF.Round(rect.Height)));
+    }
+
+    /// <summary>Shows the native definition of a word at a top-left-origin window point, where supported.</summary>
+    bool ShowTextDefinition(string word, Vector2 point) => false;
+
+    /// <summary>Reports the native text client's answers at the focused caret, where supported.</summary>
+    void DescribeTextInput(Action<string> report) { }
 }
 
 /// <summary>

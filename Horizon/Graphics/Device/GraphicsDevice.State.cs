@@ -100,6 +100,11 @@ public sealed unsafe partial class GraphicsDevice
     private int scissorX, scissorY;
     private uint scissorWidth, scissorHeight;
     private bool scissorDirty = true;
+    private uint lastScissorTargetW, lastScissorTargetH;
+
+    private Buffer boundIndexBuffer;
+    private ulong boundIndexOffset;
+    private IndexType boundIndexType;
 
     private Pipeline currentPipeline;
     private PipelineCache.GraphicsKey lastGraphicsKey;
@@ -120,6 +125,10 @@ public sealed unsafe partial class GraphicsDevice
     private void ResetRecordingState()
     {
         currentPipeline = default;
+        boundIndexBuffer = default;
+        boundIndexOffset = 0;
+        boundIndexType = default;
+        lastScissorTargetW = lastScissorTargetH = 0;
         renderingActive = false;
         renderingTarget = null;
         LastParamsTechnique = null;
@@ -277,15 +286,18 @@ public sealed unsafe partial class GraphicsDevice
     /// <summary>Makes a sampler, for drawing a texture with other settings than its own. The number stands for it in <see cref="BindSamplers"/>.</summary>
     public uint CreateSampler(SamplerSettings settings)
     {
-        Sampler sampler = SamplerFor(settings);
-        foreach (var (id, existing) in samplersById)
+        lock (samplerLock)
         {
-            if (existing.Handle == sampler.Handle) return id;
-        }
+            Sampler sampler = SamplerFor(settings);
+            foreach (var (id, existing) in samplersById)
+            {
+                if (existing.Handle == sampler.Handle) return id;
+            }
 
-        uint made = nextSamplerId++;
-        samplersById[made] = sampler;
-        return made;
+            uint made = nextSamplerId++;
+            samplersById[made] = sampler;
+            return made;
+        }
     }
 
     public void DeleteSampler(uint sampler)
@@ -295,33 +307,42 @@ public sealed unsafe partial class GraphicsDevice
 
     internal Sampler SamplerFor(SamplerSettings settings)
     {
-        if (samplersBySettings.TryGetValue(settings, out Sampler existing)) return existing;
-
-        Filter filter = settings.Smooth ? Filter.Linear : Filter.Nearest;
-        SamplerAddressMode address = settings.Repeat ? SamplerAddressMode.Repeat : settings.Border ? SamplerAddressMode.ClampToBorder : SamplerAddressMode.ClampToEdge;
-
-        var info = new SamplerCreateInfo
+        lock (samplerLock)
         {
-            SType = StructureType.SamplerCreateInfo,
-            MagFilter = filter,
-            MinFilter = filter,
-            MipmapMode = settings.Smooth ? SamplerMipmapMode.Linear : SamplerMipmapMode.Nearest,
-            AddressModeU = address,
-            AddressModeV = address,
-            AddressModeW = address,
-            MaxLod = settings.Mipmaps ? Vk.LodClampNone : 0.25f,
-            BorderColor = BorderColor.FloatTransparentBlack
-        };
+            if (samplersBySettings.TryGetValue(settings, out Sampler existing)) return existing;
 
-        VulkanContext.Check(Vk.CreateSampler(Device, in info, null, out Sampler sampler), "making a sampler");
-        Context.Name(ObjectType.Sampler, sampler.Handle, $"{(settings.Smooth ? "smooth" : "nearest")}{(settings.Mipmaps ? " mipmapped" : "")}{(settings.Repeat ? " repeating" : settings.Border ? " bordered" : " clamped")} sampler");
-        samplersBySettings[settings] = sampler;
-        uint id = nextSamplerId++;
-        samplersById[id] = sampler;
-        return sampler;
+            Filter filter = settings.Smooth ? Filter.Linear : Filter.Nearest;
+            SamplerAddressMode address = settings.Repeat ? SamplerAddressMode.Repeat : settings.Border ? SamplerAddressMode.ClampToBorder : SamplerAddressMode.ClampToEdge;
+
+            var info = new SamplerCreateInfo
+            {
+                SType = StructureType.SamplerCreateInfo,
+                MagFilter = filter,
+                MinFilter = filter,
+                MipmapMode = settings.Smooth ? SamplerMipmapMode.Linear : SamplerMipmapMode.Nearest,
+                AddressModeU = address,
+                AddressModeV = address,
+                AddressModeW = address,
+                MaxLod = settings.Mipmaps ? Vk.LodClampNone : 0.25f,
+                BorderColor = BorderColor.FloatTransparentBlack
+            };
+
+            VulkanContext.Check(Vk.CreateSampler(Device, in info, null, out Sampler sampler), "making a sampler");
+            if (Context.LabelsEnabled)
+                Context.Name(ObjectType.Sampler, sampler.Handle, $"{(settings.Smooth ? "smooth" : "nearest")}{(settings.Mipmaps ? " mipmapped" : "")}{(settings.Repeat ? " repeating" : settings.Border ? " bordered" : " clamped")} sampler");
+            samplersBySettings[settings] = sampler;
+            uint id = nextSamplerId++;
+            samplersById[id] = sampler;
+            return sampler;
+        }
     }
 
-    private Sampler SamplerOf(uint id, Texture texture) => id != 0 && samplersById.TryGetValue(id, out Sampler sampler) ? sampler : texture.DefaultSampler;
+    private Sampler SamplerOf(uint id, Texture texture)
+    {
+        if (id == 0) return texture.DefaultSampler;
+        lock (samplerLock)
+            return samplersById.TryGetValue(id, out Sampler sampler) ? sampler : texture.DefaultSampler;
+    }
 
     /// <summary>
     /// The slot of a texture in the bindless table when read through a sampler of its own rather than its default
@@ -330,14 +351,19 @@ public sealed unsafe partial class GraphicsDevice
     public uint BindlessSlot(Texture texture, uint sampler)
     {
         if (!texture.IsValid) return BindlessTextures.NONE;
-        if (sampler == 0 || !samplersById.TryGetValue(sampler, out Sampler found)) return texture.BindlessIndex;
+        if (sampler == 0) return texture.BindlessIndex;
 
-        texture.BindlessVariants ??= [];
-        if (texture.BindlessVariants.TryGetValue(sampler, out uint slot)) return slot;
+        lock (samplerLock)
+        {
+            if (!samplersById.TryGetValue(sampler, out Sampler found)) return texture.BindlessIndex;
 
-        slot = Bindless.Add(texture.View, found);
-        texture.BindlessVariants[sampler] = slot;
-        return slot;
+            texture.BindlessVariants ??= [];
+            if (texture.BindlessVariants.TryGetValue(sampler, out uint slot)) return slot;
+
+            slot = Bindless.Add(texture.View, found);
+            texture.BindlessVariants[sampler] = slot;
+            return slot;
+        }
     }
 
     /* What is drawn into */
@@ -368,7 +394,7 @@ public sealed unsafe partial class GraphicsDevice
         boundIsWindow = logicalWindow;
         Statistics.Counting.RenderTargetBinds++;
 
-        if (window) SetViewport(0, 0, swapchain.Width, swapchain.Height);
+        if (window) SetViewport(0, 0, WindowImageWidth, WindowImageHeight);
         else SetViewport(0, 0, target!.Width, target.Height);
     }
 
@@ -378,10 +404,15 @@ public sealed unsafe partial class GraphicsDevice
     /// <summary>Sets what of the bound target is drawn to, in pixels from its top left.</summary>
     public void SetViewport(int x, int y, uint width, uint height)
     {
+        uint clampedWidth = Math.Max(1, width);
+        uint clampedHeight = Math.Max(1, height);
+        if (viewportX == x && viewportY == y && viewportWidth == clampedWidth && viewportHeight == clampedHeight)
+            return;
+
         viewportX = x;
         viewportY = y;
-        viewportWidth = Math.Max(1, width);
-        viewportHeight = Math.Max(1, height);
+        viewportWidth = clampedWidth;
+        viewportHeight = clampedHeight;
         viewportDirty = true;
     }
 
@@ -421,6 +452,7 @@ public sealed unsafe partial class GraphicsDevice
 
     public void SetDepthTest(bool enabled)
     {
+        if (depthTest == enabled) return;
         depthTest = enabled;
         dynamicDirty = true;
     }
@@ -430,24 +462,28 @@ public sealed unsafe partial class GraphicsDevice
 
     public void SetDepthWrite(bool enabled)
     {
+        if (depthWrite == enabled) return;
         depthWrite = enabled;
         dynamicDirty = true;
     }
 
     public void SetStencilTest(bool enabled)
     {
+        if (stencilTest == enabled) return;
         stencilTest = enabled;
         dynamicDirty = true;
     }
 
     public void SetStencilWrite(uint mask)
     {
+        if (stencilWriteMask == mask) return;
         stencilWriteMask = mask;
         dynamicDirty = true;
     }
 
     public void SetStencilFunction(CompareFunction function, int reference, uint mask)
     {
+        if (stencilFunction == function && stencilReference == reference && stencilCompareMask == mask) return;
         stencilFunction = function;
         stencilReference = reference;
         stencilCompareMask = mask;
@@ -456,6 +492,7 @@ public sealed unsafe partial class GraphicsDevice
 
     public void SetStencilOperation(StencilAction onFail, StencilAction onDepthFail, StencilAction onPass)
     {
+        if (stencilFail == onFail && stencilDepthFail == onDepthFail && stencilPass == onPass) return;
         stencilFail = onFail;
         stencilDepthFail = onDepthFail;
         stencilPass = onPass;
@@ -469,6 +506,18 @@ public sealed unsafe partial class GraphicsDevice
         set => clearColor = value;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void BindIndexBufferCached(Buffer buffer, ulong offset, IndexType type)
+    {
+        if (boundIndexBuffer.Handle == buffer.Handle && boundIndexOffset == offset && boundIndexType == type)
+            return;
+
+        Vk.CmdBindIndexBuffer(cmd, buffer, offset, type);
+        boundIndexBuffer = buffer;
+        boundIndexOffset = offset;
+        boundIndexType = type;
+    }
+
     /* Getting a draw ready */
 
     /// <summary>Helper method to put everything a draw needs into the command buffer, the pipeline, the dynamic state, the descriptors and the vertices.</summary>
@@ -478,6 +527,7 @@ public sealed unsafe partial class GraphicsDevice
         if (targetIsWindow && !Frame.HasImage) return false;
 
         BoundTechnique?.Flush(this);
+        FlushPendingTextureOps();
         PrepareTextures(drawing: true);
         EnsureRendering();
 
@@ -519,11 +569,13 @@ public sealed unsafe partial class GraphicsDevice
 
         if (scissorDirty)
         {
-            uint targetW = targetIsWindow ? swapchain.Width : boundTarget!.Width;
-            uint targetH = targetIsWindow ? swapchain.Height : boundTarget!.Height;
+            uint targetW = targetIsWindow ? WindowImageWidth : boundTarget!.Width;
+            uint targetH = targetIsWindow ? WindowImageHeight : boundTarget!.Height;
             var (sx, sy, sw, sh) = ClampScissor(customScissor, scissorX, scissorY, scissorWidth, scissorHeight, viewportX, viewportY, viewportWidth, viewportHeight, targetW, targetH);
             var scissor = new Rect2D(new Offset2D(sx, sy), new Extent2D(sw, sh));
             Vk.CmdSetScissor(cmd, 0, 1, in scissor);
+            lastScissorTargetW = targetW;
+            lastScissorTargetH = targetH;
             scissorDirty = false;
         }
 
@@ -556,7 +608,7 @@ public sealed unsafe partial class GraphicsDevice
 
             if (array.IndexBuffer is { IsValid: true } indices && indices.Buffer.Handle != 0)
             {
-                Vk.CmdBindIndexBuffer(cmd, indices.Buffer, 0, IndexType.Uint32);
+                BindIndexBufferCached(indices.Buffer, 0, IndexType.Uint32);
                 indices.LastUse = NextSubmission;
             }
         }
@@ -570,6 +622,7 @@ public sealed unsafe partial class GraphicsDevice
         if (boundShader is not { IsCompute: true }) return false;
 
         BoundTechnique?.Flush(this);
+        FlushPendingTextureOps();
         EndRendering();
         PrepareTextures(drawing: false);
         PrepareImages();
@@ -931,6 +984,11 @@ public sealed unsafe partial class GraphicsDevice
         }
 
         if (ReferenceEquals(boundShader, resource)) boundShader = null;
+        if (resource is Shader shader && hasLastGraphicsPipeline && lastGraphicsKey.Shader == shader.Handle)
+        {
+            hasLastGraphicsPipeline = false;
+            lastGraphicsPipeline = default;
+        }
         if (ReferenceEquals(boundVertexArray, resource)) boundVertexArray = null;
         if (ReferenceEquals(boundTarget, resource))
         {
@@ -944,7 +1002,57 @@ public sealed unsafe partial class GraphicsDevice
             sceneTarget = null;
     }
 
-    private ulong WindowFormatKey => 0x57494E444F570000UL ^ (ulong)swapchain.Format;
+    /// <summary>Current Vulkan pixel format of the window swapchain.</summary>
+    internal Format SwapchainFormat => swapchain.Format;
+
+    /// <summary>Current color space of the window swapchain.</summary>
+    public SwapchainColorSpace SwapchainColorSpace => MapColorSpace(swapchain.ActiveColorSpace);
+
+    /// <summary>Whether the active window swapchain is using an HDR/EDR format or color space.</summary>
+    public bool IsHdrSwapchain => swapchain.IsHdr;
+
+    internal static SwapchainColorSpace MapColorSpace(ColorSpaceKHR colorSpace) => colorSpace switch
+    {
+        ColorSpaceKHR.SpaceSrgbNonlinearKhr => SwapchainColorSpace.SrgbNonlinear,
+        ColorSpaceKHR.SpaceExtendedSrgbLinearExt => SwapchainColorSpace.ExtendedSrgbLinear,
+        ColorSpaceKHR.SpaceHdr10ST2084Ext => SwapchainColorSpace.Hdr10St2084,
+        ColorSpaceKHR.SpaceDisplayP3NonlinearExt => SwapchainColorSpace.DisplayP3Nonlinear,
+        _ => SwapchainColorSpace.Other
+    };
+
+    /// <summary>Requests swapchain recreation at the start of the next frame (or immediately between frames on the render thread after waiting idle). From any thread.</summary>
+    public void RequestSwapchainRecreate()
+    {
+        hasLastGraphicsPipeline = false;
+        SurfaceChanged();
+    }
+
+    /// <summary>
+    /// Updates the swapchain HDR preference and triggers swapchain recreation. On the render thread between frames,
+    /// waits for the GPU to go idle and recreates immediately; otherwise marks the swapchain stale for the next frame.
+    /// </summary>
+    public void SetHdrSwapchain(bool enabled)
+    {
+        if (swapchain.PreferHdr == enabled)
+            return;
+
+        swapchain.PreferHdr = enabled;
+        hasLastGraphicsPipeline = false;
+
+        if (IsOnRenderThread && !Frame.HasImage && HasSurface && askedWidth > 0 && askedHeight > 0)
+        {
+            WaitIdle();
+            MakeSwapchain(askedWidth, askedHeight);
+            return;
+        }
+
+        SurfaceChanged();
+    }
+
+    private ulong WindowFormatKey => ComputeWindowFormatKey(swapchain.Format);
+
+    internal static ulong ComputeWindowFormatKey(Format format) =>
+        0x57494E444F570000UL ^ ((ulong)(uint)format * 0x9E3779B97F4A7C15UL);
 
     private static StencilOp Of(StencilAction action) => action switch
     {

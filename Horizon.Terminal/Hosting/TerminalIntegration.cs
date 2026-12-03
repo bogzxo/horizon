@@ -1,3 +1,5 @@
+using Horizon.Core.Platform;
+
 namespace Horizon.UI.Components;
 
 /// <summary>
@@ -10,7 +12,37 @@ namespace Horizon.UI.Components;
 /// </summary>
 public static class TerminalIntegration
 {
-    public static string Scripts => Path.Combine(AppContext.BaseDirectory, TerminalHostOptions.ENGINE_ASSETS, "shell");
+    public static string Scripts => Path.Combine(PlatformPaths.Program, TerminalHostOptions.ENGINE_ASSETS, "shell");
+
+    /// <summary>Why a shell cannot report command completion marks, or null if it can try.</summary>
+    public static string? MissingMarksReason(TerminalProfile profile, bool enabled, string? scripts = null)
+    {
+        if (!enabled)
+            return "shell integration is disabled";
+
+        string kind = KindOf(profile);
+        if (kind == "cmd")
+            return null;
+
+        string? script = kind switch
+        {
+            "powershell" => "dusk.ps1",
+            "bash" => "dusk.bash",
+            "zsh" => Path.Combine("zsh", ".zshrc"),
+            "fish" => "dusk.fish",
+            _ => null
+        };
+        if (script is null)
+            return "this shell has no integration";
+
+        scripts ??= Scripts;
+        if (!File.Exists(Path.Combine(scripts, script)) || (kind == "zsh" &&
+            (!File.Exists(Path.Combine(scripts, "zsh", ".zshenv")) ||
+             !File.Exists(Path.Combine(scripts, "dusk.zsh")))))
+            return "the shell integration scripts are missing";
+
+        return null;
+    }
 
     /// <summary>Which kind of shell a profile is, for its script, "powershell", "bash" or "" for one that has none.</summary>
     public static string KindOf(TerminalProfile profile)

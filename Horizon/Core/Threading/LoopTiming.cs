@@ -18,6 +18,73 @@ internal static partial class LoopTiming
     // How many keep time and want the system's timer sharp, see SharpenTimer
     private static int timerUsers;
 
+    private static readonly bool LegacyWaits =
+        string.Equals(Environment.GetEnvironmentVariable("HORIZON_WIN_WAITS"), "legacy", StringComparison.OrdinalIgnoreCase);
+    [ThreadStatic] private static string? lastWaitTimerMode;
+    [ThreadStatic] private static bool interruptibleTimerFailed;
+    private static int waitFailureLogged;
+
+    internal static string AvailableWaitTimerMode => LegacyWaits ? "legacy" :
+        HasHighResolutionTimer ? "high_resolution" : "fallback";
+
+    /// <summary>
+    /// Waits on the calling thread until <paramref name="wake"/> is signalled or the timeout in seconds expires.
+    /// Returns true for a signal. On Windows, the timeout uses this thread's high-resolution timer when available.
+    /// </summary>
+    public static unsafe bool WaitFor(WaitHandle wake, double seconds)
+    {
+        if (seconds <= 0 || seconds > int.MaxValue / 1000.0 || !double.IsFinite(seconds) || !OperatingSystem.IsWindows())
+            return wake.WaitOne(TimeSpan.FromSeconds(seconds));
+
+        nint timer = LegacyWaits || interruptibleTimerFailed ? 0 : PreciseTimer();
+        if (timer == 0)
+        {
+            ReportWaitTimer(LegacyWaits ? "legacy" : "fallback");
+            return wake.WaitOne(TimeSpan.FromSeconds(seconds));
+        }
+
+        var handle = wake.SafeWaitHandle;
+        bool addedRef = false;
+        try
+        {
+            handle.DangerousAddRef(ref addedRef);
+            long due = -(long)Math.Ceiling(seconds * 10_000_000.0);
+            if (SetWaitableTimer(timer, ref due, 0, 0, 0, false) != 0)
+            {
+                nint* handles = stackalloc nint[] { handle.DangerousGetHandle(), timer };
+                uint result = WaitForMultipleObjects(2, handles, 0, uint.MaxValue);
+                if (result != 1)
+                    CancelWaitableTimer(timer);
+                if (result <= 1)
+                {
+                    ReportWaitTimer("high_resolution");
+                    return result == 0;
+                }
+                if (result == 0x80)
+                    throw new AbandonedMutexException();
+            }
+        }
+        finally
+        {
+            if (addedRef)
+                handle.DangerousRelease();
+        }
+
+        interruptibleTimerFailed = true;
+        if (Interlocked.Exchange(ref waitFailureLogged, 1) == 0)
+            Logging.Log.Warning("[Windows] The high-resolution interruptible wait failed. Using the managed wait.");
+        ReportWaitTimer("fallback");
+        return wake.WaitOne(TimeSpan.FromSeconds(seconds));
+    }
+
+    private static void ReportWaitTimer(string mode)
+    {
+        if (lastWaitTimerMode == mode)
+            return;
+        lastWaitTimerMode = mode;
+        SimulationLoop.ReportWaitTimerMode(mode);
+    }
+
     /// <summary>
     /// Waits for a moment (in seconds of the stopwatch), asleep for most of it, awake for the end.
     /// </summary>
@@ -180,6 +247,12 @@ internal static partial class LoopTiming
 
     [LibraryImport("kernel32.dll")]
     private static partial uint WaitForSingleObject(nint handle, uint milliseconds);
+
+    [LibraryImport("kernel32.dll")]
+    private static unsafe partial uint WaitForMultipleObjects(uint count, nint* handles, int waitAll, uint milliseconds);
+
+    [LibraryImport("kernel32.dll")]
+    private static partial int CancelWaitableTimer(nint timer);
 
     /// <summary>
     /// Has the system wake sleeping threads to the millisecond for as long as anybody who keeps time runs. Windows

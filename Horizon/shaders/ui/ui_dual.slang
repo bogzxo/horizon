@@ -47,16 +47,39 @@ static const float GLYPH_GAMMA_DARK = 1.15;
 static const float GLYPH_GAMMA_LIGHT = 0.8;
 static const float BOLD_GROWTH = 0.2;
 
+// Approximate saturate(lifted)^gamma for gamma in [0.80, 1.15] via q = sqrt(sqrt(x)) without transcendental pow() calls (max error < 0.1/255).
+float glyphGammaCurve(float x, float gamma)
+{
+    float q = sqrt(sqrt(x));
+    float om = 1.0 - q;
+    float d = gamma - 1.0;
+    float f1 = om * (((-1.517853 * q - 3.101536) * q + 0.685517) * q - 0.070777) * q;
+    float f2 = om * (((-8.480083 * q + 8.826777) * q - 0.337532) * q - 0.016811) * q;
+    float f3 = om * (((-7.657008 * q + 17.694711) * q - 11.206025) * q + 1.248355) * q;
+    return saturate(x + d * (f1 + d * (f2 + d * f3)));
+}
+
+float3 glyphGammaCurve3(float3 x, float gamma)
+{
+    float3 q = sqrt(sqrt(x));
+    float3 om = 1.0 - q;
+    float d = gamma - 1.0;
+    float3 f1 = om * (((-1.517853 * q - 3.101536) * q + 0.685517) * q - 0.070777) * q;
+    float3 f2 = om * (((-8.480083 * q + 8.826777) * q - 0.337532) * q - 0.016811) * q;
+    float3 f3 = om * (((-7.657008 * q + 17.694711) * q - 11.206025) * q + 1.248355) * q;
+    return saturate(x + d * (f1 + d * (f2 + d * f3)));
+}
+
 float glyphInk(float coverage, float gamma)
 {
-    float lifted = coverage * (GLYPH_CONTRAST + 1.0) / (coverage * GLYPH_CONTRAST + 1.0);
-    return pow(saturate(lifted), gamma);
+    float lifted = saturate(coverage * (GLYPH_CONTRAST + 1.0) / (coverage * GLYPH_CONTRAST + 1.0));
+    return glyphGammaCurve(lifted, gamma);
 }
 
 float3 glyphInk3(float3 coverage, float gamma)
 {
-    float3 lifted = coverage * (GLYPH_CONTRAST + 1.0) / (coverage * GLYPH_CONTRAST + 1.0);
-    return pow(saturate(lifted), float3(gamma, gamma, gamma));
+    float3 lifted = saturate(coverage * (GLYPH_CONTRAST + 1.0) / (coverage * GLYPH_CONTRAST + 1.0));
+    return glyphGammaCurve3(lifted, gamma);
 }
 
 struct Varyings
@@ -79,8 +102,9 @@ struct DualOutput
 DualOutput premultipliedOutput(float4 c)
 {
     DualOutput output;
-    output.color = float4(c.rgb * c.a, c.a);
-    output.blend = float4(c.a, c.a, c.a, c.a);
+    float a = saturate(c.a);
+    output.color = float4(c.rgb * a, a);
+    output.blend = float4(a, a, a, a);
     return output;
 }
 
@@ -88,7 +112,7 @@ DualOutput subpixelOutput(float3 inkRgb, float3 eraseRgb)
 {
     DualOutput output;
     output.color = float4(inkRgb, 0.0);
-    output.blend = float4(eraseRgb, 0.0);
+    output.blend = float4(saturate(eraseRgb), 0.0);
     return output;
 }
 
@@ -102,7 +126,7 @@ Varyings vsMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID, ui
 
     Varyings output;
     output.texel = lerp(item.texMin, item.texMax, float2(corner.x, 1.0 - corner.y));
-    output.color = unpackColor(item.color);
+    output.color = unpackColorHdr(item.color, item.flags);
     output.flags = item.flags;
     output.ring = item.ring;
 
@@ -127,7 +151,7 @@ Varyings vsMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID, ui
     }
     else if ((item.flags & (GLYPH_FLAG | SUBPIXEL_ERASE_FLAG | SUBPIXEL_INK_FLAG)) != 0u)
     {
-        float light = dot(output.color.rgb, float3(0.2126, 0.7152, 0.0722));
+        float light = saturate(dot(output.color.rgb, float3(0.2126, 0.7152, 0.0722)));
         output.shape.x = lerp(GLYPH_GAMMA_DARK, GLYPH_GAMMA_LIGHT, light);
     }
 
@@ -213,7 +237,7 @@ DualOutput fsMain(Varyings input)
         float4 tex = uTextures[NonUniformResourceIndex(texture)].SampleLevel(uv, 0.0);
         if ((input.flags & (SUBPIXEL_ERASE_FLAG | SUBPIXEL_INK_FLAG)) != 0u)
         {
-            float3 eraseRgb = glyphInk3(tex.rgb, input.shape.x) * input.color.a;
+            float3 eraseRgb = saturate(glyphInk3(tex.rgb, input.shape.x) * input.color.a);
             if (max(eraseRgb.r, max(eraseRgb.g, eraseRgb.b)) <= 0.0) discard;
             float3 inkRgb = (input.flags & SUBPIXEL_INK_FLAG) != 0u ? input.color.rgb * eraseRgb : float3(0.0, 0.0, 0.0);
             return subpixelOutput(inkRgb, eraseRgb);
@@ -241,7 +265,7 @@ DualOutput fsMain(Varyings input)
 
     if ((input.flags & (SUBPIXEL_ERASE_FLAG | SUBPIXEL_INK_FLAG)) != 0u)
     {
-        float3 eraseRgb = glyphInk3(tex.rgb, input.shape.x) * input.color.a;
+        float3 eraseRgb = saturate(glyphInk3(tex.rgb, input.shape.x) * input.color.a);
         if (max(eraseRgb.r, max(eraseRgb.g, eraseRgb.b)) <= 0.0) discard;
         float3 inkRgb = (input.flags & SUBPIXEL_INK_FLAG) != 0u ? input.color.rgb * eraseRgb : float3(0.0, 0.0, 0.0);
         return subpixelOutput(inkRgb, eraseRgb);

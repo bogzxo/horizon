@@ -2,16 +2,57 @@ using System.Diagnostics;
 
 using Horizon.Core;
 using Horizon.Platform;
+using Horizon.Platform.Desktop;
+
+using Silk.NET.SDL;
 
 namespace Horizon.Tests;
+
+[CollectionDefinition("PlatformPower", DisableParallelization = true)]
+public sealed class PlatformPowerCollection { }
 
 /// <summary>
 /// Covers <see cref="PlatformPower"/> provider registration, event forwarding, <see cref="PlatformPower.SavesEnergy"/>,
 /// and Low Power Mode calm/idle pacing in <see cref="WindowManager"/>.
 /// </summary>
+[Collection("PlatformPower")]
 public class PlatformPowerTests
 {
     private static long Seconds(double seconds) => (long)(seconds * Stopwatch.Frequency);
+
+    [Fact]
+    public void Sdl_video_allows_the_display_to_sleep()
+    {
+        const string hint = "SDL_VIDEO_ALLOW_SCREENSAVER";
+        const string videoDriver = "SDL_VIDEODRIVER";
+        var sdl = SdlProvider.UninitializedSDL.Value;
+        Assert.Equal(0u, sdl.WasInit(Sdl.InitVideo));
+        sdl.SetHintWithPriority(videoDriver, "dummy", HintPriority.Override);
+        sdl.SetHintWithPriority(hint, "0", HintPriority.Override);
+        try
+        {
+            DesktopWindow.ApplySdlVideoHints(backgroundOnMac: false);
+            Assert.Equal(0u, sdl.WasInit(Sdl.InitVideo));
+            Assert.Equal(0, sdl.InitSubSystem(Sdl.InitVideo));
+            try
+            {
+                Assert.Equal(SdlBool.True, sdl.IsScreenSaverEnabled());
+                sdl.DisableScreenSaver();
+                Assert.Equal(SdlBool.False, sdl.IsScreenSaverEnabled());
+                DesktopWindow.ApplySdlVideoHints(backgroundOnMac: false);
+                Assert.Equal(SdlBool.True, sdl.IsScreenSaverEnabled());
+            }
+            finally
+            {
+                sdl.QuitSubSystem(Sdl.InitVideo);
+            }
+        }
+        finally
+        {
+            sdl.ResetHint(hint);
+            sdl.ResetHint(videoDriver);
+        }
+    }
 
     [Fact]
     public void UseForTesting_overrides_and_restores_provider_and_forwards_Changed()
@@ -63,7 +104,54 @@ public class PlatformPowerTests
             Assert.False(PlatformPower.IsOnBattery);
             Assert.False(PlatformPower.IsLowPowerMode);
             Assert.False(PlatformPower.SavesEnergy);
+            Assert.Equal(ThermalLevel.Nominal, PlatformPower.Thermal);
         }
+    }
+
+    [Fact]
+    public void Thermal_defaults_to_Nominal_and_forwards_Changed_when_provider_updates()
+    {
+        var minimal = new MinimalPower();
+        using (PlatformPower.UseForTesting(minimal))
+            Assert.Equal(ThermalLevel.Nominal, PlatformPower.Thermal);
+
+        var fake = new FakePower();
+        int notifications = 0;
+        Action handler = () => notifications++;
+        PlatformPower.Changed += handler;
+        try
+        {
+            using (PlatformPower.UseForTesting(fake))
+            {
+                Assert.Equal(ThermalLevel.Nominal, PlatformPower.Thermal);
+                fake.SetThermal(ThermalLevel.Serious);
+                Assert.Equal(ThermalLevel.Serious, PlatformPower.Thermal);
+                Assert.Equal(1, notifications);
+
+                fake.SetThermal(ThermalLevel.Critical);
+                Assert.Equal(ThermalLevel.Critical, PlatformPower.Thermal);
+                Assert.Equal(2, notifications);
+            }
+        }
+        finally
+        {
+            PlatformPower.Changed -= handler;
+        }
+    }
+
+    [Theory]
+    [InlineData(-1, ThermalLevel.Nominal)]
+    [InlineData(0, ThermalLevel.Nominal)]
+    [InlineData(1, ThermalLevel.Fair)]
+    [InlineData(2, ThermalLevel.Serious)]
+    [InlineData(3, ThermalLevel.Critical)]
+    [InlineData(9, ThermalLevel.Critical)]
+    public void MacPower_MapThermalState_maps_NSProcessInfoThermalState_values(int raw, ThermalLevel expected)
+    {
+        // A pure mapping, safe to call on any system
+#pragma warning disable CA1416
+        Assert.Equal(expected, Horizon.Platform.Desktop.MacPower.MapThermalState(raw));
+#pragma warning restore CA1416
     }
 
     [Theory]
@@ -117,16 +205,30 @@ public class PlatformPowerTests
         Assert.Equal(0.0, WindowManager.CalmPeriodFor(now, oldInput, 0, exclusive: false, lifecycleWork: false, minimized: true, focused: true, lowPowerMode: true));
     }
 
-    private sealed class FakePower(bool onBattery = false, bool lowPowerMode = false) : IPlatformPower
+    private sealed class MinimalPower : IPlatformPower
+    {
+        public bool IsOnBattery => false;
+        public bool IsLowPowerMode => false;
+        public event Action? Changed { add { } remove { } }
+    }
+
+    private sealed class FakePower(bool onBattery = false, bool lowPowerMode = false, ThermalLevel thermal = ThermalLevel.Nominal) : IPlatformPower
     {
         public bool IsOnBattery { get; private set; } = onBattery;
         public bool IsLowPowerMode { get; private set; } = lowPowerMode;
+        public ThermalLevel Thermal { get; private set; } = thermal;
         public event Action? Changed;
 
         public void Set(bool onBattery, bool lowPowerMode)
         {
             IsOnBattery = onBattery;
             IsLowPowerMode = lowPowerMode;
+            Changed?.Invoke();
+        }
+
+        public void SetThermal(ThermalLevel next)
+        {
+            Thermal = next;
             Changed?.Invoke();
         }
     }

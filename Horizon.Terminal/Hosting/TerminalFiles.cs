@@ -144,7 +144,10 @@ public static class TerminalFiles
     /// </summary>
     public static List<(string Folder, bool BuiltIn)> PluginFolders(string builtIn, string? programFolder = null)
     {
-        var folders = new List<(string, bool)> { (builtIn, true), (Path.Combine(UserFolder, PLUGINS), false) };
+        // Watchers attach only to existing plugin roots. Prepare the user root so a plugin added after a fresh start is seen.
+        string userPlugins = Path.Combine(UserFolder, PLUGINS);
+        Make(userPlugins);
+        var folders = new List<(string, bool)> { (builtIn, true), (userPlugins, false) };
         if (programFolder is not null && Directory.Exists(Path.Combine(programFolder, PLUGINS)))
             folders.Add((Path.Combine(programFolder, PLUGINS), false));
         return folders;

@@ -60,6 +60,24 @@ public sealed class PostLayer : IDisposable
     /// <summary>What the layer is laid over once it ends, a renderer or (null) the window, between <see cref="Begin"/> and <see cref="End"/>.</summary>
     internal Renderer2D? Under => target;
 
+    /// <summary>
+    /// Returns the colour attachment definition for a UI layer: promotes to <see cref="PostTarget.Precise"/>
+    /// (<c>Rgba16Float</c>) when HDR targets or an HDR swapchain are active so extended sRGB values above 1.0 survive.
+    /// </summary>
+    internal static TextureDefinition LayerDefinition(bool preferHdrTargets, bool isHdrSwapchain) =>
+        preferHdrTargets || isHdrSwapchain ? PostTarget.Precise : PostTarget.Smooth;
+
+    /// <summary>
+    /// Returns true only when compositing directly to a linear extended-sRGB HDR swapchain
+    /// (<see cref="SwapchainColorSpace.ExtendedSrgbLinear"/>), keeping SDR
+    /// (<see cref="SwapchainColorSpace.SrgbNonlinear"/>) and offscreen targets bit-identical.
+    /// </summary>
+    internal static bool ShouldLinearizeOutput(bool hasRendererTarget, SwapchainColorSpace swapchainColorSpace) =>
+        !hasRendererTarget && swapchainColorSpace == SwapchainColorSpace.ExtendedSrgbLinear;
+
+    private static TextureDefinition ActiveLayerDefinition() =>
+        LayerDefinition(PostTarget.PreferHdrTargets, GraphicsDevice.IsAvailable && GraphicsDevice.Current.IsHdrSwapchain);
+
     public PostLayer()
     {
         bindOutput = () =>
@@ -147,7 +165,8 @@ public sealed class PostLayer : IDisposable
             return false;
 
         Vector2 wanted = Renderer2D.OutputSize(into);
-        if ((uint)MathF.Max(1.0f, wanted.X) != frameBuffer.Width || (uint)MathF.Max(1.0f, wanted.Y) != frameBuffer.Height)
+        if ((uint)MathF.Max(1.0f, wanted.X) != frameBuffer.Width || (uint)MathF.Max(1.0f, wanted.Y) != frameBuffer.Height
+            || frameBuffer.Color.Definition.Format != ActiveLayerDefinition().Format)
             return false;
 
         target = into;
@@ -170,6 +189,9 @@ public sealed class PostLayer : IDisposable
         RenderState.Blend = false;
         RenderState.DepthTest = false;
 
+        bool linearize = GraphicsDevice.IsAvailable
+            && ShouldLinearizeOutput(target is not null, GraphicsDevice.Current.SwapchainColorSpace);
+
         try
         {
             if (effectsActive)
@@ -181,11 +203,12 @@ public sealed class PostLayer : IDisposable
                     Nothing,
                     bindOutput,
                     size,
-                    target?.LogicalSize ?? GameEngine.Instance.WindowManager.ViewportSize);
+                    target?.LogicalSize ?? GameEngine.Instance.WindowManager.ViewportSize,
+                    linearizeOutput: linearize);
             }
             else
             {
-                Effects.Blit(picture, bindOutput);
+                Effects.Blit(picture, bindOutput, linearize);
             }
         }
         finally
@@ -210,8 +233,10 @@ public sealed class PostLayer : IDisposable
     /// <returns>False if there is no layer to be had, which has been logged.</returns>
     private bool Fit(Vector2 wanted)
     {
+        TextureDefinition definition = ActiveLayerDefinition();
         uint width = (uint)MathF.Max(1.0f, wanted.X), height = (uint)MathF.Max(1.0f, wanted.Y);
-        if (frameBuffer is not null && frameBuffer.Width == width && frameBuffer.Height == height)
+        if (frameBuffer is not null && frameBuffer.Width == width && frameBuffer.Height == height
+            && frameBuffer.Color.Definition.Format == definition.Format)
             return true;
 
         // Asked for once and turned down, asking again every frame only fills the log
@@ -228,7 +253,7 @@ public sealed class PostLayer : IDisposable
                 Attachments = new()
                 {
                     // The picture is read between its pixels by the effects
-                    { AttachmentPoint.Color0, PostTarget.Smooth },
+                    { AttachmentPoint.Color0, definition },
                 }
             },
             out var result);

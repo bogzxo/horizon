@@ -82,7 +82,8 @@ public sealed partial class GraphicsDevice
 
         // Made now at the size the platform says, and again at the first frame if the window is another size. A window
         // that changed while there was no surface is news this swapchain already has
-        surfaceChanged = false;
+        Interlocked.Exchange(ref surfaceChanged, 0);
+        Interlocked.Exchange(ref liveWindowResized, 0);
         SurfaceSize size = surface.PixelSize;
         if (!size.IsEmpty)
             MakeSwapchain(size.Width, size.Height);
@@ -93,12 +94,12 @@ public sealed partial class GraphicsDevice
     /// Helper method to make the swapchain for a size, waiting for the GPU to be done with the one there is first.
     /// True if there's one to draw into now. A surface that turns out gone is let go of.
     /// </summary>
-    private bool MakeSwapchain(uint width, uint height)
+    private bool MakeSwapchain(uint width, uint height, bool liveResize = false)
     {
         if (swapchain.IsLive)
             Context.WaitIdle();
 
-        SwapchainStatus made = swapchain.Make(width, height, vsync);
+        SwapchainStatus made = swapchain.Make(width, height, vsync, liveResize);
         (askedWidth, askedHeight) = (width, height);
         swapchainStale = false;
 

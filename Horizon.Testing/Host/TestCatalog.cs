@@ -208,6 +208,11 @@ internal static class TestCatalog
             ["UIRichText", "Label", "UITextStyle"],
             "Checks/UITextCheck.cs", () => new UITextCheck()),
 
+        new("check-ui-apple", TestLevel.Checks, "UI, springs, sheets, proxy and fluid tabs",
+            "Velocity-preserving springs, concentric corners, title-bar document proxy icon and centre accessory, fluid tab drag and tear-off, and top-anchored sheet dialogs with head-shake.",
+            ["UISpring", "UIDialog", "TabStrip", "TitleBar"],
+            "Checks/AppleUiCheck.cs", () => new AppleUiCheck()),
+
         new("check-surface", TestLevel.Checks, "The window's surface",
             "Takes the window's surface away and gives it back three times, resizing in between, and checks the device and a render target made at the start stay through it all.",
             ["GraphicsDevice", "IPlatformSurface"],

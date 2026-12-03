@@ -1,5 +1,7 @@
+using System.Drawing;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 
 using Silk.NET.Windowing;
 
@@ -13,8 +15,8 @@ namespace Horizon.Platform.Desktop;
 // a maximised one dragged down comes back under the pointer, and Snap Layouts comes up over the maximise button the UI
 // draws (see MaximizeButton). Windows only does any of it for a window it thinks
 // has a frame, so the window gets the styles of one (a caption, a sizing border, the buttons) and the frame is taken
-// away again by saying all of the window is the inside of it (WM_NCCALCSIZE). A press on the title bar is then handed
-// to Windows as a press on the caption, and its own move loop takes over until the button comes up.
+// away again in WM_NCCALCSIZE. The empty parts of the title bar hit-test as the system caption, so Windows handles
+// moving, double-clicking, and the system menu.
 public sealed partial class DesktopWindow
 {
     // What the window is told it is, on top of the WS_POPUP of GLFW's undecorated window
@@ -25,6 +27,10 @@ public sealed partial class DesktopWindow
     private nint frameHandle, glfwProcedure;
     private WindowProcedure? frameProcedure;
     private bool handlingDpiChange;
+    private bool inSizeMove;
+    private volatile bool windowsResizing;
+
+    bool IPlatformWindow.IsResizing => windowsResizing;
 
     private delegate nint WindowProcedure(nint window, uint message, nint wParam, nint lParam);
 
@@ -35,6 +41,7 @@ public sealed partial class DesktopWindow
     /// Helper method to hand the frame of a frameless window to Windows, its procedure in front of GLFW's and the styles
     /// of a window with a frame. Thread of the window, once it is made and before it is shown.
     /// </summary>
+    [SupportedOSPlatform("windows")]
     private void HandFrameToWindows()
     {
         if (_window.Native?.Win32 is not { } win32 || win32.Hwnd == 0)
@@ -44,6 +51,7 @@ public sealed partial class DesktopWindow
         frameProcedure = FrameProcedure;
         glfwProcedure = SetWindowLongPtr(frameHandle, GWLP_WNDPROC, Marshal.GetFunctionPointerForDelegate(frameProcedure));
         AddFrameStyles();
+        RefreshDisplayColor();
     }
 
     /// <summary>
@@ -113,28 +121,31 @@ public sealed partial class DesktopWindow
         _ => HTCAPTION
     };
 
+    [SupportedOSPlatform("windows")]
     private unsafe nint FrameProcedure(nint window, uint message, nint wParam, nint lParam)
     {
         switch (message)
         {
-            // All of the window is the inside of it, there is no frame to draw. But a maximised window can come out bigger
-            // than the room the taskbar leaves (by the frame Windows thinks it has, or the whole of a screen bigger than
-            // the main one), so its inside is held to that room and the taskbar stays in sight
+            // Keep the title bar in the client area. A maximised client covers the work area and leaves the taskbar visible.
             case WM_NCCALCSIZE:
-                if (wParam != 0 && IsZoomed(window))
+                if (lParam != 0 && !IsFullscreen())
                 {
                     var proposed = (NativeRect*)lParam;
-                    if (WorkAreaOf(*proposed) is { } work)
-                        *proposed = work;
+                    if (IsZoomed(window))
+                    {
+                        if (WorkAreaOf(*proposed) is { } work)
+                            *proposed = work;
+                    }
+                    else if (HasInsetFrame(window))
+                    {
+                        NativeRect original = *proposed;
+                        DefWindowProc(window, message, wParam, lParam);
+                        *proposed = ToNative(InsetClient(ToRectangle(original), ToRectangle(*proposed)));
+                    }
                 }
                 return 0;
 
-            // Maximised the way Windows does it for any window, and never dragged smaller than its own title bar and buttons
-            // fit in. Not GLFW's way, which for a window without a frame sets the biggest it gets to the work area of the
-            // screen it's on now. Windows takes that size as one for the main screen and stretches it by however much
-            // bigger the screen it's maximised on is, so maximised on a screen bigger than the main one the window came
-            // out the size of both, hanging over onto the other. The defaults are what that stretching is made for, and
-            // whatever they leave over the taskbar is cut off in WM_NCCALCSIZE
+            // Keep the native tracking rules for each monitor, with room for the application's title bar and buttons.
             case WM_GETMINMAXINFO:
                 {
                     nint result = DefWindowProc(window, message, wParam, lParam);
@@ -166,7 +177,7 @@ public sealed partial class DesktopWindow
                         bool canApply = TryComputeDpiSuggestedRect(
                             suggested->Left, suggested->Top, suggested->Right, suggested->Bottom,
                             minW, minH,
-                            IsZoomed(window), IsIconic(window), _window.WindowState == WindowState.Fullscreen,
+                            IsZoomed(window), IsIconic(window), IsFullscreen(),
                             handlingDpiChange,
                             out int x, out int y, out int width, out int height);
 
@@ -194,17 +205,51 @@ public sealed partial class DesktopWindow
             // The move loop has the mouse and the window hears none of it, so an application gone quiet is woken to lay
             // itself out for every size the window is dragged through
             case WM_SIZE:
+                if (inSizeMove && wParam == SIZE_RESTORED)
+                    windowsResizing = true;
+                // GLFW publishes the size from its callbacks. Wake the simulation once that size is visible.
+                nint sized = CallWindowProc(glfwProcedure, window, message, wParam, lParam);
                 NoteInput();
+                return sized;
+
+            case WM_ENTERSIZEMOVE:
+                inSizeMove = true;
+                break;
+
+            case WM_EXITSIZEMOVE:
+                inSizeMove = false;
+                if (windowsResizing)
+                {
+                    windowsResizing = false;
+                    Publish(resized: true);
+                    RequestFrames();
+                }
+                break;
+
+            case WM_DISPLAYCHANGE:
+                RefreshDisplayColor();
+                break;
+
+            case WM_MOVE:
+            case WM_WINDOWPOSCHANGED:
+                if (message == WM_WINDOWPOSCHANGED)
+                    ClipMaximised(window);
+                CheckWindowsMonitorColorChange(window);
                 break;
 
             // The UI's maximise button is the frame's as far as Windows knows, which is what has Snap Layouts come up
             // over it. That makes the pointer over it the frame's as well, which GLFW never hears of, so it is told
             // the pointer moved there and the button went down and up there itself, and the UI's button works the same
             case WM_NCHITTEST:
-                if (OverMaximizeButton(window, lParam))
-                    return HTMAXBUTTON;
-                if (EdgeOf(window, lParam) is var edge and not HTCAPTION)
-                    return edge;
+                return WindowsHitTest(window, lParam);
+
+            case WM_SYSCHAR when windowsCaption && wParam == VK_SPACE && !IsFullscreen():
+            case Win32.WM_SYSCOMMAND when windowsCaption && (wParam & 0xFFF0) == SC_KEYMENU && !IsFullscreen():
+                // GLFW suppresses the menu command. Let Windows handle it and run its menu loop.
+                return DefWindowProc(window, message, wParam, lParam);
+
+            case WM_INITMENUPOPUP when Win32.HiWord(lParam) != 0:
+                Win32Report.Increment("chrome.system_menu_shown");
                 break;
 
             case WM_NCMOUSEMOVE when wParam == HTMAXBUTTON:
@@ -219,6 +264,18 @@ public sealed partial class DesktopWindow
                 ToClient(window, WM_LBUTTONUP, 0, lParam);
                 return 0;
 
+            case WM_NCRBUTTONDOWN or WM_NCRBUTTONDBLCLK when wParam == HTMAXBUTTON:
+                ToClient(window, WM_RBUTTONDOWN, MK_RBUTTON, lParam);
+                return 0;
+
+            case WM_NCRBUTTONUP when wParam == HTMAXBUTTON:
+                ToClient(window, WM_RBUTTONUP, 0, lParam);
+                Win32Report.Increment("chrome.max_right_clicks");
+                return 0;
+
+            case WM_NCRBUTTONUP when windowsCaption && wParam == HTCAPTION:
+                return DefWindowProc(window, message, wParam, lParam);
+
             // A key registered for everywhere (DesktopWindow.Quake)
             case WM_HOTKEY:
                 HotKeyHeard((int)wParam);
@@ -226,33 +283,6 @@ public sealed partial class DesktopWindow
         }
 
         return CallWindowProc(glfwProcedure, window, message, wParam, lParam);
-    }
-
-    private bool OverMaximizeButton(nint window, nint lParam)
-    {
-        if (maximizeButton?.Value is not { } button)
-            return false;
-
-        var at = UnpackPoint(lParam);
-        return ScreenToClient(window, ref at) && button.Contains(at.X, at.Y);
-    }
-
-    /// <summary>
-    /// The edge or corner of the window the pointer is on, as the hit test code of it, HTCAPTION for none. Said to
-    /// Windows as the frame's, so it puts up the arrows of a resize as the pointer comes near and sizes the window itself
-    /// on a press, rather than the UI hearing the press and handing the drag over after the fact with an arrow showing.
-    /// </summary>
-    private int EdgeOf(nint window, nint lParam)
-    {
-        if (IsZoomed(window) || _window.WindowState == WindowState.Fullscreen || !GetClientRect(window, out NativeRect inside))
-            return HTCAPTION;
-
-        var at = UnpackPoint(lParam);
-        if (!ScreenToClient(window, ref at))
-            return HTCAPTION;
-
-        WindowEdges edges = EdgesAt(new Vector2(at.X, at.Y), new Vector2(inside.Right - inside.Left, inside.Bottom - inside.Top), displayScale);
-        return edges == WindowEdges.None ? HTCAPTION : HitTestOf(edges);
     }
 
     /// <summary>Helper method to hand GLFW a message about the pointer over the frame as one about the inside of the window.</summary>
@@ -306,6 +336,73 @@ public sealed partial class DesktopWindow
         return monitor != 0 && GetMonitorInfo(monitor, ref info) ? info.Work : null;
     }
 
+    // A fallback region in window coordinates, empty when the real bounds already fit.
+    private Rectangle maximisedRegion;
+    private bool fittingMaximised;
+
+    /// <summary>Fit the maximised HWND itself. Clipping its pixels alone leaves DWM's shadow on the next monitor.</summary>
+    private void ClipMaximised(nint window)
+    {
+        if (fittingMaximised)
+            return;
+
+        Rectangle wanted = Rectangle.Empty;
+        if (IsZoomed(window) && !IsFullscreen() && GetWindowRect(window, out NativeRect rect) && WorkAreaOf(rect) is { } work)
+        {
+            if (ToRectangle(rect) != ToRectangle(work))
+            {
+                FitMaximised(window, work);
+                if (GetWindowRect(window, out NativeRect fitted))
+                    rect = fitted;
+            }
+            wanted = MaximisedRegion(ToRectangle(rect), ToRectangle(work));
+        }
+
+        if (wanted == maximisedRegion)
+            return;
+
+        maximisedRegion = wanted;
+        nint region = wanted.IsEmpty ? 0 : CreateRectRgn(wanted.Left, wanted.Top, wanted.Right, wanted.Bottom);
+        // The system owns the region once it's set, and lets go of the one before
+        SetWindowRgn(window, region, true);
+    }
+
+    private void FitMaximised(nint window, NativeRect work)
+    {
+        // Windows expands a maximised captioned HWND by its sizing frame. Position it with the caption bits cleared,
+        // then put the original style back without sizing the window again. The native maximised state stays set.
+        const uint position = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+        nint style = GetWindowLongPtr(window, GWL_STYLE);
+        fittingMaximised = true;
+        try
+        {
+            SetWindowLongPtr(window, GWL_STYLE, style & ~(nint)WS_CAPTION);
+            SetWindowPos(window, 0, work.Left, work.Top, work.Right - work.Left, work.Bottom - work.Top, position);
+        }
+        finally
+        {
+            SetWindowLongPtr(window, GWL_STYLE, style);
+            SetWindowPos(window, 0, 0, 0, 0, 0, position | SWP_NOMOVE | SWP_NOSIZE);
+            fittingMaximised = false;
+        }
+    }
+
+    /// <summary>
+    /// The region a maximised window is clipped to, in its own coordinates: the part of it on its screen's work area,
+    /// empty for none (the window wholly on the work area already, or not overlapping it).
+    /// </summary>
+    internal static Rectangle MaximisedRegion(Rectangle window, Rectangle work)
+    {
+        Rectangle on = Rectangle.Intersect(window, work);
+        if (on.IsEmpty || on == window)
+            return Rectangle.Empty;
+        on.Offset(-window.Left, -window.Top);
+        return on;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowRgn(nint window, nint region, bool redraw);
+
     private static nint PackPoint(int x, int y) => ((y & 0xFFFF) << 16) | (x & 0xFFFF);
 
     // Signed, a screen left of or above the main one has its pointer at less than nothing
@@ -314,12 +411,42 @@ public sealed partial class DesktopWindow
     private const int GWL_STYLE = -16, GWLP_WNDPROC = -4;
     private const long WS_CAPTION = 0x00C00000, WS_THICKFRAME = 0x00040000, WS_SYSMENU = 0x00080000, WS_MINIMIZEBOX = 0x00020000, WS_MAXIMIZEBOX = 0x00010000;
     private const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20;
-    private const uint WM_DPICHANGED = 0x02E0, WM_GETDPISCALEDSIZE = 0x02E4;
-    private const uint WM_SIZE = 0x0005, WM_GETMINMAXINFO = 0x0024, WM_NCCALCSIZE = 0x0083, WM_NCHITTEST = 0x0084, WM_NCMOUSEMOVE = 0x00A0, WM_NCLBUTTONDOWN = 0x00A1,
-        WM_NCLBUTTONUP = 0x00A2, WM_NCLBUTTONDBLCLK = 0x00A3, WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_LBUTTONUP = 0x0202;
-    private const int MK_LBUTTON = 0x1, HTMAXBUTTON = 9, HTCAPTION = 2,HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
+    private const uint WM_DPICHANGED = 0x02E0, WM_GETDPISCALEDSIZE = 0x02E4, WM_DISPLAYCHANGE = 0x007E;
+    private const uint WM_ENTERSIZEMOVE = 0x0231, WM_EXITSIZEMOVE = 0x0232;
+    private const int SIZE_RESTORED = 0;
+    private const uint WM_MOVE = 0x0003, WM_SIZE = 0x0005, WM_GETMINMAXINFO = 0x0024, WM_WINDOWPOSCHANGED = 0x0047, WM_NCCALCSIZE = 0x0083, WM_NCHITTEST = 0x0084, WM_NCMOUSEMOVE = 0x00A0, WM_NCLBUTTONDOWN = 0x00A1,
+        WM_NCLBUTTONUP = 0x00A2, WM_NCLBUTTONDBLCLK = 0x00A3, WM_NCRBUTTONDOWN = 0x00A4, WM_NCRBUTTONUP = 0x00A5, WM_NCRBUTTONDBLCLK = 0x00A6,
+        WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_LBUTTONUP = 0x0202, WM_RBUTTONDOWN = 0x0204, WM_RBUTTONUP = 0x0205;
+    private const int MK_LBUTTON = 0x1, MK_RBUTTON = 0x2, HTMAXBUTTON = 9, HTCAPTION = 2,HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
     private const int VK_LBUTTON = 0x01, VK_RBUTTON = 0x02, SM_SWAPBUTTON = 23;
     private const uint MONITOR_DEFAULTTONEAREST = 2;
+
+    /// <summary>
+    /// The work area of the screen a rectangle is on the most of, the way Windows picks the screen a window maximises on
+    /// (MonitorFromRect, nearest when on none), for the tests of the arithmetic with screens of their own.
+    /// </summary>
+    internal static Rectangle WorkAreaFor(Rectangle rect, ReadOnlySpan<(Rectangle Monitor, Rectangle Work)> screens)
+    {
+        int best = -1;
+        long most = -1;
+        double nearest = double.MaxValue;
+        for (int i = 0; i < screens.Length; i++)
+        {
+            Rectangle overlap = Rectangle.Intersect(rect, screens[i].Monitor);
+            long area = overlap.IsEmpty ? 0 : (long)overlap.Width * overlap.Height;
+            double dx = Math.Max(0, Math.Max(screens[i].Monitor.Left - rect.Right, rect.Left - screens[i].Monitor.Right));
+            double dy = Math.Max(0, Math.Max(screens[i].Monitor.Top - rect.Bottom, rect.Top - screens[i].Monitor.Bottom));
+            double distance = dx * dx + dy * dy;
+            if (area > most || (area == 0 && most == 0 && distance < nearest))
+            {
+                best = i;
+                most = area;
+                nearest = distance;
+            }
+        }
+
+        return best < 0 ? Rectangle.Empty : screens[best].Work;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativePoint

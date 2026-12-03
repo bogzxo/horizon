@@ -37,15 +37,15 @@ Scope: `horizon/Horizon.UI/` (assembly `Horizon.UI`, namespaces `Horizon.UI`, `.
 | `UICompositor.Input.cs` | `RouteKeyboard` 51, `RoutePointer` 447, scroll/tooltip/hover/context routing |
 | `UICompositor.Focus.cs`, `.Touch.cs`, `.MiddleScroll.cs` | Focus hand-back for windows, touch/fling/pan gestures, middle-click autoscroll |
 | `UIModule.cs`, `.Runtime.cs`, `.Helpers.cs` | Module: `Root`, layers, design size/fit, popup slot, `Layout` ~330, `Paint` ~357, `HitTest`, `ToLocal/ToWorld`. `.Runtime.cs` registers every component kind for HIDL (`SetupRuntime` ~88) |
-| `UITweens.cs` | Extension tween helpers (`PopIn`, `SlideIn`, `TweenOpacity`, `TweenOffset`, ...); paired with `UIDecorative` for capped decorative idle ticks |
-| `Components/UIComponent*.cs` | Base class split by concern: `.cs` (tree/layout/paint), `.Interaction.cs` (pointer/keys/focus virtuals), `.Hover.cs`, `.Resizing.cs` (drag-edge grips), `.Sliding.cs` (slide in/out layout), `.Scripting.cs` (`DefineScript`/`Expose`/`InvokeScript` + `ScriptCaller` sandboxing) |
-| `Components/Containers/` | `Panel`, `StackPanel`, `VirtualStack`, `GridPanel`, `ScrollPanel` (+`.Bar`), `Group`, `Collapsible`, `TabPanel`, `WindowPanel` (+`.Modal/.Motion/.TitleActions`), `TitleBar` (+`.Caption/.TitleActions`), `Divider`, `Spacer`, `Include` |
-| `Components/Controls/` | Interactive: `Button`, `ToggleButton`, `TextBox`, `NumberBox`, `Slider`, `Dropdown`, `Selector`, `ListBox` (+`.Choices`), `TreeView` (+8 partials), `Table`, `TabStrip`, `Breadcrumbs`, `ColorPicker`, `CodeEditor` (+~33 partials), `FormPanel` (`UIFormField`), `Settings/*`, `OnScreenKeyboard`, pickers, `ArrangeOverlay`, `DrawingPanel` |
-| `Components/Display/` | Non-interactive: `Label`, `Image`, `Symbol`, `Badge`, `ProgressBar`, `Meter`, `Graph`, `Readout`, `SegmentBar`, `Sparks`, `Lights`, `GlowField`, `StatusBar`, `Notifications`, `CodeView`, `UIWorkCards` |
-| `Components/Popups/` | `MenuBar`, `MenuPanel` (+`.Keys/.Placing`), `ContextMenu`, `UIDialog`, `UIChooser` (+`.Search/.Spans`), `UICommands`, `UIFileBrowser`/`UIFileDialogs`, `UIScrim`, `UIRecentList`, `UIShortcutText` |
+| `UITweens.cs`, `Animation/UISpring.cs`, `Animation/UIRubberBand.cs`, `Animation/UIDockMagnifier.cs` | Extension tween helpers (`PopIn`, `SlideIn`, `TweenOpacity`, `TweenOffset`, ...), paired with `UIDecorative` for capped decorative idle ticks; zero-alloc analytical `UISpring`, `UISpring2D`, calibrated `UISpringPreset` (`Smooth`/`Snappy`/`Interactive`/`Bouncy`) with pixel-scale `positionEpsilon` settling, `UIRubberBand.Clamp`/`Unclamp`, `UICorners.Concentric`, and cosine-bell `UIDockMagnifier.ScaleForDistance` |
+| `Components/UIComponent*.cs` | Base class split by concern: `.cs` (tree/layout/paint), `.Interaction.cs` (pointer/keys/focus virtuals), `.Hover.cs`, `.Resizing.cs` (drag-edge grips), `.Sliding.cs` (velocity-preserving `UISpring` slide in/out layout, with `SlideAsUnit` for moving the surface and contents together), `.Scripting.cs` (`DefineScript`/`Expose`/`InvokeScript` + `ScriptCaller` sandboxing) |
+| `Components/Containers/` | `Panel`, `StackPanel`, `VirtualStack`, `GridPanel`, `ScrollPanel` (+`.Bar`, overlay auto-hiding zero-layout-width scrollbar), `Group`, `Collapsible` (smooth-eased `MotionTime` fold), `TabPanel` (spring fold + matched-geometry sliding pill), `WindowPanel` (+`.Modal/.Motion/.TitleActions`), `TitleBar` (+`.Caption/.TitleActions`, `ProxyIcon`/`DocumentModified`/`CenterAccessory`, maximize right-click `ShowTileMenu()` / `OnTile` -> `WindowTileKind`), `Divider`, `Spacer`, `Include` |
+| `Components/Controls/` | Interactive: `Button` (tactile `Interactive` press squish & smooth press depth), `ToggleButton`, `TextBox`, `NumberBox`, `Slider`, `Dropdown`, `Selector`, `ListBox` (+`.Choices`, row-space sliding selection pill), `TreeView` (+8 partials), `Table`, `TabStrip` (matched-geometry sliding pill, smooth scroll spring, live slot-spring reorder, vertical tear-off, `UIOverscroll`, `Glassy` crystal rim), `Breadcrumbs`, `ColorPicker`, `CodeEditor` (+~33 partials, `TriggerMatchPulse` find/jump token bounce), `FormPanel` (`UIFormField`), `Settings/*`, `OnScreenKeyboard`, pickers, `ArrangeOverlay`, `DrawingPanel` |
+| `Components/Display/` | Non-interactive: `Label`, `Image`, `Symbol`, `Badge`, `ProgressBar`, `Meter`, `Graph`, `Readout`, `SegmentBar`, `Sparks`, `Lights`, `GlowField`, `StatusBar`, `Notifications` (horizontal swipe-right-to-dismiss with `UISpring` snap-back), `CodeView`, `UIWorkCards` |
+| `Components/Popups/` | `MenuBar` (`MenuItem.IconColor`), `MenuPanel` (+`.Keys/.Placing`, `Snappy` spring highlight, graceful submenu `BeginExit`, glass vibrancy accent capsule), `ContextMenu`, `UIDialog` (+`ShowSheet`, `ShowPalette` Spotlight spring entrance, velocity-preserving spring exit, `Shake`, origin-anchored `PlaceAt`), `UIChooser` (+`.Search/.Spans`, dynamic `heightSpring` morph, `OnQuickLook` `Alt+Space`, `OnInlineEvaluate`), `UICommands`, `UIFileBrowser`/`UIFileDialogs`, `UIScrim`, `UIRecentList`, `UIShortcutText` |
 | `Components/Terminal/` | Empty here; the terminal component lives in `horizon/Horizon.Terminal` and registers via `UIModule.AddKind<T>` |
 | `Layout/` | `UILayout` (HIDL layout loader/binder), `UIRect`, `UIEdges`, `UIFit`, `OriginExtensions`, `UILayoutOverlay` (debug boxes) |
-| `Drawing/` | `UIDrawList` (+ `.Text/.Icons/.Frames/.Fades/.Squiggles/.Reuse`), `UIRenderer` (draw list -> `SpriteBatch`), `UIFont`, `UIRichText` (+ `.Code/.Document`), `UIGlass` (`.Frosted/.Clear/.Optics`)/`UIGlassPass`, `UIInBetween` (tick interpolation), `UIScrollBar`, `UITooltip`, `UIMinimap`, `UIAnimatedIcons`, `UIDecorative`, `UIKeycaps`, `UISymbols` (Codicons) |
+| `Drawing/` | `UIDrawList` (+ `.Text/.Icons/.Frames/.Fades/.Squiggles/.Reuse`), `UIHdr` (HDR emissive headroom gating), `UIRenderer` (draw list -> `SpriteBatch`), `UIFont`, `UIRichText` (+ `.Code/.Document`), `UIGlass` (`.Frosted/.Clear/.Optics`)/`UIGlassPass`, `UIInBetween` (tick interpolation), `UIScrollBar` (+`UIScrollBarState`, overlay auto-hiding scrollbars), `UITooltip`, `UIMinimap`, `UIAnimatedIcons`, `UIDecorative`, `UIKeycaps`, `UISymbols` (Codicons) |
 | `Skinning/` | `UISkin` (616 lines) + `.Loading`, `UISkins`, `UIPalette` (+`.Derive`), `UITheme`, `UIRegion`, `UISyntaxColors*`, `UITextRole` |
 | `Input/` | `UIKeyboard` (char-queue of editing keys), `UIKeys`, `UIShortcuts` (chords), `UINavigator` (gamepad/keyboard nav), `UIPointer`, `UICursor` |
 | `Scripting/` | `UIScript` (HIDL value <-> C# conversions), `UIScriptedLayout`/`UIScriptedScreens` (script-owned views, Hex extensions), `UIPropertyHelp`, `ICodeHighlighter`, `TextMateHighlighter` (`CodeLineStart`/`LongLineSpans`), `HidlHighlighter`, `CodeLanguages` (+`.Files`), `Grammars/`, `SemanticOverlay` |
@@ -148,18 +148,36 @@ Other assemblies add kinds via `UIModule.AddKind<T>("name")` (`UIModule.Runtime.
    `[Inspect(0..480)]`) limits how often the UI is re-put-together and uploaded; input and updates still run at sim
    rate. The mouse `Cursor` is drawn every frame regardless.
 7. `PostProcessing` (`compositor.PostProcessing.Add(new BlurEffect())`): UI is drawn into its own `PostLayer`
-   while any effect is on; components then track motion speed.
+   while any effect is on (promoting to `Rgba16Float` when `PostTarget.PreferHdrTargets || IsHdrSwapchain`, and
+   linearizing extended sRGB `[0..∞)` via `copy.slang`'s `uLinearize` ONLY when blitting directly to a
+   `SpaceExtendedSrgbLinearExt` swapchain while keeping `SpaceSrgbNonlinearKhr` bit-identical); components then track
+   motion speed.
 8. **Rimless Apple Liquid Glass** (`Drawing/UIGlass.cs`, `Drawing/UIGlassPass.cs`, `horizon/Horizon/shaders/post/glass.slang`):
-   - `UIGlass(Blur, Clarity, Bend)` uses 3 parameters only (`SilverLining`, `Sheen`, and `Rim` were removed completely).
+   - `UIGlass(Blur, Clarity, Bend)` uses 3 parameters only (`SilverLining`, `Sheen`, and `Rim` were removed completely). `UIGlassOptics.Compute` guards non-finite inputs and clamps `bevelWidth` with `MathF.Min(4.0f, maxBevel)` so small or animating panes (`8 <= minBox < 12.5`) never throw.
    - `glass.slang` implements a smooth $C^1$ polynomial smooth-max meniscus dome (`pow(depth, 0.25) * pi/2`), grazing
-     RGB dispersion, `uSharpRect` cropped sharp backdrop sampling, and a 1-tap flat-interior fast path
-     (`-d >= rimWidth + k*0.25 + 1.0`).
+     RGB dispersion, `uSharpRect` cropped sharp backdrop sampling, `uPointer` (`Mouse.WindowPosition` at offset 104)
+     and `uHeadroom` (offset 112, 128-byte std140 `GlassParams`) directional top-left grazing specular + cool opposite
+     rim + pointer-proximity glint when `uBevelWidth > 0` (0 extra texture taps), fixed HDR-safe `dye()` (`c + t * max(1.0 - c, 0.0)`),
+     unclamped HDR Fresnel highlights up to `min(uHeadroom, 2.4)` on HDR / soft-knee `0.85 -> 1.0` on SDR while keeping
+     frosted interiors `<= 1.0`, and a 1-tap flat-interior fast path (`-d >= rimWidth + k*0.25 + 1.0`). `UIGlassPass`
+     promotes `sharp`/`keptSharp` capture targets to `PostTarget.Precise` (`Rgba16Float`) when HDR is active.
    - `UIGlassPane.Under` (recorded via `UIDrawList.GlassMark()`) captures the backdrop *before* a popup/component's
      `Lifted` shadow so glass never blurs its own drop shadow (`UIGlassPass.Capture` -> draw `[Under..Start)` ->
      `UIGlassPass.Composite`).
    - GPU/VRAM efficiency: region-scissored blur via `GraphicsDevice.SetScissor`/`ResetScissor` + `GaussianBlur.Margin`,
      128px-grid spatial `madeOf` cache keys with run-texture invalidation, cropped `keptSharp` targets, 120-frame idle
      VRAM eviction, and `pictureGlassGeneration` (`ForgetGlass` on `Retained` layers).
+9. **64-byte `SpriteItem` HDR Gain & Optical Emissives** (`Horizon/Rendering/2D/Spriting/SpriteItem.cs`,
+   `shaders/common/quad.slang`, `shaders/ui/ui.slang`, `shaders/ui/ui_dual.slang`, `Drawing/UIHdr.cs`):
+   - `SpriteItem` remains strictly 64 bytes (`Unsafe.SizeOf<SpriteItem>() == 64`): unused top 3 bits of `Flags`
+     (`29..31`, `0xE0000000u`) encode a discrete emissive gain table `[1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 10.0, 16.0]`
+     with a bit-identical zero-overhead SDR fast path (`code == 0`) when RGB `<= 1.001f`.
+   - `ui.slang` and `ui_dual.slang` unpack HDR gains via `unpackColorHdr` and strictly clamp `eraseRgb` via `saturate(...)`
+     so dual-source ClearType text over `> 1.0` HDR backdrops never produces negative blend weights or fringing.
+   - `UIHdr` gates restrained optical HDR micro-emissives (`1.2×..2.2×` scaled by headroom when
+     `WindowManager.PreferHdr && WindowManager.DisplayColor.EffectiveHeadroom > 1.01f && !PlatformPower.SavesEnergy`)
+     on `GlowField` bloom accents, `CodeEditor` active primary caret & `TriggerMatchPulse` beacon, and `TerminalView`
+     active focused cursor & bell flash; all regular fills, frosted glass interiors, and body text stay `<= 1.0`.
 
 `UIDrawList` primitives (`Drawing/UIDrawList.cs`): `Rect`, `Box` (skin corner radius), `RoundRect`, `Outline`,
 `Frame`, `NineSlice(region, rect, tint)`, `Region`, `Image`, `Symbol`, `Text(...)` (in `.Text.cs`), `PushClip/PopClip`,
@@ -176,11 +194,13 @@ colours if `skin.TryGetRegion` fails.
   `VisualOffset/VisualScale` and scrolling drawn-moves (`Compositor.DrawnMove`). Components opt in to being hit with
   `HitTestVisible` (or by having a `Tooltip`). `ClipsChildren` stops hits outside bounds. `Module.Interactive=false`
   makes a module look-only.
-- **Component virtuals** (all `protected internal virtual`, `UIComponent.Interaction.cs`): `OnPointerDown/Drag/Up`,
-  `OnClick`, `OnScroll`, `OnPan` (touch), `OnPointerCancel`, `OnActivate` (nav), `OnAdjust`, `OnNavigate`,
+- **Component virtuals** (all `protected internal virtual` / `public virtual`, `UIComponent.Interaction.cs`): `OnPointerDown/Drag/Up`,
+  `OnClick`, `OnScroll`, `OnMagnify`, `OnSmartMagnify`, `OnForceClick`, `OnRotate`, `OnSwipe`, `OnPan` (touch), `OnPointerCancel`, `OnActivate` (nav), `OnAdjust`, `OnNavigate`,
   `Navigable`, `Focusable`, `TabStop`, `KeepsTab`, `TakesRawKeys`, `WantsTextInput`, `OnKeyDown(UIKeyPress)`,
   `OnTextInput(char)`, `OnPaste(string)`, `OnEscape`. Popups: `module.Popup` + `PaintPopup`, `PopupContains`,
-  `TakesPopupKeys`, `OnPopupKeys`, `PopupClosed`, `PaintClosing`.
+  `TakesPopupKeys`, `OnPopupKeys`, `PopupClosed`, `PaintClosing`. Trackpad gestures (`WindowMagnify`,
+  `WindowSmartMagnify`, `WindowForceClicked`, `WindowRotationDelta`, `WindowSwipe`) bubble up the hovered hierarchy in
+  `UICompositor.Input.cs` (`RouteGestures` / `DispatchGestures`).
 - **Keyboard & IME**: `UIKeyboard` (static, `Input/UIKeyboard.cs`) queues the *character stream* from the window thread; `UICompositor.Input.cs` calls `WindowManager.NoteInput()` on keyboard/pointer activity to lift calm throttling immediately. Editing keys are encoded as private control chars (`BACKSPACE`, `ENTER`, `TAB`, `LEFT`, `HOME`, `COPY`, `PASTE` ...). A component reads them in `OnTextInput(char)`. Paste text is fetched separately with `TryTakePaste`. On SDL hosts (macOS/Linux), `SdlTextEditing` (`Horizon.Platform.Desktop/Input/SdlTextEditing.cs`) delivers intact UTF-8 emoji/IME commits and `InputEvent.Composition` preedit events (routed through `UICompositor.Input.cs` to `CodeEditor` and `TextBox`, with caret bounds sent to `IPlatformInput.SetTextInputRect`). A focused component with `TakesRawKeys` (terminal) instead receives `UIKeyPress` through `OnKeyDown` and Tab/Escape too. Key repeat is synthesised (`UIKeyboard.Repeat`).
 - **Routing order each tick** (`RouteKeyboard`, `Input.cs:51`): keep focus sane -> `RouteToPopup` (open menu owns all
   keys) -> Escape (`Escape()`: dialog, then popup, then focus) -> Tab/Shift+Tab `FocusNext` (over
@@ -221,11 +241,11 @@ colours if `skin.TryGetRegion` fails.
   (`Diagnostics`, `CompletionSource`, `HoverSource`) as `UICodeDiagnostic`, completion items etc.; **colour** comes
   from `ICodeHighlighter` (`Scripting/ICodeHighlighter.cs`): `TextMateHighlighter` (VS Code grammars in
   `Scripting/Grammars/`, Oniguruma via Onigwrap; `CutNear` guards UTF-16 surrogate pairs so emoji/non-BMP text never
-  splits across highlight chunks, `LongLineSpans` pieces `2048`-char chunks, `CodeLineStart` matches `Depth` & `RuleStack`) or `HidlHighlighter` (`Scripting/HidlHighlighter.cs`, native C# scanner + `Overlay` full-buffer tokenization);
+  splits across highlight chunks, `LongLineSpans` pieces `2048`-char chunks, `CodeLineStart` matches `Depth` & `RuleStack`) or `HidlHighlighter` (`Scripting/HidlHighlighter.cs`, native C# scanner + `Overlay` full-buffer tokenization + unclamped HDR `vec(...)` swatches and `.slang`/`.hlsl` `float3`/`float4` swatch extraction via `ExtractShaderSwatches`, rendered with a subtle HDR halo in `CodeEditor`);
   `CodeLanguages.cs` picks by extension and
   `CodeLanguages.Register(ext, scope)` adds one. Highlighting runs on a thread-pool thread after a pause; until it
   returns the typed line is coloured with `ReadLine`. Semantic tokens overlay via `SemanticOverlay`.
-  `CodeEditor` uses `PaintVersion` reuse (section 9). Also data/navigation controls: `TreeView` (+8 partials incl. `.Columns/.Actions/.Edit/.Wrap/.Reuse` using `UITreeItem.wrapped` proxy rows), `ListBox` (+`.Choices`), `Table`, `TabStrip`, `FormPanel` (`UIFormField`).
+  `CodeEditor` uses `PaintVersion` reuse (section 9). Also data/navigation controls: `TreeView` (+8 partials incl. `.Columns/.Actions/.Edit/.Wrap/.Reuse` using `UITreeItem.wrapped` proxy rows), `ListBox` (+`.Choices`), `Table`, `TabStrip`, `ColorPicker` (wide-gamut HDR intensity `1.0×..4.0×` + `sRGB`/`P3`/`HDR` gamut readout, compact SDR layout at `1.0×`), `FormPanel` (`UIFormField`).
 
 ## 8. Skinning, theming, animation
 
@@ -244,9 +264,16 @@ colours if `skin.TryGetRegion` fails.
 - Animation: (a) `UITweens` extension methods on `UIComponent.Tweens` (a `TweenContext`, ticked in `UpdateTree`),
   one tween per channel (`Offset/Scale/Opacity/Position/Size`) replaces the previous; (b) `UIComponent.Intro`
   (`UIIntro.Pop|Fade|Slide`, `IntroTime/Delay/Offset/Easing`; `PlayIntro`; layout keys `intro:`); (c) hover animation
-  (`UIComponent.Hover.cs`, `hoverness`), button `Punch`; (d) `Sliding` (animated layout size); (e) overscroll/ease in
-  `UIOverscroll.cs`, `UIScrollEase.cs`; (f) animated icons (`UIAnimatedIcons.cs`). Global speed
-  `compositor.AnimationSpeed`; `MotionTime(t)` in components respects it (0 = reduced motion; see Button.Update).
+  (`UIComponent.Hover.cs`, `hoverness`), button `Punch` and tactile `Interactive` press squish (`pressScaleSpring`,
+  `pressDepthSpring`); (d) `UISpring` / `UISpring2D` / `UISpringPreset` (`Smooth`, `Snappy`, `Interactive`, `Bouncy`,
+  with pixel-scale `positionEpsilon` settling in `Animation/UISpring.cs`) analytical velocity-preserving springs driving
+  `UIComponent.Sliding`, `WindowPanel.Motion`, `UIDialog` sheets/palettes/popovers/exit, `UIChooser` dynamic height
+  morphing, `TabStrip`/`TabPanel`/`ListBox`/`MenuPanel` matched-geometry sliding selection pills, `TabPanel` folding,
+  `TabStrip` slot reflow and scroll-into-view, and `CodeEditor.TriggerMatchPulse` find/jump token bounce; (e)
+  `UIRubberBand.Clamp`/`Unclamp` (`Animation/UIRubberBand.cs`) and `UISpring`-backed overscroll/ease in `UIOverscroll.cs`,
+  `UIScrollEase.cs`; (f)
+  animated icons (`UIAnimatedIcons.cs`). Global speed `compositor.AnimationSpeed`; `MotionTime(t)` in components
+  respects it (0 = reduced motion; see Button.Update).
   Animations that change only `Visual*`/`Opacity` do not relayout neighbours. User-followed animations (scroll
   glides, overscroll springs, panel easing) call `WindowManager.RequestSmooth()` so they stay smooth instead of
   dropping to the calm rate (24 Hz focused / 10 Hz unfocused); decorative motion (`UIDecorative.cs`, spinners/pulses)
@@ -257,13 +284,16 @@ colours if `skin.TryGetRegion` fails.
 - No invalidation API: everything repainted every tick; savings come from (1) `Retained` picture overlay when nothing
   changed (invalidated by `pictureGlassGeneration` / `ForgetGlass`), (2) `FrameRateLimit` + `WindowManager.PaceCalmFrames()` in `RunMode.Application`, (3) **per-component paint reuse** (`Drawing/UIDrawList.Reuse.cs`): override
   `protected virtual long PaintVersion` (return a number that changes whenever what you paint changes; -1 = never
-  reuse; leaf components only — `UIComponent.cs:593`). If version and `PaintContext` (bounds, clip, offsets) match last tick, the component's quads are copied from
-  the previous list; glass panes participate in `PaintRecord` reuse by rebasing `Under` and `Start`. Worth it for heavy painters (`CodeEditor`, `Label` via `UIRichText` layout version, `TerminalView.PaintVersion` in `horizon/Horizon.Terminal/TerminalView.cs`); verify with `HORIZON_UI_REUSE_CHECK=1`
+  reuse; leaf components only — `UIComponent.cs:593`). If version and `PaintContext` (or whole-pixel shifted bounds/origin via `TranslationFreeContext`) match last tick, the component's quads are copied and rebased from
+  the previous list; glass panes participate in `PaintRecord` reuse by rebasing `Under` and `Start`. Worth it for heavy painters (`CodeEditor`, `Label` via `UIRichText` layout version, `TabStrip` tab measurement cache, `TerminalView.PaintVersion` in `horizon/Horizon.Terminal/TerminalView.cs`); verify with `HORIZON_UI_REUSE_CHECK=1`
   (paints anyway and logs differences). Call `list.Uncacheable()` for things that can't be replayed (raised
-  components, animated icons).
+  components, animated icons). Note: built-in layout properties also apply via `UIComponent.TrySetScriptProperty` without materializing the lazy `script` dictionary, and `UIComponent.ScriptValue` caches the boxed wrapper.
 - **Terminal memory & paint efficiency**: `TerminalCell` (`horizon/Horizon.Terminal/TerminalCell.cs`) is packed to
   32 bytes with scrollback blank-tail compaction, paired with `TerminalView.PaintVersion` reuse.
 - **Settings virtualization**: `SettingsPage.RowsStack` (`Components/Controls/Settings/SettingsPage.Rows.cs`) keeps only viewport-visible rows (+ buffer and focused/flashing/popup rows) attached as live children when a page exceeds 24 items, avoiding ~1,500-component measure/arrange/update overhead per tick. `SettingsPage.RowItems` exposes the full list (attached and detached) for tests/automation (e.g. `DawnScene.SelfTest.cs:Descendants`).
+- **Settings appearance controls**: `SettingsPage.StatusOf` provides a status line below a row. Use `StatusActionOf` for an optional button on that status. `UISetting.Advanced`
+  groups less-used rows under a per-section disclosure that search and reveal can open. `UIFormKind.Cards` uses
+  `CardPreviewOf` for previews and `ChoiceDisabledReasonOf` for unavailable choices.
 - **Native dialogs**: `UIFileDialogs` (`Components/Popups/UIFileDialogs.cs`) delegates to `IPlatformDialogs` (`MacDialogs` on macOS when `PlatformFeatures.NativeDialogs` is available) and falls back to the in-app `UIFileBrowser`.
 - Zero-alloc conventions: use `ChildSpan`, cache composed strings (`Button.Written` reference-equality cache),
   reuse scratch `List`s (`TooltipLines`), `FrozenDictionary` strings, `GetAlternateLookup<ReadOnlySpan<char>>`.

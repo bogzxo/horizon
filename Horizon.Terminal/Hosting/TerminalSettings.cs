@@ -10,13 +10,13 @@ using Horizon.UI.Skinning;
 namespace Horizon.UI.Components;
 
 /// <summary>One setting as an editor shows it, its key, its kind (flag, number, whole, text, choice or list), its default value and a line of help.</summary>
-public sealed record TerminalSettingInfo(string Key, string Kind, string Default, string Help, string[]? Choices = null, float Least = 0.0f, float Most = 0.0f)
+public sealed record TerminalSettingInfo(string Key, string Kind, string Default, string Help, string[]? Choices = null, float Least = 0.0f, float Most = 0.0f, bool WindowsOnly = false)
 {
     /// <summary>
     /// What it can be now. The theme is one of the themes of the skin the terminals are drawn in, files that come with
     /// the program and not a list the engine knows, the rest are what they were described with.
     /// </summary>
-    public string[]? ChoicesNow => Key == "theme" ? TerminalSettings.Themes : Choices;
+    public string[]? ChoicesNow => Key == "theme" ? TerminalSettings.ThemeChoices : Choices;
 }
 
 /// <summary>
@@ -30,14 +30,39 @@ public sealed class TerminalSettings
 {
     public const string FILE = "settings.hor";
 
-    /// <summary>Which theme of the flat skin the window and the terminals are in, Dusk's, Hex has its own.</summary>
-    public string Theme = UsualTheme;
+    private string theme = DefaultThemeChoice;
+
+    /// <summary>The palette in use, resolving the saved match choice through the application when possible.</summary>
+    public string Theme
+    {
+        get => theme == "match" ? ResolveMatchedTheme() : theme;
+        set => theme = value;
+    }
+
+    /// <summary>The selected theme as saved in settings, including the match choice.</summary>
+    public string ThemeChoice => theme;
+
+    /// <summary>Returns the editor's terminal palette when the selected theme is match.</summary>
+    public static Func<string?>? MatchTheme { get; set; }
+
+    /// <summary>Applies a changed editor palette to running terminals that match it. Call on the UI thread.</summary>
+    public static void MatchThemeChanged() => MatchedPaletteChanged?.Invoke();
+
+    internal static event Action? MatchedPaletteChanged;
+
+    private static string ResolveMatchedTheme() =>
+        MatchTheme?.Invoke() is { Length: > 0 } palette && palette != "match" ? palette : UsualTheme;
 
     /// <summary>
     /// The theme a terminal is in when its settings say none, the skin's own unless the program has another (Hex's is
     /// its Solstice). Set before any settings are read, as the program starts.
     /// </summary>
     public static string UsualTheme { get; set; } = "horizon";
+
+    /// <summary>Lets an application opt into matching its palette when no terminal theme is stored.</summary>
+    public static bool MatchThemeByDefault { get; set; }
+
+    private static string DefaultThemeChoice => MatchThemeByDefault ? "match" : UsualTheme;
 
     /// <summary>The id of the profile a new tab opens with, empty for the first one found.</summary>
     public string Profile = string.Empty;
@@ -68,7 +93,7 @@ public sealed class TerminalSettings
     public string Font = "hack";
 
     /// <summary>Whether the WSL distributions are asked for as profiles (wsl -l takes a moment on a machine without it).</summary>
-    public bool Wsl = true;
+    public bool Wsl = OperatingSystem.IsWindows();
 
     /// <summary>Whether a pane closes by itself when its shell ends well, one that ended with an error always stays.</summary>
     public bool CloseOnExit = true;
@@ -126,13 +151,22 @@ public sealed class TerminalSettings
     /// <summary>The themes the theme setting can be, the skin's own, or the ones the engine comes with when there's no such skin.</summary>
     public static string[] Themes => UISkins.Find(Skin) is { Themes.Count: > 0 } skin ? [.. skin.Themes] : Described[0].Choices ?? [];
 
+    // Standalone hosts can read the shared setting. Show the choice when a host can match an editor.
+    internal static string[] ThemeChoices => MatchTheme is null ? Themes : ["match", .. Themes];
+
+    /// <summary>Help text for <c>text_scale</c>, formatted with the platform's primary shortcut modifier.</summary>
+    internal static string ZoomHelp(bool mac) =>
+        $"How big the terminals' text is, {UIShortcutText.Shown("Ctrl+Shift+=", mac)} and {UIShortcutText.Shown("Ctrl+Shift+-", mac)} change it.";
+
     /// <summary>Every setting, for an editor's completion, hover and form, and api.hor.</summary>
     public static readonly TerminalSettingInfo[] Described =
     [
         new("theme", "choice", "\"horizon\"", "The colours Dusk is drawn in, its terminals' sixteen colours made from them.",
             ["horizon", "dark", "graphite", "light", "midnight", "slate", "sunset", "visual_studio"]),
-        new("profile", "text", "\"\"", "The id of the shell a new tab opens with (pwsh, powershell, cmd, git_bash, wsl:Ubuntu), empty for the first one found."),
-        new("text_scale", "number", "0.16", "How big the terminals' text is, Ctrl+Shift+= and - change it.", Least: 0.06f, Most: 0.6f),
+        new("profile", "text", "\"\"", OperatingSystem.IsWindows()
+            ? "The id of the shell a new tab opens with (pwsh, powershell, cmd, git_bash, wsl:Ubuntu), empty for the first one found."
+            : "The id of the shell a new tab opens with (zsh, bash, fish), empty for the first one found."),
+        new("text_scale", "number", "0.16", ZoomHelp(Horizon.Input.Keyboard.PrimaryIsCommand), Least: 0.06f, Most: 0.6f),
         new("scale", "number", "1", "Dusk's interface size, how big the whole window is drawn, its title bar, tabs and bars, on top of the scale the system has for the screen. 1 for 100%. The terminals' text has its own size on top of it.", Least: 0.5f, Most: 3.0f),
         new("scrollback", "whole", "5000", "How many rows every terminal keeps of what went off the top.", Least: 0, Most: 100000),
         new("terminal_minimap", "flag", "true", "Whether every terminal has its rows drawn small down its right, the code editor's minimap for what went off the top. The rows in sight are under a slider that's dragged to scroll, a click anywhere else goes there, and the prompts are marked by how their commands ended."),
@@ -140,24 +174,34 @@ public sealed class TerminalSettings
         new("animation_time", "number", "0.16", "How long each of those takes, in seconds.", Least: 0.02f, Most: 1.0f),
         new("cursor_glide", "number", "0.036", "How long the cursor takes to glide to where it goes, in seconds, 0 for it jumping there. It jumps anyway with the animations off.", Least: 0.0f, Most: 0.3f),
         new("font", "text", "\"hack\"", "The font the terminals write in, a folder of Assets/fonts, empty for the skin's."),
-        new("wsl", "flag", "true", "Whether the WSL distributions are asked for as profiles."),
+        new("wsl", "flag", "true", "Whether the WSL distributions are asked for as profiles.", WindowsOnly: true),
         new("close_on_exit", "flag", "true", "Whether a pane closes by itself when its shell ends well. One that ended with an error stays, to be read, and Enter starts it again."),
         new("history", "flag", "true", "Whether Up and Down step the history of the lines run in every shell, kept in history.txt. Off, they are the shell's own."),
         new("history_size", "whole", "1000", "How many lines the history keeps.", Least: 10, Most: 100000),
         new("restore_sessions", "flag", "true", "Whether the tabs that were open come back on the next start."),
-        new("shell_integration", "flag", "true", "Whether PowerShell and bash are started with a script that has them say where their prompts and commands are, for the blocks, the jumps between commands and the colours of the line. Nothing is written into a profile."),
+        new("shell_integration", "flag", "true", OperatingSystem.IsWindows()
+            ? "Whether PowerShell and bash are started with a script that has them say where their prompts and commands are, for the blocks, the jumps between commands and the colours of the line. Nothing is written into a profile."
+            : "Whether zsh and bash are started with a script that has them say where their prompts and commands are, for the blocks, the jumps between commands and the colours of the line. Nothing is written into a profile."),
         new("clipboard_write", "flag", "false", "Whether a program may set the clipboard (OSC 52, a yank in vim over SSH). Off, a program could put anything on it."),
         new("start_in", "choice", "\"workspace\"", "Where a new terminal starts in Hex, the workspace's folder or the folder of the file on screen.", ["workspace", "file"]),
-        new("highlight_line", "flag", "true", "Whether what is typed at a prompt is coloured as it is typed, a command green when it is there and red when it isn't, flags, strings and variables, and paths that exist underlined. PSReadLine's own colours are kept."),
-        new("plain_profiles", "list", "[]", "The profiles whose typed line is left alone, by id (pwsh, cmd, wsl:Ubuntu)."),
-        new("completion", "flag", "true", "Whether cmd and bash get a list of the files and commands that fit what is being typed, tab takes one, escape puts it away. PowerShell does files and commands itself, it gets the tools' words below. fish is left to itself."),
+        new("highlight_line", "flag", "true", OperatingSystem.IsWindows()
+            ? "Whether what is typed at a prompt is coloured as it is typed, a command green when it is there and red when it isn't, flags, strings and variables, and paths that exist underlined. PSReadLine's own colours are kept."
+            : "Whether what is typed at a prompt is coloured as it is typed, a command green when it is there and red when it isn't, flags, strings and variables, and paths that exist underlined."),
+        new("plain_profiles", "list", "[]", OperatingSystem.IsWindows()
+            ? "The profiles whose typed line is left alone, by id (pwsh, cmd, wsl:Ubuntu)."
+            : "The profiles whose typed line is left alone, by id (zsh, bash, fish)."),
+        new("completion", "flag", "true", OperatingSystem.IsWindows()
+            ? "Whether cmd and bash get a list of the files and commands that fit what is being typed, tab takes one, escape puts it away. PowerShell does files and commands itself, it gets the tools' words below. fish is left to itself."
+            : "Whether bash and zsh get a list of the files and commands that fit what is being typed, tab takes one, escape puts it away. fish is left to itself."),
         new("completion_tools", "list", "[" + string.Join(", ", TerminalToolCompletion.DefaultTools.Select(tool => $"\"{tool}\"")) + "]",
             "The tools whose subcommands and flags are completed out of what their --help says, and git's branches, remotes and changed files. Only these are ever run for it, a script that doesn't know --help would just run."),
         new("highlight_output", "flag", "false", "Whether what programs write is coloured by what it looks like where they left it plain, paths, errors and warnings, diffs, stack frames, numbers."),
         new("copy_on_select", "flag", "false", "Whether a selection is copied the moment it is made."),
         new("right_click_paste", "flag", "false", "Whether a right click pastes instead of opening the menu."),
         new("bell", "choice", "\"flash\"", "What the bell does.", ["flash", "sound", "none"]),
-        new("quake_key", "text", "\"\"", "A key anywhere in Windows that drops Dusk's window from the top of the screen and takes it back up (Ctrl+`, F12), empty for none."),
+        new("quake_key", "text", "\"\"", OperatingSystem.IsWindows()
+            ? "A key anywhere in Windows that drops Dusk's window from the top of the screen and takes it back up (Ctrl+`, F12), empty for none."
+            : $"A global shortcut that drops Dusk's window from the top of the screen and takes it back up ({UIShortcutText.Shown("Ctrl+`")}, F12), empty for none."),
         new("disabled_plugins", "list", "[]", "The plugins of the user's that are switched off, by the name of their folder. The ones the terminal comes with are always on.")
     ];
 
@@ -174,12 +218,16 @@ public sealed class TerminalSettings
     /// <summary>Reads the file again, what it doesn't say left as it is. False with the reason logged when it doesn't read.</summary>
     public bool Reload()
     {
-        if (Path is null || !File.Exists(Path))
+        if (Path is null)
             return true;
 
         try
         {
-            Read(ReadObject(File.ReadAllText(Path)));
+            Read(ReadObject(SettingsSections.ReadFileText(Path)));
+            return true;
+        }
+        catch (Exception missing) when (missing is FileNotFoundException or DirectoryNotFoundException)
+        {
             return true;
         }
         catch (Exception e)
@@ -196,7 +244,7 @@ public sealed class TerminalSettings
     /// <summary>Takes the settings out of an object, what it doesn't say staying as it was.</summary>
     public void Read(Dictionary<string, IRuntimeValue> values)
     {
-        Theme = Text(values, "theme", Theme);
+        Theme = Text(values, "theme", ThemeChoice);
         Profile = Text(values, "profile", Profile);
         TextScale = Math.Clamp(Number(values, "text_scale", TextScale), 0.06f, 0.6f);
         Scale = Math.Clamp(Number(values, "scale", Scale), 0.5f, 3.0f);
@@ -255,7 +303,7 @@ public sealed class TerminalSettings
     /// <summary>One setting by its key, as a plugin asks for it, null for a key that isn't one.</summary>
     public IRuntimeValue? Get(string key) => key switch
     {
-        "theme" => new StringValue(Theme),
+        "theme" => new StringValue(ThemeChoice),
         "profile" => new StringValue(Profile),
         "text_scale" => new NumberValue(TextScale),
         "scale" => new NumberValue(Scale),
@@ -314,11 +362,18 @@ public sealed class TerminalSettings
     public string OwnText() => new HIDLDocument().Let("terminal", Own()).Write();
 
     // Helper method for the terminal's section, every setting with what it does, then the ones it doesn't know
-    private HIDLObject Own()
+    private HIDLObject Own() => Own(OperatingSystem.IsWindows());
+
+    // Serializes the terminal's section, omitting Windows-only keys (such as wsl) on non-Windows platforms
+    internal HIDLObject Own(bool windows)
     {
         var settings = new HIDLObject();
         foreach (TerminalSettingInfo setting in Described)
+        {
+            if (setting.WindowsOnly && !windows)
+                continue;
             settings.Add(setting.Key, Get(setting.Key)!, setting.Help);
+        }
         foreach (var (key, value) in Extra.OrderBy(pair => pair.Key, StringComparer.Ordinal))
             settings.Add(key, value);
         return settings;
@@ -337,7 +392,7 @@ public sealed class TerminalSettings
         {
             if (System.IO.Path.GetDirectoryName(Path) is { Length: > 0 } folder)
                 Directory.CreateDirectory(folder);
-            File.WriteAllText(Path, written ?? Write());
+            SettingsSections.SaveFileText(Path, written ?? Write());
             return null;
         }
         catch (Exception e)

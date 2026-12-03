@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using Horizon.Logging;
 using Silk.NET.SDL;
 
 namespace Horizon.Platform.Desktop;
@@ -25,6 +26,7 @@ internal static unsafe class MacScrollWatch
 
     private static readonly ScrollTurnQueue turns = new();
     private static int installed;
+    private static bool allowNativeMomentum = true;
 
     // Cached Objective-C class and selectors so 120-240 Hz ProMotion scroll callbacks avoid per-event dictionary lookups
     private static nint clsNSApplication;
@@ -51,6 +53,42 @@ internal static unsafe class MacScrollWatch
 
     /// <summary>Where every turn is written when HORIZON_SCROLL_TRACE names a file, to see what the system said.</summary>
     private static readonly string? tracePath = Environment.GetEnvironmentVariable("HORIZON_SCROLL_TRACE") is { Length: > 0 } path ? path : null;
+
+    /// <summary>Sets Apple momentum for this process before SDL initializes its Cocoa application.</summary>
+    [SupportedOSPlatform("macos")]
+    internal static void ConfigureMomentum(bool enabled)
+    {
+        allowNativeMomentum = enabled;
+        try
+        {
+            using var pool = MacObjC.Pool();
+            nint defaults = MacObjC.StandardUserDefaults();
+            nint domain = MacObjC.NSString("NSArgumentDomain");
+            nint current = MacObjC.Send(defaults, MacObjC.Sel("volatileDomainForName:"), domain);
+            nint copy = MacObjC.Send(current, MacObjC.Sel("mutableCopy"));
+            nint values = copy != 0 ? copy : MacObjC.Send(MacObjC.Class("NSMutableDictionary"), MacObjC.Sel("dictionary"));
+            if (defaults == 0 || values == 0)
+                return;
+
+            try
+            {
+                nint value = MacObjC.Send(MacObjC.Class("NSNumber"), MacObjC.Sel("numberWithBool:"), enabled ? (nint)1 : 0);
+                // The standard defaults are for this bundle or executable. The argument domain survives SDL's
+                // registration of NO later in startup and leaves the user's persistent preferences untouched.
+                MacObjC.SendVoid(values, MacObjC.Sel("setObject:forKey:"), value, MacObjC.NSString("AppleMomentumScrollSupported"));
+                MacObjC.SendVoid(defaults, MacObjC.Sel("setVolatileDomain:forName:"), values, domain);
+            }
+            finally
+            {
+                if (copy != 0)
+                    MacObjC.SendVoid(copy, MacObjC.Sel("release"));
+            }
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            Log.Warning($"[Mac] Could not configure native scrolling momentum: {e.Message}");
+        }
+    }
 
     /// <summary>Whether wheel turns are being read, only after <see cref="Install"/> worked.</summary>
     public static bool Active { get; private set; }
@@ -243,7 +281,8 @@ internal static unsafe class MacScrollWatch
                 float x = (float)(MacObjC.SendDouble(e, selScrollingDeltaX) / Horizon.Input.PreciseScroll.MacPointsPerUnit);
                 float y = (float)(MacObjC.SendDouble(e, selScrollingDeltaY) / Horizon.Input.PreciseScroll.MacPointsPerUnit);
                 var said = Horizon.Input.PreciseScroll.PhaseOf(phase, momentum);
-                if (x != 0.0f || y != 0.0f || said is not Horizon.Input.ScrollPhase.None)
+                bool enabled = allowNativeMomentum || said is not (Horizon.Input.ScrollPhase.Momentum or Horizon.Input.ScrollPhase.MomentumEnded);
+                if (enabled && (x != 0.0f || y != 0.0f || said is not Horizon.Input.ScrollPhase.None))
                 {
                     raise?.Invoke(new Horizon.Input.InputEvent
                     {

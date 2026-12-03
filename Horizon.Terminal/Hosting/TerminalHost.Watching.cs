@@ -62,6 +62,17 @@ public sealed partial class TerminalHost
     /// </summary>
     public void Watch()
     {
+        if (deferredStartPending)
+        {
+            watchDeferred = true;
+            return;
+        }
+
+        WatchNow();
+    }
+
+    private void WatchNow()
+    {
         var shallowFolders = new HashSet<string>(Horizon.Core.Platform.PlatformPaths.Comparer);
         if (options.SettingsFile is { } settings && Path.GetDirectoryName(Path.GetFullPath(settings)) is { } settingsFolder)
             shallowFolders.Add(settingsFolder);
@@ -175,7 +186,7 @@ public sealed partial class TerminalHost
     /// <summary>What changed taken in, the settings read again, the keys bound again, the plugins that changed started again.</summary>
     public void TakeIn(bool settings, bool keys, IEnumerable<string> pluginFolders)
     {
-        if (settings && writtenSettings is not null && options.SettingsFile is { } file && File.Exists(file) && ReadOrEmpty(file) == writtenSettings)
+        if (settings && (saveSettingsPending || (writtenSettings is not null && options.SettingsFile is { } file && File.Exists(file) && ReadOrEmpty(file) == writtenSettings)))
             settings = false;
 
         if (settings)
@@ -264,7 +275,7 @@ public sealed partial class TerminalHost
     {
         try
         {
-            return File.ReadAllText(path);
+            return SettingsSections.ReadFileText(path);
         }
         catch (Exception)
         {
@@ -278,6 +289,8 @@ public sealed partial class TerminalHost
     /// <summary>The watchers let go of.</summary>
     public void Dispose()
     {
+        TerminalSettings.MatchedPaletteChanged -= ApplyMatchedPalette;
+        watchingMatchedPalette = false;
         if (saveSettingsPending)
             SaveSettings();
 

@@ -18,6 +18,12 @@ public interface IPlatformWindow
     /// <summary>Whether the window fills the screen it is on (the room the taskbar leaves). From any thread.</summary>
     bool IsMaximized { get; }
 
+    /// <summary>Whether the window is fullscreen, including fullscreen entered through the system. From any thread.</summary>
+    bool IsFullscreen => false;
+
+    /// <summary>Whether the window is being resized in the system's live sizing loop. Read from any thread.</summary>
+    bool IsResizing => false;
+
     /// <summary>Puts the window down to the taskbar.</summary>
     void Minimize();
 
@@ -93,6 +99,82 @@ public interface IPlatformWindow
 
     /// <summary>Tells the window how tall the UI's title bar is (in the window's pixels), for the system's frame controls to be centred in it. From any thread.</summary>
     void SetTitleBarHeight(float pixels) { }
+
+    /// <summary>Associates the window with the document file at <paramref name="path"/> (macOS proxy path menu), or clears it when null or empty. From any thread.</summary>
+    void SetRepresentedFile(string? path) { }
+
+    /// <summary>Marks whether the window's active document has unsaved changes (macOS close-button edited dot). From any thread.</summary>
+    void SetDocumentEdited(bool edited) { }
+
+    /// <summary>Moves and resizes the window into a tiled region of its display's working area. From any thread.</summary>
+    void TileWindow(WindowTileKind kind) { }
+
+    /// <summary>The HDR/EDR state, luminance headroom, SDR white level, and color gamut of the display holding this window. From any thread.</summary>
+    DisplayColorInfo ColorInfo => DisplayColorInfo.Sdr;
+
+    /// <summary>Enables or disables extended dynamic range (HDR/EDR) content presentation for this window. From any thread.</summary>
+    void SetHdrContentEnabled(bool enabled) { }
+
+    /// <summary>
+    /// What the screen holding this window can do: its refresh rate, the least it can drop to, and whether it varies.
+    /// <see cref="DisplayTimingInfo.Unknown"/> where the platform can't say. From any thread.
+    /// </summary>
+    DisplayTimingInfo TimingInfo => DisplayTimingInfo.Unknown;
+
+    /// <summary>
+    /// Blocks the render thread until the next refresh of the window's screen, or until <paramref name="timeoutMs"/>
+    /// passes. True when a refresh came; false when there is no display clock or the wait timed out.
+    /// <paramref name="targetTicks"/> is when that refresh reaches the screen, in <see cref="System.Diagnostics.Stopwatch"/>
+    /// ticks, 0 when unknown. A provider never returns early: one that cannot wait on the display (no clock, the
+    /// display off, the output gone) sleeps out the timeout itself and returns false, so a render loop calling it can't
+    /// spin. The default, for a host with no display clock, returns false at once, and callers check
+    /// <see cref="HasVsyncSignal"/> before relying on it. Render thread.
+    /// </summary>
+    bool WaitForVsync(int timeoutMs, out long targetTicks)
+    {
+        targetTicks = 0;
+        return false;
+    }
+
+    /// <summary>Whether <see cref="WaitForVsync"/> waits on a real display clock. False for the default. From any thread.</summary>
+    bool HasVsyncSignal => false;
+
+    /// <summary>
+    /// How often frames will come, 0 for none. A hint that lets a variable-rate screen lower its own refresh; a
+    /// fixed-rate screen ignores it. From any thread.
+    /// </summary>
+    void SetPreferredFrameRate(double framesPerSecond) { }
+
+    /// <summary>
+    /// How the system's own frame is drawn around a window whose title bar the UI draws (Windows 11's border and dark
+    /// frame). Nothing where the system draws no such frame, a Mac. From any thread.
+    /// </summary>
+    void SetFrameAppearance(PlatformFrameAppearance appearance) { }
+}
+
+/// <summary>
+/// Regions of a display's usable working area that a desktop window can be tiled into via
+/// <see cref="IPlatformWindow.TileWindow"/>.
+/// </summary>
+public enum WindowTileKind
+{
+    /// <summary>The left half of the working area at full height.</summary>
+    LeftHalf,
+
+    /// <summary>The right half of the working area at full height.</summary>
+    RightHalf,
+
+    /// <summary>The top half of the working area at full width.</summary>
+    TopHalf,
+
+    /// <summary>The bottom half of the working area at full width.</summary>
+    BottomHalf,
+
+    /// <summary>A centred window covering 80% of the working area width and 86% of its height.</summary>
+    CenterStage,
+
+    /// <summary>The entire usable working area without entering the maximized window state.</summary>
+    Fill
 }
 
 /// <summary>

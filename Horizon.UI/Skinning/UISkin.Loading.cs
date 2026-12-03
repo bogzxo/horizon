@@ -1,8 +1,10 @@
 using Horizon.Content;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 using Horizon.HIDL;
 using Horizon.HIDL.Runtime;
+using Horizon.Logging;
 using Horizon.Rendering.Spriting;
 using Horizon.UI.Drawing;
 using Horizon.UI.Scripting;
@@ -321,6 +323,18 @@ public sealed partial class UISkin
     }
 
     /// <summary>
+    /// Lightweight skin-catalog metadata (<c>title</c>, theme names, usual theme) for startup discovery: evaluates only
+    /// the skin file and its usual theme chain rather than running a runtime for every unused theme file.
+    /// </summary>
+    internal static (string? Title, string[] Themes, string? UsualTheme) DescribeMetadata(string directory, string file)
+    {
+        var properties = ReadProperties(directory, file, 0);
+        string? title = properties.TryGetValue("title", out var titled) ? UIScript.ToText(titled, "title") : null;
+        var (themes, usual) = ReadAndApplyThemeLazy(directory, properties, null);
+        return (title, themes, usual?.Name);
+    }
+
+    /// <summary>
     /// The themes of a skin file with what each says about itself, its title for an options screen, the layer of
     /// the art it draws with and the theme it is based on, without loading any of it. In the order they are stepped
     /// through, the usual one first.
@@ -391,7 +405,7 @@ public sealed partial class UISkin
         if (properties.TryGetValue("art_scale", out var artScale))
             skin.ArtScale = UIScript.ToNumber(artScale, "art_scale");
 
-        ReadPalette(properties, skin.Palette);
+        skin.LoadedSystemAccent = ReadPalette(properties, skin.Palette);
 
         foreach (var (key, value) in properties)
         {
@@ -528,20 +542,53 @@ public sealed partial class UISkin
         return palette;
     }
 
+    private static readonly ConditionalWeakTable<UISkinChoice, Dictionary<string, (Vector4 Accent, UIPalette? Palette)>> previewPalettes = new();
+
+    /// <summary>
+    /// Returns a cached, read-only palette for drawing a skin preview from any thread. No GPU assets are loaded.
+    /// Returns null if the skin cannot be read. Reloading the skin list or changing the system accent refreshes the preview.
+    /// </summary>
+    public static UIPalette? PreviewPalette(UISkinChoice choice, string? theme)
+    {
+        var palettes = previewPalettes.GetOrCreateValue(choice);
+        string key = theme ?? string.Empty;
+        lock (palettes)
+        {
+            Vector4 accent = ReadSystemAccent();
+            if (palettes.TryGetValue(key, out var cached) && cached.Accent == accent)
+                return cached.Palette;
+
+            UIPalette? palette = null;
+            try
+            {
+                palette = PaletteOf(choice.Directory, choice.File, theme);
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"[UISkin] Could not read the palette of '{Path.Combine(choice.Directory, choice.File)}': {e.Message}");
+            }
+
+            palettes[key] = (accent, palette);
+            return palette;
+        }
+    }
+
     /// <summary>
     /// Helper method to read every colour a skin file (with its theme over it) wrote into a palette, the colours of
     /// code with them, and have the palette work out the rest.
     /// </summary>
-    private static void ReadPalette(Dictionary<string, IRuntimeValue> properties, UIPalette palette)
+    private static Vector4? ReadPalette(Dictionary<string, IRuntimeValue> properties, UIPalette palette)
     {
         var given = new Dictionary<string, Vector4>();
+        Vector4? systemAccent = null;
         foreach (string key in UIPalette.Keys)
         {
             if (!properties.TryGetValue(key, out var value))
                 continue;
 
             // accent_color: "system" is whatever accent the system has, see UIPalette.SystemAccent
-            Vector4 color = key == "accent_color" && value is StringValue { Value: "system" } ? UIPalette.SystemAccent : UIScript.ToColor(value, key);
+            Vector4 color = key == "accent_color" && value is StringValue { Value: "system" }
+                ? (systemAccent = ReadSystemAccent()).Value : UIScript.ToColor(value, key);
             given[key] = color;
             palette.Set(key, color);
         }
@@ -553,6 +600,7 @@ public sealed partial class UISkin
             ReadTerminal(palette, terminal);
 
         palette.Derive(given, syntaxGiven);
+        return systemAccent;
     }
 
     /// <summary>

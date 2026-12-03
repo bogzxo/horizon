@@ -15,6 +15,7 @@ namespace Horizon.Tests.UI;
 /// TabPanel/MenuBar/StatusBar measurement cache invalidation, MenuBar.Keys span parsing,
 /// UIChooser CancellationTokenSource cleanup, TitleBar HiDPI unit scaling, and IL zero-closure checks.
 /// </summary>
+[Collection("UI focus restoration")]
 public class Pass3ContainersPopupsColorPickerTests
 {
     private const BindingFlags ALL = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;

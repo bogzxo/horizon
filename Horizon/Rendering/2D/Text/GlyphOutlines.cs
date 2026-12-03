@@ -43,7 +43,7 @@ public sealed unsafe class GlyphOutlines
 
     // Character to the font's glyph, looked up once. Rasterize is only ever called under the glyph atlas's lock, so a
     // plain dictionary, one lock guarding it rather than two schemes
-    private readonly Dictionary<char, int> indices = [];
+    private readonly Dictionary<int, int> indices = [];
 
     /// <summary>A number of its own, for keys.</summary>
     public int Id { get; }
@@ -250,9 +250,23 @@ public sealed unsafe class GlyphOutlines
     /// so small that moving the letters to fit only changes their shape.</param>
     /// <returns>Whether there is anything to draw.</returns>
     public bool Rasterize(char character, float pixelHeight, float shift, float bold, float slant, bool hint, ref byte[] into, out GlyphBox box)
+        => Rasterize((int)character, pixelHeight, shift, bold, slant, hint, ref into, out box);
+
+    internal bool Rasterize(int character, float pixelHeight, float shift, float bold, float slant, bool hint, ref byte[] into, out GlyphBox box)
     {
         box = default;
         if (!Fill(character, pixelHeight, shift, bold, slant, hint, 1, ref into, out int left, out int top, out int width, out int height))
+            return false;
+        box = new GlyphBox(left, top, width, height);
+        return true;
+    }
+
+    // Combining marks use the image atlas rather than the text atlas. Avoid sharing its mutable index cache.
+    internal bool RasterizeMark(int codepoint, float pixelHeight, ref byte[] into, out GlyphBox box)
+    {
+        box = default;
+        int glyph = StbTrueType.stbtt_FindGlyphIndex(info, codepoint);
+        if (glyph == 0 || !FillGlyph(glyph, pixelHeight, 0, 0, 0, false, 1, ref into, out int left, out int top, out int width, out int height))
             return false;
         box = new GlyphBox(left, top, width, height);
         return true;
@@ -328,15 +342,23 @@ public sealed unsafe class GlyphOutlines
 
     // The outline filled in at so many samples across a pixel (1, or 3 for subpixels), the box in those samples across
     // and pixels down. Three across is padded by the filter's reach and put on whole pixels, so the stripes line up
-    private bool Fill(char character, float pixelHeight, float shift, float bold, float slant, bool hint, int across,
+    private bool Fill(int character, float pixelHeight, float shift, float bold, float slant, bool hint, int across,
         ref byte[] into, out int left, out int top, out int width, out int height)
     {
-        left = top = width = height = 0;
         if (!indices.TryGetValue(character, out int glyph))
             indices[character] = glyph = StbTrueType.stbtt_FindGlyphIndex(info, character);
         if (glyph == 0 && character != '?')
+        {
+            left = top = width = height = 0;
             return false;
+        }
+        return FillGlyph(glyph, pixelHeight, shift, bold, slant, hint, across, ref into, out left, out top, out width, out height);
+    }
 
+    private bool FillGlyph(int glyph, float pixelHeight, float shift, float bold, float slant, bool hint, int across,
+        ref byte[] into, out int left, out int top, out int width, out int height)
+    {
+        left = top = width = height = 0;
         StbTrueType.stbtt_vertex* vertices;
         int count = StbTrueType.stbtt_GetGlyphShape(info, glyph, &vertices);
         if (count <= 0 || vertices == null)

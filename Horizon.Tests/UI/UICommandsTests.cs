@@ -59,6 +59,20 @@ public class UICommandsTests
     }
 
     [Fact]
+    public void Keycaps_keep_navigation_keys_readable_on_mac_while_shortcut_text_keeps_apple_glyphs()
+    {
+        Assert.Equal("⌘⇞", UIShortcutText.Shown("Ctrl+PageUp", mac: true));
+        Assert.Equal("⌘⇟", UIShortcutText.Shown("Ctrl+PageDown", mac: true));
+        Assert.Equal("↖", UIShortcutText.Shown("Home", mac: true));
+        Assert.Equal("⌘↘", UIShortcutText.Shown("Ctrl+End", mac: true));
+
+        Assert.Equal(["⌘", "PgUp"], Horizon.UI.Drawing.UIKeycaps.Split("Ctrl+PageUp", mac: true));
+        Assert.Equal(["⌘", "PgDn"], Horizon.UI.Drawing.UIKeycaps.Split("Ctrl+PageDown", mac: true));
+        Assert.Equal(["Home"], Horizon.UI.Drawing.UIKeycaps.Split("Home", mac: true));
+        Assert.Equal(["⌘", "End"], Horizon.UI.Drawing.UIKeycaps.Split("Ctrl+End", mac: true));
+    }
+
+    [Fact]
     public void A_key_without_shift_leaves_shift_to_the_same_key_with_it_when_that_is_something_else()
     {
         var shortcuts = new UIShortcuts();

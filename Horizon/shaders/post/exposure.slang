@@ -14,6 +14,7 @@ struct Params
     float uKnee;       // where the roll off of the bright end starts, 1 for no roll off at all
     float uDarkGamma;  // a gamma on top that only comes in as the eye gets used to the dark, 1 for none
     float uMost;       // the most the eye adapts, which is where the dark gamma is all there
+    float uMaxPeak;    // peak highlight roll-off ceiling (1.0 for SDR, > 1.0 for HDR headroom)
 };
 
 BIND_UNIFORM(1) ConstantBuffer<Params> params;
@@ -30,12 +31,14 @@ float4 fsMain(ScreenVaryings input) : SV_Target0
     if (!(adapted > 0.0)) adapted = 1.0;
     float3 color = source.rgb * (params.uExposure * adapted);
 
-    // Up to the knee as it is, past it eased off towards 1, the colour as a whole by its brightest channel
-    float knee = clamp(params.uKnee, 0.0, 1.0);
+    // Up to the knee as it is, past it eased off towards maxPeak, the colour as a whole by its brightest channel
+    float maxPeak = params.uMaxPeak > 0.001 ? params.uMaxPeak : 1.0;
+    float knee = clamp(params.uKnee, 0.0, 1.0) * maxPeak;
     float brightest = max(color.r, max(color.g, color.b));
-    if (knee < 1.0 && brightest > knee)
+    if (params.uKnee < 1.0 && brightest > knee)
     {
-        float rolled = knee + (1.0 - knee) * (1.0 - exp(-(brightest - knee) / (1.0 - knee)));
+        float head = max(maxPeak - knee, 0.001);
+        float rolled = knee + head * (1.0 - exp(-(brightest - knee) / head));
         color *= rolled / brightest;
     }
 

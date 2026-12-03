@@ -130,7 +130,8 @@ public partial class ListBox
     private void PaintChoice(UIDrawList list, string item, UIChoice choice, UIRect area, float scale, Vector4 ink, bool chosen)
     {
         UISkin skin = list.Skin;
-        Vector4 quiet = ink with { W = ink.W * 0.6f };
+        // Selected rows sit on the PICKED selection wash, where 60% alpha drops below 4.5:1; raise secondary ink there.
+        Vector4 quiet = chosen ? ink with { W = ink.W * 0.8f } : skin.DimTextColor with { W = skin.DimTextColor.W * ink.W };
         Vector4 accent = skin.AccentColor with { W = ink.W };
         float left = area.Min.X;
 
@@ -140,7 +141,7 @@ public partial class ListBox
             if (choice.Icon.Length > 0)
             {
                 var square = new UIRect(new Vector2(left, area.Center.Y - side * 0.5f), new Vector2(left + side, area.Center.Y + side * 0.5f));
-                list.Symbol(choice.Icon, square, choice.IconColor is { } color ? color with { W = color.W * ink.W } : ink with { W = ink.W * 0.7f });
+                list.Symbol(choice.Icon, square, choice.IconColor is { } color ? color with { W = color.W * ink.W } : ink with { W = ink.W * (chosen ? 0.85f : 0.7f) });
             }
 
             left += side + ICON_GAP;

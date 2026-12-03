@@ -19,6 +19,8 @@ namespace Horizon.UI.Components;
 public class Breadcrumbs : UIComponent
 {
     private const float PIECE_PADDING = 4.0f;
+    // Align first breadcrumb text with TabStrip's first tab content inset (TAB_PADDING).
+    private const float EDGE_INSET = TabStrip.TAB_PADDING - PIECE_PADDING;
     private const float ARROW_SHARE = 0.7f;
 
     // What stands for the pieces lost off the front
@@ -77,7 +79,7 @@ public class Breadcrumbs : UIComponent
     // without a word, and a path looked like it started at whatever fitted
     private int FirstShown(UISkin skin)
     {
-        float room = Bounds.Width, all = 0.0f;
+        float room = MathF.Max(0.0f, Bounds.Width - EDGE_INSET * 2.0f), all = 0.0f;
         for (int i = 0; i < parts.Count; i++)
             all += WidthOf(skin, parts[i]) + (i > 0 ? Arrow(skin) : 0.0f);
         if (all <= room)
@@ -105,7 +107,7 @@ public class Breadcrumbs : UIComponent
         if (index < first)
             return default;
 
-        float x = Bounds.Min.X + (first > 0 ? LostWidth(skin) : 0.0f);
+        float x = Bounds.Min.X + EDGE_INSET + (first > 0 ? LostWidth(skin) : 0.0f);
         for (int i = first; i < index; i++)
             x += WidthOf(skin, parts[i]) + Arrow(skin);
 
@@ -161,7 +163,8 @@ public class Breadcrumbs : UIComponent
 
         // The dots for what's lost off the front, always painted (see-through with nothing lost) so the quads after don't shift
         int first = FirstShown(skin);
-        var lost = new UIRect(Bounds.Min, new Vector2(Bounds.Min.X + WidthOf(skin, LOST), Bounds.Max.Y));
+        float startX = Bounds.Min.X + EDGE_INSET;
+        var lost = new UIRect(new Vector2(startX, Bounds.Min.Y), new Vector2(startX + WidthOf(skin, LOST), Bounds.Max.Y));
         list.Text(LOST, lost, Origin.Center, scale, dim with { W = first > 0 ? dim.W : 0.0f });
         var lostArrow = new UIRect(new Vector2(lost.Max.X, lost.Center.Y - arrow * 0.5f), new Vector2(lost.Max.X + arrow, lost.Center.Y + arrow * 0.5f));
         list.Symbol("chevron-right", lostArrow, dim with { W = first > 0 ? dim.W : 0.0f });

@@ -23,6 +23,14 @@ namespace Horizon.Core;
 /// <param name="ScreenSize">How big the screen the window is on is, in pixels.</param>
 public sealed record DisplayState(Vector2 ViewportSize, Vector2 WindowSize, Vector2 ScreenSize)
 {
+    internal DisplayState(PlatformDisplay platform) : this(platform.ViewportSize, platform.WindowSize, platform.ScreenSize)
+    {
+        Density = platform.DisplayScale;
+    }
+
+    internal float Density { get; } = 1.0f;
+    internal (Vector2 Pixels, float Density) LayoutSize => (ViewportSize, Density);
+
     /// <summary>The width of what is drawn into over its height.</summary>
     public float AspectRatio => ViewportSize.Y > 0.0f ? ViewportSize.X / ViewportSize.Y : 1.0f;
 }
@@ -115,6 +123,14 @@ public sealed partial class WindowManager : GameComponent, IDisposable
     private DisplaySettings? pendingDisplay;
 
     private volatile DisplayState display;
+    private readonly Snapshot<(Vector2 Pixels, float Density)> layoutSize = new();
+    private readonly AutoResetEvent resizeLayoutPublished = new(false);
+    private volatile DisplayState? laidOutDisplay;
+
+    // Window size stays fixed for the duration of a resize tick or frame. The platform can publish
+    // another size at any time, but it must not change halfway through layout or rendering.
+    [ThreadStatic]
+    private static (WindowManager? Window, DisplayState? State) scopedDisplay;
 
     /// <summary>
     /// How drawing and each of the loops of the engine are doing, how often they come round, how long their turns
@@ -142,22 +158,22 @@ public sealed partial class WindowManager : GameComponent, IDisposable
     public double SimulatedTime => simulation?.Time ?? 0.0;
 
     /// <summary>How big the window and what is drawn into it are, all of it as of one moment. From any thread.</summary>
-    public DisplayState DisplayState => display;
+    public DisplayState DisplayState => scopedDisplay.Window == this ? scopedDisplay.State! : display;
 
     /// <summary>
     /// How wide what is drawn into is for how high, the width over the height.
     /// </summary>
-    public float AspectRatio => display.AspectRatio;
+    public float AspectRatio => DisplayState.AspectRatio;
 
     /// <summary>
     /// How big what is drawn into is, in pixels.
     /// </summary>
-    public Vector2 ViewportSize => display.ViewportSize;
+    public Vector2 ViewportSize => DisplayState.ViewportSize;
 
     /// <summary>
     /// How big the window is, in pixels.
     /// </summary>
-    public Vector2 WindowSize => display.WindowSize;
+    public Vector2 WindowSize => DisplayState.WindowSize;
 
     /// <summary>
     /// How many pixels of what is drawn into there are to one of whatever the system counts the window and the pointer
@@ -418,9 +434,9 @@ public sealed partial class WindowManager : GameComponent, IDisposable
 
 
     /// <summary>
-    /// Helper method to draw a frame from what the simulation published, after whatever it stood still for.
+    /// Lets the render thread do work the simulation is waiting for before the next frame.
     /// </summary>
-    private void DrawFrame(float dt)
+    private float PrepareDraw(float dt)
     {
         // The time the last frame spent on exclusive work (setting a scene up can take a good while) is time the game
         // stood still. It isn't time for what moves by the frames to move on by, or a transition would jump the moment
@@ -453,7 +469,21 @@ public sealed partial class WindowManager : GameComponent, IDisposable
             DoExclusiveWork(dt, always: simulation is null);
         }
 
-        DrawFrom(snapshots.Acquire(PresentationNow), dt);
+        return dt;
+    }
+
+    private RenderFrame AcquireDrawFrame()
+    {
+        PresentationMode mode = useLatestSnapshot ? PresentationMode.Latest : PresentationNow;
+        RenderFrame frame = snapshots.Acquire(mode);
+        if (mode == PresentationMode.Interpolated && layoutSize.TryGet(frame, out var before, out var after, out _)
+            && (after != display.LayoutSize || frame.Interpolating && before != after))
+        {
+            // The first frames after release can still reach back into the drag. Size and density are discrete.
+            snapshots.Release();
+            return snapshots.Acquire(PresentationMode.Latest);
+        }
+        return frame;
     }
 
     /// <summary>
@@ -670,6 +700,8 @@ public sealed partial class WindowManager : GameComponent, IDisposable
         StartupTrace.Mark("window being made");
         host.Initialize();
         TakeState(host.State);
+        ReadDisplayTiming();
+        PlatformPower.Changed += WakePacer;
         StartupTrace.Mark("window made");
 
         renderThread = new Thread(DrawFrames)
@@ -726,18 +758,65 @@ public sealed partial class WindowManager : GameComponent, IDisposable
             AllocationLog.NameThisThread("Render");
             SetUpDrawing();
 
+            if (Environment.GetEnvironmentVariable(FRAME_TRACE_VARIABLE) is { Length: > 0 } tracePath)
+                RecordFramePacing(tracePath, TimeSpan.FromSeconds(10));
+
             long previous = 0;
+            bool resizePending = false;
             while (!renderStopping)
             {
                 renderStatistics.SetState(LoopStatistics.LoopState.Sleeping);
+                FrameTrace? trace = Volatile.Read(ref frameTrace);
+                long waiting = trace is null ? 0 : Stopwatch.GetTimestamp();
+                useLatestSnapshot = false;
                 WaitForDemand();
-                PaceCalmFrames();
-                WaitForFrame();
+                long demanded = trace is null ? 0 : Stopwatch.GetTimestamp();
+                bool displayPaced = UsesDisplayPacing;
+                if (!displayPaced)
+                    PaceCalmFrames();
+                long paced = trace is null ? 0 : Stopwatch.GetTimestamp();
+                traceTargetTicks = 0;
+                if (displayPaced)
+                {
+                    WaitForDisplayFrame(liveResize: IsLiveResize);
+                    WaitForForcedDisplaySpacing();
+                }
+                else
+                    WaitForFrame();
+
+                if (renderStopping)
+                    break;
+                if (displayPaced && PacingHidden && !HiddenFrameWork)
+                    continue;
+
+                long clockReady = trace is null ? 0 : Stopwatch.GetTimestamp();
                 WaitWithoutSurface();
                 renderStatistics.SetState(LoopStatistics.LoopState.Working);
 
                 // The surface goes and comes back between frames, never in one, see WindowManager.Surface
                 DoSurfaceRequests();
+
+                bool liveResize = IsLiveResize;
+                resizePending |= liveResize;
+                DisplayState frameDisplay = display;
+                RenderFrame? resizeFrame = null;
+                bool drawWindow = true;
+                if (resizePending)
+                {
+                    drawWindow = TryTakeResizeFrame(out frameDisplay, out RenderFrame latest);
+                    if (drawWindow)
+                    {
+                        resizeFrame = latest;
+                        resizePending = liveResize;
+                    }
+                    else if (simulationParked.CurrentCount == 0)
+                    {
+                        continue;
+                    }
+                    // A parked simulation cannot publish a layout until the render thread
+                    // handles its exclusive work. Open a frame without acquiring an image.
+                }
+                Vector2 frameViewport = frameDisplay.ViewportSize;
 
                 long started = Stopwatch.GetTimestamp();
                 long allocated = GC.GetAllocatedBytesForCurrentThread();
@@ -745,16 +824,50 @@ public sealed partial class WindowManager : GameComponent, IDisposable
                 float dt = previous == 0 ? 0.0f : (float)((started - previous) / (double)Stopwatch.Frequency);
                 previous = started;
 
-                Graphics!.BeginFrame((uint)ViewportSize.X, (uint)ViewportSize.Y);
-                Scaling.BeginFrame(Graphics, (uint)ViewportSize.X, (uint)ViewportSize.Y, DisplayScale);
-                DrawFrame(dt);
-                Scaling.EndFrame();
-                Graphics.EndFrame();
+                tracingPresent = trace is not null;
+                acquireCallTicks = presentCallTicks = presentReturned = 0;
+                presentFeedback = default;
+                if (resizeFrame.HasValue)
+                    scopedDisplay = (this, frameDisplay);
+                try
+                {
+                    Graphics!.BeginFrame(drawWindow ? (uint)frameViewport.X : 0, drawWindow ? (uint)frameViewport.Y : 0, liveResize);
+                    Scaling.BeginFrame(Graphics, (uint)frameViewport.X, (uint)frameViewport.Y, DisplayScale);
+                    float drawDelta = PrepareDraw(dt);
+                    if (drawWindow)
+                        DrawFrom(resizeFrame ?? AcquireDrawFrame(), drawDelta);
+                    Scaling.EndFrame();
+                    Graphics.EndFrame();
+                }
+                finally
+                {
+                    scopedDisplay = default;
+                }
+                long presented = trace is null ? 0 : Stopwatch.GetTimestamp();
+                tracingPresent = false;
                 host.Window?.FramePresented();
+                SyncMacEdrLayer();
                 if (StartupTrace.SceneReady)
                     StartupTrace.Finish("first frame of the scene shown");
 
                 long ended = Stopwatch.GetTimestamp();
+                if (trace is not null)
+                {
+                    double calm = CalmNow();
+                    double limit = FramePeriodFor(framePeriod, urgentPeriod, UrgentNow);
+                    string level = Hidden ? "Hidden" : demanded >= Volatile.Read(ref drawUntil) ? "Idle"
+                        : InputLately ? "Interactive" : SmoothNow ? "Animating"
+                        : windowFocused ? "Streaming" : "Unfocused streaming";
+                    double target = level is "Hidden" or "Idle" || UncappedFramesNow ? 0.0
+                        : Math.Max(limit, calm * 0.5) is > 0.0 and var period ? 1.0 / period : 0.0;
+                    if (displayPaced)
+                    {
+                        level = pacing.Demand.ToString();
+                        target = pacing.TargetHz;
+                    }
+                    trace.Add(new FrameSample(level, target, ReportedRefreshHz, demanded - waiting, paced - demanded,
+                        clockReady - paced, started, presented, acquireCallTicks, presentCallTicks, presentReturned, traceTargetTicks, TracePresentMode, presentFeedback));
+                }
 
                 // With the wait for the screen in it, which is part of what a frame takes when frames are kept in step with it
                 if (lastFrame != 0)
@@ -804,6 +917,28 @@ public sealed partial class WindowManager : GameComponent, IDisposable
         }
     }
 
+    // Allow the next layout to meet this render turn. If the simulation stalls, keep the render
+    // thread available for surface and scene work and try again at the next turn.
+    private bool TryTakeResizeFrame(out DisplayState frameDisplay, out RenderFrame latest)
+    {
+        double period = 1.0 / (simulation?.TickRate ?? 120.0);
+        long started = Stopwatch.GetTimestamp();
+        double remaining;
+        do
+        {
+            latest = snapshots.Acquire(PresentationMode.Latest);
+            frameDisplay = display;
+            if (!latest.HasSnapshot || (layoutSize.TryGet(latest, out var laidOut) && laidOut == frameDisplay.LayoutSize))
+                return true;
+
+            snapshots.Release();
+            remaining = period - Stopwatch.GetElapsedTime(started).TotalSeconds;
+        }
+        while (!renderStopping && simulationParked.CurrentCount == 0 && remaining > 0.0
+            && LoopTiming.WaitFor(resizeLayoutPublished, remaining));
+        return false;
+    }
+
     /// <summary>
     /// Helper method to start simulating the game, on a thread of its own.
     /// </summary>
@@ -813,7 +948,9 @@ public sealed partial class WindowManager : GameComponent, IDisposable
         {
             // An application's ticks that run late are one longer tick, not a run of them, see SimulationLoop.StretchWhenBehind
             StretchWhenBehind = Mode == RunMode.Application,
-            PrecisePacing = Mode != RunMode.Application
+            PrecisePacing = Mode != RunMode.Application,
+            LayoutPending = OperatingSystem.IsWindows() && Mode == RunMode.Application && host.Window is not null
+                ? () => IsLiveResize && display.LayoutSize != laidOutDisplay?.LayoutSize : null
         };
         if ((Behaviour & ApplicationBehaviour.SlowWhenIdle) != 0)
         {
@@ -836,23 +973,45 @@ public sealed partial class WindowManager : GameComponent, IDisposable
     /// </summary>
     private sealed class SimulationHost(WindowManager window) : ISimulationHost
     {
-        public void BeginTick() { }
+        private (Vector2 Pixels, float Density)? lastPublishedSize;
 
-        public void UpdateState(float dt) => window.Parent.UpdateState(dt);
+        public void BeginTick()
+        {
+            if (OperatingSystem.IsWindows() && window.Mode == RunMode.Application)
+                scopedDisplay = (window, window.display);
+        }
+
+        public void UpdateState(float dt)
+        {
+            window.Parent.UpdateState(dt);
+            if (scopedDisplay.Window == window)
+                window.laidOutDisplay = scopedDisplay.State;
+        }
 
         public void UpdatePhysics(float dt) => window.Parent.UpdatePhysics(dt);
 
         public void EndTick(long tick, long stamp, double time)
         {
             window.snapshots.BeginCapture();
+            var size = window.laidOutDisplay?.LayoutSize;
             try
             {
                 window.Parent.Capture();
+                if (size is { } laidOut)
+                    window.layoutSize.Publish(laidOut);
             }
             finally
             {
+                scopedDisplay = default;
                 window.snapshots.EndCapture(stamp, time);
             }
+            if (size != lastPublishedSize)
+            {
+                lastPublishedSize = size;
+                window.resizeLayoutPublished.Set();
+            }
+            if (Volatile.Read(ref window.isolatedPaintPending) != 0)
+                window.WakeForIsolatedPaint();
 
             // Whatever has to be done on the thread of the window without anybody touching the game, done before the next tick
             if (window.exclusiveRequested || EntityLifecycle.HasWork)
@@ -985,6 +1144,7 @@ public sealed partial class WindowManager : GameComponent, IDisposable
             EntityLifecycle.ClaimRenderThread();
         }
 
+        PlatformPower.Changed -= WakePacer;
         simulation?.Dispose();
 
         // A device made ahead for a window that never ran
@@ -1002,6 +1162,7 @@ public sealed partial class WindowManager : GameComponent, IDisposable
         simulationParked.Dispose();
 
         simulationResumed.Dispose();
+        resizeLayoutPublished.Dispose();
         calmWake.Dispose();
         frameWanted.Dispose();
         allocations?.Dispose();

@@ -64,12 +64,139 @@ public class TitleBar : StackPanel
     private const float BUTTON_WIDTH = 46.0f;
     private const double DOUBLE_CLICK = 0.4;
 
-    private enum Part { None, Bar, Minimize, Maximize, Close }
+    private enum Part { None, Bar, Proxy, Minimize, Maximize, Close }
     private Part pressedPart;
     private double lastPress = -1.0;
+    private Vector2 proxyPressPoint;
+    private bool draggingProxy;
+    private Action<Vector2>? onProxyMenu;
+    private Action<Vector2>? defaultContextMenu;
+    private Menu? tileMenu;
 
     /// <summary>What it says, the window's own title when it is left empty.</summary>
     public string Title { get; set; } = string.Empty;
+
+    /// <summary>An icon drawn before the title representing the active document, empty for none.</summary>
+    public string ProxyIcon { get; set; } = string.Empty;
+
+    /// <summary>The colour of <see cref="ProxyIcon"/>, or null to use the skin's dim text colour.</summary>
+    public Vector4? ProxyIconColor { get; set; }
+
+    /// <summary>The file path represented by the document proxy icon, passed to drag and drop callbacks.</summary>
+    public string? ProxyPath { get; set; }
+
+    /// <summary>Alias for <see cref="ProxyPath"/>: the file path represented by the document proxy icon.</summary>
+    public string? RepresentedFile
+    {
+        get => ProxyPath;
+        set => ProxyPath = value;
+    }
+
+    /// <summary>Whether the active document has unsaved modifications.</summary>
+    public bool DocumentModified { get; set; }
+
+    /// <summary>Called with the pointer position when the user opens the proxy path menu.</summary>
+    public Action<Vector2>? OnProxyMenu
+    {
+        get => onProxyMenu;
+        set
+        {
+            onProxyMenu = value;
+            if (value is not null && OnContextMenu is null)
+            {
+                defaultContextMenu ??= HandleContextMenu;
+                OnContextMenu = defaultContextMenu;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Called when the user picks a tiling region from the maximize button's context menu. When null, tiles the active
+    /// window via <see cref="Horizon.Core.WindowManager.TileWindow"/> with haptic feedback.
+    /// </summary>
+    public Action<Horizon.Platform.WindowTileKind>? OnTile { get; set; }
+
+    /// <summary>Called while dragging the document proxy icon, with <see cref="ProxyPath"/> and pointer position.</summary>
+    public Action<string, Vector2>? OnProxyDrag { get; set; }
+
+    /// <summary>Called when a proxy icon drag is released, with <see cref="ProxyPath"/> and pointer position.</summary>
+    public Action<string, Vector2>? OnProxyDrop { get; set; }
+
+    /// <summary>Called when an in-progress proxy icon drag is cancelled.</summary>
+    public Action? OnProxyDragCancel { get; set; }
+
+    /// <summary>Optional centred accessory control in the title bar; the title stays clear of it while visible.</summary>
+    public UIComponent? CenterAccessory { get; set; }
+
+    /// <summary>The interactive hit area of the document proxy icon from the last paint, or empty when none is shown.</summary>
+    public UIRect ProxyBounds { get; private set; }
+
+    // Bounding box of the painted proxy + title + caption block from the last paint, used for context menu hit testing and layout tests.
+    internal UIRect TitlePaintedBounds { get; private set; }
+
+    private bool HasProxyInteraction => onProxyMenu is not null || OnProxyDrop is not null || OnProxyDrag is not null
+        || (ProxyPath is { Length: > 0 } && Horizon.Platform.PlatformMacServices.IsSupported);
+
+    /// <summary>Opens the window tiling context menu anchored at <paramref name="at"/>, or below the maximize button when omitted.</summary>
+    public void ShowTileMenu(Vector2? at = null)
+    {
+        if (Module is not { } module)
+            return;
+
+        Vector2 anchor = at ?? (ShowsWindowButtons
+            ? new Vector2(ButtonBounds(1).Min.X, ButtonBounds(1).Min.Y)
+            : new Vector2(Bounds.Max.X - ButtonWidth * 2.0f, Bounds.Min.Y));
+
+        ContextMenu.Show(module, anchor, GetOrCreateTileMenu());
+    }
+
+    private Menu GetOrCreateTileMenu()
+    {
+        if (tileMenu is not null)
+            return tileMenu;
+
+        var menu = new Menu("Window Tiling");
+        menu.Add("Tile Window Left", () => RequestTile(Horizon.Platform.WindowTileKind.LeftHalf));
+        menu.Add("Tile Window Right", () => RequestTile(Horizon.Platform.WindowTileKind.RightHalf));
+        menu.Add("Tile Window Top", () => RequestTile(Horizon.Platform.WindowTileKind.TopHalf));
+        menu.Add("Tile Window Bottom", () => RequestTile(Horizon.Platform.WindowTileKind.BottomHalf));
+        menu.AddSeparator();
+        menu.Add("Center Window", () => RequestTile(Horizon.Platform.WindowTileKind.CenterStage));
+        menu.Add("Fill Working Area", () => RequestTile(Horizon.Platform.WindowTileKind.Fill));
+        return tileMenu = menu;
+    }
+
+    private void RequestTile(Horizon.Platform.WindowTileKind kind)
+    {
+        if (OnTile is { } custom)
+            custom(kind);
+        else
+            DefaultTile(kind);
+    }
+
+    private static void DefaultTile(Horizon.Platform.WindowTileKind kind)
+    {
+        GameEngine.Instance?.WindowManager?.TileWindow(kind);
+        Horizon.Platform.PlatformHaptics.Perform(Horizon.Platform.HapticPattern.Generic);
+    }
+
+    private void HandleContextMenu(Vector2 point)
+    {
+        if (ShowsWindowButtons && ButtonBounds(1).Contains(point))
+        {
+            ShowTileMenu(point);
+            return;
+        }
+
+        if (onProxyMenu is null)
+            return;
+
+        if ((!ProxyBounds.IsEmpty && ProxyBounds.Contains(point))
+            || (!TitlePaintedBounds.IsEmpty && TitlePaintedBounds.Contains(point)))
+        {
+            onProxyMenu(point);
+        }
+    }
 
     /// <summary>
     /// What is written after the title, smaller and quieter: the name of the program whose window this is, where the
@@ -78,8 +205,8 @@ public class TitleBar : StackPanel
     /// </summary>
     public string Caption { get; set; } = string.Empty;
 
-    // How much smaller than the title its caption is written, how see-through, and the gap between the two
-    private const float CAPTION_SCALE = 0.86f, CAPTION_ALPHA = 0.42f, CAPTION_GAP = 10.0f;
+    // How much smaller than the title its caption is written, and the gap between the two
+    private const float CAPTION_SCALE = 0.86f, CAPTION_GAP = 10.0f;
 
     // The least room a caption is cut down to fit, in less it isn't written at all. At 48 a narrow window's caption was
     // its first two letters and an ellipsis, which said nothing
@@ -243,6 +370,8 @@ public class TitleBar : StackPanel
     {
         Direction = UIDirection.Horizontal;
         Fill = UIFill.Horizontal;
+        defaultContextMenu = HandleContextMenu;
+        OnContextMenu = defaultContextMenu;
     }
 
     protected override bool HitTestVisible => true;
@@ -269,17 +398,56 @@ public class TitleBar : StackPanel
     protected override void Arrange(UIRect content)
     {
         var inside = new UIRect(new Vector2(content.Min.X + IconRoom, content.Min.Y), new Vector2(content.Max.X - ButtonsRoom, content.Max.Y));
-        base.Arrange(inside);
+        float gap = Spacing >= 0 ? Spacing : Module?.Compositor.Skin?.Spacing ?? 0;
+        UIComponent? centerAccessory = CenterAccessory is { Visible: true } visibleAccessory ? visibleAccessory : null;
+
+        // Lay out left-side children in stack order, keeping right-anchored children and CenterAccessory separate.
+        float cursor = inside.Min.X;
+        for (int i = 0; i < ChildSpan.Length; i++)
+        {
+            var child = ChildSpan[i];
+            if (!child.Visible || ReferenceEquals(child, centerAccessory) || child.Anchor.ToVector().X > 0)
+                continue;
+
+            Vector2 size = child.DesiredSize;
+            Vector2 side = child.Anchor.ToVector();
+            if (Stretch || (child.Fill & UIFill.Vertical) != 0)
+            {
+                size.Y = inside.Height;
+                side.Y = 0.0f;
+            }
+
+            float centerY = inside.Center.Y + side.Y * (inside.Height - size.Y);
+            child.ArrangeTree(UIRect.FromCenter(new Vector2(cursor + size.X * 0.5f, centerY), size));
+            cursor += size.X + gap;
+        }
+
         // Right-anchored accessories live beside the window controls, independently of the menus on the left.
         float right = inside.Max.X;
-        float gap = Spacing >= 0 ? Spacing : Module?.Compositor.Skin?.Spacing ?? 0;
         for (int i = ChildSpan.Length - 1; i >= 0; i--)
         {
             var child = ChildSpan[i];
-            if (!child.Visible || child.Anchor.ToVector().X <= 0) continue;
+            if (!child.Visible || ReferenceEquals(child, centerAccessory) || child.Anchor.ToVector().X <= 0)
+                continue;
+
             var size = child.DesiredSize;
             child.ArrangeTree(UIRect.FromCenter(new Vector2(right - size.X * 0.5f, inside.Center.Y), size));
             right -= size.X + gap;
+        }
+
+        // Place the optional CenterAccessory horizontally centred in the bar while staying inside the available span.
+        float menuRight = right;
+        if (centerAccessory is not null && ReferenceEquals(centerAccessory.Parent, this))
+        {
+            Vector2 size = centerAccessory.DesiredSize;
+            if (Stretch || (centerAccessory.Fill & UIFill.Vertical) != 0)
+                size.Y = inside.Height;
+
+            float minCenter = inside.Min.X + size.X * 0.5f;
+            float maxCenter = MathF.Max(minCenter, right - size.X * 0.5f);
+            float centerX = Math.Clamp(Bounds.Center.X, minCenter, maxCenter);
+            centerAccessory.ArrangeTree(UIRect.FromCenter(new Vector2(centerX, inside.Center.Y), size));
+            menuRight = MathF.Min(menuRight, centerAccessory.Bounds.Min.X - gap);
         }
 
         // The menus have what's left before those, the ones that don't fit go into the bar's last menu. They were laid
@@ -289,16 +457,19 @@ public class TitleBar : StackPanel
 
         for (int i = 0; i < ChildSpan.Length; i++)
         {
-            if (ChildSpan[i] is not MenuBar { Visible: true } bar || bar.Anchor.ToVector().X > 0)
+            if (ChildSpan[i] is not MenuBar { Visible: true } bar || ReferenceEquals(bar, centerAccessory) || bar.Anchor.ToVector().X > 0)
                 continue;
 
             UIRect at = bar.Bounds;
-            bar.Room = MathF.Max(1.0f, MathF.Floor(right - at.Min.X));
+            bar.Room = MathF.Max(1.0f, MathF.Floor(menuRight - at.Min.X));
             float width = MathF.Min(bar.ShownWidth(skin), bar.Room);
             if (MathF.Abs(width - at.Width) > 0.5f)
                 bar.ArrangeTree(new UIRect(at.Min, new Vector2(at.Min.X + width, at.Max.Y)));
         }
     }
+
+    /// <summary>The trailing edge for title-bar children, before the window buttons or native frame inset.</summary>
+    public float ContentRight => Bounds.Shrink(Padding).Max.X - ButtonsRoom;
 
     /// <summary>Where one of the window's buttons is, in the module's units.</summary>
     public UIRect ButtonBounds(int index)
@@ -319,12 +490,67 @@ public class TitleBar : StackPanel
             if (ButtonBounds(2).Contains(point)) return Part.Close;
         }
 
+        if (!ProxyBounds.IsEmpty && ProxyBounds.Contains(point) && HasProxyInteraction)
+            return Part.Proxy;
+
         return Part.Bar;
     }
 
     private Vector2 Pointer => Module is { } module ? module.ToLocal(module.Compositor.Pointer.Position) : default;
 
     private static bool Maximized => GameEngine.Instance?.WindowManager?.IsMaximized ?? false;
+
+    private bool IsProxyAreaHovered(Vector2 pointer) =>
+        IsHovered && ((!ProxyBounds.IsEmpty && ProxyBounds.Contains(pointer))
+            || (!TitlePaintedBounds.IsEmpty && TitlePaintedBounds.Contains(pointer)));
+
+    protected override long PaintVersion
+    {
+        get
+        {
+            Vector2 pointer = Pointer;
+            int hoveredButton = -1;
+            if (IsHovered && ShowsWindowButtons)
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    if (ButtonBounds(i).Contains(pointer))
+                    {
+                        hoveredButton = i;
+                        break;
+                    }
+                }
+            }
+
+            var hash = new HashCode();
+            hash.Add(Bounds);
+            hash.Add(Color);
+            hash.Add(Title);
+            hash.Add(Caption);
+            hash.Add(Icon);
+            hash.Add(IconFile);
+            hash.Add(IconColor);
+            hash.Add(ProxyIcon);
+            hash.Add(ProxyIconColor);
+            hash.Add(DocumentModified);
+            hash.Add(HasProxyInteraction);
+            hash.Add(draggingProxy);
+            hash.Add(IsProxyAreaHovered(pointer));
+            hash.Add(ShowsWindowButtons);
+            hash.Add(hoveredButton);
+            hash.Add(IsPressed);
+            hash.Add(Maximized);
+            hash.Add(Height);
+            hash.Add(PixelSized);
+            hash.Add(TextScale);
+            hash.Add(LeadingInset);
+            hash.Add(WindowCorner);
+            hash.Add(CenterAccessory?.Visible ?? false);
+            if (CenterAccessory is { Visible: true } accessory)
+                hash.Add(accessory.Bounds);
+            return hash.ToHashCode() & 0x7FFFFFFF;
+        }
+    }
 
     protected override void Paint(UIDrawList list)
     {
@@ -362,25 +588,43 @@ public class TitleBar : StackPanel
 
         // The title in the middle of the window, or after what is in the bar when that runs past where the middle would put it
         list.BeginPart(-2);
+        ProxyBounds = default;
+        TitlePaintedBounds = default;
         string title = Title.Length > 0 ? Resolve(Title) : GameEngine.Instance?.WindowManager?.Title ?? string.Empty;
         if (title.Length > 0)
         {
-            Vector2 size = skin.Font.Measure(title, scale, markup: false);
             float contentEnd = Bounds.Min.X + IconRoom;
             float titleEnd = Bounds.Max.X - ButtonsRoom;
+            UIComponent? centerAccessory = CenterAccessory is { Visible: true } visibleAccessory ? visibleAccessory : null;
+
             foreach (UIComponent child in ChildSpan)
             {
-                if (child.Visible)
-                {
-                    if (child.Anchor.ToVector().X > 0)
-                        titleEnd = MathF.Min(titleEnd, child.Bounds.Min.X - 16.0f * Unit);
-                    else
-                        contentEnd = MathF.Max(contentEnd, child.Bounds.Max.X);
-                }
+                if (!child.Visible)
+                    continue;
+
+                if (ReferenceEquals(child, centerAccessory))
+                    titleEnd = MathF.Min(titleEnd, child.Bounds.Min.X - 12.0f * Unit);
+                else if (child.Anchor.ToVector().X > 0)
+                    titleEnd = MathF.Min(titleEnd, child.Bounds.Min.X - 16.0f * Unit);
+                else
+                    contentEnd = MathF.Max(contentEnd, child.Bounds.Max.X);
             }
 
+            if (centerAccessory is not null && !ReferenceEquals(centerAccessory.Parent, this) && !centerAccessory.Bounds.IsEmpty)
+                titleEnd = MathF.Min(titleEnd, centerAccessory.Bounds.Min.X - 12.0f * Unit);
+
             float start = contentEnd + 16.0f * Unit;
-            float room = MathF.Max(0, titleEnd - start);
+            float room = MathF.Max(0.0f, titleEnd - start);
+
+            bool hasProxy = ProxyIcon.Length > 0;
+            float proxySide = hasProxy ? MathF.Round(BarHeight * 0.48f) : 0.0f;
+            float proxyGap = hasProxy ? 6.0f * Unit : 0.0f;
+            float proxyReserve = hasProxy ? proxySide + proxyGap : 0.0f;
+
+            // Reserve space for a crisp 5px accent modified dot after the title when the document has unsaved edits.
+            float dotSize = 5.0f * Unit;
+            float dotGap = 5.0f * Unit;
+            float dotReserve = DocumentModified ? dotGap + dotSize : 0.0f;
 
             // The caption after it, when the two fit whole. The pair is centred as one, so the title sits a little left
             // of the middle and reads as the first of two things and not as a title with something stuck to it
@@ -388,27 +632,83 @@ public class TitleBar : StackPanel
             float captionScale = scale * CAPTION_SCALE, gap = CAPTION_GAP * Unit;
             Vector2 captionSize = caption.Length > 0 ? skin.Font.Measure(caption, captionScale, markup: false) : Vector2.Zero;
 
-            // The title has the room first. The caption gets what's left and is cut short with dots when that isn't
-            // all of it (a long note after the program's name), and goes altogether when there's hardly any
-            string shown = FitTitle(title, skin.Font, scale, room);
-            size = skin.Font.Measure(shown, scale, markup: false);
-            float captionRoom = room - size.X - gap;
+            // The title has the room first (after any proxy icon). The caption gets what's left and is cut short with
+            // dots when that isn't all of it (a long note after the program's name), and goes altogether when there's hardly any
+            float titleRoom = MathF.Max(0.0f, room - proxyReserve - dotReserve);
+            string shown = FitTitle(title, skin.Font, scale, titleRoom);
+            Vector2 size = shown.Length > 0 ? skin.Font.Measure(shown, scale, markup: false) : Vector2.Zero;
+            bool showProxy = hasProxy && shown.Length > 0;
+            if (!showProxy)
+                proxyReserve = 0.0f;
+            bool showModifiedDot = DocumentModified && shown.Length > 0;
+            if (!showModifiedDot)
+                dotReserve = 0.0f;
+
+            float captionRoom = room - proxyReserve - size.X - dotReserve - gap;
             if (caption.Length > 0 && captionSize.X > captionRoom)
             {
                 caption = captionRoom >= CAPTION_LEAST * Unit ? FitCaption(caption, skin.Font, captionScale, captionRoom) : string.Empty;
                 captionSize = caption.Length > 0 ? skin.Font.Measure(caption, captionScale, markup: false) : Vector2.Zero;
             }
 
-            bool captioned = caption.Length > 0;
-            float whole = size.X + (captioned ? gap + captionSize.X : 0.0f);
+            bool captioned = caption.Length > 0 && shown.Length > 0;
+            float whole = proxyReserve + size.X + dotReserve + (captioned ? gap + captionSize.X : 0.0f);
             float left = MathF.Max(start, MathF.Min(Bounds.Center.X - whole * 0.5f, titleEnd - whole));
+
             if (shown.Length > 0)
-                list.Text(shown, new UIRect(new Vector2(left, Bounds.Min.Y), new Vector2(left + size.X, Bounds.Max.Y)), Origin.Left, scale, skin.TextColor * new Vector4(1, 1, 1, 0.8f), markup: false);
+            {
+                TitlePaintedBounds = new UIRect(new Vector2(left, Bounds.Min.Y), new Vector2(left + whole, Bounds.Max.Y));
+                if (showProxy)
+                {
+                    ProxyBounds = new UIRect(
+                        new Vector2(left - 3.0f * Unit, Bounds.Min.Y + 2.0f * Unit),
+                        new Vector2(left + proxySide + 3.0f * Unit, Bounds.Max.Y - 2.0f * Unit));
+                }
+
+                // Draw a subtle interactive capsule pill behind the proxy + title block when hovered or dragging the proxy.
+                if (HasProxyInteraction && (draggingProxy || IsProxyAreaHovered(pointer)))
+                {
+                    float contentHeight = MathF.Max(size.Y, showProxy ? proxySide : 0.0f);
+                    UIRect contentBox = new(
+                        new Vector2(TitlePaintedBounds.Min.X, MathF.Round(Bounds.Center.Y - contentHeight * 0.5f)),
+                        new Vector2(TitlePaintedBounds.Max.X, MathF.Round(Bounds.Center.Y + contentHeight * 0.5f)));
+                    UIRect capsule = contentBox
+                        .Grow(new UIEdges(8.0f * Unit, 3.0f * Unit))
+                        .Intersect(Bounds.Shrink(new UIEdges(0.0f, 2.0f * Unit)));
+                    if (!capsule.IsEmpty)
+                        list.RoundRect(capsule, capsule.Height * 0.5f, skin.HoverColor);
+                }
+            }
+
+            if (showProxy)
+            {
+                float iconTop = MathF.Round(Bounds.Center.Y - proxySide * 0.5f);
+                var iconArea = new UIRect(new Vector2(left, iconTop), new Vector2(left + proxySide, iconTop + proxySide));
+
+                if (!HasProxyInteraction && IsHovered && ProxyBounds.Contains(pointer))
+                    list.Box(ProxyBounds, skin.HoverColor);
+
+                Vector4 iconColor = ProxyIconColor ?? skin.DimTextColor;
+                if (DocumentModified)
+                    iconColor = iconColor with { W = iconColor.W * 0.55f };
+                list.Symbol(ProxyIcon, iconArea, iconColor);
+            }
+
+            float textLeft = left + proxyReserve;
+            if (shown.Length > 0)
+            {
+                list.Text(shown, new UIRect(new Vector2(textLeft, Bounds.Min.Y), new Vector2(textLeft + size.X, Bounds.Max.Y)), Origin.Left, scale, skin.TextColor * new Vector4(1, 1, 1, 0.8f), markup: false);
+                if (showModifiedDot)
+                {
+                    float dotCenterX = textLeft + size.X + dotGap + dotSize * 0.5f;
+                    list.RoundRect(UIRect.FromCenter(new Vector2(dotCenterX, Bounds.Center.Y), new Vector2(dotSize)), dotSize * 0.5f, skin.AccentColor);
+                }
+            }
             if (captioned)
             {
-                float at = left + size.X + gap;
+                float at = textLeft + size.X + dotReserve + gap;
                 list.Text(caption, new UIRect(new Vector2(at, Bounds.Min.Y), new Vector2(at + captionSize.X, Bounds.Max.Y)), Origin.Left, captionScale,
-                    skin.TextColor * new Vector4(1, 1, 1, CAPTION_ALPHA), markup: false);
+                    skin.Palette.DimText, markup: false);
             }
         }
 
@@ -426,11 +726,11 @@ public class TitleBar : StackPanel
         }
 
         // The window is told where its maximise button is, for Windows 11 to bring Snap Layouts up over it, and where the
-        // bar is and what on it isn't, for the desktop to move the window by it (SDL's, see WindowManager.HitTest)
+        // bar is and what on it isn't, for the system caption hit test on Windows and SDL's drag area elsewhere.
         if (GameEngine.Instance?.WindowManager is { CustomFrame: true } window && Module is { } module)
         {
             window.MaximizeButton = ShowsWindowButtons ? InWindow(module, ButtonBounds(1)) : default;
-            if ((window.Features & Horizon.Platform.PlatformFeatures.DragArea) != 0)
+            if (WindowsCaption || (window.Features & Horizon.Platform.PlatformFeatures.DragArea) != 0)
                 window.SetDragArea(Visible ? InWindow(module, Bounds) : default, Holes(module));
         }
 
@@ -440,6 +740,8 @@ public class TitleBar : StackPanel
     // What on the bar a press goes to rather than moving the window, its buttons and whatever is in it (a menu bar, tabs),
     // into a list kept from one paint to the next
     private readonly List<System.Drawing.RectangleF> holes = [];
+    private static readonly bool WindowsCaption = OperatingSystem.IsWindows() &&
+        Environment.GetEnvironmentVariable("HORIZON_WIN_CAPTION") != "ui";
 
     private ReadOnlySpan<System.Drawing.RectangleF> Holes(UIModule module)
     {
@@ -449,6 +751,9 @@ public class TitleBar : StackPanel
             for (int i = 0; i < 3; i++)
                 holes.Add(InWindow(module, ButtonBounds(i)));
         }
+
+        if (!ProxyBounds.IsEmpty && HasProxyInteraction)
+            holes.Add(InWindow(module, ProxyBounds));
 
         foreach (UIComponent child in ChildSpan)
         {
@@ -468,9 +773,34 @@ public class TitleBar : StackPanel
         return System.Drawing.RectangleF.FromLTRB(MathF.Min(a.X, b.X), MathF.Min(a.Y, b.Y), MathF.Max(a.X, b.X), MathF.Max(a.Y, b.Y));
     }
 
+    private static bool HasProxyMenuModifier()
+    {
+        if (GameEngine.Instance?.Input.Keyboard is not { } keyboard)
+            return false;
+
+        return keyboard.Primary || keyboard.Control
+            || keyboard.IsDown(Horizon.Input.Key.SuperLeft)
+            || keyboard.IsDown(Horizon.Input.Key.SuperRight);
+    }
+
     protected internal override void OnPointerDown(Vector2 point)
     {
         pressedPart = PartAt(point);
+        draggingProxy = false;
+
+        if (pressedPart == Part.Proxy)
+        {
+            if (onProxyMenu is not null && HasProxyMenuModifier())
+            {
+                pressedPart = Part.None;
+                onProxyMenu(point);
+                return;
+            }
+
+            proxyPressPoint = point;
+            return;
+        }
+
         if (pressedPart != Part.Bar)
             return;
 
@@ -487,11 +817,69 @@ public class TitleBar : StackPanel
         GameEngine.Instance?.WindowManager?.BeginMove();
     }
 
+    protected internal override void OnPointerDrag(Vector2 point)
+    {
+        if (pressedPart != Part.Proxy || ProxyPath is not { Length: > 0 } path)
+            return;
+
+        if (!draggingProxy && Vector2.Distance(point, proxyPressPoint) > 5.0f)
+            draggingProxy = true;
+
+        if (!draggingProxy)
+            return;
+
+        // When dragging the document proxy icon past the outer edges of the title bar or window bounds, hand off
+        // to the native macOS outgoing file drag session and cancel internal drag state cleanly if accepted.
+        bool exitedOuterEdge = point.Y >= Bounds.Max.Y || point.X <= Bounds.Min.X || point.X >= Bounds.Max.X;
+        bool exitedWindow = Module is { } module && !module.Frame.IsEmpty && !module.Frame.Contains(point);
+        bool exitedBarOnly = !Bounds.Contains(point) && OnProxyDrag is null;
+        if ((exitedOuterEdge || exitedWindow || exitedBarOnly) && Horizon.Platform.PlatformMacServices.BeginFileDrag(path))
+        {
+            draggingProxy = false;
+            pressedPart = Part.None;
+            OnProxyDragCancel?.Invoke();
+            return;
+        }
+
+        OnProxyDrag?.Invoke(path, point);
+    }
+
+    protected internal override void OnPointerUp(Vector2 point)
+    {
+        if (pressedPart != Part.Proxy)
+            return;
+
+        bool wasDragging = draggingProxy;
+        draggingProxy = false;
+        pressedPart = Part.None;
+
+        if (wasDragging)
+        {
+            if (ProxyPath is { Length: > 0 } path)
+                OnProxyDrop?.Invoke(path, point);
+            else
+                OnProxyDragCancel?.Invoke();
+            return;
+        }
+
+        if (!ProxyBounds.IsEmpty && ProxyBounds.Contains(point))
+            onProxyMenu?.Invoke(point);
+    }
+
+    protected internal override void OnPointerCancel()
+    {
+        bool wasDragging = draggingProxy;
+        draggingProxy = false;
+        pressedPart = Part.None;
+        if (wasDragging)
+            OnProxyDragCancel?.Invoke();
+    }
+
     protected internal override void OnClick()
     {
         Part part = pressedPart;
         pressedPart = Part.None;
-        if (part == Part.Bar || part != PartAt(Pointer))
+        if (part == Part.Bar || part == Part.Proxy || part != PartAt(Pointer))
             return;
 
         var window = GameEngine.Instance?.WindowManager;

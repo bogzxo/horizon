@@ -40,6 +40,7 @@ public partial class CodeEditor
             semanticList = value ?? [];
             overlaid.Clear();
             semanticVersion++;
+            InvalidateMinimapSemantics();
 
             int count = document.LineCount;
             int total = semanticList.Count;
@@ -199,6 +200,43 @@ public partial class CodeEditor
         SemanticOverlay.Overlay(under, semanticSpans.AsSpan(overStart, overLength), laid);
         overlaid[line] = (under, semanticVersion, overStart, overLength, laid);
         return laid;
+    }
+
+    /// <summary>
+    /// Zero-allocation variant of <see cref="DrawnColours"/> for minimap word extraction: returns TextMate/grammar spans
+    /// with any matching <see cref="SemanticSpans"/> overlaid into <paramref name="scratch"/>, and reports whether the
+    /// line's grammar colouring is still pending background completion (<see cref="PendingLineSpans"/>) or uncoloured.
+    /// </summary>
+    private List<SyntaxSpan>? DrawnColoursInto(int line, string text, List<SyntaxSpan> scratch, out bool pending, out bool uncoloured)
+    {
+        List<SyntaxSpan>? raw = ColoursOf(line, text);
+        if (raw is PendingLineSpans)
+        {
+            pending = true;
+            uncoloured = false;
+            return ApplySemanticsInto(line, text, raw, scratch);
+        }
+
+        if (raw is not null)
+        {
+            pending = false;
+            uncoloured = false;
+            return ApplySemanticsInto(line, text, raw, scratch);
+        }
+
+        List<SyntaxSpan>? freshLine = FreshColours(line, text);
+        pending = true;
+        uncoloured = freshLine is null && Highlight && text.Length > 0;
+        return freshLine is null ? null : ApplySemanticsInto(line, text, freshLine, scratch);
+    }
+
+    private List<SyntaxSpan> ApplySemanticsInto(int line, string text, List<SyntaxSpan> under, List<SyntaxSpan> scratch)
+    {
+        if (!Highlight || !TryGetSemanticsOf(line, text, out int overStart, out int overLength))
+            return under;
+
+        SemanticOverlay.Overlay(under, semanticSpans.AsSpan(overStart, overLength), scratch);
+        return scratch;
     }
 
     /// <summary>What the character at a place is drawn as, the kind and what else it is, a plain name for one in no span.</summary>

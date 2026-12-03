@@ -40,9 +40,8 @@ public sealed partial class UITextDocument
                 suppressUndoRecording = false;
             }
         }
-        Caret = Clamp(movedCaret);
-        Anchor = Clamp(movedAnchor);
-        preferredColumn = Caret.Column;
+        (Caret, Anchor) = SnapSelection(movedCaret, movedAnchor);
+        preferredColumn = GraphemeColumn(Caret);
         lastKind = EditKind.Other;
         Touched();
 

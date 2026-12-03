@@ -49,7 +49,8 @@ The core engine never names a platform head. Contracts live in `Horizon/Platform
 | `Horizon/Platform/IPlatformHost.cs:19` | `IPlatformHost` (Features, Window?, SurfaceAhead?, Surface, Input, State, CreateAudioOutput, Attach(IPlatformEvents), Initialize, IsPlatformThread, Post/Invoke, Wake, RequestClose); `IPlatformLoop` (Run, PumpUntil, Finish); `IPlatformEvents` (callbacks host -> engine); records `PlatformDisplay`, `PlatformState`, `PlatformHostRequest(WindowManagerConfiguration, ApplicationBehaviour, ReadsGamepads)` |
 | `Horizon/Platform/PlatformFeatures.cs` | `[Flags]` capability set: Window, WindowFrame, DragArea, HotKeys, DropDown, CornerRadius, DisplaySettings, PointerCapture, Clipboard, Gamepads, FileSystem, AutomaticRenderScale (720p default scale, phones). UI asks these before drawing buttons |
 | `Horizon/Platform/IPlatformSurface.cs` | `IPlatformSurface` (VulkanInstanceExtensions, IsAvailable, PixelSize, `CreateVulkanSurface(instance, instanceFunction)`), `IPlatformSurfaceAhead` |
-| `Horizon/Platform/IPlatformInput.cs`, `IPlatformWindow.cs` | input feed and optional desktop-window ops |
+| `Horizon/Platform/IPlatformInput.cs`, `IPlatformWindow.cs` | input feed and optional desktop-window ops (including `SetRepresentedFile` and `SetDocumentEdited`) |
+| `Horizon/Platform/IPlatformHaptics.cs`, `IPlatformAttention.cs` | `HapticPattern` (`Generic`, `Alignment`, `LevelChange`) with `PlatformHaptics.Perform` for gestures and `PerformDiscrete` for actions such as a drawer landing; `SetDockMenu` on `IPlatformAttention` |
 | `Horizon/Platform/IPlatformStorage.cs`, `PlatformStorage.cs`, `DiskStorage.cs` | `Config/Data/State/Cache(name)`, `OpenRead`, atomic `BeginWrite` -> `IStorageWrite.Commit()`; `PlatformStorage.Current` is a static assigned by the head |
 | `Horizon/Platform/IAudioOutput.cs` | `Open(AudioFormat)`, `Start(AudioRender)`, `Pause`, `Resume`; render callback `bool(Span<float>)` |
 | `Horizon/Platform/PlatformDispatcher.cs` | Post/Invoke/Drain queue bound to the platform thread, used by every host |
@@ -90,8 +91,11 @@ Directory: `Horizon.Platform.Desktop/`.
   (native `libwayland-client.so.0` `wl_pointer` + `zwp_pointer_gestures_v1` v3 pinch/swipe/hold monitor attached to SDL's
   `wl_display` for 1:1 pixel scrolling, `axis_stop` release phase for glide/overscroll, hold-to-stop momentum, pinch zoom,
   and 3+ finger swipe), `X11Touchpad` (`libXi.so.6` XInput 2.4 `XI_GesturePinch*` / `XI_GestureSwipe*` via `SDL_SYSWMEVENT`).
-- `Mac/` - `MacMain.cs`, `MacScrollWatch.cs`, and native AppKit window/menu/chrome/dialog/appearance helpers (`13 Mac/*.cs` files).
+- `Mac/` - `MacMain.cs`, `MacScrollWatch.cs`, `MacHaptics.cs` (`NSHapticFeedbackManager`), `MacPower.cs` (`NSProcessInfo` Low Power + `IOPSCopyPowerSourcesInfo`), `MacWindowChrome.cs` (`setRepresentedFilename:` / `setDocumentEdited:`), `MacDock.cs` (`SetDockMenu` dynamic `applicationDockMenu:`), and native AppKit window/menu/chrome/dialog/appearance helpers.
 - `Power/DesktopPower.cs` - `[ModuleInitializer]` OS Low Power Mode observer across Windows, Linux, and macOS.
+- `Horizon/Platform/WindowsBackdrop.cs` and `Window/DesktopWindow.Backdrop.Windows.cs` negotiate DWM materials with
+  Vulkan's premultiplied SDR surface. Windows Energy Saver comes through `PlatformPower.IsLowPowerMode`. The report
+  records `chrome.backdrop_requested`, `chrome.backdrop_state` and `chrome.swapchain_creations`.
 - `SdlAudioOutput.cs` - SDL audio, `IAudioOutput`.
 
 Windowing backend choice (`Window/DesktopWindow.Sdl.cs:15`): `HORIZON_WINDOWING=glfw|sdl`; default is **GLFW on Windows,
@@ -224,6 +228,9 @@ Core types (all `Horizon.Terminal/`):
 Tests: `Horizon.Tests/UI/Terminal*Tests.cs` (~25 files: Screen, Host, Tui, LineEditor, Find, Links, Profiles, ...) plus `Horizon.Tests/Core/PseudoTerminalTests.cs`,
 `UnixPseudoTerminalTests.cs`, `ShellIntegrationTests.cs`, `RealProgramsTests.cs`.
 
+`TerminalSettings.Theme` resolves the saved `ThemeChoice` when it is `match`. Running hosts reapply a changed palette
+when the application calls `TerminalSettings.MatchThemeChanged()`.
+
 ## 8. Horizon.Tooling
 
 "What's for an editor and not for a game, out of the engine" (csproj comment). Namespace `Horizon.UI.Scripting`. Two clients, no UI:
@@ -261,7 +268,7 @@ Key types (`Horizon.Testing/Host/`):
 - `TestPlatform.Desktop.cs` - static `TestPlatform { NAME, Extra, Terminal, TerminalUnsupported, HowToStart }`. **This file is the platform seam of the harness**: `Horizon.Testing.Android` and `.iOS` exclude it and supply their own `TestPlatform` (so no `#if` in the catalog). A new platform-varying thing goes in all three.
 - `TestSelectorScene`, `TestControl`/`ITestControls` (keys help on screen), `TouchKey`, `UnsupportedScene` (row shown, explains why), `HostStyle`.
 - `Checks/TestChecks.cs` - tiny checklist: `Check(name, Func<bool>)` (exceptions count as failed), `Skip(name, why)`, `Report()`, `Describe()`. `Checks/UISelfTest.cs` - scripted fake pointer for UI checks (moves/clicks/drags/`Check`/`WaitFor`/`Settle`; goes by updates, not clock; `HORIZON_CHECK_PACE=8` slows it for watching).
-- Checks present (catalog ids): `check-tilemap`, `check-physics`, `check-ui`, `check-ui-layout`, `check-ui-controls`, `check-ui-navigation`, `check-ui-skins`, `check-ui-parts`, `check-ui-text`, `check-surface`, `check-render-scale`, `check-render-scale-quality`, `check-crt-resolution` (+ more; see `TestCatalog.cs:164-230`, particles check in `Checks/ParticlesCheck.cs`).
+- Checks present (catalog ids): `check-tilemap`, `check-physics`, `check-ui`, `check-ui-apple`, `check-ui-layout`, `check-ui-controls`, `check-ui-navigation`, `check-ui-skins`, `check-ui-parts`, `check-ui-text`, `check-surface`, `check-render-scale`, `check-render-scale-quality`, `check-crt-resolution` (+ more; see `TestCatalog.cs:164-230`, particles check in `Checks/ParticlesCheck.cs`).
 - Screenshots: not a pixel-diff test. `HORIZON_SCREENSHOT=file.png@3` (optionally `@3+8x0.5`) makes `GameEngine` (`Horizon/Engine/GameEngine.cs:94`) save a frame at 3 s; for eyeballing and the AI testers, no golden-image comparison found. `RenderScaleCheck`/`RenderScaleQualityCheck`/`CasReferenceTests` assert numerically.
 - Scripted input: `HORIZON_INPUT_SCRIPT=file` (`Horizon/Input/InputScript.cs`), lines like `2.0 tap A`, `3.0 hold DPadRight 1.5`, `2.0 tap key:J`, `2.0 chord Ctrl+Shift+G`, `8 quit`. Used to drive examples headless-ish and by the shader recording.
 
@@ -303,7 +310,7 @@ dotnet test Horizon.Tests/Horizon.Tests.csproj
 dotnet test Horizon.Tests/Horizon.Tests.csproj --filter "FullyQualifiedName~Horizon.Tests.Shaders"     # tasks.hor test_shaders
 dotnet test Horizon.Tests --no-build --configuration Release --verbosity normal --blame-hang-timeout 3m --blame-hang-dump-type none   # CI
 ```
-Pass 7 counts: `Horizon.Tests` = 2,640 unit tests; `Horizon.Testing --checks` = 848 self-checks. Self-test suite note: run from the real build output, not a copy (copies lose `hex-extensions`; memory note), and avoid heredocs that mangle escapes.
+Pass 12 counts: `Horizon.Tests` = 2,679 Release unit tests; `Horizon.Testing --checks` = 848 self-checks. Self-test suite note: run from the real build output, not a copy (copies lose `hex-extensions`; memory note), and avoid heredocs that mangle escapes.
 
 ## 11. CI (`.github/workflows/`)
 
@@ -397,7 +404,7 @@ Mirror Android/iOS: `IPlatform` + `IPlatformHost` + `IPlatformSurface` + `IPlatf
 | VT parsing / screen | `Horizon.Terminal/VtParser.cs`, `TerminalScreen.cs` (`TerminalView` one-shot `requestedVersion` & `RequestTickIn` resize debounce) |
 | Terminal embedding in an app | `Horizon.Terminal/Hosting/TerminalHost.cs`, `TerminalHost.Watching.cs` (`IsWatchedPath` filter before `Wake()`, non-recursive settings/keys watchers, `RequestTickIn` settle), `ITerminalHostUi.cs`, `ITerminalProgram.cs` |
 | Terminal plugins/keys/shell scripts | `Horizon.Terminal/Assets/terminal/**` (`dusk.ps1` 24h `DUSK_COMMANDS_FILE` cache; lazy zero-closure `TerminalCommandLookup.ScanPath`; non-blocking `TerminalProfiles.Discover`) |
-| LSP client | `Horizon.Tooling/LanguageServers/LanguageServers.cs`, `LanguageServer.cs` (cached `incrementalChanges`, span suffix glob fast-path) |
+| LSP client | `Horizon.Tooling/LanguageServers/LanguageServers.cs`, `JsonRpcConnection.cs` (`IRawPendingRequest`), `LanguageServer.cs` (streaming UTF-8 `SemanticTokens`, `(Method, Uri)` background coalescing, zero-join `string[]` `Open`/`Change` sync, cached `incrementalChanges`) |
 | Desktop input & clipboard | `Horizon.Platform.Desktop` (`SilkInputSource.AsciiStrings` 128-entry ASCII table, `WindowsClipboard` direct span copy) |
 | Debugger client | `Horizon.Tooling/Debugging/DebugSession.cs`, `DebugAdapterConnection.cs` |
 | Check harness | `Horizon.Testing/Host/TestHost.cs`, `TestCatalog.cs`, `CheckReport.cs`, `Checks/TestChecks.cs`, `Checks/UISelfTest.cs` |
@@ -418,3 +425,7 @@ Mirror Android/iOS: `IPlatform` + `IPlatformHost` + `IPlatformSurface` + `IPlatf
 - Release signing for Android/iOS (only debug auto-signing documented).
 - Location of the referenced `notes/android-plan.md`, `android-host-results.md`.
 - Desktop Linux Wayland/X11: `WaylandTouchpad.cs`, `X11Touchpad.cs`, `LinuxTouchpadState.cs` are implemented and verified; `ConfigureLinuxSdlLoader` prefers system Wayland-capable SDL2 on Wayland sessions.
+
+### Trackpad and pointer routing
+
+`MacGestures` translates Cocoa responder calls into `InputEvent` values, including three-finger Look Up as a Force Click edge. `MacScrollWatch` routes precise Cocoa deltas and their phases directly, including zero-delta phase changes, then ignores the SDL copies. `UICompositor.Input` gives native momentum 30 ms to arrive after the UI sees a lift and uses a motion lease while a glide moves. Scroll controls apply a bounded elastic edge response to precise trackpad gestures. Cocoa file drags keep their native sequence number through hover so a target can recognize re-entry during the same drag. `InputManager.Events` supplies the gesture gate for `PlatformHaptics`. On Windows, `Win32Pen` sends pressure, tilt and eraser state, and `Win32Wheel` sends page counts to be measured against each receiving control.

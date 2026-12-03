@@ -1,3 +1,4 @@
+using Horizon.Core.Threading;
 using Horizon.Platform;
 
 namespace Horizon.Core;
@@ -17,7 +18,7 @@ public partial class WindowManager
     /// How many pixels of what is drawn there are to one of the system's units on the screen the window is on right now,
     /// 1 at 100%, 1.5 at 150%, 2 on a Retina screen. Kept up by the platform as the window moves between screens, read from any thread.
     /// </summary>
-    public float DisplayScale => platformDisplay.DisplayScale;
+    public float DisplayScale => DisplayState.Density;
 
     /// <summary>
     /// How many of the system's units on the screen the window is on there are to whatever it counts the window and the
@@ -56,11 +57,52 @@ public partial class WindowManager
     /// <summary>The window off the screen and the taskbar while the program goes on, see BringToFront. From any thread.</summary>
     public void Hide() => host.Window?.Hide();
 
+    private readonly Lock documentStateLock = new();
+    private string? representedFile;
+    private bool documentEdited;
+
+    /// <summary>
+    /// Associates the window with the document file at <paramref name="path"/> (or clears it when null or empty).
+    /// Identical consecutive calls short-circuit without allocating or posting work to the platform thread. From any thread.
+    /// </summary>
+    public void SetRepresentedFile(string? path)
+    {
+        string? normalized = string.IsNullOrEmpty(path) ? null : path;
+        lock (documentStateLock)
+        {
+            if (string.Equals(representedFile, normalized, StringComparison.Ordinal))
+                return;
+
+            representedFile = normalized;
+        }
+
+        host.Window?.SetRepresentedFile(normalized);
+    }
+
+    /// <summary>
+    /// Marks whether the window's active document has unsaved changes (e.g. macOS close-button edited dot).
+    /// Identical consecutive calls short-circuit without allocating or posting work to the platform thread. From any thread.
+    /// </summary>
+    public void SetDocumentEdited(bool edited)
+    {
+        lock (documentStateLock)
+        {
+            if (documentEdited == edited)
+                return;
+
+            documentEdited = edited;
+        }
+
+        host.Window?.SetDocumentEdited(edited);
+    }
+
     /// <summary>Helper method to take in how big things are now. Platform thread.</summary>
     private void TakeDisplay(PlatformDisplay now, bool resized)
     {
+        RegisterColorWindow();
+        ReadDisplayTiming();
         platformDisplay = now;
-        display = new DisplayState(now.ViewportSize, now.WindowSize, now.ScreenSize);
+        display = new DisplayState(now);
         if (!resized)
             return;
 
@@ -68,8 +110,16 @@ public partial class WindowManager
 
         // SDL sets the layer's drawables to the size of the window whenever that changes, and a swapchain that stays
         // the size it was (a window going fullscreen on a Mac) is then shown small in a corner of them until it is made anew
-        Graphics?.SurfaceChanged();
+        if (IsLiveResize)
+            Graphics?.LiveWindowResized();
+        else
+            Graphics?.SurfaceChanged();
     }
+
+    private bool IsLiveResize => OperatingSystem.IsWindows() && Mode == RunMode.Application && host.Window?.IsResizing == true;
+
+    // Only set on the render thread while drawing a resize snapshot.
+    internal bool DrawingResizeSnapshot => scopedDisplay.Window == this && RenderFrame.Active.HasSnapshot;
 
     /// <summary>What the host tells the window manager, kept off its public face.</summary>
     private sealed class HostEvents(WindowManager window) : IPlatformEvents
@@ -95,5 +145,16 @@ public partial class WindowManager
         public bool Dormant => window.Dormant;
 
         public void FilesDragged(FileDrop drop) => window.PostFileDrop(drop);
+
+        public void DisplayColorChanged(DisplayColorInfo color) => window.TakeDisplayColor(color);
+
+        public void DisplayTimingChanged(DisplayTimingInfo timing)
+        {
+            PublishDisplayTiming(timing);
+            if (window.UsesDisplayPacing)
+                window.WakePacer();
+        }
+
+        public void OcclusionChanged(bool occluded) => window.TakeOcclusion(occluded);
     }
 }

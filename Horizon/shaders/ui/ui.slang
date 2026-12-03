@@ -42,6 +42,8 @@ static const uint TEXTURE_MASK = 0xFFFFu;
 static const uint COVERAGE_FLAG = 0x10000u;
 static const uint SMOOTH_FLAG = 0x20000u;
 static const uint CORNER_FLAG = 0x40000u;
+// The sprite batch uses this bit for flashes. In UI draws it marks a rotated image.
+static const uint ROTATED_IMAGE_FLAG = 0x80000u;
 static const uint FIELD_FLAG = 0x200000u;
 static const uint BOLD_FLAG = 0x800000u;
 
@@ -69,16 +71,39 @@ static const float GLYPH_CONTRAST = 0.5;
 static const float GLYPH_GAMMA_DARK = 1.15;
 static const float GLYPH_GAMMA_LIGHT = 0.8;
 
+// Approximate saturate(lifted)^gamma for gamma in [0.80, 1.15] via q = sqrt(sqrt(x)) without transcendental pow() calls (max error < 0.1/255).
+float glyphGammaCurve(float x, float gamma)
+{
+    float q = sqrt(sqrt(x));
+    float om = 1.0 - q;
+    float d = gamma - 1.0;
+    float f1 = om * (((-1.517853 * q - 3.101536) * q + 0.685517) * q - 0.070777) * q;
+    float f2 = om * (((-8.480083 * q + 8.826777) * q - 0.337532) * q - 0.016811) * q;
+    float f3 = om * (((-7.657008 * q + 17.694711) * q - 11.206025) * q + 1.248355) * q;
+    return saturate(x + d * (f1 + d * (f2 + d * f3)));
+}
+
+float3 glyphGammaCurve3(float3 x, float gamma)
+{
+    float3 q = sqrt(sqrt(x));
+    float3 om = 1.0 - q;
+    float d = gamma - 1.0;
+    float3 f1 = om * (((-1.517853 * q - 3.101536) * q + 0.685517) * q - 0.070777) * q;
+    float3 f2 = om * (((-8.480083 * q + 8.826777) * q - 0.337532) * q - 0.016811) * q;
+    float3 f3 = om * (((-7.657008 * q + 17.694711) * q - 11.206025) * q + 1.248355) * q;
+    return saturate(x + d * (f1 + d * (f2 + d * f3)));
+}
+
 float glyphInk(float coverage, float gamma)
 {
-    float lifted = coverage * (GLYPH_CONTRAST + 1.0) / (coverage * GLYPH_CONTRAST + 1.0);
-    return pow(saturate(lifted), gamma);
+    float lifted = saturate(coverage * (GLYPH_CONTRAST + 1.0) / (coverage * GLYPH_CONTRAST + 1.0));
+    return glyphGammaCurve(lifted, gamma);
 }
 
 float3 glyphInk3(float3 coverage, float gamma)
 {
-    float3 lifted = coverage * (GLYPH_CONTRAST + 1.0) / (coverage * GLYPH_CONTRAST + 1.0);
-    return pow(saturate(lifted), float3(gamma, gamma, gamma));
+    float3 lifted = saturate(coverage * (GLYPH_CONTRAST + 1.0) / (coverage * GLYPH_CONTRAST + 1.0));
+    return glyphGammaCurve3(lifted, gamma);
 }
 
 // How far out into the field the edge of a bold glyph is, as a share of the field's value at the edge. Must match
@@ -110,7 +135,7 @@ Varyings vsMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID, ui
 
     Varyings output;
     output.texel = lerp(item.texMin, item.texMax, float2(corner.x, 1.0 - corner.y));
-    output.color = unpackColor(item.color);
+    output.color = unpackColorHdr(item.color, item.flags);
     output.flags = item.flags;
     output.ring = item.ring;
 
@@ -120,7 +145,16 @@ Varyings vsMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID, ui
     {
         uint width, height;
         uTextures[NonUniformResourceIndex(texture)].GetDimensions(width, height);
-        output.texelSize = 1.0 / float2(max(width, 1u), max(height, 1u));
+        float2 size = float2(max(width, 1u), max(height, 1u));
+        output.texelSize = 1.0 / size;
+        if ((item.flags & ROTATED_IMAGE_FLAG) != 0u)
+        {
+            float sine, cosine;
+            sincos(item.ring, sine, cosine);
+            float2 point = output.texel;
+            // Texture Y increases downwards. Undo the layout rotation in this coordinate space.
+            output.texel = float2(cosine * point.x - sine * point.y, sine * point.x + cosine * point.y) + size * 0.5;
+        }
     }
 
     float2 at = item.origin + item.axisX * corner.x + item.axisY * corner.y;
@@ -138,7 +172,7 @@ Varyings vsMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID, ui
     else if ((item.flags & (GLYPH_FLAG | SUBPIXEL_ERASE_FLAG | SUBPIXEL_INK_FLAG)) != 0u)
     {
         // Compute glyph gamma once per vertex rather than per pixel/channel in fsMain (shape is unused on glyph quads).
-        float light = dot(output.color.rgb, float3(0.2126, 0.7152, 0.0722));
+        float light = saturate(dot(output.color.rgb, float3(0.2126, 0.7152, 0.0722)));
         output.shape.x = lerp(GLYPH_GAMMA_DARK, GLYPH_GAMMA_LIGHT, light);
     }
 
@@ -233,7 +267,7 @@ GBuffer fsMain(Varyings input)
         if ((input.flags & (SUBPIXEL_ERASE_FLAG | SUBPIXEL_INK_FLAG)) != 0u)
         {
             float3 colour = input.color.rgb;
-            float3 ink = glyphInk3(tex.rgb, input.shape.x) * input.color.a;
+            float3 ink = saturate(glyphInk3(tex.rgb, input.shape.x) * input.color.a);
             if (max(ink.r, max(ink.g, ink.b)) <= 0.0) discard;
             float3 said = (input.flags & SUBPIXEL_ERASE_FLAG) != 0u ? ink : colour * ink;
             return writeFlat(float4(said, 0.0), 0.0);
@@ -252,6 +286,9 @@ GBuffer fsMain(Varyings input)
     float2 uvAcross = ddx(uv), uvDown = ddy(uv);
     float texelsAPixel = max(length(ddx(input.texel)), length(ddy(input.texel)));
 
+    if ((input.flags & ROTATED_IMAGE_FLAG) != 0u && (any(uv < 0.0) || any(uv > 1.0)))
+        discard;
+
     float4 tex = float4(1.0, 1.0, 1.0, 1.0);
     // A field with its slope supplied only uses the four samples below. Sampling the colour here makes a fifth
     // texture read whose value is thrown away, including the expensive gradient path on mobile GPUs.
@@ -266,7 +303,7 @@ GBuffer fsMain(Varyings input)
     if ((input.flags & (SUBPIXEL_ERASE_FLAG | SUBPIXEL_INK_FLAG)) != 0u)
     {
         float3 colour = input.color.rgb;
-        float3 ink = glyphInk3(tex.rgb, input.shape.x) * input.color.a;
+        float3 ink = saturate(glyphInk3(tex.rgb, input.shape.x) * input.color.a);
         if (max(ink.r, max(ink.g, ink.b)) <= 0.0) discard;
         float3 said = (input.flags & SUBPIXEL_ERASE_FLAG) != 0u ? ink : colour * ink;
         return writeFlat(float4(said, 0.0), 0.0);

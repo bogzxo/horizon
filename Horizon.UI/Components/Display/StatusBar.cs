@@ -244,8 +244,8 @@ public class StatusBar : UIComponent
     private const float LEFT_GAP = 12.0f;
 
     // The room kept between the items and the ends of the bar, so the pill of one with a colour behind it (the red of
-    // errors) doesn't run into the edge of the window with nothing in front of it
-    private const float EDGE = 6.0f;
+    // errors) doesn't run into the edge of the window with nothing in front of it and clears rounded window corners symmetrically
+    private const float EDGE = 10.0f;
 
     /// <summary>
     /// Helper method for what an item says cut to its room with three dots, all of it when it fits. A pixel either way

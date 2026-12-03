@@ -28,7 +28,9 @@ public class GlassShaderTests
         var compiled = ShaderCompiler.Compile(program, "glass", Options(sources, ShaderSourcing.Compile), out string error);
 
         Assert.True(compiled is not null, error);
-        foreach (string uniform in new[] { "uRect", "uClip", "uSharpRect", "uTint", "uTexel", "uRadius", "uOpacity", "uShare", "uRefraction", "uBevelDepth", "uBevelWidth", "uMagnify", "uAberration" })
+        Assert.Equal(128, compiled.Params.Size);
+        Assert.Equal(128, Unsafe.SizeOf<Horizon.UI.Drawing.UIGlassPass.GlassParams>());
+        foreach (string uniform in new[] { "uRect", "uClip", "uSharpRect", "uTint", "uTexel", "uRadius", "uOpacity", "uShare", "uRefraction", "uBevelDepth", "uBevelWidth", "uMagnify", "uAberration", "uPointer", "uHeadroom", "uAcrylic" })
             Assert.True(compiled.Params.TryGet(uniform, out _), uniform);
     }
 }

@@ -56,6 +56,9 @@ public sealed partial class UISyntaxColors
     // Null until something sets it, and then the keywords' colour
     private Vector4? control;
 
+    // Bitmask of base syntax keys explicitly set via Set(), so light themes that omit tokens get light-mode fallbacks
+    private uint assigned;
+
     /// <summary>The keywords that send the code somewhere else, if, for, return. The other keywords' colour unless set.</summary>
     public Vector4 Control { get => control ?? Keyword; set => control = value; }
 
@@ -71,7 +74,7 @@ public sealed partial class UISyntaxColors
         Call = new(0.55f, 0.36f, 0.0f, 1.0f),
         Text = new(0.12f, 0.45f, 0.12f, 1.0f),
         Number = new(0.7f, 0.26f, 0.08f, 1.0f),
-        Comment = new(0.45f, 0.48f, 0.53f, 1.0f),
+        Comment = new(0.38f, 0.41f, 0.46f, 1.0f),
         Punctuation = new(0.32f, 0.35f, 0.42f, 1.0f),
         LineNumber = new(0.55f, 0.58f, 0.63f, 1.0f),
         Directive = new(0.65f, 0.12f, 0.42f, 1.0f),
@@ -80,10 +83,10 @@ public sealed partial class UISyntaxColors
         Type = new(0.0f, 0.45f, 0.4f, 1.0f),
         Constant = new(0.0f, 0.28f, 0.75f, 1.0f),
         Reference = new(0.55f, 0.08f, 0.55f, 1.0f),
-        Escape = new(0.55f, 0.4f, 0.0f, 1.0f),
+        Escape = new(0.52f, 0.36f, 0.0f, 1.0f),
         Markup = new(0.28f, 0.45f, 0.28f, 1.0f),
         Operator = new(0.28f, 0.31f, 0.38f, 1.0f),
-        Bracket1 = new(0.62f, 0.48f, 0.0f, 1.0f),
+        Bracket1 = new(0.54f, 0.38f, 0.0f, 1.0f),
         Bracket2 = new(0.55f, 0.15f, 0.55f, 1.0f),
         Bracket3 = new(0.0f, 0.36f, 0.75f, 1.0f)
     };
@@ -167,32 +170,62 @@ public sealed partial class UISyntaxColors
     {
         switch (key)
         {
-            case "name": Name = color; break;
-            case "keyword": Keyword = color; break;
-            case "property": Property = color; break;
-            case "call": Call = color; break;
-            case "text": Text = color; break;
-            case "number": Number = color; break;
-            case "comment": Comment = color; break;
-            case "punctuation": Punctuation = color; break;
-            case "line_number": LineNumber = color; break;
-            case "directive": Directive = color; break;
-            case "declaration": Declaration = color; break;
-            case "builtin": Builtin = color; break;
-            case "type": Type = color; break;
-            case "constant": Constant = color; break;
-            case "reference": Reference = color; break;
-            case "escape": Escape = color; break;
-            case "markup": Markup = color; break;
-            case "operator": Operator = color; break;
-            case "bracket1": Bracket1 = color; break;
-            case "bracket2": Bracket2 = color; break;
-            case "bracket3": Bracket3 = color; break;
-            case "control": Control = color; break;
+            case "name": Name = color; assigned |= 1u << 0; break;
+            case "keyword": Keyword = color; assigned |= 1u << 1; break;
+            case "property": Property = color; assigned |= 1u << 2; break;
+            case "call": Call = color; assigned |= 1u << 3; break;
+            case "text": Text = color; assigned |= 1u << 4; break;
+            case "number": Number = color; assigned |= 1u << 5; break;
+            case "comment": Comment = color; assigned |= 1u << 6; break;
+            case "punctuation": Punctuation = color; assigned |= 1u << 7; break;
+            case "line_number": LineNumber = color; assigned |= 1u << 8; break;
+            case "directive": Directive = color; assigned |= 1u << 9; break;
+            case "declaration": Declaration = color; assigned |= 1u << 10; break;
+            case "builtin": Builtin = color; assigned |= 1u << 11; break;
+            case "type": Type = color; assigned |= 1u << 12; break;
+            case "constant": Constant = color; assigned |= 1u << 13; break;
+            case "reference": Reference = color; assigned |= 1u << 14; break;
+            case "escape": Escape = color; assigned |= 1u << 15; break;
+            case "markup": Markup = color; assigned |= 1u << 16; break;
+            case "operator": Operator = color; assigned |= 1u << 17; break;
+            case "bracket1": Bracket1 = color; assigned |= 1u << 18; break;
+            case "bracket2": Bracket2 = color; assigned |= 1u << 19; break;
+            case "bracket3": Bracket3 = color; assigned |= 1u << 20; break;
+            case "control": Control = color; assigned |= 1u << 21; break;
             default: return SetSemantic(key, color);
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Replaces any syntax token not explicitly set by a theme with its accessible light-theme default,
+    /// so partial light themes never inherit dark-mode pastel defaults.
+    /// </summary>
+    public void ApplyLightFallbacks()
+    {
+        UISyntaxColors light = Light();
+        if ((assigned & (1u << 0)) == 0) Name = light.Name;
+        if ((assigned & (1u << 1)) == 0) Keyword = light.Keyword;
+        if ((assigned & (1u << 2)) == 0) Property = light.Property;
+        if ((assigned & (1u << 3)) == 0) Call = light.Call;
+        if ((assigned & (1u << 4)) == 0) Text = light.Text;
+        if ((assigned & (1u << 5)) == 0) Number = light.Number;
+        if ((assigned & (1u << 6)) == 0) Comment = light.Comment;
+        if ((assigned & (1u << 7)) == 0) Punctuation = light.Punctuation;
+        if ((assigned & (1u << 8)) == 0) LineNumber = light.LineNumber;
+        if ((assigned & (1u << 9)) == 0) Directive = light.Directive;
+        if ((assigned & (1u << 10)) == 0) Declaration = light.Declaration;
+        if ((assigned & (1u << 11)) == 0) Builtin = light.Builtin;
+        if ((assigned & (1u << 12)) == 0) Type = light.Type;
+        if ((assigned & (1u << 13)) == 0) Constant = light.Constant;
+        if ((assigned & (1u << 14)) == 0) Reference = light.Reference;
+        if ((assigned & (1u << 15)) == 0) Escape = light.Escape;
+        if ((assigned & (1u << 16)) == 0) Markup = light.Markup;
+        if ((assigned & (1u << 17)) == 0) Operator = light.Operator;
+        if ((assigned & (1u << 18)) == 0) Bracket1 = light.Bracket1;
+        if ((assigned & (1u << 19)) == 0) Bracket2 = light.Bracket2;
+        if ((assigned & (1u << 20)) == 0) Bracket3 = light.Bracket3;
     }
 
     /// <summary>Writes every colour into another set.</summary>
@@ -216,6 +249,7 @@ public sealed partial class UISyntaxColors
         other.Constant = Constant; other.Reference = Reference; other.Escape = Escape; other.Markup = Markup;
         other.Operator = Operator; other.Bracket1 = Bracket1; other.Bracket2 = Bracket2; other.Bracket3 = Bracket3;
         other.control = control;
+        other.assigned = assigned;
         CopySemanticTo(other);
     }
 

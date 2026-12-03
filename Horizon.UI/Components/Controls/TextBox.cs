@@ -1,7 +1,9 @@
 ﻿using Horizon.Content;
 using Horizon.Engine;
 using Horizon.Rendering;
+using Horizon.Platform;
 using System.Numerics;
+using System.Text;
 
 using Horizon.HIDL.Runtime;
 using Horizon.UI.Drawing;
@@ -57,7 +59,11 @@ public class TextBox : UIComponent
 
     private string text = string.Empty;
     private string compositionText = string.Empty;
-    private int compositionCursor;
+    private int compositionCursor, compositionLength;
+    private TextInputRange? compositionReplacement;
+
+    private (string Text, int Start, int End, string Marked, int Cursor, int Length, TextInputRange? Replacement,
+        UISkin Skin, float Scale, float Left, float Bottom, float Top, TextInputTransform Transform, object? Edit) lastTextContext;
 
     /// <summary>Transient IME preedit text shown inline at the caret before commit; does not mutate <see cref="Text"/>.</summary>
     public string CompositionText => compositionText;
@@ -401,19 +407,73 @@ public class TextBox : UIComponent
 
         compositionText = text ?? string.Empty;
         compositionCursor = Math.Clamp(cursor, 0, compositionText.Length);
+        compositionLength = Math.Clamp(length, 0, compositionText.Length - compositionCursor);
+        compositionReplacement = null;
         blink = 0.0f;
     }
 
     public override void OnFocusLost()
     {
+        base.OnFocusLost();
+        ClearComposition();
+    }
+
+    private void ClearComposition()
+    {
         compositionText = string.Empty;
-        compositionCursor = 0;
+        compositionCursor = compositionLength = 0;
+        compositionReplacement = null;
+    }
+
+    private protected override void ApplyTextInput(TextInputEdit edit)
+    {
+        if (ReadOnly || Secret || text != edit.Expected.Committed || ContextSelection() != edit.Expected.CommittedSelection)
+            return;
+
+        if (!edit.Replacement.IsFound)
+        {
+            if (edit.Mark is { } mark)
+            {
+                OnComposition(mark.Text, mark.Selection.Start, mark.Selection.Length);
+                compositionReplacement = mark.Replacement;
+            }
+            else
+            {
+                ClearComposition();
+            }
+            return;
+        }
+
+        ClearComposition();
+        var target = edit.Replacement;
+        int room = Math.Max(0, MaxLength - (text.Length - target.Length));
+        var accepted = new System.Text.StringBuilder(Math.Min(room, edit.Text.Length));
+        foreach (var rune in edit.Text.EnumerateRunes())
+        {
+            if (rune.Value is '\r' or '\n')
+                break;
+            int width = rune.Utf16SequenceLength;
+            if (System.Text.Rune.GetUnicodeCategory(rune) is System.Globalization.UnicodeCategory.Control
+                or System.Globalization.UnicodeCategory.PrivateUse)
+                continue;
+            if (accepted.Length + width > room)
+                break;
+            string scalar = rune.ToString();
+            if (AllowedCharacters is null || scalar.All(AllowedCharacters.Contains))
+                accepted.Append(scalar);
+        }
+
+        if (accepted.Length == 0 && edit.Text.Length > 0)
+            return;
+
+        text = string.Concat(text.AsSpan(0, target.Start), accepted.ToString(), text.AsSpan(target.End));
+        caret = anchor = target.Start + accepted.Length;
+        Changed();
     }
 
     protected internal override void OnTextInput(char character)
     {
-        compositionText = string.Empty;
-        compositionCursor = 0;
+        ClearComposition();
 
         if (TakeKey?.Invoke(character) == true)
             return;
@@ -672,11 +732,13 @@ public class TextBox : UIComponent
 
         bool enabled = EnabledInHierarchy;
         bool focused = enabled && IsFocused;
-        if (!focused && compositionText.Length > 0)
+        if (!focused)
         {
-            compositionText = string.Empty;
-            compositionCursor = 0;
+            ClearComposition();
+            ClearTextInput();
         }
+        else if (ReadOnly || Secret)
+            ClearTextInput();
         if (focused)
             ShowingFocus();
         Vector4 tint = enabled ? Vector4.One : skin.DisabledTint;
@@ -757,12 +819,20 @@ public class TextBox : UIComponent
         // For finding the caret under the pointer later
         (paintedSkin, textLeft, textScale) = (skin, line.Min.X, scale);
 
-        list.PushClip(content);
+        // Clip horizontally to the padded text slot while giving single-line descenders full inner height inside the rim.
+        float clipMinY = MathF.Min(Bounds.Min.Y + 1.0f, Bounds.Center.Y);
+        float clipMaxY = MathF.Max(Bounds.Max.Y - 1.0f, Bounds.Center.Y);
+        var textClip = new UIRect(new Vector2(content.Min.X, clipMinY), new Vector2(content.Max.X, clipMaxY));
+        float lineHeight = skin.Font.LineHeight * scale;
+        float bandMinY = MathF.Max(clipMinY, MathF.Min(content.Min.Y, content.Center.Y - lineHeight * 0.5f));
+        float bandMaxY = MathF.Min(clipMaxY, MathF.Max(content.Max.Y, content.Center.Y + lineHeight * 0.5f));
+
+        list.PushClip(textClip);
 
         if (focused && HasSelection)
         {
             float from = line.Min.X + Offset(skin, scale, SelectionStart), to = line.Min.X + Offset(skin, scale, SelectionEnd);
-            list.Rect(new UIRect(new Vector2(from, content.Min.Y), new Vector2(to, content.Max.Y)), skin.Palette.Selection);
+            list.Rect(new UIRect(new Vector2(from, bandMinY), new Vector2(to, bandMaxY)), skin.Palette.Selection);
         }
 
         // The placeholder stays until something is typed, the caret sitting in front of it, an empty box with the
@@ -780,24 +850,68 @@ public class TextBox : UIComponent
 
         if (hasComposition)
         {
-            float compX = line.Min.X + caretX;
+            float compX = line.Min.X + Offset(skin, scale, compositionReplacement?.Start ?? SelectionStart);
             float compWidth = skin.Font.Measure(compositionText, scale, markup: false).X;
             var compRect = new UIRect(new Vector2(compX, content.Min.Y), new Vector2(compX + compWidth + 4.0f, content.Max.Y));
+            list.Rect(compRect, skin.FieldColor);
+            float markedCaret = compX + skin.Font.Measure(compositionText.AsSpan(0, compositionCursor), scale, markup: false).X;
+            if (compositionLength > 0)
+            {
+                float selectionEnd = compX + skin.Font.Measure(compositionText.AsSpan(0, compositionCursor + compositionLength), scale, markup: false).X;
+                list.Rect(new UIRect(new Vector2(markedCaret, bandMinY), new Vector2(selectionEnd, bandMaxY)), skin.Palette.Selection);
+            }
             list.Text(compositionText, compRect, Origin.Left, scale, ink * tint, markup: false);
-            list.Rect(new UIRect(new Vector2(compX, content.Min.Y + 1.0f), new Vector2(compX + MathF.Max(compWidth, 4.0f), content.Min.Y + 2.5f)), skin.HighlightColor);
+            if (compositionLength == 0)
+                list.Rect(new UIRect(new Vector2(markedCaret, bandMinY), new Vector2(markedCaret + 2, bandMaxY)), ink);
+            list.Rect(new UIRect(new Vector2(compX, bandMinY + 1.0f), new Vector2(compX + MathF.Max(compWidth, 4.0f), bandMinY + 2.5f)), skin.HighlightColor);
         }
         list.PopClip();
 
         if (focused)
         {
             float x = Math.Clamp(line.Min.X + caretX, content.Min.X, content.Max.X) - (empty && !hasComposition ? 3.0f : 0.0f);
-            ReportTextInputRect(new UIRect(new Vector2(x, content.Min.Y), new Vector2(x + 2.0f, content.Max.Y)));
-            if (blink < BLINK_INTERVAL)
-                list.Rect(new UIRect(new Vector2(x, content.Min.Y), new Vector2(x + 2.0f, content.Max.Y)), ink);
+            if (!ReadOnly && !Secret)
+                CaptureTextInput(skin, scale, line.Min.X, bandMinY, bandMaxY, x);
+            else if (Secret && !ReadOnly)
+                ReportTextInputRect(new UIRect(new Vector2(x, bandMinY), new Vector2(x + 2.0f, bandMaxY)));
+            if (!hasComposition && blink < BLINK_INTERVAL)
+                list.Rect(new UIRect(new Vector2(x, bandMinY), new Vector2(x + 2.0f, bandMaxY)), ink);
         }
 
         if (!focused)
             PaintSelection(list);
+    }
+
+    private TextInputRange ContextSelection() =>
+        TextInputState.Clip(text, 0, new TextInputRange(SelectionStart, SelectionEnd - SelectionStart));
+
+    private void CaptureTextInput(UISkin skin, float scale, float left, float bottom, float top, float caretX)
+    {
+        if (!TryTextInputTransform(out var transform))
+            return;
+
+        var key = (text, SelectionStart, SelectionEnd, compositionText, compositionCursor, compositionLength,
+            compositionReplacement, skin, scale, left, bottom, top, transform, LastTextInputEdit);
+        if (TextContext is not null && lastTextContext == key)
+            return;
+
+        lastTextContext = key;
+        TextInputRange selection = ContextSelection();
+        TextInputRange target = compositionReplacement ?? selection;
+        TextInputMark? mark = compositionText.Length > 0
+            ? new TextInputMark(target, compositionText, new TextInputRange(compositionCursor, compositionLength)) : null;
+
+        TextInputLine? markedLine = null;
+        if (mark.HasValue)
+        {
+            caretX = left + Offset(skin, scale, target.Start);
+            markedLine = transform.Line(target.Start, caretX, top, top - bottom, compositionText, skin.Font, scale);
+            caretX += skin.Font.Measure(compositionText.AsSpan(0, compositionCursor), scale, markup: false).X;
+        }
+
+        var rect = new UIRect(new Vector2(caretX, bottom), new Vector2(caretX + 2, top));
+        var row = transform.Line(0, left, top, top - bottom, text, skin.Font, scale);
+        PublishTextInput(new TextInputState(0, text, selection, mark), transform.Rect(rect), [row], markedLine);
     }
 
     // How far into the text a gap between two characters is drawn
