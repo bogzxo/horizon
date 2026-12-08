@@ -262,12 +262,18 @@ public class TabStrip : UIComponent
     /// <summary>Whether active and hovered tab pills emit a concentric crystal rim suited to translucent glass bars.</summary>
     public bool Glassy { get; set; }
 
+    /// <summary>Whether tabs show close buttons when active or hovered. Set false for fixed tool/stage tab strips.</summary>
+    public bool Closable { get; set; } = true;
+
+    /// <summary>Whether the active tab pill draws a 2pt bottom accent indicator.</summary>
+    public bool ShowAccentBar { get; set; } = true;
+
     private bool HiddenAtEdge(int index, UIRect area) => HideClippedTabs && index != Selected
         && (area.Min.X < Bounds.Min.X - 0.5f || area.Max.X > Bounds.Max.X + 0.5f);
 
     // Inactive, unhovered, unmodified, unpinned tabs collapse the trailing close slot down to symmetric TAB_PADDING.
     private bool HasTrailingSlot(int index) =>
-        ReservesTrailingSlot(index) || (index >= 0 && index < Tabs.Count && IsHovered && !draggingTab && index == hoveredTab);
+        ReservesTrailingSlot(index) || (Closable && index >= 0 && index < Tabs.Count && IsHovered && !draggingTab && index == hoveredTab);
 
     // The tabs whose width keeps room for the trailing slot. Hovering doesn't widen a tab: its x is drawn over the end of
     // the title instead, so the tabs after it don't shift along while the pointer passes over the strip
@@ -277,7 +283,7 @@ public class TabStrip : UIComponent
             return false;
 
         StripTab tab = Tabs[index];
-        return index == Selected || tab.Modified || tab.Pinned;
+        return (Closable && index == Selected) || tab.Modified || tab.Pinned;
     }
 
     private float WidthOf(UISkin skin, int index)
@@ -288,7 +294,7 @@ public class TabStrip : UIComponent
         float baseWidth = CachedBaseWidth(skin, tab, scale);
         float trailing = ReservesTrailingSlot(index) ? GAP + line : 0.0f;
         float gitDot = index == Selected && tab.TitleColor is not null ? GIT_DOT + GIT_DOT_GAP : 0.0f;
-        float raw = MathF.Round(baseWidth + trailing + gitDot);
+        float raw = MathF.Ceiling(baseWidth + trailing + gitDot);
         float width = MaxTabWidth > 0.0f ? MathF.Min(raw, MaxTabWidth) : raw;
         return HideClippedTabs && Bounds.Width > 0 ? MathF.Min(width, Bounds.Width) : width;
     }
@@ -337,7 +343,7 @@ public class TabStrip : UIComponent
             return tab.fitted;
 
         string title = tab.Title, shown = title;
-        if (skin.Font.Measure(title, scale, markup: false).X > room)
+        if (skin.Font.Measure(title, scale, markup: false).X > room + 0.5f)
         {
             // As many characters of the end as of the start, a few more of the start when it's odd, the most that fit
             float dots = skin.Font.Measure(CUT, scale, markup: false).X;
@@ -814,14 +820,20 @@ public class TabStrip : UIComponent
         float pillLeft = baseX + activePillX.Value;
         UIRect activeArea = new(new Vector2(pillLeft, Bounds.Min.Y), new Vector2(pillLeft + activePillW.Value, Bounds.Max.Y));
         UIRect activePill = activeArea.Shrink(new UIEdges(2.0f, 3.0f));
-        list.Box(activePill, showPill ? OpenFill(skin) : Vector4.Zero);
-        // Place the 2pt accent bar cleanly inside the active pill, inset past its rounded corners.
-        float accentInset = MathF.Max(skin.CornerRadius, 4.0f);
-        float barMinX = activePill.Min.X + accentInset;
-        float barMaxX = MathF.Max(barMinX, activePill.Max.X - accentInset);
-        list.Rect(
-            new UIRect(new Vector2(barMinX, activePill.Min.Y), new Vector2(barMaxX, activePill.Min.Y + 2.0f)),
-            skin.AccentColor with { W = showPill ? 1.0f : 0.0f });
+        if (!skin.HasSurface("tab"))
+        {
+            list.Box(activePill, showPill ? OpenFill(skin) : Vector4.Zero);
+            if (ShowAccentBar)
+            {
+                // Place the 2pt accent bar cleanly inside the active pill, inset past its rounded corners.
+                float accentInset = MathF.Max(skin.CornerRadius, 4.0f);
+                float barMinX = activePill.Min.X + accentInset;
+                float barMaxX = MathF.Max(barMinX, activePill.Max.X - accentInset);
+                list.Rect(
+                    new UIRect(new Vector2(barMinX, activePill.Min.Y), new Vector2(barMaxX, activePill.Min.Y + 2.0f)),
+                    skin.AccentColor with { W = showPill ? 1.0f : 0.0f });
+            }
+        }
 
         for (int i = 0; i < Tabs.Count; i++)
         {
@@ -873,36 +885,46 @@ public class TabStrip : UIComponent
         // A pill under the open one, the one pick there is in lists and menus, and a fainter one under the pointer. It
         // was a square of the panel with a stripe of the accent along its top, sharp corners in a window of round ones.
         // Always painted, see-through when not lit, so the quads after it don't shift
-        if (elevated)
+        var tabState = open ? UISurfaceState.Selected : over ? UISurfaceState.Hover : UISurfaceState.Normal;
+        bool styled = list.Surface("tab", tabState, area.Shrink(new UIEdges(1.0f, 2.0f, 1.0f, 0.0f)),
+            ghost ? new Vector4(1, 1, 1, 0.4f) : null);
+        if (styled && open && !ghost)
         {
-            list.Box(pill, skin.PanelColor with { W = 0.94f });
+            // The active tab's white face joins the editor below it.
+            UIRect join = new(new Vector2(area.Min.X + 2.0f, area.Min.Y), new Vector2(area.Max.X - 2.0f, area.Min.Y + 1.0f));
+            list.Rect(join, skin.FieldColor);
+        }
+        else if (!styled && elevated)
+        {
+            UISurfaceRecipe raised = skin.Tokens.ResolveSurface(UISurfaceRole.Raised);
+            list.Box(pill, raised.Fill);
             list.Box(pill, OpenFill(skin));
-            list.RoundOutline(pill, skin.CornerRadius, 1.0f, skin.BorderColor with { W = MathF.Max(skin.BorderColor.W, 0.45f) });
+            list.RoundOutline(pill, skin.Tokens.Metrics.RadiusMd, skin.Tokens.Metrics.BorderWidth, skin.BorderColor with { W = MathF.Max(skin.BorderColor.W, 0.45f) });
             if (open)
             {
-                float accentInset = MathF.Max(skin.CornerRadius, 4.0f);
+                float accentInset = MathF.Max(skin.Tokens.Metrics.RadiusMd, 4.0f);
                 float barMinX = pill.Min.X + accentInset;
                 float barMaxX = MathF.Max(barMinX, pill.Max.X - accentInset);
                 list.Rect(new UIRect(new Vector2(barMinX, pill.Min.Y), new Vector2(barMaxX, pill.Min.Y + 2.0f)), skin.AccentColor);
             }
         }
-        else if (ghost)
+        else if (!styled && ghost)
         {
             list.Box(pill, skin.HoverColor with { W = skin.HoverColor.W * 0.4f });
-            list.RoundOutline(pill, skin.CornerRadius, 1.0f, skin.BorderColor with { W = skin.BorderColor.W * 0.45f });
+            list.RoundOutline(pill, skin.Tokens.Metrics.RadiusMd, skin.Tokens.Metrics.BorderWidth, skin.BorderColor with { W = skin.BorderColor.W * 0.45f });
         }
-        else
+        else if (!styled)
         {
             // Hover pill only; the open tab fill and accent bar glide via the shared ACTIVE_PILL_PART behind the tabs.
             list.Box(pill, !open && over ? skin.HoverColor : skin.HoverColor with { W = 0.0f });
-            if (Glassy && skin.CornerRadius > 0.0f)
+            if (Glassy && !skin.Tokens.IsSquare)
             {
                 Vector4 rim = open
-                    ? (skin.Palette.IsDark ? new Vector4(1.0f, 1.0f, 1.0f, 0.24f) : new Vector4(1.0f, 1.0f, 1.0f, 0.68f))
+                    ? skin.Tokens.PopupGlassEdge
                     : over
-                        ? (skin.Palette.IsDark ? new Vector4(1.0f, 1.0f, 1.0f, 0.12f) : new Vector4(1.0f, 1.0f, 1.0f, 0.36f))
+                        ? skin.Tokens.GlassEdge with { W = skin.Tokens.GlassEdge.W * 0.72f }
                         : Vector4.Zero;
-                list.RoundOutline(pill, skin.CornerRadius, 1.0f, rim);
+                list.RoundOutline(pill, skin.Tokens.Metrics.RadiusMd, skin.Tokens.Metrics.BorderWidth, rim);
             }
         }
 
@@ -922,8 +944,8 @@ public class TabStrip : UIComponent
         }
 
         // Up to the trailing close/pin/dirty slot when shown, or symmetric TAB_PADDING on resting inactive tabs
-        bool reserved = open || tab.Pinned || tab.Modified;
-        bool showTrailing = reserved || over;
+        bool reserved = (Closable && open) || tab.Pinned || tab.Modified;
+        bool showTrailing = reserved || (Closable && over);
         float closeRight = area.Max.X - TAB_PADDING + side * 0.25f;
         UIRect close = showTrailing && !area.IsEmpty
             ? new UIRect(new Vector2(closeRight - side, area.Center.Y - side * 0.5f), new Vector2(closeRight, area.Center.Y + side * 0.5f))
@@ -972,7 +994,7 @@ public class TabStrip : UIComponent
 
         if (tab.Pinned)
             list.Symbol(tab.Modified && !onClose ? "pinned-dirty" : "pinned", close.Shrink(new UIEdges(side * 0.12f)), plain);
-        else if (open || over)
+        else if (Closable && (open || over))
             list.Symbol(tab.Modified && !onClose ? "circle-filled" : "close", close.Shrink(new UIEdges(side * 0.12f)), plain);
         else if (tab.Modified)
             list.Symbol("circle-filled", close.Shrink(new UIEdges(side * 0.12f)), plain);

@@ -40,6 +40,13 @@ public abstract class Scene : GameObject
     public virtual bool Persistent => false;
 
     /// <summary>
+    /// Called when a <see cref="Persistent"/> scene is swapped out for another scene. Render thread, with the
+    /// simulation standing still.
+    /// </summary>
+    public virtual void OnLeft()
+    { }
+
+    /// <summary>
     /// Called when a <see cref="Persistent"/> scene that was left is set again, as it comes back the way it was left
     /// rather than being set up again. Render thread, with the simulation standing still.
     /// </summary>

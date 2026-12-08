@@ -20,7 +20,7 @@ public sealed partial class UISkin
 {
     // The keys of a skin file that hold an object of their own which a theme (or a skin that inherits) adds to
     // rather than replaces, a region, an icon or a colour of code at a time
-    private static readonly string[] MergedObjects = ["regions", "icons", "syntax"];
+    private static readonly string[] MergedObjects = ["regions", "icons", "syntax", "surface_styles"];
 
     // The fonts the skins have made, by the skin file and the font, so the themes of a skin share the one distance
     // field rather than building it again each. A font belongs to one skin (it asks it about icons), so two skins
@@ -438,11 +438,23 @@ public sealed partial class UISkin
                         }
                     }
                     break;
+                case "surface_styles":
+                    skin.SurfaceStyles = UISurfaceStyles.Read(value, skin.Atlas);
+                    break;
                 case "corner_radius":
                     skin.CornerRadius = MathF.Max(0.0f, UIScript.ToNumber(value, key));
                     break;
                 case "popup_radius":
                     skin.PopupRadius = UIScript.ToNumber(value, key);
+                    break;
+                case "card_radius":
+                    skin.CardRadius = MathF.Max(0.0f, UIScript.ToNumber(value, key));
+                    break;
+                case "card_inset":
+                    skin.CardInset = MathF.Max(0.0f, UIScript.ToNumber(value, key));
+                    break;
+                case "pane_header_height":
+                    skin.PaneHeaderHeight = MathF.Max(18.0f, UIScript.ToNumber(value, key));
                     break;
                 case "icon_blink":
                     skin.IconBlink = MathF.Max(0.0f, UIScript.ToNumber(value, key));
@@ -467,6 +479,12 @@ public sealed partial class UISkin
                     break;
                 case "spacing":
                     skin.Spacing = UIScript.ToNumber(value, key);
+                    break;
+                case "density":
+                    skin.Tokens.Density = UIScript.ToEnum<UIDensity>(value, key);
+                    break;
+                case "metrics" when value is ObjectValue metricsObj:
+                    skin.Tokens.SetMetricOverrides(ReadMetricOverrides(metricsObj));
                     break;
 
                 case "regions":
@@ -719,5 +737,49 @@ public sealed partial class UISkin
 
         sources[own] = ReadRegion(name, new ObjectValue(properties), texture);
         icons[name] = new IconSource(own, label, labelColor, symbol, symbolColor, symbolSize, height);
+    }
+
+    internal static void LoadHeadlessTheme(string directory, string file, string? theme, UISkin into)
+    {
+        var properties = ReadProperties(directory, file, 0);
+        ReadAndApplyThemeLazy(directory, properties, theme);
+        ReadPalette(properties, into.Palette);
+        if (properties.TryGetValue("density", out var density))
+            into.Tokens.Density = UIScript.ToEnum<UIDensity>(density, "density");
+        if (properties.TryGetValue("metrics", out var metricsValue) && metricsValue is ObjectValue metricsObj)
+            into.Tokens.SetMetricOverrides(ReadMetricOverrides(metricsObj));
+    }
+
+    private static UISkinMetricOverrides ReadMetricOverrides(ObjectValue obj)
+    {
+        float? spaceXs = null, spaceSm = null, spaceMd = null, spaceLg = null;
+        float? radiusSm = null, radiusMd = null, radiusLg = null;
+        float? rowHeight = null, toolbarHeight = null, borderWidth = null, focusRingWidth = null;
+
+        foreach (var (key, entry) in obj.Properties)
+        {
+            string where = $"metrics.{key}";
+            float val = MathF.Max(0.0f, UIScript.ToNumber(entry, where));
+            switch (key)
+            {
+                case "space_xs": spaceXs = val; break;
+                case "space_sm": spaceSm = val; break;
+                case "space_md": spaceMd = val; break;
+                case "space_lg": spaceLg = val; break;
+                case "radius_sm": radiusSm = val; break;
+                case "radius_md": radiusMd = val; break;
+                case "radius_lg": radiusLg = val; break;
+                case "row_height": rowHeight = val; break;
+                case "toolbar_height": toolbarHeight = val; break;
+                case "border_width": borderWidth = val; break;
+                case "focus_ring_width": focusRingWidth = val; break;
+                default: throw new Exception($"'{key}' isn't a metric in metrics.");
+            }
+        }
+
+        return new UISkinMetricOverrides(
+            spaceXs, spaceSm, spaceMd, spaceLg,
+            radiusSm, radiusMd, radiusLg,
+            rowHeight, toolbarHeight, borderWidth, focusRingWidth);
     }
 }

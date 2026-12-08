@@ -256,11 +256,13 @@ colours if `skin.TryGetRegion` fails.
   padding, text colour). Missing names are cached as null (components ask every frame). Skin files are `.hor`
   (HIDL) with `regions`, `icons`, `themes`.
 - `UITheme` (`Skinning/UITheme.cs`): a palette + art-layer overlay; allowed keys only (`title base art syntax terminal
-  regions icons corner_radius popup_radius row_height` + palette colours); anything else is rejected. Lives in
+  regions icons corner_radius popup_radius row_height surface_styles` + palette colours); anything else is rejected. Lives in
   skin file `themes:` or `themes/<name>.hor`. Switch at runtime: `compositor.SetSkin(dir, file, theme)`,
   `SetTheme(theme)`, `FollowSkins()`. `UISkin` loading is deferred to the render thread (`requestedSkin` +
   `LoadRequestedSkin`).
-- Syntax colours per theme: `UISyntaxColors*.cs`; terminal 16 colours: `UIPalette.Terminal.cs`.
+- A theme can supply `surface_styles` for supported controls. `UISurfaceStyles` packs one colour ramp per role and state into the skin atlas once. `UIDrawList.Surface` draws the rounded fill, keyline and inner edge in the ordinary sprite pass. A missing role leaves the component's normal paint in place.
+- `UIGlass.Clean` uses the flat capture and blur path with no optical highlights, refraction or grain. `TitleBar.CaptionLook` opts into custom title metrics and glyph treatment while retaining title drag and caption button input.
+- Syntax colours per theme are in `UISyntaxColors*.cs`. The 16 terminal colours are in `UIPalette.Terminal.cs`.
 - Animation: (a) `UITweens` extension methods on `UIComponent.Tweens` (a `TweenContext`, ticked in `UpdateTree`),
   one tween per channel (`Offset/Scale/Opacity/Position/Size`) replaces the previous; (b) `UIComponent.Intro`
   (`UIIntro.Pop|Fade|Slide`, `IntroTime/Delay/Offset/Easing`; `PlayIntro`; layout keys `intro:`); (c) hover animation

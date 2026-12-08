@@ -182,10 +182,11 @@ public sealed class ShapeList
     /// <summary>Copies everything into another list, which is left with just that.</summary>
     public void CopyTo(ShapeList other)
     {
+        int n = count;
         other.count = 0;
-        other.Reserve(count);
-        shapes.AsSpan(0, count).CopyTo(other.shapes);
-        other.count = count;
+        other.Reserve(n);
+        shapes.AsSpan(0, n).CopyTo(other.shapes);
+        other.count = n;
     }
 
     /* The shapes */

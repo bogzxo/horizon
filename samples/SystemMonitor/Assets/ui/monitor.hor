@@ -1,0 +1,92 @@
+// Pulse System Monitor layout — open directly in Hex's visual layout designer.
+#define layout
+
+let title_bar = compositor.title_bar({
+    title: "Pulse System Monitor",
+    icon: "pulse",
+    anchor: "top",
+    fill: "horizontal",
+    height: 38,
+    spacing: 6
+});
+
+let menu_bar = compositor.menu_bar({ parent: title_bar, text_scale: 0.14 });
+
+let body = compositor.stack({
+    anchor: "center",
+    fill: "both",
+    padding: vec(14, 44, 14, 34),
+    spacing: 12,
+    stretch: true
+});
+
+// Top control strip
+let toolbar_card = compositor.panel({ parent: body, padding: vec(12, 8), radius: 6 });
+let toolbar      = compositor.stack({ parent: toolbar_card, direction: "horizontal", spacing: 10 });
+let btn_acrylic  = compositor.button({ parent: toolbar, label: "Acrylic", icon: "sparkle" });
+let btn_clean    = compositor.button({ parent: toolbar, label: "Clean Acrylic", icon: "mirror" });
+let btn_mica     = compositor.button({ parent: toolbar, label: "Mica", icon: "layers" });
+let btn_solid    = compositor.button({ parent: toolbar, label: "Solid", icon: "stop" });
+let theme_gap    = compositor.spacer({ parent: toolbar, size: vec(14, 0) });
+let theme_lbl    = compositor.label({ parent: toolbar, text: "Theme:", dim: true, text_scale: 0.13 });
+let theme_sel    = compositor.selector({ parent: toolbar, size: vec(170, 30), options: ["aero_utility", "horizon", "graphite", "light"], value: "aero_utility" });
+let gc_btn       = compositor.button({ parent: toolbar, label: "GC Collect", icon: "trash" });
+
+// Main horizontal split: Subsystem Tree + Live Telemetry
+let main_row = compositor.stack({
+    parent: body,
+    direction: "horizontal",
+    spacing: 12,
+    fill: "both"
+});
+
+let tree_card  = compositor.panel({ parent: main_row, size: vec(280, 620), padding: 12, radius: 8 });
+let tree_stack = compositor.stack({ parent: tree_card, spacing: 8, stretch: true, fill: "both" });
+let tree_title = compositor.label({ parent: tree_stack, text: "Subsystems", bold: true, text_scale: 0.16 });
+let sub_tree   = compositor.tree_view({ parent: tree_stack, size: vec(256, 560), fill: "both" });
+
+let telemetry_col = compositor.stack({
+    parent: main_row,
+    spacing: 12,
+    stretch: true,
+    fill: "both"
+});
+
+// 3 Live Telemetry KPI cards
+let metrics_row = compositor.stack({ parent: telemetry_col, direction: "horizontal", spacing: 12 });
+
+let heap_card  = compositor.panel({ parent: metrics_row, size: vec(278, 96), padding: 12, radius: 8 });
+let heap_stack = compositor.stack({ parent: heap_card, spacing: 6, stretch: true });
+let heap_lbl   = compositor.label({ parent: heap_stack, text: "Managed GC Heap", dim: true, text_scale: 0.13 });
+let heap_val   = compositor.readout({ parent: heap_stack });
+
+let ws_card    = compositor.panel({ parent: metrics_row, size: vec(278, 96), padding: 12, radius: 8 });
+let ws_stack   = compositor.stack({ parent: ws_card, spacing: 6, stretch: true });
+let ws_lbl     = compositor.label({ parent: ws_stack, text: "Process Working Set", dim: true, text_scale: 0.13 });
+let ws_val     = compositor.readout({ parent: ws_stack });
+
+let th_card    = compositor.panel({ parent: metrics_row, size: vec(278, 96), padding: 12, radius: 8 });
+let th_stack   = compositor.stack({ parent: th_card, spacing: 6, stretch: true });
+let th_lbl     = compositor.label({ parent: th_stack, text: "ThreadPool / Logical CPUs", dim: true, text_scale: 0.13 });
+let th_val     = compositor.readout({ parent: th_stack });
+let th_badge   = compositor.badge({ parent: th_stack });
+
+// Rolling Load Graph & Memory Breakdown
+let chart_card  = compositor.panel({ parent: telemetry_col, size: vec(860, 236), padding: 14, radius: 8 });
+let chart_stack = compositor.stack({ parent: chart_card, spacing: 8, stretch: true });
+let chart_title = compositor.label({ parent: chart_stack, text: "Live Process Memory & Load History (2 Hz event-driven)", bold: true, text_scale: 0.15 });
+let load_graph  = compositor.graph({ parent: chart_stack, size: vec(830, 112) });
+let mem_seg_lbl = compositor.label({ parent: chart_stack, text: "Managed Heap vs Native Working Set", dim: true, text_scale: 0.12 });
+let mem_seg     = compositor.segments({ parent: chart_stack, size: vec(830, 16) });
+let cpu_prog    = compositor.progress_bar({ parent: chart_stack, size: vec(830, 22), progress: 0.34 });
+
+// Collapsible Diagnostics Cards
+let env_section      = compositor.collapsible({ parent: telemetry_col, padding: 12, spacing: 6, radius: 8 });
+let env_info_1       = compositor.label({ parent: env_section, anchor: "left", align: "left", text: "Runtime: .NET 11", text_scale: 0.13 });
+let env_info_2       = compositor.label({ parent: env_section, anchor: "left", align: "left", text: "GC Collections: Gen0=0  Gen1=0  Gen2=0", dim: true, text_scale: 0.13 });
+
+let backdrop_section = compositor.collapsible({ parent: telemetry_col, padding: 12, spacing: 6, radius: 8 });
+let backdrop_info_1  = compositor.label({ parent: backdrop_section, anchor: "left", align: "left", text: "WindowsBackdrop.State: ...", text_scale: 0.13 });
+let backdrop_info_2  = compositor.label({ parent: backdrop_section, anchor: "left", align: "left", text: "Active / Desired / WantsAlpha: ...", dim: true, text_scale: 0.13 });
+
+let status_bar = compositor.status_bar({ anchor: "bottom", fill: "horizontal" });

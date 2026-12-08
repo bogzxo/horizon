@@ -23,6 +23,14 @@ public abstract partial class UIComponent
     protected virtual bool HitTestVisible => false;
 
     /// <summary>
+    /// Optional public override for <see cref="HitTestVisible"/>. Set to <c>false</c> to make a filled panel or
+    /// decorative child transparent to pointer hits without subclassing, or <c>true</c> to stop pointer hits.
+    /// </summary>
+    public bool? IsHitTestVisible { get; set; }
+
+    internal bool IsSelfHitTestVisible => IsHitTestVisible ?? (HitTestVisible || Tooltip.Length > 0);
+
+    /// <summary>
     /// Whether children are cut off at the edges of this component, which also takes whatever of them sticks
     /// out away from the pointer.
     /// </summary>
@@ -76,8 +84,9 @@ public abstract partial class UIComponent
         }
 
         // Something with a tooltip can be pointed at to read it, even what is otherwise only drawn (a label). It
-        // takes the press as well then, which a label does nothing with
-        return (HitTestVisible || Tooltip.Length > 0) && Bounds.Contains(point) ? this : null;
+        // takes the press as well then, which a label does nothing with. An explicit IsHitTestVisible override wins.
+        bool selfHit = IsHitTestVisible ?? (HitTestVisible || Tooltip.Length > 0);
+        return selfHit && Bounds.Contains(point) ? this : null;
     }
 
     /// <summary>The pointer was pressed on this component.</summary>
@@ -488,6 +497,24 @@ public abstract partial class UIComponent
     protected internal virtual bool LeavesFocus => false;
 
     /// <summary>
+    /// Public opt-in equivalent of <see cref="LeavesFocus"/> inherited by descendants: clicking this component
+    /// or anything inside it leaves keyboard focus on whatever currently holds it (e.g. an autocomplete popup or toolbar).
+    /// </summary>
+    public bool PreserveFocus { get; set; }
+
+    /// <summary>Called on the simulation thread when this component gains keyboard focus.</summary>
+    public Action? OnFocusGained { get; set; }
+
+    /// <summary>Called on the simulation thread when this component loses keyboard focus.</summary>
+    public Action? OnBlur { get; set; }
+
+    /// <summary>
+    /// Optional callback invoked when Escape is pressed while focus is on this component or a descendant.
+    /// Return <c>true</c> to consume the Escape key.
+    /// </summary>
+    public Func<bool>? OnEscapePressed { get; set; }
+
+    /// <summary>
     /// Where Tab goes from it, given 1 for Tab and -1 for Shift+Tab, null for the next one along the layout. For an order
     /// the layout doesn't have, a find box going to its replace box before the toggles beside it.
     /// </summary>
@@ -515,21 +542,31 @@ public abstract partial class UIComponent
     /// True to say it was taken (a page of settings closing), false to leave it to the next one out and in the end to the
     /// focus being let go of, which is what escape does otherwise.
     /// </summary>
-    protected internal virtual bool OnEscape() => false;
+    protected internal virtual bool OnEscape() => OnEscapePressed?.Invoke() == true;
+
+    private bool pendingFocus;
 
     /// <summary>
     /// Makes this the component the keyboard types into, whether it is <see cref="Focusable"/> by the
-    /// pointer or not. Does nothing while the component isn't in a module.
+    /// pointer or not. If called before the component is attached to a module, focus is applied upon attachment.
     /// </summary>
     public void Focus()
     {
         if (Module is { } owner)
+        {
+            pendingFocus = false;
             owner.Compositor.Focus = this;
+        }
+        else
+        {
+            pendingFocus = true;
+        }
     }
 
     /// <summary>Gives the focus up, if this component has it.</summary>
     public void Unfocus()
     {
+        pendingFocus = false;
         if (IsFocused)
             Module!.Compositor.Focus = null;
     }

@@ -172,7 +172,8 @@ public partial class TreeView : UIComponent
     private readonly List<(UITreeItem Item, int Depth)> rows = [];
     private List<UITreeItem> items = [];
     private UITreeItem? selected, hovered, lastClicked;
-    private float scroll, sinceClick = float.MaxValue;
+    private float scroll;
+    private long lastClickTicks;
     private UIScrollEase ease;
     private bool revealSelected;
     private bool draggingBar;
@@ -510,10 +511,25 @@ public partial class TreeView : UIComponent
         float chevron = Bounds.Min.X + LEFT_PAD + depth * Indent;
         bool onChevron = point.X >= chevron - 2.0f && point.X <= chevron + LineHeight(skin) * 0.6f + 2.0f;
 
-        // A second click on the same row soon enough is a double click
-        bool twice = at == lastClicked && sinceClick < DOUBLE_CLICK;
+        // Clicking the expand/collapse chevron always toggles immediately without counting as a row double-click
+        // (so repeated clicks in place without moving the mouse always toggle).
+        if (at.HasChildren && onChevron)
+        {
+            lastClicked = null;
+            lastClickTicks = 0;
+            Select(at, notify: true);
+            Toggle(at);
+            return;
+        }
+
+        // A second click on the same row soon enough is a double click (wall-clock based so idle UI frames don't stall it).
+        long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        double sinceLastClick = lastClickTicks == 0
+            ? double.MaxValue
+            : (nowTicks - lastClickTicks) / (double)System.Diagnostics.Stopwatch.Frequency;
+        bool twice = at == lastClicked && sinceLastClick < DOUBLE_CLICK;
         lastClicked = at;
-        sinceClick = 0.0f;
+        lastClickTicks = nowTicks;
 
         if (twice)
         {
@@ -528,9 +544,7 @@ public partial class TreeView : UIComponent
         HoldRow(at, point);
 
         // A folder of a tree whose rows can be dragged opens as the press is let go, so one dragged off doesn't open
-        if (at.HasChildren && onChevron)
-            Toggle(at);
-        else if (at.HasChildren && ToggleOnClick && CanDrag)
+        if (at.HasChildren && ToggleOnClick && CanDrag)
             pendingToggle = at;
         else if (at.HasChildren && ToggleOnClick)
             Toggle(at);
@@ -621,6 +635,14 @@ public partial class TreeView : UIComponent
         return true;
     }
 
+    protected internal override bool TakesEmptyPaste => OnKey is not null;
+
+    protected internal override void OnPaste(string text)
+    {
+        if (selected is { } picked)
+            OnKey?.Invoke(picked, UIKeyboard.PASTE);
+    }
+
     protected internal override void OnTextInput(char character)
     {
         // The owner has first go at a key, a row of its own can mean something by it
@@ -706,7 +728,6 @@ public partial class TreeView : UIComponent
     protected override void Update(float dt)
     {
         RewrapNotes();
-        sinceClick += dt;
         float scrollDt = ScrollMotionDelta(dt);
         scroll = ease.Step(scroll, scrollDt);
         ease.Over.Step(scrollDt, MotionSpeed);
@@ -831,7 +852,7 @@ public partial class TreeView : UIComponent
             // The highlight is always there, see-through on a row that isn't lit. A row's quads are blended with the same
             // row's of the tick before, and one that came and went with the pointer had the letters blended with the wrong
             // quads and smeared across the tree as the pointer swept over it
-            UIRect pill = row.Shrink(new UIEdges(4.0f, 1.0f));
+            UIRect pill = UIRowChrome.InsetRow(row, skin);
             bool passiveNote = IsPassiveNote(item);
             // A row the rows dragged would go into is lit in the accent, and what's showing under it fainter
             bool into = !passiveNote && dragging && drop is { } aimed && aimed.Into == item;
@@ -839,15 +860,20 @@ public partial class TreeView : UIComponent
                 : IsSelected(item) && !into ? lit
                 : into ? skin.AccentColor with { W = 0.22f }
                 : InDrop(item) ? skin.AccentColor with { W = 0.09f }
-                : item == hovered && !dragging ? skin.HoverColor : skin.HoverColor with { W = 0.0f };
-            list.Box(pill, pillColor);
+                : item == hovered && !dragging ? skin.Tokens.ResolveSurface(UISurfaceRole.ControlHover).Fill : skin.HoverColor with { W = 0.0f };
+            bool styled = !passiveNote && !dragging
+                && (IsSelected(item)
+                    ? list.Surface("selection", keyed ? UISurfaceState.Selected : UISurfaceState.SelectedUnfocused, pill)
+                    : item == hovered && list.Surface("selection", UISurfaceState.Hover, pill));
+            if (!styled)
+                list.RoundRect(pill, skin.Tokens.Metrics.RadiusSm, pillColor);
 
             // A row that's a button has a box of its own over that. A row is one or it isn't for as long as it's there, so
             // its quads don't come and go under the pointer
             if (item.Button)
             {
-                list.RoundRect(pill, skin.CornerRadius, skin.HoverColor);
-                list.RoundOutline(pill, skin.CornerRadius, 1.0f, skin.BorderColor);
+                list.RoundRect(pill, skin.Tokens.Metrics.RadiusSm, skin.Tokens.ResolveSurface(UISurfaceRole.ControlHover).Fill);
+                list.RoundOutline(pill, skin.Tokens.Metrics.RadiusSm, skin.Tokens.Metrics.BorderWidth, skin.BorderColor);
             }
 
             // The picked row of a tree with the keyboard has a ring of what has the keyboard round it, the keys go there.
@@ -855,7 +881,7 @@ public partial class TreeView : UIComponent
             // the explorer's icon that gave it the keyboard rang its first row. Always painted, see-through when not wanted
             bool rings = !passiveNote && item == selected && keyed && ringed;
             rowRinged |= rings;
-            list.RoundOutline(pill, skin.CornerRadius, FOCUS_RING_WIDTH, into ? skin.AccentColor : skin.Palette.Highlight with { W = rings ? 1.0f : 0.0f });
+            list.RoundOutline(pill, skin.Tokens.Metrics.RadiusSm, skin.Tokens.Metrics.FocusRingWidth, into ? skin.AccentColor : skin.Palette.Highlight with { W = rings ? 1.0f : 0.0f });
 
             // A line down every level this row is inside of, through the middle of where that level's chevron is
             float x = bounds.Min.X + LEFT_PAD;

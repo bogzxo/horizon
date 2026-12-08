@@ -1,5 +1,7 @@
 using System.Numerics;
 
+using Horizon.UI.Skinning;
+
 namespace Horizon.UI.Drawing;
 
 /// <summary>
@@ -37,12 +39,34 @@ public static class UIScrollBar
     {
         lit = Math.Clamp(lit, 0.0f, 1.0f);
         visibility = Math.Clamp(visibility, 0.0f, 1.0f);
-        float round = list.Skin.CornerRadius > 0.0f ? width * 0.5f : 0.0f;
+        float round = list.Skin.Tokens.IsSquare ? 0.0f : width * 0.5f;
         float left = right - width;
+        var track = new UIRect(new Vector2(left, bottom), new Vector2(right, top));
+        var thumb = new UIRect(new Vector2(left, thumbTop - thumbLength), new Vector2(right, thumbTop));
 
-        list.RoundRect(new UIRect(new Vector2(left, bottom), new Vector2(right, top)), round, ink with { W = ink.W * TRACK_LIT * lit * visibility });
+        var tint = new Vector4(1, 1, 1, visibility);
+        if (list.Surface("scroll_track", UISurfaceState.Normal, track, tint, across: true))
+        {
+            UISurfaceState state = held ? UISurfaceState.Pressed : lit > 0.5f ? UISurfaceState.Hover : UISurfaceState.Normal;
+            list.Surface("scroll_thumb", state, thumb, tint, across: true);
+            if (thumbLength >= 20.0f && width >= 6.0f)
+            {
+                Vector4 shadow = new(0.32f, 0.42f, 0.53f, visibility * 0.55f);
+                Vector4 light = new(1, 1, 1, visibility * 0.85f);
+                for (int line = -1; line <= 1; line++)
+                {
+                    Vector2 at = thumb.Center + new Vector2(0, line * 3.0f);
+                    Vector2 size = new(MathF.Max(2.0f, width - 4.0f), 1.0f);
+                    list.Rect(UIRect.FromCenter(at, size), shadow);
+                    list.Rect(UIRect.FromCenter(at - Vector2.UnitY, size), light);
+                }
+            }
+            return;
+        }
+
+        list.RoundRect(track, round, ink with { W = ink.W * TRACK_LIT * lit * visibility });
         float alpha = (held ? THUMB_HELD : THUMB + (THUMB_LIT - THUMB) * lit) * visibility;
-        list.RoundRect(new UIRect(new Vector2(left, thumbTop - thumbLength), new Vector2(right, thumbTop)), round, ink with { W = ink.W * alpha });
+        list.RoundRect(thumb, round, ink with { W = ink.W * alpha });
     }
 
     /// <summary>A tick across a bar's track, what was found or what's wrong at a share of the way down, VS Code's overview ruler.</summary>

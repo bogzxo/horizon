@@ -149,4 +149,42 @@ public class UIFormTests
         Assert.Equal(2, lines.Count);
         Assert.All(lines, line => Assert.Equal(2, line.Children.Count));
     }
+
+    [Fact]
+    public void NumberBox_commits_decimal_floats_on_blur_and_normalizes_comma_decimal_separator()
+    {
+        var box = new NumberBox(1.0f);
+        float? committed = null;
+        box.OnValueChanged = v => committed = v;
+
+        box.Clear();
+        box.Insert("2.5");
+        Assert.Equal(2.5f, box.Value, 4);
+        Assert.Equal(2.5f, committed!.Value, 4);
+
+        // Blurring commits and formats "2.5" without truncating to integer 2
+        box.OnFocusLost();
+        Assert.Equal(2.5f, box.Value, 4);
+        Assert.Equal("2.5", box.Text);
+
+        // Locale comma decimal separator "2,5" parses to 2.5f instead of 25
+        box.Clear();
+        box.Insert("2,5");
+        box.OnFocusLost();
+        Assert.Equal(2.5f, box.Value, 4);
+        Assert.Equal("2.5", box.Text);
+
+        // AllowDecimals = false rounds on assignment and blocks decimal punctuation input
+        var intBox = new NumberBox { AllowDecimals = false, Value = 2.6f };
+        Assert.Equal(3.0f, intBox.Value, 4);
+        Assert.False(intBox.AllowDecimals);
+        Assert.True(intBox.IsInteger);
+        Assert.DoesNotContain('.', intBox.AllowedCharacters ?? string.Empty);
+        intBox.Clear();
+        Assert.False(intBox.Insert('.'));
+        Assert.False(intBox.Insert(','));
+        Assert.True(intBox.Insert('7'));
+        intBox.OnFocusLost();
+        Assert.Equal(7.0f, intBox.Value, 4);
+    }
 }

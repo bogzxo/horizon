@@ -43,6 +43,18 @@ internal struct PhysicsShape
                 local = outline.LocalShape;
                 return true;
 
+            case PolygonPhysicsFixture polygon:
+                local = polygon.LocalShape;
+                return true;
+
+            case CapsulePhysicsFixture capsule:
+                local = capsule.LocalShape;
+                return true;
+
+            case EdgePhysicsFixture edge:
+                local = edge.LocalShape;
+                return true;
+
             default:
                 local = default;
                 return false;

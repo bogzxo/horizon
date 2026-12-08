@@ -91,14 +91,14 @@ public abstract partial class UIComponent
     internal int ResizePaintStamp => (int)Resizable | ((int)ActiveGrip << 4) | (IsResizing ? 1 << 8 : 0);
 
     private IRuntimeValue? resizedHandler, resizeEndedHandler;
-    private Vector2 resizeFrom, resizeSize;
+    private Vector2 resizeFrom, resizeSize, resizePos;
     private UIResize resizeEdges;
 
     /// <summary>
     /// Which of the edges that can be dragged a point is on, in the layout's units. The corner where two of them
     /// meet is both.
     /// </summary>
-    public UIResize GripAt(Vector2 point) =>
+    public virtual UIResize GripAt(Vector2 point) =>
         // One that isn't on screen has no edges, a side hidden under another view lit its grip where it would have been
         Resizable == UIResize.None || !EnabledInHierarchy || !VisibleInHierarchy ? UIResize.None : EdgesAt(point, Resizable, GripSize, GripReach);
 
@@ -147,6 +147,88 @@ public abstract partial class UIComponent
         resizeEdges = ActiveGrip = edges;
         resizeFrom = point;
         resizeSize = Bounds.Size;
+        resizePos = Position;
+    }
+
+    /// <summary>
+    /// Editor-grade resize that compensates <see cref="Position"/> for <see cref="Pivot"/> so the opposite edge stays pinned,
+    /// with optional <paramref name="lockAspect"/> (Shift) and <paramref name="fromCenter"/> (Alt) modifiers.
+    /// </summary>
+    public bool DragResizeAnchored(Vector2 point, float snap = 0.0f, bool lockAspect = false, bool fromCenter = false)
+    {
+        if (!IsResizing)
+            return false;
+
+        Vector2 moved = point - resizeFrom;
+        Vector2 size = Size;
+        Vector2 startSize = resizeSize;
+        float mult = fromCenter ? 2.0f : 1.0f;
+
+        bool horiz = (resizeEdges & UIResize.Horizontal) != 0;
+        bool vert = (resizeEdges & UIResize.Vertical) != 0;
+        bool isRight = (resizeEdges & UIResize.Right) != 0;
+        bool isTop = (resizeEdges & UIResize.Top) != 0;
+
+        if (horiz)
+        {
+            float wide = startSize.X + (isRight ? moved.X : -moved.X) * mult;
+            size.X = Limit(Snap(wide, snap), MinSize.X, MaxSize.X);
+        }
+
+        if (vert)
+        {
+            float tall = startSize.Y + (isTop ? moved.Y : -moved.Y) * mult;
+            size.Y = Limit(Snap(tall, snap), MinSize.Y, MaxSize.Y);
+        }
+
+        if (lockAspect && horiz && vert && startSize.X > 1e-3f && startSize.Y > 1e-3f)
+        {
+            float aspect = startSize.X / startSize.Y;
+            if (MathF.Abs(size.X - startSize.X) >= MathF.Abs(size.Y - startSize.Y))
+                size.Y = Limit(Snap(size.X / aspect, snap), MinSize.Y, MaxSize.Y);
+            else
+                size.X = Limit(Snap(size.Y * aspect, snap), MinSize.X, MaxSize.X);
+        }
+
+        Vector2 pos = resizePos;
+        if (!fromCenter)
+        {
+            float pivotX = Pivot switch
+            {
+                Rendering.Origin.Left or Rendering.Origin.TopLeft or Rendering.Origin.BottomLeft => 0.0f,
+                Rendering.Origin.Right or Rendering.Origin.TopRight or Rendering.Origin.BottomRight => 1.0f,
+                _ => 0.5f
+            };
+            float pivotY = Pivot switch
+            {
+                Rendering.Origin.Bottom or Rendering.Origin.BottomLeft or Rendering.Origin.BottomRight => 0.0f,
+                Rendering.Origin.Top or Rendering.Origin.TopLeft or Rendering.Origin.TopRight => 1.0f,
+                _ => 0.5f
+            };
+
+            if (horiz)
+            {
+                float dw = size.X - startSize.X;
+                // Moving right edge shifts pivot by +pivotX * dw; moving left edge shifts pivot by -(1 - pivotX) * dw
+                pos.X = resizePos.X + (isRight ? pivotX * dw : -(1.0f - pivotX) * dw);
+            }
+
+            if (vert)
+            {
+                float dh = size.Y - startSize.Y;
+                // Y grows upward: moving top edge shifts pivot by +pivotY * dh; moving bottom edge shifts by -(1 - pivotY) * dh
+                pos.Y = resizePos.Y + (isTop ? pivotY * dh : -(1.0f - pivotY) * dh);
+            }
+        }
+
+        if (size == Size && pos == Position)
+            return false;
+
+        Position = pos;
+        Size = size;
+        OnResized?.Invoke(size);
+        InvokeScript(resizedHandler, new Vector2Value(size));
+        return true;
     }
 
     /// <summary>The pointer moved with an edge in hand.</summary>
@@ -222,12 +304,53 @@ public abstract partial class UIComponent
     {
         UISkin skin = list.Skin;
         UIRect bounds = Bounds;
+        bool editorMode = float.IsNaN(outward);
+
+        if (editorMode)
+        {
+            // Zoom-invariant crisp 8-handle designer selection grips (4 corners + 4 mid-edge squares)
+            float invScale = 1.0f / MathF.Max(0.05f, Module?.Scale.X ?? 1.0f);
+            float handleSize = 7.0f * invScale;
+            float border = MathF.Max(1.0f, 1.25f * invScale);
+            Vector4 accent = skin.AccentColor with { W = 1.0f };
+            Vector4 fillIdle = new(1.0f, 1.0f, 1.0f, 0.96f);
+
+            void DrawHandle(Vector2 center, bool litHandle)
+            {
+                UIRect hRect = UIRect.FromCenter(center, new Vector2(handleSize, handleSize));
+                list.Rect(hRect, litHandle ? accent : fillIdle);
+                list.Outline(hRect, border, accent);
+            }
+
+            // 4 corner handles
+            if ((edges & (UIResize.Left | UIResize.Top)) == (UIResize.Left | UIResize.Top))
+                DrawHandle(new Vector2(bounds.Min.X, bounds.Max.Y), (held & (UIResize.Left | UIResize.Top)) == (UIResize.Left | UIResize.Top));
+            if ((edges & (UIResize.Right | UIResize.Top)) == (UIResize.Right | UIResize.Top))
+                DrawHandle(new Vector2(bounds.Max.X, bounds.Max.Y), (held & (UIResize.Right | UIResize.Top)) == (UIResize.Right | UIResize.Top));
+            if ((edges & (UIResize.Left | UIResize.Bottom)) == (UIResize.Left | UIResize.Bottom))
+                DrawHandle(new Vector2(bounds.Min.X, bounds.Min.Y), (held & (UIResize.Left | UIResize.Bottom)) == (UIResize.Left | UIResize.Bottom));
+            if ((edges & (UIResize.Right | UIResize.Bottom)) == (UIResize.Right | UIResize.Bottom))
+                DrawHandle(new Vector2(bounds.Max.X, bounds.Min.Y), (held & (UIResize.Right | UIResize.Bottom)) == (UIResize.Right | UIResize.Bottom));
+
+            // 4 mid-edge handles (only when edge is long enough not to crowd corner handles)
+            float minSpan = handleSize * 3.2f;
+            if ((edges & UIResize.Left) != 0 && bounds.Height >= minSpan)
+                DrawHandle(new Vector2(bounds.Min.X, bounds.Center.Y), held == UIResize.Left);
+            if ((edges & UIResize.Right) != 0 && bounds.Height >= minSpan)
+                DrawHandle(new Vector2(bounds.Max.X, bounds.Center.Y), held == UIResize.Right);
+            if ((edges & UIResize.Top) != 0 && bounds.Width >= minSpan)
+                DrawHandle(new Vector2(bounds.Center.X, bounds.Max.Y), held == UIResize.Top);
+            if ((edges & UIResize.Bottom) != 0 && bounds.Width >= minSpan)
+                DrawHandle(new Vector2(bounds.Center.X, bounds.Min.Y), held == UIResize.Bottom);
+
+            return;
+        }
 
         // Something to see on a dark panel and on a light one, the colour text is written in, and only once the pointer
         // finds the edge. Every edge of every split and side bar wore a pill all the time, a window full of handles. An
         // editor marking edges out (no outward given) still shows them all, that's what it's for. Always painted,
         // see-through when not wanted, so the quads don't shift as the pointer comes
-        Vector4 quiet = skin.TextColor with { W = float.IsNaN(outward) ? 0.28f : 0.0f };
+        Vector4 quiet = skin.TextColor with { W = 0.0f };
         Vector4 lit = skin.AccentColor with { W = 0.85f };
 
         for (int i = 0; i < 4; i++)

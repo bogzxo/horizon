@@ -19,10 +19,18 @@ public sealed class TransformComponent2D : GameComponent
     private float rot;
 
     private Vector2 size = Vector2.One;
+    private Vector2 localScale = Vector2.One;
     private float zOffset;
     private Origin origin = Origin.Center;
+    private bool inheritParentTransform = true;
 
     private Matrix4x4 modelMatrix;
+    private Vector2 cachedWorldPos;
+    private float cachedWorldRot;
+    private Vector2 cachedWorldScale = Vector2.One;
+    private TransformComponent2D? cachedParent;
+    private int cachedParentVersion = -1;
+    private int localVersion = 1;
     private volatile bool dirty = true;
 
     /// <summary>
@@ -30,6 +38,98 @@ public sealed class TransformComponent2D : GameComponent
     /// the thing between two ticks doesn't show it on its way across a snap.
     /// </summary>
     public int Epoch { get; private set; }
+
+    /// <summary>When true (default), composes position, rotation, and scale with the nearest ancestor's <see cref="TransformComponent2D"/>.</summary>
+    [Inspect]
+    public bool InheritParentTransform
+    {
+        get => inheritParentTransform;
+        set
+        {
+            if (inheritParentTransform == value) return;
+            inheritParentTransform = value;
+            MarkDirty();
+        }
+    }
+
+    /// <summary>Monotonic hierarchy version incorporating ancestor versions so children detect parent movement in O(1).</summary>
+    internal int HierarchyVersion
+    {
+        get
+        {
+            if (inheritParentTransform && TryGetParentTransform(out TransformComponent2D? parent))
+                return HashCode.Combine(localVersion, parent!.HierarchyVersion);
+            return localVersion;
+        }
+    }
+
+    private void MarkDirty()
+    {
+        localVersion++;
+        dirty = true;
+    }
+
+    private bool TryGetParentTransform(out TransformComponent2D? parentTransform)
+    {
+        Entity? cursor = Parent?.Parent;
+        while (cursor is not null)
+        {
+            if (cursor.TryGetComponent(out TransformComponent2D found))
+            {
+                parentTransform = found;
+                return true;
+            }
+            cursor = cursor.Parent;
+        }
+
+        parentTransform = null;
+        return false;
+    }
+
+    private void EnsureResolved()
+    {
+        TransformComponent2D? parent = inheritParentTransform && TryGetParentTransform(out TransformComponent2D? found) ? found : null;
+        int parentVersion = parent is not null ? parent.HierarchyVersion : 0;
+
+        if (!dirty && ReferenceEquals(parent, cachedParent) && parentVersion == cachedParentVersion)
+            return;
+
+        if (parent is not null)
+        {
+            parent.EnsureResolved();
+            Vector2 pPos = parent.cachedWorldPos;
+            float pRot = parent.cachedWorldRot;
+            Vector2 pScale = parent.cachedWorldScale;
+
+            Vector2 scaledLocal = pos * pScale;
+            if (pRot != 0.0f)
+            {
+                float rad = float.DegreesToRadians(pRot);
+                float cos = MathF.Cos(rad), sin = MathF.Sin(rad);
+                cachedWorldPos = new Vector2(
+                    pPos.X + scaledLocal.X * cos - scaledLocal.Y * sin,
+                    pPos.Y + scaledLocal.X * sin + scaledLocal.Y * cos);
+            }
+            else
+            {
+                cachedWorldPos = pPos + scaledLocal;
+            }
+
+            cachedWorldRot = pRot + rot;
+            cachedWorldScale = pScale * localScale;
+        }
+        else
+        {
+            cachedWorldPos = pos;
+            cachedWorldRot = rot;
+            cachedWorldScale = localScale;
+        }
+
+        modelMatrix = ComputeModelMatrix(cachedWorldPos, cachedWorldRot, size * cachedWorldScale);
+        cachedParent = parent;
+        cachedParentVersion = parentVersion;
+        dirty = false;
+    }
 
     /// <summary>
     /// How far along Z it sits. For when two things at the same depth fight over who is in front.
@@ -40,7 +140,7 @@ public sealed class TransformComponent2D : GameComponent
         set
         {
             zOffset = value;
-            dirty = true;
+            MarkDirty();
         }
     }
 
@@ -53,7 +153,7 @@ public sealed class TransformComponent2D : GameComponent
         set
         {
             origin = value;
-            dirty = true;
+            MarkDirty();
         }
     }
 
@@ -82,25 +182,25 @@ public sealed class TransformComponent2D : GameComponent
     }
 
     /// <summary>
-    /// Helper method to work the model matrix out from the position, rotation, size and origin as they are.
+    /// Helper method to work the model matrix out from the world position, rotation, effective size and origin.
     /// Origin offset, then scale, then rotation, then the position in the world.
     /// </summary>
-    private Matrix4x4 ComputeModelMatrix()
+    private Matrix4x4 ComputeModelMatrix(Vector2 worldPos, float worldRot, Vector2 effectiveSize)
     {
         Vector2 originOffset = GetOriginOffset();
-        float radians = float.DegreesToRadians(rot);
+        float radians = float.DegreesToRadians(worldRot);
         float cos = MathF.Cos(radians), sin = MathF.Sin(radians);
 
         // The same as translate * scale * rotate * translate, written out. A 2D transform has six numbers worth working out, the other ten are along for the ride
-        float ax = size.X * cos, ay = size.X * sin;
-        float bx = -size.Y * sin, by = size.Y * cos;
+        float ax = effectiveSize.X * cos, ay = effectiveSize.X * sin;
+        float bx = -effectiveSize.Y * sin, by = effectiveSize.Y * cos;
         float ox = originOffset.X, oy = originOffset.Y;
 
         return new Matrix4x4(
             ax, ay, 0.0f, 0.0f,
             bx, by, 0.0f, 0.0f,
             0.0f, 0.0f, 1.0f, 0.0f,
-            ox * ax + oy * bx + pos.X, ox * ay + oy * by + pos.Y, zOffset, 1.0f);
+            ox * ax + oy * bx + worldPos.X, ox * ay + oy * by + worldPos.Y, zOffset, 1.0f);
     }
 
     /// <summary>
@@ -110,18 +210,16 @@ public sealed class TransformComponent2D : GameComponent
     {
         get
         {
-            if (dirty)
-            {
-                dirty = false;
-                modelMatrix = ComputeModelMatrix();
-            }
-
+            EnsureResolved();
             return modelMatrix;
         }
     }
 
+    /// <summary>Alias for <see cref="ModelMatrix"/> representing the resolved world-space transform matrix.</summary>
+    public Matrix4x4 WorldMatrix => ModelMatrix;
+
     /// <summary>
-    /// Where it is in the world.
+    /// Position in local space (or world space when unparented or when <see cref="InheritParentTransform"/> is false).
     /// </summary>
     public Vector2 Position
     {
@@ -129,12 +227,41 @@ public sealed class TransformComponent2D : GameComponent
         set
         {
             pos = value;
-            dirty = true;
+            MarkDirty();
+        }
+    }
+
+    /// <summary>Local-space position relative to the parent entity's <see cref="TransformComponent2D"/>.</summary>
+    public Vector2 LocalPosition
+    {
+        get => pos;
+        set => Position = value;
+    }
+
+    /// <summary>World-space position composed through all ancestor transforms.</summary>
+    public Vector2 WorldPosition
+    {
+        get
+        {
+            EnsureResolved();
+            return cachedWorldPos;
+        }
+        set
+        {
+            if (inheritParentTransform && TryGetParentTransform(out TransformComponent2D? parent))
+            {
+                pos = parent!.InverseTransformPoint(value);
+                MarkDirty();
+            }
+            else
+            {
+                Position = value;
+            }
         }
     }
 
     /// <summary>
-    /// Which way it is turned, in degrees, anticlockwise.
+    /// Which way it is turned, in degrees, anticlockwise, in local space.
     /// </summary>
     public float Rotation
     {
@@ -142,8 +269,106 @@ public sealed class TransformComponent2D : GameComponent
         set
         {
             rot = value;
-            dirty = true;
+            MarkDirty();
         }
+    }
+
+    /// <summary>Local-space rotation in degrees, anticlockwise.</summary>
+    public float LocalRotation
+    {
+        get => rot;
+        set => Rotation = value;
+    }
+
+    /// <summary>World-space rotation in degrees, composed through all ancestor transforms.</summary>
+    public float WorldRotation
+    {
+        get
+        {
+            EnsureResolved();
+            return cachedWorldRot;
+        }
+        set
+        {
+            if (inheritParentTransform && TryGetParentTransform(out TransformComponent2D? parent))
+            {
+                rot = value - parent!.WorldRotation;
+                MarkDirty();
+            }
+            else
+            {
+                Rotation = value;
+            }
+        }
+    }
+
+    /// <summary>Hierarchical local scale multiplier (default (1, 1)), propagated to children without conflating with quad <see cref="Size"/>.</summary>
+    [Inspect]
+    public Vector2 LocalScale
+    {
+        get => localScale;
+        set
+        {
+            localScale = value;
+            MarkDirty();
+        }
+    }
+
+    /// <summary>World-space scale composed through all ancestor transforms.</summary>
+    public Vector2 WorldScale
+    {
+        get
+        {
+            EnsureResolved();
+            return cachedWorldScale;
+        }
+        set
+        {
+            if (inheritParentTransform && TryGetParentTransform(out TransformComponent2D? parent))
+            {
+                Vector2 pScale = parent!.WorldScale;
+                localScale = new Vector2(
+                    MathF.Abs(pScale.X) > 1e-6f ? value.X / pScale.X : value.X,
+                    MathF.Abs(pScale.Y) > 1e-6f ? value.Y / pScale.Y : value.Y);
+                MarkDirty();
+            }
+            else
+            {
+                LocalScale = value;
+            }
+        }
+    }
+
+    /// <summary>Transforms a point from this entity's local space into world space.</summary>
+    public Vector2 TransformPoint(Vector2 localPoint)
+    {
+        EnsureResolved();
+        Vector2 scaled = localPoint * cachedWorldScale;
+        if (cachedWorldRot == 0.0f)
+            return cachedWorldPos + scaled;
+
+        float rad = float.DegreesToRadians(cachedWorldRot);
+        float cos = MathF.Cos(rad), sin = MathF.Sin(rad);
+        return new Vector2(
+            cachedWorldPos.X + scaled.X * cos - scaled.Y * sin,
+            cachedWorldPos.Y + scaled.X * sin + scaled.Y * cos);
+    }
+
+    /// <summary>Transforms a point from world space into this entity's local space.</summary>
+    public Vector2 InverseTransformPoint(Vector2 worldPoint)
+    {
+        EnsureResolved();
+        Vector2 delta = worldPoint - cachedWorldPos;
+        if (cachedWorldRot != 0.0f)
+        {
+            float rad = float.DegreesToRadians(-cachedWorldRot);
+            float cos = MathF.Cos(rad), sin = MathF.Sin(rad);
+            delta = new Vector2(delta.X * cos - delta.Y * sin, delta.X * sin + delta.Y * cos);
+        }
+
+        return new Vector2(
+            MathF.Abs(cachedWorldScale.X) > 1e-6f ? delta.X / cachedWorldScale.X : delta.X,
+            MathF.Abs(cachedWorldScale.Y) > 1e-6f ? delta.Y / cachedWorldScale.Y : delta.Y);
     }
 
     /// <summary>
@@ -163,7 +388,7 @@ public sealed class TransformComponent2D : GameComponent
         set
         {
             size = value;
-            dirty = true;
+            MarkDirty();
         }
     }
 
@@ -178,6 +403,6 @@ public sealed class TransformComponent2D : GameComponent
     /// </summary>
     public override void Initialize()
     {
-        dirty = true;
+        MarkDirty();
     }
 }

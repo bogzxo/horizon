@@ -18,6 +18,7 @@ internal sealed class PhysicsStaticGrid
 
     // What every shape was made from, for the bodies which test against the fixtures themselves
     private IPhysicsFixture[] _fixtures = [];
+    private PhysicsBodyComponent2D[] _bodies = [];
     private Vector2[] _bodyPositions = [];
 
     // The shapes touching cell i are _cellShapes[_cellStart[i].._cellStart[i + 1]]
@@ -122,6 +123,7 @@ internal sealed class PhysicsStaticGrid
     {
         var shapes = new List<PhysicsShape>(fixtureCount);
         var fixtures = new List<IPhysicsFixture>(fixtureCount);
+        var bodies = new List<PhysicsBodyComponent2D>(fixtureCount);
         var bodyPositions = new List<Vector2>(fixtureCount);
         Vector2 min = new(float.MaxValue), max = new(float.MinValue);
 
@@ -133,6 +135,7 @@ internal sealed class PhysicsStaticGrid
 
                 shapes.Add(shape);
                 fixtures.Add(fixture);
+                bodies.Add(body);
                 bodyPositions.Add(body.Position);
                 min = Vector2.Min(min, shape.Min);
                 max = Vector2.Max(max, shape.Max);
@@ -141,6 +144,7 @@ internal sealed class PhysicsStaticGrid
 
         _shapes = [.. shapes];
         _fixtures = [.. fixtures];
+        _bodies = [.. bodies];
         _bodyPositions = [.. bodyPositions];
         _stamps = new int[_shapes.Length];
         _found = new int[_shapes.Length];
@@ -148,7 +152,7 @@ internal sealed class PhysicsStaticGrid
         bool allRects = true;
         for (int i = 0; i < _shapes.Length; i++)
         {
-            if (_shapes[i].IsCircle || _shapes[i].Outline is not null)
+            if (_fixtures[i].Shape != PhysicsFixtureShape.Rectangle || _shapes[i].IsCircle || _shapes[i].Outline is not null)
             {
                 allRects = false;
                 break;
@@ -218,6 +222,8 @@ internal sealed class PhysicsStaticGrid
     public ref readonly PhysicsShape this[int shape] => ref _shapes[shape];
 
     public IPhysicsFixture GetFixture(int shape) => _fixtures[shape];
+
+    public PhysicsBodyComponent2D GetBody(int shape) => _bodies[shape];
 
     /// <summary>
     /// Where the body of a shape was when the grid was built.

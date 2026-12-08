@@ -111,7 +111,7 @@ public partial class WindowManager
     /// </summary>
     public void RequestFrames(double seconds = FRAMES_AFTER)
     {
-        if ((Behaviour & ApplicationBehaviour.DrawOnChange) == 0)
+        if (disposed || (Behaviour & ApplicationBehaviour.DrawOnChange) == 0)
             return;
 
         ExtendDeadline(ref drawUntil, Stopwatch.GetTimestamp(), seconds);
@@ -152,6 +152,9 @@ public partial class WindowManager
     public void RequestSmooth(double seconds = FRAMES_AFTER,
         [CallerFilePath] string file = "", [CallerMemberName] string member = "")
     {
+        if (disposed)
+            return;
+
         TraceMotion(file, member);
         // When transitioning from calm/idle into smooth, wake both loops immediately so the animation
         // never stalls waiting out a 41 ms / 100 ms calm sleep.
@@ -210,7 +213,7 @@ public partial class WindowManager
     public void NoteInput()
     {
         // A game was never told about input this way, it has nothing to wake
-        if (Behaviour == ApplicationBehaviour.None)
+        if (disposed || Behaviour == ApplicationBehaviour.None)
             return;
 
         long now = Stopwatch.GetTimestamp();

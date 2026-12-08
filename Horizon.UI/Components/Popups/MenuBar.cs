@@ -23,8 +23,11 @@ public sealed class MenuItem
     public string Icon { get => icon; set => icon = value ?? string.Empty; }
     private string icon = string.Empty;
 
-    /// <summary>Optional colour override for <see cref="Icon"/>; null uses the menu's default icon tone.</summary>
+    /// <summary>Optional colour override for <see cref="Icon"/>; null uses <see cref="Tone"/> or the menu's default icon tone.</summary>
     public Vector4? IconColor { get; set; }
+
+    /// <summary>Optional semantic tone used to tint <see cref="Icon"/> when <see cref="IconColor"/> is unset.</summary>
+    public UITone Tone { get; set; } = UITone.Neutral;
 
     /// <summary>What picking the item does.</summary>
     public Action? OnPicked { get; set; }
@@ -138,9 +141,9 @@ public sealed class Menu(string title)
     /// <param name="destructive">Whether it throws something away, see <see cref="MenuItem.IsDestructive"/>.</param>
     /// <param name="iconColor">Optional colour override for <paramref name="icon"/>; null uses the menu's default icon tone.</param>
     /// <returns>The item, to say more about (when it can be picked, whether it is checked).</returns>
-    public MenuItem Add(string label, Action picked, string shortcut = "", string icon = "", bool destructive = false, Vector4? iconColor = null)
+    public MenuItem Add(string label, Action picked, string shortcut = "", string icon = "", bool destructive = false, Vector4? iconColor = null, UITone tone = UITone.Neutral)
     {
-        var item = new MenuItem { Label = label, OnPicked = picked, Shortcut = shortcut, Icon = icon, IsDestructive = destructive, IconColor = iconColor };
+        var item = new MenuItem { Label = label, OnPicked = picked, Shortcut = shortcut, Icon = icon, IsDestructive = destructive, IconColor = iconColor, Tone = tone };
         items.Add(item);
         return item;
     }
@@ -158,10 +161,10 @@ public sealed class Menu(string title)
 
     /// <summary>Adds a menu of its own at the end of this one, which opens to the side when the pointer rests on it.</summary>
     /// <returns>The menu, to add to.</returns>
-    public Menu AddMenu(string title, string icon = "", Vector4? iconColor = null)
+    public Menu AddMenu(string title, string icon = "", Vector4? iconColor = null, UITone tone = UITone.Neutral)
     {
         var submenu = new Menu(title);
-        items.Add(new MenuItem { Label = title, Icon = icon, IconColor = iconColor, Submenu = submenu });
+        items.Add(new MenuItem { Label = title, Icon = icon, IconColor = iconColor, Tone = tone, Submenu = submenu });
         return submenu;
     }
 
@@ -275,7 +278,11 @@ public partial class MenuBar : UIComponent
             titlesHash.Add(menus[i].Title);
         }
 
-        var key = (Room, skin.Font, scale, menus.Count, shownHash.ToHashCode(), titlesHash.ToHashCode());
+        float effectiveRoom = Room > 0.0f ? Room
+            : (Fill & UIFill.Horizontal) != 0 && Bounds.Width > 0.0f ? Bounds.Width
+            : 0.0f;
+
+        var key = (effectiveRoom, skin.Font, scale, menus.Count, shownHash.ToHashCode(), titlesHash.ToHashCode());
         if (key == foldedFor)
             return;
         foldedFor = key;
@@ -312,7 +319,7 @@ public partial class MenuBar : UIComponent
         cachedMeasureScale = scale;
 
         int at = menus.Count;
-        if (Room > 0.0f)
+        if (effectiveRoom > 0.0f)
         {
             float whole = 0.0f;
             for (int i = 0; i < menus.Count; i++)
@@ -321,9 +328,9 @@ public partial class MenuBar : UIComponent
                     whole += cachedTitleWidths[i];
             }
 
-            if (whole > Room + 0.5f)
+            if (whole > effectiveRoom + 0.5f)
             {
-                float room = Room - cachedTitleWidths[menus.Count], used = 0.0f;
+                float room = effectiveRoom - cachedTitleWidths[menus.Count], used = 0.0f;
                 for (at = 0; at < menus.Count; at++)
                 {
                     if (!menus[at].Shown)
@@ -413,6 +420,13 @@ public partial class MenuBar : UIComponent
     private UISkin? Skin => Module?.Compositor.Skin;
 
     private float TextScaleOf(UISkin skin) => TextScale > 0.0f ? TextScale : skin.TextScale;
+
+    protected override void Arrange(UIRect content)
+    {
+        base.Arrange(content);
+        if (Room <= 0.0f && (Fill & UIFill.Horizontal) != 0 && Bounds.Width > 0.0f && Module?.Compositor.Skin is { } skin)
+            Fold(skin);
+    }
 
     protected override Vector2 Measure(UISkin skin)
     {
@@ -552,7 +566,9 @@ public partial class MenuBar : UIComponent
 
             // The word of the open menu stays lit, the others light up under the pointer
             // always there, see-through when not lit, or the quads after it shift (ToggleButton has why)
-            list.Box(title, shown ? skin.TextColor with { W = ListBox.PICKED } : IsHovered && title.Contains(pointer) ? skin.HoverColor : skin.HoverColor with { W = 0.0f });
+            bool over = IsHovered && title.Contains(pointer);
+            if ((!shown && !over) || !list.Surface("selection", shown ? UISurfaceState.Selected : UISurfaceState.Hover, title))
+                list.Box(title, shown ? skin.TextColor with { W = ListBox.PICKED } : over ? skin.HoverColor : skin.HoverColor with { W = 0.0f });
 
             string shownTitle = cachedShownTitles[i];
             list.Text(shownTitle, title, Origin.Center, scale, skin.TextColor, markup: false);

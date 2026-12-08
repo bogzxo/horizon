@@ -419,6 +419,8 @@ internal sealed partial class MenuPanel
                 : skin.HoverColor;
 
         list.BeginPart(partBase + HIGHLIGHT_PART);
+        if (!destructive && list.Surface("selection", UISurfaceState.Selected, highlight))
+            return;
         list.RoundRect(highlight, radius, fill);
         if (glassy)
             list.RoundOutline(highlight, radius, 1.0f, destructive ? Vector4.Zero : skin.AccentColor with { W = 0.36f });
@@ -464,7 +466,21 @@ internal sealed partial class MenuPanel
         bool entering = list.BeginEntrance(ref openedAt, new Vector2(bounds.Min.X, bounds.Max.Y), partBase > 0 ? new Vector2(-6.0f, 0.0f) : new Vector2(0.0f, 6.0f));
 
         // What every popup sits on, a shadow, the glass when there is any, the panel and a hairline
-        list.Popup(bounds, glass);
+        if (skin.HasSurface("menu"))
+        {
+            UIElevationRecipe pop = skin.Tokens.ResolveElevation(UIElevation.Popup);
+            float popRadius = skin.Tokens.IsSquare ? 0.0f : MathF.Min(skin.PopupRadius, bounds.Height * 0.3f);
+            list.Shadow(bounds, popRadius, pop.Blur, new Vector4(0, 0, 0, pop.Alpha), pop.Offset);
+            if (glass is { } frosted)
+                list.Glass(bounds, popRadius, frosted, skin.Palette.Raised);
+            list.Surface("menu", UISurfaceState.Normal, bounds);
+            UIRect inset = bounds.Shrink(new UIEdges(2.0f));
+            float divider = MathF.Min(inset.Min.X + 24.0f, inset.Max.X);
+            UIRect gutter = new(inset.Min, new Vector2(divider, inset.Max.Y));
+            list.Surface("menu_gutter", UISurfaceState.Normal, gutter, across: true);
+        }
+        else
+            list.Popup(bounds, glass);
 
         Vector4 ruleBase = skin.TextColor * skin.DisabledTint;
         Vector4 disabled = DisabledTone(skin);
@@ -513,7 +529,8 @@ internal sealed partial class MenuPanel
                 list.Symbol("check", mark, skin.AccentColor);
             else if (item.Icon.Length > 0)
             {
-                Vector4 iconColor = item.IconColor is { } ownColor
+                Vector4? resolvedTone = item.IconColor ?? (item.Tone != UITone.Neutral ? skin.ToneColor(item.Tone) : null);
+                Vector4 iconColor = resolvedTone is { } ownColor
                     ? (enabled ? ownColor : ownColor * skin.DisabledTint)
                     : (enabled && !item.IsDestructive && !lit ? IconTone(skin, color) : color);
                 list.Symbol(item.Icon, mark, iconColor);

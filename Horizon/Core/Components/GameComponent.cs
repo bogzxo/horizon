@@ -72,4 +72,9 @@ public abstract class GameComponent : IGameComponent, ISnapshotSource
     /// snapshots of its own. Simulation thread, at the end of every tick.
     /// </summary>
     public virtual void Capture() { }
+
+    /// <summary>
+    /// Called on the simulation thread after a C# Hot Reload delta is applied cleanly to the running process.
+    /// </summary>
+    public virtual void OnHotReload() { }
 }

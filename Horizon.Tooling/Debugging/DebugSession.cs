@@ -53,7 +53,7 @@ public enum DebugEventKind
     /// <summary>It's over, with the program's exit code when it said one.</summary>
     Ended,
 
-    /// <summary>Function breakpoint verification or placement changed.</summary>
+    /// <summary>Breakpoint verification or placement changed.</summary>
     BreakpointsChanged
 }
 
@@ -83,8 +83,9 @@ public sealed partial class DebugSession : IDisposable
 {
     private readonly DebugAdapterConnection connection;
     private readonly Process? adapter;
+    private volatile bool terminateDebuggeeOnStop;
     /// <summary>Whether ending this session also ends its program. False for an externally started process.</summary>
-    public bool TerminatesDebuggeeOnStop { get; }
+    public bool TerminatesDebuggeeOnStop => terminateDebuggeeOnStop;
     /// <summary>Native user-code filtering, applied when the session launches or attaches.</summary>
     public bool JustMyCode { get; set; } = true;
     private readonly object stoppingLock = new();
@@ -94,6 +95,7 @@ public sealed partial class DebugSession : IDisposable
     private volatile DebugState state = DebugState.Starting;
     private int ended;
     private int stoppedThread = -1;
+    private DebugEvent? lastStopped;
 
     internal TimeSpan ConfigureTimeout { get; set; } = TimeSpan.FromSeconds(20);
 
@@ -107,7 +109,7 @@ public sealed partial class DebugSession : IDisposable
     {
         this.connection = connection;
         this.adapter = adapter;
-        TerminatesDebuggeeOnStop = terminateDebuggeeOnStop;
+        this.terminateDebuggeeOnStop = terminateDebuggeeOnStop;
         connection.OnEvent = Happened;
         // The pipe to the debugger broken, said with what broke it. It used to end the session as if the program had
         connection.Closed = broke => End(-1, broke?.Message ?? LOST);
@@ -207,6 +209,9 @@ public sealed partial class DebugSession : IDisposable
                     ["stopOnEntry"] = false
                 };
 
+            if (kind == CORECLR)
+                launch["enableStepFiltering"] = JustMyCode;
+
             if (kind == PYTHON)
             {
                 launch.Remove("stopAtEntry");
@@ -273,14 +278,19 @@ public sealed partial class DebugSession : IDisposable
                 if (selected.HasExited || selected.StartTime.ToUniversalTime() != expected.ToUniversalTime())
                     throw new InvalidOperationException("The selected process has exited or been replaced.");
             }
-            await Configure(connection.Request("attach", new JsonObject
+            if (processId > 0)
+                ProcessId = processId;
+            var attach = new JsonObject
             {
                 ["name"] = "Hex",
                 ["type"] = kind,
                 ["request"] = "attach",
                 ["processId"] = processId,
                 ["justMyCode"] = JustMyCode
-            }), breakpointsByFile).ConfigureAwait(false);
+            };
+            if (kind == CORECLR)
+                attach["enableStepFiltering"] = JustMyCode;
+            await Configure(connection.Request("attach", attach), breakpointsByFile).ConfigureAwait(false);
             return true;
         }
         catch (Exception e)
@@ -393,12 +403,39 @@ public sealed partial class DebugSession : IDisposable
         if (state != DebugState.Stopped || stoppedThread < 0 || preparingRunTarget && !runTo)
             return;
 
-        Interlocked.Increment(ref threadEpoch);
+        long epoch = Interlocked.Increment(ref threadEpoch);
+        DebugEvent? prior = lastStopped;
         state = DebugState.Running;
         happened.Enqueue(new DebugEvent(DebugEventKind.Continued, string.Empty, [], 0));
         var arguments = new JsonObject { ["threadId"] = stoppedThread };
         if (granularity is not null) arguments["granularity"] = granularity;
-        _ = Quietly(connection.Request(command, arguments));
+        _ = GoAsync(command, arguments, epoch, prior);
+    }
+
+    private async Task GoAsync(string command, JsonObject arguments, long epoch, DebugEvent? prior)
+    {
+        try
+        {
+            await connection.Request(command, arguments).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            // If the adapter rejected the step/continue (for example netcoredbg 0x80131309 when paused
+            // on a thread without managed IL) and nothing else has stopped or ended the session since,
+            // restore the stopped state so the UI never wedges in Running with disabled step controls.
+            if (state == DebugState.Running && Volatile.Read(ref threadEpoch) == epoch)
+            {
+                string message = string.IsNullOrWhiteSpace(error.Message) ? "the debugger refused the request" : error.Message;
+                string prefix = command == "continue" ? "continue failed" : "step failed";
+                happened.Enqueue(new DebugEvent(DebugEventKind.Output, $"stderr\tCould not {command}: {message}\n", [], 0));
+                var restored = prior is { } previous
+                    ? previous with { Text = $"{prefix}: {message}", ConditionFailed = null }
+                    : new DebugEvent(DebugEventKind.Stopped, $"{prefix}: {message}", [], 0);
+                lastStopped = restored;
+                state = DebugState.Stopped;
+                happened.Enqueue(restored);
+            }
+        }
     }
 
     /// <summary>Stops it where it is.</summary>
@@ -459,6 +496,87 @@ public sealed partial class DebugSession : IDisposable
         }
 
         End(-1);
+    }
+
+    /// <summary>
+    /// Detaches the debug adapter cleanly (<c>terminateDebuggee = false</c>) so the target process continues
+    /// running (for example, to allow CoreCLR <c>MetadataUpdater.ApplyUpdate</c> during C# Hot Reload),
+    /// shuts down the adapter process without killing the target, and marks this session ended.
+    /// </summary>
+    public Task<bool> DetachWithoutTerminatingAsync()
+    {
+        lock (stoppingLock)
+        {
+            terminateDebuggeeOnStop = false;
+            if (stopping is { } existingStop)
+                return CoalesceExistingStopForDetachAsync(existingStop);
+
+            Task<bool> detachTask = DetachCoreAsync();
+            stopping = detachTask;
+            return detachTask;
+        }
+    }
+
+    private async Task<bool> CoalesceExistingStopForDetachAsync(Task existingStop)
+    {
+        bool disconnected = false;
+        try
+        {
+            await existingStop.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+            disconnected = true;
+        }
+        catch (Exception)
+        {
+            disconnected = false;
+        }
+
+        End(-1);
+        connection.Dispose();
+        ShutdownAdapterWithoutTarget();
+        return disconnected;
+    }
+
+    private async Task<bool> DetachCoreAsync()
+    {
+        bool disconnected = false;
+        if (!connection.IsClosed)
+        {
+            try
+            {
+                await connection.Request("disconnect", new JsonObject { ["terminateDebuggee"] = false, ["suspendDebuggee"] = false })
+                    .WaitAsync(TimeSpan.FromSeconds(3))
+                    .ConfigureAwait(false);
+                disconnected = true;
+            }
+            catch (Exception)
+            {
+                disconnected = false;
+            }
+        }
+
+        End(-1);
+        connection.Dispose();
+        ShutdownAdapterWithoutTarget();
+        return disconnected;
+    }
+
+    private void ShutdownAdapterWithoutTarget()
+    {
+        if (adapter is null)
+            return;
+
+        try
+        {
+            if (!adapter.HasExited)
+                adapter.WaitForExit(300);
+
+            if (!adapter.HasExited)
+                adapter.Kill(entireProcessTree: false);
+        }
+        catch (Exception)
+        {
+            // gone already
+        }
     }
 
     /// <summary>The scopes of a frame, its locals and the rest.</summary>
@@ -634,7 +752,7 @@ public sealed partial class DebugSession : IDisposable
                 DataBreakpointMoved(body?["breakpoint"]);
                 InstructionBreakpointMoved(body?["breakpoint"]);
                 SourceReferenceBreakpointMoved(body?["breakpoint"], Text(body?["reason"]));
-                Moved(body?["breakpoint"]);
+                Moved(body?["breakpoint"], Text(body?["reason"]));
                 break;
         }
     }
@@ -656,18 +774,39 @@ public sealed partial class DebugSession : IDisposable
         }
 
         // netcoredbg can enumerate a runtime helper first after attach. Pausing it suspends the process but gives
-        // no managed stack. Inspect the other paused threads before presenting an empty call stack to the user.
+        // no managed stack. Inspect the other paused threads before presenting an empty call stack to the user,
+        // preferring a thread with local source frames over an external-only runtime thread.
         if (frames.Count == 0 && reason == "pause" && completionAdapter == CORECLR && Current())
         {
             try
             {
+                int fallbackThread = -1;
+                List<DebugFrame>? fallbackFrames = null;
                 foreach (var candidate in await Threads().ConfigureAwait(false))
                 {
                     if (!Current()) return;
                     if (candidate.Id <= 0 || candidate.Id == thread) continue;
-                    try { frames.AddRange(await StackTrace(candidate.Id).ConfigureAwait(false)); }
+                    IReadOnlyList<DebugFrame> candidateFrames;
+                    try { candidateFrames = await StackTrace(candidate.Id).ConfigureAwait(false); }
                     catch (Exception) { continue; } // An individual runtime thread may not have a managed stack.
-                    if (frames.Count > 0) { thread = candidate.Id; break; }
+                    if (candidateFrames.Count == 0) continue;
+                    if (candidateFrames.Any(static frame => frame.File is not null))
+                    {
+                        frames.AddRange(candidateFrames);
+                        thread = candidate.Id;
+                        fallbackFrames = null;
+                        break;
+                    }
+                    if (fallbackFrames is null)
+                    {
+                        fallbackThread = candidate.Id;
+                        fallbackFrames = [.. candidateFrames];
+                    }
+                }
+                if (frames.Count == 0 && fallbackFrames is not null)
+                {
+                    frames.AddRange(fallbackFrames);
+                    thread = fallbackThread;
                 }
             }
             catch (Exception) { } // Keep a genuine empty stop if the adapter cannot enumerate paused threads.
@@ -696,8 +835,10 @@ public sealed partial class DebugSession : IDisposable
             : reason == "exception" ? await ExceptionNow().ConfigureAwait(false) : null;
         if (!Current())
             return;
+        var stopped = new DebugEvent(DebugEventKind.Stopped, text is { Length: > 0 } ? $"{reason}, {text}" : reason, frames, 0, exception, failed);
+        lastStopped = stopped;
         state = DebugState.Stopped;
-        happened.Enqueue(new DebugEvent(DebugEventKind.Stopped, text is { Length: > 0 } ? $"{reason}, {text}" : reason, frames, 0, exception, failed));
+        happened.Enqueue(stopped);
     }
 
     // What the exception it stopped on was, asked of a debugger that answers exceptionInfo, null of one that doesn't
@@ -730,25 +871,16 @@ public sealed partial class DebugSession : IDisposable
     // The program itself, by its process id, held from when the debugger says it started so its own exit code can be read
     private Process? debuggee;
 
-    /// <summary>The process id of the program being debugged once the debugger has said it, null before (or if it never does).</summary>
-    public int? ProcessId
-    {
-        get
-        {
-            try
-            {
-                return debuggee?.Id;
-            }
-            catch (InvalidOperationException)
-            {
-                return null;
-            }
-        }
-    }
+    /// <summary>The process id of the program being debugged once known from DAP <c>process</c> or <c>Attach</c>, or <c>0</c> if unknown.</summary>
+    public int ProcessId { get; private set; }
 
     private void Follow(int processId)
     {
-        if (processId <= 0 || debuggee is not null)
+        if (processId <= 0)
+            return;
+
+        ProcessId = processId;
+        if (debuggee is not null)
             return;
 
         try
@@ -818,7 +950,7 @@ public sealed partial class DebugSession : IDisposable
         try
         {
             if (adapter is { HasExited: false })
-                adapter.Kill(entireProcessTree: true);
+                adapter.Kill(entireProcessTree: TerminatesDebuggeeOnStop);
         }
         catch (Exception)
         {

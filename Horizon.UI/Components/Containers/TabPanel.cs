@@ -134,6 +134,8 @@ public class TabPanel : UIComponent
             foldSpring.SetTarget(target);
     }
 
+    public override UIResize GripAt(Vector2 point) => folded ? UIResize.None : base.GripAt(point);
+
     /// <summary>How tall it is folded, its strip and the room round it.</summary>
     public float FoldedHeight => Module?.Compositor.Skin is { } skin ? HeaderOf(skin) + Spacing * 0.5f + Padding.Total.Y : 0.0f;
 
@@ -257,6 +259,13 @@ public class TabPanel : UIComponent
 
     /// <summary>The colour of the names of the tabs that aren't open, null for the skin's text dimmed.</summary>
     public Vector4? Color { get; set; }
+
+    /// <summary>Explicit alias for <see cref="Color"/> (inactive tab label ink colour, not panel background).</summary>
+    public Vector4? InactiveTabColor
+    {
+        get => Color;
+        set => Color = value;
+    }
 
     /// <summary>
     /// The layout a page is made from when the program adds pages of its own (<see cref="AddPage"/>), next to this one's
@@ -565,8 +574,9 @@ public class TabPanel : UIComponent
             new Vector2(header.Min.X + pillX.Value, header.Min.Y),
             new Vector2(header.Min.X + pillX.Value + pillW.Value, header.Max.Y));
         UIRect activePill = activeTab.Shrink(new UIEdges(2.0f, 3.0f));
-        Vector4 activeFill = (AccentColor is { } givenAccent ? givenAccent : skin.TextColor) with { W = ListBox.PICKED * alpha };
-        list.Box(activePill, activeFill);
+        Vector4 selectionBase = AccentColor ?? skin.Tokens.ResolveSurface(UISurfaceRole.Selection).Fill;
+        Vector4 activeFill = selectionBase with { W = (AccentColor is not null ? ListBox.PICKED : selectionBase.W) * alpha };
+        list.RoundRect(activePill, skin.Tokens.Metrics.RadiusSm, activeFill);
 
         for (int i = 0; i < ChildSpan.Length; i++)
         {
@@ -578,7 +588,8 @@ public class TabPanel : UIComponent
             // Hover pill only; the open tab fill glides via the shared PILL_PART behind the tabs.
             // Always there, see-through when not lit, or the quads after it shift (ToggleButton has why)
             UIRect pill = tab.Shrink(new UIEdges(2.0f, 3.0f));
-            list.Box(pill, !open && IsHovered && tab.Contains(pointer) ? skin.HoverColor : skin.HoverColor with { W = 0.0f });
+            Vector4 hoverFill = skin.Tokens.ResolveSurface(UISurfaceRole.ControlHover).Fill;
+            list.RoundRect(pill, skin.Tokens.Metrics.RadiusSm, !open && IsHovered && tab.Contains(pointer) ? hoverFill : hoverFill with { W = 0.0f });
 
             list.Text(cachedTitles[i], tab, Origin.Center, scale, open ? accent : dim);
         }

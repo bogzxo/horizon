@@ -63,6 +63,21 @@ public static class WindowsBackdrop
     }
 
     private static Vector4? acrylicTint;
+    private static volatile bool cleanAcrylic;
+
+    /// <summary>Use the Windows blur accent without Acrylic's luminosity and grain layers.</summary>
+    public static bool CleanAcrylic
+    {
+        get => cleanAcrylic;
+        set
+        {
+            if (cleanAcrylic == value)
+                return;
+
+            cleanAcrylic = value;
+            LookChanged();
+        }
+    }
 
     /// <summary>
     /// The tint of the system's own layer of Acrylic, straight sRGB with its opacity, the application's from its look

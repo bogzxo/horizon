@@ -26,9 +26,20 @@ public partial class ScrollPanel : Panel
         {
             // Said by somebody, not eased to by the wheel
             ease.Stop();
-            held = -1.0f;
+            pendingScrollTarget = null;
             offsetSaid = true;
-            offset = Math.Clamp(value, 0.0f, MaxOffset);
+            float max = MaxOffset;
+            float wanted = MathF.Max(0.0f, value);
+            offset = Math.Clamp(wanted, 0.0f, max);
+            if (wanted > max + 0.5f)
+            {
+                held = wanted;
+                heldLayouts = HELD_LAYOUTS;
+            }
+            else
+            {
+                held = -1.0f;
+            }
             barState.SyncOffset(offset, ScrollBarMotionAllowed);
         }
     }
@@ -81,29 +92,80 @@ public partial class ScrollPanel : Panel
     private protected float laidMax;
 
     // Where it was put before what's in it got too short to stay there, -1 for nowhere, see Arrange
-    private float held = -1.0f;
+    private protected float held = -1.0f;
 
     // How many layouts more it's held for, and how many it's held for at all
-    private int heldLayouts;
-    private const int HELD_LAYOUTS = 2;
+    private protected int heldLayouts;
+    private protected const int HELD_LAYOUTS = 2;
+
+    // Deferred ScrollIntoView / ScrollToTop target when called before layout gives the panel or target non-empty bounds.
+    private UIComponent? pendingScrollTarget;
+    private bool pendingScrollToTop;
+    private bool pendingScrollSmooth;
+
+    // Optional anchor component whose position in the viewport is preserved across the next Arrange (e.g. zoom or resize).
+    private (UIComponent Component, float AnchorFraction, float ViewportFraction)? anchorTarget;
+
+    /// <summary>Optional Ctrl/Cmd+Wheel zoom callback. When set, primary-modified wheel events invoke this instead of scrolling.</summary>
+    public Func<float, bool>? OnZoom { get; set; }
+
+    /// <summary>Optional trackpad pinch-to-zoom callback.</summary>
+    public Func<float, bool>? OnPinch { get; set; }
+
+    /// <summary>Optional trackpad smart-zoom (double-tap) callback.</summary>
+    public Func<bool>? OnSmartZoom { get; set; }
+
+    /// <summary>
+    /// Preserves <paramref name="component"/>'s vertical position across the next layout pass (e.g. during zoom or resize).
+    /// <paramref name="anchorFraction"/> is the fraction from top (0) to bottom (1) of the component;
+    /// <paramref name="viewportFraction"/> is the target fraction from top (0) to bottom (1) of the viewport.
+    /// </summary>
+    public void AnchorTo(UIComponent component, float anchorFraction = 0.5f, float viewportFraction = 0.5f)
+    {
+        anchorTarget = (component, Math.Clamp(anchorFraction, 0.0f, 1.0f), Math.Clamp(viewportFraction, 0.0f, 1.0f));
+    }
 
     /// <summary>
     /// Scrolls just far enough for a component inside the panel to be in view, by where it was last laid out. Nothing
-    /// if it is in view already. For a list that is walked with a gamepad, or an editor showing what was picked.
+    /// if it is in view already. If called before layout assigns bounds, defers until the next arrange pass.
     /// </summary>
-    public void ScrollIntoView(UIComponent component)
+    public void ScrollIntoView(UIComponent component) => ScrollIntoView(component, smooth: false);
+
+    /// <summary>
+    /// Scrolls just far enough for <paramref name="component"/> to be in view, optionally easing smoothly via <see cref="ScrollTo"/>.
+    /// </summary>
+    public void ScrollIntoView(UIComponent component, bool smooth)
     {
         UIRect content = Bounds.Shrink(Padding);
         UIRect target = component.Bounds;
 
         if (content.IsEmpty || target.IsEmpty)
+        {
+            pendingScrollTarget = component;
+            pendingScrollToTop = false;
+            pendingScrollSmooth = smooth;
             return;
+        }
+
+        pendingScrollTarget = null;
+        float baseOffset = smooth ? OffsetGoal : offset;
+        float shift = baseOffset - offset;
+        float targetMaxY = target.Max.Y + shift;
+        float targetMinY = target.Min.Y + shift;
 
         // Up for something above the window, down for something below it. Something taller than the window shows its top
-        if (target.Max.Y > content.Max.Y)
-            Offset -= target.Max.Y - content.Max.Y;
-        else if (target.Min.Y < content.Min.Y)
-            Offset += MathF.Min(content.Min.Y - target.Min.Y, content.Max.Y - target.Max.Y);
+        float wanted = baseOffset;
+        if (targetMaxY > content.Max.Y)
+            wanted -= targetMaxY - content.Max.Y;
+        else if (targetMinY < content.Min.Y)
+            wanted += MathF.Min(content.Min.Y - targetMinY, content.Max.Y - targetMaxY);
+        else
+            return;
+
+        if (smooth)
+            ScrollTo(wanted);
+        else
+            Offset = wanted;
     }
 
     /// <summary>Where it's scrolled to or easing to, what a list walked with the keys goes on from.</summary>
@@ -115,20 +177,28 @@ public partial class ScrollPanel : Panel
     /// </summary>
     public void ScrollTo(float goal)
     {
+        pendingScrollTarget = null;
         ease.Over.Stop();
         ease.To(goal, MaxOffset);
     }
 
     /// <summary>
     /// Scrolls a component inside the panel to the top of what's in view, or as near as the end of the content lets it,
-    /// for a section gone to by its name (where <see cref="ScrollIntoView"/> stops as soon as it shows, at the bottom).
+    /// for a section gone to by its name (where <see cref="ScrollIntoView(UIComponent)"/> stops as soon as it shows, at the bottom).
+    /// If called before layout assigns bounds, defers until the next arrange pass.
     /// </summary>
     public void ScrollToTop(UIComponent component)
     {
         UIRect content = Bounds.Shrink(Padding);
         if (content.IsEmpty || component.Bounds.IsEmpty)
+        {
+            pendingScrollTarget = component;
+            pendingScrollToTop = true;
+            pendingScrollSmooth = false;
             return;
+        }
 
+        pendingScrollTarget = null;
         Offset = Math.Clamp(Offset + (content.Max.Y - component.Bounds.Max.Y), 0.0f, MaxOffset);
     }
 
@@ -208,6 +278,62 @@ public partial class ScrollPanel : Panel
         laidMax = max;
 
         float width = MathF.Max(0.0f, content.Width);
+        ArrangeChildrenAtOffset(content, width);
+
+        if (anchorTarget is { } anchor)
+        {
+            anchorTarget = null;
+            if (anchor.Component.Visible && !anchor.Component.Bounds.IsEmpty && !content.IsEmpty)
+            {
+                float anchorY = anchor.Component.Bounds.Max.Y - anchor.AnchorFraction * anchor.Component.Bounds.Height;
+                float desiredY = content.Max.Y - anchor.ViewportFraction * content.Height;
+                float next = Math.Clamp(offset + (desiredY - anchorY), 0.0f, max);
+                if (MathF.Abs(next - offset) > 0.25f)
+                {
+                    offset = next;
+                    ArrangeChildrenAtOffset(content, width);
+                }
+            }
+        }
+
+        if (pendingScrollTarget is { } pending && !content.IsEmpty && !pending.Bounds.IsEmpty)
+        {
+            bool toTop = pendingScrollToTop;
+            bool smooth = pendingScrollSmooth;
+            pendingScrollTarget = null;
+            if (toTop)
+            {
+                float next = Math.Clamp(offset + (content.Max.Y - pending.Bounds.Max.Y), 0.0f, max);
+                if (MathF.Abs(next - offset) > 0.25f)
+                {
+                    offset = next;
+                    ArrangeChildrenAtOffset(content, width);
+                }
+            }
+            else if (smooth)
+            {
+                ScrollIntoView(pending, smooth: true);
+            }
+            else
+            {
+                UIRect target = pending.Bounds;
+                float next = offset;
+                if (target.Max.Y > content.Max.Y)
+                    next = Math.Clamp(offset - (target.Max.Y - content.Max.Y), 0.0f, max);
+                else if (target.Min.Y < content.Min.Y)
+                    next = Math.Clamp(offset + MathF.Min(content.Min.Y - target.Min.Y, content.Max.Y - target.Max.Y), 0.0f, max);
+
+                if (MathF.Abs(next - offset) > 0.25f)
+                {
+                    offset = next;
+                    ArrangeChildrenAtOffset(content, width);
+                }
+            }
+        }
+    }
+
+    private void ArrangeChildrenAtOffset(UIRect content, float width)
+    {
         foreach (var child in ChildSpan)
         {
             if (!child.Visible && !child.Sliding)
@@ -268,8 +394,15 @@ public partial class ScrollPanel : Panel
 
     protected internal override bool OnScroll(float delta)
     {
+        if (OnZoom is not null && Horizon.Engine.GameEngine.Instance?.Input.Keyboard.Primary == true)
+            return OnZoom(delta);
+
         if (MaxOffset <= 0.0f)
             return false;
+
+        held = -1.0f;
+        pendingScrollTarget = null;
+        anchorTarget = null;
 
         // A trackpad moves it by the pixel, the way a finger's drag does
         if (PreciseWheel)
@@ -288,9 +421,14 @@ public partial class ScrollPanel : Panel
         return true;
     }
 
+    protected internal override bool OnMagnify(float amount) => OnPinch?.Invoke(amount) == true;
+
+    protected internal override bool OnSmartMagnify() => OnSmartZoom?.Invoke() == true;
+
     protected internal override bool MeasuresChild(UIComponent child) => child.Visible || child.Sliding;
 
-    protected internal override bool UsesScrollSpeed => true;
+    protected internal override bool UsesScrollSpeed =>
+        OnZoom is null || Horizon.Engine.GameEngine.Instance?.Input.Keyboard.Primary != true;
 
     protected internal override bool HasOverscroll => ease.Over.Active;
 
@@ -308,6 +446,9 @@ public partial class ScrollPanel : Panel
         if ((delta.Y < 0.0f && offset <= 0.0f) || (delta.Y > 0.0f && offset >= max))
             return false;
 
+        held = -1.0f;
+        pendingScrollTarget = null;
+        anchorTarget = null;
         ease.Stop();
         offset = Math.Clamp(wanted, 0.0f, max);
         Scrolls++;

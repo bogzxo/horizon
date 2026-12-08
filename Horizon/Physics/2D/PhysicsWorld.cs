@@ -22,7 +22,7 @@ public enum PhysicsRadialTargets
     All = Bodies | Particles
 }
 
-public sealed class PhysicsWorld : GameComponent
+public sealed partial class PhysicsWorld : GameComponent
 {
     public override ComponentCapabilities Capabilities => ComponentCapabilities.UpdatePhysics | ComponentCapabilities.Capture;
     /// <summary>
@@ -41,7 +41,9 @@ public sealed class PhysicsWorld : GameComponent
     /// <summary>How wide the outlines are, in units of the world.</summary>
     public float DebugLineWidth { get; set; } = 1.0f;
     public List<PhysicsBodyComponent2D> StaticBodies { get; init; } = [];
+    public List<PhysicsBodyComponent2D> KinematicBodies { get; init; } = [];
     public List<PhysicsBodyComponent2D> DynamicBodies { get; init; } = new();
+    public List<IPhysicsJoint2D> Joints { get; } = [];
 
     public Vector2 Gravity { get; set; }
 
@@ -86,6 +88,9 @@ public sealed class PhysicsWorld : GameComponent
             case PhysicsBodySimulationType.Static:
                 this.StaticBodies.Add(body);
                 break;
+            case PhysicsBodySimulationType.Kinematic:
+                this.KinematicBodies.Add(body);
+                break;
             case PhysicsBodySimulationType.Dynamic:
                 this.DynamicBodies.Add(body);
                 break;
@@ -93,6 +98,17 @@ public sealed class PhysicsWorld : GameComponent
 
         return body;
     }
+
+    public bool RemoveBody(PhysicsBodyComponent2D body) =>
+        StaticBodies.Remove(body) || KinematicBodies.Remove(body) || DynamicBodies.Remove(body);
+
+    public T AddJoint<T>(T joint) where T : IPhysicsJoint2D
+    {
+        Joints.Add(joint);
+        return joint;
+    }
+
+    public bool RemoveJoint(IPhysicsJoint2D joint) => Joints.Remove(joint);
 
     /// <summary>
     /// Creates a set of particles which are simulated as small dynamic bodies, see <see cref="PhysicsParticleGroup"/>.
@@ -221,7 +237,43 @@ public sealed class PhysicsWorld : GameComponent
         {
             if ((targets & PhysicsRadialTargets.Bodies) != 0)
             {
-                foreach (var body in dynamicBodies)
+                foreach (var body in KinematicBodies)
+        {
+            foreach (var fixture in body.DynamicFixtures)
+            {
+                fixture.IsTouching = false;
+                fixture.ActiveContacts.Clear();
+            }
+            foreach (var fixture in body.KinematicFixtures)
+            {
+                fixture.IsTouching = false;
+                fixture.ActiveContacts.Clear();
+            }
+        }
+
+        // Advance kinematic bodies and carry any resting dynamic bodies riding on top of them
+        if (KinematicBodies.Count > 0)
+        {
+            for (int k = 0; k < KinematicBodies.Count; k++)
+            {
+                PhysicsBodyComponent2D kin = KinematicBodies[k];
+                Vector2 delta = kin.Velocity * dt;
+                if (delta == Vector2.Zero) continue;
+
+                // Detect dynamic bodies standing directly on top of this kinematic platform before moving it
+                for (int d = 0; d < dynamicBodies.Length; d++)
+                {
+                    PhysicsBodyComponent2D dyn = dynamicBodies[d];
+                    if (!CanCollide(dyn, kin)) continue;
+                    if (IsStandingOnBody(dyn, kin))
+                        dyn.Position += delta;
+                }
+
+                kin.Position += delta;
+            }
+        }
+
+        foreach (var body in dynamicBodies)
                 {
                     if (body != except && TryGetRadialPush(body.Position, centre, radius, out Vector2 push))
                     {
@@ -253,6 +305,42 @@ public sealed class PhysicsWorld : GameComponent
             fixture.ActiveContacts.Clear();
         }
         touchedStaticFixtures.Clear();
+
+        foreach (var body in KinematicBodies)
+        {
+            foreach (var fixture in body.DynamicFixtures)
+            {
+                fixture.IsTouching = false;
+                fixture.ActiveContacts.Clear();
+            }
+            foreach (var fixture in body.KinematicFixtures)
+            {
+                fixture.IsTouching = false;
+                fixture.ActiveContacts.Clear();
+            }
+        }
+
+        // Advance kinematic bodies and carry any resting dynamic bodies riding on top of them
+        if (KinematicBodies.Count > 0)
+        {
+            for (int k = 0; k < KinematicBodies.Count; k++)
+            {
+                PhysicsBodyComponent2D kin = KinematicBodies[k];
+                Vector2 delta = kin.Velocity * dt;
+                if (delta == Vector2.Zero) continue;
+
+                // Detect dynamic bodies standing directly on top of this kinematic platform before moving it
+                for (int d = 0; d < dynamicBodies.Length; d++)
+                {
+                    PhysicsBodyComponent2D dyn = dynamicBodies[d];
+                    if (!CanCollide(dyn, kin)) continue;
+                    if (IsStandingOnBody(dyn, kin))
+                        dyn.Position += delta;
+                }
+
+                kin.Position += delta;
+            }
+        }
 
         foreach (var body in dynamicBodies)
         {
@@ -320,9 +408,16 @@ public sealed class PhysicsWorld : GameComponent
 
             body.Force = Vector2.Zero;
 
-            // 3. Resolve X Axis
+            // 3. Resolve X Axis (with optional swept CCD substepping)
             var currentPosition = body.Position;
-            var nextPositionX = new Vector2(currentPosition.X + body.Velocity.X * dt, currentPosition.Y);
+            int substeps = ComputeCcdSubsteps(body, dt);
+            float subDt = dt / substeps;
+            Vector2 nextPositionY = currentPosition;
+
+            for (int step = 0; step < substeps; step++)
+            {
+            currentPosition = nextPositionY;
+            var nextPositionX = new Vector2(currentPosition.X + body.Velocity.X * subDt, currentPosition.Y);
             bool bouncedX = false;
 
             foreach (var fixture in body.DynamicFixtures)
@@ -334,6 +429,9 @@ public sealed class PhysicsWorld : GameComponent
                 {
                     foreach (int candidate in staticGrid.Query(Vector2.Min(currentPosition, nextPositionX) + local.Min, Vector2.Max(currentPosition, nextPositionX) + local.Max))
                     {
+                        var staticBody = staticGrid.GetBody(candidate);
+                        if (!CanCollide(body, staticBody)) continue;
+
                         var otherFixture = staticGrid.GetFixture(candidate);
 
                         // A platform is nothing to walk into, only something to land on
@@ -341,15 +439,18 @@ public sealed class PhysicsWorld : GameComponent
 
                         if (fixture.TestIntersection(otherFixture, nextPositionX, staticGrid.GetBodyPosition(candidate)))
                         {
-                            nextPositionX.X = body.StopsFlush
+                            float dirX = MathF.Sign(nextPositionX.X - currentPosition.X);
+                            nextPositionX.X = body.StopsFlush || body.ContinuousCollision
                                 ? currentPosition.X + (nextPositionX.X - currentPosition.X) * Reach(fixture, otherFixture, currentPosition, nextPositionX, staticGrid.GetBodyPosition(candidate))
                                 : currentPosition.X;
 
                             if (!bouncedX)
                             {
-                                body.Velocity = new Vector2(Bounce(body.Velocity.X, body.Restitution, dt), body.Velocity.Y);
+                                body.Velocity = new Vector2(Bounce(body.Velocity.X, body.Restitution, subDt), body.Velocity.Y);
                                 bouncedX = true;
                             }
+
+                            ApplyContactFriction(body, staticBody, verticalContact: false, subDt);
 
                             fixture.IsTouching = true;
                             if (!otherFixture.IsTouching)
@@ -359,6 +460,35 @@ public sealed class PhysicsWorld : GameComponent
                             }
                             fixture.ActiveContacts.Add(otherFixture);
                             otherFixture.ActiveContacts.Add(fixture);
+                            RecordContact(body, staticBody, fixture, otherFixture, nextPositionX, new Vector2(-dirX, 0.0f), isTrigger: false);
+                        }
+                    }
+                }
+
+                // Test against kinematic bodies...
+                for (int k = 0; k < KinematicBodies.Count; k++)
+                {
+                    var kin = KinematicBodies[k];
+                    if (!CanCollide(body, kin)) continue;
+                    foreach (var otherFixture in kin.DynamicFixtures)
+                    {
+                        if (otherFixture.OneWay) continue;
+                        if (fixture.TestIntersection(otherFixture, nextPositionX, kin.Position))
+                        {
+                            float dirX = MathF.Sign(nextPositionX.X - currentPosition.X);
+                            nextPositionX.X = body.StopsFlush || body.ContinuousCollision
+                                ? currentPosition.X + (nextPositionX.X - currentPosition.X) * Reach(fixture, otherFixture, currentPosition, nextPositionX, kin.Position)
+                                : currentPosition.X;
+                            if (!bouncedX)
+                            {
+                                body.Velocity = new Vector2(kin.Velocity.X + Bounce(body.Velocity.X - kin.Velocity.X, body.Restitution, subDt), body.Velocity.Y);
+                                bouncedX = true;
+                            }
+                            fixture.IsTouching = true;
+                            otherFixture.IsTouching = true;
+                            fixture.ActiveContacts.Add(otherFixture);
+                            otherFixture.ActiveContacts.Add(fixture);
+                            RecordContact(body, kin, fixture, otherFixture, nextPositionX, new Vector2(-dirX, 0.0f), isTrigger: false);
                         }
                     }
                 }
@@ -378,17 +508,18 @@ public sealed class PhysicsWorld : GameComponent
                             boxMaxX.Y < dynamicMin[otherIndex].Y || boxMinX.Y > dynamicMax[otherIndex].Y)) continue;
 
                         var other = dynamicBodies[otherIndex];
-                        if (SameGroup(body, other)) continue;
+                        if (!CanCollide(body, other)) continue;
 
                         bool resolvedOther = false;
                         foreach (var otherFixture in other.DynamicFixtures)
                         {
                             if (fixture.TestIntersection(otherFixture, nextPositionX, other.Position))
                             {
+                                float dirX = MathF.Sign(nextPositionX.X - currentPosition.X);
                                 if (BodiesPush)
                                 {
                                     // Right up against it if it stops flush, or pushing something along is a stutter
-                                    nextPositionX.X = body.StopsFlush
+                                    nextPositionX.X = body.StopsFlush || body.ContinuousCollision
                                         ? currentPosition.X + (nextPositionX.X - currentPosition.X) * Reach(fixture, otherFixture, currentPosition, nextPositionX, other.Position)
                                         : currentPosition.X;
                                     if (!resolvedOther)
@@ -422,6 +553,7 @@ public sealed class PhysicsWorld : GameComponent
                                 otherFixture.IsTouching = true;
                                 fixture.ActiveContacts.Add(otherFixture);
                                 otherFixture.ActiveContacts.Add(fixture);
+                                RecordContact(body, other, fixture, otherFixture, nextPositionX, new Vector2(-dirX, 0.0f), isTrigger: false);
                             }
                         }
                     }
@@ -430,7 +562,7 @@ public sealed class PhysicsWorld : GameComponent
 
             // 4. Resolve Y Axis using updated X position
             var startPositionY = new Vector2(nextPositionX.X, currentPosition.Y);
-            var nextPositionY = new Vector2(nextPositionX.X, currentPosition.Y + body.Velocity.Y * dt);
+            nextPositionY = new Vector2(nextPositionX.X, currentPosition.Y + body.Velocity.Y * subDt);
             bool bouncedY = false;
 
             foreach (var fixture in body.DynamicFixtures)
@@ -442,20 +574,26 @@ public sealed class PhysicsWorld : GameComponent
                 {
                     foreach (int candidate in staticGrid.Query(Vector2.Min(startPositionY, nextPositionY) + local.Min, Vector2.Max(startPositionY, nextPositionY) + local.Max))
                     {
+                        var staticBody = staticGrid.GetBody(candidate);
+                        if (!CanCollide(body, staticBody)) continue;
+
                         var otherFixture = staticGrid.GetFixture(candidate);
                         if (otherFixture.OneWay && !LandsOn(body, fixture, candidate, startPositionY)) continue;
 
                         if (fixture.TestIntersection(otherFixture, nextPositionY, staticGrid.GetBodyPosition(candidate)))
                         {
-                            nextPositionY.Y = body.StopsFlush
+                            float dirY = MathF.Sign(nextPositionY.Y - currentPosition.Y);
+                            nextPositionY.Y = body.StopsFlush || body.ContinuousCollision
                                 ? currentPosition.Y + (nextPositionY.Y - currentPosition.Y) * Reach(fixture, otherFixture, startPositionY, nextPositionY, staticGrid.GetBodyPosition(candidate))
                                 : currentPosition.Y;
 
                             if (!bouncedY)
                             {
-                                body.Velocity = new Vector2(body.Velocity.X, Bounce(body.Velocity.Y, body.Restitution, dt));
+                                body.Velocity = new Vector2(body.Velocity.X, Bounce(body.Velocity.Y, body.Restitution, subDt));
                                 bouncedY = true;
                             }
+
+                            ApplyContactFriction(body, staticBody, verticalContact: true, subDt);
 
                             fixture.IsTouching = true;
                             if (!otherFixture.IsTouching)
@@ -465,6 +603,35 @@ public sealed class PhysicsWorld : GameComponent
                             }
                             fixture.ActiveContacts.Add(otherFixture);
                             otherFixture.ActiveContacts.Add(fixture);
+                            RecordContact(body, staticBody, fixture, otherFixture, nextPositionY, new Vector2(0.0f, -dirY), isTrigger: false);
+                        }
+                    }
+                }
+
+                // Test against kinematic bodies...
+                for (int k = 0; k < KinematicBodies.Count; k++)
+                {
+                    var kin = KinematicBodies[k];
+                    if (!CanCollide(body, kin)) continue;
+                    foreach (var otherFixture in kin.DynamicFixtures)
+                    {
+                        if (fixture.TestIntersection(otherFixture, nextPositionY, kin.Position))
+                        {
+                            float dirY = MathF.Sign(nextPositionY.Y - currentPosition.Y);
+                            nextPositionY.Y = body.StopsFlush || body.ContinuousCollision
+                                ? currentPosition.Y + (nextPositionY.Y - currentPosition.Y) * Reach(fixture, otherFixture, startPositionY, nextPositionY, kin.Position)
+                                : currentPosition.Y;
+                            if (!bouncedY)
+                            {
+                                body.Velocity = new Vector2(body.Velocity.X, kin.Velocity.Y + Bounce(body.Velocity.Y - kin.Velocity.Y, body.Restitution, subDt));
+                                bouncedY = true;
+                            }
+                            ApplyContactFriction(body, kin, verticalContact: true, subDt);
+                            fixture.IsTouching = true;
+                            otherFixture.IsTouching = true;
+                            fixture.ActiveContacts.Add(otherFixture);
+                            otherFixture.ActiveContacts.Add(fixture);
+                            RecordContact(body, kin, fixture, otherFixture, nextPositionY, new Vector2(0.0f, -dirY), isTrigger: false);
                         }
                     }
                 }
@@ -484,16 +651,17 @@ public sealed class PhysicsWorld : GameComponent
                             boxMaxY.Y < dynamicMin[otherIndex].Y || boxMinY.Y > dynamicMax[otherIndex].Y)) continue;
 
                         var other = dynamicBodies[otherIndex];
-                        if (SameGroup(body, other)) continue;
+                        if (!CanCollide(body, other)) continue;
 
                         bool resolvedOther = false;
                         foreach (var otherFixture in other.DynamicFixtures)
                         {
                             if (fixture.TestIntersection(otherFixture, nextPositionY, other.Position))
                             {
+                                float dirY = MathF.Sign(nextPositionY.Y - currentPosition.Y);
                                 if (BodiesPush)
                                 {
-                                    nextPositionY.Y = body.StopsFlush
+                                    nextPositionY.Y = body.StopsFlush || body.ContinuousCollision
                                         ? currentPosition.Y + (nextPositionY.Y - currentPosition.Y) * Reach(fixture, otherFixture, startPositionY, nextPositionY, other.Position)
                                         : currentPosition.Y;
                                     if (!resolvedOther)
@@ -527,21 +695,27 @@ public sealed class PhysicsWorld : GameComponent
                                 otherFixture.IsTouching = true;
                                 fixture.ActiveContacts.Add(otherFixture);
                                 otherFixture.ActiveContacts.Add(fixture);
+                                RecordContact(body, other, fixture, otherFixture, nextPositionY, new Vector2(0.0f, -dirY), isTrigger: false);
                             }
                         }
                     }
                 }
             }
+            } // end CCD substeps
 
             // 5. Update Kinematic Triggers against final position
+            var triggerStart = body.Position;
             foreach (var fixture in body.KinematicFixtures)
             {
                 bool hasLocal = PhysicsShape.TryGetLocal(fixture, out var local);
 
                 if (hasLocal)
                 {
-                    foreach (int candidate in staticGrid.Query(Vector2.Min(startPositionY, nextPositionY) + local.Min, Vector2.Max(startPositionY, nextPositionY) + local.Max))
+                    foreach (int candidate in staticGrid.Query(Vector2.Min(triggerStart, nextPositionY) + local.Min, Vector2.Max(triggerStart, nextPositionY) + local.Max))
                     {
+                        var staticBody = staticGrid.GetBody(candidate);
+                        if (!CanCollide(body, staticBody)) continue;
+
                         var otherFixture = staticGrid.GetFixture(candidate);
 
                         // The feet of somebody going up through a platform aren't on it, where they ended up is where they're tested
@@ -557,6 +731,24 @@ public sealed class PhysicsWorld : GameComponent
                             }
                             fixture.ActiveContacts.Add(otherFixture);
                             otherFixture.ActiveContacts.Add(fixture);
+                            RecordContact(body, staticBody, fixture, otherFixture, nextPositionY, Vector2.Zero, isTrigger: true);
+                        }
+                    }
+                }
+
+                for (int k = 0; k < KinematicBodies.Count; k++)
+                {
+                    var kin = KinematicBodies[k];
+                    if (!CanCollide(body, kin)) continue;
+                    foreach (var otherFixture in kin.DynamicFixtures)
+                    {
+                        if (fixture.TestIntersection(otherFixture, nextPositionY, kin.Position))
+                        {
+                            fixture.IsTouching = true;
+                            otherFixture.IsTouching = true;
+                            fixture.ActiveContacts.Add(otherFixture);
+                            otherFixture.ActiveContacts.Add(fixture);
+                            RecordContact(body, kin, fixture, otherFixture, nextPositionY, Vector2.Zero, isTrigger: true);
                         }
                     }
                 }
@@ -574,7 +766,7 @@ public sealed class PhysicsWorld : GameComponent
                             boxMaxK.Y < dynamicMin[otherIndex].Y || boxMinK.Y > dynamicMax[otherIndex].Y)) continue;
 
                         var other = dynamicBodies[otherIndex];
-                        if (SameGroup(body, other)) continue;
+                        if (!CanCollide(body, other)) continue;
 
                         foreach (var otherFixture in other.DynamicFixtures)
                         {
@@ -584,20 +776,29 @@ public sealed class PhysicsWorld : GameComponent
                                 otherFixture.IsTouching = true;
                                 fixture.ActiveContacts.Add(otherFixture);
                                 otherFixture.ActiveContacts.Add(fixture);
+                                RecordContact(body, other, fixture, otherFixture, nextPositionY, Vector2.Zero, isTrigger: true);
                             }
                         }
                     }
                 }
             }
 
+            Vector2 prevBodyPos = body.Position;
             body.Position = nextPositionY;
             if (dynamicHasBounds[bodyIndex])
             {
-                Vector2 delta = nextPositionY - currentPosition;
+                Vector2 delta = nextPositionY - prevBodyPos;
                 dynamicMin[bodyIndex] += delta;
                 dynamicMax[bodyIndex] += delta;
             }
         }
+
+        // 5b. Solve 2D joints / constraints
+        for (int j = 0; j < Joints.Count; j++)
+            Joints[j].Solve(dt);
+
+        // 5c. Dispatch Enter / Stay / Exit collision & trigger callbacks
+        DispatchContactLifecycleEvents();
 
         // 6. Step the particles against where everything ended up
         UpdateParticles(dt);
@@ -687,9 +888,70 @@ public sealed class PhysicsWorld : GameComponent
         other.Velocity = sideways ? new Vector2(theirsAfter, other.Velocity.Y) : new Vector2(other.Velocity.X, theirsAfter);
     }
 
-    // Whether two bodies are of a group, in which case they don't collide (see PhysicsBodyComponent2D.CollisionGroup)
+    // Whether two bodies are allowed to collide (group exclusion + 32-bit layer/mask filtering)
     private static bool SameGroup(PhysicsBodyComponent2D a, PhysicsBodyComponent2D b) =>
         a.CollisionGroup != 0 && a.CollisionGroup == b.CollisionGroup;
+
+    private static bool CanCollide(PhysicsBodyComponent2D a, PhysicsBodyComponent2D b) =>
+        !SameGroup(a, b)
+        && (a.CollisionLayer & b.CollisionMask) != 0
+        && (b.CollisionLayer & a.CollisionMask) != 0;
+
+    private static int ComputeCcdSubsteps(PhysicsBodyComponent2D body, float dt)
+    {
+        if (!body.ContinuousCollision || body.DynamicFixtures.Count == 0)
+            return 1;
+
+        float minExtent = float.MaxValue;
+        for (int i = 0; i < body.DynamicFixtures.Count; i++)
+        {
+            if (PhysicsShape.TryGetLocal(body.DynamicFixtures[i], out var local))
+            {
+                Vector2 sz = local.Max - local.Min;
+                minExtent = MathF.Min(minExtent, MathF.Min(sz.X, sz.Y));
+            }
+        }
+
+        if (minExtent <= 0.01f || minExtent == float.MaxValue)
+            return 1;
+
+        float travel = body.Velocity.Length() * dt;
+        int steps = (int)MathF.Ceiling(travel / (minExtent * 0.5f));
+        return Math.Clamp(steps, 1, 8);
+    }
+
+    private static void ApplyContactFriction(PhysicsBodyComponent2D body, PhysicsBodyComponent2D other, bool verticalContact, float dt)
+    {
+        float mu = body.Friction > 0.0f && other.Friction > 0.0f
+            ? MathF.Sqrt(body.Friction * other.Friction)
+            : MathF.Max(body.Friction, other.Friction);
+        if (mu <= 0.0f) return;
+
+        float damp = MathF.Max(0.0f, 1.0f - mu * 10.0f * dt);
+        if (verticalContact)
+            body.Velocity = new Vector2(body.Velocity.X * damp, body.Velocity.Y);
+        else
+            body.Velocity = new Vector2(body.Velocity.X, body.Velocity.Y * damp);
+    }
+
+    private static bool IsStandingOnBody(PhysicsBodyComponent2D dynamicBody, PhysicsBodyComponent2D platform)
+    {
+        Vector2 probePos = dynamicBody.Position - new Vector2(0.0f, 1.5f);
+        for (int i = 0; i < dynamicBody.DynamicFixtures.Count; i++)
+        {
+            IPhysicsFixture dynFix = dynamicBody.DynamicFixtures[i];
+            for (int j = 0; j < platform.DynamicFixtures.Count; j++)
+            {
+                IPhysicsFixture platFix = platform.DynamicFixtures[j];
+                if (!dynFix.TestIntersection(platFix, dynamicBody.Position, platform.Position) &&
+                    dynFix.TestIntersection(platFix, probePos, platform.Position))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
 
     /// <summary>
     /// Helper method to find the static fixtures a fixture could run into while its body moves from one position to another.
@@ -787,11 +1049,21 @@ public sealed class PhysicsWorld : GameComponent
             DrawBody(shapes, width, body, body.DynamicFixtures, new Vector3(1, 0, 0));
             DrawBody(shapes, width, body, body.KinematicFixtures, new Vector3(1, 1, 0));
         }
+        foreach (var body in KinematicBodies)
+        {
+            DrawBody(shapes, width, body, body.DynamicFixtures, new Vector3(0.8f, 0.3f, 1.0f));
+            DrawBody(shapes, width, body, body.KinematicFixtures, new Vector3(1, 1, 0));
+        }
         foreach (var body in DynamicBodies)
         {
             DrawBody(shapes, width, body, body.DynamicFixtures, new Vector3(0, 0, 1));
             DrawBody(shapes, width, body, body.KinematicFixtures, new Vector3(0, 1, 1));
             DrawBody(shapes, width, body, body.ParticleFixtures, new Vector3(0, 1, 0));
+        }
+        for (int j = 0; j < Joints.Count; j++)
+        {
+            if (Joints[j].Enabled)
+                shapes.Line(Joints[j].WorldAnchorA, Joints[j].WorldAnchorB, width, new Vector3(1.0f, 0.6f, 0.2f));
         }
     }
 
@@ -816,6 +1088,38 @@ public sealed class PhysicsWorld : GameComponent
                     new Vector2(body.Position.X + r.Bounds.Right, body.Position.Y + r.Bounds.Bottom),
                     width,
                     r.DebugColour ?? colour);
+            }
+            else if (fixture is PolygonPhysicsFixture poly)
+            {
+                Vector3 col = poly.DebugColour ?? colour;
+                ReadOnlySpan<Vector2> verts = poly.Vertices;
+                for (int i = 0; i < verts.Length; i++)
+                    shapes.Line(body.Position + verts[i], body.Position + verts[(i + 1) % verts.Length], width, col);
+            }
+            else if (fixture is CapsulePhysicsFixture cap)
+            {
+                Vector3 col = cap.DebugColour ?? colour;
+                Vector2 a = body.Position + cap.PointA, b = body.Position + cap.PointB;
+                shapes.Circle(a, cap.Radius, width, col);
+                shapes.Circle(b, cap.Radius, width, col);
+                Vector2 ab = b - a;
+                float len = ab.Length();
+                if (len > 1e-4f)
+                {
+                    Vector2 perp = new(-ab.Y / len * cap.Radius, ab.X / len * cap.Radius);
+                    shapes.Line(a + perp, b + perp, width, col);
+                    shapes.Line(a - perp, b - perp, width, col);
+                }
+            }
+            else if (fixture is EdgePhysicsFixture edge)
+            {
+                Vector3 col = edge.DebugColour ?? colour;
+                int segs = edge.SegmentCount;
+                for (int i = 0; i < segs; i++)
+                {
+                    var (a, b) = edge.GetSegment(i, body.Position);
+                    shapes.Line(a, b, width, col);
+                }
             }
         }
     }

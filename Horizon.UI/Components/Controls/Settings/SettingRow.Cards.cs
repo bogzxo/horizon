@@ -14,11 +14,13 @@ internal sealed partial class SettingRow
         if (choices.Length == 0)
             return _ => { };
 
-        float gap = 8.0f * page.ZoomNow;
-        float preferred = 108.0f * page.ZoomNow;
-        int columns = Math.Clamp((int)((width + gap) / (preferred + gap)), 1, choices.Length);
-        float cardWidth = Math.Max(1.0f, Math.Min(160.0f * page.ZoomNow, (width - (columns - 1) * gap) / columns));
-        float previewHeight = page.CardPreviewOf is null ? 0.0f : 42.0f * page.ZoomNow;
+        bool compact = setting.ChoiceCardColumns > 0;
+        float gap = (compact ? 4.0f : 8.0f) * page.ZoomNow;
+        float preferred = (compact ? 63.0f : 108.0f) * page.ZoomNow;
+        int maximum = compact ? Math.Min(choices.Length, setting.ChoiceCardColumns) : choices.Length;
+        int columns = Math.Clamp((int)((width + gap) / (preferred + gap)), 1, maximum);
+        float cardWidth = Math.Max(1.0f, Math.Min((compact ? 96.0f : 160.0f) * page.ZoomNow, (width - (columns - 1) * gap) / columns));
+        float previewHeight = page.CardPreviewOf is null ? 0.0f : (compact ? 28.0f : 42.0f) * page.ZoomNow;
         var grid = Add(new GridPanel { Columns = columns, Spacing = gap, Anchor = Origin.Left, Pivot = Origin.Left });
         faded.Add(grid);
         var cards = new ChoiceCard[choices.Length];
@@ -84,7 +86,16 @@ internal sealed partial class SettingRow
             var area = new UIRect(new Vector2(Bounds.Min.X + inset, Bounds.Max.Y - previewHeight),
                 new Vector2(Bounds.Max.X - inset, Bounds.Max.Y - inset));
             if (!area.IsEmpty)
+            {
                 preview(row.Setting.Key, choice, list, area);
+                if (Selected && row.Setting.ChoiceCardColumns > 0)
+                {
+                    float size = MathF.Min(16.0f, area.Height);
+                    UIRect mark = new(area.Max - new Vector2(size), area.Max);
+                    list.RoundRect(mark, 2.0f, Vector4.One);
+                    list.Symbol("check", mark, list.Skin.TextColor);
+                }
+            }
         }
     }
 }

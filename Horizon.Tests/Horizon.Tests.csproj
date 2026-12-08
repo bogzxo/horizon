@@ -27,6 +27,8 @@
     <ProjectReference Include="..\Horizon.Tooling\Horizon.Tooling.csproj" />
     <ProjectReference Include="..\Horizon.Terminal\Horizon.Terminal.csproj" />
     <ProjectReference Include="..\Horizon.HIDL\Horizon.HIDL.csproj" />
+    <ProjectReference Include="..\Horizon.HotReload.Hook\Horizon.HotReload.Hook.csproj" />
+    <ProjectReference Include="..\Horizon.HotReload.Reloader\Horizon.HotReload.Reloader.csproj" />
   </ItemGroup>
 
 </Project>

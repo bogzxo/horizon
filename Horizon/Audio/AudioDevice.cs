@@ -33,6 +33,9 @@ public sealed class AudioDevice : IDisposable
     private volatile bool paused;
     private bool disposed;
 
+    /// <summary>Most recently constructed audio device, used as default fallback by <see cref="AudioSource2D"/>.</summary>
+    public static AudioDevice? Current { get; private set; }
+
     /// <summary>What plays, see <see cref="AudioMixer"/>.</summary>
     public AudioMixer Mixer { get; }
 
@@ -55,6 +58,7 @@ public sealed class AudioDevice : IDisposable
     /// a thread feeding the speakers).</param>
     public AudioDevice(bool open = true) : this(OutputOf(open, static () => PlatformInstallation.Current?.CreateAudioOutput()), openAsync: false)
     {
+        Current = this;
     }
 
     /// <summary>

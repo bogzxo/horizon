@@ -63,6 +63,11 @@ public class GameEngine : Entity
     public SceneManager SceneManager { get; }
 
     /// <summary>
+    /// Active IPC bridge to Hex when launched with <c>HORIZON_EDITOR_BRIDGE</c> set, null otherwise.
+    /// </summary>
+    public Bridge.HorizonBridgeAgent? BridgeAgent { get; }
+
+    /// <summary>
     /// What the window shows until the first scene has something to draw, see <see cref="Engine.LoadingScreen"/>.
     /// Set it up before <see cref="Run()"/>.
     /// </summary>
@@ -183,9 +188,24 @@ public class GameEngine : Entity
         // In the order they get their turns. The input comes before anything that reads it
         EventManager = AddComponent<EngineEventHandler>();
         ObjectManager = AddComponent<ObjectManager>();
-        // The platform first, a host of its own for this engine, which the audio is asked of and the window runs on
+        // The platform first, a host of its own for this engine, which the audio is asked of and the window runs on.
+        // When HORIZON_EDITOR_BRIDGE is set (and no custom IPlatform was explicitly injected), automatically boot
+        // into the headless HexPreviewHost and attach HorizonBridgeAgent.
         var request = new Horizon.Platform.PlatformHostRequest(Configuration.WindowConfiguration, WindowManager.BehaviourOf(Configuration.WindowConfiguration), Configuration.Gamepads);
-        var host = Horizon.Platform.PlatformInstallation.CreateHost(Horizon.Platform.PlatformInstallation.Resolve(Configuration.Platform), request);
+        Bridge.HexPreviewHost? previewHost = null;
+        Horizon.Platform.IPlatformHost host;
+        string? bridgeEndpoint = Configuration.Platform is null
+            ? Environment.GetEnvironmentVariable(Bridge.HorizonBridgeAgent.ENVIRONMENT_VARIABLE)
+            : null;
+        if (!string.IsNullOrWhiteSpace(bridgeEndpoint))
+        {
+            previewHost = new Bridge.HexPreviewHost(request, Horizon.Platform.PlatformInstallation.Current);
+            host = previewHost;
+        }
+        else
+        {
+            host = Horizon.Platform.PlatformInstallation.CreateHost(Horizon.Platform.PlatformInstallation.Resolve(Configuration.Platform), request);
+        }
 
         Input = AddComponent<InputManager>(new() { ReadsGamepads = Configuration.Gamepads });
         Audio = Horizon.Audio.AudioDevice.For(open: Configuration.WindowConfiguration.Mode != RunMode.Application, host, openAsync: true);
@@ -201,6 +221,12 @@ public class GameEngine : Entity
         // The window manager bootstraps the lot. It calls Initialize(), Render(), UpdateState() and UpdatePhysics()
         WindowManager = AddComponent<WindowManager>(new(Configuration.WindowConfiguration, host));
         WindowManager.DeviceReady = ShowLoadingScreen;
+
+        if (previewHost is not null && !string.IsNullOrWhiteSpace(bridgeEndpoint))
+        {
+            BridgeAgent = new Bridge.HorizonBridgeAgent(this, previewHost, bridgeEndpoint);
+            BridgeAgent.Start();
+        }
 
         // An application (an editor, a tool) is up in a fraction of a second, its loading screen a frame or two: the
         // engine's picture was read, decoded and kept decoded in the cache for that, the colour alone does as well. A
@@ -410,10 +436,22 @@ public class GameEngine : Entity
         EventManager.PostPhysics?.Invoke(dt);
     }
 
-    public override void UpdateState(float dt)
+    private float _pendingStepRenderDt;
+
+    internal void AdvanceRuntime(float dt, bool steppedWhilePaused = false)
     {
         Runtime += dt;
+        if (steppedWhilePaused)
+        {
+            TotalTime += dt;
+            _pendingStepRenderDt += dt;
+        }
+    }
 
+    internal void ClearPendingStepRenderDt() => _pendingStepRenderDt = 0.0f;
+
+    public override void UpdateState(float dt)
+    {
         if (ScreenshotKey is { } key && Input.Keyboard.WasPressed(key))
             CaptureScreenshot(Path.Combine(ScreenshotDirectory, $"{DateTime.Now:yyyyMMdd-HHmmss-fff}.png"));
 
@@ -424,7 +462,14 @@ public class GameEngine : Entity
 
     public override void Render(float dt)
     {
-        TotalTime += dt;
+        float sceneRenderDt = SceneManager.Paused ? 0.0f : dt * SceneManager.TimeScale;
+        TotalTime += sceneRenderDt;
+        float cameraDt = sceneRenderDt;
+        if (SceneManager.Paused && _pendingStepRenderDt > 0.0f)
+        {
+            cameraDt = _pendingStepRenderDt;
+            _pendingStepRenderDt = 0.0f;
+        }
 
         EventManager.PreRender?.Invoke(dt);
 
@@ -434,7 +479,7 @@ public class GameEngine : Entity
         graphics.Clear(Horizon.Graphics.ClearTargets.All);
 
         // The camera every shader draws through, bound for the frame. Whoever draws says which camera, see CameraBlock.Use
-        Horizon.Rendering.CameraBlock.BeginFrame(drawn, dt);
+        Horizon.Rendering.CameraBlock.BeginFrame(drawn, cameraDt);
 
         // Still under everything until the first scene draws. The frame a scene is set up on and the ones before
         // it has had a tick have nothing of it in them, and would be a blink of black between the two
@@ -489,8 +534,21 @@ public class GameEngine : Entity
 
     protected override void DisposeOther()
     {
-        Audio.Dispose();
-        Logger.Dispose();
+        try
+        {
+            BridgeAgent?.Dispose();
+            Audio.Dispose();
+            Logger.Dispose();
+            Horizon.Rendering.Text.GlyphAtlas.Shared.ResetForShutdown();
+            Horizon.Rendering.Text.GlyphAtlas.Subpixel.ResetForShutdown();
+        }
+        finally
+        {
+            if (ReferenceEquals(Instance, this))
+                Instance = null!;
+            if (ReferenceEquals(GameObject.Engine, this))
+                GameObject.Engine = null!;
+        }
     }
 
     /// <summary>

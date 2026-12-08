@@ -54,11 +54,12 @@ public sealed partial class UISkin : IUIIconSource, IDisposable
         public string[]? FrameNames { get; set; }
     }
 
-    private readonly Dictionary<string, RegionSource> sources = [];
-    private readonly Dictionary<string, IconSource> icons = [];
+    private readonly Dictionary<string, RegionSource> sources;
+    private readonly Dictionary<string, IconSource> icons;
 
     // The sets of icons the skin has. In a set, the name on the left draws the icon on the right
-    private readonly Dictionary<string, Dictionary<string, string>> iconSets = [];
+    private readonly Dictionary<string, Dictionary<string, string>> iconSets;
+    private readonly bool ownsAtlas;
 
     // The skins that have been loaded, by where they are from and their theme
     private static readonly Dictionary<(string Path, string? Theme), UISkin> shared = [];
@@ -82,9 +83,10 @@ public sealed partial class UISkin : IUIIconSource, IDisposable
 
     // Filled in as names are asked for. A name that stands for nothing is remembered as null, as
     // components ask for art a skin might not have on every single frame.
-    private readonly ConcurrentDictionary<string, Art?> arts = new();
-    private readonly ConcurrentDictionary<string, IconArt?> iconArts = new();
-    private readonly ConcurrentDictionary<string, UIRegion?> regions = new();
+    private readonly ConcurrentDictionary<string, Art?> arts;
+    private readonly ConcurrentDictionary<string, IconArt?> iconArts;
+    private readonly ConcurrentDictionary<string, UIRegion?> regions;
+    private UISkinTokens? tokens;
     private int regionLookupMissComputes;
 
     // Bumped whenever any skin's atlas updates its texture so glass backdrop caches invalidate on atlas growth.
@@ -97,7 +99,12 @@ public sealed partial class UISkin : IUIIconSource, IDisposable
     internal int RegionLookupMissComputes => Volatile.Read(ref regionLookupMissComputes);
 
     /// <summary>The texture the art of the skin is stitched into.</summary>
-    public TextureAtlas Atlas { get; } = new();
+    public TextureAtlas Atlas { get; }
+    internal UISurfaceStyles? SurfaceStyles { get; set; }
+
+    /// <summary>Whether the skin defines paint for a role in the given state or its normal fallback.</summary>
+    public bool HasSurface(string role, UISurfaceState state = UISurfaceState.Normal) =>
+        SurfaceStyles?.TryGet(role, state, out _) == true;
 
     public UIFont Font { get; }
 
@@ -124,7 +131,10 @@ public sealed partial class UISkin : IUIIconSource, IDisposable
     /// Every colour the skin draws with, which is what its theme set, see <see cref="UIPalette"/>. The colour
     /// properties of the skin read and write it.
     /// </summary>
-    public UIPalette Palette { get; } = new();
+    public UIPalette Palette { get; }
+
+    /// <summary>Live semantic surface, ink, tone, and density token resolver for this skin.</summary>
+    public UISkinTokens Tokens => tokens ??= new UISkinTokens(this);
 
     /// <summary>
     /// How many units on screen a texel of the art takes up. Pixel art is usually drawn at two or three
@@ -179,6 +189,18 @@ public sealed partial class UISkin : IUIIconSource, IDisposable
     public Vector4 ErrorColor { get => Palette.Error; set => Palette.Error = value; }
     public Vector4 WarningColor { get => Palette.Warning; set => Palette.Warning = value; }
     public Vector4 SuccessColor { get => Palette.Success; set => Palette.Success = value; }
+    public Vector4 InfoColor { get => Palette.Info; set => Palette.Info = value; }
+
+    /// <summary>Resolves a semantic <see cref="UITone"/> to its colour in this skin.</summary>
+    public Vector4 ToneColor(UITone tone) => tone switch
+    {
+        UITone.Accent => AccentColor,
+        UITone.Success => SuccessColor,
+        UITone.Warning => WarningColor,
+        UITone.Danger => ErrorColor,
+        UITone.Info => InfoColor,
+        _ => ControlTextColor
+    };
 
     /// <summary>The colours code is shown in, the palette's, see <see cref="Components.CodeView"/>.</summary>
     public UISyntaxColors Syntax => Palette.Syntax;
@@ -201,6 +223,15 @@ public sealed partial class UISkin : IUIIconSource, IDisposable
     }
 
     private float? popupRadius;
+
+    /// <summary>Optional outer card corner radius override from <c>card_radius</c> in the skin file.</summary>
+    public float? CardRadius { get; set; }
+
+    /// <summary>Optional outer card inset override from <c>card_inset</c> in the skin file.</summary>
+    public float? CardInset { get; set; }
+
+    /// <summary>Optional docked/section pane header height override from <c>pane_header_height</c> in the skin file.</summary>
+    public float? PaneHeaderHeight { get; set; }
 
     /// <summary>
     /// How tall the icons in a line of text are, as a multiple of the height of the line. Every icon is
@@ -240,12 +271,131 @@ public sealed partial class UISkin : IUIIconSource, IDisposable
         Sheet = sheet;
         Theme = theme;
         ArtLayer = art ?? theme;
+        Atlas = new TextureAtlas();
+        ownsAtlas = true;
+        Palette = new UIPalette();
+        sources = [];
+        icons = [];
+        iconSets = [];
+        arts = new();
+        iconArts = new();
+        regions = new();
 
         // The font can't know what an icon is, but text has to make room for them.
         font.Icons = this;
 
         // The icons every skin has, $(name), loaded with the first skin on the thread that loads skins
         UISymbols.EnsureLoaded();
+    }
+
+    private UISkin(UISkin parent)
+    {
+        Font = parent.Font;
+        Sheet = parent.Sheet;
+        Theme = parent.Theme;
+        ArtLayer = parent.ArtLayer;
+        Atlas = parent.Atlas;
+        ownsAtlas = false;
+        Palette = parent.Palette.Clone();
+        sources = parent.sources;
+        icons = parent.icons;
+        iconSets = parent.iconSets;
+        arts = parent.arts;
+        iconArts = parent.iconArts;
+        regions = parent.regions;
+        SurfaceStyles = parent.SurfaceStyles;
+        LoadedSystemAccent = parent.LoadedSystemAccent;
+        Themes = parent.Themes;
+
+        ArtScale = parent.ArtScale;
+        TextScale = parent.TextScale;
+        CaptionScale = parent.CaptionScale;
+        HeadingScale = parent.HeadingScale;
+        TitleScale = parent.TitleScale;
+        RowHeight = parent.RowHeight;
+        CornerRadius = parent.CornerRadius;
+        popupRadius = parent.popupRadius;
+        CardRadius = parent.CardRadius;
+        CardInset = parent.CardInset;
+        PaneHeaderHeight = parent.PaneHeaderHeight;
+        IconScale = parent.IconScale;
+        IconBlink = parent.IconBlink;
+        ProgressFillOverFrame = parent.ProgressFillOverFrame;
+        ButtonPadding = parent.ButtonPadding;
+        ProgressInset = parent.ProgressInset;
+        ToggleSize = parent.ToggleSize;
+        Spacing = parent.Spacing;
+
+        Tokens.CopySettingsFrom(parent.Tokens);
+    }
+
+    /// <summary>
+    /// Creates a derived copy of this skin with custom colour, metric, density, surface, or ink overrides
+    /// while sharing the parent's <see cref="Font"/>, <see cref="Atlas"/>, regions, and icons.
+    /// </summary>
+    public UISkin WithOverrides(Action<UISkinOverrides> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+
+        var overrides = new UISkinOverrides();
+        configure(overrides);
+
+        var derived = new UISkin(this);
+        var deriveInputs = new Dictionary<string, Vector4>();
+
+        if (overrides.Background is { } bg)
+        {
+            deriveInputs["background"] = bg;
+            derived.Palette.Field = bg;
+            derived.Palette.Track = bg;
+        }
+        if (overrides.Surface is { } surface)
+        {
+            deriveInputs["surface"] = surface;
+            derived.Palette.Panel = surface;
+        }
+        if (overrides.Text is { } text)
+        {
+            deriveInputs["text_color"] = text;
+            derived.Palette.Text = text;
+        }
+        if (overrides.Accent is { } accent)
+        {
+            deriveInputs["accent_color"] = accent;
+            derived.Palette.Accent = accent;
+        }
+
+        if (deriveInputs.Count > 0)
+        {
+            if (overrides.Surface is null && overrides.Text is null)
+            {
+                deriveInputs["error_color"] = derived.Palette.Error;
+                deriveInputs["warning_color"] = derived.Palette.Warning;
+                deriveInputs["success_color"] = derived.Palette.Success;
+                deriveInputs["info_color"] = derived.Palette.Info;
+            }
+            if (overrides.Text is null && overrides.Surface is null)
+                deriveInputs["dim_text_color"] = derived.Palette.DimText;
+
+            derived.Palette.Derive(deriveInputs, syntaxGiven: true);
+        }
+
+        if (overrides.Success is { } success) derived.Palette.Success = success;
+        if (overrides.Warning is { } warning) derived.Palette.Warning = warning;
+        if (overrides.Error is { } error) derived.Palette.Error = error;
+        if (overrides.Info is { } info) derived.Palette.Info = info;
+
+        if (overrides.CornerRadius is { } radius) derived.CornerRadius = MathF.Max(0.0f, radius);
+        if (overrides.PopupRadius is { } popup) derived.PopupRadius = popup;
+        if (overrides.RowHeight is { } rowH) derived.RowHeight = MathF.Max(0.0f, rowH);
+        if (overrides.Density is { } density) derived.Tokens.Density = density;
+
+        foreach (var (role, recipe) in overrides.SurfaceOverrides)
+            derived.Tokens.SetSurfaceOverride(role, recipe);
+        foreach (var (inkRole, inkColor) in overrides.InkOverrides)
+            derived.Tokens.SetInkOverride(inkRole, inkColor);
+
+        return derived;
     }
 
     /// <summary>
@@ -614,7 +764,11 @@ public sealed partial class UISkin : IUIIconSource, IDisposable
             textColor.W > 0.0f ? textColor : source.TextColor);
     }
 
-    public void Dispose() => Atlas.Dispose();
+    public void Dispose()
+    {
+        if (ownsAtlas)
+            Atlas.Dispose();
+    }
 
     /// <summary>
     /// The skin of a file and a theme, loaded the first time it is asked for and the same one for everybody from

@@ -1,0 +1,122 @@
+// Meridian Private Bank layout — open directly in Hex's visual layout designer.
+#define layout
+
+let title_bar = compositor.title_bar({
+    title: "Meridian Private Bank",
+    icon: "briefcase",
+    anchor: "top",
+    fill: "horizontal",
+    height: 38,
+    spacing: 6
+});
+
+let menu_bar = compositor.menu_bar({ parent: title_bar, text_scale: 0.14 });
+
+let shell = compositor.stack({
+    direction: "horizontal",
+    anchor: "center",
+    fill: "both",
+    padding: vec(14, 46, 14, 36),
+    spacing: 14
+});
+
+// Left translucent navigation rail
+let sidebar = compositor.stack({
+    parent: shell,
+    size: vec(220, 760),
+    padding: 14,
+    spacing: 8,
+    stretch: true,
+    radius: 10
+});
+
+let brand_title = compositor.label({ parent: sidebar, text: "MERIDIAN", bold: true, text_scale: 0.21 });
+let brand_sub   = compositor.label({ parent: sidebar, text: "Private Treasury", dim: true, text_scale: 0.13 });
+let nav_div     = compositor.divider({ parent: sidebar });
+
+let nav_overview   = compositor.button({ parent: sidebar, label: "Overview", icon: "home", style: "button_flat", selected: true });
+let nav_accounts   = compositor.button({ parent: sidebar, label: "Accounts", icon: "credit-card", style: "button_flat" });
+let nav_vault      = compositor.button({ parent: sidebar, label: "Treasury Vault", icon: "lock", style: "button_flat" });
+let nav_transfers  = compositor.button({ parent: sidebar, label: "Wire Transfers", icon: "arrow-swap", style: "button_flat" });
+let nav_statements = compositor.button({ parent: sidebar, label: "Statements", icon: "file-text", style: "button_flat" });
+
+let nav_spacer       = compositor.spacer({ parent: sidebar, size: vec(0, 14) });
+let backdrop_heading = compositor.label({ parent: sidebar, text: "WINDOW BACKDROP", dim: true, text_scale: 0.12 });
+let btn_acrylic      = compositor.button({ parent: sidebar, label: "Windows Acrylic", icon: "sparkle", style: "button_flat" });
+let btn_mica         = compositor.button({ parent: sidebar, label: "Windows Mica", icon: "layers", style: "button_flat" });
+let btn_solid        = compositor.button({ parent: sidebar, label: "Solid Surface", icon: "stop", style: "button_flat" });
+
+// Main workspace column
+let content = compositor.stack({
+    parent: shell,
+    spacing: 14,
+    stretch: true,
+    fill: "both"
+});
+
+// Top row: 4 KPI cards
+let kpi_row = compositor.stack({
+    parent: content,
+    direction: "horizontal",
+    spacing: 12
+});
+
+let balance_card  = compositor.panel({ parent: kpi_row, size: vec(265, 118), padding: 14, radius: 10 });
+let balance_stack = compositor.stack({ parent: balance_card, spacing: 6, stretch: true });
+let balance_lbl   = compositor.label({ parent: balance_stack, text: "Total Liquid Balance", dim: true, text_scale: 0.13 });
+let balance_val   = compositor.readout({ parent: balance_stack });
+let balance_badge = compositor.badge({ parent: balance_stack });
+
+let vault_card    = compositor.panel({ parent: kpi_row, size: vec(265, 118), padding: 14, radius: 10 });
+let vault_stack   = compositor.stack({ parent: vault_card, spacing: 8, stretch: true });
+let vault_lbl     = compositor.label({ parent: vault_stack, text: "Treasury Reserve Goal", dim: true, text_scale: 0.13 });
+let vault_val     = compositor.readout({ parent: vault_stack });
+let vault_prog    = compositor.progress_bar({ parent: vault_stack, size: vec(230, 14), progress: 0.78 });
+
+let alloc_card    = compositor.panel({ parent: kpi_row, size: vec(265, 118), padding: 14, radius: 10 });
+let alloc_stack   = compositor.stack({ parent: alloc_card, spacing: 10, stretch: true });
+let alloc_lbl     = compositor.label({ parent: alloc_stack, text: "Portfolio Allocation", dim: true, text_scale: 0.13 });
+let alloc_bar     = compositor.segments({ parent: alloc_stack, size: vec(230, 18) });
+let alloc_legend  = compositor.label({ parent: alloc_stack, text: "Operating  |  Treasury  |  Equities", dim: true, text_scale: 0.12 });
+
+let pace_card     = compositor.panel({ parent: kpi_row, size: vec(265, 118), padding: 14, radius: 10 });
+let pace_stack    = compositor.stack({ parent: pace_card, spacing: 6, stretch: true });
+let pace_lbl      = compositor.label({ parent: pace_stack, text: "12-Day Outflow Pace", dim: true, text_scale: 0.13 });
+let spend_graph   = compositor.graph({ parent: pace_stack, size: vec(230, 62) });
+
+// Lower split: Transactions ledger + Quick Transfer card
+let lower_row = compositor.stack({
+    parent: content,
+    direction: "horizontal",
+    spacing: 14,
+    fill: "both"
+});
+
+let ledger_card  = compositor.panel({ parent: lower_row, size: vec(740, 620), padding: 16, radius: 10 });
+let ledger_stack = compositor.stack({ parent: ledger_card, spacing: 10, stretch: true, fill: "both" });
+
+let filter_bar   = compositor.stack({ parent: ledger_stack, direction: "horizontal", spacing: 8 });
+let ledger_title = compositor.label({ parent: filter_bar, text: "Recent Transactions", bold: true, text_scale: 0.17 });
+let filter_gap   = compositor.spacer({ parent: filter_bar, size: vec(12, 0) });
+let filter_all   = compositor.button({ parent: filter_bar, label: "All", style: "button_flat", selected: true });
+let filter_cred  = compositor.button({ parent: filter_bar, label: "Credits", style: "button_flat" });
+let filter_deb   = compositor.button({ parent: filter_bar, label: "Debits", style: "button_flat" });
+let filter_pend  = compositor.button({ parent: filter_bar, label: "Pending", style: "button_flat" });
+
+let transactions_table = compositor.table({ parent: ledger_stack, size: vec(708, 540), fill: "both" });
+
+let transfer_card  = compositor.panel({ parent: lower_row, size: vec(340, 620), padding: 16, radius: 10 });
+let transfer_stack = compositor.stack({ parent: transfer_card, anchor: "top", spacing: 10, stretch: true });
+let transfer_title = compositor.label({ parent: transfer_stack, text: "Quick Wire Transfer", bold: true, text_scale: 0.17 });
+let from_lbl       = compositor.label({ parent: transfer_stack, text: "From Account", dim: true, text_scale: 0.13 });
+let from_account   = compositor.dropdown({ parent: transfer_stack, size: vec(308, 34) });
+let to_lbl         = compositor.label({ parent: transfer_stack, text: "To Account", dim: true, text_scale: 0.13 });
+let to_account     = compositor.dropdown({ parent: transfer_stack, size: vec(308, 34) });
+let amount_lbl     = compositor.label({ parent: transfer_stack, text: "Amount (USD)", dim: true, text_scale: 0.13 });
+let amount_box     = compositor.number_box({ parent: transfer_stack, size: vec(308, 34), value: 1500 });
+let memo_lbl       = compositor.label({ parent: transfer_stack, text: "Memo / Reference", dim: true, text_scale: 0.13 });
+let memo_box       = compositor.textbox({ parent: transfer_stack, size: vec(308, 34), placeholder: "Q4 Treasury sweep..." });
+let send_btn       = compositor.button({ parent: transfer_stack, label: "Send Transfer", icon: "arrow-swap", primary: true });
+
+let notifications = compositor.notifications({ anchor: "bottom_right", pos: vec(-18, 40) });
+let status_bar    = compositor.status_bar({ anchor: "bottom", fill: "horizontal" });

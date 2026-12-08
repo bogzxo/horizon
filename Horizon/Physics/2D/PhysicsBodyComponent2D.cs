@@ -6,6 +6,15 @@ using Horizon.Physics.Fixtures;
 
 namespace Horizon.Physics;
 
+/// <summary>Contact information reported by <see cref="PhysicsBodyComponent2D"/> collision and trigger lifecycle events.</summary>
+public readonly record struct Contact2D(
+    PhysicsBodyComponent2D OtherBody,
+    IPhysicsFixture LocalFixture,
+    IPhysicsFixture OtherFixture,
+    Vector2 Point,
+    Vector2 Normal,
+    bool IsTrigger);
+
 public sealed class PhysicsBodyComponent2D : GameComponent
 {
     public override ComponentCapabilities Capabilities => ComponentCapabilities.UpdateState;
@@ -62,6 +71,43 @@ public sealed class PhysicsBodyComponent2D : GameComponent
     /// </summary>
     public int CollisionGroup { get; set; }
 
+    /// <summary>32-bit collision category bitfield this body belongs to (default bit 0).</summary>
+    [Inspect]
+    public uint CollisionLayer { get; set; } = 1u;
+
+    /// <summary>32-bit collision mask defining which <see cref="CollisionLayer"/> bits this body interacts with (default all).</summary>
+    [Inspect]
+    public uint CollisionMask { get; set; } = uint.MaxValue;
+
+    /// <summary>Tangential surface friction coefficient in [0, 1] applied when sliding along contacts (default 0 for legacy arcade feel).</summary>
+    [Inspect(0.0f, 1.0f)]
+    public float Friction { get; set; } = 0.0f;
+
+    /// <summary>When true, uses swept substepping so high-speed bodies (projectiles, dashes) do not tunnel through thin colliders.</summary>
+    [Inspect]
+    public bool ContinuousCollision { get; set; }
+
+    /// <summary>Raised on the physics step when a solid contact with another body begins.</summary>
+    public event Action<Contact2D>? CollisionEnter;
+    /// <summary>Raised on every subsequent physics step while a solid contact persists.</summary>
+    public event Action<Contact2D>? CollisionStay;
+    /// <summary>Raised on the physics step when a solid contact with another body ends.</summary>
+    public event Action<Contact2D>? CollisionExit;
+
+    /// <summary>Raised on the physics step when a trigger (kinematic fixture) overlap begins.</summary>
+    public event Action<Contact2D>? TriggerEnter;
+    /// <summary>Raised on every subsequent physics step while a trigger overlap persists.</summary>
+    public event Action<Contact2D>? TriggerStay;
+    /// <summary>Raised on the physics step when a trigger overlap ends.</summary>
+    public event Action<Contact2D>? TriggerExit;
+
+    internal void RaiseCollisionEnter(in Contact2D contact) => CollisionEnter?.Invoke(contact);
+    internal void RaiseCollisionStay(in Contact2D contact) => CollisionStay?.Invoke(contact);
+    internal void RaiseCollisionExit(in Contact2D contact) => CollisionExit?.Invoke(contact);
+    internal void RaiseTriggerEnter(in Contact2D contact) => TriggerEnter?.Invoke(contact);
+    internal void RaiseTriggerStay(in Contact2D contact) => TriggerStay?.Invoke(contact);
+    internal void RaiseTriggerExit(in Contact2D contact) => TriggerExit?.Invoke(contact);
+
     /// <summary>
     /// Whether the body falls through the platforms that are <see cref="Fixtures.IPhysicsFixture.OneWay"/> instead
     /// of landing on them, which is how a character drops off one. Switch it on for a few steps and off again, left
@@ -107,6 +153,30 @@ public sealed class PhysicsBodyComponent2D : GameComponent
         if (kinematic) this.KinematicFixtures.Add(cf);
         else this.DynamicFixtures.Add(cf);
         return cf;
+    }
+
+    public PolygonPhysicsFixture CreatePolygonFixture(ReadOnlySpan<Vector2> vertices, bool kinematic = false, string tag = "")
+    {
+        var pf = new PolygonPhysicsFixture(vertices, tag);
+        if (kinematic) KinematicFixtures.Add(pf);
+        else DynamicFixtures.Add(pf);
+        return pf;
+    }
+
+    public CapsulePhysicsFixture CreateCapsuleFixture(Vector2 center, float width, float height, bool kinematic = false, string tag = "")
+    {
+        var cap = CapsulePhysicsFixture.CreateVertical(center, width, height, tag);
+        if (kinematic) KinematicFixtures.Add(cap);
+        else DynamicFixtures.Add(cap);
+        return cap;
+    }
+
+    public EdgePhysicsFixture CreateEdgeFixture(ReadOnlySpan<Vector2> vertices, bool closed = false, float thickness = 0.5f, bool kinematic = false, string tag = "")
+    {
+        var ef = new EdgePhysicsFixture(vertices, closed, thickness, tag);
+        if (kinematic) KinematicFixtures.Add(ef);
+        else DynamicFixtures.Add(ef);
+        return ef;
     }
 
     public float InverseMass => Mass <= 0.0f ? 0.0f : 1.0f / Mass;

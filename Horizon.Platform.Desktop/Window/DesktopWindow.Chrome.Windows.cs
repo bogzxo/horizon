@@ -154,6 +154,14 @@ public sealed partial class DesktopWindow
     internal static int ChromeHitTest(WindowEdges edges, bool maximizeButton, bool caption) =>
         maximizeButton ? HTMAXBUTTON : edges != WindowEdges.None ? HitTestOf(edges) : caption ? HTCAPTION : HTCLIENT;
 
+    /// <summary>
+    /// Whether a <c>WM_SYSCOMMAND</c> message is an Alt+Space system-menu request (<c>SC_KEYMENU</c> with
+    /// <c>lParam == VK_SPACE</c>). Bare Alt and F10 send <c>SC_KEYMENU</c> with <c>lParam == 0</c> and must stay
+    /// suppressed by GLFW so Step Over (F10) and in-app menus are not hijacked by Windows' modal menu loop.
+    /// </summary>
+    internal static bool ShouldForwardKeyMenu(nint wParam, nint lParam) =>
+        (wParam & 0xFFF0) == SC_KEYMENU && lParam == VK_SPACE;
+
     internal static WindowEdges InsetEdges(Rectangle outside, Point screen, Point client, int width, int height, int top)
     {
         if (!outside.Contains(screen))

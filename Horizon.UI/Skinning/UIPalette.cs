@@ -72,13 +72,16 @@ public sealed partial class UIPalette
     public Vector4 Link { get; set; } = new(0.85f, 0.42f, 0.3f, 1.0f);
 
     /// <summary>Something that has gone wrong, a problem in the code, a failed check. <c>[color:error]</c> in a text.</summary>
-    public Vector4 Error { get; set; } = new(1.0f, 0.42f, 0.38f, 1.0f);
+    public Vector4 Error { get; set; } = new(1.0f, 0.48f, 0.50f, 1.0f);
 
     /// <summary>Something to look at, a warning in the code. <c>[color:warning]</c> in a text.</summary>
-    public Vector4 Warning { get; set; } = new(1.0f, 0.78f, 0.3f, 1.0f);
+    public Vector4 Warning { get; set; } = new(1.0f, 0.80f, 0.34f, 1.0f);
 
     /// <summary>Something that went right. <c>[color:success]</c> in a text.</summary>
     public Vector4 Success { get; set; } = new(0.36f, 0.85f, 0.45f, 1.0f);
+
+    /// <summary>Something informational or in progress.</summary>
+    public Vector4 Info { get; set; } = new(0.38f, 0.74f, 1.0f, 1.0f);
 
     /// <summary>The colours code is shown in, see <see cref="Components.CodeView"/>.</summary>
     public UISyntaxColors Syntax { get; } = new();
@@ -95,7 +98,7 @@ public sealed partial class UIPalette
     [
         "background", "surface", "text_color", "accent_color", "control_text_color", "control_color", "field_color", "border_color",
         "panel_color", "track_color", "hover_color", "highlight_color", "disabled_tint", "bar_text_color", "text_shadow_color",
-        "icon_label_color", "dim_text_color", "link_color", "error_color", "warning_color", "success_color", "selection_color"
+        "icon_label_color", "dim_text_color", "link_color", "error_color", "warning_color", "success_color", "info_color", "selection_color"
     ];
 
     /// <summary>Whether a key of a skin file is a colour of the palette (or one the palette is derived from).</summary>
@@ -142,6 +145,7 @@ public sealed partial class UIPalette
             case "error_color": Error = color; break;
             case "warning_color": Warning = color; break;
             case "success_color": Success = color; break;
+            case "info_color": Info = color; break;
             case "selection_color": Selection = color; break;
             default: return false;
         }
@@ -214,9 +218,11 @@ public sealed partial class UIPalette
 
         // What has gone wrong, right or nearly so, in colours that read on this palette, light ones on a dark panel
         // and deep ones on a light one
-        if (!Given("error_color")) Error = lightPanel ? new Vector4(0.65f, 0.08f, 0.1f, 1.0f) : new Vector4(1.0f, 0.42f, 0.38f, 1.0f);
-        if (!Given("warning_color")) Warning = lightPanel ? new Vector4(0.5f, 0.27f, 0.0f, 1.0f) : new Vector4(1.0f, 0.78f, 0.3f, 1.0f);
+        Vector4 awayPanel = lightPanel ? new Vector4(0.0f, 0.0f, 0.0f, 1.0f) : new Vector4(1.0f, 1.0f, 1.0f, 1.0f);
+        if (!Given("error_color")) Error = lightPanel ? new Vector4(0.65f, 0.08f, 0.1f, 1.0f) : new Vector4(1.0f, 0.48f, 0.50f, 1.0f);
+        if (!Given("warning_color")) Warning = NudgeForContrast(lightPanel ? new Vector4(0.62f, 0.35f, 0.0f, 1.0f) : new Vector4(1.0f, 0.80f, 0.34f, 1.0f), awayPanel, panel, 3.1f);
         if (!Given("success_color")) Success = lightPanel ? new Vector4(0.0f, 0.4f, 0.12f, 1.0f) : new Vector4(0.36f, 0.85f, 0.45f, 1.0f);
+        if (!Given("info_color")) Info = NudgeForContrast(lightPanel ? new Vector4(0.05f, 0.36f, 0.68f, 1.0f) : new Vector4(0.38f, 0.74f, 1.0f, 1.0f), awayPanel, panel, 3.1f);
 
         // Code is written on the field. A skin that never coloured its code gets it coloured for the field it has,
         // the colours for a dark field are the defaults and the ones for a light field are these
@@ -238,6 +244,14 @@ public sealed partial class UIPalette
     /// <summary>A colour moved part of the way towards another, the alpha of the first kept.</summary>
     public static Vector4 Towards(Vector4 from, Vector4 to, float share) =>
         Vector4.Lerp(from, to, share) with { W = from.W };
+
+    private static Vector4 NudgeForContrast(Vector4 baseColor, Vector4 away, Vector4 panel, float target)
+    {
+        Vector4 nudged = baseColor;
+        for (float share = 0.05f; share <= 0.71f && Contrast(nudged, panel) < target; share += 0.05f)
+            nudged = Towards(baseColor, away, share);
+        return nudged;
+    }
 
     /// <summary>
     /// How light a colour is, 0 black to 1 white, the way the eye weighs it (the relative luminance of the web's
@@ -302,6 +316,109 @@ public sealed partial class UIPalette
     /// <summary>Whether the palette is a dark one, text lighter than its panel.</summary>
     public bool IsDark => Luminance(Text) > Luminance(Panel);
 
+    /// <summary>Whether the palette is a light one, panel lighter than or equal to its text.</summary>
+    public bool Light => !IsDark;
+
+    /// <summary>
+    /// Returns a deterministic, contrast-safe identity colour for an agent, device, peer, or tag derived from
+    /// <paramref name="seed"/> and the active skin's semantic palette.
+    /// </summary>
+    public static Vector4 Identity(string? seed, UISkin? skin = null)
+    {
+        bool lightSurface = skin is not null && !skin.Palette.IsDark;
+        Vector4[] tints =
+        [
+            skin?.Palette.Accent ?? new Vector4(0.85f, 0.42f, 0.3f, 1.0f),
+            (skin?.Palette.Selection ?? new Vector4(0.38f, 0.62f, 1.0f, 1.0f)) with { W = 1.0f },
+            skin?.Palette.Success ?? new Vector4(0.36f, 0.85f, 0.45f, 1.0f),
+            skin?.Palette.Warning ?? new Vector4(1.0f, 0.78f, 0.3f, 1.0f),
+            skin?.Palette.Info ?? new Vector4(0.38f, 0.74f, 1.0f, 1.0f)
+        ];
+
+        int hash = 0;
+        if (!string.IsNullOrEmpty(seed))
+        {
+            foreach (char c in seed)
+                hash = unchecked(hash * 31 + c);
+        }
+
+        int index = (hash & 0x7FFFFFFF) % tints.Length;
+        return EnsureBadgeContrast(tints[index], lightSurface);
+    }
+
+    /// <summary>Adjusts a badge/identity tint so it stays legible on either dark or light surfaces.</summary>
+    public static Vector4 EnsureBadgeContrast(Vector4 tint, bool lightSurface)
+    {
+        float lum = 0.2126f * tint.X + 0.7152f * tint.Y + 0.0722f * tint.Z;
+        if (!lightSurface && lum < 0.34f)
+            return Vector4.Lerp(tint, new Vector4(0.86f, 0.90f, 0.96f, 1.0f), 0.62f) with { W = 1.0f };
+        if (lightSurface && lum > 0.42f)
+            return Vector4.Lerp(tint, new Vector4(0.16f, 0.18f, 0.24f, 1.0f), 0.50f) with { W = 1.0f };
+        return tint with { W = 1.0f };
+    }
+
+    /// <summary>Parses a <c>#RGB</c>, <c>#RRGGBB</c>, or <c>#RRGGBBAA</c> hex colour string into a linear 0..1 RGBA vector.</summary>
+    public static bool TryParseHex(string? hex, out Vector4 color)
+    {
+        color = default;
+        if (string.IsNullOrWhiteSpace(hex))
+            return false;
+
+        ReadOnlySpan<char> s = hex.AsSpan().Trim();
+        if (s.Length > 0 && s[0] == '#')
+            s = s[1..];
+
+        if (s.Length == 3)
+        {
+            if (!TryHexNibble(s[0], out int r) || !TryHexNibble(s[1], out int g) || !TryHexNibble(s[2], out int b))
+                return false;
+            color = new Vector4((r * 17) / 255.0f, (g * 17) / 255.0f, (b * 17) / 255.0f, 1.0f);
+            return true;
+        }
+
+        if (s.Length is 6 or 8)
+        {
+            if (!TryHexByte(s[0], s[1], out int r) || !TryHexByte(s[2], s[3], out int g) || !TryHexByte(s[4], s[5], out int b))
+                return false;
+            int a = 255;
+            if (s.Length == 8 && !TryHexByte(s[6], s[7], out a))
+                return false;
+            color = new Vector4(r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Formats a 0..1 RGB colour as a <c>#RRGGBB</c> hex string.</summary>
+    public static string ToHex(Vector4 color)
+    {
+        int r = Math.Clamp((int)MathF.Round(color.X * 255.0f), 0, 255);
+        int g = Math.Clamp((int)MathF.Round(color.Y * 255.0f), 0, 255);
+        int b = Math.Clamp((int)MathF.Round(color.Z * 255.0f), 0, 255);
+        return $"#{r:x2}{g:x2}{b:x2}";
+    }
+
+    private static bool TryHexNibble(char c, out int value)
+    {
+        if (c is >= '0' and <= '9') { value = c - '0'; return true; }
+        if (c is >= 'a' and <= 'f') { value = c - 'a' + 10; return true; }
+        if (c is >= 'A' and <= 'F') { value = c - 'A' + 10; return true; }
+        value = 0;
+        return false;
+    }
+
+    private static bool TryHexByte(char hi, char lo, out int value)
+    {
+        if (TryHexNibble(hi, out int h) && TryHexNibble(lo, out int l))
+        {
+            value = (h << 4) | l;
+            return true;
+        }
+        value = 0;
+        return false;
+    }
+
     /// <summary>
     /// A number that's another whenever any of the colours is. A theme put on is its colours written into the palette
     /// the skin has, which is the same palette, so what's painted with it goes by this (see UIDrawList.PaintContext).
@@ -311,7 +428,7 @@ public sealed partial class UIPalette
         var hash = new HashCode();
         hash.Add(Text); hash.Add(ControlText); hash.Add(Control); hash.Add(Field); hash.Add(Border); hash.Add(Panel); hash.Add(Track);
         hash.Add(Hover); hash.Add(Accent); hash.Add(Highlight); hash.Add(DisabledTint); hash.Add(BarText); hash.Add(TextShadow);
-        hash.Add(IconLabel); hash.Add(DimText); hash.Add(Link); hash.Add(Error); hash.Add(Warning); hash.Add(Success); hash.Add(Selection);
+        hash.Add(IconLabel); hash.Add(DimText); hash.Add(Link); hash.Add(Error); hash.Add(Warning); hash.Add(Success); hash.Add(Info); hash.Add(Selection);
         hash.Add(Syntax.Fingerprint());
         return hash.ToHashCode();
     }
@@ -323,7 +440,7 @@ public sealed partial class UIPalette
         {
             Text = Text, ControlText = ControlText, Control = Control, Field = Field, Border = Border, Panel = Panel, Track = Track,
             Hover = Hover, Accent = Accent, Highlight = Highlight, DisabledTint = DisabledTint, BarText = BarText, TextShadow = TextShadow,
-            IconLabel = IconLabel, DimText = DimText, Link = Link, Error = Error, Warning = Warning, Success = Success,
+            IconLabel = IconLabel, DimText = DimText, Link = Link, Error = Error, Warning = Warning, Success = Success, Info = Info,
             Selection = Selection, Terminal = Terminal is null ? null : (Vector4?[])Terminal.Clone()
         };
         Syntax.CopyTo(copy.Syntax);

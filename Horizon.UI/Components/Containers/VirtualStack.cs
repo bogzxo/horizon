@@ -288,9 +288,19 @@ public class VirtualStack : ScrollPanel
         float width = content.Width;
         float sight = content.Height;
 
-        // The row at the top of the view and how far into it the view starts, which stays put as heights are put right
+        // Explicit AnchorTo overrides StickToEnd so expanding/collapsing a row at the bottom keeps it pinned.
         EnsureTops(width);
-        bool atEnd = StickToEnd && offset >= laidMax - 0.5f;
+        bool holding = anchorHeld && !offsetSaid && anchorRow >= 0 && anchorRow < ItemCount;
+        bool atEnd = !holding && StickToEnd && offset >= laidMax - 0.5f;
+
+        // Apply any pending Offset held before initial realization/measurement.
+        if (held >= 0.0f)
+        {
+            if (--heldLayouts < 0)
+                held = -1.0f;
+            else if (!atEnd)
+                offset = held;
+        }
 
         // Rows put in, taken out or measured again above the row that was at the top since the last layout move the offset
         // by as much, in the same layout, on top of however far it was scrolled meanwhile. Left as it was, a chat's earlier
@@ -307,7 +317,6 @@ public class VirtualStack : ScrollPanel
                     UIWheel.Trace(FormattableString.Invariant($"virtual anchor row {anchorRow} shift {shift:F1} -> offset {offset:F1}"));
             }
         }
-        bool holding = anchorHeld && !offsetSaid && !atEnd && anchorRow >= 0 && anchorRow < ItemCount;
         offsetSaid = false;
         anchorHeld = false;
 
@@ -341,7 +350,10 @@ public class VirtualStack : ScrollPanel
         contentHeight = ItemCount <= 0 ? 0.0f : tops[ItemCount];
         float max = MathF.Max(0.0f, contentHeight - sight);
         float before = offset;
-        offset = atEnd ? max : Math.Clamp(offset, 0.0f, max);
+        float wanted = held >= 0.0f && !atEnd ? held : offset;
+        offset = atEnd ? max : Math.Clamp(wanted, 0.0f, max);
+        if (!atEnd && offset >= wanted - 0.5f)
+            held = -1.0f;
         ease.Clamp(max);
         if (UIWheel.Tracing && (MathF.Abs(before - offset) > 0.5f || MathF.Abs(laidMax - max) > 0.5f))
             UIWheel.Trace(FormattableString.Invariant($"virtual arrange offset {before:F1} -> {offset:F1} atEnd={atEnd} stick={StickToEnd} max {laidMax:F1} -> {max:F1} items={ItemCount} stretch={ease.Over.Stretch:F2}"));
@@ -418,8 +430,15 @@ public class VirtualStack : ScrollPanel
             AddRange(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(arriving));
             if (skin is not null)
             {
-                foreach (UIComponent made in arriving)
+                // Pre-assign row width before the first MeasureTree so wrapped Labels inside newly realized rows
+                // converge to their wrapped height in this same Arrange pass instead of waiting a second tick.
+                for (int i = 0; i < arriving.Count; i++)
+                {
+                    UIComponent made = arriving[i];
+                    if (width > 0.0f && made.Bounds.Width <= 0.0f)
+                        made.ArrangeTree(new UIRect(Vector2.Zero, new Vector2(width, MathF.Max(1.0f, Estimate))));
                     made.MeasureTree(skin);
+                }
             }
             arriving.Clear();
         }

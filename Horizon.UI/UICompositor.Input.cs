@@ -101,8 +101,14 @@ public partial class UICompositor
 
         if (!ReferenceEquals(lastRoutedFocus, focus))
         {
-            lastRoutedFocus?.OnFocusLost();
+            var previous = lastRoutedFocus;
             lastRoutedFocus = focus;
+            if (previous is not null)
+            {
+                previous.OnFocusLost();
+                previous.OnBlur?.Invoke();
+            }
+            focus?.OnFocusGained?.Invoke();
             if (!compositions.IsEmpty)
                 compositions.Clear();
         }
@@ -240,6 +246,17 @@ public partial class UICompositor
     /// layout and round past the end, or back with a negative step, round the window it's in when that window holds it.
     /// What the tab key does. Simulation thread.
     /// </summary>
+    private static bool PreservesFocus(UIComponent component)
+    {
+        for (UIComponent? at = component; at is not null; at = at.Parent)
+        {
+            if (at.LeavesFocus || at.PreserveFocus)
+                return true;
+        }
+
+        return false;
+    }
+
     public void FocusNext(int by = 1) => FocusNext(modules, by);
 
     /// <summary>
@@ -274,6 +291,7 @@ public partial class UICompositor
         if (focus?.TabTo?.Invoke(by) is { Module.Enabled: true } chosen && chosen.IsShownInHierarchy && chosen.EnabledInHierarchy)
         {
             Focus = chosen;
+            ScrollAncestorsIntoView(chosen);
             if (chosen is TextBox chosenBox)
                 chosenBox.SelectAll();
             return;
@@ -286,10 +304,20 @@ public partial class UICompositor
         int next = index < 0 ? (by > 0 ? 0 : focusable.Count - 1) : ((index + by) % focusable.Count + focusable.Count) % focusable.Count;
 
         Focus = focusable[next];
+        ScrollAncestorsIntoView(focus);
 
         // Tabbed into, a box has all of what is in it picked out, so typing replaces it without a ctrl+a first
         if (focus is TextBox box)
             box.SelectAll();
+    }
+
+    private static void ScrollAncestorsIntoView(UIComponent? target)
+    {
+        for (UIComponent? at = target?.Parent; at is not null; at = at.Parent)
+        {
+            if (at is ScrollPanel scroll && target is not null)
+                scroll.ScrollIntoView(target);
+        }
     }
 
     // Whether a key took the tooltip down, and where the pointer was then, it comes back once the pointer moves on
@@ -1150,7 +1178,7 @@ public partial class UICompositor
             FocusVisible = false;
             if (pointer.IsTouch)
                 BeginTouch(pointer, over);
-            if (over is not null && !over.LeavesFocus)
+            if (over is not null && !PreservesFocus(over))
             {
                 if (pointer.IsTouch)
                     touchFocus = over;

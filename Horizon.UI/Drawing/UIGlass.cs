@@ -22,9 +22,12 @@ public readonly record struct UIGlass(float Blur = 18.0f, float Clarity = 0.35f,
     public const float MAX_BEND = 24.0f;
 
     // Pane lenses use [0, 1]; -1 requests the bend-derived default.
-    internal const float ACRYLIC_LENS = -2.0f;
+    internal const float ACRYLIC_LENS = -2.0f, CLEAN_LENS = -3.0f;
 
     internal bool IsAcrylic { get; init; }
+
+    /// <summary>Use clean, flat blur without grain, refraction or optical rim highlights.</summary>
+    public bool Clean { get; init; }
 
     /// <summary>Flat in-app acrylic, with a tinted, opaque blur over the application's own content.</summary>
     public static UIGlass Acrylic => new(Blur: 30.0f, Clarity: 1.0f, Bend: 0.0f) { IsAcrylic = true };

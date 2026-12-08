@@ -28,6 +28,11 @@ internal sealed unsafe class VulkanContext : IDisposable
     private const string HDR_METADATA = "VK_EXT_hdr_metadata";
     private const string SURFACE_MAINTENANCE = "VK_EXT_surface_maintenance1";
     private const string SWAPCHAIN_MAINTENANCE = "VK_EXT_swapchain_maintenance1";
+    private const string EXTERNAL_MEMORY = "VK_KHR_external_memory";
+    private const string EXTERNAL_MEMORY_WIN32 = "VK_KHR_external_memory_win32";
+    private const string EXTERNAL_MEMORY_FD = "VK_KHR_external_memory_fd";
+    private const string DEDICATED_ALLOCATION = "VK_KHR_dedicated_allocation";
+    private const string EXTERNAL_MEMORY_METAL = "VK_EXT_external_memory_metal";
 
     /// <summary>The Vulkan the instance asks for. A 1.3 card is still made, the device's own version is what it gets.</summary>
     public static readonly uint Version14 = Vk.MakeVersion(1, 4);
@@ -137,6 +142,18 @@ internal sealed unsafe class VulkanContext : IDisposable
     /// <summary>Whether the logical device enabled VK_EXT_hdr_metadata for SMPTE ST 2086 HDR metadata.</summary>
     public bool HasHdrMetadata { get; private set; }
 
+    /// <summary>Zero-copy cross-process external memory transport negotiated for this Vulkan device.</summary>
+    public ExternalMemoryTransportKind ExternalMemoryKind { get; private set; }
+
+    /// <summary>Whether exporting GPU image allocations across processes is supported.</summary>
+    public bool SupportsExternalMemoryExport { get; private set; }
+
+    /// <summary>Whether importing external GPU image allocations from another process is supported.</summary>
+    public bool SupportsExternalMemoryImport { get; private set; }
+
+    internal KhrExternalMemoryWin32? KhrExternalMemoryWin32 { get; private set; }
+    internal KhrExternalMemoryFd? KhrExternalMemoryFd { get; private set; }
+
     // The push descriptor extension's own functions, for a 1.3 card that has it
     private KhrPushDescriptor? khrPushDescriptor;
 
@@ -149,6 +166,7 @@ internal sealed unsafe class VulkanContext : IDisposable
     // The names and labels are handed over as C strings, one buffer reused for all of them
     private readonly byte[] labelBytes = new byte[256];
     private PfnDebugUtilsMessengerCallbackEXT? debugCallback;
+    private readonly bool headless;
 
     /// <summary>What the validation layer (or the driver) had to say, for the engine's log.</summary>
     public Action<string, DebugLevel, int>? DebugMessage { get; set; }
@@ -161,8 +179,9 @@ internal sealed unsafe class VulkanContext : IDisposable
     {
         VulkanLoader.Configure();
         Vk = Vk.GetApi();
+        headless = surfaceSource is IPlatformOffscreenSurface;
 
-        StartVulkan([.. surfaceSource.VulkanInstanceExtensions], () => CreateSurface(surfaceSource));
+        StartVulkan([.. surfaceSource.VulkanInstanceExtensions], headless ? static () => { } : () => CreateSurface(surfaceSource));
         CreateDevice();
     }
 
@@ -314,10 +333,10 @@ internal sealed unsafe class VulkanContext : IDisposable
         instanceExtensions = windowExtensions;
         if (wantDebugUtils) extensions.Add(ExtDebugUtils.ExtensionName);
 
-        HasSwapchainColorspace = available.Contains(SWAPCHAIN_COLORSPACE);
+        HasSwapchainColorspace = !headless && available.Contains(SWAPCHAIN_COLORSPACE);
         if (HasSwapchainColorspace && !extensions.Contains(SWAPCHAIN_COLORSPACE, StringComparer.Ordinal))
             extensions.Add(SWAPCHAIN_COLORSPACE);
-        bool surfaceMaintenance = OperatingSystem.IsWindows() && available.Contains(SURFACE_MAINTENANCE)
+        bool surfaceMaintenance = !headless && OperatingSystem.IsWindows() && available.Contains(SURFACE_MAINTENANCE)
             && available.Contains(KhrGetSurfaceCapabilities2.ExtensionName);
         if (surfaceMaintenance)
         {
@@ -366,9 +385,10 @@ internal sealed unsafe class VulkanContext : IDisposable
         SilkMarshal.Free((nint)createInfo.PpEnabledExtensionNames);
         if (createInfo.PpEnabledLayerNames != null) SilkMarshal.Free((nint)createInfo.PpEnabledLayerNames);
 
-        if (!Vk.TryGetInstanceExtension(Instance, out KhrSurface khrSurface))
+        if (Vk.TryGetInstanceExtension(Instance, out KhrSurface khrSurface))
+            KhrSurface = khrSurface;
+        else if (!headless)
             throw new InvalidOperationException("The Vulkan instance has no surface extension, there is nothing to draw into.");
-        KhrSurface = khrSurface;
         if (surfaceMaintenance && Vk.TryGetInstanceExtension(Instance, out KhrGetSurfaceCapabilities2 surfaceCaps))
             ResizeSurfaceCapabilities = surfaceCaps;
 
@@ -643,6 +663,9 @@ internal sealed unsafe class VulkanContext : IDisposable
     /// </summary>
     private bool Presents(PhysicalDevice device, uint family)
     {
+        if (headless)
+            return true;
+
         if (Surface.Handle != 0)
         {
             KhrSurface.GetPhysicalDeviceSurfaceSupport(device, family, Surface, out Bool32 presents);
@@ -796,12 +819,14 @@ internal sealed unsafe class VulkanContext : IDisposable
             }
         };
 
-        var extensions = new List<string> { KhrSwapchain.ExtensionName };
+        var extensions = new List<string>();
+        if (!headless)
+            extensions.Add(KhrSwapchain.ExtensionName);
         var resize = new PhysicalDeviceSwapchainMaintenance1FeaturesEXT
         {
             SType = StructureType.PhysicalDeviceSwapchainMaintenance1FeaturesExt
         };
-        if (ResizeSurfaceCapabilities is not null && deviceExtensions.Contains(SWAPCHAIN_MAINTENANCE))
+        if (!headless && ResizeSurfaceCapabilities is not null && deviceExtensions.Contains(SWAPCHAIN_MAINTENANCE))
         {
             var resizeFeatures = new PhysicalDeviceFeatures2 { SType = StructureType.PhysicalDeviceFeatures2, PNext = &resize };
             Vk.GetPhysicalDeviceFeatures2(PhysicalDevice, &resizeFeatures);
@@ -818,7 +843,7 @@ internal sealed unsafe class VulkanContext : IDisposable
         }
         if (HasPushDescriptors && !Is14) extensions.Add(PUSH_DESCRIPTOR);
 
-        HasHdrMetadata = deviceExtensions.Contains(HDR_METADATA);
+        HasHdrMetadata = !headless && deviceExtensions.Contains(HDR_METADATA);
         if (HasHdrMetadata) extensions.Add(HDR_METADATA);
 
         // The spec says a portability card has to be made with this on, and MoltenVK is one
@@ -827,8 +852,21 @@ internal sealed unsafe class VulkanContext : IDisposable
         const string displayTiming = "VK_GOOGLE_display_timing";
         bool moltenVk = OperatingSystem.IsMacOS() && IsPortability;
         bool displayTimingOff = moltenVk && string.Equals(Environment.GetEnvironmentVariable("HORIZON_DISPLAY_TIMING"), "off", StringComparison.OrdinalIgnoreCase);
-        bool enableDisplayTiming = moltenVk && !displayTimingOff && deviceExtensions.Contains(displayTiming);
+        bool enableDisplayTiming = !headless && moltenVk && !displayTimingOff && deviceExtensions.Contains(displayTiming);
         if (enableDisplayTiming) extensions.Add(displayTiming);
+
+        bool hasExtMemCore = Properties.ApiVersion >= Vk.Version11 || deviceExtensions.Contains(EXTERNAL_MEMORY);
+        bool hasDedicatedAlloc = Properties.ApiVersion >= Vk.Version11 || deviceExtensions.Contains(DEDICATED_ALLOCATION);
+        if (deviceExtensions.Contains(EXTERNAL_MEMORY)) extensions.Add(EXTERNAL_MEMORY);
+        if (Properties.ApiVersion < Vk.Version11 && deviceExtensions.Contains(DEDICATED_ALLOCATION))
+            extensions.Add(DEDICATED_ALLOCATION);
+
+        bool enableWin32ExtMem = OperatingSystem.IsWindows() && hasExtMemCore && deviceExtensions.Contains(EXTERNAL_MEMORY_WIN32);
+        bool enableFdExtMem = OperatingSystem.IsLinux() && hasExtMemCore && deviceExtensions.Contains(EXTERNAL_MEMORY_FD);
+        bool enableMetalExtMem = OperatingSystem.IsMacOS() && hasExtMemCore && deviceExtensions.Contains(EXTERNAL_MEMORY_METAL);
+        if (enableWin32ExtMem) extensions.Add(EXTERNAL_MEMORY_WIN32);
+        if (enableFdExtMem) extensions.Add(EXTERNAL_MEMORY_FD);
+        if (enableMetalExtMem) extensions.Add(EXTERNAL_MEMORY_METAL);
 
         fixed (DeviceQueueCreateInfo* queues = queueInfos)
         {
@@ -847,9 +885,10 @@ internal sealed unsafe class VulkanContext : IDisposable
             SilkMarshal.Free((nint)createInfo.PpEnabledExtensionNames);
         }
 
-        if (!Vk.TryGetDeviceExtension(Instance, Device, out KhrSwapchain khrSwapchain))
+        if (Vk.TryGetDeviceExtension(Instance, Device, out KhrSwapchain khrSwapchain))
+            KhrSwapchain = khrSwapchain;
+        else if (!headless)
             throw new InvalidOperationException("The device has no swapchain extension.");
-        KhrSwapchain = khrSwapchain;
 
         if (enableDisplayTiming)
         {
@@ -863,6 +902,27 @@ internal sealed unsafe class VulkanContext : IDisposable
         {
             if (Vk.TryGetDeviceExtension(Instance, Device, out KhrPushDescriptor push)) khrPushDescriptor = push;
             else HasPushDescriptors = false;
+        }
+
+        if (enableWin32ExtMem && Vk.TryGetDeviceExtension(Instance, Device, out KhrExternalMemoryWin32 win32ExtMem))
+        {
+            KhrExternalMemoryWin32 = win32ExtMem;
+            ExternalMemoryKind = ExternalMemoryTransportKind.Win32NtHandle;
+            SupportsExternalMemoryExport = true;
+            SupportsExternalMemoryImport = true;
+        }
+        else if (enableFdExtMem && Vk.TryGetDeviceExtension(Instance, Device, out KhrExternalMemoryFd fdExtMem))
+        {
+            KhrExternalMemoryFd = fdExtMem;
+            ExternalMemoryKind = ExternalMemoryTransportKind.OpaqueFd;
+            SupportsExternalMemoryExport = true;
+            SupportsExternalMemoryImport = true;
+        }
+        else if (enableMetalExtMem && hasDedicatedAlloc)
+        {
+            ExternalMemoryKind = ExternalMemoryTransportKind.MetalIoSurface;
+            SupportsExternalMemoryExport = false;
+            SupportsExternalMemoryImport = false;
         }
 
         Vk.GetDeviceQueue(Device, graphics, 0, out Queue graphicsQueue);
@@ -967,10 +1027,23 @@ internal sealed unsafe class VulkanContext : IDisposable
         {
             Vk.DeviceWaitIdle(Device);
             Vk.DestroyDevice(Device, null);
+            Device = default;
         }
 
-        if (Surface.Handle != 0) KhrSurface.DestroySurface(Instance, Surface, null);
-        if (messenger.Handle != 0) debugUtils?.DestroyDebugUtilsMessenger(Instance, messenger, null);
-        if (Instance.Handle != 0) Vk.DestroyInstance(Instance, null);
+        if (Surface.Handle != 0)
+        {
+            KhrSurface.DestroySurface(Instance, Surface, null);
+            Surface = default;
+        }
+        if (messenger.Handle != 0)
+        {
+            debugUtils?.DestroyDebugUtilsMessenger(Instance, messenger, null);
+            messenger = default;
+        }
+        if (Instance.Handle != 0)
+        {
+            Vk.DestroyInstance(Instance, null);
+            Instance = default;
+        }
     }
 }

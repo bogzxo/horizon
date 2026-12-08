@@ -23,8 +23,8 @@ public sealed partial class GraphicsDevice
     /// <summary>Whether there is a surface with a swapchain to show frames in right now.</summary>
     public bool HasSurface => surfaceLife.State == SurfaceState.Attached && swapchain.IsLive;
 
-    /// <summary>Whether the frame being recorded got a picture of the swapchain, which is whether drawing into the window goes anywhere.</summary>
-    public bool HasWindowImage => Frame.HasImage;
+    /// <summary>Whether the frame being recorded has a swapchain or offscreen primary target to draw into.</summary>
+    public bool HasWindowImage => Frame.HasImage || HasOffscreenTarget;
 
     /// <summary>How big the swapchain's pictures are, what they were last while there's no swapchain.</summary>
     public uint SwapchainWidth => swapchain.Width;

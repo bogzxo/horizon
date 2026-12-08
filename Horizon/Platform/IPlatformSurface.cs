@@ -34,6 +34,34 @@ public interface IPlatformSurface
 }
 
 /// <summary>
+/// Marker and readback contract for an offscreen headless surface with no OS window or Vulkan swapchain.
+/// When passed to <see cref="Graphics.GraphicsDevice"/>, frames render into a managed RGBA offscreen primary target
+/// and deliver completed frames via <see cref="OnFrameCompleted"/> or zero-copy external handle export.
+/// </summary>
+public interface IPlatformOffscreenSurface : IPlatformSurface
+{
+    /// <summary>Whether the host prefers cross-process GPU external memory sharing when available.</summary>
+    bool PreferExternalMemory => false;
+
+    /// <summary>Whether the host prefers HDR (<c>Rgba16F</c>) offscreen targets when available.</summary>
+    bool PreferHdr => false;
+
+    /// <summary>Called on the render thread when a completed offscreen frame's top-row-first RGBA8 pixels are ready.</summary>
+    void OnFrameCompleted(uint width, uint height, ReadOnlySpan<byte> rgbaTopDown) { }
+
+    /// <summary>Called on the render thread when an exported GPU external memory handle is ready for sampling.</summary>
+    void OnExternalFrameCompleted(
+        uint width,
+        uint height,
+        long generation,
+        int transportKind,
+        nint nativeHandle,
+        int sourceProcessId,
+        ulong allocationSize,
+        int pixelFormat) { }
+}
+
+/// <summary>
 /// What a platform knows about its windows before there is one, so the instance and the device can be made while the
 /// system is still making the window. Only desktop Windows has one now, see WindowManager.Device.
 /// </summary>

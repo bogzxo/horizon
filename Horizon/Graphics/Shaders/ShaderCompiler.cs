@@ -60,11 +60,15 @@ public sealed record CompiledStage
     }
 }
 
+/// <summary>Structured compiler error/warning diagnostic produced during shader compilation or reload.</summary>
+public readonly record struct ShaderDiagnostic(string File, int Line, int Column, string Message);
+
 /// <summary>What came out of compiling a program, for <see cref="Shader"/> to make modules of.</summary>
 public sealed class CompiledShader
 {
     public List<CompiledStage> Stages { get; } = [];
     public UniformBlockLayout Params { get; set; } = UniformBlockLayout.Empty;
+    public List<string> Dependencies { get; } = [];
 }
 
 /// <summary>
@@ -126,6 +130,62 @@ public static partial class ShaderCompiler
     public static CompiledShader? Compile(in ShaderDescription description, string name, out string error) =>
         Compile(description, name, Defaults, out error);
 
+    /// <summary>
+    /// Compiles <paramref name="description"/> fresh from source (bypassing disk cache and shader pack) for live reload,
+    /// returning structured <paramref name="diagnostics"/> on failure.
+    /// </summary>
+    public static CompiledShader? CompileForReload(in ShaderDescription description, string name, out IReadOnlyList<ShaderDiagnostic> diagnostics)
+    {
+        var reloadOptions = new ShaderOptions
+        {
+            Sourcing = ShaderSourcing.Compile,
+            CacheFolder = null,
+            BindlessCapacity = Defaults.BindlessCapacity,
+            Content = ContentFiles.Source
+        };
+
+        CompiledShader? compiled = Compile(description, name, reloadOptions, out string error);
+        diagnostics = string.IsNullOrWhiteSpace(error) ? [] : ParseDiagnostics(error, description);
+        return compiled;
+    }
+
+    internal static IReadOnlyList<ShaderDiagnostic> ParseDiagnostics(string error, in ShaderDescription description)
+    {
+        string fallbackFile = description.Definitions.Length > 0 ? (description.Definitions[^1].File ?? "shader") : "shader";
+        var list = new List<ShaderDiagnostic>();
+
+        using var reader = new StringReader(error);
+        while (reader.ReadLine() is { } raw)
+        {
+            string lineText = raw.Trim();
+            if (lineText.Length == 0)
+                continue;
+
+            // Typical Slang diagnostic: "path/file.slang(42): error 30015: ..." or "path(42,10): ..."
+            int openParen = lineText.IndexOf('(');
+            int closeParen = openParen > 0 ? lineText.IndexOf(')', openParen + 1) : -1;
+            if (openParen > 0 && closeParen > openParen + 1 && closeParen + 1 < lineText.Length && lineText[closeParen + 1] == ':')
+            {
+                string filePart = lineText[..openParen].Trim();
+                string locPart = lineText[(openParen + 1)..closeParen];
+                int comma = locPart.IndexOf(',');
+                string linePart = comma >= 0 ? locPart[..comma] : locPart;
+                string colPart = comma >= 0 ? locPart[(comma + 1)..] : "0";
+                if (int.TryParse(linePart, out int lineNum))
+                {
+                    int.TryParse(colPart, out int colNum);
+                    string msg = lineText[(closeParen + 2)..].Trim();
+                    list.Add(new ShaderDiagnostic(filePart.Length > 0 ? filePart : fallbackFile, lineNum, colNum, msg));
+                    continue;
+                }
+            }
+
+            list.Add(new ShaderDiagnostic(fallbackFile, 0, 0, lineText));
+        }
+
+        return list;
+    }
+
     /// <summary>The same with the options said rather than read from the environment, what the tests and the pack builder use.</summary>
     internal static CompiledShader? Compile(in ShaderDescription description, string name, ShaderOptions options, out string error)
     {
@@ -137,11 +197,11 @@ public static partial class ShaderCompiler
 
         // The files of a program compile side by side, it is the one thing about shaders that takes a while
         var definitions = description.Definitions;
-        var outcomes = new (CompiledStage[] Stages, UniformBlockLayout? Params, string Error)[definitions.Length];
+        var outcomes = new (CompiledStage[] Stages, UniformBlockLayout? Params, string[] Dependencies, string Error)[definitions.Length];
 
         Parallel.For(0, definitions.Length, i => outcomes[i] = CompileDefinition(definitions[i], name, options, content));
 
-        foreach (var (stages, parameters, said) in outcomes)
+        foreach (var (stages, parameters, deps, said) in outcomes)
         {
             if (said.Length > 0)
             {
@@ -150,6 +210,11 @@ public static partial class ShaderCompiler
             }
 
             result.Stages.AddRange(stages);
+            for (int d = 0; d < deps.Length; d++)
+            {
+                if (!result.Dependencies.Contains(deps[d], Horizon.Core.Platform.PlatformPaths.Comparer))
+                    result.Dependencies.Add(deps[d]);
+            }
 
             // Every file that has a Params block has to see the same one, the draw writes one block for all of them
             if (parameters is { Size: > 0 })
@@ -173,29 +238,31 @@ public static partial class ShaderCompiler
         return result;
     }
 
-    private static (CompiledStage[], UniformBlockLayout?, string) CompileDefinition(in ShaderDefinition definition, string name, ShaderOptions options, IContentFiles content)
+    private static (CompiledStage[], UniformBlockLayout?, string[], string) CompileDefinition(in ShaderDefinition definition, string name, ShaderOptions options, IContentFiles content)
     {
         ShaderLanguage language = LanguageOf(definition.File);
         string fileName = definition.File ?? $"{name}.{definition.Stage}";
 
         string source;
+        string[] dependencies;
         try
         {
             using var preprocessor = new ShaderPreprocessor(content, options.BindlessCapacity, recordInputs: options.Recorder is not null);
             source = definition.File is null
                 ? preprocessor.ProcessSource(string.Empty, ShaderLines.Split(definition.Source))
                 : preprocessor.ProcessFile(definition.File);
+            dependencies = [.. preprocessor.DependencyPaths];
 
             // Before anything is looked up, so a program that comes out of the cache or the pack is written down too
             options.Recorder?.Record(definition, name, language, preprocessor, source, content);
         }
         catch (Exception e)
         {
-            return ([], null, $"{fileName}, {e.Message}");
+            return ([], null, [], $"{fileName}, {e.Message}");
         }
 
         var units = UnitsOf(source, language);
-        if (units.Length == 0) return ([], null, $"{fileName} has none of vsMain, fsMain, psMain, csMain or gsMain in it.");
+        if (units.Length == 0) return ([], null, dependencies, $"{fileName} has none of vsMain, fsMain, psMain, csMain or gsMain in it.");
 
         var stages = new List<CompiledStage>();
         UniformBlockLayout? parameters = null;
@@ -208,18 +275,18 @@ public static partial class ShaderCompiler
             }
             catch (ShaderUnavailableException e)
             {
-                return ([], null, e.Message);
+                return ([], null, dependencies, e.Message);
             }
             catch (Exception e)
             {
-                return ([], null, $"{unit.Label(fileName)}\n{e.Message.Trim()}");
+                return ([], null, dependencies, $"{unit.Label(fileName)}\n{e.Message.Trim()}");
             }
 
             stages.AddRange(module.Stages);
             parameters ??= module.Params;
         }
 
-        return ([.. stages], parameters, string.Empty);
+        return ([.. stages], parameters, dependencies, string.Empty);
     }
 
     /// <summary>

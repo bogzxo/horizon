@@ -92,11 +92,12 @@ public static class PreciseScroll
     public static float ToNotchesAt(float delta, float unitsPerPoint) => ToNotches(delta, OperatingSystem.IsMacOS(), unitsPerPoint);
 
     /// <summary>
-    /// What a turn that zooms (Ctrl and the wheel) is worth in steps of a zoom: a notched wheel's turn is one step either way
-    /// whatever its size, a precise one's is the fraction of a step it was, so a trackpad zooms smoothly and not a step for
-    /// each of its dozens of events.
+    /// What a turn that zooms (Ctrl and the wheel) is worth in steps of a zoom: a whole wheel notch is one step either way
+    /// whatever its size, while a precise device or a high-resolution wheel's fractional tick is that fraction of a step so
+    /// zooming stays smooth instead of jumping a full step on every sub-notch tick.
     /// </summary>
-    public static float ZoomSteps(float notches, bool precise) => precise ? notches : MathF.Sign(notches);
+    public static float ZoomSteps(float notches, bool precise) =>
+        precise || MathF.Abs(notches) < 1.0f ? notches : MathF.Sign(notches);
 
     /// <summary>The factor of a number of steps of a zoom (<paramref name="step"/> is the factor of one): 1 step is <paramref name="step"/>, -1 is its inverse.</summary>
     public static float ZoomFactor(float steps, float step) => MathF.Pow(step, steps);

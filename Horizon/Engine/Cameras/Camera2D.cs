@@ -21,7 +21,29 @@ public class Camera2D : Camera
     }
 
     private float _zoom = 1.0f;
+    private float _rotation;
     private Vector2 Size { get; set; }
+
+    /// <summary>Camera roll in degrees (anticlockwise). Rotates the 2D view around the camera center.</summary>
+    public float Rotation
+    {
+        get => _rotation;
+        set
+        {
+            if (_rotation == value) return;
+            _rotation = value;
+            if (value == 0.0f)
+            {
+                CameraUp = Vector3.UnitY;
+            }
+            else
+            {
+                float rad = float.DegreesToRadians(value);
+                CameraUp = new Vector3(-MathF.Sin(rad), MathF.Cos(rad), 0.0f);
+            }
+            UpdateMatrices();
+        }
+    }
 
     /// <summary>
     /// How much of the world the camera sees before its zoom. Set to the size of the window it shows a unit of

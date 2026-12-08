@@ -61,7 +61,7 @@ public partial class WindowManager
     /// </summary>
     public void RequestUrgentFrames(double seconds = FRAMES_AFTER)
     {
-        if (!lowLatency)
+        if (disposed || !lowLatency)
             return;
 
         ExtendDeadline(ref urgentUntil, Stopwatch.GetTimestamp(), seconds);

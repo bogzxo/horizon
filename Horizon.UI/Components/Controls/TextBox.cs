@@ -471,6 +471,8 @@ public class TextBox : UIComponent
         Changed();
     }
 
+    protected internal override bool OnEscape() => TakeKey?.Invoke(UIKeyboard.ESCAPE) == true || base.OnEscape();
+
     protected internal override void OnTextInput(char character)
     {
         ClearComposition();
@@ -757,9 +759,12 @@ public class TextBox : UIComponent
             // Art with a thick rim (a plank frame) has what is typed start inside of it, not on it
             rim = art.Border.Left * art.Scale + 3.0f;
         }
-        else if (!Bare)
+        else if (!Bare && !list.Surface(style, !enabled ? UISurfaceState.Disabled : focused ? UISurfaceState.Selected
+            : IsHovered ? UISurfaceState.Hover : UISurfaceState.Normal, Bounds))
         {
-            list.Box(Bounds, skin.FieldColor * tint);
+            UISkinTokens tokens = skin.Tokens;
+            UISurfaceRecipe field = tokens.ResolveSurface(UISurfaceRole.Field);
+            list.Box(Bounds, field.Fill * tint);
             // always there, see-through when not lit, or the quads after it shift (ToggleButton has why)
             list.Box(Bounds, skin.HoverColor * new Vector4(1.0f, 1.0f, 1.0f, enabled && IsHovered && !focused ? 0.4f : 0.0f));
 
@@ -767,9 +772,9 @@ public class TextBox : UIComponent
             // gets. It was a thick frame of gold, which shouted, and then a soft ring round the outside of the line as well,
             // two rings where a tree's row had one. The soft one's quad is still painted, see-through, so the quads after
             // it don't shift
-            float ring = FOCUS_RING;
-            list.RoundOutline(Bounds.Shrink(new UIEdges(-ring)), skin.CornerRadius + ring, ring, skin.HighlightColor with { W = 0.0f });
-            list.Frame(Bounds, 1.0f, focused ? skin.HighlightColor with { W = 0.85f } : skin.BorderColor.W > 0.0f ? skin.BorderColor * tint : skin.HoverColor);
+            float ring = tokens.Metrics.FocusRingWidth;
+            list.RoundOutline(Bounds.Shrink(new UIEdges(-ring)), tokens.Metrics.RadiusMd + ring, ring, skin.HighlightColor with { W = 0.0f });
+            list.Frame(Bounds, tokens.Metrics.BorderWidth, focused ? skin.HighlightColor with { W = 0.85f } : field.Border.W > 0.0f ? field.Border * tint : skin.HoverColor);
         }
 
         UIRect content = Bounds.Shrink(new UIEdges(MathF.Max(Padding.Left, rim), Padding.Top, MathF.Max(Padding.Right, rim), Padding.Bottom));

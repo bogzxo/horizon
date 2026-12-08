@@ -52,7 +52,8 @@ public static partial class UIChooser
     /// </param>
     public static UIDialog Show(UIModule module, string title, string message, List<UIChoice> choices,
         string placeholder = "a few letters", bool shortestFirst = false, Func<char, List<UIChoice>?>? prefixed = null,
-        UIRecentList? recent = null, string typed = "", Func<char, UIChoiceSearch?>? searched = null, Action? escaped = null, string chosen = "")
+        UIRecentList? recent = null, string typed = "", Func<char, UIChoiceSearch?>? searched = null, Action? escaped = null, string chosen = "",
+        Func<string, UIChoice?>? inlineEvaluate = null)
     {
         string[] texts = [];
         var byText = new Dictionary<string, UIChoice>();
@@ -92,8 +93,9 @@ public static partial class UIChooser
         {
             ClearInline();
 
+            Func<string, UIChoice?>? evaluator = inlineEvaluate ?? OnInlineEvaluate;
             UIChoice? inlineChoice = showing == '\0' && query.Trim().Length > 0
-                ? OnInlineEvaluate?.Invoke(query)
+                ? evaluator?.Invoke(query)
                 : null;
             if (inlineChoice is null)
             {

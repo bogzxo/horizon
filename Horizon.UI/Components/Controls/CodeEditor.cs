@@ -109,6 +109,9 @@ public partial class CodeEditor : UIComponent
     private const float GUTTER_GAP = 1.85f;
     private const float TEXT_PAD = 4.0f;
 
+    /// <summary>Horizontal inner inset applied between the text area edge and the first column of text.</summary>
+    public float TextPad => TEXT_PAD;
+
     // How far up from the bottom edge a row cut off by it fades out over, a share of a line
     private const float BOTTOM_FADE = 0.5f;
 
@@ -315,13 +318,15 @@ public partial class CodeEditor : UIComponent
     // it three lines in one tick, and the frames between two ticks blend the rows that were in sight both times, so the
     // rows that came into sight sat over the ones still sliding past for a frame, the text flickered as it scrolled.
     // A few pixels a tick nothing comes in over anything
-    private float? scrollGoal;
+    private float? scrollGoal, scrollGoalX;
+    private float scrollVelocity, scrollVelocityX;
 
     // The give past the top and the bottom of the code, see UIOverscroll
     private UIOverscroll over;
 
-    // How quickly the view gets to where the wheel wants it, a share of the way left every second (most of it in a tenth)
+    // How quickly the view gets to where the wheel wants it (SCROLL_EASE for completions, SCROLL_OMEGA for critically-damped scroll)
     private const float SCROLL_EASE = 22.0f;
+    private const float SCROLL_OMEGA = 26.0f;
     private float blink;
     private bool revealCaret;
 
@@ -833,11 +838,23 @@ public partial class CodeEditor : UIComponent
 
     private int tabSize = 4;
 
+    private Horizon.Graphics.Texture? backdrop;
+
     /// <summary>
     /// A picture drawn behind the code in its bottom right corner, the way an IDE has a background picture (somebody's
     /// favourite character, usually). Null for none. Turning it is the program's business, the editor draws it upright.
     /// </summary>
-    public Horizon.Graphics.Texture? Backdrop { get; set; }
+    public Horizon.Graphics.Texture? Backdrop
+    {
+        get => backdrop;
+        set
+        {
+            if (ReferenceEquals(backdrop, value))
+                return;
+            backdrop = value;
+            Module?.Compositor.ForgetGlass();
+        }
+    }
 
     /// <summary>How tall the picture is drawn, as a share of the window's height, so it keeps its size against the window as that's resized.</summary>
     public float BackdropScale { get; set; } = 0.5f;
@@ -2128,18 +2145,52 @@ public partial class CodeEditor : UIComponent
             }
         }
 
-        // On the way to where the wheel wants it
+        // On the way to where the wheel wants it (critically-damped spring for smooth C1 motion)
         if (scrollGoal is { } goal)
         {
-            scrollY += (goal - scrollY) * (1.0f - MathF.Exp(-SCROLL_EASE * scrollDt));
-            if (MathF.Abs(goal - scrollY) < 0.5f)
+            float stepDt = Math.Clamp(scrollDt, 0.0f, 1.0f / 20.0f);
+            float x = scrollY - goal;
+            float temp = (scrollVelocity + SCROLL_OMEGA * x) * stepDt;
+            float exp = MathF.Exp(-SCROLL_OMEGA * stepDt);
+            scrollVelocity = (scrollVelocity - SCROLL_OMEGA * temp) * exp;
+            scrollY = goal + (x + temp) * exp;
+
+            if (MathF.Abs(goal - scrollY) < 0.1f && MathF.Abs(scrollVelocity) < 2.0f)
             {
                 scrollY = goal;
-                scrollGoal = null;
+                ClearScrollGoal();
             }
             else
             {
                 GameEngine.Instance?.WindowManager?.RequestSmooth();
+            }
+        }
+
+        if (scrollGoalX is { } goalX)
+        {
+            if (wordWrap)
+            {
+                scrollX = 0.0f;
+                ClearScrollGoalX();
+            }
+            else
+            {
+                float stepDt = Math.Clamp(scrollDt, 0.0f, 1.0f / 20.0f);
+                float x = scrollX - goalX;
+                float temp = (scrollVelocityX + SCROLL_OMEGA * x) * stepDt;
+                float exp = MathF.Exp(-SCROLL_OMEGA * stepDt);
+                scrollVelocityX = (scrollVelocityX - SCROLL_OMEGA * temp) * exp;
+                scrollX = goalX + (x + temp) * exp;
+
+                if (MathF.Abs(goalX - scrollX) < 0.1f && MathF.Abs(scrollVelocityX) < 2.0f)
+                {
+                    scrollX = goalX;
+                    ClearScrollGoalX();
+                }
+                else
+                {
+                    GameEngine.Instance?.WindowManager?.RequestSmooth();
+                }
             }
         }
 
@@ -2332,20 +2383,20 @@ public partial class CodeEditor : UIComponent
             // All of it shows once it's grown to fit, and a new line is revealed before it has. Scrolled to it then, the
             // code stayed a line up and out of the top of a box already as tall as it, nothing clamped it back after
             centreOnReveal = false;
-            scrollGoal = null;
+            ClearScrollGoal();
             scrollY = 0.0f;
         }
         else if (centreOnReveal)
         {
             centreOnReveal = false;
-            scrollGoal = null;
+            ClearScrollGoal();
             scrollY = top - covered - (area.Height - covered - lineHeight) * 0.4f;
         }
         else if ((lensTop < from + covered ? lensTop - covered : top + lineHeight > from + area.Height ? top + lineHeight - area.Height : (float?)null) is { } wanted)
         {
             if (MathF.Abs(wanted - scrollY) > area.Height)
             {
-                scrollGoal = null;
+                ClearScrollGoal();
                 scrollY = wanted;
             }
             else
@@ -2360,13 +2411,34 @@ public partial class CodeEditor : UIComponent
         float x = ColumnX(skin, scale, caret.Line, caret.Column);
         float width = area.Width - TEXT_PAD * 2.0f;
         if (wordWrap)
+        {
+            ClearScrollGoalX();
             scrollX = 0.0f;
+        }
         else if (x < scrollX)
+        {
+            ClearScrollGoalX();
             scrollX = MathF.Max(0.0f, x - width * 0.25f);
+        }
         else if (x > scrollX + width)
+        {
+            ClearScrollGoalX();
             scrollX = x - width * 0.75f;
+        }
 
         ClampScroll(skin, scale);
+    }
+
+    private void ClearScrollGoal()
+    {
+        scrollGoal = null;
+        scrollVelocity = 0.0f;
+    }
+
+    private void ClearScrollGoalX()
+    {
+        scrollGoalX = null;
+        scrollVelocityX = 0.0f;
     }
 
     /// <summary>How far down the code is scrolled in pixels, set it goes there at once, the way a drag of the bar does. For the checks.</summary>
@@ -2375,7 +2447,7 @@ public partial class CodeEditor : UIComponent
         get => scrollY;
         set
         {
-            scrollGoal = null;
+            ClearScrollGoal();
             scrollY = MathF.Max(0.0f, value);
             barState.SyncOffset(scrollY, ScrollBarMotionAllowed);
         }
@@ -2385,11 +2457,15 @@ public partial class CodeEditor : UIComponent
     public float ScrollXPixels
     {
         get => scrollX;
-        set => scrollX = MathF.Max(0.0f, value);
+        set
+        {
+            ClearScrollGoalX();
+            scrollX = MathF.Max(0.0f, value);
+        }
     }
 
     /// <summary>Whether it's on its way somewhere the wheel or the caret sent it. For the checks.</summary>
-    internal bool Easing => scrollGoal is not null || revealCaret;
+    internal bool Easing => scrollGoal is not null || scrollGoalX is not null || revealCaret;
 
     // How far down the code goes
     private float MaxScroll(UISkin skin, float scale)
@@ -2409,7 +2485,17 @@ public partial class CodeEditor : UIComponent
             scrollGoal = most;
         scrollY = MathF.Max(0.0f, scrollY);
         if (scrollGoal is { } goal) scrollGoal = Math.Clamp(goal, 0.0f, most);
-        scrollX = MathF.Max(0.0f, scrollX);
+        if (wordWrap)
+        {
+            ClearScrollGoalX();
+            scrollX = 0.0f;
+        }
+        else
+        {
+            scrollX = MathF.Max(0.0f, scrollX);
+            if (scrollGoalX is { } goalX)
+                scrollGoalX = Math.Clamp(goalX, 0.0f, MaxScrollX(skin, scale));
+        }
     }
 
     // The bracket next to the caret and its pair, worked out once a change and not every paint
@@ -2771,6 +2857,10 @@ public partial class CodeEditor : UIComponent
         blink = 0.0f;
         revealCaret = true;
 
+        // Ctrl+Enter submits/triggers OnControlEnter before completion selection swallows it.
+        if (character == UIKeyboard.PICK_AND_OPEN && OnControlEnter is not null && OnControlEnter())
+            return;
+
         // A prediction has Tab, Ctrl+Right and Escape before the rest (the completion list keeps them while it's open)
         if (prediction is not null && PredictionKey(character))
             return;
@@ -2976,13 +3066,16 @@ public partial class CodeEditor : UIComponent
     private bool StartsCompletion(char character) => UITextDocument.IsWordChar(character) || character is '.' or '@'
         || CompletionTrigger?.Invoke(character) == true;
 
+    /// <summary>Whether completion popups are enabled for this editor. Set to <c>false</c> for plain-text or commit boxes.</summary>
+    public bool EnableCompletions { get; set; } = true;
+
     /// <summary>
     /// Opens (or narrows down) the list of what the word at the caret could be. Typed, it only opens for a word that has
     /// been started and something that isn't it already, asked for (control and space) it opens whatever.
     /// </summary>
     public void Complete(bool typed = false)
     {
-        if (CompletionAvailable?.Invoke() == false) { CloseCompletion(); return; }
+        if (!EnableCompletions || CompletionAvailable?.Invoke() == false) { CloseCompletion(); return; }
         CompletionTyped = typed;
         UICompletionRequest? asked = (CompletionSource ?? DefaultCompletions)(this);
         UITextPosition caret = document.Caret;
@@ -3696,7 +3789,7 @@ public partial class CodeEditor : UIComponent
                 var (track, length, most, _) = BarGeometry(skin, paintedScale);
                 float top = point.Y + barGrab;
                 float share = Math.Clamp((track.Max.Y - top) / MathF.Max(1.0f, track.Height - length), 0.0f, 1.0f);
-                scrollGoal = null;
+                ClearScrollGoal();
                 scrollY = share * most;
                 barState.SyncOffset(scrollY, ScrollBarMotionAllowed);
             }
@@ -3792,7 +3885,7 @@ public partial class CodeEditor : UIComponent
             if (most <= 0.0f)
                 return false;
 
-            scrollGoal = null;
+            ClearScrollGoal();
             float extent = TextArea(skin, paintedScale).Height;
             float move = -delta * UIWheel.NotchUnits;
             over.Scroll(ref scrollY, move, most, extent, MotionSpeed);
@@ -3803,8 +3896,20 @@ public partial class CodeEditor : UIComponent
         }
 
         BeginScrollMotion(scrollGoal is not null || over.Active);
-        float wanted = (scrollGoal ?? scrollY) - delta * WHEEL_LINES * FontOf(skin).LineHeight * paintedScale;
-        scrollGoal = wanted;
+        float wheelMove = -delta * WHEEL_LINES * FontOf(skin).LineHeight * paintedScale;
+        float origin;
+        if (scrollGoal is { } existingGoal && (existingGoal - scrollY) * wheelMove < 0.0f)
+        {
+            origin = scrollY;
+            if (scrollVelocity * wheelMove < 0.0f)
+                scrollVelocity = 0.0f;
+        }
+        else
+        {
+            origin = scrollGoal ?? scrollY;
+        }
+
+        scrollGoal = origin + wheelMove;
         ClampScroll(skin, paintedScale);
         over.Stop();
         barState.NoteScroll(scrollY, ScrollBarMotionAllowed);
@@ -3831,8 +3936,8 @@ public partial class CodeEditor : UIComponent
         return MathF.Max(0.0f, widest + TEXT_PAD * 2.0f - area.Width);
     }
 
-    // Sideways, a trackpad's or a horizontal wheel's, to the pixel. Not with the lines wrapped, there's nothing past the
-    // edge then, and not past the end of the longest of the rows in sight
+    // Sideways: a trackpad moves 1:1 immediately, while a horizontal mouse wheel eases smoothly. Not with the lines wrapped,
+    // there's nothing past the edge then, and not past the end of the longest of the rows in sight
     protected internal override bool OnScrollX(float delta)
     {
         if (wordWrap || paintedSkin is not { } skin || rows.Count == 0)
@@ -3840,12 +3945,40 @@ public partial class CodeEditor : UIComponent
 
         float lineHeight = FontOf(skin).LineHeight * paintedScale;
         float most = MaxScrollX(skin, paintedScale);
-        float by = UIWheel.Units(delta, WHEEL_LINES * lineHeight);
-        float target = Math.Clamp(scrollX - by, 0.0f, most);
-        if (target == scrollX)
+        if (most <= 0.0f)
             return false;
 
-        scrollX = target;
+        float by = UIWheel.Units(delta, WHEEL_LINES * lineHeight);
+        if (PreciseWheel)
+        {
+            ClearScrollGoalX();
+            float target = Math.Clamp(scrollX - by, 0.0f, most);
+            if (target == scrollX)
+                return false;
+
+            scrollX = target;
+            return true;
+        }
+
+        float wheelMove = -by;
+        float origin;
+        if (scrollGoalX is { } existingGoal && (existingGoal - scrollX) * wheelMove < 0.0f)
+        {
+            origin = scrollX;
+            if (scrollVelocityX * wheelMove < 0.0f)
+                scrollVelocityX = 0.0f;
+        }
+        else
+        {
+            origin = scrollGoalX ?? scrollX;
+        }
+
+        float targetX = Math.Clamp(origin + wheelMove, 0.0f, most);
+        if (targetX == scrollX && scrollGoalX is null)
+            return false;
+
+        BeginScrollMotion(scrollGoal is not null || scrollGoalX is not null || over.Active);
+        scrollGoalX = targetX;
         return true;
     }
 
@@ -4339,10 +4472,11 @@ public partial class CodeEditor : UIComponent
         // The bar, as long against its track as what is in sight is against all of it, and the line along the top that
         // says it has the keyboard, a hairline of the accent and not a stripe of it. The thumb is the text seen through,
         // the way ScrollPanel's is, it was a bar of gold down the side of every file. While layout moves, anchor the
-        // right-side minimap and vertical scrollbar to Bounds.Max.X so resizing Bounds.Min.X does not yank them laterally.
+        // right-side minimap and vertical scrollbar to the top-right corner (Bounds.Max) so resizing Bounds.Min.X or
+        // Bounds.Min.Y does not yank them laterally or vertically.
         bool rightAnchored = list.LayoutMoves;
         if (rightAnchored)
-            list.PushLaidFrame(new Vector2(Bounds.Max.X, Bounds.Min.Y));
+            list.PushLaidFrame(Bounds.Max);
         PaintMinimap(list, skin, scale, colors, lineHeight);
         if (rightAnchored)
             list.PopLaidFrame();
@@ -4351,7 +4485,7 @@ public partial class CodeEditor : UIComponent
         if (FocusLine && focused)
             list.Rect(new UIRect(new Vector2(Bounds.Min.X, Bounds.Max.Y - 1.0f), Bounds.Max), skin.AccentColor with { W = 0.55f });
         if (rightAnchored)
-            list.PushLaidFrame(new Vector2(Bounds.Max.X, Bounds.Min.Y));
+            list.PushLaidFrame(Bounds.Max);
         PaintBar(list, skin, lineHeight, area);
         if (rightAnchored)
             list.PopLaidFrame();
@@ -4781,7 +4915,7 @@ public partial class CodeEditor : UIComponent
         zoomAnchor = null;
         float lineHeight = FontOf(skin).LineHeight * scale;
         UIRect area = TextArea(skin, scale);
-        scrollGoal = null;
+        ClearScrollGoal();
         LineSpan(anchor.Line, out int first, out int count);
         scrollY = (first + anchor.Into * count) * lineHeight - area.Height * 0.5f;
 
@@ -4789,6 +4923,7 @@ public partial class CodeEditor : UIComponent
         // the start stays in sight, as the lines grow out to the right of it
         if (!wordWrap && scrollX > 0.0f)
         {
+            ClearScrollGoalX();
             float half = area.Width * 0.5f;
             scrollX = (scrollX + half) * (scale / MathF.Max(0.0001f, anchor.OldScale)) - half;
         }

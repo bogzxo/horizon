@@ -44,6 +44,9 @@ public readonly record struct DebugHitCondition(DebugHitKind Kind, int Count)
 /// </summary>
 public readonly record struct DebugBreakpoint(int Line, string? Condition = null, DebugHitCondition? Hits = null, string? LogMessage = null);
 
+/// <summary>The debugger's verification status for a file breakpoint, lines counted from 0.</summary>
+public sealed record DebugFileBreakpointStatus(int RequestedLine, int BoundLine, int Id, bool Verified, string? Message);
+
 /// <summary>
 /// A breakpoint's condition that couldn't be evaluated where it stopped, or came to something that isn't true or false.
 /// It stops there, the way Visual Studio stops and says the condition failed rather than going on as if it were false.
@@ -79,6 +82,35 @@ public sealed partial class DebugSession
         public int Id { get; set; } = -1;
         public bool Verified { get; set; }
         public int Line { get; set; } = wanted.Line;
+        public string? Message { get; set; }
+        public bool Answered { get; set; }
+    }
+
+    /// <summary>The debugger's verification status for a file breakpoint on <paramref name="line"/> (counted from 0), null before the debugger answered.</summary>
+    public DebugFileBreakpointStatus? BreakpointStatus(string file, int line)
+    {
+        lock (breakpoints)
+        {
+            if (!breakpoints.TryGetValue(file, out Placed[]? placed))
+                return null;
+            foreach (Placed one in placed)
+            {
+                if (one.Wanted.Line == line)
+                    return one.Answered ? new DebugFileBreakpointStatus(one.Wanted.Line, one.Line, one.Id, one.Verified, one.Message) : null;
+            }
+            return null;
+        }
+    }
+
+    /// <summary>Every answered file breakpoint status for <paramref name="file"/>.</summary>
+    public IReadOnlyList<DebugFileBreakpointStatus> FileBreakpoints(string file)
+    {
+        lock (breakpoints)
+        {
+            if (!breakpoints.TryGetValue(file, out Placed[]? placed))
+                return [];
+            return [.. placed.Where(one => one.Answered).Select(one => new DebugFileBreakpointStatus(one.Wanted.Line, one.Line, one.Id, one.Verified, one.Message))];
+        }
     }
 
     private void Capable(JsonNode? said) => capabilities = said as JsonObject;
@@ -166,6 +198,9 @@ public sealed partial class DebugSession
         if (state == DebugState.Ended)
             return;
 
+        bool emitChanged = false;
+        bool wasStarting = state == DebugState.Starting;
+
         // What it put where, in the order they were asked for, and moved later by its breakpoint events
         if (answer?["breakpoints"] is JsonArray said)
         {
@@ -173,32 +208,58 @@ public sealed partial class DebugSession
             {
                 for (int i = 0; i < said.Count && i < placed.Length; i++)
                 {
-                    placed[i].Verified = said[i]?["verified"]?.GetValue<bool>() == true;
-                    placed[i].Id = JsonNumbers.Int(said[i]?["id"], -1);
-                    placed[i].Line = JsonNumbers.Int(said[i]?["line"], placed[i].Wanted.Line + 1) - 1;
+                    JsonNode? item = said[i];
+                    bool verified = item?["verified"] is JsonValue value && value.TryGetValue<bool>(out bool yes) && yes;
+                    int id = JsonNumbers.Int(item?["id"], -1);
+                    int line = Math.Max(0, JsonNumbers.Int(item?["line"], placed[i].Wanted.Line + 1) - 1);
+                    string? message = Text(item?["message"]);
+                    placed[i].Answered = true;
+                    placed[i].Verified = verified;
+                    placed[i].Id = id;
+                    placed[i].Line = line;
+                    placed[i].Message = message;
+                    if (!wasStarting || !verified || line != placed[i].Wanted.Line || message is not null)
+                        emitChanged = true;
                 }
             }
         }
+        if (emitChanged)
+            happened.Enqueue(new DebugEvent(DebugEventKind.BreakpointsChanged, "", [], 0));
     }
 
-    // A breakpoint the debugger put somewhere else (netcoredbg resolves a pending one once its code is loaded)
-    private void Moved(JsonNode? breakpoint)
+    // A breakpoint the debugger verified, rejected or moved (netcoredbg resolves a pending one once its code is loaded)
+    private void Moved(JsonNode? breakpoint, string? reason = null)
     {
         int id = JsonNumbers.Int(breakpoint?["id"], -1);
-        if (id < 0 || breakpoint?["line"] is null)
+        if (id < 0 || breakpoint is null)
             return;
 
+        bool changed = false;
         lock (breakpoints)
         {
             foreach (Placed[] file in breakpoints.Values)
             {
                 foreach (Placed one in file)
                 {
-                    if (one.Id == id)
-                        one.Line = JsonNumbers.Int(breakpoint["line"], one.Line + 1) - 1;
+                    if (one.Id != id)
+                        continue;
+
+                    bool verified = reason != "removed" && (breakpoint["verified"] is JsonValue value && value.TryGetValue<bool>(out bool yes) ? yes : one.Verified);
+                    int line = breakpoint["line"] is not null ? Math.Max(0, JsonNumbers.Int(breakpoint["line"], one.Line + 1) - 1) : one.Line;
+                    string? message = breakpoint["message"] is not null ? Text(breakpoint["message"]) : verified ? null : one.Message;
+                    if (!one.Answered || one.Verified != verified || one.Line != line || one.Message != message)
+                    {
+                        one.Answered = true;
+                        one.Verified = verified;
+                        one.Line = line;
+                        one.Message = message;
+                        changed = true;
+                    }
                 }
             }
         }
+        if (changed)
+            happened.Enqueue(new DebugEvent(DebugEventKind.BreakpointsChanged, "", [], 0));
     }
 
     // The breakpoint a frame is stopped on, by its file and the line it was asked for or put on

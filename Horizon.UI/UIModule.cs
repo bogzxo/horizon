@@ -22,6 +22,39 @@ namespace Horizon.UI
         /// <summary>The invisible, screen sized component everything in the module hangs off.</summary>
         public Panel Root { get; } = new();
 
+        private UISkin? explicitSkin;
+        private UISkin? lastNotifiedSkin;
+
+        /// <summary>Raised whenever the active <see cref="UISkin"/> for this module changes.</summary>
+        public event Action<UISkin>? SkinChanged;
+
+        /// <summary>The skin active for this module (explicit override if assigned, otherwise the compositor's skin).</summary>
+        public UISkin? Skin
+        {
+            get => explicitSkin ?? Compositor.Skin;
+            set
+            {
+                if (ReferenceEquals(explicitSkin, value))
+                    return;
+
+                explicitSkin = value;
+                if ((value ?? Compositor.Skin) is { } effective && !ReferenceEquals(effective, lastNotifiedSkin))
+                    NotifySkinChanged(effective);
+            }
+        }
+
+        internal UISkin? ExplicitSkin => explicitSkin;
+
+        internal void NotifySkinChanged(UISkin skin)
+        {
+            if (ReferenceEquals(lastNotifiedSkin, skin))
+                return;
+
+            lastNotifiedSkin = skin;
+            Root.NotifySkinChanged(skin);
+            SkinChanged?.Invoke(skin);
+        }
+
         // The layers that are hidden. Replaced wholesale on every change, so whoever is painting can go on
         // reading the one it has
         private HashSet<string> hiddenLayers = [];
@@ -174,7 +207,7 @@ namespace Horizon.UI
         private UIComponent? popup;
 
         /// <summary>The open popup if it is still attached, shown in hierarchy and enabled; null otherwise.</summary>
-        internal UIComponent? ActivePopup =>
+        public UIComponent? ActivePopup =>
             popup is { } open && open.Module == this && open.IsShownInHierarchy && open.EnabledInHierarchy ? open : null;
 
         // What was put away and is still being painted going, and when it started going
@@ -329,9 +362,13 @@ namespace Horizon.UI
 
         internal void Layout(UIRect screen, UISkin skin)
         {
+            UISkin effective = explicitSkin ?? skin;
+            if (!ReferenceEquals(effective, lastNotifiedSkin))
+                NotifySkinChanged(effective);
+
             layoutMoved = layoutMoving;
             layoutMoving = false;
-            Root.MeasureTree(skin);
+            Root.MeasureTree(effective);
 
             // The screen as the module sees it once its own scale and that of the whole UI are taken out,
             // so that scaled back up it covers the real screen exactly.
@@ -351,7 +388,7 @@ namespace Horizon.UI
             for (int again = 0; again < LAYOUT_AGAIN && layoutStale; again++)
             {
                 layoutStale = false;
-                Root.MeasureTree(skin);
+                Root.MeasureTree(effective);
                 Root.ArrangeTree(Frame);
             }
         }

@@ -190,6 +190,7 @@ public static class UIKeyboard
     private static UIKeyPress heldRaw;
     private static long rawRepeatDue;
     private static volatile bool altHeld;
+    private static volatile bool controlHeld;
     private static Horizon.Core.WindowManager? clipboardWindow;
 
     // The texts that were pasted, one for every PASTE in the queue of characters and in the same order
@@ -259,6 +260,7 @@ public static class UIKeyboard
         Volatile.Write(ref heldCode, 0);
         heldRaw = default;
         altHeld = false;
+        controlHeld = false;
     }
 
     private static void OnInput(InputEvent input)
@@ -273,6 +275,7 @@ public static class UIKeyboard
             if (input.Key == heldKey) Volatile.Write(ref heldCode, 0);
             if (input.Key == heldRaw.Key) heldRaw = default;
             altHeld = (input.Modifiers & KeyModifiers.Alt) != 0;
+            controlHeld = (input.Modifiers & KeyModifiers.Control) != 0;
         }
     }
 
@@ -282,8 +285,8 @@ public static class UIKeyboard
         bool shift = (modifiers & KeyModifiers.Shift) != 0;
         bool alt = (modifiers & KeyModifiers.Alt) != 0;
         bool super = (modifiers & KeyModifiers.Super) != 0;
-        if (key is Key.AltLeft or Key.AltRight)
-            altHeld = true;
+        altHeld = alt || key is Key.AltLeft or Key.AltRight;
+        controlHeld = control || key is Key.ControlLeft or Key.ControlRight;
 
         // What copies, pastes and undoes, command on a Mac and control everywhere else (see Keyboard.Primary). A
         // terminal still gets control as control, it's the shell's
@@ -701,7 +704,9 @@ public static class UIKeyboard
 
     private static void Push(char character)
     {
-        if (rawMode && altHeld && character >= ' ')
+        // Suppress printable text produced by Alt-modified shortcuts (while keeping AltGr = Ctrl+Alt on non-Mac
+        // and Option diacritics on macOS in normal text-editing mode).
+        if (character >= ' ' && altHeld && (rawMode || (!Horizon.Input.Keyboard.PrimaryIsCommand && !controlHeld)))
             return;
 
         if (typed.Count < MAX_PENDING)

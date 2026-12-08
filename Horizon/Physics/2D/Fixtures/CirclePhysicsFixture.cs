@@ -44,6 +44,12 @@ public class CirclePhysicsFixture(float radius, Vector2 position, string tag="")
                     var rect = (RectanglePhysicsFixture)other;
                     return IntersectsCircleAndRectangle(this, rect, positionOffset, otherPositionOffset);
                 }
+            case PhysicsFixtureShape.Polygon:
+                return PolygonPhysicsFixture.IntersectsPolygonCircle((PolygonPhysicsFixture)other, otherPositionOffset, this, positionOffset);
+            case PhysicsFixtureShape.Capsule:
+                return CapsulePhysicsFixture.IntersectsCapsuleCircle((CapsulePhysicsFixture)other, otherPositionOffset, this, positionOffset);
+            case PhysicsFixtureShape.Edge:
+                return EdgePhysicsFixture.IntersectsEdgeCircle((EdgePhysicsFixture)other, otherPositionOffset, this, positionOffset);
             default:
                 return false;
         }

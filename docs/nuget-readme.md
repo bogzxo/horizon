@@ -1,26 +1,46 @@
-# Horizon
+# Horizon NuGet Packages
 
-Horizon is a game engine for .NET, drawn through Vulkan, with a UI toolkit and a scripting language of its own. It is the engine the Hex code editor is built on.
+Horizon is a cross-platform .NET 11 game engine and GPU-accelerated UI framework built on Vulkan 1.3+. All packages share the `bogzxo.` prefix and pin exact matching versions across `Horizon.*` assemblies.
 
-The engine comes as four packages of one version, to be used together:
+Current development version: **`2.1.0`** *(check [nuget.org](https://www.nuget.org) for the latest published release)*.
 
-| Package | What it is |
+## Package Inventory
+
+| Package | Kind | Description |
+|---|---|---|
+| `bogzxo.Horizon.Engine` | Library | Core runtime: Vulkan renderer, content, input, audio, entities, 2D/3D physics, plus runtime shaders, fonts, and UI skins |
+| `bogzxo.Horizon.Platform.Desktop` | Library | Windows, macOS, and Linux windowing, input, audio, and MoltenVK |
+| `bogzxo.Horizon.Platform.Android` | Library | Android NDK hosting (`HorizonActivity`), SurfaceView, APK assets, and AAudio |
+| `bogzxo.Horizon.Platform.iOS` | Library | iOS hosting (`HorizonAppDelegate`), Metal/MoltenVK view, bundle assets, and AVAudioEngine |
+| `bogzxo.Horizon.UI` | Library | UIX compositor, 40+ controls, skins, HIDL layouts, `CodeEditor`, and `Scene2D` |
+| `bogzxo.Horizon.HIDL` | Library | Embedded scripting and data language (pulled in transitively by `Engine` and `UI`) |
+| `bogzxo.Horizon.Terminal` | Library | VT terminal parser, PTY host, and `TerminalView` control |
+| `bogzxo.Horizon.Tooling` | Library | Language Server Protocol (LSP) and Debug Adapter Protocol (DAP) clients |
+| `bogzxo.Horizon.Shaders.Build` | .NET Tool | `horizon-shaders` CLI tool for precompiling `.hzshaders` packs for mobile/AOT targets |
+
+## Which Packages Do I Install?
+
+| Scenario | Packages |
 |---|---|
-| `bogzxo.Horizon.Engine` | The runtime: renderer, content, input, audio, entities, physics. Brings its shaders, fonts and UI skins and copies them next to your program |
-| `bogzxo.Horizon.Platform.Desktop` | Windows, macOS and Linux: the window, keyboard, mouse, controllers and audio |
-| `bogzxo.Horizon.UI` | The compositor, components, skins, layouts, the code editor and `Scene2D` |
-| `bogzxo.Horizon.HIDL` | The scripting language, usable on its own |
+| **Desktop 2D/3D Game or Desktop App** | `bogzxo.Horizon.Engine`, `bogzxo.Horizon.Platform.Desktop`, `bogzxo.Horizon.UI` |
+| **Shared Game/App Library (`net11.0`)** | `bogzxo.Horizon.Engine`, `bogzxo.Horizon.UI` |
+| **Android Head (`net11.0-android`)** | `bogzxo.Horizon.Engine`, `bogzxo.Horizon.Platform.Android`, `bogzxo.Horizon.UI` |
+| **iOS Head (`net11.0-ios`)** | `bogzxo.Horizon.Engine`, `bogzxo.Horizon.Platform.iOS`, `bogzxo.Horizon.UI` |
+| **Editor / Terminal App** | Desktop App packages + `bogzxo.Horizon.Terminal`, `bogzxo.Horizon.Tooling` |
+| **Mobile / AOT Shader Packing** | `dotnet tool install --global bogzxo.Horizon.Shaders.Build` |
 
-A game needs the first three. `bogzxo.Horizon.HIDL` comes with them.
+## Example `.csproj` Reference (Desktop)
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="bogzxo.Horizon.Engine" Version="1.5.0" />
-  <PackageReference Include="bogzxo.Horizon.Platform.Desktop" Version="1.5.0" />
-  <PackageReference Include="bogzxo.Horizon.UI" Version="1.5.0" />
+  <PackageReference Include="bogzxo.Horizon.Engine" Version="2.1.0" />
+  <PackageReference Include="bogzxo.Horizon.Platform.Desktop" Version="2.1.0" />
+  <PackageReference Include="bogzxo.Horizon.UI" Version="2.1.0" />
 </ItemGroup>
 ```
 
-They target .NET 11. `bogzxo.Horizon.UI` and `bogzxo.Horizon.Platform.Desktop` work only with the `bogzxo.Horizon.Engine` of the same version.
+`bogzxo.Horizon.Engine` includes MSBuild targets (`bogzxo.Horizon.Engine.targets`) that copy `shaders/`, `Assets/global/`, `Assets/fonts/`, and `Assets/uix/` to your output directory on build and publish.
 
-Source: https://github.com/bogzxo/horizon
+## Documentation
+
+Full guides, controls reference, and examples are available in the [Horizon Documentation](https://github.com/bogzxo/horizon/blob/development/docs/README.md).

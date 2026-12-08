@@ -24,9 +24,12 @@ public sealed class Texture : GpuResource, IDisposable
 
     private readonly GraphicsDevice? device;
 
-    public uint Width { get; }
-    public uint Height { get; }
+    public uint Width { get; private set; }
+    public uint Height { get; private set; }
     public TextureDefinition Definition { get; }
+
+    /// <summary>Content path this texture was loaded from, if created from a file.</summary>
+    public string? SourcePath { get; internal set; }
 
     public Vector2 Size => new(Width, Height);
 
@@ -35,6 +38,8 @@ public sealed class Texture : GpuResource, IDisposable
     internal Image Image;
     internal ImageView View;
     internal VulkanMemory.Allocation Memory;
+    internal DeviceMemory DedicatedMemory;
+    internal nint ExternalHandle;
     internal Format VkFormat;
     internal uint MipLevels = 1;
     internal ImageAspectFlags Aspect = ImageAspectFlags.ColorBit;
@@ -86,6 +91,14 @@ public sealed class Texture : GpuResource, IDisposable
         device.CreateTexture(this, pixels);
     }
 
+    internal Texture(GraphicsDevice device, uint width, uint height, in TextureDefinition definition)
+    {
+        this.device = device;
+        Width = Math.Max(1, width);
+        Height = Math.Max(1, height);
+        Definition = definition;
+    }
+
     /// <summary>
     /// Loads a picture from a file. Asking for the same file again hands back the same texture, it is only read once.
     /// </summary>
@@ -120,10 +133,90 @@ public sealed class Texture : GpuResource, IDisposable
     /// <summary>Binds the texture to a unit, where the shader's <c>BIND_TEXTURE(unit)</c> sampler reads.</summary>
     public void Bind(uint unit) => GraphicsDevice.Current.BindTexture(unit, this);
 
+    internal void UpdateDimensions(uint width, uint height)
+    {
+        Width = Math.Max(1, width);
+        Height = Math.Max(1, height);
+    }
+
+    /// <summary>Returns true when this texture was loaded from <paramref name="path"/>.</summary>
+    public bool MatchesPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        string resolved = ContentFiles.ResolvePath(path);
+        if (SourcePath is { Length: > 0 } src && PathsMatch(src, path, resolved))
+            return true;
+
+        if (Name is { Length: > 0 } name)
+        {
+            string cleanName = name.EndsWith(SMOOTH_SUFFIX, StringComparison.Ordinal)
+                ? name[..^SMOOTH_SUFFIX.Length]
+                : name;
+            if (PathsMatch(cleanName, path, resolved))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool PathsMatch(string candidate, string query, string resolvedQuery)
+    {
+        if (Horizon.Core.Platform.PlatformPaths.Same(candidate, query) ||
+            Horizon.Core.Platform.PlatformPaths.Same(candidate, resolvedQuery) ||
+            Horizon.Core.Platform.PlatformPaths.Same(ContentFiles.ResolvePath(candidate), resolvedQuery))
+            return true;
+
+        string normCandidate = candidate.Replace('\\', '/').TrimStart('/');
+        string normQuery = query.Replace('\\', '/').TrimStart('/');
+        StringComparison cmp = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        return normCandidate.EndsWith("/" + normQuery, cmp) || normQuery.EndsWith("/" + normCandidate, cmp);
+    }
+
+    /// <summary>
+    /// Decodes <paramref name="path"/> (or <see cref="SourcePath"/>) and replaces this texture's GPU image in-place
+    /// on the render thread while preserving its <see cref="BindlessIndex"/> slot.
+    /// </summary>
+    public bool TryReload(string? path, out string? error)
+    {
+        error = null;
+        string targetPath = string.IsNullOrWhiteSpace(path) ? (SourcePath ?? string.Empty) : path;
+        if (device is null || !IsValid || string.IsNullOrWhiteSpace(targetPath))
+        {
+            error = "Texture has no reloadable source path.";
+            return false;
+        }
+
+        try
+        {
+            FoundContent found = ContentFiles.Find(targetPath);
+            if (!found.Exists)
+            {
+                error = $"Image '{targetPath}' does not exist.";
+                return false;
+            }
+
+            ImagePixels decoded = ImageFile.Load(found);
+            device.ReloadTexture(this, (uint)decoded.Width, (uint)decoded.Height, decoded.Pixels);
+            SourcePath = targetPath;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
     /// <summary>Frees the texture right now, for whoever doesn't want to wait for the scene to end. Render thread.</summary>
     public void Dispose()
     {
-        if (IsValid) ObjectManager.Instance.Textures.Remove(this);
+        if (IsValid)
+        {
+            ObjectManager.Instance?.Textures.Remove(this);
+            if (!IsDestroyed) Destroy();
+        }
         GC.SuppressFinalize(this);
     }
 
@@ -201,7 +294,7 @@ public sealed class Texture : GpuResource, IDisposable
 
             if (TakeDecoded(path, out Decoded ahead))
             {
-                var ready = new Texture(device, (uint)ahead.Width, (uint)ahead.Height, description.Definition, ahead.Pixels) { Name = path };
+                var ready = new Texture(device, (uint)ahead.Width, (uint)ahead.Height, description.Definition, ahead.Pixels) { Name = path, SourcePath = path };
                 result = new AssetCreationResult<Texture> { Asset = ready, Status = AssetCreationStatus.Success, Message = string.Empty };
                 return true;
             }
@@ -211,7 +304,7 @@ public sealed class Texture : GpuResource, IDisposable
                 var image = ImageFile.Load(path);
                 var pixels = image.Pixels;
 
-                var loaded = new Texture(device, (uint)image.Width, (uint)image.Height, description.Definition, pixels) { Name = path };
+                var loaded = new Texture(device, (uint)image.Width, (uint)image.Height, description.Definition, pixels) { Name = path, SourcePath = path };
                 result = new AssetCreationResult<Texture> { Asset = loaded, Status = AssetCreationStatus.Success, Message = string.Empty };
                 return true;
             }

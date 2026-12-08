@@ -57,6 +57,7 @@ public class UIControlsExample : Scene, ITestControls
         new("Esc", "close a dialog or a list first"),
     ];
 
+    private readonly Camera2D _camera;
     private readonly UICompositor _compositor;
     private readonly UIModule _module;
     private readonly UILayout _layout;
@@ -65,10 +66,10 @@ public class UIControlsExample : Scene, ITestControls
 
     public UIControlsExample()
     {
-        var camera = AddEntity(new Camera2D(Engine.WindowManager.ViewportSize));
-        ActiveCamera = camera;
+        _camera = AddEntity(new Camera2D(Engine.WindowManager.ViewportSize));
+        ActiveCamera = _camera;
 
-        _compositor = AddComponent(new UICompositor(camera));
+        _compositor = AddComponent(new UICompositor(_camera));
         _module = _compositor.CreateModule();
         _layout = _module.LoadLayout(LAYOUT);
 
@@ -105,6 +106,10 @@ public class UIControlsExample : Scene, ITestControls
 
     public override void UpdateState(float dt)
     {
+        Vector2 viewport = Engine.WindowManager.ViewportSize;
+        if (viewport != _camera.ViewSize && viewport.X > 0.0f && viewport.Y > 0.0f)
+            _camera.ViewSize = viewport;
+
         base.UpdateState(dt);
 
         var keyboard = Engine.Input.Keyboard;

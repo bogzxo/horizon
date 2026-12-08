@@ -55,6 +55,7 @@ public class UILayoutsExample : Scene, ITestControls
         new("+ / -", "more mates, fewer mates")
     ];
 
+    private readonly Camera2D _camera;
     private readonly UIModule _module;
     private readonly UILayout _layout;
     private readonly TabPanel _tabs;
@@ -67,11 +68,11 @@ public class UILayoutsExample : Scene, ITestControls
 
     public UILayoutsExample()
     {
-        var camera = AddEntity(new Camera2D(Engine.WindowManager.ViewportSize));
-        ActiveCamera = camera;
+        _camera = AddEntity(new Camera2D(Engine.WindowManager.ViewportSize));
+        ActiveCamera = _camera;
 
         // No design size on the compositor, the layout says what it's made for and scales itself to fit
-        var compositor = AddComponent(new UICompositor(camera));
+        var compositor = AddComponent(new UICompositor(_camera));
 
         // Loading a layout runs its script. Everything it made is there to be asked for by the name the script
         // gave it, and asking for something that isn't there (or isn't what you said it is) says so loudly
@@ -129,6 +130,10 @@ public class UILayoutsExample : Scene, ITestControls
 
     public override void UpdateState(float dt)
     {
+        Vector2 viewport = Engine.WindowManager.ViewportSize;
+        if (viewport != _camera.ViewSize && viewport.X > 0.0f && viewport.Y > 0.0f)
+            _camera.ViewSize = viewport;
+
         base.UpdateState(dt);
 
         var keyboard = Engine.Input.Keyboard;

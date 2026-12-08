@@ -1,12 +1,53 @@
 using Horizon.Logging;
 using System.Numerics;
 
+using Horizon.Core;
 using Horizon.Core.Components;
 using Horizon.Core.Tweening;
 using Horizon.Engine;
 using Horizon.Graphics;
 
 namespace Horizon.Rendering.Spriting;
+
+/// <summary>How a sprite animation advances through its frames.</summary>
+public enum SpriteAnimationPlayback
+{
+    Loop,
+    Once,
+    PingPong,
+    Reverse
+}
+
+/// <summary>Blend state hint for 2D sprite rendering.</summary>
+public enum SpriteBlendMode
+{
+    Alpha,
+    Additive,
+    Multiply,
+    Premultiplied
+}
+
+/// <summary>Deterministic painter's-order sort key for cross-sheet 2D sprite rendering.</summary>
+public readonly record struct SpriteSortKey(
+    int SortingLayer,
+    int OrderInLayer,
+    float YSortKey,
+    float ZOffset,
+    int SubmissionOrder) : IComparable<SpriteSortKey>
+{
+    public int CompareTo(SpriteSortKey other)
+    {
+        int c = SortingLayer.CompareTo(other.SortingLayer);
+        if (c != 0) return c;
+        c = OrderInLayer.CompareTo(other.OrderInLayer);
+        if (c != 0) return c;
+        c = YSortKey.CompareTo(other.YSortKey);
+        if (c != 0) return c;
+        c = ZOffset.CompareTo(other.ZOffset);
+        if (c != 0) return c;
+        return SubmissionOrder.CompareTo(other.SubmissionOrder);
+    }
+}
 
 /// <summary>
 /// Something a <see cref="SpriteBatch"/> draws, a picture out of a sprite sheet or an atlas with a place, a size, a
@@ -31,10 +72,75 @@ public class Sprite : GameObject
     private AtlasFrames? _atlasCache;
     private float _atlasFrameTime, _atlasFrameTimer;
     private int _atlasFrame;
+    private int _atlasDirection = 1;
 
     // Where the animations of a sprite out of an atlas are written down, for asking how long one is
     private SpriteSheetDefinition? _atlasDefinition;
     private string? _atlasTheme;
+
+    /// <summary>Coarse 2D draw layer (lower renders behind higher). Triggers cross-sheet sorting in <see cref="SpriteBatch"/>.</summary>
+    [Inspect]
+    public int SortingLayer { get; set; }
+
+    /// <summary>Fine draw order within <see cref="SortingLayer"/> (lower renders behind higher).</summary>
+    [Inspect]
+    public int OrderInLayer { get; set; }
+
+    /// <summary>When true, sorts sprites by descending world Y within the same <see cref="SortingLayer"/> and <see cref="OrderInLayer"/> (lower Y draws in front, standard top-down 2D).</summary>
+    [Inspect]
+    public bool YSort { get; set; }
+
+    /// <summary>Blend mode used when rendering this sprite.</summary>
+    [Inspect]
+    public SpriteBlendMode BlendMode { get; set; } = SpriteBlendMode.Alpha;
+
+    /// <summary>How frames advance for atlas animations (Loop, Once, PingPong, Reverse).</summary>
+    [Inspect]
+    public SpriteAnimationPlayback PlaybackMode { get; set; } = SpriteAnimationPlayback.Loop;
+
+    /// <summary>Playback speed multiplier for animations (1.0 = normal speed).</summary>
+    [Inspect(0.0f, 10.0f)]
+    public float AnimationSpeed { get; set; } = 1.0f;
+
+    /// <summary>Optional per-frame durations in seconds overriding the uniform frame time.</summary>
+    public float[]? FrameDurations { get; set; }
+
+    /// <summary>True when a <see cref="SpriteAnimationPlayback.Once"/> animation has reached its final frame.</summary>
+    public bool AnimationFinished { get; private set; }
+
+    /// <summary>Raised on the simulation thread when the active frame index changes.</summary>
+    public event Action<int>? FrameChanged;
+
+    /// <summary>Raised on the simulation thread when an animation completes a cycle or finishes in <see cref="SpriteAnimationPlayback.Once"/> mode.</summary>
+    public event Action<string>? AnimationCompleted;
+
+    /// <summary>Computes the deterministic painter's-order sort key for this sprite.</summary>
+    public SpriteSortKey GetSortKey(int submissionOrder = 0) => new(
+        SortingLayer,
+        OrderInLayer,
+        YSort ? -Transform.WorldPosition.Y : 0.0f,
+        Transform.ZOffset,
+        submissionOrder);
+
+    /// <summary>True when this sprite requires cross-sheet painter's-order sorting.</summary>
+    internal bool UsesExplicitSorting => SortingLayer != 0 || OrderInLayer != 0 || YSort;
+
+    /// <summary>Resets playback state to the starting frame for the current <see cref="PlaybackMode"/>.</summary>
+    public void RestartAnimation()
+    {
+        _atlasFrameTimer = 0.0f;
+        AnimationFinished = false;
+        if (PlaybackMode == SpriteAnimationPlayback.Reverse && _atlasFrames.Length > 0)
+        {
+            _atlasFrame = _atlasFrames.Length - 1;
+            _atlasDirection = -1;
+        }
+        else
+        {
+            _atlasFrame = 0;
+            _atlasDirection = 1;
+        }
+    }
 
     /// <summary>
     /// Which frame of the animation is showing, for a sprite out of an atlas. Set it to pick the frame yourself
@@ -192,7 +298,9 @@ public class Sprite : GameObject
         _atlasFrames = frames.Keys;
         _atlasFrameTime = source.FrameTime;
         _atlasFrameTimer = 0.0f;
-        _atlasFrame = 0;
+        _atlasFrame = PlaybackMode == SpriteAnimationPlayback.Reverse && frames.Keys.Length > 0 ? frames.Keys.Length - 1 : 0;
+        _atlasDirection = PlaybackMode == SpriteAnimationPlayback.Reverse ? -1 : 1;
+        AnimationFinished = false;
         _atlasDefinition = definition;
         _atlasTheme = theme;
 
@@ -207,13 +315,77 @@ public class Sprite : GameObject
         base.UpdateState(dt);
 
         // Sprites out of an atlas keep their own time, the ones of a sprite sheet leave it to their animation manager
-        if (Atlas is null || !Animated || _atlasFrames.Length < 2 || _atlasFrameTime <= 0.0f) return;
+        if (Atlas is null || !Animated || _atlasFrames.Length < 2 || AnimationFinished) return;
 
-        _atlasFrameTimer += dt;
-        while (_atlasFrameTimer >= _atlasFrameTime)
+        float speed = AnimationSpeed;
+        if (speed <= 0.0f) return;
+
+        AdvanceFrameTimeline(dt * speed, _atlasFrames.Length);
+    }
+
+    /// <summary>Advances the frame timeline by <paramref name="scaledDt"/> seconds using <see cref="PlaybackMode"/> and optional <see cref="FrameDurations"/>.</summary>
+    internal void AdvanceFrameTimeline(float scaledDt, int frameCount)
+    {
+        if (frameCount < 2 || AnimationFinished || scaledDt <= 0.0f) return;
+
+        _atlasFrameTimer += scaledDt;
+        int guard = 0;
+        while (guard++ < 64)
         {
-            _atlasFrameTimer -= _atlasFrameTime;
-            _atlasFrame = (_atlasFrame + 1) % _atlasFrames.Length;
+            float duration = FrameDurations is { Length: > 0 } d && _atlasFrame < d.Length && d[_atlasFrame] > 0.0f
+                ? d[_atlasFrame]
+                : _atlasFrameTime;
+            if (duration <= 0.0f || _atlasFrameTimer < duration)
+                break;
+
+            _atlasFrameTimer -= duration;
+            int prev = _atlasFrame;
+
+            switch (PlaybackMode)
+            {
+                case SpriteAnimationPlayback.Loop:
+                    _atlasFrame = (_atlasFrame + 1) % frameCount;
+                    if (_atlasFrame != prev) FrameChanged?.Invoke(_atlasFrame);
+                    if (_atlasFrame == 0) AnimationCompleted?.Invoke(FrameName ?? string.Empty);
+                    break;
+
+                case SpriteAnimationPlayback.Once:
+                    if (_atlasFrame + 1 >= frameCount)
+                    {
+                        _atlasFrame = frameCount - 1;
+                        _atlasFrameTimer = 0.0f;
+                        AnimationFinished = true;
+                        AnimationCompleted?.Invoke(FrameName ?? string.Empty);
+                        return;
+                    }
+                    _atlasFrame++;
+                    FrameChanged?.Invoke(_atlasFrame);
+                    break;
+
+                case SpriteAnimationPlayback.Reverse:
+                    _atlasFrame = _atlasFrame - 1 < 0 ? frameCount - 1 : _atlasFrame - 1;
+                    if (_atlasFrame != prev) FrameChanged?.Invoke(_atlasFrame);
+                    if (_atlasFrame == frameCount - 1) AnimationCompleted?.Invoke(FrameName ?? string.Empty);
+                    break;
+
+                case SpriteAnimationPlayback.PingPong:
+                    int next = _atlasFrame + _atlasDirection;
+                    if (next >= frameCount)
+                    {
+                        _atlasDirection = -1;
+                        next = Math.Max(0, frameCount - 2);
+                        AnimationCompleted?.Invoke(FrameName ?? string.Empty);
+                    }
+                    else if (next < 0)
+                    {
+                        _atlasDirection = 1;
+                        next = Math.Min(frameCount - 1, 1);
+                        AnimationCompleted?.Invoke(FrameName ?? string.Empty);
+                    }
+                    _atlasFrame = next;
+                    if (_atlasFrame != prev) FrameChanged?.Invoke(_atlasFrame);
+                    break;
+            }
         }
     }
 

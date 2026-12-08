@@ -115,6 +115,7 @@ public sealed class SimulationLoop : IDisposable
     private double stretch = double.NaN;
     private long lastStamp;
     private bool advanceLogic;
+    private int resyncRequested;
 
     // A desktop resize needs layout as soon as its new size arrives, even between regular ticks.
     internal Func<bool>? LayoutPending { get; init; }
@@ -267,6 +268,9 @@ public sealed class SimulationLoop : IDisposable
     /// </summary>
     public void Resynchronize() => next = double.NaN;
 
+    /// <summary>Thread-safe request to drop catch-up ticks and reset <see cref="stretch"/> at the next <see cref="Step"/>.</summary>
+    public void RequestResynchronize() => Interlocked.Exchange(ref resyncRequested, 1);
+
     private void Run()
     {
         Diagnostics.AllocationLog.NameThisThread(thread?.Name ?? "Simulation");
@@ -373,6 +377,12 @@ public sealed class SimulationLoop : IDisposable
     /// </summary>
     internal void Step()
     {
+        if (Interlocked.Exchange(ref resyncRequested, 0) != 0)
+        {
+            next = double.NaN;
+            stretch = double.NaN;
+        }
+
         long now = clock();
         double period = tickPeriod * frequency;
 

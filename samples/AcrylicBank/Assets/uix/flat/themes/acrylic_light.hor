@@ -1,0 +1,21 @@
+// Light Acrylic theme for Meridian Private Bank.
+let theme = {
+    title: "Acrylic Light",
+    background: vec(0.955, 0.968, 0.985, 1.0),
+    surface: vec(0.985, 0.990, 0.996, 1.0),
+    control_color: vec(0.905, 0.925, 0.955, 1.0),
+    text_color: vec(0.105, 0.135, 0.190, 1.0),
+    control_text_color: vec(0.095, 0.125, 0.180, 1.0),
+    dim_text_color: vec(0.360, 0.420, 0.510, 1.0),
+    accent_color: "system",
+    border_color: vec(0.12, 0.22, 0.38, 0.16),
+    highlight_color: vec(0.12, 0.45, 0.85, 1.0),
+    hover_color: vec(0.12, 0.36, 0.72, 0.09),
+    selection_color: vec(0.18, 0.52, 0.92, 0.20),
+    success_color: vec(0.12, 0.56, 0.32, 1.0),
+    warning_color: vec(0.72, 0.46, 0.04, 1.0),
+    error_color: vec(0.78, 0.18, 0.22, 1.0),
+    corner_radius: 8,
+    popup_radius: 12,
+    row_height: 30
+};

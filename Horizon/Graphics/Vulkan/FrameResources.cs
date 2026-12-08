@@ -123,7 +123,9 @@ internal sealed unsafe class FrameResources : IDisposable
         ImageView View,
         VulkanMemory.Allocation Memory,
         uint Slot,
-        uint[]? Variants);
+        uint[]? Variants,
+        DeviceMemory DedicatedMemory = default,
+        nint ExternalHandle = 0);
 
     internal readonly record struct RetiredShader(List<Pipeline> Pipelines, VulkanShaderModule[] Modules);
 
@@ -233,7 +235,12 @@ internal sealed unsafe class FrameResources : IDisposable
         {
             context.Vk.DestroyImageView(context.Device, texture.View, null);
             context.Vk.DestroyImage(context.Device, texture.Image, null);
-            memory.Free(texture.Memory);
+            if (texture.DedicatedMemory.Handle != 0)
+                context.Vk.FreeMemory(context.Device, texture.DedicatedMemory, null);
+            else
+                memory.Free(texture.Memory);
+            if (texture.ExternalHandle != 0)
+                GraphicsDevice.CloseExternalHandle(texture.ExternalHandle);
             if (texture.Slot != BindlessTextures.NONE) bindless.Release(texture.Slot);
             if (texture.Variants is { } variants)
             {

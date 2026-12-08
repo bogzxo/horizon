@@ -48,6 +48,9 @@ public sealed record UISetting(
     bool ReadOnly = false,
     bool Advanced = false)
 {
+    /// <summary>The most columns for compact swatch cards. Zero uses the standard card layout.</summary>
+    public int ChoiceCardColumns { get; init; }
+
     /// <summary>What a choice says in its dropdown, its label when it has one and otherwise the choice with a capital.</summary>
     public string LabelOf(string choice) => LabelAt(Choices is null ? -1 : Array.IndexOf(Choices, choice), choice);
 

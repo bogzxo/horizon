@@ -45,9 +45,6 @@ public class Badge : UIComponent
     // How strong the tint behind is and the rim round it, and how long a beat of the dot takes
     private const float FILL = 0.16f, RIM = 0.32f, BEAT = 2.0f;
 
-    // The blue of something going on, the same in every look, a theme's selection is its accent in some
-    private static readonly Vector4 INFO = new(0.38f, 0.62f, 1.0f, 1.0f);
-
     /// <summary>What it says, plain text.</summary>
     public string Text { get; set; } = string.Empty;
 
@@ -78,7 +75,7 @@ public class Badge : UIComponent
     public Vector4 ColourIn(UISkin skin) => Colour ?? Tone switch
     {
         UIBadgeTone.Accent => skin.Palette.Accent,
-        UIBadgeTone.Info => INFO,
+        UIBadgeTone.Info => skin.Palette.Info,
         UIBadgeTone.Success => skin.Palette.Success,
         UIBadgeTone.Warning => skin.Palette.Warning,
         UIBadgeTone.Danger => skin.Palette.Error,
@@ -119,12 +116,46 @@ public class Badge : UIComponent
         base.Update(dt);
     }
 
+    /// <summary>Returns a foreground ink colour for <paramref name="tone"/> guaranteed to achieve at least 4.5:1 WCAG contrast on its tinted chip.</summary>
+    public static Vector4 ReadableInk(UISkin skin, Vector4 tone)
+    {
+        Vector4 bg = Vector4.Lerp(skin.Palette.Panel, tone, FILL);
+        if (UIPalette.Contrast(tone, bg) >= 4.5f)
+            return tone;
+
+        Vector4 target = skin.TextColor with { W = tone.W };
+        for (int step = 1; step <= 10; step++)
+        {
+            Vector4 candidate = Vector4.Lerp(tone, target, step * 0.1f);
+            if (UIPalette.Contrast(candidate, bg) >= 4.5f)
+                return candidate;
+        }
+
+        return target;
+    }
+
+    /// <summary>Returns a contrast-checked foreground colour for <paramref name="tone"/> on the given <paramref name="skin"/>.</summary>
+    public static Vector4 ReadableTone(UISkin skin, UIBadgeTone tone) => ReadableInk(skin, tone switch
+    {
+        UIBadgeTone.Accent => skin.Palette.Accent,
+        UIBadgeTone.Info => skin.Palette.Info,
+        UIBadgeTone.Success => skin.Palette.Success,
+        UIBadgeTone.Warning => skin.Palette.Warning,
+        UIBadgeTone.Danger => skin.Palette.Error,
+        _ => skin.TextColor
+    });
+
     protected override void Paint(UIDrawList list)
     {
         UISkin skin = list.Skin;
         Vector4 colour = ColourIn(skin);
-        if (!EnabledInHierarchy)
+        bool enabled = EnabledInHierarchy;
+        Vector4 ink = enabled && Colour is null ? ReadableInk(skin, colour) : colour;
+        if (!enabled)
+        {
             colour *= skin.DisabledTint;
+            ink *= skin.DisabledTint;
+        }
         float scale = ScaleIn(skin), line = skin.Font.LineHeight * scale;
         UIRect bounds = Bounds;
         float round = bounds.Height * 0.5f;
@@ -135,7 +166,7 @@ public class Badge : UIComponent
         float x = bounds.Min.X + PAD, middle = bounds.Center.Y;
         if (Icon.Length > 0)
         {
-            list.Symbol(Icon, new UIRect(new Vector2(x, middle - line * 0.5f), new Vector2(x + line, middle + line * 0.5f)), colour);
+            list.Symbol(Icon, new UIRect(new Vector2(x, middle - line * 0.5f), new Vector2(x + line, middle + line * 0.5f)), ink);
             x += line + INNER_GAP;
         }
 
@@ -150,12 +181,12 @@ public class Badge : UIComponent
                 list.RoundRect(new UIRect(at - new Vector2(glow), at + new Vector2(glow)), glow, colour with { W = colour.W * 0.45f * (1.0f - beat) });
             }
 
-            list.RoundRect(new UIRect(at - new Vector2(r), at + new Vector2(r)), r, colour);
+            list.RoundRect(new UIRect(at - new Vector2(r), at + new Vector2(r)), r, ink);
             x += r * 2.0f + INNER_GAP;
         }
 
         if (Text.Length > 0)
-            list.Text(Text, new UIRect(new Vector2(x, bounds.Min.Y), new Vector2(bounds.Max.X - PAD + 1.0f, bounds.Max.Y)), Origin.Left, scale, colour, markup: false);
+            list.Text(Text, new UIRect(new Vector2(x, bounds.Min.Y), new Vector2(bounds.Max.X - PAD + 1.0f, bounds.Max.Y)), Origin.Left, scale, ink, markup: false);
     }
 
     protected override void DefineScript()

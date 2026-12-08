@@ -300,11 +300,36 @@ public sealed class UILayout
         return layout;
     }
 
+    [System.Runtime.CompilerServices.ModuleInitializer]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2255:The 'ModuleInitializer' attribute should not be used in libraries", Justification = "Hooks ContentFiles.Reloaded for .hor layouts without Horizon referencing Horizon.UI.")]
+    internal static void RegisterReloadHook()
+    {
+        ContentFiles.Reloaded += static path =>
+        {
+            if (path.EndsWith(".hor", StringComparison.OrdinalIgnoreCase))
+                Forget(path);
+        };
+    }
+
     /// <summary>
     /// Has a layout's file read again the next time it's loaded, for a program that has just written it (an editor saving
     /// one) and can't wait the second it would otherwise be taken to be what it was.
     /// </summary>
-    public static void Forget(string path) => programs.TryRemove(ContentFiles.CacheKey(path), out _);
+    public static void Forget(string path)
+    {
+        if (programs.TryRemove(ContentFiles.CacheKey(path), out _))
+            return;
+
+        string normalized = path.Replace('\\', '/').TrimStart('/');
+        StringComparison cmp = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        foreach (string key in programs.Keys)
+        {
+            int bar = key.IndexOf('|');
+            string keyPath = (bar >= 0 ? key[(bar + 1)..] : key).Replace('\\', '/').TrimStart('/');
+            if (string.Equals(keyPath, normalized, cmp) || keyPath.EndsWith("/" + normalized, cmp))
+                programs.TryRemove(key, out _);
+        }
+    }
 
     /// <summary>
     /// Reads layouts on the pool ahead of their first load, for a program to call as it starts while its window and

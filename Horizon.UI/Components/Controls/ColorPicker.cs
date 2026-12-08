@@ -57,6 +57,9 @@ public class ColorPicker : UIComponent
     private float hue, saturation = 0.0f, brightness = 1.0f, alpha = 1.0f, intensity = MIN_INTENSITY;
     private Zone held;
 
+    /// <summary>Whether the user is currently dragging the shade field or one of the colour sliders.</summary>
+    public bool IsDragging => held is Zone.Shade or Zone.Hue or Zone.Alpha or Zone.Intensity;
+
     /// <summary>The colour that is picked, red, green, blue (SDR 0..1 or HDR &gt; 1 when <see cref="Intensity"/> &gt; 1) and alpha from 0 to 1.</summary>
     public Vector4 Color
     {

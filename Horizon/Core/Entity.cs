@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using System.Threading;
 
 using Horizon.Core.Components;
@@ -38,10 +39,30 @@ public abstract class Entity : IRenderable, IUpdateable, IDisposable, IInstantia
     public bool Enabled
     {
         get => _enabled;
-        set => _enabled = value;
+        set
+        {
+            if (_enabled == value)
+                return;
+
+            _enabled = value;
+            if (_live && !_disposed)
+            {
+                if (value) OnEnable();
+                else OnDisable();
+            }
+        }
     }
 
-    public virtual string Name { get; protected set; } = string.Empty;
+    /// <summary>Stable unique identifier for editor selection, scene/prefab references, and serialization.</summary>
+    public Guid Id { get; internal set; } = Guid.NewGuid();
+
+    public virtual string Name { get; set; } = string.Empty;
+
+    /// <summary>Optional gameplay tag (e.g. "Player", "Enemy", "Hazard") for fast scene queries.</summary>
+    public string Tag { get; set; } = string.Empty;
+
+    /// <summary>0..31 entity layer index used for organization, rendering, and physics filtering.</summary>
+    public int Layer { get; set; }
 
     public Entity? Parent { get; set; }
 
@@ -117,6 +138,17 @@ public abstract class Entity : IRenderable, IUpdateable, IDisposable, IInstantia
 
     /// <summary>Whether the entity has been set up, and everything that was added to it before that with it.</summary>
     public bool IsInitialized => _live;
+
+    /// <summary>Called on the simulation thread when an initialized entity transitions from disabled to enabled.</summary>
+    public virtual void OnEnable() { }
+
+    /// <summary>Called on the simulation thread when an initialized entity transitions from enabled to disabled.</summary>
+    public virtual void OnDisable() { }
+
+    /// <summary>
+    /// Called on the simulation thread after a C# Hot Reload delta is applied cleanly to the running process.
+    /// </summary>
+    public virtual void OnHotReload() { }
 
     /// <summary>Whether the entity has been disposed of. It is not drawn, updated or added to any more.</summary>
     public bool IsDisposed => _disposed;
@@ -515,6 +547,116 @@ public abstract class Entity : IRenderable, IUpdateable, IDisposable, IInstantia
 
         component = default!;
         return false;
+    }
+
+    /// <summary>Every component of a kind attached to this entity.</summary>
+    public List<T> GetComponents<T>() where T : IGameComponent
+    {
+        var found = new List<T>();
+        foreach (IGameComponent component in _componentsCache)
+        {
+            if (component is T match) found.Add(match);
+        }
+
+        return found;
+    }
+
+    /// <summary>Finds the first descendant entity matching <paramref name="name"/>, or null if none exists.</summary>
+    public Entity? FindEntityByName(string name, StringComparison comparison = StringComparison.Ordinal)
+    {
+        if (string.IsNullOrEmpty(name)) return null;
+        foreach (Entity child in _childrenCache)
+        {
+            if (string.Equals(child.Name, name, comparison)) return child;
+        }
+        foreach (Entity child in _childrenCache)
+        {
+            if (child.FindEntityByName(name, comparison) is { } found) return found;
+        }
+        return null;
+    }
+
+    /// <summary>Finds all descendant entities matching <paramref name="tag"/>.</summary>
+    public List<Entity> FindEntitiesByTag(string tag, StringComparison comparison = StringComparison.Ordinal)
+    {
+        var results = new List<Entity>();
+        if (string.IsNullOrEmpty(tag)) return results;
+        CollectByTag(this, tag, comparison, results);
+        return results;
+    }
+
+    private static void CollectByTag(Entity node, string tag, StringComparison comparison, List<Entity> results)
+    {
+        foreach (Entity child in node._childrenCache)
+        {
+            if (string.Equals(child.Tag, tag, comparison)) results.Add(child);
+            CollectByTag(child, tag, comparison, results);
+        }
+    }
+
+    /// <summary>Finds the first descendant entity matching <paramref name="id"/>, or null if none exists.</summary>
+    public Entity? FindEntityById(Guid id)
+    {
+        if (id == Guid.Empty) return null;
+        foreach (Entity child in _childrenCache)
+        {
+            if (child.Id == id) return child;
+        }
+        foreach (Entity child in _childrenCache)
+        {
+            if (child.FindEntityById(id) is { } found) return found;
+        }
+        return null;
+    }
+
+    /// <summary>Moves a child entity to <paramref name="newIndex"/> in this entity's children list.</summary>
+    public bool ReorderChild(Entity child, int newIndex)
+    {
+        lock (_structuralLock)
+        {
+            int oldIndex = _children.IndexOf(child);
+            if (oldIndex < 0) return false;
+            int clamped = Math.Clamp(newIndex, 0, _children.Count - 1);
+            if (oldIndex == clamped) return true;
+            _children.RemoveAt(oldIndex);
+            _children.Insert(clamped, child);
+            _childrenCache = [.. _children];
+            return true;
+        }
+    }
+
+    /// <summary>Reparents this entity to <paramref name="newParent"/>, optionally preserving its 2D world transform.</summary>
+    public bool SetParent(Entity? newParent, bool keepWorldTransform = true)
+    {
+        if (ReferenceEquals(newParent, this)) return false;
+        if (ReferenceEquals(Parent, newParent)) return true;
+
+        // Prevent cycles: newParent cannot be a descendant of this
+        for (Entity? ancestor = newParent; ancestor is not null; ancestor = ancestor.Parent)
+        {
+            if (ReferenceEquals(ancestor, this)) return false;
+        }
+
+        TransformComponent2D? t2 = keepWorldTransform ? GetComponent<TransformComponent2D>() : null;
+        Vector2 worldPos = t2 is not null ? t2.WorldPosition : default;
+        float worldRot = t2 is not null ? t2.WorldRotation : 0.0f;
+        Vector2 worldScale = t2 is not null ? t2.WorldScale : Vector2.One;
+
+        Parent?.RemoveEntity(this);
+        if (newParent is not null)
+            newParent.AddEntity(this);
+        else
+            Parent = null;
+
+        if (t2 is not null)
+        {
+            t2.WorldScale = worldScale;
+            t2.WorldRotation = worldRot;
+            t2.WorldPosition = worldPos;
+            t2.Snap();
+        }
+
+        return true;
     }
 
     /// <summary>

@@ -208,7 +208,9 @@ internal static class UILayoutOverlay
         list.BeginPart(HIGHLIGHT_PART);
 
         PaintPadding(list, component);
-        list.Outline(component.Bounds, LINE * 2.0f, SelectedColor);
+        float invScale = 1.0f / MathF.Max(0.05f, component.Module?.Scale.X ?? 1.0f);
+        Vector4 accent = list.Skin.AccentColor.W > 0.05f ? list.Skin.AccentColor with { W = 1.0f } : SelectedColor;
+        list.Outline(component.Bounds, MathF.Max(1.0f, 1.5f * invScale), accent);
         PaintLabel(list, component);
 
         list.EndParts();

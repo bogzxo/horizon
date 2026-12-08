@@ -179,11 +179,12 @@ public static class TerminalSessions
     /// The tabs of a session opened in a panel, after whatever it has already. False when the session had no tabs to
     /// open. The animations are off while it is put together, it is meant to come up as it was and not to unfold.
     /// </summary>
-    public static bool Restore(TerminalPanel panel, ObjectValue session, Func<string, TerminalProfile?> profileCalled)
+    public static bool Restore(TerminalPanel panel, ObjectValue session, Func<string, TerminalProfile?> profileCalled, bool background = false)
     {
         if (!session.Properties.TryGetValue("tabs", out IRuntimeValue? listed) || listed is not ListValue { Count: > 0 } tabs)
             return false;
 
+        Horizon.UI.Components.UIComponent? priorFocus = background ? panel.Module?.Compositor.Focus : null;
         float animation = panel.AnimationTime;
         panel.AnimationTime = 0.0f;
         int opened = 0, first = panel.Tabs.Count;
@@ -195,12 +196,12 @@ public static class TerminalSessions
                     continue;
 
                 var (profile, folder) = LeafOf(FirstLeaf(root), profileCalled);
-                TerminalTab made = panel.NewTab(profile, folder);
+                TerminalTab made = panel.NewTab(profile, folder, background: background);
                 if (made.FocusedView is { } view)
                     Grow(panel, view, root, profileCalled);
                 if (Text(tab, "title") is { Length: > 0 } title)
                     panel.Rename(made, title);
-                if (made.Tree.Leaves.FirstOrDefault()?.Content is { } leftmost)
+                if (!background && made.Tree.Leaves.FirstOrDefault()?.Content is { } leftmost)
                     panel.FocusPane(leftmost);
                 opened++;
             }
@@ -212,6 +213,8 @@ public static class TerminalSessions
         finally
         {
             panel.AnimationTime = animation;
+            if (background && panel.Module is { } module)
+                module.Compositor.Focus = priorFocus;
         }
 
         return opened > 0;
