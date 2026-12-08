@@ -177,7 +177,7 @@ public static class Worker
                 sourceFiles.Add(genCs);
 
             // 2. Start named pipe server for Universal Hot Reload Hook
-            string pipeName = $"hex-hr-e2e-{Guid.NewGuid():N}";
+            string pipeName = $"hex-hr-e2e-{Guid.NewGuid().ToString("N")[..8]}";
             pipeServer = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
 
             // 3. Start the real .NET 11 target process with DOTNET_STARTUP_HOOKS + DOTNET_MODIFIABLE_ASSEMBLIES=debug
@@ -579,7 +579,7 @@ internal static class Program
             foreach (string genCs in Directory.GetFiles(objDir, "*.cs", SearchOption.TopDirectoryOnly))
                 sourceFiles.Add(genCs);
 
-            string pipeName = $"hex-hr-nre-{Guid.NewGuid():N}";
+            string pipeName = $"hex-hr-nre-{Guid.NewGuid().ToString("N")[..8]}";
             pipeServer = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
 
             string hookDll = Path.Combine(AppContext.BaseDirectory, "Horizon.HotReload.Hook.dll");

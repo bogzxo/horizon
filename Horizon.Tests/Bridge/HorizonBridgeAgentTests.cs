@@ -19,7 +19,7 @@ public class HorizonBridgeAgentTests
     [Fact]
     public async Task Agent_completes_handshake_handles_controls_input_logs_and_streams_frames_over_named_pipe()
     {
-        string pipeName = $"horizon_bridge_test_{Guid.NewGuid():N}";
+        string pipeName = $"horizon_bridge_test_{Guid.NewGuid().ToString("N")[..8]}";
         using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
 
         var request = new PlatformHostRequest(

@@ -434,7 +434,7 @@ public sealed class HotReloadSession : IDisposable
                     // Explicit pre-launch baselineSources / sourceTexts / snapshot_sources take absolute precedence over disk edits.
                     sourceText = SourceText.From(preCapturedText, Encoding.UTF8, SourceHashAlgorithm.Sha256);
                 }
-                else if (pdbDocs.TryGetValue(norm, out DocumentHandle docHandle) &&
+                else if (TryFindPdbDocument(pdbDocs, norm, out DocumentHandle docHandle) &&
                          TryReadEmbeddedSource(pdbReader, docHandle, out SourceText? embedded))
                 {
                     sourceText = embedded;
@@ -442,7 +442,7 @@ public sealed class HotReloadSession : IDisposable
                 else if (File.Exists(full))
                 {
                     byte[] diskBytes = File.ReadAllBytes(full);
-                    if (pdbDocs.TryGetValue(norm, out DocumentHandle diskDoc) &&
+                    if (TryFindPdbDocument(pdbDocs, norm, out DocumentHandle diskDoc) &&
                         !DoesContentMatchPdbHash(pdbReader, diskDoc, diskBytes))
                     {
                         modifiedAfterBuild.Add(full);
@@ -1004,6 +1004,41 @@ public sealed class HotReloadSession : IDisposable
         }
         return map;
     }
+
+    /// <summary>
+    /// The PDB's document for a source file. By its path, and when that isn't there by the one document whose path ends
+    /// with it or that it ends with: the compiler writes the path as the disk has it, and a folder reached through a link
+    /// (a Mac's temp folder is /var/folders to a program and /private/var/folders to the compiler) is two paths for one file.
+    /// </summary>
+    private static bool TryFindPdbDocument(Dictionary<string, DocumentHandle> pdbDocs, string path, out DocumentHandle document)
+    {
+        if (pdbDocs.TryGetValue(path, out document))
+            return true;
+
+        bool found = false;
+        foreach (KeyValuePair<string, DocumentHandle> entry in pdbDocs)
+        {
+            if (!EndsWithPath(entry.Key, path) && !EndsWithPath(path, entry.Key))
+                continue;
+
+            // Two that fit is no answer, better none than the wrong file's source
+            if (found)
+            {
+                document = default;
+                return false;
+            }
+
+            document = entry.Value;
+            found = true;
+        }
+
+        return found;
+    }
+
+    // Whether a path ends with another whole, from a separator on, and the shorter one is rooted (not just a file's name)
+    private static bool EndsWithPath(string longer, string shorter) =>
+        shorter.Length > 1 && shorter[0] == '/' && longer.Length > shorter.Length
+        && longer.EndsWith(shorter, StringComparison.OrdinalIgnoreCase);
 
     private static bool TryReadEmbeddedSource(MetadataReader pdbReader, DocumentHandle docHandle, out SourceText? sourceText)
     {

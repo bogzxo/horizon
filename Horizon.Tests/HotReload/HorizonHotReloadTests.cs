@@ -201,7 +201,7 @@ public class HorizonHotReloadTests
     [Fact]
     public async Task StartupHook_Initialize_sends_hook_hello_pid_and_waits_for_continue_startup()
     {
-        string pipeName = $"hex_hook_wait_{Guid.NewGuid():N}";
+        string pipeName = $"hex_hook_wait_{Guid.NewGuid().ToString("N")[..8]}";
         using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
 
         string? prevPipe = Environment.GetEnvironmentVariable(StartupHook.PIPE_ENVIRONMENT_VARIABLE);

@@ -171,7 +171,7 @@ public class HorizonPhase6Tests
     [Fact]
     public async Task BridgeAgent_negotiates_vulkan_shared_picks_entities_drives_gizmos_and_saves_hidl_scene()
     {
-        string pipeName = $"horizon_phase6_test_{Guid.NewGuid():N}";
+        string pipeName = $"horizon_phase6_test_{Guid.NewGuid().ToString("N")[..8]}";
         string tempHor = Path.Combine(Path.GetTempPath(), $"horizon_phase6_{Guid.NewGuid():N}.scene.hor");
         using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
 
@@ -713,7 +713,7 @@ float4 fsMain(VsOut input) : SV_Target0
     [Fact]
     public async Task BridgeAgent_waits_for_graphics_ready_before_sending_hello()
     {
-        string pipeName = $"horizon_phase6_wait_{Guid.NewGuid():N}";
+        string pipeName = $"horizon_phase6_wait_{Guid.NewGuid().ToString("N")[..8]}";
         using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
 
         var request = new PlatformHostRequest(
@@ -774,7 +774,7 @@ float4 fsMain(VsOut input) : SV_Target0
         if (!OperatingSystem.IsWindows())
             return;
 
-        string pipeName = $"horizon-bridge-coalesce-{Guid.NewGuid():N}";
+        string pipeName = $"horizon-bridge-coalesce-{Guid.NewGuid().ToString("N")[..8]}";
         using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
 
         var request = new PlatformHostRequest(
