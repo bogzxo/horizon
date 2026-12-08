@@ -69,7 +69,7 @@ public partial class WindowManager
 
     private void WakePacer()
     {
-        if (renderStopping)
+        if (renderStopping || disposed)
             return;
         frameWanted.Set();
         calmWake.Set();
@@ -91,7 +91,7 @@ public partial class WindowManager
 
     private void WakeForIsolatedPaint()
     {
-        if (Interlocked.Exchange(ref isolatedPaintPending, 0) == 0 || PacingHidden)
+        if (disposed || Interlocked.Exchange(ref isolatedPaintPending, 0) == 0 || PacingHidden)
             return;
 
         Volatile.Write(ref isolatedPaintReady, 1);

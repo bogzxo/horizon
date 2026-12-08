@@ -85,4 +85,41 @@ public class TreeViewportTests
         Assert.True(latin1.HasGlyph('\u00d7'));
         Assert.Equal('\u00d7', UILayoutOverlay.DimensionsSeparator(latin1));
     }
+
+    [Fact]
+    public void TreeView_chevron_toggles_on_every_rapid_stationary_click_without_mouse_move()
+    {
+        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var skin = new UISkin(font);
+        using var compositor = new UICompositor(new Camera2D(new Vector2(280, 200)));
+        typeof(UICompositor).GetField("skin", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(compositor, skin);
+        var module = compositor.CreateModule();
+        var parent = new UITreeItem("MainMenuScene") { Expanded = true, Children = [new UITreeItem("Camera2D"), new UITreeItem("PhysicsWorld")] };
+        int activated = 0;
+        var tree = module.AddComponent(new TreeView
+        {
+            Size = new Vector2(280.0f, 200.0f),
+            RowHeight = 22.0f,
+            ToggleOnClick = false,
+            Items = [parent],
+            OnActivated = _ => activated++
+        });
+
+        UIRect screen = UIRect.FromCenter(Vector2.Zero, new Vector2(280.0f, 200.0f));
+        module.Layout(screen, skin);
+
+        // Top row chevron sits at Bounds.Min.X + 8 (LEFT_PAD) and vertically inside the first row near Bounds.Max.Y.
+        var chevronPoint = new Vector2(tree.Bounds.Min.X + 12.0f, tree.Bounds.Max.Y - 11.0f);
+
+        // Four rapid clicks at the exact same point with zero pointer movement and zero Update(dt) ticks:
+        bool[] expected = [false, true, false, true];
+        for (int i = 0; i < expected.Length; i++)
+        {
+            tree.OnPointerDown(chevronPoint);
+            tree.OnPointerUp(chevronPoint);
+            Assert.Equal(expected[i], parent.Expanded);
+        }
+
+        Assert.Equal(0, activated);
+    }
 }

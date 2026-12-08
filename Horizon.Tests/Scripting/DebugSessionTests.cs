@@ -510,4 +510,199 @@ public partial class DebugSessionTests
             try { Directory.Delete(folder, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
+
+    [Theory]
+    [InlineData("next")]
+    [InlineData("stepIn")]
+    public async Task RejectedStepRestoresStoppedStateWithPriorFramesAndErrorOutput(string expectedCommand)
+    {
+        using var toAdapter = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var adapterIn = new AnonymousPipeClientStream(PipeDirection.In, toAdapter.ClientSafePipeHandle);
+        using var fromAdapter = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var sessionIn = new AnonymousPipeClientStream(PipeDirection.In, fromAdapter.ClientSafePipeHandle);
+        using var session = DebugSession.Over(sessionIn, toAdapter);
+
+        var launching = session.Launch("fixture", [], Path.GetTempPath(), new Dictionary<string, IReadOnlyCollection<int>>());
+        Answer(fromAdapter, ReadRequest(adapterIn));
+        var launch = ReadRequest(adapterIn);
+        Write(fromAdapter, new JsonObject { ["type"] = "event", ["event"] = "initialized" });
+        Answer(fromAdapter, ReadRequest(adapterIn)); // configurationDone
+        Answer(fromAdapter, launch);
+        Assert.True(await launching.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Write(fromAdapter, new JsonObject { ["type"] = "event", ["event"] = "stopped", ["body"] = new JsonObject { ["reason"] = "pause", ["threadId"] = 7 } });
+        Answer(fromAdapter, ReadRequest(adapterIn), new JsonObject
+        {
+            ["stackFrames"] = new JsonArray(new JsonObject { ["id"] = 10, ["name"] = "Program.Main()", ["line"] = 12, ["column"] = 5, ["source"] = new JsonObject { ["path"] = @"C:\app\Program.cs" } })
+        });
+
+        DebugEvent initialStop = default;
+        Assert.True(WaitFor(() => session.TryTake(out initialStop) && initialStop.Kind == DebugEventKind.Stopped));
+        Assert.Equal(DebugState.Stopped, session.State);
+
+        if (expectedCommand == "next")
+            session.StepOver();
+        else
+            session.StepIn();
+
+        var stepReq = ReadRequest(adapterIn);
+        Assert.Equal(expectedCommand, stepReq["command"]!.GetValue<string>());
+        Assert.Equal(7, stepReq["arguments"]!["threadId"]!.GetValue<int>());
+
+        Write(fromAdapter, new JsonObject
+        {
+            ["seq"] = 0,
+            ["type"] = "response",
+            ["request_seq"] = stepReq["seq"]!.GetValue<int>(),
+            ["command"] = expectedCommand,
+            ["success"] = false,
+            ["message"] = "Failed command '" + expectedCommand + "' : 0x80131309"
+        });
+
+        var events = new List<DebugEvent>();
+        Assert.True(WaitFor(() =>
+        {
+            while (session.TryTake(out var next))
+                events.Add(next);
+            return session.State == DebugState.Stopped && events.Any(e => e.Kind == DebugEventKind.Stopped);
+        }));
+
+        Assert.Contains(events, e => e.Kind == DebugEventKind.Output && e.Text.Contains("0x80131309", StringComparison.Ordinal));
+        DebugEvent restored = events.Last(e => e.Kind == DebugEventKind.Stopped);
+        Assert.Contains("0x80131309", restored.Text);
+        Assert.Single(restored.Frames);
+        Assert.Equal(11, restored.Frames[0].Line);
+        Assert.Equal(@"C:\app\Program.cs", restored.Frames[0].File);
+
+        fromAdapter.Dispose();
+    }
+
+    [Fact]
+    public async Task PauseFallbackPrefersThreadWithLocalSourceFrames()
+    {
+        using var toAdapter = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var adapterIn = new AnonymousPipeClientStream(PipeDirection.In, toAdapter.ClientSafePipeHandle);
+        using var fromAdapter = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var sessionIn = new AnonymousPipeClientStream(PipeDirection.In, fromAdapter.ClientSafePipeHandle);
+        using var session = DebugSession.Over(sessionIn, toAdapter);
+
+        var launching = session.Launch("fixture", [], Path.GetTempPath(), new Dictionary<string, IReadOnlyCollection<int>>(), DebugSession.CORECLR);
+        Answer(fromAdapter, ReadRequest(adapterIn));
+        var launch = ReadRequest(adapterIn);
+        Write(fromAdapter, new JsonObject { ["type"] = "event", ["event"] = "initialized" });
+        Answer(fromAdapter, ReadRequest(adapterIn)); // configurationDone
+        Answer(fromAdapter, launch);
+        Assert.True(await launching.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        // Reported paused thread 1 has no managed frames; thread 2 only has external frames; thread 3 has local source.
+        Write(fromAdapter, new JsonObject { ["type"] = "event", ["event"] = "stopped", ["body"] = new JsonObject { ["reason"] = "pause", ["threadId"] = 1 } });
+        Answer(fromAdapter, ReadRequest(adapterIn), new JsonObject { ["stackFrames"] = new JsonArray() });
+
+        var threadsReq = ReadRequest(adapterIn);
+        Assert.Equal("threads", threadsReq["command"]!.GetValue<string>());
+        Answer(fromAdapter, threadsReq, new JsonObject
+        {
+            ["threads"] = new JsonArray(
+                new JsonObject { ["id"] = 1, ["name"] = "Helper" },
+                new JsonObject { ["id"] = 2, ["name"] = "Logger" },
+                new JsonObject { ["id"] = 3, ["name"] = "Render" })
+        });
+
+        var trace2 = ReadRequest(adapterIn);
+        Assert.Equal(2, trace2["arguments"]!["threadId"]!.GetValue<int>());
+        Answer(fromAdapter, trace2, new JsonObject
+        {
+            ["stackFrames"] = new JsonArray(new JsonObject { ["id"] = 20, ["name"] = "System.Threading.Monitor.Wait()", ["line"] = 0 })
+        });
+
+        var trace3 = ReadRequest(adapterIn);
+        Assert.Equal(3, trace3["arguments"]!["threadId"]!.GetValue<int>());
+        Answer(fromAdapter, trace3, new JsonObject
+        {
+            ["stackFrames"] = new JsonArray(new JsonObject { ["id"] = 30, ["name"] = "MonitorScene.UpdateState()", ["line"] = 216, ["source"] = new JsonObject { ["path"] = @"C:\app\MonitorScene.cs" } })
+        });
+
+        DebugEvent stopped = default;
+        Assert.True(WaitFor(() => session.TryTake(out stopped) && stopped.Kind == DebugEventKind.Stopped));
+        Assert.Equal(3, session.SelectedThread);
+        Assert.Equal(@"C:\app\MonitorScene.cs", stopped.Frames[0].File);
+
+        fromAdapter.Dispose();
+    }
+
+    [Fact]
+    public async Task Netcoredbg_steps_over_and_into_real_csharp_code()
+    {
+        if (Netcoredbg() is not { } debugger)
+            return;
+
+        string folder = Path.Combine(Path.GetTempPath(), "horizon-debug-step-test-" + Environment.ProcessId);
+        Directory.CreateDirectory(folder);
+        try
+        {
+            File.WriteAllText(Path.Combine(folder, "stepping.csproj"), """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <OutputType>Exe</OutputType>
+                    <TargetFramework>net11.0</TargetFramework>
+                  </PropertyGroup>
+                </Project>
+                """);
+            string source = Path.Combine(folder, "Program.cs");
+            File.WriteAllText(source,
+                "using System;\n" +
+                "class Program\n" +
+                "{\n" +
+                "    static int Helper(int x)\n" +
+                "    {\n" +
+                "        int y = x + 1;\n" +
+                "        return y * 2;\n" +
+                "    }\n" +
+                "    static void Main()\n" +
+                "    {\n" +
+                "        int a = 10;\n" +
+                "        int b = Helper(a);\n" +
+                "        int c = b + 5;\n" +
+                "        Console.WriteLine(c);\n" +
+                "    }\n" +
+                "}\n");
+
+            using var build = Process.Start(new ProcessStartInfo("dotnet", ["build", "-c", "Debug", "-o", Path.Combine(folder, "out"), "-nologo", "-v", "q"])
+            {
+                WorkingDirectory = folder,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            })!;
+            string buildOut = build.StandardOutput.ReadToEnd();
+            build.WaitForExit();
+            Assert.True(build.ExitCode == 0, buildOut);
+
+            using DebugSession session = DebugSession.Start(debugger, ["--interpreter=vscode"])!;
+            Assert.NotNull(session);
+            var breakpoints = new Dictionary<string, IReadOnlyCollection<int>> { [source] = [10] }; // line 11 (1-based): int a = 10;
+            Assert.True(await session.Launch(Path.Combine(folder, "out", "stepping.dll"), [], folder, breakpoints).WaitAsync(TimeSpan.FromSeconds(30)), session.Failed);
+
+            DebugEvent stopped = default;
+            Assert.True(WaitFor(() => session.TryTake(out stopped) && stopped.Kind == DebugEventKind.Stopped, 30000), "never hit initial breakpoint");
+            Assert.Equal(10, stopped.Frames[0].Line);
+
+            // Step Over: line 11 -> line 12 (0-based 11): int b = Helper(a);
+            session.StepOver();
+            Assert.True(WaitFor(() => session.TryTake(out stopped) && stopped.Kind == DebugEventKind.Stopped, 20000), "StepOver never stopped");
+            Assert.Equal(11, stopped.Frames[0].Line);
+
+            // Step Into: enters Helper (0-based line 4 or 5)
+            session.StepIn();
+            Assert.True(WaitFor(() => session.TryTake(out stopped) && stopped.Kind == DebugEventKind.Stopped, 20000), "StepIn never stopped");
+            Assert.Contains("Helper", stopped.Frames[0].Name, StringComparison.Ordinal);
+            Assert.InRange(stopped.Frames[0].Line, 4, 5);
+
+            session.Stop();
+            Assert.True(WaitFor(() => session.State == DebugState.Ended, 10000));
+        }
+        finally
+        {
+            try { Directory.Delete(folder, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
 }

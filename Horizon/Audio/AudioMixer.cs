@@ -210,6 +210,25 @@ public sealed class AudioMixer
         }
     }
 
+    /// <summary>Changes the stereo pan (-1 left to +1 right) of a playing sound.</summary>
+    public void SetPan(SoundHandle handle, float pan)
+    {
+        lock (gate)
+        {
+            if (IsCurrent(handle)) voices[handle.Slot].Pan = Math.Clamp(pan, -1.0f, 1.0f);
+        }
+    }
+
+    /// <summary>Changes the playback pitch multiplier of a playing sound.</summary>
+    public void SetPitch(SoundHandle handle, float pitch)
+    {
+        lock (gate)
+        {
+            if (IsCurrent(handle) && float.IsFinite(pitch))
+                voices[handle.Slot].Pitch = Math.Max(0.01f, pitch);
+        }
+    }
+
     /// <summary>Whether a sound is still playing.</summary>
     public bool IsPlaying(SoundHandle handle)
     {

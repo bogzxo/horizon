@@ -15,7 +15,7 @@ namespace Horizon.UI.Components;
 /// Whether it can do harm (open a file that isn't text as text, throw something away). A dialog whose first choice is
 /// risky doesn't make it the one Enter presses, the last (the one Escape picks too) is.
 /// </param>
-public readonly record struct DialogChoice(string Label, Action? Picked = null, bool Risky = false);
+public readonly record struct DialogChoice(string Label, Action? Picked = null, bool Risky = false, Func<bool>? Validate = null);
 
 /// <summary>
 /// A question in a box over everything else in its module, a title, a line or two about it and a button for every
@@ -625,6 +625,9 @@ public sealed class UIDialog : Panel
     private void Pick(int index)
     {
         if (!IsOpen || !Buttons[index].EnabledInHierarchy)
+            return;
+
+        if (choices[index].Validate is { } validate && !validate())
             return;
 
         Close();

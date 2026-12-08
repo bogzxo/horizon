@@ -31,15 +31,16 @@ public partial class CodeEditor
         {
             if (movement.Y != 0.0f)
             {
-                scrollGoal = null;
+                ClearScrollGoal();
                 scrollY += movement.Y;
                 ClampScroll(skin, paintedScale);
                 // Autoscroll stops at the document edge; it must not keep adding motion beyond an easing target.
                 if (scrollGoal is { } limit) scrollY = MathF.Min(scrollY, limit);
-                scrollGoal = null;
+                ClearScrollGoal();
             }
             if (movement.X != 0.0f)
             {
+                ClearScrollGoalX();
                 scrollX = wordWrap ? 0.0f : Math.Clamp(scrollX + movement.X, 0.0f, MaxScrollX(skin, paintedScale));
             }
         }

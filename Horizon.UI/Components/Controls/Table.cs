@@ -160,7 +160,8 @@ public class Table : UIComponent
     }
 
     protected override bool HitTestVisible => true;
-    protected internal override bool UsesScrollSpeed => true;
+    protected internal override bool UsesScrollSpeed =>
+        Horizon.Engine.GameEngine.Instance?.Input.Keyboard.Primary != true;
 
     protected internal override bool HasOverscroll => ease.Over.Active;
 
@@ -196,15 +197,26 @@ public class Table : UIComponent
         return new UIRect(new Vector2(MathF.Max(cell.Min.X, Bounds.Min.X), cell.Min.Y), new Vector2(MathF.Min(cell.Max.X, Bounds.Max.X), cell.Max.Y));
     }
 
+    private (float Least, float Most)? pendingFitColumns;
+
     /// <summary>
     /// Makes every column as wide as what is in it, the header and the first few hundred rows, between a least and a most.
-    /// Needs the skin, so after the table is in a module.
+    /// If called before the table is attached to a skinned module, defers until the first <see cref="Measure"/> pass.
     /// </summary>
     public void FitColumns(float least = 60.0f, float most = 320.0f)
     {
         if (Module?.Compositor.Skin is not { } skin)
+        {
+            pendingFitColumns = (least, most);
             return;
+        }
 
+        pendingFitColumns = null;
+        FitColumnsWithSkin(skin, least, most);
+    }
+
+    private void FitColumnsWithSkin(UISkin skin, float least, float most)
+    {
         float scale = ScaleOf(skin);
         for (int c = 0; c < Columns.Count; c++)
         {
@@ -376,6 +388,10 @@ public class Table : UIComponent
 
     protected internal override bool OnScroll(float delta)
     {
+        // Let Ctrl/Cmd+Wheel bubble up to enclosing zoom handlers (e.g. notebook zoom).
+        if (Horizon.Engine.GameEngine.Instance?.Input.Keyboard.Primary == true)
+            return false;
+
         if (Module?.Compositor.Skin is not { } skin)
             return false;
 
@@ -498,7 +514,16 @@ public class Table : UIComponent
             : hovered.Row == -1 && hovered.Column >= 0 && hovered.Column < Columns.Count ? Columns[hovered.Column].Tooltip : string.Empty;
     }
 
-    protected override Vector2 Measure(UISkin skin) => new(600.0f, LineHeight(skin) * 12.0f);
+    protected override Vector2 Measure(UISkin skin)
+    {
+        if (pendingFitColumns is { } fit)
+        {
+            pendingFitColumns = null;
+            FitColumnsWithSkin(skin, fit.Least, fit.Most);
+        }
+
+        return new(600.0f, LineHeight(skin) * 12.0f);
+    }
 
     protected override long PaintVersion
     {

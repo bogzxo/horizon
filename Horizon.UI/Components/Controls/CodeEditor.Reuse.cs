@@ -20,7 +20,7 @@ public partial class CodeEditor
         get
         {
             // A long line read a paint at a time is still short of what of it is in sight too (see LongColours)
-            if (scrollGoal is not null || over.Active || flowMoving || completions.Count > 0 || WaitingShown || draggingMinimap || draggingBar || barState.IsFading || longReading || middleScroll.Active || scaleSetAt != 0)
+            if (scrollGoal is not null || scrollGoalX is not null || over.Active || flowMoving || completions.Count > 0 || WaitingShown || draggingMinimap || draggingBar || barState.IsFading || longReading || middleScroll.Active || scaleSetAt != 0)
                 return -1;
             if (caretSeen && CaretGlide > 0.0f && glideTime < CaretGlide)
                 return -1;

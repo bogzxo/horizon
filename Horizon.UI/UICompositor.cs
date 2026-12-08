@@ -56,6 +56,14 @@ public partial class UICompositor : GameComponent, IDisposable
 
 
     internal readonly Camera2D viewportCamera;
+
+    /// <summary>The camera this compositor lays out and draws through.</summary>
+    public Camera2D Camera => viewportCamera;
+
+    /// <summary>Raised on the simulation thread whenever <see cref="Skin"/> changes to a new skin instance.</summary>
+    public event Action<UISkin>? SkinChanged;
+
+    private UISkin? notifiedSkin;
     private string skinDirectory;
     private string skinFile;
     private string? skinTheme;
@@ -540,6 +548,24 @@ public partial class UICompositor : GameComponent, IDisposable
     // The compositor whose component has the keyboard, null while none does. There is one keyboard, so one of these
     private static UICompositor? focusOwner;
 
+    /// <summary>Releases keyboard focus and global focus ownership (e.g. when a persistent scene is swapped out).</summary>
+    public void ReleaseFocus()
+    {
+        Focus = null;
+        if (focusOwner == this)
+            focusOwner = null;
+    }
+
+    /// <summary>Restores focus to <paramref name="target"/> only if it still belongs to this compositor and is shown and enabled.</summary>
+    public bool TryRestoreFocus(UIComponent? target)
+    {
+        if (target is null || target.Module?.Compositor != this || !target.IsShownInHierarchy || !target.EnabledInHierarchy)
+            return false;
+
+        Focus = target;
+        return true;
+    }
+
     // Whether the skin is whichever one the game is set to (UISkins) and not one this UI asked for, the theme it
     // would like of that one, and which change of the setting it has caught up with
     private bool followsSkins;
@@ -804,6 +830,12 @@ public partial class UICompositor : GameComponent, IDisposable
             followsSkins = false;
             requestedSkin = (directory, file, theme);
         }
+
+        if (GameEngine.Instance?.WindowManager is { } window)
+        {
+            window.RequestFrames();
+            window.Wake();
+        }
     }
 
     /// <summary>
@@ -955,6 +987,11 @@ public partial class UICompositor : GameComponent, IDisposable
 
         // And the first list painted with the new one goes up as soon as it is there, limit or no limit
         refreshedAt = 0;
+        if (GameEngine.Instance?.WindowManager is { } window)
+        {
+            window.RequestFrames();
+            window.Wake();
+        }
     }
 
     public override void UpdateState(float dt)
@@ -974,6 +1011,18 @@ public partial class UICompositor : GameComponent, IDisposable
 
         if (Skin is not { } skin)
             return;
+
+        if (!ReferenceEquals(skin, notifiedSkin))
+        {
+            notifiedSkin = skin;
+            var currentModules = modules;
+            for (int i = 0; i < currentModules.Length; i++)
+            {
+                if (currentModules[i].ExplicitSkin is null)
+                    currentModules[i].NotifySkinChanged(skin);
+            }
+            SkinChanged?.Invoke(skin);
+        }
 
         paintFrame++;
 
@@ -1068,7 +1117,16 @@ public partial class UICompositor : GameComponent, IDisposable
         if (RequestedAndKnown() is { } asked)
         {
             if (!ReferenceEquals(asked, Skin))
+            {
                 Skin = asked;
+                notifiedSkin = asked;
+                foreach (UIModule module in snapshot)
+                {
+                    if (module.ExplicitSkin is null)
+                        module.NotifySkinChanged(asked);
+                }
+                SkinChanged?.Invoke(asked);
+            }
             skin = asked;
         }
 
@@ -1093,7 +1151,7 @@ public partial class UICompositor : GameComponent, IDisposable
 
             long laying = Stopwatch.GetTimestamp();
             long weighed = Horizon.Core.Diagnostics.StartupTrace.On && !Horizon.Core.Diagnostics.StartupTrace.SceneReady ? GC.GetAllocatedBytesForCurrentThread() : -1;
-            module.Layout(screen, skin);
+            module.Layout(screen, module.ExplicitSkin ?? skin);
             Statistics.LayoutMs += UIStatistics.Since(laying);
             long painting = Stopwatch.GetTimestamp(), paintFrom = weighed >= 0 ? GC.GetAllocatedBytesForCurrentThread() : -1;
             module.Paint(back);
@@ -1148,6 +1206,16 @@ public partial class UICompositor : GameComponent, IDisposable
                             UILayoutOverlay.PaintHighlight(back, marked);
                     }
                 }
+            }
+
+            // Optional custom designer overlay (adaptive grid, smart alignment guides, marquee selection, redlines)
+            if (DesignerOverlayPainter is { } painter && module.ShowInLayoutDebugger)
+            {
+                back.PushOwner(module.Root);
+                back.BeginPart(-7010);
+                painter(back, module);
+                back.EndParts();
+                back.PopOwner();
             }
 
             if (module.Clip is not null)
@@ -1389,6 +1457,12 @@ public partial class UICompositor : GameComponent, IDisposable
     public IReadOnlyCollection<UIComponent> Highlights { get; set; } = [];
 
     /// <summary>
+    /// Optional editor-provided overlay callback painted in module layout space on top of selection highlights
+    /// (used by Hex Layout Designer for canvas grid, smart guides, hover outline, marquee selection, and redlines).
+    /// </summary>
+    public Action<UIDrawList, UIModule>? DesignerOverlayPainter { get; set; }
+
+    /// <summary>
     /// Called when the other button of the pointer (right click) goes down and nothing under it handled it with
     /// <see cref="UIComponent.OnContextMenu"/>. With the innermost component under the pointer (null if none) and
     /// where the pointer is, in the camera's world. Show a <see cref="ContextMenu"/> from here.
@@ -1576,7 +1650,7 @@ public partial class UICompositor : GameComponent, IDisposable
         if (viewportCamera.View != pictureView || viewportCamera.Projection != pictureProjection)
             pictureCurrent = false;
 
-        ulong generation = Volatile.Read(ref glassGeneration);
+        ulong generation = EffectiveGlassGeneration();
         if (generation != pictureGlassGeneration)
             pictureCurrent = false;
 
@@ -2064,6 +2138,25 @@ public partial class UICompositor : GameComponent, IDisposable
 
     // Bumped by ForgetGlass, so nothing that was kept matches any more
     private ulong glassGeneration = 1;
+    private readonly List<UICompositor> glassDependencies = [];
+
+    /// <summary>
+    /// Registers an underlying compositor whose uploaded frames automatically invalidate this compositor's retained glass cache.
+    /// </summary>
+    public void AddGlassDependency(UICompositor dependency)
+    {
+        ArgumentNullException.ThrowIfNull(dependency);
+        if (!ReferenceEquals(dependency, this) && !glassDependencies.Contains(dependency))
+            glassDependencies.Add(dependency);
+    }
+
+    private ulong EffectiveGlassGeneration()
+    {
+        ulong generation = Volatile.Read(ref glassGeneration);
+        for (int i = 0; i < glassDependencies.Count; i++)
+            generation = Mix(generation, (ulong)Volatile.Read(ref glassDependencies[i].Statistics.FramesUploaded));
+        return generation;
+    }
 
     /// <summary>
     /// Has every pane of glass blur what is behind it again on the next frame, for an application whose UI keeps its
@@ -2076,7 +2169,7 @@ public partial class UICompositor : GameComponent, IDisposable
     private ulong Seed(Renderer2D? output)
     {
         Vector2 size = Renderer2D.OutputSize(output);
-        return Mix(Mix(0x9E3779B97F4A7C15UL, Volatile.Read(ref glassGeneration)), ((ulong)(uint)size.X << 32) | (uint)size.Y) | 1;
+        return Mix(Mix(0x9E3779B97F4A7C15UL, EffectiveGlassGeneration()), ((ulong)(uint)size.X << 32) | (uint)size.Y) | 1;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -2161,10 +2254,12 @@ public partial class UICompositor : GameComponent, IDisposable
         glassPass = null;
         pictureCurrent = false;
 
+        DisposePaletteSkins();
         renderer.Dispose();
         initialized = false;
         resourcesInitialized = false;
         Skin = null;
+        notifiedSkin = null;
 
         GC.SuppressFinalize(this);
     }

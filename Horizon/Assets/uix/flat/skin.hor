@@ -28,6 +28,9 @@ let skin = {
 
     corner_radius: 8,
     popup_radius: 14,
+    card_radius: 14,
+    card_inset: 5,
+    pane_header_height: 28,
     row_height: 28,
 
     text_color: vec(0.84, 0.87, 0.93, 1.0),

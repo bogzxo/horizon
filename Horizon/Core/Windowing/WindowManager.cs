@@ -84,6 +84,7 @@ public sealed partial class WindowManager : GameComponent, IDisposable
     // The thread frames are drawn on, told to stop once the window closes, and what it died of if it did
     private Thread? renderThread;
     private volatile bool renderStopping;
+    private volatile bool disposed;
     private ExceptionDispatchInfo? renderFailure;
 
     // Done once the frames stopped, failed with what they died of if they did, and the stop that waits for the
@@ -288,6 +289,9 @@ public sealed partial class WindowManager : GameComponent, IDisposable
     /// </summary>
     public void RequestExclusive()
     {
+        if (disposed)
+            return;
+
         exclusiveRequested = true;
         calmWake.Set();
         RequestFrames();
@@ -433,15 +437,19 @@ public sealed partial class WindowManager : GameComponent, IDisposable
     internal Action? DeviceReady;
 
 
+    internal void ResynchronizeSimulation() => simulation?.RequestResynchronize();
+
     /// <summary>
     /// Lets the render thread do work the simulation is waiting for before the next frame.
     /// </summary>
     private float PrepareDraw(float dt)
     {
+        const float MAX_RENDER_DT = 0.25f;
+
         // The time the last frame spent on exclusive work (setting a scene up can take a good while) is time the game
         // stood still. It isn't time for what moves by the frames to move on by, or a transition would jump the moment
         // the scene it was covering up is there
-        dt = Math.Max(0.0f, dt - stalled);
+        dt = Math.Clamp(dt - stalled, 0.0f, MAX_RENDER_DT);
         stalled = 0.0f;
 
         if (resized)
@@ -838,6 +846,8 @@ public sealed partial class WindowManager : GameComponent, IDisposable
                         DrawFrom(resizeFrame ?? AcquireDrawFrame(), drawDelta);
                     Scaling.EndFrame();
                     Graphics.EndFrame();
+                    if (Graphics.ConsumeOffscreenPublishDeferred())
+                        RequestFrames(FRAMES_AFTER);
                 }
                 finally
                 {
@@ -1116,6 +1126,7 @@ public sealed partial class WindowManager : GameComponent, IDisposable
 
     public void Dispose()
     {
+        disposed = true;
         GC.SuppressFinalize(this);
 
         // A host that's called back by its system may dispose without having stopped first. The frames are done before

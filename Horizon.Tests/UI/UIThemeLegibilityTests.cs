@@ -106,6 +106,7 @@ public class UIThemeLegibilityTests
         Check("an error on a panel", palette.Error, panel, SECONDARY);
         Check("a warning on a panel", palette.Warning, panel, SECONDARY);
         Check("a success on a panel", palette.Success, panel, SECONDARY);
+        Check("an info on a panel", palette.Info, panel, SECONDARY);
         // With a shadow under it the text on a bar is outlined, so it only has to be told apart from the fill
         Check("the text on a bar's fill", Over(palette.BarText, palette.Accent), Over(palette.Accent, panel), palette.TextShadow.W > 0.3f ? 1.5f : SECONDARY);
 
@@ -147,11 +148,50 @@ public class UIThemeLegibilityTests
         Assert.Equal(dark.Accent, dark.Link);
         Assert.Equal(dark.Text with { W = 0.62f }, dark.DimText);
         Assert.True(UIPalette.Luminance(dark.Error) > 0.3f);
+        Assert.True(UIPalette.Contrast(dark.Info, dark.Panel) >= UIPalette.READS);
 
         var light = new UIPalette { Text = new(0.1f, 0.1f, 0.1f, 1.0f), Panel = new(0.95f, 0.95f, 0.95f, 1.0f) };
         light.Derive(new Dictionary<string, Vector4>());
         Assert.True(UIPalette.Luminance(light.Error) < 0.3f);
         Assert.True(UIPalette.Luminance(light.Success) < 0.4f);
+        Assert.True(UIPalette.Luminance(light.Info) < 0.3f);
+        Assert.True(UIPalette.Contrast(light.Info, light.Panel) >= UIPalette.READS);
+
+        // Dark #181920 / Graphite and Light surface semantic contrast meet WCAG AA (>= 4.5:1) for text & icons.
+        var darkSurface = new UIPalette
+        {
+            Text = new(0.91f, 0.92f, 0.94f, 1.0f),
+            Panel = new(0.094f, 0.098f, 0.125f, 1.0f)
+        };
+        darkSurface.Derive(new Dictionary<string, Vector4>
+        {
+            ["text_color"] = darkSurface.Text,
+            ["surface"] = darkSurface.Panel
+        });
+        Assert.True(UIPalette.Contrast(darkSurface.Error, darkSurface.Panel) >= UIPalette.READS);
+        Assert.True(UIPalette.Contrast(darkSurface.Warning, darkSurface.Panel) >= UIPalette.READS);
+        Assert.True(UIPalette.Contrast(darkSurface.DimText, darkSurface.Panel) >= UIPalette.READS);
+
+        var lightSurface = new UIPalette
+        {
+            Text = new(0.13f, 0.15f, 0.2f, 1.0f),
+            Panel = new(0.93f, 0.94f, 0.955f, 1.0f)
+        };
+        lightSurface.Derive(new Dictionary<string, Vector4>
+        {
+            ["text_color"] = lightSurface.Text,
+            ["surface"] = lightSurface.Panel
+        });
+        Assert.True(UIPalette.Contrast(lightSurface.Warning, lightSurface.Panel) >= UIPalette.READS);
+        Assert.True(UIPalette.Contrast(lightSurface.Error, lightSurface.Panel) >= UIPalette.READS);
+
+        // Info is part of cloning, skin ToneColor lookup, and palette key setters.
+        Assert.True(dark.Set("info_color", new Vector4(0.1f, 0.6f, 0.9f, 1.0f)));
+        Assert.Equal(new Vector4(0.1f, 0.6f, 0.9f, 1.0f), dark.Clone().Info);
+        var font = new Horizon.UI.Drawing.UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        using var darkSkin = new UISkin(font) { InfoColor = dark.Info, ControlTextColor = dark.ControlText };
+        Assert.Equal(dark.Info, darkSkin.ToneColor(UITone.Info));
+        Assert.Equal(dark.ControlText, darkSkin.ToneColor(UITone.Neutral));
 
         // Written out, taken as written (the loader sets what was written before it asks for the rest)
         var own = new UIPalette { Error = Vector4.One, DimText = Vector4.UnitW };

@@ -863,7 +863,7 @@ public partial class CodeEditor
         if (pointerDown < down || pointerDown > down + height)
         {
             int at = Math.Clamp((int)((pointerDown + MinimapScroll(map, lineHeight, row)) / row), 0, rows.Count - 1);
-            scrollGoal = null;
+            ClearScrollGoal();
             scrollY = at * lineHeight - TextArea(skin, paintedScale).Height * 0.5f;
             ClampScroll(skin, paintedScale);
 
@@ -891,7 +891,7 @@ public partial class CodeEditor
         // The slider's place goes along with the scroll in a straight line, so where it's wanted gives the scroll
         float wanted = map.Max.Y - point.Y - minimapGrab;
         float atBottom = SliderDown(map, lineHeight, most, MinimapRow());
-        scrollGoal = null;
+        ClearScrollGoal();
         scrollY = atBottom <= 0.0f ? 0.0f : Math.Clamp(wanted / atBottom, 0.0f, 1.0f) * most;
     }
 }

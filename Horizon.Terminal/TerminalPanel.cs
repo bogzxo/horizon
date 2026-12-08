@@ -155,8 +155,19 @@ public partial class TerminalPanel : UIComponent, IDisposable
     /// <summary>The scale of the terminals' text, 0 for the skin's.</summary>
     public float TextScale { get; set; }
 
-    /// <summary>The colours of every terminal, handed to each as it is made and when this is set again (<see cref="ApplyPalette"/>).</summary>
-    public TerminalPalette Palette { get; set; } = new();
+    private TerminalPalette palette = new();
+
+    /// <summary>The colours of every terminal, handed to each as it is made and propagated to existing views when assigned.</summary>
+    public TerminalPalette Palette
+    {
+        get => palette;
+        set
+        {
+            palette = value ?? new TerminalPalette();
+            ApplyPalette();
+            RequestFrame();
+        }
+    }
 
     /// <summary>Where the panes are, under the tabs, for a program that draws round them (Dusk's field of light).</summary>
     public UIRect PanesBounds => room.Bounds;
@@ -196,14 +207,45 @@ public partial class TerminalPanel : UIComponent, IDisposable
     /// <summary>How many rows every terminal keeps of what went off the top.</summary>
     public int Scrollback { get; set; } = 5000;
 
-    /// <summary>How long a split sliding open, a tab sliding over or folding away takes, 0 for none of it.</summary>
-    public float AnimationTime { get; set; } = DEFAULT_ANIMATION_TIME;
+    private float animationTime = DEFAULT_ANIMATION_TIME;
+
+    /// <summary>How long a split sliding open, a tab sliding over or folding away takes, 0 for none of it. Propagated to existing views.</summary>
+    public float AnimationTime
+    {
+        get => animationTime;
+        set
+        {
+            animationTime = value;
+            bool animated = value > 0.0f;
+            for (int i = 0; i < tabs.Count; i++)
+            {
+                foreach (TerminalView view in tabs[i].Views)
+                    view.Animated = animated;
+            }
+            RequestFrame();
+        }
+    }
 
     /// <summary>Whether the terminals' own small movements (the cursor's glide) are on as well. Off along with <see cref="AnimationTime"/> at 0.</summary>
-    public bool Animated => AnimationTime > 0.0f;
+    public bool Animated => animationTime > 0.0f;
 
-    /// <summary>How long every terminal's cursor takes to glide to its next cell, 0 for it jumping there, see <see cref="TerminalView.CursorGlide"/>.</summary>
-    public float CursorGlide { get; set; } = TerminalView.DEFAULT_CURSOR_GLIDE;
+    private float cursorGlide = TerminalView.DEFAULT_CURSOR_GLIDE;
+
+    /// <summary>How long every terminal's cursor takes to glide to its next cell, 0 for it jumping there, see <see cref="TerminalView.CursorGlide"/>. Propagated to existing views.</summary>
+    public float CursorGlide
+    {
+        get => cursorGlide;
+        set
+        {
+            cursorGlide = value;
+            for (int i = 0; i < tabs.Count; i++)
+            {
+                foreach (TerminalView view in tabs[i].Views)
+                    view.CursorGlide = value;
+            }
+            RequestFrame();
+        }
+    }
 
     /// <summary>Whether every terminal has its rows drawn small down its right, see <see cref="TerminalView.Minimap"/>. Set on the terminals there are as well.</summary>
     public bool Minimap
@@ -907,6 +949,8 @@ public partial class TerminalPanel : UIComponent, IDisposable
             view.BackdropStretch = BackdropStretch;
             view.BackdropArea = area;
         }
+
+        RequestFrame();
     }
 
     protected override void Update(float dt)
@@ -955,14 +999,18 @@ public partial class TerminalPanel : UIComponent, IDisposable
         }
 
         // A title the program sets changes as it goes, the strip is read again when any does
+        bool titleChanged = false;
         for (int i = 0; i < tabs.Count; i++)
         {
             if (i < strip.Tabs.Count && strip.Tabs[i].Title != tabs[i].Title)
             {
                 stripDirty = true;
+                titleChanged = true;
                 break;
             }
         }
+        if (titleChanged)
+            OnChanged?.Invoke();
 
         // The edges between panes, which the engine's resizable edges drag
         if (current is not null)

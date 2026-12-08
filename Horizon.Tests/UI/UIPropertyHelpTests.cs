@@ -47,6 +47,7 @@ public class UIPropertyHelpTests
         { "table", new Table() },
         { "drawing", new DrawingPanel() },
         { "form", new FormPanel() },
+        { "dock_workspace", new DockWorkspace() },
     };
 
     [Theory]

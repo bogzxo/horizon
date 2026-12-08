@@ -44,6 +44,9 @@ public class Slider : ProgressBar
     /// <summary>Called with the new value whenever the pointer changes it.</summary>
     public Action<float>? OnChanged { get; set; }
 
+    /// <summary>Whether the user is currently dragging the slider handle.</summary>
+    public bool IsDragging => IsPressed;
+
     public Slider()
     {
         ShowText = false;
@@ -167,9 +170,13 @@ public class Slider : ProgressBar
 
         UIRect handle = UIRect.FromCenter(new Vector2(x, y), new Vector2(knob));
         bool lit = enabled && (IsHovered || IsPressed || IsSelected);
-        list.Shadow(handle, knob * 0.5f, 5.0f, new Vector4(0.0f, 0.0f, 0.0f, 0.35f), new Vector2(0.0f, -1.0f));
+        UIElevationRecipe elevation = skin.Tokens.ResolveElevation(UIElevation.Raised);
+        list.Shadow(handle, knob * 0.5f, elevation.Blur, new Vector4(0.0f, 0.0f, 0.0f, elevation.Alpha), elevation.Offset);
         list.RoundOutline(UIRect.FromCenter(handle.Center, new Vector2(knob + 8.0f)), knob * 0.5f + 4.0f, 4.0f, skin.HighlightColor with { W = lit ? 0.3f : 0.0f });
-        list.RoundRect(handle, knob * 0.5f, new Vector4(0.96f, 0.97f, 0.98f, 1.0f) * tint);
+        Vector4 knobFill = skin.Palette.IsDark
+            ? Vector4.Lerp(skin.Tokens.ResolveSurface(UISurfaceRole.Raised).Fill, Vector4.One, 0.85f) with { W = 1.0f }
+            : skin.Tokens.ResolveSurface(UISurfaceRole.Raised).Fill with { W = 1.0f };
+        list.RoundRect(handle, knob * 0.5f, knobFill * tint);
 
         PaintSelection(list);
     }

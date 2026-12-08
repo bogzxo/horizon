@@ -249,6 +249,15 @@ public partial class WindowPanel : Panel
             drag = Drag.None;
     }
 
+    /// <summary>Whether it's open (visible, attached to a parent, and not playing its exit animation).</summary>
+    public bool IsOpen => Visible && Parent is not null && !leaving;
+
+    /// <summary>When true, <see cref="Close()"/> removes the window from its parent once closed.</summary>
+    public bool DetachOnClose { get; set; }
+
+    /// <summary>Called synchronously when <see cref="Close()"/> begins, before any exit animation runs.</summary>
+    public Action? OnClosing { get; set; }
+
     protected internal override void OnPointerDrag(Vector2 point)
     {
         Vector2 moved = point - dragFrom;
@@ -268,13 +277,17 @@ public partial class WindowPanel : Panel
 
             Vector2 pivot = (Pivot ?? Anchor).ToVector();
             Vector2 grown = size - startSize;
+            bool changed = size != Size;
             Size = size;
             Position = startPosition + new Vector2(grown.X * (pivot.X + 0.5f), -grown.Y * (0.5f - pivot.Y));
+            if (changed)
+                OnResized?.Invoke(size);
         }
     }
 
     protected internal override void OnPointerUp(Vector2 point)
     {
+        Drag ended = drag;
         if (drag == Drag.Close && CloseBounds.Contains(point))
             Close();
         else if (drag == Drag.Action && pressedAction >= 0 && ActionAt(point) == pressedAction)
@@ -282,23 +295,41 @@ public partial class WindowPanel : Panel
 
         drag = Drag.None;
         pressedAction = -1;
+        if (ended == Drag.Resize)
+            OnResizeEnded?.Invoke(Size);
     }
 
     /// <summary>
     /// Hides it and says so, what its x does. It sinks away first when the UI moves (see WindowPanel.Motion), the keyboard
     /// given back at once and <see cref="OnClosed"/> called once it has gone.
     /// </summary>
-    public void Close()
+    public void Close() => Close(instantly: false);
+
+    /// <summary>
+    /// Closes the window, optionally bypassing the exit animation. Fires <see cref="OnClosing"/> synchronously and
+    /// <see cref="OnClosed"/> once hidden (detaching from its parent first when <see cref="DetachOnClose"/> is true).
+    /// </summary>
+    public void Close(bool instantly)
     {
-        if (leaving)
+        if (leaving && !instantly)
             return;
 
-        GiveKeyboardBack();
-        if (Leave())
+        bool wasLeaving = leaving;
+        leaving = false;
+        if (!wasLeaving)
+        {
+            GiveKeyboardBack();
+            OnClosing?.Invoke();
+        }
+
+        if (!instantly && Leave())
             return;
 
         Visible = false;
         wasUp = false;
+        Settle();
+        if (DetachOnClose)
+            Parent?.Remove(this);
         OnClosed?.Invoke();
     }
 

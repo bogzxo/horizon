@@ -61,4 +61,16 @@ public sealed class Win32ChromeTests
     {
         Assert.Equal(0x00FF8000u, DesktopWindow.EncodeBorder((-2, .5f, 2)));
     }
+
+    [Fact]
+    public void Key_menu_command_only_forwards_Alt_Space_and_leaves_F10_suppressed()
+    {
+        const nint SC_KEYMENU = 0xF100, VK_SPACE = 0x20, SC_MINIMIZE = 0xF020;
+
+        Assert.True(DesktopWindow.ShouldForwardKeyMenu(SC_KEYMENU, VK_SPACE));
+        Assert.True(DesktopWindow.ShouldForwardKeyMenu(SC_KEYMENU | 0x0002, VK_SPACE));
+        Assert.False(DesktopWindow.ShouldForwardKeyMenu(SC_KEYMENU, 0)); // F10 and bare Alt
+        Assert.False(DesktopWindow.ShouldForwardKeyMenu(SC_KEYMENU, 'f'));
+        Assert.False(DesktopWindow.ShouldForwardKeyMenu(SC_MINIMIZE, VK_SPACE));
+    }
 }

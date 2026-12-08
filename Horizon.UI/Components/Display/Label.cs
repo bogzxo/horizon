@@ -38,6 +38,9 @@ public class Label : UIComponent
     /// <summary>The colour of the text, or null to use the skin's.</summary>
     public Vector4? Color { get; set; }
 
+    /// <summary>Semantic foreground ink role resolved dynamically from the live skin when <see cref="Color"/> is unset.</summary>
+    public UIInkRole InkRole { get; set; } = UIInkRole.Default;
+
     /// <summary>
     /// Whether the text is in the skin's dim colour when it has no colour of its own, the one every quiet line of a theme
     /// is in (a heading of a side bar, a caption, a note). A layout says <c>dim: true</c> rather than a colour of its own
@@ -182,10 +185,49 @@ public class Label : UIComponent
     /// </summary>
     private float WrapWidth()
     {
+        float paddingX = Padding.Total.X;
         if (Size.X > 0.0f)
-            return Size.X;
+            return MathF.Max(0.0f, Size.X - paddingX);
 
-        return (Fill & UIFill.Horizontal) != 0 ? Bounds.Width : 0.0f;
+        return (Fill & UIFill.Horizontal) != 0 ? MathF.Max(0.0f, Bounds.Width - paddingX) : 0.0f;
+    }
+
+    private UIEdges measuredPadding;
+
+    /// <summary>Optional single-line ellipsis truncation mode when <see cref="Wrap"/> is false and text exceeds <see cref="TextBounds"/> width.</summary>
+    public UITextTrimming Trim { get; set; }
+
+    /// <summary>When true and <see cref="Trim"/> truncates the text, sets <see cref="UIComponent.Tooltip"/> to the full text (and clears it when it fits).</summary>
+    public bool AutoTooltipWhenTrimmed { get; set; }
+
+    private string? trimmedSource, trimmedResult;
+    private UIFont? trimmedFont;
+    private float trimmedScale, trimmedWidth;
+    private UITextTrimming trimmedMode;
+    private bool trimmedBold;
+
+    private string TrimmedText(UIFont font, string text, float scale, float maxWidth, bool bold)
+    {
+        if (Trim == UITextTrimming.None || maxWidth <= 0.0f || text.Length == 0 || text.Contains('\n'))
+        {
+            if (AutoTooltipWhenTrimmed && Tooltip.Length > 0)
+                Tooltip = string.Empty;
+            return text;
+        }
+
+        if (ReferenceEquals(trimmedSource, text) && trimmedFont == font && trimmedScale == scale
+            && MathF.Abs(trimmedWidth - maxWidth) < 0.25f && trimmedMode == Trim && trimmedBold == bold
+            && trimmedResult is not null)
+            return trimmedResult;
+
+        string fitted = UITextTrim.Fit(font, text, scale, maxWidth, Trim, bold);
+        (trimmedSource, trimmedFont, trimmedScale, trimmedWidth, trimmedMode, trimmedBold, trimmedResult) =
+            (text, font, scale, maxWidth, Trim, bold, fitted);
+
+        if (AutoTooltipWhenTrimmed)
+            Tooltip = ReferenceEquals(fitted, text) ? string.Empty : text;
+
+        return fitted;
     }
 
     protected override Vector2 Measure(UISkin skin)
@@ -197,6 +239,7 @@ public class Label : UIComponent
         if (!Wrap && !Markdown && ReferenceEquals(text, measuredText) && measuredScale == scale
             && ReferenceEquals(measuredSkin, skin) && ReferenceEquals(measuredFont, skin.Font)
             && measuredSkinsVersion == UISkins.Version && measuredBoldProp == Bold
+            && measuredPadding == Padding
             && ReferenceEquals(text, richDecidedFor) && !hasTags)
         {
             measuredFill = -1.0f;
@@ -221,7 +264,7 @@ public class Label : UIComponent
             rich.CodeFont = CodeFont;
             rich.Build(text, skin.Font, scale, width, Markdown, shapes != 0 ? roomOf ??= RoomAt : null, shapes);
             wrapped = false;
-            return new Vector2(width > 0.0f ? width : rich.Width, rich.Height);
+            return new Vector2(width > 0.0f ? width : rich.Width, rich.Height) + Padding.Total;
         }
 
         wrapped = width > 0.0f;
@@ -229,14 +272,16 @@ public class Label : UIComponent
         {
             // Measured every tick it was a walk along every letter of every label for the size it was the tick before
             if (!ReferenceEquals(measuredText, text) || measuredScale != scale || !ReferenceEquals(measuredSkin, skin)
-                || !ReferenceEquals(measuredFont, skin.Font) || measuredSkinsVersion != UISkins.Version || measuredBoldProp != Bold)
+                || !ReferenceEquals(measuredFont, skin.Font) || measuredSkinsVersion != UISkins.Version
+                || measuredBoldProp != Bold || measuredPadding != Padding)
             {
                 bool bold = Bold && !text.Contains('\n');
-                measuredSize = bold
+                Vector2 raw = bold
                     ? new Vector2(skin.Font.MeasureLine(text, scale, UITextStyle.Bold, default), skin.Font.LineHeight * scale)
                     : skin.Font.Measure(text, scale);
-                (measuredText, measuredScale, measuredSkin, measuredFont, measuredSkinsVersion, measuredBoldProp, measuredBold) =
-                    (text, scale, skin, skin.Font, UISkins.Version, Bold, bold);
+                measuredSize = raw + Padding.Total;
+                (measuredText, measuredScale, measuredSkin, measuredFont, measuredSkinsVersion, measuredBoldProp, measuredBold, measuredPadding) =
+                    (text, scale, skin, skin.Font, UISkins.Version, Bold, bold, Padding);
             }
 
             return measuredSize;
@@ -251,7 +296,7 @@ public class Label : UIComponent
 
         // As wide as it was told to be, which is what it was wrapped to, and as tall as its lines. Only the height of the
         // lines is wanted, it was worked out by measuring every letter of every line again each layout
-        return new Vector2(width, Math.Max(1, lines.Count) * skin.Font.LineHeight * scale);
+        return new Vector2(width, Math.Max(1, lines.Count) * skin.Font.LineHeight * scale) + Padding.Total;
     }
 
     /// <summary>
@@ -262,7 +307,7 @@ public class Label : UIComponent
     protected override void Arrange(UIRect content)
     {
         base.Arrange(content);
-        if (measuredFill >= 0.0f && MathF.Abs(Bounds.Width - measuredFill) > 0.5f)
+        if (measuredFill >= 0.0f && MathF.Abs(MathF.Max(0.0f, Bounds.Width - Padding.Total.X) - measuredFill) > 0.5f)
             Module?.NoteLayoutStale();
     }
 
@@ -336,8 +381,11 @@ public class Label : UIComponent
         hash.Add(TextScale);
         hash.Add(Color);
         hash.Add(Dim);
+        hash.Add(InkRole);
         hash.Add(Align);
         hash.Add(Bold);
+        hash.Add(Padding);
+        hash.Add(Trim);
         hash.Add(drawnRich);
         hash.Add(paintedAlign);
         hash.Add(wrapped);
@@ -354,34 +402,40 @@ public class Label : UIComponent
     }
 
     /// <summary>The text's area, overridable by labels that reserve space for disclosure or selection marks.</summary>
-    protected virtual UIRect TextBounds => Bounds;
+    protected virtual UIRect TextBounds => Padding != default ? Bounds.Shrink(Padding) : Bounds;
 
     protected override void Paint(UIDrawList list)
     {
         UISkin skin = list.Skin;
-        Vector4 color = Color ?? (Dim ? skin.DimTextColor : skin.TextColor);
+        Vector4 color = Color ?? (InkRole != UIInkRole.Default ? skin.Tokens.ResolveInk(InkRole) : (Dim ? skin.DimTextColor : skin.TextColor));
         string text = Resolve(Text);
+        UIRect textBounds = TextBounds;
 
         if (drawnRich)
         {
-            rich.Paint(list, TextBounds, paintedAlign, color);
+            rich.Paint(list, textBounds, paintedAlign, color);
             return;
         }
 
+        float scale = ScaleOf(skin);
         if (wrapped)
-            list.Text(text, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(lines), TextBounds, Align, ScaleOf(skin), color);
+            list.Text(text, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(lines), textBounds, Align, scale, color);
         else if (Bold && !text.Contains('\n'))
         {
+            string shown = TrimmedText(skin.Font, text, scale, textBounds.Width, bold: true);
             // Placed the way a plain line is in its box, by its bold width
-            float scale = ScaleOf(skin);
-            Vector2 size = ReferenceEquals(measuredText, text) && measuredScale == scale && measuredFont == skin.Font && measuredBold
-                ? measuredSize
-                : new Vector2(skin.Font.MeasureLine(text, scale, UITextStyle.Bold, default), skin.Font.LineHeight * scale);
-            Vector2 center = TextBounds.PointAt(Align) - Align.ToVector() * size;
-            list.Text(text, center + new Vector2(-0.5f, 0.5f) * size, scale, color, true, UITextStyle.Bold, default);
+            Vector2 size = ReferenceEquals(shown, text) && ReferenceEquals(measuredText, text) && measuredScale == scale
+                && measuredFont == skin.Font && measuredBold && measuredPadding == Padding
+                ? measuredSize - Padding.Total
+                : new Vector2(skin.Font.MeasureLine(shown, scale, UITextStyle.Bold, default), skin.Font.LineHeight * scale);
+            Vector2 center = textBounds.PointAt(Align) - Align.ToVector() * size;
+            list.Text(shown, center + new Vector2(-0.5f, 0.5f) * size, scale, color, true, UITextStyle.Bold, default);
         }
         else
-            list.Text(text, TextBounds, Align, ScaleOf(skin), color);
+        {
+            string shown = TrimmedText(skin.Font, text, scale, textBounds.Width, bold: false);
+            list.Text(shown, textBounds, Align, scale, color);
+        }
     }
 
     protected override bool TrySetScriptProperty(string name, Horizon.HIDL.Runtime.IRuntimeValue value)
@@ -393,6 +447,7 @@ public class Label : UIComponent
             case "bold": Bold = Horizon.UI.Scripting.UIScript.ToBoolean(value, name); return true;
             case "color": Color = Horizon.UI.Scripting.UIScript.ToColor(value, name); return true;
             case "dim": Dim = Horizon.UI.Scripting.UIScript.ToBoolean(value, name); return true;
+            case "ink_role": InkRole = Horizon.UI.Scripting.UIScript.ToEnum<UIInkRole>(value, name); return true;
             case "wrap": Wrap = Horizon.UI.Scripting.UIScript.ToBoolean(value, name); return true;
             case "markdown": Markdown = Horizon.UI.Scripting.UIScript.ToBoolean(value, name); return true;
             case "code_language":
@@ -429,6 +484,7 @@ public class Label : UIComponent
         Expose("bold", () => Bold, value => Bold = value);
         Expose("color", () => Color ?? Vector4.Zero, value => Color = value);
         Expose("dim", () => Dim, value => Dim = value);
+        Expose("ink_role", () => UIScript.FromEnum(InkRole), value => InkRole = UIScript.ToEnum<UIInkRole>(value, "ink_role"));
         Expose("wrap", () => Wrap, value => Wrap = value);
         Expose("markdown", () => Markdown, value => Markdown = value);
         Expose("code_language", () => CodeLanguage ?? string.Empty, value => CodeLanguage = string.IsNullOrWhiteSpace(value) ? null : value);

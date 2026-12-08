@@ -137,6 +137,8 @@ public class TitleBar : StackPanel
     private bool HasProxyInteraction => onProxyMenu is not null || OnProxyDrop is not null || OnProxyDrag is not null
         || (ProxyPath is { Length: > 0 } && Horizon.Platform.PlatformMacServices.IsSupported);
 
+    protected internal override bool LeavesFocus => true;
+
     /// <summary>Opens the window tiling context menu anchored at <paramref name="at"/>, or below the maximize button when omitted.</summary>
     public void ShowTileMenu(Vector2? at = null)
     {
@@ -344,6 +346,12 @@ public class TitleBar : StackPanel
     /// </summary>
     public float WindowCorner { get; set; } = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) ? 8.0f : 0.0f;
 
+    /// <summary>Custom caption decoration. A null value keeps the usual title bar and its button metrics.</summary>
+    public UITitleBarLook? CaptionLook { get; set; }
+
+    /// <summary>Whether to use the caption decoration's inactive paint.</summary>
+    public bool CaptionInactive { get; set; }
+
     // At least as tall as the system's own title bar where it draws the window's frame controls, they are centred in it
     // (exactly as tall where the system says so, a Mac's full screen, whose own bar slides down over this one)
     private float BarHeight
@@ -352,7 +360,7 @@ public class TitleBar : StackPanel
         {
             var insets = GameEngine.Instance?.WindowManager?.FrameInsets ?? default;
             float system = LeadingRoomFor(insets.Height, Module?.Compositor.UIScale ?? 1.0f);
-            return insets.Exact && system > 0.0f ? system : MathF.Max(Height * Unit, system);
+            return insets.Exact && system > 0.0f ? system : MathF.Max((CaptionLook?.Height ?? Height) * Unit, system);
         }
     }
     private float ButtonWidth => BUTTON_WIDTH * Unit;
@@ -384,7 +392,11 @@ public class TitleBar : StackPanel
     // Not in the system's full screen on a Mac, where the traffic lights come down over the bar's left end
     private bool ShowsIcon => (Icon.Length > 0 || IconFile.Length > 0) &&
         !(GameEngine.Instance?.WindowManager is { NativeChrome: true } window && window.FrameInsets.Height <= 0.0f);
-    private float ButtonsRoom => (ShowsWindowButtons ? ButtonWidth * 3.0f : 0.0f) + TrailingRoom;
+    private float ButtonsRoom => (ShowsWindowButtons ? CaptionClusterWidth : 0.0f) + TrailingRoom;
+
+    private float CaptionClusterWidth => CaptionLook is { } look
+        ? (look.Buttons.X + look.Buttons.Y + look.Buttons.Z + (Maximized ? 0.0f : look.EndInset)) * Unit
+        : ButtonWidth * 3.0f;
 
     // The room the window's rounded corner takes at the right end, where the system draws the frame controls at the left
     private float TrailingRoom => LeadingRoomFor(GameEngine.Instance?.WindowManager?.FrameInsets.Trailing ?? 0.0f, Module?.Compositor.UIScale ?? 1.0f);
@@ -474,6 +486,16 @@ public class TitleBar : StackPanel
     /// <summary>Where one of the window's buttons is, in the module's units.</summary>
     public UIRect ButtonBounds(int index)
     {
+        if (CaptionLook is { } look)
+        {
+            float unit = Unit;
+            float width = index switch { 0 => look.Buttons.X, 1 => look.Buttons.Y, _ => look.Buttons.Z };
+            float after = index switch { 0 => look.Buttons.Y + look.Buttons.Z, 1 => look.Buttons.Z, _ => 0.0f };
+            float end = Bounds.Max.X - (after + (Maximized ? 0.0f : look.EndInset)) * unit;
+            float bottom = MathF.Max(Bounds.Min.Y, Bounds.Max.Y - look.ButtonHeight * unit);
+            return new UIRect(new Vector2(end - width * unit, bottom), new Vector2(end, Bounds.Max.Y));
+        }
+
         float right = Bounds.Max.X - (2 - index) * ButtonWidth;
         return new UIRect(new Vector2(right - ButtonWidth, Bounds.Min.Y), new Vector2(right, Bounds.Max.Y));
     }
@@ -545,11 +567,102 @@ public class TitleBar : StackPanel
             hash.Add(TextScale);
             hash.Add(LeadingInset);
             hash.Add(WindowCorner);
+            if (CaptionLook is { } look)
+            {
+                hash.Add(look);
+                hash.Add(CaptionInactive);
+            }
             hash.Add(CenterAccessory?.Visible ?? false);
             if (CenterAccessory is { Visible: true } accessory)
                 hash.Add(accessory.Bounds);
             return hash.ToHashCode() & 0x7FFFFFFF;
         }
+    }
+
+    private void PaintCaptionText(UIDrawList list, string text, UIRect area, float scale, Vector4 fallback)
+    {
+        if (CaptionLook is not { } decoration)
+        {
+            list.Text(text, area, Origin.Left, scale, fallback, markup: false);
+            return;
+        }
+
+        // Draw only around the glyph run. The faint outer samples feather into glass without a label plate.
+        if (decoration.Halo > 0.0f)
+        {
+            float reach = decoration.Halo * Unit;
+            ReadOnlySpan<Vector2> directions =
+            [
+                new(1, 0), new(-1, 0), new(0, 1), new(0, -1),
+                new(0.7071f, 0.7071f), new(-0.7071f, 0.7071f), new(0.7071f, -0.7071f), new(-0.7071f, -0.7071f)
+            ];
+            ReadOnlySpan<float> rings = [0.014f, 0.032f, 0.075f, 0.33f];
+            for (int ring = 0; ring < rings.Length; ring++)
+            {
+                float spread = reach * (rings.Length - ring) / rings.Length;
+                Vector4 halo = new(1, 1, 1, rings[ring]);
+                foreach (Vector2 direction in directions)
+                {
+                    Vector2 offset = direction * spread;
+                    list.Text(text, new UIRect(area.Min + offset, area.Max + offset), Origin.Left, scale, halo, markup: false);
+                }
+            }
+            list.Text(text, area, Origin.Left, scale, new Vector4(1, 1, 1, 0.90f), markup: false);
+        }
+
+        list.Text(text, area, Origin.Left, scale, decoration.Ink, markup: false);
+    }
+
+    private bool PaintCaptionButton(UIDrawList list, UIRect area, UITitleBarLook look, int button, bool over, bool pressed)
+    {
+        bool close = button == 2;
+        string role = close ? look.CloseRole : look.ButtonRole;
+        UISurfaceState state = CaptionInactive ? UISurfaceState.Inactive : pressed ? UISurfaceState.Pressed
+            : over ? UISurfaceState.Hover : UISurfaceState.Normal;
+        if (list.Skin.SurfaceStyles?.TryGet(role, state, out _) != true)
+            return false;
+
+        float unit = Unit;
+        if (!CaptionInactive && over)
+        {
+            Vector4 glow = close ? new(1.0f, 0.28f, 0.12f, 0.66f) : new(0.13f, 0.71f, 1.0f, 0.62f);
+            list.Shadow(area.Shrink(new UIEdges(unit)), 2.0f * unit, 5.0f * unit, glow);
+        }
+
+        list.Surface(role, state, area);
+        Vector2 middle = Vector2.Round(area.Center);
+        Vector4 edge = new(0.10f, 0.17f, 0.23f, CaptionInactive ? 0.52f : 0.95f);
+        Vector4 ink = new(1.0f, 1.0f, 1.0f, CaptionInactive ? 0.63f : 1.0f);
+        switch (button)
+        {
+            case 0:
+                middle.Y -= 2.0f * unit;
+                list.Rect(UIRect.FromCenter(middle, new Vector2(9.0f, 3.0f) * unit), edge);
+                list.Rect(UIRect.FromCenter(middle, new Vector2(7.0f, 1.0f) * unit), ink);
+                break;
+            case 1 when Maximized:
+                UIRect rear = UIRect.FromCenter(middle + new Vector2(1.0f, 1.0f) * unit, new Vector2(7.0f) * unit);
+                list.Outline(rear, 2.0f * unit, edge);
+                list.Outline(rear.Shrink(new UIEdges(0.5f * unit)), unit, ink);
+                UIRect front = UIRect.FromCenter(middle - new Vector2(1.5f, 1.5f) * unit, new Vector2(7.0f) * unit);
+                list.Rect(front, edge);
+                list.Outline(front.Shrink(new UIEdges(1.0f * unit)), unit, ink);
+                break;
+            case 1:
+                UIRect square = UIRect.FromCenter(middle, new Vector2(9.0f, 8.0f) * unit);
+                list.Outline(square, 2.5f * unit, edge);
+                list.Outline(square.Shrink(new UIEdges(0.75f * unit)), unit, ink);
+                break;
+            default:
+                UIRect stroke = UIRect.FromCenter(middle, new Vector2(3.0f, 8.0f) * unit);
+                list.SlantedRect(stroke, 1.0f, edge);
+                list.SlantedRect(stroke, -1.0f, edge);
+                stroke = UIRect.FromCenter(middle, new Vector2(1.5f, 7.0f) * unit);
+                list.SlantedRect(stroke, 1.0f, ink);
+                list.SlantedRect(stroke, -1.0f, ink);
+                break;
+        }
+        return true;
     }
 
     protected override void Paint(UIDrawList list)
@@ -570,7 +683,8 @@ public class TitleBar : StackPanel
         }
 
         list.BeginPart(-1);
-        list.Rect(Bounds, Color ?? skin.PanelColor with { W = 1.0f });
+        Vector4 defaultBar = ResolveSurfaceContext(skin).Translucent ? skin.PanelColor : skin.PanelColor with { W = 1.0f };
+        list.Rect(Bounds, Color ?? defaultBar);
 
         if (ShowsIcon)
         {
@@ -653,7 +767,7 @@ public class TitleBar : StackPanel
 
             bool captioned = caption.Length > 0 && shown.Length > 0;
             float whole = proxyReserve + size.X + dotReserve + (captioned ? gap + captionSize.X : 0.0f);
-            float left = MathF.Max(start, MathF.Min(Bounds.Center.X - whole * 0.5f, titleEnd - whole));
+            float left = CaptionLook is null ? MathF.Max(start, MathF.Min(Bounds.Center.X - whole * 0.5f, titleEnd - whole)) : start;
 
             if (shown.Length > 0)
             {
@@ -697,7 +811,8 @@ public class TitleBar : StackPanel
             float textLeft = left + proxyReserve;
             if (shown.Length > 0)
             {
-                list.Text(shown, new UIRect(new Vector2(textLeft, Bounds.Min.Y), new Vector2(textLeft + size.X, Bounds.Max.Y)), Origin.Left, scale, skin.TextColor * new Vector4(1, 1, 1, 0.8f), markup: false);
+                PaintCaptionText(list, shown, new UIRect(new Vector2(textLeft, Bounds.Min.Y), new Vector2(textLeft + size.X, Bounds.Max.Y)),
+                    scale, skin.TextColor * new Vector4(1, 1, 1, 0.8f));
                 if (showModifiedDot)
                 {
                     float dotCenterX = textLeft + size.X + dotGap + dotSize * 0.5f;
@@ -707,8 +822,8 @@ public class TitleBar : StackPanel
             if (captioned)
             {
                 float at = textLeft + size.X + dotReserve + gap;
-                list.Text(caption, new UIRect(new Vector2(at, Bounds.Min.Y), new Vector2(at + captionSize.X, Bounds.Max.Y)), Origin.Left, captionScale,
-                    skin.Palette.DimText, markup: false);
+                PaintCaptionText(list, caption, new UIRect(new Vector2(at, Bounds.Min.Y), new Vector2(at + captionSize.X, Bounds.Max.Y)),
+                    captionScale, skin.Palette.DimText);
             }
         }
 
@@ -721,7 +836,8 @@ public class TitleBar : StackPanel
                 UIRect area = ButtonBounds(i);
                 bool over = IsHovered && area.Contains(pointer);
                 string icon = i switch { 0 => "chrome-minimize", 1 => Maximized ? "chrome-restore" : "chrome-maximize", _ => "chrome-close" };
-                UIWindowButtons.Paint(list, area, icon, over, over && down, i == 2, skin.TextColor, i == 2 && !Maximized ? WindowCorner * Unit : 0.0f);
+                if (CaptionLook is not { } decoration || !PaintCaptionButton(list, area, decoration, i, over, over && down))
+                    UIWindowButtons.Paint(list, area, icon, over, over && down, i == 2, skin.TextColor, i == 2 && !Maximized ? WindowCorner * Unit : 0.0f);
             }
         }
 
@@ -761,7 +877,103 @@ public class TitleBar : StackPanel
                 holes.Add(InWindow(module, child.Bounds));
         }
 
+        // Punch holes for any visible overlay, popup, dialog, or higher module painted over the title bar strip
+        // so Windows HTCAPTION hit-testing never steals clicks from fullscreen overlays or floating windows.
+        AddOverlayHoles(module);
+
         return System.Runtime.InteropServices.CollectionsMarshal.AsSpan(holes);
+    }
+
+    private void AddOverlayHoles(UIModule module)
+    {
+        UIRect bar = Bounds;
+        if (bar.IsEmpty)
+            return;
+
+        // Walk up the ancestor chain: any sibling painted AFTER our branch that overlaps the bar punches a hole.
+        for (UIComponent? current = this; current?.Parent is { } parent; current = parent)
+        {
+            var siblings = parent.ChildSpan;
+            bool after = false;
+            for (int i = 0; i < siblings.Length; i++)
+            {
+                UIComponent sibling = siblings[i];
+                if (!after)
+                {
+                    if (ReferenceEquals(sibling, current))
+                        after = true;
+                    continue;
+                }
+
+                if (!sibling.Visible || !parent.ShowsChild(sibling) || sibling.IsOnHiddenLayer || sibling.Bounds.IsEmpty)
+                    continue;
+
+                if (Intersects(bar, sibling.Bounds) && HasHitTestableContent(sibling))
+                    holes.Add(InWindow(module, Intersect(bar, sibling.Bounds)));
+            }
+        }
+
+        if (module.ActivePopup is { Bounds.IsEmpty: false } popup && Intersects(bar, popup.Bounds))
+            holes.Add(InWindow(module, Intersect(bar, popup.Bounds)));
+
+        var modules = module.Compositor.Modules;
+        bool pastSelf = false;
+        for (int i = 0; i < modules.Count; i++)
+        {
+            UIModule other = modules[i];
+            if (!pastSelf)
+            {
+                if (ReferenceEquals(other, module))
+                    pastSelf = true;
+                continue;
+            }
+
+            if (!other.Enabled || !other.Interactive)
+                continue;
+
+            var topChildren = other.Root.ChildSpan;
+            for (int j = 0; j < topChildren.Length; j++)
+            {
+                UIComponent child = topChildren[j];
+                if (!child.Visible || child.IsOnHiddenLayer || child.Bounds.IsEmpty)
+                    continue;
+
+                if (HasHitTestableContent(child))
+                {
+                    // Convert other module's bounds through world into window pixels; only add if overlapping bar in screen space.
+                    var otherRect = InWindow(other, child.Bounds);
+                    var barRect = InWindow(module, bar);
+                    var overlap = System.Drawing.RectangleF.Intersect(barRect, otherRect);
+                    if (!overlap.IsEmpty)
+                        holes.Add(overlap);
+                }
+            }
+        }
+    }
+
+    private static bool Intersects(UIRect a, UIRect b) =>
+        a.Max.X > b.Min.X && a.Min.X < b.Max.X && a.Max.Y > b.Min.Y && a.Min.Y < b.Max.Y;
+
+    private static UIRect Intersect(UIRect a, UIRect b) => new(
+        new Vector2(MathF.Max(a.Min.X, b.Min.X), MathF.Max(a.Min.Y, b.Min.Y)),
+        new Vector2(MathF.Min(a.Max.X, b.Max.X), MathF.Min(a.Max.Y, b.Max.Y)));
+
+    private static bool HasHitTestableContent(UIComponent component)
+    {
+        if (!component.Visible || component.IsOnHiddenLayer)
+            return false;
+
+        if (component.IsSelfHitTestVisible)
+            return true;
+
+        var children = component.ChildSpan;
+        for (int i = 0; i < children.Length; i++)
+        {
+            if (component.ShowsChild(children[i]) && HasHitTestableContent(children[i]))
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>Helper method to say where something of the UI is in the window, in its pixels.</summary>

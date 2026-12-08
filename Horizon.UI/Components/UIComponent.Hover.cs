@@ -60,7 +60,7 @@ public abstract partial class UIComponent
     /// <summary>How many seconds the hover takes to come on, and to go off again.</summary>
     public float HoverTime { get; set; } = DEFAULT_HOVER_TIME;
 
-    public const float DEFAULT_HOVER_TIME = 0.12f;
+    public const float DEFAULT_HOVER_TIME = 0.14f;
 
     /// <summary>
     /// Keeps the hover on whatever the pointer is doing, for an editor showing what it looks like (Hex does, on what is
@@ -82,11 +82,11 @@ public abstract partial class UIComponent
     /// <summary>The amount of a kind of hover when the component doesn't say, see <see cref="HoverAmount"/>.</summary>
     public static float DefaultHoverAmount(UIHover hover) => hover switch
     {
-        UIHover.Grow => 0.06f,
-        UIHover.Shrink => 0.05f,
-        UIHover.Lift => 4.0f,
-        UIHover.Nudge => 6.0f,
-        UIHover.Pulse => 0.04f,
+        UIHover.Grow => 0.025f,
+        UIHover.Shrink => 0.025f,
+        UIHover.Lift => 1.5f,
+        UIHover.Nudge => 2.0f,
+        UIHover.Pulse => 0.02f,
         UIHover.Glow => 1.0f,
         _ => 0.0f
     };

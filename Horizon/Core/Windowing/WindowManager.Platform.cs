@@ -114,6 +114,14 @@ public partial class WindowManager
             Graphics?.LiveWindowResized();
         else
             Graphics?.SurfaceChanged();
+
+        // In RunMode.Application (including headless Game Preview), a resize while idle must wake both simulation
+        // and rendering so layout and offscreen frame dimensions update immediately before the next click.
+        if (Mode == RunMode.Application)
+        {
+            RequestFrames();
+            Wake();
+        }
     }
 
     private bool IsLiveResize => OperatingSystem.IsWindows() && Mode == RunMode.Application && host.Window?.IsResizing == true;

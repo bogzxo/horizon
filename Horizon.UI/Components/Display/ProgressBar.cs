@@ -43,6 +43,7 @@ public class ProgressBar : UIComponent
 
     private float progress = 1.0f;
     private float ghost;
+    private float sheen;
 
     /// <summary>How full the bar is, from 0 to 1.</summary>
     public float Progress
@@ -111,6 +112,16 @@ public class ProgressBar : UIComponent
             : new UIRect(track.Min, new Vector2(track.Min.X + width, track.Max.Y));
     }
 
+    protected override void Update(float dt)
+    {
+        if (progress <= 0.0f || progress >= 1.0f || !EnabledInHierarchy || MotionSpeed <= 0.0f
+            || Module?.Compositor.Skin?.HasSurface("progress_sheen") != true)
+            return;
+
+        sheen = (sheen + dt * MotionSpeed * 0.68f) % 1.0f;
+        Horizon.Engine.GameEngine.Instance?.WindowManager.RequestSmooth();
+    }
+
     protected override void Paint(UIDrawList list)
     {
         UISkin skin = list.Skin;
@@ -118,15 +129,16 @@ public class ProgressBar : UIComponent
 
         UIRect track = GetTrack(skin);
         bool hasFrame = skin.TryGetRegion(frameStyle, out var frame);
+        bool styledTrack = !hasFrame && list.Surface(frameStyle, UISurfaceState.Normal, Bounds, tint);
 
-        if (!hasFrame)
+        if (!hasFrame && !styledTrack)
             list.Box(Bounds, skin.ControlColor * tint);
 
         // Art that is a whole empty bar rather than just the rim of one goes underneath the fill.
         bool frameFirst = hasFrame && skin.ProgressFillOverFrame;
         if (frameFirst)
             list.NineSlice(frame, Bounds, tint);
-        else
+        else if (!styledTrack)
             list.Rect(track, skin.TrackColor * tint);
 
         // What was there a moment ago, behind the fill, for the eye to see what a hit took off
@@ -138,8 +150,17 @@ public class ProgressBar : UIComponent
         list.PushClip(Covered(track, progress));
         if (skin.TryGetRegion(fillStyle, out var fill))
             list.NineSlice(fill, track, (FillColor ?? Vector4.One) * tint);
-        else
+        else if (!list.Surface(fillStyle, UISurfaceState.Normal, track, (FillColor ?? Vector4.One) * tint))
             list.Rect(track, (FillColor ?? skin.AccentColor) * tint);
+        else if (progress is > 0.0f and < 1.0f && list.Moves && MotionSpeed > 0.0f)
+        {
+            UIRect covered = Covered(track, progress);
+            float band = MathF.Min(42.0f, covered.Width * 0.35f);
+            float position = Reverse ? 1.0f - sheen : sheen;
+            float x = covered.Min.X - band + position * (covered.Width + band);
+            list.Surface("progress_sheen", UISurfaceState.Normal,
+                new UIRect(new Vector2(x, track.Min.Y), new Vector2(x + band, track.Max.Y)), tint, across: true);
+        }
         list.PopClip();
 
         // The gaps between the segments, cut through the fill and the ghost both

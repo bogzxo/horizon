@@ -62,7 +62,7 @@ public sealed unsafe class GpuBuffer : GpuResource, IDisposable
     /// <summary>Frees the buffer right now, for whoever doesn't want to wait for the scene to end. Render thread.</summary>
     public void Dispose()
     {
-        ObjectManager.Instance.Buffers.Remove(this);
+        ObjectManager.Instance?.Buffers.Remove(this);
         GC.SuppressFinalize(this);
     }
 

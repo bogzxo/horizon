@@ -282,6 +282,37 @@ public sealed class Pass4ControlsAndViewsTests
     }
 
     [Fact]
+    public void TabStrip_fixed_tabs_keep_their_whole_titles_when_the_strip_has_room()
+    {
+        var (_, module, skin) = MakeHost();
+        var strip = module.AddComponent(new InspectableTabStrip
+        {
+            Closable = false,
+            ShowAccentBar = false,
+            TextScale = 0.125f,
+            Selected = 0,
+            Size = new Vector2(220, 26)
+        });
+        string[] titles = ["Profiler", "Content", "Console"];
+        foreach (string title in titles)
+            strip.Tabs.Add(new StripTab { Title = title });
+
+        module.Root.MeasureTree(skin);
+        module.Root.ArrangeTree(new UIRect(Vector2.Zero, new Vector2(600, 26)));
+
+        var list = new UIDrawList();
+        for (int pass = 0; pass < 2; pass++)
+        {
+            strip.Selected = pass;
+            list.Begin(skin);
+            strip.Draw(list);
+            list.End();
+            for (int i = 0; i < titles.Length; i++)
+                Assert.Equal(titles[i], strip.Tabs[i].fitted);
+        }
+    }
+
+    [Fact]
     public void TextBox_CaretAt_matches_prefix_measurement_and_Tail_invalidates_on_scale_change()
     {
         var (_, module, skin) = MakeHost();

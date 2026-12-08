@@ -215,7 +215,17 @@ internal static class UITooltip
 
         // Faded in out of the corner it hangs from, on what every popup sits on
         bool entering = list.BeginEntrance(ref openedAt, new Vector2(box.Min.X, box.Max.Y), new Vector2(0.0f, 4.0f));
-        list.Popup(box, module.Compositor.PopupGlass);
+        if (skin.HasSurface("tooltip"))
+        {
+            UIElevationRecipe pop = skin.Tokens.ResolveElevation(UIElevation.Popup);
+            float popRadius = skin.Tokens.IsSquare ? 0.0f : MathF.Min(skin.PopupRadius, box.Height * 0.3f);
+            list.Shadow(box, popRadius, pop.Blur * 0.6f, new Vector4(0, 0, 0, pop.Alpha), pop.Offset);
+            if (module.Compositor.PopupGlass is { } frosted)
+                list.Glass(box, popRadius, frosted, skin.Palette.Raised);
+            list.Surface("tooltip", UISurfaceState.Normal, box);
+        }
+        else
+            list.Popup(box, module.Compositor.PopupGlass);
 
         if (rich is not null)
             rich.Paint(list, box.Shrink(new UIEdges(PADDING)), Origin.TopLeft, skin.TextColor);

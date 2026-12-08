@@ -152,6 +152,8 @@ public class ObjectManager : GameComponent, IDisposable
         Shaders.Dispose();
         VertexArrays.Dispose();
         Buffers.Dispose();
+        if (ReferenceEquals(Instance, this))
+            Instance = null!;
 
         GC.SuppressFinalize(this);
     }

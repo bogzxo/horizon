@@ -8,6 +8,7 @@ namespace Horizon.Tests.Platform;
 /// Headless unit tests covering Pass 5 desktop platform fixes: atomic wake coalescing, SDL audio idle wait pacing,
 /// bounded off-thread dispatcher/clipboard marshalling, Win32 DPI rect/scale validation, and buffered scroll tracing.
 /// </summary>
+[Collection("UI focus restoration")]
 public class Pass5DesktopPlatformTests
 {
     [Fact]

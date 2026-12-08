@@ -110,6 +110,13 @@ internal sealed unsafe class BindlessTextures : IDisposable
         }
     }
 
+    /// <summary>Rewrites an existing bindless slot in-place with a new view (e.g. after live texture reload).</summary>
+    public void Update(uint slot, ImageView view, Sampler sampler)
+    {
+        if (slot >= Capacity) return;
+        lock (gate) Write(slot, view, sampler);
+    }
+
     private void Write(uint slot, ImageView view, Sampler sampler)
     {
         var info = new DescriptorImageInfo(sampler, view, ImageLayout.ShaderReadOnlyOptimal);

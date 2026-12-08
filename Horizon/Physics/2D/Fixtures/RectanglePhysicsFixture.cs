@@ -62,6 +62,12 @@ public class RectanglePhysicsFixture(Vector2 position, Vector2 size, string tag=
                     // circle from where the box's body stood. Nobody noticed because nobody uses circles, the cowards
                     return CirclePhysicsFixture.IntersectsCircleAndRectangle(circle, this, otherPositionOffset, positionOffset);
                 }
+            case PhysicsFixtureShape.Polygon:
+                return PolygonPhysicsFixture.IntersectsPolygonRectangle((PolygonPhysicsFixture)other, otherPositionOffset, this, positionOffset);
+            case PhysicsFixtureShape.Capsule:
+                return CapsulePhysicsFixture.IntersectsCapsuleRectangle((CapsulePhysicsFixture)other, otherPositionOffset, this, positionOffset);
+            case PhysicsFixtureShape.Edge:
+                return EdgePhysicsFixture.IntersectsEdgeRectangle((EdgePhysicsFixture)other, otherPositionOffset, this, positionOffset);
             default:
                 return false;
         }

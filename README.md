@@ -1,28 +1,39 @@
 # Horizon
 
-Horizon is a 2D game engine for .NET 11, built around a Vulkan renderer with deferred and path traced lighting, tile maps straight out of Tiled, physics with fluids, particles on the CPU or in a compute shader, a UI framework called UIX, and HIDL, a scripting language of its own that the UI layouts, skins and bindings are written in. It runs on Windows, macOS and Linux, with Android and iOS heads alongside, and it builds desktop applications as readily as games, [Hex](https://github.com/bogzxo/hex), a code editor, terminal and agent workspace, is drawn entirely by it.
+Horizon is a cross-platform **.NET 11 game engine and GPU-accelerated UI framework** built on Vulkan 1.3+. It targets Windows, macOS, Linux, Android, and iOS, and supports NativeAOT publishing.
 
-A game runs on three threads, the window and input on one, the GPU on another and the simulation on a third, ticking at a fixed rate while frames are drawn between the last two ticks, so things move smoothly at any frame rate, and the engine stays out of the way of the game's own code, a scene is a tree of entities and components with a turn for each thread, and nothing more is asked of it.
+You can use Horizon in two ways:
+
+- **As a game engine:** 2D and 3D rendering, deferred and path-traced 2D lighting, Tiled `.tmx` maps, 2D physics and fluids, CPU/compute particles, sparse voxel path tracing, audio mixing, and gamepad/keyboard/touch input.
+- **As a desktop and mobile UI framework (`Horizon.UI` / UIX + HIDL):** A retained/diffed immediate-paint UI toolkit with 40+ controls, procedural and 9-slice skins, custom frameless window chrome, event-driven low-idle-CPU rendering (`RunMode.Application`), and an embedded layout/data scripting language ([HIDL](Horizon.HIDL/docs/reference.md)).
+
+[Hex](https://github.com/bogzxo/hex)—a native code editor, terminal, and agent workspace—is built entirely on Horizon and `Horizon.UI`.
 
 ## Demo
 
-Down in the Dark, a demo game made with Horizon.
+*Down in the Dark*, a path-traced 2D demo built with Horizon:
 
 <video src="docs/media/downinthedarkdemo.mp4" controls muted width="100%"></video>
 
-[Watch the Down in the Dark demo](docs/media/downinthedarkdemo.mp4) if the video doesn't play here.
+[Watch the demo video](docs/media/downinthedarkdemo.mp4) if your viewer does not play inline video.
 
-## Getting started
+![Hex editor built entirely on Horizon.UI](docs/guide/images/hex-editor.webp)
 
-Horizon is on nuget.org, a game needs three packages, HIDL comes along with them, and the engine's package copies its shaders, fonts and UI skins next to the program at build and publish.
+## Quick Start
+
+Install the core desktop packages from [nuget.org](https://www.nuget.org) (use the latest published version; current development version in this repo is `2.1.0`):
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="bogzxo.Horizon.Engine" Version="1.5.0" />
-  <PackageReference Include="bogzxo.Horizon.Platform.Desktop" Version="1.5.0" />
-  <PackageReference Include="bogzxo.Horizon.UI" Version="1.5.0" />
+  <PackageReference Include="bogzxo.Horizon.Engine" Version="2.1.0" />
+  <PackageReference Include="bogzxo.Horizon.Platform.Desktop" Version="2.1.0" />
+  <PackageReference Include="bogzxo.Horizon.UI" Version="2.1.0" />
 </ItemGroup>
 ```
+
+`bogzxo.Horizon.Engine` automatically copies its runtime shaders, fonts, and built-in UI skins next to your executable on build and publish.
+
+### Minimal 2D Game
 
 ```csharp
 using Horizon.Core;
@@ -31,77 +42,100 @@ using Horizon.Engine;
 Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 Horizon.Platform.Desktop.DesktopPlatform.Install();
 
-using var engine = new GameEngine(WindowManagerConfiguration.Default1600x900 with { WindowTitle = "My game" });
-engine.Run<MainScene>();
-```
-
-`MainScene` is a `Scene`, or a `Scene2D` for a lit world with a camera, sprites, shapes and a UI already in it, the [guide](docs/guide/getting-started.md) goes from there, and [`samples/ThreeBody`](samples/ThreeBody) is a whole small game made this way, the three body problem with glowing trails, presets and mouse controls, [read through in the guide](docs/guide/a-first-game.md).
-
-## Desktop applications
-
-The same engine runs high performance desktop GUI applications, with `RunMode.Application` a window draws a frame only when something on it changed, ticks a few times a second while nobody is using it and waits on the system rather than polling it, and its UI is painted then compared, so a tick that changed nothing costs the GPU nothing. A frameless window with a title bar and menus of its own, tree views that paint only the rows in sight, a code editor, settings pages, a real terminal and NativeAOT publishing all come with it.
-
-[Hex](https://github.com/bogzxo/hex) is a great example, a high performance IDE drawn by Horizon with no browser underneath, 450 ms from launch to its first frame, 56 ms to wake from its background sleep and about 2% of one core at rest, by its own published measurements. [Desktop applications](docs/guide/desktop-applications.md) shows how a program of your own does the same.
-
-![Hex's editor, drawn entirely by Horizon, with the explorer, semantic colours, reference counts, git blame and the minimap](docs/guide/images/hex-editor.webp)
-
-```csharp
 using var engine = new GameEngine(WindowManagerConfiguration.Default1600x900 with
 {
-    WindowTitle = "Notes",
-    Mode = RunMode.Application,
-    CustomFrame = true,
-    ScaleToDisplay = true
+    WindowTitle = "My Game"
 });
+
+engine.Run<MainScene>(); // Inherit from Scene2D or Scene
+```
+
+See [samples/HelloGame](samples/HelloGame) and [samples/ThreeBody](samples/ThreeBody) for complete runnable games.
+
+### Minimal Desktop Application
+
+```csharp
+using Horizon.Core;
+using Horizon.Engine;
+
+Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+Horizon.Platform.Desktop.DesktopPlatform.Install();
+
+var config = new GameEngineConfiguration
+{
+    Gamepads = false,
+    WindowConfiguration = WindowManagerConfiguration.Default1600x900 with
+    {
+        WindowTitle = "My App",
+        Mode = RunMode.Application,
+        CustomFrame = true,
+        ScaleToDisplay = true
+    }
+};
+
+using var engine = new GameEngine(config);
 engine.Run<NotesScene>();
 ```
 
-## The examples
+In `RunMode.Application`, Horizon sleeps between OS events, renders only when the UI changes, and slows idle ticks automatically. See [samples/HelloDesktopApp](samples/HelloDesktopApp) for a full working example.
 
-Horizon.Testing is the engine's examples, one scene per thing the engine can do, in an order, simplest first, with a selector to pick one and keys to flick between them, every example is a plain scene, the same kind a game is made of, so they double as the tutorial.
+## Interactive Examples (`Horizon.Testing`)
 
-```
+`Horizon.Testing` ships with 26 runnable examples (from basic shapes and sprites to path-traced lighting, fluids, and UI layouts) plus 14 automated self-checks.
+
+```powershell
 cd Horizon.Testing
-dotnet run                  the selector
-dotnet run -- quickstart    straight into an example by its id
-dotnet run -- --checks      every self check, leaving with how many failed
+dotnet run                  # Open the example selector
+dotnet run -- quickstart    # Jump straight into an example by id
+dotnet run -- --checks      # Run all automated self-checks
 ```
-
-They go from a bouncing ball with a lamp on it, through sprites, cameras, input, tile maps, particles, physics and menus, to three showcase scenes, a night in town, a dungeon lit by whatever in it glows and a village with a sun that goes round, and the [list of examples](docs/guide/examples.md) says what each one shows and where its source is.
 
 ## Documentation
 
-| | |
+Start at the **[Documentation Hub](docs/README.md)**, or jump directly to a topic:
+
+| Guide | Description |
 |---|---|
-| [The guide](docs/guide/README.md) | Horizon by way of its examples, from a first scene to the checks |
-| [UI and HIDL](docs/guide/ui-and-hidl.md) | UIX, layouts, controls, dialogs, styled text and components of your own |
-| [Desktop applications](docs/guide/desktop-applications.md) | Horizon for desktop GUI programs, the way Hex uses it |
-| [HIDL reference](Horizon.HIDL/docs/reference.md) | The scripting language |
-| [Publishing the packages](docs/nuget-publishing.md) | How the NuGet packages are made and published |
-| [`docs/context/`](docs/context/) | Maps of the code, for finding your way round the engine itself |
+| [Getting Started](docs/getting-started.md) | Prerequisites, 5-minute Game & Desktop App starters, and running `Horizon.Testing` |
+| [Core Concepts](docs/core-concepts.md) | The 3-thread model, Scenes/Entities/Components, and coordinate systems |
+| [Building Games](docs/games/2d-rendering-and-cameras.md) | 2D rendering, input & audio, Tiled maps, physics, lighting, shaders, and 3D/voxels |
+| [Building UI & Apps (UIX)](docs/ui/getting-started-with-ui.md) | Layout, HIDL `.hor` files, 42+ controls reference, custom painting, and desktop apps |
+| [UIX Skin Showcase](docs/ui/skins-showcase.md) | 8 built-in skins, [authoring skins & glossy `surface_styles`](docs/ui/authoring-skins-and-themes.md), and [icons/SDF fonts](docs/ui/icons-fonts-and-rich-text.md) |
+| [Cross-Platform, Cross-Input Flat UI](docs/cross-platform-ui/README.md) | Using UIX + `flat` themes as a native cross-OS renderer for mouse, touch, pen, keyboard, and gamepad |
+| [Desktop Applications](docs/ui/desktop-applications.md) | `RunMode.Application`, custom chrome, background work, and platform notes |
+| [HIDL Language Reference](Horizon.HIDL/docs/reference.md) | Syntax, types, standard library, and C# interop for `.hor` scripts |
+| [NuGet Packages](docs/nuget-readme.md) | Package matrix and [publishing workflow](docs/nuget-publishing.md) |
+| [Examples & Checks](docs/reference/examples-catalog.md) | Full catalog of `Horizon.Testing` scenes, samples, and environment variables |
 
-## What is in here
+Engine contributors looking for internal implementation maps can browse [`docs/context/`](docs/context/).
 
-| Folder | What it is |
+## Repository Layout
+
+| Folder | Description |
 |---|---|
-| `Horizon` | The engine, rendering, content, input, audio, entities, physics, packaged as `bogzxo.Horizon.Engine` |
-| `Horizon.UI` | UIX, the compositor, controls, skins, layouts and the code editor |
-| `Horizon.HIDL` | HIDL, the scripting language, a submodule of its own (bogzxo/hidl) |
-| `Horizon.Platform.Desktop`, `.Android`, `.iOS` | The platforms, the window, input and audio of each |
-| `Horizon.Terminal` | A terminal, a VT screen over ConPTY |
-| `Horizon.Tooling` | Language server and debug adapter clients for editors |
-| `Horizon.Testing`, `.Android`, `.iOS` | The examples, on the desktop and on phones |
-| `Horizon.Tests` | The unit tests, `dotnet test` |
-| `Horizon.Shaders.Build` | Builds the shader packs phones use, since there is no shader compiler on them |
-| `AutoVoxel` | A path traced voxel game, an example and a stress test of the engine |
+| `Horizon` | Core engine: Vulkan renderer, content, input, audio, entities, and physics (`bogzxo.Horizon.Engine`) |
+| `Horizon.UI` | UIX compositor, 40+ controls, skins, HIDL layouts, code editor, and `Scene2D` (`bogzxo.Horizon.UI`) |
+| `Horizon.HIDL` | Embedded scripting and data language (`bogzxo.Horizon.HIDL`, git submodule `bogzxo/hidl`) |
+| `Horizon.Platform.Desktop` | Windows, macOS, and Linux windowing, input, audio, and MoltenVK (`bogzxo.Horizon.Platform.Desktop`) |
+| `Horizon.Platform.Android` | Android NDK hosting (`HorizonActivity`), SurfaceView, APK assets, AAudio (`bogzxo.Horizon.Platform.Android`) |
+| `Horizon.Platform.iOS` | iOS hosting (`HorizonAppDelegate`), Metal/MoltenVK view, AVAudioEngine (`bogzxo.Horizon.Platform.iOS`) |
+| `Horizon.Terminal` | VT terminal screen, PTY integration, and `TerminalView` (`bogzxo.Horizon.Terminal`) |
+| `Horizon.Tooling` | Language Server Protocol (LSP) and Debug Adapter Protocol (DAP) clients (`bogzxo.Horizon.Tooling`) |
+| `Horizon.Shaders.Build` | `horizon-shaders` dotnet tool for precompiling `.hzshaders` packs (`bogzxo.Horizon.Shaders.Build`) |
+| `Horizon.Testing` (`.Android`, `.iOS`) | Interactive example suite and automated self-checks |
+| `Horizon.Tests` | xUnit headless test suite (`dotnet test`) |
+| `samples/` | Standalone starter apps (`HelloGame`, `HelloDesktopApp`, `ThreeBody`) |
+| `AutoVoxel` | Path-traced 3D voxel game and streaming stress test |
 
-## Building
+## Building from Source
 
-```
+Requirements: **.NET 11 SDK** (pinned in `global.json`) and a **Vulkan 1.3+ GPU**.
+
+```powershell
 git clone --recurse-submodules https://github.com/bogzxo/horizon
 cd horizon
 dotnet build Horizon.sln
 dotnet test Horizon.Tests
 ```
 
-The .NET 11 SDK and a GPU with Vulkan are all it asks for, the SDK version is pinned in `global.json`. Third party code and assets are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Third-party libraries and assets are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

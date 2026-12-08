@@ -113,7 +113,19 @@ public sealed class SceneManager : Entity
     public bool Paused
     {
         get => _paused;
-        set => _paused = value;
+        set
+        {
+            bool wasPaused = _paused;
+            _paused = value;
+            if (wasPaused && !value)
+            {
+                Interlocked.Exchange(ref _stepsState, 0);
+                Interlocked.Exchange(ref _stepsPhysics, 0);
+                GameEngine? owner = Parent as GameEngine ?? GameEngine.Instance;
+                owner?.ClearPendingStepRenderDt();
+                owner?.WindowManager.ResynchronizeSimulation();
+            }
+        }
     }
 
     /// <summary>
@@ -223,6 +235,20 @@ public sealed class SceneManager : Entity
     public void RegisterScene<TScene>(Func<TScene> factory) where TScene : Scene
     {
         _sceneFactories[typeof(TScene)] = factory;
+    }
+
+    internal bool TrySetRegisteredScene(string sceneName)
+    {
+        foreach (var (type, factory) in _sceneFactories)
+        {
+            if (string.Equals(type.Name, sceneName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(type.FullName, sceneName, StringComparison.OrdinalIgnoreCase))
+            {
+                SetScene(factory());
+                return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>
@@ -550,6 +576,8 @@ public sealed class SceneManager : Entity
         // on, before it has had a tick, but every one after
         RenderFrame frame = RenderFrame.Active;
 
+        float sceneDt = _paused ? 0.0f : dt * _timeScale;
+
         // The scenes underneath that are still drawn, the bottom one first, each through its own camera
         foreach (Kept kept in _below)
         {
@@ -558,7 +586,7 @@ public sealed class SceneManager : Entity
 
             _acting = under;
             using (under.Assets.Enter())
-                under.Render(dt);
+                under.Render(sceneDt);
             _acting = null;
         }
 
@@ -568,7 +596,7 @@ public sealed class SceneManager : Entity
             // Whatever is made while the scene is drawn (most things are only made when they are first needed)
             // is the scene's
             using (scene.Assets.Enter())
-                scene.Render(dt);
+                scene.Render(sceneDt);
 
             _shown = true;
             drawnScene = scene;
@@ -641,7 +669,10 @@ public sealed class SceneManager : Entity
         _cover = 1.0f;
         _holding = true;
         _held = 0.0f;
-        _changedAt = _newestDrawn;
+        // Simulation may have already published a newer snapshot right before parking at Rendezvous (still the old
+        // face/state). Wait for a publish strictly after what existed at the moment Change ran.
+        long published = GameEngine.Instance?.WindowManager?.Snapshots.Published ?? 0;
+        _changedAt = Math.Max(_newestDrawn, published);
 
         // And the update that shows it is had now, not at the next slow tick of an application that had gone quiet
         GameEngine.Instance?.WindowManager.Wake();
@@ -832,7 +863,9 @@ public sealed class SceneManager : Entity
 
         // The scene that is left goes last, once the new one has everything it needs. What the two share by name
         // stays where it is that way, rather than being freed and loaded all over again
-        if (left is { Persistent: false } && !kept)
+        if (left is { Persistent: true } && !kept)
+            left.OnLeft();
+        else if (left is { Persistent: false } && !kept)
         {
             lock (_retired) _retired.Add(left);
         }
@@ -1064,16 +1097,19 @@ public sealed class SceneManager : Entity
             return;
         if (Runs(ref _stepsState))
         {
+            float scaledDt = dt * _timeScale;
+            (Parent as GameEngine ?? GameEngine.Instance)?.AdvanceRuntime(scaledDt, _paused);
+
             foreach (Kept kept in _below)
             {
                 if ((kept.How & SceneBelow.Updated) == 0 || !kept.Scene.Enabled) continue;
 
                 _acting = kept.Scene;
-                kept.Scene.UpdateState(dt * _timeScale);
+                kept.Scene.UpdateState(scaledDt);
                 _acting = null;
             }
 
-            CurrentInstance?.UpdateState(dt * _timeScale);
+            CurrentInstance?.UpdateState(scaledDt);
         }
 
         base.UpdateState(dt);

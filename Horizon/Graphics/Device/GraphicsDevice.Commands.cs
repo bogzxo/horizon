@@ -767,8 +767,8 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     public void CopyWindow(RenderTarget into, uint windowWidth, uint windowHeight, uint width, uint height)
     {
-        // The scene drawn small is what the window is so far, all of it whatever size it was asked for as
-        if (sceneTarget is { } scene)
+        // The scene drawn small (or the offscreen primary target) is what the window is so far
+        if ((sceneTarget ?? (offscreenEnabled ? offscreenTarget : null)) is { } scene)
         {
             if (into.ColorTextures.Length > 0)
                 CopySceneTarget(scene, into, width, height);

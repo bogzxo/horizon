@@ -49,6 +49,7 @@ public class PrimitiveRenderer : GameObject
     private static Technique? shader;
 
     private readonly SnapshotBuffer<Captured> captured = new(static () => new Captured());
+    private readonly Lock shapesLock = new();
     private StreamBuffer<ShapeInstance>? stream;
 
     /// <summary>The global transform for everything this renderer draws.</summary>
@@ -102,14 +103,17 @@ public class PrimitiveRenderer : GameObject
     /// </summary>
     public override void Capture()
     {
-        if (Describe is { } describe)
+        lock (shapesLock)
         {
-            Shapes.Clear();
-            describe(Shapes);
-        }
+            if (Describe is { } describe)
+            {
+                Shapes.Clear();
+                describe(Shapes);
+            }
 
-        if (captured.BeginPublish() is { } into)
-            Shapes.CopyTo(into.Shapes);
+            if (captured.BeginPublish() is { } into)
+                Shapes.CopyTo(into.Shapes);
+        }
 
         base.Capture();
     }
@@ -133,13 +137,16 @@ public class PrimitiveRenderer : GameObject
         }
 
         // The simulation is standing still, the shapes are there to be read (and written) as they are
-        if (Describe is { } describe)
+        lock (shapesLock)
         {
-            Shapes.Clear();
-            describe(Shapes);
-        }
+            if (Describe is { } describe)
+            {
+                Shapes.Clear();
+                describe(Shapes);
+            }
 
-        Draw(Shapes.Span, camera);
+            Draw(Shapes.Span, camera);
+        }
     }
 
     /// <summary>
@@ -202,31 +209,58 @@ public class PrimitiveRenderer : GameObject
     private void Submit(int count, Camera camera)
     {
         DrawnCount = count;
-        if (shader is not { IsValid: true }) return;
+        if (shader is not { IsValid: true })
+        {
+            EnsureShader();
+            if (shader is not { IsValid: true }) return;
+        }
 
-        CameraBlock.Use(camera);
+        var before = RenderState.Save();
+        var device = GraphicsDevice.Current;
+        try
+        {
+            // Physics debug overlays and standalone PrimitiveRenderers can draw directly to the window/offscreen target
+            // outside any Renderer2D pass; enforce clean 2D alpha-blend state and unbind any previous VAO.
+            RenderState.Blend = true;
+            RenderState.BlendMode = BlendMode.Alpha;
+            RenderState.DepthTest = false;
+            RenderState.DepthWrite = false;
+            RenderState.Cull = CullMode.None;
+            device.SetColorWrite(true);
+            device.SetStencilTest(false);
+            device.BindVertexArray(null);
 
-        shader.Bind();
-        shader.SetUniform(UNIFORM_MODEL, Transform.ModelMatrix);
-        shader.SetUniform(UNIFORM_EMISSIVE, Emissive);
+            CameraBlock.Use(camera);
 
-        stream!.BindRange(SHAPES_BINDING);
+            shader.Bind();
+            shader.SetUniform(UNIFORM_MODEL, Transform.ModelMatrix);
+            shader.SetUniform(UNIFORM_EMISSIVE, Emissive);
 
-        GraphicsDevice.Current.DrawQuadInstanced((uint)count);
+            stream!.BindRange(SHAPES_BINDING);
+
+            device.DrawQuadInstanced((uint)count);
+        }
+        finally
+        {
+            RenderState.Restore(before);
+        }
     }
 
     private static void EnsureShader()
     {
         if (shader is { IsValid: true }) return;
 
-        // By name, so it is the same one for every renderer there ever is and nobody frees it from under the others
-        if (!GameEngine.Instance.ObjectManager.Shaders.TryCreateOrGet(SHADER_NAME, ShaderDescription.FromPath("shaders/primitives", "shapes"), out var result))
+        // Global scope so a shared static shader is never disposed out from under other scenes on scene unload.
+        using (Horizon.Content.AssetScope.EnterGlobal())
         {
-            Log.Error(result.Message);
-            return;
-        }
+            if (!GameEngine.Instance.ObjectManager.Shaders.TryCreateOrGet(SHADER_NAME, ShaderDescription.FromPath("shaders/primitives", "shapes"), out var result))
+            {
+                Log.Error(result.Message);
+                return;
+            }
 
-        shader = new Technique(result.Asset);
+            shader = new Technique(result.Asset);
+        }
     }
 
     protected override void DisposeOther()

@@ -225,6 +225,9 @@ float4 fsMain(ScreenVaryings input) : SV_Target0
     if (params.uAcrylic > 0.5)
         return float4(inAppAcrylic(mapped, p), coverage);
 
+    if (params.uAcrylic < -0.5)
+        return float4(dye(sampleFlat(mapped, params.uShare)), coverage);
+
     float headroom = params.uHeadroom > 0.001 ? params.uHeadroom : 1.0;
 
     float bevelPx = params.uBevelWidth;

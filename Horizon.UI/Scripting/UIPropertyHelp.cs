@@ -51,6 +51,8 @@ public static class UIPropertyHelp
         ["min_size"] = "the smallest a drag on its edges can make it",
         ["max_size"] = "the biggest a drag on its edges can make it, 0 either way for no limit",
         ["color"] = "the colour it is drawn in, the skin's own if it is left at nothing",
+        ["surface_role"] = "the semantic surface token (canvas, panel, raised, card, overlay, field, control, tint) resolved dynamically from the live skin",
+        ["ink_role"] = "the semantic foreground ink token (default, primary, secondary, muted, control, accent, success, warning, danger, info, on_accent, on_dark) resolved from the live skin",
         ["text"] = "what it says",
         ["text_scale"] = "how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin",
         ["style"] = "which piece of the skin's art it wears, the ... button shows them all to pick one by eye. A style is the name less what its pieces end in (_hover, _on, _frame)",
@@ -66,6 +68,9 @@ public static class UIPropertyHelp
         ["title_height"] = "how tall its title bar is",
         ["pixel_sized"] = "whether its height, title and buttons are in the window's pixels, so it doesn't grow when the UI is drawn bigger",
         ["title_bar.height"] = "how tall the bar is when nothing in it is taller",
+        ["dock_workspace.header_height"] = "how tall each docked or floating pane header and tab strip is",
+        ["dock_workspace.chrome"] = "visual chrome style for docked panes: auto, embedded, carded, or flat",
+        ["splitter_size"] = "how thick interactive splitters between docked panes are",
         ["title_bar.title"] = "what the bar says, the window's own title when it is left empty",
         ["title_bar.icon_file"] = "an image in place of the icon, tinted with icon_color or the theme's accent",
         ["window.title"] = "what its title bar says",
@@ -73,6 +78,8 @@ public static class UIPropertyHelp
         ["icon"] = "one of the icons every skin has, VS Code's Codicons by name (save, folder, git-branch, play), in front of the words or on its own with none. $(name) does the same in any text",
         ["primary"] = "whether it's the one to press, a dialog's default, filled with the accent where the skin has no art for a button",
         ["danger"] = "whether what it does can't be taken back (Delete, Don't save), filled with the skin's error red where it has no art for a button, and a dialog never starts the keyboard on it",
+        ["tone"] = "the semantic colour role (neutral, accent, success, warning, danger, info), resolved through the skin's palette",
+        ["tinted"] = "whether the button wears a soft tinted pill background and outline in its tone",
 
         // ---- containers ----
 
@@ -185,6 +192,8 @@ public static class UIPropertyHelp
         ["button_side"] = "which end of the box its button sits at, left or right",
         ["button_width"] = "how wide the button in the box is",
         ["drag_step"] = "how much dragging across the box by a unit changes the number",
+        ["allow_decimals"] = "whether the box takes fractional numbers with a decimal point rather than rounding to whole numbers",
+        ["is_integer"] = "whether the box only takes whole numbers, rounding anything else",
         ["show_alpha"] = "whether it has a strip for how see-through the colour is",
         ["intensity"] = "the HDR brightness multiplier applied to the colour, from 1 for standard range up to 4",
         ["show_intensity"] = "whether it shows the HDR intensity strip and gamut readout even for a standard range colour",
@@ -237,6 +246,9 @@ public static class UIPropertyHelp
         ["on_button"] = "the function the program has called when the button in the box is pressed",
         ["on_value_changed"] = "the function the program has called when the number changes",
         ["on_resize"] = "the function the program has called when an edge is dragged",
+        ["on_layout_changed"] = "the function the program has called when panels are docked, resized, floated, or toggled",
+        ["on_visibility_changed"] = "the function the program has called when a pane becomes visible or hidden",
+        ["on_active_changed"] = "the function the program has called when the active pane changes",
 
         // ---- old names, still read so old layouts load, never written ----
 

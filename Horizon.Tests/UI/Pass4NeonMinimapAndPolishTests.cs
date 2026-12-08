@@ -333,6 +333,72 @@ public sealed class Pass4NeonMinimapAndPolishTests
     }
 
     [Fact]
+    public void Top_anchored_CodeEditor_and_ScrollPanel_stay_pinned_vertically_when_MinY_shifts_under_LayoutMoves()
+    {
+        // When a bottom panel unfolds underneath CodeEditor, Bounds.Min.Y rises while Bounds.Max.Y stays fixed.
+        // CodeEditor's top-anchored text, gutter, minimap, and scrollbar must stay pinned vertically (zero sawtooth jiggle).
+        string text = string.Join('\n', Enumerable.Range(0, 80).Select(i => $"let line_{i} = {i};"));
+        var code = new CodeEditor(text)
+        {
+            Minimap = true,
+        };
+        code.UpdateTree(1.0f / 60.0f);
+
+        var rectA = new UIRect(new Vector2(0.0f, 40.0f), new Vector2(900.0f, 500.0f));
+        var rectB = new UIRect(new Vector2(0.0f, 80.0f), new Vector2(900.0f, 500.0f));
+
+        UIDrawList tickA = Paint(code, rectA, tick: 1, layoutMoves: true);
+        Assert.Null(tickA.FramesDiffer());
+        UIDrawList tickB = Paint(code, rectB, tick: 2, layoutMoves: true);
+        Assert.Null(tickB.FramesDiffer());
+
+        var between = new UIInBetween();
+        between.Frames(tickA.FrameList, tickB.FrameList, 0.5f);
+        SpriteItem[] halfway = between.FramedQuads.ToArray();
+
+        // Check top-most text/gutter quad Y inside the editor body: must not dip downward between ticks.
+        float codeMaxX = code.CodeBounds.Max.X;
+        float tickBTopY = tickB.Items.ToArray()
+            .Where(q => q.Origin.X < codeMaxX && q.AxisY.Y is > 0.0f and < 40.0f)
+            .Max(q => q.Origin.Y + q.AxisY.Y);
+        float halfwayTopY = halfway
+            .Where(q => q.Origin.X < codeMaxX && q.AxisY.Y is > 0.0f and < 40.0f)
+            .Max(q => q.Origin.Y + q.AxisY.Y);
+        Assert.Equal(tickBTopY, halfwayTopY, 0.01f);
+
+        // Check minimap bar quads stay pinned vertically too.
+        float minimapTopB = tickB.Items.ToArray()
+            .Where(q => q.Origin.X >= codeMaxX && q.Origin.X < codeMaxX + 90.0f && q.AxisY.Y is > 0.0f and <= 4.0f)
+            .Max(q => q.Origin.Y + q.AxisY.Y);
+        float minimapTopHalf = halfway
+            .Where(q => q.Origin.X >= codeMaxX && q.Origin.X < codeMaxX + 90.0f && q.AxisY.Y is > 0.0f and <= 4.0f)
+            .Max(q => q.Origin.Y + q.AxisY.Y);
+        Assert.Equal(minimapTopB, minimapTopHalf, 0.01f);
+
+        // ScrollPanel children and vertical scrollbar also stay pinned vertically when Min.Y rises.
+        var panel = new ScrollPanel { Fade = 0.0f };
+        var stack = panel.Add(new StackPanel { Direction = UIDirection.Vertical, Spacing = 0.0f });
+        for (int i = 0; i < 20; i++)
+            stack.Add(new Panel { Size = new Vector2(100.0f, 30.0f) });
+
+        var scrollRectA = new UIRect(new Vector2(0.0f, 40.0f), new Vector2(400.0f, 300.0f));
+        var scrollRectB = new UIRect(new Vector2(0.0f, 80.0f), new Vector2(400.0f, 300.0f));
+
+        UIDrawList scrollA = Paint(panel, scrollRectA, tick: 1, layoutMoves: true);
+        Assert.Null(scrollA.FramesDiffer());
+        UIDrawList scrollB = Paint(panel, scrollRectB, tick: 2, layoutMoves: true);
+        Assert.Null(scrollB.FramesDiffer());
+
+        var scrollBetween = new UIInBetween();
+        scrollBetween.Frames(scrollA.FrameList, scrollB.FrameList, 0.5f);
+        SpriteItem[] scrollHalfway = scrollBetween.FramedQuads.ToArray();
+
+        float barTopB = scrollB.Items.ToArray().Where(q => q.Origin.X >= 360.0f).Max(q => q.Origin.Y + q.AxisY.Y);
+        float barTopHalf = scrollHalfway.Where(q => q.Origin.X >= 360.0f).Max(q => q.Origin.Y + q.AxisY.Y);
+        Assert.Equal(barTopB, barTopHalf, 0.01f);
+    }
+
+    [Fact]
     public void Flat_selected_button_draws_chosen_pill_without_stacking_hover_fill_unless_pointer_hovered()
     {
         var button = new Button("Tab")
@@ -343,23 +409,25 @@ public sealed class Pass4NeonMinimapAndPolishTests
         };
         var bounds = new UIRect(Vector2.Zero, new Vector2(120.0f, 32.0f));
 
-        uint chosenPacked = SpriteItem.PackColor(Skin.TextColor with { W = 0.13f });
-        uint hoverPacked = SpriteItem.PackColor(Skin.HoverColor);
-        Assert.NotEqual(chosenPacked, hoverPacked);
+        uint chosenPacked = SpriteItem.PackColor(Skin.AccentColor with { W = 0.18f });
+        uint chosenHoveredPacked = SpriteItem.PackColor(Skin.AccentColor with { W = 0.26f });
+        uint outlinePacked = SpriteItem.PackColor(Skin.AccentColor with { W = 0.45f });
+        Assert.NotEqual(chosenPacked, chosenHoveredPacked);
 
-        // Selected but not pointer-hovered: draws chosen pill fill only, no hover double-fill.
+        // Selected but not pointer-hovered: draws resting chosen pill fill + hairline outline.
         button.IsHovered = false;
         UIDrawList selectedOnly = Paint(button, bounds, tick: 1);
         SpriteItem[] selectedItems = selectedOnly.Items.ToArray();
         Assert.Contains(selectedItems, item => (item.Flags & SpriteItem.NoTexture) != 0 && item.Color == chosenPacked);
-        Assert.DoesNotContain(selectedItems, item => (item.Flags & SpriteItem.NoTexture) != 0 && item.Color == hoverPacked);
+        Assert.Contains(selectedItems, item => (item.Flags & SpriteItem.NoTexture) != 0 && item.Color == outlinePacked);
+        Assert.DoesNotContain(selectedItems, item => (item.Flags & SpriteItem.NoTexture) != 0 && item.Color == chosenHoveredPacked);
 
-        // Selected and pointer-hovered: draws both chosen pill and hover fill.
+        // Selected and pointer-hovered: switches to hovered chosen fill + hairline outline.
         button.IsHovered = true;
         UIDrawList selectedHovered = Paint(button, bounds, tick: 2);
         SpriteItem[] hoveredItems = selectedHovered.Items.ToArray();
-        Assert.Contains(hoveredItems, item => (item.Flags & SpriteItem.NoTexture) != 0 && item.Color == chosenPacked);
-        Assert.Contains(hoveredItems, item => (item.Flags & SpriteItem.NoTexture) != 0 && item.Color == hoverPacked);
+        Assert.Contains(hoveredItems, item => (item.Flags & SpriteItem.NoTexture) != 0 && item.Color == chosenHoveredPacked);
+        Assert.Contains(hoveredItems, item => (item.Flags & SpriteItem.NoTexture) != 0 && item.Color == outlinePacked);
     }
 
     [Fact]
@@ -400,4 +468,74 @@ public sealed class Pass4NeonMinimapAndPolishTests
         // Flat frosted glass (Bend == 0) never reads uPointer in glass.slang -> always keeps retained replay.
         Assert.False(UICompositor.GlassPointerChanged(flatPanes, camera, size, insideA, insideB));
     }
+
+    [Fact]
+    public void Button_Tone_and_Tinted_script_invalidate_PaintVersion_and_paint_icon_only_IconColor()
+    {
+        UISymbols.EnsureLoaded();
+
+        var button = new Button
+        {
+            Style = "button_flat",
+            Icon = "pulse-dot",
+            Size = new Vector2(36.0f, 32.0f),
+        };
+        var bounds = new UIRect(Vector2.Zero, new Vector2(36.0f, 32.0f));
+
+        // Script properties read/write "tone" and "tinted" (both fast-path ApplyScript and Object.Properties) and invalidate PaintVersion.
+        long baseVersion = VersionOf(button);
+        button.ApplyScript(new Horizon.HIDL.Runtime.ObjectValue(new Dictionary<string, Horizon.HIDL.Runtime.IRuntimeValue>
+        {
+            ["tone"] = new Horizon.HIDL.Runtime.StringValue("info"),
+            ["tinted"] = Horizon.HIDL.Runtime.Values.True
+        }));
+        Assert.Equal(UITone.Info, button.Tone);
+        Assert.True(button.Tinted);
+        long infoVersion = VersionOf(button);
+        Assert.NotEqual(baseVersion, infoVersion);
+
+        var toneProp = Assert.IsType<Horizon.HIDL.Runtime.NativeValue>(button.Object.Properties["tone"]);
+        toneProp.MutatorCallback(new Horizon.HIDL.Runtime.StringValue("success"));
+        Assert.Equal(UITone.Success, button.Tone);
+        long tonedVersion = VersionOf(button);
+        Assert.NotEqual(infoVersion, tonedVersion);
+
+        var tintedProp = Assert.IsType<Horizon.HIDL.Runtime.NativeValue>(button.Object.Properties["tinted"]);
+        tintedProp.MutatorCallback(Horizon.HIDL.Runtime.Values.False);
+        Assert.False(button.Tinted);
+        Assert.NotEqual(tonedVersion, VersionOf(button));
+        tintedProp.MutatorCallback(Horizon.HIDL.Runtime.Values.True);
+
+        // Tinted flat button draws soft semantic fill + hairline outline + icon in SuccessColor when enabled.
+        UIDrawList enabledList = Paint(button, bounds, tick: 1);
+        SpriteItem[] enabledItems = enabledList.Items.ToArray();
+        Assert.Contains(enabledItems, item => (item.Flags & SpriteItem.NoTexture) != 0 && item.Color == SpriteItem.PackColor(Skin.SuccessColor with { W = 0.13f }));
+        Assert.Contains(enabledItems, item => (item.Flags & SpriteItem.NoTexture) != 0 && item.Color == SpriteItem.PackColor(Skin.SuccessColor with { W = 0.32f }));
+        Assert.Contains(enabledItems, item => item.Color == SpriteItem.PackColor(Skin.SuccessColor));
+
+        // Explicit IconColor wins over Tone even on icon-only buttons (Label == "").
+        Vector4 explicitTint = new(0.95f, 0.35f, 0.75f, 1.0f);
+        button.IconColor = explicitTint;
+        UIDrawList iconOverrideList = Paint(button, bounds, tick: 2);
+        Assert.Contains(iconOverrideList.Items.ToArray(), item => item.Color == SpriteItem.PackColor(explicitTint));
+
+        // When Label is also present, icon uses semantic Tone while text stays ControlTextColor.
+        button.IconColor = null;
+        button.Label = "Run";
+        UIDrawList iconAndLabelList = Paint(button, new UIRect(Vector2.Zero, new Vector2(100.0f, 32.0f)), tick: 3);
+        Assert.Contains(iconAndLabelList.Items.ToArray(), item => item.Color == SpriteItem.PackColor(Skin.SuccessColor));
+        Assert.Contains(iconAndLabelList.Items.ToArray(), item => item.Color == SpriteItem.PackColor(Skin.ControlTextColor));
+
+        // Disabled flat tinted button drops tinted pill fills and switches icon to muted disabled ink.
+        button.Label = string.Empty;
+        button.IconColor = explicitTint;
+        button.Enabled = false;
+        UIDrawList disabledList = Paint(button, bounds, tick: 4);
+        SpriteItem[] disabledItems = disabledList.Items.ToArray();
+        Assert.DoesNotContain(disabledItems, item => (item.Flags & SpriteItem.NoTexture) != 0 && item.Color == SpriteItem.PackColor(Skin.SuccessColor with { W = 0.13f }));
+        Assert.DoesNotContain(disabledItems, item => item.Color == SpriteItem.PackColor(explicitTint));
+    }
+
+    private static long VersionOf(Button button) =>
+        (long)typeof(UIComponent).GetProperty("PaintVersion", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(button)!;
 }

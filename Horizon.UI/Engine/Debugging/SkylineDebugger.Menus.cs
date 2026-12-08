@@ -63,7 +63,13 @@ public sealed partial class SkylineDebugger
 
     private void ToggleLayoutOutlines()
     {
-        layoutOutlines = layoutOutlines is null ? new UILayoutOverlayOptions() : null;
+        int count = SetLayoutOutlinesState(layoutOutlines is null);
+        Say(layoutOutlines is null ? "no more outlines" : $"outlining the layout of {count} UIs, the ones there are right now");
+    }
+
+    private int SetLayoutOutlinesState(bool enabled)
+    {
+        layoutOutlines = enabled ? (layoutOutlines ?? new UILayoutOverlayOptions()) : null;
 
         int count = 0;
         Each<UICompositor>(compositor =>
@@ -71,13 +77,19 @@ public sealed partial class SkylineDebugger
             compositor.LayoutOverlay = layoutOutlines;
             count++;
         });
-
-        Say(layoutOutlines is null ? "no more outlines" : $"outlining the layout of {count} UIs, the ones there are right now");
+        bridgeService?.NotifyDebugStateChanged();
+        return count;
     }
 
     private void TogglePhysicsOutlines()
     {
-        physicsOutlines = !physicsOutlines;
+        int count = SetPhysicsOutlinesState(!physicsOutlines);
+        Say(count == 0 ? "there is no physics world in this scene" : physicsOutlines ? $"outlining the fixtures of {count} physics worlds" : "no more outlines");
+    }
+
+    private int SetPhysicsOutlinesState(bool enabled)
+    {
+        physicsOutlines = enabled;
 
         int count = 0;
         Each<PhysicsWorld>(world =>
@@ -85,8 +97,8 @@ public sealed partial class SkylineDebugger
             world.RenderDebug = physicsOutlines;
             count++;
         });
-
-        Say(count == 0 ? "there is no physics world in this scene" : physicsOutlines ? $"outlining the fixtures of {count} physics worlds" : "no more outlines");
+        bridgeService?.NotifyDebugStateChanged();
+        return count;
     }
 
     private void CyclePerformanceOverlay()
@@ -101,5 +113,6 @@ public sealed partial class SkylineDebugger
         }
 
         overlay.Detail = (PerformanceDetail)(((int)overlay.Detail + 1) % 3);
+        bridgeService?.NotifyDebugStateChanged();
     }
 }

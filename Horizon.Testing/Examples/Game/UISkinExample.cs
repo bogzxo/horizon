@@ -46,6 +46,7 @@ public class UISkinExample : Scene, ITestControls
         new("Mouse", "press, drag and type"),
     ];
 
+    private readonly Camera2D camera;
     private readonly UICompositor compositor;
     private readonly StackPanel panel;
     private readonly Label themeName, atlasSize, skinName;
@@ -59,7 +60,7 @@ public class UISkinExample : Scene, ITestControls
 
     public UISkinExample()
     {
-        var camera = AddEntity(new Camera2D(Engine.WindowManager.ViewportSize));
+        camera = AddEntity(new Camera2D(Engine.WindowManager.ViewportSize));
         ActiveCamera = camera;
 
         // Sprites take their art from the same definition the skin does, by the same names.
@@ -212,6 +213,10 @@ public class UISkinExample : Scene, ITestControls
 
     public override void UpdateState(float dt)
     {
+        Vector2 viewport = Engine.WindowManager.ViewportSize;
+        if (viewport != camera.ViewSize && viewport.X > 0.0f && viewport.Y > 0.0f)
+            camera.ViewSize = viewport;
+
         base.UpdateState(dt);
 
         MoveDrifters(dt);

@@ -126,4 +126,45 @@ public partial class DebugSessionTests
         Assert.Equal(DebugState.Ended, adapter.Session.State);
         while (adapter.Session.TryTake(out var next)) Assert.NotEqual(DebugEventKind.Stopped, next.Kind);
     }
+
+    [Fact]
+    public async Task DetachWithoutTerminatingAsync_tracks_pid_disconnects_without_terminating_and_ends_session()
+    {
+        using var adapter = new GotoAdapter(terminateDebuggeeOnStop: true);
+        await Attach(adapter);
+
+        Assert.Equal(123, adapter.Session.ProcessId);
+
+        adapter.Event("process", new JsonObject { ["systemProcessId"] = 9876 });
+        Assert.True(WaitFor(() => adapter.Session.ProcessId == 9876));
+
+        var detaching = adapter.Session.DetachWithoutTerminatingAsync();
+        var request = adapter.Read();
+        Assert.Equal("disconnect", request["command"]!.GetValue<string>());
+        Assert.False(request["arguments"]!["terminateDebuggee"]!.GetValue<bool>());
+        Assert.False(request["arguments"]!["suspendDebuggee"]!.GetValue<bool>());
+        adapter.Answer(request);
+
+        Assert.True(await detaching.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(adapter.Session.TerminatesDebuggeeOnStop);
+        Assert.Equal(DebugState.Ended, adapter.Session.State);
+    }
+
+    [Fact]
+    public async Task DetachWithoutTerminatingAsync_coalesces_when_StopAsync_is_already_in_flight()
+    {
+        using var adapter = new GotoAdapter(terminateDebuggeeOnStop: false);
+        await Attach(adapter);
+
+        var stopTask = adapter.Session.StopAsync();
+        var detachTask = adapter.Session.DetachWithoutTerminatingAsync();
+
+        var request = adapter.Read();
+        Assert.Equal("disconnect", request["command"]!.GetValue<string>());
+        adapter.Answer(request);
+
+        Assert.True(await detachTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        await stopTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(DebugState.Ended, adapter.Session.State);
+    }
 }

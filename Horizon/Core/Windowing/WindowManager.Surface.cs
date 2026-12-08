@@ -78,7 +78,7 @@ public partial class WindowManager
     /// <summary>Helper method to hold frames back while there's nothing to show them in, which nothing else does then.</summary>
     private void WaitWithoutSurface()
     {
-        if (Graphics is null || Graphics.SurfaceState == SurfaceState.Attached || !surfaceRequests.IsEmpty)
+        if (Graphics is null || Graphics.IsOffscreen || Graphics.SurfaceState == SurfaceState.Attached || !surfaceRequests.IsEmpty)
             return;
 
         double now = System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;

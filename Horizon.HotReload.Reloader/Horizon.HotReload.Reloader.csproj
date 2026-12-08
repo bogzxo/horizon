@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>preview</LangVersion>
+    <Platforms>AnyCPU;x64</Platforms>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <_RoslynBincoreDir Condition="'$(RoslynTargetsPath)' != '' and Exists('$(RoslynTargetsPath)\bincore\Microsoft.CodeAnalysis.CSharp.dll')">$(RoslynTargetsPath)\bincore</_RoslynBincoreDir>
+    <_RoslynBincoreDir Condition="'$(_RoslynBincoreDir)' == '' and Exists('$(MSBuildToolsPath)\..\Roslyn\bincore\Microsoft.CodeAnalysis.CSharp.dll')">$(MSBuildToolsPath)\..\Roslyn\bincore</_RoslynBincoreDir>
+    <_RoslynBincoreDir Condition="'$(_RoslynBincoreDir)' == ''">$(NETCoreSdkDir)Roslyn\bincore</_RoslynBincoreDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="Microsoft.CodeAnalysis">
+      <HintPath>$(_RoslynBincoreDir)\Microsoft.CodeAnalysis.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Microsoft.CodeAnalysis.CSharp">
+      <HintPath>$(_RoslynBincoreDir)\Microsoft.CodeAnalysis.CSharp.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Horizon.Tests" />
+  </ItemGroup>
+
+</Project>

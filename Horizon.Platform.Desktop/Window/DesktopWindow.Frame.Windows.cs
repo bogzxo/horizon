@@ -244,8 +244,9 @@ public sealed partial class DesktopWindow
                 return WindowsHitTest(window, lParam);
 
             case WM_SYSCHAR when windowsCaption && wParam == VK_SPACE && !IsFullscreen():
-            case Win32.WM_SYSCOMMAND when windowsCaption && (wParam & 0xFFF0) == SC_KEYMENU && !IsFullscreen():
-                // GLFW suppresses the menu command. Let Windows handle it and run its menu loop.
+            case Win32.WM_SYSCOMMAND when windowsCaption && ShouldForwardKeyMenu(wParam, lParam) && !IsFullscreen():
+                // GLFW suppresses the menu command. Let Windows handle Alt+Space and run its system menu loop,
+                // while leaving bare Alt and F10 (lParam == 0) suppressed so Step Over (F10) and in-app menus work.
                 return DefWindowProc(window, message, wParam, lParam);
 
             case WM_INITMENUPOPUP when Win32.HiWord(lParam) != 0:

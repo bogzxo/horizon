@@ -349,16 +349,19 @@ public class StatusBar : UIComponent
         // The panel unless told, the chrome the rest of the window's edge is. It was the accent, a blinding bar of gold in
         // the Horizon theme, and then the panel tinted with it, which came out olive. The text is whichever of the skin's
         // two reads best on what the bar is, a little seen through
-        Vector4 bar = Color ?? skin.PanelColor with { W = 1.0f };
+        Vector4 bar = Color ?? (ResolveSurfaceContext(skin).Translucent ? skin.PanelColor : skin.PanelColor with { W = 1.0f });
         Vector4 text = TextColor ?? (UIPalette.Contrast(skin.TextColor, bar) >= UIPalette.Contrast(skin.BarTextColor, bar) ? skin.TextColor : skin.BarTextColor);
         if (TextColor is null)
             text = text with { W = text.W * TEXT_SHARE };
 
         list.BeginPart(-1);
-        list.Rect(Bounds, bar);
+        bool styledBar = list.Surface("status", UISurfaceState.Normal, Bounds);
+        if (!styledBar)
+            list.Rect(Bounds, bar);
 
         // A hairline along its top in the colour of the skin's edges, between it and what it's under
-        list.Rect(new UIRect(new Vector2(Bounds.Min.X, Bounds.Max.Y - 1.0f), Bounds.Max), skin.BorderColor with { W = Hairline ? skin.BorderColor.W : 0.0f });
+        list.Rect(new UIRect(new Vector2(Bounds.Min.X, Bounds.Max.Y - 1.0f), Bounds.Max),
+            skin.BorderColor with { W = Hairline || styledBar ? skin.BorderColor.W : 0.0f });
 
         EnsureItemLayout(skin);
         for (int i = 0; i < items.Count; i++)

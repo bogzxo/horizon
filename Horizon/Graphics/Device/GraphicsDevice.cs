@@ -47,7 +47,9 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
     public static GraphicsDevice Current => current ?? throw new InvalidOperationException("There is no graphics device yet, the window makes it along with its surface.");
 
     /// <summary>Whether there is a device to be had yet.</summary>
-    public static bool IsAvailable => current is not null;
+    public static bool IsAvailable => current is { disposed: 0 };
+
+    private int disposed;
 
     internal readonly VulkanContext Context;
     internal readonly VulkanMemory Memory;
@@ -191,18 +193,18 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
     /// Makes the device for a platform's surface, a window's or a phone's, see <see cref="IPlatformSurface"/>.
     /// </summary>
     public GraphicsDevice(IPlatformSurface surface, uint width, uint height, bool vsync)
-        : this(new VulkanContext(surface), memory: null, bindless: null, layouts: null, pipelines: null, surface, width, height, vsync) { }
+        : this(new VulkanContext(surface), memory: null, bindless: null, layouts: null, pipelines: null, surface, width, height, vsync, setAsCurrent: true) { }
 
     /// <summary>
     /// A device on a context that has its surface by now, one made along with it or one made ahead of the window and
     /// given its surface after, see <see cref="VulkanContext.Prepare"/>.
     /// </summary>
-    internal GraphicsDevice(VulkanContext context, IPlatformSurface surface, uint width, uint height, bool vsync)
-        : this(context, memory: null, bindless: null, layouts: null, pipelines: null, surface, width, height, vsync) { }
+    internal GraphicsDevice(VulkanContext context, IPlatformSurface surface, uint width, uint height, bool vsync, bool setAsCurrent = true)
+        : this(context, memory: null, bindless: null, layouts: null, pipelines: null, surface, width, height, vsync, setAsCurrent) { }
 
     /// <summary>A device reusing a <see cref="PreparedDevice"/> built ahead of the window.</summary>
     internal GraphicsDevice(PreparedDevice prepared, IPlatformSurface surface, uint width, uint height, bool vsync)
-        : this(prepared.Context, prepared.Memory, prepared.Bindless, prepared.Layouts, prepared.Pipelines, surface, width, height, vsync) { }
+        : this(prepared.Context, prepared.Memory, prepared.Bindless, prepared.Layouts, prepared.Pipelines, surface, width, height, vsync, setAsCurrent: true) { }
 
     private GraphicsDevice(
         VulkanContext context,
@@ -213,7 +215,8 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
         IPlatformSurface surface,
         uint width,
         uint height,
-        bool vsync)
+        bool vsync,
+        bool setAsCurrent)
     {
         Context = context;
         surfaceSource = surface;
@@ -239,7 +242,26 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
             frames[i] = new FrameResources(Context, Memory, Bindless, i);
 
         // The swapchain once the timeline is there, a surface that turns out gone at once is let go of through it
-        if (!Context.HasSurface)
+        if (surface is IPlatformOffscreenSurface offscreenSurface)
+        {
+            offscreenEnabled = true;
+            desiredOffscreenExternal = offscreenSurface.PreferExternalMemory;
+            desiredOffscreenFormat = (int)(offscreenSurface.PreferHdr ? PixelFormat.Rgba16F : PixelFormat.Rgba8);
+            offscreenFormat = (PixelFormat)desiredOffscreenFormat;
+            offscreenReadback = offscreenSurface.OnFrameCompleted;
+            offscreenExternalReady = (in ExternalTextureHandle h) =>
+                offscreenSurface.OnExternalFrameCompleted(
+                    h.Width,
+                    h.Height,
+                    h.Generation,
+                    (int)h.Kind,
+                    h.Handle,
+                    h.SourceProcessId,
+                    h.AllocationSize,
+                    (int)h.Format);
+            surfaceLife.Detached();
+        }
+        else if (!Context.HasSurface)
             surfaceLife.Detached();
         else
             MakeSwapchain(Math.Max(1, width), Math.Max(1, height));
@@ -269,7 +291,14 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
         renderThreadId = Environment.CurrentManagedThreadId;
         OpenFrame();
 
-        current = this;
+        if (offscreenEnabled)
+        {
+            EnsureOffscreenTarget(Math.Max(1, width), Math.Max(1, height), (PixelFormat)desiredOffscreenFormat);
+            BindWindow();
+        }
+
+        if (setAsCurrent)
+            current = this;
         Log.Info($"[Graphics] {Description}.");
     }
 
@@ -367,10 +396,23 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
     {
         renderThreadId = Environment.CurrentManagedThreadId;
         FlushPendingRetires();
+        FlushDeferredExternalRetirements();
         FlushPendingTextureOps();
         surfaceLife.EnterFrame();
         FrameNumber++;
         Frame.HasImage = false;
+
+        if (offscreenEnabled)
+        {
+            if (width > 0 && height > 0)
+            {
+                EnsureOffscreenTarget(width, height, (PixelFormat)desiredOffscreenFormat);
+                if (boundIsWindow && sceneTarget is null)
+                    BindRenderTarget(null);
+            }
+            windowPendingClear = null;
+            return;
+        }
 
         // A surface the driver said is gone is made again from the same platform surface every so often
         if (surfaceLife.ShouldRecover())
@@ -463,6 +505,21 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
         EndRendering();
         FlushPendingTextureOps();
 
+        int completedOffscreenSlot = -1;
+        bool externalRecorded = false;
+        bool readbackRecorded = false;
+        if (offscreenEnabled && offscreenTarget is { IsValid: true } offscreen)
+        {
+            if (desiredOffscreenExternal && SupportsExternalMemoryExport && Volatile.Read(ref offscreenExternalReady) is not null)
+            {
+                externalRecorded = RecordExternalOffscreenPublish(offscreen, out completedOffscreenSlot);
+            }
+            else if (Volatile.Read(ref offscreenReadback) is not null)
+            {
+                readbackRecorded = RecordOffscreenReadback(offscreen);
+            }
+        }
+
         FrameResources frame = Frame;
         if (frame.HasImage && swapchain.Current >= 0)
         {
@@ -487,6 +544,17 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
             Vk.CmdWriteTimestamp2(cmd, PipelineStageFlags2.AllCommandsBit, timestamps, (uint)(frameIndex * QUERIES_PER_FRAME + 1));
 
         Submit(final: true);
+
+        if (externalRecorded)
+        {
+            WaitTimeline(frame.TimelineValue, ulong.MaxValue);
+            CompleteExternalOffscreenPublish(completedOffscreenSlot);
+        }
+        else if (readbackRecorded)
+        {
+            WaitTimeline(frame.TimelineValue, ulong.MaxValue);
+            CompleteOffscreenReadback(frameIndex);
+        }
 
         if (frame.HasImage)
         {
@@ -531,6 +599,7 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
         {
             WaitTimeline(frame.TimelineValue, ulong.MaxValue);
             ReadGpuTime();
+            CompleteOffscreenReadback(frameIndex);
         }
 
         completed = Math.Max(completed, QueryCompleted());
@@ -765,7 +834,8 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
 
     public void Dispose()
     {
-        if (current != this) return;
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        if (ReferenceEquals(current, this)) current = null;
 
         Log.Info("[Graphics] Shutting the device down.");
         renderThreadId = Environment.CurrentManagedThreadId;
@@ -774,6 +844,7 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
         FlushPendingRetires();
 
         // Everything that is still out there goes now, GPU and all
+        DisposeOffscreen();
         foreach (var frame in frames) frame.Dispose();
 
         foreach (var sampler in samplersById.Values) Vk.DestroySampler(Device, sampler, null);
@@ -797,7 +868,5 @@ public sealed unsafe partial class GraphicsDevice : IDisposable
         swapchain.Dispose();
         Memory.Dispose();
         Context.Dispose();
-
-        current = null;
     }
 }

@@ -430,7 +430,7 @@ internal sealed class InspectorView : StackPanel
 
         if (hint is not { HasRange: true })
         {
-            var box = NumberEditor(EDITOR_WIDTH, value, step, changed => Write(set, Inspectable.ToNumber(changed, bare), name));
+            var box = NumberEditor(EDITOR_WIDTH, value, step, changed => Write(set, Inspectable.ToNumber(changed, bare), name), allowDecimals: !whole);
             refreshers.Add(() =>
             {
                 if (!box.IsFocused && !box.IsPressed && Read(get, out _) is { } current) box.Value = Convert.ToSingle(current, CultureInfo.InvariantCulture);
@@ -454,7 +454,7 @@ internal sealed class InspectorView : StackPanel
         {
             slider.Value = changed;
             Write(set, Inspectable.ToNumber(changed, bare), name);
-        }));
+        }, allowDecimals: !whole));
         slider.OnChanged = changed =>
         {
             changed = MathF.Round(changed, 3);
@@ -472,11 +472,12 @@ internal sealed class InspectorView : StackPanel
         return both;
     }
 
-    private static NumberBox NumberEditor(float width, float value, float step, Action<float> changed) => new(value)
+    private static NumberBox NumberEditor(float width, float value, float step, Action<float> changed, bool allowDecimals = true) => new(value)
     {
         Size = new Vector2(width, ROW_HEIGHT),
         Padding = BoxPadding,
         DragStep = step,
+        AllowDecimals = allowDecimals,
         OnValueChanged = changed
     };
 

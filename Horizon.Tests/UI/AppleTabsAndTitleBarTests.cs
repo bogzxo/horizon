@@ -429,7 +429,7 @@ public sealed class AppleTabsAndTitleBarTests : IDisposable
         // One deterministic concentric RoundOutline shape per non-elevated tab keeps quad counts invariant.
         Assert.Equal(plainQuads + 2, glassySelected0.Items.Length);
 
-        uint expectedOpenRim = SpriteItem.PackColor(new Vector4(1.0f, 1.0f, 1.0f, 0.24f));
+        uint expectedOpenRim = SpriteItem.PackColor(skin.Tokens.PopupGlassEdge);
         Assert.Contains(glassySelected0.Items.ToArray(), item => (item.Flags & SpriteItem.ShapeFlag) != 0 && item.Color == expectedOpenRim);
 
         strip.Selected = 1;
@@ -510,6 +510,34 @@ public sealed class AppleTabsAndTitleBarTests : IDisposable
 
             uint expectedPacked = SpriteItem.PackColor(customColor);
             Assert.Contains(list.Items.ToArray(), item => item.Color == expectedPacked);
+        }
+        finally
+        {
+            UIDrawList.Motion = savedMotion;
+        }
+    }
+
+    [Fact]
+    public void MenuItem_Tone_tints_icon_using_skin_palette_while_keeping_label_crisp()
+    {
+        var skin = MakeSkin();
+        var menu = new Menu("Debug");
+        menu.Add("Step", () => { }, icon: "pulse-dot", tone: UITone.Info);
+
+        bool savedMotion = UIDrawList.Motion;
+        try
+        {
+            UIDrawList.Motion = false;
+            var panel = new MenuPanel(menu, skin, 0.0f, MenuPlacement.AtPoint, new UIRect(Vector2.Zero, Vector2.Zero), new UIRect(new Vector2(-400.0f), new Vector2(400.0f)));
+            var list = new UIDrawList();
+            list.Begin(skin, dt: 1.0f / 60.0f, clock: 1.0f);
+            panel.Paint(list, new Vector2(float.NegativeInfinity));
+            list.End();
+
+            uint expectedIcon = SpriteItem.PackColor(skin.InfoColor);
+            uint expectedText = SpriteItem.PackColor(skin.TextColor);
+            Assert.Contains(list.Items.ToArray(), item => item.Color == expectedIcon);
+            Assert.Contains(list.Items.ToArray(), item => item.Color == expectedText);
         }
         finally
         {

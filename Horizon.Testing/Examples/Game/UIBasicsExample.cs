@@ -55,6 +55,7 @@ public class UIBasicsExample : Scene, ITestControls
         new("Space", "scale the scripted panel")
     ];
 
+    private readonly Camera2D _camera;
     private readonly UICompositor _ui;
     private readonly UIModule _scripted;
     private readonly ProgressBar _health, _stamina;
@@ -64,9 +65,9 @@ public class UIBasicsExample : Scene, ITestControls
     {
         // A UI is drawn through a camera, and what that camera sees is the screen it is laid out against.
         // UICompositor.ForScreen() makes one the size of the window by itself, this is the long way round
-        var camera = AddEntity(new Camera2D(Engine.WindowManager.ViewportSize));
-        ActiveCamera = camera;
-        _ui = AddComponent(new UICompositor(camera));
+        _camera = AddEntity(new Camera2D(Engine.WindowManager.ViewportSize));
+        ActiveCamera = _camera;
+        _ui = AddComponent(new UICompositor(_camera));
 
         /* A HUD, anchored to the screen rather than placed by hand */
 
@@ -119,6 +120,10 @@ public class UIBasicsExample : Scene, ITestControls
 
     public override void UpdateState(float dt)
     {
+        Vector2 viewport = Engine.WindowManager.ViewportSize;
+        if (viewport != _camera.ViewSize && viewport.X > 0.0f && viewport.Y > 0.0f)
+            _camera.ViewSize = viewport;
+
         base.UpdateState(dt);
 
         _status.Text = _ui.IsPointerOverUI ? "The pointer is over the UI" : "The pointer is over the game";

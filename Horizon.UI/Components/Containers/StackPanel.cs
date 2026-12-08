@@ -27,8 +27,21 @@ public class StackPanel : Panel
     /// <summary>Makes every child as wide as a vertical stack, or as tall as a horizontal one.</summary>
     public bool Stretch { get; set; }
 
+    /// <summary>
+    /// Optional scroll panel that receives mouse-wheel and pan input over non-scrolling margins of this stack.
+    /// </summary>
+    public Func<ScrollPanel?>? WheelTarget { get; set; }
+
     // The spacing the last measure settled on, for arrange to use.
     private float gap;
+
+    protected internal override bool UsesScrollSpeed => WheelTarget is not null || base.UsesScrollSpeed;
+
+    protected internal override bool OnScroll(float delta) =>
+        WheelTarget?.Invoke() is { Visible: true } target && target.Wheel(delta);
+
+    protected internal override bool OnPan(Vector2 delta) =>
+        WheelTarget?.Invoke() is { Visible: true } target && target.Pan(delta);
 
     protected internal override bool MeasuresChild(UIComponent child) => child.Visible;
 

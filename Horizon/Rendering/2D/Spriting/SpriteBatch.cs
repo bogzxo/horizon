@@ -27,6 +27,9 @@ public class SpriteBatch : GameObject
     /// <summary>A Camera used to render all sprite meshes against, if null this defaults to the scene camera.</summary>
     public Camera? CustomCamera { get; set; }
 
+    /// <summary>When true, always draws all sprites across sheets/atlases in deterministic <see cref="SpriteSortKey"/> order. Automatically activates whenever any sprite uses non-default <see cref="Sprite.SortingLayer"/>, <see cref="Sprite.OrderInLayer"/>, or <see cref="Sprite.YSort"/>.</summary>
+    public bool EnableSorting { get; set; }
+
     /// <summary>The global transform for all sprite meshes.</summary>
     public TransformComponent2D Transform { get; private set; }
 
@@ -66,6 +69,43 @@ public class SpriteBatch : GameObject
         public int GroupCount;
         public Matrix4x4 Model;
         public Camera? Camera;
+
+        // Unified sorted pass across all sheets/atlases (bindless single-draw) when sorting is active
+        public bool SortedMode;
+        public SpriteItem[] SortedItems = [];
+        public SpriteGroup[] SortedGroups = [];
+        public Sprite[] SortedSprites = [];
+        public int[] SortedEpochs = [];
+        public int SortedCount;
+    }
+
+    private readonly List<(Sprite Sprite, SpriteGroup Group, SpriteSortKey Key)> _sortScratch = [];
+
+    /// <summary>Deterministically sorts <paramref name="sprites"/> by <see cref="SpriteSortKey"/> (SortingLayer, OrderInLayer, YSort, ZOffset, submission order).</summary>
+    public static void SortSprites(List<Sprite> sprites)
+    {
+        if (sprites.Count < 2) return;
+        var keyed = new (Sprite Sprite, SpriteSortKey Key)[sprites.Count];
+        for (int i = 0; i < sprites.Count; i++)
+            keyed[i] = (sprites[i], sprites[i].GetSortKey(i));
+        Array.Sort(keyed, static (a, b) => a.Key.CompareTo(b.Key));
+        for (int i = 0; i < keyed.Length; i++)
+            sprites[i] = keyed[i].Sprite;
+    }
+
+    private bool NeedsUnifiedSorting()
+    {
+        if (EnableSorting) return true;
+        for (int g = 0; g < _groups.Count; g++)
+        {
+            List<Sprite> list = _groups[g].Sprites;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].UsesExplicitSorting)
+                    return true;
+            }
+        }
+        return false;
     }
 
     private Technique _shader = null!;
@@ -369,18 +409,82 @@ public class SpriteBatch : GameObject
         {
             batch.Model = Transform.ModelMatrix;
             batch.Camera = CustomCamera;
-            batch.GroupCount = _groups.Count;
 
-            for (int g = 0; g < _groups.Count; g++)
+            if (NeedsUnifiedSorting())
             {
-                if (g == batch.Groups.Count)
-                    batch.Groups.Add(new CapturedGroup());
+                batch.SortedMode = true;
+                batch.GroupCount = 0;
+                CaptureSorted(batch);
+            }
+            else
+            {
+                batch.SortedMode = false;
+                batch.SortedCount = 0;
+                batch.GroupCount = _groups.Count;
 
-                CaptureGroup(_groups[g], batch.Groups[g]);
+                for (int g = 0; g < _groups.Count; g++)
+                {
+                    if (g == batch.Groups.Count)
+                        batch.Groups.Add(new CapturedGroup());
+
+                    CaptureGroup(_groups[g], batch.Groups[g]);
+                }
             }
         }
 
         base.Capture();
+    }
+
+    private void CaptureSorted(CapturedBatch batch)
+    {
+        _sortScratch.Clear();
+        int order = 0;
+        for (int g = 0; g < _groups.Count; g++)
+        {
+            SpriteGroup group = _groups[g];
+            List<Sprite> sprites = group.Sprites;
+            for (int i = 0; i < sprites.Count; i++)
+            {
+                Sprite sprite = sprites[i];
+                if (!sprite.Enabled) continue;
+                _sortScratch.Add((sprite, group, sprite.GetSortKey(order++)));
+            }
+        }
+
+        if (_sortScratch.Count > 1)
+            _sortScratch.Sort(static (a, b) => a.Key.CompareTo(b.Key));
+
+        int total = _sortScratch.Count;
+        if (batch.SortedItems.Length < total)
+        {
+            int next = Math.Max(total, Math.Max(64, batch.SortedItems.Length * 2));
+            batch.SortedItems = new SpriteItem[next];
+            batch.SortedGroups = new SpriteGroup[next];
+            batch.SortedSprites = new Sprite[next];
+            batch.SortedEpochs = new int[next];
+        }
+
+        int count = 0;
+        for (int i = 0; i < total; i++)
+        {
+            var entry = _sortScratch[i];
+            if (!entry.Sprite.TryCreateItem(false, out SpriteItem item))
+                continue;
+
+            batch.SortedItems[count] = item;
+            batch.SortedGroups[count] = entry.Group;
+            batch.SortedSprites[count] = entry.Sprite;
+            batch.SortedEpochs[count] = entry.Sprite.Transform.Epoch;
+            count++;
+        }
+
+        if (batch.SortedSprites.Length > count)
+        {
+            Array.Clear(batch.SortedSprites, count, batch.SortedSprites.Length - count);
+            Array.Clear(batch.SortedGroups, count, batch.SortedGroups.Length - count);
+        }
+
+        batch.SortedCount = count;
     }
 
     /// <summary>
@@ -495,6 +599,12 @@ public class SpriteBatch : GameObject
         Camera camera = current.Camera ?? Engine.ActiveCamera;
         float alpha = frame.Alpha;
 
+        if (current.SortedMode)
+        {
+            RenderCapturedSorted(previous, current, continuous, camera, alpha);
+            return;
+        }
+
         for (int g = 0; g < current.GroupCount; g++)
         {
             CapturedGroup now = current.Groups[g];
@@ -550,6 +660,60 @@ public class SpriteBatch : GameObject
             mesh.DrawPasses(now.Masks, now.Colors, current.Model, camera);
             mesh.EndItems();
         }
+    }
+
+    /// <summary>Renders a cross-sheet sorted snapshot in a single bindless draw call.</summary>
+    private void RenderCapturedSorted(CapturedBatch previous, CapturedBatch current, bool continuous, Camera camera, float alpha)
+    {
+        int count = current.SortedCount;
+        if (count == 0 || Shader is null)
+            return;
+
+        for (int g = 0; g < _groups.Count; g++)
+            _groups[g].Atlas?.Update();
+
+        PrepareItems();
+        if (_itemMesh is null)
+            return;
+
+        Span<SpriteItem> dst = _itemMesh.BeginItems(count);
+        if (dst.IsEmpty)
+        {
+            _itemMesh.EndItems();
+            return;
+        }
+
+        bool canBlend = continuous && previous.SortedMode && alpha < 1.0f;
+        int prevCount = canBlend ? previous.SortedCount : 0;
+        uint casterBits = 0;
+
+        for (int i = 0; i < count; i++)
+        {
+            ref readonly SpriteItem to = ref current.SortedItems[i];
+            casterBits |= to.Flags;
+            SpriteItem drawn = to;
+
+            if (canBlend && i < prevCount && ReferenceEquals(previous.SortedSprites[i], current.SortedSprites[i]))
+            {
+                ref readonly SpriteItem from = ref previous.SortedItems[i];
+                if (previous.SortedEpochs[i] != current.SortedEpochs[i])
+                    drawn = from;
+                else if (from.Origin == to.Origin && from.AxisX == to.AxisX && from.AxisY == to.AxisY && from.Color == to.Color && from.Ring == to.Ring)
+                    drawn = from;
+                else
+                    drawn = SpriteItem.CanBlend(from, to) ? SpriteItem.Blend(from, to, alpha) : from;
+            }
+
+            uint texIndex = current.SortedGroups[i].Texture.Index;
+            drawn.Flags = SpriteItem.WithTexture(drawn.Flags, texIndex);
+            dst[i] = drawn;
+        }
+
+        if ((casterBits & SpriteItem.ShadowFlag) != 0)
+            NoteCasters();
+
+        _itemMesh.DrawItems(0, count, current.Model, camera);
+        _itemMesh.EndItems();
     }
 
     /// <summary>Helper method for the uninterpolated fast path: copies current sprite items and stamps their bindless texture slot.</summary>

@@ -100,6 +100,33 @@ public sealed class Sound
         lock (cache) cache.Clear();
     }
 
+    /// <summary>Removes a cached sound matching <paramref name="path"/> so the next load re-reads from content.</summary>
+    public static bool Invalidate(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        string key = ContentFiles.CacheKey(path);
+        string resolved = ContentFiles.ResolvePath(path);
+        bool removed = false;
+        lock (cache)
+        {
+            if (cache.Remove(key))
+                removed = true;
+
+            foreach (var pair in cache.ToArray())
+            {
+                if (pair.Value is { Name.Length: > 0 } sound &&
+                    Horizon.Core.Platform.PlatformPaths.Same(sound.Name, resolved))
+                {
+                    cache.Remove(pair.Key);
+                    removed = true;
+                }
+            }
+        }
+        return removed;
+    }
+
     private static Sound ReadOgg(string path)
     {
         using var reader = OggStream.OpenReader(path);

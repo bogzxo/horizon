@@ -1,87 +1,71 @@
-# Publishing the engine to nuget.org
+# Publishing Horizon Packages to NuGet
 
-The engine goes out as four packages of one version, made by `scripts/pack.ps1` and published by the `NuGet` workflow (`.github/workflows/nuget.yml`).
+Horizon ships as **9 NuGet packages** (8 libraries and 1 .NET CLI tool) locked to a single version in `Directory.Build.props`. Packages are built locally with `scripts/pack.ps1` and published via `.github/workflows/nuget.yml`.
 
-| Package | Project | Depends on |
+## Package Topology
+
+| Package | Project | Dependencies |
 |---|---|---|
-| `bogzxo.Horizon.HIDL` | `Horizon.HIDL/Horizon.HIDL.csproj` | nothing |
+| `bogzxo.Horizon.HIDL` | `Horizon.HIDL/Horizon.HIDL.csproj` | None |
 | `bogzxo.Horizon.Engine` | `Horizon/Horizon.csproj` | `bogzxo.Horizon.HIDL` |
 | `bogzxo.Horizon.Platform.Desktop` | `Horizon.Platform.Desktop/Horizon.Platform.Desktop.csproj` | `bogzxo.Horizon.Engine` |
+| `bogzxo.Horizon.Platform.Android` | `Horizon.Platform.Android/Horizon.Platform.Android.csproj` | `bogzxo.Horizon.Engine` |
+| `bogzxo.Horizon.Platform.iOS` | `Horizon.Platform.iOS/Horizon.Platform.iOS.csproj` | `bogzxo.Horizon.Engine` |
 | `bogzxo.Horizon.UI` | `Horizon.UI/Horizon.UI.csproj` | `bogzxo.Horizon.Engine`, `bogzxo.Horizon.HIDL` |
+| `bogzxo.Horizon.Terminal` | `Horizon.Terminal/Horizon.Terminal.csproj` | `bogzxo.Horizon.Engine`, `bogzxo.Horizon.UI` |
+| `bogzxo.Horizon.Tooling` | `Horizon.Tooling/Horizon.Tooling.csproj` | `bogzxo.Horizon.Engine`, `bogzxo.Horizon.UI` |
+| `bogzxo.Horizon.Shaders.Build` | `Horizon.Shaders.Build/Horizon.Shaders.Build.csproj` | .NET tool (`horizon-shaders`) |
 
-The IDs start with `bogzxo.` because somebody else has reserved the `Horizon` prefix on nuget.org (a push under it is refused with 409 "The package ID is reserved"). The engine's assembly is still `Horizon.dll`. The packages depend on each other at exactly their own version.
+> **Why the `bogzxo.` prefix?** The `Horizon` prefix is already reserved on nuget.org. Assembly names remain `Horizon.dll`, `Horizon.UI.dll`, etc. Inter-package references are pinned to the exact `[Version]` by `Directory.Build.targets` because companion assemblies rely on `InternalsVisibleTo`.
 
-## One-time setup
+## One-Time Setup
 
-### 1. The trusted publishing policy
+### 1. Configure NuGet Trusted Publishing
 
-At https://www.nuget.org/account/trustedpublishing, add a policy for GitHub Actions with these values. Copy them as they are.
+At [nuget.org/account/trustedpublishing](https://www.nuget.org/account/trustedpublishing), create a GitHub Actions policy:
 
 | Field | Value |
 |---|---|
-| Policy name (if asked) | `horizon-github-actions` |
-| Package owner | your nuget.org account |
-| Repository Owner | `bogzxo` |
+| Policy name | `horizon-github-actions` |
+| Package owner | Your nuget.org account |
+| Repository owner | `bogzxo` |
 | Repository | `horizon` |
-| Workflow File | `nuget.yml` |
-| Environment | leave empty |
+| Workflow file | `nuget.yml` (filename only, no `.github/workflows/`) |
+| Environment | *(leave empty)* |
 
-Workflow File is the file's name only, without `.github/workflows/`. Matching ignores case.
+If the repository is private, the policy starts as a 7-day temporary policy and becomes permanent on first publish.
 
-If the repository is private, the policy starts out active for seven days and becomes permanent at the first publish. If nothing is published in that time it goes inactive, and can be started again from the same page.
+### 2. Set the `NUGET_USER` Secret
 
-### 2. The username secret
+Store your nuget.org profile username (not your email) as a repository secret:
 
-The workflow needs your nuget.org username, the profile name and not the email address, as a repository secret.
-
-- Name: `NUGET_USER`
-- Value: your nuget.org username
-
-In the repository: Settings, Secrets and variables, Actions, New repository secret. Or from a shell:
-
-```
+```powershell
 gh secret set NUGET_USER --repo bogzxo/horizon
 ```
 
-No API key is stored anywhere. Each run gets one from nuget.org that lasts an hour.
+Trusted Publishing issues short-lived 1-hour tokens per workflow run, so no API key needs to be stored.
 
-## Publishing a version
+## Publishing a Release
 
-1. Set the version in `Directory.Build.props` (`<Version>`), and the same number in `docs/nuget-readme.md`. Commit and push.
-2. Tag that commit `v` and the version, and push the tag:
+1. Update `<Version>` in `Directory.Build.props` (currently `2.1.0`) and sync the version in `docs/nuget-readme.md`. Commit and push.
+2. Create and push an annotated tag matching `v<Version>`:
 
+```powershell
+git tag -a v2.1.0 -m "Horizon 2.1.0"
+git push origin v2.1.0
 ```
-git tag -a v1.5.0 -m "Horizon 1.5.0"
-git push origin v1.5.0
-```
 
-The workflow checks the tag against the version, packs the four packages and pushes them. A version nuget.org already has, or once had, fails the push with 409 Conflict and fails the run: raise the version and tag again.
+The workflow verifies the tag matches `<Version>`, packs the packages, and pushes them to nuget.org. Published versions are immutable; to ship a fix, bump `<Version>` and tag again.
 
-A published version cannot be replaced, only unlisted. To publish a change, raise the version.
+## Packing Locally Without Publishing
 
-## Packing without publishing
-
-```
+```powershell
 pwsh scripts/pack.ps1
 ```
 
-The packages land in `artifacts/nuget`. The same happens when the workflow is run by hand from the Actions tab with "Publish to nuget.org as well" left off: the packages are the run's `nuget-packages` artifact.
+Packages are written to `artifacts/nuget/`. You can also trigger the GitHub Actions workflow manually with **"Publish to nuget.org as well"** unchecked to produce a downloadable `nuget-packages` artifact.
 
-To upload by hand instead, use https://www.nuget.org/packages/manage/upload, in the order of the table above.
+## Open Items
 
-## Using the packages
-
-```xml
-<ItemGroup>
-  <PackageReference Include="bogzxo.Horizon.Engine" Version="1.5.0" />
-  <PackageReference Include="bogzxo.Horizon.Platform.Desktop" Version="1.5.0" />
-  <PackageReference Include="bogzxo.Horizon.UI" Version="1.5.0" />
-</ItemGroup>
-```
-
-`bogzxo.Horizon.Engine` copies its shaders, fonts and UI skins next to the program when it is built and published, at the paths the engine looks for them at (`shaders/`, `Assets/global/`, `Assets/fonts/`, `Assets/uix/`).
-
-## What is not decided
-
-- A licence. The packages name none, and nuget.org shows that. Add `<PackageLicenseExpression>` or a licence file to `Directory.Build.props` once there is one.
-- An icon for the packages.
+- **License metadata:** Add `<PackageLicenseExpression>` or a license file to `Directory.Build.props` when finalized.
+- **Package icon:** Add a NuGet package icon when ready.

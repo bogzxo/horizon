@@ -306,11 +306,11 @@ public class Dropdown : UIComponent
         }
         else
         {
-            list.Box(Bounds, skin.ControlColor * tint);
-            if (lit)
-                list.Box(Bounds, skin.HoverColor);
-            if (skin.BorderColor.W > 0.0f)
-                list.Frame(Bounds, 1.0f, skin.BorderColor * tint);
+            UISkinTokens tokens = skin.Tokens;
+            UISurfaceRecipe control = tokens.ResolveSurface(lit ? UISurfaceRole.ControlHover : UISurfaceRole.Control);
+            list.Box(Bounds, control.Fill * tint);
+            if (control.Border.W > 0.0f)
+                list.Frame(Bounds, tokens.Metrics.BorderWidth, control.Border * tint);
         }
 
         list.BeginPart(1);
@@ -348,7 +348,7 @@ public class Dropdown : UIComponent
         float slide = (shownRow - from) * Bounds.Height;
         int startOption = Math.Max(0, from - beyond);
         int endOption = Math.Min(options.Length, from + VisibleRows + 1 + beyond);
-        UIRect inner = bounds.Shrink(new UIEdges(LIST_BORDER));
+        UIRect inner = bounds.Shrink(new UIEdges(MathF.Max(1.0f, skin.Tokens.Metrics.BorderWidth)));
         list.PushClip(inner);
         bool stretched = over.Begin(list, inner);
         // The rows move by the scroll as one, on whole pixels, see UIDrawList.PushFrame
@@ -359,8 +359,7 @@ public class Dropdown : UIComponent
             UIRect area = RowBounds(option - from);
             area = new UIRect(area.Min + new Vector2(0.0f, slide), area.Max + new Vector2(0.0f, slide));
 
-            if (area.Contains(pointer))
-                list.RoundRect(area.Shrink(new UIEdges(3.0f, 1.0f)), skin.CornerRadius, skin.HoverColor);
+            UIRowChrome.PaintHover(list, UIRowChrome.InsetRow(area, skin), area.Contains(pointer));
 
             list.Text(
                 Resolve(Said(option)),

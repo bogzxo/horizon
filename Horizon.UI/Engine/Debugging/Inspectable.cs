@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 
 using Horizon.Core;
+using Horizon.Engine.Bridge;
 
 namespace Horizon.Engine.Debugging;
 
@@ -26,6 +27,17 @@ internal static class Inspectable
     private const BindingFlags DECLARED = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
 
     private static readonly Dictionary<Type, InspectedMember[]> known = [];
+
+    static Inspectable()
+    {
+        HorizonHotReload.CacheCleared += _ => ClearCache();
+    }
+
+    public static void ClearCache()
+    {
+        lock (known)
+            known.Clear();
+    }
 
     public static IReadOnlyList<InspectedMember> MembersOf(Type type)
     {
@@ -115,10 +127,13 @@ internal static class Inspectable
     /// A number out of a box turned into the kind of number a field wants, kept inside of what that kind can hold,
     /// a byte doesn't go to 300 and nothing unsigned goes under zero.
     /// </summary>
-    public static object ToNumber(float value, Type type)
+    public static object ToNumber(float value, Type type) => ToNumber((double)value, type);
+
+    public static object ToNumber(double value, Type type)
     {
-        if (type == typeof(float)) return value;
-        if (type == typeof(double)) return (double)value;
+        if (type == typeof(float)) return (float)value;
+        if (type == typeof(double)) return value;
+        if (type == typeof(decimal)) return (decimal)value;
 
         double whole = Math.Round(value);
         if (type == typeof(int)) return (int)Math.Clamp(whole, int.MinValue, int.MaxValue);

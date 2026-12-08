@@ -156,6 +156,11 @@ public sealed class Pass11LspNotebookTerminalTests
         var ex = await Assert.ThrowsAsync<JsonRpcConnection.RemoteException>(() => errTask.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(-32601, ex.Code);
         Assert.Contains("method missing", ex.Message);
+
+        // The writing end goes first, which ends the connection's read with nothing more to come. On Linux and macOS
+        // letting go of a pipe waits for a read of it on another thread to return: with the usings unwinding the reading
+        // end first, the test never ended there and took the whole run down with it after three minutes
+        toClient.Dispose();
     }
 
     [Fact]

@@ -25,14 +25,15 @@ internal sealed unsafe class PipelineCache : IDisposable
         Topology Topology,
         CullMode Cull,
         ulong VertexLayout,
-        ulong Attachments);
+        ulong Attachments,
+        int ShaderGeneration = 0);
 
     private const string CACHE_FILE = "pipelines.cache";
 
     private readonly VulkanContext context;
     private readonly DescriptorLayouts layouts;
     private readonly Dictionary<GraphicsKey, Pipeline> graphics = [];
-    private readonly Dictionary<uint, Pipeline> compute = [];
+    private readonly Dictionary<(uint Shader, int Generation), Pipeline> compute = [];
     private readonly Lock gate = new();
 
     private Silk.NET.Vulkan.PipelineCache cache;
@@ -178,22 +179,23 @@ internal sealed unsafe class PipelineCache : IDisposable
 
     public Pipeline GetCompute(Shader shader)
     {
+        var key = (shader.Handle, shader.Generation);
         lock (gate)
         {
-            if (compute.TryGetValue(shader.Handle, out Pipeline existing)) return existing;
+            if (compute.TryGetValue(key, out Pipeline existing)) return existing;
         }
 
         Pipeline made = MakeCompute(shader);
 
         lock (gate)
         {
-            if (compute.TryGetValue(shader.Handle, out Pipeline raced))
+            if (compute.TryGetValue(key, out Pipeline raced))
             {
                 context.Vk.DestroyPipeline(context.Device, made, null);
                 return raced;
             }
 
-            compute[shader.Handle] = made;
+            compute[key] = made;
             SaveSoon();
             return made;
         }
@@ -210,7 +212,7 @@ internal sealed unsafe class PipelineCache : IDisposable
             foreach (Shader shader in shaders)
             {
                 if (shader is not { IsValid: true, IsCompute: true }) continue;
-                if (compute.TryGetValue(shader.Handle, out Pipeline existing))
+                if (compute.TryGetValue((shader.Handle, shader.Generation), out Pipeline existing))
                 {
                     shader.ComputePipeline = existing;
                     continue;
@@ -275,7 +277,8 @@ internal sealed unsafe class PipelineCache : IDisposable
             {
                 Shader shader = pending[i];
                 Pipeline pipeline = created[i];
-                if (compute.TryGetValue(shader.Handle, out Pipeline raced))
+                var key = (shader.Handle, shader.Generation);
+                if (compute.TryGetValue(key, out Pipeline raced))
                 {
                     context.Vk.DestroyPipeline(context.Device, pipeline, null);
                     shader.ComputePipeline = raced;
@@ -283,7 +286,7 @@ internal sealed unsafe class PipelineCache : IDisposable
                 else
                 {
                     context.Name(ObjectType.Pipeline, pipeline.Handle, $"{shader.Name} compute pipeline");
-                    compute[shader.Handle] = pipeline;
+                    compute[key] = pipeline;
                     shader.ComputePipeline = pipeline;
                     added = true;
                 }
@@ -306,7 +309,12 @@ internal sealed unsafe class PipelineCache : IDisposable
                 gone.Add(pipeline);
             }
 
-            if (compute.Remove(shader.Handle, out Pipeline computePipeline)) gone.Add(computePipeline);
+            foreach (var (key, pipeline) in compute.ToArray())
+            {
+                if (key.Shader != shader.Handle) continue;
+                compute.Remove(key);
+                gone.Add(pipeline);
+            }
         }
 
         return gone;

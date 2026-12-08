@@ -16,7 +16,11 @@ internal struct UIScrollEase
     /// <summary>How quickly it gets there, a share of the way left every second, most of it in a tenth.</summary>
     public const float RATE = 22.0f;
 
+    // Natural frequency of the critically-damped scroll spring (rad/s).
+    private const float OMEGA = 26.0f;
+
     private MotionLease motion;
+    private float velocity;
 
     /// <summary>Where it's going, null while it's where it's wanted.</summary>
     public float? Goal;
@@ -26,15 +30,27 @@ internal struct UIScrollEase
 
     /// <summary>
     /// A turn of the wheel, from where it was going if it hadn't got there yet, so quick turns add up.
+    /// Reversing direction brakes immediately from the current position.
     /// </summary>
     public void Wheel(float now, float by, float most)
     {
         Over.Stop();
         most = MathF.Max(0.0f, most);
 
-        // From where it can be: a log scrolled to its end is at float.MaxValue until it's laid out, see UIOverscroll.Scroll
-        float wanted = Math.Clamp(Goal ?? now, 0.0f, most) + by;
-        Goal = Math.Clamp(wanted, 0.0f, most);
+        float origin;
+        if (Goal is { } g && (g - now) * by < 0.0f)
+        {
+            origin = Math.Clamp(now, 0.0f, most);
+            if (velocity * by < 0.0f)
+                velocity = 0.0f;
+        }
+        else
+        {
+            // From where it can be: a log scrolled to its end is at float.MaxValue until it's laid out, see UIOverscroll.Scroll
+            origin = Math.Clamp(Goal ?? now, 0.0f, most);
+        }
+
+        Goal = Math.Clamp(origin + by, 0.0f, most);
     }
 
     /// <summary>
@@ -44,6 +60,7 @@ internal struct UIScrollEase
     public bool Precise(ref float now, float by, float most, float extent, float speed = 1.0f)
     {
         Goal = null;
+        velocity = 0.0f;
         return Over.Scroll(ref now, by, most, extent, speed);
     }
 
@@ -58,6 +75,7 @@ internal struct UIScrollEase
     public void Stop()
     {
         Goal = null;
+        velocity = 0.0f;
         Over.Stop();
     }
 
@@ -73,10 +91,17 @@ internal struct UIScrollEase
         if (Goal is not { } goal)
             return now;
 
-        now += (goal - now) * (1.0f - MathF.Exp(-RATE * dt * MotionLease.PlaybackSpeed));
-        if (MathF.Abs(goal - now) < 0.5f)
+        float stepDt = Math.Clamp(dt * MotionLease.PlaybackSpeed, 0.0f, 1.0f / 20.0f);
+        float x = now - goal;
+        float temp = (velocity + OMEGA * x) * stepDt;
+        float exp = MathF.Exp(-OMEGA * stepDt);
+        velocity = (velocity - OMEGA * temp) * exp;
+        now = goal + (x + temp) * exp;
+
+        if (MathF.Abs(goal - now) < 0.1f && MathF.Abs(velocity) < 2.0f)
         {
             Goal = null;
+            velocity = 0.0f;
             return goal;
         }
 

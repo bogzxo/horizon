@@ -52,6 +52,8 @@ public sealed partial class DebugSession
         if (!ReferenceEquals(selection.Owner, this) || State != DebugState.Stopped
             || selection.Epoch != Volatile.Read(ref threadEpoch) || selection.Request != Volatile.Read(ref threadSelection)) return false;
         stoppedThread = selection.Thread;
+        if (lastStopped is { } prior)
+            lastStopped = prior with { Frames = selection.Frames };
         return true;
     }
 

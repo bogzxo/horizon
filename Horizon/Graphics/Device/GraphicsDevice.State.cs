@@ -379,7 +379,7 @@ public sealed unsafe partial class GraphicsDevice
     public void BindRenderTarget(RenderTarget? target)
     {
         bool logicalWindow = target is null;
-        target ??= sceneTarget;
+        target ??= sceneTarget ?? (offscreenEnabled ? offscreenTarget : null);
 
         bool window = target is null;
         if (window == targetIsWindow && ReferenceEquals(target, boundTarget) && logicalWindow == boundIsWindow)
@@ -534,7 +534,8 @@ public sealed unsafe partial class GraphicsDevice
         var key = new PipelineCache.GraphicsKey(
             boundShader.Handle, blend, blendMode, colorWrite, topology, cullMode,
             boundVertexArray?.LayoutKey ?? 0,
-            targetIsWindow ? WindowFormatKey : boundTarget!.FormatKey);
+            targetIsWindow ? WindowFormatKey : boundTarget!.FormatKey,
+            boundShader.Generation);
 
         Pipeline pipeline;
         if (hasLastGraphicsPipeline && key == lastGraphicsKey)
@@ -1000,6 +1001,21 @@ public sealed unsafe partial class GraphicsDevice
 
         if (ReferenceEquals(sceneTarget, resource))
             sceneTarget = null;
+        if (ReferenceEquals(offscreenTarget, resource))
+            offscreenTarget = null;
+        if (ReferenceEquals(offscreenColor, resource))
+            offscreenColor = null;
+        if (ReferenceEquals(sharedOffscreenTarget, resource))
+            sharedOffscreenTarget = null;
+        if (ReferenceEquals(sharedOffscreenColor, resource))
+            sharedOffscreenColor = null;
+        for (int i = 0; i < externalOffscreenSlots.Length; i++)
+        {
+            if (ReferenceEquals(externalOffscreenSlots[i].Target, resource))
+                externalOffscreenSlots[i].Target = null;
+            if (ReferenceEquals(externalOffscreenSlots[i].Color, resource))
+                externalOffscreenSlots[i].Color = null;
+        }
     }
 
     /// <summary>Current Vulkan pixel format of the window swapchain.</summary>
@@ -1023,6 +1039,8 @@ public sealed unsafe partial class GraphicsDevice
     /// <summary>Requests swapchain recreation at the start of the next frame (or immediately between frames on the render thread after waiting idle). From any thread.</summary>
     public void RequestSwapchainRecreate()
     {
+        if (offscreenEnabled)
+            return;
         hasLastGraphicsPipeline = false;
         SurfaceChanged();
     }
@@ -1033,7 +1051,7 @@ public sealed unsafe partial class GraphicsDevice
     /// </summary>
     public void SetHdrSwapchain(bool enabled)
     {
-        if (swapchain.PreferHdr == enabled)
+        if (offscreenEnabled || swapchain.PreferHdr == enabled)
             return;
 
         swapchain.PreferHdr = enabled;

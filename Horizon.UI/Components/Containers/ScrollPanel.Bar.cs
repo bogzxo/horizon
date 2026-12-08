@@ -119,11 +119,11 @@ public partial class ScrollPanel
         if (!HasBar(content))
             return;
 
-        // While layout moves (e.g., a neighboring drawer sliding Bounds.Min.X), anchor the right-edge scrollbar to
-        // Bounds.Max.X so a stationary scrollbar is not shifted laterally by UIInBetween.
+        // While layout moves (e.g., a neighboring drawer sliding Bounds.Min.X or a bottom panel shifting Bounds.Min.Y),
+        // anchor the right-edge scrollbar to the top-right corner (Bounds.Max) so a stationary scrollbar is not shifted by UIInBetween.
         bool rightAnchored = list.LayoutMoves;
         if (rightAnchored)
-            list.PushLaidFrame(new Vector2(Bounds.Max.X, Bounds.Min.Y));
+            list.PushLaidFrame(Bounds.Max);
 
         // Auto-hiding overlay bar along the right edge, brightening and thickening under the pointer or while dragged.
         // Track and thumb quads stay emitted with alpha 0 when hidden so draw-list quad counts never shift.

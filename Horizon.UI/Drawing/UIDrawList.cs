@@ -183,7 +183,7 @@ public sealed partial class UIDrawList
     {
         Skin = skin;
         // Its colours hashed once a paint rather than for every component (see PaintContext), the theme only changes between
-        paletteFingerprint = skin.Palette.Fingerprint();
+        paletteFingerprint = HashCode.Combine(skin.Palette.Fingerprint(), skin.Tokens.Fingerprint());
 
         this.frame = frame;
         deltaTime = dt;
@@ -460,16 +460,17 @@ public sealed partial class UIDrawList
         Glass(rect, radius, glass, tint, GlassMark());
 
     internal void Glass(UIRect rect, float radius, UIGlass glass, Vector4 tint, UIGlassMark under) =>
-        Glass(rect, radius, glass.Blur, glass.Bend, SpriteItem.PackColor(glass.DyeColor(tint)), under, glass.IsAcrylic);
+        Glass(rect, radius, glass.Blur, glass.Clean ? 0.0f : glass.Bend, SpriteItem.PackColor(glass.DyeColor(tint)), under,
+            glass.IsAcrylic, glass.Clean);
 
-    internal void Glass(UIRect rect, float radius, float blur, float bend, uint tint, UIGlassMark under, bool acrylic = false)
+    internal void Glass(UIRect rect, float radius, float blur, float bend, uint tint, UIGlassMark under, bool acrylic = false, bool clean = false)
     {
         if (rect.IsEmpty || opacity <= 0.0f || (blur <= 0.0f && bend <= 0.0f))
             return;
 
         blur = MathF.Max(0.0f, blur);
         bend = MathF.Max(0.0f, bend);
-        float lens = acrylic ? UIGlass.ACRYLIC_LENS : Math.Clamp(bend / UIGlass.MAX_BEND, 0.0f, 1.0f);
+        float lens = clean ? UIGlass.CLEAN_LENS : acrylic ? UIGlass.ACRYLIC_LENS : Math.Clamp(bend / UIGlass.MAX_BEND, 0.0f, 1.0f);
 
         // Kept in its frame even cut away, a frame between two ticks can bring it into sight
         Vector2 drawn = visualScale * scale;
@@ -530,7 +531,7 @@ public sealed partial class UIDrawList
         Vector2 drawnScale = Vector2.Abs(visualScale * scale);
         float hairline = 1.0f / MathF.Max(0.01f, MathF.Min(drawnScale.X, drawnScale.Y));
         Vector4 outline = glass is not null
-            ? (Skin.Palette.IsDark ? new Vector4(1.0f, 1.0f, 1.0f, 0.20f) : new Vector4(1.0f, 1.0f, 1.0f, 0.62f))
+            ? Skin.Tokens.PopupGlassEdge
             : Skin.BorderColor;
         RoundOutline(rect, radius, hairline, outline);
     }
@@ -586,10 +587,14 @@ public sealed partial class UIDrawList
     /// </summary>
     /// <param name="radius">How round its corners are, for a shadow how far it fades out.</param>
     /// <param name="thickness">How thick its edge is, 0 for the whole box filled in.</param>
-    private void Shape(UIRect rect, uint color, float radius, float thickness, bool shadow, uint hdrFlags = 0u)
+    private void Shape(UIRect rect, uint color, float radius, float thickness, bool shadow, uint hdrFlags = 0u,
+        Vector2? rampOrigin = null, bool rampAcross = false)
     {
-        uint flags = SpriteItem.NoTexture | SpriteItem.ShapeFlag | hdrFlags;
-        var form = new Vector2(thickness, shadow ? 1.0f : 0.0f);
+        uint flags = (rampOrigin.HasValue ? ATLAS_SLOT : SpriteItem.NoTexture) | SpriteItem.ShapeFlag | hdrFlags;
+        // Shape quads use the corner flag for a ramp that runs across the box.
+        if (rampAcross)
+            flags |= SpriteItem.CornerFlag;
+        var form = rampOrigin ?? new Vector2(thickness, shadow ? 1.0f : 0.0f);
         UIRect visible = rect.Intersect(clip);
         if (visible.IsEmpty)
         {
@@ -635,7 +640,8 @@ public sealed partial class UIDrawList
         float pixels = MathF.Min(absScale.X, absScale.Y);
         float screenRadius = MathF.Max(0.0f, radius * pixels);
         float screenThickness = MathF.Max(0.0f, form.X * pixels);
-        if (form.Y <= 0.0f)
+        bool textured = SpriteItem.TextureOf(flags) != SpriteItem.NoTexture;
+        if (textured || form.Y <= 0.0f)
         {
             float maxRadius = MathF.Min(screenSize.X, screenSize.Y) * 0.5f;
             screenRadius = MathF.Min(screenRadius, maxRadius);
@@ -648,10 +654,85 @@ public sealed partial class UIDrawList
         if (clipMin.X > clipMax.X) (clipMin.X, clipMax.X) = (clipMax.X, clipMin.X);
         if (clipMin.Y > clipMax.Y) (clipMin.Y, clipMax.Y) = (clipMax.Y, clipMin.Y);
 
-        SpriteItem item = SpriteItem.Rectangle(low, high, new Vector2(screenThickness, form.Y), clipMax, color, flags);
+        Vector2 shape = textured ? form : new Vector2(screenThickness, form.Y);
+        SpriteItem item = SpriteItem.Rectangle(low, high, shape, clipMax, color, flags);
         item.Ring = screenRadius;
         item.Key = clipMin;
         return item;
+    }
+
+    // A vertical ramp uses one atlas column and the same screen-space shape as a solid rounded fill.
+    internal void Ramp(UIRect rect, float radius, Vector2 origin, Vector4 tint, bool across)
+    {
+        if (rect.IsEmpty)
+            return;
+
+        uint packed = SpriteItem.PackColor(tint, out uint hdrFlags);
+        Shape(rect, packed, radius, 0.0f, shadow: false, hdrFlags, rampOrigin: origin, rampAcross: across);
+    }
+
+    /// <summary>Paints a named surface from the skin when it defines one. An absent role leaves the caller's paint unchanged.</summary>
+    public bool Surface(string role, UISurfaceState state, UIRect rect, Vector4? tint = null, float? radius = null, bool across = false)
+    {
+        if (Skin.SurfaceStyles is not { } styles || !styles.TryGet(role, state, out var style))
+            return false;
+
+        Vector4 modulate = tint ?? Vector4.One;
+        float corner = radius ?? style.Radius;
+        if (Skin.Atlas.TryGet(style.Ramp, out var placed))
+            Ramp(rect, corner, placed.Position, modulate, across);
+        else
+            RoundRect(rect, corner, style.Fallback * modulate);
+
+        if (style.Border.W > 0.0f)
+            RoundOutline(rect, corner, 1.0f, style.Border * modulate);
+        if (style.Inner.W > 0.0f)
+            RoundOutline(rect.Shrink(new UIEdges(1.0f)), MathF.Max(0.0f, corner - 1.0f), 1.0f, style.Inner * modulate);
+        return true;
+    }
+
+    /// <summary>
+    /// Unified semantic surface painter that checks skin-authored <c>surface_styles</c> first, falls back to
+    /// <see cref="UISkinTokens.ResolveSurface"/>, respects the enclosing <see cref="UISurfaceContext"/> (avoiding
+    /// opaque double-fills over translucent cards and applying concentric rounding), and optionally applies glass.
+    /// </summary>
+    public void Surface(
+        UIRect rect,
+        UISurfaceRole role,
+        in UISurfaceContext host,
+        UISurfaceState state = UISurfaceState.Normal,
+        float? radiusOverride = null,
+        Vector4? fillOverride = null,
+        Vector4? outlineOverride = null,
+        UIGlass? glass = null,
+        string? styleOverride = null)
+    {
+        if (rect.IsEmpty || role == UISurfaceRole.None)
+            return;
+
+        UISurfaceRecipe recipe = Skin.Tokens.ResolveSurface(role);
+        float radius = radiusOverride ?? recipe.Radius;
+        if (host.Radius > 0.0f && radius > 0.0f && host.Inset > 0.0f)
+            radius = MathF.Min(radius, UICorners.Concentric(host.Radius, host.Inset));
+
+        string? styleKey = !string.IsNullOrEmpty(styleOverride) ? styleOverride : UISkinTokens.CanonicalStyleName(role);
+        bool paintedStyle = !string.IsNullOrEmpty(styleKey) && Surface(styleKey, state, rect, radius: radius);
+
+        if (!paintedStyle)
+        {
+            bool suppressFill = host.Translucent && role is UISurfaceRole.Embedded or UISurfaceRole.PaneHeader;
+            Vector4 baseFill = fillOverride ?? recipe.Fill;
+            if (!suppressFill && baseFill.W > 0.0f)
+            {
+                Vector4 fill = glass is { } frosted ? frosted.Over(baseFill) : baseFill;
+                RoundRect(rect, radius, fill);
+            }
+        }
+
+        Vector4? rim = outlineOverride ?? (recipe.Border.W > 0.0f && recipe.BorderWidth > 0.0f ? recipe.Border : null);
+        float borderW = outlineOverride is not null ? MathF.Max(1.0f, Skin.Tokens.Metrics.BorderWidth) : recipe.BorderWidth;
+        if (rim is { W: > 0.0f } edge && borderW > 0.0f)
+            RoundOutline(rect, radius, borderW, edge);
     }
 
     /// <summary>Fills a rectangle with a colour.</summary>
@@ -659,6 +740,13 @@ public sealed partial class UIDrawList
     {
         uint packed = SpriteItem.PackColor(color, out uint hdrFlags);
         Quad(rect, Vector2.Zero, Vector2.Zero, packed, SpriteItem.NoTexture | hdrFlags);
+    }
+
+    /// <summary>Fills a parallelogram by shifting the rectangle's X by slope times its Y offset from the centre.</summary>
+    public void SlantedRect(UIRect rect, float slope, Vector4 color)
+    {
+        uint packed = SpriteItem.PackColor(color, out uint hdrFlags);
+        Quad(rect, Vector2.Zero, Vector2.Zero, packed, SpriteItem.NoTexture | hdrFlags, 0.0f, slope, rect.Center.Y);
     }
 
     /// <summary>Draws the edge of a rectangle, on the inside.</summary>
@@ -722,10 +810,10 @@ public sealed partial class UIDrawList
     /// Fills a rectangle the way the skin has its flat controls, which is with rounded corners if it says so (see <see cref="UISkin.CornerRadius"/>).
     /// What a component draws itself with when the skin has no art for it.
     /// </summary>
-    public void Box(UIRect rect, Vector4 color) => RoundRect(rect, Skin.CornerRadius, color);
+    public void Box(UIRect rect, Vector4 color) => RoundRect(rect, Skin.Tokens.Metrics.RadiusMd, color);
 
     /// <summary>Draws the edge of what <see cref="Box"/> fills.</summary>
-    public void Frame(UIRect rect, float thickness, Vector4 color) => RoundOutline(rect, Skin.CornerRadius, thickness, color);
+    public void Frame(UIRect rect, float thickness, Vector4 color) => RoundOutline(rect, Skin.Tokens.Metrics.RadiusMd, thickness, color);
 
     /// <summary>Draws a region of the skin stretched over a rectangle.</summary>
     public void Region(in UIRegion region, UIRect rect, Vector4 tint) =>

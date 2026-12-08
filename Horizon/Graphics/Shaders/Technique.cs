@@ -29,9 +29,11 @@ namespace Horizon.Graphics;
 /// </summary>
 public class Technique
 {
-    private static readonly HashSet<(uint, string)> warned = [];
+    private static readonly HashSet<(uint, int, string)> warned = [];
 
     private Shader shader = Shader.Invalid;
+    private UniformBlockLayout boundLayout = UniformBlockLayout.Empty;
+    private int boundGeneration = -1;
     private byte[] block = [];
     private bool dirty = true;
 
@@ -61,7 +63,58 @@ public class Technique
         if (shader.IsValid) return;
 
         shader = inShader;
-        block = new byte[shader.Params.Size];
+        boundLayout = shader.Params;
+        boundGeneration = shader.Generation;
+        block = new byte[boundLayout.Size];
+        dirty = true;
+    }
+
+    /// <summary>
+    /// Ensures the local <c>Params</c> buffer matches <see cref="Shader.Params"/> after an in-place shader reload,
+    /// copying existing uniform values by matching member name and byte size.
+    /// </summary>
+    internal void EnsureCurrentLayout()
+    {
+        if (shader.Generation == boundGeneration)
+            return;
+
+        UniformBlockLayout nextLayout = shader.Params;
+        byte[] nextBlock = new byte[nextLayout.Size];
+
+        if (boundGeneration >= 0 && block.Length > 0 && boundLayout.Members.Count > 0)
+        {
+            for (int i = 0; i < boundLayout.Members.Count; i++)
+            {
+                var oldMember = boundLayout.Members[i];
+                if (!nextLayout.TryGet(oldMember.Name, out var newMember))
+                    continue;
+
+                if (oldMember.ArrayLength == 0 && newMember.ArrayLength == 0)
+                {
+                    if (oldMember.Size == newMember.Size &&
+                        oldMember.Offset + oldMember.Size <= block.Length &&
+                        newMember.Offset + newMember.Size <= nextBlock.Length)
+                    {
+                        Buffer.BlockCopy(block, oldMember.Offset, nextBlock, newMember.Offset, oldMember.Size);
+                    }
+                }
+                else if (oldMember.ArrayLength > 0 && newMember.ArrayLength > 0 && oldMember.Size == newMember.Size)
+                {
+                    int copyCount = Math.Min(oldMember.ArrayLength, newMember.ArrayLength);
+                    for (int idx = 0; idx < copyCount; idx++)
+                    {
+                        int srcOff = oldMember.Offset + idx * oldMember.ArrayStride;
+                        int dstOff = newMember.Offset + idx * newMember.ArrayStride;
+                        if (srcOff + oldMember.Size <= block.Length && dstOff + newMember.Size <= nextBlock.Length)
+                            Buffer.BlockCopy(block, srcOff, nextBlock, dstOff, oldMember.Size);
+                    }
+                }
+            }
+        }
+
+        block = nextBlock;
+        boundLayout = nextLayout;
+        boundGeneration = shader.Generation;
         dirty = true;
     }
 
@@ -113,6 +166,7 @@ public class Technique
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetParamsBlock<T>(in T value) where T : unmanaged
     {
+        EnsureCurrentLayout();
         if (block.Length == 0) return;
 
         int bytes = Math.Min(Unsafe.SizeOf<T>(), block.Length);
@@ -127,6 +181,7 @@ public class Technique
     /// <summary>Sets one element of an array, <c>uName[i]</c>.</summary>
     public void SetUniform<T>(string name, int index, in T value) where T : unmanaged
     {
+        EnsureCurrentLayout();
         if (!Find(name, out var member) || index < 0 || index >= Math.Max(member.ArrayLength, 1)) return;
 
         int at = member.Offset + index * (member.ArrayLength > 0 ? member.ArrayStride : member.Size);
@@ -141,6 +196,7 @@ public class Technique
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Write<T>(string name, in T value) where T : unmanaged
     {
+        EnsureCurrentLayout();
         if (!Find(name, out var member)) return;
 
         int bytes = Math.Min(Unsafe.SizeOf<T>(), member.Size);
@@ -154,6 +210,7 @@ public class Technique
 
     private void WriteArray<T>(string name, ReadOnlySpan<T> values) where T : unmanaged
     {
+        EnsureCurrentLayout();
         if (!Find(name, out var member)) return;
 
         int count = Math.Min(values.Length, Math.Max(member.ArrayLength, 1));
@@ -181,11 +238,25 @@ public class Technique
 
         lock (warned)
         {
-            if (warned.Add((shader.Handle, name)))
+            if (warned.Add((shader.Handle, shader.Generation, name)))
                 Log.Warning($"[Technique] {shader.Name ?? "a shader"} has no uniform called '{name}' in its Params, it is being ignored.");
         }
 
         return false;
+    }
+
+    /// <summary>Reads a uniform value back from the local parameter block (primarily for verification and tests).</summary>
+    internal bool TryReadUniform<T>(string name, out T value) where T : unmanaged
+    {
+        EnsureCurrentLayout();
+        if (!shader.Params.TryGet(name, out var member) || Unsafe.SizeOf<T>() > member.Size || member.Offset + Unsafe.SizeOf<T>() > block.Length)
+        {
+            value = default;
+            return false;
+        }
+
+        value = MemoryMarshal.Read<T>(block.AsSpan(member.Offset, Unsafe.SizeOf<T>()));
+        return true;
     }
 
     /// <summary>Called after the shader is bound.</summary>
@@ -194,6 +265,7 @@ public class Technique
 
     public void Bind()
     {
+        EnsureCurrentLayout();
         var device = GraphicsDevice.Current;
         device.BindShader(shader);
         device.BoundTechnique = this;
@@ -214,6 +286,7 @@ public class Technique
     /// <summary>Hands the block to the device if anything in it changed. The device calls this before every draw.</summary>
     internal void Flush(GraphicsDevice device)
     {
+        EnsureCurrentLayout();
         if (block.Length == 0) return;
         if (!dirty && ReferenceEquals(device.LastParamsTechnique, this)) return;
 

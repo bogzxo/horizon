@@ -158,6 +158,26 @@ public sealed class GlyphAtlas
     /// <summary>Whether there's a texture to draw with. Until the first upload text is drawn out of its field.</summary>
     public bool Ready => ready;
 
+    internal void ResetForShutdown()
+    {
+        lock (gate)
+        {
+            ready = false;
+            failed = false;
+            Texture = Texture.Invalid;
+            slots.Clear();
+            asciiPages.Clear();
+            pendingGlyphs.Clear();
+            pendingByteCount = 0;
+            uploadGlyphs.Clear();
+            uploadByteCount = 0;
+            shelfX = shelfY = shelfHeight = 0;
+            needsClear = false;
+            full = false;
+            generation++;
+        }
+    }
+
     /// <summary>Another number every time it's emptied, painting kept from before is no good after.</summary>
     public int Generation => generation;
 

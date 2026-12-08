@@ -9,6 +9,20 @@ public static class ContentFiles
     private static Installed installed = new(new DiskContent(), 0, "0|");
     private static long version;
 
+    /// <summary>
+    /// Raised when an asset path is invalidated/reloaded at runtime (e.g. via <see cref="NotifyReloaded"/> from the editor bridge).
+    /// </summary>
+    public static event Action<string>? Reloaded;
+
+    /// <summary>Broadcasts a live content reload notification for <paramref name="path"/>.</summary>
+    public static void NotifyReloaded(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        Reloaded?.Invoke(path);
+    }
+
     /// <summary>Install before starting engine threads. Replacing a source gives decoded caches a new identity.</summary>
     public static IContentFiles Source
     {

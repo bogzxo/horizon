@@ -70,6 +70,7 @@ public partial class UIModule
         Add<Table>("table");
         Add<DrawingPanel>("drawing");
         Add<FormPanel>("form");
+        Add<DockWorkspace>("dock_workspace");
 
         return builtIn;
     }

@@ -69,12 +69,16 @@ public sealed class ShaderPreprocessor : IDisposable
     private readonly Dictionary<string, string[]> fileSources = new();
     private readonly HashSet<string> included = new(Horizon.Core.Platform.PlatformPaths.Comparer);
     private readonly List<ShaderInput> inputs = [];
+    private readonly List<string> dependencyPaths = [];
 
     /// <summary>How big a bindless table the prelude declares, so how big a table the programs made from this expect.</summary>
     public uint BindlessCapacity { get; }
 
     /// <summary>Every file the last program read, itself first and then its includes in the order they came in.</summary>
     public IReadOnlyList<ShaderInput> Inputs => inputs;
+
+    /// <summary>Resolved paths of the root shader file and every <c>#include</c> file touched during preprocessing.</summary>
+    public IReadOnlyList<string> DependencyPaths => dependencyPaths;
 
     /// <summary>Reads from the installed content and declares the running device's bindless table.</summary>
     public ShaderPreprocessor() : this(null, null, recordInputs: true) { }
@@ -102,7 +106,9 @@ public sealed class ShaderPreprocessor : IDisposable
 
         included.Clear();
         inputs.Clear();
-        included.Add(content.ResolvePath(file));
+        dependencyPaths.Clear();
+        string resolved = content.ResolvePath(file);
+        included.Add(resolved);
         return Process(file, ReadLines(file), top: true);
     }
 
@@ -111,6 +117,7 @@ public sealed class ShaderPreprocessor : IDisposable
     {
         included.Clear();
         inputs.Clear();
+        dependencyPaths.Clear();
         return Process(file, lines, top: true);
     }
 
@@ -157,6 +164,10 @@ public sealed class ShaderPreprocessor : IDisposable
     {
         if (!fileSources.TryGetValue(path, out string[]? lines))
             fileSources[path] = lines = ShaderLines.Split(ContentFiles.ReadAllText(content, path));
+
+        string resolved = content.ResolvePath(path);
+        if (!dependencyPaths.Contains(resolved, Horizon.Core.Platform.PlatformPaths.Comparer))
+            dependencyPaths.Add(resolved);
 
         if (recordInputs)
             inputs.Add(new ShaderInput(path, ShaderLines.Hash(string.Join('\n', lines))));

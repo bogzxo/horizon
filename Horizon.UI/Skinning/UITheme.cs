@@ -24,6 +24,7 @@ public sealed record UIThemeInfo(string Name, string Title, string Art, string? 
 /// <item><c>syntax</c>, the colours of code it wants its own way, the rest stay as they were.</item>
 /// <item><c>terminal</c>, the sixteen colours of a terminal it wants its own way (red, bright_red), the rest worked out of its other colours.</item>
 /// <item><c>regions</c> and <c>icons</c>, a piece of art tinted for this theme, added to the skin's.</item>
+/// <item><c>surface_styles</c>, optional colour ramps and edges for the supported states of a component.</item>
 /// <item><c>corner_radius</c>, <c>popup_radius</c> and <c>row_height</c>, for a theme that's another shape of the skin as well as
 /// other colours, square and tight the way Visual Studio is.</item>
 /// </list>
@@ -43,7 +44,8 @@ internal sealed class UITheme
 
     public UIThemeInfo Info => new(Name, Title, Art, Base);
 
-    private static readonly HashSet<string> Allowed = ["title", "base", "art", "syntax", "terminal", "regions", "icons", "corner_radius", "popup_radius", "row_height"];
+    private static readonly HashSet<string> Allowed =
+        ["title", "base", "art", "syntax", "terminal", "regions", "icons", "corner_radius", "popup_radius", "card_radius", "card_inset", "pane_header_height", "row_height", "surface_styles", "density", "metrics"];
 
     private UITheme(string name, string title, string? baseTheme, string art, Dictionary<string, IRuntimeValue> changes)
     {

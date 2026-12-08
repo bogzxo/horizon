@@ -47,7 +47,10 @@ public partial class WindowPanel
     {
         base.OnParentChanged();
         if (Parent is not null && Visible)
+        {
             Enter();
+            KeepScrim();
+        }
         else if (Parent is null)
             StopLeaving();
         wasUp = Parent is not null && Visible;
@@ -202,6 +205,8 @@ public partial class WindowPanel
         Visible = false;
         wasUp = false;
         Settle();
+        if (DetachOnClose)
+            Parent?.Remove(this);
         OnClosed?.Invoke();
     }
 
@@ -218,7 +223,10 @@ public partial class WindowPanel
         }
 
         leaving = false;
+        Visible = false;
+        wasUp = false;
         Settle();
+        OnClosed?.Invoke();
     }
 
     // Drawn the way the layout has it, no motion left on it

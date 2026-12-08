@@ -398,7 +398,7 @@ internal sealed class UIGlassPass : IDisposable
         Vector2 pointerPx = GameEngine.Instance?.Input?.Mouse?.WindowPosition ?? new Vector2(-10000.0f, -10000.0f);
         glass.SetUniform(UNIFORM_POINTER, in pointerPx);
         glass.SetUniform(UNIFORM_HEADROOM, MathF.Max(Headroom, 1.0f));
-        glass.SetUniform("uAcrylic", seeThrough ? 2.0f : acrylic ? 1.0f : 0.0f);
+        glass.SetUniform("uAcrylic", seeThrough ? 2.0f : acrylic ? 1.0f : pane.Lens == UIGlass.CLEAN_LENS ? -1.0f : 0.0f);
 
         try
         {

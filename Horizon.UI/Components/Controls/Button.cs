@@ -15,9 +15,8 @@ namespace Horizon.UI.Components;
 /// </summary>
 public class Button : UIComponent
 {
-    // What the name of a style ends in when it has no body of its own, and how much of the skin's colour the chosen one of those is filled with
+    // What the name of a style ends in when it has no body of its own.
     private const string FLAT_SUFFIX = "_flat";
-    private const float CHOSEN_FILL = 0.13f;
 
     private string style = "button";
     private string pressedStyle = "button_pressed";
@@ -97,6 +96,16 @@ public class Button : UIComponent
     public bool Danger { get; set; }
 
     /// <summary>
+    /// Semantic intent colour for this button (accent, success, warning, danger, info), resolved through <see cref="UISkin.ToneColor"/>.
+    /// </summary>
+    public UITone Tone { get; set; } = UITone.Neutral;
+
+    /// <summary>
+    /// Whether the button renders with a soft semantic tinted pill background and crisp hairline outline.
+    /// </summary>
+    public bool Tinted { get; set; }
+
+    /// <summary>
     /// An edge of the button that gets a line in the accent colour while it is selected, the bar down the left of the
     /// view that is open in an activity bar, VS Code's. None for none, which is what a button comes as. In a layout
     /// <c>indicator: "left"</c>.
@@ -111,6 +120,12 @@ public class Button : UIComponent
     /// (hovered or <see cref="Selected"/>) and a squeeze when it is pressed.
     /// </summary>
     public bool Animated { get; set; } = true;
+
+    /// <summary>
+    /// Suppresses the flat button's own static selected fill/border when an external matched-geometry pill
+    /// (such as a sliding segmented control or mode switch) paints the active highlight behind the row.
+    /// </summary>
+    public bool SuppressSelectionFill { get; set; }
 
     // Whether the button was lit up on the last update, and whether there has been one yet.
     private bool wasLit, wasPressed, updated, buttonDroveScale;
@@ -190,10 +205,15 @@ public class Button : UIComponent
         return shown;
     }
 
+    private UIEdges EffectivePadding(UISkin skin, bool hasArt, in UIRegion region) =>
+        Padding != default ? Padding : (hasArt ? region.ContentOr(skin.ButtonPadding) : skin.ButtonPadding);
+
     protected override Vector2 Measure(UISkin skin)
     {
         string written = Written();
         float scale = LabelScale > 0.0f ? LabelScale : skin.TextScale;
+        bool hasArt = skin.TryGetRegion(style, out var region);
+        UIEdges padding = EffectivePadding(skin, hasArt, in region);
         if (ReferenceEquals(measuredWritten, written)
             && ReferenceEquals(measuredStyle, style)
             && ReferenceEquals(measuredSkin, skin)
@@ -201,14 +221,12 @@ public class Button : UIComponent
             && measuredScale == scale
             && measuredSkinsVersion == UISkins.Version
             && measuredSymbolsLoaded == UISymbols.IsLoaded
-            && measuredPadding == skin.ButtonPadding)
+            && measuredPadding == padding)
             return measuredSize;
 
         Vector2 label = skin.Font.Measure(written, scale);
-        bool hasArt = skin.TryGetRegion(style, out var region);
 
         // Art that says where its label goes is given that much room around it, otherwise the skin decides.
-        UIEdges padding = hasArt ? region.ContentOr(skin.ButtonPadding) : skin.ButtonPadding;
         measuredWritten = written;
         measuredStyle = style;
         measuredSkin = skin;
@@ -216,7 +234,7 @@ public class Button : UIComponent
         measuredScale = scale;
         measuredSkinsVersion = UISkins.Version;
         measuredSymbolsLoaded = UISymbols.IsLoaded;
-        measuredPadding = skin.ButtonPadding;
+        measuredPadding = padding;
         measuredSize = Vector2.Max(hasArt ? region.Size : Vector2.Zero, label + padding.Total);
         return measuredSize;
     }
@@ -246,12 +264,14 @@ public class Button : UIComponent
             if (enabled)
             {
                 Vector4 accent = FillOf(skin);
-                list.Box(Bounds, (down ? accent * 0.85f : hovered ? Vector4.Lerp(accent, Vector4.One, 0.12f) : accent) with { W = 1.0f });
+                bool translucentHost = ResolveSurfaceContext(skin).Translucent;
+                float alpha = translucentHost ? 0.94f : 1.0f;
+                list.Box(Bounds, (down ? accent * 0.85f : hovered ? Vector4.Lerp(accent, Vector4.One, 0.12f) : accent) with { W = alpha });
             }
             else
             {
                 // Drop disabled accent/danger fills to the neutral control surface so fill and label do not converge.
-                list.Box(Bounds, skin.Palette.Control);
+                list.Box(Bounds, skin.Tokens.ResolveSurface(UISurfaceRole.Control).Fill);
             }
             primary = true;
         }
@@ -287,7 +307,7 @@ public class Button : UIComponent
 
         // The label is centred on what the padding leaves over, which is the face of the button when
         // the art has a lip or a shadow along one side. It sinks smoothly with the button press.
-        UIRect area = Bounds.Shrink(hasArt ? region.ContentOr(skin.ButtonPadding) : skin.ButtonPadding);
+        UIRect area = Bounds.Shrink(EffectivePadding(skin, hasArt, in region));
         float pressSink = Animated && list.Moves && MotionSpeed > 0.0f
             ? Math.Clamp(pressDepthSpring.Value, 0.0f, 1.0f) * 2.0f
             : (down ? 2.0f : 0.0f);
@@ -303,7 +323,13 @@ public class Button : UIComponent
         else
             colour = disabledInk;
         string label = Resolve(Label);
-        if (IconColor is { } iconColour && Icon.Length > 0 && UISymbols.TryGet(Icon, out _) && label.Length > 0 && Align is Origin.Left or Origin.Center or Origin.Right)
+        bool hasSymbol = Icon.Length > 0 && UISymbols.TryGet(Icon, out _);
+        Vector4? effectiveIconColor = IconColor ?? (!primary && Tone != UITone.Neutral ? skin.ToneColor(Tone) : null);
+        Vector4 iconTint = effectiveIconColor is { } explicitOrTone
+            ? (enabled ? explicitOrTone : hasArt ? explicitOrTone * tint : disabledInk)
+            : colour;
+
+        if (hasSymbol && label.Length > 0 && iconTint != colour && Align is Origin.Left or Origin.Center or Origin.Right)
         {
             // The icon written on its own in its colour and the label after it, the two placed where the whole would be
             if (!ReferenceEquals(Icon, iconOf))
@@ -320,12 +346,11 @@ public class Button : UIComponent
                 Origin.Right => area.Max.X - whole,
                 _ => area.Min.X + (area.Size.X - whole) * 0.5f
             };
-            Vector4 iconTint = enabled ? iconColour : hasArt ? iconColour * tint : disabledInk;
             list.Text(icon, new UIRect(new Vector2(start, area.Min.Y), new Vector2(start + iconWidth, area.Max.Y)), Origin.Left, scale, iconTint);
             list.Text(label, new UIRect(new Vector2(start + iconWidth, area.Min.Y), area.Max with { X = MathF.Max(area.Max.X, start + iconWidth) }), Origin.Left, scale, colour);
         }
         else
-            list.Text(Written(), area, Align, scale, colour);
+            list.Text(Written(), area, Align, scale, hasSymbol && label.Length == 0 ? iconTint : colour);
         list.EndParts();
     }
 
@@ -353,12 +378,16 @@ public class Button : UIComponent
         hash.Add(IsPressed);
         hash.Add(Primary);
         hash.Add(Danger);
+        hash.Add(Tone);
+        hash.Add(Tinted);
         hash.Add(Indicator);
+        hash.Add(SuppressSelectionFill);
         return hash.ToHashCode() & 0x7FFFFFFF;
     }
 
-    // The fill of a primary button, the accent, or the skin's error red for a dangerous one
-    private Vector4 FillOf(UISkin skin) => (Danger ? skin.ErrorColor : skin.AccentColor) with { W = 1.0f };
+    // The fill of a primary button, danger red when destructive, otherwise its semantic tone or the skin's accent.
+    private Vector4 FillOf(UISkin skin) =>
+        (Danger ? skin.ErrorColor : Tone != UITone.Neutral ? skin.ToneColor(Tone) : skin.AccentColor) with { W = 1.0f };
 
     // Whichever of the skin's text colours reads on that fill; on a bright accent or danger fill in a dark theme,
     // use the dark surface ink whenever neither light text reaches 4.5:1 and dark ink reads better.
@@ -401,32 +430,80 @@ public class Button : UIComponent
     private void PaintFlat(UIDrawList list, UISkin skin, bool down, bool hovered, bool enabled)
     {
         bool chosen = Chosen && enabled;
+        bool hasTone = Tone != UITone.Neutral;
+        Vector4 toneColor = hasTone ? skin.ToneColor(Tone) : skin.AccentColor;
 
-        // A style that calls itself flat has no body. It is a label that lights up, and stays lit while it is the chosen one
+        // A style that calls itself flat has no body. It stays light unless chosen, tinted, hovered, or pressed.
         if (style.EndsWith(FLAT_SUFFIX))
         {
-            bool pointerHovered = enabled && PointerLit && !down;
+            if (!enabled)
+                return;
 
-            // The chosen one a lighter pill of the text's colour, a segment of a segmented control. It was the accent seen
-            // through, gold over Horizon's blue, which came out olive, and the accent is for the indicator when it has one
-            if (chosen)
-                list.Box(Bounds, skin.TextColor with { W = CHOSEN_FILL });
-            if (pointerHovered || down)
-                list.Box(Bounds, skin.HoverColor);
+            bool pointerHovered = PointerLit && !down;
+            if (chosen && !SuppressSelectionFill)
+            {
+                list.Box(Bounds, toneColor with { W = pointerHovered || down ? 0.26f : 0.18f });
+                list.Frame(Bounds, 1.0f, toneColor with { W = 0.45f });
+            }
+            else if (!chosen && Tinted)
+            {
+                PaintTintedPill(list, skin, pointerHovered, down);
+            }
+            else if (!chosen && (pointerHovered || down))
+            {
+                UIToneRecipe recipe = skin.Tokens.ResolveTone(Tone, tinted: false, hovered: pointerHovered, pressed: down);
+                list.Box(Bounds, recipe.Fill);
+            }
+
             return;
         }
 
-        list.Box(Bounds, enabled
-            ? skin.ControlColor * (down ? new Vector4(0.8f, 0.8f, 0.8f, 1.0f) : Vector4.One)
-            : skin.Palette.Control with { W = skin.Palette.Control.W * 0.7f });
+        if (Tinted && enabled)
+        {
+            bool pointerHovered = PointerLit && !down;
+            if (chosen)
+            {
+                list.Box(Bounds, toneColor with { W = pointerHovered || down ? 0.26f : 0.18f });
+                list.Frame(Bounds, 1.0f, toneColor with { W = 0.45f });
+            }
+            else
+            {
+                PaintTintedPill(list, skin, pointerHovered, down);
+            }
+            return;
+        }
 
-        if (hovered)
-            list.Box(Bounds, skin.HoverColor);
+        if (skin.SurfaceStyles is not null)
+        {
+            UISurfaceState state = !enabled ? UISurfaceState.Disabled
+                : down ? UISurfaceState.Pressed
+                : chosen ? UISurfaceState.Selected
+                : hovered ? UISurfaceState.Hover
+                : IsFocused ? UISurfaceState.Default : UISurfaceState.Normal;
+            if (list.Surface(style, state, Bounds))
+                return;
+        }
+
+        UISkinTokens tokens = skin.Tokens;
+        UISurfaceRecipe controlRecipe = tokens.ResolveSurface(down && enabled ? UISurfaceRole.ControlPressed : UISurfaceRole.Control);
+        list.Box(Bounds, enabled
+            ? controlRecipe.Fill
+            : controlRecipe.Fill with { W = controlRecipe.Fill.W * 0.7f });
+
+        if (hovered && !down)
+            list.Box(Bounds, tokens.ResolveSurface(UISurfaceRole.ControlHover).Fill);
 
         if (chosen)
-            list.Frame(Bounds, 1.5f, skin.HighlightColor with { W = 0.8f });
-        else if (skin.BorderColor.W > 0.0f)
-            list.Frame(Bounds, 1.0f, skin.BorderColor * new Vector4(1.0f, 1.0f, 1.0f, enabled ? 0.5f : 0.35f));
+            list.Frame(Bounds, tokens.Metrics.FocusRingWidth, skin.HighlightColor with { W = 0.8f });
+        else if (controlRecipe.Border.W > 0.0f)
+            list.Frame(Bounds, tokens.Metrics.BorderWidth, controlRecipe.Border * new Vector4(1.0f, 1.0f, 1.0f, enabled ? 0.5f : 0.35f));
+    }
+
+    private void PaintTintedPill(UIDrawList list, UISkin skin, bool pointerHovered, bool down)
+    {
+        UIToneRecipe recipe = skin.Tokens.ResolveTone(Tone, tinted: true, hovered: pointerHovered, pressed: down);
+        list.Box(Bounds, recipe.Fill);
+        list.Frame(Bounds, 1.0f, recipe.Border);
     }
 
     // How much of its give the compositor keeps (UICompositor.ButtonGive), all of it outside of one
@@ -449,9 +526,9 @@ public class Button : UIComponent
         bool pressed = IsPressed && IsHovered && EnabledInHierarchy;
 
         // A button that is lit from the start hasn't changed, there is nothing to bump for.
-        if (lit && !wasLit && updated && Animated && give > 0.0f && MotionTime(0.2f) is var duration and > 0.0f)
+        if (lit && !wasLit && updated && Animated && give > 0.0f && MotionTime(0.14f) is var duration and > 0.0f)
         {
-            StartPunch(0.05f * give, duration);
+            StartPunch(0.018f * give, duration);
             Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
         }
 
@@ -460,8 +537,8 @@ public class Button : UIComponent
         if (punchActive)
         {
             punchElapsed += dt;
-            float d1 = punchDuration * 0.3f;
-            float d2 = punchDuration * 0.7f;
+            float d1 = punchDuration * 0.35f;
+            float d2 = punchDuration * 0.65f;
             float peak = 1.0f + punchAmount;
             if (punchElapsed < d1 && d1 > 0.0f)
             {
@@ -471,7 +548,7 @@ public class Button : UIComponent
             }
             else if (punchElapsed < punchDuration && d2 > 0.0f)
             {
-                float t = Horizon.Core.Tweening.Ease.Apply(Horizon.Core.Tweening.Easing.OutBack, (punchElapsed - d1) / d2);
+                float t = Horizon.Core.Tweening.Ease.Apply(Horizon.Core.Tweening.Easing.OutCubic, (punchElapsed - d1) / d2);
                 punchScale = peak + (1.0f - peak) * t;
                 animating = true;
             }
@@ -551,6 +628,8 @@ public class Button : UIComponent
             case "selected": Selected = Horizon.UI.Scripting.UIScript.ToBoolean(value, name); return true;
             case "primary": Primary = Horizon.UI.Scripting.UIScript.ToBoolean(value, name); return true;
             case "danger": Danger = Horizon.UI.Scripting.UIScript.ToBoolean(value, name); return true;
+            case "tone": Tone = Horizon.UI.Scripting.UIScript.ToEnum<UITone>(value, name); return true;
+            case "tinted": Tinted = Horizon.UI.Scripting.UIScript.ToBoolean(value, name); return true;
             case "indicator": Indicator = Horizon.UI.Scripting.UIScript.ToEnum<UIResize>(value, name); return true;
             case "animated": Animated = Horizon.UI.Scripting.UIScript.ToBoolean(value, name); return true;
             case "spr_scale": Scale = Horizon.UI.Scripting.UIScript.ToVector2(value, name); return true;
@@ -574,6 +653,8 @@ public class Button : UIComponent
         Expose("selected", () => Selected, value => Selected = value);
         Expose("primary", () => Primary, value => Primary = value);
         Expose("danger", () => Danger, value => Danger = value);
+        Expose("tone", () => UIScript.FromEnum(Tone), value => Tone = UIScript.ToEnum<UITone>(value, "tone"));
+        Expose("tinted", () => Tinted, value => Tinted = value);
         Expose("indicator", () => UIScript.FromEnum(Indicator), value => Indicator = UIScript.ToEnum<UIResize>(value, "indicator"));
         Expose("animated", () => Animated, value => Animated = value);
 

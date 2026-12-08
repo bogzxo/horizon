@@ -657,12 +657,8 @@ public partial class ListBox : UIComponent
         {
             float pillTop = Bounds.Max.Y - headingHeight + pillShift;
             UIRect pillRow = new(new Vector2(Bounds.Min.X, pillTop - rowHeight), new Vector2(right, pillTop));
-            UIRect pillSlip = pillRow.Shrink(new UIEdges(ROW_INSET, 1.0f));
-            list.Box(pillSlip, skin.TextColor with { W = PICKED } * tint);
-            list.RoundRect(
-                new UIRect(new Vector2(pillSlip.Min.X + 3, pillSlip.Min.Y + 5), new Vector2(pillSlip.Min.X + 5, pillSlip.Max.Y - 5)),
-                1,
-                skin.AccentColor with { W = skin.AccentColor.W * tint.W });
+            UIRect pillSlip = UIRowChrome.InsetRow(pillRow, skin);
+            UIRowChrome.PaintSelection(list, pillSlip, IsFocused, tint);
         }
         list.PopFrame();
 
@@ -682,7 +678,7 @@ public partial class ListBox : UIComponent
             // It was the accent half seen through, which over Horizon's blue came out the colour of a swamp, and then the
             // accent whole, a bar of gold down every list, and the accent is for what's on and what has the keyboard
             bool chosen = i == index;
-            UIRect slip = row.Shrink(new UIEdges(ROW_INSET, 1.0f));
+            UIRect slip = UIRowChrome.InsetRow(row, skin);
 
             // A group's heading, small and quiet, with no highlight under it
             if (IsInert(i))
@@ -693,9 +689,8 @@ public partial class ListBox : UIComponent
                 continue;
             }
 
-            list.Box(slip, !chosen && IsHovered && enabled && Hovering(row)
-                ? skin.HoverColor with { W = skin.HoverColor.W * 0.6f }
-                : skin.HoverColor with { W = 0.0f });
+            bool lit = !chosen && IsHovered && enabled && Hovering(row);
+            UIRowChrome.PaintHover(list, slip, lit, alphaScale: 0.6f);
 
             Vector4 ink = skin.TextColor;
             float size = scale;

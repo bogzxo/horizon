@@ -98,10 +98,26 @@ public abstract partial class UIComponent
         if (ReferenceEquals(module, value))
             return;
 
+        UIModule? previous = module;
         module = value;
+        OnModuleChanged(previous);
+        if (value is not null)
+        {
+            if (pendingFocus)
+            {
+                pendingFocus = false;
+                value.Compositor.Focus = this;
+            }
+            if (value.Skin is { } activeSkin)
+                OnSkinChanged(activeSkin);
+        }
         foreach (var child in children)
             child.SetModule(value);
     }
+
+    /// <summary>Called whenever this component's owning <see cref="UIModule"/> changes (subtree attach or detach).</summary>
+    protected virtual void OnModuleChanged(UIModule? previous)
+    { }
 
     /// <summary>The point of the parent this component is attached to.</summary>
     public Origin Anchor { get; set; } = Origin.Center;
@@ -250,6 +266,27 @@ public abstract partial class UIComponent
             }
             return true;
         }
+    }
+
+    /// <summary>
+    /// Optional ambient surface context contributed by this component to its descendants (for example a rounded or
+    /// translucent card <see cref="Panel"/>). Override in surface-bearing containers.
+    /// </summary>
+    protected virtual UISurfaceContext? ProvidedSurfaceContext(UISkin skin) => null;
+
+    /// <summary>
+    /// Resolves the nearest enclosing <see cref="UISurfaceContext"/> for this component, walking upward through
+    /// ancestors so nested controls inherit card rounding and translucency without parent-specific patches.
+    /// </summary>
+    public UISurfaceContext ResolveSurfaceContext(UISkin skin)
+    {
+        for (UIComponent? at = Parent; at is not null; at = at.Parent)
+        {
+            if (at.ProvidedSurfaceContext(skin) is { } ctx)
+                return ctx;
+        }
+
+        return UISurfaceContext.None;
     }
 
     /// <summary>
@@ -673,10 +710,13 @@ public abstract partial class UIComponent
         // Every quad is ours by name, see UIDrawList.PushOwner. The animation's frame is named after us too
         list.PushOwner(this);
 
-        // Where the layout put us, while it's moving things about, see UIDrawList.LayoutMoves
+        // Where the layout put us, while it's moving things about, see UIDrawList.LayoutMoves.
+        // Anchor to the top-left corner (Min.X, Max.Y) because Horizon UI is Y-up and top-down content
+        // lays out from Max.Y; anchoring to Min.Y makes stationary top-aligned views jiggle vertically
+        // when their bottom edge moves (e.g. a bottom panel folding or unfolding underneath an editor).
         bool laidOut = list.LayoutMoves;
         if (laidOut)
-            list.PushLaidFrame(Bounds.Min);
+            list.PushLaidFrame(new Vector2(Bounds.Min.X, Bounds.Max.Y));
 
         // Fade drawers a little during the slide unless the surface and contents travel together at full opacity.
         float opacity = slideWanted is null || SlideAsUnit ? Opacity : Opacity * (SLIDE_FADE + (1.0f - SLIDE_FADE) * SlideAmount);
@@ -858,6 +898,17 @@ public abstract partial class UIComponent
 
     /// <summary>Called once per state update, on the simulation thread.</summary>
     protected virtual void Update(float dt)
+    { }
+
+    internal void NotifySkinChanged(UISkin skin)
+    {
+        OnSkinChanged(skin);
+        foreach (var child in children)
+            child.NotifySkinChanged(skin);
+    }
+
+    /// <summary>Called recursively when the owning module's active <see cref="UISkin"/> changes.</summary>
+    protected virtual void OnSkinChanged(UISkin skin)
     { }
 
     /// <summary>An IME preedit composition update while this component has keyboard focus.</summary>

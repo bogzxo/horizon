@@ -14,6 +14,12 @@ public partial class UICompositor
     {
         lock (skinLock)
             requestedPaletteSkin = apply is null ? null : new(directory, file, apply);
+
+        if (Horizon.Engine.GameEngine.Instance?.WindowManager is { } window)
+        {
+            window.RequestFrames();
+            window.Wake();
+        }
     }
 
     private partial bool LoadRequestedPaletteSkin();
@@ -64,6 +70,11 @@ public partial class UICompositor
         Skin = loaded;
         pictureCurrent = false;
         refreshedAt = 0;
+        if (Horizon.Engine.GameEngine.Instance?.WindowManager is { } window)
+        {
+            window.RequestFrames();
+            window.Wake();
+        }
     }
 
     /// <summary>Releases private palette skins on the render thread when the scene is disposed.</summary>

@@ -41,8 +41,8 @@ public sealed unsafe partial class GraphicsDevice
         ? new Vector2(scene.Width, scene.Height)
         : new Vector2(WindowImageWidth, WindowImageHeight);
 
-    internal uint WindowImageWidth => Frame.HasImage ? windowExtent.Width : swapchain.Width;
-    internal uint WindowImageHeight => Frame.HasImage ? windowExtent.Height : swapchain.Height;
+    internal uint WindowImageWidth => Frame.HasImage ? windowExtent.Width : (offscreenTarget is { IsValid: true } off ? off.Width : swapchain.Width);
+    internal uint WindowImageHeight => Frame.HasImage ? windowExtent.Height : (offscreenTarget is { IsValid: true } off ? off.Height : swapchain.Height);
 
     /// <summary>Helper method for <see cref="CopyWindow"/> while the scene stands in for the window, a blit of its colours.</summary>
     private void CopySceneTarget(RenderTarget scene, RenderTarget into, uint width, uint height)

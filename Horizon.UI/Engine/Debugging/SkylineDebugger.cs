@@ -103,6 +103,7 @@ public sealed partial class SkylineDebugger : GameObject, IGameDebugger
     public SkylineDebugger()
     {
         Name = "Skyline Debugger";
+        InitializeBridgeService();
 
         switch (Environment.GetEnvironmentVariable(ENVIRONMENT_VARIABLE)?.Trim().ToLowerInvariant())
         {
@@ -179,13 +180,14 @@ public sealed partial class SkylineDebugger : GameObject, IGameDebugger
 
         BuildMenus();
 
-        Log.Written += log.Hear;
+        // Replay any startup log entries recorded before UI initialization into the dock's LogView.
+        foreach (var (lvl, msg) in bridgeService.GetBufferedLogs())
+            log.Hear(lvl, msg);
     }
 
     protected override void DisposeOther()
     {
-        if (log is not null)
-            Log.Written -= log.Hear;
+        DisposeBridgeService();
 
         picture?.Dispose();
         foreach (var (target, _) in retired)
@@ -200,9 +202,10 @@ public sealed partial class SkylineDebugger : GameObject, IGameDebugger
     internal void Select(object? target, bool reveal)
     {
         Selected = target;
-        inspector.Show(target);
+        inspector?.Show(target);
+        bridgeService.NotifySelection(target);
 
-        if (!reveal || target is null)
+        if (!reveal || target is null || IsBridged)
             return;
 
         Shown = true;
@@ -246,7 +249,7 @@ public sealed partial class SkylineDebugger : GameObject, IGameDebugger
     {
         void Visit(Entity entity)
         {
-            if (ReferenceEquals(entity, this))
+            if (entity is null || ReferenceEquals(entity, this))
                 return;
 
             if (entity is T self) action(self);
@@ -263,7 +266,8 @@ public sealed partial class SkylineDebugger : GameObject, IGameDebugger
                 Visit(scene);
         }
 
-        Visit(Engine);
+        if (OwnerEngine is { } engine)
+            Visit(engine);
     }
 
     /* The mouse, the keys and the layout, once an update and before the scene has its turn */
@@ -282,6 +286,8 @@ public sealed partial class SkylineDebugger : GameObject, IGameDebugger
 
     public override void UpdateState(float dt)
     {
+        MaintainBridgeAndOverlays();
+
         var keyboard = Engine.Input.Keyboard;
         var mouse = Engine.Input.Mouse;
         bool typing = ui.Focus is not null;

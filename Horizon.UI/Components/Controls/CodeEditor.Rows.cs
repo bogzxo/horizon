@@ -71,7 +71,10 @@ public partial class CodeEditor
         {
             wordWrap = value;
             if (value)
+            {
+                ClearScrollGoalX();
                 scrollX = 0.0f;
+            }
         }
     }
 

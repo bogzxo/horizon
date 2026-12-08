@@ -198,7 +198,21 @@ DualOutput fsMain(Varyings input)
     {
         float4 tex = float4(1.0, 1.0, 1.0, 1.0);
         float2 local = input.texel, half = input.texelSize;
-        if (input.shape.y > 0.0)
+        uint ramp = input.flags & TEXTURE_MASK;
+        if (ramp != NO_TEXTURE)
+        {
+            // TexMin holds the atlas origin of the ramp. Keep its full height when the shape is cropped.
+            uint width, height;
+            uTextures[NonUniformResourceIndex(ramp)].GetDimensions(width, height);
+            bool across = (input.flags & CORNER_FLAG) != 0u;
+            float along = saturate(across ? 0.5 + local.x / max(2.0 * half.x, 0.0001)
+                                           : 0.5 - local.y / max(2.0 * half.y, 0.0001));
+            // Keep in step with the 128 rows in UISurfaceStyles.
+            float2 uv = (input.shape + float2(0.5, min(along * 128.0, 127.5))) / float2(width, height);
+            tex = uTextures[NonUniformResourceIndex(ramp)].SampleLevel(uv, 0.0);
+            tex.a *= saturate(0.5 - roundBox(local, half, input.ring));
+        }
+        else if (input.shape.y > 0.0)
         {
             float reach = max(input.ring, 0.0001);
             float2 inner = max(half - reach, 0.0);

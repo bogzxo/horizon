@@ -133,7 +133,7 @@ public sealed class VertexArray : GpuResource, IDisposable
 
     public void Dispose()
     {
-        ObjectManager.Instance.VertexArrays.Remove(this);
+        ObjectManager.Instance?.VertexArrays.Remove(this);
         GC.SuppressFinalize(this);
     }
 

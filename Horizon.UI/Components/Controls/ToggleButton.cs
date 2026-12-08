@@ -147,9 +147,10 @@ public class ToggleButton : UIComponent
 
         float height = MathF.Round(side * 0.7f), width = MathF.Round(height * 1.8f);
         var track = new UIRect(new Vector2(Bounds.Min.X, Bounds.Center.Y - height * 0.5f), new Vector2(Bounds.Min.X + width, Bounds.Center.Y + height * 0.5f));
-        Vector4 off = skin.ControlColor with { W = 1.0f }, on = skin.AccentColor with { W = 1.0f };
+        UISurfaceRecipe control = skin.Tokens.ResolveSurface(UISurfaceRole.Control);
+        Vector4 off = control.Fill, on = skin.AccentColor;
         list.RoundRect(track, height * 0.5f, Vector4.Lerp(off, on, knob) * tint);
-        list.RoundOutline(track, height * 0.5f, 1.0f, skin.BorderColor * tint);
+        list.RoundOutline(track, height * 0.5f, skin.Tokens.Metrics.BorderWidth, control.Border * tint);
 
         float inset = MathF.Max(2.0f, height * 0.14f), round = height - inset * 2.0f;
         float x = track.Min.X + inset + (width - inset * 2.0f - round) * knob;
