@@ -22,6 +22,7 @@ using Horizon.Rendering.Primitives;
 namespace Horizon.Tests.Bridge;
 
 [Collection("UI focus restoration")]
+[Trait("Category", "Integration")]
 public class HorizonPhase7SkylineAndPauseTests
 {
     private sealed class TestEntity : Entity

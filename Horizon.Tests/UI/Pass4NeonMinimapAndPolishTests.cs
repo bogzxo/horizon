@@ -17,10 +17,9 @@ namespace Horizon.Tests.UI;
 /// stability under <see cref="UIDrawList.LayoutMoves"/>, flat selected <see cref="Button"/> fill de-duplication,
 /// and retained fluid glass <c>uPointer</c> invalidation.
 /// </summary>
-[Collection("UI focus restoration")]
 public sealed class Pass4NeonMinimapAndPolishTests
 {
-    private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static readonly UISkin Skin = new(TestFonts.CascadiaMono);
     private static readonly UIRect Screen = new(Vector2.Zero, new Vector2(900.0f, 600.0f));
 
     private static uint RgbOf(Vector4 colour) => SpriteItem.PackColor(colour) & 0x00FFFFFFu;

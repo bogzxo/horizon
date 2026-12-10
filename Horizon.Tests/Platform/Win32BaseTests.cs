@@ -15,7 +15,6 @@ namespace Horizon.Tests.Platform;
 /// subclasses, the raise path through WindowsTouch, the platform report and the shared platform types' defaults.
 /// Anything native runs on Windows only and passes elsewhere.
 /// </summary>
-[Collection("UI focus restoration")]
 public sealed unsafe class Win32BaseTests
 {
     // ---- Shared platform types

@@ -96,7 +96,7 @@ public class SemanticTokensServerTests
         }
         Assert.Equal(1, server.InlayRefreshes);
         Assert.Equal(1, server.SemanticRefreshes);
-
+        toClient.Dispose();
     }
 
     [Fact]
@@ -116,6 +116,7 @@ public class SemanticTokensServerTests
         Task<IReadOnlyList<SemanticSpan>?> asked = server.SemanticTokens(Path.Combine(Path.GetTempPath(), "plain.txt"), 1);
         Assert.True(asked.Wait(TimeSpan.FromSeconds(5)));
         Assert.Null(asked.Result);
+        toClient.Dispose();
     }
 
     private static bool WaitFor(Func<bool> until, int milliseconds = 10000)

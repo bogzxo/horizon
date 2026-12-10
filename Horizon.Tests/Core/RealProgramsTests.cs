@@ -10,6 +10,7 @@ namespace Horizon.Tests.Core;
 /// now, the Unix pty is unrun.
 /// </summary>
 [Collection(RealProcessesCollection.NAME)]
+[Trait("Category", "Integration")]
 public class RealProgramsTests
 {
     private sealed class Run : IDisposable

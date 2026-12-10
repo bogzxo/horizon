@@ -470,7 +470,7 @@ public sealed class AppleSpringsAndSheetsTests : IDisposable
 
     private static (UICompositor Compositor, UIModule Module, UISkin Skin) MakeSkinnedHost()
     {
-        var skin = new UISkin(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+        var skin = new UISkin(TestFonts.CascadiaMono);
         var host = new UICompositor(new Camera2D(new Vector2(800, 600)));
         typeof(UICompositor).GetField("skin", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(host, skin);
         return (host, host.CreateModule(), skin);
@@ -629,7 +629,7 @@ public sealed class AppleSpringsAndSheetsTests : IDisposable
     [Fact]
     public void MenuPanel_glass_highlight_uses_vibrancy_accent_capsule_and_preserves_destructive_wash()
     {
-        var darkSkin = new UISkin(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+        var darkSkin = new UISkin(TestFonts.CascadiaMono);
         darkSkin.Palette.Panel = new Vector4(0.10f, 0.12f, 0.17f, 1.0f);
         darkSkin.Palette.Text = new Vector4(0.92f, 0.94f, 0.98f, 1.0f);
         Assert.True(darkSkin.Palette.IsDark);

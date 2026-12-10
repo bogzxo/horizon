@@ -9,6 +9,7 @@ namespace Horizon.Tests.Shaders;
 /// text is the same whatever order they were asked in, and a builder can tell when the sources moved on without it.
 /// </summary>
 [Collection(SlangCompiles.NAME)]
+[Trait("Category", "Integration")]
 public class ShaderManifestTests
 {
     [Fact]

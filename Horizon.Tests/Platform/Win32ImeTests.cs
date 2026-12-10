@@ -14,7 +14,6 @@ using Horizon.UI.Skinning;
 
 namespace Horizon.Tests.Platform;
 
-[Collection("UI focus restoration")]
 [SupportedOSPlatform("windows")]
 public sealed unsafe class Win32ImeTests
 {
@@ -87,7 +86,7 @@ public sealed unsafe class Win32ImeTests
     [Fact]
     public void Decoded_preedit_draws_an_underline_without_editing_the_document()
     {
-        var skin = new UISkin(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"))
+        var skin = new UISkin(TestFonts.CascadiaMono)
         {
             HighlightColor = new Vector4(1, 0, 1, 1),
         };

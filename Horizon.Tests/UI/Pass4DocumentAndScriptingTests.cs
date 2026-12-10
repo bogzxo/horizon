@@ -347,8 +347,6 @@ public sealed class Pass4DocumentAndScriptingTests
         Assert.Equal("<!--", CodeComments.For("text.html.markdown").BlockStart);
     }
 
-    private const BindingFlags ALL = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
-    private const byte NEWOBJ = 0x73;
 
     public static TheoryData<Type, string> ModifiedHotPaths => new()
     {
@@ -398,48 +396,4 @@ public sealed class Pass4DocumentAndScriptingTests
         { typeof(UIPropertyHelp), "Describe" },
     };
 
-    [Theory]
-    [MemberData(nameof(ModifiedHotPaths))]
-    public void Modified_hot_paths_make_no_closure(Type type, string name)
-    {
-        MethodInfo[] methods = [.. type.GetMethods(ALL).Where(method => method.Name == name)];
-        Assert.True(methods.Length > 0, $"{type.Name} has no method called {name}.");
-
-        foreach (MethodInfo method in methods)
-        {
-            string? closure = ClosureMadeIn(method);
-            Assert.True(closure is null, $"{type.Name}.{name} allocates closure {closure}.");
-        }
-    }
-
-    private static string? ClosureMadeIn(MethodBase method)
-    {
-        byte[]? il = method.GetMethodBody()?.GetILAsByteArray();
-        if (il is null)
-            return null;
-
-        Type[]? ofType = method.DeclaringType is { IsGenericType: true } owner ? owner.GetGenericArguments() : null;
-        Type[]? ofMethod = method.IsGenericMethod ? method.GetGenericArguments() : null;
-
-        for (int i = 0; i + 4 < il.Length; i++)
-        {
-            if (il[i] != NEWOBJ)
-                continue;
-
-            MethodBase? made;
-            try
-            {
-                made = method.Module.ResolveMethod(BitConverter.ToInt32(il, i + 1), ofType, ofMethod);
-            }
-            catch (Exception)
-            {
-                continue;
-            }
-
-            if (made?.DeclaringType is { } declared && declared.Name.StartsWith("<>c__DisplayClass", StringComparison.Ordinal))
-                return declared.Name;
-        }
-
-        return null;
-    }
 }

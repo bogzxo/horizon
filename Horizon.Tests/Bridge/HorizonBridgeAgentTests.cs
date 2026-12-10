@@ -14,6 +14,7 @@ using Horizon.Platform;
 
 namespace Horizon.Tests.Bridge;
 
+[Trait("Category", "Integration")]
 public class HorizonBridgeAgentTests
 {
     [Fact]

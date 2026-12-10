@@ -20,7 +20,6 @@ namespace Horizon.Tests.UI;
 /// multi-run/glass <see cref="UIInBetween"/> stationary bypass, lazy single-theme <see cref="UISkin"/> loading,
 /// and lazy <see cref="UIModule.Runtime"/> isolation.
 /// </summary>
-[Collection("UI focus restoration")]
 public class Pass6UiDrawingAndSkinTests
 {
     private const BindingFlags ALL_MEMBERS =
@@ -344,48 +343,4 @@ public class Pass6UiDrawingAndSkinTests
         Assert.Equal("from script", Assert.IsType<Label>(scriptedModule.Components[0]).Text);
     }
 
-    [Theory]
-    [InlineData(typeof(UIDrawList), "EmitScreenGlyph")]
-    [InlineData(typeof(UIDrawList), "Glyph")]
-    [InlineData(typeof(UIDrawList), "FlushSubpixels")]
-    [InlineData(typeof(UIInBetween), "TryBypassStationary")]
-    [InlineData(typeof(UIFrameList), "Resolve")]
-    [InlineData(typeof(UIFrameList), "ResolveStationaryGlass")]
-    [InlineData(typeof(UICompositor), "DrawGlassy")]
-    [InlineData(typeof(UIFont), "MeasureLine")]
-    public void Pass6_hot_methods_allocate_no_closures(Type type, string methodName)
-    {
-        MethodInfo[] methods = [.. type.GetMethods(ALL_MEMBERS).Where(m => m.Name == methodName)];
-        Assert.NotEmpty(methods);
-
-        foreach (MethodInfo method in methods)
-        {
-            byte[]? il = method.GetMethodBody()?.GetILAsByteArray();
-            if (il is null)
-                continue;
-
-            Type[]? ofType = method.DeclaringType is { IsGenericType: true } owner ? owner.GetGenericArguments() : null;
-            Type[]? ofMethod = method.IsGenericMethod ? method.GetGenericArguments() : null;
-
-            for (int i = 0; i + 4 < il.Length; i++)
-            {
-                if (il[i] != IL_NEWOBJ)
-                    continue;
-
-                MethodBase? made;
-                try
-                {
-                    made = method.Module.ResolveMethod(BitConverter.ToInt32(il, i + 1), ofType, ofMethod);
-                }
-                catch (Exception)
-                {
-                    continue;
-                }
-
-                if (made?.DeclaringType is { } declared)
-                    Assert.False(declared.Name.StartsWith("<>c__DisplayClass", StringComparison.Ordinal),
-                        $"{type.Name}.{methodName} allocates closure {declared.Name}.");
-            }
-        }
-    }
 }

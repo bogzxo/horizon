@@ -12,6 +12,7 @@ namespace Horizon.Tests.Core;
 /// shell. Nothing on Windows, which has ConPTY (PseudoTerminalTests).
 /// </summary>
 [Collection(RealProcessesCollection.NAME)]
+[Trait("Category", "Integration")]
 public class UnixPseudoTerminalTests
 {
     private static bool Unix => OperatingSystem.IsLinux() || OperatingSystem.IsMacOS();

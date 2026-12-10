@@ -3,7 +3,6 @@ using Horizon.UI;
 
 namespace Horizon.Tests.UI;
 
-[Collection("UI focus restoration")]
 public class QueuedKeyboardTests
 {
     [Fact]

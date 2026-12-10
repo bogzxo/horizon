@@ -8,13 +8,12 @@ using Xunit.Abstractions;
 
 namespace Horizon.Tests.UI;
 
-[Collection("UI focus restoration")]
 public class CodeEditorRemoteCaretsTests(ITestOutputHelper output)
 {
     [Fact]
     public void Sixteen_carets_paint_in_a_shared_editor()
     {
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         var skin = new UISkin(font);
         var root = new ScrollPanel();
         var editor = root.Add(new CodeEditor(string.Join('\n', Enumerable.Repeat(new string('w', 90), 120)))
@@ -62,7 +61,7 @@ public class CodeEditorRemoteCaretsTests(ITestOutputHelper output)
     [Fact]
     public void Wrapped_selection_carets_and_pointer_paint_and_clear_independently()
     {
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         var skin = new UISkin(font);
         var panel = new ScrollPanel();
         var editor = panel.Add(new CodeEditor(new string('w', 72) + "\n\nlast" + string.Concat(Enumerable.Repeat("\nnext", 100))) { Size = new(560, 700), WordWrap = true, Minimap = false });

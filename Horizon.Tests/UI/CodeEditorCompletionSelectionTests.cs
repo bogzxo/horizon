@@ -8,7 +8,6 @@ using Horizon.UI.Skinning;
 
 namespace Horizon.Tests.UI;
 
-[Collection("UI focus restoration")]
 public class CodeEditorCompletionSelectionTests
 {
     [Fact]
@@ -61,7 +60,7 @@ public class CodeEditorCompletionSelectionTests
     [Fact]
     public void CompletionPopupClampsHorizontallyInsideModuleFrameRightEdge()
     {
-        var skin = new UISkin(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+        var skin = new UISkin(TestFonts.CascadiaMono);
         using var compositor = new UICompositor(new Camera2D(new Vector2(800, 600)));
         var module = compositor.CreateModule();
         var editor = module.AddComponent(new CodeEditor("prefix_very_long_word")

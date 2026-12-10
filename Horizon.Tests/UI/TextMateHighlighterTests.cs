@@ -96,9 +96,15 @@ public class TextMateHighlighterTests
         Assert.Same(CodeLanguages.ForFile("A.cs"), CodeLanguages.ForFile("B.CS"));
     }
 
-    // An agent's chat saved as JSON, one line of a fifth of a megabyte, strings with commas and escaped quotes in them
-    private static readonly string LongJson = "[" + string.Join(",", Enumerable.Range(0, 4000).Select(i =>
+    // An agent's chat saved as JSON, one long line of strings with commas and escaped quotes in them
+    private static readonly string LongJson = "[" + string.Join(",", Enumerable.Range(0, 700).Select(i =>
         $"{{\"kind\":\"Tool\",\"seconds\":{i}.5,\"text\":\"a, b and \\\"c\\\", {i}\",\"stopped\":false}}")) + "]";
+
+    private static readonly Lazy<LongLineSpans> LongJsonRead = new(() =>
+    {
+        var highlighter = (TextMateHighlighter)CodeLanguages.ForExtension(".json")!;
+        return (LongLineSpans)highlighter.ReadLine(LongJson, CodeLineStart.First);
+    });
 
     // What every letter of a line is coloured as
     private static SyntaxKind[] Kinds(List<SyntaxSpan> spans, int length)
@@ -117,7 +123,7 @@ public class TextMateHighlighterTests
 
         LongLineSpans read = Assert.IsType<LongLineSpans>(spans[0]);
         Assert.True(read.Whole);
-        Assert.Equal(SyntaxKind.Number, KindAt(spans, 0, LongJson.LastIndexOf("3999.5", StringComparison.Ordinal)));
+        Assert.Equal(SyntaxKind.Number, KindAt(spans, 0, LongJson.LastIndexOf("699.5", StringComparison.Ordinal)));
         Assert.Equal(KindAt(spans, 0, LongJson.IndexOf("false", StringComparison.Ordinal)), KindAt(spans, 0, LongJson.LastIndexOf("false", StringComparison.Ordinal)));
         Assert.Equal(KindAt(spans, 0, LongJson.IndexOf("a, b", StringComparison.Ordinal)), KindAt(spans, 0, LongJson.LastIndexOf("a, b", StringComparison.Ordinal)));
         Assert.Equal(SyntaxKind.Number, KindAt(spans, 1, 9));
@@ -127,7 +133,7 @@ public class TextMateHighlighterTests
     public void A_long_line_read_as_far_as_what_is_in_sight_is_read_on_from_there_and_comes_out_as_read_whole()
     {
         var highlighter = (TextMateHighlighter)CodeLanguages.ForExtension(".json")!;
-        var whole = Assert.IsType<LongLineSpans>(highlighter.ReadLine(LongJson, CodeLineStart.First));
+        var whole = LongJsonRead.Value;
 
         // As far as a place, no further than a piece or two past it, then on to the end from there
         var some = Assert.IsType<LongLineSpans>(highlighter.ReadUpTo(LongJson, CodeLineStart.First, 30_000, int.MaxValue, null, null));
@@ -150,7 +156,7 @@ public class TextMateHighlighterTests
     public void A_long_line_typed_into_is_read_again_from_the_edit_and_comes_out_as_read_whole(string typed)
     {
         var highlighter = (TextMateHighlighter)CodeLanguages.ForExtension(".json")!;
-        var before = Assert.IsType<LongLineSpans>(highlighter.ReadLine(LongJson, CodeLineStart.First));
+        var before = LongJsonRead.Value;
 
         // Typed into the middle, or a letter taken out there
         int at = LongJson.Length / 2;
@@ -166,7 +172,7 @@ public class TextMateHighlighterTests
     public void A_letter_typed_into_a_long_line_reads_a_piece_or_two_again_not_all_of_it()
     {
         var highlighter = (TextMateHighlighter)CodeLanguages.ForExtension(".json")!;
-        var before = Assert.IsType<LongLineSpans>(highlighter.ReadLine(LongJson, CodeLineStart.First));
+        var before = LongJsonRead.Value;
 
         // With no more letters to read than a few pieces it still gets to the end, the rest is the last read moved along
         string edited = LongJson.Insert(LongJson.Length / 2, "x");

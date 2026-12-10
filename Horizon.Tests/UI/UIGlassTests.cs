@@ -106,7 +106,7 @@ public class UIGlassTests
         // 2 ints + 4 Vector2 + 5 float + 1 uint = 16 * 4 = 64 bytes with no padding holes for MemoryMarshal.AsBytes
         Assert.Equal(64, Unsafe.SizeOf<UIGlassPane>());
 
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         var skin = new UISkin(font);
         var rect = new UIRect(new Vector2(0, 0), new Vector2(180, 90));
 
@@ -132,7 +132,7 @@ public class UIGlassTests
     [Fact]
     public void Zero_blur_with_bend_emits_a_pane_while_zero_blur_and_zero_bend_emits_none()
     {
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         var skin = new UISkin(font);
         var rect = new UIRect(new Vector2(0, 0), new Vector2(180, 90));
         var list = new UIDrawList();
@@ -157,7 +157,7 @@ public class UIGlassTests
     [Fact]
     public void Acrylic_uses_a_distinct_pane_marker_in_live_and_retained_draw_lists()
     {
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         var skin = new UISkin(font);
         var rect = new UIRect(Vector2.Zero, new Vector2(180, 90));
         var list = new UIDrawList();
@@ -267,7 +267,7 @@ public class UIGlassTests
     [Fact]
     public void Popup_excludes_lifted_shadow_from_glass_under_mark_and_resolves_cleanly()
     {
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         var skin = new UISkin(font);
         var list = new UIDrawList();
 
@@ -301,7 +301,7 @@ public class UIGlassTests
     [Fact]
     public void Component_with_glass_and_popup_reuses_draw_list_and_rebases_glass_indices()
     {
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         var skin = new UISkin(font);
         var component = new CachedGlassComponent
         {
@@ -383,7 +383,7 @@ public class UIGlassTests
     [Fact]
     public void UIInBetween_caches_frame_index_map_across_interpolations_and_invalidates_on_clear()
     {
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         var skin = new UISkin(font);
         var older = new UIDrawList();
         var newer = new UIDrawList();
@@ -418,7 +418,7 @@ public class UIGlassTests
     [Fact]
     public void GlowField_UseSkin_sets_deepened_dark_base_and_six_aurora_blooms()
     {
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         var darkSkin = new UISkin(font);
         darkSkin.Palette.Panel = new Vector4(0.10f, 0.12f, 0.17f, 1.0f);
         darkSkin.Palette.Field = new Vector4(0.08f, 0.10f, 0.15f, 1.0f);

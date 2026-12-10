@@ -18,7 +18,6 @@ namespace Horizon.Tests.UI;
 /// <see cref="UIRenderer"/> common-prefix glass backdrop stability across foreground drags,
 /// invisible subtree layout skip/resume, and <see cref="CodeEditor"/> minimap incremental scroll reuse.
 /// </summary>
-[Collection("UI focus restoration")]
 public sealed class Pass10RenderingAndLayoutTests
 {
     private sealed class CountingControl(Vector2 size) : UIComponent
@@ -40,7 +39,7 @@ public sealed class Pass10RenderingAndLayoutTests
     }
 
     private static UISkin CreateSkin() =>
-        new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+        new(TestFonts.CascadiaMono);
 
     [Fact]
     public void UIRenderer_unifies_dual_source_quads_and_tracks_common_prefix_for_glass_drags()

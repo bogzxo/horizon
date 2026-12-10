@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -11,6 +11,7 @@ namespace Horizon.Tests;
 /// The debug adapter client, against an adapter played by hand over a pipe (always), and against netcoredbg on a little
 /// program built for it (when netcoredbg is on the machine, next to Hex's exe, on the PATH or where HEX_NETCOREDBG says).
 /// </summary>
+[Trait("Category", "Integration")]
 public partial class DebugSessionTests
 {
     private static bool WaitFor(Func<bool> until, int milliseconds = 20000)

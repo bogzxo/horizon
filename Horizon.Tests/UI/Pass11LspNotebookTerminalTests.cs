@@ -25,7 +25,7 @@ namespace Horizon.Tests.UI;
 public sealed class Pass11LspNotebookTerminalTests
 {
     private static UISkin CreateSkin() =>
-        new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+        new(TestFonts.CascadiaMono);
 
     private static JsonObject ReadMessage(Stream stream)
     {
@@ -239,6 +239,7 @@ public sealed class Pass11LspNotebookTerminalTests
         Assert.Equal(TOKEN_COUNT, spans.Count);
         Assert.Equal(0, spans[0].Line);
         Assert.Equal(TOKEN_COUNT - 1, spans[^1].Line);
+        toClient.Dispose();
     }
 
     [Fact]
@@ -291,6 +292,7 @@ public sealed class Pass11LspNotebookTerminalTests
         JsonObject stringChange = ReadMessage(toServerRead);
         reconstructed = ApplySynchronizedChange(reconstructed, stringChange["params"]!["contentChanges"]![0]!);
         Assert.Equal("reborn\nfinal", reconstructed);
+        toClient.Dispose();
     }
 
     private sealed class PaintHarnessControl : UIComponent

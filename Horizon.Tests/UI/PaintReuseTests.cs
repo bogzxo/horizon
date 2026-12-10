@@ -11,11 +11,10 @@ namespace Horizon.Tests.UI;
 /// UIComponent.PaintVersion), and comes out exactly as painting it again would have. The code editor, inside a scroll
 /// so it's in a frame and a clip that aren't its own, painted into two lists in turn the way the compositor paints.
 /// </summary>
-[Collection("UI focus restoration")]
 public class PaintReuseTests
 {
     // With a font, the code is laid out in rows of it
-    private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static readonly UISkin Skin = new(TestFonts.CascadiaMono);
     private static readonly UISkin AltSkin = new(Skin.Font);
 
     private static readonly UIRect Screen = new(Vector2.Zero, new Vector2(600.0f, 400.0f));

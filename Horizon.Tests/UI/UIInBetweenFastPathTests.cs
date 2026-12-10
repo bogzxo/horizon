@@ -16,7 +16,6 @@ namespace Horizon.Tests.UI;
 /// across stationary frames, moving frames, clipped frames, <see cref="UIDrawList.TryReuse"/>-rebased
 /// components, and culled quads (<see cref="UIFrameQuad.Item"/> == -1).
 /// </summary>
-[Collection("UI focus restoration")]
 public class UIInBetweenFastPathTests
 {
     private static readonly UISkin Skin = new(new UIFont(Path.GetTempPath(), "no-font-here.ttf"));

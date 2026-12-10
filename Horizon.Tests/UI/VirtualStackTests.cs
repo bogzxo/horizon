@@ -13,7 +13,7 @@ namespace Horizon.Tests.UI;
 /// </summary>
 public class VirtualStackTests
 {
-    private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static readonly UISkin Skin = new(TestFonts.CascadiaMono);
 
     private static readonly UIRect View = UIRect.FromCenter(Vector2.Zero, new Vector2(300, 200));
 

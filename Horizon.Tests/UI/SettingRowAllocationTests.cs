@@ -7,7 +7,7 @@ namespace Horizon.Tests.UI;
 
 public sealed class SettingRowAllocationTests
 {
-    private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static readonly UISkin Skin = new(TestFonts.CascadiaMono);
     private const string LongKey = "a_setting_key_far_longer_than_the_room_left_beside_its_title";
 
     [Theory]

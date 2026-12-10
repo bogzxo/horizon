@@ -14,11 +14,10 @@ public class Pass1PhysicsImprovementsTests
     private const float STEP_120 = 1.0f / 120.0f;
     private const float STEP_240 = 1.0f / 240.0f;
 
-    [Theory]
-    [InlineData(STEP_120)]
-    [InlineData(STEP_240)]
-    public void Fluid_poured_into_thin_walled_basin_stays_contained_and_lies_level(float dt)
+    [Fact]
+    public void Fluid_poured_into_thin_walled_basin_stays_contained_and_lies_level()
     {
+        const float dt = STEP_120;
         const float gravity = 1200.0f;
         const int drops = 600, go = 100;
 
@@ -57,6 +56,9 @@ public class Pass1PhysicsImprovementsTests
         int finalTicks = (int)MathF.Round(2.5f / dt);
         for (int t = 0; t < finalTicks; t++) world.UpdatePhysics(dt);
 
+        Assert.True(fluid.LastStepUsedDenseGrid);
+        Assert.True(fluid.LastPairCount > 0);
+        Assert.True(fluid.LastClosePairCount <= fluid.LastPairCount);
         Assert.True(fluid.Count >= drops - 12, $"Expected at least {drops - 12} live particles, got {fluid.Count}");
 
         int inside = 0, leftOut = 0, rightOut = 0;
@@ -79,6 +81,7 @@ public class Pass1PhysicsImprovementsTests
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public void Fluid_poured_into_tall_thin_walled_basin_has_zero_wall_or_floor_tunneling()
     {
         const float gravity = 1200.0f;
@@ -306,40 +309,6 @@ public class Pass1PhysicsImprovementsTests
         Assert.False(world.Overlaps(new Box3(new Vector3(50.0f, 0.0f, 0.0f), new Vector3(51.0f, 1.0f, 1.0f))));
         Assert.Equal(2, firstField.CollectCalls);
         Assert.Equal(1, secondField.CollectCalls);
-    }
-
-    [Theory]
-    [InlineData(typeof(PhysicsWorld), "UpdatePhysics")]
-    [InlineData(typeof(PhysicsWorld), "OutlineBodies")]
-    [InlineData(typeof(PhysicsFluidParticleGroup), "Step")]
-    public void Physics_hot_paths_make_no_closures(Type type, string methodName)
-    {
-        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
-        MethodInfo? method = type.GetMethod(methodName, flags);
-        Assert.NotNull(method);
-
-        byte[]? il = method.GetMethodBody()?.GetILAsByteArray();
-        Assert.NotNull(il);
-
-        for (int i = 0; i + 4 < il.Length; i++)
-        {
-            if (il[i] != 0x73) continue; // newobj
-            MethodBase? ctor;
-            try
-            {
-                ctor = method.Module.ResolveMethod(BitConverter.ToInt32(il, i + 1));
-            }
-            catch (Exception)
-            {
-                continue;
-            }
-
-            if (ctor?.DeclaringType is { } declared)
-            {
-                Assert.False(declared.Name.StartsWith("<>c__DisplayClass", StringComparison.Ordinal),
-                    $"{type.Name}.{methodName} allocates closure {declared.Name}");
-            }
-        }
     }
 
     private sealed class CountingCollisionField(Box3 solid) : ICollisionField

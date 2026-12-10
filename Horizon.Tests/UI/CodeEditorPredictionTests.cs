@@ -11,10 +11,9 @@ namespace Horizon.Tests.UI;
 /// A prediction of what's typed next shown in a code editor: ghost text at the caret and diffs elsewhere, Tab taking it as
 /// one undo step, typing through it, a word of it at a time, and everything that lets go of it.
 /// </summary>
-[Collection("UI focus restoration")]
 public class CodeEditorPredictionTests
 {
-    private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static readonly UISkin Skin = new(TestFonts.CascadiaMono);
     private static readonly UIRect Screen = new(Vector2.Zero, new Vector2(600.0f, 400.0f));
 
     private sealed class TypingEditor : CodeEditor { public void Type(char character) => OnTextInput(character); }

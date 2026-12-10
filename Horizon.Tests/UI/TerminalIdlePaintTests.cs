@@ -9,7 +9,7 @@ namespace Horizon.Tests.UI;
 
 public sealed class TerminalIdlePaintTests
 {
-    private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static readonly UISkin Skin = new(TestFonts.CascadiaMono);
     private static readonly UIRect Bounds = new(Vector2.Zero, new Vector2(600, 400));
 
     private static UIDrawList Paint(TerminalView view)

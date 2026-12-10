@@ -14,6 +14,7 @@ using Horizon.Engine.Debugging;
 
 namespace Horizon.Tests.HotReload;
 
+[Trait("Category", "Integration")]
 public class HorizonHotReloadTests
 {
     private sealed class ReloadTrackingComponent : GameComponent

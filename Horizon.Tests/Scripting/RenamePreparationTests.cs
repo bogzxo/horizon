@@ -3,6 +3,7 @@ using Horizon.UI.Scripting;
 
 namespace Horizon.Tests.Scripting;
 
+[Trait("Category", "Integration")]
 public class RenamePreparationTests
 {
     [Theory]

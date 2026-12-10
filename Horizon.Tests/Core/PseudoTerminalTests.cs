@@ -10,6 +10,7 @@ namespace Horizon.Tests.Core;
 /// run yet, these pass by doing nothing there until it is.
 /// </summary>
 [Collection(RealProcessesCollection.NAME)]
+[Trait("Category", "Integration")]
 public class PseudoTerminalTests
 {
     private static bool WaitFor(Func<bool> until, int milliseconds = 15000)

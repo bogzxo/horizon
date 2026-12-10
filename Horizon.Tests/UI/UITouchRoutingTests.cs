@@ -11,7 +11,6 @@ namespace Horizon.Tests.UI;
 
 // Fingers, a mouse and keys driven through the input queue and the compositor's own routing, the way a platform's
 // events reach a UI, rather than by calling a component's handlers directly
-[Collection("UI focus restoration")]
 public sealed class UITouchRoutingTests
 {
     private static readonly UISkin Skin = new(new UIFont(Path.GetTempPath(), "no-font-here.ttf"));

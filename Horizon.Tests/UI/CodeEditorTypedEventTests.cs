@@ -5,7 +5,6 @@ using Horizon.UI.Components;
 
 namespace Horizon.Tests.UI;
 
-[Collection("UI focus restoration")]
 public class CodeEditorTypedEventTests
 {
     private sealed class TypingEditor : CodeEditor { public void Type(char character) => OnTextInput(character); }

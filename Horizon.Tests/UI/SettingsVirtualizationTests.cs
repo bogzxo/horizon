@@ -12,10 +12,9 @@ namespace Horizon.Tests.UI;
 /// Viewport windowing of <see cref="SettingsPage"/> rows and <see cref="UIComponent.PaintVersion"/> reuse of its nav
 /// links and headings, keeping window dragging and idle painting fast even with hundreds of settings.
 /// </summary>
-[Collection("UI focus restoration")]
 public sealed class SettingsVirtualizationTests
 {
-    private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static readonly UISkin Skin = new(TestFonts.CascadiaMono);
 
     private static SettingsPage MakeLargePage(int sections = 15, int perSection = 10)
     {

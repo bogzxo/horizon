@@ -18,10 +18,9 @@ namespace Horizon.Tests.UI;
 /// WindowPanel resize events/DetachOnClose/OnClosing, TabPanel folded grips, MenuBar auto-fold,
 /// Table deferred FitColumns, Badge light-theme contrast, and UICompositor.Camera/SkinChanged.
 /// </summary>
-[Collection("UI focus restoration")]
 public sealed class HorizonUIUpstreamFixesTests
 {
-    private static UISkin MakeSkin() => new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static UISkin MakeSkin() => new(TestFonts.CascadiaMono);
 
     private static (UICompositor Compositor, UIModule Module, UISkin Skin) MakeHost(Vector2? size = null)
     {

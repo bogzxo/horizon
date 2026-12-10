@@ -9,6 +9,7 @@ namespace Horizon.Tests.Shaders;
 /// want Slang's natives next to the tests the way every desktop build has them.
 /// </summary>
 [Collection(SlangCompiles.NAME)]
+[Trait("Category", "Integration")]
 public class ShaderPackBuilderTests
 {
     private static ShaderManifest ManifestOf(Horizon.Content.IContentFiles content, params string[] files)

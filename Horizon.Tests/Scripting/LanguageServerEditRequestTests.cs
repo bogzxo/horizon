@@ -1,8 +1,9 @@
-﻿using System.Text.Json.Nodes;
+using System.Text.Json.Nodes;
 using Horizon.UI.Scripting;
 
 namespace Horizon.Tests.Scripting;
 
+[Trait("Category", "Integration")]
 public sealed class LanguageServerEditRequestTests
 {
     [Theory]

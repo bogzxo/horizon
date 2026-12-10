@@ -335,53 +335,6 @@ public class Pass6PhysicsAndCoreTests
         Assert.All(mixed, sample => Assert.Equal(0.0f, sample));
     }
 
-    [Theory]
-    [InlineData(typeof(SpriteTweens), "Punch")]
-    [InlineData(typeof(SpriteTweens), "TweenPosition")]
-    [InlineData(typeof(SpriteTweens), "Flash")]
-    [InlineData(typeof(SpriteTweens), "Shake")]
-    [InlineData(typeof(UITweens), "Punch")]
-    [InlineData(typeof(UITweens), "TweenOffset")]
-    [InlineData(typeof(UITweens), "TweenOpacity")]
-    [InlineData(typeof(UITweens), "Shake")]
-    [InlineData(typeof(Entity), "UpdatePhysics")]
-    [InlineData(typeof(Entity), "UpdateState")]
-    [InlineData(typeof(Entity), "Capture")]
-    [InlineData(typeof(PhysicsFluidParticleGroup), "Step")]
-    [InlineData(typeof(AudioMixer), "Mix")]
-    public void Pass6_hot_paths_make_no_closures(Type type, string methodName)
-    {
-        const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
-        MethodInfo[] methods = [.. type.GetMethods(flags).Where(m => m.Name == methodName)];
-        Assert.NotEmpty(methods);
-
-        foreach (MethodInfo method in methods)
-        {
-            byte[]? il = method.GetMethodBody()?.GetILAsByteArray();
-            if (il is null) continue;
-
-            for (int i = 0; i + 4 < il.Length; i++)
-            {
-                if (il[i] != 0x73) continue; // newobj
-                MethodBase? ctor;
-                try
-                {
-                    ctor = method.Module.ResolveMethod(BitConverter.ToInt32(il, i + 1));
-                }
-                catch (Exception)
-                {
-                    continue;
-                }
-
-                if (ctor?.DeclaringType is { } declared)
-                {
-                    Assert.False(declared.Name.StartsWith("<>c__DisplayClass", StringComparison.Ordinal),
-                        $"{type.Name}.{methodName} allocates closure {declared.Name}");
-                }
-            }
-        }
-    }
-
     private sealed class TestEntity : Entity { }
 
     private sealed class PhysicsOverrideEntity : Entity

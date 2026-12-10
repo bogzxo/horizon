@@ -23,7 +23,7 @@ public sealed class FluidMotionTests : IDisposable
     private const float STEP = 1.0f / 60.0f;
 
     private readonly bool savedMotion = UIDrawList.Motion;
-    private static readonly UISkin FontSkin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static readonly UISkin FontSkin = new(TestFonts.CascadiaMono);
 
     private sealed class InspectableTabStrip : TabStrip
     {

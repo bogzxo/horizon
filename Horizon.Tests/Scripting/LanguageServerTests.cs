@@ -1,4 +1,4 @@
-﻿using System.IO.Pipes;
+using System.IO.Pipes;
 using System.Text;
 using System.Text.Json.Nodes;
 
@@ -11,6 +11,7 @@ namespace Horizon.Tests.Scripting;
 /// The language server client, over pipes in this process and over a little server written in Python that says
 /// every TODO in a file is a warning, which is what a real one does with a real language.
 /// </summary>
+[Trait("Category", "Integration")]
 public partial class LanguageServerTests
 {
     /// <summary>

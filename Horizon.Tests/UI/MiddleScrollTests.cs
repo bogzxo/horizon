@@ -11,10 +11,9 @@ using Horizon.UI.Skinning;
 
 namespace Horizon.Tests.UI;
 
-[Collection("UI focus restoration")]
 public class MiddleScrollTests
 {
-    private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static readonly UISkin Skin = new(TestFonts.CascadiaMono);
     private const float TICK = 1.0f / 60.0f;
 
     [Theory]

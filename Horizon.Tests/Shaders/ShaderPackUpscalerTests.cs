@@ -4,6 +4,7 @@ using Horizon.Graphics;
 namespace Horizon.Tests.Shaders;
 
 [Collection(SlangCompiles.NAME)]
+[Trait("Category", "Integration")]
 public class ShaderPackUpscalerTests
 {
     [Theory]

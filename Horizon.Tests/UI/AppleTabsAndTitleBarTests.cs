@@ -23,7 +23,7 @@ namespace Horizon.Tests.UI;
 [Collection("UI focus restoration")]
 public sealed class AppleTabsAndTitleBarTests : IDisposable
 {
-    private static UISkin MakeSkin() => new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static UISkin MakeSkin() => new(TestFonts.CascadiaMono);
 
     private static (UICompositor Compositor, UIModule Module, UISkin Skin) MakeHost()
     {

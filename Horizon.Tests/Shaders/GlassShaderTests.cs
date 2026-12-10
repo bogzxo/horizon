@@ -11,6 +11,7 @@ namespace Horizon.Tests.Shaders;
 /// uniform UIGlassPass sets by name, which nothing else finds out before a window is up with glass in it.
 /// </summary>
 [Collection(SlangCompiles.NAME)]
+[Trait("Category", "Integration")]
 public class GlassShaderTests
 {
     private static string ShaderFolder([CallerFilePath] string at = "") =>

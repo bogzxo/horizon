@@ -9,6 +9,7 @@ namespace Horizon.Tests.Scripting;
 /// Verifies <see cref="HidlHighlighter"/> colours HIDL natively (without paying TextMateSharp/Oniguruma cold-start)
 /// with exact span, swatch, and art output, and minimal allocations.
 /// </summary>
+[Trait("Category", "Perf")]
 public class HidlHighlighterPerfTests
 {
     private static readonly HidlHighlighter Hidl = HidlHighlighter.Instance;

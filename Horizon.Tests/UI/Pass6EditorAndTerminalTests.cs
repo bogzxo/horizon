@@ -22,7 +22,7 @@ namespace Horizon.Tests.UI;
 [Collection("UI focus restoration")]
 public sealed class Pass6EditorAndTerminalTests
 {
-    private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static readonly UISkin Skin = new(TestFonts.CascadiaMono);
     private static readonly UIRect Bounds = new(Vector2.Zero, new Vector2(820.0f, 520.0f));
 
     private static void Paint(UIDrawList list, UIDrawList? previous, UIComponent root, int tick)

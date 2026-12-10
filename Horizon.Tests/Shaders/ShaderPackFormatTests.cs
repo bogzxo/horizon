@@ -10,6 +10,7 @@ namespace Horizon.Tests.Shaders;
 /// a whole pack of this format is a clear error and never a half read pack or a read that doesn't end.
 /// </summary>
 [Collection(SlangCompiles.NAME)]
+[Trait("Category", "Integration")]
 public class ShaderPackFormatTests
 {
     private static readonly string KeyA = new('A', 64), KeyB = new('B', 64), KeyC = new('C', 64);

@@ -147,6 +147,7 @@ public class TerminalTuiTests
     private static string ThisFile([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
 
     [Fact]
+    [Trait("Category", "Integration")]
     public void The_git_viewer_shows_the_branch_the_changes_and_the_log()
     {
         // this repository, read only, nothing is staged or unstaged
@@ -168,6 +169,7 @@ public class TerminalTuiTests
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public void A_folder_that_is_no_repository_says_so()
     {
         var (_, program) = Run(Shipped("git.hor"), new TerminalTuiServices { Folder = Path.GetTempPath() });
@@ -176,6 +178,7 @@ public class TerminalTuiTests
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public void The_process_list_lists_this_process_and_narrows_by_name()
     {
         var (_, program) = Run(Shipped("processes.hor"));

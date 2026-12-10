@@ -10,10 +10,9 @@ namespace Horizon.Tests.UI;
 /// The lightbulb in a code editor's gutter, on the line the program says has a fix: painted again when it comes and goes
 /// (the codicon itself needs the GPU's atlas, the self test looks at it), and the line's row in the column of marks its own.
 /// </summary>
-[Collection("UI focus restoration")]
 public class CodeEditorLightbulbTests
 {
-    private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static readonly UISkin Skin = new(TestFonts.CascadiaMono);
     private static readonly UIRect Screen = new(Vector2.Zero, new Vector2(600.0f, 400.0f));
 
     private static void Paint(UIDrawList list, UIDrawList? previous, UIComponent root, int tick)

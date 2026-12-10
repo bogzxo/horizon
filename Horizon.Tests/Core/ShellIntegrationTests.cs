@@ -8,6 +8,7 @@ namespace Horizon.Tests.Core;
 /// into blocks by a screen with nothing drawn. And the marks on their own, fed by hand.
 /// </summary>
 [Collection(RealProcessesCollection.NAME)]
+[Trait("Category", "Integration")]
 public class ShellIntegrationTests
 {
     private static bool WaitFor(Func<bool> until, int milliseconds = 15000, Action? tick = null)

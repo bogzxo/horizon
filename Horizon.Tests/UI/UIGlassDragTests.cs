@@ -20,7 +20,7 @@ namespace Horizon.Tests.UI;
 public class UIGlassDragTests
 {
     private static UISkin CreateSkin() =>
-        new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+        new(TestFonts.CascadiaMono);
 
     [Fact]
     public void UncappedFramesFor_is_active_until_deadline_and_expires_after()

@@ -8,7 +8,6 @@ using Horizon.UI.Skinning;
 
 namespace Horizon.Tests.UI;
 
-[Collection("UI focus restoration")]
 public class TreeViewportTests
 {
     [Fact]
@@ -29,7 +28,7 @@ public class TreeViewportTests
     [Fact]
     public void Row_showing_inline_actions_re_ellipsizes_to_actions_left_instead_of_chopping_ellipsis()
     {
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         var skin = new UISkin(font);
         using var compositor = new UICompositor(new Camera2D(new Vector2(220, 120)));
         var module = compositor.CreateModule();
@@ -89,7 +88,7 @@ public class TreeViewportTests
     [Fact]
     public void TreeView_chevron_toggles_on_every_rapid_stationary_click_without_mouse_move()
     {
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         var skin = new UISkin(font);
         using var compositor = new UICompositor(new Camera2D(new Vector2(280, 200)));
         typeof(UICompositor).GetField("skin", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(compositor, skin);

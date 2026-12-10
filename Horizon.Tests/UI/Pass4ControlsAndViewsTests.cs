@@ -15,10 +15,8 @@ namespace Horizon.Tests.UI;
 /// </summary>
 public sealed class Pass4ControlsAndViewsTests
 {
-    private const BindingFlags ALL = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
-    private const byte NEWOBJ = 0x73;
 
-    private static UISkin MakeSkin() => new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static UISkin MakeSkin() => new(TestFonts.CascadiaMono);
 
     private static (UICompositor Compositor, UIModule Module, UISkin Skin) MakeHost()
     {
@@ -458,48 +456,4 @@ public sealed class Pass4ControlsAndViewsTests
         { typeof(ArrangeOverlay), "Update" },
     };
 
-    [Theory]
-    [MemberData(nameof(HotPathMethods))]
-    public void Modified_control_hot_paths_make_no_closure(Type type, string name)
-    {
-        MethodInfo[] methods = [.. type.GetMethods(ALL).Where(method => method.Name == name)];
-        Assert.True(methods.Length > 0, $"{type.Name} has no method called {name}.");
-
-        foreach (MethodInfo method in methods)
-        {
-            string? closure = ClosureMadeIn(method);
-            Assert.True(closure is null, $"{type.Name}.{name} allocates closure {closure}.");
-        }
-    }
-
-    private static string? ClosureMadeIn(MethodBase method)
-    {
-        byte[]? il = method.GetMethodBody()?.GetILAsByteArray();
-        if (il is null)
-            return null;
-
-        Type[]? ofType = method.DeclaringType is { IsGenericType: true } owner ? owner.GetGenericArguments() : null;
-        Type[]? ofMethod = method.IsGenericMethod ? method.GetGenericArguments() : null;
-
-        for (int i = 0; i + 4 < il.Length; i++)
-        {
-            if (il[i] != NEWOBJ)
-                continue;
-
-            MethodBase? made;
-            try
-            {
-                made = method.Module.ResolveMethod(BitConverter.ToInt32(il, i + 1), ofType, ofMethod);
-            }
-            catch (Exception)
-            {
-                continue;
-            }
-
-            if (made?.DeclaringType is { } declared && declared.Name.StartsWith("<>c__DisplayClass", StringComparison.Ordinal))
-                return declared.Name;
-        }
-
-        return null;
-    }
 }

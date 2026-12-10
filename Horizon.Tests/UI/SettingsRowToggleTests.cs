@@ -19,7 +19,7 @@ namespace Horizon.Tests.UI;
 [Collection("PlatformHaptics")]
 public sealed class SettingsRowToggleTests
 {
-    private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static readonly UISkin Skin = new(TestFonts.CascadiaMono);
 
     private static (SettingsPage Page, Dictionary<string, bool> Values, List<(string Key, bool Value)> Changes) MakePage(
         bool initial = false,

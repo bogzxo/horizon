@@ -12,7 +12,7 @@ namespace Horizon.Tests.UI;
 // told apart from the rest before it's picked
 public class MenuDesignTests
 {
-    private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static readonly UISkin Skin = new(TestFonts.CascadiaMono);
     private static readonly UIRect Frame = new(new Vector2(-2000), new Vector2(2000));
 
     private static MenuPanel Panel(Menu menu) => new(menu, Skin, 0, MenuPlacement.AtPoint, new UIRect(Vector2.Zero, Vector2.Zero), Frame);

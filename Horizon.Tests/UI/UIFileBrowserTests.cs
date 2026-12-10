@@ -10,7 +10,6 @@ namespace Horizon.Tests;
 /// The file dialog off screen, driven the way the keys and the buttons drive it, over a folder of its own in the temp
 /// folder. What a row says along the right, a few letters picking a row, back and forward, and an empty folder saying so.
 /// </summary>
-[Collection("UI focus restoration")]
 public sealed class UIFileBrowserTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "horizon_browser_" + Guid.NewGuid().ToString("N"));

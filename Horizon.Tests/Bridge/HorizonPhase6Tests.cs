@@ -15,6 +15,7 @@ using Horizon.Platform;
 
 namespace Horizon.Tests.Bridge;
 
+[Trait("Category", "Integration")]
 public class HorizonPhase6Tests
 {
     private sealed class TestEntity : Entity

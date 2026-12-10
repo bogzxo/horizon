@@ -32,7 +32,7 @@ public class ScrollWakeTests
         Assert.False(table.ScrollWheel(-1, Skin, across: true));
     }
 
-    private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static readonly UISkin Skin = new(TestFonts.CascadiaMono);
     [Fact]
     public void Code_editor_wake_scroll_matches_a_normal_first_frame()
     {

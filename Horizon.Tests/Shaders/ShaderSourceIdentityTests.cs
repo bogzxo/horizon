@@ -10,6 +10,7 @@ namespace Horizon.Tests.Shaders;
 /// and anything that changes the module (the bindless table size baked into the prelude, an include) has to change it.
 /// </summary>
 [Collection(SlangCompiles.NAME)]
+[Trait("Category", "Integration")]
 public class ShaderSourceIdentityTests
 {
     [Fact]

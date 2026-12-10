@@ -12,9 +12,10 @@ namespace Horizon.Tests.UI;
 /// plus minimap run caching and invalidation on document edits.
 /// </summary>
 [Collection("UI focus restoration")]
+[Trait("Category", "Perf")]
 public class CodeEditorPerfTests
 {
-    private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static readonly UISkin Skin = new(TestFonts.CascadiaMono);
     private static readonly UIRect Screen = new(Vector2.Zero, new Vector2(900.0f, 600.0f));
 
     private static string SampleCode(int lines) =>

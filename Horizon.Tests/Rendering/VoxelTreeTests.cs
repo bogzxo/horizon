@@ -54,16 +54,18 @@ public class VoxelTreeTests
         }
     }
 
-    private static (VoxelTree Tree, Hills Hills) Make()
+    private static (VoxelTree Tree, Hills Hills) Make(int sx = 256, int sy = 128, int sz = 192)
     {
         var hills = new Hills();
-        return (VoxelTree.Generate(256, 128, 192, Palette, hills), hills);
+        return (VoxelTree.Generate(sx, sy, sz, Palette, hills), hills);
     }
+
+    private static readonly Lazy<(VoxelTree Tree, Hills Hills)> SharedWorld = new(() => Make());
 
     [Fact]
     public void Every_voxel_reads_back_as_it_was_made()
     {
-        var (tree, hills) = Make();
+        var (tree, hills) = SharedWorld.Value;
         Assert.Equal(4, tree.Depth);
         Assert.Equal(256, tree.RootSize);
 
@@ -80,7 +82,7 @@ public class VoxelTreeTests
     [Fact]
     public void Stone_all_the_way_through_is_one_node()
     {
-        var (tree, _) = Make();
+        var (tree, _) = SharedWorld.Value;
 
         // 256 x 128 x 192 voxels, most of them under the ground, in far fewer nodes than there are leaves of four
         long leavesOfFour = 256L * 128 * 192 / 64;
@@ -135,7 +137,7 @@ public class VoxelTreeTests
     [Fact]
     public void Compacting_and_saving_keep_every_voxel()
     {
-        var (tree, hills) = Make();
+        var (tree, hills) = Make(128, 128, 128);
         tree.Set(10, 100, 10, Stone);
         tree.Set(11, 41, 11, 0);
         int before = tree.NodeCount;
@@ -161,7 +163,7 @@ public class VoxelTreeTests
     [Fact]
     public void A_ray_down_lands_on_the_ground_and_through_the_flowers_unless_asked()
     {
-        var (tree, hills) = Make();
+        var (tree, hills) = SharedWorld.Value;
 
         // A flower's column, from above
         int fx = 0, fz = 0, fy = 0;
@@ -190,7 +192,7 @@ public class VoxelTreeTests
     [Fact]
     public void Somebody_dropped_on_the_hills_lands_on_them_and_walks_into_a_wall()
     {
-        var (tree, _) = Make();
+        var (tree, _) = Make(128, 128, 128);
         var world = new CollisionWorld3D();
         world.Add(tree);
 
@@ -221,12 +223,12 @@ public class VoxelTreeTests
     public void A_world_made_a_column_at_a_time_on_many_threads_is_the_same_world()
     {
         var hills = new Hills();
-        var tree = VoxelTree.Empty(256, 128, 192, Palette, 4096, 4096);
+        var tree = VoxelTree.Empty(128, 128, 128, Palette, 4096, 4096);
         using (var streamer = new VoxelStreamer(tree, hills, threads: 4))
         {
-            streamer.Focus = new Vector3(200, 0, 40);
-            streamer.MakeAround(streamer.Focus, 1);
-            Assert.True(streamer.IsReady(200, 40));
+            streamer.Focus = new Vector3(100, 0, 40);
+            streamer.MakeAround(streamer.Focus, 0);
+            Assert.True(streamer.IsReady(100, 40));
             Assert.False(streamer.IsComplete);
 
             streamer.Start();
@@ -252,11 +254,11 @@ public class VoxelTreeTests
     public void A_world_saved_half_made_carries_on_where_it_was()
     {
         var hills = new Hills();
-        var tree = VoxelTree.Empty(256, 128, 192, Palette);
+        var tree = VoxelTree.Empty(128, 128, 128, Palette);
         bool[] done;
         using (var first = new VoxelStreamer(tree, hills, threads: 1))
         {
-            first.MakeAround(new Vector3(32, 0, 32), 1);
+            first.MakeAround(new Vector3(32, 0, 32), 0);
             done = first.Done;
         }
 

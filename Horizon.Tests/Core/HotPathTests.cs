@@ -111,8 +111,6 @@ public class HotPathTests
         { typeof(Horizon.UI.Components.MenuPanel), "Paint" },
         { typeof(Horizon.UI.Components.Dropdown), "PaintPopup" },
         { typeof(Horizon.UI.Components.Notifications), "Paint" },
-        { typeof(Horizon.UI.Components.Sparks), "Paint" },
-        { typeof(Horizon.UI.Components.Sparks), "Update" },
         { typeof(Horizon.UI.Components.Lights), "Paint" },
         { typeof(Horizon.UI.Components.Lights), "Update" },
         { typeof(Horizon.UI.Components.Lights), "Shine" },

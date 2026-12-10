@@ -10,6 +10,7 @@ using Xunit.Abstractions;
 
 namespace Horizon.Tests.HotReload;
 
+[Trait("Category", "Integration")]
 public class EndToEndHotReloadTests
 {
     private readonly ITestOutputHelper output;

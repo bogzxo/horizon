@@ -5,7 +5,6 @@ using Horizon.UI.Components;
 
 namespace Horizon.Tests.UI;
 
-[Collection("UI focus restoration")]
 public sealed class ModuleReplacementTests
 {
     [Fact]

@@ -8,7 +8,6 @@ using Horizon.UI.Skinning;
 
 namespace Horizon.Tests.UI;
 
-[Collection("UI focus restoration")]
 public sealed class DockWorkspaceTests : IDisposable
 {
     private static readonly UIFont Font = new(

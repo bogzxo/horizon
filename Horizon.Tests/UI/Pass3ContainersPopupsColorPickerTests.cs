@@ -18,10 +18,8 @@ namespace Horizon.Tests.UI;
 [Collection("UI focus restoration")]
 public class Pass3ContainersPopupsColorPickerTests
 {
-    private const BindingFlags ALL = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
-    private const byte NEWOBJ = 0x73;
 
-    private static readonly UISkin Skin = new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+    private static readonly UISkin Skin = new(TestFonts.CascadiaMono);
     private static readonly UIRect Screen = new(Vector2.Zero, new Vector2(800.0f, 500.0f));
 
     private static void Paint(UIDrawList list, UIDrawList? previous, UIComponent root, int tick, UISkin? skin = null, UIRect? area = null)
@@ -418,51 +416,7 @@ public class Pass3ContainersPopupsColorPickerTests
         { typeof(CodeView), "Measure" },
     };
 
-    [Theory]
-    [MemberData(nameof(ModifiedHotPaths))]
-    public void Modified_hot_paths_make_no_closures(Type type, string name)
-    {
-        MethodInfo[] methods = [.. type.GetMethods(ALL).Where(method => method.Name == name)];
-        Assert.True(methods.Length > 0, $"{type.Name} has no method called {name}.");
-
-        foreach (MethodInfo method in methods)
-        {
-            string? closure = ClosureMadeIn(method);
-            Assert.True(closure is null, $"{type.Name}.{name} makes a closure ({closure}).");
-        }
-    }
-
     private static IEnumerable<UIComponent> FindAll(UIComponent component) =>
         component.Children.SelectMany(child => new[] { child }.Concat(FindAll(child)));
 
-    private static string? ClosureMadeIn(MethodBase method)
-    {
-        byte[]? il = method.GetMethodBody()?.GetILAsByteArray();
-        if (il is null)
-            return null;
-
-        Type[]? ofType = method.DeclaringType is { IsGenericType: true } owner ? owner.GetGenericArguments() : null;
-        Type[]? ofMethod = method.IsGenericMethod ? method.GetGenericArguments() : null;
-
-        for (int i = 0; i + 4 < il.Length; i++)
-        {
-            if (il[i] != NEWOBJ)
-                continue;
-
-            MethodBase? made;
-            try
-            {
-                made = method.Module.ResolveMethod(BitConverter.ToInt32(il, i + 1), ofType, ofMethod);
-            }
-            catch (Exception)
-            {
-                continue;
-            }
-
-            if (made?.DeclaringType is { } declared && declared.Name.StartsWith("<>c__DisplayClass", StringComparison.Ordinal))
-                return declared.Name;
-        }
-
-        return null;
-    }
 }

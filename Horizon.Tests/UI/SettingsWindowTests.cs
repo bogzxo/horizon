@@ -26,7 +26,7 @@ public class SettingsWindowTests
     private static UISetting Row(string key, string group) => new(key, key, UIFormKind.Text, string.Empty, group);
 
     private static UISkin CreateSkin() =>
-        new(new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+        new(TestFonts.CascadiaMono);
 
     [Fact]
     public void The_parts_go_in_the_order_given_whichever_source_they_came_from_the_rest_after()

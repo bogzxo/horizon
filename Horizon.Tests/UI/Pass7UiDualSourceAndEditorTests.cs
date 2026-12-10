@@ -24,7 +24,6 @@ namespace Horizon.Tests.UI;
 /// foldable reuse, <see cref="CodeEditor.SemanticSpans"/> backing-array reuse, and <see cref="Label"/>/<see cref="Button"/>
 /// leaf <c>Measure</c> caches.
 /// </summary>
-[Collection("UI focus restoration")]
 public sealed class Pass7UiDualSourceAndEditorTests
 {
     private static readonly string CascadiaDir = Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono");
