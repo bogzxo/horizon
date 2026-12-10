@@ -10,7 +10,7 @@ namespace Horizon.UI.Components;
 /// </summary>
 internal struct UIOverscroll
 {
-    private const float RESPONSE = 0.27f, DAMPING = 1.0f;
+    private const float RESPONSE = 0.32f, DAMPING = 1.0f;
     private const float MOST = 32.0f, MAX_IMPACT_SPEED = 240.0f;
 
     // How long frames keep coming after a tick it moved in, so a Hex that sleeps between keys sees it settle
@@ -30,6 +30,10 @@ internal struct UIOverscroll
 
     // How far a trackpad's fingers have pulled past the end in all, of which Stretch is the band's give. 0 when nothing holds it
     private float pulled;
+
+    // Latched once a momentum flick has bounced (or a held pull was released) so trailing AppKit
+    // ScrollPhase.Momentum events from the same flick cannot re-trigger Bounce() multiple times.
+    private bool momentumAbsorbed;
 
     /// <summary>Whether a trackpad's fingers are holding it out past an end.</summary>
     public readonly bool Held => pulled != 0.0f;
@@ -91,10 +95,12 @@ internal struct UIOverscroll
     /// </summary>
     public void Bounce(float velocity, float speed)
     {
-        if (Active || speed <= 0.0f || !float.IsFinite(velocity))
+        if (Active || momentumAbsorbed || speed <= 0.0f || !float.IsFinite(velocity))
             return;
 
-        // Some of the glide's speed goes into the band, enough to show it went out and not so much it flies off
+        // Latch immediately so trailing native momentum events from the same macOS flick do not re-bounce
+        // after this critically-damped return finishes.
+        momentumAbsorbed = true;
         Velocity = Math.Clamp(velocity * 0.25f, -MAX_IMPACT_SPEED, MAX_IMPACT_SPEED);
         GameEngine.Instance?.WindowManager?.RequestSmooth(FRAMES);
     }
@@ -136,6 +142,9 @@ internal struct UIOverscroll
             return moved;
         }
 
+        if (UIWheel.Held)
+            momentumAbsorbed = false;
+
         if (UIWheel.Held && speed > 0.0f)
             move = Hold(move, extent);
         if (move == 0.0f)
@@ -145,17 +154,25 @@ internal struct UIOverscroll
         position = Math.Clamp(target, 0.0f, MathF.Max(0.0f, most));
         float excess = target - position;
         if (excess == 0.0f || speed <= 0.0f)
+        {
+            if (excess == 0.0f)
+                momentumAbsorbed = false;
             return true;
+        }
 
         if (UIWheel.Held)
             Pull(excess, extent);
-        else
+        else if (!momentumAbsorbed)
             Bounce(move / MathF.Max(UIWheel.Seconds, 1.0f / 240.0f), speed);
         return true;
     }
 
     /// <summary>The fingers let go of what they held, the spring takes it back from where it is.</summary>
-    private void Let() => pulled = 0.0f;
+    private void Let()
+    {
+        pulled = 0.0f;
+        momentumAbsorbed = true;
+    }
 
     /// <summary>A tick of the spring, back towards the end it went past.</summary>
     public void Step(float dt, float speed)
@@ -163,6 +180,8 @@ internal struct UIOverscroll
         if (!Active)
         {
             pulled = 0.0f;
+            if (!UIWheel.Gliding && !UIWheel.Held)
+                momentumAbsorbed = false;
             return;
         }
 

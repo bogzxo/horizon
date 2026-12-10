@@ -134,7 +134,7 @@ public sealed partial class UIDrawList
     internal void EndEntrance() => PopVisual();
 
     /// <summary>How long a popup takes to go, quicker than it comes, see <see cref="BeginExit"/>, in seconds.</summary>
-    public const float EXIT_TIME = 0.09f;
+    public const float EXIT_TIME = 0.12f;
 
     /// <summary>
     /// The entrance the other way round, for something that was put away and is painted a moment longer going: shrunk a
@@ -150,8 +150,9 @@ public sealed partial class UIDrawList
         if (!Motion || MotionSpeed <= 0.0f || t >= 1.0f || t < 0.0f)
             return false;
 
-        // Slid back and faded, not shrunk, for the same crisp words as its entrance
-        float eased = t * t;
+        // Slid back and faded smoothly (OutCubic), not shrunk, for the same crisp words as its entrance
+        float rest = 1.0f - t;
+        float eased = 1.0f - rest * rest * rest;
         PushVisual(to * eased, Vector2.One, pivot, 1.0f - eased);
         return true;
     }

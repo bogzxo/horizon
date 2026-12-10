@@ -37,7 +37,8 @@ public enum UIHover
 // same as the tweens, and the two add up, a button that pops in and grows under the pointer does both.
 public abstract partial class UIComponent
 {
-    // How far into its hover the component is, 0 to 1 and eased when it is used, and how long it has been lit for the pulse
+    // How far into its hover the component is, 0 to 1 driven by a critically damped spring, and how long it has been lit for the pulse
+    private UISpring hoverSpring = new(0.0f);
     private float hoverness;
     private float hoverClock;
 
@@ -100,15 +101,25 @@ public abstract partial class UIComponent
     private void StepHover(float dt)
     {
         bool lit = Hover != UIHover.None && EnabledInHierarchy && (HoverHeld || ShowsAsChosen || PointerWithin());
+        float target = lit ? 1.0f : 0.0f;
         float time = MotionTime(HoverTime);
-        float step = time > 0.0f ? dt / time : 1.0f;
 
-        float before = hoverness;
-        hoverness = lit ? MathF.Min(1.0f, hoverness + step) : MathF.Max(0.0f, hoverness - step);
+        if (time <= 0.0f || !UIDrawList.Motion)
+        {
+            hoverSpring.Snap(target);
+            hoverness = target;
+        }
+        else
+        {
+            hoverSpring.SetTarget(target);
+            float response = MathF.Max(0.05f, HoverTime * 1.15f);
+            bool moving = hoverSpring.Step(dt, response: response, dampingRatio: 1.0f, speedScale: MotionSpeed, positionEpsilon: 0.002f);
+            hoverness = Math.Clamp(hoverSpring.Value, 0.0f, 1.0f);
 
-        // Request full rate only while hoverness is actively easing in or out, never for steady-state UIHover.Pulse.
-        if (hoverness != before && hoverness is > 0.0f and < 1.0f)
-            Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+            // Request full rate only while hoverSpring is actively easing in or out, never for steady-state UIHover.Pulse.
+            if (moving)
+                Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
+        }
 
         // The pulse starts from its rest every time, so it swells as the pointer arrives and doesn't jump
         hoverClock = hoverness > 0.0f ? hoverClock + dt : 0.0f;
@@ -139,9 +150,8 @@ public abstract partial class UIComponent
     /// </summary>
     private void ApplyHover(ref Vector2 offset, ref Vector2 scale)
     {
-        // Out cubic, quick off the mark and settling gently
-        float rest = 1.0f - hoverness;
-        float eased = 1.0f - rest * rest * rest;
+        // Critically damped spring progress is already C1-continuous with a gentle settle
+        float eased = hoverness;
         float amount = HoverStrength;
 
         switch (Hover)

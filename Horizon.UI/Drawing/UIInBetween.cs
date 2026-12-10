@@ -212,17 +212,26 @@ internal sealed class UIInBetween
         float opacity = a.Opacity + (b.Opacity - a.Opacity) * t;
         if (a.VisualScale == b.VisualScale && a.Scale == b.Scale && across.X != 0.0f && across.Y != 0.0f)
         {
-            Vector2 shifted = (b.Shift - a.Shift) * across, offset = (b.VisualOffset - a.VisualOffset) * b.Scale, moved = b.Origin - a.Origin;
+            Vector2 shifted = (b.Shift - a.Shift) * across;
+            Vector2 offset = (b.VisualOffset - a.VisualOffset) * b.Scale;
+            Vector2 moved = b.Origin - a.Origin;
             Vector2 relaid = (b.Laid - a.Laid) * across;
-            if ((shifted + offset + moved + relaid).Length() > JUMP)
+            Vector2 combinedShift = shifted + offset;
+            if ((combinedShift + moved + relaid).Length() > JUMP)
                 return b;
 
+            // Round the combined screen-pixel translation (Shift + VisualOffset) ONCE so crossing a .5px
+            // boundary between ticks never oscillates from round(X) + round(Y) != round(X + Y), while
+            // keeping VisualOffset separate from Shift so clip-space offsets (e.g. overscroll) stay intact.
+            Vector2 roundedTotal = Vector2.Round(combinedShift * (1.0f - t));
+            Vector2 roundedOffset = Vector2.Round(offset * (1.0f - t));
+            Vector2 roundedShift = roundedTotal - roundedOffset;
             return b with
             {
-                Shift = b.Shift - Vector2.Round(shifted * (1.0f - t)) / across,
+                Shift = b.Shift - roundedShift / across,
                 Laid = b.Laid - Vector2.Round(relaid * (1.0f - t)) / across,
                 Opacity = opacity,
-                VisualOffset = b.VisualOffset - Vector2.Round(offset * (1.0f - t)) / b.Scale,
+                VisualOffset = b.VisualOffset - roundedOffset / b.Scale,
                 Origin = b.Origin - Vector2.Round(moved * (1.0f - t))
             };
         }

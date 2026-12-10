@@ -72,7 +72,7 @@ public class UISlideTests
         Tick(row, STEP);
         Assert.InRange(side.Bounds.Width, 0.0f, 50.0f);
 
-        Tick(row, UIComponent.DEFAULT_SLIDE_TIME);
+        Tick(row, UIComponent.DEFAULT_SLIDE_TIME * 1.4f);
         Assert.False(side.Sliding);
         Assert.Equal(100.0f, side.Bounds.Width, 0.01f);
     }

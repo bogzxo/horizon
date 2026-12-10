@@ -445,14 +445,14 @@ public sealed class FluidMotionTests : IDisposable
         var palette = UIDialog.ShowPalette(module, "Quick Open", new DialogChoice("Cancel"));
         palette.Closed = () => closedCount++;
 
-        Assert.Equal(0.94f, palette.Card.VisualScale.X, 3);
-        Assert.Equal(10.0f, palette.Card.VisualOffset.Y, 3);
+        Assert.Equal(0.97f, palette.Card.VisualScale.X, 3);
+        Assert.Equal(8.0f, palette.Card.VisualOffset.Y, 3);
         Assert.Equal(0.0f, palette.Card.Opacity, 3);
 
         // Advance partway through entrance.
         for (int i = 0; i < 4; i++)
             palette.UpdateTree(STEP);
-        Assert.InRange(palette.Card.VisualScale.X, 0.945f, 1.02f);
+        Assert.InRange(palette.Card.VisualScale.X, 0.972f, 1.02f);
         Assert.InRange(palette.Card.Opacity, 0.1f, 1.0f);
 
         // Close mid-entrance: synchronous close contracts hold, parent stays attached until exit settles.
@@ -487,14 +487,14 @@ public sealed class FluidMotionTests : IDisposable
         for (int i = 0; i < 45; i++)
             button.UpdateTree(STEP);
 
-        Assert.Equal(0.965f, button.PressScale, 3);
-        Assert.Equal(0.965f, button.VisualScale.X, 3);
+        Assert.Equal(0.975f, button.PressScale, 3);
+        Assert.Equal(0.975f, button.VisualScale.X, 3);
         Assert.Equal(1.0f, button.PressDepth, 2);
 
         // Release and verify smooth return to 1.0.
         typeof(UIComponent).GetProperty(nameof(UIComponent.IsPressed))!.SetValue(button, false);
         button.UpdateTree(STEP);
-        Assert.InRange(button.VisualScale.X, 0.966f, 1.02f);
+        Assert.InRange(button.VisualScale.X, 0.976f, 1.02f);
 
         for (int i = 0; i < 60; i++)
             button.UpdateTree(STEP);
@@ -566,5 +566,83 @@ public sealed class FluidMotionTests : IDisposable
 
         editor.TriggerMatchPulse(0, 4, 9);
         Assert.False(editor.IsMatchPulseActive);
+    }
+
+    [Fact]
+    public void UIOverscroll_absorbs_trailing_momentum_so_bounce_fires_once_per_flick()
+    {
+        var over = new UIOverscroll();
+        UIWheel.Precise = true;
+        UIWheel.Page = false;
+        UIWheel.Gliding = true;
+        UIWheel.Held = false;
+        try
+        {
+            float position = 500.0f;
+            const float most = 500.0f;
+            const float extent = 400.0f;
+
+            // First momentum hit at boundary triggers a single bounce and sets the absorption latch.
+            over.Scroll(ref position, 25.0f, most, extent, speed: 1.0f);
+            Assert.True(over.Active);
+
+            // Step once so Stretch rises from the initial bounce impulse.
+            over.Step(STEP, speed: 1.0f);
+            Assert.True(MathF.Abs(over.Stretch) > 0.0f);
+
+            // Subsequent trailing native momentum events must be absorbed, not re-kick the spring.
+            int directionFlips = 0;
+            float prevVel = 0.0f;
+            for (int i = 0; i < 40; i++)
+            {
+                over.Scroll(ref position, 20.0f, most, extent, speed: 1.0f);
+                float before = over.Stretch;
+                over.Step(STEP, speed: 1.0f);
+                float vel = over.Stretch - before;
+                if (i > 1 && prevVel < -0.01f && vel > 0.01f)
+                    directionFlips++;
+                prevVel = vel;
+            }
+
+            Assert.Equal(0, directionFlips);
+        }
+        finally
+        {
+            UIWheel.Precise = false;
+            UIWheel.Page = false;
+            UIWheel.Gliding = false;
+            UIWheel.Held = false;
+        }
+    }
+
+    [Fact]
+    public void UIInBetween_combined_shift_and_offset_is_monotonic_across_half_pixel_boundaries()
+    {
+        var older = new UIFrame(
+            Key: new Vector2(1, 0),
+            Parent: -1,
+            Shift: Vector2.Zero,
+            VisualScale: Vector2.One,
+            VisualOffset: Vector2.Zero,
+            Scale: Vector2.One,
+            Origin: Vector2.Zero);
+
+        // Both Shift and VisualOffset move by 0.6 px: individually rounded they'd jump by 0 then 2 (non-uniform);
+        // combined they move smoothly by 1.2 px total.
+        var newer = older with
+        {
+            Shift = new Vector2(0.0f, 0.6f),
+            VisualOffset = new Vector2(0.0f, 0.6f)
+        };
+
+        float prevTotal = float.NegativeInfinity;
+        for (int i = 0; i <= 20; i++)
+        {
+            float t = i / 20.0f;
+            UIFrame mid = UIInBetween.Between(in older, in newer, t);
+            float total = mid.Shift.Y + mid.VisualOffset.Y;
+            Assert.True(total >= prevTotal - 1e-4f, $"Combined translation regressed at t={t}: {prevTotal} -> {total}");
+            prevTotal = total;
+        }
     }
 }

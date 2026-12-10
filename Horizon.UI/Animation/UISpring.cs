@@ -14,16 +14,16 @@ namespace Horizon.UI;
 public readonly record struct UISpringPreset(float Response, float DampingRatio)
 {
     /// <summary>Critically damped, zero overshoot — layout, chrome, height morphs, fades, sheets.</summary>
-    public static readonly UISpringPreset Smooth = new(0.34f, 1.0f);
+    public static readonly UISpringPreset Smooth = new(0.38f, 1.0f);
 
-    /// <summary>Crisp, tight settle — matched-geometry pills, tab switching, chooser/menu highlights, palette open.</summary>
-    public static readonly UISpringPreset Snappy = new(0.22f, 0.88f);
+    /// <summary>Composed, near-critical settle — matched-geometry pills, tab switching, chooser/menu highlights, palette open.</summary>
+    public static readonly UISpringPreset Snappy = new(0.28f, 0.96f);
 
-    /// <summary>Immediate direct-manipulation tracking and tactile button press/release.</summary>
-    public static readonly UISpringPreset Interactive = new(0.16f, 0.86f);
+    /// <summary>Fluid direct-manipulation tracking and tactile press/release without jitter.</summary>
+    public static readonly UISpringPreset Interactive = new(0.20f, 0.95f);
 
-    /// <summary>Gentle playful overshoot — find-token pulse and celebratory accents.</summary>
-    public static readonly UISpringPreset Bouncy = new(0.36f, 0.75f);
+    /// <summary>Tasteful organic overshoot — find-token pulse and subtle accents.</summary>
+    public static readonly UISpringPreset Bouncy = new(0.38f, 0.78f);
 }
 
 /// <summary>
@@ -116,7 +116,8 @@ public struct UISpring
             return true;
 
         float posEps = MathF.Max(1e-6f, positionEpsilon);
-        float velEps = posEps * 10.0f;
+        // Cap velocity epsilon so pixel-space callers (e.g. positionEpsilon = 0.1f) do not snap at 1.0 px/s.
+        float velEps = MathF.Min(posEps * 10.0f, MathF.Max(posEps * 2.5f, 0.35f));
         return MathF.Abs(target - value) <= posEps && MathF.Abs(Velocity) <= velEps;
     }
 

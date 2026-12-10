@@ -326,7 +326,7 @@ public partial class CodeEditor : UIComponent
 
     // How quickly the view gets to where the wheel wants it (SCROLL_EASE for completions, SCROLL_OMEGA for critically-damped scroll)
     private const float SCROLL_EASE = 22.0f;
-    private const float SCROLL_OMEGA = 26.0f;
+    private const float SCROLL_OMEGA = 30.0f;
     private float blink;
     private bool revealCaret;
 
@@ -810,7 +810,17 @@ public partial class CodeEditor : UIComponent
     // The font the code is measured and written in
     private UIFont FontOf(UISkin skin) => Font ?? skin.Font;
 
-    private float LineHeightOf(UISkin skin, float scale) => MathF.Max(1.0f, FontOf(skin).LineHeight * scale);
+    private float LineHeightOf(UISkin skin, float scale)
+    {
+        float raw = MathF.Max(1.0f, FontOf(skin).LineHeight * scale);
+        if (Zooming || PixelsPerUnit <= 0.0f)
+            return raw;
+
+        // Snap vertical row stride to whole screen pixels (matching horizontal monospace cell snapping)
+        // so rows never accumulate fractional drift or flip rounding direction during smooth scrolling.
+        float pixels = MathF.Max(1.0f, MathF.Round(raw * PixelsPerUnit));
+        return pixels / PixelsPerUnit;
+    }
 
     protected internal override UIFont? TooltipCodeFont(UISkin skin) => FontOf(skin);
 
@@ -2155,7 +2165,7 @@ public partial class CodeEditor : UIComponent
             scrollVelocity = (scrollVelocity - SCROLL_OMEGA * temp) * exp;
             scrollY = goal + (x + temp) * exp;
 
-            if (MathF.Abs(goal - scrollY) < 0.1f && MathF.Abs(scrollVelocity) < 2.0f)
+            if (MathF.Abs(goal - scrollY) < 0.35f && MathF.Abs(scrollVelocity) < 14.0f)
             {
                 scrollY = goal;
                 ClearScrollGoal();
@@ -2182,7 +2192,7 @@ public partial class CodeEditor : UIComponent
                 scrollVelocityX = (scrollVelocityX - SCROLL_OMEGA * temp) * exp;
                 scrollX = goalX + (x + temp) * exp;
 
-                if (MathF.Abs(goalX - scrollX) < 0.1f && MathF.Abs(scrollVelocityX) < 2.0f)
+                if (MathF.Abs(goalX - scrollX) < 0.35f && MathF.Abs(scrollVelocityX) < 14.0f)
                 {
                     scrollX = goalX;
                     ClearScrollGoalX();
@@ -3896,7 +3906,7 @@ public partial class CodeEditor : UIComponent
         }
 
         BeginScrollMotion(scrollGoal is not null || over.Active);
-        float wheelMove = -delta * WHEEL_LINES * FontOf(skin).LineHeight * paintedScale;
+        float wheelMove = -delta * WHEEL_LINES * LineHeightOf(skin, paintedScale);
         float origin;
         if (scrollGoal is { } existingGoal && (existingGoal - scrollY) * wheelMove < 0.0f)
         {
@@ -3909,7 +3919,10 @@ public partial class CodeEditor : UIComponent
             origin = scrollGoal ?? scrollY;
         }
 
-        scrollGoal = origin + wheelMove;
+        float nextGoal = origin + wheelMove;
+        if (PixelsPerUnit > 0.0f)
+            nextGoal = MathF.Round(nextGoal * PixelsPerUnit) / PixelsPerUnit;
+        scrollGoal = nextGoal;
         ClampScroll(skin, paintedScale);
         over.Stop();
         barState.NoteScroll(scrollY, ScrollBarMotionAllowed);

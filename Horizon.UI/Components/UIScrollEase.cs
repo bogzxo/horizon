@@ -16,7 +16,7 @@ internal struct UIScrollEase
     /// <summary>How quickly it gets there, a share of the way left every second, most of it in a tenth.</summary>
     public const float RATE = 22.0f;
 
-    // Natural frequency of the critically-damped scroll spring (rad/s).
+    // Natural frequency of the critically-damped scroll spring (rad/s) for crisp Apple-like deceleration.
     private const float OMEGA = 26.0f;
 
     private MotionLease motion;
@@ -98,7 +98,7 @@ internal struct UIScrollEase
         velocity = (velocity - OMEGA * temp) * exp;
         now = goal + (x + temp) * exp;
 
-        if (MathF.Abs(goal - now) < 0.1f && MathF.Abs(velocity) < 2.0f)
+        if (MathF.Abs(goal - now) < 0.35f && MathF.Abs(velocity) < 14.0f)
         {
             Goal = null;
             velocity = 0.0f;

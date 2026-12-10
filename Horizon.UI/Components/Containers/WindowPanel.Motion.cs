@@ -13,10 +13,10 @@ namespace Horizon.UI.Components;
 public partial class WindowPanel
 {
     /// <summary>How long a window takes to come in, and to go, in seconds before the compositor's speed.</summary>
-    public const float ENTER_TIME = 0.2f, LEAVE_TIME = 0.12f;
+    public const float ENTER_TIME = 0.26f, LEAVE_TIME = 0.18f;
 
     // How much smaller it starts or ends, and how far below where it belongs (Y points up)
-    private const float ENTER_SCALE = 0.965f, LEAVE_SCALE = 0.975f, ENTER_DROP = -10.0f, LEAVE_DROP = -6.0f;
+    private const float ENTER_SCALE = 0.97f, LEAVE_SCALE = 0.98f, ENTER_DROP = -8.0f, LEAVE_DROP = -5.0f;
 
     // Dedicated zero-allocation tween slot channel used to receive simulation dt without allocating per tick.
     private const float DRIVER_HORIZON = 60.0f;
@@ -156,12 +156,11 @@ public partial class WindowPanel
         if (dt <= 0.0f)
             return;
 
-        float response = leaving ? LEAVE_TIME * 0.85f : ENTER_TIME * 0.85f;
-        float scaleDamping = leaving ? 0.95f : 0.84f;
+        float response = leaving ? LEAVE_TIME : ENTER_TIME;
 
-        bool movingScale = scaleSpring.Step(dt, response: response, dampingRatio: scaleDamping, speedScale: speed);
-        bool movingOffset = offsetYSpring.Step(dt, response: response, dampingRatio: 0.92f, speedScale: speed);
-        bool movingOpacity = opacitySpring.Step(dt, response: response * 0.75f, dampingRatio: 0.96f, speedScale: speed);
+        bool movingScale = scaleSpring.Step(dt, response: response, dampingRatio: 1.0f, speedScale: speed);
+        bool movingOffset = offsetYSpring.Step(dt, response: response, dampingRatio: 1.0f, speedScale: speed);
+        bool movingOpacity = opacitySpring.Step(dt, response: response * 0.8f, dampingRatio: 1.0f, speedScale: speed);
 
         VisualScale = new Vector2(scaleSpring.Value);
         VisualOffset = new Vector2(0.0f, offsetYSpring.Value);

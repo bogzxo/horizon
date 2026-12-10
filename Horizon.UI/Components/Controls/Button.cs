@@ -127,13 +127,8 @@ public class Button : UIComponent
     /// </summary>
     public bool SuppressSelectionFill { get; set; }
 
-    // Whether the button was lit up on the last update, and whether there has been one yet.
-    private bool wasLit, wasPressed, updated, buttonDroveScale;
-
-    // Inline zero-allocation hover/click punch state (avoids allocating a TweenContext on first hover of every button).
-    private bool punchActive;
-    private float punchAmount, punchDuration, punchElapsed;
-    private Vector2 punchStartScale;
+    // Whether the button was pressed on the last update, and whether this button owns VisualScale.
+    private bool wasPressed, buttonDroveScale;
 
     // Tactile press-hold squish and smooth label-sink springs (zero-allocation).
     private UISpring pressScaleSpring = new(1.0f);
@@ -509,57 +504,14 @@ public class Button : UIComponent
     // How much of its give the compositor keeps (UICompositor.ButtonGive), all of it outside of one
     private float Give => Module?.Compositor.ButtonGive ?? 1.0f;
 
-    private void StartPunch(float amount, float duration)
-    {
-        punchStartScale = VisualScale;
-        punchAmount = amount;
-        punchDuration = duration;
-        punchElapsed = 0.0f;
-        punchActive = duration > 0.0f;
-    }
-
     protected override void Update(float dt)
     {
         float speed = MotionSpeed;
         float give = Give;
-        bool lit = (PointerLit || Chosen) && EnabledInHierarchy;
         bool pressed = IsPressed && IsHovered && EnabledInHierarchy;
 
-        // A button that is lit from the start hasn't changed, there is nothing to bump for.
-        if (lit && !wasLit && updated && Animated && give > 0.0f && MotionTime(0.14f) is var duration and > 0.0f)
-        {
-            StartPunch(0.018f * give, duration);
-            Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
-        }
-
-        float punchScale = 1.0f;
         bool animating = false;
-        if (punchActive)
-        {
-            punchElapsed += dt;
-            float d1 = punchDuration * 0.35f;
-            float d2 = punchDuration * 0.65f;
-            float peak = 1.0f + punchAmount;
-            if (punchElapsed < d1 && d1 > 0.0f)
-            {
-                float t = Horizon.Core.Tweening.Ease.Apply(Horizon.Core.Tweening.Easing.OutQuad, punchElapsed / d1);
-                punchScale = punchStartScale.X + (peak - punchStartScale.X) * t;
-                animating = true;
-            }
-            else if (punchElapsed < punchDuration && d2 > 0.0f)
-            {
-                float t = Horizon.Core.Tweening.Ease.Apply(Horizon.Core.Tweening.Easing.OutCubic, (punchElapsed - d1) / d2);
-                punchScale = peak + (1.0f - peak) * t;
-                animating = true;
-            }
-            else
-            {
-                punchScale = 1.0f;
-                punchActive = false;
-            }
-        }
-
-        float targetPressScale = Animated && pressed && give > 0.0f ? 1.0f - 0.035f * give : 1.0f;
+        float targetPressScale = Animated && pressed && give > 0.0f ? 1.0f - 0.025f * give : 1.0f;
         float targetPressDepth = pressed ? 1.0f : 0.0f;
         if (!UIDrawList.Motion || speed <= 0.0f || !Animated)
         {
@@ -576,9 +528,9 @@ public class Button : UIComponent
                 animating = true;
         }
 
-        if (punchActive || !pressScaleSpring.IsSettled || pressScaleSpring.Value != 1.0f)
+        if (!pressScaleSpring.IsSettled || pressScaleSpring.Value != 1.0f)
         {
-            VisualScale = new Vector2(punchScale * pressScaleSpring.Value);
+            VisualScale = new Vector2(pressScaleSpring.Value);
             buttonDroveScale = true;
         }
         else if (buttonDroveScale)
@@ -590,16 +542,15 @@ public class Button : UIComponent
         if (animating)
             Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
 
-        wasLit = lit;
         wasPressed = pressed;
-        updated = true;
     }
 
     protected internal override void OnClick()
     {
-        if (!wasPressed && Animated && Give > 0.0f && MotionTime(0.2f) is var duration and > 0.0f)
+        if (!wasPressed && Animated && Give > 0.0f && UIDrawList.Motion && MotionSpeed > 0.0f)
         {
-            StartPunch(-0.08f * Give, duration);
+            pressScaleSpring.Velocity += -0.35f * Give;
+            pressScaleSpring.SetTarget(1.0f);
             Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
         }
 

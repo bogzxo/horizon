@@ -580,7 +580,7 @@ public sealed partial class UIDrawList
         if (across.X != 0.0f && across.Y != 0.0f)
         {
             Vector2 onScreen = moved * across;
-            visualOffset += (Vector2.Round(onScreen) - onScreen) / scale;
+            visualOffset += (Vector2.Round(onScreen) - onScreen) / across;
         }
 
         shift += moved;

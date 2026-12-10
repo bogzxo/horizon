@@ -129,19 +129,6 @@ public sealed partial class UIDrawList
         uint packed = SpriteItem.PackColor(color);
         float lineHeight = font.LineHeight * scale;
 
-        // A line that starts on a whole pixel of the screen keeps every glyph's edge where the field says it is. Rounded
-        // to whole units of the layout it was a whole pixel only at 100% and with nothing moving it, scaled or scrolled
-        // the lines sat off the screen's pixels and a scroll had the words wobble against the boxes under them
-        position = OnScreenPixel(position);
-        Vector2 pen = position;
-        int line = 0;
-
-        // Bold is the field's edge further out, and room made for it. Italic leans every letter over about the line it sits on
-        bool bold = (style & UITextStyle.Bold) != 0;
-        uint glyphFlags = SpriteItem.FieldFlag | (bold ? SpriteItem.BoldFlag : 0u);
-        float boldAdvance = bold ? font.BoldAdvance * scale : 0.0f;
-        float slant = (style & UITextStyle.Italic) != 0 ? UIFont.ITALIC_SLANT : 0.0f;
-
         // Letters made at the size they're drawn when there's a size to make them at: a TrueType font, upright and
         // unstretched on the screen and not in the middle of growing or shrinking, which would want a picture a frame
         ushort madeSize = 0;
@@ -152,6 +139,19 @@ public sealed partial class UIDrawList
         float pixels = this.scale.X;
         if (outlines is not null && glyphs.Ready && !FieldTextOnly && !FieldText && visualScale == Vector2.One && this.scale.X == this.scale.Y && pixels > 0.0f)
             madeSize = GlyphAtlas.SizeOf(font.Field.EmSize * scale * pixels);
+
+        // Only snap the line origin to screen pixels up front for the SDF path; the rasterized Glyph path
+        // snaps screenBaseline directly in screen pixels once, avoiding double-rounding ±1 ULP flips.
+        if (madeSize == 0)
+            position = OnScreenPixel(position);
+        Vector2 pen = position;
+        int line = 0;
+
+        // Bold is the field's edge further out, and room made for it. Italic leans every letter over about the line it sits on
+        bool bold = (style & UITextStyle.Bold) != 0;
+        uint glyphFlags = SpriteItem.FieldFlag | (bold ? SpriteItem.BoldFlag : 0u);
+        float boldAdvance = bold ? font.BoldAdvance * scale : 0.0f;
+        float slant = (style & UITextStyle.Italic) != 0 ? UIFont.ITALIC_SLANT : 0.0f;
         GlyphStyle glyphStyle = (bold ? GlyphStyle.Bold : 0) | (slant != 0.0f ? GlyphStyle.Italic : 0)
             | (hintedText ? 0 : GlyphStyle.Unhinted) | (subpixels && subpixelBgr ? GlyphStyle.Bgr : 0);
         float glyphBold = bold ? font.BoldAdvance * scale * pixels : 0.0f;
@@ -495,16 +495,24 @@ public sealed partial class UIDrawList
         float maxY = row - box.Top;
         float minY = maxY - box.Height;
 
-        // Check screen-space clip directly (avoids layout round-trip and double UIRect.Intersect).
+        // Check screen-space clip directly. Crop partially clipped rasterized glyphs in screen+texel space
+        // instead of falling back to the unsnapped SDF path (which caused boundary lines to pop during scroll).
         bool culled = maxX <= clipMinX || minX >= clipMaxX || maxY <= clipMinY || minY >= clipMaxY;
-        if (!culled && (minX < clipMinX || maxX > clipMaxX || minY < clipMinY || maxY > clipMaxY))
-            return false;
+        var texMin = new Vector2(slot.X, slot.Y);
+        var texMax = new Vector2(slot.X + box.Width, slot.Y + box.Height);
+        if (!culled)
+        {
+            if (minX < clipMinX) { float cut = clipMinX - minX; minX = clipMinX; texMin.X += cut; }
+            if (maxX > clipMaxX) { float cut = maxX - clipMaxX; maxX = clipMaxX; texMax.X -= cut; }
+            if (maxY > clipMaxY) { float cut = maxY - clipMaxY; maxY = clipMaxY; texMin.Y += cut; }
+            if (minY < clipMinY) { float cut = clipMinY - minY; minY = clipMinY; texMax.Y -= cut; }
+            if (maxX <= minX || maxY <= minY)
+                culled = true;
+        }
 
         Vector2 min = new(minX, minY);
         Vector2 max = new(maxX, maxY);
         var rect = new UIRect((min - origin) * invPixels - visualOffset, (max - origin) * invPixels - visualOffset);
-        var texMin = new Vector2(slot.X, slot.Y);
-        var texMax = new Vector2(slot.X + box.Width, slot.Y + box.Height);
 
         if (subpixels)
         {

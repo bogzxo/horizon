@@ -149,7 +149,7 @@ Varyings vsMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID, ui
         output.texelSize = float2(length(item.axisX), length(item.axisY)) * 0.5;
         output.shape = item.texMin;
     }
-    else if ((item.flags & (GLYPH_FLAG | SUBPIXEL_ERASE_FLAG | SUBPIXEL_INK_FLAG)) != 0u)
+    else if ((item.flags & (GLYPH_FLAG | FIELD_FLAG | SUBPIXEL_ERASE_FLAG | SUBPIXEL_INK_FLAG)) != 0u)
     {
         float light = saturate(dot(output.color.rgb, float3(0.2126, 0.7152, 0.0722)));
         output.shape.x = lerp(GLYPH_GAMMA_DARK, GLYPH_GAMMA_LIGHT, light);
@@ -293,7 +293,7 @@ DualOutput fsMain(Varyings input)
     if ((input.flags & FIELD_FLAG) != 0u)
     {
         float pixel = input.ring > 0.0 ? max(input.ring * texelsAPixel, 0.0001) : fieldPixel;
-        float edge = pixel * 0.5;
+        float edge = clamp(pixel * 0.65, 0.02, 0.45);
         float middle = (input.flags & BOLD_FLAG) != 0u ? 0.5 - 0.5 * BOLD_GROWTH : 0.5;
 
         float ink = 0.0;
@@ -302,7 +302,7 @@ DualOutput fsMain(Varyings input)
         ink += clamp((uTextures[NonUniformResourceIndex(texture)].SampleLevel(uv + uvAcross * 0.375 - uvDown * 0.125, 0.0).r - middle) / edge + 0.5, 0.0, 1.0);
         ink += clamp((uTextures[NonUniformResourceIndex(texture)].SampleLevel(uv - uvAcross * 0.125 - uvDown * 0.375, 0.0).r - middle) / edge + 0.5, 0.0, 1.0);
 
-        tex = float4(1.0, 1.0, 1.0, ink * 0.25);
+        tex = float4(1.0, 1.0, 1.0, glyphInk(ink * 0.25, input.shape.x));
     }
 
     if ((input.flags & CORNER_FLAG) != 0u)

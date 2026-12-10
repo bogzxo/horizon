@@ -223,10 +223,8 @@ public partial class ScrollPanel : Panel
         bool barMoving = barState.Step(dt, keepLit, hasBar && scrolling, motionAllowed);
         if (Horizon.Engine.GameEngine.Instance?.WindowManager is { } window)
         {
-            if (scrolling || (Horizon.Core.WindowManager.LegacyFramePacing && barMoving))
+            if (scrolling || barState.IsFading || (Horizon.Core.WindowManager.LegacyFramePacing && barMoving))
                 window.RequestSmooth();
-            else if (barState.IsFading)
-                window.RequestTickIn(1.0 / 30.0);
         }
     }
 

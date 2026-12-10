@@ -66,13 +66,13 @@ public class UICollapsibleTests
 
         button.IsSelected = true;
         Tick(button, 0.05f);
-        Assert.InRange(button.HoverProgress, 0.3f, 0.7f);
+        Assert.InRange(button.HoverProgress, 0.3f, 0.85f);
 
-        Tick(button, 0.1f);
+        Tick(button, 0.25f);
         Assert.Equal(1.0f, button.HoverProgress);
 
         button.IsSelected = false;
-        Tick(button, 0.15f);
+        Tick(button, 0.30f);
         Assert.Equal(0.0f, button.HoverProgress);
     }
 
@@ -82,11 +82,11 @@ public class UICollapsibleTests
         // Fighter2D walks its menus with the pad itself and says which button it is on with Selected, no navigator
         var button = new Button("Fight") { Hover = UIHover.Nudge, HoverTime = 0.1f, Selected = true };
 
-        Tick(button, 0.2f);
+        Tick(button, 0.30f);
         Assert.Equal(1.0f, button.HoverProgress);
 
         var row = new StackPanel { Hover = UIHover.Nudge, HoverTime = 0.1f, HoverHeld = true };
-        Tick(row, 0.2f);
+        Tick(row, 0.30f);
         Assert.Equal(1.0f, row.HoverProgress);
     }
 

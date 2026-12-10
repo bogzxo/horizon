@@ -34,7 +34,7 @@ public enum UISlide
 // panel shut downwards isn't squashed.
 public abstract partial class UIComponent
 {
-    public const float DEFAULT_SLIDE_TIME = 0.16f;
+    public const float DEFAULT_SLIDE_TIME = 0.22f;
 
     // How see-through a drawer is when it is all the way shut, it fades up from this as it slides out
     private const float SLIDE_FADE = 0.35f;
@@ -111,8 +111,8 @@ public abstract partial class UIComponent
     private void StepSlide(float dt)
     {
         bool wanted = slideWanted!.Value;
-        float response = SlideTime > 0.0f ? MathF.Max(0.04f, SlideTime * 0.62f) : 0.0f;
-        if (slideSpring.Step(dt, response: response, dampingRatio: 0.95f, speedScale: MotionSpeed))
+        float response = SlideTime > 0.0f ? MathF.Max(0.06f, SlideTime * 0.65f) : 0.0f;
+        if (slideSpring.Step(dt, response: response, dampingRatio: 1.0f, speedScale: MotionSpeed))
         {
             // Keep full tick and frame rate while the drawer is actively sliding in or out.
             Horizon.Engine.GameEngine.Instance?.WindowManager?.RequestSmooth();
