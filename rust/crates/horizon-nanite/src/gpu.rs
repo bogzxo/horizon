@@ -153,6 +153,9 @@ pub const INSTANCE_NO_CONE: u32 = 4;
 pub const INSTANCE_FORCE_MASKED: u32 = 8;
 /// It is drawn and throws no shadow.
 pub const INSTANCE_NO_SHADOW: u32 = 16;
+/// It has a material of the class [`CLASS_GLASS`]. Clusters with glass have to be masked, by their mesh or by
+/// [`INSTANCE_FORCE_MASKED`].
+pub const INSTANCE_GLASS: u32 = 32;
 /// From this bit on, [`instance_coarser`].
 pub const INSTANCE_COARSER_SHIFT: u32 = 24;
 

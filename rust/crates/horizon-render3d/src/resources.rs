@@ -255,6 +255,8 @@ pub struct ViewResources {
     pub occlusion: wgpu::TextureView,
     /// Lux of indirect light arriving at a pixel, and in alpha the share of the sky in what is around it (4G).
     pub indirect: wgpu::TextureView,
+    /// Group 1 of a pass that asks the light probes, see `gi::probe_bindings`. None while there are none.
+    pub probes: Option<wgpu::BindGroup>,
     /// Reflected light in rgb, and in alpha how much of it is known. The sky fills the rest (4B).
     pub reflections: wgpu::TextureView,
     /// Volume of scattered light in rgb and opacity in alpha (4C).
@@ -286,6 +288,7 @@ impl ViewResources {
             layer: target("3D layer", LAYER_FORMAT, U::RENDER_ATTACHMENT),
             occlusion: input("occlusion", flat),
             indirect: input("indirect light", flat),
+            probes: None,
             reflections: input("reflections", flat),
             fog: input("fog", wgpu::TextureDimension::D3),
             capture: false,

@@ -97,6 +97,8 @@ struct Slot {
     textures: Vec<TextureUse>,
     texture_version: u32,
     masked: bool,
+    /// `INSTANCE_GLASS` for one with glass.
+    glass: bool,
     /// From the shape: `GpuInstance::tint`, what its size is multiplied by to get `max_scale`, and how much coarser it
     /// may be, as flags.
     look: (u32, f32, u32),
@@ -482,6 +484,7 @@ impl Extractor3D {
             textures: vec![],
             texture_version: 0,
             masked: false,
+            glass: false,
         };
         let at = self.free.pop().map_or(self.slots.len(), |at| at as usize);
         if at == self.slots.len() {
@@ -533,6 +536,7 @@ impl Extractor3D {
                 }));
                 slot.materials = Some(run);
                 slot.masked = self.materials.is_masked(run);
+                slot.glass = self.materials.has_glass(run);
             }
             if let Some(old) = old {
                 self.materials.release(old);
@@ -568,6 +572,9 @@ impl Extractor3D {
             }
             if slot.masked {
                 now.flags |= INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED;
+            }
+            if slot.glass {
+                now.flags |= INSTANCE_GLASS | INSTANCE_FORCE_MASKED;
             }
             if !cast_shadows {
                 now.flags |= INSTANCE_NO_SHADOW;

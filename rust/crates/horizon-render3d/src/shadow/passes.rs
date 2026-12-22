@@ -308,7 +308,7 @@ impl<'a> Resources<'a> {
             (2, 2) => &pool.counters,
             (2, 3) => &scene.node_args[usize::from(stage == NODES && !odd)],
             (2, 4) => &pool.visible_clusters,
-            (2, 5) => &scene.raster_list,
+            (2, 5) => &pool.raster_list,
             (2, 6) => &scene.requests,
             (2, 0) => &scene.materials,
             (2, 1) => &scene.instance_materials,

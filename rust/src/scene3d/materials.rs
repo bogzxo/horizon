@@ -118,6 +118,12 @@ impl MaterialTable {
         })
     }
 
+    /// Whether a material of the run lets light through.
+    pub fn has_glass(&self, RunId(id): RunId) -> bool {
+        let class = |place: &u32| self.materials[*place as usize].shader_class;
+        self.runs[id as usize].materials.iter().any(|place| class(place) == CLASS_GLASS)
+    }
+
     fn new_run(&mut self, materials: &[u32]) -> u32 {
         let start = self.gaps.get_mut(materials.len()).and_then(Vec::pop).unwrap_or_else(|| {
             let start = self.instance_materials.len();

@@ -205,6 +205,7 @@ impl Gi {
             if self.views[ctx.view_index].take().is_some() {
                 let usage = wgpu::TextureUsages::empty();
                 ctx.targets.indirect = Target::new(ctx.gpu, "no indirect light", [1; 2], 1, HDR_FORMAT, usage).view;
+                ctx.targets.probes = None;
                 ctx.targets.changed();
             }
             return;
@@ -249,6 +250,9 @@ impl Gi {
                 bind(ctx.gpu, "indirect light", &lookup.layouts[0], &view),
                 bind(ctx.gpu, "light probes", &lookup.layouts[1], &probes),
             ];
+            if ctx.targets.probes.replace(groups[1].clone()).is_none() {
+                ctx.targets.changed();
+            }
             *slot = Some(ViewState { made_for: made_for(ctx), volumes, target, groups });
         }
         let Some(view) = slot else { return };

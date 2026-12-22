@@ -172,6 +172,8 @@ struct Pool {
     args: wgpu::Buffer,
     /// Of the shadow pages' own culling run.
     visible_clusters: wgpu::Buffer,
+    /// Not the scene's, which the glass passes read later in the frame.
+    raster_list: wgpu::Buffer,
     counters: wgpu::Buffer,
     draw_mask: wgpu::Buffer,
     /// Instances `casters` has room for.
@@ -217,6 +219,7 @@ impl Pool {
                 mapped_at_creation: false,
             }),
             visible_clusters: words("clusters in shadow pages", u64::from(VISIBLE_CAP) * 2),
+            raster_list: words("lists of clusters in shadow pages", u64::from(VISIBLE_CAP) * 3),
             counters: words("shadow counters", COUNTER_WORDS.into()),
             draw_mask: uniform_buffer(gpu, "shadow draw mask", u64::from(MASK_WORDS) * 4),
             capacity,
