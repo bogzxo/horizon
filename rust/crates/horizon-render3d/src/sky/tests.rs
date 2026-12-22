@@ -52,11 +52,12 @@ fn luminance(c: Vec3) -> f32 {
 fn a_clear_day_has_the_light_of_one() {
     Rig::each(module_path!(), "a_clear_day_has_the_light_of_one", |rig| {
         let mut stage = stage(&rig, 2.0);
+        // Red over blue is 1.34 for daylight of 5500 K and 1.63 for 5000 K, and the sun overhead is between them.
         for (elevation, sun, sky, red_over_blue) in [
-            (90.0, 88_000.0..91_000.0, 6_000.0..25_000.0, 0.95..1.05),
-            (45.0, 75_000.0..90_000.0, 5_000.0..22_000.0, 1.0..1.35),
-            (10.0, 25_000.0..65_000.0, 1_500.0..12_000.0, 1.5..5.0),
-            (2.0, 1_000.0..25_000.0, 300.0..4_000.0, 3.0..200.0),
+            (90.0, 88_000.0..91_000.0, 6_000.0..25_000.0, 1.34..1.63),
+            (45.0, 75_000.0..90_000.0, 5_000.0..22_000.0, 1.45..2.0),
+            (10.0, 25_000.0..65_000.0, 1_500.0..12_000.0, 2.2..7.5),
+            (2.0, 1_000.0..25_000.0, 300.0..4_000.0, 4.5..300.0),
         ] {
             stage.world.environment = daylight(elevation);
             let light = light(&rig, &mut stage);

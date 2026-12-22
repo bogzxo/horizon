@@ -181,7 +181,10 @@ fn ambient(p: Point, place: vec2<f32>) -> vec3<f32> {
         arriving = sky_irradiance(sky_light, bent);
         behind = sky_irradiance(sky_light, -bent);
         var sky_share = 1.0;
+        // Without probes nothing knows the light that streets and walls send back, and the ambient stands for it.
+        var unknown = environment.ambient;
         if inputs.gi >= GI_PROBES && textureDimensions(indirect_map).x > 1u {
+            unknown = vec3<f32>(0.0);
             // Of the pixel's own size, so this is the pixel. Alpha is how much of what is around it is sky.
             let found = textureSampleLevel(indirect_map, linear, place, 0.0);
             arriving = found.rgb;
@@ -198,10 +201,10 @@ fn ambient(p: Point, place: vec2<f32>) -> vec3<f32> {
         }
         // Where there is no sky a smooth surface mirrors the light of its surroundings, as far as the probes know it.
         let around = arriving / PI * (1.0 - sky_share);
-        mirrored = mirrored * sky_share + around;
-        coat_mirrored = coat_mirrored * sky_share + around;
-        arriving *= environment.gi_intensity;
-        behind *= environment.gi_intensity;
+        mirrored = mirrored * sky_share + around + unknown;
+        coat_mirrored = coat_mirrored * sky_share + around + unknown;
+        arriving = arriving * environment.gi_intensity + unknown * PI;
+        behind = behind * environment.gi_intensity + unknown * PI;
     }
     // Reflections are dimmed where the surface sees little of what is around it (Lagarde and de Rousiers 2014).
     let clear = clamp(pow(p.lit.n_v + open, exp2(-16.0 * p.roughness - 1.0)) - 1.0 + open, 0.0, 1.0);

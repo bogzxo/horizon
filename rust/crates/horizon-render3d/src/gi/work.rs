@@ -18,8 +18,12 @@ use crate::resources::{Gpu, SceneResources, storage_buffer, uniform_buffer};
 use crate::sky::bind;
 use crate::{LightProbeVolume, RenderWorld3D};
 
-/// Times a probe is drawn after something changed. Each one takes the light one bounce further.
+/// Times a probe is drawn at least after something changed. Each one takes the light one bounce further.
 const ROUNDS: u8 = 4;
+/// Rounds after those for the probes whose light still changes.
+const MORE_ROUNDS: u32 = 24;
+/// The change that is too small for another round, as a part of a probe's own light and of that of the brightest one.
+const SMALL: [f32; 2] = [0.01, 1.0e-4];
 /// Times a probe is moved before it is given up.
 const MOVES: u8 = 4;
 /// Cameras whose sun has shadows. A face without them would let the sun into every room.
@@ -53,7 +57,8 @@ struct Around {
     /// Metres to the nearest back and the nearest front.
     back: f32,
     front: f32,
-    pad: f32,
+    /// The mean from all directions.
+    light: f32,
     to_back: [f32; 3],
     pad1: f32,
     to_front: [f32; 3],
@@ -101,6 +106,14 @@ struct Probe {
     /// It has been drawn, and nobody knows yet whether it can stay.
     asked: bool,
     moved: Vec3,
+    /// What it had around it the last time, and how far that was from the time before.
+    light: f32,
+    change: f32,
+}
+
+/// Whether the light around a probe is still on its way when the brightest one has `most`.
+fn is_unsettled(probe: &Probe, most: f32) -> bool {
+    probe.counts && probe.change > (probe.light * SMALL[0]).max(most * SMALL[1])
 }
 
 const FREE: u8 = 0;
@@ -139,6 +152,8 @@ pub struct Work {
     current: Option<(u32, u32)>,
     /// Counts up through the probes.
     next: u32,
+    /// Rounds that were added because light still changed.
+    added: u32,
     seen: Seen,
     /// Faces drawn ahead of this frame.
     faces: u32,
@@ -189,6 +204,7 @@ impl Work {
             groups: None,
             current: None,
             next: 0,
+            added: 0,
             seen: Seen::default(),
             faces: 0,
             rests: false,
@@ -214,6 +230,7 @@ impl Work {
             self.start(passes, gpu, world);
         }
         self.receive(gpu, passes);
+        self.go_on();
         self.look_for_changes(passes, gpu, world);
         let starting = self.fade(passes);
 
@@ -254,12 +271,12 @@ impl Work {
         self.made_for.clone_from(&world.light_probes);
         self.probes.clear();
         for (number, grid) in (0u16..).zip(&grids) {
-            let probe = Probe { grid: number, left: ROUNDS, moves: MOVES, counts: false, asked: false, moved: Vec3::ZERO };
+            let probe = Probe { grid: number, left: ROUNDS, moves: MOVES, counts: false, asked: false, moved: Vec3::ZERO, light: 0.0, change: 0.0 };
             self.probes.extend(std::iter::repeat_n(probe, grid.len() as usize));
         }
         // Answers about the old ones mean nothing.
         self.copies.iter_mut().for_each(|copy| copy.probes.clear());
-        (self.current, self.next) = (None, 0);
+        (self.current, self.next, self.added) = (None, 0, 0);
         passes.gi.generations += 1;
         passes.gi.field = Some(Field::new(gpu, passes.gi.generations, grids));
         self.seen.environment = light_of(&world.environment);
@@ -274,6 +291,7 @@ impl Work {
         let Some((places, stood)) = store.load(&name).and_then(|file| keep::load(gpu, field, &file)) else { return false };
         for (probe, place) in self.probes.iter_mut().zip(places) {
             (probe.left, probe.asked, probe.counts, probe.moved) = (0, false, place.w > 0.0, place.truncate());
+            probe.change = 0.0;
         }
         // Answers of before would move probes that are somewhere else now.
         self.copies.iter_mut().for_each(|copy| copy.probes.clear());
@@ -426,6 +444,7 @@ impl Work {
                         let counts = match judge(around, probe.moved, spacing, probe.moves > 0) {
                             Verdict::Stays => {
                                 probe.left = probe.left.saturating_sub(1);
+                                (probe.light, probe.change) = (around.light, (around.light - probe.light).abs());
                                 true
                             }
                             Verdict::Moves(to) => {
@@ -453,6 +472,22 @@ impl Work {
         }
     }
 
+    /// Another round for the probes whose light still changes, once all have had theirs. In a white room that has just been
+    /// shut a tenth of the light is left after four bounces.
+    fn go_on(&mut self) {
+        if self.added >= MORE_ROUNDS || self.probes.iter().any(|probe| probe.left > 0 || probe.asked) {
+            return;
+        }
+        let most = self.probes.iter().filter(|probe| probe.counts).map(|probe| probe.light).fold(0.0, f32::max);
+        let mut any = false;
+        for probe in &mut self.probes {
+            if is_unsettled(probe, most) {
+                (probe.left, any) = (1, true);
+            }
+        }
+        self.added += u32::from(any);
+    }
+
     /// Draws all probes again when the light or what stands around them is no longer what they saw.
     fn look_for_changes(&mut self, passes: &mut Passes, gpu: &Gpu, world: &RenderWorld3D) {
         let meshes = passes.stream.loaded();
@@ -478,6 +513,7 @@ impl Work {
         if !other_light && self.saved.is_some() {
             return;
         }
+        self.added = 0;
         self.look |= other_light;
         self.saved = None;
         for probe in &mut self.probes {
