@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use glam::{Affine3A, EulerRot, Quat, Vec3};
+use glam::{Affine3A, EulerRot, Quat, Vec2, Vec3};
 use horizon::render3d::nanite::gpu::*;
 use horizon::render3d::{Camera, GiMode, Projection3D, Settings3D, View3D};
 use serde::Deserialize;
@@ -22,6 +22,21 @@ pub struct Show {
     pub room: Option<Room>,
     #[serde(default)]
     pub walk: Option<Walk>,
+    #[serde(default)]
+    pub grass: Vec<Land>,
+}
+
+/// Land with grass on it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Land {
+    /// The samples of a `GrassField` as little-endian words, relative to the project.
+    pub file: String,
+    pub origin: Vec2,
+    pub spacing: f32,
+    pub size: [u32; 2],
+    pub low: f32,
+    pub range: f32,
 }
 
 #[derive(Deserialize)]

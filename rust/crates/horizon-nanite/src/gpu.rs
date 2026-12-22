@@ -155,6 +155,9 @@ pub const INSTANCE_FORCE_MASKED: u32 = 8;
 pub const INSTANCE_NO_SHADOW: u32 = 16;
 /// Its masked clusters have no holes and show both sides of every triangle, so the compute rasteriser may draw them.
 pub const INSTANCE_NO_HOLES: u32 = 32;
+/// It has a material of the class [`CLASS_GLASS`]. Clusters with glass have to be masked, by their mesh or by
+/// [`INSTANCE_FORCE_MASKED`].
+pub const INSTANCE_GLASS: u32 = 64;
 /// From this bit on, [`instance_coarser`].
 pub const INSTANCE_COARSER_SHIFT: u32 = 24;
 

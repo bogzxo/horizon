@@ -1,16 +1,559 @@
-//! Glass layers (plan section 7.8). Slot 4B fills it.
+//! Glass layers (plan section 7.8).
+//!
+//! Glass is drawn from the masked bin. The passes of the opaque image and of the shadows throw its triangles away, and
+//! here they are drawn into a visibility buffer of their own: first the nearest layer, then what is nearest behind that.
+//! Each layer becomes a surface as in `shade.wgsl`, and one triangle over the view lights them and lays them over the image.
+//!
+//! An instance with a material of the class [`CLASS_GLASS`] has the flags [`instance_flags`] gives. Without them its
+//! glass is missing, or is drawn as something opaque without a shader.
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+
+use horizon_nanite::gpu::*;
+use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, TextureViewDimension};
 
 use crate::frame::FrameContext;
-use crate::pass::PassDesc;
-use crate::resources::Gpu;
+use crate::light::{BRDF, FROXEL_GRID};
+use crate::material::textures::map_bindings;
+use crate::pass::*;
+use crate::probe::TRACE;
+use crate::resources::*;
+use crate::shaders::{COMMON, GEOMETRY, GI, GLASS, LIGHTING, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES};
+use crate::shadow::{sample_bindings, sample_entries};
+use crate::sky::atmosphere::linear_sampler;
+use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, begin_over_hdr, bind, filtering, over_hdr, texture_smooth};
 
-pub const PASSES: &[PassDesc] = &[];
+/// The most layers a view can have, as `glass.wgsl` has room for.
+pub const MAX_LAYERS: u32 = 4;
+const COLOR_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+const DATA_FORMAT: TextureFormat = TextureFormat::Rg32Uint;
+/// Levels of the image behind the glass.
+const BLUR_LEVELS: u32 = 6;
 
-pub struct Glass;
+const C: ShaderStages = ShaderStages::COMPUTE;
+const V: ShaderStages = ShaderStages::VERTEX;
+const F: ShaderStages = ShaderStages::FRAGMENT;
+const FLAT: TextureViewDimension = TextureViewDimension::D2;
+const ARRAY: TextureViewDimension = TextureViewDimension::D2Array;
+
+const LIST: &str = include_str!("list.wgsl");
+const DRAW: &str = include_str!("draw.wgsl");
+const SURFACE: &str = include_str!("surface.wgsl");
+const AROUND: &str = include_str!("around.wgsl");
+
+const fn geometry(stages: ShaderStages) -> [BindGroupLayoutEntry; 5] {
+    [storage(0, stages), storage(1, stages), storage(2, stages), storage(3, stages), storage(4, stages)]
+}
+const fn written(binding: u32, format: TextureFormat) -> BindGroupLayoutEntry {
+    storage_texture(binding, C, wgpu::StorageTextureAccess::WriteOnly, format)
+}
+
+const ARGS_STAGE: usize = 0;
+const LIST_STAGE: usize = 1;
+const DRAW_STAGE: usize = 2;
+const SURFACE_STAGE: usize = 3;
+const BLUR_STAGE: usize = 4;
+const AROUND_STAGE: usize = 5;
+const OVER_STAGE: usize = 6;
+
+/// The next smaller level of a picture, for reflections too.
+pub const BLUR: PassDesc = PassDesc {
+    entry: "cs_glass_blur",
+    also: &[],
+    kind: PassKind::Compute,
+    max_storage: 0,
+    shader: &[COMMON, include_str!("blur.wgsl")],
+    groups: &[&[texture_smooth(0, C, FLAT), written(1, HDR_FORMAT), filtering(2, C)]],
+};
+
+pub const PASSES: &[PassDesc] = &[
+    PassDesc {
+        entry: "cs_glass_args",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 3,
+        shader: &[COMMON, LIST],
+        groups: &[&[storage(0, C), storage_mut(1, C), storage_mut(2, C)]],
+    },
+    PassDesc {
+        entry: "cs_glass_list",
+        also: &[],
+        kind: PassKind::IndirectCompute,
+        max_storage: 6,
+        shader: &[COMMON, LIST],
+        groups: &[&[storage(0, C), storage_mut(2, C), storage(3, C), storage(4, C), storage(5, C), storage_mut(6, C)]],
+    },
+    PassDesc {
+        entry: "vs_glass",
+        also: &["fs_glass"],
+        kind: PassKind::IndirectDraw,
+        max_storage: 8,
+        shader: &[COMMON, TYPES, GEOMETRY, DRAW],
+        groups: &[
+            &[uniform::<GpuView>(0, V), texture_depth(1, F), texture_depth(2, F)],
+            &geometry(V),
+            &[storage(0, V), storage(1, V), storage(2, V)],
+        ],
+    },
+    PassDesc {
+        entry: "cs_glass_surface",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 7,
+        shader: &[COMMON, TYPES, GEOMETRY, RESOLVE, PROTOTYPE, SHADE, SURFACE],
+        groups: &[
+            &[uniform::<GpuView>(0, C), texture_uint(1, C), written(7, COLOR_FORMAT), written(8, DATA_FORMAT)],
+            &geometry(C),
+            &[storage(0, C), storage(1, C)],
+            &map_bindings(C),
+        ],
+    },
+    BLUR,
+    PassDesc {
+        entry: "cs_glass_around",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 2,
+        shader: &[COMMON, TYPES, SKY_LIGHT, GI, AROUND],
+        groups: &[
+            &[
+                uniform::<GpuView>(0, C),
+                texture_depth(1, C),
+                texture_uint(2, C),
+                uniform::<GpuSkyLight>(3, C),
+                written(4, HDR_FORMAT),
+            ],
+            &crate::gi::probe_bindings(C),
+        ],
+    },
+    PassDesc {
+        entry: "vs_glass_over",
+        also: &["fs_glass_over"],
+        kind: PassKind::Draw,
+        max_storage: 4,
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, BRDF, SKY_LIGHT, LIGHTING, TRACE, GLASS],
+        groups: &[
+            &[
+                uniform::<GpuView>(0, F),
+                uniform::<GpuEnvironment>(1, F),
+                uniform::<GpuFroxelView>(2, F),
+                uniform::<[u32; 4]>(3, F),
+                texture_depth(4, F),
+                texture(16, F, wgpu::TextureSampleType::Depth, ARRAY),
+                texture(17, F, wgpu::TextureSampleType::Float { filterable: false }, ARRAY),
+                texture(18, F, wgpu::TextureSampleType::Uint, ARRAY),
+                texture_smooth(19, F, FLAT),
+                filtering(20, F),
+                texture(21, F, wgpu::TextureSampleType::Float { filterable: false }, ARRAY),
+                texture_load(22, F),
+            ],
+            &[storage(0, F), storage(1, F), texture_smooth(2, F, FLAT), filtering(3, F)],
+            &[uniform::<GpuSkyLight>(0, F), texture_smooth(1, F, FLAT)],
+            &sample_bindings(F),
+        ],
+    },
+];
+
+/// The flags an instance with these materials needs for its glass to be drawn, 0 without glass.
+///
+/// In a mesh that was cooked with its glass slots as `RasterClass::Masked`, [`INSTANCE_GLASS`] alone is enough. Then the rest
+/// of the mesh stays in the opaque bin, which is faster.
+pub fn instance_flags<'a>(materials: impl IntoIterator<Item = &'a GpuMaterial>) -> u32 {
+    if materials.into_iter().any(is_glass) { INSTANCE_GLASS | INSTANCE_FORCE_MASKED } else { 0 }
+}
+fn is_glass(material: &GpuMaterial) -> bool {
+    material.shader_class & (CLASSES - 1) == CLASS_GLASS
+}
+
+/// What has to be made again when a buffer or texture behind it was replaced.
+struct ViewState {
+    /// Of the scene, the view, the maps and the sky.
+    made_for: [u64; 4],
+    layers: u32,
+    inputs: wgpu::Buffer,
+    visibility: wgpu::TextureView,
+    behind: wgpu::Texture,
+    /// By layer: the depth to draw into, the inputs of the draw, and those of the surface.
+    depths: Vec<wgpu::TextureView>,
+    draws: Vec<wgpu::BindGroup>,
+    surfaces: Vec<wgpu::BindGroup>,
+    /// By layer, with light probes.
+    around: Vec<wgpu::BindGroup>,
+    /// By level of `behind`, from 1 on, with its size in workgroups.
+    blurs: Vec<(wgpu::BindGroup, [u32; 2])>,
+    over: [wgpu::BindGroup; 4],
+    args: wgpu::BindGroup,
+    list: wgpu::BindGroup,
+    draw_geometry: wgpu::BindGroup,
+    draw_materials: wgpu::BindGroup,
+    surface_geometry: wgpu::BindGroup,
+    surface_materials: wgpu::BindGroup,
+    maps: wgpu::BindGroup,
+}
+
+/// Made with the first glass, so a world without any pays nothing.
+struct Kit {
+    layouts: Vec<Vec<wgpu::BindGroupLayout>>,
+    /// By stage. The draws have none.
+    compute: [Option<wgpu::ComputePipeline>; 6],
+    draw: wgpu::RenderPipeline,
+    over: wgpu::RenderPipeline,
+    sampler: wgpu::Sampler,
+    /// The same as lighting has, see brdf_table.wgsl.
+    table: wgpu::TextureView,
+    /// Stands for the layer before the first one.
+    no_layer: wgpu::TextureView,
+    list: wgpu::Buffer,
+    list_args: wgpu::Buffer,
+    draw_args: wgpu::Buffer,
+}
+
+#[derive(Default)]
+pub struct Glass {
+    kit: Option<Kit>,
+    views: Vec<Option<ViewState>>,
+}
+
+fn make_texture(
+    gpu: &Gpu,
+    label: &str,
+    [width, height]: [u32; 2],
+    [layers, levels]: [u32; 2],
+    format: TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: layers },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: usage | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+/// One layer and one level.
+fn part(texture: &wgpu::Texture, layer: u32, level: u32) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(FLAT),
+        base_array_layer: layer,
+        array_layer_count: Some(1),
+        base_mip_level: level,
+        mip_level_count: Some(1),
+        ..Default::default()
+    })
+}
+fn whole(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(ARRAY), ..Default::default() })
+}
+
+/// Fills a table of its own with the pass of the lighting, as the lighting keeps its table to itself.
+fn brdf_table(gpu: &Gpu) -> wgpu::TextureView {
+    let pass = crate::light::PASSES.iter().find(|pass| pass.entry == "cs_brdf_table").expect("lighting makes its table");
+    let table = make_texture(gpu, "BRDF table of the glass", [32; 2], [1; 2], TABLE_FORMAT, wgpu::TextureUsages::STORAGE_BINDING);
+    let table = table.create_view(&Default::default());
+    let layouts = pass.bind_group_layouts(&gpu.device);
+    let group = bind(gpu, pass.entry, &layouts[0], &[(0, BindingResource::TextureView(&table))]);
+    let source = wgpu::ShaderSource::Wgsl(pass.source().into());
+    let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(pass.entry),
+        layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
+        module: &gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source }),
+        entry_point: Some(pass.entry),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    let mut compute = encoder.begin_compute_pass(&Default::default());
+    compute.set_pipeline(&pipeline);
+    compute.set_bind_group(0, &group, &[]);
+    compute.dispatch_workgroups(4, 4, 1);
+    drop(compute);
+    gpu.queue.submit([encoder.finish()]);
+    table
+}
+
+impl Kit {
+    fn new(gpu: &Gpu) -> Self {
+        let layouts: Vec<_> = PASSES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
+        let module = |pass: &PassDesc| {
+            let source = wgpu::ShaderSource::Wgsl(pass.source().into());
+            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source })
+        };
+        let compute = |stage: usize| {
+            let pass = &PASSES[stage];
+            (stage != DRAW_STAGE).then(|| {
+                gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(pass.entry),
+                    layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[stage])),
+                    module: &module(pass),
+                    entry_point: Some(pass.entry),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            })
+        };
+        let pass = &PASSES[DRAW_STAGE];
+        let both_sides = wgpu::PrimitiveState::default();
+        let layout = pass.pipeline_layout(&gpu.device, &layouts[DRAW_STAGE]);
+        let draw = crate::raster::vertex::pipeline(gpu, pass, &layout, &module(pass), both_sides);
+        let (always, nothing) = (wgpu::CompareFunction::Always, wgpu::BlendFactor::Zero);
+        let args = |label| {
+            use wgpu::BufferUsages as U;
+            let usage = U::STORAGE | U::INDIRECT;
+            gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: 16, usage, mapped_at_creation: false })
+        };
+        let no_layer = make_texture(gpu, "no glass", [1; 2], [1; 2], DEPTH_FORMAT, wgpu::TextureUsages::empty());
+        Self {
+            compute: [ARGS_STAGE, LIST_STAGE, DRAW_STAGE, SURFACE_STAGE, BLUR_STAGE, AROUND_STAGE].map(compute),
+            draw,
+            over: over_hdr(gpu, &PASSES[OVER_STAGE], &layouts[OVER_STAGE], always, nothing),
+            sampler: linear_sampler(gpu),
+            table: brdf_table(gpu),
+            no_layer: no_layer.create_view(&Default::default()),
+            list: storage_buffer(gpu, "glass clusters", u64::from(VISIBLE_CAP) * 4),
+            list_args: args("glass list arguments"),
+            draw_args: args("glass draw arguments"),
+            layouts,
+        }
+    }
+
+    fn view_state(&self, ctx: &FrameContext<'_>, made_for: [u64; 4], layers: u32) -> ViewState {
+        use BindingResource::{Sampler, TextureView};
+        use wgpu::TextureUsages as U;
+        let (gpu, scene, targets) = (ctx.gpu, &*ctx.scene, &*ctx.targets);
+        let group = |stage: usize, number: usize, entries: &[(u32, BindingResource<'_>)]| {
+            bind(gpu, PASSES[stage].entry, &self.layouts[stage][number], entries)
+        };
+        let buffers = |stage: usize, number: usize, list: &[&wgpu::Buffer]| {
+            let entries: Vec<_> = (0..).zip(list).map(|(at, b)| (at, b.as_entire_binding())).collect();
+            group(stage, number, &entries)
+        };
+
+        let size = targets.size;
+        let levels = BLUR_LEVELS.min(size[0].max(size[1]).ilog2() + 1);
+        let visibility = make_texture(gpu, "glass visibility", size, [1; 2], VISIBILITY_FORMAT, U::RENDER_ATTACHMENT);
+        let depth = make_texture(gpu, "glass depth", size, [layers, 1], DEPTH_FORMAT, U::RENDER_ATTACHMENT);
+        let color = make_texture(gpu, "glass colour", size, [layers, 1], COLOR_FORMAT, U::STORAGE_BINDING);
+        let data = make_texture(gpu, "glass data", size, [layers, 1], DATA_FORMAT, U::STORAGE_BINDING);
+        let behind = make_texture(gpu, "behind the glass", size, [1, levels], HDR_FORMAT, U::STORAGE_BINDING | U::COPY_DST);
+        let visibility = visibility.create_view(&Default::default());
+        let uniform = || (0, targets.uniform.as_entire_binding());
+
+        let depths: Vec<_> = (0..layers).map(|layer| part(&depth, layer, 0)).collect();
+        let draws = (0..layers as usize).map(|layer| {
+            let before = if layer == 0 { &self.no_layer } else { &depths[layer - 1] };
+            group(DRAW_STAGE, 0, &[uniform(), (1, TextureView(&targets.depth.view)), (2, TextureView(before))])
+        });
+        let surfaces = (0..layers).map(|layer| {
+            let (color, data) = (part(&color, layer, 0), part(&data, layer, 0));
+            let entries = [uniform(), (1, TextureView(&visibility)), (7, TextureView(&color)), (8, TextureView(&data))];
+            group(SURFACE_STAGE, 0, &entries)
+        });
+        let blurs = (1..levels).map(|level| {
+            let (larger, smaller) = (part(&behind, 0, level - 1), part(&behind, 0, level));
+            let entries = [(0, TextureView(&larger)), (1, TextureView(&smaller)), (2, Sampler(&self.sampler))];
+            (group(BLUR_STAGE, 0, &entries), size.map(|v| (v >> level).max(1).div_ceil(8)))
+        });
+
+        // One texel stands for no probes.
+        let probes = targets.probes.is_some();
+        let [around_size, around_layers] = if probes { [size, [layers, 1]] } else { [[1; 2], [1; 2]] };
+        let around_image = make_texture(gpu, "around the glass", around_size, around_layers, HDR_FORMAT, U::STORAGE_BINDING);
+        let around = (0..if probes { layers } else { 0 }).map(|layer| {
+            let (data, image) = (part(&data, layer, 0), part(&around_image, layer, 0));
+            let entries = [
+                uniform(),
+                (1, TextureView(&depths[layer as usize])),
+                (2, TextureView(&data)),
+                (3, scene.sky.light.as_entire_binding()),
+                (4, TextureView(&image)),
+            ];
+            group(AROUND_STAGE, 0, &entries)
+        });
+
+        let inputs = uniform_buffer(gpu, "glass inputs", 16);
+        let (all_depths, all_colors, all_data) = (whole(&depth), whole(&color), whole(&data));
+        let all_around = whole(&around_image);
+        let whole_behind = behind.create_view(&Default::default());
+        let over = [
+            group(
+                OVER_STAGE,
+                0,
+                &[
+                    uniform(),
+                    (1, scene.environment.as_entire_binding()),
+                    (2, scene.froxel_view.as_entire_binding()),
+                    (3, inputs.as_entire_binding()),
+                    (4, TextureView(&targets.depth.view)),
+                    (16, TextureView(&all_depths)),
+                    (17, TextureView(&all_colors)),
+                    (18, TextureView(&all_data)),
+                    (19, TextureView(&whole_behind)),
+                    (20, Sampler(&self.sampler)),
+                    (21, TextureView(&all_around)),
+                    (22, TextureView(&targets.nearest)),
+                ],
+            ),
+            group(
+                OVER_STAGE,
+                1,
+                &[
+                    (0, scene.lights.as_entire_binding()),
+                    (1, scene.light_masks.as_entire_binding()),
+                    (2, TextureView(&self.table)),
+                    (3, Sampler(&self.sampler)),
+                ],
+            ),
+            group(OVER_STAGE, 2, &[(0, scene.sky.light.as_entire_binding()), (1, TextureView(&scene.sky.sky_map))]),
+            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shadows on glass"),
+                layout: &self.layouts[OVER_STAGE][3],
+                entries: &sample_entries(scene),
+            }),
+        ];
+        let geometry =
+            [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, &scene.visible_clusters];
+        let list = [
+            (0, &scene.counters),
+            (2, &self.draw_args),
+            (3, &scene.instances),
+            (4, &scene.visible_clusters),
+            (5, &scene.raster_list),
+            (6, &self.list),
+        ];
+        ViewState {
+            made_for,
+            layers,
+            draws: draws.collect(),
+            surfaces: surfaces.collect(),
+            around: around.collect(),
+            blurs: blurs.collect(),
+            over,
+            args: buffers(ARGS_STAGE, 0, &[&scene.counters, &self.list_args, &self.draw_args]),
+            list: group(LIST_STAGE, 0, &list.map(|(at, buffer)| (at, buffer.as_entire_binding()))),
+            draw_geometry: buffers(DRAW_STAGE, 1, &geometry),
+            draw_materials: buffers(DRAW_STAGE, 2, &[&scene.materials, &scene.instance_materials, &self.list]),
+            surface_geometry: buffers(SURFACE_STAGE, 1, &geometry),
+            surface_materials: buffers(SURFACE_STAGE, 2, &[&scene.materials, &scene.instance_materials]),
+            maps: scene.material_maps.bind_group(gpu, &self.layouts[SURFACE_STAGE][3]),
+            inputs,
+            visibility,
+            behind,
+            depths,
+        }
+    }
+}
 
 impl Glass {
     pub fn new(_gpu: &Gpu) -> Self {
-        Self
+        Self::default()
     }
-    pub fn record(&mut self, _ctx: &mut FrameContext<'_>) {}
+
+    pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
+        let layers = ctx.view.settings.glass_layers.min(MAX_LAYERS);
+        self.views.resize_with(ctx.world.views.len().max(ctx.view_index + 1), || None);
+        let mut glass = ctx.world.materials.iter().filter(|m| is_glass(m)).peekable();
+        if layers == 0 || glass.peek().is_none() {
+            self.views[ctx.view_index] = None;
+            return;
+        }
+        let rough = glass.any(|m| m.roughness >= 0.05);
+        let kit = self.kit.get_or_insert_with(|| Kit::new(ctx.gpu));
+        let scene = &*ctx.scene;
+        let made_for =
+            [scene.generation(), ctx.targets.generation(), scene.material_maps.generation(), scene.sky.generation()];
+        let state = &mut self.views[ctx.view_index];
+        if state.as_ref().is_none_or(|s| s.made_for != made_for || s.layers != layers) {
+            // The old textures go first, so that two sets of them never exist at once.
+            *state = None;
+        }
+        let state = state.get_or_insert_with(|| kit.view_state(ctx, made_for, layers));
+        let gi = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32);
+        ctx.gpu.queue.write_buffer(&state.inputs, 0, bytemuck::bytes_of(&[gi, 0, 0, 0]));
+
+        let [columns, rows] = ctx.targets.size.map(|v| v.div_ceil(8));
+        let encoder = &mut *ctx.encoder;
+        // Two passes, because the arguments of the second are written in the first.
+        let compute = |encoder: &mut wgpu::CommandEncoder, record: &dyn Fn(&mut wgpu::ComputePass<'_>)| {
+            record(&mut encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("glass"), timestamp_writes: None }));
+        };
+        let pipeline = |pass: &mut wgpu::ComputePass<'_>, stage: usize| {
+            if let Some(pipeline) = &kit.compute[stage] {
+                pass.set_pipeline(pipeline);
+            }
+        };
+        compute(encoder, &|pass| {
+            pipeline(pass, ARGS_STAGE);
+            pass.set_bind_group(0, &state.args, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        });
+        compute(encoder, &|pass| {
+            pipeline(pass, LIST_STAGE);
+            pass.set_bind_group(0, &state.list, &[]);
+            pass.dispatch_workgroups_indirect(&kit.list_args, 0);
+        });
+        for layer in 0..layers as usize {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("glass layer"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &state.visibility,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &state.depths[layer],
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&kit.draw);
+            pass.set_bind_group(0, &state.draws[layer], &[]);
+            pass.set_bind_group(1, &state.draw_geometry, &[]);
+            pass.set_bind_group(2, &state.draw_materials, &[]);
+            pass.draw_indirect(&kit.draw_args, 0);
+            drop(pass);
+            compute(encoder, &|pass| {
+                pipeline(pass, SURFACE_STAGE);
+                pass.set_bind_group(0, &state.surfaces[layer], &[]);
+                pass.set_bind_group(1, &state.surface_geometry, &[]);
+                pass.set_bind_group(2, &state.surface_materials, &[]);
+                pass.set_bind_group(3, &state.maps, &[]);
+                pass.dispatch_workgroups(columns, rows, 1);
+                if let (Some(around), Some(probes)) = (state.around.get(layer), &ctx.targets.probes) {
+                    pipeline(pass, AROUND_STAGE);
+                    pass.set_bind_group(0, around, &[]);
+                    pass.set_bind_group(1, probes, &[]);
+                    pass.dispatch_workgroups(columns, rows, 1);
+                }
+            });
+        }
+
+        let [width, height] = ctx.targets.size;
+        encoder.copy_texture_to_texture(
+            ctx.targets.hdr.texture.as_image_copy(),
+            state.behind.as_image_copy(),
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        if rough {
+            compute(encoder, &|pass| {
+                pipeline(pass, BLUR_STAGE);
+                for (group, [columns, rows]) in &state.blurs {
+                    pass.set_bind_group(0, group, &[]);
+                    pass.dispatch_workgroups(*columns, *rows, 1);
+                }
+            });
+        }
+        let mut pass = begin_over_hdr(encoder, ctx.targets, "glass");
+        pass.set_pipeline(&kit.over);
+        for (number, group) in (0..).zip(&state.over) {
+            pass.set_bind_group(number, group, &[]);
+        }
+        pass.draw(0..3, 0..1);
+    }
 }

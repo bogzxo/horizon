@@ -255,8 +255,14 @@ pub struct ViewResources {
     pub occlusion: wgpu::TextureView,
     /// Lux of indirect light arriving at a pixel, and in alpha the share of the sky in what is around it (4G).
     pub indirect: wgpu::TextureView,
+    /// Group 1 of a pass that asks the light probes, see `gi::probe_bindings`. None while there are none.
+    pub probes: Option<wgpu::BindGroup>,
     /// Reflected light in rgb, and in alpha how much of it is known. The sky fills the rest (4B).
     pub reflections: wgpu::TextureView,
+    /// The nearest depth below each texel, with the layout of the HZB, for rays over the screen. One texel without reflections.
+    pub nearest: wgpu::TextureView,
+    /// The light of the last frame that was finished before the tone map, and which frame that was.
+    pub last: Option<(u32, wgpu::TextureView)>,
     /// Volume of scattered light in rgb and opacity in alpha (4C).
     pub fog: wgpu::TextureView,
     /// This is a face of a cube, which shows the backs of surfaces too.
@@ -278,15 +284,18 @@ impl ViewResources {
             visibility: target("visibility", VISIBILITY_FORMAT, U::RENDER_ATTACHMENT),
             depth: target("depth", DEPTH_FORMAT, U::RENDER_ATTACHMENT),
             hzb: Target::new(gpu, "HZB", hzb_size, hzb_mips, HZB_FORMAT, U::STORAGE_BINDING),
-            gb_color: target("G-buffer colour", GB_COLOR_FORMAT, U::STORAGE_BINDING),
-            gb_normal: target("G-buffer normal", GB_NORMAL_FORMAT, U::STORAGE_BINDING),
-            gb_params: target("G-buffer parameters", GB_PARAMS_FORMAT, U::STORAGE_BINDING),
+            gb_color: target("G-buffer colour", GB_COLOR_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
+            gb_normal: target("G-buffer normal", GB_NORMAL_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
+            gb_params: target("G-buffer parameters", GB_PARAMS_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
             hdr: target("HDR colour", HDR_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
-            motion: target("motion", MOTION_FORMAT, U::STORAGE_BINDING),
+            motion: target("motion", MOTION_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
             layer: target("3D layer", LAYER_FORMAT, U::RENDER_ATTACHMENT),
             occlusion: input("occlusion", flat),
             indirect: input("indirect light", flat),
+            probes: None,
             reflections: input("reflections", flat),
+            nearest: single_texel(gpu, "no nearest depths", HZB_FORMAT, flat),
+            last: None,
             fog: input("fog", wgpu::TextureDimension::D3),
             capture: false,
         }

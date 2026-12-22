@@ -52,6 +52,7 @@ pub struct Parts {
     pub shadows: bool,
     pub bloom: bool,
     pub gtao: bool,
+    pub reflections: bool,
 }
 
 impl Default for Parts {
@@ -65,6 +66,7 @@ impl Default for Parts {
             shadows: true,
             bloom: true,
             gtao: true,
+            reflections: true,
         }
     }
 }
@@ -83,6 +85,7 @@ impl Parts {
                 "shadows" => &mut parts.shadows,
                 "bloom" => &mut parts.bloom,
                 "gtao" => &mut parts.gtao,
+                "reflections" => &mut parts.reflections,
                 _ => return Err(format!("there is no {name} to leave out").into()),
             };
             *part = false;
@@ -150,6 +153,7 @@ pub fn still(stage: &mut Stage, name: &str, shot: &Shot, light: &Light, options:
     settings.occlusion_culling = parts.occlusion;
     settings.bloom = parts.bloom;
     settings.gtao = parts.gtao;
+    settings.reflections = parts.reflections;
     settings.bloom_intensity = 0.05;
     settings.auto_exposure = ev.is_nan();
     settings.white_temperature = light.white;

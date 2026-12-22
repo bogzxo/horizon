@@ -119,6 +119,8 @@ struct Slot {
     texture_version: u32,
     /// Of [`MaterialTable::raster_flags`].
     raster: u32,
+    /// `INSTANCE_GLASS` for one with glass.
+    glass: bool,
     /// From the shape: `GpuInstance::tint`, what its size is multiplied by to get `max_scale`, and how much coarser it
     /// may be, as flags.
     look: (u32, f32, u32),
@@ -587,6 +589,7 @@ impl Extractor3D {
             textures: vec![],
             texture_version: 0,
             raster: 0,
+            glass: false,
         };
         let at = self.free.pop().map_or(self.slots.len(), |at| at as usize);
         if at == self.slots.len() {
@@ -642,6 +645,7 @@ impl Extractor3D {
                     from.is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0)
                 };
                 slot.raster = self.materials.raster_flags(run, cooked);
+                slot.glass = self.materials.has_glass(run);
             }
             if let Some(old) = old {
                 self.materials.release(old);
@@ -675,6 +679,11 @@ impl Extractor3D {
             now.user = if self.marked.contains(&slot.component.owner) { MARKED } else { 0 };
             if matrix.matrix3.determinant() < 0.0 {
                 now.flags |= INSTANCE_MIRRORED;
+            }
+            if slot.glass {
+                // Glass goes the masked way, which the compute rasteriser doesn't have.
+                now.flags &= !INSTANCE_NO_HOLES;
+                now.flags |= INSTANCE_GLASS | INSTANCE_FORCE_MASKED;
             }
             if !cast_shadows {
                 now.flags |= INSTANCE_NO_SHADOW;

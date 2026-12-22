@@ -1,1 +1,188 @@
-// glass.wgsl: glass layers (plan section 7.8). Empty until slot 4B fills it.
+// glass.wgsl: lights the layers of glass and lays them over the image, the furthest first (plan section 7.8). Goes after
+// lighting.wgsl, whose lights and shadows it uses.
+//
+// A layer is a thin pane: both of its sides reflect, and what is behind it is seen a little to the side. Its opaque part
+// answers light like any other surface, with the tint as its colour. The less opaque glass is, the more its tint also
+// colours what passes through it, so clear glass is dyed and a dark film of paint only covers.
+@group(0) @binding(16) var glass_depth: texture_depth_2d_array;
+@group(0) @binding(17) var glass_color: texture_2d_array<f32>;       // see surface.wgsl
+@group(0) @binding(18) var glass_data: texture_2d_array<u32>;
+/// The image without glass, and smaller ones after it.
+@group(0) @binding(19) var behind: texture_2d<f32>;
+@group(0) @binding(20) var smooth_sampler: sampler;
+/// What the light probes know of the way each layer mirrors, see around.wgsl. One texel without probes.
+@group(0) @binding(21) var glass_around: texture_2d_array<f32>;
+/// The pyramid of trace.wgsl.
+@group(0) @binding(22) var near_depth: texture_2d<f32>;
+/// Metres.
+const PANE = 0.005;
+
+@vertex
+fn vs_glass_over(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(index & 1u) * 4.0 - 1.0, f32(index >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+
+struct Pane {
+    point: Point, depth: f32, layer: u32,
+    through: vec3<f32>,               // the share of what is behind it that passes
+    /// How far something at the pane's own distance is moved on the screen, over the pane's depth. The ray leaves a pane in
+    /// the direction it came, so what is further away moves by less: by this times its own depth.
+    shift: vec2<f32>,
+}
+
+fn place_of(pixel: vec2<f32>, depth: f32) -> vec3<f32> {
+    let at = view.inv_view_proj * vec4<f32>(pixel * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), depth, 1.0);
+    return at.xyz / at.w;
+}
+fn pane_at(pixel: vec2<u32>, layer: u32, depth: f32) -> Pane {
+    var pane: Pane;
+    pane.depth = depth;
+    pane.layer = layer;
+    let position = place_of(vec2<f32>(pixel) + 0.5, depth);
+    let along = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
+    let to_eye = normalize(select(-position, along, (view.flags & VIEW_ORTHO) != 0u));
+    let data = textureLoad(glass_data, pixel, layer, 0).xy;
+    let folded = unpack2x16snorm(data.x);
+    var n = vec3<f32>(folded, 1.0 - abs(folded.x) - abs(folded.y));
+    n -= vec3<f32>(select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0)) * max(-n.z, 0.0), 0.0);
+    n = normalize(n);
+    let params = unpack4x8unorm(data.y);
+    let roots = textureLoad(glass_color, pixel, layer, 0);
+    let tint = roots.rgb * roots.rgb;
+    let opacity = roots.a;
+    let ior = 1.0 + 2.0 * params.y;
+    let n_v = clamp(dot(n, to_eye), 1.0e-3, 1.0);
+
+    let table = textureSampleLevel(brdf_table, linear, table_place(n_v, params.x), 0.0).xy;
+    var lit = lit_of(n, to_eye, tint, 0.0, params.x, 0.0, 0.0, table, table);
+    let f0 = pow((ior - 1.0) / (ior + 1.0), 2.0);
+    let one_side = returned(vec3<f32>(f0), table).x;
+    let reflected = min(2.0 * one_side / (1.0 + one_side), 1.0);
+    lit.f0 = vec3<f32>(f0);
+    lit.reflected = vec3<f32>(reflected);
+    lit.boost = vec3<f32>(reflected / (f0 * table.x + table.y));
+    lit.diffuse = tint * opacity * (1.0 - reflected);
+    pane.point = Point(position, to_eye, lit, params.x, 0.0, 1.0, false);
+    pane.through = (1.0 - reflected) * (1.0 - opacity) * mix(vec3<f32>(1.0), tint, pow(1.0 - opacity, 8.0));
+
+    // Where the ray leaves the pane, and where it would have left it if it went on straight.
+    let inside = refract(-to_eye, n, 1.0 / ior);
+    let side = inside * (PANE / max(-dot(n, inside), 0.2)) + to_eye * (PANE / max(n_v, 0.2));
+    let entered = view.view_proj * vec4<f32>(position, 1.0);
+    let left = view.view_proj * vec4<f32>(position + side, 1.0);
+    if left.w > 1e-6 && entered.w > 1e-6 { pane.shift = (left.xy / left.w - entered.xy / entered.w) * vec2<f32>(0.5, -0.5); }
+    // In an orthographic view everything moves alike.
+    if (view.flags & VIEW_ORTHO) == 0u { pane.shift /= depth; }
+    return pane;
+}
+
+/// The light of the sun and the lamps. The bits that say which lamps reach a pixel are those of the opaque surface behind, so
+/// glass reads the shadow maps itself, and only for light that would be seen: `least` is what may be left out.
+fn pane_direct(p: Point, noise: vec2<f32>, least: f32) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    if any(sky_light.sun > vec3<f32>(0.0)) {
+        let spread = sqrt(max(1.0 - environment.sun_cos_radius * environment.sun_cos_radius, 0.0));
+        var light = answer(p.lit, -environment.sun_direction, spread) * sky_light.sun;
+        if max(light.r, max(light.g, light.b)) > least {
+            if (environment.flags & SUN_SHADOWS) != 0u {
+                light *= sun_shadow(p.position, p.lit.normal, environment.sun_direction, environment.sun_cos_radius, noise);
+            }
+            sum += light;
+        }
+    }
+    let words = (froxel.light_count + 31u) / 32u;
+    if words == 0u { return sum; }
+    let first = froxel_of(p.position) * 32u;
+    for (var word = 0u; word < words; word++) {
+        var bits = light_masks[first + word];
+        while bits != 0u {
+            let i = word * 32u + firstTrailingBit(bits);
+            bits &= bits - 1u;
+            let to_light = lights[i].position - p.position;
+            let part = arriving(lights[i], to_light);
+            if part <= 0.0 { continue; }
+            let distance = max(length(to_light), 1.0e-6);
+            let spread = min(lights[i].source_radius / distance, 1.0);
+            let light = answer(p.lit, to_light / distance, spread) * lights[i].color * part;
+            if max(light.r, max(light.g, light.b)) <= least { continue; }
+            sum += light * local_shadow(i, lights[i].position, lights[i].source_radius, p.position, p.lit.normal, noise);
+        }
+    }
+    return sum;
+}
+
+/// The light that comes from everywhere else. Like `ambient`, without what is known only of the opaque surface behind.
+fn around(p: Point, pixel: vec2<u32>, layer: u32) -> vec3<f32> {
+    var arriving = environment.ambient * PI;
+    var mirrored = environment.ambient;
+    if inputs.gi != GI_OFF {
+        arriving = sky_irradiance(sky_light, p.lit.normal) * environment.gi_intensity;
+        let way = reflect(-p.to_eye, p.lit.normal);
+        mirrored = textureSampleLevel(sky_map, smooth_sampler, sky_map_place(way), sky_map_level(sky_map, p.roughness)).rgb;
+        if textureDimensions(glass_around).x > 1u {
+            let found = textureLoad(glass_around, pixel, layer, 0);
+            arriving = found.rgb * environment.gi_intensity;
+            mirrored = mirrored * found.a + found.rgb / PI * (1.0 - found.a);
+        }
+    }
+    // What the screen shows takes the place of the sky and the probes. Glass is not in the picture yet.
+    if p.roughness < 0.4 && p.lit.reflected.x > 0.0 {
+        let way = reflect(-p.to_eye, p.lit.normal);
+        let found = trace(p.position + p.lit.normal * (0.002 + 0.002 * length(p.position)), way);
+        if found.share > 0.0 {
+            let distance = metres_of(textureLoad(depth, vec2<u32>(found.pixel), 0));
+            // The smaller levels are only made for glass that is this rough.
+            let pixels = select(1.0, max(lobe_pixels(p.roughness, found.way, distance), 1.0), p.roughness >= 0.05);
+            let level = min(log2(pixels), f32(textureNumLevels(behind) - 1u));
+            let light = textureSampleLevel(behind, smooth_sampler, found.pixel * view.viewport.zw, level).rgb;
+            mirrored = mix(mirrored, light, found.share * (1.0 - smoothstep(0.3, 0.4, p.roughness)));
+        }
+    }
+    return p.lit.diffuse / PI * arriving + p.lit.reflected * mirrored;
+}
+
+/// The image behind a layer, blurred as far as rough glass spreads it over the way to what is there.
+fn seen_through(pixel: vec2<u32>, shift: vec2<f32>, nearest: f32, roughness: f32) -> vec3<f32> {
+    let place = (vec2<f32>(pixel) + 0.5) * view.viewport.zw;
+    var depth_there = textureLoad(depth, pixel, 0);
+    let moved = shift * select(depth_there, 1.0, (view.flags & VIEW_ORTHO) != 0u);
+    var at = clamp(place + moved, view.viewport.zw * 0.5, 1.0 - view.viewport.zw * 0.5);
+    depth_there = textureLoad(depth, vec2<u32>(at * view.viewport.xy), 0);
+    // Something in front of the glass isn't behind it.
+    if depth_there >= nearest { at = place; depth_there = textureLoad(depth, pixel, 0); }
+    if roughness < 0.05 { return textureSampleLevel(behind, smooth_sampler, at, 0.0).rgb; }
+    // Reverse-Z: the distance is as 1 / depth, so this is the way behind the glass as a share of the whole way.
+    var gap = 1.0 - depth_there / nearest;
+    if (view.flags & VIEW_ORTHO) != 0u { gap = 1.0; }
+    let pixels = roughness * roughness * gap * 0.5 * view.viewport.y / abs(froxel.tan_half.y);
+    let level = clamp(log2(max(pixels, 1.0)), 0.0, f32(textureNumLevels(behind) - 1u));
+    return textureSampleLevel(behind, smooth_sampler, at, level).rgb;
+}
+
+@fragment
+fn fs_glass_over(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let pixel = vec2<u32>(at.xy);
+    let nearest = textureLoad(glass_depth, pixel, 0, 0);
+    if nearest == 0.0 { discard; }
+    var panes: array<Pane, 4>;
+    var count = 0u;
+    var shift = vec2<f32>(0.0);
+    var roughness = 0.0;
+    var deepest = nearest;
+    for (; count < min(textureNumLayers(glass_depth), 4u); count++) {
+        let depth_here = textureLoad(glass_depth, pixel, count, 0);
+        if depth_here == 0.0 { break; }
+        panes[count] = pane_at(pixel, count, depth_here);
+        shift += panes[count].shift;
+        roughness = max(roughness, panes[count].point.roughness);
+        deepest = depth_here;
+    }
+    var light = seen_through(pixel, shift, deepest, roughness);
+    let noise = shadow_noise(pixel, view.frame);
+    for (var i = count; i > 0u; i--) {
+        let pane = panes[i - 1u];
+        light = light * pane.through + around(pane.point, pixel, pane.layer);
+        light += pane_direct(pane.point, noise, max(light.r, max(light.g, light.b)) * 0.002);
+    }
+    return vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), 0.0);
+}

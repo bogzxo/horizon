@@ -9,6 +9,7 @@ use horizon_core::threading::WorkScheduler;
 use horizon_nanite::MeshAsset;
 use horizon_nanite::gpu::{GpuEnvironment, GpuInstance, GpuLight, GpuMaterial};
 
+use crate::grass::GrassField;
 use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
 
 /// Written by the simulation, read by the renderer. `Send + Sync`, no `Rc`, no references into the world.
@@ -29,6 +30,7 @@ pub struct RenderWorld3D {
     pub lights: Vec<GpuLight>,
     pub probes: Vec<ReflectionProbe>,
     pub light_probes: Vec<LightProbeVolume>,
+    pub grass: Vec<GrassField>,
     pub environment: GpuEnvironment,
     /// New since the last epoch.
     pub meshes: Vec<(MeshHandle, Arc<dyn MeshAsset>)>,
@@ -51,6 +53,7 @@ impl RenderWorld3D {
         self.lights.clear();
         self.probes.clear();
         self.light_probes.clear();
+        self.grass.clear();
         self.meshes.clear();
         self.textures.clear();
         self.environment = GpuEnvironment::default();
@@ -198,6 +201,8 @@ pub struct Settings3D {
     /// The most that may run. The scene's own `gi_mode` can ask for less.
     pub gi: GiMode,
     pub glass_layers: u32,
+    /// Smooth surfaces mirror what the screen shows. The light probes and the sky fill the rest, and stand alone without it.
+    pub reflections: bool,
     /// Clusters at most this large on screen go to the compute rasteriser. `None` takes what was measured for the
     /// card, and 0 without 64-bit atomics.
     pub sw_max_px: Option<f32>,
@@ -238,6 +243,7 @@ impl Default for Settings3D {
             shadow_pool: [4096, 4096],
             gi: GiMode::Probes,
             glass_layers: 2,
+            reflections: true,
             sw_max_px: None,
             geometry_heap_bytes: 128 << 20,
             hardware_raster: None,
@@ -265,6 +271,7 @@ impl Settings3D {
             shadow_pool: [2048, 2048],
             gi: GiMode::Sky,
             glass_layers: 1,
+            reflections: false,
             geometry_heap_bytes: 64 << 20,
             ..Self::default()
         }

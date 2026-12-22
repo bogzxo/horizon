@@ -7,7 +7,7 @@ use crate::at_once::join;
 use crate::pass::PassDesc;
 use crate::resources::{Gpu, SceneResources, ViewResources};
 use crate::{HardwareRaster, RenderWorld3D, SoftwareRaster, View3D};
-use crate::{cull, debug, fog, gi, glass, light, material, post, probe, raster, shadow, sky, stream};
+use crate::{cull, debug, fog, gi, glass, grass, light, material, post, probe, raster, shadow, sky, stream};
 
 /// The two occlusion passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -49,6 +49,8 @@ pub enum Step {
     Classify,
     Shade,
     Motion,
+    /// Over what the steps before it have left, as grass is in no visibility buffer.
+    Grass,
     Gtao,
     Gi,
     Reflections,
@@ -98,6 +100,7 @@ pub const FRAME: &[Step] = &[
     Classify,
     Shade,
     Motion,
+    Grass,
     Gtao,
     Gi,
     Reflections,
@@ -143,6 +146,7 @@ impl Step {
             Classify => "classify",
             Shade => "shade",
             Motion => "motion",
+            Grass => "grass",
             Gtao => "gtao",
             Gi => "gi",
             Reflections => "reflections",
@@ -199,6 +203,7 @@ pub struct Passes {
     pub sky: sky::Sky,
     pub fog: fog::Fog,
     pub glass: glass::Glass,
+    pub grass: grass::Grass,
     pub debug: debug::Debug,
 }
 
@@ -222,6 +227,7 @@ impl Passes {
             sky: sky::Sky::new(gpu),
             fog: fog::Fog::new(gpu),
             glass: glass::Glass::new(gpu),
+            grass: grass::Grass::new(gpu),
             debug: debug::Debug::new(gpu),
         }
     }
@@ -258,6 +264,7 @@ impl Passes {
             Classify => self.material.classify(ctx),
             Shade => self.material.shade(ctx),
             Motion => self.material.motion(ctx),
+            Grass => self.grass.record(ctx),
             Gtao => self.post.gtao(ctx),
             Gi => self.gi.record(ctx),
             Reflections => self.probe.record(ctx),
@@ -302,6 +309,7 @@ pub fn pass_table() -> Vec<&'static PassDesc> {
         sky::PASSES,
         fog::PASSES,
         glass::PASSES,
+        grass::PASSES,
         debug::PASSES,
         stream::PASSES,
     ]
@@ -329,7 +337,8 @@ mod tests {
             [Hzb(First), InstanceCull(Second), MakeArgs(SecondInstances), NodeCull(Second), MakeArgs(SecondNodes)],
             [MakeArgs(SecondNodes), ClusterCull(Second), MakeArgs(SecondClusters), HardwareRaster(Second), Hzb(Second)],
             [Hzb(Second), ShadowPages, LightMasks, Classify, Shade],
-            [Shade, Motion, Gtao, Gi, Lighting],
+            [Shade, Motion, Grass, Gtao, Gi],
+            [Grass, Gtao, Gi, Reflections, Lighting],
             [Lighting, Sky, Fog, Glass, Taa],
             [Taa, Bloom, Exposure, ToneMap, ReadBack],
         ] {

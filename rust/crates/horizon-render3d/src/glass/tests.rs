@@ -1,0 +1,316 @@
+use bytemuck::Zeroable;
+use glam::{Quat, Vec3};
+use horizon_nanite::mesh3d::primitives;
+
+use super::*;
+use crate::light::tests::{Shot, Stage, looking};
+use crate::raster::hardware::rig::Rig;
+use crate::{Settings3D, View3D};
+
+const SIZE: [u32; 2] = [320, 200];
+
+/// A camera at `z` = 4 that looks along -Z.
+fn stage(rig: &Rig, glass_layers: u32) -> (Stage, u32) {
+    let camera = looking(Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO);
+    let settings = Settings3D { glass_layers, ..Default::default() };
+    let mut stage = Stage::new(rig, View3D { extent: SIZE, camera, previous: camera, settings, ..Default::default() });
+    stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], ambient: [1.0; 3], ..Zeroable::zeroed() };
+    let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+    (stage, cube)
+}
+fn unlit(color: [f32; 3]) -> GpuMaterial {
+    let [r, g, b] = color;
+    GpuMaterial { base_color: [r, g, b, 1.0], shader_class: CLASS_UNLIT, ..Default::default() }
+}
+fn glass([r, g, b]: [f32; 3], opacity: f32) -> GpuMaterial {
+    GpuMaterial {
+        base_color: [r, g, b, 1.0],
+        shader_class: CLASS_GLASS,
+        opacity,
+        roughness: 0.0,
+        ior: 1.5,
+        ..Default::default()
+    }
+}
+/// A block between two corners.
+fn put(stage: &mut Stage, cube: u32, lo: [f32; 3], hi: [f32; 3], material: GpuMaterial) {
+    let [lo, hi] = [lo, hi].map(Vec3::from);
+    stage.place(cube, (lo + hi) * 0.5, Quat::IDENTITY, hi - lo, material);
+    stage.world.instances.last_mut().unwrap().flags |= instance_flags([&material]);
+}
+fn at(shot: &Shot, x: f32, y: f32) -> Vec3 {
+    let [column, row] = [(x + 1.0) * 0.5 * SIZE[0] as f32, (1.0 - y) * 0.5 * SIZE[1] as f32];
+    shot.hdr[row as usize * SIZE[0] as usize + column as usize]
+}
+
+/// What a pane does to the light behind it, seen from straight ahead under a grey sky of 1: the share that passes, and
+/// what the pane adds.
+fn pane(material: &GpuMaterial) -> (Vec3, Vec3) {
+    let tint = Vec3::from_slice(&material.base_color);
+    let one_side = 0.04;
+    let reflected = 2.0 * one_side / (1.0 + one_side);
+    let clear = 1.0 - material.opacity;
+    let through = Vec3::ONE.lerp(tint, clear.powi(8)) * clear * (1.0 - reflected);
+    (through, tint * material.opacity * (1.0 - reflected) + reflected)
+}
+
+/// The nearer pane lies over the further one, whatever their order in the lists. A third one is left out where two are
+/// allowed, and what is behind something opaque is not there.
+#[test]
+#[ignore = "needs a GPU"]
+fn two_glass_layers_composite_in_order() {
+    Rig::each(module_path!(), "two_glass_layers_composite_in_order", |rig| {
+        let wall = Vec3::new(0.7, 0.5, 0.3);
+        let (red, green, blue) = (glass([0.9, 0.2, 0.1], 0.5), glass([0.1, 0.8, 0.2], 0.3), glass([0.2, 0.3, 0.9], 0.6));
+        // From left to right on the screen: red alone, both, green alone. Blue is a third layer at the top, and a post hides
+        // part of the green one. Every pane stands across the line of sight.
+        let shots = [[0, 1, 2], [2, 1, 0], [1, 2, 0]].map(|order| {
+            [2, 3].map(|layers| {
+                let (mut stage, cube) = stage(&rig, layers);
+                put(&mut stage, cube, [-9.0, -9.0, -3.2], [9.0, 9.0, -3.0], unlit(wall.into()));
+                put(&mut stage, cube, [-0.1, -2.0, 0.4], [0.1, -0.5, 0.5], unlit([0.05; 3]));
+                for pane in order {
+                    match pane {
+                        0 => put(&mut stage, cube, [-1.5, -1.0, 1.0], [0.4, 1.0, 1.02], red),
+                        1 => put(&mut stage, cube, [-0.6, -1.2, 0.0], [2.0, 1.2, 0.02], green),
+                        _ => put(&mut stage, cube, [-9.0, 0.3, -1.0], [9.0, 9.0, -0.98], blue),
+                    }
+                }
+                stage.settle(&rig);
+                stage.shoot(&rig)
+            })
+        });
+        let over = |panes: &[&GpuMaterial]| {
+            panes.iter().rev().fold(wall, |light, material| {
+                let (through, own) = pane(material);
+                light * through + own
+            })
+        };
+        // At the middle of the view n · v is 1. Off it the reflection grows by less than what is allowed here.
+        let check = |shot: &Shot, x: f32, y: f32, want: Vec3, what: &str| {
+            let is = at(shot, x, y);
+            println!("{}, {what}: {is:.4}, expected {want:.4}", rig.name);
+            assert!((is - want).abs().max_element() < 0.012, "{}, {what}", rig.name);
+        };
+        let [two, three] = &shots[0];
+        for shot in [two, three] {
+            check(shot, 0.0, 0.03, over(&[&red, &green]), "red over green");
+            check(shot, -0.35, 0.0, over(&[&red]), "red alone");
+            check(shot, 0.3, 0.0, over(&[&green]), "green alone");
+            check(shot, 0.0, -0.3, over(&[&red]) - (wall - 0.05) * pane(&red).0, "red over the post");
+        }
+        check(two, 0.0, 0.3, over(&[&red, &green]), "two layers of three");
+        check(three, 0.0, 0.3, over(&[&red, &green, &blue]), "three layers");
+        assert!(over(&[&red, &green]).distance(over(&[&green, &red])) > 0.05, "the order would not show");
+        for (number, shot) in shots.iter().enumerate().skip(1) {
+            for (a, b) in shot.iter().zip(&shots[0]) {
+                assert!(a.hdr == b.hdr, "{}: another order of the instances, {number}, changes the image", rig.name);
+            }
+        }
+    });
+}
+
+/// Without glass, or with no layers for it, the image is the one without the panes, and light falls through them.
+#[test]
+#[ignore = "needs a GPU"]
+fn glass_hides_nothing_and_throws_no_shadow() {
+    Rig::each(module_path!(), "glass_hides_nothing_and_throws_no_shadow", |rig| {
+        let shots = [(2, false), (0, true), (2, true)].map(|(layers, panes)| {
+            let (mut stage, cube) = stage(&rig, layers);
+            stage.world.environment.flags = SUN_SHADOWS;
+            stage.world.environment.sun_color = [3.0; 3];
+            stage.world.environment.sun_direction = Vec3::new(0.3, -1.0, -0.4).normalize().into();
+            let white = GpuMaterial { base_color: [0.8, 0.8, 0.8, 1.0], roughness: 0.9, ..Default::default() };
+            put(&mut stage, cube, [-4.0, -1.2, -4.0], [4.0, -1.0, 2.0], white);
+            put(&mut stage, cube, [-1.6, -1.0, -1.0], [-1.2, 0.2, -0.6], white);
+            if panes {
+                // One across the sun, above the view, and one across the view.
+                put(&mut stage, cube, [-7.0, 6.0, -2.0], [5.0, 6.02, 5.0], glass([1.0; 3], 0.0));
+                put(&mut stage, cube, [0.2, -1.0, 0.0], [1.0, 1.0, 0.02], glass([1.0; 3], 0.0));
+            }
+            stage.settle(&rig);
+            stage.shoot(&rig)
+        });
+        assert!(shots[0].hdr == shots[1].hdr, "{}: panes that aren't drawn change the image", rig.name);
+        let differ = |a: &Shot, b: &Shot, from: usize, to: usize| {
+            let columns = (0..a.hdr.len()).filter(|i| (from..to).contains(&(i % SIZE[0] as usize)));
+            columns.filter(|i| a.hdr[*i] != b.hdr[*i]).count()
+        };
+        // The pane begins right of the middle.
+        assert_eq!(differ(&shots[0], &shots[2], 0, 160), 0, "{}: beside the pane", rig.name);
+        assert!(differ(&shots[0], &shots[2], 160, 320) > 2_000, "{}: no pane to be seen", rig.name);
+    });
+}
+
+#[test]
+fn only_instances_with_glass_get_its_flags() {
+    let (clear, stone) = (glass([1.0; 3], 0.1), unlit([1.0; 3]));
+    assert_eq!(instance_flags([&stone, &clear]), INSTANCE_GLASS | INSTANCE_FORCE_MASKED);
+    assert_eq!((instance_flags([&stone]), instance_flags([])), (0, 0));
+}
+
+/// A pane of 5 mm that the camera looks through at a slant moves what is behind it aside as far as Snell's law says.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_slanted_pane_moves_what_is_behind_it() {
+    Rig::each(module_path!(), "a_slanted_pane_moves_what_is_behind_it", |rig| {
+        let size = [1280, 800];
+        let places = [0.0f32, 50.0, -50.0].map(|degrees| {
+            let (mut stage, cube) = stage(&rig, 2);
+            stage.world.views[0].extent = size;
+            stage.targets = ViewResources::new(&rig.gpu, size, 2);
+            stage.world.environment.ambient = [0.0; 3];
+            put(&mut stage, cube, [-2.0, -2.0, 3.6], [0.0, 2.0, 3.7], unlit([0.1; 3]));
+            put(&mut stage, cube, [0.0, -2.0, 3.6], [2.0, 2.0, 3.7], unlit([0.9; 3]));
+            let clear = glass([1.0; 3], 0.0);
+            let turn = Quat::from_rotation_y(degrees.to_radians());
+            stage.place(cube, Vec3::new(0.0, 0.0, 3.82), turn, Vec3::new(0.4, 0.4, 1e-4), clear);
+            stage.world.instances.last_mut().unwrap().flags |= instance_flags([&clear]);
+            stage.settle(&rig);
+            let shot = stage.shoot(&rig);
+            // Where the row through the middle goes from dark to bright, to a part of a pixel.
+            let row: Vec<_> = (0..40).map(|i| shot.hdr[400 * 1280 + 620 + i].x).collect();
+            let (dark, bright) = (row[0], row[39]);
+            assert!(dark > 0.05 && bright > dark * 5.0, "{}: {row:?}", rig.name);
+            40.0 - row.iter().map(|v| (v - dark) / (bright - dark)).sum::<f32>()
+        });
+        let slant = 50f32.to_radians();
+        let inside = (slant.sin() / 1.5).asin();
+        let metres = 0.005 * (slant - inside).sin() / inside.cos();
+        let view = View3D::default().camera;
+        let crate::Projection3D::Perspective { fov } = view.projection else { unreachable!() };
+        let pixels = metres / (2.0 * (fov.to_radians() * 0.5).tan() * 0.3 / 800.0);
+        println!("{}: edges at {places:?}, expected {pixels} to each side", rig.name);
+        assert!((places[0] - 20.0).abs() < 0.6);
+        let moved = [places[1] - places[0], places[2] - places[0]];
+        assert!(moved[0] * moved[1] < 0.0, "{}: {moved:?}", rig.name);
+        assert!(moved.iter().all(|m| (m.abs() - pixels).abs() < 0.3), "{}: {moved:?}, expected {pixels}", rig.name);
+    });
+}
+
+/// A box of stone with one side of glass, in one mesh. The glass may be cooked into clusters of its own, or the instance
+/// puts all of the mesh into the masked bin.
+#[test]
+#[ignore = "needs a GPU"]
+fn one_mesh_can_have_glass_and_stone() {
+    use horizon_nanite::mesh3d::{MaterialSlot, RasterClass};
+    Rig::each(module_path!(), "one_mesh_can_have_glass_and_stone", |rig| {
+        let (stone, pane_of) = (unlit([0.3, 0.6, 0.2]), glass([0.8, 0.9, 1.0], 0.2));
+        let shots = [(RasterClass::Masked, INSTANCE_GLASS), (RasterClass::Opaque, instance_flags([&pane_of]))].map(|(raster, flags)| {
+            let (mut stage, cube) = stage(&rig, 2);
+            put(&mut stage, cube, [-9.0, -9.0, -3.2], [9.0, 9.0, -3.0], unlit([0.7, 0.5, 0.3]));
+            let mut mesh = primitives::cuboid(Vec3::ONE);
+            mesh.slots = vec![MaterialSlot::opaque("Stone"), MaterialSlot { name: "Glass".into(), raster }];
+            let front = |t: &[u32; 3]| t.iter().all(|v| mesh.positions[*v as usize].z > 0.0);
+            mesh.triangle_slots = mesh.indices.iter().map(|t| u8::from(front(t))).collect();
+            let mesh = stage.cook(&mesh);
+            // Seen from above, so that its top shows too.
+            stage.place(mesh, Vec3::new(0.0, -0.3, 0.5), Quat::from_rotation_x(0.5), Vec3::splat(1.6), stone);
+            stage.world.materials.push(pane_of);
+            stage.world.instance_materials.push(stage.world.materials.len() as u32 - 1);
+            stage.world.instances.last_mut().unwrap().flags |= flags;
+            stage.settle(&rig);
+            stage.shoot(&rig)
+        });
+        let wall = at(&shots[0], -0.95, 0.9);
+        let mut counts = [0; 3];
+        for light in &shots[0].hdr {
+            let kind = if light.distance(Vec3::new(0.3, 0.6, 0.2)) < 0.01 { 0 } else { usize::from(light.distance(wall) > 0.01) + 1 };
+            counts[kind] += 1;
+        }
+        println!("{}: {counts:?} pixels of stone, wall and glass", rig.name);
+        assert!(counts.iter().all(|c| *c > 1_000), "{}: {counts:?}", rig.name);
+        assert!(shots[0].hdr == shots[1].hdr, "{}: the bin of the mesh changes the image", rig.name);
+    });
+}
+
+/// Things that pass in front of a pane or behind it, and a camera that moves, leave nothing on the glass. Without TAA the
+/// next frame is that of a scene where nothing has ever moved. TAA forgets an edge over some frames, with a pane or without
+/// one, so there the pane may only add a little to what the same scene leaves without it: the rim of a pane moves unlike
+/// what is behind it, whose motion it has. A trail as large as the box would be thousands of pixels.
+#[test]
+#[ignore = "needs a GPU"]
+fn what_passes_a_pane_leaves_nothing_on_it() {
+    Rig::each(module_path!(), "what_passes_a_pane_leaves_nothing_on_it", |rig| {
+        const STEPS: u32 = 12;
+        const AFTER: [u32; 3] = [1, 2, 8];
+        /// What moves: a box at this depth, or the camera.
+        #[derive(Clone, Copy, Debug)]
+        enum Moves {
+            Nothing,
+            Box(f32),
+            Camera,
+        }
+        // The pictures some frames after everything has come to rest.
+        let film = |moves: Moves, taa: bool, pane: bool| {
+            let (mut stage, cube) = stage(&rig, 2);
+            stage.world.views[0].cut = false;
+            stage.world.views[0].settings = Settings3D { taa, gtao: false, bloom: false, ..Default::default() };
+            for i in 0..18 {
+                let (x, shade) = (i as f32 - 9.0, 0.15 + 0.7 * (i % 3) as f32 / 2.0);
+                put(&mut stage, cube, [x, -9.0, -3.2], [x + 1.0, 9.0, -3.0], unlit([shade, 0.5, 1.0 - shade]));
+            }
+            if pane {
+                put(&mut stage, cube, [-1.8, -1.4, 0.0], [1.8, 1.4, 0.02], glass([0.9, 0.95, 1.0], 0.1));
+            }
+            put(&mut stage, cube, [-0.3, -0.5, -0.1], [0.3, 0.5, 0.1], unlit([0.9, 0.05, 0.05]));
+            let at = stage.world.instances.len() - 1;
+            stage.world.instances[at].flags &= !INSTANCE_VISIBLE;
+            stage.settle(&rig);
+            let rest = stage.world.views[0].camera;
+            for step in 1..=STEPS {
+                let way = |step: u32| step as f32 / STEPS as f32 * 2.4 - 1.2;
+                let moving = &mut stage.world.instances[at];
+                if let Moves::Box(z) = moves {
+                    let rows = |x: f32| crate::view::instance_rows(Vec3::new(x, 0.0, z), Quat::IDENTITY, Vec3::new(0.6, 1.0, 0.2)).0;
+                    (moving.world, moving.prev_world) = (rows(way(step)), rows(way(step.max(2) - 1)));
+                    moving.flags |= INSTANCE_VISIBLE;
+                }
+                if let Moves::Camera = moves {
+                    // It ends where it stands in the other films.
+                    let from = |step: u32| Vec3::X * 0.05 * (STEPS - step) as f32;
+                    let view = &mut stage.world.views[0];
+                    view.camera.position = rest.position + from(step);
+                    view.previous.position = rest.position + from(step.max(2) - 1);
+                }
+                stage.shoot(&rig);
+            }
+            stage.world.instances[at].flags &= !INSTANCE_VISIBLE;
+            stage.world.views[0].previous = rest;
+            let mut pictures = vec![];
+            for frame in 1..=AFTER[2] {
+                stage.shoot(&rig);
+                if AFTER.contains(&frame) {
+                    pictures.push(crate::light::tests::texels(&rig, &stage.targets.last.as_ref().unwrap().1));
+                }
+            }
+            pictures
+        };
+        // TAA takes some ten frames to bring edges that moved below 0.02, so nothing can be told from a count there.
+        const SEEN: f32 = 0.05;
+        const RIM: usize = (SIZE[0] * SIZE[1]) as usize * 3 / 1000;
+        let mut failed = vec![];
+        for taa in [false, true] {
+            let left = [false, true].map(|pane| {
+                let never = film(Moves::Nothing, taa, pane);
+                [Moves::Box(1.0), Moves::Box(-1.0), Moves::Camera].map(|moves| {
+                    let off = |(is, want): (&Vec<Vec3>, &Vec<Vec3>)| {
+                        let off: Vec<f32> = is.iter().zip(want).map(|(a, b)| (*a - *b).abs().max_element()).collect();
+                        (off.iter().copied().fold(0.0, f32::max), off.iter().filter(|v| **v > SEEN).count())
+                    };
+                    let off: Vec<_> = film(moves, taa, pane).iter().zip(&never).map(off).collect();
+                    println!("{}, TAA {taa}, pane {pane}, {moves:?}: most and pixels over {SEEN} after {AFTER:?} frames {off:.3?}", rig.name);
+                    (moves, off)
+                })
+            });
+            let [plain, glazed] = &left;
+            for ((moves, plain), (_, glazed)) in plain.iter().zip(glazed) {
+                let fine = if taa { glazed[2].1 <= plain[2].1 + RIM } else { glazed[0].0 < 0.001 };
+                if !fine {
+                    failed.push(format!("TAA {taa}, {moves:?}: {glazed:?}, and without a pane {plain:?}"));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{}: {failed:#?}", rig.name);
+    });
+}

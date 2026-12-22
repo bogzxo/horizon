@@ -11,6 +11,8 @@ use horizon::assets3d::{AssetPath, CookService, CookState, CookTicket, CookedMes
 use horizon::core::threading::WorkScheduler;
 use horizon::graphics::GraphicsDevice;
 use horizon::render3d::frame::{FRAME, FrameContext, Passes, Step};
+use horizon::render3d::glass::instance_flags;
+use horizon::render3d::grass::GrassField;
 use horizon::render3d::nanite::CookOptions;
 use horizon::render3d::nanite::gpu::*;
 use horizon::render3d::nanite::mesh3d::import::ImportedMaterial;
@@ -226,6 +228,18 @@ impl Stage {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+        for land in &show.grass {
+            let words = std::fs::read(project.join(&land.file)).map_err(|e| format!("{}: {e}", land.file))?;
+            world.grass.push(GrassField {
+                origin: land.origin,
+                spacing: land.spacing,
+                size: land.size,
+                samples: words.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes(*word)).collect(),
+                low: land.low,
+                range: land.range,
+                ..GrassField::default()
+            });
+        }
         let mut only_in = vec![];
         for (number, Part { cooked: mesh, places: inside, model, .. }) in parts.iter().enumerate() {
             let model = &show.models[*model];
@@ -241,13 +255,15 @@ impl Stage {
             let places = if model.places.is_empty() { &[Place::ORIGIN][..] } else { &model.places };
             for place in places.iter().flat_map(|outer| inside.iter().map(|inner| outer.transform() * *inner)) {
                 only_in.push(model.light.clone());
+                let own = &world.materials[world.materials.len() - mesh.materials.len()..];
+                let glass = instance_flags(own);
                 let (rows, max_scale) = rows(place);
                 world.instances.push(GpuInstance {
                     world: rows,
                     prev_world: rows,
                     mesh: number as u32,
                     material_base: base,
-                    flags: INSTANCE_VISIBLE | if model.backdrop { INSTANCE_NO_SHADOW } else { 0 },
+                    flags: INSTANCE_VISIBLE | if model.backdrop { INSTANCE_NO_SHADOW } else { 0 } | glass,
                     max_scale,
                     prev_max_scale: max_scale,
                     ..bytemuck::Zeroable::zeroed()
