@@ -10,6 +10,7 @@ use horizon_nanite::gpu::{CLASS_PROTOTYPE, CLASSES, GpuMaterial, GpuView, MATERI
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess};
 
 use self::textures::{MapArrays, MapError, map_bindings};
+use crate::at_once::at_once;
 use crate::CookedTexture;
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
@@ -249,12 +250,12 @@ impl Material {
             gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source })
         };
         let (classify, shade) = (module("classify.wgsl", CLASSIFY_PASS), module("shade.wgsl", SHADE_PASS));
-        let stages = PASSES.iter().enumerate().map(|(at, pass)| match at {
-            CLASSIFY_PASS => Stage::new(gpu, pass, &classify, &[]),
-            _ => Stage::new(gpu, pass, &shade, &[("FIXED_SUN", f64::from(u8::from(sun)))]),
+        let stages = at_once(PASSES.len(), |at| match at {
+            CLASSIFY_PASS => Stage::new(gpu, &PASSES[at], &classify, &[]),
+            _ => Stage::new(gpu, &PASSES[at], &shade, &[("FIXED_SUN", f64::from(u8::from(sun)))]),
         });
         Self {
-            stages: stages.collect(),
+            stages,
             arrays: MapArrays::new(gpu),
             tiles: Tiles::new(gpu, 1),
             scene: None,

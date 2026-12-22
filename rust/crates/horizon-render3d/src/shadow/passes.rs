@@ -4,6 +4,7 @@ use horizon_nanite::gpu::{GpuCullParams, GpuView};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages};
 
 use super::{PageView, Shadows};
+use crate::at_once::at_once;
 use crate::material::textures::Maps;
 use crate::pass::*;
 use crate::raster::geometry_bindings;
@@ -207,19 +208,21 @@ pub struct Stage {
 /// The pipelines, in the order of [`PASSES`].
 pub fn stages(gpu: &Gpu) -> Vec<Stage> {
     let mut modules: Vec<(*const [&str], wgpu::ShaderModule)> = vec![];
-    PASSES
+    let of_pass: Vec<_> = PASSES
         .iter()
         .map(|desc| {
             let known = modules.iter().position(|(shader, _)| std::ptr::eq(*shader, desc.shader));
-            let module = known.unwrap_or_else(|| {
+            known.unwrap_or_else(|| {
                 let source = wgpu::ShaderSource::Wgsl(desc.source().into());
                 let module = wgpu::ShaderModuleDescriptor { label: Some(desc.entry), source };
                 modules.push((desc.shader, gpu.device.create_shader_module(module)));
                 modules.len() - 1
-            });
-            stage(gpu, desc, &modules[module].1)
+            })
         })
-        .collect()
+        .collect();
+    // Pointers don't go to other threads.
+    let modules: Vec<_> = modules.into_iter().map(|(_, module)| module).collect();
+    at_once(PASSES.len(), |at| stage(gpu, &PASSES[at], &modules[of_pass[at]]))
 }
 
 fn stage(gpu: &Gpu, desc: &PassDesc, module: &wgpu::ShaderModule) -> Stage {

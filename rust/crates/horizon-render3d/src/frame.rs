@@ -3,6 +3,7 @@
 
 use horizon_nanite::gpu::GpuEnvironment;
 
+use crate::at_once::join;
 use crate::pass::PassDesc;
 use crate::resources::{Gpu, SceneResources, ViewResources};
 use crate::{HardwareRaster, RenderWorld3D, SoftwareRaster, View3D};
@@ -203,14 +204,19 @@ pub struct Passes {
 
 impl Passes {
     pub fn new(gpu: &Gpu) -> Self {
+        // Those that compile much.
+        let ((cull, light), (material, post)) = join(
+            || join(|| cull::Cull::new(gpu), || light::Light::new(gpu)),
+            || join(|| material::Material::new(gpu), || post::Post::new(gpu)),
+        );
         Self {
             stream: stream::Stream::new(gpu),
-            cull: cull::Cull::new(gpu),
+            cull,
             raster: raster::Raster::new(gpu),
             shadow: shadow::Shadow::new(gpu),
-            light: light::Light::new(gpu),
-            material: material::Material::new(gpu),
-            post: post::Post::new(gpu),
+            light,
+            material,
+            post,
             gi: gi::Gi::new(gpu),
             probe: probe::Probe::new(gpu),
             sky: sky::Sky::new(gpu),
@@ -224,13 +230,14 @@ impl Passes {
     /// [`Render3D::make`](crate::Render3D::make). Every pass that puts something off like that has a line here.
     pub fn make(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, view: &View3D) {
         let choice = self.raster.software.choose(&view.settings, crate::view::render_size(view));
-        self.raster.hardware.make(gpu, choice.hardware);
-        self.raster.software.make(gpu, choice.software);
-        self.raster.merge.make(gpu, choice.software);
-        self.shadow.make(gpu, scene, view.settings.shadow_pool);
-        self.light.make(gpu);
-        self.gi.make(gpu, world);
-        self.debug.make(gpu);
+        let raster = &mut self.raster;
+        let one = || {
+            join(|| raster.hardware.make(gpu, choice.hardware), || raster.software.make(gpu, choice.software));
+            raster.merge.make(gpu, choice.software);
+        };
+        let two = || join(|| self.light.make(gpu), || self.debug.make(gpu));
+        let three = || join(|| self.shadow.make(gpu, scene, view.settings.shadow_pool), || self.gi.make(gpu, world));
+        join(one, || join(two, three));
     }
 
     /// One step. Tests can record any part of the frame with it.

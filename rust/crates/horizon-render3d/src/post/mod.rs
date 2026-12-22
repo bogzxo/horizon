@@ -17,6 +17,7 @@ use wgpu::{BindingResource, TextureUsages};
 
 pub use self::passes::PASSES;
 use self::passes::*;
+use crate::at_once::at_once;
 use crate::frame::FrameContext;
 use crate::resources::{Gpu, HDR_FORMAT, LAYER_FORMAT, Target, storage_buffer, uniform_buffer};
 use crate::sky::atmosphere::linear_sampler;
@@ -172,7 +173,7 @@ impl Post {
         });
         let [draw_layout] = layouts.try_into().expect("each pass has one group");
         Self {
-            stages: (0..DRAW).map(stage).collect(),
+            stages: at_once(DRAW, stage),
             draw_layout,
             draw,
             sampler: linear_sampler(gpu),

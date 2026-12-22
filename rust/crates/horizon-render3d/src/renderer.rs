@@ -83,9 +83,12 @@ impl Render3D {
         let (scene, passes) = self.scene.get_or_insert_with(|| {
             (SceneResources::new(gpu, Capacity::new(&view.settings, &gpu.caps)), Passes::new(gpu))
         });
-        passes.make(gpu, scene, world, view);
-        self.painter.get_or_insert_with(|| Painter::new(gpu));
-        self.picks.pipeline.get_or_insert_with(|| PickPipeline::new(gpu));
+        let (painter, picks) = (&mut self.painter, &mut self.picks.pipeline);
+        let own = || {
+            painter.get_or_insert_with(|| Painter::new(gpu));
+            picks.get_or_insert_with(|| PickPipeline::new(gpu));
+        };
+        crate::at_once::join(own, || passes.make(gpu, scene, world, view));
     }
 
     /// Takes in new meshes and what moved. Call it once a frame, before [`encode`](Self::encode). A world
