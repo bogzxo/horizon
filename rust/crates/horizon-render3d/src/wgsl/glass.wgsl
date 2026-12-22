@@ -117,13 +117,15 @@ fn around(p: Point, pixel: vec2<u32>, layer: u32) -> vec3<f32> {
     var arriving = environment.ambient * PI;
     var mirrored = environment.ambient;
     if inputs.gi != GI_OFF {
-        arriving = sky_irradiance(sky_light, p.lit.normal) * environment.gi_intensity;
+        // Without probes nothing knows the light that streets and walls send back, and the ambient stands for it.
+        arriving = sky_irradiance(sky_light, p.lit.normal) * environment.gi_intensity + environment.ambient * PI;
         let way = reflect(-p.to_eye, p.lit.normal);
-        mirrored = textureSampleLevel(sky_map, smooth_sampler, sky_map_place(way), sky_map_level(sky_map, p.roughness)).rgb;
+        let sky = textureSampleLevel(sky_map, smooth_sampler, sky_map_place(way), sky_map_level(sky_map, p.roughness)).rgb;
+        mirrored = sky + environment.ambient;
         if textureDimensions(glass_around).x > 1u {
             let found = textureLoad(glass_around, pixel, layer, 0);
             arriving = found.rgb * environment.gi_intensity;
-            mirrored = mirrored * found.a + found.rgb / PI * (1.0 - found.a);
+            mirrored = sky * found.a + found.rgb / PI * (1.0 - found.a);
         }
     }
     // What the screen shows takes the place of the sky and the probes. Glass is not in the picture yet. Only the nearest layer
