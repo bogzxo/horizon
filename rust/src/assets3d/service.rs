@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use super::kitchen::Kitchen;
+use super::kitchen::{Kitchen, Shelf, ShelfUse};
 use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MeshSource};
 use super::{TextureFile, TextureKind, TextureSource};
 use crate::components3d::{MeshShapes3D, provide_collision};
@@ -155,7 +155,11 @@ impl CookService {
             MeshSource::Cut(_) => "a cut block".into(),
         };
         self.collected = None;
-        if let MeshSource::File(asset) = &source {
+        let source_file = match &source {
+            MeshSource::File(asset) => Some(asset.clone()),
+            _ => None,
+        };
+        if let Some(asset) = &source_file {
             self.models.insert(ticket, asset.clone());
         }
         let kitchen = self.kitchen.clone();
@@ -163,7 +167,11 @@ impl CookService {
         let run = move |live: &Arc<Live>, work: &Arc<WorkScheduler>| {
             kitchen.mesh(&source, &options, keep, live, &Lanes::new(work.clone(), lanes, live.clone()))
         };
-        self.meshes.request(ticket, key, title, Arc::new(run), &self.queue);
+        let shelf = match &source_file {
+            Some(file) if file.split().1.is_some() => Some(self.kitchen.shelf(file.file())),
+            _ => None,
+        };
+        self.meshes.request(ticket, key, title, Order { run: Arc::new(run), shelf }, &self.queue);
     }
 
     /// The same for a texture that a material names itself, rather than one that came with a model.
@@ -173,7 +181,7 @@ impl CookService {
         let (key, title) = (format!("{source:?} {kind:?}"), source.title());
         let run = move |live: &Arc<Live>, _: &Arc<WorkScheduler>| kitchen.texture(&source, kind, live);
         self.tickets += 1;
-        self.textures.request(self.tickets, key, title, Arc::new(run), &self.queue)
+        self.textures.request(self.tickets, key, title, Order { run: Arc::new(run), shelf: None }, &self.queue)
     }
 
     /// `None` for a ticket this service never gave out, or that was released. A mesh that is being cooked again
@@ -332,6 +340,8 @@ struct Job<T> {
     live: Arc<Live>,
     state: Mutex<CookState<T>>,
     ended: AtomicBool,
+    /// Keeps the model open that this is a part of. Gone when the job has ended.
+    shelf: Mutex<Option<ShelfUse>>,
 }
 
 impl<T: Clone> Job<T> {
@@ -351,9 +361,15 @@ impl<T: Clone> Job<T> {
 
 type Run<T> = Arc<dyn Fn(&Arc<Live>, &Arc<WorkScheduler>) -> Result<T, CookFailure> + Send + Sync>;
 
+/// What a job does, and where it finds the model that it takes a part of.
+struct Order<T> {
+    run: Run<T>,
+    shelf: Option<Arc<Shelf>>,
+}
+
 struct Entry<T> {
     title: String,
-    run: Run<T>,
+    order: Order<T>,
     /// The last good result, while a newer one is made or after that failed.
     kept: Option<T>,
     job: Arc<Job<T>>,
@@ -389,13 +405,13 @@ impl<T> Default for Desk<T> {
 }
 
 impl<T: Clone + Send + 'static> Desk<T> {
-    fn request(&mut self, ticket: u64, key: String, title: String, run: Run<T>, queue: &Arc<Queue>) -> CookTicket {
+    fn request(&mut self, ticket: u64, key: String, title: String, order: Order<T>, queue: &Arc<Queue>) -> CookTicket {
         match self.entries.get_mut(&key) {
-            Some(entry) if entry.job.is_cancelled() => entry.job = start(&entry.title, &entry.run, queue),
+            Some(entry) if entry.job.is_cancelled() => entry.job = start(&entry.title, &entry.order, queue),
             Some(_) => {}
             None => {
-                let job = start(&title, &run, queue);
-                self.entries.insert(key.clone(), Entry { title, run, kept: None, job });
+                let job = start(&title, &order, queue);
+                self.entries.insert(key.clone(), Entry { title, order, kept: None, job });
             }
         }
         self.tickets.insert(ticket, Holder { key, cancelled: false, before: None });
@@ -476,7 +492,7 @@ impl<T: Clone + Send + 'static> Desk<T> {
                 entry.kept = Some(ready);
             }
             let files = locked(&entry.job.live.files).clone();
-            entry.job = start(&entry.title, &entry.run, queue);
+            entry.job = start(&entry.title, &entry.order, queue);
             // The new job may be cancelled or fail before it has looked at all of them.
             files.iter().for_each(|file| entry.job.live.uses(file));
         }
@@ -537,6 +553,7 @@ impl Queue {
                 *state = CookState::Failed(otherwise);
             }
         }
+        *locked(&job.shelf) = None;
         self.ended.fetch_add(1, Ordering::Release);
         locked(&self.jobs).0 -= 1;
         self.start_next();
@@ -558,14 +575,15 @@ fn job_key() -> String {
     format!("cook-{}", JOBS.fetch_add(1, Ordering::Relaxed))
 }
 
-fn start<T: Clone + Send + 'static>(title: &str, run: &Run<T>, queue: &Arc<Queue>) -> Arc<Job<T>> {
+fn start<T: Clone + Send + 'static>(title: &str, order: &Order<T>, queue: &Arc<Queue>) -> Arc<Job<T>> {
     let job = Arc::new(Job {
         live: Arc::<Live>::default(),
         state: Mutex::new(CookState::Waiting),
         ended: AtomicBool::new(false),
+        shelf: Mutex::new(order.shelf.as_ref().map(ShelfUse::new)),
     });
     let (key, title) = (job_key(), format!("Cooking {title}"));
-    let (run, cooked) = (run.clone(), job.clone());
+    let (run, cooked) = (order.run.clone(), job.clone());
     // The queue holds the launches, so a launch must not hold the queue.
     let queue_of_job = Arc::downgrade(queue);
     let launch = move || {
@@ -683,8 +701,8 @@ mod tests {
             live.report(0.2);
             Ok((live.progress() * 10.0) as u32)
         });
-        let first = desk.request(1, "a".into(), "a".into(), panics, &queue);
-        let second = desk.request(2, "b".into(), "b".into(), works, &queue);
+        let first = desk.request(1, "a".into(), "a".into(), Order { run: panics, shelf: None }, &queue);
+        let second = desk.request(2, "b".into(), "b".into(), Order { run: works, shelf: None }, &queue);
         let start = std::time::Instant::now();
         while !matches!(desk.state(second), Some(CookState::Ready(5))) {
             assert!(start.elapsed().as_secs() < 60, "the second cook never ran");

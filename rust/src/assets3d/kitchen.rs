@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +18,8 @@ use crate::blockout3d::shape;
 use crate::desktop::PlatformPaths;
 use crate::render3d::nanite::mesh3d::TriMesh;
 use crate::render3d::nanite::mesh3d::import::{
-    self, FolderFiles, ImportError, ImportFiles, ImportedImage, ImportedMaterial, ImportedModel, ModelOutline,
+    self, FolderFiles, ImportError, ImportFiles, ImportedImage, ImportedMaterial, ModelOutline, OpenModel,
+    PackedMaterial,
 };
 use crate::render3d::nanite::page::StreamedMesh;
 use crate::render3d::nanite::{self, CookOptions, HMeshError, MeshAsset};
@@ -51,13 +52,76 @@ pub(super) struct Kitchen {
     /// Held while a file is marked as used, or looked at and removed.
     cleaning: Mutex<()>,
     digests: Digests,
+    /// How often a source file has changed.
+    changes: AtomicU64,
+    /// By file: the models that somebody wants parts of.
+    shelves: Mutex<HashMap<String, Weak<Shelf>>>,
+}
+
+/// Holds one model open while parts of it are cooked. A street is one file of 200 MB with 500 parts, and without this
+/// each of them reads all of it.
+#[derive(Default)]
+pub(super) struct Shelf {
+    /// Jobs that have not ended.
+    users: AtomicUsize,
+    open: Mutex<Option<Arc<Opened>>>,
+}
+
+#[cfg(test)]
+impl Shelf {
+    /// How many jobs use it, and whether the model is open.
+    pub fn state(&self) -> (usize, bool) {
+        (self.users.load(Ordering::Acquire), locked(&self.open).is_some())
+    }
+}
+
+/// What a job has from when it is asked for until it ends. The last one closes the model.
+pub(super) struct ShelfUse(Arc<Shelf>);
+
+impl ShelfUse {
+    pub fn new(shelf: &Arc<Shelf>) -> Self {
+        shelf.users.fetch_add(1, Ordering::AcqRel);
+        Self(shelf.clone())
+    }
+}
+
+impl Drop for ShelfUse {
+    fn drop(&mut self) {
+        if self.0.users.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let mut open = locked(&self.0.open);
+            // Somebody may have come in the meantime.
+            if self.0.users.load(Ordering::Acquire) == 0 {
+                *open = None;
+            }
+        }
+    }
+}
+
+/// Files that were read, and their content. Without content a file was missing.
+type Files = Vec<(String, Option<CookId>)>;
+
+struct Opened {
+    content: CookId,
+    /// [`Kitchen::changes`] before anything was read.
+    changes: u64,
+    model: OpenModel,
+    files: Files,
+    /// By number. A material is made by the first part that needs it, and the others wait for that.
+    materials: Mutex<HashMap<usize, Arc<Mutex<Option<Arc<CookedMaterial>>>>>>,
+}
+
+/// A material whose maps are places in `textures`. The pictures themselves are gone.
+struct CookedMaterial {
+    packed: PackedMaterial,
+    textures: Vec<RecordedTexture>,
+    files: Files,
 }
 
 /// What a model gave the last time, so that a model that didn't change is not read again.
 #[derive(Serialize, Deserialize)]
 struct Record {
-    /// Every other file the model names, and its content. Without content it was missing.
-    files: Vec<(String, Option<CookId>)>,
+    /// Every other file the model names.
+    files: Files,
     mesh: CookId,
     materials: Vec<Option<ImportedMaterial>>,
     textures: Vec<RecordedTexture>,
@@ -77,7 +141,7 @@ struct Reader<'a> {
     files: FolderFiles,
     live: &'a Live,
     digests: &'a Digests,
-    read: RefCell<Vec<(String, Option<CookId>)>>,
+    read: RefCell<Files>,
 }
 
 impl Reader<'_> {
@@ -125,7 +189,21 @@ impl Kitchen {
             counts: Counts::default(),
             cleaning: Mutex::new(()),
             digests: Digests::default(),
+            changes: AtomicU64::new(0),
+            shelves: Mutex::default(),
         }
+    }
+
+    /// Where the parts of a file find it open. The same one for all of them.
+    pub fn shelf(&self, file: &str) -> Arc<Shelf> {
+        let mut shelves = locked(&self.shelves);
+        if let Some(shelf) = shelves.get(file).and_then(Weak::upgrade) {
+            return shelf;
+        }
+        shelves.retain(|_, shelf| shelf.strong_count() > 0);
+        let shelf = Arc::<Shelf>::default();
+        shelves.insert(file.into(), Arc::downgrade(&shelf));
+        shelf
     }
 
     pub fn root(&self) -> &Path {
@@ -134,6 +212,7 @@ impl Kitchen {
 
     /// A source file changed, and its time may not tell.
     pub fn changed(&self) {
+        self.changes.fetch_add(1, Ordering::AcqRel);
         self.digests.forget();
     }
 
@@ -286,42 +365,69 @@ impl Kitchen {
         let file = AssetPath::new(file);
         let reader = self.reader(&file, live)?;
         let name = reader.folder_path(file.as_str().rsplit('/').next().unwrap_or_default());
-        let record_file = |content: CookId| {
+        let record_file_of = |content: CookId| {
             let key = Key::new("record").cooker(options).part(name.as_bytes()).part(&content.0);
             let key = part.iter().fold(key, |key, part| key.part(part.as_bytes())).finish();
             self.cache_file(&format!("{key}.json"))
         };
-        let recorded = reader.content(&name).and_then(|content| self.recorded(&record_file(content), &reader));
+        let recorded = reader.content(&name).and_then(|content| self.recorded(&record_file_of(content), &reader));
         if let Some((record, mesh)) = recorded {
             count(&self.counts.hits);
             return Ok(self.serve_record(record, mesh));
         }
         live.check()?;
-        let (reader, _, bytes) = self.main_file(&file, live)?;
-        // The file may be another one by now.
-        let record_file = record_file(digest(&bytes));
-
-        count(&self.counts.imported);
-        let model = match part {
-            Some(part) => import::import_part(&name, &bytes, &reader, part),
-            None => import::import(&name, &bytes, &reader),
-        };
-        let mut model = model.map_err(import_failure)?;
-        drop(bytes);
-        live.check()?;
-        live.report(IMPORTED);
         let refuse = |message| import_failure(ImportError::Damaged { name: name.clone(), message });
-        let (mesh, slots) = flatten(&model).map_err(refuse)?;
-        let textures = self.model_textures(&mut model, &slots, live, jobs)?;
+        let (record_file, files, mut model, mesh, slots, textures);
+        if let Some(part) = part {
+            let (opened, cooked) = self.open_part(&file, &name, part, live, jobs)?;
+            count(&self.counts.imported);
+            record_file = record_file_of(opened.content);
+            let packed: Vec<_> = cooked.iter().map(|(number, material)| (*number, &material.packed)).collect();
+            model = opened.model.part(part, &packed).map_err(import_failure)?;
+            live.check()?;
+            (mesh, slots) = flatten(&model).map_err(refuse)?;
+            let mut all: Vec<RecordedTexture> = vec![];
+            for (number, material) in cooked.iter().filter(|(number, _)| slots.contains(&Some(*number))) {
+                for map in maps(&mut model.materials[*number]).into_iter().filter_map(|(map, _)| map.as_mut()) {
+                    let texture = &material.textures[*map];
+                    *map = all.iter().position(|known| known.id == texture.id).unwrap_or_else(|| {
+                        all.push(texture.clone());
+                        all.len() - 1
+                    });
+                }
+            }
+            textures = all;
+            let mut read = opened.files.clone();
+            for file in cooked.iter().flat_map(|(_, material)| &material.files) {
+                if !read.contains(file) {
+                    read.push(file.clone());
+                }
+            }
+            files = read;
+        } else {
+            let (reader, _, bytes) = self.main_file(&file, live)?;
+            // The file may be another one by now.
+            record_file = record_file_of(digest(&bytes));
+            count(&self.counts.imported);
+            model = import::import(&name, &bytes, &reader).map_err(import_failure)?;
+            drop(bytes);
+            live.check()?;
+            live.report(IMPORTED);
+            (mesh, slots) = flatten(&model).map_err(refuse)?;
+            let used = model.materials.iter_mut().enumerate().filter(|(number, _)| slots.contains(&Some(*number)));
+            let used = used.map(|(_, material)| material).collect();
+            textures = self.material_textures(used, std::mem::take(&mut model.images), live, jobs)?;
+            files = reader.read.take();
+        }
         let materials = slots.iter().map(|slot| slot.and_then(|slot| model.materials.get(slot).cloned())).collect();
         let warnings = std::mem::take(&mut model.warnings);
-        // The pictures and the parts are not needed any more, and the cook wants the memory.
+        // The parts are not needed any more, and the cook wants the memory.
         drop(model);
         live.report(TEXTURES);
 
         let source = name.rsplit('/').next().unwrap_or_default();
         let (id, cooked) = self.geometry(&mesh, source, options, live, jobs)?;
-        let record = Record { files: reader.read.take(), mesh: id, materials, textures, warnings };
+        let record = Record { files, mesh: id, materials, textures, warnings };
         let json = serde_json::to_vec(&record).map_err(|e| file_failure(&record_file, e))?;
         save(&record_file, live, |out| out.write_all(&json).map_err(|e| file_failure(&record_file, e)))?;
         Ok(self.serve_record(record, cooked))
@@ -348,28 +454,87 @@ impl Kitchen {
         Some((record, mesh))
     }
 
-    /// Cooks the maps of the materials in use, and makes the materials' maps places in the list it returns.
-    fn model_textures(
+    /// The model that a part is in, and the materials of that part. All jobs that want parts of one file share them.
+    fn open_part(
         self: &Arc<Self>,
-        model: &mut ImportedModel,
-        slots: &[Option<usize>],
+        file: &AssetPath,
+        name: &str,
+        part: &str,
+        live: &Arc<Live>,
+        jobs: &Lanes,
+    ) -> Result<(Arc<Opened>, Vec<(usize, Arc<CookedMaterial>)>), CookFailure> {
+        let shelf = self.shelf(file.as_str());
+        loop {
+            live.check()?;
+            let opened = self.open(&shelf, file, name, live)?;
+            live.report(IMPORTED);
+            let numbers = opened.model.materials_of(part).map_err(import_failure)?;
+            let cook = |number| Ok((number, self.open_material(&opened, number, file, live, jobs)?));
+            let materials = numbers.into_iter().map(cook).collect::<Result<Vec<_>, CookFailure>>()?;
+            // This job depends on what others have read for it. A change from now on starts it again, and one that
+            // came before is seen here.
+            let files = opened.files.iter().chain(materials.iter().flat_map(|(_, material)| &material.files));
+            files.for_each(|(file, _)| live.uses(file));
+            if self.changes.load(Ordering::Acquire) == opened.changes {
+                return Ok((opened, materials));
+            }
+        }
+    }
+
+    fn open(&self, shelf: &Shelf, file: &AssetPath, name: &str, live: &Live) -> Result<Arc<Opened>, CookFailure> {
+        let mut open = locked(&shelf.open);
+        let changes = self.changes.load(Ordering::Acquire);
+        let content = self.reader(file, live)?.content(name);
+        if let Some(open) = open.as_ref().filter(|open| open.changes == changes && Some(open.content) == content) {
+            return Ok(open.clone());
+        }
+        *open = None;
+        let (reader, _, bytes) = self.main_file(file, live)?;
+        let model = OpenModel::open(name, &bytes, &reader).map_err(import_failure)?;
+        let (content, files) = (digest(&bytes), reader.read.take());
+        let opened = Arc::new(Opened { content, changes, model, files, materials: Mutex::default() });
+        *open = Some(opened.clone());
+        Ok(opened)
+    }
+
+    fn open_material(
+        self: &Arc<Self>,
+        opened: &Opened,
+        number: usize,
+        file: &AssetPath,
+        live: &Arc<Live>,
+        jobs: &Lanes,
+    ) -> Result<Arc<CookedMaterial>, CookFailure> {
+        let place = locked(&opened.materials).entry(number).or_default().clone();
+        let mut place = locked(&place);
+        if let Some(material) = &*place {
+            return Ok(material.clone());
+        }
+        live.check()?;
+        let reader = self.reader(file, live)?;
+        let mut packed = opened.model.material(number, &reader).map_err(import_failure)?;
+        let images = std::mem::take(&mut packed.images);
+        // If this job is cancelled the next one that needs the material makes it.
+        let textures = self.material_textures(vec![&mut packed.material], images, live, jobs)?;
+        let material = Arc::new(CookedMaterial { packed, textures, files: reader.read.take() });
+        *place = Some(material.clone());
+        Ok(material)
+    }
+
+    /// Cooks the maps of some materials, and makes the materials' maps places in the list it returns.
+    fn material_textures(
+        self: &Arc<Self>,
+        materials: Vec<&mut ImportedMaterial>,
+        images: Vec<ImportedImage>,
         live: &Arc<Live>,
         jobs: &Lanes,
     ) -> Result<Vec<RecordedTexture>, CookFailure> {
-        let ImportedModel { materials, images, .. } = model;
         let mut wanted: Vec<(usize, TextureKind)> = vec![];
         // One picture can be the colour of one material and the data of another, which are two textures.
         let mut places: HashMap<(usize, TextureKind), usize> = HashMap::new();
-        for (number, material) in materials.iter_mut().enumerate() {
-            let used = slots.contains(&Some(number));
-            let maps = [
-                (&mut material.base_color_map, TextureKind::Color),
-                (&mut material.normal_map, TextureKind::Normal),
-                (&mut material.orm_map, TextureKind::Data),
-                (&mut material.emissive_map, TextureKind::Color),
-            ];
-            for (map, kind) in maps {
-                *map = map.filter(|image| used && *image < images.len()).map(|image| {
+        for material in materials {
+            for (map, kind) in maps(material) {
+                *map = map.filter(|image| *image < images.len()).map(|image| {
                     *places.entry((image, kind)).or_insert_with(|| {
                         wanted.push((image, kind));
                         wanted.len() - 1
@@ -381,7 +546,7 @@ impl Kitchen {
         let count = wanted.len();
         let cooked: Arc<Vec<OnceLock<Result<RecordedTexture, CookFailure>>>> =
             Arc::new((0..count).map(|_| OnceLock::new()).collect());
-        let (kitchen, images, live) = (self.clone(), Arc::new(std::mem::take(images)), live.clone());
+        let (kitchen, images, live) = (self.clone(), Arc::new(images), live.clone());
         let (into, done) = (cooked.clone(), AtomicUsize::new(0));
         jobs.each(count, move |at| {
             let (image, kind) = wanted[at];
@@ -563,6 +728,15 @@ fn geometry_id(mesh: &TriMesh, source: &str, options: &CookOptions) -> CookId {
         .part(&mesh.triangle_slots);
     let slots = mesh.slots.iter();
     slots.fold(key, |key, slot| key.part(slot.name.as_bytes()).number(slot.raster as u32)).finish()
+}
+
+fn maps(material: &mut ImportedMaterial) -> [(&mut Option<usize>, TextureKind); 4] {
+    [
+        (&mut material.base_color_map, TextureKind::Color),
+        (&mut material.normal_map, TextureKind::Normal),
+        (&mut material.orm_map, TextureKind::Data),
+        (&mut material.emissive_map, TextureKind::Color),
+    ]
 }
 
 fn is_cooked(path: &str) -> bool {
