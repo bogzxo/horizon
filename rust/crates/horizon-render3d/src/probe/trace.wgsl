@@ -79,13 +79,16 @@ fn trace(start: vec3<f32>, way: vec3<f32>) -> Found {
             continue;
         }
         let distance = metres_of(there);
-        if here.z > there || metres_of(here.z) - distance < THICK + THICK_FAR * distance {
+        // How far behind it the ray already is, as a share of how thick it is taken to be. 0 for one that comes from in front.
+        let behind_it = select((metres_of(here.z) - distance) / (THICK + THICK_FAR * distance), 0.0, here.z > there);
+        if behind_it < 1.0 {
             let at = origin.xy + d.xy * clamp((there - origin.z) / d.z, t, out);
             let hit = view.inv_view_proj * vec4<f32>((at / size - 0.5) * vec2<f32>(2.0, -2.0), max(there, 1.0e-9), 1.0);
             // Beside the edge of the screen it fades out, so that nothing pops in.
             let border = min(at, size - at) / size;
             // So does what comes back towards the eye: the screen shows the other side of the things on that way.
-            let share = smoothstep(0.0, 0.1, min(border.x, border.y)) * (1.0 - smoothstep(0.3, 0.8, back));
+            // And what passes just behind the edge of something, or its mirror image would be torn there.
+            let share = smoothstep(0.0, 0.1, min(border.x, border.y)) * (1.0 - smoothstep(0.3, 0.8, back)) * (1.0 - smoothstep(0.2, 1.0, behind_it));
             return Found(at, length(hit.xyz / hit.w - start), share);
         }
         t = out + 0.01 / longest;
