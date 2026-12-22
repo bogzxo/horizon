@@ -155,7 +155,7 @@ pub fn draw_probes(passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, w
 }
 
 impl Work {
-    fn new(gpu: &Gpu) -> Self {
+    pub fn new(gpu: &Gpu) -> Self {
         debug_assert_eq!(GATHER_PASS.entry, PASSES[LIGHT].entry);
         Self {
             capture: Capture::new(gpu),

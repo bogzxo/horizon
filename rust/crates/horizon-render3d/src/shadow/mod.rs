@@ -441,6 +441,11 @@ impl Shadow {
     #[cfg(not(test))]
     fn mark(&self, _: &mut wgpu::CommandEncoder, _: u32) {}
 
+    /// The pipelines and the atlas, ahead of the first frame with something that casts a shadow.
+    pub fn make(&mut self, gpu: &Gpu, scene: &mut SceneResources, texels: [u32; 2]) {
+        self.kit.get_or_insert_with(|| Kit::new(gpu, scene, atlas_pages(gpu, texels)));
+    }
+
     /// Leaves the atlas, the page table and the shadow views in `SceneResources`.
     pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
         let sun = wants_sun(ctx.world) && ctx.view_index < CAMERAS;

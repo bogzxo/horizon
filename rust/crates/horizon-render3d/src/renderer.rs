@@ -74,6 +74,20 @@ impl Render3D {
         }
     }
 
+    /// Makes every pipeline and buffer that would else be made when something is first drawn, for a world like this
+    /// one. It takes seconds, so call it on a thread of its own while the window goes on. What a pass makes on
+    /// first use belongs in [`Passes::make`].
+    pub fn make(&mut self, world: &RenderWorld3D) {
+        let Some(view) = world.views.first() else { return };
+        let gpu = &self.gpu;
+        let (scene, passes) = self.scene.get_or_insert_with(|| {
+            (SceneResources::new(gpu, Capacity::new(&view.settings, &gpu.caps)), Passes::new(gpu))
+        });
+        passes.make(gpu, scene, world, view);
+        self.painter.get_or_insert_with(|| Painter::new(gpu));
+        self.picks.pipeline.get_or_insert_with(|| PickPipeline::new(gpu));
+    }
+
     /// Takes in new meshes and what moved. Call it once a frame, before [`encode`](Self::encode). A world
     /// without a view is passed over whole, and so are its new meshes.
     pub fn prepare(&mut self, world: &RenderWorld3D) {

@@ -186,6 +186,15 @@ impl Hardware {
         Self { params, stride: stride as u32, mesh: None, vertex: None, both_sides: None }
     }
 
+    /// The path of a camera's view, ahead of its first frame.
+    pub fn make(&mut self, gpu: &Gpu, hardware: HardwareRaster) {
+        let path = match hardware {
+            HardwareRaster::MeshShaders => &mut self.mesh,
+            HardwareRaster::VertexPulling => &mut self.vertex,
+        };
+        path.get_or_insert_with(|| Path::new(gpu, hardware));
+    }
+
     /// The first pass clears the visibility buffer to 0 and the depth to 0.0.
     pub fn record(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
         let path = match ctx.hardware {

@@ -220,6 +220,19 @@ impl Passes {
         }
     }
 
+    /// Makes now what the passes would else make when they are first used, see
+    /// [`Render3D::make`](crate::Render3D::make). Every pass that puts something off like that has a line here.
+    pub fn make(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, view: &View3D) {
+        let choice = self.raster.software.choose(&view.settings, crate::view::render_size(view));
+        self.raster.hardware.make(gpu, choice.hardware);
+        self.raster.software.make(gpu, choice.software);
+        self.raster.merge.make(gpu, choice.software);
+        self.shadow.make(gpu, scene, view.settings.shadow_pool);
+        self.light.make(gpu);
+        self.gi.make(gpu, world);
+        self.debug.make(gpu);
+    }
+
     /// One step. Tests can record any part of the frame with it.
     pub fn step(&mut self, step: Step, ctx: &mut FrameContext<'_>) {
         match step {

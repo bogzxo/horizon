@@ -347,6 +347,11 @@ impl Atmosphere {
         Self { plain: SkyMaps::empty(gpu), tables: None, held: Held::Nothing }
     }
 
+    /// The tables, ahead of the first frame with a sky.
+    pub fn make(&mut self, gpu: &Gpu) {
+        self.tables.get_or_insert_with(|| Tables::new(gpu, &self.plain));
+    }
+
     /// Makes `SceneResources::sky` right for the view. The tables are made again only if the sun, the sky's
     /// strength or the camera's height changed. The air is made in every frame, because it belongs to the screen.
     pub fn update(&mut self, ctx: &mut FrameContext<'_>) {

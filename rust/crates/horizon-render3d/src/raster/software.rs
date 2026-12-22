@@ -278,6 +278,13 @@ impl Software {
         Self { params: Params::new(gpu), variants: [None, None, None], generations: 0, card: Card::new(gpu) }
     }
 
+    /// The pipelines, ahead of the first frame.
+    pub fn make(&mut self, gpu: &Gpu, software: SoftwareRaster) {
+        if let Some(number) = number(software) {
+            self.variants[number].get_or_insert_with(|| Variant::new(gpu, number));
+        }
+    }
+
     /// How to draw a view of `size` pixels.
     pub fn choose(&self, settings: &Settings3D, size: [u32; 2]) -> Choice {
         self.card.choose(settings, size)

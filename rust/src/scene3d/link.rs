@@ -319,7 +319,8 @@ impl SceneRenderer3D {
     }
 
     /// The renderer for `frame`, or `None` while it is made on a thread of its own for a scene that
-    /// [waits for it](super::Extractor3D::wait_for_renderer). Compiling the shaders can take seconds.
+    /// [waits for it](super::Extractor3D::wait_for_renderer). It makes its buffers and compiles its shaders with
+    /// the first frame it draws, which can take seconds, so that frame is drawn on the thread as well.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn ready(
         device: &GraphicsDevice,
@@ -327,9 +328,31 @@ impl SceneRenderer3D {
         making: &mut Option<std::thread::JoinHandle<Self>>,
     ) -> Option<Self> {
         if making.is_none() && frame.link.patient.load(Ordering::Acquire) {
-            let device = device.clone();
+            // Without a view nothing would be made.
+            if frame.views.is_empty() {
+                return None;
+            }
+            let (device, frame) = (device.clone(), frame.clone());
             let thread = std::thread::Builder::new().name("3D renderer".into());
-            *making = thread.spawn(move || Self::on(&device)).ok();
+            let make = move || {
+                let mut made = Self::on(&device);
+                let started = Stopwatch::start();
+                made.render.make(&frame);
+                let pipelines = started.elapsed();
+                // Some drivers go on compiling when something is first drawn.
+                let mut encoder = device.encoder("The first 3D frame");
+                made.draw(&mut encoder, &frame);
+                let recorded = started.elapsed();
+                device.submit(encoder);
+                crate::core::log_info!(
+                    "[Startup] the 3D renderer was made beside the window: pipelines {:.0} ms, first frame {:.0} ms, submit {:.0} ms.",
+                    pipelines * 1000.0,
+                    (recorded - pipelines) * 1000.0,
+                    (started.elapsed() - recorded) * 1000.0
+                );
+                made
+            };
+            *making = thread.spawn(make).ok();
             if making.is_some() {
                 return None;
             }
