@@ -1106,3 +1106,26 @@ fn the_parts_of_a_model_are_cooked_once_each() {
     let failure = cook(&mut service, MeshSource::File(model.with_part("Lamp"))).err().unwrap();
     assert!(failure.to_string().contains("Lamp"), "{failure}");
 }
+
+#[test]
+fn a_model_is_open_only_while_its_parts_are_cooked() {
+    let project = Project::new();
+    let (json, bytes) = room(1.0);
+    project.write("room.gltf", &json);
+    project.write("room.bin", bytes);
+    project.write("chair.png", png(4, [90, 60, 30, 255]));
+    project.write("table.png", png(4, [200, 200, 200, 255]));
+    let model = AssetPath::new("room.gltf");
+    let kitchen = Kitchen::with_shared(project.0.clone(), None);
+    let shelf = kitchen.shelf("room.gltf");
+    assert!(Arc::ptr_eq(&shelf, &kitchen.shelf("room.gltf")) && !Arc::ptr_eq(&shelf, &kitchen.shelf("other.gltf")));
+    let work = WorkScheduler::new(3);
+    let gate = keep_busy(&work);
+    let mut service = CookService::with_kitchen(kitchen, work);
+    let tickets =
+        ["Chair", "Table"].map(|part| service.request(MeshSource::File(model.with_part(part)), CookOptions::default()));
+    assert_eq!(shelf.state(), (2, false));
+    drop(gate);
+    tickets.iter().for_each(|ticket| _ = cooked(&service, *ticket).unwrap());
+    wait("closing", || (shelf.state() == (0, false)).then_some(()));
+}
