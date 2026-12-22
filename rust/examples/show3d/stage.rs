@@ -48,6 +48,8 @@ pub struct Stage {
     window: Option<Parts>,
     /// The frame that the noise is made from, while it stands still.
     noise: Option<u32>,
+    /// Triangles of each mesh before it was cooked.
+    triangles: Vec<u64>,
     /// Of each mesh, as the show and its file call it.
     names: Vec<String>,
     /// What the rasters of the last frame had to draw.
@@ -303,6 +305,7 @@ impl Stage {
                 usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
+            triangles: world.meshes.iter().map(|(_, mesh)| mesh.header().source_triangles).collect(),
             names: parts.into_iter().map(|part| part.name).collect(),
             texture_bytes,
             only_in,
@@ -315,8 +318,7 @@ impl Stage {
     }
 
     pub fn source_triangles(&self) -> u64 {
-        let of = |instance: &GpuInstance| self.world.meshes[instance.mesh as usize].1.header().source_triangles;
-        self.visible().map(of).sum()
+        self.visible().map(|instance| self.triangles[instance.mesh as usize]).sum()
     }
 
     pub fn visible(&self) -> impl Iterator<Item = &GpuInstance> {
@@ -325,7 +327,11 @@ impl Stage {
 
     /// Triangles of each mesh, counted once.
     pub fn shape_triangles(&self) -> u64 {
-        self.world.meshes.iter().map(|(_, mesh)| mesh.header().source_triangles).sum()
+        self.triangles.iter().sum()
+    }
+
+    pub fn mesh_count(&self) -> usize {
+        self.triangles.len()
     }
 
     /// Turns to a camera and lets the scene start anew. The answer is the fill light there.
@@ -349,6 +355,8 @@ impl Stage {
             instance.flags = instance.flags & !INSTANCE_VISIBLE | if there { INSTANCE_VISIBLE } else { 0 };
         }
         self.gpu.queue.write_buffer(&self.scene.instances, 0, bytemuck::cast_slice(&self.world.instances));
+        // As if frames had been left out, so that every instance is looked at again.
+        self.world.epoch += 2;
         fill
     }
 
@@ -467,6 +475,8 @@ impl Stage {
             around(number + 1, &mut encoder);
         }
         self.world.views[0].cut = false;
+        // Each mesh is named once, as the engine does it.
+        self.world.meshes.clear();
         encoder
     }
 

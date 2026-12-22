@@ -139,7 +139,7 @@ fn main() -> Outcome<()> {
                 "{} triangles in {} instances of {} meshes",
                 stage.source_triangles(),
                 stage.visible().count(),
-                stage.world.meshes.len()
+                stage.mesh_count()
             );
             stage.settle()?;
             let ending = stage.name.to_lowercase();
