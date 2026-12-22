@@ -313,6 +313,8 @@ pub struct Shadow {
     #[doc(hidden)]
     pub may_rest: bool,
     epoch: u64,
+    /// [`Stream::loaded`](crate::stream::Stream::loaded) as it was in the last frame.
+    meshes: u32,
     instances: u32,
     /// Groups that hold an instance of this frame or the last.
     groups: u32,
@@ -468,6 +470,7 @@ impl Shadow {
             resting: false,
             may_rest: true,
             epoch: 0,
+            meshes: 0,
             instances: 0,
             groups: 0,
             shown: false,
@@ -496,8 +499,8 @@ impl Shadow {
         Some(([&pool.state, &pool.slots, &pool.masks], self.scratch.shadows.view_count))
     }
 
-    /// Leaves the atlas, the page table and the shadow views in `SceneResources`.
-    pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
+    /// Leaves the atlas, the page table and the shadow views in `SceneResources`. `meshes` is what `Stream::loaded` says.
+    pub fn record(&mut self, ctx: &mut FrameContext<'_>, meshes: u32) {
         let sun = wants_sun(ctx.world) && ctx.view_index < CAMERAS;
         let any = wants_sun(ctx.world) || ctx.world.lights.iter().any(|l| l.shadow != 0);
         if !any {
@@ -520,10 +523,13 @@ impl Shadow {
         if first {
             // After a frame without, nobody knows what has moved.
             everything |= !self.shown || self.frame.is_none_or(|f| f.wrapping_add(1) != ctx.frame);
-            self.resting = self.rests(ctx, everything);
+            // A mesh that comes to be drawn gives a shadow to instances that didn't move, and that is frames after the
+            // world named it.
+            let arrived = std::mem::replace(&mut self.meshes, meshes) != meshes;
+            self.resting = self.rests(ctx, everything || arrived);
             if !self.resting {
                 self.clock += 1;
-                self.begin_frame(ctx, everything);
+                self.begin_frame(ctx, everything, arrived);
             }
             (self.epoch, self.frame, self.shown) = (ctx.world.epoch, Some(ctx.frame), true);
         }
@@ -546,7 +552,6 @@ impl Shadow {
             && !everything
             && !ctx.targets.capture
             && world.moved.is_empty()
-            && world.meshes.is_empty()
             && world.epoch <= self.epoch.saturating_add(1)
             && world.instances.len() as u32 == self.instances;
         let Some(kit) = self.kit.as_ref().filter(|_| same && self.may_rest) else {
@@ -583,7 +588,7 @@ impl Shadow {
     }
 
     /// What all cameras share: the local lights and the instances that moved.
-    fn begin_frame(&mut self, ctx: &FrameContext<'_>, everything: bool) {
+    fn begin_frame(&mut self, ctx: &FrameContext<'_>, everything: bool, arrived: bool) {
         let world = ctx.world;
         let stale = &mut self.stale;
         *stale = if everything { [u32::MAX; VIEWS.div_ceil(32)] } else { Default::default() };
@@ -603,9 +608,8 @@ impl Shadow {
             bytemuck::bytes_of(&*self.scratch.first_views),
         );
 
-        // A mesh that arrives gives a shadow to instances that didn't move. And a world that was never drawn
-        // may have moved something this one doesn't tell of.
-        let all = everything || !world.meshes.is_empty() || world.epoch > self.epoch.saturating_add(1);
+        // A world that was never drawn may have moved something this one doesn't tell of.
+        let all = everything || arrived || world.epoch > self.epoch.saturating_add(1);
         let shadows = &mut self.scratch.shadows;
         let ranges = bytemuck::cast_slice_mut(&mut shadows.ranges);
         [shadows.range_count, shadows.moved_count] = moved_ranges(world, self.instances, all, ranges);
