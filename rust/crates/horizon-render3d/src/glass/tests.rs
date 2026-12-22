@@ -226,12 +226,13 @@ fn one_mesh_can_have_glass_and_stone() {
 
 /// Things that pass in front of a pane or behind it, and a camera that moves, leave nothing on the glass. Without TAA the
 /// next frame is that of a scene where nothing has ever moved. TAA forgets an edge over some frames, with a pane or without
-/// one, so there the pane may only add a little to what the same scene leaves without it: the rim of a pane moves unlike
-/// what is behind it, whose motion it has. A trail as large as the box would be thousands of pixels.
+/// one, so there the same scene without the pane is the measure, drawn in the same run.
 #[test]
 #[ignore = "needs a GPU"]
 fn what_passes_a_pane_leaves_nothing_on_it() {
     Rig::each(module_path!(), "what_passes_a_pane_leaves_nothing_on_it", |rig| {
+        // Not unlit: that leaves nothing in the G-buffer which could still be there afterwards.
+        let painted = |[r, g, b]: [f32; 3]| GpuMaterial { base_color: [r, g, b, 1.0], roughness: 1.0, ..Default::default() };
         const STEPS: u32 = 12;
         const AFTER: [u32; 3] = [1, 2, 8];
         /// What moves: a box at this depth, or the camera.
@@ -248,12 +249,12 @@ fn what_passes_a_pane_leaves_nothing_on_it() {
             stage.world.views[0].settings = Settings3D { taa, gtao: false, bloom: false, ..Default::default() };
             for i in 0..18 {
                 let (x, shade) = (i as f32 - 9.0, 0.15 + 0.7 * (i % 3) as f32 / 2.0);
-                put(&mut stage, cube, [x, -9.0, -3.2], [x + 1.0, 9.0, -3.0], unlit([shade, 0.5, 1.0 - shade]));
+                put(&mut stage, cube, [x, -9.0, -3.2], [x + 1.0, 9.0, -3.0], painted([shade, 0.5, 1.0 - shade]));
             }
             if pane {
                 put(&mut stage, cube, [-1.8, -1.4, 0.0], [1.8, 1.4, 0.02], glass([0.9, 0.95, 1.0], 0.1));
             }
-            put(&mut stage, cube, [-0.3, -0.5, -0.1], [0.3, 0.5, 0.1], unlit([0.9, 0.05, 0.05]));
+            put(&mut stage, cube, [-0.3, -0.5, -0.1], [0.3, 0.5, 0.1], painted([0.9, 0.05, 0.05]));
             let at = stage.world.instances.len() - 1;
             stage.world.instances[at].flags &= !INSTANCE_VISIBLE;
             stage.settle(&rig);
@@ -286,9 +287,10 @@ fn what_passes_a_pane_leaves_nothing_on_it() {
             }
             pictures
         };
-        // TAA takes some ten frames to bring edges that moved below 0.02, so nothing can be told from a count there.
-        const SEEN: f32 = 0.05;
-        const RIM: usize = (SIZE[0] * SIZE[1]) as usize * 3 / 1000;
+        // What a picture is off by, all pixels together. The last digit is rounded by chance, and that doesn't count.
+        const LEAST: f32 = 0.01;
+        // One pixel in a thousand that is quite another colour.
+        const SOME: f32 = (SIZE[0] * SIZE[1]) as f32 * 0.001 * 0.5;
         let mut failed = vec![];
         for taa in [false, true] {
             let left = [false, true].map(|pane| {
@@ -296,16 +298,16 @@ fn what_passes_a_pane_leaves_nothing_on_it() {
                 [Moves::Box(1.0), Moves::Box(-1.0), Moves::Camera].map(|moves| {
                     let off = |(is, want): (&Vec<Vec3>, &Vec<Vec3>)| {
                         let off: Vec<f32> = is.iter().zip(want).map(|(a, b)| (*a - *b).abs().max_element()).collect();
-                        (off.iter().copied().fold(0.0, f32::max), off.iter().filter(|v| **v > SEEN).count())
+                        (off.iter().copied().fold(0.0, f32::max), off.iter().filter(|v| **v > LEAST).sum::<f32>())
                     };
                     let off: Vec<_> = film(moves, taa, pane).iter().zip(&never).map(off).collect();
-                    println!("{}, TAA {taa}, pane {pane}, {moves:?}: most and pixels over {SEEN} after {AFTER:?} frames {off:.3?}", rig.name);
+                    println!("{}, TAA {taa}, pane {pane}, {moves:?}: most and all together after {AFTER:?} frames {off:.3?}", rig.name);
                     (moves, off)
                 })
             });
             let [plain, glazed] = &left;
             for ((moves, plain), (_, glazed)) in plain.iter().zip(glazed) {
-                let fine = if taa { glazed[2].1 <= plain[2].1 + RIM } else { glazed[0].0 < 0.001 };
+                let fine = if taa { (0..3).all(|at| glazed[at].1 <= plain[at].1 * 1.5 + SOME) } else { glazed[0].0 < 0.001 };
                 if !fine {
                     failed.push(format!("TAA {taa}, {moves:?}: {glazed:?}, and without a pane {plain:?}"));
                 }
