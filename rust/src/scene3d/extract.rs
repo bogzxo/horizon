@@ -96,7 +96,8 @@ struct Slot {
     /// What the materials took from the texture table, and its version then.
     textures: Vec<TextureUse>,
     texture_version: u32,
-    masked: bool,
+    /// Of [`MaterialTable::raster_flags`].
+    raster: u32,
     /// From the shape: `GpuInstance::tint`, what its size is multiplied by to get `max_scale`, and how much coarser it
     /// may be, as flags.
     look: (u32, f32, u32),
@@ -481,7 +482,7 @@ impl Extractor3D {
             materials: None,
             textures: vec![],
             texture_version: 0,
-            masked: false,
+            raster: 0,
         };
         let at = self.free.pop().map_or(self.slots.len(), |at| at as usize);
         if at == self.slots.len() {
@@ -532,7 +533,11 @@ impl Extractor3D {
                     }
                 }));
                 slot.materials = Some(run);
-                slot.masked = self.materials.is_masked(run);
+                let cooked = |slot: usize| {
+                    let from = ready.materials.get(slot).and_then(Option::as_ref);
+                    from.is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0)
+                };
+                slot.raster = self.materials.raster_flags(run, cooked);
             }
             if let Some(old) = old {
                 self.materials.release(old);
@@ -562,12 +567,9 @@ impl Extractor3D {
             now.material_base = self.materials.base(run);
             now.entity = slot.component.owner.index() as u32;
             now.tint = tint;
-            now.flags = INSTANCE_VISIBLE | coarser;
+            now.flags = INSTANCE_VISIBLE | coarser | slot.raster;
             if matrix.matrix3.determinant() < 0.0 {
                 now.flags |= INSTANCE_MIRRORED;
-            }
-            if slot.masked {
-                now.flags |= INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED;
             }
             if !cast_shadows {
                 now.flags |= INSTANCE_NO_SHADOW;

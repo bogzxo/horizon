@@ -356,7 +356,9 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
         if all(view.jitter.xy == vec2<f32>(0.0)) &&
             any(ceil(screen.lo - SNAP_PX - 0.5) > floor(screen.hi + SNAP_PX - 0.5)) { return DROP; }
         let size = screen.hi - screen.lo;
-        if !masked && view.sw_max_px > 0.0 && max(size.x, size.y) <= view.sw_max_px { bin = BIN_SOFTWARE; }
+        // Leaves that show both sides and have no holes don't need a pixel shader when they are small.
+        let solid = !masked || (flags & INSTANCE_NO_HOLES) != 0u;
+        if solid && view.sw_max_px > 0.0 && max(size.x, size.y) <= view.sw_max_px { bin = BIN_SOFTWARE; }
     }
     if params.pass_index == 1u { return select(bin, DROP, occluded(steady(screen, view.jitter.xy))); }
     return select(bin, CLUSTER_LATER, was_occluded(instance, c.cull_center, c.half_extent));
