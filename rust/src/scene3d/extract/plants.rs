@@ -32,10 +32,7 @@ impl Outline {
         let mut whole: Vec<Affine3A> = vec![];
         let mut places = vec![];
         for node in &model.nodes {
-            let place = node
-                .parent
-                .map_or(Affine3A::IDENTITY, |parent| whole[parent])
-                * node.transform;
+            let place = node.parent.map_or(Affine3A::IDENTITY, |parent| whole[parent]) * node.transform;
             whole.push(place);
             places.extend(node.mesh.map(|mesh| (mesh, place)));
         }
@@ -45,16 +42,8 @@ impl Outline {
         if used.is_empty() || places.len() < used.len() * OFTEN || places.len() > MOST_PARTS {
             return Self::default();
         }
-        places
-            .iter_mut()
-            .for_each(|(mesh, _)| *mesh = used.binary_search(mesh).unwrap_or(0));
-        Self {
-            meshes: used
-                .iter()
-                .map(|mesh| asset.with_part(&model.parts[*mesh]))
-                .collect(),
-            places,
-        }
+        places.iter_mut().for_each(|(mesh, _)| *mesh = used.binary_search(mesh).unwrap_or(0));
+        Self { meshes: used.iter().map(|mesh| asset.with_part(&model.parts[*mesh])).collect(), places }
     }
 }
 
@@ -104,48 +93,25 @@ impl Extractor3D {
             return;
         };
         let (version, ready) = self.meshes.get(mesh);
-        if slot
-            .plant
-            .as_ref()
-            .is_none_or(|plant| plant.version != version)
-        {
+        if slot.plant.as_ref().is_none_or(|plant| plant.version != version) {
             let Some(ready) = ready else { return };
             let error = parts::whole_error(&*ready.mesh, FEW);
             let known = self.outlines.get(asset).filter(|(of, _)| *of == version);
-            let outline = known
-                .map(|(_, outline)| outline.clone())
-                .unwrap_or_else(|| {
-                    let outline = Arc::new(
-                        self.meshes
-                            .outline(asset)
-                            .map(|o| Outline::new(asset, &o))
-                            .unwrap_or_default(),
-                    );
-                    self.outlines
-                        .insert(asset.clone(), (version, outline.clone()));
-                    outline
-                });
+            let outline = known.map(|(_, outline)| outline.clone()).unwrap_or_else(|| {
+                let outline = Arc::new(self.meshes.outline(asset).map(|o| Outline::new(asset, &o)).unwrap_or_default());
+                self.outlines.insert(asset.clone(), (version, outline.clone()));
+                outline
+            });
             let old = slot.plant.take();
             // The new ones first, so that a mesh in both isn't given up in between.
-            let shared = outline
-                .meshes
-                .iter()
-                .filter_map(|part| self.meshes.file(part))
-                .map(|mesh| Shared {
-                    mesh,
-                    version: 0,
-                    materials: None,
-                    textures: vec![],
-                    raster: 0,
-                });
-            let plant = Plant {
-                version,
-                shared: shared.collect(),
-                outline,
-                at: vec![],
-                error,
-                textures: 0,
-            };
+            let shared = outline.meshes.iter().filter_map(|part| self.meshes.file(part)).map(|mesh| Shared {
+                mesh,
+                version: 0,
+                materials: None,
+                textures: vec![],
+                raster: 0,
+            });
+            let plant = Plant { version, shared: shared.collect(), outline, at: vec![], error, textures: 0 };
             slot.made_for = None;
             if let Some(old) = old {
                 self.uproot(*old);
@@ -156,60 +122,39 @@ impl Extractor3D {
             slot.plant = Some(Box::new(plant));
         }
 
-        let Some(Slot {
-            plant: Some(plant),
-            overrides,
-            made_for,
-            ..
-        }) = &mut self.slots[at]
-        else {
+        let Some(Slot { plant: Some(plant), overrides, made_for, .. }) = &mut self.slots[at] else {
             return;
         };
-        let same_textures =
-            std::mem::replace(&mut plant.textures, self.textures.version) == self.textures.version;
+        let same_textures = std::mem::replace(&mut plant.textures, self.textures.version) == self.textures.version;
         for shared in &mut plant.shared {
             let (version, ready) = self.meshes.get(shared.mesh);
             if shared.version == version && (same_textures || shared.textures.is_empty()) {
                 continue;
             }
             (shared.version, *made_for) = (version, None);
-            let old = (
-                shared.materials.take(),
-                std::mem::take(&mut shared.textures),
-            );
+            let old = (shared.materials.take(), std::mem::take(&mut shared.textures));
             if let Some(ready) = ready {
                 let own = |i: usize| ready.materials.get(i).and_then(Option::as_ref);
                 let count = (ready.mesh.header().material_slot_count as usize).max(1);
                 let run = self.materials.acquire((0..count).map(|i| {
                     let name = ready.slots.get(i).map_or("", String::as_str);
                     // A material without a name is for the first slot of the whole, which no part can know.
-                    if let Some(from) = overrides
-                        .iter()
-                        .rfind(|m| !m.slot.is_empty() && m.slot == name)
-                    {
+                    if let Some(from) = overrides.iter().rfind(|m| !m.slot.is_empty() && m.slot == name) {
                         textured(from, &mut self.textures, &mut shared.textures)
                     } else if let Some(from) = own(i) {
-                        imported(
-                            from,
-                            &ready.textures,
-                            &mut self.textures,
-                            &mut shared.textures,
-                        )
+                        imported(from, &ready.textures, &mut self.textures, &mut shared.textures)
                     } else {
                         GpuMaterial::default()
                     }
                 }));
                 shared.materials = Some(run);
-                shared.raster = self.materials.raster_flags(run, |i| {
-                    own(i).is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0)
-                });
+                shared.raster =
+                    self.materials.raster_flags(run, |i| own(i).is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0));
             }
             if let Some(run) = old.0 {
                 self.materials.release(run);
             }
-            old.1
-                .into_iter()
-                .for_each(|texture| self.textures.release(texture));
+            old.1.into_iter().for_each(|texture| self.textures.release(texture));
         }
     }
 
@@ -249,10 +194,7 @@ impl Extractor3D {
             parts::place(now, at as u32, plant.error, &all, &mut made);
         }
         for (index, place) in plant.at.iter().enumerate() {
-            self.write(
-                *place as usize,
-                made.get(index).copied().unwrap_or(GpuInstance::zeroed()),
-            );
+            self.write(*place as usize, made.get(index).copied().unwrap_or(GpuInstance::zeroed()));
         }
         self.made_parts = made;
         if let Some(slot) = &mut self.slots[at] {
@@ -267,10 +209,7 @@ impl Extractor3D {
             if let Some(run) = shared.materials {
                 self.materials.release(run);
             }
-            shared
-                .textures
-                .into_iter()
-                .for_each(|texture| self.textures.release(texture));
+            shared.textures.into_iter().for_each(|texture| self.textures.release(texture));
         }
         for at in plant.at {
             self.write(at as usize, GpuInstance::zeroed());
@@ -285,9 +224,7 @@ impl Extractor3D {
             None => {
                 let part = &self.instances[instance as usize];
                 let is_part = part.flags & INSTANCE_PART != 0;
-                is_part
-                    .then(|| self.slots.get(part.user as usize)?.as_ref())
-                    .flatten()
+                is_part.then(|| self.slots.get(part.user as usize)?.as_ref()).flatten()
             }
         }
     }

@@ -29,20 +29,12 @@ pub struct Part {
 /// the one that leaves it `clusters` clusters.
 pub fn whole_error(mesh: &dyn MeshAsset, clusters: usize) -> f32 {
     let all = mesh.clusters();
-    let bricks = all
-        .iter()
-        .filter(|c| c.layout_bits & CLUSTER_BRICKS != 0)
-        .map(|c| c.self_error)
-        .reduce(f32::min);
+    let bricks = all.iter().filter(|c| c.layout_bits & CLUSTER_BRICKS != 0).map(|c| c.self_error).reduce(f32::min);
     let coarse = || {
         let mut errors: Vec<f32> = all.iter().map(|c| c.self_error).collect();
         errors.sort_by(f32::total_cmp);
         errors.dedup();
-        let cut = |error: f32| {
-            all.iter()
-                .filter(|c| c.self_error <= error && error < c.parent_error)
-                .count()
-        };
+        let cut = |error: f32| all.iter().filter(|c| c.self_error <= error && error < c.parent_error).count();
         let at = errors.partition_point(|error| cut(*error) > clusters);
         errors.get(at).or(errors.last()).copied().unwrap_or(0.0)
     };
@@ -52,13 +44,7 @@ pub fn whole_error(mesh: &dyn MeshAsset, clusters: usize) -> f32 {
 /// Makes `whole`, an instance of the whole plant that stands at place `at` of the list, step aside for the parts when
 /// the camera is near, and appends those to `out`, where they may stand anywhere. `error` is [`whole_error`]. Call
 /// it only when the meshes of all parts are there: until then a whole without parts is drawn at every distance.
-pub fn place(
-    whole: &mut GpuInstance,
-    at: u32,
-    error: f32,
-    parts: &[Part],
-    out: &mut Vec<GpuInstance>,
-) {
+pub fn place(whole: &mut GpuInstance, at: u32, error: f32, parts: &[Part], out: &mut Vec<GpuInstance>) {
     whole.flags |= INSTANCE_WHOLE;
     whole.user = error.to_bits();
     let kept = !(INSTANCE_WHOLE
@@ -69,11 +55,7 @@ pub fn place(
     let (now, before) = (affine(&whole.world), affine(&whole.prev_world));
     out.extend(parts.iter().map(|part| {
         let (place, before) = (now * part.place, before * part.place);
-        let mirrored = if place.matrix3.determinant() < 0.0 {
-            INSTANCE_MIRRORED
-        } else {
-            0
-        };
+        let mirrored = if place.matrix3.determinant() < 0.0 { INSTANCE_MIRRORED } else { 0 };
         GpuInstance {
             world: rows(&place),
             prev_world: rows(&before),
@@ -92,32 +74,19 @@ pub fn place(
 fn affine(rows: &[[f32; 4]; 3]) -> Affine3A {
     let [x, y, z] = *rows;
     let axis = |i: usize| Vec3::new(x[i], y[i], z[i]);
-    Affine3A::from_cols(
-        axis(0).into(),
-        axis(1).into(),
-        axis(2).into(),
-        axis(3).into(),
-    )
+    Affine3A::from_cols(axis(0).into(), axis(1).into(), axis(2).into(), axis(3).into())
 }
 
 fn rows(place: &Affine3A) -> [[f32; 4]; 3] {
     let (m, t) = (place.matrix3.transpose(), place.translation);
-    [
-        m.x_axis.extend(t.x),
-        m.y_axis.extend(t.y),
-        m.z_axis.extend(t.z),
-    ]
-    .map(Into::into)
+    [m.x_axis.extend(t.x), m.y_axis.extend(t.y), m.z_axis.extend(t.z)].map(Into::into)
 }
 
 /// At least as large as anything the matrix stretches, and exact when it only scales and turns.
 fn largest_scale(place: &Affine3A) -> f32 {
     let squares = place.matrix3.transpose() * place.matrix3;
     let row = |v: glam::Vec3A| v.abs().element_sum();
-    row(squares.x_axis)
-        .max(row(squares.y_axis))
-        .max(row(squares.z_axis))
-        .sqrt()
+    row(squares.x_axis).max(row(squares.y_axis)).max(row(squares.z_axis)).sqrt()
 }
 
 #[cfg(test)]
@@ -149,53 +118,24 @@ mod tests {
             Vec3::new(0.0, 3.0, 1.0),
         );
         let mut out = vec![];
-        place(
-            &mut whole,
-            17,
-            0.25,
-            &[Part {
-                mesh: 4,
-                material_base: 2,
-                flags: 0,
-                place: twig,
-            }],
-            &mut out,
-        );
-        assert_eq!(
-            whole.flags,
-            INSTANCE_VISIBLE | INSTANCE_NO_HOLES | INSTANCE_WHOLE
-        );
+        place(&mut whole, 17, 0.25, &[Part { mesh: 4, material_base: 2, flags: 0, place: twig }], &mut out);
+        assert_eq!(whole.flags, INSTANCE_VISIBLE | INSTANCE_NO_HOLES | INSTANCE_WHOLE);
         assert_eq!(f32::from_bits(whole.user), 0.25);
         let part = out[0];
-        assert_eq!(
-            (part.mesh, part.material_base, part.entity, part.user),
-            (4, 2, 9, 17)
-        );
-        assert_eq!(
-            part.flags,
-            INSTANCE_VISIBLE | INSTANCE_PART | INSTANCE_MIRRORED
-        );
+        assert_eq!((part.mesh, part.material_base, part.entity, part.user), (4, 2, 9, 17));
+        assert_eq!(part.flags, INSTANCE_VISIBLE | INSTANCE_PART | INSTANCE_MIRRORED);
         assert!((part.max_scale - 1.0).abs() < 1e-5);
         let point = Vec3::new(0.3, -0.2, 0.9);
         let wanted = turned.transform_point3(twig.transform_point3(point));
         assert!(affine(&part.world).transform_point3(point).distance(wanted) < 1e-5);
-        assert!(
-            affine(&part.prev_world)
-                .transform_point3(point)
-                .distance(wanted + Vec3::Y)
-                < 1e-5
-        );
+        assert!(affine(&part.prev_world).transform_point3(point).distance(wanted + Vec3::Y) < 1e-5);
     }
 
     #[test]
     fn the_whole_is_good_for_an_error_that_leaves_it_few_clusters() {
         let mesh = crate::fixtures::three_levels();
-        let left = |error: f32| {
-            mesh.clusters
-                .iter()
-                .filter(|c| c.self_error <= error && error < c.parent_error)
-                .count()
-        };
+        let left =
+            |error: f32| mesh.clusters.iter().filter(|c| c.self_error <= error && error < c.parent_error).count();
         assert_eq!(whole_error(&mesh, 100), 0.0);
         assert!(left(whole_error(&mesh, 4)) <= 4);
         assert_eq!(left(whole_error(&mesh, 0)), 2);
