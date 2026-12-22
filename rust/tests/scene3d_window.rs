@@ -5,6 +5,10 @@ fn main() {
     #[cfg(target_os = "macos")]
     {
         const NAME: &str = "a_scene_is_drawn_in_a_window_and_again_on_a_new_device";
+        if std::env::args().any(|arg| arg == "--list") {
+            println!("{NAME}: test");
+            return;
+        }
         if !std::env::args().any(|arg| arg == "--ignored") {
             println!("test {NAME} ... ignored, needs a GPU and a desktop");
             return;

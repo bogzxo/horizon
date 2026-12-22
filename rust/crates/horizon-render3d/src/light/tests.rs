@@ -1093,6 +1093,7 @@ fn time(rig: &Rig, stage: &mut Stage, moving: bool) -> Vec<f64> {
         encoder.resolve_query_set(&queries, 0..count, &answer, 0);
         rig.device.submit(encoder);
         let ticks: Vec<u64> = stage.buffer(rig, &answer);
+        crate::raster::hardware::rig::assert_measured(&ticks);
         // The first ones only raise the GPU's clock.
         if run >= RUNS / 2 {
             for (step, pair) in ticks.windows(2).enumerate() {

@@ -586,6 +586,14 @@ pub(crate) mod rig {
         }
     }
 
+    /// Metal gives every mark of a pass without work the same time, and a test must not pass on that.
+    pub fn assert_measured(ticks: &[u64]) {
+        assert!(
+            !cfg!(target_os = "macos") || ticks.iter().any(|tick| *tick != ticks[0]),
+            "NOT POSSIBLE ON METAL: the timestamps of empty passes measure nothing"
+        );
+    }
+
     pub struct Rig {
         pub name: &'static str,
         pub device: GraphicsDevice,
@@ -845,6 +853,7 @@ pub(crate) mod rig {
                     self.device.submit(encoder);
                     let bytes = pollster::block_on(self.device.read_buffer(&answer, 0, 16)).unwrap();
                     let ticks = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+                    assert_measured(&[ticks(0), ticks(8)]);
                     ticks(8).saturating_sub(ticks(0)) as f64 * f64::from(self.gpu.queue.get_timestamp_period()) / 1e6
                 })
                 .collect();
