@@ -15,7 +15,8 @@ use crate::components3d::{
 use crate::core::Color;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::{
-    Camera, DebugView, GiMode, GpuLayer, MeshHandle, Pick3D, ReflectionProbe, Settings3D, View3D,
+    Camera, DebugView, GiMode, GpuLayer, MeshHandle, Pick3D, PickAnswer, PickTicket, ReflectionProbe, Settings3D,
+    Stats3D, View3D,
 };
 use crate::scene::{Component, ComponentId, Entity, EntityId, World};
 
@@ -161,6 +162,30 @@ impl Extractor3D {
         self.cut = true;
     }
 
+    /// With `true`, a frame that would look like the last one is not drawn again, and the layers keep their
+    /// picture. For a view inside a window that is redrawn for other reasons, such as an editor's.
+    pub fn rest_when_still(&self, on: bool) {
+        self.link.rest_when_still(on);
+    }
+
+    /// Asks what is under a pixel of a view, counted in [`ViewRequest3D::extent`], for a caller who has no hold of
+    /// the renderer. It is drawn with the next frame and answered a few frames later, see [`picked`](Self::picked).
+    pub fn pick(&self, view: usize, pixel: [u32; 2]) -> PickTicket {
+        self.link.ask(view, pixel)
+    }
+
+    /// The answer to a [`pick`](Self::pick). Once it is not `Pending` the ticket is used up.
+    /// [`entity_at`](Self::entity_at) says which entity it is.
+    pub fn picked(&self, ticket: PickTicket) -> PickAnswer {
+        self.link.answer(ticket)
+    }
+
+    /// What the renderer did for this world a few frames ago. It is kept from the first time
+    /// somebody asks, so that answer is empty.
+    pub fn read_stats(&self, into: &mut Stats3D) {
+        self.link.read_stats(into);
+    }
+
     /// The entity whose [`Camera3D`] the world is seen from: the first one that is active, on an entity that
     /// is enabled.
     pub fn active_camera(&mut self, world: &World) -> Option<EntityId> {
@@ -267,6 +292,31 @@ impl Extractor3D {
         let slot = self.slots.get(pick.instance as usize)?.as_ref()?;
         let owner = slot.component.owner;
         (owner.index() as u32 == pick.entity).then_some(owner)
+    }
+
+    /// The lowest and highest corner of everything an entity itself shows, in the world, where the last frame had
+    /// it. `None` while nothing of it is ready.
+    pub fn bounds(&self, id: EntityId) -> Option<(Vec3, Vec3)> {
+        let mut at = *self.heads.get(id.index())?;
+        let mut sum: Option<(Vec3, Vec3)> = None;
+        while let Some(Some(slot)) = self.slots.get(at as usize) {
+            if slot.component.owner != id {
+                return None;
+            }
+            at = slot.next;
+            let ready = slot.mesh.and_then(|mesh| self.meshes.get(mesh).1);
+            let (Some(ready), Some((matrix, true))) = (ready, slot.made_for) else { continue };
+            let header = ready.mesh.header();
+            let (low, high) = (Vec3::from(header.bounds_min) * slot.scale, Vec3::from(header.bounds_max) * slot.scale);
+            let centre = matrix.transform_point3((low + high) * 0.5);
+            let half = (high - low).abs() * 0.5;
+            let half = matrix.matrix3.x_axis.abs() * half.x
+                + matrix.matrix3.y_axis.abs() * half.y
+                + matrix.matrix3.z_axis.abs() * half.z;
+            let (low, high) = (centre - half, centre + half);
+            sum = Some(sum.map_or((low, high), |sum| (sum.0.min(low), sum.1.max(high))));
+        }
+        sum
     }
 
     fn entity<'w>(
