@@ -103,17 +103,21 @@ impl Lists {
 
     /// Moves the clusters of the opaque bin that `wanted` picks into the software bin. They stay in their
     /// pass and in their order.
-    fn pick(mut self, mut wanted: impl FnMut(&Scene, u32) -> bool) -> Self {
-        let list = std::mem::take(&mut self.scene.lists[BIN_OPAQUE as usize]);
-        let first = std::mem::take(&mut self.scene.first[BIN_OPAQUE as usize]);
+    fn pick(self, wanted: impl FnMut(&Scene, u32) -> bool) -> Self {
+        self.pick_from(BIN_OPAQUE, wanted)
+    }
+
+    fn pick_from(mut self, bin: u32, mut wanted: impl FnMut(&Scene, u32) -> bool) -> Self {
+        let list = std::mem::take(&mut self.scene.lists[bin as usize]);
+        let first = std::mem::take(&mut self.scene.first[bin as usize]);
         for (at, visible) in (0u32..).zip(list) {
             let early = u32::from(at < first);
             if wanted(&self.scene, visible) {
                 self.software.push(visible);
                 self.first += early;
             } else {
-                self.scene.lists[BIN_OPAQUE as usize].push(visible);
-                self.scene.first[BIN_OPAQUE as usize] += early;
+                self.scene.lists[bin as usize].push(visible);
+                self.scene.first[bin as usize] += early;
             }
         }
         self
@@ -123,6 +127,16 @@ impl Lists {
     fn split(self, view: &View3D, most: f32) -> Self {
         let uniform = uniform_of(view);
         self.pick(|scene, visible| pixels(scene, visible, &uniform).is_some_and(|size| size <= most))
+    }
+
+    /// The same with the masked bin alone, for scenes whose materials are two-sided and have no holes.
+    fn split_leaves(mut self, view: &View3D, most: f32) -> Self {
+        for visible in &self.scene.lists[BIN_MASKED as usize] {
+            let instance = self.scene.visible[*visible as usize].instance;
+            self.scene.instances[instance as usize].flags |= INSTANCE_FORCE_MASKED | INSTANCE_NO_HOLES;
+        }
+        let uniform = uniform_of(view);
+        self.pick_from(BIN_MASKED, |scene, visible| pixels(scene, visible, &uniform).is_some_and(|size| size <= most))
     }
 
     fn counters(&self) -> [u32; COUNTER_WORDS as usize] {
@@ -352,7 +366,8 @@ fn views() -> Vec<View3D> {
     ]
 }
 
-/// The same scenes with every opaque cluster that may go to the software bin in it, and with none. What is
+/// The same scenes with every cluster that may go to the software bin in it, and with none, once as opaque clusters
+/// and once as leaves without holes. What is
 /// left of a difference is at the edges of triangles, where the two put a corner one step apart, and where
 /// two surfaces cross. Where both show the same triangle they agree on its depth.
 #[test]
@@ -360,16 +375,23 @@ fn views() -> Vec<View3D> {
 fn software_equals_hardware_except_at_edges() {
     Bench::each("software_equals_hardware_except_at_edges", |mut bench| {
         for (number, view) in views().iter().enumerate() {
-            for (label, count, size) in [("large", 10_000, 0.03..0.09), ("small", 100_000, 0.004..0.03)] {
+            let sizes = [("large", 10_000, 0.03..0.09), ("small", 100_000, 0.004..0.03)];
+            for ((label, count, size), leaves) in sizes.into_iter().flat_map(|s| [(s.clone(), false), (s, true)]) {
                 let scene = |random: &mut Random| {
                     let mut scene = swarm(count, size.clone(), random);
+                    if leaves {
+                        scene.gather(BIN_MASKED);
+                    }
                     scene.split(0.4, random);
                     Lists::hardware(scene)
                 };
                 let whole = scene(&mut Random(41));
                 let mut loaded = bench.load(&whole, HardwareRaster::VertexPulling);
                 let expected = bench.draw(&mut loaded, view, SoftwareRaster::Off);
-                let lists = scene(&mut Random(41)).split(view, MAX_CLUSTER_PX);
+                let lists = scene(&mut Random(41));
+                let lists =
+                    if leaves { lists.split_leaves(view, MAX_CLUSTER_PX) } else { lists.split(view, MAX_CLUSTER_PX) };
+                let label = format!("{label}{}", if leaves { ", both sides" } else { "" });
                 assert!(lists.software.len() > count / 40, "{}", lists.software.len());
                 let mut loaded = bench.load(&lists, HardwareRaster::VertexPulling);
                 for tier in bench.tiers() {
@@ -392,9 +414,81 @@ fn software_equals_hardware_except_at_edges() {
                         differ as f64 * 100.0 / image.ids.len() as f64,
                     );
                     assert!(shown * 5 > expected.covered(), "the compute rasteriser draws something");
-                    assert!(differ * 1_000 < image.ids.len(), "{differ} px");
+                    // Leaves show the edges of their backs too, and here every cluster of the scene is one.
+                    let share = if leaves { 500 } else { 1_000 };
+                    assert!(differ * share < image.ids.len(), "{differ} px");
                     assert!(off < 1e-3, "depth off by {off:e}");
                 }
+            }
+        }
+    });
+}
+
+/// A bush of loose leaves whose far levels are bricks, from the distance where a cell is as large as a pixel. It has to
+/// cover about as much as its leaves do, whatever way it is turned, and stretched or mirrored too.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn bricks_cover_what_the_leaves_cover() {
+    use horizon_nanite::mesh3d::{MaterialSlot, RasterClass, TriMesh};
+    let mut random = Random(12);
+    let slots = vec![MaterialSlot { name: "Leaves".into(), raster: RasterClass::Masked }];
+    let mut mesh = TriMesh { slots, ..TriMesh::default() };
+    for _ in 0..12_000 {
+        let turn = random.rotation();
+        let middle = random.rotation() * Vec3::X * random.between(0.5, 1.0);
+        let first = mesh.positions.len() as u32;
+        for (u, v) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            mesh.positions.push(middle + turn * Vec3::new(u * 0.03, v * 0.02, 0.0));
+            mesh.normals.push(turn * Vec3::Z);
+            mesh.uvs.push(glam::Vec2::new(u, v) * 0.5 + 0.5);
+        }
+        mesh.indices.extend([[first, first + 1, first + 2], [first, first + 2, first + 3]]);
+        mesh.triangle_slots.extend([0, 0]);
+    }
+    let cooked = horizon_nanite::cook(&mesh, &Default::default(), &horizon_nanite::SerialJobs).unwrap();
+    let cooked = horizon_nanite::brick::far(&mesh, cooked).unwrap();
+    let leaves: Vec<u32> = (0u32..).zip(&cooked.clusters).filter(|(_, c)| c.self_error <= 0.0).map(|(i, _)| i).collect();
+    let mut cells: Vec<f32> = (cooked.clusters.iter())
+        .filter(|c| c.layout_bits & CLUSTER_BRICKS != 0 && c.self_error < 0.1)
+        .map(|c| c.self_error)
+        .collect();
+    cells.dedup();
+    assert!(!cells.is_empty(), "the bush has bricks");
+    Bench::each("bricks_cover_what_the_leaves_cover", |mut bench| {
+        let turned = |x, y| Quat::from_rotation_y(x) * Quat::from_rotation_x(y);
+        let places = [
+            (Quat::IDENTITY, Vec3::ONE),
+            (turned(0.8, 0.6), Vec3::ONE),
+            (turned(2.0, -0.4), Vec3::new(-1.0, 1.0, 1.0)),
+            (turned(0.3, 1.2), Vec3::new(1.0, 1.4, 0.8)),
+        ];
+        for (cell, (rotation, scale)) in cells.iter().flat_map(|cell| places.map(|place| (*cell, place))) {
+            let view = View3D { extent: [640, 360], ..Default::default() };
+            let away = cell * uniform_of(&view).view_proj[1][1] * 180.0;
+            let mut scene = Scene::of(&cooked);
+            let bush = scene.place(Vec3::NEG_Z * away, rotation, scale);
+            let mut whole = Scene::of(&cooked);
+            whole.instances.clone_from(&scene.instances);
+            leaves.iter().for_each(|cluster| _ = whole.show(BIN_MASKED, bush, *cluster));
+            whole.first[BIN_MASKED as usize] = leaves.len() as u32;
+            let mut loaded = bench.load(&Lists::hardware(whole), HardwareRaster::VertexPulling);
+            let expected = bench.draw(&mut loaded, &view, SoftwareRaster::Off);
+            let bricks = (0u32..).zip(&cooked.clusters).filter(|(_, c)| c.self_error == cell);
+            bricks.for_each(|(cluster, _)| _ = scene.show(BIN_OPAQUE, bush, cluster));
+            let lists = Lists::hardware(scene).pick(|_, _| true);
+            let mut loaded = bench.load(&lists, HardwareRaster::VertexPulling);
+            for tier in bench.tiers() {
+                let image = bench.draw(&mut loaded, &view, tier);
+                let share = image.covered() as f32 / expected.covered() as f32;
+                println!(
+                    "{} {tier:?}, cells of {cell} m at {away:.0} m: {} clusters for {}, {} px for {}, {share:.2}",
+                    bench.rig.name,
+                    lists.software.len(),
+                    leaves.len(),
+                    image.covered(),
+                    expected.covered(),
+                );
+                assert!((0.7..1.5).contains(&share), "{share}");
             }
         }
     });

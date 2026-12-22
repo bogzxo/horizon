@@ -153,6 +153,13 @@ pub const INSTANCE_NO_CONE: u32 = 4;
 pub const INSTANCE_FORCE_MASKED: u32 = 8;
 /// It is drawn and throws no shadow.
 pub const INSTANCE_NO_SHADOW: u32 = 16;
+/// Its masked clusters have no holes and show both sides of every triangle, so the compute rasteriser may draw them.
+pub const INSTANCE_NO_HOLES: u32 = 32;
+/// A part of a plant, drawn only near by. `user` is the place of the instance with [`INSTANCE_WHOLE`], see
+/// [`parts`](crate::parts).
+pub const INSTANCE_PART: u32 = 64;
+/// A plant that also has parts. `user` holds the bits of the error down to which it is drawn instead of them.
+pub const INSTANCE_WHOLE: u32 = 128;
 /// From this bit on, [`instance_coarser`].
 pub const INSTANCE_COARSER_SHIFT: u32 = 24;
 
@@ -201,6 +208,8 @@ pub const BIN_SOFTWARE: u32 = 2;
 
 /// Bit 8 of `GpuClusterHeader::layout_bits`: the cluster is alpha-tested or two-sided.
 pub const CLUSTER_MASKED: u32 = 1 << 8;
+/// Bit 9 of `GpuClusterHeader::layout_bits`: the triangles stand for bricks, see [`brick`](crate::brick).
+pub const CLUSTER_BRICKS: u32 = 1 << 9;
 /// Bit 31 of `GpuBvhChild::child`: the child is a group of clusters and not a node.
 pub const BVH_LEAF: u32 = 1 << 31;
 

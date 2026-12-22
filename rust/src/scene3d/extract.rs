@@ -1,12 +1,13 @@
 //! One walk over the world a frame: the pose, mesh and materials of everything that is drawn, each in the
 //! instance slot it keeps while it lives.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytemuck::Zeroable;
 use glam::{Affine3, Vec3};
 
-use crate::assets3d::Keep;
+use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
     Camera3D, DirectionalLight3D, Exposure3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D,
@@ -25,6 +26,8 @@ use super::materials::{MaterialTable, RunId, block_material, imported, textured}
 use super::meshes::{MeshTable, Meshes3D};
 use super::ring::Ring;
 use super::textures::{TextureTable, TextureUse};
+
+mod plants;
 
 /// More ranges than this are joined, because every range is an upload of its own.
 const MOST_RANGES: usize = 256;
@@ -96,13 +99,16 @@ struct Slot {
     /// What the materials took from the texture table, and its version then.
     textures: Vec<TextureUse>,
     texture_version: u32,
-    masked: bool,
+    /// Of [`MaterialTable::raster_flags`].
+    raster: u32,
     /// From the shape: `GpuInstance::tint`, what its size is multiplied by to get `max_scale`, and how much coarser it
     /// may be, as flags.
     look: (u32, f32, u32),
     /// The pose the instance was last made for and whether it was shown. `None` when something else about it
     /// has changed since.
     made_for: Option<(Affine3, bool)>,
+    /// Its shared parts. Never there unless [`Extractor3D::share_parts`] is on.
+    plant: Option<Box<plants::Plant>>,
 }
 
 #[derive(Clone, Copy)]
@@ -141,6 +147,11 @@ pub struct Extractor3D {
     camera: Option<EntityId>,
     walks: u32,
     cut: bool,
+    /// See [`share_parts`](Self::share_parts).
+    shares: bool,
+    /// By model, with the version of the mesh it belongs to.
+    outlines: HashMap<AssetPath, (u32, Arc<plants::Outline>)>,
+    made_parts: Vec<GpuInstance>,
 }
 
 impl Extractor3D {
@@ -272,8 +283,7 @@ impl Extractor3D {
 
     /// The entity a pick hit, unless it is gone.
     pub fn entity_at(&self, pick: &Pick3D) -> Option<EntityId> {
-        let slot = self.slots.get(pick.instance as usize)?.as_ref()?;
-        let owner = slot.component.owner;
+        let owner = self.trunk(pick.instance)?.component.owner;
         (owner.index() as u32 == pick.entity).then_some(owner)
     }
 
@@ -460,6 +470,9 @@ impl Extractor3D {
                     }
                     (slot.look, slot.made_for) = (look_of(&shape), None);
                     (slot.shape, slot.scale, slot.version) = (shape, scale, 0);
+                    if let Some(plant) = slot.plant.take() {
+                        self.uproot(*plant);
+                    }
                 }
                 return at as usize;
             }
@@ -481,20 +494,30 @@ impl Extractor3D {
             materials: None,
             textures: vec![],
             texture_version: 0,
-            masked: false,
+            raster: 0,
+            plant: None,
         };
+        let at = self.vacant();
+        self.slots[at] = Some(slot);
+        self.heads[index] = at as u32;
+        at
+    }
+
+    /// A place in the list of instances that nobody has.
+    fn vacant(&mut self) -> usize {
         let at = self.free.pop().map_or(self.slots.len(), |at| at as usize);
         if at == self.slots.len() {
             self.slots.push(None);
             self.instances.push(GpuInstance::zeroed());
             self.dirty.resize(self.instances.len().div_ceil(64), 0);
         }
-        self.slots[at] = Some(slot);
-        self.heads[index] = at as u32;
         at
     }
 
     fn instance(&mut self, walk: &Walk, entity: &Entity, at: usize, matrix: Affine3, shown: bool) {
+        if self.shares {
+            self.grow(at);
+        }
         let Some(slot) = &mut self.slots[at] else { return };
         slot.seen = self.walks;
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
@@ -508,6 +531,9 @@ impl Extractor3D {
             if !same {
                 slot.overrides.clear();
                 slot.overrides.extend(entity.components::<Material3D>().cloned());
+                if let Some(plant) = &mut slot.plant {
+                    plant.repaint();
+                }
             }
             let old = slot.materials.take();
             if let Some(ready) = ready {
@@ -532,7 +558,11 @@ impl Extractor3D {
                     }
                 }));
                 slot.materials = Some(run);
-                slot.masked = self.materials.is_masked(run);
+                let cooked = |slot: usize| {
+                    let from = ready.materials.get(slot).and_then(Option::as_ref);
+                    from.is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0)
+                };
+                slot.raster = self.materials.raster_flags(run, cooked);
             }
             if let Some(old) = old {
                 self.materials.release(old);
@@ -562,12 +592,9 @@ impl Extractor3D {
             now.material_base = self.materials.base(run);
             now.entity = slot.component.owner.index() as u32;
             now.tint = tint;
-            now.flags = INSTANCE_VISIBLE | coarser;
+            now.flags = INSTANCE_VISIBLE | coarser | slot.raster;
             if matrix.matrix3.determinant() < 0.0 {
                 now.flags |= INSTANCE_MIRRORED;
-            }
-            if slot.masked {
-                now.flags |= INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED;
             }
             if !cast_shadows {
                 now.flags |= INSTANCE_NO_SHADOW;
@@ -581,6 +608,7 @@ impl Extractor3D {
                 (true, false) => (old.prev_world, old.prev_max_scale),
             };
         }
+        self.place_parts(at, &mut now);
         self.write(at, now);
     }
 
@@ -617,6 +645,9 @@ impl Extractor3D {
                 self.materials.release(run);
             }
             slot.textures.into_iter().for_each(|texture| self.textures.release(texture));
+            if let Some(plant) = slot.plant {
+                self.uproot(*plant);
+            }
             self.write(at, GpuInstance::zeroed());
             self.free.push(at as u32);
         }

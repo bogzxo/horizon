@@ -41,9 +41,11 @@ impl Preset3D {
     pub fn settings(self) -> Settings3D {
         match self {
             Self::Performance => Settings3D::low(),
-            Self::Balanced => Settings3D::default(),
+            Self::Balanced => Settings3D::balanced(),
             Self::Quality => Settings3D::high(),
-            Self::Cinematic => Settings3D { threshold_px: 0.5, ..Settings3D::high() },
+            Self::Cinematic => {
+                Settings3D { threshold_px: 0.5, triangle_budget: 0, detail_distance: 0.0, ..Settings3D::high() }
+            }
         }
     }
 }
