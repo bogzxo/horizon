@@ -200,6 +200,7 @@ impl Stage {
         let Kitchen { work, parts } = Kitchen::new(project, show)?;
         let mut set = TextureSet::new(work, device.device.limits().max_texture_array_layers).with_bc7(caps.bc);
         let mut world = RenderWorld3D::default();
+        world.light_probes.extend(show.room.as_ref().and_then(Room::light_probes));
         for (number, Part { cooked: mesh, .. }) in parts.iter().enumerate() {
             for texture in mesh.textures.iter() {
                 set.acquire(texture)?;
@@ -444,6 +445,7 @@ impl Stage {
         let write = |buffer: &wgpu::Buffer, bytes: &[u8]| gpu.queue.write_buffer(buffer, 0, bytes);
         write(&self.scene.lights, bytemuck::cast_slice(&lights));
         write(&self.scene.environment, bytemuck::bytes_of(&world.environment));
+        horizon::render3d::gi::draw_probes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
         write(&self.targets.uniform, bytemuck::bytes_of(&gpu_view(view, &inputs)));
         let mut encoder = self.device.encoder("show");
         around(0, &mut encoder);
@@ -471,16 +473,21 @@ impl Stage {
     /// Draws frames until no page is missing.
     pub fn settle(&mut self) -> Outcome<()> {
         let mut quiet = 0;
+        // A window gives light probes little of each frame, and nobody watches here.
+        let faces = std::mem::replace(&mut self.world.views[0].settings.light_probe_faces, 96);
         for _ in 0..1000 {
             let encoder = self.record(|_, _| ());
             self.device.submit(encoder);
             self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
-            quiet = if self.passes.stream.stats().pages_missing == 0 { quiet + 1 } else { 0 };
+            let left = self.passes.gi.counts()[1];
+            quiet = if self.passes.stream.stats().pages_missing == 0 && left == 0 { quiet + 1 } else { 0 };
             if self.still > 8 && quiet > 4 {
+                self.world.views[0].settings.light_probe_faces = faces;
                 return Ok(());
             }
         }
-        Err(format!("pages are still missing: {:?}", self.passes.stream.stats()).into())
+        let left = self.passes.gi.counts()[1];
+        Err(format!("pages or {left} light probes are still missing: {:?}", self.passes.stream.stats()).into())
     }
 
     /// From now on frames are drawn as in a window, without the parts that are left out.

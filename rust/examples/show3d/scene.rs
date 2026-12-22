@@ -219,7 +219,9 @@ pub fn warmth(kelvin: f32) -> Vec3 {
 impl Light {
     /// What surfaces get from everywhere when the eye is at a place, and the EV there. NaN stands for one to measure.
     pub fn fill(&self, room: Option<&Room>, eye: Vec3) -> Fill {
-        let inside = Fill { ambient: self.ambient, sky: self.sky, ev: self.ev.unwrap_or(f32::NAN) };
+        // Light probes know how much of the sky reaches each place.
+        let sky = if room.is_some_and(|room| room.probes.is_some()) { 1.0 } else { self.sky };
+        let inside = Fill { ambient: self.ambient, sky, ev: self.ev.unwrap_or(f32::NAN) };
         match (room, self.outside) {
             (Some(room), Some(outside)) => inside.towards(outside, room.outside(eye)),
             _ => inside,
@@ -235,7 +237,7 @@ impl Light {
             sky_intensity: 1.0,
             ambient: fill.ambient.into(),
             gi_intensity: fill.sky,
-            gi_mode: if fill.sky > 0.0 { GiMode::Sky } else { GiMode::Off } as u32,
+            gi_mode: if fill.sky > 0.0 { GiMode::Probes } else { GiMode::Off } as u32,
             flags: SKY_ATMOSPHERE | if self.sun_shadows { SUN_SHADOWS } else { 0 },
             tone_map: TONE_AGX,
             ..Default::default()
@@ -264,7 +266,6 @@ pub fn view(from: Vec3, to: Vec3, fov: f32, extent: [u32; 2]) -> View3D {
     let rotation = Quat::from_rotation_y((-d.x).atan2(-d.z)) * Quat::from_rotation_x(d.y.atan2(d.x.hypot(d.z)));
     let camera = Camera { position: from, rotation, projection: Projection3D::Perspective { fov }, near: 0.05 };
     let settings = Settings3D {
-        gi: GiMode::Sky,
         geometry_heap_bytes: 512 << 20,
         // Sixteen lamps shine to all sides, and each has six maps.
         shadow_pool: [8192, 8192],
