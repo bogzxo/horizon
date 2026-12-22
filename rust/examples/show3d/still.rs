@@ -51,11 +51,21 @@ pub struct Parts {
     pub noise: bool,
     pub shadows: bool,
     pub bloom: bool,
+    pub gtao: bool,
 }
 
 impl Default for Parts {
     fn default() -> Self {
-        Self { taa: true, jitter: true, software: true, occlusion: true, noise: true, shadows: true, bloom: true }
+        Self {
+            taa: true,
+            jitter: true,
+            software: true,
+            occlusion: true,
+            noise: true,
+            shadows: true,
+            bloom: true,
+            gtao: true,
+        }
     }
 }
 
@@ -72,6 +82,7 @@ impl Parts {
                 "noise" => &mut parts.noise,
                 "shadows" => &mut parts.shadows,
                 "bloom" => &mut parts.bloom,
+                "gtao" => &mut parts.gtao,
                 _ => return Err(format!("there is no {name} to leave out").into()),
             };
             *part = false;
@@ -138,6 +149,7 @@ pub fn still(stage: &mut Stage, name: &str, shot: &Shot, light: &Light, options:
     settings.taa = parts.taa;
     settings.occlusion_culling = parts.occlusion;
     settings.bloom = parts.bloom;
+    settings.gtao = parts.gtao;
     settings.bloom_intensity = 0.05;
     settings.auto_exposure = ev.is_nan();
     settings.white_temperature = light.white;
