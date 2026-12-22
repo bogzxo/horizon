@@ -6,6 +6,7 @@ mod gutter;
 mod pulse;
 mod swatches;
 mod rooms;
+mod scroll_bars;
 mod scrub;
 pub use rooms::{ROOM_MAX_SHARE, ROOM_OWNER};
 pub use scrub::{SCRUB_PUBLISHES_PER_SECOND, ScrubbedNumber};
@@ -196,6 +197,8 @@ pub struct CodeEditor {
     drag_anchor: Option<TextPosition>,
     drag_word: Option<(TextPosition, TextPosition)>,
     minimap_dragging: bool,
+    /// The thumb of a scroll bar that the pointer holds.
+    held_bar: Option<scroll_bars::Held>,
     background_image: Option<horizon_graphics::Image>,
     background_opacity: f32,
     last_click_time: f64,
@@ -479,6 +482,7 @@ impl CodeEditor {
             drag_anchor: None,
             drag_word: None,
             minimap_dragging: false,
+            held_bar: None,
             last_click_time: -1.0,
             last_click_pos: Vec2::splat(-9999.0),
             click_count: 0,
@@ -2825,6 +2829,16 @@ impl Widget for CodeEditor {
                 return Some(Cursor::Default);
             }
         }
+        // Measuring for the bars writes to the cache.
+        let font = self
+            .cache
+            .borrow()
+            .painted_view
+            .as_ref()
+            .map(|(_, font)| font.clone());
+        if font.is_some_and(|font| self.is_over_scroll_bar(bounds, &font, point)) {
+            return Some(Cursor::Default);
+        }
         if minimap_rect(bounds, self.minimap).is_some_and(|r| r.contains(point)) {
             return Some(Cursor::Pointer);
         }
@@ -3805,46 +3819,7 @@ impl Widget for CodeEditor {
             cache.minimap_bars = bars;
         }
 
-        if max.y > 0.0 && map_rect.is_none() {
-            let track = Rect::new(
-                bounds.right() - 6.0,
-                bounds.y + 2.0,
-                4.0,
-                bounds.height - 4.0,
-            );
-            ctx.canvas.fill_rect(track, theme.border);
-            let ratio = (bounds.height / (bounds.height + max.y)).clamp(0.05, 1.0);
-            let thumb_h = track.height * ratio;
-            let t = (scroll.y / max.y).clamp(0.0, 1.0);
-            ctx.canvas.fill_rect(
-                Rect::new(
-                    track.x,
-                    track.y + t * (track.height - thumb_h),
-                    track.width,
-                    thumb_h,
-                ),
-                theme.muted,
-            );
-        }
-        if max.x > 0.0 && !self.word_wrap {
-            let right_lim = map_rect.map(|r| r.x - 4.0).unwrap_or(bounds.right() - 8.0);
-            let track_w = (right_lim - (origin_x + 2.0)).max(10.0);
-            let track = Rect::new(origin_x + 2.0, bounds.bottom() - 6.0, track_w, 4.0);
-            ctx.canvas.fill_rect(track, theme.border);
-            let view_w = self.text_area_width(bounds, font);
-            let ratio = (view_w / (view_w + max.x)).clamp(0.05, 1.0);
-            let thumb_w = track.width * ratio;
-            let t = (scroll.x / max.x).clamp(0.0, 1.0);
-            ctx.canvas.fill_rect(
-                Rect::new(
-                    track.x + t * (track.width - thumb_w),
-                    track.y,
-                    thumb_w,
-                    track.height,
-                ),
-                theme.muted,
-            );
-        }
+        self.paint_scroll_bars(ctx.canvas, (bounds, font), max, (theme.border, theme.muted));
 
         self.paint_room(ctx);
 
@@ -4062,6 +4037,7 @@ impl Widget for CodeEditor {
             self.composition_cursor = None;
             self.dragging = false;
             self.minimap_dragging = false;
+            self.held_bar = None;
             self.caret_visible = false;
             ctx.redraw();
             return;
@@ -4299,6 +4275,11 @@ impl Widget for CodeEditor {
                         ctx.capture();
 
                         if p.button == MouseButton::Left {
+                            if self.press_scroll_bar(bounds, font, p.position) {
+                                ctx.consume();
+                                ctx.redraw();
+                                return;
+                            }
                             if let Some(mrect) = minimap_rect(bounds, self.minimap) {
                                 if mrect.contains(p.position) {
                                     self.minimap_dragging = true;
@@ -4437,7 +4418,10 @@ impl Widget for CodeEditor {
                         ctx.redraw();
                     }
                     Phase::Move => {
-                        if self.minimap_dragging {
+                        if self.drag_scroll_bar(bounds, font, p.position) {
+                            ctx.consume();
+                            ctx.redraw();
+                        } else if self.minimap_dragging {
                             if let Some(mrect) = minimap_rect(bounds, self.minimap) {
                                 self.scroll_from_minimap(mrect, bounds, font, p.position.y);
                                 ctx.consume();
@@ -4463,9 +4447,10 @@ impl Widget for CodeEditor {
                         }
                     }
                     Phase::Up => {
-                        if self.dragging || self.minimap_dragging {
+                        if self.dragging || self.minimap_dragging || self.held_bar.is_some() {
                             self.dragging = false;
                             self.minimap_dragging = false;
+                            self.held_bar = None;
                             ctx.release();
                             ctx.consume();
                             ctx.redraw();
@@ -4475,7 +4460,10 @@ impl Widget for CodeEditor {
                 }
             }
             InputEvent::MouseMotion(pos_px) => {
-                if self.minimap_dragging {
+                if self.drag_scroll_bar(bounds, font, *pos_px) {
+                    ctx.consume();
+                    ctx.redraw();
+                } else if self.minimap_dragging {
                     if let Some(mrect) = minimap_rect(bounds, self.minimap) {
                         self.scroll_from_minimap(mrect, bounds, font, pos_px.y);
                         ctx.consume();
