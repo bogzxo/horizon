@@ -440,6 +440,13 @@ impl Shadow {
     #[cfg(not(test))]
     fn mark(&self, _: &mut wgpu::CommandEncoder, _: u32) {}
 
+    /// For tools that count: `state`, `slots` and `masks` of store.wgsl, and how many views moved boxes were tested in.
+    #[doc(hidden)]
+    pub fn counters(&self) -> Option<([&wgpu::Buffer; 3], u32)> {
+        let pool = &self.kit.as_ref()?.pool;
+        Some(([&pool.state, &pool.slots, &pool.masks], self.scratch.shadows.view_count))
+    }
+
     /// Leaves the atlas, the page table and the shadow views in `SceneResources`.
     pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
         let sun = wants_sun(ctx.world) && ctx.view_index < CAMERAS;
