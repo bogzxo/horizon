@@ -1,7 +1,8 @@
 //! What a show with a street and a room in it needs, for both show programs: how far a place is from the room, which
 //! light surfaces get there, and a walk that is the same each time.
 
-use glam::{Vec2, Vec3, vec2};
+use glam::{Quat, Vec2, Vec3, vec2, vec3};
+use horizon::render3d::LightProbeVolume;
 use serde::Deserialize;
 
 /// The inside of a house. Its light differs from that of the street by a thousand times, and nothing in the renderer
@@ -14,9 +15,24 @@ pub struct Room {
     pub high: f32,
     /// Metres outside its walls in which the light of the room becomes that of the street.
     pub edge: f32,
+    /// Metres between the light probes in it. With them the light inside is what comes through the windows and from the
+    /// lamps, and no longer `ambient`.
+    #[serde(default)]
+    pub probes: Option<f32>,
 }
 
 impl Room {
+    /// The box that holds its light probes. It reaches past the walls, because it fades at its edge.
+    pub fn light_probes(&self) -> Option<LightProbeVolume> {
+        const PAST: f32 = 0.4;
+        let spacing = self.probes?;
+        let least = self.floor.iter().copied().reduce(Vec2::min)? - PAST;
+        let most = self.floor.iter().copied().reduce(Vec2::max)? + PAST;
+        let (least, most) = (vec3(least.x, self.low - PAST, least.y), vec3(most.x, self.high + PAST, most.y));
+        let (position, half_extent) = ((least + most) * 0.5, (most - least) * 0.5);
+        Some(LightProbeVolume { entity: 1, position, rotation: Quat::IDENTITY, half_extent, spacing, blend: PAST, priority: 0 })
+    }
+
     /// 0 in the room and 1 in the street.
     pub fn outside(&self, at: Vec3) -> f32 {
         let place = vec2(at.x, at.z);
@@ -144,8 +160,6 @@ impl Way {
 
 #[cfg(test)]
 mod tests {
-    use glam::vec3;
-
     use super::*;
 
     #[test]
@@ -155,6 +169,7 @@ mod tests {
             low: 0.0,
             high: 3.0,
             edge: 2.0,
+            probes: None,
         };
         for (at, outside) in [
             (vec3(1.0, 1.0, 5.0), 0.0),
