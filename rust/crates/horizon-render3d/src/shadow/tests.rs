@@ -646,6 +646,7 @@ fn same_but_for_rounding(a: &[Page], b: &[Page]) -> bool {
     let side = PAGE_TEXELS as usize;
     let mut other = 0;
     for (a, b) in a.iter().zip(b) {
+        let mut off_here = vec![];
         for (i, (x, y)) in a.texels.iter().zip(&b.texels).enumerate() {
             let off = (x - y).abs() - x.max(*y) * 1e-4;
             if off <= 0.0 {
@@ -655,7 +656,14 @@ fn same_but_for_rounding(a: &[Page], b: &[Page]) -> bool {
             let around = (row.saturating_sub(1)..=(row + 1).min(side - 1))
                 .flat_map(|row| (column.saturating_sub(1)..=(column + 1).min(side - 1)).map(move |column| row * side + column));
             let (least, most) = around.fold((*x, *x), |(l, m), at| (l.min(a.texels[at]), m.max(a.texels[at])));
-            other += usize::from(off > (most - least) / 64.0);
+            if off > (most - least) / 64.0 {
+                off_here.push((column, row, *x, *y));
+            }
+        }
+        other += off_here.len();
+        if off_here.len() > 8 {
+            let some: Vec<_> = off_here.iter().step_by(off_here.len() / 8).collect();
+            println!("    page {} has {} other texels (column, row, both depths), {some:?}", a.number, off_here.len());
         }
     }
     let texels = a.len() * side * side;
@@ -669,7 +677,11 @@ fn texel_at(rig: &Rig, light: u32, at: Vec3) -> f32 {
         return sun_texel(&rig.world, at);
     }
     let first = rig.shadow.scratch.first_views[light as usize] as usize;
-    rig.shadow.scratch.sampled[first].texel_m * at.distance(Vec3::from(rig.world.lights[light as usize].position))
+    let finest = rig.shadow.scratch.sampled[first].texel_m * at.distance(Vec3::from(rig.world.lights[light as usize].position));
+    // The level that `lamp_level_near` picks for a pixel of this size.
+    let view = rig.world.views.last().unwrap();
+    let pixel = super::pixel_size(&view.camera, view.extent[1]).0 * view.camera.position.distance(at);
+    finest * (pixel / finest).log2().round().clamp(0.0, 3.0).exp2()
 }
 
 /// Furniture, walls and lamps at the size of a room. Close to every line where two things meet, no light comes
@@ -933,6 +945,8 @@ fn time_of_shadow_pages() {
         world.views = vec![looking(Vec3::new(2.0, 5.0, 30.0), Vec3::new(0.0, 0.0, 0.0), [2560, 1440], [8192, 8192])];
         let clusters: usize = world.instances.iter().map(|i| meshes[i.mesh as usize].clusters.len()).sum();
         let mut rig = Rig::new(name, gpu, &meshes, world);
+        // Even when nothing moves, the time is that of the passes.
+        rig.shadow.may_rest = false;
         rig.measure(1);
         rig.draw();
         println!("{name}: {clusters} clusters, first frame {} pages, {:?} ms", rig.drawn(), rig.times());
