@@ -201,6 +201,21 @@ impl CodeEditor {
         })
     }
 
+    /// Where a word of one line is on screen, as last painted; `None` before that.
+    #[must_use]
+    pub fn word_bounds(&self, range: TextRange) -> Option<Rect> {
+        let (bounds, font) = self.painted()?;
+        let start = self.position_screen_pos(bounds, &font, range.start)?;
+        let end = self.position_screen_pos(bounds, &font, range.end)?;
+        let row_h = self.effective_line_height(&font);
+        Some(Rect::new(
+            start.x,
+            start.y - row_h,
+            (end.x - start.x).max(0.0),
+            row_h,
+        ))
+    }
+
     /// Say something about a name where the pointer rests: the box comes up under `pos`, not the
     /// caret. It stays until the text changes, `clear_hover`, a caret-anchored `set_hover`, another
     /// popup or Escape.

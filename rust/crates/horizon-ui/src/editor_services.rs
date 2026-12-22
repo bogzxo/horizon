@@ -1864,8 +1864,9 @@ fn rect_clear_of(card: Rect, anchor: Vec2, line_h: f32, bounds: Rect, avoid: Rec
     let under = bounds.bottom() - 4.0 - ceiling;
     let above = card.height <= over || (card.height > under && over >= under);
     let height = card.height.min(if above { over } else { under });
-    // With no room on either side the card stays where it was.
-    if height < 48.0 {
+    // With no room on either side the card stays where it was. A card of one line is shorter than
+    // the least a long one is cut to, and moves whole.
+    if height < card.height.min(48.0) {
         return card;
     }
     let y = if above { floor - height } else { ceiling };
@@ -1951,6 +1952,10 @@ mod hover_card_tests {
         let below = Rect::new(300.0, 40.0, 420.0, 150.0);
         let moved = rect_clear_of(below, anchor, 20.0, window, room);
         assert_eq!(moved, Rect::new(300.0, 244.0, 420.0, 150.0));
+        // A card of one line moves too.
+        let short = Rect::new(300.0, 40.0, 420.0, 42.0);
+        let moved = rect_clear_of(short, anchor, 20.0, window, room);
+        assert_eq!(moved, Rect::new(300.0, 244.0, 420.0, 42.0));
         // A card that covers nothing stays.
         let aside = Rect::new(0.0, 500.0, 90.0, 50.0);
         assert_eq!(rect_clear_of(aside, anchor, 20.0, window, room), aside);
