@@ -1041,6 +1041,7 @@ pub(crate) struct MinimapBar {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MinimapCacheKey {
+    pub(crate) lines_read: usize,
     pub(crate) doc_version: u64,
     pub(crate) semantic_version: u64,
     pub(crate) layout_hash: u64,

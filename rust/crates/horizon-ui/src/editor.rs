@@ -19,6 +19,7 @@ mod hosting;
 mod inlays;
 mod modal;
 mod prediction;
+mod reading;
 mod shaped;
 pub use caret::{CaretStyle, FastCaret};
 pub(crate) use inlays::InlaySource;
@@ -65,9 +66,7 @@ const FOLD_TEXT_GAP: f32 = 6.0;
 const LARGE_FILE_LINES: usize = 1_500;
 const INITIAL_HIGHLIGHT_WINDOW: usize = 280;
 const HIGHLIGHT_LOOKAHEAD: usize = 200;
-/// What a frame spends on the lines of a long file nobody looks at yet, in steps of so many lines.
-#[cfg(not(target_arch = "wasm32"))]
-const READ_ON_TIME: std::time::Duration = std::time::Duration::from_millis(3);
+/// How many lines are read between two looks at the clock.
 const READ_ON_LINES: usize = 50;
 /// How many seconds after the last scrolled or edited frame the reading goes on.
 const READ_ON_REST: f32 = 0.1;
@@ -120,6 +119,8 @@ struct EditorCache {
     bracket_version: u64,
     bracket_caret: TextPosition,
     bracket_language: Option<Language>,
+    /// How many lines had colours, without which a bracket in a string counts.
+    bracket_read: usize,
     bracket_pair: Option<(TextPosition, TextPosition)>,
     bracket_scope: Option<BracketScope>,
 
@@ -259,6 +260,10 @@ struct Syntax {
     version: u64,
     /// The lines read since somebody last took them, whether or not they came out different.
     fresh: RefCell<FreshLines>,
+    /// Reads the rest of a long file.
+    reader: reading::Reader,
+    /// The lines on screen that the rest hasn't come to yet.
+    glimpse: reading::HeldGlimpse,
 }
 
 /// Two stretches of lines, because the rest of a long file is read far away from the edits. One
@@ -317,6 +322,8 @@ impl Syntax {
             truncated_lines: Vec::new(),
             version,
             fresh: RefCell::new(FreshLines::all()),
+            reader: Default::default(),
+            glimpse: Default::default(),
         }
     }
     fn mark_fresh(&mut self, lines: Range<usize>) {
@@ -346,23 +353,6 @@ impl Syntax {
             .as_ref()
             .map_or(usize::MAX, TextMateHighlighter::lexed_line_count)
     }
-    /// Reads on for a part of a frame, so the rest of a long file never holds one up. Returns
-    /// whether there is more.
-    fn read_on(&mut self, doc: &TextDocument) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        let began = std::time::Instant::now();
-        loop {
-            self.read_through(doc, self.lines_read() + READ_ON_LINES);
-            if self.lines_read() >= doc.line_count() {
-                return false;
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            if began.elapsed() < READ_ON_TIME {
-                continue;
-            }
-            return true;
-        }
-    }
     fn read_edit(&mut self, doc: &TextDocument, edit: SyntaxTextEdit) {
         let Some(tm) = self.textmate.as_mut() else {
             return;
@@ -387,6 +377,7 @@ impl Syntax {
     }
     fn read_all(&mut self, highlighter: &Highlighter, doc: &TextDocument) {
         self.mark_all_fresh();
+        self.forget_ahead();
         if let Some(tm) = self.textmate.as_mut() {
             let lines = doc.lines();
             let window = if lines.len() > LARGE_FILE_LINES {
@@ -402,6 +393,11 @@ impl Syntax {
         }
         self.sync_truncated();
         self.version = doc.version();
+    }
+    /// Drops what was read ahead, for a text that is read from the top again.
+    fn forget_ahead(&mut self) {
+        self.reader = Default::default();
+        self.glimpse = Default::default();
     }
     fn sync_truncated(&mut self) {
         match &self.textmate {
@@ -1404,6 +1400,7 @@ impl CodeEditor {
                     lines.len()
                 };
                 tm.read_window(lines, ver, window);
+                syntax.forget_ahead();
                 syntax.mark_all_fresh();
             }
             syntax.sync_truncated();
@@ -2437,7 +2434,9 @@ impl CodeEditor {
         if cache.bracket_version != doc_ver
             || cache.bracket_caret != caret
             || cache.bracket_language != Some(self.language)
+            || cache.bracket_read != self.syntax().lines_read()
         {
+            cache.bracket_read = self.syntax().lines_read();
             cache.bracket_version = doc_ver;
             cache.bracket_caret = caret;
             cache.bracket_language = Some(self.language);
@@ -2984,6 +2983,13 @@ impl Widget for CodeEditor {
         let bracket_scope = cache.bracket_scope;
         drop(cache);
 
+        let read = self.syntax().lines_read();
+        let glimpse = match (vrows.first(), vrows.last()) {
+            (Some(first), Some(last)) if self.highlight => {
+                self.syntax().glimpse(&self.doc, first.line..last.line + 1)
+            }
+            _ => None,
+        };
         let mut merged_spans = Scratch::<SyntaxSpan>::new();
         let mut new_lens_hits: Vec<LensHitRect> = Vec::new();
 
@@ -3382,7 +3388,10 @@ impl Widget for CodeEditor {
 
                     {
                         let cache_ref = self.cache.borrow();
-                        let base = self.line_spans(line);
+                        let base = match &glimpse {
+                            Some(glimpse) if line >= read => glimpse.line(line),
+                            _ => self.line_spans(line),
+                        };
                         merged_line_spans(
                             base,
                             &cache_ref.semantic_index,
@@ -3770,6 +3779,7 @@ impl Widget for CodeEditor {
                 h.finish()
             };
             let key = MinimapCacheKey {
+                lines_read: self.syntax().lines_read(),
                 doc_version: self.doc.version(),
                 semantic_version: self.cache.borrow().semantic_version,
                 layout_hash,
@@ -5102,6 +5112,89 @@ mod tests {
         assert!(ed.composition_text.is_empty());
         assert_eq!(ed.document().text(), "first\nsecond");
     }
+    /// Items with a comment and a string over several lines, whose colours depend on what was read before.
+    fn long_text(lines: usize) -> String {
+        "/* a comment that\n   let goes = on; */\nfn step(at: f32) -> f32 {\n    let name = \"one {\n        two\";\n    at * 2.0 // more\n}\n\n"
+            .repeat(lines / 8)
+    }
+    #[test]
+    fn lines_far_below_what_was_read_have_their_colours_at_once() {
+        let mut ed = CodeEditor::new("");
+        ed.set_text(long_text(40_000));
+        ed.syntax_spans(0);
+        let syntax = ed.syntax();
+        assert!(syntax.lines_read() < 1_000, "most of it wasn't read");
+        for first in [5_000, 30_003, 30_050, 30_001, 12_004] {
+            let rows = first..first + 50;
+            let drawn = syntax.glimpse(&ed.doc, rows.clone()).expect("not read yet");
+            let drawn: Vec<_> = rows.map(|line| drawn.line(line).to_vec()).collect();
+            assert!(drawn.iter().any(|spans| !spans.is_empty()));
+            let mut whole = CodeEditor::new("");
+            whole.set_text(long_text(40_000));
+            whole.ensure_highlight_through(first + 50);
+            for (line, drawn) in (first..).zip(&drawn) {
+                assert_eq!(drawn, whole.line_spans(line), "line {line}");
+            }
+        }
+        assert!(syntax.lines_read() < 1_000, "and still isn't");
+        assert!(syntax.glimpse(&ed.doc, 0..50).is_none());
+    }
+    #[test]
+    fn typing_below_what_was_read_changes_the_colours_there() {
+        let mut ed = CodeEditor::new("");
+        ed.set_text(long_text(40_000));
+        ed.syntax_spans(0);
+        let rows = 20_000..20_040;
+        assert!(ed.syntax().glimpse(&ed.doc, rows.clone()).is_some());
+        for (line, text) in [
+            (20_010, "let a = 1;\n"),
+            (20_012, "/* "),
+            (4, "\n"),
+            (20_015, "*/ "),
+        ] {
+            ed.doc.move_to(TextPosition::new(line, 0), false);
+            ed.insert_text(text);
+            ed.ensure_highlight();
+            let drawn = ed
+                .syntax()
+                .glimpse(&ed.doc, rows.clone())
+                .expect("not read yet");
+            let start = 19_992 + usize::from(line == 4 || line == 20_015);
+            let fresh = {
+                let mut tm = ed
+                    .textmate_highlighter()
+                    .expect("a grammar")
+                    .from_line(usize::MAX);
+                tm.ensure_through(&ed.doc.lines()[start..], 100);
+                tm
+            };
+            for line in rows.clone() {
+                assert_eq!(
+                    drawn.line(line),
+                    fresh.span_at(line - start),
+                    "line {line} after {text:?}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn what_a_thread_read_is_what_the_frames_would_have() {
+        let mut ed = CodeEditor::new("");
+        ed.set_text(long_text(20_000));
+        ed.syntax_spans(0);
+        let began = std::time::Instant::now();
+        while ed.syntax().lines_read() < ed.doc.line_count() {
+            ed.tick(&mut mk_ctx(), 1.0 / 60.0);
+            assert!(began.elapsed().as_secs() < 120, "it never ended");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let mut whole = CodeEditor::new("");
+        whole.set_text(long_text(20_000));
+        whole.ensure_highlight_through(20_000);
+        for line in 0..ed.doc.line_count() {
+            assert_eq!(ed.line_spans(line), whole.line_spans(line), "line {line}");
+        }
+    }
     #[test]
     fn a_long_file_is_read_on_once_nothing_scrolls_or_changes() {
         let mut editor = CodeEditor::new("");
@@ -5131,6 +5224,8 @@ mod tests {
             if !frame(&mut editor).1 {
                 break;
             }
+            // A thread reads, which frames without a pause between them wouldn't give a chance.
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let read = frame(&mut editor).0;
         assert!(read > last && read >= 20_000, "{read} lines were read");
