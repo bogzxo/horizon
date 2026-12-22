@@ -73,10 +73,10 @@ fn cs_whole(@builtin(global_invocation_id) id: vec3<u32>) {
     var found = 0u;
     for (var i = 0u; i < light.count; i++) {
         let word = page_views[light.first + i].base / 32u;
-        found |= atomicLoad(&masks[M_WANTED + word]) | atomicLoad(&masks[M_WANTED + word + 1u]);
+        found |= atomicLoad(&masks[M_WANTED + word]) | atomicLoad(&masks[M_WANTED + word + 1u]) | atomicLoad(&masks[M_WANTED + word + 2u]);
     }
     if found == 0u { return; }
-    for (var i = 0u; i < light.count; i++) { atomicOr(&masks[M_ABOVE + page_views[light.first + i].base / 32u + 2u], 1u); }
+    for (var i = 0u; i < light.count; i++) { atomicOr(&masks[M_ABOVE + page_views[light.first + i].base / 32u + 2u], 1u << (WHOLE % 32u)); }
 }
 
 struct Known { overflow: u32, boxes: u32, budget: u32, asked: u32 }
@@ -111,6 +111,7 @@ fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
             let stands_in = has(M_ABOVE, page);
             if stands_in || has(M_WANTED, page) {
                 slot.used = shadows.frame;
+                atomicAdd(&state[S_USED], 1u);
                 slot.priority = priority_of(view, stands_in);
                 // The finer geometry has been asked for. A few of these pages look again in each frame.
                 if (is & SLOT_ROUGH) != 0u && (shadows.frame + id.x) % 16u == 0u { is |= SLOT_STALE; }
@@ -156,6 +157,14 @@ fn cs_plan() {
         atomicStore(&state[S_SLOT_NEXT + i], sum);
         sum += atomicLoad(&state[S_SLOT_COUNT + i]);
     }
+    // With more wanted than fits, all lamps go down in resolution together, a little in each frame, and up again more
+    // slowly. Between the two marks nothing changes, so a still picture comes to rest.
+    let wanted = f32(atomicLoad(&state[S_USED]) + atomicLoad(&state[S_REQUESTS])) / f32(shadows.slots);
+    let coarser = bitcast<f32>(atomicLoad(&state[S_COARSER]));
+    var by = 0.0;
+    if wanted > 0.92 { by = clamp(0.25 * log2(wanted / 0.85), 0.02, 0.25); }
+    if wanted < 0.65 { by = -0.01; }
+    atomicStore(&state[S_COARSER], bitcast<u32>(clamp(coarser + by, 0.0, f32(LOCAL_LEVELS - 1u))));
     // When a list was full, fewer pages at a time are drawn until all fit.
     let budget = atomicLoad(&state[S_BUDGET]);
     if atomicLoad(&state[S_OVERFLOW]) != 0u {
@@ -222,5 +231,30 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     slots[id.x].state = SLOT_DRAWN;
     pages[page] = id.x + 1u;
     atomicOr(&masks[M_DRAWN + page / 32u], 1u << (page % 32u));
-    atomicOr(&state[S_VIEW_BITS + view / 32u], 1u << (view % 32u));
+    let aim = aim_of(view, page);
+    atomicOr(&state[S_AIM_BITS + aim / 32u], 1u << (aim % 32u));
+}
+
+/// Writes for each page of a local light's view the finest page that is there, itself or one with coarser texels. So
+/// whoever reads a shadow needs one look into the table instead of one for each level.
+@compute @workgroup_size(64)
+fn cs_answers(@builtin(global_invocation_id) id: vec3<u32>) {
+    // Two workgroups a view, of which the second has only 21 pages.
+    let view = id.x / 128u;
+    let at = id.x % 128u;
+    if at > WHOLE { return; }
+    let base = LOCAL_PAGES + view * LOCAL_STRIDE;
+    let first = local_level_of(at);
+    let side = LOCAL_SIDE >> first;
+    var place = vec2<u32>((at - level_start(first)) % side, (at - level_start(first)) / side);
+    var answer = 0u;
+    for (var level = first; level < LOCAL_LEVELS; level++) {
+        let slot = pages[base + level_start(level) + place.y * (LOCAL_SIDE >> level) + place.x];
+        if slot != 0u {
+            answer = slot | (level << 16u);
+            break;
+        }
+        place >>= vec2<u32>(1u);
+    }
+    pages[ANSWERS + view * LOCAL_STRIDE + at] = answer;
 }

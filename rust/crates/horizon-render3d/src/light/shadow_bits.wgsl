@@ -47,6 +47,7 @@ fn cs_shadow_bits(@builtin(global_invocation_id) id: vec3<u32>) {
     let words = (froxel.light_count + 31u) / 32u;
     if words != 0u {
         let far_off = shadow_level_of_detail(position);
+        let across = sun_pixel(position);
         let first = froxel_of(position) * 32u;
         for (var word = 0u; word < words; word++) {
             var here = light_masks[first + word];
@@ -63,7 +64,7 @@ fn cs_shadow_bits(@builtin(global_invocation_id) id: vec3<u32>) {
                 let along = from_light / distance;
                 if dot(normal, along) >= TURNED_AWAY { continue; }
                 if lights[i].kind == 1u && dot(lights[i].direction, along) <= lights[i].cos_outer { continue; }
-                if local_tap(first_local_view(i), lights[i].source_radius, from_light, distance, along, normal, far_off, taps) {
+                if local_tap(first_local_view(i), lights[i].source_radius, from_light, distance, along, normal, far_off, across, taps) {
                     bits |= 1u << slot;
                 }
             }

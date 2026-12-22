@@ -8,7 +8,7 @@
 // face the viewer, and `noise` is shadow_noise(pixel, frame). A light without shadows, and a point no page is
 // known for, is lit. The pages themselves are made by the modules in src/shadow/.
 @group(3) @binding(0) var<storage, read> shadow_views: array<GpuShadowView>;
-@group(3) @binding(1) var<storage, read> shadow_table: array<u32>;   // slot + 1 a page, then lights
+@group(3) @binding(1) var<storage, read> shadow_table: array<u32>;   // slot + 1 a page, then more, see below
 @group(3) @binding(2) var shadow_atlas: texture_depth_2d;
 
 // The views are the sun's levels, then the views of local lights. In a sun level `pages_x` also holds where the
@@ -19,7 +19,14 @@ const SUN_LEVELS = 10u;
 const SUN_PAGES = 32u;
 const SHADOW_PAGE = 128u;             // texels a side
 const SHADOW_LIGHT_BASE = 65536u;     // in the table: the first view of each light, 0 for none
-const WHOLE_FACE = 64u;               // in a local view's part of the table: one page for all of the view
+/// In the table: how many levels coarser lamps are asked for because the atlas is full, an f32.
+const SHADOW_COARSER = 66560u;
+/// In the table, for each page of a local light's view the finest that is there: slot + 1, and its level from bit 16 on.
+const SHADOW_ANSWERS = 66561u;
+const SHADOW_LOCAL_PAGES = 40960u;    // where local views start in the table
+/// Pages a side of a local view's finest level. Each of the three coarser ones has half as many.
+const LAMP_PAGES = 8u;
+const LAMP_LEVELS = 4u;
 const SUN_DEPTH_RANGE = 8192.0;       // metres between depth 0 and depth 1
 const SHADOW_OFFSET = 1.5;            // texels along the normal
 /// The widest filter, in texels. A wider penumbra is read from a coarser level.
@@ -141,6 +148,23 @@ fn sun_shadow(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, cos_
     return lit / 16.0;
 }
 
+/// How many levels above the finest the texels of a lamp's view are as large as a pixel, for a point this far from the
+/// lamp. Not rounded.
+fn lamp_level(position: vec3<f32>, texel: f32) -> f32 {
+    return log2(max(sun_pixel(position), 1e-9) / max(texel, 1e-9)) + bitcast<f32>(shadow_table[SHADOW_COARSER]);
+}
+fn lamp_level_near(level: f32) -> u32 { return u32(clamp(floor(level + 0.5), 0.0, f32(LAMP_LEVELS - 1u))); }
+/// What answers for a page of a view at a level, 0 for nothing.
+fn lamp_answer(view: u32, level: u32, page: vec2<u32>) -> u32 {
+    let start = (0x54504000u >> (level * 8u)) & 255u;
+    return shadow_table[SHADOW_ANSWERS + shadow_views[view].page_table_base - SHADOW_LOCAL_PAGES + start + page.y * (LAMP_PAGES >> level) + page.x];
+}
+/// The depth at a place of a view, from 0 to 1 each way, of what `answer` names.
+fn lamp_depth(answer: u32, place: vec2<f32>) -> f32 {
+    let texels = f32((LAMP_PAGES >> (answer >> 16u)) * SHADOW_PAGE);
+    return textureLoad(shadow_atlas, shadow_texel(answer & 0xffffu, vec2<u32>(min(place * texels, vec2<f32>(texels - 1.0)))), 0);
+}
+
 /// Which of the six faces +X, -X, +Y, -Y, +Z, -Z a direction leaves a light through.
 fn cube_face(d: vec3<f32>) -> u32 {
     let a = abs(d);
@@ -157,21 +181,21 @@ fn local_view(first: u32, from_light: vec3<f32>) -> u32 {
 fn local_gap(first: u32, position: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
     let from_light = position - shadow_views[first].origin;
     let texel = shadow_views[first].texel_m * length(from_light);
-    let side = shadow_views[first].pages_x;
-    // First the page the point lies in, and where that is missing the one with the whole view, whose larger texels
-    // need a larger offset.
-    for (var whole = 0u; whole < 2u; whole++) {
-        let pages = select(side, 1u, whole == 1u);
-        let moved = from_light + normal * shadow_offset(position, texel * f32(side / pages));
+    var level = lamp_level_near(lamp_level(position, texel));
+    // Where a coarser page answers, its larger texels need a larger offset. So there the point is looked up again.
+    for (var round = 0u; round < 2u; round++) {
+        let moved = from_light + normal * shadow_offset(position, texel * f32(1u << level));
         let view = local_view(first, moved);
         let clip = shadow_views[view].view_proj * vec4<f32>(moved, 1.0);
-        if clip.w <= clip.z || any(abs(clip.xy) >= vec2<f32>(clip.w)) { continue; }
-        let at = vec2<u32>((clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * f32(pages * SHADOW_PAGE));
-        let page = at / SHADOW_PAGE;
-        let entry = shadow_table[shadow_views[view].page_table_base + select(page.y * 8u + page.x, WHOLE_FACE, whole == 1u)];
-        if entry == 0u { continue; }
-        let nearest = clip.z / max(textureLoad(shadow_atlas, shadow_texel(entry, at), 0), 1e-9);
-        return vec2<f32>(clip.w - nearest, nearest);
+        if clip.w <= clip.z || any(abs(clip.xy) >= vec2<f32>(clip.w)) { break; }
+        let place = clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5;
+        let answer = lamp_answer(view, level, vec2<u32>(place * f32(LAMP_PAGES >> level)));
+        if answer == 0u { break; }
+        if answer >> 16u == level || round == 1u {
+            let nearest = clip.z / max(lamp_depth(answer, place), 1e-9);
+            return vec2<f32>(clip.w - nearest, nearest);
+        }
+        level = answer >> 16u;
     }
     return vec2<f32>(0.0);
 }
@@ -192,8 +216,10 @@ fn local_shadow(light: u32, light_position: vec3<f32>, source_radius: f32, posit
     let distance = length(from_light);
     let along = from_light / max(distance, 1e-6);
     if dot(normal, along) >= 0.0 { return 0.0; }
-    let sharp = SHADOW_OFFSET * shadow_views[first].texel_m * distance;
-    let widest = SHADOW_REACH * shadow_views[first].texel_m * distance;
+    let finest = shadow_views[first].texel_m * distance;
+    let texel = finest * f32(1u << lamp_level_near(lamp_level(position, finest)));
+    let sharp = SHADOW_OFFSET * texel;
+    let widest = SHADOW_REACH * texel;
     let search = clamp(source_radius * 2.0, sharp, widest);
     var nearest = 0.0;
     var blockers = 0.0;
@@ -237,10 +263,10 @@ fn shadow_facing(normal: vec3<f32>, along: vec3<f32>) -> vec3<f32> {
 
 /// `local_gap` of `from`, a point relative to the light: as the part of the distance to what is nearer than the point, 0 for
 /// nothing.
-fn local_ratio(first: u32, from_light: vec3<f32>, normal: vec3<f32>, texel: f32, far_off: f32) -> f32 {
-    let side = shadow_views[first].pages_x;
-    for (var pages = side; ; pages = 1u) {
-        let wide = texel * f32(side / pages);
+fn local_ratio(first: u32, from_light: vec3<f32>, normal: vec3<f32>, texel: f32, far_off: f32, wanted: u32) -> f32 {
+    var level = wanted;
+    for (var round = 0u; round < 2u; round++) {
+        let wide = texel * f32(1u << level);
         let p = from_light + normal * max(SHADOW_OFFSET * wide, 0.5 * wide + far_off);
         var view = first;
         var across: vec2<f32>;                                       // right and up, as `FACES` in local.rs has them
@@ -266,31 +292,32 @@ fn local_ratio(first: u32, from_light: vec3<f32>, normal: vec3<f32>, texel: f32,
             across = clip.xy;
         }
         let near = shadow_views[first].view_proj[3].z;
-        if w > near && all(abs(across) < vec2<f32>(w)) {
-            let at = vec2<u32>((across / w * vec2<f32>(0.5, -0.5) + 0.5) * f32(pages * SHADOW_PAGE));
-            let page = at / SHADOW_PAGE;
-            let entry = shadow_table[shadow_views[view].page_table_base + select(page.y * 8u + page.x, WHOLE_FACE, pages == 1u)];
-            if entry != 0u {
-                // The stored depth is `near` over the distance.
-                return max(textureLoad(shadow_atlas, shadow_texel(entry, at), 0) * w / near - 1.0, 0.0);
-            }
+        if w <= near || any(abs(across) >= vec2<f32>(w)) { return 0.0; }
+        let place = across / w * vec2<f32>(0.5, -0.5) + 0.5;
+        let answer = lamp_answer(view, level, vec2<u32>(place * f32(LAMP_PAGES >> level)));
+        if answer == 0u { return 0.0; }
+        if answer >> 16u == level || round == 1u {
+            // The stored depth is `near` over the distance.
+            return max(lamp_depth(answer, place) * w / near - 1.0, 0.0);
         }
-        if pages == 1u { return 0.0; }
+        level = answer >> 16u;
     }
     return 0.0;
 }
 
-/// Whether a light with its shadow views from `first` on reaches a point.
+/// Whether a light with its shadow views from `first` on reaches a point. `pixel` is the size of a pixel there, in metres.
 fn local_tap(first: u32, source_radius: f32, from_light: vec3<f32>, distance: f32, along: vec3<f32>, shading: vec3<f32>,
-    far_off: f32, taps: ShadowTaps) -> bool {
+    far_off: f32, pixel: f32, taps: ShadowTaps) -> bool {
     if first == 0u { return true; }
     let normal = shadow_facing(shading, along);
-    let texel = shadow_views[first].texel_m * distance;
+    let finest = shadow_views[first].texel_m * distance;
+    let level = lamp_level_near(log2(max(pixel, 1e-9) / max(finest, 1e-9)) + bitcast<f32>(shadow_table[SHADOW_COARSER]));
+    let texel = finest * f32(1u << level);
     let widest = SHADOW_REACH * texel;
     let search = clamp(source_radius * 2.0, SHADOW_SHARP * texel, widest);
-    let ratio = local_ratio(first, from_light + shadow_spread(taps.search, along, normal) * search, normal, texel, far_off);
+    let ratio = local_ratio(first, from_light + shadow_spread(taps.search, along, normal) * search, normal, finest, far_off, level);
     let radius = clamp(source_radius * ratio, SHADOW_SHARP * texel, widest);
-    return local_ratio(first, from_light + shadow_spread(taps.edge, along, normal) * radius, normal, texel, far_off) <= 0.0;
+    return local_ratio(first, from_light + shadow_spread(taps.edge, along, normal) * radius, normal, finest, far_off, level) <= 0.0;
 }
 
 /// Whether the sun reaches a point.

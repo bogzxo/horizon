@@ -13,10 +13,10 @@ fn cs_sizes() {
             args[A_TOUCH] = rows(select((boxes_here * shadows.view_count + 63u) / 64u, 0u, boxes_here > BOX_CAP));
         }
         case 1u: {
-            // The views with a page to draw, one after the other.
+            // The aims with a page to draw, one after the other.
             var busy = 0u;
-            for (var word = 0u; word < 9u; word++) {
-                var bits = atomicLoad(&state[S_VIEW_BITS + word]);
+            for (var word = 0u; word < AIM_WORDS; word++) {
+                var bits = atomicLoad(&state[S_AIM_BITS + word]);
                 while bits != 0u {
                     orders[O_BUSY + busy] = word * 32u + firstTrailingBit(bits);
                     bits &= bits - 1u;
