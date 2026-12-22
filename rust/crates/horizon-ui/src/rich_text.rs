@@ -2660,6 +2660,11 @@ fn parse_md_inline(input: &str) -> Vec<MdSpan> {
     let bytes = input.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
+        if bytes[i] == b'\\' && bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) {
+            buf.push(char::from(bytes[i + 1]));
+            i += 2;
+            continue;
+        }
         if bytes[i] == b'`' {
             if let Some(rel) = input[i + 1..].find('`') {
                 flush(&mut buf, bold, italic, &mut out);
@@ -2703,7 +2708,14 @@ fn parse_md_inline(input: &str) -> Vec<MdSpan> {
             // Avoid splitting snake_case identifiers.
             let prev_alnum = i > 0 && input[..i].chars().next_back().is_some_and(char::is_alphanumeric);
             let next_alnum = input[i + 1..].chars().next().is_some_and(char::is_alphanumeric);
-            if !(bytes[i] == b'_' && prev_alnum && next_alnum) {
+            // It opens emphasis only before a word that a second one closes, so that
+            // `const char *size` and `a * b` keep their stars.
+            let opens = input[i + 1..]
+                .chars()
+                .next()
+                .is_some_and(|c| !c.is_whitespace())
+                && input[i + 1..].contains(char::from(bytes[i]));
+            if !(bytes[i] == b'_' && prev_alnum && next_alnum) && (italic || opens) {
                 flush(&mut buf, bold, italic, &mut out);
                 italic = !italic;
                 i += 1;
@@ -2715,6 +2727,25 @@ fn parse_md_inline(input: &str) -> Vec<MdSpan> {
         i += ch.len_utf8();
     }
     flush(&mut buf, bold, italic, &mut out);
+    out
+}
+
+/// The lines of a code block, those longer than `columns` broken at a space where there is one.
+fn wrap_code(code: &str, columns: usize) -> Vec<&str> {
+    let columns = columns.max(8);
+    let mut out = Vec::new();
+    for mut line in code.lines() {
+        while let Some((end, _)) = line.char_indices().nth(columns) {
+            let head = &line[..end];
+            let cut = head
+                .rfind(' ')
+                .filter(|&at| !head[..at].trim().is_empty())
+                .map_or(end, |at| at + 1);
+            out.push(&line[..cut]);
+            line = &line[cut..];
+        }
+        out.push(line);
+    }
     out
 }
 
@@ -2883,8 +2914,35 @@ impl MarkdownDoc {
     /// Measures the total rendered height for a given content width.
     #[must_use]
     pub fn measure(&self, width: f32, font: &Font, mono: &Font) -> Vec2 {
-        let h = self.layout_and_paint(None, Rect::new(0.0, 0.0, width.max(1.0), 0.0), font, mono, &Theme::solstice_dark(), &mut Vec::new());
+        let h = self.layout_and_paint(
+            None,
+            Rect::new(0.0, 0.0, width.max(1.0), 0.0),
+            font,
+            mono,
+            &Theme::solstice_dark(),
+            Some(&mut Vec::new()),
+        );
         Vec2::new(width.max(0.0), h)
+    }
+
+    /// The height the blocks take in a card, see [`MarkdownDoc::paint_card`].
+    #[must_use]
+    pub fn measure_card(&self, width: f32, font: &Font, mono: &Font, theme: &Theme) -> f32 {
+        let area = Rect::new(0.0, 0.0, width.max(1.0), 0.0);
+        self.layout_and_paint(None, area, font, mono, theme, None)
+    }
+
+    /// Paints into a card that takes no presses: code blocks have no header and no Copy button,
+    /// and their long lines wrap.
+    pub fn paint_card(
+        &self,
+        canvas: &mut horizon_graphics::Canvas,
+        rect: Rect,
+        font: &Font,
+        mono: &Font,
+        theme: &Theme,
+    ) {
+        self.layout_and_paint(Some(canvas), rect, font, mono, theme, None);
     }
 
     /// Paints every parsed block into `rect` with zero raw markdown markers.
@@ -2896,7 +2954,7 @@ impl MarkdownDoc {
         mono: &Font,
         theme: &Theme,
     ) {
-        self.layout_and_paint(Some(canvas), rect, font, mono, theme, &mut Vec::new());
+        self.layout_and_paint(Some(canvas), rect, font, mono, theme, Some(&mut Vec::new()));
     }
 
     fn layout_and_paint(
@@ -2906,12 +2964,14 @@ impl MarkdownDoc {
         font: &Font,
         mono: &Font,
         theme: &Theme,
-        copy_hits: &mut Vec<(Rect, String)>,
+        mut copy_hits: Option<&mut Vec<(Rect, String)>>,
     ) -> f32 {
         let scale = theme.type_scale();
         let w = rect.width.max(40.0);
         let mut y = rect.y;
-        copy_hits.clear();
+        if let Some(hits) = copy_hits.as_deref_mut() {
+            hits.clear();
+        }
 
         for block in &self.blocks {
             match block {
@@ -3078,17 +3138,27 @@ impl MarkdownDoc {
                     y += total_h + 10.0;
                 }
                 MarkdownBlock::CodeBlock { language, code } => {
-                    let header_h = 28.0;
+                    let card = copy_hits.is_none();
+                    let header_h = if card { 0.0 } else { 28.0 };
                     let code_px = scale.code.size - 1.0;
                     let line_h = mono.line_height(code_px).max(18.0);
-                    let code_lines: Vec<&str> = code.lines().collect();
+                    let code_lines: Vec<&str> = if card {
+                        let advance = mono.measure("0", code_px).x.max(1.0);
+                        wrap_code(code, ((w - 24.0) / advance) as usize)
+                    } else {
+                        code.lines().collect()
+                    };
                     let body_h = code_lines.len().max(1) as f32 * line_h + 16.0;
                     let well = Rect::new(rect.x, y, w, header_h + body_h);
                     let copy_rect = Rect::new(well.right() - 56.0, well.y + 4.0, 48.0, 20.0);
-                    copy_hits.push((copy_rect, code.clone()));
+                    if let Some(hits) = copy_hits.as_deref_mut() {
+                        hits.push((copy_rect, code.clone()));
+                    }
                     if let Some(c) = canvas.as_deref_mut() {
                         c.rounded_rect(well, 8.0, theme.sunken());
                         c.stroke_rect(well, 8.0, 1.0, theme.hairline());
+                    }
+                    if !card && let Some(c) = canvas.as_deref_mut() {
                         let lang_label = if language.is_empty() {
                             "text"
                         } else {
@@ -3115,6 +3185,8 @@ impl MarkdownDoc {
                             theme.text_dim(),
                         );
                         c.fill_rect(Rect::new(well.x + 1.0, well.y + header_h, (well.width - 2.0).max(0.0), 1.0), theme.hairline());
+                    }
+                    if let Some(c) = canvas.as_deref_mut() {
                         let lang = (!language.is_empty())
                             .then(|| horizon_syntax::Language::from_extension(language))
                             .flatten();
@@ -3286,8 +3358,14 @@ impl Widget for MarkdownView {
     fn paint(&self, ctx: &mut Paint<'_>) {
         let inner = ctx.bounds.inset(self.padding);
         let mut hits = self.copy_hits.borrow_mut();
-        self.doc
-            .layout_and_paint(Some(ctx.canvas), inner, ctx.font, &Font::mono(), ctx.theme, &mut hits);
+        self.doc.layout_and_paint(
+            Some(ctx.canvas),
+            inner,
+            ctx.font,
+            &Font::mono(),
+            ctx.theme,
+            Some(&mut hits),
+        );
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
@@ -3338,5 +3416,50 @@ mod tests {
             };
             rich.paint(&mut paint);
         }
+    }
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+
+    fn text_of(input: &str) -> String {
+        parse_md_inline(input)
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_lone_star_and_an_escaped_one_stay_text() {
+        assert_eq!(text_of("const char *size"), "const char *size");
+        assert_eq!(text_of("a * b * c"), "a * b * c");
+        assert_eq!(text_of(r"\*ptr\_t and \# one"), "*ptr_t and # one");
+        assert_eq!(text_of("an *important* word"), "an important word");
+    }
+
+    #[test]
+    fn long_code_wraps_in_a_card() {
+        assert_eq!(
+            wrap_code("int area(int width, int height);", 16),
+            ["int area(int ", "width, int ", "height);"]
+        );
+        assert_eq!(wrap_code("ab\n\ncd", 16), ["ab", "", "cd"]);
+    }
+
+    #[test]
+    fn a_hover_renders_without_markers_and_without_a_copy_button() {
+        let doc = MarkdownDoc::parse(
+            "### function `area`\n\nprovided by `\"area.h\"`\n\n---\n```cpp\nint area(int side);\n```\n- `int side`",
+        );
+        assert!(matches!(
+            doc.blocks[0],
+            MarkdownBlock::Heading { level: 3, .. }
+        ));
+        assert!(doc.blocks.contains(&MarkdownBlock::Rule));
+        let (font, mono, theme) = (Font::ui(), Font::mono(), Theme::dark());
+        let card = doc.measure_card(400.0, &font, &mono, &theme);
+        let full = doc.measure(400.0, &font, &mono).y;
+        assert!(card < full, "{card} {full}");
     }
 }

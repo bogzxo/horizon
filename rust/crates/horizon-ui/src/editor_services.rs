@@ -391,6 +391,10 @@ pub struct EditorServices {
     /// Where the hover was last painted: the card and, when it has one, its button.
     hover_card: std::cell::Cell<(Rect, Rect)>,
     hover_action_pressed: bool,
+    /// The hover's text as Markdown blocks, read once when it is set.
+    hover_doc: crate::MarkdownDoc,
+    /// What the hover card is not to cover: the room open between the lines.
+    keep_clear: std::cell::Cell<Option<Rect>>,
     code_actions: Vec<CodeActionItem>,
     code_action_index: usize,
     inline_completion: Option<InlineCompletion>,
@@ -566,6 +570,11 @@ impl EditorServices {
 
     pub fn set_hover(&mut self, hover: Option<HoverInfo>) {
         self.hover = hover;
+        self.hover_doc = self
+            .hover
+            .as_ref()
+            .map(|hover| crate::MarkdownDoc::parse(&hover.contents))
+            .unwrap_or_default();
         if self.hover.is_some() {
             self.popup = PopupKind::Hover;
         } else if self.popup == PopupKind::Hover {
@@ -1641,6 +1650,11 @@ impl EditorServices {
             .map(|_| button)
     }
 
+    /// The part of the window the hover card stays off, `None` for none.
+    pub(crate) fn keep_popups_off(&self, area: Option<Rect>) {
+        self.keep_clear.set(area);
+    }
+
     /// Whether the hover's button was pressed. Taken once.
     pub fn take_hover_action(&mut self) -> bool {
         std::mem::take(&mut self.hover_action_pressed)
@@ -1653,24 +1667,28 @@ impl EditorServices {
         let w = 420.0f32.min((container.width - 16.0).max(180.0));
         let px = 12.5;
         let row_h = ctx.font.line_height(px).max(16.0);
-        let lines = wrap_text_with_font(ctx.font, &hover.contents, px, w - 16.0);
+        let mono = horizon_graphics::Font::mono();
+        let text_h = self
+            .hover_doc
+            .measure_card(w - 20.0, ctx.font, &mono, ctx.theme);
         // The button keeps its room at the foot, whatever the length of the text.
         let foot = if hover.action.is_empty() { 0.0 } else { 30.0 };
-        let h = (lines.len().max(1) as f32 * row_h + 14.0).min(200.0) + foot;
-        let rect = clamp_popup_rect(anchor, Vec2::new(w, h), line_h, container);
+        let h = (text_h.max(row_h) + 14.0).min(280.0) + foot;
+        let mut rect = clamp_popup_rect(anchor, Vec2::new(w, h), line_h, container);
+        if let Some(room) = self.keep_clear.get() {
+            rect = rect_clear_of(rect, anchor, line_h, container, room);
+        }
         let c = &mut *ctx.canvas;
         c.fill_rect(rect, ctx.theme.elevated);
         c.stroke_rect(rect, 4.0, 1.0, ctx.theme.border);
-        let room = (((rect.height - foot - 14.0) / row_h) as usize).min(11);
-        for (idx, line) in lines.iter().take(room).enumerate() {
-            c.text(
-                ctx.font,
-                line,
-                Vec2::new(rect.x + 8.0, rect.y + 7.0 + idx as f32 * row_h),
-                px,
-                ctx.theme.text,
-            );
-        }
+        let inner = Rect::new(
+            rect.x + 10.0,
+            rect.y + 7.0,
+            (rect.width - 20.0).max(0.0),
+            (rect.height - foot - 14.0).max(0.0),
+        );
+        let (doc, font, theme) = (&self.hover_doc, ctx.font, ctx.theme);
+        c.clipped(inner, |c| doc.paint_card(c, inner, font, &mono, theme));
         let mut button = Rect::ZERO;
         if !hover.action.is_empty() {
             let text = ctx.font.measure(&hover.action, px).x;
@@ -1830,6 +1848,30 @@ fn clamp_popup_rect(anchor: Vec2, size: Vec2, line_h: f32, bounds: Rect) -> Rect
     Rect::new(x, y, size.x, size.y)
 }
 
+/// `card` moved off `avoid`: above both the line and the area, else under the area, and no
+/// taller than the side that has more room.
+fn rect_clear_of(card: Rect, anchor: Vec2, line_h: f32, bounds: Rect, avoid: Rect) -> Rect {
+    let covers = card.x < avoid.right()
+        && card.right() > avoid.x
+        && card.y < avoid.bottom()
+        && card.bottom() > avoid.y;
+    if !covers {
+        return card;
+    }
+    let floor = (anchor.y - line_h).min(avoid.y) - 4.0;
+    let ceiling = anchor.y.max(avoid.bottom()) + 4.0;
+    let over = floor - bounds.y - 4.0;
+    let under = bounds.bottom() - 4.0 - ceiling;
+    let above = card.height <= over || (card.height > under && over >= under);
+    let height = card.height.min(if above { over } else { under });
+    // With no room on either side the card stays where it was.
+    if height < 48.0 {
+        return card;
+    }
+    let y = if above { floor - height } else { ceiling };
+    Rect::new(card.x, y, card.width, height)
+}
+
 fn wrap_text_with_font(
     font: &horizon_graphics::Font,
     text: &str,
@@ -1888,5 +1930,29 @@ fn draw_squiggle(canvas: &mut Canvas, x: f32, y: f32, width: f32, line_height: f
     pts.push(Vec2::new(end, if up { y - amp } else { y + amp }));
     if pts.len() >= 2 {
         canvas.polyline(&pts, thickness, color);
+    }
+}
+
+#[cfg(test)]
+mod hover_card_tests {
+    use super::*;
+
+    #[test]
+    fn the_card_stays_off_an_open_room() {
+        let window = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let room = Rect::new(100.0, 240.0, 700.0, 200.0);
+        let anchor = Vec2::new(300.0, 240.0);
+        let below = Rect::new(300.0, 240.0, 420.0, 150.0);
+        let moved = rect_clear_of(below, anchor, 20.0, window, room);
+        assert_eq!(moved, Rect::new(300.0, 66.0, 420.0, 150.0));
+        // Near the top there is no room above, so it goes under the area.
+        let anchor = Vec2::new(300.0, 40.0);
+        let room = Rect::new(100.0, 40.0, 700.0, 200.0);
+        let below = Rect::new(300.0, 40.0, 420.0, 150.0);
+        let moved = rect_clear_of(below, anchor, 20.0, window, room);
+        assert_eq!(moved, Rect::new(300.0, 244.0, 420.0, 150.0));
+        // A card that covers nothing stays.
+        let aside = Rect::new(0.0, 500.0, 90.0, 50.0);
+        assert_eq!(rect_clear_of(aside, anchor, 20.0, window, room), aside);
     }
 }

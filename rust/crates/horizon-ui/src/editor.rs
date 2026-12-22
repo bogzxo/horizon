@@ -3672,6 +3672,8 @@ impl Widget for CodeEditor {
             let layout = self.layout(bounds, font);
             let caret_display = self.popup_anchor(bounds, font);
             self.services
+                .keep_popups_off(self.room_bounds(bounds, font));
+            self.services
                 .paint_overlay_at(ctx, &self.doc, layout, caret_display);
         }
 
