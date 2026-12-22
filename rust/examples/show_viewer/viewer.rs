@@ -78,6 +78,9 @@ struct Viewer {
     environment: Option<EntityId>,
     camera: Option<EntityId>,
     fly: Fly,
+    /// Degrees from the bottom of the picture to its top, and what is added to the light's EV. Each camera of the
+    /// show has its own.
+    lens: (f32, f32),
     /// The mouse is caught, to look around.
     looking: bool,
     /// Escape was pressed while the button is still held.
@@ -233,6 +236,7 @@ impl Viewer {
         let first = &show.cameras[0];
         Self {
             fly: Fly::towards(first.from, first.to),
+            lens: (first.fov.max(55.0), first.ev),
             show,
             library,
             pieces,
@@ -297,7 +301,7 @@ impl Viewer {
         let environment = place(world, "environment", Transform3D::default());
         world.add(environment, WorldEnvironment3D::default());
         let camera = place(world, "camera", Transform3D::default());
-        world.add(camera, Camera3D { fov: self.show.cameras[0].fov.max(55.0), ..Default::default() });
+        world.add(camera, Camera3D { fov: self.lens.0, ..Default::default() });
         (self.sun, self.environment, self.camera) = (Some(sun), Some(environment), Some(camera));
         self.shine(world);
     }
@@ -334,7 +338,9 @@ impl Viewer {
     /// The light from everywhere, for the place of the eye.
     fn surround(&self, world: &mut World) {
         let light = &self.show.lights[self.light];
-        let wanted = surroundings(light, light.fill(self.show.room.as_ref(), self.fly.at));
+        let wanted = light.fill(self.show.room.as_ref(), self.fly.at);
+        let ev = if self.walk.is_some() { 0.0 } else { self.lens.1 };
+        let wanted = surroundings(light, Fill { ev: wanted.ev + ev, ..wanted });
         if let Some(environment) = self.environment.and_then(|id| world.get_mut::<WorldEnvironment3D>(id))
             && *environment != wanted
         {
@@ -414,6 +420,7 @@ impl Viewer {
             if let Some(shot) = shot {
                 self.walk = None;
                 self.fly = Fly { speed: self.fly.speed, ..Fly::towards(shot.from, shot.to) };
+                self.lens = (shot.fov, shot.ev);
                 ctx.commands.cut_3d();
             }
         }
@@ -503,6 +510,10 @@ fn surroundings(light: &Light, fill: Fill) -> WorldEnvironment3D {
         gi_intensity: fill.sky,
         white_temperature: light.white,
         tonemap: ToneMap3D::Agx,
+        exposure: if fill.ev.is_nan() { Exposure3D::Auto } else { Exposure3D::Manual },
+        // The file counts with 1 / (1.2 * 2^EV), and the engine makes 0.125 * 2^EV cd/m² middle grey.
+        exposure_ev100: if fill.ev.is_nan() { 15.0 } else { fill.ev + (1.2f32 * 0.18 / 0.125).log2() },
+        bloom_intensity: 0.05,
         ..Default::default()
     }
 }
@@ -540,7 +551,7 @@ impl Scene for Viewer {
             turn(ctx.world, id, |transform| (transform.position, transform.rotation) = (fly.at, fly.rotation()));
             // The walk has its own, so that it draws what `show3d` draws.
             let walk = self.show.walk.as_ref().filter(|_| self.walk.is_some());
-            let fov = walk.map_or(self.show.cameras[0].fov.max(55.0), |walk| walk.fov);
+            let fov = walk.map_or(self.lens.0, |walk| walk.fov);
             if let Some(camera) = ctx.world.get_mut::<Camera3D>(id) {
                 camera.fov = fov;
             }

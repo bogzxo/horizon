@@ -98,7 +98,10 @@ pub struct Light {
     /// Share of the light of the sky that reaches surfaces.
     #[serde(default)]
     pub sky: f32,
-    /// Outside the room, instead of `ambient` and `sky`.
+    /// EV at ISO 100. Without one it is measured.
+    #[serde(default)]
+    pub ev: Option<f32>,
+    /// Outside the room, instead of `ambient`, `sky` and `ev`.
     #[serde(default)]
     pub outside: Option<Fill>,
     /// 1 when the lamps are lit.
@@ -119,6 +122,9 @@ pub struct Shot {
     pub to: Vec3,
     /// Vertical.
     pub fov: f32,
+    /// Added to the light's EV.
+    #[serde(default)]
+    pub ev: f32,
 }
 
 impl Show {
@@ -172,9 +178,9 @@ impl Lamp {
 }
 
 impl Light {
-    /// What surfaces get from everywhere when the eye is at a place.
+    /// What surfaces get from everywhere when the eye is at a place, and the EV there. NaN stands for one to measure.
     pub fn fill(&self, room: Option<&Room>, eye: Vec3) -> Fill {
-        let inside = Fill { ambient: self.ambient, sky: self.sky, ev: 0.0 };
+        let inside = Fill { ambient: self.ambient, sky: self.sky, ev: self.ev.unwrap_or(f32::NAN) };
         match (room, self.outside) {
             (Some(room), Some(outside)) => inside.towards(outside, room.outside(eye)),
             _ => inside,
