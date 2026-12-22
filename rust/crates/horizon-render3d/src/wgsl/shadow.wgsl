@@ -31,7 +31,7 @@ const SHADOW_DISK = array<vec2<f32>, 16>(
     vec2<f32>(0.4432, -0.9751), vec2<f32>(0.5374, -0.4737), vec2<f32>(-0.2650, -0.4189), vec2<f32>(0.7920, 0.1909),
     vec2<f32>(-0.2419, 0.9971), vec2<f32>(-0.8141, 0.9144), vec2<f32>(0.1998, 0.7864), vec2<f32>(0.1438, -0.1410));
 
-/// The turn of the filter at a pixel, as sine and cosine. It changes with the frame, for TAA to average.
+/// The turn of the filter at a pixel, as sine and cosine. With a `frame` that changes, edges crawl in a still picture.
 fn shadow_noise(pixel: vec2<u32>, frame: u32) -> vec2<f32> {
     let at = vec2<f32>(pixel) + 5.588238 * f32(frame & 63u);
     let turn = fract(52.9829189 * fract(dot(at, vec2<f32>(0.06711056, 0.00583715)))) * 6.2831853;

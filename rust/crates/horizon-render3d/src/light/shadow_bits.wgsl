@@ -3,8 +3,9 @@
 //
 // A soft edge needs many reads of the shadow map. Here each pixel makes one of them, at one of 16 places of the
 // filter, and lighting.wgsl counts the bits of the 4 x 4 pixels around its own, which hold each of these places once.
-// The filter turns with the frame, so TAA sees all of its area. A light whose slot is `LAMP_ALONE` found no bit of its
-// own, and lighting asks for its shadow itself.
+// The places stay the same from frame to frame. When they turned, the edges crawled in a still picture: neighbouring
+// pixels share most of their places, so TAA took the noise for a change and followed it. A light whose slot is
+// `LAMP_ALONE` found no bit of its own, and lighting asks for its shadow itself.
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
 @group(0) @binding(2) var<uniform> froxel: GpuFroxelView;
@@ -34,10 +35,8 @@ fn cs_shadow_bits(@builtin(global_invocation_id) id: vec3<u32>) {
     normal -= vec3<f32>(select(vec2<f32>(-1.0), vec2<f32>(1.0), normal.xy >= vec2<f32>(0.0)) * max(-normal.z, 0.0), 0.0);
     normal = normalize(normal);
 
-    let turn = f32(view.frame & 1023u) * 2.3999632;
-    let noise = vec2<f32>(sin(turn), cos(turn));
-    let place = ((pixel.x & 3u) | ((pixel.y & 3u) << 2u)) + view.frame * 5u;
-    let taps = ShadowTaps(shadow_tap((place + 1u + (view.frame / 16u) % 15u) & 15u, noise), shadow_tap(place & 15u, noise));
+    let place = (pixel.x & 3u) | ((pixel.y & 3u) << 2u);
+    let taps = ShadowTaps(shadow_tap((place + 1u) & 15u, vec2<f32>(0.0, 1.0)), shadow_tap(place, vec2<f32>(0.0, 1.0)));
 
     var bits = 0u;
     if (environment.flags & SUN_SHADOWS) != 0u && any(environment.sun_color > vec3<f32>(0.0))
