@@ -749,7 +749,20 @@ pub struct Completion {
     pub detail: String,
     /// What is written when it is picked, `None` when that is [`Completion::text`].
     pub insert_text: Option<String>,
-    /// Plain text of its documentation, may be empty until it is resolved.
+    /// What it takes, to stand right behind [`Completion::text`], such as `(by: int)`.
+    pub parameters: String,
+    /// What it is or where it comes from, for the end of the row. Falls back to a [`Completion::detail`] the
+    /// server gave.
+    pub origin: String,
+    /// What typing is compared with when that is not [`Completion::text`].
+    pub filter: Option<String>,
+    /// [`Completion::insert_text`] with its places to fill in, for an item that has some.
+    pub snippet: Option<String>,
+    /// Characters that take the item when they are typed, and are then written behind it.
+    pub commit: String,
+    /// Whether the server takes this one for the likeliest.
+    pub preselect: bool,
+    /// Its documentation as Markdown, may be empty until it is resolved.
     pub documentation: String,
     pub kind: &'static str,
     /// Edits elsewhere in the file that come with it (an import).
@@ -787,10 +800,11 @@ pub fn parse_completion(
     let (mut replacement_start, mut replacement_end) = (None, None);
     if let Some(native) = item.get("textEdit").filter(|edit| !edit.is_null()) {
         let new_text = text(native.get("newText"))?;
+        // What is behind the caret stays unless the reader asks for it to go.
         let range = native
             .get("range")
-            .or_else(|| native.get("replace"))
-            .or_else(|| native.get("insert"))?;
+            .or_else(|| native.get("insert"))
+            .or_else(|| native.get("replace"))?;
         let range = parse_range(range)?;
         if range.start.line != line || range.end.line != line {
             return None;
@@ -809,7 +823,9 @@ pub fn parse_completion(
         }
     }
 
+    let mut snippet = None;
     if insert.is_some() && json_i32(item.get("insertTextFormat"), i32::MIN) == 2 {
+        snippet = insert.clone().filter(|snippet| snippet.contains('$'));
         insert = insert.map(|snippet| plain_snippet(&snippet));
     }
 
@@ -819,6 +835,23 @@ pub fn parse_completion(
         None => kind.to_owned(),
     };
     let detail = shorten(detail, 60);
+    let beside = |name| {
+        text(
+            item.get("labelDetails")
+                .and_then(|details| details.get(name)),
+        )
+        .unwrap_or("")
+        .trim()
+    };
+    let origin = match beside("description") {
+        // The server says what goes beside the name, and here that there is nothing.
+        "" if item.get("labelDetails").is_none() && detail != kind => detail.clone(),
+        said => shorten(said.split('\n').next().unwrap_or("").to_owned(), 60),
+    };
+    let commit = item.get("commitCharacters").and_then(Value::as_array);
+    let commit = commit
+        .map(|all| all.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
 
     // serve-d's label says how many overloads in markdown's italics, "(*2 overloads*)"
     let shown = label.replace("(*", "(").replace("*)", ")");
@@ -837,7 +870,15 @@ pub fn parse_completion(
         text: shown,
         detail,
         insert_text,
-        documentation: plain_docs(&markdown(item.get("documentation"))),
+        parameters: shorten(beside("detail").to_owned(), 80),
+        origin,
+        filter: text(item.get("filterText"))
+            .filter(|filter| *filter != label)
+            .map(str::to_owned),
+        snippet,
+        commit,
+        preselect: flag(item.get("preselect")),
+        documentation: markdown(item.get("documentation")),
         kind,
         additional_edits: additional,
         replacement_start,
@@ -887,28 +928,30 @@ pub fn parse_completions(
     })
 }
 
-/// What `completionItem/resolve` added to an item, its detail and documentation.
+/// What `completionItem/resolve` added to an item.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CompletionDocumentation {
+    /// Its declaration, over as many lines as the server gave it.
     pub detail: String,
+    /// Markdown.
     pub documentation: String,
+    /// Edits elsewhere in the file that come with it (an import), for a server that finds them this late.
+    pub additional_edits: Vec<TextEdit>,
 }
 
 pub fn parse_completion_resolution(
-    item: &Value,
     resolved: &Value,
 ) -> Option<CompletionDocumentation> {
     if !resolved.is_object() {
         return None;
     }
-    let label = text(item.get("label")).unwrap_or("");
-    let detail = match text(resolved.get("detail")).filter(|d| !d.is_empty()) {
-        Some(said) => detail_without(said.split('\n').next().unwrap_or("").trim(), label),
-        None => String::new(),
-    };
+    let edits = resolved
+        .get("additionalTextEdits")
+        .filter(|edits| !edits.is_null());
     Some(CompletionDocumentation {
-        detail: shorten(detail, 60),
-        documentation: plain_docs(&markdown(resolved.get("documentation"))),
+        detail: text(resolved.get("detail")).unwrap_or("").trim().to_owned(),
+        documentation: markdown(resolved.get("documentation")),
+        additional_edits: edits.and_then(parse_text_edits).unwrap_or_default(),
     })
 }
 

@@ -1,0 +1,526 @@
+//! The list of completions, and the card beside it that says what the chosen one is.
+use std::cell::Cell;
+
+use horizon_input::ScrollUnit;
+use horizon_syntax::SyntaxKind;
+
+use super::*;
+use crate::fuzzy::fuzzy_runs;
+use crate::rich_text::syntax_color;
+
+pub(super) const ROW: f32 = 24.0;
+pub(super) const SHOWN: usize = 10;
+const PAD: f32 = 5.0;
+const TEXT: f32 = 13.0;
+const SMALL: f32 = 12.0;
+/// From the edge of the list to the name, past the icon.
+const NAME_AT: f32 = 31.0;
+const MARGIN: f32 = 6.0;
+const NARROWEST: f32 = 260.0;
+const WIDEST: f32 = 560.0;
+const CARD: Vec2 = Vec2::new(420.0, 340.0);
+const NARROWEST_CARD: f32 = 220.0;
+
+/// What the popup keeps while it is up.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Suggest {
+    /// What the names are compared with, to mark the letters.
+    pub typed: String,
+    /// The list only grows while it is up, so that it stays where it is as the word is typed.
+    width: Cell<f32>,
+    tallest: Cell<f32>,
+    /// For which rows the width was found.
+    measured: Cell<(u64, usize)>,
+    /// The list and the card, as last painted.
+    painted: Cell<(Rect, Rect)>,
+    card: crate::MarkdownDoc,
+    card_height: Cell<(f32, f32)>,
+    card_scroll: Cell<f32>,
+    /// The reader doesn't want the card.
+    pub card_hidden: bool,
+    pointer: Vec2,
+    hovered: Option<usize>,
+    wheel: f32,
+}
+
+impl Suggest {
+    pub(super) fn closed(&mut self) {
+        let card_hidden = self.card_hidden;
+        *self = Self {
+            card_hidden,
+            pointer: self.pointer,
+            ..Self::default()
+        };
+    }
+
+    pub(super) fn show_card(&mut self, text: Option<&str>) {
+        self.card = text.map(crate::MarkdownDoc::parse).unwrap_or_default();
+        self.card_height.set((0.0, 0.0));
+        self.card_scroll.set(0.0);
+    }
+
+    fn has_card(&self) -> bool {
+        !self.card_hidden && !self.card.blocks.is_empty()
+    }
+}
+
+/// The icon for a kind of thing, and the ink its name has in the code.
+fn look(kind: &str) -> (&'static str, SyntaxKind) {
+    match kind {
+        "method" | "function" => ("symbol-method", SyntaxKind::Call),
+        "constructor" => ("symbol-constructor", SyntaxKind::Type),
+        "field" => ("symbol-field", SyntaxKind::Property),
+        "property" => ("symbol-property", SyntaxKind::Property),
+        "variable" => ("symbol-variable", SyntaxKind::Name),
+        "class" => ("symbol-class", SyntaxKind::Class),
+        "interface" => ("symbol-interface", SyntaxKind::Interface),
+        "module" => ("symbol-namespace", SyntaxKind::Type),
+        "unit" => ("symbol-unit", SyntaxKind::Number),
+        "value" => ("symbol-value", SyntaxKind::Constant),
+        "enum" => ("symbol-enum", SyntaxKind::Enum),
+        "keyword" => ("symbol-keyword", SyntaxKind::Keyword),
+        "snippet" => ("symbol-snippet", SyntaxKind::Name),
+        "colour" => ("symbol-color", SyntaxKind::Constant),
+        "file" => ("symbol-file", SyntaxKind::Text),
+        "folder" => ("symbol-folder", SyntaxKind::Text),
+        "reference" => ("symbol-reference", SyntaxKind::Reference),
+        "enum member" => ("symbol-enum-member", SyntaxKind::EnumMember),
+        "constant" => ("symbol-constant", SyntaxKind::Constant),
+        "struct" => ("symbol-struct", SyntaxKind::Struct),
+        "event" => ("symbol-event", SyntaxKind::Call),
+        "operator" => ("symbol-operator", SyntaxKind::Operator),
+        "type parameter" => ("symbol-type-parameter", SyntaxKind::TypeParameter),
+        _ => ("symbol-text", SyntaxKind::Name),
+    }
+}
+
+/// `text` as far as it fits, with an ellipsis for the rest.
+fn fitting<'a>(font: &Font, text: &'a str, px: f32, width: f32) -> std::borrow::Cow<'a, str> {
+    if text.is_empty() || font.measure(text, px).x <= width {
+        return text.into();
+    }
+    let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    let fits = ends.partition_point(|&end| {
+        font.measure(&text[..end], px).x + font.measure("…", px).x <= width
+    });
+    format!("{}…", text[..ends[fits.max(1) - 1]].trim_end()).into()
+}
+
+impl EditorServices {
+    fn shown_rows(&self) -> usize {
+        self.completions.len().min(SHOWN)
+    }
+
+    fn first_row(&self) -> usize {
+        self.completion_scroll
+            .min(self.completions.len() - self.shown_rows())
+    }
+
+    fn list_width(&self, font: &Font) -> f32 {
+        let rows = (self.request_id, self.first_row());
+        if self.suggest.measured.replace(rows) != rows {
+            let small = Font::ui();
+            let shown = self.completions.iter().skip(rows.1).take(SHOWN);
+            let widest = shown.map(|item| {
+                let origin = item
+                    .detail
+                    .as_deref()
+                    .map_or(0.0, |text| small.measure(text, SMALL).x + 28.0);
+                let parameters = font.measure(&item.parameters, SMALL).x.min(200.0);
+                font.measure(&item.label, TEXT).x + parameters + origin.min(260.0)
+            });
+            let widest = widest.fold(self.suggest.width.get(), |most, width| {
+                most.max(width + NAME_AT + 16.0)
+            });
+            self.suggest.width.set(widest.clamp(NARROWEST, WIDEST));
+        }
+        self.suggest.width.get()
+    }
+
+    /// Where the list goes. Its names stand under what is typed. It goes over the line when there is no room
+    /// under it for as many rows as it ever had, so that it doesn't change sides as it gets shorter.
+    pub(super) fn list_rect(
+        &self,
+        font: &Font,
+        anchor: Vec2,
+        line_h: f32,
+        container: Rect,
+    ) -> Rect {
+        let width = self
+            .list_width(font)
+            .min((container.width - 2.0 * MARGIN).max(0.0));
+        let most = (container.height - 2.0 * MARGIN).max(0.0);
+        let height = (self.shown_rows() as f32 * ROW + 2.0 * PAD).min(most);
+        let tallest = self.suggest.tallest.get().max(height);
+        self.suggest.tallest.set(tallest);
+        let (left, top) = (container.x + MARGIN, container.y + MARGIN);
+        let bottom = container.bottom() - MARGIN;
+        let over = anchor.y - line_h;
+        let y = if anchor.y + tallest > bottom && over - top > bottom - anchor.y {
+            over - height
+        } else {
+            anchor.y
+        };
+        Rect::new(
+            (anchor.x - NAME_AT).clamp(left, (container.right() - MARGIN - width).max(left)),
+            y.clamp(top, (bottom - height).max(top)),
+            width,
+            height,
+        )
+    }
+
+    /// The card beside the list, on the side with more room. Nothing when there is none.
+    fn card_rect(
+        &self,
+        list: Rect,
+        over: bool,
+        container: Rect,
+        font: &Font,
+        theme: &crate::Theme,
+    ) -> Rect {
+        let right = container.right() - MARGIN - (list.right() + MARGIN);
+        let left = list.x - MARGIN - (container.x + MARGIN);
+        let room = if right >= CARD.x.min(left) {
+            right
+        } else {
+            left
+        };
+        if !self.suggest.has_card() || room < NARROWEST_CARD {
+            return Rect::ZERO;
+        }
+        let width = room.min(CARD.x);
+        if self.suggest.card_height.get().0 != width {
+            let height = self
+                .suggest
+                .card
+                .measure_card(width - 24.0, &Font::ui(), font, theme);
+            self.suggest.card_height.set((width, height));
+        }
+        let height = (self.suggest.card_height.get().1 + 14.0)
+            .min(CARD.y)
+            .min(container.height - 2.0 * MARGIN);
+        let x = if room == right {
+            list.right() + MARGIN
+        } else {
+            list.x - MARGIN - width
+        };
+        let y = if over { list.bottom() - height } else { list.y };
+        let top = container.y + MARGIN;
+        Rect::new(
+            x,
+            y.clamp(top, (container.bottom() - MARGIN - height).max(top)),
+            width,
+            height,
+        )
+    }
+
+    /// The list and the card, as last painted. Presses on either stay with the popup.
+    pub(crate) fn suggest_bounds(&self) -> Option<Rect> {
+        let (list, card) = self.suggest.painted.get();
+        let shown =
+            self.popup == PopupKind::Completion && !self.completions.is_empty() && !list.is_empty();
+        shown.then(|| {
+            if card.is_empty() {
+                list
+            } else {
+                list.union(card)
+            }
+        })
+    }
+
+    pub(super) fn paint_suggest(
+        &self,
+        ctx: &mut Paint<'_>,
+        anchor: Vec2,
+        line_h: f32,
+        container: Rect,
+    ) {
+        if self.completions.is_empty() {
+            return;
+        }
+        let list = self.list_rect(ctx.font, anchor, line_h, container);
+        if list.is_empty() {
+            return;
+        }
+        let card = self.card_rect(
+            list,
+            list.y < anchor.y - line_h * 0.5,
+            container,
+            ctx.font,
+            ctx.theme,
+        );
+        self.suggest.painted.set((list, card));
+        for rect in [list, card] {
+            if !rect.is_empty() {
+                let c = &mut *ctx.canvas;
+                c.shadow(rect, 8.0, 18.0, Color::BLACK.with_alpha(0.32));
+                c.rounded_rect(rect, 8.0, ctx.theme.elevated);
+                c.stroke_rect(rect, 8.0, 1.0, ctx.theme.border);
+            }
+        }
+        self.paint_rows(ctx, list);
+        if !card.is_empty() {
+            self.paint_card(ctx, card);
+        }
+    }
+
+    fn paint_rows(&self, ctx: &mut Paint<'_>, list: Rect) {
+        let (theme, font, small) = (ctx.theme, ctx.font, Font::ui());
+        let first = self.first_row();
+        let rows = self.shown_rows();
+        let scrolls = self.completions.len() > rows;
+        let middle = |font: &Font, px| (ROW - font.line_height(px)) * 0.5;
+        ctx.canvas.clipped(list, |c| {
+            for (row, item) in self.completions[first..].iter().take(rows).enumerate() {
+                let y = list.y + PAD + row as f32 * ROW;
+                let back = Rect::new(list.x + 4.0, y, list.width - 8.0, ROW);
+                if first + row == self.completion_index {
+                    c.rounded_rect(back, 5.0, theme.selection);
+                } else if Some(first + row) == self.suggest.hovered {
+                    c.rounded_rect(back, 5.0, theme.hover);
+                }
+                let (icon, ink) = look(item.kind.as_deref().unwrap_or(""));
+                let ink = if ink == SyntaxKind::Name {
+                    theme.text
+                } else {
+                    syntax_color(theme, ink)
+                };
+                if let Some(icon) = crate::display::codicon_char(icon) {
+                    crate::display::draw_codicon(
+                        c,
+                        icon,
+                        Rect::new(list.x + 9.0, y + 4.0, 16.0, 16.0),
+                        ink,
+                        1.0,
+                    );
+                }
+                let end = list.right() - if scrolls { 14.0 } else { 10.0 };
+                let mut x = list.x + NAME_AT;
+                // The name keeps its room first, then what it takes, and the type gets the rest.
+                let label = fitting(font, &item.label, TEXT, end - x);
+                let top = Vec2::new(x, y + middle(font, TEXT));
+                c.text(font, &label, top, TEXT, ink);
+                for (from, to) in fuzzy_runs(&label, &self.suggest.typed) {
+                    let at = top + Vec2::new(font.offset_of(&label, from, TEXT), 0.0);
+                    let bold = font.bold();
+                    c.text(&bold, &label[from..to], at, TEXT, theme.accent_text());
+                }
+                x += font.measure(&label, TEXT).x;
+                let origin = item.detail.as_deref().unwrap_or("");
+                let wanted = small.measure(origin, SMALL).x;
+                if !item.parameters.is_empty() {
+                    let room = (end - x - (wanted + 20.0).min((end - x) * 0.5)).max(0.0);
+                    let parameters = fitting(font, &item.parameters, SMALL, room);
+                    c.text(
+                        font,
+                        &parameters,
+                        Vec2::new(x, y + middle(font, SMALL)),
+                        SMALL,
+                        theme.muted,
+                    );
+                    x += font.measure(&parameters, SMALL).x;
+                }
+                if end - x > 40.0 {
+                    let origin = fitting(&small, origin, SMALL, end - x - 20.0);
+                    let at = Vec2::new(
+                        end - small.measure(&origin, SMALL).x,
+                        y + middle(&small, SMALL),
+                    );
+                    c.text(&small, &origin, at, SMALL, theme.muted);
+                }
+            }
+            if scrolls {
+                let track = rows as f32 * ROW;
+                let thumb = (track * rows as f32 / self.completions.len() as f32).max(18.0);
+                let at = first as f32 / (self.completions.len() - rows) as f32 * (track - thumb);
+                let thumb = Rect::new(list.right() - 7.0, list.y + PAD + at, 3.0, thumb);
+                c.rounded_rect(thumb, 1.5, theme.muted.with_alpha(0.5));
+            }
+        });
+    }
+
+    fn paint_card(&self, ctx: &mut Paint<'_>, card: Rect) {
+        let inner = Rect::new(
+            card.x + 12.0,
+            card.y + 7.0,
+            card.width - 24.0,
+            card.height - 14.0,
+        );
+        let height = self.suggest.card_height.get().1;
+        let most = (height - inner.height).max(0.0);
+        let scroll = self.suggest.card_scroll.get().min(most);
+        self.suggest.card_scroll.set(scroll);
+        let (font, theme) = (ctx.font, ctx.theme);
+        ctx.canvas.clipped(inner, |c| {
+            let page = Rect::new(inner.x, inner.y - scroll, inner.width, height);
+            self.suggest
+                .card
+                .paint_card(c, page, &Font::ui(), font, theme);
+        });
+        if most > 0.0 {
+            let thumb = (inner.height * inner.height / height).max(18.0);
+            let at = scroll / most * (inner.height - thumb);
+            let thumb = Rect::new(card.right() - 6.0, inner.y + at, 3.0, thumb);
+            ctx.canvas
+                .rounded_rect(thumb, 1.5, theme.muted.with_alpha(0.5));
+        }
+    }
+
+    pub(super) fn place_list(&self, font: &Font, anchor: Vec2, line_h: f32, container: Rect) {
+        self.suggest
+            .painted
+            .set((self.list_rect(font, anchor, line_h, container), Rect::ZERO));
+    }
+
+    /// The keys and the pointer while the list is up. True when the popup took it.
+    pub(super) fn suggest_event(
+        &mut self,
+        ctx: &mut EventCtx,
+        doc: &mut TextDocument,
+        event: &Event,
+    ) -> bool {
+        let last = self.completions.len() - 1;
+        let (list, card) = self.suggest.painted.get();
+        let taken = match &event.event {
+            InputEvent::Key {
+                key, down: true, ..
+            } => {
+                let at = self.completion_index;
+                match *key {
+                    // From either end on to the other, as in a menu.
+                    Key::Down => self.choose(if at == last { 0 } else { at + 1 }),
+                    Key::Up => self.choose(at.checked_sub(1).unwrap_or(last)),
+                    Key::PageDown => self.choose((at + SHOWN).min(last)),
+                    Key::PageUp => self.choose(at.saturating_sub(SHOWN)),
+                    Key::Enter | Key::KeypadEnter => _ = self.take(doc, at, false, None),
+                    Key::Tab if !event.modifiers.shift => _ = self.take(doc, at, true, None),
+                    Key::Escape => self.close_completions(),
+                    _ => return false,
+                }
+                true
+            }
+            InputEvent::Text(text) => {
+                // The character is written behind the item by whoever writes what is typed.
+                let mut letters = text.chars();
+                if let (Some(letter), None) = (letters.next(), letters.next())
+                    && !self.suggest.typed.is_empty()
+                    && self.completions[self.completion_index]
+                        .commit
+                        .contains(letter)
+                {
+                    self.take(doc, self.completion_index, false, Some(letter));
+                }
+                return false;
+            }
+            InputEvent::Pointer(p) => {
+                self.suggest.pointer = p.position;
+                let row = ((p.position.y - list.y - PAD) / ROW).floor();
+                let row = (list.contains(p.position)
+                    && (0.0..self.shown_rows() as f32).contains(&row))
+                .then(|| self.first_row() + row as usize);
+                if self.suggest.hovered != row {
+                    self.suggest.hovered = row;
+                    ctx.redraw();
+                }
+                let inside = list.contains(p.position) || card.contains(p.position);
+                match (p.phase, p.button) {
+                    (Phase::Down, MouseButton::Left) if inside => {
+                        if let Some(row) = row {
+                            self.take(doc, row, false, None);
+                        }
+                    }
+                    (Phase::Down, _) if !inside => {
+                        self.close_completions();
+                        ctx.redraw();
+                    }
+                    _ => {}
+                }
+                inside
+            }
+            InputEvent::Scroll(scroll) => {
+                let over_card = card.contains(self.suggest.pointer);
+                if !over_card && !list.contains(self.suggest.pointer) {
+                    return false;
+                }
+                let rows = match scroll.unit {
+                    ScrollUnit::Lines => scroll.delta.y * 3.0,
+                    ScrollUnit::Pixels => scroll.delta.y / ROW,
+                    ScrollUnit::Pages => scroll.delta.y * SHOWN as f32,
+                };
+                if over_card {
+                    let to = self.suggest.card_scroll.get() - rows * ROW;
+                    self.suggest.card_scroll.set(to.max(0.0));
+                } else {
+                    self.suggest.wheel -= rows;
+                    let whole = self.suggest.wheel.trunc();
+                    self.suggest.wheel -= whole;
+                    let most = self.completions.len() - self.shown_rows();
+                    let to = self.first_row() as f32 + whole;
+                    self.completion_scroll = (to.max(0.0) as usize).min(most);
+                    self.suggest.hovered = None;
+                }
+                true
+            }
+            _ => return false,
+        };
+        if taken {
+            ctx.consume();
+            ctx.redraw();
+        }
+        taken
+    }
+
+    /// What was typed of the names in the list, to mark its letters.
+    pub(crate) fn mark_typed(&mut self, typed: &str) {
+        typed.clone_into(&mut self.suggest.typed);
+    }
+
+    /// Shows the card or puts it away, for this list and those after it.
+    pub fn toggle_completion_card(&mut self) {
+        self.suggest.card_hidden = !self.suggest.card_hidden;
+    }
+
+    fn choose(&mut self, index: usize) {
+        self.completion_index = index;
+        self.completion_chosen = true;
+        self.completion_scroll = self
+            .first_row()
+            .clamp((index + 1).saturating_sub(SHOWN), index);
+        self.show_chosen();
+    }
+
+    /// Puts what is known about the chosen item on the card.
+    pub(super) fn show_chosen(&mut self) {
+        let item = self.completions.get(self.completion_index);
+        let text = item
+            .and_then(|item| item.documentation.as_deref())
+            .filter(|text| !text.is_empty());
+        self.suggest.show_card(text);
+    }
+
+    /// The item Enter would take.
+    pub fn chosen_completion(&self) -> Option<&CompletionItem> {
+        self.completions.get(self.completion_index)
+    }
+
+    pub(crate) fn document_completion(
+        &mut self,
+        id: usize,
+        documentation: &str,
+        edits: Vec<horizon_tooling::lsp_features::TextEdit>,
+    ) -> bool {
+        let Some(index) = self.completions.iter().position(|item| item.id == id) else {
+            return false;
+        };
+        self.completions[index].documentation = Some(documentation.to_owned());
+        if !edits.is_empty() {
+            let all = &mut self.completion_lsp_additional_edits;
+            all.resize_with(self.completions.len(), Vec::new);
+            all[index] = edits;
+        }
+        if index == self.completion_index {
+            self.show_chosen();
+        }
+        true
+    }
+}
