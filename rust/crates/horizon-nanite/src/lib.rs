@@ -26,6 +26,7 @@ pub mod format;
 pub mod gpu;
 pub mod group;
 mod jobs;
+mod leaves;
 pub mod page;
 pub mod payload;
 pub mod reference;
@@ -38,7 +39,7 @@ pub use jobs::{Jobs, SerialJobs};
 use gpu::{BVH_LEAF, GpuBvhNode, GpuClusterHeader, GpuMesh, HMeshHeader, HMeshPage, NONE, PAGE_BYTES, PAGE_WORDS};
 
 /// Part of the cache key of a cooked mesh. Raise it whenever the same input cooks to other bytes.
-pub const BUILDER_VERSION: u32 = 1;
+pub const BUILDER_VERSION: u32 = 2;
 pub const HMESH_MAGIC: [u8; 8] = *b"HZMESH01";
 pub const HMESH_VERSION: u32 = 1;
 /// `parent_error` of a root cluster. Finite, so that it can be multiplied without making a NaN.

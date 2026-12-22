@@ -43,8 +43,7 @@ mod native {
     pub(crate) fn cook(mesh: &TriMesh, options: &CookOptions, jobs: &dyn Jobs) -> Result<NaniteMesh, CookError> {
         mesh.validate()?;
         let (surface, faces) = weld(mesh, options)?;
-        let surface = Arc::new(surface);
-        let dag = dag::build(&surface, &faces, jobs)?;
+        let (surface, dag) = dag::build(surface, &faces, jobs)?;
         if dag.nodes.len() >= MAX_CLUSTERS {
             return Err(CookError::TooLarge { what: format!("{} clusters", dag.nodes.len()) });
         }
@@ -726,6 +725,69 @@ mod tests {
         assert!(u64::from(leaves) <= mesh.header.source_triangles);
     }
 
+    /// 6,000 leaves of two triangles all through a ball, on a trunk that isn't masked.
+    fn plant() -> TriMesh {
+        let mut random = Random(5);
+        let mut mesh = torus(48, 12, |_| 0.05);
+        let mut leaves = 0;
+        while leaves < 6000 {
+            let at = random.vector();
+            if at.length() > 1.0 {
+                continue;
+            }
+            let [u, v] = [random.vector(), random.vector()].map(|v| v.normalize_or(Vec3::X) * 0.05);
+            let first = mesh.positions.len() as u32;
+            mesh.positions.extend([at - u - v, at + u - v, at + u + v, at - u + v].map(|p| p * 2.0));
+            mesh.normals.extend([u.cross(v).normalize_or(Vec3::Y); 4]);
+            mesh.uvs.extend([Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y]);
+            mesh.indices.extend([[first, first + 1, first + 2], [first, first + 2, first + 3]]);
+            mesh.triangle_slots.extend([1, 1]);
+            leaves += 1;
+        }
+        mesh
+    }
+
+    #[test]
+    fn a_plant_gets_fewer_leaves_and_stays_as_dense() {
+        let jobs = WorkScheduler::new(4);
+        let mesh = cook(&plant(), &CookOptions::default(), &jobs).unwrap();
+        report("plant", &mesh);
+        check_tables("plant", &mesh);
+        assert!(mesh == cook(&plant(), &CookOptions::default(), &SerialJobs).unwrap(), "the same on every run");
+        let (lo, hi) = (Vec3::from(mesh.header.bounds_min), Vec3::from(mesh.header.bounds_max));
+        for (i, header) in mesh.clusters.iter().enumerate() {
+            let cluster = ClusterReader::new(mesh.cluster_words(i as u32), header).unwrap();
+            let inside = |p: Vec3| p.cmpge(lo).all() && p.cmple(hi).all();
+            assert!((0..cluster.vertex_count()).all(|v| inside(cluster.position(v))), "no level is wider");
+        }
+        // How many triangles of leaves a cut has, and how large they are together.
+        let leaves = |error: f32| {
+            let (mut count, mut area) = (0, 0.0);
+            for i in mesh.cut_ortho(1.0 / error, &|_| true) {
+                let header = &mesh.clusters[i as usize];
+                let cluster = ClusterReader::new(mesh.cluster_words(i), header).unwrap();
+                if header.layout_bits & CLUSTER_MASKED == 0 {
+                    continue;
+                }
+                for face in (0..cluster.triangle_count()).map(|t| cluster.triangle(t)) {
+                    let [a, b, c] = face.vertices.map(|v| cluster.position(v as usize));
+                    (count, area) = (count + 1, area + f64::from((b - a).cross(c - a).length()));
+                }
+            }
+            (count, area)
+        };
+        let all = leaves(1e-6);
+        assert_eq!(all.0, 12_000);
+        let mut before = all.0;
+        for (error, most) in [(0.1, 5_000), (0.15, 2_500), (0.2, 1_000)] {
+            let (count, area) = leaves(error);
+            println!("{error} m: {count} triangles of leaves with {:.0} % of the area", area / all.1 * 100.0);
+            assert!(count <= most && count < before, "{count} triangles at an error of {error} m");
+            assert!((0.95..1.05).contains(&(area / all.1)), "{area} of {} at an error of {error} m", all.1);
+            before = count;
+        }
+    }
+
     #[test]
     fn broken_meshes_cook() {
         let jobs = WorkScheduler::new(4);
@@ -926,7 +988,9 @@ mod tests {
             errors.sort_by(f32::total_cmp);
             errors.dedup();
             for share in [0.0, 0.25, 0.5, 0.7, 0.85, 0.95, 1.0] {
-                let Some(at) = errors.get((errors.len().saturating_sub(1) as f32 * share) as usize) else { continue };
+                let Some(at) = errors.get((errors.len().saturating_sub(1) as f32 * share) as usize) else {
+                    continue;
+                };
                 let drawn = |i: &u32| {
                     let c = &mesh.clusters[*i as usize];
                     c.self_error <= *at && *at < c.parent_error

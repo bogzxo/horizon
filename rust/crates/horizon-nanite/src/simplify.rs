@@ -15,6 +15,7 @@ use meshopt::{SimplifyOptions, SimplifyVertex, simplify_with_attributes_and_lock
 use parry3d::shape::{CompositeShapeRef, TriMesh};
 
 use crate::cluster::{Face, Surface, Vertex, adapter, edge_keys};
+use crate::leaves::{Mean, probes};
 
 /// Weights against a position error of the group's size.
 const NORMAL_WEIGHT: f32 = 0.5;
@@ -26,7 +27,7 @@ const EFFORT: usize = 4;
 const ATTEMPTS: usize = 16;
 
 /// Normal, UV and colour.
-const CHANNELS: usize = 8;
+pub(crate) const CHANNELS: usize = 8;
 
 /// The attributes of all vertices as the simplifier takes them.
 pub(crate) fn channels(surface: &Surface) -> Vec<f32> {
@@ -71,7 +72,7 @@ impl Locks {
         let flags = surface.seams.each_ref().map(lock);
         Self { flags, first, groups: users.iter().map(|(_, group)| *group).collect(), edges }
     }
-    fn holds(&self, welded: u32) -> bool {
+    pub fn holds(&self, welded: u32) -> bool {
         self.flags[0][welded as usize].contains(SimplifyVertex::Lock)
     }
     fn groups(&self, welded: u32) -> &[u32] {
@@ -109,7 +110,7 @@ pub(crate) fn simplify(
         }
         let torn = torn(surface, faces, &best, locks);
         if torn.is_empty() {
-            return Some(drop_shells(surface, best, locks, target));
+            return Some(best);
         }
         let near = near.get_or_insert_with(|| neighbours(surface, faces));
         for [a, b] in torn {
@@ -158,8 +159,9 @@ fn collapse(
     }
     let out = simplify_with_attributes_and_locks(
         faces.as_flattened(),
-        &adapter(&surface.places),
-        channels,
+        // The surface can have grown since the locks were made. A group has none of the new vertices.
+        &adapter(&surface.places[..flags.len()]),
+        &channels[..flags.len() * CHANNELS],
         &[normal, normal, normal, uv, uv, color, color, color],
         CHANNELS * size_of::<f32>(),
         flags,
@@ -227,6 +229,16 @@ impl Source {
         TriMesh::new(places, faces.to_vec()).ok().map(Self)
     }
 
+    /// How far some leaves are from the source, in grid steps.
+    pub fn mean(&self, triangles: &[[Vec3; 3]]) -> Mean {
+        let mut mean = Mean::default();
+        for triangle in triangles {
+            let (places, weight) = probes(*triangle);
+            places.iter().for_each(|p| mean.add(nearest(&self.0, *p).0, weight));
+        }
+        mean
+    }
+
     /// The farthest that any place on some triangles is from the source, in grid steps. The effort goes
     /// where the distance is large already, or where a triangle is so large that it can be larger still.
     pub fn farthest(&self, triangles: &[[Vec3; 3]]) -> f64 {
@@ -242,7 +254,9 @@ impl Source {
                 let reach = f64::from(corners.map(|c| c.distance(middle)).into_iter().fold(0.0, f32::max));
                 open.push(Open { hope: away + reach * 0.3, most: away + reach, order: open.len(), corners });
             }
-            let Some(Open { most, corners: [a, b, c], .. }) = open.pop() else { return farthest };
+            let Some(Open { most, corners: [a, b, c], .. }) = open.pop() else {
+                return farthest;
+            };
             if effort < 4 {
                 return farthest;
             }
@@ -287,7 +301,9 @@ impl Eq for Open {}
 pub(crate) struct Coarse {
     mesh: TriMesh,
     origin: Vec3,
+    /// Those that are no leaves, and those that are.
     pub triangles: Vec<[Vec3; 3]>,
+    pub leaves: Vec<[Vec3; 3]>,
     /// By triangle: which of the clusters has it, and where.
     owner: Vec<(u32, u32)>,
     /// The samples of the group before, whose faces are still those before.
@@ -295,6 +311,8 @@ pub(crate) struct Coarse {
     /// By face of the group before: how large its shell is on the source, if nothing is left of that here,
     /// and otherwise more than any distance.
     gone: Vec<f64>,
+    /// By face of the group before: whether it is a leaf. Empty if none is.
+    leaf: Vec<bool>,
 }
 
 impl Coarse {
@@ -306,16 +324,31 @@ impl Coarse {
         let corners = triangles.iter().flatten().map(|p| (*p - origin).to_array().into()).collect();
         let indices = (0..triangles.len() as u32).map(|f| [f * 3, f * 3 + 1, f * 3 + 2]).collect();
         let left: HashSet<u32> = clusters.iter().flatten().map(|f| surface.shell(f)).collect();
-        let gone = |shell: u32| if left.contains(&shell) { f64::MAX } else { surface.shell_sizes[shell as usize] };
+        let has_leaves = surface.leaves.is_some();
+        let (leaves, rigid) = if has_leaves {
+            let (leaves, rigid): (Vec<Face>, Vec<Face>) = clusters.iter().flatten().partition(|f| surface.is_leaf(f));
+            (leaves.iter().map(places).collect(), rigid.iter().map(places).collect())
+        } else {
+            (vec![], triangles.clone())
+        };
+        let gone = |shell: u32| {
+            if left.contains(&shell) { f64::MAX } else { surface.shell_sizes[shell as usize] }
+        };
         let faces_of = |(c, faces): (u32, &Vec<Face>)| (0..faces.len() as u32).map(move |f| (c, f));
         Some(Self {
             mesh: TriMesh::new(corners, indices).ok()?,
             origin,
-            triangles,
+            triangles: rigid,
+            leaves,
             owner: (0..).zip(clusters).flat_map(faces_of).collect(),
             samples: samples.to_vec(),
             gone: faces.iter().map(|f| gone(surface.shell(f))).collect(),
+            leaf: if has_leaves { faces.iter().map(|f| surface.is_leaf(f)).collect() } else { vec![] },
         })
+    }
+
+    pub fn is_leaf(&self, sample: &Sample) -> bool {
+        self.leaf.get(sample.face as usize).is_some_and(|l| *l)
     }
 
     /// Finds how far a sample is from what is left, in grid steps, and which cluster it goes
@@ -328,7 +361,7 @@ impl Coarse {
         let (away, triangle) = nearest(&self.mesh, sample.place - self.origin);
         // A shell that is gone was no larger than this, however far away the next one is.
         let most = self.gone[sample.face as usize];
-        if away > most {
+        if away > most && !self.is_leaf(sample) {
             return (most, None);
         }
         let (cluster, face) = self.owner[triangle as usize];
@@ -345,7 +378,7 @@ fn nearest(mesh: &TriMesh, place: Vec3) -> (f64, u32) {
 
 /// Takes away whole shells that touch nothing outside the group, the smallest first, until the target is
 /// met. The largest one always stays if there is nothing else.
-fn drop_shells(surface: &Surface, mut faces: Vec<Face>, locks: &Locks, target: usize) -> Vec<Face> {
+pub(crate) fn drop_shells(surface: &Surface, mut faces: Vec<Face>, locks: &Locks, target: usize) -> Vec<Face> {
     struct Shell {
         id: u32,
         faces: usize,
@@ -364,7 +397,9 @@ fn drop_shells(surface: &Surface, mut faces: Vec<Face>, locks: &Locks, target: u
     shells.sort_by(|a, b| b.held.cmp(&a.held).then(size(b).total_cmp(&size(a))).then(a.id.cmp(&b.id)));
     let mut left = faces.len();
     while shells.len() > 1 {
-        let Some(shell) = shells.pop_if(|s| !s.held && left > target) else { break };
+        let Some(shell) = shells.pop_if(|s| !s.held && left > target) else {
+            break;
+        };
         left -= shell.faces;
     }
     let left: HashSet<u32> = shells.iter().map(|s| s.id).collect();
