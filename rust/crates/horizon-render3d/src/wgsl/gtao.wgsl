@@ -14,7 +14,6 @@ struct GtaoInputs {
     radius: f32,                      // metres
     pixels: f32,                      // half-size pixels a metre covers, 1 m away
     far: f32,                         // of an orthographic view
-    turn: f32, shift: f32,            // of the slices and the steps in this frame, 0 to 1
     most: f32,                        // half-size pixels a slice may reach
 }
 @group(0) @binding(0) var<uniform> inputs: GtaoInputs;
@@ -101,9 +100,10 @@ fn angle_of(cosine: f32) -> f32 {
 
 fn closed_around(at: vec2<u32>, p: vec3<f32>, n: vec3<f32>, long: f32, reach: f32, size: vec2<f32>) -> vec4<f32> {
     let to_eye = select(normalize(-p), vec3<f32>(0.0, 0.0, 1.0), is_ortho());
-    // Sixteen directions and four offsets in every 4 x 4 texels, which the next pass averages.
-    let turn = fract((f32(((at.x + at.y) & 3u) << 2u) + f32(at.x & 3u) + inputs.turn) / 16.0);
-    let shift = fract(f32((at.y - at.x) & 3u) * 0.25 + inputs.shift);
+    // Sixteen directions and four offsets in every 4 x 4 texels, which the next pass averages. They are the same in
+    // each frame, as TAA doesn't take all of a pattern that turns out of a picture that stands still.
+    let turn = (f32(((at.x + at.y) & 3u) << 2u) + f32(at.x & 3u)) / 16.0;
+    let shift = f32((at.y - at.x) & 3u) * 0.25;
     let middle = vec2<f32>(at) + 0.25;
     // Around the way to the eye, as directions spread evenly over the image are not even towards its corners.
     let right = normalize(vec3<f32>(1.0, 0.0, 0.0) - to_eye * to_eye.x);
