@@ -429,6 +429,8 @@ pub struct GameplayHost {
     fault: Option<ScriptFault>,
     ring: Ring,
     pub(crate) recording: bool,
+    /// When somebody last asked for the line counts, if they are why lines are counted.
+    pub(super) lines_watched: Option<web_time::Instant>,
     pub(crate) paused: bool,
     last_input: TickInput,
     sprite_frames: HashMap<String, crate::components2d::SpriteFrame>,
@@ -960,7 +962,9 @@ impl GameplayHost {
             .map(|(id, (_, name))| (name.clone(), *id))
             .collect();
         let vm = Vm::load(program)?;
-        Self::boot(project, assets, vm, catalog, &globals, ScriptTier::Vm)
+        let mut host = Self::boot(project, assets, vm, catalog, &globals, ScriptTier::Vm)?;
+        native::compile_meanwhile(&mut host.vm);
+        Ok(host)
     }
 
     /// [`new`](Self::new) from a NativeAOT image of `sources` that
@@ -968,8 +972,8 @@ impl GameplayHost {
     /// functions the image has machine code for run as such. The scripts run on the VM as from
     /// `new` when the image cannot be used, and [`tier`](Self::tier) says why.
     ///
-    /// The program is a Release one. It cannot be hot reloaded, and while
-    /// [`record_history`](Self::record_history) counts lines the VM runs everything.
+    /// The program is a Release one. It cannot be hot reloaded, and while lines are counted the VM
+    /// runs everything.
     pub fn with_native_image(
         sources: Vec<ScriptSource>,
         assets: Option<SceneAssets>,
@@ -1096,6 +1100,7 @@ impl GameplayHost {
             fault: None,
             ring: Ring::default(),
             recording: false,
+            lines_watched: None,
             paused: false,
             last_input: TickInput::default(),
             sprite_frames: HashMap::new(),
@@ -3241,6 +3246,7 @@ impl GameplayHost {
     /// An engine that owns the loop calls it, then [`fixed_tick`](Self::fixed_tick), lets the
     /// world step, and finishes with [`end_tick`](Self::end_tick).
     pub fn begin_tick(&mut self, world: &mut World, input: &TickInput) -> Result<(), ScriptFault> {
+        self.forget_lines();
         self.reap(world);
         if self.state.tick == 0 && self.scene_paths.is_empty() {
             self.note_scene_paths(world);

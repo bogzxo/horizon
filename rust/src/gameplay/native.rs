@@ -62,7 +62,8 @@ pub fn native_image(files: &dyn ProjectFiles) -> Option<Vec<u8>> {
 /// What runs a host's scripts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScriptTier {
-    /// The bytecode VM, from the sources.
+    /// From the sources. The bytecode VM starts, and on a desktop machine code for them is made while
+    /// they run.
     Vm,
     /// A precompiled image: `native` of its `functions` are machine code, the VM runs the rest.
     Native { native: usize, functions: usize },
@@ -325,6 +326,19 @@ impl NativeImage {
         let (catalog, globals) = declarations.restore(&program)?;
         Ok(Self { program, catalog, globals, code })
     }
+}
+
+/// Makes machine code for the scripts of `vm` on a thread of its own, also after every reload. They run
+/// on the VM until it is there, and nobody can tell from what they do.
+pub(super) fn compile_meanwhile(vm: &mut hidl_runtime::Vm) {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    {
+        vm.compile_with(Arc::new(hidl_native::Compiler));
+        // Starts it now, so that most is there when the scene is loaded.
+        vm.await_native(std::time::Duration::ZERO);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let _ = vm;
 }
 
 #[cfg(target_arch = "x86_64")]
