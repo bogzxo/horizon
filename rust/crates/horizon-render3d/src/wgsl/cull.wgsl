@@ -107,17 +107,25 @@ fn project_box(box: WorldBox, view_proj: mat4x4<f32>) -> ScreenBox {
     return out;
 }
 
+/// The same box where it would be without the jitter, with room for every jitter there is, so that a still picture
+/// asks the depth levels the same question in each frame and no cluster comes and goes.
+fn steady(box: ScreenBox, jitter: vec2<f32>) -> ScreenBox {
+    if all(jitter == vec2<f32>(0.0)) { return box; }
+    let moved = jitter * vec2<f32>(0.5, -0.5) * view.viewport.xy;
+    return ScreenBox(box.lo - moved - 0.5, box.hi - moved + 0.5, box.nearest, box.crosses_near);
+}
+
 /// Pass 0 asks where a box WAS against last frame's HZB. A wrong "yes" only sends it to pass 1.
 fn was_occluded(instance: u32, center: vec3<f32>, extent: vec3<f32>) -> bool {
     if (view.flags & VIEW_HZB_VALID) == 0u { return false; }
-    return occluded(project_box(world_box(instances[instance].prev_world, view.prev_camera_pos, center, extent),
-                                view.prev_view_proj));
+    let box = world_box(instances[instance].prev_world, view.prev_camera_pos, center, extent);
+    return occluded(steady(project_box(box, view.prev_view_proj), view.jitter.zw));
 }
 
 /// Pass 1 asks where it IS against the depth pass 0 has drawn in this frame. A "yes" is final.
 fn is_occluded(instance: u32, center: vec3<f32>, extent: vec3<f32>, now: WorldBox) -> bool {
     if params.pass_index == 0u { return was_occluded(instance, center, extent); }
-    return occluded(project_box(now, view.view_proj));
+    return occluded(steady(project_box(now, view.view_proj), view.jitter.xy));
 }
 
 // Appending. If every invocation added to the shared counters by itself, they would all wait for the same
@@ -343,12 +351,14 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
     let screen = project_box(box, view.view_proj);
     var bin = select(BIN_OPAQUE, BIN_MASKED, masked);
     if !screen.crosses_near {
-        // No pixel centre inside the rectangle: nothing this cluster has can be sampled.
-        if any(ceil(screen.lo - SNAP_PX - 0.5) > floor(screen.hi + SNAP_PX - 0.5)) { return DROP; }
+        // No pixel centre inside the rectangle: nothing this cluster has can be sampled. The jitter moves the centres
+        // all over their pixels within a few frames, and then one of them does meet it.
+        if all(view.jitter.xy == vec2<f32>(0.0)) &&
+            any(ceil(screen.lo - SNAP_PX - 0.5) > floor(screen.hi + SNAP_PX - 0.5)) { return DROP; }
         let size = screen.hi - screen.lo;
         if !masked && view.sw_max_px > 0.0 && max(size.x, size.y) <= view.sw_max_px { bin = BIN_SOFTWARE; }
     }
-    if params.pass_index == 1u { return select(bin, DROP, occluded(screen)); }
+    if params.pass_index == 1u { return select(bin, DROP, occluded(steady(screen, view.jitter.xy))); }
     return select(bin, CLUSTER_LATER, was_occluded(instance, c.cull_center, c.half_extent));
 }
 
