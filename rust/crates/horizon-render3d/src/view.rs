@@ -35,6 +35,22 @@ pub fn hzb_size([width, height]: [u32; 2]) -> ([u32; 2], u32) {
     (size, size[0].max(size[1]).ilog2() + 1)
 }
 
+/// Eight points of the Halton sequence with bases 2 and 3, up to half a pixel each way, in NDC.
+pub fn jitter(frame: u32, [width, height]: [u32; 2]) -> Vec2 {
+    let radical = |mut i: u32, base: u32| {
+        let (mut value, mut digit) = (0.0, 1.0);
+        while i > 0 {
+            digit /= base as f32;
+            value += digit * (i % base) as f32;
+            i /= base;
+        }
+        value
+    };
+    let point = frame % 8 + 1;
+    let pixel = Vec2::new(radical(point, 2), radical(point, 3)) - 0.5;
+    pixel * 2.0 / Vec2::new(width as f32, height as f32)
+}
+
 /// Camera-relative world to clip: reverse-Z, with depth 1 at the near plane and 0 at the far end.
 pub fn view_projection(camera: &Camera, aspect: f32, jitter: Vec2) -> Mat4 {
     let projection = match camera.projection {
@@ -217,7 +233,8 @@ mod tests {
 
     #[test]
     fn instance_rows_transform_a_point() {
-        let (position, rotation, scale) = (Vec3::new(1.0, 2.0, 3.0), Quat::from_rotation_z(0.5), Vec3::new(1.0, -4.0, 2.0));
+        let (position, rotation, scale) =
+            (Vec3::new(1.0, 2.0, 3.0), Quat::from_rotation_z(0.5), Vec3::new(1.0, -4.0, 2.0));
         let (rows, largest) = instance_rows(position, rotation, scale);
         let p = Vec3::new(0.3, 0.6, -0.9);
         let world = rows.map(|row| Vec4::from(row).dot(p.extend(1.0)));

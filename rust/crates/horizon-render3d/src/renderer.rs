@@ -25,9 +25,7 @@ use crate::resources::{
 };
 use crate::shaders::{COMMON, GEOMETRY, TYPES};
 use crate::view::{self, ViewInputs};
-use crate::{
-    Caps3D, DebugView, GpuLayers, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
-};
+use crate::{Caps3D, DebugView, GpuLayers, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D};
 
 struct ViewState {
     resources: ViewResources,
@@ -124,7 +122,7 @@ impl Render3D {
             let Choice { hardware, software, sw_max_px } = passes.raster.software.choose(&view.settings, size);
             // Only TAA makes a still image of the jitter, and what [`Painter`] draws doesn't go through it.
             let resolved = view.settings.taa && view.debug == DebugView::Lit;
-            let jitter = if resolved { jitter(state.age, size) } else { Vec2::ZERO };
+            let jitter = if resolved { view::jitter(state.age, size) } else { Vec2::ZERO };
             let mut inputs = ViewInputs {
                 frame: self.frame,
                 instance_count: world.instances.len() as u32,
@@ -278,22 +276,6 @@ impl Pressure {
             self.coarser = (self.coarser / 1.005).max(1.0);
         }
     }
-}
-
-/// Eight points of the Halton sequence with bases 2 and 3, up to half a pixel each way, in NDC.
-fn jitter(frame: u32, [width, height]: [u32; 2]) -> Vec2 {
-    let radical = |mut i: u32, base: u32| {
-        let (mut value, mut digit) = (0.0, 1.0);
-        while i > 0 {
-            digit /= base as f32;
-            value += digit * (i % base) as f32;
-            i /= base;
-        }
-        value
-    };
-    let point = frame % 8 + 1;
-    let pixel = Vec2::new(radical(point, 2), radical(point, 3)) - 0.5;
-    pixel * 2.0 / Vec2::new(width as f32, height as f32)
 }
 
 /// What is in the buffers that the world fills.
@@ -538,7 +520,8 @@ impl Timing {
     }
 
     fn record(&mut self, passes: &mut Passes, ctx: &mut FrameContext<'_>) {
-        let (Some((queries, _)), true) = (&self.queries, self.recording.is_some() && ctx.view_index < self.views) else {
+        let (Some((queries, _)), true) = (&self.queries, self.recording.is_some() && ctx.view_index < self.views)
+        else {
             return frame::record(passes, ctx);
         };
         let first = ctx.view_index * Self::MARKS;
@@ -711,8 +694,7 @@ fn cs_pick() {
 ";
 
 fn geometry_entries(scene: &SceneResources) -> [wgpu::BindGroupEntry<'_>; 5] {
-    let buffers =
-        [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, &scene.visible_clusters];
+    let buffers = [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, &scene.visible_clusters];
     let mut at = 0;
     buffers.map(|buffer| {
         at += 1;
@@ -788,8 +770,9 @@ impl Picks {
                 continue;
             };
             let size = view::render_size(view);
-            let rendered =
-                |axis: usize| (u64::from(slot.pixel[axis]) * u64::from(size[axis]) / u64::from(view.extent[axis])) as u32;
+            let rendered = |axis: usize| {
+                (u64::from(slot.pixel[axis]) * u64::from(size[axis]) / u64::from(view.extent[axis])) as u32
+            };
             let ask = GpuPickAsk { pixel: [rendered(0), rendered(1)], slot: at as u32, unused: [0; 61] };
             gpu.queue.write_buffer(&pipeline.asks, (at * size_of::<GpuPickAsk>()) as u64, bytemuck::bytes_of(&ask));
             slot.late.get_or_insert_with(|| Late::new(gpu, "pick read-back", size_of::<GpuPick>() as u64));
@@ -879,11 +862,7 @@ const PAINT: PassDesc = PassDesc {
     max_storage: 5,
     shader: &[COMMON, TYPES, GEOMETRY, PAINT_WGSL],
     groups: &[
-        &[
-            pass::uniform::<GpuView>(0, F),
-            pass::texture_uint(1, F),
-            pass::uniform::<GpuEnvironment>(2, F),
-        ],
+        &[pass::uniform::<GpuView>(0, F), pass::texture_uint(1, F), pass::uniform::<GpuEnvironment>(2, F)],
         &[pass::storage(0, F), pass::storage(1, F), pass::storage(2, F), pass::storage(3, F), pass::storage(4, F)],
     ],
 };
@@ -1004,13 +983,13 @@ mod tests {
 
     #[test]
     fn the_jitter_stays_in_the_pixel_and_covers_it() {
-        let points: Vec<_> = (0..8).map(|frame| jitter(frame, [200, 100]) * Vec2::new(100.0, 50.0)).collect();
+        let points: Vec<_> = (0..8).map(|frame| view::jitter(frame, [200, 100]) * Vec2::new(100.0, 50.0)).collect();
         assert!(points.iter().all(|p| p.abs().max_element() <= 0.5));
         for (i, a) in points.iter().enumerate() {
             assert!(points[..i].iter().all(|b| a.distance(*b) > 0.15), "{points:?}");
         }
         assert!((points.iter().sum::<Vec2>() / 8.0).length() < 0.1);
-        assert_eq!(jitter(9, [200, 100]), jitter(1, [200, 100]));
+        assert_eq!(view::jitter(9, [200, 100]), view::jitter(1, [200, 100]));
     }
 
     #[test]
@@ -1118,8 +1097,13 @@ mod tests {
                 world.instances = (0..instances).map(|i| instance_at(i, 0.0)).collect();
                 let down = glam::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
                 let camera = Camera { position: Vec3::Y * 8.0, rotation: down, ..Default::default() };
-                world.views =
-                    vec![View3D { layer: GpuLayer(0), extent: [320, 200], camera, previous: camera, ..Default::default() }];
+                world.views = vec![View3D {
+                    layer: GpuLayer(0),
+                    extent: [320, 200],
+                    camera,
+                    previous: camera,
+                    ..Default::default()
+                }];
                 Self { device, render, layers: GpuLayers::default(), world }
             }
 
