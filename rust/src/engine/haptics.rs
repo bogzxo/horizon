@@ -50,7 +50,8 @@ impl GameEngine {
         ) {
             self.haptics.synthetic_keys.push(self.input.events().len());
         }
-        keys::route_input(event, scale, &mut self.input, time)
+        // Pointer positions arrive in physical pixels and the scene thinks in its own units.
+        keys::route_input(event, scale * self.interface_scale, &mut self.input, time)
     }
 }
 

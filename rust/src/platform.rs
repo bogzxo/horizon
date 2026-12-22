@@ -1310,7 +1310,8 @@ pub(crate) fn apply_window_commands(
         && c.shown_ime_area != Some((position, bounds))
     {
         c.shown_ime_area = Some((position, bounds));
-        let (at, size) = ime_pixels(position, bounds, window.scale_factor());
+        let scale = window.scale_factor() * f64::from(c.interface_scale());
+        let (at, size) = ime_pixels(position, bounds, scale);
         window.set_ime_cursor_area(at, size);
     }
     if let Some(grab) = c.grab.take() {

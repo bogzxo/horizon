@@ -495,6 +495,9 @@ pub struct SceneCommands {
     /// What the window was last told about the input method, so it is told again only on change.
     pub(crate) shown_ime: Option<bool>,
     pub(crate) shown_ime_area: Option<(Rect, Rect)>,
+    /// How much larger than the display's own scale the scene draws, see
+    /// [`SceneCommands::set_interface_scale`].
+    interface_scale: Option<f32>,
     pub(crate) close: bool,
     pub(crate) close_veto: bool,
     pub(crate) next_frame: Option<Duration>,
@@ -794,6 +797,19 @@ impl SceneCommands {
         if let Some(direction) = edges.direction() {
             self.begin_resize = Some(direction);
         }
+    }
+    /// Draws the whole window `scale` times as large as the display alone would, as an
+    /// application's "interface size" setting does. It multiplies the display's scale, so
+    /// text stays sharp, and takes effect on the next frame. 1 is as the display has it.
+    pub fn set_interface_scale(&mut self, scale: f32) {
+        if scale.is_finite() && scale > 0. {
+            self.interface_scale = Some(scale);
+        }
+    }
+    /// The interface size last asked for, 1 when none was.
+    #[must_use]
+    pub fn interface_scale(&self) -> f32 {
+        self.interface_scale.unwrap_or(1.)
     }
     pub fn set_cursor(&mut self, cursor: winit::window::CursorIcon) {
         self.cursor = Some(cursor)
@@ -1144,7 +1160,12 @@ pub struct GameEngine {
     pub total_time: f64,
     pub runtime: f64,
     viewport: Rect,
+    /// Physical pixels for one unit of the viewport: the display's scale times
+    /// `interface_scale`.
     scale_factor: f32,
+    interface_scale: f32,
+    /// The window's size in physical pixels.
+    physical: [u32; 2],
     frame: Frame,
     inactive: InputState,
     physics: FixedStepAccumulator,
@@ -1219,6 +1240,8 @@ impl GameEngine {
             runtime: 0.,
             viewport: Rect::new(0., 0., w as f32, h as f32),
             scale_factor: 1.,
+            interface_scale: 1.,
+            physical: [w, h],
             frame: Frame {
                 presentation: Presentation2D::default().with_scale_choice(choice),
                 ..Default::default()
@@ -1374,12 +1397,14 @@ impl GameEngine {
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
     }
+    /// `scale_factor` is the display's own; the interface size is applied on top of it.
     pub fn resize(&mut self, physical: [u32; 2], scale_factor: f32) {
         let scale_factor = if scale_factor.is_finite() && scale_factor > 0. {
             scale_factor
         } else {
             1.
-        };
+        } * self.interface_scale;
+        self.physical = physical;
         if self.scale_factor != scale_factor {
             self.input.reset_pointer_origin();
             self.scenes.commands.shown_ime_area = None;
@@ -1921,7 +1946,19 @@ impl GameEngine {
         })
     }
 
+    /// Takes up an interface size a scene asked for since the last frame.
+    fn apply_interface_scale(&mut self) {
+        let wanted = self.scenes.commands.interface_scale();
+        if wanted != self.interface_scale {
+            let display = self.scale_factor / self.interface_scale;
+            self.interface_scale = wanted;
+            self.resize(self.physical, display);
+            self.scenes.commands.shown_ime_area = None;
+        }
+    }
+
     fn tick_frame(&mut self, elapsed: f32) -> &Frame {
+        self.apply_interface_scale();
         let diagnostics = std::sync::Arc::clone(&self.diagnostics);
         let stages = &diagnostics.frames;
         let elapsed = if elapsed.is_finite() {
@@ -2091,6 +2128,26 @@ impl GameEngine {
 #[cfg(test)]
 mod transition_tests {
     use super::*;
+    #[test]
+    fn an_interface_size_multiplies_the_display_scale() {
+        use winit::{dpi::PhysicalPosition, event::DeviceId, event::WindowEvent};
+        let mut engine = GameEngine::default();
+        engine.resize([3000, 1500], 1.5);
+        assert_eq!(engine.viewport().size(), glam::Vec2::new(2000., 1000.));
+        engine.scenes.commands.set_interface_scale(2.);
+        engine.tick(0.);
+        assert_eq!(engine.scale_factor(), 3.);
+        assert_eq!(engine.viewport().size(), glam::Vec2::new(1000., 500.));
+        // The display's scale still arrives by itself, and the pointer lands in scene units.
+        engine.resize([3000, 1500], 1.);
+        assert_eq!(engine.scale_factor(), 2.);
+        let motion = WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: PhysicalPosition::new(400., 200.),
+        };
+        assert!(engine.route_window_input(&motion, 1., 0.).handled);
+        assert_eq!(engine.input.mouse, glam::Vec2::new(200., 100.));
+    }
     #[test]
     fn direct_ui_scales_pixel_titles_before_input_and_draw() {
         use crate::ui::{Ui, panels::TitleBar};
