@@ -21,7 +21,7 @@ use winit::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{DeviceEvent, DeviceId, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    window::{CursorGrabMode, Fullscreen, Window, WindowAttributes, WindowId},
+    window::{CursorGrabMode, Fullscreen, Window, WindowAttributes, WindowId, WindowLevel},
 };
 
 #[derive(Debug, Error)]
@@ -437,6 +437,7 @@ impl Presenter {
         wake: Option<Box<dyn Fn() + Send + Sync>>,
     ) -> Result<Self, RunError> {
         let instance = Self::device_instance();
+        StartupTrace::mark("graphics backends found");
         let surface = instance.create_surface(window.clone())?;
         Self::create_for_surface(instance, surface, window, vsync, enabled, wake).await
     }
@@ -464,6 +465,7 @@ impl Presenter {
         // The same holds for a scene in 3D. Timestamps are among what this asks for.
         #[cfg(feature = "nanite")]
         let (gpu, _) = GraphicsDevice::request_3d(&instance, Some(&surface)).await?;
+        StartupTrace::mark("graphics device made");
         let lost = Arc::new(Mutex::new(None));
         let report = Arc::downgrade(&lost);
         gpu.device.set_device_lost_callback(move |reason, message| {
@@ -1168,6 +1170,81 @@ impl Presenter {
     }
 }
 
+/// Whether `HORIZON_WINDOW=background` asks for windows that open below the others and don't take the keyboard,
+/// for tests on a computer that somebody works at.
+fn in_the_background() -> bool {
+    std::env::var("HORIZON_WINDOW").is_ok_and(|how| how == "background")
+}
+
+/// Whether the window is made hidden and shown with its first frame.
+const SHOWN_LATE: bool = cfg!(any(target_os = "windows", target_os = "macos"));
+
+/// For how long after the window opened its thread is watched.
+const START: Duration = Duration::from_secs(15);
+/// Longer than this in one go, and somebody notices that the window doesn't answer.
+const NOTICED: Duration = Duration::from_millis(50);
+
+/// How long the window's thread was busy in one go while the program started. A window answers nobody meanwhile.
+#[derive(Default)]
+struct StartWatch {
+    opened: Option<Instant>,
+    woke: Option<Instant>,
+    /// The longest time, and when it began.
+    longest: (Duration, Duration),
+    noticed: u32,
+    done: bool,
+}
+
+impl StartWatch {
+    fn opened(&mut self, now: Instant) {
+        self.opened.get_or_insert(now);
+    }
+    fn wakes(&mut self, now: Instant) {
+        self.woke = Some(now);
+    }
+    fn waits(&mut self, now: Instant) {
+        let (Some(opened), Some(woke)) = (self.opened, self.woke.take()) else {
+            return;
+        };
+        if self.done {
+            return;
+        }
+        let from = woke.max(opened);
+        let (busy, at) = (
+            now.saturating_duration_since(from),
+            from.saturating_duration_since(opened),
+        );
+        if busy > self.longest.0 {
+            self.longest = (busy, at);
+        }
+        if busy > NOTICED {
+            self.noticed += 1;
+            if StartupTrace::is_on() {
+                crate::core::log_info!(
+                    "[Startup] the window didn't answer for {} ms, {} ms after it opened.",
+                    busy.as_millis(),
+                    at.as_millis()
+                );
+            }
+        }
+        if now.saturating_duration_since(opened) > START {
+            self.finish();
+        }
+    }
+    fn finish(&mut self) {
+        if self.opened.is_none() || std::mem::replace(&mut self.done, true) {
+            return;
+        }
+        crate::core::log_info!(
+            "[Startup] the longest time the window didn't answer was {} ms, {} ms after it opened. {} were longer than {} ms.",
+            self.longest.0.as_millis(),
+            self.longest.1.as_millis(),
+            self.noticed,
+            NOTICED.as_millis()
+        );
+    }
+}
+
 fn attributes(cfg: &WindowConfig) -> Result<WindowAttributes, RunError> {
     let a = Window::default_attributes()
         .with_title(&cfg.title)
@@ -1175,7 +1252,12 @@ fn attributes(cfg: &WindowConfig) -> Result<WindowAttributes, RunError> {
         .with_resizable(cfg.resizable)
         .with_decorations(cfg.decorations)
         .with_visible(cfg.visible)
-        .with_active(cfg.visible)
+        .with_active(cfg.visible && !in_the_background())
+        .with_window_level(if in_the_background() {
+            WindowLevel::AlwaysOnBottom
+        } else {
+            WindowLevel::Normal
+        })
         .with_fullscreen(cfg.fullscreen.then_some(Fullscreen::Borderless(None)));
     // On Windows DX12 DirectComposition (`DxgiFromVisual`), `WS_EX_NOREDIRECTIONBITMAP`
     // eliminates the GDI redirection bitmap so Win32 can never erase or flash white during
@@ -2138,6 +2220,7 @@ struct Host<S> {
     hidden_for_exit: bool,
     /// Only with `HORIZON_LOG_LOOPS`.
     rest: RestWatch,
+    start: StartWatch,
 }
 impl GameEngine {
     /// Own the host event loop. On the web this installs the event callbacks
@@ -2195,6 +2278,7 @@ impl GameEngine {
             page_hidden: false,
             hidden_for_exit: false,
             rest: RestWatch::default(),
+            start: StartWatch::default(),
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -2281,7 +2365,9 @@ impl<S: Scene> Host<S> {
                 // The first presenter starts the program. One made after a lost device
                 // finds the scenes running and leaves them be.
                 if let Some(scene) = self.scene.take() {
+                    StartupTrace::mark("window ready");
                     crate::sound::activate_host(&mut self.engine);
+                    StartupTrace::mark("sound ready");
                     self.engine.start(scene);
                     #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
                     self.engine.connect_environment_bridge();
@@ -2433,6 +2519,18 @@ impl<S: Scene> Host<S> {
             }
         }
     }
+    /// Puts the window on the screen once its first frame is drawn.
+    fn show_first(&mut self) {
+        if SHOWN_LATE
+            && self.start.opened.is_none()
+            && !self.hidden_for_exit
+            && let Some(window) = &self.window
+        {
+            window.set_visible(self.engine.config.window.visible);
+            self.start.opened(Instant::now());
+            StartupTrace::finish("window shown");
+        }
+    }
     fn draw(&mut self, event_loop: &ActiveEventLoop) {
         let Some(p) = &mut self.presenter else { return };
         if self.hidden_for_exit {
@@ -2481,7 +2579,10 @@ impl<S: Scene> Host<S> {
         match p.present_engine(&mut self.engine, &mut self.captures) {
             Ok(false) => self.pacer.retry(now),
             Ok(true) => {
-                if StartupTrace::is_on() {
+                if SHOWN_LATE && self.start.opened.is_none() {
+                    // The start ends when the window is on the screen with it.
+                    StartupTrace::mark("first submitted frame");
+                } else if StartupTrace::is_on() {
                     StartupTrace::finish("first submitted frame");
                 }
             }
@@ -2494,9 +2595,11 @@ impl<S: Scene> Host<S> {
                 return;
             }
         }
+        self.show_first();
         let Some(w) = self.window.as_ref() else {
             return;
         };
+        let Some(p) = &self.presenter else { return };
         let commands = &mut self.engine.scenes.commands;
         let resized = apply_window_commands(w, commands, &mut self.clipboard);
         #[cfg(target_arch = "wasm32")]
@@ -2552,6 +2655,9 @@ impl<S: Scene> Host<S> {
 }
 
 impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
+    fn new_events(&mut self, _: &ActiveEventLoop, _: winit::event::StartCause) {
+        self.start.wakes(Instant::now());
+    }
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.window.is_some() {
             self.resize();
@@ -2561,6 +2667,14 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         self.desktop.refresh_monitors_in_loop(events);
         let w = match attributes(&self.engine.config.window)
             .map(|a| self.desktop.configure_window_attributes(a))
+            // Shown with its first frame. Until the device is there it would stand empty and answer nobody.
+            .map(|a| {
+                if SHOWN_LATE && self.start.opened.is_none() {
+                    a.with_visible(false)
+                } else {
+                    a
+                }
+            })
             .and_then(|a| Ok(Arc::new(events.create_window(a)?)))
         {
             Ok(window) => window,
@@ -2577,6 +2691,10 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
                 crate::input::InputEvent::Focus(self.focused),
             );
         }
+        if !SHOWN_LATE {
+            self.start.opened(Instant::now());
+        }
+        StartupTrace::mark("window made");
         self.mobile.on_window_created(&w);
         self.mobile.sync_snapshot_to_engine(&mut self.engine);
         self.window = Some(w.clone());
@@ -2646,6 +2764,7 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         self.sync_audio_pause();
     }
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.start.finish();
         self.hide_for_exit();
         #[cfg(not(target_arch = "wasm32"))]
         self.engine.set_work_waker(None);
@@ -2849,6 +2968,7 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         self.pacer.request_frame();
     }
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        self.start.waits(Instant::now());
         if self.engine.loops.is_some()
             && let Some(turns) = self.rest.turn(Instant::now())
         {
@@ -2911,6 +3031,12 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             due = due.into_iter().chain(next).min();
         }
 
+        // Windows asks no hidden window to paint, so its first frame, which shows it, is drawn without being asked.
+        if SHOWN_LATE && self.start.opened.is_none() && self.presenter.is_some() {
+            self.draw(events);
+            // Also when that frame came to nothing, a window has to appear.
+            self.show_first();
+        }
         let wake = self.pacer.schedule(now, self.focused, self.hidden());
         match wake {
             Wake::Now | Wake::Poll
@@ -3762,6 +3888,46 @@ mod pacing_tests {
         let s = d.snapshot();
         assert_eq!(s.frames, 1);
         assert_eq!(s.counters.unwrap().draw_calls, 8);
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::StartWatch;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn only_the_time_after_the_window_opened_counts_as_not_answering() {
+        let (began, mut watch) = (Instant::now(), StartWatch::default());
+        let at = |ms| began + Duration::from_millis(ms);
+        let ms = Duration::from_millis;
+
+        // The device and the first frame are made in one turn, and the window opens near its end.
+        watch.wakes(at(0));
+        watch.opened(at(900));
+        watch.waits(at(920));
+        assert_eq!((watch.longest, watch.noticed), ((ms(20), ms(0)), 0));
+
+        watch.wakes(at(1_000));
+        watch.waits(at(1_070));
+        assert_eq!((watch.longest, watch.noticed), ((ms(70), ms(100)), 1));
+
+        // Asleep is not busy, and the watch ends some time after the start.
+        watch.wakes(at(20_000));
+        watch.waits(at(20_001));
+        assert!(watch.done);
+        watch.wakes(at(21_000));
+        watch.waits(at(22_000));
+        assert_eq!((watch.longest, watch.noticed), ((ms(70), ms(100)), 1));
+    }
+
+    #[test]
+    fn a_window_that_never_opened_is_not_watched() {
+        let (began, mut watch) = (Instant::now(), StartWatch::default());
+        watch.wakes(began);
+        watch.waits(began + Duration::from_secs(60));
+        watch.finish();
+        assert_eq!((watch.longest.0, watch.done), (Duration::ZERO, false));
     }
 }
 
