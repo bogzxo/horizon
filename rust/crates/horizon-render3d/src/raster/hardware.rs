@@ -9,6 +9,7 @@ use wgpu::{BindGroupLayoutEntry, ShaderStages};
 
 use super::{mesh, vertex};
 use crate::HardwareRaster;
+use crate::capture::{both_sides, view_slots};
 use crate::frame::{FrameContext, Occlusion};
 use crate::material::textures::map_bindings;
 use crate::pass::{PassDesc, storage};
@@ -72,6 +73,12 @@ impl Path {
                 Self::with(gpu, vertex::PASSES, source(vertex::PASSES), primitive_state, vertex::pipeline)
             }
         }
+    }
+
+    /// Draws the backs of all surfaces too.
+    fn both_sides(gpu: &Gpu) -> Self {
+        let source = both_sides(&vertex::PASSES[0].source());
+        Self::with(gpu, vertex::PASSES, source, |_| Default::default(), vertex::pipeline)
     }
 
     /// `passes` is by bin, and `source` holds the shaders of both.
@@ -160,6 +167,8 @@ pub struct Hardware {
     /// Made when a view first asks for them.
     mesh: Option<Path>,
     vertex: Option<Path>,
+    /// For the faces of a cube.
+    both_sides: Option<Path>,
 }
 
 impl Hardware {
@@ -174,17 +183,21 @@ impl Hardware {
         }
         let params = uniform_buffer(gpu, "raster parameters", bytes.len() as u64);
         gpu.queue.write_buffer(&params, 0, &bytes);
-        Self { params, stride: stride as u32, mesh: None, vertex: None }
+        Self { params, stride: stride as u32, mesh: None, vertex: None, both_sides: None }
     }
 
     /// The first pass clears the visibility buffer to 0 and the depth to 0.0.
     pub fn record(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
         let path = match ctx.hardware {
+            _ if ctx.targets.capture => &mut self.both_sides,
             HardwareRaster::MeshShaders => &mut self.mesh,
             HardwareRaster::VertexPulling => &mut self.vertex,
         };
-        let path = path.get_or_insert_with(|| Path::new(ctx.gpu, ctx.hardware));
-        path.update(ctx.gpu, &self.params, ctx.scene, ctx.targets, ctx.view_index, ctx.world.views.len());
+        let path = path.get_or_insert_with(|| match ctx.targets.capture {
+            true => Path::both_sides(ctx.gpu),
+            false => Path::new(ctx.gpu, ctx.hardware),
+        });
+        path.update(ctx.gpu, &self.params, ctx.scene, ctx.targets, ctx.view_index, view_slots(ctx));
         let (Some((_, [geometry, materials])), Some((_, maps)), Some((_, view))) =
             (&path.scene, &path.maps, &path.views[ctx.view_index])
         else {

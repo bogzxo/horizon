@@ -21,6 +21,8 @@ impl Kitchen {
         &self.root
     }
 
+    pub fn changed(&self) {}
+
     pub fn clean(&self) -> usize {
         0
     }

@@ -292,6 +292,7 @@ pub(crate) fn paint_todo_highlights(
     }
 }
 
+/// Looks a column up in the spans, so ask only about a byte that is a bracket.
 fn is_non_code_span_at(spans: &[SyntaxSpan], col: usize) -> bool {
     if spans.is_empty() {
         return false;
@@ -359,7 +360,7 @@ pub(crate) fn compute_bracket_pair<'a>(
             let start = if l == caret.line { target_col } else { 0 };
             let bytes = line.as_bytes();
             for c in start..bytes.len() {
-                if is_non_code_span_at(sp, c) {
+                if (bytes[c] != open && bytes[c] != target) || is_non_code_span_at(sp, c) {
                     continue;
                 }
                 if bytes[c] == open {
@@ -389,7 +390,7 @@ pub(crate) fn compute_bracket_pair<'a>(
                 continue;
             }
             for c in (0..=end_incl.min(bytes.len() - 1)).rev() {
-                if is_non_code_span_at(sp, c) {
+                if (bytes[c] != open && bytes[c] != target) || is_non_code_span_at(sp, c) {
                     continue;
                 }
                 if bytes[c] == open {
@@ -434,7 +435,9 @@ pub(crate) fn compute_bracket_scope<'a>(
             bytes.len()
         };
         for c in (0..end).rev() {
-            if is_non_code_span_at(sp, c) {
+            if !matches!(bytes[c], b'(' | b')' | b'[' | b']' | b'{' | b'}')
+                || is_non_code_span_at(sp, c)
+            {
                 continue;
             }
             match bytes[c] {
@@ -465,7 +468,9 @@ pub(crate) fn compute_bracket_scope<'a>(
         let bytes = line.as_bytes();
         let start = if l == open_line { open_col } else { 0 };
         for c in start..bytes.len() {
-            if is_non_code_span_at(sp, c) {
+            if (bytes[c] != open_char as u8 && bytes[c] != target_close)
+                || is_non_code_span_at(sp, c)
+            {
                 continue;
             }
             if bytes[c] == open_char as u8 {
@@ -491,30 +496,57 @@ pub(crate) fn compute_bracket_scope<'a>(
     None
 }
 
-/// Computes code fold ranges directly from `doc.lines()` and syntax spans with zero size caps.
-pub(crate) fn compute_fold_ranges<'a>(
+/// What a line does to the folds: the closing braces that no opening one of the line answers,
+/// then the opening ones left open at its end. Braces in strings and comments don't count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FoldLine {
+    closes: u32,
+    opens: u32,
+    comment: bool,
+}
+
+impl FoldLine {
+    pub(crate) fn read(line: &str, spans: &[SyntaxSpan]) -> Self {
+        let trimmed = line.trim();
+        let mut read = Self {
+            comment: !trimmed.is_empty()
+                && spans.first().is_some_and(|s| {
+                    s.kind == SyntaxKind::Comment
+                        && s.start <= line.len() - trimmed.len()
+                        && s.end() >= line.len()
+                }),
+            ..Self::default()
+        };
+        for (column, &byte) in line.as_bytes().iter().enumerate() {
+            if !matches!(byte, b'{' | b'}') || is_non_code_span_at(spans, column) {
+                continue;
+            }
+            if byte == b'{' {
+                read.opens += 1;
+            } else if read.opens > 0 {
+                read.opens -= 1;
+            } else {
+                read.closes += 1;
+            }
+        }
+        read
+    }
+}
+
+/// The folds of a text whose lines were read with [`FoldLine::read`], without any limit on its length.
+pub(crate) fn fold_ranges_of(
     doc: &TextDocument,
-    span_at: impl Fn(usize) -> &'a [SyntaxSpan],
+    lines: &[FoldLine],
     language: Language,
 ) -> Vec<FoldRange> {
     let mut ranges = Vec::new();
-    let n = doc.line_count();
+    let n = lines.len();
     let mut brace_stack: Vec<usize> = Vec::new();
     let mut comment_start: Option<usize> = None;
 
-    for l in 0..n {
-        let line = doc.line_at(l);
-        let sp = span_at(l);
-        let trimmed = line.trim();
-
+    for (l, line) in lines.iter().enumerate() {
         // Consecutive comment blocks fold when >= 2 lines.
-        let line_is_comment = !trimmed.is_empty()
-            && sp.first().is_some_and(|s| {
-                s.kind == SyntaxKind::Comment
-                    && s.start <= line.len() - trimmed.len()
-                    && s.end() >= line.len()
-            });
-        match (comment_start, line_is_comment) {
+        match (comment_start, line.comment) {
             (None, true) => comment_start = Some(l),
             (Some(cs), false) => {
                 if l.saturating_sub(1) > cs {
@@ -528,27 +560,16 @@ pub(crate) fn compute_fold_ranges<'a>(
             }
             _ => {}
         }
-
-        // Balanced `{ ... }` folds using syntax spans to skip strings & comments.
-        let bytes = line.as_bytes();
-        for c in 0..bytes.len() {
-            if is_non_code_span_at(sp, c) {
-                continue;
-            }
-            if bytes[c] == b'{' {
-                brace_stack.push(l);
-            } else if bytes[c] == b'}' {
-                if let Some(start) = brace_stack.pop() {
-                    if l > start {
-                        ranges.push(FoldRange {
-                            start,
-                            end: l,
-                            kind: FoldKind::Braces,
-                        });
-                    }
-                }
+        for _ in 0..line.closes {
+            if let Some(start) = brace_stack.pop() {
+                ranges.push(FoldRange {
+                    start,
+                    end: l,
+                    kind: FoldKind::Braces,
+                });
             }
         }
+        brace_stack.extend(std::iter::repeat_n(l, line.opens as usize));
     }
     if let Some(cs) = comment_start {
         if n > cs + 1 {

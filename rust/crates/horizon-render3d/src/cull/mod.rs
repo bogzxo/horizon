@@ -12,6 +12,7 @@ use horizon_nanite::gpu::{C_NODES_P1, C_NODES_P2, C_OCCLUDED_INSTANCES, GpuCullP
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess};
 
 use crate::HardwareRaster;
+use crate::capture::{both_sides, view_slots};
 use crate::frame::{ArgsStep, FrameContext, Occlusion};
 use crate::pass::*;
 use crate::resources::{Gpu, HZB_FORMAT, SceneResources, ViewResources, uniform_buffer};
@@ -152,6 +153,8 @@ struct ViewGroups {
 pub struct Cull {
     /// In the order of [`PASSES`].
     stages: Vec<Stage>,
+    /// `cs_cluster_cull` for the faces of a cube, made with the first of them.
+    both_sides: Option<Stage>,
     /// Every [`GpuCullParams`] a frame needs, `stride` bytes apart. Written once.
     params: wgpu::Buffer,
     /// The same for each argument step, first for vertex pulling and then for mesh shaders.
@@ -232,6 +235,7 @@ impl Cull {
         let steps: Vec<[u32; 4]> = (0..STEPS * 2).map(|i| [i % STEPS, i / STEPS, 0, 0]).collect();
         Self {
             stages,
+            both_sides: None,
             params: parameters(gpu, "culling parameters", stride, &cull_params()),
             args_params: parameters(gpu, "argument steps", stride, &steps),
             stride,
@@ -326,7 +330,7 @@ impl Cull {
             self.scene = Some(self.scene_groups(ctx.gpu, ctx.scene));
         }
         // Views that are gone must not keep their textures alive.
-        self.views.truncate(ctx.world.views.len().max(ctx.view_index + 1));
+        self.views.truncate(view_slots(ctx));
         if self.views.len() <= ctx.view_index {
             self.views.resize_with(ctx.view_index + 1, || None);
         }
@@ -404,9 +408,19 @@ impl Cull {
 
     pub fn clusters(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
         self.refresh(ctx);
+        if ctx.targets.capture && self.both_sides.is_none() {
+            let source = wgpu::ShaderSource::Wgsl(both_sides(&PASSES[CLUSTERS].source()).into());
+            let label = Some("cull.wgsl, both sides");
+            let module = ctx.gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label, source });
+            self.both_sides = Some(Stage::new(ctx.gpu, &PASSES[CLUSTERS], &module));
+        }
         let (scene, view) = self.groups(ctx.view_index);
         let frame_args = ctx.scene.frame_args.clone();
+        let both_sides = self.both_sides.as_ref().filter(|_| ctx.targets.capture);
         let mut compute = self.begin(ctx, CLUSTERS);
+        if let Some(stage) = both_sides {
+            compute.set_pipeline(&stage.pipeline);
+        }
         compute.set_bind_group(0, &view.view, &[cluster_slot(pass) * self.stride]);
         compute.set_bind_group(1, &scene.clusters[0], &[]);
         compute.set_bind_group(2, &scene.clusters[1], &[]);

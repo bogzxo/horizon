@@ -8,6 +8,7 @@ use horizon_nanite::gpu::{GpuEnvironment, GpuView, SKY_NONE};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, TextureViewDimension};
 
 pub use self::atmosphere::{GpuSkyLight, SkyMaps};
+use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
 use crate::resources::{DEPTH_FORMAT, Gpu, HDR_FORMAT, ViewResources};
@@ -175,7 +176,7 @@ impl Sky {
             ];
             self.maps = Some((maps.generation(), bind(ctx.gpu, "sky maps", &self.layouts[1], &entries)));
         }
-        self.views.resize_with(ctx.world.views.len().max(ctx.view_index + 1), || None);
+        self.views.resize_with(view_slots(ctx), || None);
         let made_for = [ctx.scene.generation(), ctx.targets.generation()];
         let view = &mut self.views[ctx.view_index];
         if view.as_ref().is_none_or(|(old, _)| *old != made_for) {

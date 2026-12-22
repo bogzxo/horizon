@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 
 use bytemuck::Zeroable;
 use glam::{Vec2, Vec3};
-use sha2::{Digest, Sha256};
 
 use crate::gpu::{
     GpuBvhChild, GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage, NONE, PAGE_WORDS, bvh_leaf,
@@ -105,8 +104,8 @@ pub fn three_levels() -> NaniteMesh {
         }
         let bytes = words.len() as u32 * 4;
         words.resize(PAGE_WORDS as usize, 0);
-        let mut hash = Sha256::new();
-        words.iter().for_each(|w| hash.update(w.to_le_bytes()));
+        let mut hash = blake3::Hasher::new();
+        words.iter().for_each(|w| _ = hash.update(&w.to_le_bytes()));
         pages.push(HMeshPage {
             offset: 0,
             bytes,
@@ -115,7 +114,7 @@ pub fn three_levels() -> NaniteMesh {
             first_parent: page_parents.len() as u32,
             parent_count: parents.len() as u32,
             lod_level: u32::from(made[0].header.counts[2]),
-            sha256: hash.finalize().into(),
+            digest: hash.finalize().into(),
         });
         page_parents.extend_from_slice(parents);
         page_data.extend(words);
@@ -528,7 +527,7 @@ mod tests {
         let mut bytes = vec![0; PAGE_BYTES];
         for (i, page) in mesh.pages.iter().enumerate() {
             mesh.read_page(i as u32, &mut bytes).unwrap();
-            assert_eq!(Sha256::digest(&bytes)[..], page.sha256);
+            assert_eq!(*blake3::hash(&bytes).as_bytes(), page.digest);
         }
         assert!(mesh.read_page(4, &mut bytes).is_err());
         assert!(mesh.read_page(0, &mut bytes[1..]).is_err());

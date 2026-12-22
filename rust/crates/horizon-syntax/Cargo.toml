@@ -12,5 +12,9 @@ bundled-grammars = []
 [dependencies]
 
 
+[[bench]]
+name = "highlight"
+harness = false
+
 [lints]
 workspace = true

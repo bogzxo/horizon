@@ -25,7 +25,6 @@ mod native {
     use bytemuck::Zeroable;
     use glam::Vec3;
     use horizon_mesh3d::TriMesh;
-    use sha2::{Digest, Sha256};
 
     use crate::bvh::{self, Item, enclose_boxes};
     use crate::cluster::{Face, Surface, morton, weld};
@@ -43,8 +42,7 @@ mod native {
     pub(crate) fn cook(mesh: &TriMesh, options: &CookOptions, jobs: &dyn Jobs) -> Result<NaniteMesh, CookError> {
         mesh.validate()?;
         let (surface, faces) = weld(mesh, options)?;
-        let surface = Arc::new(surface);
-        let dag = dag::build(&surface, &faces, jobs)?;
+        let (surface, dag) = dag::build(surface, &faces, jobs)?;
         if dag.nodes.len() >= MAX_CLUSTERS {
             return Err(CookError::TooLarge { what: format!("{} clusters", dag.nodes.len()) });
         }
@@ -261,12 +259,12 @@ mod native {
             words.resize(PAGE_WORDS as usize, 0);
             let mut bytes = Vec::with_capacity(words.len() * 4);
             words.iter().for_each(|w| bytes.extend(w.to_le_bytes()));
-            let hash: [u8; 32] = Sha256::digest(&bytes).into();
-            (words, hash)
+            let digest: [u8; 32] = blake3::hash(&bytes).into();
+            (words, digest)
         })?;
         let mut data = Vec::with_capacity(pages.len() * PAGE_WORDS as usize);
-        for (page, (words, hash)) in pages.iter_mut().zip(written) {
-            page.sha256 = hash;
+        for (page, (words, digest)) in pages.iter_mut().zip(written) {
+            page.digest = digest;
             data.extend(words);
         }
         Ok(data)
@@ -615,7 +613,6 @@ mod tests {
     use glam::{DVec3, Vec2, Vec3};
     use horizon_core::threading::WorkScheduler;
     use horizon_mesh3d::{RasterClass, TriMesh};
-    use sha2::{Digest, Sha256};
 
     use super::shapes::{Random, Shape, broken, bumps, torus, twelve};
     use crate::gpu::{CLUSTER_MASKED, GpuClusterHeader, NONE};
@@ -724,6 +721,69 @@ mod tests {
         assert!(mesh.clusters[0].parent_error == ROOT_ERROR);
         let leaves: u32 = mesh.clusters.iter().filter(|c| c.child_page == NONE).map(|c| u32::from(c.counts[1])).sum();
         assert!(u64::from(leaves) <= mesh.header.source_triangles);
+    }
+
+    /// 6,000 leaves of two triangles all through a ball, on a trunk that isn't masked.
+    fn plant() -> TriMesh {
+        let mut random = Random(5);
+        let mut mesh = torus(48, 12, |_| 0.05);
+        let mut leaves = 0;
+        while leaves < 6000 {
+            let at = random.vector();
+            if at.length() > 1.0 {
+                continue;
+            }
+            let [u, v] = [random.vector(), random.vector()].map(|v| v.normalize_or(Vec3::X) * 0.05);
+            let first = mesh.positions.len() as u32;
+            mesh.positions.extend([at - u - v, at + u - v, at + u + v, at - u + v].map(|p| p * 2.0));
+            mesh.normals.extend([u.cross(v).normalize_or(Vec3::Y); 4]);
+            mesh.uvs.extend([Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y]);
+            mesh.indices.extend([[first, first + 1, first + 2], [first, first + 2, first + 3]]);
+            mesh.triangle_slots.extend([1, 1]);
+            leaves += 1;
+        }
+        mesh
+    }
+
+    #[test]
+    fn a_plant_gets_fewer_leaves_and_stays_as_dense() {
+        let jobs = WorkScheduler::new(4);
+        let mesh = cook(&plant(), &CookOptions::default(), &jobs).unwrap();
+        report("plant", &mesh);
+        check_tables("plant", &mesh);
+        assert!(mesh == cook(&plant(), &CookOptions::default(), &SerialJobs).unwrap(), "the same on every run");
+        let (lo, hi) = (Vec3::from(mesh.header.bounds_min), Vec3::from(mesh.header.bounds_max));
+        for (i, header) in mesh.clusters.iter().enumerate() {
+            let cluster = ClusterReader::new(mesh.cluster_words(i as u32), header).unwrap();
+            let inside = |p: Vec3| p.cmpge(lo).all() && p.cmple(hi).all();
+            assert!((0..cluster.vertex_count()).all(|v| inside(cluster.position(v))), "no level is wider");
+        }
+        // How many triangles of leaves a cut has, and how large they are together.
+        let leaves = |error: f32| {
+            let (mut count, mut area) = (0, 0.0);
+            for i in mesh.cut_ortho(1.0 / error, &|_| true) {
+                let header = &mesh.clusters[i as usize];
+                let cluster = ClusterReader::new(mesh.cluster_words(i), header).unwrap();
+                if header.layout_bits & CLUSTER_MASKED == 0 {
+                    continue;
+                }
+                for face in (0..cluster.triangle_count()).map(|t| cluster.triangle(t)) {
+                    let [a, b, c] = face.vertices.map(|v| cluster.position(v as usize));
+                    (count, area) = (count + 1, area + f64::from((b - a).cross(c - a).length()));
+                }
+            }
+            (count, area)
+        };
+        let all = leaves(1e-6);
+        assert_eq!(all.0, 12_000);
+        let mut before = all.0;
+        for (error, most) in [(0.1, 5_000), (0.15, 2_500), (0.2, 1_000)] {
+            let (count, area) = leaves(error);
+            println!("{error} m: {count} triangles of leaves with {:.0} % of the area", area / all.1 * 100.0);
+            assert!(count <= most && count < before, "{count} triangles at an error of {error} m");
+            assert!((0.95..1.05).contains(&(area / all.1)), "{area} of {} at an error of {error} m", all.1);
+            before = count;
+        }
     }
 
     #[test]
@@ -926,7 +986,9 @@ mod tests {
             errors.sort_by(f32::total_cmp);
             errors.dedup();
             for share in [0.0, 0.25, 0.5, 0.7, 0.85, 0.95, 1.0] {
-                let Some(at) = errors.get((errors.len().saturating_sub(1) as f32 * share) as usize) else { continue };
+                let Some(at) = errors.get((errors.len().saturating_sub(1) as f32 * share) as usize) else {
+                    continue;
+                };
                 let drawn = |i: &u32| {
                     let c = &mesh.clusters[*i as usize];
                     c.self_error <= *at && *at < c.parent_error
@@ -972,7 +1034,7 @@ mod tests {
                 let mut direction = random.vector().normalize();
                 direction.y = direction.y.abs();
                 let camera = (lo + hi) * 0.5 + direction * (hi - lo).length() * 0.5 * far;
-                let cut = crate::reference::cut(mesh, camera, 0.1, SCREEN, &|_| true);
+                let cut = mesh.cut(camera, 0.1, SCREEN, &|_| true);
                 let cut = Measure::cut(mesh, &cut);
                 triangles += cut.corners.len();
                 for _ in 0..samples {
@@ -1048,7 +1110,7 @@ mod tests {
         let mut bytes = vec![0; crate::gpu::PAGE_BYTES];
         for (i, page) in mesh.pages.iter().enumerate() {
             mesh.read_page(i as u32, &mut bytes).unwrap();
-            assert_eq!(Sha256::digest(&bytes)[..], page.sha256);
+            assert_eq!(*blake3::hash(&bytes).as_bytes(), page.digest);
         }
     }
 

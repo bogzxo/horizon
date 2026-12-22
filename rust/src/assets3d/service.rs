@@ -211,6 +211,7 @@ impl CookService {
     /// The project's watcher saw this file change, appear or go, so whatever came from it is cooked again. For a
     /// folder that means everything in it, and an empty path stands for the whole project.
     pub fn changed(&mut self, path: &AssetPath) {
+        self.kitchen.changed();
         self.meshes.changed(path, &self.queue);
         self.textures.changed(path, &self.queue);
     }

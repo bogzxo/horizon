@@ -84,6 +84,8 @@ pub struct Stream {
     counters: Vec<[u32; COUNTER_WORDS as usize]>,
     stats: StreamStats,
     levels: u32,
+    /// Counts the meshes that came to be drawn.
+    loaded: u32,
     /// The last frame that was encoded.
     frame: u32,
 }
@@ -106,6 +108,7 @@ impl Stream {
             counters: vec![],
             stats: StreamStats::default(),
             levels: 0,
+            loaded: 0,
             frame: 0,
         }
     }
@@ -325,6 +328,7 @@ impl Stream {
             write_items(ctx.gpu, &ctx.scene.meshes, mesh.handle, &[record]);
             let entry = self.entries.entry(mesh.handle).or_default();
             entry.next = None;
+            self.loaded = self.loaded.wrapping_add(1);
             let replaced = entry.shown.replace(id);
             self.pending.swap_remove(at);
             if let Some(replaced) = replaced {
@@ -341,6 +345,16 @@ impl Stream {
     /// Levels of the deepest hierarchy that is registered.
     pub fn bvh_levels(&self) -> u32 {
         self.levels
+    }
+
+    /// A mesh is on its way that isn't drawn yet.
+    pub fn is_waiting(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Changes with every mesh that comes to be drawn, or takes the place of another one.
+    pub fn loaded(&self) -> u32 {
+        self.loaded
     }
 
     pub fn stats(&self) -> StreamStats {

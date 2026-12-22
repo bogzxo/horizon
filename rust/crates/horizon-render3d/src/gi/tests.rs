@@ -1,0 +1,536 @@
+//! Light in rooms made of blocks, against a path tracer that knows the same blocks exactly.
+
+use std::f32::consts::PI;
+use std::mem::offset_of;
+
+use glam::{Quat, Vec3};
+use horizon_nanite::gpu::*;
+use horizon_nanite::mesh3d::{TriMesh, primitives};
+use wgpu::naga;
+
+use super::grid::GpuVolume;
+use super::work::GpuGather;
+use super::*;
+use crate::frame::FRAME;
+use crate::light::tests::{Stage, looking, sun_from, texels};
+use crate::raster::hardware::rig::{Random, Rig};
+use crate::{Camera, LightProbeVolume, Projection3D, Settings3D, View3D};
+
+const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
+
+#[test]
+fn layouts_match_wgsl() {
+    let check = |pass: &PassDesc, name: &str, size: usize, offsets: &[usize]| {
+        let module = naga::front::wgsl::parse_str(&pass.source()).unwrap();
+        let (_, ty) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some(name)).unwrap();
+        let naga::TypeInner::Struct { members, span } = &ty.inner else { panic!("{name} is no struct") };
+        assert_eq!(*span as usize, size, "{name}");
+        let found: Vec<_> = members.iter().map(|m| m.offset as usize).collect();
+        assert_eq!(found, offsets, "{name}: WGSL is on the left");
+    };
+    check(&PASSES[LOOKUP], "ProbeVolume", size_of::<GpuVolume>(), &[0, 48, 96, 108, 112, 124, 128, 132, 136, 140]);
+    check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16]);
+    check(&PASSES[LIGHT], "Gather", size_of::<GpuGather>(), &[0, 48, 60, 64, 76, 80, 92]);
+    check(&PASSES[LIGHT], "Answer", 48, &[0, 4, 8, 12, 16, 28, 32, 44]);
+    assert_eq!(offset_of!(GpuVolumes, tiles), 4);
+}
+
+#[derive(Clone, Copy)]
+struct Block {
+    center: Vec3,
+    half: Vec3,
+    turn: Quat,
+    color: Vec3,
+    glow: Vec3,
+}
+
+const WHITE: Vec3 = Vec3::splat(0.7);
+
+fn block(low: Vec3, high: Vec3, color: Vec3) -> Block {
+    Block { center: (low + high) * 0.5, half: (high - low) * 0.5, turn: Quat::IDENTITY, color, glow: Vec3::ZERO }
+}
+
+/// Floor, ceiling, and the walls at -x, +x, -z and +z around a room with these inner corners. They share the corners: where
+/// blocks only touch, single pixels see through between them.
+fn walls(low: Vec3, high: Vec3, thick: f32) -> Vec<Block> {
+    let t = thick;
+    let b = |l: [f32; 3], h: [f32; 3]| block(l.into(), h.into(), WHITE);
+    let ([x, y, z], [u, v, w]) = (low.to_array(), high.to_array());
+    vec![
+        b([x - t, y - t, z - t], [u + t, y, w + t]),
+        b([x - t, v, z - t], [u + t, v + t, w + t]),
+        b([x - t, y - t, z - t], [x, v + t, w + t]),
+        b([u, y - t, z - t], [u + t, v + t, w + t]),
+        b([x - t, y - t, z - t], [u + t, v + t, z]),
+        b([x - t, y - t, w], [u + t, v + t, w + t]),
+    ]
+}
+
+/// Cuts a hole through a block along z.
+fn pierced(wall: Block, [x, y]: [f32; 2], [u, v]: [f32; 2]) -> Vec<Block> {
+    let (l, h) = (wall.center - wall.half, wall.center + wall.half);
+    let b = |x0, y0, x1, y1| block(Vec3::new(x0, y0, l.z), Vec3::new(x1, y1, h.z), wall.color);
+    let parts = [b(l.x, l.y, x, h.y), b(u, l.y, h.x, h.y), b(x, l.y, u, y), b(x, v, u, h.y)];
+    parts.into_iter().filter(|part| part.half.min_element() > 1.0e-4).collect()
+}
+
+/// The scene as it is on paper.
+#[derive(Default)]
+struct Paper {
+    blocks: Vec<Block>,
+    lamps: Vec<(Vec3, Vec3)>,
+    /// The way to the sun, and its lux.
+    sun: Option<(Vec3, Vec3)>,
+    sky: Vec3,
+    volumes: Vec<LightProbeVolume>,
+}
+
+impl Paper {
+    fn hit(&self, from: Vec3, way: Vec3) -> Option<(f32, Vec3, &Block)> {
+        let mut best: Option<(f32, Vec3, &Block)> = None;
+        for b in &self.blocks {
+            let back = b.turn.conjugate();
+            let (p, d) = (back * (from - b.center), back * way);
+            let turned = d.recip();
+            let (a, c) = ((-b.half - p) * turned, (b.half - p) * turned);
+            let (near, far) = (a.min(c), a.max(c));
+            let t = near.max_element();
+            if t > 1.0e-4 && t <= far.min_element() && best.is_none_or(|(old, ..)| t < old) {
+                let side = Vec3::select(near.cmpeq(Vec3::splat(t)), -d.signum(), Vec3::ZERO);
+                best = Some((t, (b.turn * side).normalize(), b));
+            }
+        }
+        best
+    }
+    fn direct(&self, p: Vec3, n: Vec3) -> Vec3 {
+        let mut sum = Vec3::ZERO;
+        if let Some((to_sun, lux)) = self.sun
+            && n.dot(to_sun) > 0.0
+            && self.hit(p, to_sun).is_none()
+        {
+            sum += lux * n.dot(to_sun);
+        }
+        for (place, candela) in &self.lamps {
+            let way = place - p;
+            let d = way.length();
+            if n.dot(way) > 0.0 && self.hit(p, way / d).is_none_or(|(t, ..)| t > d) {
+                sum += candela * (n.dot(way) / (d * d * d));
+            }
+        }
+        sum
+    }
+    /// Lux that arrive after at least one bounce, or straight from the sky and from surfaces that glow.
+    fn indirect(&self, p: Vec3, n: Vec3, paths: usize, random: &mut Random) -> Vec3 {
+        let mut sum = Vec3::ZERO;
+        for _ in 0..paths {
+            let (mut p, mut n, mut kept) = (p, n, Vec3::ONE);
+            for _ in 0..16 {
+                let (z, turn) = (random.unit() * 2.0 - 1.0, random.unit() * 2.0 * PI);
+                let flat = (1.0 - z * z).max(0.0).sqrt();
+                let way = (n + Vec3::new(flat * turn.cos(), flat * turn.sin(), z) * 0.9999).normalize();
+                let Some((t, normal, hit)) = self.hit(p + n * 1.0e-3, way) else {
+                    sum += kept * self.sky;
+                    break;
+                };
+                p += way * t;
+                n = normal;
+                sum += kept * hit.glow;
+                kept *= hit.color;
+                sum += kept / PI * self.direct(p + n * 1.0e-3, n);
+            }
+        }
+        sum * PI / paths as f32
+    }
+
+    fn stage(&self, rig: &Rig, camera: Camera) -> Stage {
+        self.stage_of(rig, camera, [320, 180])
+    }
+    fn stage_of(&self, rig: &Rig, camera: Camera, extent: [u32; 2]) -> Stage {
+        let settings = Settings3D { gi: GiMode::Probes, light_probe_faces: 384, ..Default::default() };
+        let view = View3D { extent, camera, previous: camera, cut: false, settings, ..Default::default() };
+        let mut stage = Stage::new(rig, view);
+        let cube = stage.cook(&primitives::cuboid(Vec3::splat(2.0)));
+        for b in &self.blocks {
+            stage.place(cube, b.center, b.turn, b.half, painted(b.color, b.glow));
+        }
+        self.light(&mut stage);
+        stage.world.light_probes = self.volumes.clone();
+        stage
+    }
+    fn light(&self, stage: &mut Stage) {
+        let lamp = |(place, candela): &(Vec3, Vec3)| GpuLight {
+            position: (*place).into(),
+            color: (*candela).into(),
+            range: 1000.0,
+            kind: LIGHT_OMNI,
+            source_radius: 0.02,
+            shadow: LIGHT_CASTS_SHADOWS,
+            ..Zeroable::zeroed()
+        };
+        stage.world.lights = self.lamps.iter().map(lamp).collect();
+        let (to_sun, lux) = self.sun.unwrap_or((Vec3::Y, Vec3::ZERO));
+        stage.world.environment = GpuEnvironment {
+            sun_direction: (-to_sun).into(),
+            sun_cos_radius: 0.265f32.to_radians().cos(),
+            sun_color: lux.into(),
+            flags: SUN_SHADOWS | SKY_COLOR | 0xff_ffff << SKY_COLOR_SHIFT,
+            sky_intensity: self.sky.x,
+            gi_intensity: 1.0,
+            gi_mode: GiMode::Probes as u32,
+            ..Default::default()
+        };
+    }
+    /// What each pixel sees.
+    fn seen(&self, camera: &Camera, size: [u32; 2], pixel: usize) -> Option<(f32, Vec3, &Block, Vec3)> {
+        let Projection3D::Perspective { fov } = camera.projection else { panic!("only perspective") };
+        let (x, y) = (pixel as u32 % size[0], pixel as u32 / size[0]);
+        let half = (fov.to_radians() * 0.5).tan();
+        let u = ((x as f32 + 0.5) / size[0] as f32 * 2.0 - 1.0) * half * size[0] as f32 / size[1] as f32;
+        let v = (1.0 - (y as f32 + 0.5) / size[1] as f32 * 2.0) * half;
+        let way = (camera.rotation * Vec3::new(u, v, -1.0)).normalize();
+        self.hit(camera.position, way).map(|(t, n, b)| (t, n, b, camera.position + way * t))
+    }
+}
+
+/// Probes in a box, a metre apart.
+fn volume(low: Vec3, high: Vec3) -> LightProbeVolume {
+    LightProbeVolume {
+        entity: 1,
+        position: (low + high) * 0.5,
+        rotation: Quat::IDENTITY,
+        half_extent: (high - low) * 0.5,
+        spacing: 1.0,
+        blend: 0.25,
+        priority: 0,
+    }
+}
+
+fn painted(color: Vec3, glow: Vec3) -> GpuMaterial {
+    GpuMaterial { base_color: color.extend(1.0).into(), emissive: glow.into(), metallic: 0.0, roughness: 1.0, ..Default::default() }
+}
+
+fn run(rig: &Rig, stage: &mut Stage, frames: usize) {
+    for _ in 0..frames {
+        let encoder = stage.record(rig, FRAME, |_, _| ());
+        rig.device.submit(encoder);
+        rig.gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    }
+}
+
+/// Draws frames until no probe has anything left to do and the volume is there.
+fn bake(rig: &Rig, stage: &mut Stage) {
+    let start = std::time::Instant::now();
+    let before = stage.frame;
+    for _ in 0..5_000 {
+        run(rig, stage, 1);
+        if stage.passes.gi.probes_left() == 0 {
+            run(rig, stage, 40);
+            let probes = stage.passes.gi.field.as_ref().unwrap().light.texture.height() / TILE * COLUMNS;
+            println!("{:6} up to {probes} probes in {} frames and {:.1} s", rig.name, stage.frame - before, start.elapsed().as_secs_f32());
+            return;
+        }
+    }
+    panic!("{} probes are left", stage.passes.gi.probes_left());
+}
+
+/// The lux of every pixel. With `HORIZON_PICTURES` set to a folder, a picture goes there.
+fn lux(rig: &Rig, stage: &Stage, name: &str) -> Vec<Vec3> {
+    let found = texels(rig, &stage.targets.indirect);
+    let [width, height] = stage.targets.size;
+    assert_eq!(found.len(), (width * height) as usize);
+    picture(&format!("{name}_{}", rig.name), stage.targets.size, &found);
+    found
+}
+fn picture(name: &str, [width, height]: [u32; 2], lux: &[Vec3]) {
+    let Ok(folder) = std::env::var("HORIZON_PICTURES") else { return };
+    let mut sorted: Vec<_> = lux.iter().map(|l| l.dot(LUMA)).collect();
+    sorted.sort_by(f32::total_cmp);
+    let white = sorted[sorted.len() * 98 / 100].max(1.0e-6) * 1.1;
+    let mut bytes = format!("P6 {width} {height} 255\n").into_bytes();
+    bytes.extend(lux.iter().flat_map(|l| (*l / white).to_array().map(|v| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8)));
+    std::fs::write(format!("{folder}/{name}.ppm"), bytes).unwrap();
+}
+
+/// Compares some of the pixels with the paper. Gives the mean error as a part of the mean light.
+fn compare(paper: &Paper, rig: &Rig, stage: &Stage, name: &str, paths: usize) -> f32 {
+    let found = lux(rig, stage, name);
+    let (size, camera) = (stage.targets.size, stage.world.views[0].camera);
+    let mut random = Random(77);
+    let (mut off, mut all, mut bias) = (0.0, 0.0, Vec3::ZERO);
+    let mut each = vec![];
+    let mut image = vec![Vec3::ZERO; found.len()];
+    for y in (2..size[1]).step_by(9) {
+        for x in (2..size[0]).step_by(9) {
+            let pixel = (y * size[0] + x) as usize;
+            let Some((_, n, _, p)) = paper.seen(&camera, size, pixel) else { continue };
+            let expected = paper.indirect(p, n, paths, &mut random);
+            for (dy, dx) in (0..81).map(|i| (i / 9, i % 9)) {
+                if let Some(texel) = image.get_mut(pixel + (dy * size[0] + dx) as usize) {
+                    *texel = expected;
+                }
+            }
+            let difference = (found[pixel] - expected).abs().dot(LUMA);
+            off += difference;
+            all += expected.dot(LUMA);
+            bias += found[pixel] - expected;
+            each.push(difference / expected.dot(LUMA).max(1.0e-6));
+        }
+    }
+    picture(&format!("{name}_paper"), size, &image);
+    each.sort_by(f32::total_cmp);
+    println!(
+        "{:6} {name}: mean error {:.1} % of the mean light of {:.1} lux; of a pixel's own light {:.1} % in the mean, {:.1} % for the middle one, {:.1} % for the 95th of 100; the sum is {:+.1} % off",
+        rig.name,
+        off / all * 100.0,
+        all / each.len() as f32,
+        each.iter().sum::<f32>() / each.len() as f32 * 100.0,
+        each[each.len() / 2] * 100.0,
+        each[each.len() * 95 / 100] * 100.0,
+        bias.dot(LUMA) / all * 100.0
+    );
+    off / all
+}
+
+const NOON: f32 = 90_000.0;
+fn noon() -> Paper {
+    let to_sun = -Vec3::from(sun_from(50.0, 30.0));
+    Paper { sun: Some((to_sun, Vec3::splat(NOON))), sky: Vec3::splat(5_000.0), ..Default::default() }
+}
+
+/// The most and the mean of what arrives, as a part of what arrives outside.
+fn share_of_outside(paper: &Paper, lux: &[Vec3]) -> (f32, f32) {
+    let outside = NOON * paper.sun.unwrap().0.y + 5_000.0 * PI;
+    let most = lux.iter().map(|l| l.max_element()).fold(0.0, f32::max);
+    (most / outside, lux.iter().map(|l| l.dot(LUMA)).sum::<f32>() / lux.len() as f32 / outside)
+}
+
+/// Noon outside, and nothing gets in: rooms of blocks with walls of 25, 20 and 10 cm, at round places and at odd ones.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn closed_room_stays_dark() {
+    Rig::each(module_path!(), "closed_room_stays_dark", |rig| {
+        let mut worst: f32 = 0.0;
+        for (thick, shift) in [(0.25, 0.0), (0.2, 0.031), (0.1, 0.0), (0.1, 0.047), (0.1, 0.093)] {
+            let shift = Vec3::splat(shift);
+            let mut paper = noon();
+            paper.blocks = walls(Vec3::new(-3.0, 0.0, -2.5) + shift, Vec3::new(3.0, 2.8, 2.5) + shift, thick);
+            paper.blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.3, 60.0), WHITE));
+            paper.volumes = vec![volume(Vec3::new(-3.5, -0.5, -3.0), Vec3::new(3.5, 3.5, 3.0))];
+            let camera = looking(Vec3::new(2.4, 1.7, 2.0), Vec3::new(-2.0, 0.6, -2.0));
+            let mut stage = paper.stage(&rig, camera);
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            let (most, mean) = share_of_outside(&paper, &lux(&rig, &stage, &format!("closed_{:.0}", thick * 100.0)));
+            println!("{:6} walls of {:.0} cm: {:.5} % of the light outside at most, {:.5} % in the mean", rig.name, thick * 100.0, most * 100.0, mean * 100.0);
+            worst = worst.max(most);
+        }
+        assert!(worst < 0.005, "{worst}");
+    });
+}
+
+fn add(to: &mut TriMesh, b: &Block) {
+    let mesh = primitives::cuboid(b.half * 2.0);
+    let first = to.positions.len() as u32;
+    to.positions.extend(mesh.positions.iter().map(|p| *p + b.center));
+    to.normals.extend(&mesh.normals);
+    to.uvs.extend(&mesh.uvs);
+    to.indices.extend(mesh.indices.iter().map(|t| t.map(|v| v + first)));
+    to.triangle_slots.extend(&mesh.triangle_slots);
+    if to.slots.is_empty() {
+        to.slots = mesh.slots;
+    }
+}
+
+/// A house of 30 m in one mesh, whose field has voxels wider than its walls of 10 cm.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn thin_walls_of_a_large_mesh_stop_light() {
+    Rig::each(module_path!(), "thin_walls_of_a_large_mesh_stop_light", |rig| {
+        let mut paper = noon();
+        let mut house = TriMesh::default();
+        // A row of rooms, each next one a little further off the grid of voxels.
+        let rooms: Vec<_> = (0..5).map(|i| Vec3::new(i as f32 * 5.37 - 13.0, 0.013 * i as f32, 0.0)).collect();
+        for at in &rooms {
+            let blocks = walls(*at + Vec3::new(-2.0, 0.0, -2.2), *at + Vec3::new(2.0, 2.6, 2.2), 0.1);
+            blocks.iter().for_each(|b| add(&mut house, b));
+            paper.blocks.extend(blocks);
+        }
+        add(&mut house, &block(Vec3::new(-15.0, -0.6, -15.0), Vec3::new(15.0, -0.2, 15.0), WHITE));
+        let mut worst: f32 = 0.0;
+        for (i, at) in rooms.iter().enumerate() {
+            let camera = looking(*at + Vec3::new(1.6, 1.6, 1.8), *at + Vec3::new(-1.5, 0.6, -1.7));
+            let around = volume(*at + Vec3::new(-2.6, -0.5, -2.6), *at + Vec3::new(2.6, 3.0, 2.6));
+            let empty = Paper { volumes: vec![around], ..noon() };
+            let mut stage = empty.stage(&rig, camera);
+            let mesh = stage.cook(&house);
+            stage.place(mesh, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, painted(WHITE, Vec3::ZERO));
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            let (most, mean) = share_of_outside(&paper, &lux(&rig, &stage, &format!("house_{i}")));
+            println!("{:6} room {i}: {:.5} % of the light outside at most, {:.5} % in the mean", rig.name, most * 100.0, mean * 100.0);
+            worst = worst.max(most);
+        }
+        assert!(worst < 0.005, "{worst}");
+    });
+}
+
+/// A door is a block that moves away.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn opened_door_lights_the_room() {
+    Rig::each(module_path!(), "opened_door_lights_the_room", |rig| {
+        let mut paper = noon();
+        let (low, high) = (Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5));
+        let mut blocks = walls(low, high, 0.25);
+        let front = blocks.pop().unwrap();
+        blocks.extend(pierced(front, [-0.5, 0.0], [0.5, 2.1]));
+        blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.25, 60.0), WHITE));
+        blocks.push(block(Vec3::new(-0.5, 0.0, 2.6), Vec3::new(0.5, 2.1, 2.7), WHITE));
+        paper.blocks = blocks;
+        paper.volumes = vec![volume(Vec3::new(-3.5, -0.5, -3.0), Vec3::new(3.5, 3.5, 3.0))];
+        let camera = looking(Vec3::new(2.4, 1.7, 2.0), Vec3::new(-2.0, 0.6, -2.0));
+        let mut stage = paper.stage(&rig, camera);
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        let mean = |lux: &[Vec3]| lux.iter().map(|l| l.dot(LUMA)).sum::<f32>() / lux.len() as f32;
+        let closed = mean(&lux(&rig, &stage, "door_closed"));
+        let door = stage.world.instances.len() - 1;
+        let moved = door as u32..door as u32 + 1;
+        stage.world.instances[door].world[0][3] += 3.0;
+        paper.blocks[door].center.x += 3.0;
+        stage.world.moved = vec![moved.clone()];
+        run(&rig, &mut stage, 1);
+        stage.world.moved.clear();
+        let mut after = vec![];
+        for frames in [9, 10, 10, 30] {
+            run(&rig, &mut stage, frames);
+            after.push(mean(&lux(&rig, &stage, "door_open")));
+        }
+        run(&rig, &mut stage, 300);
+        let last = mean(&lux(&rig, &stage, "door_later"));
+        println!("{:6} closed {closed:.2} lux; after 10, 20, 30 and 60 frames {after:.0?}; in the end {last:.0}", rig.name);
+        let error = compare(&paper, &rig, &stage, "door", 512);
+        assert!(closed < last * 0.01, "{closed} of {last}");
+        assert!((after[3] / last - 1.0).abs() < 0.1, "{after:?} of {last}");
+        // And closed again it is dark again.
+        stage.world.instances[door].world[0][3] -= 3.0;
+        stage.world.moved = vec![moved];
+        run(&rig, &mut stage, 1);
+        stage.world.moved.clear();
+        run(&rig, &mut stage, 59);
+        let dark = mean(&lux(&rig, &stage, "door_shut"));
+        println!("{:6} 60 frames after it shut: {dark:.2} lux", rig.name);
+        assert!(dark < last * 0.05, "{dark} of {last}");
+        assert!(error < 0.25, "{error}");
+    });
+}
+
+/// The room of Cornell, 5.5 m a side, with a lamp under the ceiling in place of its panel.
+fn cornell() -> (Paper, Camera) {
+    let (low, high) = (Vec3::new(-2.75, 0.0, -2.75), Vec3::new(2.75, 5.5, 2.75));
+    let mut blocks = walls(low, high, 0.25);
+    blocks.pop();
+    blocks[2].color = Vec3::new(0.63, 0.065, 0.05);
+    blocks[3].color = Vec3::new(0.14, 0.45, 0.091);
+    let turned = |center: Vec3, half: Vec3, degrees: f32| Block {
+        turn: Quat::from_rotation_y(degrees.to_radians()),
+        ..block(center - half, center + half, WHITE)
+    };
+    blocks.push(turned(Vec3::new(0.9, 0.825, 1.0), Vec3::splat(0.825), -17.0));
+    blocks.push(turned(Vec3::new(-0.95, 1.65, -0.75), Vec3::new(0.825, 1.65, 0.825), 17.0));
+    let lamps = vec![(Vec3::new(0.0, 4.9, 0.0), Vec3::new(1_000.0, 900.0, 700.0))];
+    let around = volume(Vec3::new(-3.0, -0.25, -3.0), Vec3::new(3.0, 5.75, 3.0));
+    let volumes = vec![LightProbeVolume { spacing: 0.5, ..around }];
+    (Paper { blocks, lamps, volumes, ..Default::default() }, looking(Vec3::new(0.0, 2.75, 8.6), Vec3::new(0.0, 2.75, 0.0)))
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn cornell_box_matches_path_tracer() {
+    Rig::each(module_path!(), "cornell_box_matches_path_tracer", |rig| {
+        let (paper, camera) = cornell();
+        let mut stage = paper.stage(&rig, camera);
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        let error = compare(&paper, &rig, &stage, "cornell", 1024);
+        assert!(error < 0.1, "{error}");
+    });
+}
+
+/// A room with white, red and blue walls of 20 cm and one window, with the sun and the sky behind it.
+fn window_room() -> (Paper, Camera) {
+    let mut paper = noon();
+    let mut blocks = walls(Vec3::new(-2.5, 0.0, -3.0), Vec3::new(2.5, 2.7, 3.0), 0.2);
+    let front = blocks.pop().unwrap();
+    blocks[2].color = Vec3::new(0.65, 0.08, 0.06);
+    blocks[3].color = Vec3::new(0.08, 0.12, 0.6);
+    blocks.extend(pierced(front, [-0.8, 0.9], [0.8, 2.2]));
+    blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.2, 60.0), Vec3::splat(0.3)));
+    blocks.push(block(Vec3::new(-1.2, 0.0, -1.0), Vec3::new(0.2, 0.75, -0.2), Vec3::new(0.5, 0.35, 0.2)));
+    paper.blocks = blocks;
+    paper.volumes = vec![volume(Vec3::new(-3.0, -0.5, -3.5), Vec3::new(3.0, 3.2, 3.5))];
+    (paper, looking(Vec3::new(1.9, 1.7, 2.6), Vec3::new(-1.0, 0.8, -2.0)))
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn sunlit_window_lights_a_room() {
+    Rig::each(module_path!(), "sunlit_window_lights_a_room", |rig| {
+        let (paper, camera) = window_room();
+        let mut stage = paper.stage(&rig, camera);
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        let error = compare(&paper, &rig, &stage, "window", 1024);
+        assert!(error < 0.2, "{error}");
+    });
+}
+
+/// The room with the window as a player sees it, first with the sky's light alone and then with probes. `HORIZON_PICTURES`
+/// names the folder the pictures go to.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn pictures_without_and_with_probes() {
+    Rig::each(module_path!(), "pictures_without_and_with_probes", |rig| {
+        let (paper, camera) = window_room();
+        let size = [1280, 720];
+        let mut stage = paper.stage_of(&rig, camera, size);
+        stage.world.environment.tone_map = TONE_AGX;
+        let settings = &mut stage.world.views[0].settings;
+        (settings.taa, settings.auto_exposure, settings.exposure_ev100) = (false, false, 9.5);
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        for (name, gi, exposure) in
+            [("without", GiMode::Sky, 9.5), ("without_darker", GiMode::Sky, 12.5), ("with", GiMode::Probes, 9.5)]
+        {
+            let settings = &mut stage.world.views[0].settings;
+            (settings.gi, settings.exposure_ev100) = (gi, exposure);
+            // Without probes nothing is kept of them, so the second picture needs them all again.
+            if gi == GiMode::Probes { bake(&rig, &mut stage) } else { run(&rig, &mut stage, 3) }
+            let encoder = rig.device.encoder("picture");
+            let words = rig.read(encoder, &[(&stage.targets.layer.texture, wgpu::TextureAspect::All, 1)]).remove(0);
+            let shown = words.iter().flat_map(|w| [0, 10, 20].map(|bit| ((w >> bit & 1023) / 4) as u8));
+            if let Ok(folder) = std::env::var("HORIZON_PICTURES") {
+                let mut bytes = format!("P6 {} {} 255\n", size[0], size[1]).into_bytes();
+                bytes.extend(shown);
+                std::fs::write(format!("{folder}/probes_{name}.ppm"), bytes).unwrap();
+            }
+        }
+    });
+}
+
+/// The only light comes from a panel that glows.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn glowing_panel_lights_a_room() {
+    Rig::each(module_path!(), "glowing_panel_lights_a_room", |rig| {
+        let mut paper = Paper { blocks: walls(Vec3::new(-2.5, 0.0, -2.5), Vec3::new(2.5, 2.7, 2.5), 0.2), ..Default::default() };
+        let panel = block(Vec3::new(-0.8, 2.55, -0.8), Vec3::new(0.8, 2.75, 0.8), Vec3::splat(0.5));
+        paper.volumes = vec![volume(Vec3::new(-3.0, -0.5, -3.0), Vec3::new(3.0, 3.2, 3.0))];
+        paper.blocks.push(Block { glow: Vec3::new(3_000.0, 2_700.0, 2_200.0), ..panel });
+        let mut stage = paper.stage(&rig, looking(Vec3::new(2.0, 1.6, 2.1), Vec3::new(-1.5, 0.7, -1.8)));
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        let error = compare(&paper, &rig, &stage, "panel", 1024);
+        assert!(error < 0.25, "{error}");
+    });
+}

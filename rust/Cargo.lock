@@ -1752,6 +1752,7 @@ dependencies = [
  "allocation-counter",
  "arboard",
  "bcdec_rs",
+ "blake3",
  "bytemuck",
  "glam 0.34.3",
  "hidl-aot",
@@ -1974,6 +1975,7 @@ dependencies = [
 name = "horizon-nanite"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "bytemuck",
  "glam 0.34.3",
  "horizon-core",
@@ -1981,7 +1983,6 @@ dependencies = [
  "meshopt",
  "parry3d",
  "serde",
- "sha2",
  "thiserror 2.0.21",
 ]
 

@@ -18,6 +18,8 @@
 //! Execution is bounded: every search is given a step budget and one stack limit. Running out is reported as
 //! [`Exhausted`], never as "no match", so a caller can tell a line it gave up on from one that has nothing in it.
 
+use std::cell::Cell;
+
 use crate::unicode_props::{Prop, is_word};
 
 /// The deepest a pattern may nest groups.
@@ -1787,17 +1789,52 @@ struct Vm<'r, 't> {
     nest: u32,
 }
 
+/// The memory of a machine that is done, for the next one. A line of code takes a few hundred.
+#[derive(Default)]
+struct Spare {
+    slots: Vec<usize>,
+    regs: Vec<usize>,
+    stack: Vec<Bt>,
+    frames: Vec<Frame>,
+}
+
+thread_local! {
+    static SPARE: Cell<Spare> = Cell::default();
+}
+
+impl Drop for Vm<'_, '_> {
+    fn drop(&mut self) {
+        // A pattern that went astray may have needed far more than the next ones do.
+        self.stack.truncate(0);
+        self.stack.shrink_to(1024);
+        self.frames.clear();
+        self.frames.shrink_to(1024);
+        let spare = Spare {
+            slots: std::mem::take(&mut self.slots),
+            regs: std::mem::take(&mut self.regs),
+            stack: std::mem::take(&mut self.stack),
+            frames: std::mem::take(&mut self.frames),
+        };
+        let _ = SPARE.try_with(|cell| cell.set(spare));
+    }
+}
+
 impl<'r, 't> Vm<'r, 't> {
     fn new(re: &'r Regex, ctx: &'r MatchContext<'t>, budget: u64) -> Self {
+        let mut spare = SPARE.take();
+        spare.slots.clear();
+        spare.slots.resize((re.ngroups + 1) * 2, UNSET);
+        spare.regs.clear();
+        spare.regs.resize(re.nregs, 0);
         Self {
             re,
             ctx,
             text: ctx.text,
             bytes: ctx.text.as_bytes(),
-            slots: vec![UNSET; (re.ngroups + 1) * 2],
-            regs: vec![0; re.nregs],
-            stack: Vec::new(),
-            frames: Vec::new(),
+            slots: spare.slots,
+            regs: spare.regs,
+            stack: spare.stack,
+            frames: spare.frames,
             cur_frame: NONE,
             keep: UNSET,
             end_pos: 0,

@@ -12,6 +12,9 @@ pub struct GpuView {
     pub viewport: [f32; 4], pub jitter: [f32; 4],
     pub hzb_size: [u32; 2], pub hzb_mips: u32, pub flags: u32,
     pub frame: u32, pub instance_count: u32, pub page_capacity: u32, pub sw_max_px: f32,
+    /// Beyond the distance 1 / x the allowed error grows with the distance. 0 for the same error everywhere. y is 1
+    /// where `instance_coarser` counts. The rest is free.
+    pub detail: [f32; 4],
 }
 #[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct GpuInstance {
@@ -123,12 +126,13 @@ pub struct HMeshPage {
     pub offset: u64, pub bytes: u32, pub first_cluster: u32, pub cluster_count: u32,
     /// Range in the page-dependency list: pages that hold this page's parent clusters.
     pub first_parent: u32, pub parent_count: u32, pub lod_level: u32,
-    pub sha256: [u8; 32],
+    /// BLAKE3 of the page's bytes.
+    pub digest: [u8; 32],
 }
 
 macro_rules! layout { ($($t:ty = $size:literal),* $(,)?) => { $(const _: () = assert!(size_of::<$t>() == $size);)* } }
 layout! {
-    GpuView = 368, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
+    GpuView = 384, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
     GpuWorkItem = 8, GpuVisibleCluster = 8, GpuCullParams = 16, GpuRasterParams = 16, GpuFrameArgs = 128,
     GpuMaterial = 128, GpuLight = 64, GpuFroxelView = 96, GpuShadowView = 96, GpuEnvironment = 96,
     HMeshHeader = 144, HMeshPage = 64,
@@ -149,6 +153,26 @@ pub const INSTANCE_NO_CONE: u32 = 4;
 pub const INSTANCE_FORCE_MASKED: u32 = 8;
 /// It is drawn and throws no shadow.
 pub const INSTANCE_NO_SHADOW: u32 = 16;
+/// From this bit on, [`instance_coarser`].
+pub const INSTANCE_COARSER_SHIFT: u32 = 24;
+
+/// How many times the error of other instances this one is allowed, 1 to 480, as bits of `GpuInstance::flags`:
+/// eighths in the lower three and a power of two above. So the shaders and the CPU get the same number, to the last bit.
+pub fn coarser_flags(times: f32) -> u32 {
+    let times = if times >= 1.0 { times.min(480.0) } else { 1.0 };
+    let mut power = times.log2().floor() as u32;
+    let mut eighths = (times / (1u32 << power) as f32 * 8.0).round() as u32;
+    if eighths == 16 {
+        (power, eighths) = (power + 1, 8);
+    }
+    (power << 3 | (eighths - 8)) << INSTANCE_COARSER_SHIFT
+}
+
+/// What [`coarser_flags`] put into the flags.
+pub fn instance_coarser(flags: u32) -> f32 {
+    let bits = flags >> INSTANCE_COARSER_SHIFT;
+    ((8 + (bits & 7)) << (bits >> 3)) as f32 / 8.0
+}
 
 pub const PAGE_WORDS: u32 = 32_768;
 pub const PAGE_BYTES: usize = PAGE_WORDS as usize * 4;
@@ -248,5 +272,27 @@ impl Default for GpuMaterial {
             grid_minor_m: 0.25,
             ..Self::zeroed()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_instance_keeps_how_much_coarser_it_may_be() {
+        for times in [1.0, 1.125, 1.5, 2.0, 3.0, 8.0, 256.0, 480.0] {
+            assert_eq!(instance_coarser(coarser_flags(times)), times);
+            assert_eq!(coarser_flags(times) & ((1 << INSTANCE_COARSER_SHIFT) - 1), 0);
+        }
+        assert_eq!(instance_coarser(INSTANCE_VISIBLE), 1.0);
+        for step in 0..1000 {
+            let times = 1.0 + step as f32 * 0.4;
+            assert!((instance_coarser(coarser_flags(times)) / times - 1.0).abs() <= 0.0626, "{times}");
+        }
+        for odd in [f32::NAN, -1.0, 0.0] {
+            assert_eq!(coarser_flags(odd), 0);
+        }
+        assert_eq!(instance_coarser(coarser_flags(f32::INFINITY)), 480.0);
     }
 }
