@@ -2428,7 +2428,12 @@ impl<S: Scene> Host<S> {
             .replace(now)
             .map_or(0., |t| now.duration_since(t).as_secs_f32());
         let slept = self.pacer.take_slept();
-        let elapsed = frame_elapsed(self.pacer.mode(), slept, raw_elapsed);
+        // A run that takes pictures at set times counts the time it slept too, or they never come due.
+        let elapsed = if self.engine.capture_deadline().is_some() {
+            raw_elapsed
+        } else {
+            frame_elapsed(self.pacer.mode(), slept, raw_elapsed)
+        };
         let lap = Lap::start(&self.engine.loops);
         self.pacer.begin_frame();
         let diagnostics = Arc::clone(&self.engine.diagnostics);
