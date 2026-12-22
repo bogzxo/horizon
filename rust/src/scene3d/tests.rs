@@ -728,7 +728,6 @@ fn a_tree_is_drawn_in_parts_near_by() {
     assert!(frame.instances.iter().all(|i| i.flags & INSTANCE_VISIBLE == 0));
 }
 
-
 #[test]
 fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one() {
     let mut engine = engine_with(Hall { in_3d: true });
