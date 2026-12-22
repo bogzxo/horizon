@@ -125,7 +125,7 @@ fn glass_hides_nothing_and_throws_no_shadow() {
             put(&mut stage, cube, [-1.6, -1.0, -1.0], [-1.2, 0.2, -0.6], white);
             if panes {
                 // One across the sun, above the view, and one across the view.
-                put(&mut stage, cube, [-3.0, 2.5, -3.0], [3.0, 2.52, 3.0], glass([1.0; 3], 0.0));
+                put(&mut stage, cube, [-7.0, 6.0, -2.0], [5.0, 6.02, 5.0], glass([1.0; 3], 0.0));
                 put(&mut stage, cube, [0.2, -1.0, 0.0], [1.0, 1.0, 0.02], glass([1.0; 3], 0.0));
             }
             stage.settle(&rig);

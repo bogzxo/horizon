@@ -21,7 +21,7 @@ use crate::resources::*;
 use crate::shaders::{COMMON, GEOMETRY, GI, GLASS, LIGHTING, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::linear_sampler;
-use crate::sky::{GpuSkyLight, SKY_LIGHT, begin_over_hdr, bind, filtering, over_hdr, texture_smooth};
+use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, begin_over_hdr, bind, filtering, over_hdr, texture_smooth};
 
 /// The most layers a view can have, as `glass.wgsl` has room for.
 pub const MAX_LAYERS: u32 = 4;
@@ -144,7 +144,7 @@ pub const PASSES: &[PassDesc] = &[
                 filtering(20, F),
                 texture(21, F, wgpu::TextureSampleType::Float { filterable: false }, ARRAY),
             ],
-            &[storage(0, F), storage(1, F)],
+            &[storage(0, F), storage(1, F), texture_smooth(2, F, FLAT), filtering(3, F)],
             &[uniform::<GpuSkyLight>(0, F), texture_smooth(1, F, FLAT)],
             &sample_bindings(F),
         ],
@@ -196,6 +196,8 @@ struct Kit {
     draw: wgpu::RenderPipeline,
     over: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
+    /// The same as lighting has, see brdf_table.wgsl.
+    table: wgpu::TextureView,
     /// Stands for the layer before the first one.
     no_layer: wgpu::TextureView,
     list: wgpu::Buffer,
@@ -244,6 +246,32 @@ fn whole(texture: &wgpu::Texture) -> wgpu::TextureView {
     texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(ARRAY), ..Default::default() })
 }
 
+/// Fills a table of its own with the pass of the lighting, as the lighting keeps its table to itself.
+fn brdf_table(gpu: &Gpu) -> wgpu::TextureView {
+    let pass = crate::light::PASSES.iter().find(|pass| pass.entry == "cs_brdf_table").expect("lighting makes its table");
+    let table = make_texture(gpu, "BRDF table of the glass", [32; 2], [1; 2], TABLE_FORMAT, wgpu::TextureUsages::STORAGE_BINDING);
+    let table = table.create_view(&Default::default());
+    let layouts = pass.bind_group_layouts(&gpu.device);
+    let group = bind(gpu, pass.entry, &layouts[0], &[(0, BindingResource::TextureView(&table))]);
+    let source = wgpu::ShaderSource::Wgsl(pass.source().into());
+    let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(pass.entry),
+        layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
+        module: &gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source }),
+        entry_point: Some(pass.entry),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    let mut compute = encoder.begin_compute_pass(&Default::default());
+    compute.set_pipeline(&pipeline);
+    compute.set_bind_group(0, &group, &[]);
+    compute.dispatch_workgroups(4, 4, 1);
+    drop(compute);
+    gpu.queue.submit([encoder.finish()]);
+    table
+}
+
 impl Kit {
     fn new(gpu: &Gpu) -> Self {
         let layouts: Vec<_> = PASSES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
@@ -280,6 +308,7 @@ impl Kit {
             draw,
             over: over_hdr(gpu, &PASSES[OVER_STAGE], &layouts[OVER_STAGE], always, nothing),
             sampler: linear_sampler(gpu),
+            table: brdf_table(gpu),
             no_layer: no_layer.create_view(&Default::default()),
             list: storage_buffer(gpu, "glass clusters", u64::from(VISIBLE_CAP) * 4),
             list_args: args("glass list arguments"),
@@ -364,7 +393,16 @@ impl Kit {
                     (21, TextureView(&all_around)),
                 ],
             ),
-            buffers(OVER_STAGE, 1, &[&scene.lights, &scene.light_masks]),
+            group(
+                OVER_STAGE,
+                1,
+                &[
+                    (0, scene.lights.as_entire_binding()),
+                    (1, scene.light_masks.as_entire_binding()),
+                    (2, TextureView(&self.table)),
+                    (3, Sampler(&self.sampler)),
+                ],
+            ),
             group(OVER_STAGE, 2, &[(0, scene.sky.light.as_entire_binding()), (1, TextureView(&scene.sky.sky_map))]),
             gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("shadows on glass"),

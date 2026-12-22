@@ -32,13 +32,6 @@ fn place_of(pixel: vec2<f32>, depth: f32) -> vec3<f32> {
     let at = view.inv_view_proj * vec4<f32>(pixel * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), depth, 1.0);
     return at.xyz / at.w;
 }
-/// What `brdf_table` holds, from a formula (Karis 2014).
-fn table_value(n_v: f32, roughness: f32) -> vec2<f32> {
-    let r = roughness * vec4<f32>(-1.0, -0.0275, -0.572, 0.022) + vec4<f32>(1.0, 0.0425, 1.04, -0.04);
-    let a = min(r.x * r.x, exp2(-9.28 * n_v)) * r.x + r.y;
-    return max(vec2<f32>(-1.04, 1.04) * a + r.zw, vec2<f32>(1e-4));
-}
-
 fn pane_at(pixel: vec2<u32>, layer: u32, depth: f32) -> Pane {
     var pane: Pane;
     pane.depth = depth;
@@ -58,7 +51,7 @@ fn pane_at(pixel: vec2<u32>, layer: u32, depth: f32) -> Pane {
     let ior = 1.0 + 2.0 * params.y;
     let n_v = clamp(dot(n, to_eye), 1.0e-3, 1.0);
 
-    let table = table_value(n_v, params.x);
+    let table = textureSampleLevel(brdf_table, linear, table_place(n_v, params.x), 0.0).xy;
     var lit = lit_of(n, to_eye, tint, 0.0, params.x, 0.0, 0.0, table, table);
     let f0 = pow((ior - 1.0) / (ior + 1.0), 2.0);
     let one_side = returned(vec3<f32>(f0), table).x;
