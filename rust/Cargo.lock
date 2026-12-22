@@ -1984,6 +1984,7 @@ dependencies = [
  "parry3d",
  "serde",
  "thiserror 2.0.21",
+ "wide",
 ]
 
 [[package]]
