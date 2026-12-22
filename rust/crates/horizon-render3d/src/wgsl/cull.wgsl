@@ -381,6 +381,8 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
         if masked { most = select(0.0, min(most * SOLID_LEAVES, MOST_SOFTWARE_PX), (flags & INSTANCE_NO_HOLES) != 0u); }
         if most > 0.0 && max(size.x, size.y) <= most { bin = BIN_SOFTWARE; }
     }
+    // Nothing else can draw the cells of a brick.
+    if (c.layout_bits & CLUSTER_BRICKS) != 0u && view.sw_max_px > 0.0 { bin = BIN_SOFTWARE; }
     if params.pass_index == 1u { return select(bin, DROP, occluded(steady(screen, view.jitter.xy))); }
     return select(bin, CLUSTER_LATER, was_occluded(instance, c.cull_center, c.half_extent));
 }

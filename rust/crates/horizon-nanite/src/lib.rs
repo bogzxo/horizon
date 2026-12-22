@@ -17,6 +17,7 @@ use glam::Vec3;
 pub use horizon_mesh3d as mesh3d;
 use horizon_mesh3d::{MeshError, RasterClass, TriMesh};
 
+pub mod brick;
 pub mod bvh;
 pub mod cluster;
 pub mod cook;

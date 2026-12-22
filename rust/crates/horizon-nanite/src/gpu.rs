@@ -208,7 +208,7 @@ pub const BIN_SOFTWARE: u32 = 2;
 
 /// Bit 8 of `GpuClusterHeader::layout_bits`: the cluster is alpha-tested or two-sided.
 pub const CLUSTER_MASKED: u32 = 1 << 8;
-/// Bit 9 of `GpuClusterHeader::layout_bits`: the triangles stand for bricks, small cubes that far plants are made of.
+/// Bit 9 of `GpuClusterHeader::layout_bits`: the triangles stand for bricks, see [`brick`](crate::brick).
 pub const CLUSTER_BRICKS: u32 = 1 << 9;
 /// Bit 31 of `GpuBvhChild::child`: the child is a group of clusters and not a node.
 pub const BVH_LEAF: u32 = 1 << 31;

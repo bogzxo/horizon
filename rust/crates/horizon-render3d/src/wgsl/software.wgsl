@@ -1,5 +1,5 @@
 // software.wgsl: the compute rasteriser for small clusters without holes (plan section 5.5). One workgroup draws one
-// cluster. `plot` comes from one of software64.wgsl, software64_texture.wgsl and software32.wgsl.
+// cluster. Those of bricks are drawn by brick.wgsl. `plot` comes from one of software64.wgsl, software64_texture.wgsl and software32.wgsl.
 //
 // Pixels are kept from frame to frame and are not cleared. Each carries the epoch in which it was written, and
 // a newer epoch beats everything older. A depth from 0 to 1 needs 30 bits and a triangle 27, which leaves the
@@ -102,6 +102,7 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
     if entry >= select(latched, counters[C_RASTER + BIN_SOFTWARE], second) { return; }
     let visible = raster_list[BIN_SOFTWARE * VISIBLE_CAP + entry];
     let item = visible_clusters[visible];
+    if has_bricks(item.cluster) { draw_bricks(visible, item, local); return; }
     let data = cluster_data(item.cluster);
     atomicStore(&edges[local], 0u);
     if local < vertex_count(item.cluster) {
