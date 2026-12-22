@@ -48,7 +48,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::scratch::{Digits, Scratch};
 use crate::{Cursor, EventCtx, Paint, Widget};
 
-use self::find_bar::{FindAction, FindState};
+use self::find_bar::{FindAction, FindField, FindState};
 pub use self::gutter::{ExecutionMarkerKind, InlineLineValue, LineHeat};
 pub use self::hosting::{FoldingRange, InlineHint, LineHighlight, RangeHighlight};
 pub use self::overlays::{CodeLensItem, WhitespaceMode};
@@ -769,6 +769,7 @@ impl CodeEditor {
     pub fn open_find(&mut self, replace: bool) {
         self.find.open = true;
         self.find.focused = true;
+        self.find.focus = FindField::Query;
         self.find.replace_mode = replace;
         self.find.error = None;
         if self.doc.has_selection() {
@@ -778,13 +779,26 @@ impl CodeEditor {
                 self.find.selection_scope =
                     Some((self.doc.selection_start(), self.doc.selection_end()));
             } else if !sel.is_empty() {
-                self.find.query = sel;
+                self.find.query.set_text(sel);
                 self.find.in_selection = false;
                 self.find.selection_scope = None;
             }
         }
+        // What is there is easy to type over.
+        self.find.query.select_all();
         self.find.invalidate_matches();
         self.find.sync_matches(&self.doc);
+    }
+    /// What is looked for and what it is replaced with, as the find bar has them.
+    pub fn find_texts(&self) -> (&str, &str) {
+        (self.find.query.text(), self.find.replace.text())
+    }
+    pub fn is_find_open(&self) -> bool {
+        self.find.open
+    }
+    /// Whether the keyboard is in the find bar rather than in the text.
+    pub fn is_find_focused(&self) -> bool {
+        self.find.open && self.find.focused
     }
     pub fn close_find(&mut self) {
         self.find.open = false;
@@ -1151,8 +1165,14 @@ impl CodeEditor {
         opts: horizon_text::FindOptions,
         in_selection: bool,
     ) {
-        self.find.query = query.into();
-        self.find.replace = replace.into();
+        for (field, text) in [
+            (&mut self.find.query, query),
+            (&mut self.find.replace, replace),
+        ] {
+            if field.text() != text {
+                field.set_text(text);
+            }
+        }
         self.find.case_sensitive = opts.match_case;
         self.find.whole_word = opts.whole_word;
         self.find.regex = opts.regex;
@@ -1163,8 +1183,8 @@ impl CodeEditor {
     }
     fn scoped_matches(&mut self) -> Vec<horizon_text::TextEdit> {
         self.doc.replacement_edits(
-            &self.find.query,
-            &self.find.replace,
+            self.find.query.text(),
+            self.find.replace.text(),
             self.find_options(),
             self.find.selection_scope,
         )
@@ -1242,7 +1262,7 @@ impl CodeEditor {
                 false
             }
         } else {
-            self.doc.find(&self.find.query, opts, forward)
+            self.doc.find(self.find.query.text(), opts, forward)
         };
         self.find.error = self.doc.find_error().map(|s| s.to_owned());
         if found {
@@ -1265,7 +1285,7 @@ impl CodeEditor {
             self.replace_scoped(false) > 0
         } else {
             self.doc
-                .replace_next(&self.find.query, &self.find.replace, opts)
+                .replace_next(self.find.query.text(), self.find.replace.text(), opts)
         };
         self.find.error = self.doc.find_error().map(|s| s.to_owned());
         if ok {
@@ -1292,7 +1312,7 @@ impl CodeEditor {
             self.replace_scoped(true)
         } else {
             self.doc
-                .replace_all(&self.find.query, &self.find.replace, opts)
+                .replace_all(self.find.query.text(), self.find.replace.text(), opts)
         };
         self.find.error = self.doc.find_error().map(|s| s.to_owned());
         if n > 0 {
@@ -2528,7 +2548,7 @@ impl CodeEditor {
                         .unwrap_or_else(|| self.doc.selection_start());
                     if self
                         .doc
-                        .find_from(&self.find.query, self.find.options(), origin, true)
+                        .find_from(self.find.query.text(), self.find.options(), origin, true)
                     {
                         self.found_selection();
                         self.ensure_caret_visible(bounds, font);
@@ -4066,10 +4086,21 @@ impl Widget for CodeEditor {
         }
         match &event.event {
             InputEvent::Pointer(p) => {
-                let (consumed, action) =
-                    self.find
-                        .handle_pointer(bounds, has_minimap, p.phase, p.position, &self.doc);
+                let (consumed, action) = self.find.handle_pointer(
+                    bounds,
+                    has_minimap,
+                    p.phase,
+                    p.position,
+                    &self.doc,
+                    &font,
+                );
                 if consumed {
+                    self.find.scroll_boxes(bounds, has_minimap, &font);
+                    match p.phase {
+                        Phase::Down => ctx.capture(),
+                        Phase::Move => {}
+                        _ => ctx.release(),
+                    }
                     self.apply_find_action(action, bounds, &font);
                     self.update_ime_area(ctx, bounds, &font);
                     ctx.focus();
@@ -4079,9 +4110,14 @@ impl Widget for CodeEditor {
                 }
             }
             InputEvent::MouseMotion(pos) if self.find.open => {
-                let (consumed, _) =
-                    self.find
-                        .handle_pointer(bounds, has_minimap, Phase::Move, *pos, &self.doc);
+                let (consumed, _) = self.find.handle_pointer(
+                    bounds,
+                    has_minimap,
+                    Phase::Move,
+                    *pos,
+                    &self.doc,
+                    &font,
+                );
                 if consumed {
                     ctx.redraw();
                 }
@@ -4095,10 +4131,35 @@ impl Widget for CodeEditor {
         ) && self.find.open
             && ctx.focused
         {
-            let (consumed, action) =
+            let selected = self.find.field().selected_text();
+            let cut = matches!(event.event, InputEvent::Key { key: Key::X, .. });
+            let (consumed, action) = if self.find.focused
+                && event.modifiers.primary()
+                && matches!(
+                    event.event,
+                    InputEvent::Key {
+                        key: Key::C | Key::X,
+                        down: true,
+                        ..
+                    }
+                ) {
+                if selected.is_empty() {
+                    (true, FindAction::None)
+                } else {
+                    ctx.copy_text(selected.to_owned());
+                    let action = if cut {
+                        self.find.edit(|field| field.insert(""))
+                    } else {
+                        FindAction::None
+                    };
+                    (true, action)
+                }
+            } else {
                 self.find
-                    .handle_input(&event.event, event.modifiers, &self.doc);
+                    .handle_input(&event.event, event.modifiers, &self.doc)
+            };
             if consumed {
+                self.find.scroll_boxes(bounds, has_minimap, &font);
                 self.apply_find_action(action, bounds, &font);
                 self.update_ime_area(ctx, bounds, &font);
                 ctx.consume();
