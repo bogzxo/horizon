@@ -97,6 +97,7 @@ mod engine;
 pub mod graphics_menu;
 pub mod inspect2d;
 mod keys;
+pub use keys::Typed;
 pub mod loading;
 pub mod mobile;
 pub mod pipeline2d;

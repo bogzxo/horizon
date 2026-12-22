@@ -1491,6 +1491,16 @@ impl GameEngine {
     pub fn push_input(&mut self, event: InputEvent) {
         self.input.push_at(self.runtime, event)
     }
+    /// Types for a test, through the code a window's keyboard and input method events take.
+    /// A paste it asks for is not answered; push `InputEvent::Paste` for that.
+    pub fn push_typed(&mut self, typed: crate::Typed<'_>) {
+        crate::keys::route_typed(typed, &mut self.input, self.runtime);
+    }
+    /// The scene on top, when it is a `T`.
+    pub fn top_scene_mut<T: Scene>(&mut self) -> Option<&mut T> {
+        let layer = self.scenes.layers.last_mut()?;
+        (layer.scene.as_mut() as &mut dyn std::any::Any).downcast_mut()
+    }
     pub fn frame(&self) -> &Frame {
         &self.frame
     }

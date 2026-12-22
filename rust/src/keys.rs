@@ -17,6 +17,72 @@ pub(crate) struct Routed {
     pub paste: bool,
 }
 
+/// What the keyboard and the input method of a window say, without the window system's
+/// own types, so that a test can type with [`GameEngine::push_typed`](crate::GameEngine::push_typed)
+/// along the path a window's events take.
+#[derive(Clone, Copy, Debug)]
+pub enum Typed<'a> {
+    /// A key went down or up. `text` is what it typed, if anything: on Windows the
+    /// characters of its `WM_CHAR` messages, with a dead key's accent already on them.
+    Key {
+        key: Key,
+        down: bool,
+        repeat: bool,
+        text: Option<&'a str>,
+    },
+    /// The input method finished a word.
+    Commit(&'a str),
+    /// The input method is composing: the text so far and the caret in it, in bytes.
+    Preedit(&'a str, Option<(usize, usize)>),
+    /// The input method was closed.
+    ImeClosed,
+}
+
+/// Pushes what was typed into `input`. True when it asks to paste.
+pub(crate) fn route_typed(typed: Typed<'_>, input: &mut InputState, time: f64) -> bool {
+    match typed {
+        Typed::Key {
+            key,
+            down,
+            repeat,
+            text,
+        } => {
+            input.push_at(time, Input::Key { key, down, repeat });
+            let mods = input.modifiers;
+            if down
+                && !mods.super_key
+                && (!mods.control || mods.alt)
+                && let Some(text) = text
+            {
+                let printable: String = text.chars().filter(|c| !c.is_control()).collect();
+                if !printable.is_empty() {
+                    input.push_at(time, Input::Text(printable))
+                }
+            }
+            return down && mods.primary() && key == Key::V && !mods.alt && !repeat;
+        }
+        Typed::Commit(text) => input.push_at(time, Input::Text(text.to_owned())),
+        Typed::Preedit(text, cursor) => input.push_at(
+            time,
+            Input::Composition {
+                text: text.to_owned(),
+                cursor: cursor.and_then(|(a, b)| {
+                    (text.is_char_boundary(a) && text.is_char_boundary(b))
+                        .then_some(a.min(b)..a.max(b))
+                }),
+            },
+        ),
+        Typed::ImeClosed => input.push_at(
+            time,
+            Input::Composition {
+                text: String::new(),
+                cursor: None,
+            },
+        ),
+    }
+    false
+}
+
 /// Pushes the input carried by `event` into `input`, stamped with `time`.
 /// Lifecycle events (close, resize, focus of the surface, files) are not input and
 /// return `Routed::default()` for the host to handle.
@@ -49,50 +115,29 @@ pub(crate) fn route_input(
             )
         }
         WindowEvent::KeyboardInput { event, .. } => {
-            let key = match event.physical_key {
-                PhysicalKey::Code(code) => key(code),
-                _ => Key::Unknown,
-            };
-            let held = down(event.state);
-            input.push_at(
-                time,
-                Input::Key {
-                    key,
-                    down: held,
+            paste = route_typed(
+                Typed::Key {
+                    key: match event.physical_key {
+                        PhysicalKey::Code(code) => key(code),
+                        _ => Key::Unknown,
+                    },
+                    down: down(event.state),
                     repeat: event.repeat,
+                    text: event.text.as_deref(),
                 },
-            );
-            let mods = input.modifiers;
-            paste = held && mods.primary() && key == Key::V && !mods.alt && !event.repeat;
-            if held
-                && !mods.super_key
-                && (!mods.control || mods.alt)
-                && let Some(text) = event.text.as_deref()
-            {
-                let printable: String = text.chars().filter(|c| !c.is_control()).collect();
-                if !printable.is_empty() {
-                    input.push_at(time, Input::Text(printable))
-                }
-            }
+                input,
+                time,
+            )
         }
-        WindowEvent::Ime(Ime::Commit(text)) => input.push_at(time, Input::Text(text.clone())),
-        WindowEvent::Ime(Ime::Preedit(text, cursor)) => input.push_at(
-            time,
-            Input::Composition {
-                text: text.clone(),
-                cursor: cursor.and_then(|(a, b)| {
-                    (text.is_char_boundary(a) && text.is_char_boundary(b))
-                        .then_some(a.min(b)..a.max(b))
-                }),
-            },
-        ),
-        WindowEvent::Ime(Ime::Disabled) => input.push_at(
-            time,
-            Input::Composition {
-                text: String::new(),
-                cursor: None,
-            },
-        ),
+        WindowEvent::Ime(Ime::Commit(text)) => {
+            route_typed(Typed::Commit(text), input, time);
+        }
+        WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
+            route_typed(Typed::Preedit(text, *cursor), input, time);
+        }
+        WindowEvent::Ime(Ime::Disabled) => {
+            route_typed(Typed::ImeClosed, input, time);
+        }
         WindowEvent::CursorMoved { position, .. } => {
             input.push_at(time, Input::moved(logical(position.x, position.y)))
         }
