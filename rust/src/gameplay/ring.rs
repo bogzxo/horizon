@@ -5,11 +5,17 @@
 
 use std::collections::VecDeque;
 
+use std::time::Duration;
+
 use glam::Vec2;
+use web_time::Instant;
 use hidl_runtime::vm::{Checkpoint, LineCount};
 use horizon_scene::{EntityId, Transform3D, World, WorldSnapshot};
 
 use super::host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, State, TickInput, ReloadReport};
+
+/// How long lines are counted after the last [`GameplayHost::heatmap`].
+pub const WATCH: Duration = Duration::from_secs(5);
 
 pub(crate) struct RingEntry {
     pub tick: u64,
@@ -98,12 +104,12 @@ pub struct HeatLine {
 }
 
 impl GameplayHost {
-    /// Starts recording one entry per tick, keeping the newest `capacity`, and counts the lines
-    /// the scripts run. Call it before the first tick; the state at tick 0 is kept too.
+    /// Starts recording one entry per tick, keeping the newest `capacity`. Call it before the first
+    /// tick; the state at tick 0 is kept too. The lines the scripts run are not counted, because only
+    /// the VM can: see [`heatmap`](Self::heatmap).
     pub fn record_history(&mut self, capacity: usize) {
         self.ring_mut().capacity = capacity.max(2);
         self.recording = true;
-        self.enable_counters();
     }
 
     pub fn time_travel_status(&self) -> TimeTravelStatus {
@@ -180,8 +186,26 @@ impl GameplayHost {
         self.rewind_to_tick(world, target)
     }
 
-    /// Execution counts per source line up to the world's current tick, hottest first.
-    pub fn heatmap(&self) -> Vec<HeatLine> {
+    /// Counts the lines the scripts run until nobody asked for [`WATCH`].
+    fn watch_lines(&mut self) {
+        if self.lines_watched.is_some() || !self.vm().counters_enabled() {
+            self.enable_counters();
+            self.lines_watched = Some(Instant::now());
+        }
+    }
+    /// Stops counting when nobody asked for a while.
+    pub(super) fn forget_lines(&mut self) {
+        if self.lines_watched.is_some_and(|asked| asked.elapsed() > WATCH) {
+            self.lines_watched = None;
+            self.vm_mut().disable_counters();
+        }
+    }
+
+    /// Execution counts per source line up to the world's current tick, hottest first. Asking is what
+    /// has the lines counted, so the first answer is empty. When nobody asked for [`WATCH`] the
+    /// scripts run as compiled code again.
+    pub fn heatmap(&mut self) -> Vec<HeatLine> {
+        self.watch_lines();
         let lines = match self.ring().get(self.tick()) {
             Some(entry) => entry.lines.clone(),
             None => self.line_counts(),

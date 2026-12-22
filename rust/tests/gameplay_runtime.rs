@@ -678,7 +678,7 @@ fn an_hpak_with_a_native_image_runs_as_on_the_vm() {
     );
     assert!(native.vm().has_native());
     assert_eq!(*vm.tier(), ScriptTier::Vm);
-    assert!(!vm.vm().has_native());
+    vm.vm_mut().remove_native();
 
     // The same world, heap and coroutines after every tick. The two play in one world, one after
     // the other, because a snapshot has the number of its world in it.
@@ -794,7 +794,6 @@ behaviour Counter() for prefabs.Unit {
             panic!("{why}: {}", host.tier());
         };
         assert!(reason.contains(why), "{why}: {reason}");
-        assert!(!host.vm().has_native());
         let mut world = World::new();
         let unit = world.spawn("Unit");
         world.add(unit, horizon::gameplay::ScriptBinding::new("Counter", Vec::new())).unwrap();
