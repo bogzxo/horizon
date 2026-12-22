@@ -4,6 +4,7 @@ use horizon_graphics::Canvas;
 use horizon_input::{InputEvent, Key, Modifiers, Phase};
 use horizon_text::{FindOptions, TextDocument, TextPosition};
 
+use crate::settings::LineEdit;
 use crate::{Paint, Theme};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,8 +60,10 @@ pub(crate) struct FindBarLayout {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FindState {
-    pub(crate) query: String,
-    pub(crate) replace: String,
+    pub(crate) query: LineEdit,
+    pub(crate) replace: LineEdit,
+    /// The box whose text the pointer is selecting.
+    dragging: Option<FindField>,
     pub(crate) open: bool,
     pub(crate) focused: bool,
     pub(crate) replace_mode: bool,
@@ -91,6 +94,39 @@ pub(crate) struct FindState {
 impl FindState {
     const LINES_PER_FRAME_BUDGET: usize = 4096;
 
+    /// The size of the text in the boxes, and the space on each side of it.
+    const PX: f32 = 12.0;
+    const INSET: f32 = 6.0;
+
+    pub(crate) fn field(&self) -> &LineEdit {
+        match self.focus {
+            FindField::Query => &self.query,
+            FindField::Replace => &self.replace,
+        }
+    }
+
+    fn field_mut(&mut self) -> &mut LineEdit {
+        match self.focus {
+            FindField::Query => &mut self.query,
+            FindField::Replace => &mut self.replace,
+        }
+    }
+
+    /// Changes the box with the keyboard and says what follows from it.
+    pub(crate) fn edit(&mut self, change: impl FnOnce(&mut LineEdit) -> bool) -> FindAction {
+        let field = self.field_mut();
+        let before = field.len();
+        let same = field.text().to_owned();
+        change(field);
+        let changed = before != field.len() || same != field.text();
+        if changed && self.focus == FindField::Query {
+            self.invalidate_matches();
+            FindAction::OptionsChanged
+        } else {
+            FindAction::UiChanged
+        }
+    }
+
     pub(crate) fn options(&self) -> FindOptions {
         FindOptions {
             match_case: self.case_sensitive,
@@ -120,7 +156,7 @@ impl FindState {
             None
         };
         let key = (
-            self.query.clone(),
+            self.query.text().to_owned(),
             self.case_sensitive,
             self.whole_word,
             self.regex,
@@ -151,7 +187,7 @@ impl FindState {
             return false;
         }
         let opts = self.options();
-        let Ok(re) = doc.compile_find(&self.query, opts) else {
+        let Ok(re) = doc.compile_find(self.query.text(), opts) else {
             self.scan_complete = true;
             return false;
         };
@@ -207,7 +243,7 @@ impl FindState {
             return;
         }
         let opts = self.options();
-        if let Ok(re) = doc.compile_find(&self.query, opts) {
+        if let Ok(re) = doc.compile_find(self.query.text(), opts) {
             doc.regex_match_ranges_in_lines(
                 &re,
                 opts.whole_word,
@@ -365,11 +401,31 @@ impl FindState {
         phase: Phase,
         pos: Vec2,
         doc: &TextDocument,
+        font: &horizon_graphics::Font,
     ) -> (bool, FindAction) {
         if !self.open {
+            self.dragging = None;
             return (false, FindAction::None);
         }
         let l = self.layout(bounds, has_minimap);
+        let place = |field: &LineEdit, rect: Rect| {
+            field.place_at(font, Self::PX, pos.x - rect.x - Self::INSET)
+        };
+        if let Some(field) = self.dragging {
+            let rect = match field {
+                FindField::Query => Some(l.query_box),
+                FindField::Replace => l.replace_box,
+            };
+            if matches!(phase, Phase::Move)
+                && let Some(rect) = rect
+            {
+                let field = self.field_mut();
+                field.move_to(place(field, rect), true);
+                return (true, FindAction::UiChanged);
+            }
+            self.dragging = None;
+            return (true, FindAction::None);
+        }
         if matches!(phase, Phase::Move) {
             self.hover = self.hit_button(bounds, has_minimap, pos);
             return (l.bar.contains(pos), FindAction::None);
@@ -395,10 +451,16 @@ impl FindState {
             }
             FindButton::QueryBox => {
                 self.focus = FindField::Query;
+                self.dragging = Some(self.focus);
+                self.query.move_to(place(&self.query, l.query_box), false);
                 FindAction::UiChanged
             }
             FindButton::ReplaceBox => {
                 self.focus = FindField::Replace;
+                self.dragging = Some(self.focus);
+                if let Some(rect) = l.replace_box {
+                    self.replace.move_to(place(&self.replace, rect), false);
+                }
                 FindAction::UiChanged
             }
             FindButton::Case => {
@@ -496,6 +558,7 @@ impl FindState {
                                 FindField::Query => FindField::Replace,
                                 FindField::Replace => FindField::Query,
                             };
+                            self.field_mut().select_all();
                         }
                         (true, FindAction::UiChanged)
                     }
@@ -514,78 +577,14 @@ impl FindState {
                         };
                         (true, action)
                     }
-                    Key::Backspace => {
-                        let changed = match self.focus {
-                            FindField::Query => {
-                                if mods.primary() {
-                                    let had = !self.query.is_empty();
-                                    self.query.clear();
-                                    had
-                                } else {
-                                    self.query.pop().is_some()
-                                }
-                            }
-                            FindField::Replace => {
-                                if mods.primary() {
-                                    let had = !self.replace.is_empty();
-                                    self.replace.clear();
-                                    had
-                                } else {
-                                    self.replace.pop().is_some()
-                                }
-                            }
-                        };
-                        if changed && self.focus == FindField::Query {
-                            self.invalidate_matches();
-                            (true, FindAction::OptionsChanged)
-                        } else {
-                            (true, FindAction::UiChanged)
-                        }
-                    }
                     Key::Up => (true, FindAction::Find(false)),
                     Key::Down => (true, FindAction::Find(true)),
-                    _ => (false, FindAction::None),
+                    // The box has the keyboard, so nothing it does not know may reach the text behind it.
+                    key => (true, self.edit(|field| field.key(key, mods))),
                 }
             }
-            InputEvent::Text(text) if self.focused => {
-                let mut changed_query = false;
-                let mut any = false;
-                for ch in text.chars() {
-                    if ch.is_control() {
-                        continue;
-                    }
-                    any = true;
-                    match self.focus {
-                        FindField::Query => {
-                            self.query.push(ch);
-                            changed_query = true;
-                        }
-                        FindField::Replace => self.replace.push(ch),
-                    }
-                }
-                if !any {
-                    return (true, FindAction::None);
-                }
-                if changed_query {
-                    self.invalidate_matches();
-                    (true, FindAction::OptionsChanged)
-                } else {
-                    (true, FindAction::UiChanged)
-                }
-            }
-            InputEvent::Paste(text) if self.focused => {
-                let clean: String = text.chars().filter(|c| *c != '\r' && *c != '\n').collect();
-                match self.focus {
-                    FindField::Query => {
-                        self.query.push_str(&clean);
-                        self.invalidate_matches();
-                        (true, FindAction::OptionsChanged)
-                    }
-                    FindField::Replace => {
-                        self.replace.push_str(&clean);
-                        (true, FindAction::UiChanged)
-                    }
-                }
+            InputEvent::Text(text) | InputEvent::Paste(text) if self.focused => {
+                (true, self.edit(|field| field.insert(text)))
             }
             _ => (false, FindAction::None),
         }
@@ -797,12 +796,27 @@ impl FindState {
         }
     }
 
+    /// Keeps the caret of both boxes in sight.
+    pub(crate) fn scroll_boxes(
+        &mut self,
+        bounds: Rect,
+        has_minimap: bool,
+        font: &horizon_graphics::Font,
+    ) {
+        let l = self.layout(bounds, has_minimap);
+        let width = |rect: Rect| rect.width - 2.0 * Self::INSET;
+        self.query.keep_caret_in(font, Self::PX, width(l.query_box));
+        if let Some(rect) = l.replace_box {
+            self.replace.keep_caret_in(font, Self::PX, width(rect));
+        }
+    }
+
     fn draw_input(
         canvas: &mut Canvas,
         font: &horizon_graphics::Font,
         theme: &Theme,
         rect: Rect,
-        value: &str,
+        value: &LineEdit,
         placeholder: &str,
         focused: bool,
         has_error: bool,
@@ -817,13 +831,11 @@ impl FindState {
         };
         canvas.stroke_rect(rect, 4.0, if focused { 1.5 } else { 1.0 }, border);
 
-        let text = if value.is_empty() { placeholder } else { value };
-        let color = if value.is_empty() {
-            theme.muted.with_alpha(0.6)
+        let (text, color) = if value.is_empty() {
+            (placeholder, theme.muted.with_alpha(0.6))
         } else {
-            theme.text
+            (value.text(), theme.text)
         };
-        let px = 12.0;
         let inner = Rect::new(
             rect.x + 4.0,
             rect.y + 1.0,
@@ -831,26 +843,16 @@ impl FindState {
             rect.height - 2.0,
         );
         canvas.clipped(inner, |c| {
-            let tw = font.measure(value, px).x;
-            let scroll_x = if tw > inner.width - 4.0 {
-                tw - (inner.width - 4.0)
-            } else {
-                0.0
-            };
-            let ty = rect.y + (rect.height - font.line_height(px)) * 0.5;
-            c.text(
-                font,
-                text,
-                Vec2::new(inner.x + 2.0 - scroll_x, ty),
-                px,
-                color,
-            );
+            let left = rect.x + Self::INSET - value.scroll;
+            let bar =
+                |x: f32, width: f32| Rect::new(left + x, rect.y + 4.0, width, rect.height - 8.0);
+            if focused && let Some((from, to)) = value.selection_span(font, Self::PX) {
+                c.fill_rect(bar(from, to - from), theme.accent.with_alpha(0.35));
+            }
+            let ty = rect.y + (rect.height - font.line_height(Self::PX)) * 0.5;
+            c.text(font, text, Vec2::new(left, ty), Self::PX, color);
             if focused {
-                let cx = inner.x + 2.0 + tw - scroll_x;
-                c.fill_rect(
-                    Rect::new(cx, rect.y + 4.0, 1.5, rect.height - 8.0),
-                    theme.accent,
-                );
+                c.fill_rect(bar(value.caret_x(font, Self::PX), 1.5), theme.accent);
             }
         });
     }
