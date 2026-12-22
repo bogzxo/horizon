@@ -317,3 +317,109 @@ impl CodeEditor {
         }
     }
 }
+
+/// How wide every printable ASCII character and every space of a tab is, when that is the same for
+/// all of them, whatever stands next to them. `None` for a font whose lines have to be shaped to
+/// know how wide they are.
+pub(super) fn monospace_cell(font: &Font, px: f32, options: &TextOptions) -> Option<f32> {
+    let width = |text: &str| font.layout_shared(text, px, options).size.x;
+    let cell = width("M");
+    if !(cell.is_finite() && cell > 0.) {
+        return None;
+    }
+    let fits = |text: &str, cells: f32| (width(text) - cells * cell).abs() < 0.01 * cell;
+    // Each character for itself, with a space between so no two of them become a ligature.
+    let mut apart = String::new();
+    let mut together = String::new();
+    for c in '!'..='~' {
+        apart.push(c);
+        apart.push(' ');
+        together.push(c);
+    }
+    let single = font.layout_shared(&apart, px, options);
+    (single
+        .glyphs
+        .iter()
+        .all(|glyph| (glyph.advance - cell).abs() < 0.001 * cell)
+        && fits(&apart, (together.len() * 2 - 1) as f32)
+        && fits(&together, together.len() as f32)
+        && fits("a -> b => c != d <= e >= f == g :: h // i ... fi", 48.)
+        && fits("a\tb", 2. + options.tab_width))
+    .then_some(cell)
+}
+
+/// How many cells of [`monospace_cell`] a line takes, without the spaces at its end as in
+/// [`TextLayout::size`]. `None` when there is more in it than printable ASCII and tabs.
+pub(super) fn cells_of(text: &str, tab_size: usize) -> Option<usize> {
+    let text = text.trim_end_matches([' ', '\t']).as_bytes();
+    let (mut tabs, mut other) = (0, false);
+    for &byte in text {
+        tabs += usize::from(byte == b'\t');
+        other |= !matches!(byte, b' '..=b'~' | b'\t');
+    }
+    (!other).then_some(text.len() - tabs + tabs * tab_size)
+}
+
+#[cfg(test)]
+mod width_tests {
+    use super::*;
+
+    #[test]
+    fn counted_widths_are_the_shaped_ones() {
+        let font = Font::mono();
+        let options = TextOptions {
+            wrap: TextWrap::None,
+            tab_width: 4.,
+            ..TextOptions::default()
+        };
+        for px in [11., 13., 14.5, 27.] {
+            let cell = monospace_cell(&font, px, &options).expect("a monospaced font");
+            for text in [
+                "",
+                "    ",
+                "let x = 1;",
+                "\t\tif a != b && c >= d { return a -> b; } // ...  ",
+                "    fn first_office(files: &[File]) => \"fi ffi www\" /* 0xff */;\t",
+                "a\tb\tc",
+            ] {
+                let cells = cells_of(text, 4).expect("plain text");
+                let shaped = font.layout_shared(text, px, &options).size.x;
+                assert!(
+                    (cells as f32 * cell - shaped).abs() < 0.05,
+                    "{text:?} at {px}: {cells} cells of {cell}, shaped {shaped}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn other_text_and_other_fonts_are_shaped() {
+        assert_eq!(cells_of("let ä = 1;", 4), None);
+        assert_eq!(cells_of("a\u{7f}", 4), None);
+        assert_eq!(cells_of("日本", 4), None);
+        let options = TextOptions::default();
+        assert_eq!(monospace_cell(&Font::default(), 14., &options), None);
+    }
+
+    #[test]
+    fn a_long_file_scrolls_as_far_as_its_widest_line() {
+        let mut lines: Vec<String> = (0..3000).map(|i| format!("let x{i} = {i};")).collect();
+        lines[2000] = "x".repeat(300);
+        lines[2001] = "日本".repeat(40);
+        let mut ed = CodeEditor::new(lines.join("\n"));
+        let font = ed.editor_font(&Font::mono());
+        let options = ed.text_options(None);
+        let shaped = |text: &str| font.layout_shared(text, ed.font_px, &options).size.x;
+        let (long, wide) = (shaped(&lines[2000]), shaped(&lines[2001]));
+        assert!((ed.cached_max_line_px(&font) - long.max(wide) - 40.).abs() < 0.1);
+        // And follows an edit of the line that was the widest.
+        ed.document_mut()
+            .set_caret(TextPosition::new(2000, 0), TextPosition::new(2000, 0));
+        ed.insert_text("yy");
+        let longer = font
+            .layout_shared(&format!("yy{}", lines[2000]), ed.font_px, &options)
+            .size
+            .x;
+        assert!((ed.cached_max_line_px(&font) - longer.max(wide) - 40.).abs() < 0.1);
+    }
+}

@@ -90,6 +90,8 @@ struct EditorCache {
     tab_size: usize,
     width_key: Option<(usize, u32, usize, u64)>,
     widths: Vec<f32>,
+    /// How wide every character of plain text is, when they are all equally wide.
+    cell: Option<f32>,
     wrap_ime: Option<(TextPosition, String)>,
     wrap_inlays: u64,
     max_width_version: u64,
@@ -2179,16 +2181,19 @@ impl CodeEditor {
             cache.widths.resize(count, 0.);
         }
         let opts = self.text_options(None);
+        if cache.width_key != Some(key) {
+            cache.cell = shaped::monospace_cell(&font, self.font_px, &opts);
+        }
+        let cell = cache.cell;
+        let services = self.services();
         for line in affected {
             let text = self.doc.line_at(line);
-            cache.widths[line] = font.layout_shared(text, self.font_px, &opts).size.x
-                + self.services().inlays_width_between(
-                    &font,
-                    self.font_px,
-                    line,
-                    0,
-                    text.len() + 1,
-                );
+            // Nearly every line of code. Shaping all lines of a long file takes seconds.
+            let shaped = cell
+                .and_then(|cell| Some(shaped::cells_of(text, self.tab_size)? as f32 * cell))
+                .unwrap_or_else(|| font.layout_shared(text, self.font_px, &opts).size.x);
+            cache.widths[line] = shaped
+                + services.inlays_width_between(&font, self.font_px, line, 0, text.len() + 1);
         }
         cache.width_key = Some(key);
         cache.max_width_version = ver;
