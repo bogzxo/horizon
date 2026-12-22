@@ -78,7 +78,7 @@ mod tests {
     /// up to far behind the mesh.
     fn falloff(mesh: &NaniteMesh, turn: usize, random: &mut Random) -> f32 {
         let size = (Vec3::from(mesh.header.bounds_max) - Vec3::from(mesh.header.bounds_min)).length();
-        if turn % 3 == 0 { 0.0 } else { 1.0 / (size * 10.0f32.powf(random.unit() * 3.0 - 2.0)) }
+        if turn.is_multiple_of(3) { 0.0 } else { 1.0 / (size * 10.0f32.powf(random.unit() * 3.0 - 2.0)) }
     }
 
     /// Pages loaded in a random order that keeps the streamer's promise: parents first.
