@@ -394,6 +394,26 @@ impl Default for ReflectionProbe3D {
     }
 }
 
+/// Light that comes back from walls, floors and ceilings in a room or a street. A grid of probes keeps how much light arrives
+/// everywhere in the box, so the sky no longer lights what is under a roof.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LightProbeVolume3D {
+    /// Of its box, around the entity. Everything in it gets its light, also the walls at its edge.
+    pub size: Vec3,
+    /// Metres from one probe to the next.
+    pub spacing: f32,
+    /// How far outside the box it fades.
+    pub blend: f32,
+    /// The higher one wins where boxes overlap.
+    pub priority: i32,
+}
+
+impl Default for LightProbeVolume3D {
+    fn default() -> Self {
+        Self { size: Vec3::new(10.0, 4.0, 10.0), spacing: 1.0, blend: 0.5, priority: 0 }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CameraProjection3D {
     #[default]
@@ -505,8 +525,8 @@ macro_rules! placed {
     };
 }
 placed!(
-    Material3D, DirectionalLight3D, OmniLight3D, SpotLight3D, WorldEnvironment3D, ReflectionProbe3D, Camera3D,
-    AudioSource3D, AudioListener3D
+    Material3D, DirectionalLight3D, OmniLight3D, SpotLight3D, WorldEnvironment3D, ReflectionProbe3D,
+    LightProbeVolume3D, Camera3D, AudioSource3D, AudioListener3D
 );
 
 impl Component for NaniteMesh3D {

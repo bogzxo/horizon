@@ -28,6 +28,7 @@ pub struct RenderWorld3D {
     /// Positions are in world space here. The renderer makes them relative to each view's camera.
     pub lights: Vec<GpuLight>,
     pub probes: Vec<ReflectionProbe>,
+    pub light_probes: Vec<LightProbeVolume>,
     pub environment: GpuEnvironment,
     /// New since the last epoch.
     pub meshes: Vec<(MeshHandle, Arc<dyn MeshAsset>)>,
@@ -49,6 +50,7 @@ impl RenderWorld3D {
         self.materials.clear();
         self.lights.clear();
         self.probes.clear();
+        self.light_probes.clear();
         self.meshes.clear();
         self.textures.clear();
         self.environment = GpuEnvironment::default();
@@ -148,7 +150,24 @@ pub struct ReflectionProbe {
     pub always: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// A box with a grid of light probes (plan section 7.3). Inside it, indirect light comes from the probes and not from the
+/// sky. It should reach a little past the walls of the rooms in it, because it fades at its edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightProbeVolume {
+    /// Stays the same while the volume lives.
+    pub entity: u32,
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub half_extent: Vec3,
+    /// Metres from one probe to the next. The grid takes the nearest distance that fits the box.
+    pub spacing: f32,
+    /// Metres over which it fades at the box's edge.
+    pub blend: f32,
+    /// The higher one wins where boxes overlap.
+    pub priority: i32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GiMode {
     Off,
     Sky,
@@ -163,6 +182,12 @@ pub enum GiMode {
 pub struct Settings3D {
     /// How far, in pixels, a drawn LOD may be from the finest one.
     pub threshold_px: f32,
+    /// The triangles to draw at most, 0 for no such target. While there are more, the pixel error grows, and it goes
+    /// back to `threshold_px` when there is room. It follows the picture within about a second.
+    pub triangle_budget: u32,
+    /// Metres from which on the pixel error grows with the distance: twice as far away it is twice as large. 0 for the
+    /// same error everywhere.
+    pub detail_distance: f32,
     pub render_scale: f32,
     /// Texels of the shadow atlas.
     pub shadow_pool: [u32; 2],
@@ -195,12 +220,16 @@ pub struct Settings3D {
     /// How much greener than daylight or a lamp that light is, from -1 to 1, as fluorescent tubes are. Above 0 makes the
     /// image more magenta.
     pub white_tint: f32,
+    /// How many cube faces of light probes may be drawn a frame, six for a probe. 0 leaves all probes as they are.
+    pub light_probe_faces: u32,
 }
 
 impl Default for Settings3D {
     fn default() -> Self {
         Self {
             threshold_px: 1.0,
+            triangle_budget: 0,
+            detail_distance: 0.0,
             render_scale: 1.0,
             shadow_pool: [4096, 4096],
             gi: GiMode::Probes,
@@ -219,6 +248,7 @@ impl Default for Settings3D {
             exposure_ev100: 15.0,
             white_temperature: 6500.0,
             white_tint: 0.0,
+            light_probe_faces: 6,
         }
     }
 }
@@ -301,6 +331,9 @@ pub struct Stats3D {
     pub clusters_hardware: u32,
     pub clusters_software: u32,
     pub triangles: u32,
+    /// The pixel error that was drawn with, which a budget or full lists can make larger than the settings say. The
+    /// largest of all views, up to `Settings3D::detail_distance`.
+    pub error_px: f32,
     pub pages_resident: u32,
     pub pages_missing: u32,
     /// The bits of the `C_OVERFLOW` counter: 1 nodes, 2 clusters, 4 visible clusters.
@@ -309,6 +342,11 @@ pub struct Stats3D {
     pub software: SoftwareRaster,
     /// Milliseconds a step, by [`frame::Step::name`](crate::frame::Step::name). Empty without timestamps.
     pub gpu_ms: Vec<(&'static str, f32)>,
+    pub light_probes: u32,
+    /// How many of them are still to be drawn. 0 too while nothing can be drawn, because there are four views.
+    pub light_probes_left: u32,
+    /// Cube faces that were drawn for them ahead of the last frame.
+    pub light_probe_faces: u32,
 }
 
 impl Default for Stats3D {
@@ -319,12 +357,16 @@ impl Default for Stats3D {
             clusters_hardware: 0,
             clusters_software: 0,
             triangles: 0,
+            error_px: 0.0,
             pages_resident: 0,
             pages_missing: 0,
             overflow: 0,
             hardware: HardwareRaster::VertexPulling,
             software: SoftwareRaster::Off,
             gpu_ms: vec![],
+            light_probes: 0,
+            light_probes_left: 0,
+            light_probe_faces: 0,
         }
     }
 }

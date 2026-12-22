@@ -9,14 +9,14 @@ use glam::{Affine3, Vec3};
 use crate::assets3d::Keep;
 use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
-    Camera3D, DirectionalLight3D, Exposure3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D,
+    Camera3D, DirectionalLight3D, Exposure3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WorldEnvironment3D, block_tree,
 };
 use crate::core::Color;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::{
-    Camera, DebugView, GiMode, GpuLayer, MeshHandle, Pick3D, PickAnswer, PickTicket, ReflectionProbe, Settings3D,
-    Stats3D, View3D,
+    Camera, DebugView, GiMode, GpuLayer, LightProbeVolume, MeshHandle, Pick3D, PickAnswer, PickTicket, ReflectionProbe,
+    Settings3D, Stats3D, View3D,
 };
 use crate::scene::{Component, ComponentId, Entity, EntityId, World};
 
@@ -32,6 +32,10 @@ const MOST_RANGES: usize = 256;
 
 /// A cut block that has stood still for so many frames is no longer being dragged, and its mesh is worth keeping.
 const CALM: u32 = 30;
+
+/// Metres by which a volume of light probes is larger than its box at least. Lying exactly at its edge, walls would be half
+/// inside and half outside.
+const REACH: f32 = 0.05;
 
 /// How a view is drawn, and from where.
 #[derive(Clone, Debug, PartialEq)]
@@ -94,8 +98,9 @@ struct Slot {
     textures: Vec<TextureUse>,
     texture_version: u32,
     masked: bool,
-    /// From the shape: `GpuInstance::tint`, and what its size is multiplied by to get `max_scale`.
-    look: (u32, f32),
+    /// From the shape: `GpuInstance::tint`, what its size is multiplied by to get `max_scale`, and how much coarser it
+    /// may be, as flags.
+    look: (u32, f32, u32),
     /// The pose the instance was last made for and whether it was shown. `None` when something else about it
     /// has changed since.
     made_for: Option<(Affine3, bool)>,
@@ -132,6 +137,7 @@ pub struct Extractor3D {
     dirty: Vec<u64>,
     lights: Vec<GpuLight>,
     probes: Vec<ReflectionProbe>,
+    light_probes: Vec<LightProbeVolume>,
     views: Vec<LastView>,
     camera: Option<EntityId>,
     walks: u32,
@@ -215,6 +221,7 @@ impl Extractor3D {
         self.dirty.resize(self.instances.len().div_ceil(64), 0);
         self.lights.clear();
         self.probes.clear();
+        self.light_probes.clear();
         self.meshes.update(self.ring.epoch() + 1);
         // Read once: what is sent has to fit what the renderer is told the frame needs.
         let taken = self.link.taken();
@@ -246,6 +253,7 @@ impl Extractor3D {
         let world = self.ring.fill(&self.instances, &self.materials, |out| {
             out.lights.extend_from_slice(&self.lights);
             out.probes.extend_from_slice(&self.probes);
+            out.light_probes.extend_from_slice(&self.light_probes);
             self.meshes.send(taken, &mut out.meshes);
             self.textures.send(&mut out.textures);
             for request in views {
@@ -423,6 +431,24 @@ impl Extractor3D {
                     priority: probe.priority,
                     always: probe.refresh == ProbeRefresh3D::Always,
                 });
+            } else if kind == TypeId::of::<LightProbeVolume3D>() {
+                let (Some(volume), (true, Some(matrix))) =
+                    (walk.world.component::<LightProbeVolume3D>(info.id), place())
+                else {
+                    continue;
+                };
+                let (scale, rotation, position) = matrix.to_scale_rotation_translation();
+                let blend = volume.blend.max(0.0);
+                self.light_probes.push(LightProbeVolume {
+                    entity: id.index() as u32,
+                    position,
+                    rotation: rotation.normalize(),
+                    // The renderer fades inside of the box, and a box that ends at the walls has to light them in full.
+                    half_extent: (volume.size * scale).abs() * 0.5 + blend.max(REACH),
+                    spacing: volume.spacing,
+                    blend,
+                    priority: volume.priority,
+                });
             } else if kind == TypeId::of::<WorldEnvironment3D>()
                 && look.is_none()
                 && walk.world.hierarchy_enabled(id)
@@ -573,7 +599,7 @@ impl Extractor3D {
         let mut now = GpuInstance::zeroed();
         if let (Some(mesh), Some(run), true) = (slot.mesh, slot.materials, shown) {
             let cast_shadows = !matches!(&slot.shape, Shape::Mesh(mesh) if !mesh.cast_shadows);
-            let (tint, finer) = slot.look;
+            let (tint, finer, coarser) = slot.look;
             let matrix = Affine3 {
                 matrix3: matrix.matrix3 * glam::Mat3::from_diagonal(slot.scale),
                 translation: matrix.translation,
@@ -586,7 +612,7 @@ impl Extractor3D {
             now.material_base = self.materials.base(run);
             now.entity = slot.component.owner.index() as u32;
             now.tint = tint;
-            now.flags = INSTANCE_VISIBLE;
+            now.flags = INSTANCE_VISIBLE | coarser;
             if matrix.matrix3.determinant() < 0.0 {
                 now.flags |= INSTANCE_MIRRORED;
             }
@@ -689,12 +715,15 @@ fn mesh_of(meshes: &mut MeshTable, id: ComponentId, shape: &Shape) -> (Option<Me
 }
 
 /// See `Slot::look`.
-fn look_of(shape: &Shape) -> (u32, f32) {
+fn look_of(shape: &Shape) -> (u32, f32, u32) {
     match shape {
         // A larger scale asks for finer levels. A smaller one than the real one would also shrink the spheres
-        // of the LOD test, and then a cut could have holes, so a positive bias does nothing yet.
-        Shape::Mesh(mesh) => (tint_of(mesh.tint), (-mesh.lod_bias.clamp(-8.0, 0.0)).exp2()),
-        Shape::Block(_) | Shape::Cut(_) => (0, 1.0),
+        // of the LOD test, and then a cut could have holes, so a coarser mesh says so in its flags.
+        Shape::Mesh(mesh) => {
+            let finer = (-mesh.lod_bias.clamp(-8.0, 0.0)).exp2();
+            (tint_of(mesh.tint), finer, coarser_flags(mesh.lod_bias.clamp(0.0, 8.0).exp2()))
+        }
+        Shape::Block(_) | Shape::Cut(_) => (0, 1.0, 0),
     }
 }
 

@@ -26,6 +26,7 @@ pub mod format;
 pub mod gpu;
 pub mod group;
 mod jobs;
+mod leaves;
 pub mod page;
 pub mod payload;
 pub mod reference;
@@ -38,7 +39,7 @@ pub use jobs::{Jobs, SerialJobs};
 use gpu::{BVH_LEAF, GpuBvhNode, GpuClusterHeader, GpuMesh, HMeshHeader, HMeshPage, NONE, PAGE_BYTES, PAGE_WORDS};
 
 /// Part of the cache key of a cooked mesh. Raise it whenever the same input cooks to other bytes.
-pub const BUILDER_VERSION: u32 = 1;
+pub const BUILDER_VERSION: u32 = 2;
 pub const HMESH_MAGIC: [u8; 8] = *b"HZMESH01";
 pub const HMESH_VERSION: u32 = 2;
 /// `parent_error` of a root cluster. Finite, so that it can be multiplied without making a NaN.
@@ -161,7 +162,19 @@ impl NaniteMesh {
     /// `camera` and `near` are in the mesh's own space, so an instance's transform and scale have to be
     /// taken out of them first. `resident` answers for a page of this mesh.
     pub fn cut(&self, camera: Vec3, near: f32, lod_scale: f32, resident: &dyn Fn(u32) -> bool) -> Vec<u32> {
-        reference::cut(self, camera, near, lod_scale, resident)
+        reference::cut(self, camera, near, lod_scale, 0.0, resident)
+    }
+
+    /// The same where the allowed error grows with the distance beyond 1 / `falloff`, also in the mesh's own space.
+    pub fn cut_with(
+        &self,
+        camera: Vec3,
+        near: f32,
+        lod_scale: f32,
+        falloff: f32,
+        resident: &dyn Fn(u32) -> bool,
+    ) -> Vec<u32> {
+        reference::cut(self, camera, near, lod_scale, falloff, resident)
     }
 
     /// The same for a view without perspective, such as the sun's. There the distance doesn't matter: a group is

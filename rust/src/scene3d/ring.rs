@@ -91,6 +91,7 @@ impl Ring {
             world.views.clear();
             world.lights.clear();
             world.probes.clear();
+            world.light_probes.clear();
             world.meshes.clear();
             world.textures.clear();
             world.environment = Default::default();

@@ -11,6 +11,7 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAc
 
 use self::textures::{MapArrays, MapError, map_bindings};
 use crate::CookedTexture;
+use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
 use crate::resources::*;
@@ -335,7 +336,7 @@ impl Material {
             self.maps = Some((maps.generation(), maps.bind_group(ctx.gpu, &self.stages[SHADE_PASS].layouts[3])));
         }
         // Views that are gone must not keep their textures alive.
-        self.views.resize_with(ctx.world.views.len().max(ctx.view_index + 1), || None);
+        self.views.resize_with(view_slots(ctx), || None);
         if self.views[ctx.view_index].as_ref().is_none_or(|v| v.generation != ctx.targets.generation()) {
             self.views[ctx.view_index] = Some(self.view_groups(ctx.gpu, ctx.targets));
         }

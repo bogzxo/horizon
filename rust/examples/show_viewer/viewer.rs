@@ -15,7 +15,10 @@ use horizon::render3d::nanite::CookOptions;
 use horizon::render3d::{DebugView, Settings3D, Stats3D};
 use horizon::scene::{Spatial, Transform3D};
 use horizon::scene3d::{Meshes3D, Pipeline3D};
-use horizon::ui::{Ui, WidgetId, controls::Label};
+use horizon::ui::{
+    Ui, WidgetId,
+    controls::{Label, Slider},
+};
 
 use crate::show::{Light, Model, Place, Show};
 use crate::walk::{Fill, Way};
@@ -33,6 +36,52 @@ const NUMBERS: f32 = 0.25;
 const WAIT: u32 = 240;
 
 type Library = Arc<Mutex<CookService>>;
+
+/// The place of the sliders, from the right edge, and how far one is below the other.
+const SLIDERS: Vec2 = vec2(330.0, 46.0);
+
+/// What the sliders stand for. Further right is always finer.
+#[derive(Clone, Copy, PartialEq)]
+enum Knob {
+    /// Pixels, as a power of two.
+    Error,
+    /// Thousands of triangles. The right end is no budget.
+    Budget,
+    /// Metres, as a power of two. The right end is no such distance.
+    Distance,
+}
+
+impl Knob {
+    const ALL: [Self; 3] = [Self::Error, Self::Budget, Self::Distance];
+
+    /// The ends, the step and where it stands at first.
+    fn range(self) -> [f32; 4] {
+        match self {
+            Self::Error => [-4.0, 1.0, 0.25, 0.0],
+            Self::Budget => [50.0, 1550.0, 50.0, 1550.0],
+            Self::Distance => [0.0, 7.5, 0.5, 7.5],
+        }
+    }
+
+    fn set(self, value: f32, settings: &mut Settings3D) {
+        let off = value >= self.range()[1];
+        match self {
+            Self::Error => settings.threshold_px = (-value).exp2(),
+            Self::Budget => settings.triangle_budget = if off { 0 } else { value as u32 * 1000 },
+            Self::Distance => settings.detail_distance = if off { 0.0 } else { value.exp2() },
+        }
+    }
+
+    fn text(self, settings: &Settings3D) -> String {
+        match self {
+            Self::Error => format!("Detail: {:.2} pixels off at most", settings.threshold_px),
+            Self::Budget if settings.triangle_budget == 0 => "Triangle budget: none".into(),
+            Self::Budget => format!("Triangle budget: {}", grouped(settings.triangle_budget.into())),
+            Self::Distance if settings.detail_distance == 0.0 => "Coarser with distance: no".into(),
+            Self::Distance => format!("Coarser from {:.1} m on", settings.detail_distance),
+        }
+    }
+}
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let project = match std::env::args_os().nth(1) {
@@ -87,6 +136,8 @@ struct Viewer {
     released: bool,
     ui: Ui,
     numbers: WidgetId,
+    /// The label and the slider of each.
+    knobs: [(Knob, WidgetId, WidgetId); 3],
     clock: Clock,
     walk: Option<Going>,
     /// What the last walk took.
@@ -233,6 +284,27 @@ impl Viewer {
             ..Style::default()
         };
         ui.set_style(help, style);
+        let mut row = 0.0;
+        let knobs = Knob::ALL.map(|knob| {
+            let at = |down: f32, size: Vec2| Style {
+                position: vec2(-SLIDERS.x + 12.0, 22.0 + SLIDERS.y * row + down),
+                anchor: Origin::TopRight,
+                pivot: Some(Origin::TopLeft),
+                size,
+                ..Style::default()
+            };
+            let mut label = Label::new("");
+            (label.size, label.color) = (14.0, Some(Color::WHITE));
+            let label = ui.add(label);
+            ui.set_style(label, at(0.0, Vec2::ZERO));
+            let [min, max, step, value] = knob.range();
+            let mut slider = Slider::new(min, max, value);
+            slider.step = step;
+            let slider = ui.add(slider);
+            ui.set_style(slider, at(20.0, vec2(SLIDERS.x - 36.0, 18.0)));
+            row += 1.0;
+            (knob, label, slider)
+        });
         let first = &show.cameras[0];
         Self {
             fly: Fly::towards(first.from, first.to),
@@ -253,6 +325,7 @@ impl Viewer {
             released: false,
             ui,
             numbers,
+            knobs,
             clock: Clock { since: Instant::now(), frames: 0 },
             walk: None,
             walked: vec![],
@@ -426,6 +499,20 @@ impl Viewer {
         }
     }
 
+    /// Takes what the sliders say into the settings of the next frame.
+    fn turn_knobs(&mut self, ctx: &mut SceneContext<'_>) {
+        let Some(pipeline) = ctx.resources.get_mut::<Pipeline3D>() else { return };
+        for (knob, label, slider) in self.knobs {
+            if let Some(slider) = self.ui.get_mut::<Slider>(slider) {
+                knob.set(slider.value, &mut pipeline.settings);
+            }
+            let text = knob.text(&pipeline.settings);
+            if let Some(label) = self.ui.get_mut::<Label>(label) {
+                label.set_text(text);
+            }
+        }
+    }
+
     fn mouse(&mut self, ctx: &mut SceneContext<'_>) {
         let held = ctx.input.button(MouseButton::Right).down && ctx.input.focused;
         self.released = held && (self.released || ctx.input.pressed(Key::Escape));
@@ -475,6 +562,7 @@ impl Viewer {
         let (whole, missing) = self.whole();
         lines.push(format!("Triangles in the scene {}{}", grouped(whole), if missing { " so far" } else { "" }));
         lines.push(format!("Triangles drawn {}", grouped(stats.triangles.into())));
+        lines.push(format!("Pixel error drawn {:.2}", stats.error_px));
         lines.push(format!("Clusters {}", grouped((stats.clusters_hardware + stats.clusters_software).into())));
         lines.push(format!("Light: {}", self.show.lights[self.light].name));
         if let Some(walk) = &self.walk {
@@ -563,11 +651,14 @@ impl Scene for Viewer {
             }
         }
         ctx.update_ui(&mut self.ui, dt);
+        self.turn_knobs(ctx);
     }
 
-    fn draw(&mut self, _: &mut SceneContext<'_>, frame: &mut Frame) {
+    fn draw(&mut self, ctx: &mut SceneContext<'_>, frame: &mut Frame) {
         let panel = Rect::new(12.0, 12.0, 400.0, 20.0 + 19.0 * self.lines.max(4) as f32);
         frame.ui_canvas.rounded_rect(panel, 8.0, Color::rgba(0.0, 0.0, 0.0, 0.55));
+        let sliders = Rect::new(ctx.viewport.right() - SLIDERS.x, 12.0, SLIDERS.x - 12.0, 18.0 + SLIDERS.y * 3.0);
+        frame.ui_canvas.rounded_rect(sliders, 8.0, Color::rgba(0.0, 0.0, 0.0, 0.55));
         frame.draw_ui(&mut self.ui);
     }
 }

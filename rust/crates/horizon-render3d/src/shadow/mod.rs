@@ -30,6 +30,7 @@ use wgpu::{BindGroupEntry, BindGroupLayoutEntry, BindingResource, ShaderStages};
 use self::clip::{LEVELS, PAGE_TEXELS, PAGES, SunClip};
 use self::local::{Held, LOCAL_VIEWS, LocalViews, SHADOW_LIGHTS};
 use self::passes::{Pipeline, Resources, Stage};
+use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
 use crate::resources::{DEPTH_FORMAT, Gpu, MAX_LIGHTS, SceneResources, storage_buffer, uniform_buffer};
@@ -518,7 +519,7 @@ impl Shadow {
     /// Fills the uniforms of a camera. Local lights are looked at once a frame, with the first camera.
     fn write_camera(&mut self, ctx: &FrameContext<'_>, sun: bool, first: bool, everything: bool) {
         let gpu = ctx.gpu;
-        self.cameras.truncate(ctx.world.views.len().max(ctx.view_index + 1));
+        self.cameras.truncate(view_slots(ctx));
         while self.cameras.len() <= ctx.view_index {
             self.cameras.push(CameraState {
                 clip: SunClip::default(),
@@ -542,7 +543,8 @@ impl Shadow {
         page_views.fill(Zeroable::zeroed());
         sampled.fill(Zeroable::zeroed());
         if sun {
-            let forgotten = everything || state.frame.wrapping_add(1) != ctx.frame;
+            // The faces of a cube are the same camera several times a frame.
+            let forgotten = everything || (state.frame.wrapping_add(1) != ctx.frame && state.frame != ctx.frame);
             if forgotten {
                 state.clip = SunClip::default();
             }
@@ -579,8 +581,11 @@ impl Shadow {
 
         // What the sampler has to know of the camera.
         let (pixel, flat) = pixel_size(camera, ctx.targets.size[1]);
+        let geometry = pixel * ctx.view.settings.threshold_px;
+        // The filter of a shadow is a few pixels wide. In a cube face that is more than a wall, and the sun would come in.
+        let pixel = if ctx.targets.capture { pixel / crate::capture::FINER_SHADOWS } else { pixel };
         (sampled[0].light, sampled[1].light) = (pixel.to_bits(), flat.into());
-        sampled[2].light = (pixel * ctx.view.settings.threshold_px).to_bits();
+        sampled[2].light = geometry.to_bits();
 
         let mut lights = 0;
         for (number, held) in self.locals.held().iter().enumerate().filter(|(_, held)| held.count != 0) {

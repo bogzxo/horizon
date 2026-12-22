@@ -335,7 +335,8 @@ impl SceneRenderer3D {
             self.looks.clear();
             self.looks.extend(frame.views.iter().map(look));
         }
-        if changed || !same || self.reads.load(Ordering::Acquire) > 0 {
+        let probes = self.render.stats().light_probes_left > 0;
+        if changed || !same || probes || self.reads.load(Ordering::Acquire) > 0 {
             (self.quiet, self.since) = (0, Stopwatch::start());
         } else {
             self.quiet = self.quiet.saturating_add(1);

@@ -1,0 +1,167 @@
+//! Where the probes of a volume stand.
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
+
+use crate::LightProbeVolume;
+
+/// Volumes a view can ask, as gi.wgsl knows it.
+pub const MOST_VOLUMES: usize = 16;
+/// Probes of all volumes together. They take 33 MB.
+pub const MOST_PROBES: u32 = 32_768;
+
+/// `ProbeVolume` in gi.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct GpuVolume {
+    to_grid: [[f32; 4]; 3],
+    to_world: [[f32; 4]; 3],
+    counts: [u32; 3],
+    first: u32,
+    spacing: [f32; 3],
+    blend: f32,
+    share: f32,
+    pad: [f32; 3],
+}
+
+/// `ProbeVolumes` in gi.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct GpuVolumes {
+    count: u32,
+    /// Columns and rows of the image with the light.
+    pub tiles: [u32; 2],
+    pad: u32,
+    volumes: [GpuVolume; MOST_VOLUMES],
+}
+
+impl GpuVolumes {
+    /// For a camera. With `all` every volume counts in full, whether it has light yet or not.
+    pub fn fill(&mut self, grids: &[Grid], camera: Vec3, all: bool) {
+        self.count = grids.len().min(MOST_VOLUMES) as u32;
+        for (to, grid) in self.volumes.iter_mut().zip(grids) {
+            let to_world = Mat4::from_translation(-camera) * grid.to_world();
+            *to = GpuVolume {
+                to_grid: rows(&to_world.inverse()),
+                to_world: rows(&to_world),
+                counts: grid.counts,
+                first: grid.first,
+                spacing: grid.step.into(),
+                blend: grid.volume.blend,
+                share: if all { 1.0 } else { grid.share },
+                pad: [0.0; 3],
+            };
+        }
+    }
+}
+
+pub fn rows(m: &Mat4) -> [[f32; 4]; 3] {
+    [0, 1, 2].map(|row| m.row(row).into())
+}
+
+pub struct Grid {
+    pub volume: LightProbeVolume,
+    /// Probes along each axis, at least two.
+    pub counts: [u32; 3],
+    /// Metres between two of them.
+    pub step: Vec3,
+    /// The number of the first probe among those of all volumes.
+    pub first: u32,
+    /// From 0 to 1 once all of its probes have light.
+    pub share: f32,
+}
+
+impl Grid {
+    pub fn new(volume: LightProbeVolume, first: u32) -> Self {
+        let size = (volume.half_extent * 2.0).max(Vec3::splat(0.01));
+        let spacing = if volume.spacing.is_finite() { volume.spacing.max(0.1) } else { 1.0 };
+        let counts = (size / spacing).to_array().map(|cells| (cells.round() as u32).clamp(1, MOST_PROBES) + 1);
+        let step = size / Vec3::from(counts.map(|count| (count - 1) as f32));
+        Self { volume, counts, step, first, share: 0.0 }
+    }
+
+    /// The grids of all volumes, the one that wins first. Those that don't fit are left out, and the answer says how many.
+    pub fn all(volumes: &[LightProbeVolume]) -> (Vec<Self>, usize) {
+        let mut sorted = volumes.to_vec();
+        sorted.sort_by(|a, b| {
+            let size = |v: &LightProbeVolume| v.half_extent.element_product();
+            b.priority.cmp(&a.priority).then(size(a).total_cmp(&size(b))).then(a.entity.cmp(&b.entity))
+        });
+        let (mut grids, mut first) = (Vec::new(), 0u32);
+        for volume in sorted {
+            let grid = Self::new(volume, first);
+            let count = grid.counts.iter().map(|c| u64::from(*c)).product::<u64>();
+            if grids.len() < MOST_VOLUMES && u64::from(first) + count <= u64::from(MOST_PROBES) {
+                first += count as u32;
+                grids.push(grid);
+            }
+        }
+        let left_out = volumes.len() - grids.len();
+        (grids, left_out)
+    }
+
+    pub fn len(&self) -> u32 {
+        self.counts.iter().product()
+    }
+
+    /// From numbers of probes to places in the world.
+    pub fn to_world(&self) -> Mat4 {
+        let LightProbeVolume { position, rotation, half_extent, .. } = self.volume;
+        Mat4::from_rotation_translation(rotation, position) * Mat4::from_translation(-half_extent) * Mat4::from_scale(self.step)
+    }
+
+    /// The number of a probe along each axis.
+    pub fn cell(&self, index: u32) -> [u32; 3] {
+        let at = index - self.first;
+        let [x, y, _] = self.counts;
+        [at % x, at / x % y, at / (x * y)]
+    }
+
+    pub fn home(&self, index: u32) -> Vec3 {
+        self.to_world().transform_point3(Vec3::from(self.cell(index).map(|c| c as f32)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::Quat;
+
+    use super::*;
+
+    fn volume(size: Vec3, spacing: f32) -> LightProbeVolume {
+        LightProbeVolume {
+            entity: 0,
+            position: Vec3::new(3.0, 1.0, -2.0),
+            rotation: Quat::from_rotation_y(0.4),
+            half_extent: size * 0.5,
+            spacing,
+            blend: 0.5,
+            priority: 0,
+        }
+    }
+
+    #[test]
+    fn a_grid_fills_its_box_from_corner_to_corner() {
+        let grid = Grid::new(volume(Vec3::new(10.0, 2.6, 0.2), 1.0), 100);
+        assert_eq!(grid.counts, [11, 4, 2]);
+        assert_eq!(grid.len(), 88);
+        let v = grid.volume;
+        let corner = |sign: f32| v.position + v.rotation * (v.half_extent * sign);
+        assert!((grid.home(100) - corner(-1.0)).length() < 1e-5);
+        assert!((grid.home(187) - corner(1.0)).length() < 1e-5);
+        assert_eq!(grid.cell(100 + 11 * 4 + 11 * 2 + 5), [5, 2, 1]);
+        assert!((grid.home(101) - grid.home(100)).length() - 1.0 < 1e-5);
+    }
+
+    #[test]
+    fn volumes_that_do_not_fit_are_left_out() {
+        let large = LightProbeVolume { entity: 1, priority: 5, ..volume(Vec3::splat(40.0), 1.0) };
+        let small = LightProbeVolume { entity: 2, ..volume(Vec3::splat(4.0), 1.0) };
+        let (grids, left_out) = Grid::all(&[small, large, small]);
+        // 41 probes a side are too many, whatever their priority.
+        assert_eq!((grids.len(), left_out), (2, 1));
+        assert_eq!((grids[0].first, grids[1].first), (0, 125));
+        let (grids, _) = Grid::all(&[small, LightProbeVolume { priority: 5, ..small }]);
+        assert_eq!(grids[0].volume.priority, 5);
+    }
+}

@@ -355,12 +355,13 @@ fn an_instance_carries_what_its_component_says() {
     for (a, b) in now.world.iter().flatten().zip(rows.0.iter().flatten()) {
         assert!((a - b).abs() < 1e-6);
     }
-    // White is no tint, and a coarser mesh is not possible yet.
+    // White is no tint, and a coarser mesh keeps its size.
     let mesh = stage.world.get_mut::<NaniteMesh3D>(id).unwrap();
     (mesh.lod_bias, mesh.tint) = (3.0, Color::WHITE);
     let (_, now) = instance(&stage.frame(), id);
     assert_eq!(now.tint, 0);
     assert!((now.max_scale - 3.0).abs() < 1e-4);
+    assert_eq!(instance_coarser(now.flags), 8.0);
 }
 
 #[test]
@@ -582,6 +583,7 @@ fn lights_and_surroundings_come_along() {
     let sky = WorldEnvironment3D { sky: Sky3D::Color, sky_color: white, ambient: white, bloom: false, ..Default::default() };
     stage.world.add(around, sky);
     stage.world.add(around, ReflectionProbe3D::default());
+    stage.world.add(around, LightProbeVolume3D { size: Vec3::new(6.0, 3.0, 4.0), ..Default::default() });
     let frame = stage.frame();
     let e = &frame.environment;
     assert!((Vec3::from(e.sun_direction) - Vec3::NEG_Y).length() < 1e-6, "it shines down");
@@ -595,6 +597,8 @@ fn lights_and_surroundings_come_along() {
     assert_eq!(stage.frame().lights[0].shadow, LIGHT_CASTS_SHADOWS);
     assert!(!frame.views[0].settings.bloom);
     assert_eq!(frame.probes[0].half_extent, Vec3::splat(5.0));
+    // Half of its size, and what it fades over outside of that.
+    assert_eq!((frame.light_probes.len(), frame.light_probes[0].half_extent), (1, Vec3::new(3.5, 2.0, 2.5)));
 }
 
 #[test]

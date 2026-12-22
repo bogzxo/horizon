@@ -46,25 +46,37 @@ fn world_box(m: mat3x4<f32>, camera: vec3<f32>, center: vec3<f32>, extent: vec3<
     return WorldBox(to_world(m, center) - camera, to_world_extent(m, extent) + size * ROUNDING);
 }
 
+/// What an instance's errors are multiplied by: its scale and the view's, over how much coarser than others it may be.
+/// The shadow pages leave that out, because they are drawn once for every camera.
+fn error_scale(instance: u32) -> f32 {
+    let bits = instances[instance].flags >> INSTANCE_COARSER_SHIFT;
+    let coarser = select(1.0, f32((8u + (bits & 7u)) << (bits >> 3u)) / 8.0, view.detail.y != 0.0);
+    return instances[instance].max_scale * view.lod_scale / coarser;
+}
+
 /// The LOD predicate for two groups at once: the one a cluster was simplified into and the one it came
 /// from. A group's children ask in the first place and its parents in the second, with the same bits.
 /// Both answers come out of one expression, so that a compiler has no reason to round them differently.
-fn refine(into: vec4<f32>, origin: vec4<f32>, errors: vec2<f32>, world: mat3x4<f32>, scale: f32) -> vec2<bool> {
+fn refine(into: vec4<f32>, origin: vec4<f32>, errors: vec2<f32>, world: mat3x4<f32>, scale: f32,
+          error_scale: f32) -> vec2<bool> {
     let distance = vec2<f32>(length(to_world(world, into.xyz) - view.camera_pos),
                              length(to_world(world, origin.xyz) - view.camera_pos));
     let nearest = max(distance - vec2<f32>(into.w, origin.w) * scale, vec2<f32>(view.near));
-    let limit = select(nearest, vec2<f32>(1.0), (view.flags & VIEW_ORTHO) != 0u);
-    return errors * scale * view.lod_scale > limit;
+    // It must never fall as the distance grows, or a parent could be refined after its children.
+    let grown = nearest * max(nearest * view.detail.x, vec2<f32>(1.0));
+    let limit = select(grown, vec2<f32>(1.0), (view.flags & VIEW_ORTHO) != 0u);
+    return errors * error_scale > limit;
 }
 
 /// Whether anything below a node may be refined. True whenever refine() is for a group inside, in spite of
 /// rounding: a group the traversal misses while its parents step aside would be a hole.
-fn may_refine(sphere: vec4<f32>, error: f32, world: mat3x4<f32>, scale: f32) -> bool {
-    let projected = error * scale * view.lod_scale * (1.0 + 4.0 * ROUNDING);
+fn may_refine(sphere: vec4<f32>, error: f32, world: mat3x4<f32>, scale: f32, error_scale: f32) -> bool {
+    let projected = error * error_scale * (1.0 + 4.0 * ROUNDING);
     if (view.flags & VIEW_ORTHO) != 0u { return projected > 1.0; }
     let ball = world_box(world, view.camera_pos, sphere.xyz, vec3<f32>(sphere.w));
     let slack = (length(ball.center) + length(ball.extent) + length(view.camera_pos)) * 4.0 * ROUNDING;
-    return projected > max(length(ball.center) - sphere.w * scale - slack, view.near);
+    let nearest = max(length(ball.center) - sphere.w * scale - slack, view.near);
+    return projected > nearest * max(nearest * view.detail.x, 1.0);
 }
 
 fn in_frustum(box: WorldBox) -> bool {
@@ -133,6 +145,8 @@ fn put_cluster(pass_index: u32, at: u32, item: GpuWorkItem) {
 }
 
 const DROP = 0xffffffffu;
+/// Set by `capture::both_sides`, for a point that may stand inside something.
+const BOTH_SIDES = false;
 
 // Reading. For DX12, naga turns atomicLoad() on a buffer into an atomic "or" with 0, so invocations that read
 // the same word wait for each other too. One of them therefore reads what all of a workgroup want to know.
@@ -201,7 +215,9 @@ const NODES_NOW = 0u; const NODES_LATER = 1u; const CLUSTERS_NOW = 2u;
 fn judge_child(node: GpuBvhChild, instance: u32) -> u32 {
     if node.child == NONE { return DROP; }
     let world = instances[instance].world;
-    if !may_refine(node.lod_sphere, node.max_parent_error, world, instances[instance].max_scale) { return DROP; }
+    if !may_refine(node.lod_sphere, node.max_parent_error, world, instances[instance].max_scale, error_scale(instance)) {
+        return DROP;
+    }
     let box = world_box(world, view.camera_pos, node.center, node.half_extent);
     if !in_frustum(box) { return DROP; }
     let hidden = is_occluded(instance, node.center, node.half_extent, box);
@@ -306,7 +322,8 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
     let scale = instances[instance].max_scale;
 
     // The cut: my parent group is refined, and the group I came from is not.
-    let refined = refine(c.parent_sphere, c.lod_sphere, vec2<f32>(c.parent_error, c.self_error), world, scale);
+    let refined = refine(c.parent_sphere, c.lod_sphere, vec2<f32>(c.parent_error, c.self_error), world, scale,
+                         error_scale(instance));
     if !refined.x || !is_resident(c.page) { return DROP; }
     if c.child_page != NONE && refined.y {
         if is_resident(c.child_page) { use_page(c.child_page); return DROP; }
@@ -321,7 +338,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
     let box = world_box(world, view.camera_pos, c.cull_center, c.half_extent);
     if !in_frustum(box) { return DROP; }
     let masked = ((c.layout_bits >> 8u) & 1u) != 0u || (flags & INSTANCE_FORCE_MASKED) != 0u;
-    if !masked && (flags & INSTANCE_NO_CONE) == 0u && (view.flags & VIEW_ORTHO) == 0u && faces_away(c, world, scale) { return DROP; }
+    if !masked && !BOTH_SIDES && (flags & INSTANCE_NO_CONE) == 0u && (view.flags & VIEW_ORTHO) == 0u && faces_away(c, world, scale) { return DROP; }
 
     let screen = project_box(box, view.view_proj);
     var bin = select(BIN_OPAQUE, BIN_MASKED, masked);

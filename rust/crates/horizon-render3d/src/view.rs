@@ -119,7 +119,13 @@ pub fn gpu_view(view: &View3D, inputs: &ViewInputs) -> GpuView {
         instance_count: inputs.instance_count,
         page_capacity: inputs.page_capacity,
         sw_max_px: inputs.sw_max_px,
+        detail: [falloff(view.settings.detail_distance), 1.0, 0.0, 0.0],
     }
+}
+
+/// `GpuView::detail` for a [`Settings3D::detail_distance`](crate::Settings3D::detail_distance).
+fn falloff(distance: f32) -> f32 {
+    if distance > 0.0 { 1.0 / distance.max(1e-3) } else { 0.0 }
 }
 
 /// The rows of an affine transform, as `GpuInstance::world` holds them, and its largest scale.
