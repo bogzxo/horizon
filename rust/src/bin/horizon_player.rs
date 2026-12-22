@@ -291,8 +291,9 @@ fn replay_change(args: &bridge::json::Value) -> Result<ReplayChange, String> {
 #[cfg(feature = "scripting")]
 fn pick_at(
     host: &mut GameplayHost,
-    world: &World,
+    world: &mut World,
     viewport: Rect,
+    dt: f32,
     args: &bridge::json::Value,
 ) -> Result<bridge::json::Value, String> {
     let number = |key: &str| args.get(key).and_then(bridge::json::Value::as_f64);
@@ -324,8 +325,8 @@ fn pick_at(
         .into_iter()
         .next();
     let entity = picked.and_then(|id| {
-        let entity = world.entity(id)?;
-        let writer = host.pose_writer(world, id).map(|w| {
+        let name = world.entity(id)?.name.clone();
+        let writer = host.last_pose_writer(world, dt, id).map(|w| {
             bridge::json::json!({
                 "path": w.path,
                 "line": w.line,
@@ -335,7 +336,7 @@ fn pick_at(
         });
         Some(bridge::json::json!({
             "entityId": wire_id(id),
-            "entityName": entity.name,
+            "entityName": name,
             "scenePath": host.scene_path(id),
             "prefab": host.declared_prefab(id),
             "lastPoseWriter": writer,
@@ -358,7 +359,7 @@ fn handle_time_travel(
     args: &bridge::json::Value,
 ) -> Result<bridge::json::Value, String> {
     match op {
-        "pick_at" => pick_at(host, world, viewport, args),
+        "pick_at" => pick_at(host, world, viewport, dt, args),
         "entities" => {
             let entities: Vec<bridge::json::Value> = world
                 .iter()
@@ -671,10 +672,6 @@ fn replay(
     if let Some(gameplay) = gameplay {
         let mut host = gameplay.borrow_mut();
         host.record_history((ticks as usize).saturating_add(4));
-        // Machine code does not run while lines are counted, and it is what is to be replayed.
-        if matches!(host.tier(), ScriptTier::Native { .. }) {
-            host.vm_mut().disable_counters();
-        }
         let start = host.tick();
         host.begin_tick(world, &TickInput::default())
             .map_err(|f| f.to_string())?;
