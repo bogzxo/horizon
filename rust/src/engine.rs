@@ -2019,9 +2019,14 @@ impl GameEngine {
         }
         crate::sound::sync_scene_audio(self);
         let single = std::mem::take(&mut self.scenes.single_step);
+        #[cfg(feature = "nanite")]
+        let waits = !single && self.waits_for_3d(elapsed);
+        #[cfg(not(feature = "nanite"))]
+        let waits = false;
+        let paused = self.scenes.paused || waits;
         let scaled = if single {
             self.physics.step_seconds() as f32
-        } else if self.scenes.paused {
+        } else if paused {
             0.
         } else {
             let delta = dt * self.time_scale.max(0.);
@@ -2029,7 +2034,7 @@ impl GameEngine {
         };
         self.total_time += scaled as f64;
         let updating = stages.stage(FrameStage::Update);
-        if !self.scenes.paused || single {
+        if !paused || single {
             #[cfg(feature = "effects")]
             self.tick_services(scaled);
             let lap = Lap::start(&self.loops);
@@ -2106,7 +2111,7 @@ impl GameEngine {
         frame.viewport = self.viewport;
         frame.scale_factor = self.scale_factor;
         frame.clear_color = self.clear_override.unwrap_or(self.config.clear_color);
-        frame.interpolation = if self.scenes.paused || single {
+        frame.interpolation = if paused || single {
             1.
         } else {
             self.physics.alpha()
@@ -2145,6 +2150,12 @@ impl GameEngine {
                 }
             }
         });
+        #[cfg(feature = "nanite")]
+        if waits {
+            let progress = crate::loading::ScreenProgress { fraction: 0.0, indeterminate: true };
+            crate::loading::screen::draw_bar(&mut frame.ui_canvas, frame.viewport, progress, self.runtime);
+            self.scenes.commands.request_redraw_after(Duration::from_millis(16));
+        }
         self.after_draw(dt);
         if let Some(after) = frame.wake_after {
             self.scenes
@@ -2196,11 +2207,35 @@ impl GameEngine {
             .find_map(|(i, layer)| layer.scene3d.active_camera(&layer.world).map(|_| i))
     }
 
+    /// Whether the game is held because its first 3D picture isn't there yet, see
+    /// [`StartWithRenderer3D`](crate::scene3d::StartWithRenderer3D).
+    #[cfg(feature = "nanite")]
+    fn waits_for_3d(&mut self, elapsed: f32) -> bool {
+        use crate::scene3d::StartWithRenderer3D;
+        if !self.resources.contains::<StartWithRenderer3D>() {
+            return false;
+        }
+        let Some(i) = self.layer_in_3d() else {
+            return false;
+        };
+        let drawn = self.scenes.layers[i].scene3d.was_drawn();
+        let start = self.resources.get_or_default::<StartWithRenderer3D>();
+        start.held += elapsed;
+        if drawn || start.held > StartWithRenderer3D::LONGEST {
+            self.resources.remove::<StartWithRenderer3D>();
+            return false;
+        }
+        true
+    }
+
     #[cfg(feature = "nanite")]
     fn extract_3d(&mut self, i: usize, frame: &mut Frame) {
         let pipeline = self.resources.get::<crate::scene3d::Pipeline3D>().cloned().unwrap_or_default();
         let layer = &mut self.scenes.layers[i];
         layer.scene3d.set_library(self.resources.get::<crate::scene3d::Meshes3D>());
+        if self.resources.contains::<crate::scene3d::StartWithRenderer3D>() {
+            layer.scene3d.wait_for_renderer(true);
+        }
         let pixels = |logical: f32| (logical * frame.scale_factor).round() as u32;
         let view = crate::scene3d::ViewRequest3D {
             layer: crate::scene3d::GAME_LAYER,

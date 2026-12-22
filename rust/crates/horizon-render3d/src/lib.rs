@@ -22,6 +22,7 @@ pub mod cull;
 pub mod debug;
 pub mod fog;
 pub mod frame;
+mod fresh;
 pub mod gi;
 pub mod glass;
 pub mod grass;
