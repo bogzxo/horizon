@@ -146,7 +146,7 @@ fn pages_of_box(rig: &Rig, instance: &GpuInstance, margin: f32, loose: bool) -> 
         let clip = corners.map(|c| m * (c - Vec3::from(view.origin)).extend(1.0));
         if view.kind == 1 && clip.iter().any(|c| c.w <= view.near) {
             if loose && clip.iter().any(|c| c.w > view.near) {
-                pages.extend(view.base..view.base + 65);
+                pages.extend(view.base..view.base + 85);
             }
             continue;
         }
@@ -154,25 +154,26 @@ fn pages_of_box(rig: &Rig, instance: &GpuInstance, margin: f32, loose: bool) -> 
         if view.kind == 1 && !loose && clip.iter().all(|c| c.w > view.range * 0.99) {
             continue;
         }
-        let texels = (view.side * PAGE_TEXELS) as f32;
-        let at = clip.map(|c| (c.xy() / c.w * glam::Vec2::new(0.5, -0.5) + 0.5) * texels);
-        let lo = at.into_iter().reduce(|a, b| a.min(b)).unwrap() - margin;
-        let hi = at.into_iter().reduce(|a, b| a.max(b)).unwrap() + margin;
-        if hi.min_element() < 0.0 || lo.max_element() >= texels {
-            continue;
-        }
-        let page = |v: f32| (v.clamp(0.0, texels - 1.0) / PAGE_TEXELS as f32) as u32;
-        for row in page(lo.y)..=page(hi.y) {
-            for column in page(lo.x)..=page(hi.x) {
-                pages.push(if view.kind == 0 {
-                    view.base + ((row + view.wrap[1]) & 31) * 32 + ((column + view.wrap[0]) & 31)
-                } else {
-                    view.base + row * 8 + column
-                });
+        // A lamp's view has four levels, and the first page of each.
+        for (level, first) in [0, 64, 80, 84].into_iter().enumerate().take(if view.kind == 1 { 4 } else { 1 }) {
+            let side = view.side >> level;
+            let texels = (side * PAGE_TEXELS) as f32;
+            let at = clip.map(|c| (c.xy() / c.w * glam::Vec2::new(0.5, -0.5) + 0.5) * texels);
+            let lo = at.into_iter().reduce(|a, b| a.min(b)).unwrap() - margin;
+            let hi = at.into_iter().reduce(|a, b| a.max(b)).unwrap() + margin;
+            if hi.min_element() < 0.0 || lo.max_element() >= texels {
+                continue;
             }
-        }
-        if view.kind == 1 {
-            pages.push(view.base + 64);
+            let page = |v: f32| (v.clamp(0.0, texels - 1.0) / PAGE_TEXELS as f32) as u32;
+            for row in page(lo.y)..=page(hi.y) {
+                for column in page(lo.x)..=page(hi.x) {
+                    pages.push(if view.kind == 0 {
+                        view.base + ((row + view.wrap[1]) & 31) * 32 + ((column + view.wrap[0]) & 31)
+                    } else {
+                        view.base + first + row * side + column
+                    });
+                }
+            }
         }
     }
     pages.sort_unstable();
@@ -260,6 +261,8 @@ fn full_pool_degrades_without_holes() {
         let state = rig.state();
         println!("{name}: {} pages drawn of {} that were wanted", state[3], state[5]);
         assert!(state[3] == 32 && state[5] > 150, "{name}: the atlas is not full");
+        // The lamps go down in resolution until they are at the coarsest, and then nothing changes any more.
+        (0..20).for_each(|_| rig.draw());
         for frame in 0..20 {
             rig.draw();
             assert_eq!(rig.drawn(), 0, "{name}: frame {frame}");

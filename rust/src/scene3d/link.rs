@@ -6,15 +6,18 @@
 
 use std::fmt;
 use std::ops::Deref;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::core::threading::WorkScheduler;
 use crate::core::Stopwatch;
 use crate::graphics::GraphicsDevice;
 use crate::render3d::nanite::gpu::{GpuEnvironment, GpuLight, GpuMaterial};
-use crate::render3d::{Caps3D, DebugView, GpuLayers, PageJobs, Render3D, RenderWorld3D, Settings3D, View3D};
+use crate::render3d::{
+    Caps3D, DebugView, GpuLayers, LightStore, PageJobs, PickAnswer, PickTicket, Render3D, RenderWorld3D, Settings3D,
+    Stats3D, View3D,
+};
 
 /// What the renderer tells the extraction.
 #[derive(Default)]
@@ -25,9 +28,93 @@ pub(super) struct Link {
     drawn: AtomicU64,
     /// Whether the renderer's device reads BC7: 0 until one has drawn, then 1 for no and 2 for yes.
     bc7: AtomicU8,
+    /// Whether a frame that would look like the last one is left undrawn.
+    rests: AtomicBool,
+    /// Whether the scene goes without a picture until the renderer is made.
+    patient: AtomicBool,
+    talk: Mutex<Talk>,
+}
+
+/// What a scene without a renderer of its own asks for, and is told. Locked for moments only.
+#[derive(Default)]
+pub(super) struct Talk {
+    /// The number of the last pick.
+    asked: u64,
+    /// The last few, oldest first.
+    picks: Vec<Ask>,
+    /// Kept only for a scene that wants them.
+    stats: Option<Stats3D>,
+}
+
+/// One pick on its way to the renderer and back.
+struct Ask {
+    number: u64,
+    stage: Stage,
+}
+
+enum Stage {
+    Asked { view: usize, pixel: [u32; 2] },
+    Drawing(PickTicket),
+    Answered(PickAnswer),
+}
+
+/// More picks than this at once are of no use, and the renderer answers no more.
+const MOST_PICKS: usize = 16;
+
+impl Talk {
+    fn ask(&mut self, view: usize, pixel: [u32; 2]) -> PickTicket {
+        if self.picks.len() == MOST_PICKS {
+            self.picks.remove(0);
+        }
+        self.asked += 1;
+        self.picks.push(Ask { number: self.asked, stage: Stage::Asked { view, pixel } });
+        PickTicket(self.asked)
+    }
+
+    /// Once the answer is not `Pending` the ticket is used up.
+    fn answer(&mut self, ticket: PickTicket) -> PickAnswer {
+        let Some(at) = self.picks.iter().position(|ask| ask.number == ticket.0) else {
+            return PickAnswer::Nothing;
+        };
+        let Stage::Answered(answer) = self.picks[at].stage else { return PickAnswer::Pending };
+        self.picks.remove(at);
+        answer
+    }
+
+    fn is_waiting(&self) -> bool {
+        self.picks.iter().any(|ask| !matches!(ask.stage, Stage::Answered(_)))
+    }
+
+    /// The renderer that had them is gone, so the next one is asked again. Where they were drawn is forgotten
+    /// by then, and a click from before means nothing in the new picture.
+    fn give_up(&mut self) {
+        for ask in &mut self.picks {
+            if matches!(ask.stage, Stage::Drawing(_)) {
+                ask.stage = Stage::Answered(PickAnswer::Nothing);
+            }
+        }
+    }
 }
 
 impl Link {
+    fn talk(&self) -> MutexGuard<'_, Talk> {
+        self.talk.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    pub(super) fn rest_when_still(&self, on: bool) {
+        self.rests.store(on, Ordering::Release);
+    }
+    pub(super) fn wait_for_renderer(&self, on: bool) {
+        self.patient.store(on, Ordering::Release);
+    }
+    pub(super) fn ask(&self, view: usize, pixel: [u32; 2]) -> PickTicket {
+        self.talk().ask(view, pixel)
+    }
+    pub(super) fn answer(&self, ticket: PickTicket) -> PickAnswer {
+        self.talk().answer(ticket)
+    }
+    pub(super) fn read_stats(&self, into: &mut Stats3D) {
+        into.clone_from(self.talk().stats.get_or_insert_default());
+    }
     pub(super) fn taken(&self) -> u64 {
         self.taken.load(Ordering::Acquire)
     }
@@ -48,6 +135,8 @@ pub struct WorldFrame3D {
     /// The meshes in it are those after this epoch. A renderer that has less lacks some.
     pub(super) since: u64,
     pub(super) link: Arc<Link>,
+    /// Where the light of its probes is kept.
+    pub(super) light: Option<Arc<dyn LightStore>>,
 }
 
 impl Deref for WorldFrame3D {
@@ -108,6 +197,7 @@ impl Receiver {
     fn leave(&mut self) {
         if let Some(link) = self.link.take() {
             link.taken.store(0, Ordering::Release);
+            link.talk().give_up();
         }
         self.taken = 0;
     }
@@ -133,7 +223,7 @@ pub struct SceneRenderer3D {
     /// After how many of them the picture is what it will stay.
     settled: u32,
     /// How the views of the last frame were drawn.
-    looks: Vec<([u32; 2], Settings3D, DebugView)>,
+    looks: Vec<([u32; 2], Settings3D, DebugView, Option<[f32; 3]>)>,
     shine: Shine,
 }
 
@@ -231,27 +321,50 @@ impl SceneRenderer3D {
         Self::new(device, caps, jobs)
     }
 
+    /// The renderer for `frame`, or `None` while it is made on a thread of its own for a scene that
+    /// [waits for it](super::Extractor3D::wait_for_renderer). Compiling the shaders can take seconds.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn ready(
+        device: &GraphicsDevice,
+        frame: &WorldFrame3D,
+        making: &mut Option<std::thread::JoinHandle<Self>>,
+    ) -> Option<Self> {
+        if making.is_none() && frame.link.patient.load(Ordering::Acquire) {
+            let device = device.clone();
+            let thread = std::thread::Builder::new().name("3D renderer".into());
+            *making = thread.spawn(move || Self::on(&device)).ok();
+            if making.is_some() {
+                return None;
+            }
+        }
+        match making.take() {
+            Some(thread) if !thread.is_finished() => {
+                *making = Some(thread);
+                None
+            }
+            Some(thread) => Some(thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))),
+            None => Some(Self::on(device)),
+        }
+    }
+
     /// Records every view of the frame. Submit `encoder` before the canvas that shows the
     /// [`layers`](Self::layers) is drawn.
     pub fn draw(&mut self, encoder: &mut wgpu::CommandEncoder, frame: &WorldFrame3D) {
         if frame.views.is_empty() {
             return self.rest();
         }
-        if self.receiver.switch(frame) {
+        let switched = self.receiver.switch(frame);
+        if switched {
             self.render.forget_scene();
         }
-        self.layers.clear();
-        self.render.prepare(frame);
-        self.render.encode(encoder, frame, &mut self.layers);
-        self.receiver.drew(frame);
         let still = |view: &View3D| !view.cut && view.camera == view.previous;
         let changed = !frame.meshes.is_empty()
             || !frame.textures.is_empty()
             || !frame.moved.is_empty()
             || !frame.views.iter().all(still)
             || self.shine.changes(frame);
-        let look = |view: &View3D| (view.extent, view.settings.clone(), view.debug);
-        let same = self.looks.iter().cloned().eq(frame.views.iter().map(look));
+        let look = |view: &View3D| (view.extent, view.settings.clone(), view.debug, view.outline);
+        let same = !switched && self.looks.iter().cloned().eq(frame.views.iter().map(look));
         if !same {
             self.looks.clear();
             self.looks.extend(frame.views.iter().map(look));
@@ -269,13 +382,41 @@ impl SceneRenderer3D {
             _ => QUIET,
         };
         self.settled = frame.views.iter().map(needs).max().unwrap_or(QUIET);
+        // The layers still have this picture.
+        let rests = frame.link.rests.load(Ordering::Acquire) && !self.wants_frame();
+        if !rests {
+            self.layers.clear();
+            self.render.prepare(frame);
+            self.render.keep_light(frame.light.clone());
+            self.pass_on_picks(&frame.link);
+            self.render.encode(encoder, frame, &mut self.layers);
+        }
+        self.receiver.drew(frame);
+        if let Some(stats) = &mut frame.link.talk().stats {
+            stats.clone_from(self.render.stats());
+        }
+    }
+
+    /// Hands new picks to the renderer and its answers back.
+    fn pass_on_picks(&mut self, link: &Link) {
+        for ask in &mut link.talk().picks {
+            match ask.stage {
+                Stage::Asked { view, pixel } => ask.stage = Stage::Drawing(self.render.pick(view, pixel)),
+                Stage::Drawing(ticket) => match self.render.picked(ticket) {
+                    PickAnswer::Pending => {}
+                    answer => ask.stage = Stage::Answered(answer),
+                },
+                Stage::Answered(_) => {}
+            }
+        }
     }
 
     /// Whether the picture may still change although the scene doesn't: pages arrive a few frames after they
     /// were asked for, and what the shaders ask for is known a few frames after that. Then the antialiasing
     /// needs some frames to become smooth, and the exposure some seconds to get used to the light.
     pub fn wants_frame(&self) -> bool {
-        self.quiet < QUIET || self.quiet < self.settled && self.since.elapsed() < LONGEST
+        let picking = || self.receiver.link.as_ref().is_some_and(|link| link.talk().is_waiting());
+        self.quiet < QUIET || self.quiet < self.settled && self.since.elapsed() < LONGEST || picking()
     }
 
     /// Tells it about a frame without a 3D scene, after which there is nothing to wait for.
@@ -338,5 +479,34 @@ impl FakeRenderer {
         }
         self.epoch = frame.epoch;
         self.receiver.drew(frame);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pick_is_answered_once() {
+        let mut talk = Talk::default();
+        let ticket = talk.ask(0, [3, 4]);
+        assert_eq!(talk.answer(ticket), PickAnswer::Pending);
+        assert!(talk.is_waiting());
+        talk.picks[0].stage = Stage::Drawing(PickTicket(1));
+        talk.give_up();
+        assert!(!talk.is_waiting());
+        assert_eq!(talk.answer(ticket), PickAnswer::Nothing);
+        assert!(talk.picks.is_empty());
+    }
+
+    #[test]
+    fn a_renderer_that_goes_leaves_new_picks_for_the_next_one() {
+        let mut talk = Talk::default();
+        talk.ask(0, [0, 0]);
+        talk.give_up();
+        assert!(talk.is_waiting());
+        let last = (0..40).map(|_| talk.ask(0, [0, 0])).last().unwrap();
+        assert_eq!(talk.picks.len(), MOST_PICKS);
+        assert_eq!(talk.answer(last), PickAnswer::Pending);
     }
 }

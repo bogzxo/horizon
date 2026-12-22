@@ -150,7 +150,7 @@ pub fn mark_used(file: &Path) -> bool {
 fn is_own(name: &str) -> bool {
     let id = name.split('.').next().unwrap_or_default();
     let extension = name.rsplit('.').next().unwrap_or_default();
-    ["bc7", "hmesh", "json", "png", "tmp"].contains(&extension) && CookId::try_from(id.to_owned()).is_ok()
+    ["bc7", "hlight", "hmesh", "json", "png", "tmp"].contains(&extension) && CookId::try_from(id.to_owned()).is_ok()
 }
 
 /// Removes the cooked files that nobody has used for [`KEPT`] from the cache at `place` in `root`, and returns how

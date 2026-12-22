@@ -1,4 +1,4 @@
-// instances.wgsl: the first stage of the shadow pages' culling run, every instance in every view with a page to
+// instances.wgsl: the first stage of the shadow pages' culling run, every instance in every aim with a page to
 // draw. Goes after cull.wgsl and store.wgsl.
 struct Pairing { views: u32 }
 var<workgroup> pairing: Pairing;

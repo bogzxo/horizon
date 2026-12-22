@@ -615,6 +615,19 @@ fn views_of_the_caller_and_of_the_scene_mix() {
     assert_eq!(frame.meshes[0].0, MeshHandle(0));
 }
 
+#[test]
+fn a_camera_below_a_spring_arm_stands_behind_it() {
+    let mut stage = Stage::new();
+    let pivot = place(&mut stage.world, Vec3::Y);
+    stage.world.entity_mut(pivot).unwrap().transform3d_mut().unwrap().rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    stage.world.add(pivot, SpringArm3D { length: 3.0, ..Default::default() });
+    stage.world.set_parent(stage.camera, Some(pivot)).unwrap();
+    let camera = stage.world.entity_mut(stage.camera).unwrap().transform3d_mut().unwrap();
+    (camera.position, camera.rotation) = (Vec3::ZERO, Quat::IDENTITY);
+    let at = stage.frame().views[0].camera.position;
+    assert!((at - Vec3::new(3.0, 1.0, 0.0)).length() < 1e-4, "{at}");
+}
+
 /// Draws its world itself, blended between ticks, and something in 2D over it.
 struct Hall {
     in_3d: bool,

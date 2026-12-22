@@ -63,15 +63,17 @@ fn cs_touch(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     let view = shadows.views[which / 4u][which % 4u];
     let box = boxes[at / shadows.view_count];
     let foot = footprint(view, box.center, box.extent);
-    var found = all_of(view);
-    if !foot.beside {
-        if page_views[view].kind != 0u && foot.nearest * page_views[view].range < page_views[view].near { return; }
-        found = touched(view, foot.lo, foot.hi);
+    if !foot.beside && page_views[view].kind != 0u && foot.nearest * page_views[view].range < page_views[view].near { return; }
+    let levels = select(LOCAL_LEVELS, 1u, page_views[view].kind == 0u);
+    for (var level = 0u; level < levels; level++) {
+        let aim = aim_at(view, level);
+        var found = all_of(aim);
+        let scale = 1.0 / f32(1u << level);
+        if !foot.beside { found = touched(aim, foot.lo * scale, foot.hi * scale); }
+        if !found.any { return; }
+        for (var row = found.lo.y; row <= found.hi.y; row++) {
+            let bits = row_bits(aim, row, found.lo.x, found.hi.x);
+            atomicOr(&masks[M_TOUCHED + bits.x], bits.y);
+        }
     }
-    if !found.any { return; }
-    for (var row = found.lo.y; row <= found.hi.y; row++) {
-        let bits = row_bits(view, row, found.lo.x, found.hi.x);
-        atomicOr(&masks[M_TOUCHED + bits.x], bits.y);
-    }
-    if page_views[view].kind != 0u { atomicOr(&masks[M_TOUCHED + (page_views[view].base + WHOLE) / 32u], 1u); }
 }

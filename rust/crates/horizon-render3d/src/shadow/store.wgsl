@@ -9,27 +9,30 @@ struct Slot {                         // a page of the atlas
 struct CasterBox { center: vec3<f32>, pad0: u32, extent: vec3<f32>, pad1: u32 }
 struct Caster { center: vec3<f32>, key: u32, extent: vec3<f32>, key2: u32 }   // both keys 0: throws no shadow
 
-@group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 256>;
+@group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 512>;
 @group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>, 10240>;
 @group(3) @binding(18) var<storage, read_write> slots: array<Slot>;
 @group(3) @binding(19) var<storage, read_write> orders: array<u32>;
 /// `shadow_table` of shadow.wgsl. A page is in it only while what the atlas holds is right.
 @group(3) @binding(20) var<storage, read_write> pages: array<u32>;
+const ANSWERS = 66561u;               // in `pages`, `SHADOW_ANSWERS` of shadow.wgsl
 @group(3) @binding(21) var<storage, read_write> pairs: array<u32>;
 @group(3) @binding(22) var<storage, read_write> boxes: array<CasterBox>;
 @group(3) @binding(23) var<storage, read_write> casters: array<Caster>;
 @group(3) @binding(24) var<storage, read_write> args: array<vec4<u32>>;
 
-// Words of `state`. The first ones last from frame to frame, S_BOXES is cleared once a frame, and what comes
-// after S_ROUGH is cleared for each camera.
+// Words of `state`. The first two, S_COARSER and S_ROUGH last from frame to frame, S_BOXES is cleared once a frame, and
+// the rest is cleared for each camera.
 const S_BUDGET = 0u; const S_OVERFLOW = 1u; const S_BOXES = 2u;
-const S_DRAWN = 3u; const S_BUSY = 4u; const S_REQUESTS = 5u;
+const S_DRAWN = 3u; const S_BUSY = 4u; const S_REQUESTS = 5u; const S_USED = 6u;
+const S_COARSER = 7u;                 // how many levels coarser lamps are asked for, an f32
 const S_ROUGH = 8u;                   // a bit for each slot drawn while finer geometry was missing
-const S_SLOT_COUNT = 72u; const S_SLOT_NEXT = 104u;          // + bucket
-const S_ASK_COUNT = 136u; const S_ASK_NEXT = 160u;           // + priority
-const S_VIEW_BITS = 184u;             // a bit for each view with a page to draw
-const S_PAIRS = 196u;                 // + bin
-const S_TRIANGLES = 200u;             // + list
+const S_SLOT_COUNT = 136u; const S_SLOT_NEXT = 168u;         // + bucket
+const S_ASK_COUNT = 200u; const S_ASK_NEXT = 224u;           // + priority
+const S_AIM_BITS = 248u;              // a bit for each aim with a page to draw
+const AIM_WORDS = 33u;
+const S_PAIRS = 284u;                 // + bin
+const S_TRIANGLES = 288u;             // + list
 
 // Masks, a bit a virtual page.
 const MASK = 2048u;                   // words
@@ -42,8 +45,8 @@ const M_DRAWN = 8192u;
 const SLOT_STALE = 1u;                // has to be drawn before anything reads it
 const SLOT_ROUGH = 2u;                // drawn while finer geometry was missing
 const SLOT_DRAWN = 4u;                // in the last run
-const MOST_SLOTS = 2048u;
-const O_SLOTS = 0u; const O_ASKED = 2048u; const O_DRAWN = 4096u; const O_BUSY = 6144u;   // parts of `orders`
+const MOST_SLOTS = 4096u;
+const O_SLOTS = 0u; const O_ASKED = 4096u; const O_DRAWN = 8192u; const O_BUSY = 12288u;   // parts of `orders`
 const PRIORITIES = 24u; const BUCKETS = 32u;
 const BOX_CAP = 16384u;
 

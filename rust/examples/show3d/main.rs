@@ -13,9 +13,15 @@
 //! With `walk` it goes the show's walk instead, in every light or in the one that `only` names. The walk is the same
 //! steps each time, so two runs can be compared: `walk_<light>_<backend>.csv` has the time and the triangles of each
 //! step. `every=100` also saves a picture of each hundredth step.
+//!
+//! With `still=64` it draws as many frames of each camera as a window would, and says how much the picture changes
+//! although nothing moves. `<light>_<camera>_swing.png` shows where. Each `region=plates:900,400,300,200` gets numbers of
+//! its own, and with `film` its frames are saved too. `without=taa,jitter,software,occlusion,noise,shadows,bloom,gtao` leaves
+//! parts of the renderer out.
 
 mod scene;
 mod stage;
+mod still;
 mod walk;
 
 use std::path::{Path, PathBuf};
@@ -26,6 +32,7 @@ use horizon::graphics::ToneMap;
 
 use scene::{Light, Show, exposure, view};
 use stage::Stage;
+use still::{Parts, Region};
 
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -40,6 +47,10 @@ struct Options {
     only: Option<String>,
     size: [u32; 2],
     samples: u32,
+    still: Option<u32>,
+    regions: Vec<Region>,
+    film: bool,
+    parts: Parts,
 }
 
 fn options() -> Outcome<Options> {
@@ -56,16 +67,24 @@ fn options() -> Outcome<Options> {
         only: None,
         size: [2560, 1440],
         samples: 16,
+        still: None,
+        regions: vec![],
+        film: false,
+        parts: Parts::default(),
     };
     for arg in args {
         match arg.split_once('=') {
             None if arg == "vulkan" => options.vulkan = true,
             None if arg == "cook" => options.cook = true,
             None if arg == "walk" => options.walk = true,
+            None if arg == "film" => options.film = true,
             None if arg == "dx12" => options.vulkan = false,
             Some(("show", file)) => options.show = file.into(),
             Some(("only", name)) => options.only = Some(name.into()),
             Some(("every", count)) => options.every = Some(count.parse::<u32>()?.max(1)),
+            Some(("still", count)) => options.still = Some(count.parse::<u32>()?.max(2)),
+            Some(("region", region)) => options.regions.push(Region::read(region)?),
+            Some(("without", parts)) => options.parts = Parts::without(parts)?,
             Some(("samples", count)) => options.samples = count.parse::<u32>()?.max(1),
             Some(("size", size)) => {
                 let (width, height) = size.split_once('x').ok_or("size=<width>x<height>")?;
@@ -106,6 +125,10 @@ fn main() -> Outcome<()> {
         for camera in &show.cameras {
             let name = format!("{}_{}", light.name, camera.name);
             if !(wanted(&light.name) || wanted(&camera.name) || wanted(&name)) {
+                continue;
+            }
+            if let Some(frames) = options.still {
+                still::still(&mut stage, &name, camera, light, &options, frames)?;
                 continue;
             }
             let fill = stage.look(camera.view(options.size), light);

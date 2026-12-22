@@ -6,9 +6,12 @@
 //! only decides which probe is next and where it stands.
 
 mod grid;
+mod keep;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 mod work;
+
+use std::sync::Arc;
 
 use bytemuck::Zeroable;
 use horizon_nanite::gpu::GpuView;
@@ -23,7 +26,7 @@ use crate::pass::*;
 use crate::resources::{Gpu, HDR_FORMAT, Target, storage_buffer, uniform_buffer};
 use crate::shaders::{COMMON, GI, TYPES};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, bind, filtering, texture_smooth};
-use crate::{GiMode, RenderWorld3D};
+use crate::{GiMode, LightStore, PageJobs, RenderWorld3D};
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 const FLAT: TextureViewDimension = TextureViewDimension::D2;
@@ -166,6 +169,10 @@ pub struct Gi {
     generations: u64,
     /// Not here while it draws, because the faces go through this folder too.
     work: Option<Work>,
+    /// Where finished light is kept, and what writes it.
+    store: Option<(Arc<dyn LightStore>, Arc<dyn PageJobs>)>,
+    /// By handle, what tells a mesh from others in every run.
+    meshes: Vec<u64>,
     views: Vec<Option<ViewState>>,
 }
 
@@ -178,7 +185,7 @@ fn is_wanted(world: &RenderWorld3D) -> bool {
 
 impl Gi {
     pub fn new(_gpu: &Gpu) -> Self {
-        Self { lookup: None, sampler: None, field: None, generations: 0, work: None, views: vec![] }
+        Self { lookup: None, sampler: None, field: None, generations: 0, work: None, store: None, meshes: vec![], views: vec![] }
     }
 
     /// All light probes, those that are still to be drawn, and the faces that were drawn ahead of this frame.
@@ -189,6 +196,17 @@ impl Gi {
     /// The next world is another one.
     pub fn forget(&mut self) {
         (self.field, self.work) = (None, None);
+        self.meshes.clear();
+    }
+
+    pub fn keep_in(&mut self, store: Option<&Arc<dyn LightStore>>, jobs: &Arc<dyn PageJobs>) {
+        let same = match (&self.store, store) {
+            (Some((old, _)), Some(new)) => Arc::ptr_eq(old, new),
+            (old, new) => old.is_none() && new.is_none(),
+        };
+        if !same {
+            self.store = store.map(|store| (store.clone(), jobs.clone()));
+        }
     }
 
     /// Light probes that have to be drawn at least once more.

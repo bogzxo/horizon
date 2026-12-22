@@ -153,6 +153,8 @@ pub const INSTANCE_NO_CONE: u32 = 4;
 pub const INSTANCE_FORCE_MASKED: u32 = 8;
 /// It is drawn and throws no shadow.
 pub const INSTANCE_NO_SHADOW: u32 = 16;
+/// Its masked clusters have no holes and show both sides of every triangle, so the compute rasteriser may draw them.
+pub const INSTANCE_NO_HOLES: u32 = 32;
 /// From this bit on, [`instance_coarser`].
 pub const INSTANCE_COARSER_SHIFT: u32 = 24;
 

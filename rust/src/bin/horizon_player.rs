@@ -915,6 +915,12 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         config.max_delta = dt.next_up();
     }
     let mut engine = GameEngine::new(config.clone());
+    // Without it a 3D scene has its sky and lights and nothing else.
+    #[cfg(feature = "nanite")]
+    if let Some(project) = &options.project {
+        use horizon::{assets3d::CookService, core::threading::WorkScheduler, scene3d::Meshes3D};
+        engine.resources.insert(Meshes3D::new(CookService::new(project, WorkScheduler::new(4))));
+    }
     #[cfg(feature = "audio")]
     if options.headless_ticks.is_none() {
         use horizon::sound::{AudioConfig, GameEngineAudioExt};

@@ -117,6 +117,9 @@ pub struct View3D {
     pub settings: Settings3D,
     pub debug: DebugView,
     pub freeze_culling: bool,
+    /// Draws a line of this colour, in sRGB from 0 to 1, round the instances with [`MARKED`](crate::debug::MARKED) in
+    /// their `user` word.
+    pub outline: Option<[f32; 3]>,
 }
 
 impl Default for View3D {
@@ -130,6 +133,7 @@ impl Default for View3D {
             settings: Settings3D::default(),
             debug: DebugView::Lit,
             freeze_culling: false,
+            outline: None,
         }
     }
 }
@@ -399,6 +403,14 @@ pub struct Pick3D {
 pub trait PageJobs: Send + Sync {
     /// Runs `job` once, soon, on any thread. It must not wait for it.
     fn start(&self, job: Box<dyn FnOnce() + Send>);
+}
+
+/// Keeps the finished light of light probes between two runs. A game keeps it on the disk.
+pub trait LightStore: Send + Sync {
+    /// What was saved under this name, if anything was. Called on the render thread.
+    fn load(&self, name: &[u8]) -> Option<Vec<u8>>;
+    /// Takes the place of what had this name. Called on any thread.
+    fn save(&self, name: &[u8], light: Vec<u8>);
 }
 
 impl PageJobs for Arc<WorkScheduler> {

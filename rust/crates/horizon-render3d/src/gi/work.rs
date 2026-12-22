@@ -9,6 +9,7 @@ use horizon_core::log_warning;
 use horizon_nanite::gpu::{GpuEnvironment, GpuLight};
 
 use super::grid::{Grid, rows};
+use super::keep::{self, Saving};
 use super::{Field, GATHER_PASS, LIGHT, PASSES, PLACE, SIGHT, Stage, is_wanted};
 use crate::capture::{Capture, FACES, NEAR, Studio};
 use crate::frame::Passes;
@@ -26,6 +27,8 @@ const SUN_CAMERAS: usize = 4;
 const ANSWERS: usize = 64;
 /// Frames in which a volume comes in once its probes have light.
 const FADE: f32 = 30.0;
+/// Frames without a new mesh before probes are drawn. While a scene loads, each new mesh would have all of them drawn again.
+const CALM: u32 = 8;
 
 /// `Gather` in gather.wgsl.
 #[repr(C)]
@@ -138,13 +141,27 @@ pub struct Work {
     seen: Seen,
     /// Faces drawn ahead of this frame.
     faces: u32,
-    /// There are too many views to draw any.
+    /// There are too many views to draw any, or the settings allow none.
     rests: bool,
+    /// Frames since the last mesh came to be drawn.
+    calm: u32,
+    /// The light came from a file, and this stood in the scene then. Nobody knows yet whether it still does.
+    saved: Option<[u64; 2]>,
+    /// The light is another one than that of the file.
+    new: bool,
+    saving: Option<Saving>,
 }
 
 /// Draws the next faces of the light probes, `Settings3D::light_probe_faces` of them, and more until every probe has light
 /// for the first time. It submits them itself, so everything the world needs has to be in the queue before.
 pub fn draw_probes(passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, frame: u32) {
+    for (handle, mesh) in &world.meshes {
+        let at = handle.0 as usize;
+        if passes.gi.meshes.len() <= at {
+            passes.gi.meshes.resize(at + 1, 0);
+        }
+        passes.gi.meshes[at] = keep::mesh_name(&**mesh);
+    }
     if !is_wanted(world) {
         (passes.gi.field, passes.gi.work) = (None, None);
         return;
@@ -171,6 +188,10 @@ impl Work {
             seen: Seen::default(),
             faces: 0,
             rests: false,
+            calm: 0,
+            saved: None,
+            new: false,
+            saving: None,
         }
     }
 
@@ -188,22 +209,29 @@ impl Work {
             self.start(passes, gpu, world);
         }
         self.receive(gpu, passes);
-        self.look_for_changes(passes, world);
+        self.look_for_changes(passes, gpu, world);
         let starting = self.fade(passes);
 
         let faces = world.views.iter().map(|view| view.settings.light_probe_faces).max().unwrap_or(0);
         let faces = if starting { faces * 4 } else { faces };
-        (self.faces, self.rests) = (0, world.views.len() >= SUN_CAMERAS);
+        (self.faces, self.rests) = (0, faces == 0 || world.views.len() >= SUN_CAMERAS);
         // A mesh that isn't there yet would let the sky in.
-        if passes.stream.is_waiting() || self.rests {
+        if passes.stream.is_waiting() || self.rests || self.calm < CALM {
             return;
         }
+        if let Some(stood) = self.saved.take()
+            && keep::content(world, &passes.gi.meshes) != stood
+        {
+            self.probes.iter_mut().for_each(|probe| (probe.left, probe.moves) = (ROUNDS, MOVES));
+        }
+        self.save(passes, gpu, world);
         let Some(copy) = self.free_copy(gpu) else { return };
         for _ in 0..faces.min((ANSWERS as u32) * FACES) {
-            let Some((index, face)) = self.current.take().or_else(|| Some((self.choose()?, 0))) else { break };
+            let Some((index, face)) = self.current.take().or_else(|| Some((self.choose(&passes.gi.field.as_ref()?.grids)?, 0))) else { break };
             self.face(passes, gpu, scene, world, frame, (index, face), copy);
             self.current = (face + 1 < FACES).then_some((index, face + 1));
             self.faces += 1;
+            self.new = true;
         }
         self.send(gpu, copy);
     }
@@ -225,14 +253,48 @@ impl Work {
         (self.current, self.next) = (None, 0);
         passes.gi.generations += 1;
         passes.gi.field = Some(Field::new(gpu, passes.gi.generations, grids));
+        self.seen.environment = light_of(&world.environment);
+        self.seen.lights.clone_from(&world.lights);
+        self.load(passes, gpu, world);
     }
 
-    /// The next probe that has to be drawn. They are not taken in a row, so that new light comes in everywhere at once.
-    fn choose(&mut self) -> Option<u32> {
+    /// Takes the light of these volumes from its file, if there is one for what shines now.
+    fn load(&mut self, passes: &mut Passes, gpu: &Gpu, world: &RenderWorld3D) -> bool {
+        let (Some((store, _)), Some(field)) = (&passes.gi.store, &mut passes.gi.field) else { return false };
+        let name = keep::name(&world.light_probes, &light_of(&world.environment), &world.lights);
+        let Some((places, stood)) = store.load(&name).and_then(|file| keep::load(gpu, field, &file)) else { return false };
+        for (probe, place) in self.probes.iter_mut().zip(places) {
+            (probe.left, probe.asked, probe.counts, probe.moved) = (0, false, place.w > 0.0, place.truncate());
+        }
+        // Answers of before would move probes that are somewhere else now.
+        self.copies.iter_mut().for_each(|copy| copy.probes.clear());
+        self.current = None;
+        field.grids.iter_mut().for_each(|grid| grid.share = 1.0);
+        (self.saved, self.new) = (Some(stood), false);
+        true
+    }
+
+    /// Keeps the light when all of it is finished and new.
+    fn save(&mut self, passes: &Passes, gpu: &Gpu, world: &RenderWorld3D) {
+        let (Some((store, jobs)), Some(field)) = (&passes.gi.store, &passes.gi.field) else { return };
+        if let Some(saving) = &mut self.saving {
+            if saving.finish(store, jobs) {
+                self.saving = None;
+            }
+        } else if self.new && self.probes.iter().all(|probe| probe.left == 0 && !probe.asked) {
+            self.new = false;
+            let name = keep::name(&world.light_probes, &light_of(&world.environment), &world.lights);
+            self.saving = Some(Saving::start(gpu, field, name, keep::content(world, &passes.gi.meshes)));
+        }
+    }
+
+    /// The next probe that has to be drawn. It stands beside the last one, because the pages of the sun's shadow are then
+    /// mostly there already.
+    fn choose(&mut self, grids: &[Grid]) -> Option<u32> {
         let count = self.probes.len() as u32;
-        let stride = stride_through(count);
         for _ in 0..count {
-            let index = (u64::from(self.next) * u64::from(stride) % u64::from(count)) as u32;
+            let grid = &grids[self.probes[self.next as usize].grid as usize];
+            let index = grid.beside(self.next);
             self.next = (self.next + 1) % count;
             let probe = &self.probes[index as usize];
             if probe.left > 0 && !probe.asked {
@@ -381,8 +443,9 @@ impl Work {
     }
 
     /// Draws all probes again when the light or what stands around them is no longer what they saw.
-    fn look_for_changes(&mut self, passes: &Passes, world: &RenderWorld3D) {
+    fn look_for_changes(&mut self, passes: &mut Passes, gpu: &Gpu, world: &RenderWorld3D) {
         let meshes = passes.stream.loaded();
+        self.calm = if self.seen.meshes == meshes { self.calm.saturating_add(1) } else { 0 };
         let seen = &mut self.seen;
         let environment = light_of(&world.environment);
         let changed = seen.environment != environment
@@ -392,9 +455,15 @@ impl Work {
         if !changed {
             return;
         }
+        let other_light = seen.environment != environment || seen.lights != world.lights;
         let other_place = seen.meshes != meshes || !world.moved.is_empty();
         (seen.environment, seen.meshes) = (environment, meshes);
         seen.lights.clone_from(&world.lights);
+        // While a scene is loaded everything in it is new. When all of it is there it is compared with the file.
+        if !other_light && self.saved.is_some() || other_light && self.load(passes, gpu, world) {
+            return;
+        }
+        self.saved = None;
         for probe in &mut self.probes {
             if other_place {
                 probe.moves = MOVES;
@@ -429,21 +498,6 @@ fn light_of(all: &GpuEnvironment) -> GpuEnvironment {
     GpuEnvironment { sun_direction, sun_cos_radius, sun_color, sky_intensity, ambient, gi_intensity, flags, ..default }
 }
 
-/// A step that comes by every number below `count` once, and never stays near the last one.
-fn stride_through(count: u32) -> u32 {
-    let common = |mut a: u32, mut b: u32| {
-        while b != 0 {
-            (a, b) = (b, a % b);
-        }
-        a
-    };
-    let mut stride = (f64::from(count) * 0.618_034) as u32 | 1;
-    while common(stride, count) != 1 {
-        stride += 2;
-    }
-    stride
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,15 +528,5 @@ mod tests {
         let looks = GpuEnvironment { exposure_bias: 1.0, tone_map: 2, fog_density: 0.1, ..world };
         assert_eq!(light_of(&looks), light_of(&world));
         assert_ne!(light_of(&GpuEnvironment { sky_intensity: 1.0, ..world }), light_of(&world));
-    }
-
-    #[test]
-    fn every_probe_has_its_turn() {
-        for count in [1, 2, 8, 9, 125, 1100, 32_768] {
-            let stride = stride_through(count);
-            let mut met = vec![false; count as usize];
-            (0..count).for_each(|i| met[(u64::from(i) * u64::from(stride) % u64::from(count)) as usize] = true);
-            assert!(met.iter().all(|m| *m), "{count}");
-        }
     }
 }
