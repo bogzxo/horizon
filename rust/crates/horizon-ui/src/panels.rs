@@ -3002,7 +3002,12 @@ impl WindowPanel {
         let bar = self.title_bounds(bounds);
         let hairline = theme.hairline();
         ctx.canvas.fill_rect(
-            Rect::new(bar.x + 1.0, bar.bottom() - 1.0, (bar.width - 2.0).max(0.0), 1.0),
+            Rect::new(
+                bar.x + 1.0,
+                bar.bottom() - 1.0,
+                (bar.width - 2.0).max(0.0),
+                1.0,
+            ),
             hairline,
         );
         if Appearance::current().increase_contrast {
@@ -5690,7 +5695,8 @@ impl Widget for ScrollPanel {
             let a = self.bar_alpha * (-Self::HIDE_RATE * dt.max(0.0)).exp();
             if a < 0.01 { 0.0 } else { a }
         };
-        let waiting = !moving && !keep_lit && self.bar_alpha > 0.0 && self.quiet_for < Self::HIDE_DELAY;
+        let waiting =
+            !moving && !keep_lit && self.bar_alpha > 0.0 && self.quiet_for < Self::HIDE_DELAY;
         let animating = lit != self.lit || alpha != self.bar_alpha || waiting;
         self.lit = lit;
         self.bar_alpha = if has_bar { alpha } else { 0.0 };
@@ -5782,6 +5788,26 @@ impl PaneHeader {
         self
     }
 
+    /// The bar itself: surface, bottom hairline and the title, cut off before `right_limit`. A panel that
+    /// paints and hit-tests its own buttons calls this so every sidebar header looks the same.
+    /// Returns where the title ends.
+    pub fn paint_bar(ctx: &mut Paint<'_>, bar: Rect, title: &str, right_limit: f32) -> f32 {
+        let theme = ctx.theme;
+        ctx.canvas.fill_rect(bar, theme.surface);
+        ctx.canvas.fill_rect(
+            Rect::new(bar.x, bar.bottom() - 1.0, bar.width, 1.0),
+            theme.hairline(),
+        );
+        let px = theme.type_scale().subtitle.size;
+        let semi = ctx.font.semibold();
+        let x = bar.x + 12.0;
+        let shown = fit_text(&semi, title, px, (right_limit - x).max(0.0));
+        let y = (bar.y + (bar.height - semi.line_height(px)) * 0.5).round();
+        ctx.canvas
+            .text(&semi, &shown, Vec2::new(x, y), px, theme.text);
+        x + semi.measure(&shown, px).x
+    }
+
     fn show_actions(&self, bounds: Rect) -> bool {
         !self.actions.is_empty() && bounds.width >= Self::COLLAPSE_WIDTH
     }
@@ -5835,24 +5861,13 @@ impl Widget for PaneHeader {
     fn paint(&self, ctx: &mut Paint<'_>) {
         let b = ctx.bounds;
         let theme = ctx.theme;
-        ctx.canvas.fill_rect(b, theme.surface);
-        ctx.canvas.fill_rect(
-            Rect::new(b.x, b.bottom() - 1.0, b.width, 1.0),
-            theme.hairline(),
-        );
         let show_actions = self.show_actions(b);
         let reserved = if show_actions {
             self.actions.len() as f32 * (Self::ACTION_SIDE + Self::ACTION_GAP) + 12.0
         } else {
             12.0
         };
-        let px = theme.type_scale().subtitle.size;
-        let semi = ctx.font.semibold();
-        let avail_w = (b.width - 12.0 - reserved).max(0.0);
-        let shown = fit_text(&semi, &self.title, px, avail_w);
-        let ty = (b.y + (b.height - semi.line_height(px)) * 0.5).round();
-        ctx.canvas
-            .text(&semi, &shown, Vec2::new(b.x + 12.0, ty), px, theme.text);
+        Self::paint_bar(ctx, b, &self.title, b.right() - reserved);
 
         if show_actions {
             for (i, action) in self.actions.iter().enumerate() {
@@ -5971,7 +5986,12 @@ impl Widget for EmptyState {
         let t = ctx.theme;
         let ts = t.type_scale();
         let cx = b.center().x;
-        let top_y = b.center().y - if self.action_label.is_some() { 56.0 } else { 40.0 };
+        let top_y = b.center().y
+            - if self.action_label.is_some() {
+                56.0
+            } else {
+                40.0
+            };
 
         if let Some(ch) = crate::display::codicon_char(&self.icon) {
             let icon_rect = Rect::new((cx - 16.0).round(), top_y.round(), 32.0, 32.0);
@@ -6061,7 +6081,10 @@ mod window_panel_p0_tests {
         );
         // 15px from corner on bottom edge must return diagonal ResizeNwSe.
         assert_eq!(
-            wp.cursor(bounds, Vec2::new(bounds.right() - 15.0, bounds.bottom() + 4.0)),
+            wp.cursor(
+                bounds,
+                Vec2::new(bounds.right() - 15.0, bounds.bottom() + 4.0)
+            ),
             Some(Cursor::ResizeNwSe)
         );
         // Top-left corner outside edge returns ResizeNwSe.

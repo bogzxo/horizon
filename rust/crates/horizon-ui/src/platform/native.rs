@@ -7,7 +7,7 @@ use crate::file_browser::FileDialogRequest;
 use super::appearance::{InjectableAppearance, PlatformAppearance};
 use super::dialogs::{
     ConfirmAlertRequest, DialogWakeCallback, PendingDialogSlot, PlatformDialogFilters,
-    PlatformDialogOutcome, PlatformDialogProvider, execute_dialog_request,
+    PlatformDialogOutcome, PlatformDialogProvider, SaveChoice, execute_dialog_request,
 };
 
 /// Native desktop file, folder, and alert dialog implementation backed by `rfd`.
@@ -110,6 +110,21 @@ impl PlatformDialogProvider for NativeDialogs {
 
         matches!(result, MessageDialogResult::Ok | MessageDialogResult::Yes)
             || matches!(result, MessageDialogResult::Custom(label) if label == confirm)
+    }
+
+    // The plain Yes/No/Cancel set, because custom labels need a Common Controls 6 manifest.
+    fn ask_save_changes(&self, title: &str, message: &str) -> SaveChoice {
+        let result = MessageDialog::new()
+            .set_title(title)
+            .set_description(message)
+            .set_level(MessageLevel::Warning)
+            .set_buttons(MessageButtons::YesNoCancel)
+            .show();
+        match result {
+            MessageDialogResult::Yes => SaveChoice::Save,
+            MessageDialogResult::No => SaveChoice::Discard,
+            _ => SaveChoice::Cancel,
+        }
     }
 
     fn spawn_request(

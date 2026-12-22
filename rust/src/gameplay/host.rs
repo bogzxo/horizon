@@ -1107,6 +1107,63 @@ impl GameplayHost {
         Some(from_vm(heap, heap.object(object).ok()?.get(field)?))
     }
 
+    /// The ticks after `after` in the recording on which an action was pressed, oldest first.
+    pub fn pressed_ticks(&self, after: u64) -> Vec<u64> {
+        let Some((oldest, newest)) = self.ring.range() else {
+            return Vec::new();
+        };
+        (oldest.max(after.saturating_add(1))..=newest)
+            .filter(|&tick| {
+                self.ring
+                    .get(tick)
+                    .is_some_and(|entry| entry.input.actions.iter().any(|action| action.3))
+            })
+            .collect()
+    }
+
+    /// The value `name` stands for in the running game, as text: `instance.field` or a bare
+    /// `field` of the first entity that has it, with `.x` to `.w` reaching into a vector.
+    pub fn named_value(&self, name: &str) -> Option<String> {
+        let path: Vec<&str> = name.split('.').collect();
+        let heap = self.vm.heap();
+        self.state.order.iter().find_map(|entity| {
+            let view = self.state.views.get(entity)?;
+            let instances = heap.object(view.handle).ok()?;
+            let from = |mut doc: Doc, rest: &[&str]| {
+                for part in rest {
+                    doc = match doc {
+                        Doc::Object(fields) => {
+                            fields.into_iter().find(|(key, _)| key == part)?.1
+                        }
+                        Doc::Vector(values) => {
+                            let at = ["x", "y", "z", "w"].iter().position(|axis| axis == part)?;
+                            Doc::Number(f64::from(*values.get(at)?))
+                        }
+                        _ => return None,
+                    };
+                }
+                match doc {
+                    Doc::Bool(value) => Some(value.to_string()),
+                    Doc::Number(value) => Some(value.to_string()),
+                    Doc::String(value) => Some(value),
+                    _ => None,
+                }
+            };
+            let qualified = instances
+                .get(path[0])
+                .and_then(|value| from(from_vm(heap, value), &path[1..]));
+            qualified.or_else(|| {
+                instances.iter().find_map(|(_, instance)| {
+                    let Value::Object(object) = instance else {
+                        return None;
+                    };
+                    let value = heap.object(*object).ok()?.get(path[0])?;
+                    from(from_vm(heap, value), &path[1..])
+                })
+            })
+        })
+    }
+
     // ---- ticks ------------------------------------------------------------------------------
 
     /// Runs every behaviour's `on ready` (once), `on enable` / `on disable` and `on fixed_tick`

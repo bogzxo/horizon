@@ -1153,6 +1153,7 @@ impl LanguageUi {
             What::Hover => {
                 if let Some(editor) = document.and_then(|id| editors.editor_mut(id)) {
                     let hover = answer.hover().map(|contents| HoverInfo {
+                        action: String::new(),
                         range: None,
                         contents,
                     });
@@ -1195,7 +1196,9 @@ impl LanguageUi {
                     let tokens = with_services(editor, |_, doc| {
                         convert::semantic_tokens(doc, &spans, encoding)
                     });
-                    editor.services_mut().set_semantic_tokens_for_version(flight.version, tokens);
+                    editor
+                        .services_mut()
+                        .set_semantic_tokens_for_version(flight.version, tokens);
                 }
             }
             What::Actions {

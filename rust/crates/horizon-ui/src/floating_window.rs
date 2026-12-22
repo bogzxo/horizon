@@ -154,7 +154,10 @@ pub struct FloatingWindow {
     /// The footer button the arrow keys are on.
     selected: Option<usize>,
     content_height: Cell<f32>,
+    /// The room the whole window has: the screen, for a window that fills it.
     available: Cell<Vec2>,
+    /// The insets last given out, which [`Widget::measure`]'s room is short of the whole by.
+    given: Cell<Insets>,
     footer_widths: RefCell<Vec<f32>>,
     /// The smallest a resizable card gets. `None` is a card that stays where and as it is.
     min_size: Option<Vec2>,
@@ -187,6 +190,7 @@ impl FloatingWindow {
             selected: None,
             content_height: Cell::new(f32::INFINITY),
             available: Cell::new(Vec2::ZERO),
+            given: Cell::new(Insets::default()),
             footer_widths: RefCell::new(Vec::new()),
             min_size: None,
             placed: None,
@@ -353,8 +357,16 @@ impl FloatingWindow {
     pub fn card(&self, bounds: Rect) -> Rect {
         if let (Some(placed), Some(min)) = (self.placed, self.min_size) {
             // A smaller viewport than the card was placed in still shows its header.
-            let width = placed.width.max(min.x).min(bounds.width - MARGIN * 2.0).max(0.0);
-            let height = placed.height.max(min.y).min(bounds.height - MARGIN * 2.0).max(0.0);
+            let width = placed
+                .width
+                .max(min.x)
+                .min(bounds.width - MARGIN * 2.0)
+                .max(0.0);
+            let height = placed
+                .height
+                .max(min.y)
+                .min(bounds.height - MARGIN * 2.0)
+                .max(0.0);
             let right = (bounds.right() - MARGIN - width).max(bounds.x + MARGIN);
             let bottom = (bounds.bottom() - MARGIN - height).max(bounds.y + MARGIN);
             return Rect::new(
@@ -522,13 +534,7 @@ impl FloatingWindow {
         ((self.progress - SURFACE_SHARE) / (1.0 - SURFACE_SHARE)).clamp(0.0, 1.0)
     }
 
-    fn paint_footer(
-        &self,
-        canvas: &mut Canvas,
-        font: &Font,
-        theme: &Theme,
-        bounds: Rect,
-    ) {
+    fn paint_footer(&self, canvas: &mut Canvas, font: &Font, theme: &Theme, bounds: Rect) {
         let card = self.card(bounds);
         let semi = font.semibold();
         canvas.fill_rect(
@@ -591,15 +597,17 @@ fn mix(from: Color, to: Color, amount: f32) -> Color {
 
 impl Widget for FloatingWindow {
     fn measure(&self, font: &Font, available: Vec2) -> Vec2 {
+        // What is offered here is the room inside the insets; the card is placed in all of it.
+        let available = available + self.given.get().size();
         self.available.set(available);
         let semi = font.semibold();
         let mut widths = self.footer_widths.borrow_mut();
         widths.clear();
-        widths.extend(
-            self.footer
-                .iter()
-                .map(|b| (semi.measure(&b.label, BUTTON_PX).x + 28.0).max(80.0).ceil()),
-        );
+        widths.extend(self.footer.iter().map(|b| {
+            (semi.measure(&b.label, BUTTON_PX).x + 28.0)
+                .max(80.0)
+                .ceil()
+        }));
         available
     }
 
@@ -611,12 +619,14 @@ impl Widget for FloatingWindow {
         let bounds = Rect::new(0.0, 0.0, available.x, available.y);
         let card = self.card(bounds);
         let pad = self.body_padding;
-        Insets::new(
+        let insets = Insets::new(
             card.x + pad,
             card.y + WINDOW_HEADER_H + pad,
             bounds.width - card.right() + pad,
             bounds.height - card.bottom() + self.footer_height() + pad,
-        )
+        );
+        self.given.set(insets);
+        insets
     }
 
     fn begin_content_fit(&self) {
@@ -946,11 +956,10 @@ impl WindowStack {
     /// The front window that is still open.
     #[must_use]
     pub fn top(&self, ui: &Ui) -> Option<WidgetId> {
-        self.open
-            .iter()
-            .rev()
-            .copied()
-            .find(|&id| ui.get::<FloatingWindow>(id).is_some_and(FloatingWindow::is_open))
+        self.open.iter().rev().copied().find(|&id| {
+            ui.get::<FloatingWindow>(id)
+                .is_some_and(FloatingWindow::is_open)
+        })
     }
 
     #[must_use]
@@ -970,9 +979,7 @@ impl WindowStack {
         let mut index = 0;
         while index < self.open.len() {
             let id = self.open[index];
-            let gone = ui
-                .get::<FloatingWindow>(id)
-                .map(FloatingWindow::is_gone);
+            let gone = ui.get::<FloatingWindow>(id).map(FloatingWindow::is_gone);
             match gone {
                 Some(false) => index += 1,
                 Some(true) => {

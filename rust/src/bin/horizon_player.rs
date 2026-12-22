@@ -112,7 +112,9 @@ fn options() -> Result<Option<Options>, String> {
             if let Some(found) = Pack::beside_executable() {
                 pack = Some(found);
             } else {
-                return Err("missing --project or --pack (and no game.hpak beside executable)".into());
+                return Err(
+                    "missing --project or --pack (and no game.hpak beside executable)".into(),
+                );
             }
         }
         #[cfg(not(feature = "scripting"))]
@@ -293,7 +295,12 @@ fn pick_at(
     args: &bridge::json::Value,
 ) -> Result<bridge::json::Value, String> {
     let number = |key: &str| args.get(key).and_then(bridge::json::Value::as_f64);
-    let point = match (number("world_x"), number("world_y"), number("x"), number("y")) {
+    let point = match (
+        number("world_x"),
+        number("world_y"),
+        number("x"),
+        number("y"),
+    ) {
         (Some(x), Some(y), _, _) => Vec2::new(x as f32, y as f32),
         (_, _, Some(x), Some(y)) => {
             let default = Camera2D::new(viewport.size());
@@ -404,6 +411,26 @@ fn handle_time_travel(
                 })),
             }))
         }
+        // What the history ribbon draws: the ticks with a key press and the pinned values now.
+        "ribbon" => {
+            let after = args
+                .get("after")
+                .and_then(bridge::json::Value::as_u64)
+                .unwrap_or(0);
+            let values: bridge::json::Map<String, bridge::json::Value> = args
+                .get("names")
+                .and_then(bridge::json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(bridge::json::Value::as_str)
+                .filter_map(|name| Some((name.to_owned(), host.named_value(name)?.into())))
+                .collect();
+            Ok(bridge::json::json!({
+                "status": status_json(&host.time_travel_status()),
+                "pressed": host.pressed_ticks(after),
+                "values": values,
+            }))
+        }
         "status" => Ok(status_json(&host.time_travel_status())),
         "pause" => {
             host.pause();
@@ -431,7 +458,8 @@ fn handle_time_travel(
                 .get("tick")
                 .and_then(bridge::json::Value::as_u64)
                 .ok_or("missing 'tick'")?;
-            host.rewind_to_tick(world, tick).map_err(|e| e.to_string())?;
+            host.rewind_to_tick(world, tick)
+                .map_err(|e| e.to_string())?;
             Ok(status_json(&host.time_travel_status()))
         }
         "heatmap" => {
@@ -653,15 +681,22 @@ fn replay(
         }
         // Compare the entire `WORLD` (HZWSNAP1) snapshot + `VM` heap/coroutine state image
         // byte-for-byte. (Cumulative VM line execution counters keep incrementing across re-runs
-        // because `Vm::restore` does not zero profiler counters.)
-        let state_bytes = |host: &GameplayHost, world: &World| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-            let full = host.state_digest(world)?;
-            let cut = full
-                .windows(6)
-                .position(|w| w == b"\nline ")
-                .unwrap_or(full.len());
-            Ok(full[..cut].to_vec())
-        };
+        // because `Vm::restore` does not zero profiler counters.) The first counter record has no
+        // line break before it, so it is cut off separately.
+        let state_bytes =
+            |host: &GameplayHost, world: &World| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+                let full = host.state_digest(world)?;
+                let mut cut = full
+                    .windows(6)
+                    .position(|w| w == b"\nline ")
+                    .unwrap_or(full.len());
+                let head = &full[..cut];
+                let digits = head.iter().rev().take_while(|b| b.is_ascii_digit()).count();
+                if digits > 0 && head[..head.len() - digits].ends_with(b" allocs") {
+                    cut = head.windows(5).rposition(|w| w == b"line ").unwrap_or(cut);
+                }
+                Ok(full[..cut].to_vec())
+            };
         let expected = state_bytes(&host, world)?;
         host.rewind_to_tick(world, start)?;
         for _ in 0..ticks {
@@ -760,7 +795,11 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         let image = wants_native.then(|| native_image(&pack)).flatten();
         (source, path, scripts, actions, name, image)
     } else {
-        let project = options.project.as_ref().ok_or("missing --project")?.canonicalize()?;
+        let project = options
+            .project
+            .as_ref()
+            .ok_or("missing --project")?
+            .canonicalize()?;
         let files = DirFiles(project.clone());
         let path = if let Some(scene) = &options.scene {
             let scene_path = project.join(scene).canonicalize()?;
@@ -786,7 +825,8 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         let project_name = manifest_text.as_deref().and_then(manifest_name);
         let scripts = ScriptProject::scan(&files);
         let image = wants_native.then(|| native_image(&files)).flatten();
-        let source: Arc<dyn horizon::content::ContentSource> = Arc::new(DiskSource::with_root(project));
+        let source: Arc<dyn horizon::content::ContentSource> =
+            Arc::new(DiskSource::with_root(project));
         (source, path, scripts, actions, project_name, image)
     };
     #[cfg(not(feature = "scripting"))]
@@ -795,7 +835,11 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         String,
         Option<String>,
     ) = {
-        let project = options.project.as_ref().ok_or("missing --project")?.canonicalize()?;
+        let project = options
+            .project
+            .as_ref()
+            .ok_or("missing --project")?
+            .canonicalize()?;
         let scene = options.scene.as_ref().ok_or("missing --scene")?;
         let scene_path = project.join(scene).canonicalize()?;
         let relative = scene_path

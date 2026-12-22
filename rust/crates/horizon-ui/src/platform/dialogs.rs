@@ -176,6 +176,16 @@ impl PendingDialogSlot {
     }
 }
 
+/// Answer to a "save changes?" question asked before something with unsaved edits closes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SaveChoice {
+    Save,
+    Discard,
+    /// Keep it open. A dismissed dialog answers this, so `Escape` never loses work.
+    #[default]
+    Cancel,
+}
+
 /// Optional callback invoked when a background native/browser dialog finishes.
 pub type DialogWakeCallback = Arc<dyn Fn() + Send + Sync>;
 
@@ -200,6 +210,15 @@ pub trait PlatformDialogProvider: Send + Sync {
 
     fn confirm_alert(&self, _req: &ConfirmAlertRequest) -> bool {
         false
+    }
+
+    /// Asks whether to save before closing. A provider with only two answers never discards.
+    fn ask_save_changes(&self, title: &str, message: &str) -> SaveChoice {
+        if self.confirm_alert(&ConfirmAlertRequest::new(title, message)) {
+            SaveChoice::Save
+        } else {
+            SaveChoice::Cancel
+        }
     }
 
     /// Launches a file/folder/save dialog into a non-blocking [`PendingDialogSlot`] feeding the UI state machine.
@@ -272,6 +291,7 @@ struct InjectableDialogState {
     open_folder_results: VecDeque<Option<String>>,
     save_file_results: VecDeque<Option<String>>,
     confirm_results: VecDeque<bool>,
+    save_choices: VecDeque<SaveChoice>,
     recorded_files: Vec<FileDialogRequest>,
     recorded_alerts: Vec<ConfirmAlertRequest>,
 }
@@ -317,6 +337,14 @@ impl InjectableDialogs {
             .expect("injectable dialogs lock poisoned")
             .save_file_results
             .push_back(result);
+    }
+
+    pub fn push_save_choice(&self, choice: SaveChoice) {
+        self.state
+            .lock()
+            .expect("injectable dialogs lock poisoned")
+            .save_choices
+            .push_back(choice);
     }
 
     pub fn push_confirm(&self, confirmed: bool) {
@@ -381,6 +409,13 @@ impl PlatformDialogProvider for InjectableDialogs {
         let mut s = self.state.lock().expect("injectable dialogs lock poisoned");
         s.recorded_alerts.push(req.clone());
         s.confirm_results.pop_front().unwrap_or(false)
+    }
+
+    fn ask_save_changes(&self, title: &str, message: &str) -> SaveChoice {
+        let mut s = self.state.lock().expect("injectable dialogs lock poisoned");
+        s.recorded_alerts
+            .push(ConfirmAlertRequest::new(title, message));
+        s.save_choices.pop_front().unwrap_or_default()
     }
 }
 
@@ -469,6 +504,11 @@ impl PlatformDialogs {
     #[must_use]
     pub fn confirm_alert(req: &ConfirmAlertRequest) -> bool {
         Self::active_provider().is_some_and(|p| p.confirm_alert(req))
+    }
+
+    #[must_use]
+    pub fn ask_save_changes(title: &str, message: &str) -> SaveChoice {
+        Self::active_provider().map_or(SaveChoice::Cancel, |p| p.ask_save_changes(title, message))
     }
 
     #[must_use]

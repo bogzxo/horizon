@@ -334,6 +334,15 @@ impl LanguageServer {
     }
 
     /// What it is called in a configuration, csharp-ls, pyright, what a status bar says.
+    /// The server's process, for a host that reports what its helpers cost. `None` when the
+    /// client runs over pipes of the host's own, or the server has been taken down.
+    pub fn process_id(&self) -> Option<u32> {
+        self.child
+            .lock()
+            .ok()
+            .and_then(|child| child.as_ref().map(Child::id))
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -933,7 +942,12 @@ mod tests {
         let arguments: Vec<String> = arguments.iter().map(|a| (*a).to_owned()).collect();
         // The default and a limit of the caller's own
         for (within, most) in [(None, 250), (Some(Duration::from_millis(40)), 40)] {
-            let server = LanguageServer::start(ClientOptions::new("silent", "text", "."), command, &arguments).unwrap();
+            let server = LanguageServer::start(
+                ClientOptions::new("silent", "text", "."),
+                command,
+                &arguments,
+            )
+            .unwrap();
             assert!(server.is_running());
             let started = Instant::now();
             match within {
@@ -941,7 +955,10 @@ mod tests {
                 None => server.dispose(),
             }
             let took = started.elapsed();
-            assert!(took >= Duration::from_millis(most * 9 / 10), "it had its time: {took:?}");
+            assert!(
+                took >= Duration::from_millis(most * 9 / 10),
+                "it had its time: {took:?}"
+            );
             // Room for a busy machine to end the process
             assert!(took < Duration::from_millis(most + 750), "{took:?}");
             assert!(server.child.lock().unwrap().is_none());
@@ -955,10 +972,8 @@ mod tests {
 
     #[test]
     fn windows_command_resolution_prefers_cmd_over_extensionless_shim() {
-        let dir = std::env::temp_dir().join(format!(
-            "horizon_lsp_resolve_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("horizon_lsp_resolve_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let shim = dir.join("pyright-langserver");
@@ -966,7 +981,12 @@ mod tests {
         std::fs::write(&shim, "#!/bin/sh\necho posix\n").unwrap();
         std::fs::write(&cmd, "@echo off\r\necho cmd\r\n").unwrap();
 
-        let exts = vec![".exe".to_owned(), ".cmd".to_owned(), ".bat".to_owned(), ".com".to_owned()];
+        let exts = vec![
+            ".exe".to_owned(),
+            ".cmd".to_owned(),
+            ".bat".to_owned(),
+            ".com".to_owned(),
+        ];
         let resolved = resolve_windows_command_in("pyright-langserver", &[dir.clone()], &exts);
         assert_eq!(resolved, Some(cmd.clone()));
 

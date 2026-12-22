@@ -2,13 +2,17 @@
 //! controls.
 
 use glam::{Vec2, vec2};
+use horizon_core::Origin;
 use horizon_core::{Color, Rect};
+use horizon_graphics::Font;
 use horizon_input::{InputEvent, InputState, Key, Modifiers, MouseButton, Phase, Pointer};
+use horizon_layout::{Fill, Style};
 use horizon_ui::controls::{Button, TextBox};
 use horizon_ui::editor::{CodeEditor, ROOM_MAX_SHARE};
 use horizon_ui::theme::contrast_ratio;
 use horizon_ui::{
-    Action, ButtonVariant, FloatingWindow, ListRow, Theme, Ui, WindowSize, WindowStack,
+    Action, ButtonVariant, FloatingWindow, ListRow, Paint, Theme, Ui, Widget, WindowSize,
+    WindowStack,
 };
 
 const SCREEN: Rect = Rect::new(0., 0., 1440., 900.);
@@ -41,6 +45,53 @@ fn click(at: Vec2) -> [InputEvent; 2] {
         .map(|phase| InputEvent::Pointer(Pointer::mouse(phase, at, MouseButton::Left)))
 }
 
+/// A body that takes whatever room it is given, as lists and pages do.
+struct Greedy;
+
+impl Widget for Greedy {
+    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
+        available
+    }
+
+    fn paint(&self, _ctx: &mut Paint<'_>) {}
+}
+
+#[test]
+fn a_body_that_takes_all_the_room_stays_under_the_header() {
+    let mut ui = Ui::new();
+    let mut windows = WindowStack::new();
+    let mut window_with_body = |size| {
+        let window = ui.add(
+            FloatingWindow::new("About")
+                .with_size(size)
+                .with_body_padding(0.0),
+        );
+        let fill = Style {
+            anchor: Origin::TopLeft,
+            pivot: Some(Origin::TopLeft),
+            fill: Fill::Both,
+            ..Style::default()
+        };
+        ui.set_style(window, fill);
+        let body = ui.add_child(window, Greedy);
+        ui.set_style(body, fill);
+        (window, body)
+    };
+    let (window, body) = window_with_body(WindowSize::Small);
+    windows.open(&mut ui, window);
+    settle(&mut ui, &mut windows);
+
+    let card = ui.get::<FloatingWindow>(window).unwrap().card(SCREEN);
+    let body_bounds = ui.bounds(body).unwrap();
+    assert_eq!(body_bounds.y, card.y + 44.0, "under the header of {card:?}");
+    assert_eq!(
+        body_bounds.bottom(),
+        card.bottom(),
+        "down to the foot of {card:?}"
+    );
+    assert_eq!((body_bounds.x, body_bounds.width), (card.x, card.width));
+}
+
 #[test]
 fn a_window_is_centred_fits_its_contents_and_traps_the_keyboard() {
     let mut ui = Ui::new();
@@ -61,7 +112,10 @@ fn a_window_is_centred_fits_its_contents_and_traps_the_keyboard() {
     assert!((card.center().x - SCREEN.center().x).abs() <= 1.0);
     let body_bounds = ui.bounds(body).unwrap();
     assert!(card.contains(body_bounds.min()) && card.contains(body_bounds.max() - 1.0));
-    assert!(card.height < SCREEN.height * 0.8, "fits its contents: {card:?}");
+    assert!(
+        card.height < SCREEN.height * 0.8,
+        "fits its contents: {card:?}"
+    );
     assert!(card.height >= body_bounds.height + 44.0 + 52.0);
     assert!(ui.is_modal(window));
     assert!(ui.focused().is_some_and(|id| id == window || id == body));
@@ -181,10 +235,16 @@ fn paint(ui: &mut Ui) {
 
 #[test]
 fn a_room_opens_between_two_lines_takes_the_keys_and_folds_away_on_escape() {
-    let text = (0..80).map(|i| format!("let a{i} = {i};\n")).collect::<String>();
+    let text = (0..80)
+        .map(|i| format!("let a{i} = {i};\n"))
+        .collect::<String>();
     let (mut ui, id) = editor_ui(&text);
     let inner = CodeEditor::new("let peeked = 1;");
-    assert!(ui.get_mut::<CodeEditor>(id).unwrap().open_room(3, 10_000.0, inner));
+    assert!(
+        ui.get_mut::<CodeEditor>(id)
+            .unwrap()
+            .open_room(3, 10_000.0, inner)
+    );
     for _ in 0..3 {
         frame(&mut ui, &[]);
         paint(&mut ui);
@@ -194,13 +254,20 @@ fn a_room_opens_between_two_lines_takes_the_keys_and_folds_away_on_escape() {
     let editor = ui.get::<CodeEditor>(id).unwrap();
     assert_eq!(editor.room_line(), Some(3));
     let room = editor.room_bounds(bounds, &font).unwrap();
-    assert!(room.height <= bounds.height * ROOM_MAX_SHARE + 0.5, "{room:?}");
+    assert!(
+        room.height <= bounds.height * ROOM_MAX_SHARE + 0.5,
+        "{room:?}"
+    );
     assert!(room.height >= editor.effective_line_height(&font));
     assert!(editor.room_has_focus());
 
     frame(&mut ui, &[InputEvent::Text("x".into())]);
     let editor = ui.get_mut::<CodeEditor>(id).unwrap();
-    assert_eq!(editor.document().text(), text, "typing goes into the room, not the code");
+    assert_eq!(
+        editor.document().text(),
+        text,
+        "typing goes into the room, not the code"
+    );
     let peeked = editor.room_content_mut::<CodeEditor>().unwrap();
     assert!(peeked.document().text().contains('x'));
     // There is no room inside a room.
@@ -228,7 +295,8 @@ fn alt_drag_on_a_number_is_one_undo_step_within_its_range() {
             let at = bounds.min() + vec2(x as f32, y as f32);
             if editor
                 .text_position_at(at)
-                .is_some_and(|p| p.line == 0 && p.column == number + 1) {
+                .is_some_and(|p| p.line == 0 && p.column == number + 1)
+            {
                 start = Some(at);
                 break 'search;
             }
@@ -251,10 +319,20 @@ fn alt_drag_on_a_number_is_one_undo_step_within_its_range() {
     };
     drag(&mut ui, Phase::Down, start);
     drag(&mut ui, Phase::Move, start + vec2(10.0, 0.0));
-    assert!(ui.get::<CodeEditor>(id).unwrap().document().text().contains("= 345;"));
+    assert!(
+        ui.get::<CodeEditor>(id)
+            .unwrap()
+            .document()
+            .text()
+            .contains("= 345;")
+    );
     drag(&mut ui, Phase::Move, start + vec2(400.0, 0.0));
     assert!(
-        ui.get::<CodeEditor>(id).unwrap().document().text().contains("= 360;"),
+        ui.get::<CodeEditor>(id)
+            .unwrap()
+            .document()
+            .text()
+            .contains("= 360;"),
         "stopped by @range"
     );
     drag(&mut ui, Phase::Up, start + vec2(400.0, 0.0));
@@ -269,7 +347,13 @@ fn alt_drag_on_a_number_is_one_undo_step_within_its_range() {
 fn keyboard_events_keep_their_meaning_outside_a_room() {
     let (mut ui, id) = editor_ui("abc");
     frame(&mut ui, &[InputEvent::Text("z".into())]);
-    assert!(ui.get::<CodeEditor>(id).unwrap().document().text().contains('z'));
+    assert!(
+        ui.get::<CodeEditor>(id)
+            .unwrap()
+            .document()
+            .text()
+            .contains('z')
+    );
     frame(&mut ui, &[key(Key::Escape)]);
     assert!(!ui.get_mut::<CodeEditor>(id).unwrap().take_room_closed());
 }

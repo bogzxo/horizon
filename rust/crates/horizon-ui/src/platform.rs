@@ -2,8 +2,8 @@
 //! opt-in native/browser dialogs, and portable fallback bridges to UI modals and file browsers.
 
 pub mod appearance;
-pub mod dialogs;
 pub(crate) mod clipboard;
+pub mod dialogs;
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub mod native;
@@ -20,7 +20,7 @@ pub use dialogs::{
     ConfirmAlertRequest, DialogStatePhase, DialogWakeCallback, InjectableDialogs,
     PendingDialogSlot, PickedFileData, PlatformDialogFilters, PlatformDialogOutcome,
     PlatformDialogProvider, PlatformDialogStateMachine, PlatformDialogs, PortableDialogModal,
-    ScopedDialogs, execute_dialog_request,
+    SaveChoice, ScopedDialogs, execute_dialog_request,
 };
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]

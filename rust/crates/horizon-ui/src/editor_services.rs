@@ -293,6 +293,9 @@ pub struct SignatureHelp {
 pub struct HoverInfo {
     pub range: Option<TextRange>,
     pub contents: String,
+    /// The label of a button under the text, empty for none. A press on it is taken once with
+    /// [`EditorServices::take_hover_action`].
+    pub action: String,
 }
 #[derive(Clone, Debug, Default)]
 pub struct CodeActionItem {
@@ -385,6 +388,9 @@ pub struct EditorServices {
     paint_breakpoint_dots: bool,
     signature_help: Option<SignatureHelp>,
     hover: Option<HoverInfo>,
+    /// Where the hover was last painted: the card and, when it has one, its button.
+    hover_card: std::cell::Cell<(Rect, Rect)>,
+    hover_action_pressed: bool,
     code_actions: Vec<CodeActionItem>,
     code_action_index: usize,
     inline_completion: Option<InlineCompletion>,
@@ -998,6 +1004,20 @@ impl EditorServices {
                         self.close_code_actions();
                         ctx.redraw();
                     }
+                } else if self.popup == PopupKind::Hover
+                    && self
+                        .hover_card()
+                        .is_some_and(|card| card.contains(p.position))
+                {
+                    // A press on the card stays with it; on its button it is the host's to act on.
+                    if self.hover_button().is_some_and(|b| b.contains(p.position)) {
+                        self.hover_action_pressed = true;
+                        self.popup = PopupKind::None;
+                        self.hover = None;
+                    }
+                    ctx.consume();
+                    ctx.redraw();
+                    return true;
                 } else if matches!(self.popup, PopupKind::Hover | PopupKind::Signature) {
                     self.popup = PopupKind::None;
                     self.hover = None;
@@ -1605,6 +1625,27 @@ impl EditorServices {
             );
         }
     }
+    /// Where the hover card is on screen, as last painted; `None` while there is none.
+    #[must_use]
+    pub fn hover_card(&self) -> Option<Rect> {
+        let (card, _) = self.hover_card.get();
+        (self.hover.is_some() && !card.is_empty()).then_some(card)
+    }
+
+    /// Where the hover's button is, for a hover that has one.
+    #[must_use]
+    pub fn hover_button(&self) -> Option<Rect> {
+        let (_, button) = self.hover_card.get();
+        self.hover_card()
+            .filter(|_| !button.is_empty())
+            .map(|_| button)
+    }
+
+    /// Whether the hover's button was pressed. Taken once.
+    pub fn take_hover_action(&mut self) -> bool {
+        std::mem::take(&mut self.hover_action_pressed)
+    }
+
     fn paint_hover(&self, ctx: &mut Paint<'_>, anchor: Vec2, line_h: f32, container: Rect) {
         let Some(hover) = &self.hover else {
             return;
@@ -1613,12 +1654,15 @@ impl EditorServices {
         let px = 12.5;
         let row_h = ctx.font.line_height(px).max(16.0);
         let lines = wrap_text_with_font(ctx.font, &hover.contents, px, w - 16.0);
-        let h = (lines.len().max(1) as f32 * row_h + 14.0).min(200.0);
+        // The button keeps its room at the foot, whatever the length of the text.
+        let foot = if hover.action.is_empty() { 0.0 } else { 30.0 };
+        let h = (lines.len().max(1) as f32 * row_h + 14.0).min(200.0) + foot;
         let rect = clamp_popup_rect(anchor, Vec2::new(w, h), line_h, container);
         let c = &mut *ctx.canvas;
         c.fill_rect(rect, ctx.theme.elevated);
         c.stroke_rect(rect, 4.0, 1.0, ctx.theme.border);
-        for (idx, line) in lines.iter().take(11).enumerate() {
+        let room = (((rect.height - foot - 14.0) / row_h) as usize).min(11);
+        for (idx, line) in lines.iter().take(room).enumerate() {
             c.text(
                 ctx.font,
                 line,
@@ -1627,6 +1671,25 @@ impl EditorServices {
                 ctx.theme.text,
             );
         }
+        let mut button = Rect::ZERO;
+        if !hover.action.is_empty() {
+            let text = ctx.font.measure(&hover.action, px).x;
+            button = Rect::new(
+                rect.x + 8.0,
+                rect.bottom() - 30.0,
+                (text + 20.0).min(rect.width - 16.0),
+                24.0,
+            );
+            c.rounded_rect(button, 5.0, ctx.theme.accent);
+            c.text(
+                ctx.font,
+                &hover.action,
+                Vec2::new(button.x + 10.0, button.y + (24.0 - row_h) * 0.5),
+                px,
+                ctx.theme.on_accent,
+            );
+        }
+        self.hover_card.set((rect, button));
     }
     fn paint_code_actions(&self, ctx: &mut Paint<'_>, anchor: Vec2, line_h: f32, container: Rect) {
         if self.code_actions.is_empty() {
