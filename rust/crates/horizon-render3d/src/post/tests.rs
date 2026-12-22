@@ -381,6 +381,47 @@ fn exposure_is_the_mean_without_the_ends() {
     });
 }
 
+/// One lamp in the dark: what it lights must not burn out, although most of the image is dark, and the rest must not
+/// look like day.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn exposure_keeps_a_lamp_and_the_night_around_it() {
+    Rig::each(module_path!(), "exposure_keeps_a_lamp_and_the_night_around_it", |rig| {
+        let size = [1280, 720];
+        let mut stage = Stage::new(&rig, gi_view(size, picture_camera(), GiMode::Off));
+        stage.world.views[0].settings.taa = false;
+        set_scene(&mut stage);
+        // What the middle of a day comes out as, in display values.
+        let day = luma(shown(Vec3::splat(0.18), 1.0));
+        for (name, candela) in [("candle", 1.0), ("lamp", 100.0), ("floodlight", 3000.0)] {
+            stage.world.lights = vec![lamp(Vec3::new(-0.6, 1.3, 0.9), Vec3::new(1.0, 0.72, 0.42) * candela, 6.0)];
+            // About what a street lamp far away gives.
+            stage.world.environment = GpuEnvironment { ambient: [0.05; 3], tone_map: TONE_AGX, ..Default::default() };
+            stage.settle(&rig);
+            film(&rig, &mut stage, picture_camera(), Vec2::ZERO, true);
+            let image = resolved(&rig, &stage);
+            let state = counted(&rig, &stage);
+            let seen: Vec<Vec3> = image.into_iter().filter(|c| luma(*c) > 0.0).collect();
+            let look = |exposure: f32| {
+                let mut shown: Vec<f32> = seen.iter().map(|c| luma(shown(*c, exposure))).collect();
+                shown.sort_by(f32::total_cmp);
+                let white = shown.iter().filter(|l| **l > 0.9).count() as f32 / shown.len() as f32;
+                (white, shown[shown.len() / 2])
+            };
+            let (white, middle) = look(state.exposure);
+            println!(
+                "{} {name}: mean {:.2}, used {:.2} stops, white {white:.4}, the middle {middle:.4}; by the mean alone {:?}",
+                rig.name, state.measured, state.mean, look(0.18 * (-state.measured).exp2())
+            );
+            save(&format!("night_{name}"), &rig, size, layer(&rig, &stage).into_iter());
+            // The brightest 5% are those that don't count.
+            assert!(white < 0.05, "what the lamp lights is burnt out");
+            assert!(middle < 0.75 * day, "the night is as bright as the day");
+            assert!(middle > 0.2 * day, "too little of the dark can be seen");
+        }
+    });
+}
+
 /// Manual exposure is that of a camera: at the EV that a light meter shows, the image is what the automatic one makes of it.
 /// The bias adds its stops to both.
 #[test]

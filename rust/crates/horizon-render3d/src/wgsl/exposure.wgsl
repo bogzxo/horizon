@@ -1,7 +1,7 @@
 // exposure.wgsl: how bright the picture is, and an eye that gets used to it (plan section 7.6). cs_exposure counts the
 // luminance of every few pixels in 64 bins of the logarithm. cs_exposure_adapt takes the mean of what is between the
-// darkest 5% and the brightest 5%, goes a part of the way there, and empties the bins. Put it after common.wgsl and
-// state.wgsl.
+// darkest 5% and the brightest 5%, or more where that would burn out what a lamp lights in the dark, goes a part of the
+// way there, and empties the bins. Put it after common.wgsl and state.wgsl.
 struct Counted {
     now: Adapted,
     bins: array<atomic<u32>, 64>,
@@ -24,6 +24,11 @@ const TO_BRIGHTER = 3.0;
 const TO_DARKER = 1.0;
 /// What a surface of middle grey in the mean light comes out as.
 const GREY = 0.18;
+/// Stops from there up to the brightest that counts. More of them would come out white.
+const HEADROOM = 3.0;
+/// Below this mean, 4 cd/m² as in a dim room, a dark scene stays darker than grey, by this part of the stops it is below.
+const DIM = 2.0;
+const KEPT_DARK = 0.33;
 
 var<workgroup> local_bins: array<atomic<u32>, 64>;
 
@@ -65,18 +70,21 @@ fn cs_exposure_adapt() {
         var before = 0.0;
         var sum = 0.0;
         var weights = 0.0;
+        var brightest = LOWEST;
         for (var i = 0u; i < BINS; i++) {
             let weight = max(min(before + bins[i], BRIGHT_SHARE * total) - max(before, DARK_SHARE * total), 0.0);
             sum += weight * (LOWEST + f32(i) * A_BIN);
             weights += weight;
+            if weight > 0.0 { brightest = LOWEST + f32(i) * A_BIN; }
             before += bins[i];
         }
         now.measured = sum / weights;
-        let rate = select(TO_DARKER, TO_BRIGHTER, now.measured > now.mean);
+        let right = max(now.measured, brightest - HEADROOM);
+        let rate = select(TO_DARKER, TO_BRIGHTER, right > now.mean);
         let left = select(exp(-rate * inputs.seconds), 0.0, now.known == 0u || inputs.cut != 0u);
-        now.mean = mix(now.measured, now.mean, left);
+        now.mean = mix(right, now.mean, left);
         now.known = 1u;
     }
-    now.exposure = GREY * exp2(inputs.bias - now.mean);
+    now.exposure = GREY * exp2(inputs.bias - now.mean - KEPT_DARK * max(DIM - now.mean, 0.0));
     counted.now = now;
 }
