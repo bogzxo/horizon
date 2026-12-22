@@ -163,15 +163,15 @@ impl CookService {
             self.models.insert(ticket, asset.clone());
         }
         let kitchen = self.kitchen.clone();
-        let lanes = self.queue.lanes();
-        let run = move |live: &Arc<Live>, work: &Arc<WorkScheduler>| {
-            kitchen.mesh(&source, &options, keep, live, &Lanes::new(work.clone(), lanes, live.clone()))
+        let run = move |live: &Arc<Live>, queue: &Arc<Queue>| {
+            kitchen.mesh(&source, &options, keep, live, &Lanes::new(queue.clone(), live.clone()))
         };
         let shelf = match &source_file {
             Some(file) if file.split().1.is_some() => Some(self.kitchen.shelf(file.file())),
             _ => None,
         };
-        self.meshes.request(ticket, key, title, Order { run: Arc::new(run), shelf }, &self.queue);
+        let whole = source_file.is_some() && shelf.is_none();
+        self.meshes.request(ticket, key, title, Order { run: Arc::new(run), shelf, whole }, &self.queue);
     }
 
     /// The same for a texture that a material names itself, rather than one that came with a model.
@@ -179,9 +179,15 @@ impl CookService {
     pub fn request_texture(&mut self, source: TextureSource, kind: TextureKind) -> CookTicket {
         let kitchen = self.kitchen.clone();
         let (key, title) = (format!("{source:?} {kind:?}"), source.title());
-        let run = move |live: &Arc<Live>, _: &Arc<WorkScheduler>| kitchen.texture(&source, kind, live);
+        let run = move |live: &Arc<Live>, _: &Arc<Queue>| kitchen.texture(&source, kind, live);
         self.tickets += 1;
-        self.textures.request(self.tickets, key, title, Order { run: Arc::new(run), shelf: None }, &self.queue)
+        self.textures.request(
+            self.tickets,
+            key,
+            title,
+            Order { run: Arc::new(run), shelf: None, whole: false },
+            &self.queue,
+        )
     }
 
     /// `None` for a ticket this service never gave out, or that was released. A mesh that is being cooked again
@@ -340,6 +346,7 @@ struct Job<T> {
     live: Arc<Live>,
     state: Mutex<CookState<T>>,
     ended: AtomicBool,
+    whole: bool,
     /// Keeps the model open that this is a part of. Gone when the job has ended.
     shelf: Mutex<Option<ShelfUse>>,
 }
@@ -359,12 +366,14 @@ impl<T: Clone> Job<T> {
     }
 }
 
-type Run<T> = Arc<dyn Fn(&Arc<Live>, &Arc<WorkScheduler>) -> Result<T, CookFailure> + Send + Sync>;
+type Run<T> = Arc<dyn Fn(&Arc<Live>, &Arc<Queue>) -> Result<T, CookFailure> + Send + Sync>;
 
 /// What a job does, and where it finds the model that it takes a part of.
 struct Order<T> {
     run: Run<T>,
     shelf: Option<Arc<Shelf>>,
+    /// It is a model with everything in it, which can take gigabytes.
+    whole: bool,
 }
 
 struct Entry<T> {
@@ -506,36 +515,55 @@ impl<T> Drop for Desk<T> {
     }
 }
 
+/// Whole models that are cooked at the same time, because of the memory they take.
+const MOST_WHOLE: usize = 2;
+
 /// Keeps cooks from taking all workers and all memory at once.
-struct Queue {
+pub(super) struct Queue {
     work: Arc<WorkScheduler>,
-    at_once: usize,
-    /// How many jobs run, and those that wait.
-    jobs: Mutex<(usize, VecDeque<Launch>)>,
+    jobs: Mutex<Line>,
     ended: AtomicU64,
+}
+
+#[derive(Default)]
+struct Line {
+    running: usize,
+    /// Those of them that are whole models.
+    whole: usize,
+    /// In the order of the requests, and whether each is a whole model.
+    waiting: VecDeque<(bool, Launch)>,
 }
 
 type Launch = Box<dyn FnOnce() + Send>;
 
 impl Queue {
     fn new(work: Arc<WorkScheduler>) -> Self {
-        Self { at_once: (work.most_at_once() / 2).clamp(1, 2), work, jobs: Mutex::default(), ended: AtomicU64::new(0) }
+        Self { work, jobs: Mutex::default(), ended: AtomicU64::new(0) }
     }
 
-    /// Threads one cook may use, so that a worker is left for the pages of what is on the screen.
+    /// Workers for cooks. One is left for the textures of what is on the screen.
+    fn workers(&self) -> usize {
+        (self.work.most_at_once() - 1).max(1)
+    }
+
+    /// Threads one cook may use now. A scene is hundreds of small meshes and a few large ones, so each has one while
+    /// there are many, and the last ones share all.
     fn lanes(&self) -> usize {
-        ((self.work.most_at_once() - 1) / self.at_once).max(1)
+        (self.workers() / locked(&self.jobs).running.max(1)).max(1)
     }
 
     fn start_next(&self) {
         loop {
             let launch = {
                 let mut jobs = locked(&self.jobs);
-                if jobs.0 >= self.at_once {
+                if jobs.running >= self.workers() {
                     return;
                 }
-                let Some(launch) = jobs.1.pop_front() else { return };
-                jobs.0 += 1;
+                let full = jobs.whole >= MOST_WHOLE;
+                let Some(next) = jobs.waiting.iter().position(|(whole, _)| !(*whole && full)) else { return };
+                let Some((whole, launch)) = jobs.waiting.remove(next) else { return };
+                jobs.running += 1;
+                jobs.whole += usize::from(whole);
                 launch
             };
             launch();
@@ -555,7 +583,11 @@ impl Queue {
         }
         *locked(&job.shelf) = None;
         self.ended.fetch_add(1, Ordering::Release);
-        locked(&self.jobs).0 -= 1;
+        {
+            let mut jobs = locked(&self.jobs);
+            jobs.running -= 1;
+            jobs.whole -= usize::from(job.whole);
+        }
         self.start_next();
     }
 }
@@ -580,6 +612,7 @@ fn start<T: Clone + Send + 'static>(title: &str, order: &Order<T>, queue: &Arc<Q
         live: Arc::<Live>::default(),
         state: Mutex::new(CookState::Waiting),
         ended: AtomicBool::new(false),
+        whole: order.whole,
         shelf: Mutex::new(order.shelf.as_ref().map(ShelfUse::new)),
     });
     let (key, title) = (job_key(), format!("Cooking {title}"));
@@ -600,7 +633,7 @@ fn start<T: Clone + Send + 'static>(title: &str, order: &Order<T>, queue: &Arc<Q
             let Running(queue, job) = &running;
             _ = job.live.context.set(context);
             *locked(&job.state) = CookState::Cooking { progress: 0.0 };
-            let result = job.live.check().and_then(|()| run(&job.live, &queue.work));
+            let result = job.live.check().and_then(|()| run(&job.live, queue));
             let (state, answer) = match result {
                 Ok(ready) => (CookState::Ready(ready), Ok(())),
                 // A cancelled job can fail for any reason, and none of them matters.
@@ -619,7 +652,7 @@ fn start<T: Clone + Send + 'static>(title: &str, order: &Order<T>, queue: &Arc<Q
         let done = move |_| queue.end(&cooked, CookFailure::Cancelled);
         scheduler.start(key, title, worker, Some(Box::new(done)), true);
     };
-    locked(&queue.jobs).1.push_back(Box::new(launch));
+    locked(&queue.jobs).waiting.push_back((order.whole, Box::new(launch)));
     queue.start_next();
     job
 }
@@ -628,15 +661,23 @@ fn start<T: Clone + Send + 'static>(title: &str, order: &Order<T>, queue: &Arc<Q
 /// the clusters of the source and then for one after the other with ever fewer triangles, without saying how many.
 /// So the first batch counts for a third and each one after it for half of what is left.
 pub(super) struct Lanes {
-    work: Arc<WorkScheduler>,
-    lanes: usize,
+    queue: Arc<Queue>,
     live: Arc<Live>,
     from: Mutex<Option<f32>>,
 }
 
 impl Lanes {
-    pub fn new(work: Arc<WorkScheduler>, lanes: usize, live: Arc<Live>) -> Self {
-        Self { work, lanes, live, from: Mutex::new(None) }
+    pub fn new(queue: Arc<Queue>, live: Arc<Live>) -> Self {
+        Self { queue, live, from: Mutex::new(None) }
+    }
+
+    /// Calls `lane` on as many threads as this cook may have now, the caller's among them.
+    fn spread(&self, count: usize, lane: impl Fn(usize) + Send + Sync + 'static) {
+        match self.queue.lanes().min(count) {
+            0 => {}
+            1 => lane(0),
+            lanes => self.queue.work.run(lanes, Arc::new(lane)),
+        }
     }
 }
 
@@ -655,7 +696,7 @@ impl Lanes {
                 job(index);
             }
         };
-        self.work.run(self.lanes.min(count), Arc::new(lane));
+        self.spread(count, lane);
     }
 }
 
@@ -683,7 +724,7 @@ impl Jobs for Lanes {
                 live.report(from + share * done as f32 / count as f32);
             }
         };
-        self.work.run(self.lanes.min(count), Arc::new(lane));
+        self.spread(count, lane);
     }
 }
 
@@ -701,15 +742,46 @@ mod tests {
             live.report(0.2);
             Ok((live.progress() * 10.0) as u32)
         });
-        let first = desk.request(1, "a".into(), "a".into(), Order { run: panics, shelf: None }, &queue);
-        let second = desk.request(2, "b".into(), "b".into(), Order { run: works, shelf: None }, &queue);
+        let first = desk.request(1, "a".into(), "a".into(), Order { run: panics, shelf: None, whole: false }, &queue);
+        let second = desk.request(2, "b".into(), "b".into(), Order { run: works, shelf: None, whole: false }, &queue);
         let start = std::time::Instant::now();
         while !matches!(desk.state(second), Some(CookState::Ready(5))) {
             assert!(start.elapsed().as_secs() < 60, "the second cook never ran");
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert!(matches!(desk.state(first), Some(CookState::Failed(CookFailure::Stopped))));
-        assert_eq!(locked(&queue.jobs).0, 0);
+        assert_eq!(locked(&queue.jobs).running, 0);
+    }
+
+    #[test]
+    fn small_cooks_run_side_by_side_and_only_two_whole_models() {
+        let queue = Arc::new(Queue::new(WorkScheduler::new(5)));
+        let mut desk = Desk::<usize>::default();
+        let (open, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        // Each says how many threads it may have, once all that can run do.
+        let run: Run<usize> = Arc::new(move |_, queue| {
+            let lanes = queue.lanes();
+            _ = locked(&gate).recv();
+            Ok(lanes)
+        });
+        let order = |whole| Order { run: run.clone(), shelf: None, whole };
+        for ticket in 0..8 {
+            desk.request(ticket, ticket.to_string(), "a".into(), order(ticket < 4), &queue);
+        }
+        let line = || {
+            let line = locked(&queue.jobs);
+            (line.running, line.whole, line.waiting.len())
+        };
+        assert_eq!(line(), (4, 2, 4), "one worker is left");
+        assert_eq!(queue.lanes(), 1);
+        drop(open);
+        let start = std::time::Instant::now();
+        while line() != (0, 0, 0) {
+            assert!(start.elapsed().as_secs() < 60, "a cook never ran");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(queue.lanes(), 4, "the last one has all of them");
     }
 
     #[test]
