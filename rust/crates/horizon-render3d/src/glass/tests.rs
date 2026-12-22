@@ -223,3 +223,94 @@ fn one_mesh_can_have_glass_and_stone() {
         assert!(shots[0].hdr == shots[1].hdr, "{}: the bin of the mesh changes the image", rig.name);
     });
 }
+
+/// Things that pass in front of a pane or behind it, and a camera that moves, leave nothing on the glass. Without TAA the
+/// next frame is that of a scene where nothing has ever moved. TAA forgets an edge over some frames, with a pane or without
+/// one, so there the pane may only add a little to what the same scene leaves without it: the rim of a pane moves unlike
+/// what is behind it, whose motion it has. A trail as large as the box would be thousands of pixels.
+#[test]
+#[ignore = "needs a GPU"]
+fn what_passes_a_pane_leaves_nothing_on_it() {
+    Rig::each(module_path!(), "what_passes_a_pane_leaves_nothing_on_it", |rig| {
+        const STEPS: u32 = 12;
+        const AFTER: [u32; 3] = [1, 2, 8];
+        /// What moves: a box at this depth, or the camera.
+        #[derive(Clone, Copy, Debug)]
+        enum Moves {
+            Nothing,
+            Box(f32),
+            Camera,
+        }
+        // The pictures some frames after everything has come to rest.
+        let film = |moves: Moves, taa: bool, pane: bool| {
+            let (mut stage, cube) = stage(&rig, 2);
+            stage.world.views[0].cut = false;
+            stage.world.views[0].settings = Settings3D { taa, gtao: false, bloom: false, ..Default::default() };
+            for i in 0..18 {
+                let (x, shade) = (i as f32 - 9.0, 0.15 + 0.7 * (i % 3) as f32 / 2.0);
+                put(&mut stage, cube, [x, -9.0, -3.2], [x + 1.0, 9.0, -3.0], unlit([shade, 0.5, 1.0 - shade]));
+            }
+            if pane {
+                put(&mut stage, cube, [-1.8, -1.4, 0.0], [1.8, 1.4, 0.02], glass([0.9, 0.95, 1.0], 0.1));
+            }
+            put(&mut stage, cube, [-0.3, -0.5, -0.1], [0.3, 0.5, 0.1], unlit([0.9, 0.05, 0.05]));
+            let at = stage.world.instances.len() - 1;
+            stage.world.instances[at].flags &= !INSTANCE_VISIBLE;
+            stage.settle(&rig);
+            let rest = stage.world.views[0].camera;
+            for step in 1..=STEPS {
+                let way = |step: u32| step as f32 / STEPS as f32 * 2.4 - 1.2;
+                let moving = &mut stage.world.instances[at];
+                if let Moves::Box(z) = moves {
+                    let rows = |x: f32| crate::view::instance_rows(Vec3::new(x, 0.0, z), Quat::IDENTITY, Vec3::new(0.6, 1.0, 0.2)).0;
+                    (moving.world, moving.prev_world) = (rows(way(step)), rows(way(step.max(2) - 1)));
+                    moving.flags |= INSTANCE_VISIBLE;
+                }
+                if let Moves::Camera = moves {
+                    // It ends where it stands in the other films.
+                    let from = |step: u32| Vec3::X * 0.05 * (STEPS - step) as f32;
+                    let view = &mut stage.world.views[0];
+                    view.camera.position = rest.position + from(step);
+                    view.previous.position = rest.position + from(step.max(2) - 1);
+                }
+                stage.shoot(&rig);
+            }
+            stage.world.instances[at].flags &= !INSTANCE_VISIBLE;
+            stage.world.views[0].previous = rest;
+            let mut pictures = vec![];
+            for frame in 1..=AFTER[2] {
+                stage.shoot(&rig);
+                if AFTER.contains(&frame) {
+                    pictures.push(crate::light::tests::texels(&rig, &stage.targets.last.as_ref().unwrap().1));
+                }
+            }
+            pictures
+        };
+        // TAA takes some ten frames to bring edges that moved below 0.02, so nothing can be told from a count there.
+        const SEEN: f32 = 0.05;
+        const RIM: usize = (SIZE[0] * SIZE[1]) as usize * 3 / 1000;
+        let mut failed = vec![];
+        for taa in [false, true] {
+            let left = [false, true].map(|pane| {
+                let never = film(Moves::Nothing, taa, pane);
+                [Moves::Box(1.0), Moves::Box(-1.0), Moves::Camera].map(|moves| {
+                    let off = |(is, want): (&Vec<Vec3>, &Vec<Vec3>)| {
+                        let off: Vec<f32> = is.iter().zip(want).map(|(a, b)| (*a - *b).abs().max_element()).collect();
+                        (off.iter().copied().fold(0.0, f32::max), off.iter().filter(|v| **v > SEEN).count())
+                    };
+                    let off: Vec<_> = film(moves, taa, pane).iter().zip(&never).map(off).collect();
+                    println!("{}, TAA {taa}, pane {pane}, {moves:?}: most and pixels over {SEEN} after {AFTER:?} frames {off:.3?}", rig.name);
+                    (moves, off)
+                })
+            });
+            let [plain, glazed] = &left;
+            for ((moves, plain), (_, glazed)) in plain.iter().zip(glazed) {
+                let fine = if taa { glazed[2].1 <= plain[2].1 + RIM } else { glazed[0].0 < 0.001 };
+                if !fine {
+                    failed.push(format!("TAA {taa}, {moves:?}: {glazed:?}, and without a pane {plain:?}"));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{}: {failed:#?}", rig.name);
+    });
+}
