@@ -15,7 +15,7 @@ use horizon_nanite::mesh3d::primitives;
 use self::rig::*;
 use self::room::{near_joints, room};
 use self::yard::*;
-use super::PAGE_TEXELS;
+use super::{BOX_CAP, PAGE_TEXELS, S_BOXES};
 use crate::material::textures::{MapArrays, map_handle};
 use crate::light::tests::Stage;
 use crate::{CookedTexture, GiMode, TextureFormat3D};
@@ -174,6 +174,74 @@ fn a_still_picture_records_no_passes() {
         rig.world.moved.push(0..1);
         rig.draw();
         same_as_drawn_from_nothing(&mut rig, "after resting");
+    });
+}
+
+/// More things move than the list of boxes has room for. Their groups stand in for them, so pages far from all of them
+/// stay as they are.
+#[test]
+#[ignore = "needs a GPU"]
+fn ten_thousand_movers_leave_far_pages_alone() {
+    each("ten_thousand_movers_leave_far_pages_alone", |name, gpu| {
+        let mut world = yard([1280, 720], [8192, 8192]);
+        world.lights = lamps();
+        let first = world.instances.len();
+        for i in 0..10_000 {
+            let [x, y, z] = [i % 25, i / 25 % 16, i / 400].map(|v| v as f32 * 0.3);
+            let place = Vec3::new(18.0 + x, 0.2 + y, -26.0 + z);
+            world.instances.push(instance(BOX, place, Quat::IDENTITY, Vec3::splat(0.1)));
+        }
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        for step in 0..4 {
+            let wanted = rig.pages().len();
+            for mover in &mut rig.world.instances[first..] {
+                mover.world[0][3] += 0.05;
+            }
+            rig.world.moved.push(first as u32..first as u32 + 10_000);
+            rig.draw();
+            let boxes = rig.state()[S_BOXES as usize];
+            println!("{name}: step {step}, {boxes} boxes, {} of {wanted} pages drawn", rig.drawn());
+            assert!(boxes > BOX_CAP, "{name}: {boxes}");
+            assert!(rig.drawn() > 0 && rig.drawn() as usize * 2 < wanted, "{name}: {} of {wanted}", rig.drawn());
+        }
+        same_as_drawn_from_nothing(&mut rig, "after ten thousand moves");
+    });
+}
+
+/// With a limit, pages take turns. One that waits shows what it had before, and at the end all are right.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_page_over_the_limit_shows_its_old_shadow() {
+    each("a_page_over_the_limit_shows_its_old_shadow", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        // Above the picture, so that only its shadow is seen.
+        world.instances.push(instance(BOX, Vec3::new(-6.3, 14.0, -6.2), Quat::IDENTITY, Vec3::new(4.0, 0.2, 4.0)));
+        let mover = world.instances.len() - 1;
+        world.views[0].cut = false;
+        world.views[0].settings.shadow_page_limit = 4;
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        assert!(rig.drawn() > 50, "{name}: the first picture is whole, {}", rig.drawn());
+        rig.draw();
+        let before = rig.pages();
+        rig.world.instances[mover].world[0][3] += 1.0;
+        rig.world.moved.push(mover as u32..mover as u32 + 1);
+        rig.draw();
+        // `pages` fails when one that is wanted is hidden.
+        let after = rig.pages();
+        assert_eq!((rig.drawn(), after.len()), (4, before.len()), "{name}");
+        let changed = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+        assert!(changed <= 4, "{name}: {changed}");
+        let mut turns = 1;
+        while rig.drawn() > 0 {
+            rig.draw();
+            turns += 1;
+            assert!(rig.drawn() <= 4 && turns < 200, "{name}: turn {turns}");
+        }
+        println!("{name}: {turns} frames until all pages were right");
+        assert!(turns > 3, "{name}: {turns}");
+        same_as_drawn_from_nothing(&mut rig, "after waiting");
     });
 }
 

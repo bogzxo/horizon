@@ -9,8 +9,7 @@ fn rows(groups: u32) -> vec4<u32> { return vec4<u32>(min(groups, ROW), (groups +
 fn cs_sizes() {
     switch size_of.x {
         case 0u: {
-            let boxes_here = atomicLoad(&state[S_BOXES]);
-            args[A_TOUCH] = rows(select((boxes_here * shadows.view_count + 63u) / 64u, 0u, boxes_here > BOX_CAP));
+            args[A_TOUCH] = rows((boxes_known() * shadows.view_count + 63u) / 64u);
         }
         case 1u: {
             // The aims with a page to draw, one after the other.
@@ -24,19 +23,21 @@ fn cs_sizes() {
                 }
             }
             atomicStore(&state[S_BUSY], busy);
-            atomicMin(&state[S_DRAWN], atomicLoad(&state[S_BUDGET]));
+            atomicMin(&state[S_DRAWN], page_budget());
             let calm = atomicLoad(&state[S_DRAWN]) == 0u && atomicLoad(&state[S_UNREST]) == 0u;
             atomicStore(&state[S_CALM], select(0u, atomicLoad(&state[S_CALM]) + 1u, calm));
-            args[A_INSTANCES] = rows((busy * shadows.instance_count + 63u) / 64u);
+            args[A_GROUPS] = rows((busy * shadows.group_count + 63u) / 64u);
         }
         case 2u: { args[A_CLUSTERS] = rows((min(atomicLoad(&counters[C_CLUSTERS + 1u]), CLUSTER_CAP) + 63u) / 64u); }
         case 3u: { args[A_EXPAND] = rows((min(atomicLoad(&counters[C_VISIBLE]), VISIBLE_CAP) + 63u) / 64u); }
         case 4u: {
             args[A_TRIANGLES] = rows(min(atomicLoad(&state[S_PAIRS + 2u]), pairs_cap(2u)) + min(atomicLoad(&state[S_PAIRS + 3u]), pairs_cap(3u)));
         }
+        case 6u: { args[A_INSTANCES] = rows(min(atomicLoad(&state[S_GROUPS]), GROUP_CAP)); }
         default: {
             args[A_CLEAR] = vec4<u32>(6u, atomicLoad(&state[S_DRAWN]), 0u, 0u);
             var overflow = atomicLoad(&counters[C_OVERFLOW]);
+            if atomicLoad(&state[S_GROUPS]) > GROUP_CAP { overflow |= 32u; }
             for (var bin = 0u; bin < 4u; bin++) {
                 let count = atomicLoad(&state[S_PAIRS + bin]);
                 if count > pairs_cap(bin) { overflow |= 8u; }

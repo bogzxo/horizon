@@ -94,6 +94,10 @@ const BOX_CAP: u32 = 16_384;
 const PAIR_CAP: u32 = 524_288 + 3 * 131_072;
 /// Four lists behind the pairs.
 const LIST_TRIANGLES: u32 = 262_144;
+/// Instances in a group with a box around it, and pairs of a group and an aim behind the other parts of `orders`.
+const GROUP: u32 = 64;
+const GROUP_CAP: u32 = 262_144;
+const _: () = assert!(MAX_INSTANCES as u32 / GROUP <= BOX_CAP);
 /// Ranges of moved instances the uniform has room for.
 const MOVED_RANGES: usize = 256;
 /// Workgroups in a row of a large dispatch, `ROW` in views.wgsl.
@@ -106,7 +110,8 @@ const S_COARSER: u64 = 7;
 const S_SLOT_COUNT: u64 = 136;
 const S_CALM: u64 = 504;
 const M_DRAWN: u64 = 8192;
-const ARGS: [&str; 5] = ["touch", "instances", "clusters", "expand", "triangles"];
+const S_JOINED: u64 = 505;
+const ARGS: [&str; 6] = ["touch", "instances", "clusters", "expand", "triangles", "groups"];
 const A_CLEAR: u64 = ARGS.len() as u64;
 
 #[repr(C)]
@@ -159,6 +164,9 @@ struct Shadows {
     page_capacity: u32,
     moved_count: u32,
     range_count: u32,
+    group_count: u32,
+    page_limit: u32,
+    pad: [u32; 2],
     levels: [SunLevel; LEVELS],
     views: [[u32; 4]; 67],
     stale: [[u32; 4]; 3],
@@ -182,6 +190,7 @@ struct Pool {
     pairs: wgpu::Buffer,
     boxes: wgpu::Buffer,
     casters: wgpu::Buffer,
+    groups: wgpu::Buffer,
     args: wgpu::Buffer,
     /// Of the shadow pages' own culling run.
     visible_clusters: wgpu::Buffer,
@@ -219,10 +228,11 @@ impl Pool {
             state: words("shadow state", STATE_WORDS),
             masks: words("shadow page masks", u64::from(MASK_WORDS) * 5),
             slots: words("shadow slots", u64::from(MOST_SLOTS) * 4),
-            orders: words("shadow orders", u64::from(MOST_SLOTS) * 3 + AIMS as u64),
+            orders: words("shadow orders", u64::from(MOST_SLOTS) * 3 + AIMS as u64 + u64::from(GROUP_CAP)),
             pairs: words("shadow pairs", u64::from(PAIR_CAP + 4 * LIST_TRIANGLES)),
             boxes: words("moved boxes", u64::from(BOX_CAP) * 8),
             casters: words("shadow casters", u64::from(capacity) * 8),
+            groups: words("groups of casters", u64::from(capacity.div_ceil(GROUP)) * 8),
             args: gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shadow arguments"),
                 size: (A_CLEAR + 7) * 16,
@@ -301,6 +311,8 @@ pub struct Shadow {
     pub may_rest: bool,
     epoch: u64,
     instances: u32,
+    /// Groups that hold an instance of this frame or the last.
+    groups: u32,
     /// The shadows of the last frame are still in the tables.
     shown: bool,
     /// Timestamps of a test, [`MARKS`] a frame, and how many are taken.
@@ -338,7 +350,7 @@ impl Kit {
         Self {
             stages: passes::stages(gpu),
             cull_params: parameters(gpu, "shadow culling parameters", stride, &cull_params()),
-            sizes: parameters(gpu, "shadow argument steps", stride, &numbers(&[0, 1, 2, 3, 4, 5])),
+            sizes: parameters(gpu, "shadow argument steps", stride, &numbers(&[0, 1, 2, 3, 4, 5, 6])),
             first_pairs: parameters(gpu, "first shadow pairs", stride, &numbers(&first_pairs)),
             stride,
             pool: Pool::new(gpu, scene, size),
@@ -454,6 +466,7 @@ impl Shadow {
             may_rest: true,
             epoch: 0,
             instances: 0,
+            groups: 0,
             shown: false,
             #[cfg(test)]
             times: None,
@@ -588,7 +601,9 @@ impl Shadow {
         let shadows = &mut self.scratch.shadows;
         let ranges = bytemuck::cast_slice_mut(&mut shadows.ranges);
         [shadows.range_count, shadows.moved_count] = moved_ranges(world, self.instances, all, ranges);
-        self.instances = world.instances.len() as u32;
+        let count = world.instances.len() as u32;
+        self.groups = count.max(self.instances).div_ceil(GROUP);
+        self.instances = count;
     }
 
     /// Fills the uniforms of a camera. Local lights are looked at once a frame, with the first camera.
@@ -719,6 +734,10 @@ impl Shadow {
         (shadows.light_count, shadows.flags) = (lights as u32, u32::from(sun) * FLAG_SUN | hold << HOLD_SHIFT);
         shadows.instance_count = ctx.world.instances.len() as u32;
         shadows.page_capacity = ctx.scene.capacity.virtual_pages;
+        shadows.group_count = shadows.instance_count.div_ceil(GROUP);
+        // The first picture has all of its shadows, and so has one that is taken once, for a light probe.
+        let whole = forgotten || ctx.view.cut || ctx.targets.capture || ctx.view.settings.shadow_page_limit == 0;
+        shadows.page_limit = if whole { u32::MAX } else { ctx.view.settings.shadow_page_limit };
         bytemuck::cast_slice_mut::<_, u32>(&mut shadows.stale)[..stale.len()].copy_from_slice(&stale);
         state.frame = self.clock;
         gpu.queue.write_buffer(&state.page_views, 0, bytemuck::bytes_of(&**page_views));
@@ -754,6 +773,7 @@ impl Shadow {
         encoder.copy_buffer_to_buffer(&state.sampled, 0, &scene.shadow_views, 0, state.sampled.size());
         if first {
             encoder.clear_buffer(&pool.state, S_BOXES * 4, Some(4));
+            encoder.clear_buffer(&pool.state, S_JOINED * 4, Some(4));
         }
         encoder.clear_buffer(&pool.state, (S_BOXES + 1) * 4, Some((S_COARSER - S_BOXES - 1) * 4));
         encoder.copy_buffer_to_buffer(&pool.state, S_COARSER * 4, &scene.shadow_table, COARSER_AT * 4, 4);
@@ -769,6 +789,8 @@ impl Shadow {
         if shadows.moved_count != 0 {
             if first {
                 run.run(passes::FIND_CASTERS, dispatch_rows(shadows.moved_count));
+                let groups = self.groups;
+                run.run(passes::GROUP_BOXES, [groups.min(ROW), groups.div_ceil(ROW)]);
             }
             run.size(0);
             run.indirect(passes::TOUCH, None, 0);
@@ -789,6 +811,7 @@ impl Shadow {
         run.run(passes::LIST_PAGES, words);
         run.run(passes::LIST_SLOTS, slots);
         run.run(passes::ASSIGN, slots);
+        run.run(passes::RANK, slots);
         run.run(passes::COLLECT, slots);
         if shadows.light_count != 0 {
             run.run(passes::ANSWERS, [LOCAL_VIEWS as u32 * 2, 1]);
@@ -807,6 +830,8 @@ impl Shadow {
             encoder.copy_buffer_to_buffer(&scene.args_template, 0, args, 0, args.size());
         }
         let mut run = Recorder { pass: begin(encoder, "clusters in shadow pages"), kit, groups };
+        run.indirect(passes::GROUPS_SEEN, None, 5);
+        run.size(6);
         run.indirect(passes::INSTANCES, Some(MAX_BVH_LEVELS), 1);
         for level in 0..ctx.bvh_levels.min(MAX_BVH_LEVELS) {
             let odd = level & 1 == 1;
@@ -849,4 +874,4 @@ impl Shadow {
 }
 
 const _: () = assert!(size_of::<PageView>() == 112 && size_of::<MarkLight>() == 32 && size_of::<SunLevel>() == 32);
-const _: () = assert!(offset_of!(Shadows, levels) == 48 && size_of::<Shadows>() & 15 == 0);
+const _: () = assert!(offset_of!(Shadows, levels) == 64 && size_of::<Shadows>() & 15 == 0);

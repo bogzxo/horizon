@@ -42,8 +42,9 @@ fn cs_casters(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
     let before = casters[index];
     if now.key == before.key && now.key2 == before.key2 { return; }
     casters[index] = now;
+    atomicStore(&groups[index / GROUP].changed, 1u);
     let count = u32(now.key != 0u) + u32(before.key != 0u);
-    // The counter goes on past the end, and then every page counts as touched.
+    // The counter goes on past the end, and then the boxes of groups take the place of these.
     var place = atomicAdd(&state[S_BOXES], count);
     if place + count > BOX_CAP { return; }
     if before.key != 0u { boxes[place] = CasterBox(before.center, 0u, before.extent, 0u); place++; }
@@ -55,10 +56,10 @@ var<workgroup> box_count: u32;
 /// One invocation for each box and view.
 @compute @workgroup_size(64)
 fn cs_touch(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-    if local == 0u { box_count = atomicLoad(&state[S_BOXES]); }
+    if local == 0u { box_count = boxes_known(); }
     let count = workgroupUniformLoad(&box_count);
     let at = number(group, local);
-    if count > BOX_CAP || at >= count * shadows.view_count { return; }
+    if at >= count * shadows.view_count { return; }
     let which = at % shadows.view_count;
     let view = shadows.views[which / 4u][which % 4u];
     let box = boxes[at / shadows.view_count];
