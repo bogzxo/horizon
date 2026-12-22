@@ -338,6 +338,15 @@ pub struct WorldEnvironment3D {
     pub bloom: bool,
     pub bloom_intensity: f32,
     pub bloom_threshold: f32,
+    /// How far, in pixels, the drawn meshes may be from the finest ones. 0 leaves it to the renderer's settings.
+    #[serde(default)]
+    pub detail_error: f32,
+    /// The triangles to draw at most. 0 leaves it to the renderer's settings.
+    #[serde(default)]
+    pub triangle_budget: u32,
+    /// Metres from which on meshes get coarser with the distance. 0 leaves it to the renderer's settings.
+    #[serde(default)]
+    pub detail_distance: f32,
 }
 
 impl Default for WorldEnvironment3D {
@@ -365,6 +374,9 @@ impl Default for WorldEnvironment3D {
             bloom: true,
             bloom_intensity: 0.25,
             bloom_threshold: 1.0,
+            detail_error: 0.0,
+            triangle_budget: 0,
+            detail_distance: 0.0,
         }
     }
 }
