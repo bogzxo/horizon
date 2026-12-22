@@ -33,7 +33,8 @@ pub use scopes::SyntaxScopes;
 pub use semantic::{SemanticIndex, SemanticOverlay, SemanticSpan};
 pub use textmate::{
     CaptureRule, D_TMLANGUAGE_JSON, GrammarError, GrammarRule, HIDL_TMLANGUAGE_JSON, LineTokens,
-    RuleStackState, TOML_TMLANGUAGE_JSON, TextMateGrammar, TextMateHighlighter, UnsupportedPattern,
+    ReadPart, RuleStackState, TOML_TMLANGUAGE_JSON, TextMateGrammar, TextMateHighlighter,
+    UnreadPart, UnsupportedPattern,
 };
 
 /// Byte span within a single line.

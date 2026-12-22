@@ -1,7 +1,7 @@
 //! Read native clipboard text on an explicit Paste action.
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn read(program: &str, args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new(program)
+    let output = horizon_tooling::process::hidden(program)
         .args(args)
         .output()
         .ok()?;

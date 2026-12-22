@@ -160,7 +160,7 @@ impl ToolRunner for SystemToolRunner {
     #[cfg(not(target_arch = "wasm32"))]
     fn run(&self, spec: &RunSpec) -> Option<String> {
         use std::io::Read;
-        use std::process::{Command, Stdio};
+        use std::process::Stdio;
 
         let program = self.find(&spec.tool)?;
         let extension = program
@@ -168,12 +168,13 @@ impl ToolRunner for SystemToolRunner {
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
         let mut command = if cfg!(windows) && (extension == "cmd" || extension == "bat") {
-            let mut command =
-                Command::new(std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into()));
+            let mut command = horizon_tooling::process::hidden(
+                std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into()),
+            );
             command.args(["/d", "/c"]).arg(&program);
             command
         } else {
-            Command::new(&program)
+            horizon_tooling::process::hidden(&program)
         };
         command.args(&spec.arguments);
         if let Some(folder) = spec.folder.as_deref().filter(|f| Path::new(f).is_dir()) {
@@ -186,11 +187,6 @@ impl ToolRunner for SystemToolRunner {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
 
         let mut child = command.spawn().ok()?;
         let mut stdout = child.stdout.take()?;

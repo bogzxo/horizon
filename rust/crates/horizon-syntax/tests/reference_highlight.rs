@@ -2330,3 +2330,41 @@ fn invalid_grammar_registration_fails_cleanly_without_replacing_existing_grammar
     let (_, spans) = read_with_grammar(&registry, "sample.cok", "hello world\n");
     assert_eq!(kind_at(&spans, 0, 0), SyntaxKind::Keyword);
 }
+
+#[test]
+fn a_part_that_was_read_elsewhere_counts_until_the_text_changes() {
+    let mut lines: Vec<String> = "fn a() {\n    /* one\n two */ let b = \"c\";\n}\n"
+        .repeat(500)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let mut grammar = LanguageRegistry::new()
+        .textmate_for_scope("source.rust")
+        .expect("Rust");
+    let mut whole = grammar.clone();
+    whole.read_window(&lines, 1, lines.len());
+
+    // The second line leaves a comment open, which the part has to begin with.
+    grammar.read_window(&lines, 1, 2);
+    let part = grammar.next_part(&lines, 700).expect("more lines").read();
+    assert_eq!(grammar.take_part(part), Some(2..702));
+    while let Some(part) = grammar.next_part(&lines, 700) {
+        assert!(grammar.take_part(part.read()).is_some());
+    }
+    assert_eq!(grammar.lexed_line_count(), lines.len());
+    for line in 0..lines.len() {
+        assert_eq!(grammar.span_at(line), whole.span_at(line), "line {line}");
+    }
+
+    grammar.read_window(&lines, 1, 100);
+    let part = grammar.next_part(&lines, 700).expect("more lines").read();
+    lines[300] = "let changed = 1;".to_owned();
+    let edit = TextEdit {
+        start_line: 300,
+        old_end_line: 300,
+        new_end_line: 300,
+    };
+    grammar.read_edit_fast(&lines, 2, edit);
+    assert_eq!(grammar.take_part(part), None);
+    assert_eq!(grammar.lexed_line_count(), 100);
+}
