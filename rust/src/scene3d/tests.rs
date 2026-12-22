@@ -582,6 +582,7 @@ fn lights_and_surroundings_come_along() {
     let sky = WorldEnvironment3D { sky: Sky3D::Color, sky_color: white, ambient: white, bloom: false, ..Default::default() };
     stage.world.add(around, sky);
     stage.world.add(around, ReflectionProbe3D::default());
+    stage.world.add(around, LightProbeVolume3D { size: Vec3::new(6.0, 3.0, 4.0), ..Default::default() });
     let frame = stage.frame();
     let e = &frame.environment;
     assert!((Vec3::from(e.sun_direction) - Vec3::NEG_Y).length() < 1e-6, "it shines down");
@@ -595,6 +596,8 @@ fn lights_and_surroundings_come_along() {
     assert_eq!(stage.frame().lights[0].shadow, LIGHT_CASTS_SHADOWS);
     assert!(!frame.views[0].settings.bloom);
     assert_eq!(frame.probes[0].half_extent, Vec3::splat(5.0));
+    // Half of its size, and what it fades over outside of that.
+    assert_eq!((frame.light_probes.len(), frame.light_probes[0].half_extent), (1, Vec3::new(3.5, 2.0, 2.5)));
 }
 
 #[test]

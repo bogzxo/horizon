@@ -107,6 +107,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             refresh: ProbeRefresh3D::Always,
             priority: -3,
         },
+        LightProbeVolume3D { size: Vec3::new(24.0, 4.0, 16.0), spacing: 0.5, blend: 0.75, priority: 2 },
         Camera3D { fov: 55.0, near: 0.1, active: false, projection: CameraProjection3D::Orthographic, height: 12.0 },
         SpringArm3D { length: 3.5, radius: 0.25, layer: 0b1010, return_speed: 6.0, late_look: false },
         RigidBody3D {
@@ -173,7 +174,7 @@ fn state(world: &World) -> Vec<(String, String)> {
     }
     for (_id, entity) in world.iter() {
         add!(_id, entity; NaniteMesh3D, PrototypeBlock3D, Material3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
-            WorldEnvironment3D, ReflectionProbe3D, Camera3D, SpringArm3D, RigidBody3D, CharacterBody3D, Collider3D,
+            WorldEnvironment3D, ReflectionProbe3D, LightProbeVolume3D, Camera3D, SpringArm3D, RigidBody3D, CharacterBody3D, Collider3D,
             BlockCollider3D, AudioSource3D, AudioListener3D);
     }
     out
