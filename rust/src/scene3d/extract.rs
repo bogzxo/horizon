@@ -11,9 +11,10 @@ use crate::assets3d::Keep;
 use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
     Camera3D, DirectionalLight3D, Exposure3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D,
-    ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WorldEnvironment3D, block_tree,
+    ReflectionProbe3D, Sky3D, SpotLight3D, SpringArm3D, ToneMap3D, WorldEnvironment3D, block_tree,
 };
 use crate::core::Color;
+use crate::physics3d::Physics3D;
 use crate::render3d::debug::MARKED;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::{
@@ -66,6 +67,20 @@ impl Default for ViewRequest3D {
             outline: None,
         }
     }
+}
+
+/// How far a camera right below a [`SpringArm3D`] stands behind it. Physics says how long the arm is, because
+/// something may be in the way. Without physics, as in an editor, it has its full length.
+fn behind_the_pivot(world: &World, camera: EntityId, interpolation: f32) -> Vec3 {
+    let behind = || {
+        let pivot = world.parent_of(camera).flatten()?;
+        let (_, arm) = component::<SpringArm3D>(world, world.entity(pivot)?)?;
+        let physics = world.resources.get::<Physics3D>();
+        let length = physics.and_then(|physics| physics.arm_length(pivot)).unwrap_or(arm.length.max(0.0));
+        let (_, rotation, _) = world.interpolated_matrix(pivot, interpolation)?.to_scale_rotation_translation();
+        Some(rotation.normalize() * Vec3::Z * length)
+    };
+    behind().unwrap_or(Vec3::ZERO)
 }
 
 /// What a slot was made from, to see when it changes.
@@ -269,6 +284,7 @@ impl Extractor3D {
         let own = own.and_then(|id| {
             let (_, camera) = component::<Camera3D>(world, world.entity(id)?)?;
             let (_, rotation, position) = world.interpolated_matrix(id, interpolation)?.to_scale_rotation_translation();
+            let position = position + behind_the_pivot(world, id, interpolation);
             let projection = camera.projection();
             Some((id, Camera { position, rotation: rotation.normalize(), projection, near: camera.near }))
         });
