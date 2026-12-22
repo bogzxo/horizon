@@ -320,6 +320,10 @@ fn faces_away(c: GpuClusterHeader, world: mat3x4<f32>, scale: f32) -> bool {
     return dot(center, normalize(cone.xyz)) >= (cone.w + 1e-4) * reach + c.cull_radius + moved;
 }
 
+/// How much larger than other clusters those of leaves without holes may be for the compute rasteriser, and the most
+/// its numbers allow, which is `software::MAX_CLUSTER_PX`.
+const SOLID_LEAVES = 4.0; const MOST_SOFTWARE_PX = 128.0;
+
 // Lists of cs_cluster_cull: the three bins by their numbers, then these. Triangles are only counted.
 const CLUSTER_LATER = 3u; const VISIBLE = 4u; const TRIANGLES = 5u;
 var<workgroup> crowded: bool;
@@ -356,9 +360,11 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
         if all(view.jitter.xy == vec2<f32>(0.0)) &&
             any(ceil(screen.lo - SNAP_PX - 0.5) > floor(screen.hi + SNAP_PX - 0.5)) { return DROP; }
         let size = screen.hi - screen.lo;
-        // Leaves that show both sides and have no holes don't need a pixel shader when they are small.
-        let solid = !masked || (flags & INSTANCE_NO_HOLES) != 0u;
-        if solid && view.sw_max_px > 0.0 && max(size.x, size.y) <= view.sw_max_px { bin = BIN_SOFTWARE; }
+        // Leaves that show both sides and have no holes don't need a pixel shader. The hardware has one for all of the
+        // masked bin, so for them the compute rasteriser pays up to a larger size.
+        var most = view.sw_max_px;
+        if masked { most = select(0.0, min(most * SOLID_LEAVES, MOST_SOFTWARE_PX), (flags & INSTANCE_NO_HOLES) != 0u); }
+        if most > 0.0 && max(size.x, size.y) <= most { bin = BIN_SOFTWARE; }
     }
     if params.pass_index == 1u { return select(bin, DROP, occluded(steady(screen, view.jitter.xy))); }
     return select(bin, CLUSTER_LATER, was_occluded(instance, c.cull_center, c.half_extent));
