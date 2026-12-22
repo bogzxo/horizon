@@ -77,15 +77,16 @@ fn pane_at(pixel: vec2<u32>, layer: u32, depth: f32) -> Pane {
 }
 
 /// The light of the sun and the lamps. The bits that say which lamps reach a pixel are those of the opaque surface behind, so
-/// glass reads the shadow maps itself, and only for light that would be seen: `least` is what may be left out.
-fn pane_direct(p: Point, noise: vec2<f32>, least: f32) -> vec3<f32> {
+/// glass reads the shadow maps itself, and only for light that would be seen: `least` is what may be left out. It reads each
+/// map once. A filter takes 25 reads for each lamp and layer, for soft edges on something that is mostly clear.
+fn pane_direct(p: Point, least: f32) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     if any(sky_light.sun > vec3<f32>(0.0)) {
         let spread = sqrt(max(1.0 - environment.sun_cos_radius * environment.sun_cos_radius, 0.0));
         var light = answer(p.lit, -environment.sun_direction, spread) * sky_light.sun;
         if max(light.r, max(light.g, light.b)) > least {
             if (environment.flags & SUN_SHADOWS) != 0u {
-                light *= sun_shadow(p.position, p.lit.normal, environment.sun_direction, environment.sun_cos_radius, noise);
+                light *= select(0.0, 1.0, sun_lit(p.position, p.lit.normal));
             }
             sum += light;
         }
@@ -105,7 +106,7 @@ fn pane_direct(p: Point, noise: vec2<f32>, least: f32) -> vec3<f32> {
             let spread = min(lights[i].source_radius / distance, 1.0);
             let light = answer(p.lit, to_light / distance, spread) * lights[i].color * part;
             if max(light.r, max(light.g, light.b)) <= least { continue; }
-            sum += light * local_shadow(i, lights[i].position, lights[i].source_radius, p.position, p.lit.normal, noise);
+            sum += light * select(0.0, 1.0, local_lit(i, p.position, p.lit.normal));
         }
     }
     return sum;
@@ -125,8 +126,9 @@ fn around(p: Point, pixel: vec2<u32>, layer: u32) -> vec3<f32> {
             mirrored = mirrored * found.a + found.rgb / PI * (1.0 - found.a);
         }
     }
-    // What the screen shows takes the place of the sky and the probes. Glass is not in the picture yet.
-    if p.roughness < 0.4 && p.lit.reflected.x > 0.0 {
+    // What the screen shows takes the place of the sky and the probes. Glass is not in the picture yet. Only the nearest layer
+    // follows a ray, as what the others mirror has to come through it.
+    if layer == 0u && p.roughness < 0.4 && p.lit.reflected.x > 0.0 {
         let way = reflect(-p.to_eye, p.lit.normal);
         let found = trace(p.position + p.lit.normal * (0.002 + 0.002 * length(p.position)), way);
         if found.share > 0.0 {
@@ -178,11 +180,10 @@ fn fs_glass_over(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         deepest = depth_here;
     }
     var light = seen_through(pixel, shift, deepest, roughness);
-    let noise = shadow_noise(pixel, view.frame);
     for (var i = count; i > 0u; i--) {
         let pane = panes[i - 1u];
         light = light * pane.through + around(pane.point, pixel, pane.layer);
-        light += pane_direct(pane.point, noise, max(light.r, max(light.g, light.b)) * 0.002);
+        light += pane_direct(pane.point, max(light.r, max(light.g, light.b)) * 0.002);
     }
     return vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), 0.0);
 }
