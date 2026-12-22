@@ -15,7 +15,8 @@ use crate::core::Stopwatch;
 use crate::graphics::GraphicsDevice;
 use crate::render3d::nanite::gpu::{GpuEnvironment, GpuLight, GpuMaterial};
 use crate::render3d::{
-    Caps3D, DebugView, GpuLayers, PageJobs, PickAnswer, PickTicket, Render3D, RenderWorld3D, Settings3D, Stats3D, View3D,
+    Caps3D, DebugView, GpuLayers, LightStore, PageJobs, PickAnswer, PickTicket, Render3D, RenderWorld3D, Settings3D,
+    Stats3D, View3D,
 };
 
 /// What the renderer tells the extraction.
@@ -134,6 +135,8 @@ pub struct WorldFrame3D {
     /// The meshes in it are those after this epoch. A renderer that has less lacks some.
     pub(super) since: u64,
     pub(super) link: Arc<Link>,
+    /// Where the light of its probes is kept.
+    pub(super) light: Option<Arc<dyn LightStore>>,
 }
 
 impl Deref for WorldFrame3D {
@@ -407,6 +410,7 @@ impl SceneRenderer3D {
         if !rests {
             self.layers.clear();
             self.render.prepare(frame);
+            self.render.keep_light(frame.light.clone());
             self.pass_on_picks(&frame.link);
             self.render.encode(encoder, frame, &mut self.layers);
         }

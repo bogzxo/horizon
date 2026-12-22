@@ -832,14 +832,14 @@ impl SecondaryWindow {
         if !bounds.is_valid() {
             return;
         }
-        self.window.set_maximized(false);
+        crate::desktop::bounds::set_maximized(&self.window, false);
         self.window
             .set_outer_position(PhysicalPosition::new(bounds.x, bounds.y));
         let _ = self
             .window
             .request_inner_size(PhysicalSize::new(bounds.width, bounds.height));
         self.normal = bounds;
-        self.window.set_maximized(bounds.maximized);
+        crate::desktop::bounds::set_maximized(&self.window, bounds.maximized);
         self.refresh_metrics();
     }
 
@@ -882,7 +882,7 @@ impl SecondaryWindow {
     }
 
     pub fn set_maximized(&self, maximized: bool) {
-        self.window.set_maximized(maximized);
+        crate::desktop::bounds::set_maximized(&self.window, maximized);
     }
 
     /// Marks whether the window has unsaved edits (macOS only; `winit` has nothing elsewhere).
@@ -952,7 +952,7 @@ impl SecondaryWindow {
         let logical = Vec2::new(phys.width as f32, phys.height as f32) / scale;
         self.minimized =
             phys.width == 0 || phys.height == 0 || self.window.is_minimized().unwrap_or(false);
-        let maximized = self.window.is_maximized();
+        let maximized = crate::desktop::bounds::is_maximized(&self.window);
         if !maximized && !self.minimized {
             let pos = self.window.outer_position().unwrap_or_default();
             self.normal = SecondaryWindowBounds {
@@ -1308,7 +1308,8 @@ impl SecondaryWindowRegistry {
             .with_decorations(request.decorations)
             .with_visible(!request.start_hidden)
             .with_active(!request.start_hidden)
-            .with_maximized(request.maximized);
+            // Without a title bar it is maximised below, so that the way back is known.
+            .with_maximized(request.maximized && request.decorations);
         if let Some([x, y]) = request.position {
             attrs = attrs.with_position(LogicalPosition::new(x, y));
         }
@@ -1320,6 +1321,9 @@ impl SecondaryWindowRegistry {
         }
 
         let window = Arc::new(events.create_window(attrs)?);
+        if request.maximized && !request.decorations {
+            crate::desktop::bounds::set_maximized(&window, true);
+        }
         let mut presenter =
             Presenter::with_device(instance.clone(), gpu.clone(), window.clone(), request.vsync)?;
         if let Some(signal) = &self.host_loss

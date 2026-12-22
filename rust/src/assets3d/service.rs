@@ -11,6 +11,7 @@ use super::{TextureFile, TextureKind, TextureSource};
 use crate::components3d::{MeshShapes3D, provide_collision};
 use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
 use crate::physics3d::ShapeKey;
+use crate::render3d::LightStore;
 use crate::render3d::nanite::mesh3d::import::ModelOutline;
 use crate::render3d::nanite::{CollisionMesh, CookOptions, Jobs};
 use crate::scene::World;
@@ -60,7 +61,11 @@ impl CookService {
     ///
     /// Also starts to remove cached files that no request has used for 30 days.
     pub fn new(root: impl Into<PathBuf>, work: Arc<WorkScheduler>) -> Self {
-        let kitchen = Arc::new(Kitchen::new(root.into()));
+        Self::with_kitchen(Kitchen::new(root.into()), work)
+    }
+
+    pub(super) fn with_kitchen(kitchen: Kitchen, work: Arc<WorkScheduler>) -> Self {
+        let kitchen = Arc::new(kitchen);
         let cleaned = kitchen.clone();
         let clean = move |context: WorkContext| {
             let removed = cleaned.clean();
@@ -88,6 +93,14 @@ impl CookService {
 
     pub fn work(&self) -> &Arc<WorkScheduler> {
         &self.queue.work
+    }
+
+    /// Keeps the finished light of light probes beside the cooked meshes. There is no such place in the browser.
+    pub fn light(&self) -> Option<Arc<dyn LightStore>> {
+        #[cfg(target_arch = "wasm32")]
+        return None;
+        #[cfg(not(target_arch = "wasm32"))]
+        Some(Arc::new(super::light::LightCache::new(self.root())))
     }
 
     pub fn stats(&self) -> CookStats {

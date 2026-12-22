@@ -7,6 +7,7 @@
 
 use glam::Vec2;
 use hidl_compiler::gameplay::Lifecycle;
+use hidl_runtime::vm::LineCount;
 use horizon_hidl::Value as Doc;
 use horizon_scene::{EntityId, Transform3D, World};
 
@@ -173,34 +174,13 @@ impl GameplayHost {
         let inputs = self.inputs_after(from_tick)?;
         let to_tick = self.tick();
         let before = self.trail_between(entity, from_tick, to_tick);
-        let input = self.last_input().clone();
-        let saved = self.capture_entry(world, &input)?;
-        let sources = self.sources().to_vec();
-        let fault = self.fault().cloned();
-        let output = self.take_output();
-        #[cfg(feature = "nanite")]
-        let asked = (self.take_sounds(), self.take_mouse_capture());
-        let recording = std::mem::replace(&mut self.recording, false);
-
         let mut after = Vec::with_capacity(inputs.len() + 1);
-        let run = self.rewind_to_tick(world, from_tick).and_then(|()| {
+        let new_fault = self.aside(world, |host, world| {
+            host.rewind_to_tick(world, from_tick)?;
             after.extend(pose_of(world, entity, from_tick));
-            self.apply_change(world, entity, change)
-        });
-        let new_fault = run
-            .is_ok()
-            .then(|| self.run_inputs(world, dt, entity, &inputs, &mut after))
-            .flatten();
-
-        // Back to where it was, whatever happened.
-        self.recording = recording;
-        let restored = self.restore_after_preview(world, &saved, sources);
-        self.set_fault(fault);
-        self.set_output(output);
-        #[cfg(feature = "nanite")]
-        self.set_requests(asked);
-        restored?;
-        run?;
+            host.apply_change(world, entity, change)?;
+            Ok(host.run_inputs(world, dt, entity, &inputs, &mut after))
+        })?;
 
         let excess = after.len().saturating_sub(TRAIL_LIMIT);
         after.drain(..excess);
@@ -211,6 +191,59 @@ impl GameplayHost {
             after,
             fault: new_fault,
         })
+    }
+
+    /// Does `run`, which may go anywhere in the history, and puts the world, the scripts and the history
+    /// back exactly as they were, whatever happened.
+    fn aside<T>(
+        &mut self,
+        world: &mut World,
+        run: impl FnOnce(&mut Self, &mut World) -> Result<T, GameplayError>,
+    ) -> Result<T, GameplayError> {
+        let input = self.last_input().clone();
+        let saved = self.capture_entry(world, &input)?;
+        let sources = self.sources().to_vec();
+        let fault = self.fault().cloned();
+        let output = self.take_output();
+        #[cfg(feature = "nanite")]
+        let asked = (self.take_sounds(), self.take_mouse_capture());
+        let recording = std::mem::replace(&mut self.recording, false);
+
+        let done = run(self, world);
+
+        self.recording = recording;
+        let restored = self.restore_after_preview(world, &saved, sources);
+        self.set_fault(fault);
+        self.set_output(output);
+        #[cfg(feature = "nanite")]
+        self.set_requests(asked);
+        restored?;
+        done
+    }
+
+    /// The lines that ran in one recorded tick, which runs again for it. If lines are counted anyway,
+    /// all that ran so far.
+    fn lines_of_tick(
+        &mut self,
+        world: &mut World,
+        dt: f32,
+        tick: u64,
+    ) -> Result<Vec<LineCount>, GameplayError> {
+        if self.vm().counters_enabled() {
+            return Ok(self.line_counts());
+        }
+        let from = tick.saturating_sub(1);
+        let input = self.ring().get(tick).map(|entry| entry.input.clone());
+        let input = input.ok_or_else(|| history(format!("tick {tick} was not recorded")))?;
+        let lines = self.aside(world, |host, world| {
+            host.rewind_to_tick(world, from)?;
+            host.enable_counters();
+            // A tick that faults moved it before that.
+            let _ = host.step(world, dt, &input);
+            Ok(host.line_counts())
+        });
+        self.vm_mut().disable_counters();
+        lines
     }
 
     fn restore_after_preview(
@@ -284,16 +317,33 @@ impl GameplayHost {
 
     /// The script line that last turned or moved `entity`, or the nearest parent a script moved: the hook
     /// that ran, and in it the line that writes the pose (or the velocity of a character body). `None` for
-    /// what no behaviour of its own has moved.
+    /// what no behaviour of its own has moved. Without line counts it is the first such line, whether it
+    /// ran or not; [`last_pose_writer`](Self::last_pose_writer) finds out.
     pub fn pose_writer(&self, world: &World, entity: EntityId) -> Option<PoseWriter> {
+        self.writer_among(world, entity, &self.line_counts())
+    }
+
+    /// [`pose_writer`](Self::pose_writer), but sure that the line ran. If lines are not counted, the tick
+    /// that moved it runs again for that, and everything is put back.
+    pub fn last_pose_writer(&mut self, world: &mut World, dt: f32, entity: EntityId) -> Option<PoseWriter> {
+        let (_, tick, _) = self.last_move(world, entity)?;
+        let counts = self.lines_of_tick(world, dt, tick).unwrap_or_default();
+        self.writer_among(world, entity, &counts)
+    }
+
+    /// The entity a script moved, `entity` or the nearest parent, with the tick and the hook.
+    fn last_move(&self, world: &World, entity: EntityId) -> Option<(EntityId, u64, Lifecycle)> {
         let mut at = entity;
-        let (tick, hook) = loop {
-            if let Some(moved) = self.moved(at) {
-                break moved;
+        loop {
+            if let Some((tick, hook)) = self.moved(at) {
+                return Some((at, tick, hook));
             }
             at = world.parent_of(at).flatten()?;
-        };
-        let counts = self.line_counts();
+        }
+    }
+
+    fn writer_among(&self, world: &World, entity: EntityId, counts: &[LineCount]) -> Option<PoseWriter> {
+        let (at, tick, hook) = self.last_move(world, entity)?;
         for type_name in self.behaviours_with(at, hook) {
             for source in self.sources() {
                 let lines: Vec<&str> = source.text.lines().collect();

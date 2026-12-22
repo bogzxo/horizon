@@ -405,6 +405,14 @@ pub trait PageJobs: Send + Sync {
     fn start(&self, job: Box<dyn FnOnce() + Send>);
 }
 
+/// Keeps the finished light of light probes between two runs. A game keeps it on the disk.
+pub trait LightStore: Send + Sync {
+    /// What was saved under this name, if anything was. Called on the render thread.
+    fn load(&self, name: &[u8]) -> Option<Vec<u8>>;
+    /// Takes the place of what had this name. Called on any thread.
+    fn save(&self, name: &[u8], light: Vec<u8>);
+}
+
 impl PageJobs for Arc<WorkScheduler> {
     fn start(&self, job: Box<dyn FnOnce() + Send>) {
         static READS: AtomicU64 = AtomicU64::new(0);

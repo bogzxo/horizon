@@ -18,8 +18,8 @@ use crate::physics3d::Physics3D;
 use crate::render3d::debug::MARKED;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::{
-    Camera, DebugView, GiMode, GpuLayer, LightProbeVolume, MeshHandle, Pick3D, PickAnswer, PickTicket, ReflectionProbe,
-    Settings3D, Stats3D, View3D,
+    Camera, DebugView, GiMode, GpuLayer, LightProbeVolume, LightStore, MeshHandle, Pick3D, PickAnswer, PickTicket,
+    ReflectionProbe, Settings3D, Stats3D, View3D,
 };
 use crate::scene::{Component, ComponentId, Entity, EntityId, World};
 
@@ -117,7 +117,8 @@ struct Slot {
     /// What the materials took from the texture table, and its version then.
     textures: Vec<TextureUse>,
     texture_version: u32,
-    masked: bool,
+    /// Of [`MaterialTable::raster_flags`].
+    raster: u32,
     /// From the shape: `GpuInstance::tint`, what its size is multiplied by to get `max_scale`, and how much coarser it
     /// may be, as flags.
     look: (u32, f32, u32),
@@ -158,6 +159,7 @@ pub struct Extractor3D {
     lights: Vec<GpuLight>,
     probes: Vec<ReflectionProbe>,
     light_probes: Vec<LightProbeVolume>,
+    light: Option<Arc<dyn LightStore>>,
     views: Vec<LastView>,
     camera: Option<EntityId>,
     walks: u32,
@@ -170,6 +172,7 @@ impl Extractor3D {
     pub fn set_library(&mut self, library: Option<&Meshes3D>) {
         if self.meshes.set_library(library) {
             self.textures.set_library(library);
+            self.light = library.and_then(Meshes3D::light);
             for slot in self.slots.iter_mut().flatten() {
                 slot.textures.clear();
                 slot.version = 0;
@@ -296,6 +299,7 @@ impl Extractor3D {
                 break;
             }
         }
+        let loading = self.is_loading();
         let world = self.ring.fill(&self.instances, &self.materials, |out| {
             out.lights.extend_from_slice(&self.lights);
             out.probes.extend_from_slice(&self.probes);
@@ -324,6 +328,10 @@ impl Extractor3D {
                 if let Some(look) = look {
                     apply_look(look, &mut settings);
                 }
+                if loading {
+                    // What a light probe sees now would be wrong as soon as the next wall is there.
+                    settings.light_probe_faces = 0;
+                }
                 out.views.push(View3D {
                     layer: request.layer,
                     extent: request.extent.map(|e| e.max(1)),
@@ -339,7 +347,7 @@ impl Extractor3D {
             out.environment = environment;
         });
         self.views.truncate(world.views.len());
-        WorldFrame3D { world, since: taken, link: self.link.clone() }
+        WorldFrame3D { world, since: taken, link: self.link.clone(), light: self.light.clone() }
     }
 
     /// The entity a pick hit, unless it is gone.
@@ -578,7 +586,7 @@ impl Extractor3D {
             materials: None,
             textures: vec![],
             texture_version: 0,
-            masked: false,
+            raster: 0,
         };
         let at = self.free.pop().map_or(self.slots.len(), |at| at as usize);
         if at == self.slots.len() {
@@ -629,7 +637,11 @@ impl Extractor3D {
                     }
                 }));
                 slot.materials = Some(run);
-                slot.masked = self.materials.is_masked(run);
+                let cooked = |slot: usize| {
+                    let from = ready.materials.get(slot).and_then(Option::as_ref);
+                    from.is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0)
+                };
+                slot.raster = self.materials.raster_flags(run, cooked);
             }
             if let Some(old) = old {
                 self.materials.release(old);
@@ -659,13 +671,10 @@ impl Extractor3D {
             now.material_base = self.materials.base(run);
             now.entity = slot.component.owner.index() as u32;
             now.tint = tint;
-            now.flags = INSTANCE_VISIBLE | coarser;
+            now.flags = INSTANCE_VISIBLE | coarser | slot.raster;
             now.user = if self.marked.contains(&slot.component.owner) { MARKED } else { 0 };
             if matrix.matrix3.determinant() < 0.0 {
                 now.flags |= INSTANCE_MIRRORED;
-            }
-            if slot.masked {
-                now.flags |= INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED;
             }
             if !cast_shadows {
                 now.flags |= INSTANCE_NO_SHADOW;

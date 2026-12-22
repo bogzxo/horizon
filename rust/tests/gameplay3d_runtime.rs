@@ -94,7 +94,9 @@ fn boot(files: &Files, scene: &str, make: impl FnOnce(ScriptProject, Option<Scen
 }
 
 fn on_the_vm(project: ScriptProject, assets: Option<SceneAssets>) -> GameplayHost {
-    GameplayHost::for_project(project, assets).unwrap_or_else(|e| panic!("{e}"))
+    let mut host = GameplayHost::for_project(project, assets).unwrap();
+    host.vm_mut().remove_native();
+    host
 }
 
 impl Game {
@@ -665,13 +667,8 @@ fn same(name: &str, from: u64, a: &[(Vec3, String)], b: &[(Vec3, String)]) {
 /// every tier, because a snapshot has its number in it.
 fn course(name: &str, game: &mut Game, start: &WorldSnapshot) -> Vec<(Vec3, String)> {
     game.world.restore(start, game.host.codecs()).unwrap();
-    let native = !matches!(name, "VM");
     game.host.record_history(TICKS as usize + 4);
-    if native {
-        // Machine code does not run while lines are counted.
-        game.host.vm_mut().disable_counters();
-        assert!(game.host.vm().has_native(), "{name}");
-    }
+    assert_eq!(game.host.vm().has_native(), name != "VM", "{name}");
     let first = run_course(game, 1, TICKS);
     for back_to in [130, 62, 0] {
         game.host.rewind_to_tick(&mut game.world, back_to).unwrap();
@@ -706,6 +703,20 @@ fn time_travel_3d_replays_to_the_same_digest() {
     let mut game = boot(&Files::course(), COURSE, on_the_vm);
     let start = game.world.snapshot(game.host.codecs()).unwrap();
     walks_the_course(&course("VM", &mut game, &start));
+}
+
+/// A game being worked on is compiled while it runs, and plays as on the VM, also after a rewind.
+#[test]
+fn the_course_is_the_same_compiled_in_development() {
+    let files = Files::course();
+    let mut vm = boot(&files, COURSE, on_the_vm);
+    let start = vm.world.snapshot(vm.host.codecs()).unwrap();
+    let expected = course("VM", &mut vm, &start);
+    let host = GameplayHost::for_project(files.project(), Some(files.assets(COURSE))).unwrap();
+    let mut game = Game { host, world: vm.world };
+    assert!(game.host.vm_mut().await_native(std::time::Duration::from_secs(60)));
+    same("compiled", 1, &expected, &course("compiled", &mut game, &start));
+    assert!(game.host.vm().has_native());
 }
 
 /// The controller is all machine code, and gives bit for bit what the VM gives.
@@ -822,11 +833,11 @@ fn a_steady_3d_tick_does_not_allocate() {
 /// tiers lie close together. That machine code runs is what `the_controller_calculates_with_types` and
 /// `the_character_controller_plays_the_same_on_every_tier` are for. Run it in release:
 /// `cargo test --release --features nanite --test gameplay3d_runtime -- --ignored --nocapture the_cost`.
-#[cfg(target_arch = "x86_64")]
+/// "DEV" is a game started from its sources, as while it is being worked on.
 #[test]
 #[ignore = "a measurement"]
 fn the_cost_of_a_controller_tick() {
-    use std::{rc::Rc, time::Instant};
+    use std::time::{Duration, Instant};
 
     let mut files = Files::course();
     let scene = String::from_utf8(files.0[COURSE].clone()).unwrap();
@@ -837,17 +848,23 @@ fn the_cost_of_a_controller_tick() {
         .collect();
     let empty = scene.replace(hero, "");
     files.0.insert(COURSE.into(), format!("{empty}{many}").into_bytes());
-    let build = horizon::gameplay::build_native_image_for(&files.project()).unwrap();
-    let from_image = |project, assets| GameplayHost::for_project_with_image(project, assets, &build.image).unwrap();
-    for tier in ["VM", "JIT", "AOT"] {
-        let mut game = match tier {
-            "VM" => boot(&files, COURSE, on_the_vm),
-            _ => boot(&files, COURSE, from_image),
-        };
-        if tier == "JIT" {
-            let module = hidl_native::JitModule::compile(Rc::new(game.host.vm().program().clone())).unwrap();
-            assert!(module.install(game.host.vm_mut()));
-        }
+    let developed = |project, assets| {
+        let mut host = GameplayHost::for_project(project, assets).unwrap();
+        assert!(host.vm_mut().await_native(Duration::from_secs(60)));
+        host
+    };
+    let mut games = vec![("VM", boot(&files, COURSE, on_the_vm)), ("DEV", boot(&files, COURSE, developed))];
+    #[cfg(target_arch = "x86_64")]
+    {
+        let build = horizon::gameplay::build_native_image_for(&files.project()).unwrap();
+        let from_image =
+            |project, assets| GameplayHost::for_project_with_image(project, assets, &build.image).unwrap();
+        let mut jit = boot(&files, COURSE, from_image);
+        let program = std::rc::Rc::new(jit.host.vm().program().clone());
+        assert!(hidl_native::JitModule::compile(program).unwrap().install(jit.host.vm_mut()));
+        games.extend([("JIT", jit), ("AOT", boot(&files, COURSE, from_image))]);
+    }
+    for (tier, mut game) in games {
         let mut times: Vec<f64> = (1..=600)
             .map(|tick| {
                 let input = play(tick % 240);

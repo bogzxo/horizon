@@ -86,7 +86,7 @@ publish.workspace = true
 [features]
 allocation-counts = ["dep:allocation-counter"]
 default = ["gameplay", "assets", "tools", "audio", "editor", "effects", "gamepad", "scripting"]
-scripting = ["gameplay", "assets", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-std", "dep:libm"]
+scripting = ["gameplay", "assets", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-native", "dep:hidl-std", "dep:libm"]
 gameplay = ["dep:horizon-physics2d", "horizon-physics2d/gpu-particles", "dep:horizon-particles", "horizon-tilemap?/physics2d", "horizon-tilemap?/particles"]
 assets = ["dep:horizon-hidl", "dep:horizon-content", "dep:horizon-atlas", "horizon-atlas/content", "dep:horizon-tilemap", "horizon-tilemap/content", "horizon-audio?/content"]
 tools = ["dep:horizon-tooling", "dep:horizon-bridge"]
@@ -146,6 +146,10 @@ horizon-blockout3d = { workspace = true, optional = true }
 # Loads and makes NativeAOT images of scripts, see src/gameplay/native.rs.
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 hidl-aot = { workspace = true, optional = true }
+
+# Compiles the scripts of a game that is being worked on, while they run. Phones do not allow it.
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
+hidl-native = { workspace = true, optional = true }
 
 # The tests run the character controller on the JIT too.
 [target.'cfg(target_arch = "x86_64")'.dev-dependencies]

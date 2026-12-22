@@ -6,6 +6,7 @@ mod gutter;
 mod pulse;
 mod swatches;
 mod rooms;
+mod scroll_bars;
 mod scrub;
 pub use rooms::{ROOM_MAX_SHARE, ROOM_OWNER};
 pub use scrub::{SCRUB_PUBLISHES_PER_SECOND, ScrubbedNumber};
@@ -196,6 +197,8 @@ pub struct CodeEditor {
     drag_anchor: Option<TextPosition>,
     drag_word: Option<(TextPosition, TextPosition)>,
     minimap_dragging: bool,
+    /// The thumb of a scroll bar that the pointer holds.
+    held_bar: Option<scroll_bars::Held>,
     background_image: Option<horizon_graphics::Image>,
     background_opacity: f32,
     last_click_time: f64,
@@ -255,7 +258,52 @@ struct Syntax {
     /// The version of the document that was read.
     version: u64,
     /// The lines read since somebody last took them, whether or not they came out different.
-    fresh: RefCell<Range<usize>>,
+    fresh: RefCell<FreshLines>,
+}
+
+/// Two stretches of lines, because the rest of a long file is read far away from the edits. One
+/// stretch from the caret to there would be most of the file.
+#[derive(Clone, Default)]
+struct FreshLines([Range<usize>; 2]);
+
+impl FreshLines {
+    fn all() -> Self {
+        Self([0..usize::MAX, 0..0])
+    }
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(Range::is_empty)
+    }
+    fn add(&mut self, lines: Range<usize>) {
+        if lines.is_empty() {
+            return;
+        }
+        let join = |a: &Range<usize>, b: &Range<usize>| a.start.min(b.start)..a.end.max(b.end);
+        let [a, b] = &mut self.0;
+        if a.is_empty() {
+            *a = lines;
+        } else if b.is_empty() {
+            *b = lines;
+        } else if join(a, &lines).len() - a.len() <= join(b, &lines).len() - b.len() {
+            *a = join(a, &lines);
+        } else {
+            *b = join(b, &lines);
+        }
+        // Lines in both would be looked at twice.
+        if !b.is_empty() && a.start <= b.end && b.start <= a.end {
+            self.0 = [join(a, b), 0..0];
+        }
+    }
+    /// Makes room for lines that moved by up to `by`.
+    fn widen(&mut self, by: usize) {
+        for lines in &mut self.0 {
+            if !lines.is_empty() {
+                *lines = lines.start.saturating_sub(by)..lines.end.saturating_add(by);
+            }
+        }
+        let [a, b] = std::mem::take(&mut self.0);
+        self.add(a);
+        self.add(b);
+    }
 }
 
 impl Syntax {
@@ -268,19 +316,14 @@ impl Syntax {
             },
             truncated_lines: Vec::new(),
             version,
-            fresh: RefCell::new(0..usize::MAX),
+            fresh: RefCell::new(FreshLines::all()),
         }
     }
     fn mark_fresh(&mut self, lines: Range<usize>) {
-        let fresh = self.fresh.get_mut();
-        *fresh = if fresh.is_empty() {
-            lines
-        } else {
-            fresh.start.min(lines.start)..fresh.end.max(lines.end)
-        };
+        self.fresh.get_mut().add(lines);
     }
     fn mark_all_fresh(&mut self) {
-        *self.fresh.get_mut() = 0..usize::MAX;
+        *self.fresh.get_mut() = FreshLines::all();
     }
     /// Reads on until `end`, for a file whose text wasn't read all at once.
     fn read_through(&mut self, doc: &TextDocument, end: usize) {
@@ -327,15 +370,18 @@ impl Syntax {
         let before = tm.lexed_line_count();
         let read = tm.read_edit_fast(doc.lines(), doc.version(), edit);
         let after = tm.lexed_line_count();
+        // Below what was read so far the edit changes nothing that is known.
+        if edit.start_line >= before && read == 0 && after == before {
+            return;
+        }
         if before + edit.new_end_line != after + edit.old_end_line {
             self.mark_all_fresh();
             return;
         }
         // What was marked before the edit may have moved with it.
         let moved = edit.new_end_line.abs_diff(edit.old_end_line);
-        let fresh = self.fresh.get_mut();
-        if !fresh.is_empty() {
-            *fresh = fresh.start.saturating_sub(moved)..fresh.end.saturating_add(moved);
+        if moved != 0 {
+            self.fresh.get_mut().widen(moved);
         }
         self.mark_fresh(edit.start_line..edit.start_line + read);
     }
@@ -436,6 +482,7 @@ impl CodeEditor {
             drag_anchor: None,
             drag_word: None,
             minimap_dragging: false,
+            held_bar: None,
             last_click_time: -1.0,
             last_click_pos: Vec2::splat(-9999.0),
             click_count: 0,
@@ -1551,7 +1598,7 @@ impl CodeEditor {
     /// those the highlighter had to read again because of it.
     fn read_folds(&self, cache: &mut EditorCache) -> Vec<FoldRange> {
         let count = self.doc.line_count();
-        let fresh = std::mem::replace(&mut *self.syntax().fresh.borrow_mut(), 0..0);
+        let fresh = std::mem::take(&mut *self.syntax().fresh.borrow_mut());
         let known = cache.fold_lines.len();
         let kept = cache.folds_language == Some(self.language);
         let touched = if kept && cache.folds_version == self.doc.version() && known == count {
@@ -1573,15 +1620,16 @@ impl CodeEditor {
             None
         };
         let (touched, fresh) = match touched {
-            Some(touched) => (touched, fresh.start.min(count)..fresh.end.min(count)),
+            Some(touched) => (touched, fresh.0),
             None => {
                 cache.fold_lines.clear();
                 cache.fold_lines.resize(count, overlays::FoldLine::default());
-                (0..count, 0..0)
+                (0..count, Default::default())
             }
         };
         let syntax = self.syntax();
-        for line in touched.chain(fresh) {
+        let fresh = fresh.map(|lines| lines.start.min(count)..lines.end.min(count));
+        for line in touched.chain(fresh.into_iter().flatten()) {
             cache.fold_lines[line] =
                 overlays::FoldLine::read(self.doc.line_at(line), syntax.line(line));
         }
@@ -2781,6 +2829,16 @@ impl Widget for CodeEditor {
                 return Some(Cursor::Default);
             }
         }
+        // Measuring for the bars writes to the cache.
+        let font = self
+            .cache
+            .borrow()
+            .painted_view
+            .as_ref()
+            .map(|(_, font)| font.clone());
+        if font.is_some_and(|font| self.is_over_scroll_bar(bounds, &font, point)) {
+            return Some(Cursor::Default);
+        }
         if minimap_rect(bounds, self.minimap).is_some_and(|r| r.contains(point)) {
             return Some(Cursor::Pointer);
         }
@@ -3761,46 +3819,7 @@ impl Widget for CodeEditor {
             cache.minimap_bars = bars;
         }
 
-        if max.y > 0.0 && map_rect.is_none() {
-            let track = Rect::new(
-                bounds.right() - 6.0,
-                bounds.y + 2.0,
-                4.0,
-                bounds.height - 4.0,
-            );
-            ctx.canvas.fill_rect(track, theme.border);
-            let ratio = (bounds.height / (bounds.height + max.y)).clamp(0.05, 1.0);
-            let thumb_h = track.height * ratio;
-            let t = (scroll.y / max.y).clamp(0.0, 1.0);
-            ctx.canvas.fill_rect(
-                Rect::new(
-                    track.x,
-                    track.y + t * (track.height - thumb_h),
-                    track.width,
-                    thumb_h,
-                ),
-                theme.muted,
-            );
-        }
-        if max.x > 0.0 && !self.word_wrap {
-            let right_lim = map_rect.map(|r| r.x - 4.0).unwrap_or(bounds.right() - 8.0);
-            let track_w = (right_lim - (origin_x + 2.0)).max(10.0);
-            let track = Rect::new(origin_x + 2.0, bounds.bottom() - 6.0, track_w, 4.0);
-            ctx.canvas.fill_rect(track, theme.border);
-            let view_w = self.text_area_width(bounds, font);
-            let ratio = (view_w / (view_w + max.x)).clamp(0.05, 1.0);
-            let thumb_w = track.width * ratio;
-            let t = (scroll.x / max.x).clamp(0.0, 1.0);
-            ctx.canvas.fill_rect(
-                Rect::new(
-                    track.x + t * (track.width - thumb_w),
-                    track.y,
-                    thumb_w,
-                    track.height,
-                ),
-                theme.muted,
-            );
-        }
+        self.paint_scroll_bars(ctx.canvas, (bounds, font), max, (theme.border, theme.muted));
 
         self.paint_room(ctx);
 
@@ -4018,6 +4037,7 @@ impl Widget for CodeEditor {
             self.composition_cursor = None;
             self.dragging = false;
             self.minimap_dragging = false;
+            self.held_bar = None;
             self.caret_visible = false;
             ctx.redraw();
             return;
@@ -4255,6 +4275,11 @@ impl Widget for CodeEditor {
                         ctx.capture();
 
                         if p.button == MouseButton::Left {
+                            if self.press_scroll_bar(bounds, font, p.position) {
+                                ctx.consume();
+                                ctx.redraw();
+                                return;
+                            }
                             if let Some(mrect) = minimap_rect(bounds, self.minimap) {
                                 if mrect.contains(p.position) {
                                     self.minimap_dragging = true;
@@ -4393,7 +4418,10 @@ impl Widget for CodeEditor {
                         ctx.redraw();
                     }
                     Phase::Move => {
-                        if self.minimap_dragging {
+                        if self.drag_scroll_bar(bounds, font, p.position) {
+                            ctx.consume();
+                            ctx.redraw();
+                        } else if self.minimap_dragging {
                             if let Some(mrect) = minimap_rect(bounds, self.minimap) {
                                 self.scroll_from_minimap(mrect, bounds, font, p.position.y);
                                 ctx.consume();
@@ -4419,9 +4447,10 @@ impl Widget for CodeEditor {
                         }
                     }
                     Phase::Up => {
-                        if self.dragging || self.minimap_dragging {
+                        if self.dragging || self.minimap_dragging || self.held_bar.is_some() {
                             self.dragging = false;
                             self.minimap_dragging = false;
+                            self.held_bar = None;
                             ctx.release();
                             ctx.consume();
                             ctx.redraw();
@@ -4431,7 +4460,10 @@ impl Widget for CodeEditor {
                 }
             }
             InputEvent::MouseMotion(pos_px) => {
-                if self.minimap_dragging {
+                if self.drag_scroll_bar(bounds, font, *pos_px) {
+                    ctx.consume();
+                    ctx.redraw();
+                } else if self.minimap_dragging {
                     if let Some(mrect) = minimap_rect(bounds, self.minimap) {
                         self.scroll_from_minimap(mrect, bounds, font, pos_px.y);
                         ctx.consume();
@@ -5325,6 +5357,13 @@ mod tests {
     /// whole text again gives, whatever an edit does to the lines after it.
     #[test]
     fn folds_after_any_edit_are_those_of_the_whole_text() {
+        folds_follow_edits(|_, line| line);
+        // Most edits below what is read so far, as in a long file that was just opened.
+        folds_follow_edits(|ed, _| ed.syntax().lines_read().saturating_sub(HIGHLIGHT_LOOKAHEAD));
+    }
+
+    /// `read_to` gives the line to read on to out of a random one.
+    fn folds_follow_edits(read_to: impl Fn(&CodeEditor, usize) -> usize) {
         let block = "fn a() {\n    if b { c(\"{\"); }\n    // {\n    // }\n    /* { */ d();\n}\n\n";
         let mut ed = CodeEditor::new(block.repeat(400));
         let mut seed = 7_u64;
@@ -5347,7 +5386,10 @@ mod tests {
                     ed.document_mut().set_caret(at, to);
                     ed.insert_text(pieces[random(pieces.len())]);
                 }
-                3 => ed.ensure_highlight_through(line),
+                3 => {
+                    let line = read_to(&ed, line);
+                    ed.ensure_highlight_through(line);
+                }
                 _ => {
                     ed.document_mut().set_caret(at, at);
                     ed.insert_text(pieces[random(pieces.len())]);
@@ -5371,6 +5413,28 @@ mod tests {
             }
         }
         assert!(most > 100, "{most}");
+    }
+
+    #[test]
+    fn an_edit_below_what_is_read_so_far_marks_no_line_as_read_again() {
+        let mut ed = CodeEditor::new("fn a() {\n}\n".repeat(5_000));
+        ed.ensure_syntax_folds();
+        ed.document_mut()
+            .set_caret(TextPosition::new(8_000, 0), TextPosition::new(8_000, 0));
+        for text in ["x", "\n", "\n"] {
+            ed.insert_text(text);
+            assert!(ed.syntax().fresh.borrow().is_empty(), "after {text:?}");
+            ed.ensure_syntax_folds();
+        }
+        // An edit at the top and lines read on far away stay two short stretches.
+        ed.document_mut()
+            .set_caret(TextPosition::new(3, 0), TextPosition::new(3, 0));
+        ed.insert_text("\n");
+        let end = ed.syntax().lines_read();
+        ed.ensure_highlight_through(end);
+        let fresh = ed.syntax().fresh.borrow().clone();
+        let lines: usize = fresh.0.iter().map(Range::len).sum();
+        assert!(lines < HIGHLIGHT_LOOKAHEAD + 20, "{:?}", fresh.0);
     }
 
     #[test]

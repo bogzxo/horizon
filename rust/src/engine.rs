@@ -2249,6 +2249,65 @@ mod transition_tests {
         assert_eq!(engine.input.mouse, glam::Vec2::new(200., 100.));
     }
     #[test]
+    fn mouse_events_of_a_window_reach_the_widget_under_the_pointer_at_twice_the_size() {
+        use crate::layout::Style;
+        use crate::ui::{Action, Ui, controls::Button};
+        use winit::dpi::PhysicalPosition;
+        use winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
+        struct Window(Ui, usize);
+        impl Scene for Window {
+            fn update(&mut self, ctx: &mut SceneContext<'_>, dt: f32) {
+                ctx.update_ui(&mut self.0, dt);
+                let clicks = self.0.drain_actions();
+                self.1 += clicks
+                    .filter(|(_, action)| matches!(action, Action::Pressed))
+                    .count();
+                ctx.resources.insert(self.1);
+            }
+        }
+        let mut ui = Ui::new();
+        let button = ui.add(Button::new("Run"));
+        ui.set_style(
+            button,
+            Style {
+                anchor: crate::core::Origin::TopLeft,
+                position: glam::Vec2::new(100., 40.),
+                size: glam::Vec2::new(80., 24.),
+                ..Default::default()
+            },
+        );
+        let mut engine = GameEngine::default();
+        engine.resize([1280, 800], 2.);
+        engine.start(Window(ui, 0));
+        engine.tick(0.016);
+        let mut click = |x: f64, y: f64| {
+            let device_id = DeviceId::dummy();
+            let button = |state| WindowEvent::MouseInput {
+                device_id,
+                state,
+                button: MouseButton::Left,
+            };
+            let position = PhysicalPosition::new(x * 2., y * 2.);
+            for event in [
+                WindowEvent::CursorMoved {
+                    device_id,
+                    position,
+                },
+                button(ElementState::Pressed),
+                button(ElementState::Released),
+            ] {
+                assert!(engine.route_window_input(&event, 2., 0.).handled);
+                engine.tick(0.016);
+            }
+            *engine.resources.get::<usize>().unwrap()
+        };
+        // Just inside two corners, and outside where a point taken for a pixel would land.
+        assert_eq!(click(102., 42.), 1);
+        assert_eq!(click(178., 62.), 2);
+        assert_eq!(click(204., 84.), 2);
+        assert_eq!(click(51., 21.), 2);
+    }
+    #[test]
     fn direct_ui_scales_pixel_titles_before_input_and_draw() {
         use crate::ui::{Ui, panels::TitleBar};
         struct Title;

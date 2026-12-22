@@ -109,13 +109,18 @@ impl MaterialTable {
         self.runs[id as usize].start
     }
 
-    /// Whether a material of the run needs the rasteriser for alpha-tested and two-sided clusters, although
-    /// the mesh was cooked without knowing.
-    pub fn is_masked(&self, RunId(id): RunId) -> bool {
-        self.runs[id as usize].materials.iter().any(|place| {
-            let material = &self.materials[*place as usize];
-            material.alpha_cutoff > 0.0 || material.flags & MATERIAL_TWO_SIDED != 0
-        })
+    /// Which rasteriser an instance with this run needs, as bits of `GpuInstance::flags`. `cooked` says of a slot
+    /// whether its clusters were cooked for the one for alpha-tested and two-sided materials.
+    pub fn raster_flags(&self, RunId(id): RunId, cooked: impl Fn(usize) -> bool) -> u32 {
+        let materials =
+            || self.runs[id as usize].materials.iter().map(|place| &self.materials[*place as usize]).enumerate();
+        let two_sided = |material: &GpuMaterial| material.flags & MATERIAL_TWO_SIDED != 0;
+        let force = materials().any(|(slot, m)| (m.alpha_cutoff > 0.0 || two_sided(m)) && !cooked(slot));
+        let mut masked = materials().filter(|(slot, _)| force || cooked(*slot)).peekable();
+        let solid = masked.peek().is_some() && masked.all(|(_, m)| two_sided(m) && m.alpha_cutoff <= 0.0);
+        let mut flags = if force { INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED } else { 0 };
+        flags |= if solid { INSTANCE_NO_HOLES } else { 0 };
+        flags
     }
 
     fn new_run(&mut self, materials: &[u32]) -> u32 {
@@ -319,6 +324,16 @@ mod tests {
         let mut table = MaterialTable::default();
         let plain = table.acquire([material(&Material3D::default())].into_iter());
         let leaf = table.acquire([material(&Material3D { alpha_cutout: 0.5, ..Default::default() })].into_iter());
-        assert!(!table.is_masked(plain) && table.is_masked(leaf));
+        let both = table.acquire([material(&Material3D { two_sided: true, ..Default::default() })].into_iter());
+        let force = INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED;
+        let flags = |run| [false, true].map(|cooked| table.raster_flags(run, |_| cooked));
+        assert_eq!(flags(plain), [0, 0]);
+        assert_eq!(flags(leaf), [force, 0]);
+        assert_eq!(flags(both), [force | INSTANCE_NO_HOLES, INSTANCE_NO_HOLES]);
+        // A trunk stays out of it when the mesh was cooked with the leaves known.
+        let tree = [Material3D::default(), Material3D { two_sided: true, ..Default::default() }];
+        let tree = table.acquire(tree.iter().map(material).collect::<Vec<_>>().into_iter());
+        assert_eq!(table.raster_flags(tree, |slot| slot == 1), INSTANCE_NO_HOLES);
+        assert_eq!(table.raster_flags(tree, |_| false), force);
     }
 }

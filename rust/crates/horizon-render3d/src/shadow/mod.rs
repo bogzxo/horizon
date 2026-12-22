@@ -60,7 +60,7 @@ const CAMERAS: usize = 4;
 const LEVEL_PAGES: u32 = (PAGES * PAGES) as u32;
 const CAMERA_PAGES: u32 = LEVEL_PAGES * LEVELS as u32;
 const LOCAL_PAGES: u32 = CAMERA_PAGES * CAMERAS as u32;
-/// 8 x 8 pages of a view, and one for all of it.
+/// 8 x 8 pages of a view, then 4 x 4, 2 x 2 and 1 with coarser texels.
 const LOCAL_STRIDE: u32 = 96;
 /// Places of the page table.
 const VIRTUAL_PAGES: u32 = 65_536;
@@ -79,9 +79,13 @@ fn check_instance_count(count: usize) {
          culling hold the number of the shadow view above the {VIEW_SHIFT} bits of the instance",
     );
 }
-const _: () = assert!(VIEWS <= 1 << (32 - VIEW_SHIFT));
+const _: () = assert!(AIMS <= 1 << (32 - VIEW_SHIFT));
+/// What pages are drawn for: a level of the sun, or one of the four of a local light's view.
+const AIMS: usize = LEVELS + 4 * LOCAL_VIEWS;
+/// In the page table behind the lights: how much coarser lamps are asked for, then the answers for their pages.
+const COARSER_AT: u64 = (VIRTUAL_PAGES + MAX_LIGHTS) as u64;
 
-const MOST_SLOTS: u32 = 2048;
+const MOST_SLOTS: u32 = 4096;
 const BOX_CAP: u32 = 16_384;
 const PAIR_CAP: u32 = 524_288 + 3 * 131_072;
 /// Four lists behind the pairs.
@@ -92,10 +96,10 @@ const MOVED_RANGES: usize = 256;
 const ROW: u32 = 32_768;
 
 // Words of the `state` buffer and masks, as store.wgsl numbers them.
-const STATE_WORDS: u64 = 256;
+const STATE_WORDS: u64 = 512;
 const S_BOXES: u64 = 2;
-const S_ROUGH: u64 = 8;
-const S_SLOT_COUNT: u64 = 72;
+const S_COARSER: u64 = 7;
+const S_SLOT_COUNT: u64 = 136;
 const M_DRAWN: u64 = 8192;
 const ARGS: [&str; 5] = ["touch", "instances", "clusters", "expand", "triangles"];
 const A_CLEAR: u64 = ARGS.len() as u64;
@@ -131,7 +135,8 @@ struct MarkLight {
     range: f32,
     first: u32,
     count: u32,
-    pad: [u32; 2],
+    candela: f32,
+    source_radius: f32,
 }
 
 #[repr(C)]
@@ -156,6 +161,9 @@ struct Shadows {
     lights: [MarkLight; SHADOW_LIGHTS],
 }
 const FLAG_SUN: u32 = 1;
+const HOLD_SHIFT: u32 = 8;
+/// Frames a page keeps its place after a pixel wanted it, `[moving, still]` camera. The jitter repeats after eight.
+const HOLD: [u32; 2] = [1, 8];
 
 /// The atlas and the buffers that go with it. Everything about its pages is on the GPU.
 struct Pool {
@@ -196,7 +204,7 @@ impl Pool {
         });
         let atlas = atlas.create_view(&Default::default());
         scene.shadow_atlas = atlas.clone();
-        scene.shadow_table = words("shadow page table", u64::from(VIRTUAL_PAGES + MAX_LIGHTS));
+        scene.shadow_table = words("shadow page table", COARSER_AT + 1 + u64::from(LOCAL_STRIDE) * LOCAL_VIEWS as u64);
         scene.shadow_views = storage_buffer(gpu, "shadow views", (VIEWS * size_of::<GpuShadowView>()) as u64);
         scene.changed();
         let capacity = scene.capacity.instances;
@@ -206,7 +214,7 @@ impl Pool {
             state: words("shadow state", STATE_WORDS),
             masks: words("shadow page masks", u64::from(MASK_WORDS) * 5),
             slots: words("shadow slots", u64::from(MOST_SLOTS) * 4),
-            orders: words("shadow orders", u64::from(MOST_SLOTS) * 3 + VIEWS as u64),
+            orders: words("shadow orders", u64::from(MOST_SLOTS) * 3 + AIMS as u64),
             pairs: words("shadow pairs", u64::from(PAIR_CAP + 4 * LIST_TRIANGLES)),
             boxes: words("moved boxes", u64::from(BOX_CAP) * 8),
             casters: words("shadow casters", u64::from(capacity) * 8),
@@ -446,6 +454,13 @@ impl Shadow {
         self.kit.get_or_insert_with(|| Kit::new(gpu, scene, atlas_pages(gpu, texels)));
     }
 
+    /// For tools that count: `state`, `slots` and `masks` of store.wgsl, and how many views moved boxes were tested in.
+    #[doc(hidden)]
+    pub fn counters(&self) -> Option<([&wgpu::Buffer; 3], u32)> {
+        let pool = &self.kit.as_ref()?.pool;
+        Some(([&pool.state, &pool.slots, &pool.masks], self.scratch.shadows.view_count))
+    }
+
     /// Leaves the atlas, the page table and the shadow views in `SceneResources`.
     pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
         let sun = wants_sun(ctx.world) && ctx.view_index < CAMERAS;
@@ -484,6 +499,7 @@ impl Shadow {
     fn hide(&mut self, ctx: &mut FrameContext<'_>) {
         if std::mem::take(&mut self.shown) {
             ctx.encoder.clear_buffer(&ctx.scene.shadow_views, 0, None);
+            // The lights' first views, and with them all that is behind them.
             ctx.encoder.clear_buffer(&ctx.scene.shadow_table, u64::from(VIRTUAL_PAGES) * 4, None);
         }
         self.frame = Some(ctx.frame);
@@ -631,7 +647,8 @@ impl Shadow {
                 range: light.range,
                 first: LEVELS as u32 + from,
                 count,
-                pad: [0; 2],
+                candela: Vec3::from(light.color).dot(Vec3::new(0.2126, 0.7152, 0.0722)),
+                source_radius: light.source_radius,
             };
             lights += 1;
         }
@@ -642,7 +659,8 @@ impl Shadow {
         (shadows.frame, shadows.slots) = (ctx.frame, kit.pool.slot_count());
         [shadows.columns, shadows.rows] = kit.pool.size;
         (shadows.camera, shadows.view_count) = (ctx.view_index as u32, used as u32);
-        (shadows.light_count, shadows.flags) = (lights as u32, if sun { FLAG_SUN } else { 0 });
+        let hold = HOLD[usize::from(ctx.view.previous == *camera)];
+        (shadows.light_count, shadows.flags) = (lights as u32, u32::from(sun) * FLAG_SUN | hold << HOLD_SHIFT);
         shadows.instance_count = ctx.world.instances.len() as u32;
         shadows.page_capacity = ctx.scene.capacity.virtual_pages;
         bytemuck::cast_slice_mut::<_, u32>(&mut shadows.stale)[..stale.len()].copy_from_slice(&stale);
@@ -681,7 +699,8 @@ impl Shadow {
         if first {
             encoder.clear_buffer(&pool.state, S_BOXES * 4, Some(4));
         }
-        encoder.clear_buffer(&pool.state, (S_BOXES + 1) * 4, Some((S_ROUGH - S_BOXES - 1) * 4));
+        encoder.clear_buffer(&pool.state, (S_BOXES + 1) * 4, Some((S_COARSER - S_BOXES - 1) * 4));
+        encoder.copy_buffer_to_buffer(&pool.state, S_COARSER * 4, &scene.shadow_table, COARSER_AT * 4, 4);
         encoder.clear_buffer(&pool.state, S_SLOT_COUNT * 4, None);
         encoder.clear_buffer(&pool.masks, 0, None);
         encoder.clear_buffer(&pool.counters, 0, None);
@@ -715,6 +734,9 @@ impl Shadow {
         run.run(passes::LIST_SLOTS, slots);
         run.run(passes::ASSIGN, slots);
         run.run(passes::COLLECT, slots);
+        if shadows.light_count != 0 {
+            run.run(passes::ANSWERS, [LOCAL_VIEWS as u32 * 2, 1]);
+        }
         run.size(1);
         drop(run);
 

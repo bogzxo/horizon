@@ -13,8 +13,9 @@ use super::cache::{Digests, Key, digest, file_failure, mark_used, remove_unused,
 use super::flatten::flatten;
 use super::service::{CookStats, Lanes, Live, locked};
 use super::texture::{self, TextureFile, TextureKind, TextureSource};
-use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, MeshSource};
+use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, MeshSource, SHARED_CACHE};
 use crate::blockout3d::shape;
+use crate::desktop::PlatformPaths;
 use crate::render3d::nanite::mesh3d::TriMesh;
 use crate::render3d::nanite::mesh3d::import::{
     self, FolderFiles, ImportError, ImportFiles, ImportedImage, ImportedMaterial, ImportedModel, ModelOutline,
@@ -38,10 +39,14 @@ fn count(counter: &AtomicUsize) {
     counter.fetch_add(1, Ordering::Relaxed);
 }
 
-/// The project's folder and its cache.
+/// The project's folder and the caches.
 pub(super) struct Kitchen {
     root: PathBuf,
-    cache: PathBuf,
+    /// The one that all projects of the user share comes first, and everything new goes there. The project's own is
+    /// still looked into, for what was cooked before there was a shared one or came along with the project.
+    caches: Vec<PathBuf>,
+    /// The folder the shared cache lies in, and its place there.
+    shared: Option<(PathBuf, &'static str)>,
     counts: Counts,
     /// Held while a file is marked as used, or looked at and removed.
     cleaning: Mutex<()>,
@@ -108,8 +113,14 @@ fn import_failure(error: ImportError) -> CookFailure {
 
 impl Kitchen {
     pub fn new(root: PathBuf) -> Self {
+        Self::with_shared(root, shared_cache())
+    }
+
+    pub fn with_shared(root: PathBuf, shared: Option<(PathBuf, &'static str)>) -> Self {
+        let own = root.join(CACHE_DIRECTORY);
         Self {
-            cache: root.join(CACHE_DIRECTORY),
+            caches: shared.iter().map(|(folder, place)| folder.join(place)).chain([own]).collect(),
+            shared,
             root,
             counts: Counts::default(),
             cleaning: Mutex::new(()),
@@ -128,7 +139,14 @@ impl Kitchen {
 
     /// Removes what nobody has used for a long time. Returns how many files that were.
     pub fn clean(&self) -> usize {
-        remove_unused(&self.root, &self.cleaning)
+        let shared = self.shared.iter().map(|(folder, place)| remove_unused(folder, place, &self.cleaning));
+        shared.sum::<usize>() + remove_unused(&self.root, CACHE_DIRECTORY, &self.cleaning)
+    }
+
+    /// Where a cooked file is, or where it has to go if no cache has it.
+    fn cache_file(&self, name: &str) -> PathBuf {
+        let mut places = self.caches.iter().map(|cache| cache.join(name));
+        places.find(|file| file.exists()).unwrap_or_else(|| self.caches[0].join(name))
     }
 
     /// Whether a cached file is there. If so it is safe from [`clean`](Self::clean) from now on.
@@ -271,7 +289,7 @@ impl Kitchen {
         let record_file = |content: CookId| {
             let key = Key::new("record").cooker(options).part(name.as_bytes()).part(&content.0);
             let key = part.iter().fold(key, |key, part| key.part(part.as_bytes())).finish();
-            self.cache.join(format!("{key}.json"))
+            self.cache_file(&format!("{key}.json"))
         };
         let recorded = reader.content(&name).and_then(|content| self.recorded(&record_file(content), &reader));
         if let Some((record, mesh)) = recorded {
@@ -463,11 +481,11 @@ impl Kitchen {
     }
 
     fn mesh_file(&self, id: CookId) -> PathBuf {
-        self.cache.join(format!("{id}.hmesh"))
+        self.cache_file(&format!("{id}.hmesh"))
     }
 
     fn texture_path(&self, id: CookId) -> PathBuf {
-        self.cache.join(format!("{id}.png"))
+        self.cache_file(&format!("{id}.png"))
     }
 
     fn texture_file(&self, texture: RecordedTexture) -> TextureFile {
@@ -510,6 +528,24 @@ impl Reader<'_> {
             "" => name.into(),
             folder => format!("{folder}/{name}"),
         }
+    }
+}
+
+/// The cache that all projects of the user share, so that a copy of a project, another program or a test finds what
+/// was cooked already. The names of the files say what they were made from and how, so they can't be mixed up.
+/// [`SHARED_CACHE`] gives another folder, or none if it is empty. The unit tests count what is cooked and have none.
+fn shared_cache() -> Option<(PathBuf, &'static str)> {
+    if cfg!(test) {
+        return None;
+    }
+    match std::env::var_os(SHARED_CACHE) {
+        Some(folder) if folder.is_empty() => None,
+        Some(folder) => {
+            let folder = PathBuf::from(folder);
+            std::fs::create_dir_all(&folder).ok()?;
+            Some((folder, ""))
+        }
+        None => Some((PlatformPaths::cache("Horizon").ok()?, "nanite")),
     }
 }
 

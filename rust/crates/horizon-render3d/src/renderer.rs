@@ -28,7 +28,7 @@ use crate::resources::{
 use crate::shaders::{COMMON, GEOMETRY, TYPES};
 use crate::view::{self, ViewInputs};
 use crate::{
-    Caps3D, DebugView, GpuLayers, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
+    Caps3D, DebugView, GpuLayers, LightStore, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
 };
 
 struct ViewState {
@@ -53,6 +53,7 @@ pub struct Render3D {
     picks: Picks,
     timing: Option<Timing>,
     painter: Option<Painter>,
+    light: Option<Arc<dyn LightStore>>,
     stats: Stats3D,
 }
 
@@ -70,6 +71,7 @@ impl Render3D {
             picks: Picks::default(),
             timing: None,
             painter: None,
+            light: None,
             stats: Stats3D::default(),
         }
     }
@@ -123,6 +125,11 @@ impl Render3D {
         (self.stats.pages_resident, self.stats.pages_missing) = (stream.pages_resident, stream.pages_missing);
     }
 
+    /// Where the finished light of light probes is kept, so that the scene has it at once the next time.
+    pub fn keep_light(&mut self, store: Option<Arc<dyn LightStore>>) {
+        self.light = store;
+    }
+
     /// Records every view of `world` and puts its image into `layers`.
     pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder, world: &RenderWorld3D, layers: &mut GpuLayers) {
         let Some((scene, passes)) = &mut self.scene else { return };
@@ -130,6 +137,7 @@ impl Render3D {
         self.views.truncate(world.views.len());
         self.uploads.lights(&self.gpu, world);
         self.picks.ask(&self.gpu, world);
+        passes.gi.keep_in(self.light.as_ref(), &self.jobs);
         crate::gi::draw_probes(passes, &self.gpu, scene, world, self.frame);
         [self.stats.light_probes, self.stats.light_probes_left, self.stats.light_probe_faces] = passes.gi.counts();
         if let Some(timing) = &mut self.timing {
@@ -159,7 +167,7 @@ impl Render3D {
             let Choice { hardware, software, sw_max_px } = passes.raster.software.choose(&view.settings, size);
             // Only TAA makes a still image of the jitter, and what [`Painter`] draws doesn't go through it.
             let resolved = view.settings.taa && view.debug == DebugView::Lit;
-            let jitter = if resolved { jitter(state.age, size) } else { Vec2::ZERO };
+            let jitter = if resolved { view::jitter(state.age, size) } else { Vec2::ZERO };
             let mut inputs = ViewInputs {
                 frame: self.frame,
                 instance_count: world.instances.len() as u32,
@@ -315,22 +323,6 @@ impl Pressure {
             self.coarser = (self.coarser / 1.005).max(1.0);
         }
     }
-}
-
-/// Eight points of the Halton sequence with bases 2 and 3, up to half a pixel each way, in NDC.
-fn jitter(frame: u32, [width, height]: [u32; 2]) -> Vec2 {
-    let radical = |mut i: u32, base: u32| {
-        let (mut value, mut digit) = (0.0, 1.0);
-        while i > 0 {
-            digit /= base as f32;
-            value += digit * (i % base) as f32;
-            i /= base;
-        }
-        value
-    };
-    let point = frame % 8 + 1;
-    let pixel = Vec2::new(radical(point, 2), radical(point, 3)) - 0.5;
-    pixel * 2.0 / Vec2::new(width as f32, height as f32)
 }
 
 /// What is in the buffers that the world fills.
@@ -1041,13 +1033,13 @@ mod tests {
 
     #[test]
     fn the_jitter_stays_in_the_pixel_and_covers_it() {
-        let points: Vec<_> = (0..8).map(|frame| jitter(frame, [200, 100]) * Vec2::new(100.0, 50.0)).collect();
+        let points: Vec<_> = (0..8).map(|frame| view::jitter(frame, [200, 100]) * Vec2::new(100.0, 50.0)).collect();
         assert!(points.iter().all(|p| p.abs().max_element() <= 0.5));
         for (i, a) in points.iter().enumerate() {
             assert!(points[..i].iter().all(|b| a.distance(*b) > 0.15), "{points:?}");
         }
         assert!((points.iter().sum::<Vec2>() / 8.0).length() < 0.1);
-        assert_eq!(jitter(9, [200, 100]), jitter(1, [200, 100]));
+        assert_eq!(view::jitter(9, [200, 100]), view::jitter(1, [200, 100]));
     }
 
     #[test]

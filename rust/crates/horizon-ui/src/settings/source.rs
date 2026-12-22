@@ -50,7 +50,27 @@ pub struct DiskStorage;
 
 const RETRIES: usize = 5;
 
-fn retry<T>(mut action: impl FnMut() -> io::Result<T>, retry_missing: bool) -> io::Result<T> {
+/// Whether a file that is missing is being written at the moment. Whoever replaces a file has its new or its old
+/// text beside it under a longer name (`settings.hor.123.tmp`, `settings.hor~`). Without one it just isn't there,
+/// as most settings files aren't, and waiting for it would only hold up the window.
+fn is_being_replaced(path: &Path) -> bool {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    let name = name.as_encoded_bytes();
+    std::fs::read_dir(folder).is_ok_and(|files| {
+        files.flatten().any(|file| {
+            let other = file.file_name();
+            let other = other.as_encoded_bytes();
+            other.len() > name.len() && other.starts_with(name)
+        })
+    })
+}
+
+fn retry<T>(
+    mut action: impl FnMut() -> io::Result<T>,
+    retry_missing: impl Fn() -> bool,
+) -> io::Result<T> {
     let mut tried = 0;
     loop {
         match action() {
@@ -61,9 +81,9 @@ fn retry<T>(mut action: impl FnMut() -> io::Result<T>, retry_missing: bool) -> i
                         io::ErrorKind::PermissionDenied
                             | io::ErrorKind::WouldBlock
                             | io::ErrorKind::Interrupted
-                    ) || (retry_missing
-                        && error.kind() == io::ErrorKind::NotFound
-                        && tried < 1)) =>
+                    ) || (error.kind() == io::ErrorKind::NotFound
+                        && tried < 1
+                        && retry_missing())) =>
             {
                 tried += 1;
                 // A browser can't sleep and has no files anyway, it fails the first time.
@@ -77,7 +97,7 @@ fn retry<T>(mut action: impl FnMut() -> io::Result<T>, retry_missing: bool) -> i
 
 impl SettingsStorage for DiskStorage {
     fn read(&self, path: &Path) -> io::Result<String> {
-        retry(|| std::fs::read_to_string(path), true)
+        retry(|| std::fs::read_to_string(path), || is_being_replaced(path))
     }
     fn write(&self, path: &Path, text: &str) -> io::Result<()> {
         // A link is written through, the file it points at gets the new text and the link stays.
@@ -103,7 +123,7 @@ impl SettingsStorage for DiskStorage {
                     let _ = std::fs::remove_file(&temporary);
                 })
             },
-            false,
+            || false,
         )
     }
     fn exists(&self, path: &Path) -> bool {
@@ -879,5 +899,30 @@ impl SettingsSource for MemorySource {
         if let Some(pressed) = self.on_press.as_mut() {
             pressed(key, which);
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod disk_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_missing_file_that_is_being_written_is_waited_for() {
+        let folder = std::env::temp_dir().join(format!("horizon-missing-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("settings.hor");
+        assert!(!is_being_replaced(&file));
+        let without_folder = folder.join("none").join("settings.hor");
+        assert!(!is_being_replaced(&without_folder));
+        std::fs::write(folder.join("settings.ho"), "").unwrap();
+        std::fs::write(folder.join("keys.hor.1.tmp"), "").unwrap();
+        assert!(!is_being_replaced(&file));
+
+        let missing = DiskStorage.read(&file).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+
+        std::fs::write(folder.join("settings.hor.1.tmp"), "").unwrap();
+        assert!(is_being_replaced(&file));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
