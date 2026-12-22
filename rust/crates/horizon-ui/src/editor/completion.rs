@@ -38,9 +38,9 @@ impl CodeEditor {
         } else {
             bounds
         };
-        let rect = self
-            .services
-            .completion_rect(anchor, self.effective_line_height(font), frame);
+        let rect =
+            self.services
+                .completion_rect(font, anchor, self.effective_line_height(font), frame);
         (rect.width > 0. && rect.height > 0.).then_some(rect)
     }
 

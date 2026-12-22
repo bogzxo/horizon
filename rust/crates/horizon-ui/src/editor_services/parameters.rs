@@ -1,0 +1,176 @@
+//! What a call takes, over the line it is written on, with the parameter that is being written marked.
+use std::cell::RefCell;
+
+use horizon_syntax::{Highlighter, LineState, SyntaxKind};
+
+use super::*;
+use crate::rich_text::syntax_color;
+
+const TEXT: f32 = 13.0;
+const WIDEST: f32 = 620.0;
+/// Under the documentation there may be more, the card doesn't get taller for it.
+const TALLEST_DOC: f32 = 150.0;
+const PAD: Vec2 = Vec2::new(12.0, 7.0);
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Parameters {
+    ink: Vec<(usize, usize, SyntaxKind)>,
+    active: Option<(usize, usize)>,
+    doc: crate::MarkdownDoc,
+    /// The parts of the label that share a row, and the room they were found for.
+    rows: RefCell<(f32, Vec<(usize, usize)>)>,
+}
+
+impl Parameters {
+    pub(super) fn of(help: &SignatureHelp) -> Self {
+        let highlighter = Highlighter::for_extension(&help.language);
+        let line = highlighter.map(|code| code.highlight_line(&help.label, &LineState::default()));
+        let ink = line.map_or(Vec::new(), |line| {
+            line.spans
+                .iter()
+                .map(|span| (span.start, span.end(), span.kind))
+                .collect()
+        });
+        let active = help.active_parameter.and_then(|at| help.parameters.get(at));
+        let active = active.filter(|text| !text.is_empty()).and_then(|text| {
+            // The name of the function can have the name of the parameter in it.
+            let from = help.label.find('(').unwrap_or(0);
+            let at = from + help.label[from..].find(text.as_str())?;
+            Some((at, at + text.len()))
+        });
+        let doc = help.documentation.as_deref().map(crate::MarkdownDoc::parse);
+        Self {
+            ink,
+            active,
+            doc: doc.unwrap_or_default(),
+            rows: RefCell::default(),
+        }
+    }
+
+    /// Breaks the label behind commas where it is wider than the room for it.
+    fn lay_out(&self, label: &str, font: &Font, room: f32) {
+        let mut rows = self.rows.borrow_mut();
+        if rows.0 == room {
+            return;
+        }
+        rows.0 = room;
+        rows.1.clear();
+        let (mut from, mut fits) = (0, 0);
+        let ends = label
+            .match_indices(", ")
+            .map(|(at, _)| at + 2)
+            .chain([label.len()]);
+        for end in ends {
+            if fits > from && font.measure(label[from..end].trim_end(), TEXT).x > room {
+                rows.1.push((from, fits));
+                from = fits;
+            }
+            fits = end;
+        }
+        rows.1.push((from, label.len()));
+    }
+}
+
+impl EditorServices {
+    pub(super) fn paint_signature(
+        &self,
+        ctx: &mut Paint<'_>,
+        anchor: Vec2,
+        line_h: f32,
+        container: Rect,
+    ) {
+        let Some(help) = &self.signature_help else {
+            return;
+        };
+        let (font, theme, small) = (ctx.font, ctx.theme, Font::ui());
+        let known = &self.parameters;
+        let most = (WIDEST.min(container.width - 16.0) - 2.0 * PAD.x).max(120.0);
+        known.lay_out(&help.label, font, most);
+        let rows = known.rows.borrow();
+        let row_h = font.line_height(TEXT).max(18.0);
+        let widest = rows
+            .1
+            .iter()
+            .map(|&(from, to)| font.measure(&help.label[from..to], TEXT).x);
+        let has_doc = !known.doc.blocks.is_empty();
+        let least = if has_doc { most.min(320.0) } else { 0.0 };
+        let width = widest.fold(least, f32::max).min(most);
+        let doc_h = if has_doc {
+            known
+                .doc
+                .measure_card(width, &small, font, theme)
+                .min(TALLEST_DOC)
+                + 6.0
+        } else {
+            0.0
+        };
+        let size = Vec2::new(width, rows.1.len() as f32 * row_h + doc_h) + 2.0 * PAD;
+        // Over the line, so that it covers nothing of what comes next. Under it where there is no room.
+        let over = anchor.y - line_h - size.y - 3.0;
+        let y = if over >= container.y + 4.0 {
+            over
+        } else {
+            anchor.y + 3.0
+        };
+        let x = (anchor.x - PAD.x)
+            .min(container.right() - size.x - 6.0)
+            .max(container.x + 6.0);
+        let card = Rect::new(x, y, size.x, size.y);
+        let c = &mut *ctx.canvas;
+        c.shadow(card, 8.0, 18.0, Color::BLACK.with_alpha(0.32));
+        c.rounded_rect(card, 8.0, theme.elevated);
+        c.stroke_rect(card, 8.0, 1.0, theme.border);
+        for (row, &(from, to)) in rows.1.iter().enumerate() {
+            let at = Vec2::new(x + PAD.x, y + PAD.y + row as f32 * row_h);
+            let text = &help.label[from..to];
+            let place = |byte: usize| at + Vec2::new(font.offset_of(text, byte - from, TEXT), 0.0);
+            let active = known
+                .active
+                .map(|(start, end)| (start.max(from), end.min(to)));
+            let active = active.filter(|(start, end)| start < end);
+            if let Some((start, end)) = active {
+                let wide = font.measure(&help.label[start..end], TEXT).x;
+                let back = Rect::new(place(start).x - 2.0, at.y - 1.0, wide + 4.0, row_h - 1.0);
+                c.rounded_rect(back, 4.0, theme.accent.with_alpha(0.24));
+            }
+            // Every letter once, a second one over it would look bold.
+            let mut done = from;
+            for &(start, end, kind) in known.ink.iter().chain([&(to, to, SyntaxKind::Name)]) {
+                let (start, end) = (start.clamp(done, to), end.clamp(done, to));
+                c.text(
+                    font,
+                    &help.label[done..start],
+                    place(done),
+                    TEXT,
+                    theme.text,
+                );
+                let ink = match active {
+                    Some((from, to)) if from <= start && end <= to => theme.accent_text(),
+                    _ if kind == SyntaxKind::Name => theme.text,
+                    _ => syntax_color(theme, kind),
+                };
+                c.text(font, &help.label[start..end], place(start), TEXT, ink);
+                done = end;
+            }
+        }
+        if has_doc {
+            let top = y + PAD.y + rows.1.len() as f32 * row_h + 6.0;
+            let page = Rect::new(x + PAD.x, top, width, doc_h - 6.0);
+            c.clipped(page, |c| known.doc.paint_card(c, page, &small, font, theme));
+        }
+    }
+
+    /// Whether the message of the line may stand under the caret. It stays away from a line while it is
+    /// written, as it covers the next ones and what it says is mostly that the line isn't finished.
+    pub(super) fn tells_what_is_wrong(&self, version: u64, line: usize) -> bool {
+        let (seen, writing) = self.written.get();
+        let changed = seen.is_some_and(|seen| seen != version);
+        let writing = if changed {
+            Some(line)
+        } else {
+            writing.filter(|&at| at == line)
+        };
+        self.written.set((Some(version), writing));
+        writing.is_none()
+    }
+}

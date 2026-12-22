@@ -227,15 +227,16 @@ pub fn client_capabilities(options: &ClientOptions) -> Value {
             "relatedInformation": true, "codeDescriptionSupport": true, "versionSupport": true,
             "tagSupport": { "valueSet": [1, 2] }
         },
-        // What is inserted is plain text, the editor has no placeholders to tab between
         "completion": {
             "dynamicRegistration": false,
             "contextSupport": true,
             "completionItem": {
-                "snippetSupport": false,
+                "snippetSupport": true,
+                "commitCharactersSupport": true,
+                "preselectSupport": true,
                 "insertReplaceSupport": true,
-                "labelDetailsSupport": false,
-                "resolveSupport": { "properties": ["detail", "documentation"] },
+                "labelDetailsSupport": true,
+                "resolveSupport": { "properties": ["detail", "documentation", "additionalTextEdits"] },
                 "documentationFormat": ["markdown", "plaintext"]
             }
         },

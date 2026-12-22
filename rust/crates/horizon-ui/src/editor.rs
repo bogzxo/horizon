@@ -3850,7 +3850,12 @@ impl Widget for CodeEditor {
             return None;
         }
         let font = self.code_font.borrow().as_ref()?.1.clone();
-        self.completion_bounds(bounds, viewport, &font)
+        let list = self.completion_bounds(bounds, viewport, &font)?;
+        Some(
+            self.services
+                .suggest_bounds()
+                .map_or(list, |shown| list.union(shown)),
+        )
     }
 
     fn paint_overlay(&self, ctx: &mut Paint<'_>) {

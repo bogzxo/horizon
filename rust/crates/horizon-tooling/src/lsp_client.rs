@@ -127,9 +127,7 @@ pub enum RequestKind {
         character: u32,
         word_start: u32,
     },
-    CompletionResolve {
-        item: Value,
-    },
+    CompletionResolve,
     Hover,
     Definition,
     TypeDefinition,
@@ -912,7 +910,7 @@ impl LanguageClient {
     /// Asks for the documentation of a completion item the server kept for resolving.
     pub fn resolve_completion(&mut self, item: Value) -> RequestId {
         self.ask(
-            RequestKind::CompletionResolve { item: item.clone() },
+            RequestKind::CompletionResolve,
             "completionItem/resolve",
             item,
             None,
@@ -1724,8 +1722,8 @@ impl LanguageClient {
                     resolves,
                 ))
             }
-            RequestKind::CompletionResolve { item } => {
-                Answer::CompletionResolved(parse_completion_resolution(item, value))
+            RequestKind::CompletionResolve => {
+                Answer::CompletionResolved(parse_completion_resolution(value))
             }
             RequestKind::Hover => Answer::Hover(parse_hover(value)),
             RequestKind::Definition | RequestKind::TypeDefinition | RequestKind::Implementation => {
@@ -1816,7 +1814,7 @@ fn empty_answer(kind: &RequestKind) -> Answer {
         RequestKind::Initialize => Answer::Initialized,
         RequestKind::Shutdown => Answer::ShutDown,
         RequestKind::Completion { .. } => Answer::Completions(None),
-        RequestKind::CompletionResolve { .. } => Answer::CompletionResolved(None),
+        RequestKind::CompletionResolve => Answer::CompletionResolved(None),
         RequestKind::Hover => Answer::Hover(None),
         RequestKind::Definition
         | RequestKind::TypeDefinition
