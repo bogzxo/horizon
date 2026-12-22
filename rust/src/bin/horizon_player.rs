@@ -138,6 +138,43 @@ fn options() -> Result<Option<Options>, String> {
 
 /// Extracts `entry_scene: "..."` from a `project.hor` manifest if present.
 #[cfg(feature = "scripting")]
+/// Where the meshes and maps of a pack with 3D scenes are cooked from: a folder in the user's cache that gets the
+/// models the pack holds. Its name says what is in them, so a new version of the game has another one, and a
+/// second start finds everything cooked. Nothing for a pack without 3D.
+#[cfg(all(feature = "nanite", feature = "scripting"))]
+fn unpack_models(pack: &Pack, games: &std::path::Path) -> std::io::Result<Option<PathBuf>> {
+    const KINDS: [&str; 11] = ["glb", "gltf", "bin", "obj", "mtl", "hmesh", "png", "jpg", "jpeg", "webp", "hlight"];
+    let starts_3d = |path: &String| {
+        let text = String::from_utf8_lossy(pack.get(path).unwrap_or_default());
+        let line = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("//"));
+        line.is_some_and(|line| matches!(line.split_whitespace().collect::<Vec<_>>()[..], ["scene" | "prefab", "3d", ..]))
+    };
+    let mut files = pack.list();
+    if !files.iter().any(|path| path.ends_with(".hor") && starts_3d(path)) {
+        return Ok(None);
+    }
+    files.retain(|path| path.rsplit_once('.').is_some_and(|(_, kind)| KINDS.contains(&&*kind.to_ascii_lowercase())));
+    let mut name = blake3::Hasher::new();
+    for path in &files {
+        let bytes = pack.get(path).unwrap_or_default();
+        name.update(&(path.len() as u64).to_le_bytes()).update(path.as_bytes());
+        name.update(&(bytes.len() as u64).to_le_bytes()).update(bytes);
+    }
+    let folder = games.join(&*name.finalize().to_hex());
+    let whole = folder.join(".whole");
+    if !whole.exists() {
+        for path in &files {
+            let file = folder.join(path);
+            std::fs::create_dir_all(file.parent().unwrap_or(&folder))?;
+            std::fs::write(file, pack.get(path).unwrap_or_default())?;
+        }
+        // Written last, so that a start that was cut short is made again.
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(whole, "")?;
+    }
+    Ok(Some(folder))
+}
+
 fn entry_scene_from_manifest(files: &dyn ProjectFiles) -> Option<String> {
     let bytes = files.read("project.hor").ok()?;
     let text = String::from_utf8(bytes).ok()?;
@@ -764,6 +801,9 @@ struct Loaded {
 }
 
 fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
+    #[cfg(feature = "nanite")]
+    #[cfg_attr(not(feature = "scripting"), expect(unused_mut))]
+    let mut models = options.project.clone();
     // The IDE behind a bridge reloads scripts and counts their lines, which only the VM can.
     #[cfg(feature = "scripting")]
     let wants_native = !options.vm && options.bridge.is_none();
@@ -790,6 +830,13 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
             .map(|t| parse_manifest_actions(&t))
             .unwrap_or_default();
         let scripts = ScriptProject::scan(&pack);
+        #[cfg(feature = "nanite")]
+        {
+            // Without a folder of the user's the game still starts, with its sky and lights.
+            if let Ok(cache) = horizon::desktop::PlatformPaths::cache("Horizon") {
+                models = unpack_models(&pack, &cache.join("games"))?;
+            }
+        }
         let source = pack.source().content();
         let name = pack.name();
         let image = wants_native.then(|| native_image(&pack)).flatten();
@@ -914,9 +961,9 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     let mut engine = GameEngine::new(config.clone());
     // Without it a 3D scene has its sky and lights and nothing else.
     #[cfg(feature = "nanite")]
-    if let Some(project) = &options.project {
+    if let Some(models) = &models {
         use horizon::{assets3d::CookService, core::threading::WorkScheduler, scene3d::Meshes3D};
-        engine.resources.insert(Meshes3D::new(CookService::new(project, WorkScheduler::new(4))));
+        engine.resources.insert(Meshes3D::new(CookService::new(models, WorkScheduler::new(4))));
     }
     #[cfg(feature = "audio")]
     if options.headless_ticks.is_none() {
