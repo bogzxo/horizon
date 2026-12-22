@@ -179,6 +179,15 @@ impl Stage {
             white_temperature: scene_of.light.white,
             ..Settings3D::default()
         };
+        // Only what a preset says about geometry, for comparing the presets with one another.
+        let preset = match std::env::var("HORIZON_PRESET").as_deref() {
+            Ok("low") => Settings3D::low(),
+            Ok("balanced") => Settings3D::balanced(),
+            Ok("high") => Settings3D::high(),
+            _ => Settings3D::default(),
+        };
+        let settings =
+            Settings3D { threshold_px: preset.threshold_px, detail_distance: preset.detail_distance, ..settings };
         let mut capacity = Capacity::new(&settings, &caps);
         capacity.instances = capacity.instances.max(scene_of.items.len() as u32);
         let mut scene = SceneResources::new(&gpu, capacity);

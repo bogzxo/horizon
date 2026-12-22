@@ -271,5 +271,14 @@ pub fn view(from: Vec3, to: Vec3, fov: f32, extent: [u32; 2]) -> View3D {
         shadow_pool: [8192, 8192],
         ..Settings3D::default()
     };
+    // Only what a preset says about geometry, for comparing the presets with one another.
+    let preset = match std::env::var("HORIZON_PRESET").as_deref() {
+        Ok("low") => Settings3D::low(),
+        Ok("balanced") => Settings3D::balanced(),
+        Ok("high") => Settings3D::high(),
+        _ => Settings3D::default(),
+    };
+    let settings =
+        Settings3D { threshold_px: preset.threshold_px, detail_distance: preset.detail_distance, ..settings };
     View3D { extent, camera, previous: camera, cut: false, settings, ..View3D::default() }
 }
