@@ -1,17 +1,268 @@
-//! Reflection probes and screen-space reflections (plan section 7.4). Slot 4B fills it.
+//! Screen-space reflections (plan section 7.4). Rays go over the depth image, see `trace.wgsl`, and find their light in the
+//! picture of the frame before. What they don't find comes from the light probes and the sky, which lighting mixes in.
+//!
+//! Glass follows rays of its own in the same pyramid of depths, over the picture of its own frame.
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+
+use horizon_nanite::gpu::GpuView;
+use wgpu::{BindingResource, ShaderStages, StorageTextureAccess, TextureUsages, TextureViewDimension};
+
+use crate::capture::view_slots;
 use crate::frame::FrameContext;
-use crate::pass::PassDesc;
-use crate::resources::Gpu;
+use crate::pass::*;
+use crate::resources::{Gpu, HDR_FORMAT, HZB_FORMAT, Target};
+use crate::shaders::{COMMON, REFLECT};
+use crate::sky::atmosphere::linear_sampler;
+use crate::sky::{bind, filtering, texture_smooth};
+use crate::view::hzb_size;
 
-pub const PASSES: &[PassDesc] = &[];
+/// Following a ray over the screen, for every pass that declares what it needs.
+pub const TRACE: &str = include_str!("trace.wgsl");
 
-pub struct Probe;
+const C: ShaderStages = ShaderStages::COMPUTE;
+const FLAT: TextureViewDimension = TextureViewDimension::D2;
+/// Levels of the last frame's picture, from half its size on.
+const LEVELS: u32 = 5;
+
+const FIRST: usize = 0;
+const NEXT: usize = 1;
+const BLUR: usize = 2;
+const REFLECTED: usize = 3;
+
+pub const PASSES: &[PassDesc] = &[
+    PassDesc {
+        entry: "cs_near_first",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 0,
+        shader: &[COMMON, TRACE, REFLECT],
+        groups: &[&[texture_depth(1, C), storage_texture(3, C, StorageTextureAccess::WriteOnly, HZB_FORMAT)]],
+    },
+    PassDesc {
+        entry: "cs_near_next",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 0,
+        shader: &[COMMON, TRACE, REFLECT],
+        groups: &[&[texture_load(2, C), storage_texture(3, C, StorageTextureAccess::WriteOnly, HZB_FORMAT)]],
+    },
+    crate::glass::BLUR,
+    PassDesc {
+        entry: "cs_reflect",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 0,
+        shader: &[COMMON, TRACE, REFLECT],
+        groups: &[&[
+            uniform::<GpuView>(0, C),
+            texture_depth(1, C),
+            texture_load(2, C),
+            texture_uint(4, C),
+            texture_load(5, C),
+            texture_uint(6, C),
+            texture_smooth(7, C, FLAT),
+            texture_smooth(8, C, FLAT),
+            filtering(9, C),
+            storage_texture(10, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
+        ]],
+    },
+];
+
+struct Stage {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::ComputePipeline,
+}
+
+/// Made with the first view that mirrors anything.
+struct Kit {
+    stages: Vec<Stage>,
+    sampler: wgpu::Sampler,
+}
+
+/// The pyramid, with a group and a size for each level.
+struct Near {
+    made_for: u64,
+    view: wgpu::TextureView,
+    levels: Vec<(wgpu::BindGroup, [u32; 2])>,
+}
+
+struct Mirrored {
+    target: Target,
+    smaller: Target,
+}
+
+/// What reads one picture of the last frame. TAA has two, which take turns.
+struct Last {
+    view: wgpu::TextureView,
+    blurs: Vec<(wgpu::BindGroup, [u32; 2])>,
+    reflect: wgpu::BindGroup,
+}
+
+#[derive(Default)]
+struct ViewState {
+    near: Option<Near>,
+    mirrored: Option<Mirrored>,
+    lasts: Vec<Last>,
+}
+
+#[derive(Default)]
+pub struct Probe {
+    kit: Option<Kit>,
+    views: Vec<ViewState>,
+}
+
+impl Kit {
+    fn new(gpu: &Gpu) -> Self {
+        let stage = |pass: &PassDesc| {
+            let layouts = pass.bind_group_layouts(&gpu.device);
+            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(pass.entry),
+                source: wgpu::ShaderSource::Wgsl(pass.source().into()),
+            });
+            let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(pass.entry),
+                layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
+                module: &module,
+                entry_point: Some(pass.entry),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let [layout] = layouts.try_into().expect("each pass has one group");
+            Stage { layout, pipeline }
+        };
+        Self { stages: PASSES.iter().map(stage).collect(), sampler: linear_sampler(gpu) }
+    }
+
+    fn group(&self, gpu: &Gpu, stage: usize, entries: &[(u32, BindingResource<'_>)]) -> wgpu::BindGroup {
+        bind(gpu, PASSES[stage].entry, &self.stages[stage].layout, entries)
+    }
+
+    fn near(&self, ctx: &FrameContext<'_>, made_for: u64) -> Near {
+        use BindingResource::TextureView;
+        let (size, mips) = hzb_size(ctx.targets.size);
+        let target = Target::new(ctx.gpu, "nearest depths", size, mips, HZB_FORMAT, TextureUsages::STORAGE_BINDING);
+        let views: Vec<_> = (0..mips).map(|mip| level(&target.texture, mip)).collect();
+        let levels = views.iter().enumerate().map(|(mip, view)| {
+            let group = match mip {
+                0 => self.group(ctx.gpu, FIRST, &[(1, TextureView(&ctx.targets.depth.view)), (3, TextureView(view))]),
+                _ => self.group(ctx.gpu, NEXT, &[(2, TextureView(&views[mip - 1])), (3, TextureView(view))]),
+            };
+            (group, size.map(|v| (v >> mip).max(1)))
+        });
+        let levels = levels.collect();
+        Near { made_for, view: target.view, levels }
+    }
+
+    fn last(&self, ctx: &FrameContext<'_>, near: &Near, mirrored: &Mirrored, last: &wgpu::TextureView) -> Last {
+        use BindingResource::{Sampler, TextureView};
+        let texture = &mirrored.smaller.texture;
+        let views: Vec<_> = (0..texture.mip_level_count()).map(|mip| level(texture, mip)).collect();
+        let blurs = views.iter().enumerate().map(|(mip, view)| {
+            let larger = if mip == 0 { last } else { &views[mip - 1] };
+            let entries = [(0, TextureView(larger)), (1, TextureView(view)), (2, Sampler(&self.sampler))];
+            (self.group(ctx.gpu, BLUR, &entries), [texture.width(), texture.height()].map(|v| (v >> mip).max(1)))
+        });
+        let targets = &*ctx.targets;
+        let entries = [
+            (0, targets.uniform.as_entire_binding()),
+            (1, TextureView(&targets.depth.view)),
+            (2, TextureView(&near.view)),
+            (4, TextureView(&targets.gb_normal.view)),
+            (5, TextureView(&targets.gb_params.view)),
+            (6, TextureView(&targets.motion.view)),
+            (7, TextureView(last)),
+            (8, TextureView(&mirrored.smaller.view)),
+            (9, Sampler(&self.sampler)),
+            (10, TextureView(&mirrored.target.view)),
+        ];
+        Last { view: last.clone(), blurs: blurs.collect(), reflect: self.group(ctx.gpu, REFLECTED, &entries) }
+    }
+
+    fn run(&self, pass: &mut wgpu::ComputePass<'_>, stage: usize, group: &wgpu::BindGroup, [width, height]: [u32; 2]) {
+        pass.set_pipeline(&self.stages[stage].pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+    }
+}
+
+fn level(texture: &wgpu::Texture, mip: u32) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor { base_mip_level: mip, mip_level_count: Some(1), ..Default::default() })
+}
 
 impl Probe {
     pub fn new(_gpu: &Gpu) -> Self {
-        Self
+        Self::default()
     }
-    /// Leaves `ViewResources::reflections`.
-    pub fn record(&mut self, _ctx: &mut FrameContext<'_>) {}
+
+    /// Leaves `ViewResources::reflections`, and `ViewResources::nearest` for the glass.
+    pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
+        self.views.resize_with(view_slots(ctx), ViewState::default);
+        let state = &mut self.views[ctx.view_index];
+        if !ctx.view.settings.reflections || ctx.targets.capture {
+            // Lighting and glass take a single texel for no reflections.
+            if state.near.take().is_some() {
+                *state = ViewState::default();
+                let none = |format| Target::new(ctx.gpu, "no reflections", [1; 2], 1, format, TextureUsages::empty()).view;
+                (ctx.targets.reflections, ctx.targets.nearest) = (none(HDR_FORMAT), none(HZB_FORMAT));
+                ctx.targets.changed();
+            }
+            return;
+        }
+        let kit = self.kit.get_or_insert_with(|| Kit::new(ctx.gpu));
+        // What this makes itself changes the generation too, so it is looked at first and noted last.
+        if state.near.as_ref().is_none_or(|near| near.made_for != ctx.targets.generation()) {
+            *state = ViewState::default();
+            let mut near = kit.near(ctx, 0);
+            let size = ctx.targets.size;
+            let half = size.map(|v| v.div_ceil(2));
+            let levels = LEVELS.min(half[0].max(half[1]).ilog2() + 1);
+            let mirrored = Mirrored {
+                target: Target::new(ctx.gpu, "reflections", size, 1, HDR_FORMAT, TextureUsages::STORAGE_BINDING | TextureUsages::RENDER_ATTACHMENT),
+                smaller: Target::new(ctx.gpu, "last picture, smaller", half, levels, HDR_FORMAT, TextureUsages::STORAGE_BINDING),
+            };
+            ctx.targets.nearest = near.view.clone();
+            ctx.targets.reflections = mirrored.target.view.clone();
+            ctx.targets.changed();
+            near.made_for = ctx.targets.generation();
+            (state.near, state.mirrored) = (Some(near), Some(mirrored));
+        }
+        let (Some(near), Some(mirrored)) = (&state.near, &state.mirrored) else { return };
+
+        // The picture of another place, or of long ago, would be mirrored where it never was.
+        let last = ctx.targets.last.as_ref().filter(|(frame, _)| ctx.frame.wrapping_sub(*frame) == 1 && !ctx.view.cut);
+        let last = last.map(|(_, view)| view.clone());
+        if let Some(view) = &last
+            && !state.lasts.iter().any(|l| l.view == *view)
+        {
+            state.lasts.truncate(1);
+            state.lasts.insert(0, kit.last(ctx, near, mirrored, view));
+        }
+        let last = last.and_then(|view| state.lasts.iter().find(|l| l.view == view));
+        if last.is_none() {
+            let clear = wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store };
+            ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("no reflections yet"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &mirrored.target.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: clear,
+                })],
+                ..Default::default()
+            });
+        }
+        let mut pass =
+            ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("reflections"), timestamp_writes: None });
+        for (mip, (group, size)) in near.levels.iter().enumerate() {
+            kit.run(&mut pass, if mip == 0 { FIRST } else { NEXT }, group, *size);
+        }
+        if let Some(last) = last {
+            for (group, size) in &last.blurs {
+                kit.run(&mut pass, BLUR, group, *size);
+            }
+            kit.run(&mut pass, REFLECTED, &last.reflect, ctx.targets.size);
+        }
+    }
 }

@@ -17,6 +17,7 @@ use crate::frame::FrameContext;
 use crate::light::{BRDF, FROXEL_GRID};
 use crate::material::textures::map_bindings;
 use crate::pass::*;
+use crate::probe::TRACE;
 use crate::resources::*;
 use crate::shaders::{COMMON, GEOMETRY, GI, GLASS, LIGHTING, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES};
 use crate::shadow::{sample_bindings, sample_entries};
@@ -39,7 +40,6 @@ const ARRAY: TextureViewDimension = TextureViewDimension::D2Array;
 const LIST: &str = include_str!("list.wgsl");
 const DRAW: &str = include_str!("draw.wgsl");
 const SURFACE: &str = include_str!("surface.wgsl");
-const BLUR: &str = include_str!("blur.wgsl");
 const AROUND: &str = include_str!("around.wgsl");
 
 const fn geometry(stages: ShaderStages) -> [BindGroupLayoutEntry; 5] {
@@ -56,6 +56,16 @@ const SURFACE_STAGE: usize = 3;
 const BLUR_STAGE: usize = 4;
 const AROUND_STAGE: usize = 5;
 const OVER_STAGE: usize = 6;
+
+/// The next smaller level of a picture, for reflections too.
+pub const BLUR: PassDesc = PassDesc {
+    entry: "cs_glass_blur",
+    also: &[],
+    kind: PassKind::Compute,
+    max_storage: 0,
+    shader: &[COMMON, include_str!("blur.wgsl")],
+    groups: &[&[texture_smooth(0, C, FLAT), written(1, HDR_FORMAT), filtering(2, C)]],
+};
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
@@ -99,14 +109,7 @@ pub const PASSES: &[PassDesc] = &[
             &map_bindings(C),
         ],
     },
-    PassDesc {
-        entry: "cs_glass_blur",
-        also: &[],
-        kind: PassKind::Compute,
-        max_storage: 0,
-        shader: &[COMMON, BLUR],
-        groups: &[&[texture_smooth(0, C, FLAT), written(1, HDR_FORMAT), filtering(2, C)]],
-    },
+    BLUR,
     PassDesc {
         entry: "cs_glass_around",
         also: &[],
@@ -129,7 +132,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &["fs_glass_over"],
         kind: PassKind::Draw,
         max_storage: 4,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, BRDF, SKY_LIGHT, LIGHTING, GLASS],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, BRDF, SKY_LIGHT, LIGHTING, TRACE, GLASS],
         groups: &[
             &[
                 uniform::<GpuView>(0, F),
@@ -143,6 +146,7 @@ pub const PASSES: &[PassDesc] = &[
                 texture_smooth(19, F, FLAT),
                 filtering(20, F),
                 texture(21, F, wgpu::TextureSampleType::Float { filterable: false }, ARRAY),
+                texture_load(22, F),
             ],
             &[storage(0, F), storage(1, F), texture_smooth(2, F, FLAT), filtering(3, F)],
             &[uniform::<GpuSkyLight>(0, F), texture_smooth(1, F, FLAT)],
@@ -391,6 +395,7 @@ impl Kit {
                     (19, TextureView(&whole_behind)),
                     (20, Sampler(&self.sampler)),
                     (21, TextureView(&all_around)),
+                    (22, TextureView(&targets.nearest)),
                 ],
             ),
             group(

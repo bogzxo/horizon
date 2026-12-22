@@ -16,8 +16,8 @@
 //!
 //! With `still=64` it draws as many frames of each camera as a window would, and says how much the picture changes
 //! although nothing moves. `<light>_<camera>_swing.png` shows where. Each `region=plates:900,400,300,200` gets numbers of
-//! its own, and with `film` its frames are saved too. `without=taa,jitter,software,occlusion,noise,shadows,bloom,gtao` leaves
-//! parts of the renderer out.
+//! its own, and with `film` its frames are saved too. `without=taa,jitter,software,occlusion,noise,shadows,bloom,gtao,reflections`
+//! leaves parts of the renderer out.
 
 mod scene;
 mod stage;
@@ -131,7 +131,10 @@ fn main() -> Outcome<()> {
                 still::still(&mut stage, &name, camera, light, &options, frames)?;
                 continue;
             }
-            let fill = stage.look(camera.view(options.size), light);
+            let mut view = camera.view(options.size);
+            view.settings.gtao = options.parts.gtao;
+            view.settings.reflections = options.parts.reflections;
+            let fill = stage.look(view, light);
             println!(
                 "{} triangles in {} instances of {} meshes",
                 stage.source_triangles(),

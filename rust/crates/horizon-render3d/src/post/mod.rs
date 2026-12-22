@@ -38,6 +38,8 @@ struct Images {
     settings: [bool; 3],
     occlusion: Option<Occlusion>,
     history: Option<[Target; 2]>,
+    /// A copy of the picture for the next frame's reflections, where TAA keeps none.
+    kept: Option<Target>,
     /// One view a level, from half the size on. The way up has one less.
     down: Vec<wgpu::TextureView>,
     up: Vec<wgpu::TextureView>,
@@ -369,12 +371,27 @@ impl Post {
 
     pub fn taa(&mut self, ctx: &mut FrameContext<'_>) {
         self.prepare(ctx);
-        let Some((view, _, groups)) = self.ready(ctx) else { return };
+        let Some((view, images, groups)) = self.ready(ctx) else { return };
         let written = 1 - view.newest;
-        let Some(group) = groups.resolve.get(written) else { return };
+        let Some(group) = groups.resolve.get(written) else { return self.keep(ctx) };
         self.run(&mut begin(ctx.encoder, "TAA"), RESOLVE, group, ctx.targets.size);
+        ctx.targets.last = images.history.as_ref().map(|h| (ctx.frame, h[written].view.clone()));
         let view = &mut self.views[ctx.view_index];
         (view.newest, view.resolved) = (written, Some(ctx.frame));
+    }
+
+    /// Without TAA the picture is copied, as the next frame writes over it before anything can be mirrored.
+    fn keep(&mut self, ctx: &mut FrameContext<'_>) {
+        let Some(images) = &mut self.views[ctx.view_index].images else { return };
+        if !ctx.view.settings.reflections || ctx.targets.capture {
+            (images.kept, ctx.targets.last) = (None, None);
+            return;
+        }
+        let new = || Target::new(ctx.gpu, "last picture", ctx.targets.size, 1, HDR_FORMAT, TextureUsages::COPY_DST);
+        let kept = images.kept.get_or_insert_with(new);
+        let (from, to) = (&ctx.targets.hdr.texture, &kept.texture);
+        ctx.encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), from.size());
+        ctx.targets.last = Some((ctx.frame, kept.view.clone()));
     }
 
     pub fn bloom(&mut self, ctx: &mut FrameContext<'_>) {
@@ -473,7 +490,7 @@ impl Images {
             (0..levels).map(|mip| whole.texture.create_view(&level(mip))).collect()
         };
         let (down, up) = (pyramid("bloom down", levels), pyramid("bloom up", levels.saturating_sub(1)));
-        Self { size, settings, occlusion, history, down, up }
+        Self { size, settings, occlusion, history, kept: None, down, up }
     }
 }
 

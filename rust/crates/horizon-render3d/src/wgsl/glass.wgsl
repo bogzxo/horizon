@@ -12,6 +12,8 @@
 @group(0) @binding(20) var smooth_sampler: sampler;
 /// What the light probes know of the way each layer mirrors, see around.wgsl. One texel without probes.
 @group(0) @binding(21) var glass_around: texture_2d_array<f32>;
+/// The pyramid of trace.wgsl.
+@group(0) @binding(22) var near_depth: texture_2d<f32>;
 /// Metres.
 const PANE = 0.005;
 
@@ -121,6 +123,19 @@ fn around(p: Point, pixel: vec2<u32>, layer: u32) -> vec3<f32> {
             let found = textureLoad(glass_around, pixel, layer, 0);
             arriving = found.rgb * environment.gi_intensity;
             mirrored = mirrored * found.a + found.rgb / PI * (1.0 - found.a);
+        }
+    }
+    // What the screen shows takes the place of the sky and the probes. Glass is not in the picture yet.
+    if p.roughness < 0.4 && p.lit.reflected.x > 0.0 {
+        let way = reflect(-p.to_eye, p.lit.normal);
+        let found = trace(p.position + p.lit.normal * (0.002 + 0.002 * length(p.position)), way);
+        if found.share > 0.0 {
+            let distance = metres_of(textureLoad(depth, vec2<u32>(found.pixel), 0));
+            // The smaller levels are only made for glass that is this rough.
+            let pixels = select(1.0, max(lobe_pixels(p.roughness, found.way, distance), 1.0), p.roughness >= 0.05);
+            let level = min(log2(pixels), f32(textureNumLevels(behind) - 1u));
+            let light = textureSampleLevel(behind, smooth_sampler, found.pixel * view.viewport.zw, level).rgb;
+            mirrored = mix(mirrored, light, found.share * (1.0 - smoothstep(0.3, 0.4, p.roughness)));
         }
     }
     return p.lit.diffuse / PI * arriving + p.lit.reflected * mirrored;

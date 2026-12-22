@@ -259,6 +259,10 @@ pub struct ViewResources {
     pub probes: Option<wgpu::BindGroup>,
     /// Reflected light in rgb, and in alpha how much of it is known. The sky fills the rest (4B).
     pub reflections: wgpu::TextureView,
+    /// The nearest depth below each texel, with the layout of the HZB, for rays over the screen. One texel without reflections.
+    pub nearest: wgpu::TextureView,
+    /// The light of the last frame that was finished before the tone map, and which frame that was.
+    pub last: Option<(u32, wgpu::TextureView)>,
     /// Volume of scattered light in rgb and opacity in alpha (4C).
     pub fog: wgpu::TextureView,
     /// This is a face of a cube, which shows the backs of surfaces too.
@@ -290,6 +294,8 @@ impl ViewResources {
             indirect: input("indirect light", flat),
             probes: None,
             reflections: input("reflections", flat),
+            nearest: single_texel(gpu, "no nearest depths", HZB_FORMAT, flat),
+            last: None,
             fog: input("fog", wgpu::TextureDimension::D3),
             capture: false,
         }
