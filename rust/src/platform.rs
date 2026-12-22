@@ -358,6 +358,9 @@ pub struct Presenter {
     /// Made with the first frame that has a 3D scene, on this presenter's device, and gone with it.
     #[cfg(feature = "nanite")]
     scene3d: Option<crate::scene3d::SceneRenderer3D>,
+    /// On its way, for a scene that waits for it.
+    #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+    making3d: Option<std::thread::JoinHandle<crate::scene3d::SceneRenderer3D>>,
 }
 // Same extent and format as the surface. Sampling and writing an sRGB pair
 // decodes and encodes once each. No alpha blending or second UI/effects pass.
@@ -545,6 +548,8 @@ impl Presenter {
             pipeline,
             #[cfg(feature = "nanite")]
             scene3d: None,
+            #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+            making3d: None,
         };
         presenter.reconfigure();
         Ok(presenter)
@@ -907,6 +912,10 @@ impl Presenter {
         if self.scene3d.as_ref().is_some_and(|scene| scene.wants_frame()) {
             engine.scenes.commands.request_redraw();
         }
+        #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+        if self.making3d.is_some() {
+            engine.scenes.commands.request_redraw_after(Duration::from_millis(50));
+        }
         if engine.resources.get::<SurfaceRecovery>() != Some(&self.recovery) {
             engine.resources.insert(self.recovery.clone());
         }
@@ -1093,13 +1102,22 @@ impl Presenter {
         #[cfg(feature = "nanite")]
         if let Some(world) = &frame.world3d {
             let gpu = &self.gpu;
-            let scene = self
-                .scene3d
-                .get_or_insert_with(|| crate::scene3d::SceneRenderer3D::on(gpu));
-            let mut encoder = gpu.encoder("Horizon 3D");
-            scene.draw(&mut encoder, world);
-            gpu.submit(encoder);
-            input = input.with_layers(scene.layers());
+            if self.scene3d.is_none() {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.scene3d = crate::scene3d::SceneRenderer3D::ready(gpu, world, &mut self.making3d);
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    self.scene3d = Some(crate::scene3d::SceneRenderer3D::on(gpu));
+                }
+            }
+            if let Some(scene) = &mut self.scene3d {
+                let mut encoder = gpu.encoder("Horizon 3D");
+                scene.draw(&mut encoder, world);
+                gpu.submit(encoder);
+                input = input.with_layers(scene.layers());
+            }
         } else if let Some(scene) = &mut self.scene3d {
             scene.rest();
         }

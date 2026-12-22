@@ -180,6 +180,17 @@ impl Extractor3D {
         self.link.rest_when_still(on);
     }
 
+    /// Whether the program goes on without a picture of this scene while the renderer is made, which can take
+    /// seconds. Otherwise the first frame waits for it.
+    pub fn wait_for_renderer(&self, on: bool) {
+        self.link.wait_for_renderer(on);
+    }
+
+    /// Whether the renderer has drawn this scene.
+    pub fn was_drawn(&self) -> bool {
+        self.link.drawn() > 0
+    }
+
     /// Asks what is under a pixel of a view, counted in [`ViewRequest3D::extent`], for a caller who has no hold of
     /// the renderer. It is drawn with the next frame and answered a few frames later, see [`picked`](Self::picked).
     pub fn pick(&self, view: usize, pixel: [u32; 2]) -> PickTicket {

@@ -29,6 +29,8 @@ pub(super) struct Link {
     bc7: AtomicU8,
     /// Whether a frame that would look like the last one is left undrawn.
     rests: AtomicBool,
+    /// Whether the scene goes without a picture until the renderer is made.
+    patient: AtomicBool,
     talk: Mutex<Talk>,
 }
 
@@ -99,6 +101,9 @@ impl Link {
     }
     pub(super) fn rest_when_still(&self, on: bool) {
         self.rests.store(on, Ordering::Release);
+    }
+    pub(super) fn wait_for_renderer(&self, on: bool) {
+        self.patient.store(on, Ordering::Release);
     }
     pub(super) fn ask(&self, view: usize, pixel: [u32; 2]) -> PickTicket {
         self.talk().ask(view, pixel)
@@ -311,6 +316,32 @@ impl SceneRenderer3D {
         #[cfg(not(target_arch = "wasm32"))]
         let jobs: Arc<dyn PageJobs> = Arc::new(WorkScheduler::new(2));
         Self::new(device, caps, jobs)
+    }
+
+    /// The renderer for `frame`, or `None` while it is made on a thread of its own for a scene that
+    /// [waits for it](super::Extractor3D::wait_for_renderer). Compiling the shaders can take seconds.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn ready(
+        device: &GraphicsDevice,
+        frame: &WorldFrame3D,
+        making: &mut Option<std::thread::JoinHandle<Self>>,
+    ) -> Option<Self> {
+        if making.is_none() && frame.link.patient.load(Ordering::Acquire) {
+            let device = device.clone();
+            let thread = std::thread::Builder::new().name("3D renderer".into());
+            *making = thread.spawn(move || Self::on(&device)).ok();
+            if making.is_some() {
+                return None;
+            }
+        }
+        match making.take() {
+            Some(thread) if !thread.is_finished() => {
+                *making = Some(thread);
+                None
+            }
+            Some(thread) => Some(thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))),
+            None => Some(Self::on(device)),
+        }
     }
 
     /// Records every view of the frame. Submit `encoder` before the canvas that shows the
