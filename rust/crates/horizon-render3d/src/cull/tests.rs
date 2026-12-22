@@ -3,6 +3,7 @@
 
 mod rig;
 mod shapes;
+mod with_parts;
 mod with_raster;
 mod with_software;
 mod with_stream;

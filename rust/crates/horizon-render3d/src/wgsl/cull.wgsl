@@ -166,6 +166,20 @@ struct Asked {
 var<workgroup> asked: Asked;
 var<private> known: Asked;            // the same, once it has been read
 
+/// A plant from shared parts is there as a whole and as its parts, and one of the two is drawn: the whole down to the
+/// error it is good for. Everybody asks the whole, so all of them give the same answer.
+fn steps_aside(instance: u32) -> bool {
+    let kind = instances[instance].flags & (INSTANCE_PART | INSTANCE_WHOLE);
+    if kind == 0u { return false; }
+    let whole = select(instance, instances[instance].user, kind == INSTANCE_PART);
+    let mesh = instances[whole].mesh;
+    let sphere = vec4<f32>(meshes[mesh].bounds_center, meshes[mesh].bounds_radius);
+    let error = bitcast<f32>(instances[whole].user);
+    let near_by = refine(sphere, sphere, vec2<f32>(error), instances[whole].world, instances[whole].max_scale,
+        error_scale(whole)).x;
+    return near_by == (kind == INSTANCE_WHOLE);
+}
+
 // Lists of cs_instance_cull.
 const SEEN = 0u; const LATER = 1u;
 
@@ -174,6 +188,7 @@ fn judge_instance(instance: u32) -> u32 {
     let mesh = instances[instance].mesh;
     // A mesh that isn't registered yet has an empty record, whose nodes would be those of another mesh.
     if mesh >= arrayLength(&meshes) || meshes[mesh].cluster_count == 0u { return DROP; }
+    if steps_aside(instance) { return DROP; }
     let center = meshes[mesh].bounds_center;
     let extent = meshes[mesh].half_extent;
     let box = world_box(instances[instance].world, view.camera_pos, center, extent);

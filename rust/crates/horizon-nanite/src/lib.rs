@@ -28,6 +28,7 @@ pub mod group;
 mod jobs;
 mod leaves;
 pub mod page;
+pub mod parts;
 pub mod payload;
 pub mod reference;
 pub mod sdf;
