@@ -10,7 +10,7 @@ horizon-mesh3d.workspace = true
 glam.workspace = true
 bytemuck.workspace = true
 serde.workspace = true
-sha2 = "0.10"
+blake3 = "1.8"
 thiserror = "2"
 
 # Only the cooker needs these, and meshopt is C++, which the browser build has no compiler for.

@@ -1,12 +1,11 @@
 //! Names of cooked files, and how they get onto the disk.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
-
-use sha2::{Digest, Sha256};
 
 use super::service::{Live, locked};
 use super::{CACHE_DIRECTORY, CookFailure, CookId};
@@ -15,18 +14,18 @@ use crate::render3d::nanite::{BUILDER_VERSION, CookOptions, HMESH_VERSION};
 
 /// Goes up when the same source gives another record, triangle mesh or texture than before. The cooker of the
 /// meshes has a number of its own, [`BUILDER_VERSION`].
-const SERVICE_VERSION: u32 = 2;
+const SERVICE_VERSION: u32 = 3;
 
 /// Collects what goes into a cooked file. Every part has its length in front, so parts cannot run together.
-pub struct Key(Sha256);
+pub struct Key(blake3::Hasher);
 
 impl Key {
     pub fn new(kind: &str) -> Self {
-        Self(Sha256::new()).part(kind.as_bytes()).number(SERVICE_VERSION)
+        Self(blake3::Hasher::new()).part(kind.as_bytes()).number(SERVICE_VERSION)
     }
 
     pub fn part(mut self, bytes: &[u8]) -> Self {
-        self.0.update((bytes.len() as u64).to_le_bytes());
+        self.0.update(&(bytes.len() as u64).to_le_bytes());
         self.0.update(bytes);
         self
     }
@@ -51,7 +50,40 @@ impl Key {
 }
 
 pub fn digest(bytes: &[u8]) -> CookId {
-    CookId(Sha256::digest(bytes).into())
+    CookId(blake3::hash(bytes).into())
+}
+
+/// The content of source files, each read once for as long as its size and its time stay the same. Hundreds of
+/// parts of a model stand on one file, and each of them asks whether it is still the one it was cooked from.
+#[derive(Default)]
+pub struct Digests(Mutex<HashMap<PathBuf, (Stamp, CookId)>>);
+
+/// Size and time of the last change.
+type Stamp = (u64, SystemTime);
+
+/// A file that changed less than this ago may change again without another time, because some file systems count in
+/// steps of two seconds.
+const SETTLED: Duration = Duration::from_secs(3);
+
+impl Digests {
+    /// Reads the file unless it is known.
+    pub fn of(&self, file: &Path) -> io::Result<CookId> {
+        let stamp = || fs::metadata(file).and_then(|about| Ok((about.len(), about.modified()?)));
+        let before = stamp()?;
+        if let Some((_, digest)) = locked(&self.0).get(file).filter(|(seen, _)| *seen == before) {
+            return Ok(*digest);
+        }
+        let digest = CookId(blake3::Hasher::new().update_reader(File::open(file)?)?.finalize().into());
+        if stamp()? == before && age(Ok(before.1)) > SETTLED {
+            locked(&self.0).insert(file.into(), (before, digest));
+        }
+        Ok(digest)
+    }
+
+    /// Reads every file again the next time.
+    pub fn forget(&self) {
+        locked(&self.0).clear();
+    }
 }
 
 /// The most that is written between two looks at whether the job was cancelled.

@@ -123,7 +123,8 @@ pub struct HMeshPage {
     pub offset: u64, pub bytes: u32, pub first_cluster: u32, pub cluster_count: u32,
     /// Range in the page-dependency list: pages that hold this page's parent clusters.
     pub first_parent: u32, pub parent_count: u32, pub lod_level: u32,
-    pub sha256: [u8; 32],
+    /// BLAKE3 of the page's bytes.
+    pub digest: [u8; 32],
 }
 
 macro_rules! layout { ($($t:ty = $size:literal),* $(,)?) => { $(const _: () = assert!(size_of::<$t>() == $size);)* } }
