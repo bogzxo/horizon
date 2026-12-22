@@ -143,13 +143,14 @@ fn footprint(aim: u32, center: vec3<f32>, extent: vec3<f32>) -> Footprint {
     }
     let nothing = Footprint(vec2<f32>(1e30), vec2<f32>(-1e30), 0.0, false);
     var out = nothing;
-    // Whether every corner lies beyond the right, left, upper or lower side, and whether behind the light.
-    var beyond = vec4<bool>(true);
+    // How far even the nearest corner lies beyond the right, left, upper and lower side, and whether all are behind the
+    // light. As four bools joined by `&` this made FXC drop the loop, and no box had texels in a lamp's view.
+    var beyond = vec4<f32>(1e30);
     var behind = true;
     for (var i = 0u; i < 8u; i++) {
         let corner = extent * (vec3<f32>(vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u)) * 2.0 - 1.0);
         let clip = middle + m * vec4<f32>(corner, 0.0);
-        beyond &= vec4<f32>(clip.x, -clip.x, clip.y, -clip.y) > vec4<f32>(clip.w);
+        beyond = min(beyond, vec4<f32>(clip.x, -clip.x, clip.y, -clip.y) - clip.w);
         if clip.w <= clip.z { out.beside = true; continue; }
         behind = false;
         let at = (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * texels;
@@ -157,6 +158,6 @@ fn footprint(aim: u32, center: vec3<f32>, extent: vec3<f32>) -> Footprint {
         out.hi = max(out.hi, at);
         out.nearest = max(out.nearest, clip.z / clip.w);
     }
-    if behind || any(beyond) { return nothing; }
+    if behind || any(beyond > vec4<f32>(0.0)) { return nothing; }
     return out;
 }
