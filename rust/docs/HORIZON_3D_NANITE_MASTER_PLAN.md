@@ -37,6 +37,7 @@ The second edition adds four things the owner approved: task and mesh shaders as
 | D11 | 3D state joins the existing `HZWSNAP1` snapshots, time travel and replay. GPU state and cooked geometry never do | A 2D world must still encode to the same bytes as today |
 | D12 | Cooking and streaming run on the existing `WorkScheduler`. No new thread is added | Horizon's three owners stay as they are (section 1.2) |
 | D13 | HIDL gets `quat` and `mat4` as real types, SIMD in native code, and knows the 3D world, so `hidl check` passes every 3D script with no list of exceptions | The owner's decision, sections 9.7 and 9.8 |
+| D14 | Nothing traces the scene in a shader, and nothing uses a vendor's extension, until WebGPU offers it. Task and mesh shaders and 64-bit atomics are the two approved exceptions. Screen-space reflections stay | The user's decision of 22 December 2026, [section 7.9](#79-waiting-for-webgpu) |
 
 ### 0.2 Where the plan departs from the brief
 
@@ -184,8 +185,8 @@ flowchart TD
     M --> N["Shade each class to the G-buffer"]
     N --> O["Motion, GTAO, light masks"]
     S --> Q
-    O --> GI["GI: SDF cascades, probes, screen gather"]
-    GI --> Q["Deferred lighting"]
+    O --> LP["Light probes"]
+    LP --> Q["Deferred lighting"]
     Q --> T["Sky, fog, glass layers"]
     T --> U["TAA, bloom, exposure, tone map"]
     U --> V["GPU layer on the Canvas"]
@@ -215,8 +216,8 @@ The CPU records the same commands every frame: the same passes and dispatches, a
 | 13 | `cs_classify` | direct | 8 | visibility, headers, materials | tile lists |
 | 14 | `cs_shade_*`, one a class in use | indirect | 8 | the same + textures | G-buffer |
 | 15 | `cs_motion` | direct | 5 | visibility | motion |
-| 16 | `cs_gtao`, `cs_gi_*` | direct | ≤ 6 | depth, normals, SDF | AO, probes, gather |
-| 17 | `cs_lighting` | direct | ≤ 6 | G-buffer, masks, shadows, GI | HDR colour |
+| 16 | `cs_gtao`, `cs_light_probes` | direct | ≤ 6 | depth, normals, light probes | AO, indirect light |
+| 17 | `cs_lighting` | direct | ≤ 6 | G-buffer, masks, shadows, AO, indirect light, sky | HDR colour |
 | 18 | Sky, fog, glass, TAA, bloom, exposure | mixed | ≤ 4 | HDR | HDR |
 | 19 | `fs_tone_map` | draw | 1 | HDR, exposure | `Rgb10a2Unorm` layer |
 
@@ -227,11 +228,11 @@ Targets at 2560 × 1440 for 120 FPS on the owner's machine. They are gates to me
 | Stage | Budget (ms) | | Stage | Budget (ms) |
 |---|---:|---|---|---:|
 | Culling, both passes | 0.6 | | GTAO, light masks | 0.5 |
-| Raster, both passes | 1.3 | | GI | 1.2 |
+| Raster, both passes | 1.3 | | Light probes, lookup | 0.5 |
 | HZB × 2 | 0.2 | | Deferred lighting | 0.9 |
 | Shadow pages | 1.2 | | Sky, fog, glass | 0.5 |
 | Classify + G-buffer | 1.0 | | TAA, bloom, tone map | 0.6 |
-| | | | **Total** (0.33 ms left for 2D and UI) | **8.0** |
+| | | | **Total** (1.03 ms left for 2D and UI) | **7.3** |
 
 ---
 
@@ -499,7 +500,7 @@ flowchart LR
     G --> H["Split into 2 to 4 parents"]
     H -->|more than one cluster left| F
     H -->|one left, or stuck| I["Roots"]
-    I --> J["BVH, pages, collision, SDF"]
+    I --> J["BVH, pages, collision"]
 ```
 
 **Grid.** `grid_step` is the smallest power of two for which the longest side of the mesh fits in 2²¹ - 1 steps, and never below 2⁻¹⁴ m (61 µm). A 100 m cathedral therefore has steps of 61 µm and a 1 km terrain tile steps of 0.49 mm. Snapping happens **before** clustering, and simplification only ever collapses onto existing vertices, so no vertex of any LOD is off the grid.
@@ -599,7 +600,7 @@ Depth is limited to 10 levels and the builder must rebalance to stay within it. 
          HMeshPage[]               one SHA-256 a page
          u32[]                     page dependencies: which pages hold a page's parent clusters
          collision                 welded triangles at a fixed error (default 2 cm), positions and indices
-         sdf                       header, then 8-bit distances, 16³ to 64³
+         sdf                       reserved for a distance field. Empty, and nothing reads it (section 7.9)
          strings                   material slot names, source file name, cook options
 4096-aligned   pages               128 KiB each, coarsest LOD first
 ```
@@ -647,7 +648,7 @@ pub struct TriMesh {
 }
 
 /// horizon-nanite
-pub struct CookOptions { pub collision_error: f32, pub sdf_resolution: u8, pub min_grid_step: f32 }
+pub struct CookOptions { pub collision_error: f32, pub sdf_resolution: u8, pub min_grid_step: f32 }   // sdf_resolution: unused, section 7.9
 
 /// Runs `count` independent jobs. `WorkScheduler` implements it, and so does a plain loop for wasm and tests.
 pub trait Jobs: Sync { fn run(&self, count: usize, job: &(dyn Fn(usize) + Sync)); }
@@ -1529,12 +1530,12 @@ A tile with one material costs one dispatch of 64 invocations. Adding a hundredt
 
 ### 6.3 Textures without bindless
 
-Bindless arrays (`TEXTURE_BINDING_ARRAY` with non-uniform indexing) exist on DX12, Vulkan and Metal, but not in core WebGPU. Baseline uses **eight texture arrays**: four size classes (512, 1024, 2048, 4096), each once in sRGB and once linear. A handle is `present << 15 | class << 12 | layer`. The importer scales each map to the nearest class and makes mips.
+Bindless arrays (`TEXTURE_BINDING_ARRAY` with non-uniform indexing) exist on DX12, Vulkan and Metal, but not in core WebGPU, so nothing uses them (section 7.9). There are **eight texture arrays**: four size classes (512, 1024, 2048, 4096), each once in sRGB and once linear. A handle is `present << 15 | class << 12 | layer`. The importer scales each map to the nearest class and makes mips.
 
 - Storage is BC7 with `TEXTURE_COMPRESSION_BC`, ASTC with its own feature, and `Rgba8Unorm` otherwise.
 - Arrays start at 16 layers and double. The copy happens at load time only.
 - ORM follows glTF: occlusion in red, roughness in green, metallic in blue.
-- In the enhanced tier the same handle indexes a binding array. Only `sample_map()` differs.
+- Only `sample_map()` knows how a handle becomes a texture, so another way to find it would change nothing else.
 
 A map may be given on its own or packed. `Material3D` accepts `orm` or separate `occlusion`, `roughness` and `metallic` maps, which the cooker packs.
 
@@ -1701,47 +1702,57 @@ flowchart LR
 
 ### 7.3 Global illumination
 
-The requirement is a room lit through a doorway, with a courtyard outside, and no baking. The answer is a world-space cache that is right on average, refined by a screen-space gather that is right up close.
-
-```mermaid
-flowchart TD
-    A["Per-mesh SDF from the cooker<br/>analytic distance for prototype blocks"] --> B["Global SDF: 4 cascades of 128³<br/>distance + albedo"]
-    B --> C["Radiance cache: 4 cascades of 64³<br/>direct light + last frame's bounce"]
-    B --> D["Probes: 4 cascades of 16×8×16<br/>64 rays each"]
-    C --> D
-    D --> C
-    D --> E["Irradiance: mode probes"]
-    F["Screen probes, one a 16×16 tile<br/>screen trace, then SDF"] --> G["Mode radiance_cache"]
-    C --> F
-    D -->|far field| F
-```
-
-| Resource | Format | Size | Memory |
-|---|---|---|---:|
-| Global SDF | `rgba8unorm`: distance, albedo | 4 × 128³, voxels of 0.125, 0.25, 0.5, 1 m | 32 MiB |
-| Radiance cache | `rgba16float` | 4 × 64³ | 8 MiB |
-| Probe irradiance | `rgba16float`, 8 × 8 octahedral | 8,192 probes | 4 MiB |
-| Probe visibility | `rgba16float`, 16 × 16 octahedral | 8,192 probes | 16 MiB |
-
-- **Updating the SDF.** Cascades scroll with the camera, and only slabs that entered and boxes around moved instances are rebuilt. Blocks contribute their exact distance function, so grayboxing gets clean GI with no cooking.
-- **Leaks.** Probes store mean and mean-squared distance and are weighted with a Chebyshev test. Probes inside walls (negative distance) are switched off. Walls thinner than one voxel of the nearest cascade (12.5 cm) can leak, and Hex warns about them.
-- **Updates.** 2,048 probes a frame at 64 rays, which is 131,072 short SDF marches. Probes in view and near changed lights go first.
-- **Latency.** Light changes blend with a hysteresis of 0.9, dropping to 0.5 where the measured radiance jumps, so opening a door reads as light flooding in rather than a slow fade.
-- **Screen gather** (wave 5): probes at 1/16 resolution with 64 octahedral rays. Each traces the HZB first and the SDF after that. The result is filtered between neighbouring probes on the same plane and accumulated over time.
+Bounced light comes from **light probes**: points in a room that know how much light arrives there from every direction. Each one is drawn through the normal pipeline into six small cube faces. No ray is traced in a shader, and there are no distance fields. Slot 4G builds this, and nothing of it has been built or measured yet.
 
 | `gi` setting | What runs | For |
 |---|---|---|
-| `off` | Constant ambient | Editors, very old GPUs |
+| `off` | Constant ambient, the `ambient` colour of `WorldEnvironment3D` | Editors, very old GPUs |
 | `sky` | Sky irradiance in SH, with GTAO | Open exteriors, web |
-| `probes` | SDF cascades and probes | Default |
-| `radiance_cache` | Probes and the screen gather | High |
+| `light_probes` | Light probes inside their volumes, and `sky` everywhere else | Default |
+
+**Volumes.** A designer places a `LightProbeVolume3D` over a room or a building. It holds a regular grid of probes, 1 m apart unless `spacing` says otherwise. Where volumes overlap, the higher `priority` wins, and at its edge a volume fades into what is outside it over `blend` metres. Without a volume, `light_probes` looks exactly like `sky`, with the same known weakness: the sky's light does not know about walls, so a closed room gets it too, dimmed only by GTAO, and needs lamps placed by hand.
+
+**First step: prepared in advance.**
+
+- `Bake light` in Hex, or `horizon-bake <scene>`, draws every probe of a volume and saves one asset beside the scene, `.hlight`. A game loads it and draws no probe itself.
+- A face has 64 × 64 pixels, with sun, lamps, shadows and glowing surfaces, and without GTAO, reflections, fog, glass, TAA, bloom and exposure. Where nothing was drawn, the sky is seen.
+- The first round has direct light only. Each further round draws the probes again with the result of the last one as their indirect light, which adds one bounce. Three rounds are the default.
+- Only things that don't move are in the bake. Things that move receive light from the probes and give none back.
+- The asset has a hash of everything that went into it. Hex says when the scene has changed since, and never bakes unasked.
+
+**Second step, only after the first is proven:** a few faces a frame are drawn again while the game runs, so that moving lamps and doors change the light. Probes that see the change go first. The work has a fixed time budget, 1 ms a frame as a goal, and what does not fit waits.
+
+**What a probe holds**
+
+| Part | Format | Bytes a probe |
+|---|---|---:|
+| Irradiance by direction, 8 × 8 texels, octahedral with a border | `rgba16float` | 512 |
+| Which of the 8 probes around it each eighth of a metre sees, 8 × 8 × 8 places in its cell at 1 m spacing | 8 bits a place | 512 |
+| Its place, moved out of walls, and whether it is on | 16 bytes | 16 |
+
+**Against leaks.** A wall of 10 cm lies between two probes that are 1 m apart, so the light of one must not reach the other's side:
+
+1. A probe that sees the back of surfaces in more than a quarter of its directions stands inside something. The bake moves it by up to 0.45 of the spacing to a place in the open, or switches it off.
+2. The faces keep their depth until the bake has asked, for each place in the grid's cells, which of the 8 probes around it see it. It compares distances, as a shadow map does. The answers are the visibility bits of the table above.
+3. A pixel looks its bits up a little in front of its surface, along the normal, so that it asks on its own side of the wall. Probes whose bit is 0 don't count, whatever their distance.
+4. If the bits prove too coarse, halve their spacing before anything else. A test on mean and variance of the distance alone is not enough here: with walls this thin, both sides of the wall lie within the spread of a texel's distances.
+
+**In a frame.** `cs_light_probes` writes the indirect light of every pixel into the image that the lighting pass already reads. A pixel inside a volume takes it from the probes and **not** from the sky, so closed rooms go dark. GTAO still dims it. The sky's mirror image on smooth surfaces is dimmed by the same share, probe light over sky light, until a reflection probe covers the place, or a dark room would still mirror a bright sky. Volumetric fog asks the same probes.
+
+**Goals, not measurements** (RTX 3060, 2560 × 1440):
+
+| | Goal | Where the number comes from |
+|---|---|---|
+| Lookup | ≤ 0.5 ms a frame | Up to 8 filtered reads a pixel, and one for the bits |
+| Memory | ≤ 32 MiB | About 1 KiB a probe, so 32,000 probes. The Bistro room takes about 1,100 at 1 m, a little over 1 MiB |
+| Bake of the Bistro room | ≤ 60 s, three rounds | About 1,100 probes × 6 faces × 3 rounds = 20,000 faces, at an assumed 0.5 to 1 ms each, 10 to 20 s, with room for error |
 
 ### 7.4 Reflections
 
-- **`ReflectionProbe3D`** captures six 256² faces through the normal pipeline, with lower settings, into a cube array of 16 probes (`rgba16float`, prefiltered by GGX over 6 mips). Lookup is parallax-corrected against the probe's box: intersect the reflected ray with the box, then aim from the probe's centre at the hit.
+- **`ReflectionProbe3D`** captures six 256² faces with the cube capture that slot 4G builds (section 7.3), into a cube array of 16 probes (`rgba16float`, prefiltered by GGX over 6 mips). Lookup is parallax-corrected against the probe's box: intersect the reflected ray with the box, then aim from the probe's centre at the hit.
 - Probes blend by distance to their box edge, and at most two touch a pixel. The remainder comes from the sky.
 - A probe is re-captured when it is moved, when `refresh: always` is set, or by hand. One face is drawn a frame.
-- Screen-space reflections come first for roughness under 0.4: 32 HZB steps, falling back to the probe.
+- Screen-space reflections come first for roughness under 0.4: 32 HZB steps, falling back to the probe, and where there is none to the sky.
 
 ### 7.5 Sky, atmosphere, fog
 
@@ -1753,7 +1764,7 @@ flowchart TD
 | Aerial perspective | 32 × 32 × 32 | Every frame |
 | Volumetric fog | 160 × 90 × 64 froxels, two `rgba16float` volumes | Every frame, jittered, with history |
 
-Fog takes height falloff and Henyey-Greenstein anisotropy, and samples the same light masks, shadow pages and probes as surfaces do. Light shafts through a window need nothing extra. Indoors, the probes keep the sky's ambient out.
+Fog takes height falloff and Henyey-Greenstein anisotropy, and samples the same light masks and shadow pages as surfaces do. Light shafts through a window need nothing extra. Inside a light probe volume its ambient light comes from the probes, so fog in a closed room is dark. Outside of volumes it comes from the sky.
 
 ### 7.6 Post chain
 
@@ -1792,6 +1803,19 @@ pub struct GpuLayers { views: Vec<Option<wgpu::TextureView>> }
 
 Glass goes through the same clusters. After opaque lighting, clusters of class `Glass` are rasterised into a second visibility buffer, tested against opaque depth. Each layer is resolved by the same `surface_at`, lit, and laid over the refracted HDR image. Baseline draws the two nearest layers. More layers would repeat the pass, and sorting is never needed.
 
+### 7.9 Waiting for WebGPU
+
+The user decided on 22 December 2026 that nothing traces the scene in a shader, and that what modern cards offer only through native extensions stays out of the plan until WebGPU supports it. Task and mesh shaders and 64-bit atomics stay, because the user approved them. Screen-space reflections stay too. The branch `wip/4a` holds the parked work on distance fields and traced probes (slot 4A), and it must not be continued without a new decision.
+
+| Waits | Would replace |
+|---|---|
+| Ray traced bounced light | The light probes of section 7.3, at least where things move. Slots 4A and 5B, which traced distance fields in shaders, are out of the plan. `wip/4a` has the test rooms and the path tracer to check it against |
+| Ray traced shadows | The filtering of the shadow pages, and perhaps the pages themselves (section 7.2). `wip/4a` has nothing for it |
+| Ray traced reflections | Screen-space reflections, and probes on smooth surfaces (section 7.4). `wip/4a` has nothing for it |
+| Upscalers and frame generation that need a vendor's extension or driver library: DLSS, MetalFX, and such versions of FSR and XeSS. A version that runs as an ordinary shader is not meant here. A study on the Mac compares those first, and the user decides | Nothing today. The existing `FrameScaler`, whose upscalers are ordinary shaders, and our own TAA need no extension and stay |
+| Bindless texture arrays | The eight texture arrays of section 6.3, which stay. `Caps3D::bindless` only reports whether the card could |
+| Variable rate shading | Nothing today. Shading runs in compute, one class at a time (section 6.2) |
+
 ---
 
 ## 8. Memory and settings
@@ -1810,16 +1834,16 @@ Memory at 2560 × 1440 in the default settings:
 | Instances, headers, BVH for 300,000 clusters | 46 |
 | Queues and lists | 34 |
 | Shadow atlas | 64 |
-| GI (section 7.3) | 60 |
+| Light probes, at most | 32 |
 | Sky and fog volumes | 15 |
 | Reflection probes, 16 × 6 × 256² with mips | 64 |
-| **Total, without material textures** | **688** |
+| **Total, without material textures** | **660** |
 
 | Setting | Low | Default | High |
 |---|---|---|---|
 | `threshold_px` | 2.0 | 1.0 | 0.7 |
 | Shadow pool | 2048² | 4096² | 8192 × 4096 |
-| `gi` | `sky` | `probes` | `radiance_cache` |
+| `gi` | `sky` | `light_probes` | `light_probes` |
 | Render scale | 0.67 | 1.0 | 1.0 |
 | Glass layers | 1 | 2 | 4 |
 | `sw_max_px` | 24 with S64, else 0 | 24 with S64, else 0 | 24 with S64, else 0 |
@@ -1836,7 +1860,7 @@ pub struct Caps3D {
     pub int64_buffer: bool,         // SHADER_INT64 + SHADER_INT64_ATOMIC_MIN_MAX: S64
     pub int64_texture: bool,        // SHADER_INT64 + TEXTURE_INT64_ATOMIC: S64T
     pub subgroups: bool,            // SUBGROUP: faster classify and HZB
-    pub bindless: bool,             // TEXTURE_BINDING_ARRAY + non-uniform indexing
+    pub bindless: bool,             // TEXTURE_BINDING_ARRAY + non-uniform indexing. Unused, see section 7.9
     pub bc: bool, pub astc: bool,
     pub max_binding: u64,           // clamped to 2 GiB
 }
@@ -1917,7 +1941,7 @@ entity World {
   WorldEnvironment3D environment {
     sky: atmosphere
     sky_intensity: 1
-    gi: probes
+    gi: light_probes
     gi_intensity: 1
     ambient: 0x202632
     fog_density: 0.012
@@ -1971,6 +1995,10 @@ entity Hall {
   entity Reflections {
     at: (0, 2, 0)
     ReflectionProbe3D probe { size: (24, 4, 16) blend: 1 refresh: once }
+  }
+  entity BouncedLight {
+    at: (0, 2, 0)
+    LightProbeVolume3D volume { size: (24, 4, 16) spacing: 1 blend: 0.5 baked: "scenes/citadel.hlight" }
   }
 }
 
@@ -2039,8 +2067,9 @@ Types are what the registry stores. "Choice" is a bare word from a fixed list. R
 | `DirectionalLight3D` | `color`, `illuminance: float (90000)` lux, `angular_size: float (0.53)` degrees, `cast_shadows: bool (true)` |
 | `OmniLight3D` | `color`, `intensity: float (800)` candela, `range: float (10)`, `source_radius: float (0.05)`, `cast_shadows: bool (false)` |
 | `SpotLight3D` | The same, plus `inner_angle: float (20)`, `outer_angle: float (35)` |
-| `WorldEnvironment3D` | `sky: choice (atmosphere, color, none)`, `sky_color`, `sky_intensity`, `ambient: color`, `gi: choice (off, sky, probes, radiance_cache)`, `gi_intensity`, `fog_density`, `fog_height`, `fog_falloff`, `fog_anisotropy`, `fog_color`, `exposure: choice (auto, manual)`, `exposure_bias`, `tonemap: choice (none, aces, agx)`, `bloom: bool`, `bloom_intensity`, `bloom_threshold` |
+| `WorldEnvironment3D` | `sky: choice (atmosphere, color, none)`, `sky_color`, `sky_intensity`, `ambient: color`, `gi: choice (off, sky, light_probes)`, `gi_intensity`, `fog_density`, `fog_height`, `fog_falloff`, `fog_anisotropy`, `fog_color`, `exposure: choice (auto, manual)`, `exposure_bias`, `tonemap: choice (none, aces, agx)`, `bloom: bool`, `bloom_intensity`, `bloom_threshold` |
 | `ReflectionProbe3D` | `size: vec3`, `blend: float (1)`, `refresh: choice (once, always)`, `priority: int` |
+| `LightProbeVolume3D` | `size: vec3 (10,4,10)`, `spacing: float (1)` metres, `blend: float (0.5)` metres, `priority: int`, `baked: asset` |
 | `Camera3D` | `fov: float (70)` vertical degrees, `near: float (0.05)`, `active: bool`, `projection: choice (perspective, orthographic)`, `height: float (10)` for orthographic |
 | `SpringArm3D` | `length: float (4)`, `radius: float (0.2)`, `layer: text`, `return_speed: float (8)`, `late_look: bool (true)` |
 | `RigidBody3D` | `kind: choice (dynamic, kinematic)`, `mass: float (1)`, `velocity: vec3`, `angular_velocity: vec3`, `friction (0.5)`, `restitution (0)`, `linear_damping`, `angular_damping`, `gravity_scale (1)`, `lock_rotation: bool`, `continuous: bool (false)` |
@@ -2075,7 +2104,7 @@ pub enum Resolved { D2(Transform2D), D3(Affine3) }                              
 - The writer emits `FORMAT_VERSION` 2 only if the world has a 3D entity. A 2D world stays byte-identical to today's, and a test pins it to a recorded file.
 - `Physics3D` is a resource with its own codec tag. Its state is the `rapier3d` sets through `serde`, plus the character states.
 - Static collision meshes are **not** serialised. The codec stores their asset hash and gets the shape back from the shape registry. Without this, 128 time-travel entries would each hold every collision triangle.
-- Renderer state, page residency, GI history and `RenderWorld3D` are never part of a snapshot. After a jump in time the extraction sets `View3D::cut`, so TAA and the last HZB start afresh.
+- Renderer state, page residency, TAA history and `RenderWorld3D` are never part of a snapshot. After a jump in time the extraction sets `View3D::cut`, so TAA and the last HZB start afresh.
 - Everything a script can read must be deterministic. Host maths keeps using `libm = "=0.2.16"`, and `rapier3d` is built with `enhanced-determinism`.
 
 ### 9.5 Script API
@@ -2105,7 +2134,7 @@ Names follow HIDL's own style. The old 2D calls stay as they are.
 Queries during `on fixed_tick` see the world as the last physics step left it, for every script alike. The order in which scripts run therefore can't change an answer.
 
 ```text
-pipeline3d.gi = "radiance_cache";
+pipeline3d.gi = "light_probes";
 pipeline3d.exposure_bias = 0.5;
 pipeline3d.set_fog(0.02, 2.0, 0.25);
 pipeline3d.set_bloom(true, 0.3, 1.0);
@@ -2315,7 +2344,7 @@ impl BlockSpec {
     pub fn canonical(&self) -> (BlockKey, Vec3);
     pub fn mesh(&self) -> TriMesh;                  // closed, two-manifold, outward normals
     pub fn collider(&self) -> BlockCollider;        // primitives where one fits, else convex pieces
-    pub fn distance(&self) -> BlockDistance;        // exact or bounded, for the GI cascades
+    pub fn distance(&self) -> BlockDistance;        // exact or bounded. Nothing reads it (section 7.9)
 }
 ```
 
@@ -2331,7 +2360,7 @@ impl BlockSpec {
 
 - A thousand boxes of different sizes share **one** mesh of one cluster. The grid material reads world position, so scaling never shows.
 - Size-dependent shapes are cached by `BlockKey`, the parameters rounded to 1 mm. While a handle is dragged the block draws as its old mesh with a temporary scale, and the new mesh swaps in when its cook finishes. Cooking a block under 1,000 triangles has a budget of 2 ms.
-- `HollowRoom` is one closed solid with inner and outer faces, so shadows and GI see real wall thickness.
+- `HollowRoom` is one closed solid with inner and outer faces, so shadows see real wall thickness.
 - `PrototypeBlock3D` with `collide: true` adds its own static collider. No second component is needed to stand on a floor.
 
 ### 11.2 Push and pull
@@ -2650,7 +2679,7 @@ flowchart LR
 - One selection outline, taken from the entity ids behind the visibility buffer, so it is exact at any LOD.
 - The viewport uses the *document*, not a running game. A `DocumentWorld3D` turns the document into a `RenderWorld3D` and updates only entities an edit touched. No script runs and no physics steps.
 - **Play** keeps today's model, a separate player process over the bridge.
-- A viewport nobody is touching draws no frames, apart from up to 32 that let TAA and GI settle.
+- A viewport nobody is touching draws no frames, apart from up to 32 that let TAA settle.
 
 ### 13.3 Files
 
@@ -2689,7 +2718,7 @@ A corner of the viewport can show: instances, clusters tested, clusters drawn (m
 
 | Place | Shows |
 |---|---|
-| **Entry hall** | A dark interior lit by one doorway: GI, doorway disocclusion, warm lanterns |
+| **Entry hall** | A dark interior lit by one doorway: light probes, doorway disocclusion, warm lanterns |
 | **Gallery** | 1,200 instances of four statues, about 1 million triangles each: 1.2 billion virtual triangles in one view |
 | **Stair tower** | Curved stairs, a moving lift, slopes on both sides of the limit |
 | **Library** | 160 small lights, polished floor, box-projected reflections |
@@ -2722,8 +2751,8 @@ flowchart LR
 | 1 | Foundations | 1A Meshes and import, 1B The DAG builder, 1C `.hmesh` and streaming, 1D GPU culling and HZB, 1E Visibility raster: task + mesh, and the vertex fallback, 1F Physics, 1G Block shapes, 1H HIDL: SIMD `quat` and `mat4` in Cranelift, JIT and AOT, 1I HIDL: the 3D world schema and language server | 4 High, 5 Medium |
 | 2 | It runs | 2A Engine seam and extraction, 2B Materials, 2C Cook service and cache, 2D Components, 2E Scripting, 2F Hex 3D viewport, 2G 64-bit software raster and merge | 2 High, 5 Medium |
 | 3 | It looks right | 3A Lights, sky, deferred, 3B Shadow pages, 3C Post chain, 3D Gizmos and blockout tools, 3E The default character, 3F CSG | 3 High, 3 Medium |
-| 4 | Flagship features | 4A SDF cascades and probe GI, 4B Reflections and glass, 4C Volumetric fog and aerial perspective, 4D Hex assets, visualisers, character command, 4E Packs and Publish, 4F 3D audio and live editing | 3 High, 3 Medium |
-| 5 | Proof | 5A Solstice Citadel, 5B Screen radiance cache, 5C Performance, 5D Guides | 2 High, 2 Medium |
+| 4 | Flagship features | 4B Reflections and glass, 4C Volumetric fog and aerial perspective, 4D Hex assets, visualisers, character command, 4E Packs and Publish, 4F 3D audio and live editing, 4G Light probes | 3 High, 3 Medium |
+| 5 | Proof | 5A Solstice Citadel, 5C Performance, 5D Guides | 1 High, 2 Medium |
 | 6 | Hardening | 6A Adversarial review of the renderer, 6B Device loss, resize, monitors, 6C Browser build, 6D Skinned meshes, foliage sway, 6E Shadow occlusion, `shadow_only`, 6F Bit-packed vertices, 6G `nanite` joins `default` | 4 High, 3 Medium |
 
 ### 15.1 What can start now
@@ -2827,7 +2856,7 @@ Hand over: files changed, tests run with their output, what is unfinished, manif
 and any contract problem.
 ```
 
-If a slot misses its gate twice for the same reason, stop and look at the design. 0E, 1B, 1D, 1H, 2A and 4A carry the most risk and should be reviewed by a second agent who hasn't seen the author's reasoning.
+If a slot misses its gate twice for the same reason, stop and look at the design. 0E, 1B, 1D, 1H, 2A and 4G carry the most risk and should be reviewed by a second agent who hasn't seen the author's reasoning.
 
 ### Wave 0: contracts
 
@@ -3077,32 +3106,27 @@ The first wave where the image is the product. Each slot delivers reference imag
 
 | Slot | Delivers | Model | Size | Needs |
 |---|---|---|:-:|---|
-| **4A** | SDF cascades and probe GI | **Opus 5.6 High** | L | 3A, 1G |
-| **4B** | Reflections and glass | **Opus 5.6 High** | L | 3A, 3B |
-| **4C** | Volumetric fog and aerial perspective | **Opus 5.6 High** | M | 3A, 3B |
+| **4B** | Reflections and glass | **Opus 5.6 High** | L | 3A, 3B, 4G |
+| **4C** | Volumetric fog and aerial perspective | **Opus 5.6 High** | M | 3A, 3B, 4G |
 | **4D** | Hex assets, visualisers, character command | **Opus 5.6 Medium** | L | 2C, 2F, 3E |
 | **4E** | Packs and Publish | **Opus 5.6 Medium** | M | 1C, 2C |
 | **4F** | 3D audio and live editing | **Opus 5.6 Medium** | M | 2D, 2E |
+| **4G** | Light probes | **Opus 5.6 High** | L | 1I, 2A, 2C, 2D, 3A, 3B, 3C |
 
-**4A. SDF cascades and probe GI.** Section 7.3 up to `gi: probes`.
+**Order:** 4G comes first, right after 3C and before what is left of 4B, because the indoor scene is the user's top wish. 4G builds the cube capture (`capture/`): six faces from a point, with their lower settings, and the scheduling of faces over frames. 4B's reflection probes use it and don't write their own. The glass of 4B needs none of this and may go on beside 4G.
 
-- *Model:* Opus 5.6 High. *Needs:* 3A, 1G.
-- *Owns:* `crates/horizon-render3d/src/gi/**` (new), `crates/horizon-render3d/src/wgsl/gi.wgsl` (new), `crates/horizon-nanite/src/sdf.rs` (new)
-- *Accepted when:* `closed_room_stays_dark`: under 0.5% of outside light through 25 cm walls; `opened_door_lights_the_room` within 60 frames; `cornell_box_matches_path_tracer` within 10% mean error; `scrolling_updates_only_new_slabs`
-- *Runs:* `cargo test -p horizon-render3d -p horizon-nanite; the GPU tests`
+**4B. Reflections and glass.** Sections 7.4 and 7.8. The cube capture comes from 4G.
 
-**4B. Reflections and glass.** Sections 7.4 and 7.8.
-
-- *Model:* Opus 5.6 High. *Needs:* 3A, 3B.
+- *Model:* Opus 5.6 High. *Needs:* 3A, 3B, 4G.
 - *Owns:* `crates/horizon-render3d/src/probe/**` (new), `crates/horizon-render3d/src/glass/**` (new), `crates/horizon-render3d/src/wgsl/probe.wgsl` (new), `crates/horizon-render3d/src/wgsl/reflect.wgsl` (new), `crates/horizon-render3d/src/wgsl/glass.wgsl` (new)
 - *Accepted when:* `box_projection_hits_the_wall`; `screen_trace_never_crosses_the_depth_buffer`; `two_glass_layers_composite_in_order`
 - *Runs:* `cargo test -p horizon-render3d; the GPU tests`
 
 **4C. Volumetric fog and aerial perspective.** The fog and aerial rows of section 7.5.
 
-- *Model:* Opus 5.6 High. *Needs:* 3A, 3B.
+- *Model:* Opus 5.6 High. *Needs:* 3A, 3B, 4G.
 - *Owns:* `crates/horizon-render3d/src/fog/**` (new), `crates/horizon-render3d/src/wgsl/fog.wgsl` (new)
-- *Accepted when:* `fog_transmittance_matches_the_integral`; `light_shaft_stops_at_a_shadow`; `still_fog_does_not_flicker` over 120 frames
+- *Accepted when:* `fog_transmittance_matches_the_integral`; `light_shaft_stops_at_a_shadow`; `still_fog_does_not_flicker` over 120 frames; `fog_in_a_closed_room_is_dark` inside a light probe volume
 - *Runs:* `cargo test -p horizon-render3d; the GPU tests`
 
 **4D. Hex assets, visualisers, character command.** Sections 12.3, 13.1 and 13.4.
@@ -3126,12 +3150,19 @@ The first wave where the image is the product. Each slot delivers reference imag
 - *Accepted when:* `panning_follows_listener_rotation`; `live_edit_moves_one_entity`; 2D audio output unchanged
 - *Runs:* `cargo test -p horizon-audio; (hex) cargo test --lib engine`
 
+**4G. Light probes.** Section 7.3: the cube capture, the bake, the visibility bits, the asset, the component, the lookup and the command line. The second step (faces drawn while the game runs) starts only when the first is accepted, and its three goals are looked at again then. The Hex button comes last and waits for 2F.
+
+- *Model:* Opus 5.6 High. *Needs:* 1I, 2A, 2C, 2D, 3A, 3B, 3C.
+- *Owns:* `crates/horizon-render3d/src/capture/**` (new), `crates/horizon-render3d/src/gi/**`, `crates/horizon-render3d/src/wgsl/gi.wgsl`, `crates/horizon-render3d/src/wgsl/lighting.wgsl`, `crates/horizon-render3d/src/api.rs`, `src/components3d.rs`, `src/components3d/**`, `src/scene3d/extract.rs`, `src/assets3d/light_probes.rs` (new), `src/bin/horizon_bake.rs` (new), `hidl: rust/crates/hidl-compiler/src/gameplay/schema/d3.rs`, `hex: src/engine/light_probes.rs` (new)
+- *Accepted when:* `closed_room_stays_dark`: under 0.5% of outside light at every pixel, through walls of 25, 20 and 10 cm, at round places and at odd ones, mirrored sky included; `thin_walls_of_a_large_mesh_stop_light`: the same limit in a house of 30 m that is one mesh with walls of 10 cm; `opened_door_lights_the_room`: baked with the door open, within 20% mean error of the path tracer. Baked with it shut, under 1% of that light; `cornell_box_matches_path_tracer`: within 15% mean error and 5% of the total light, with probes 0.5 m apart and 4 rounds; `probes_in_walls_move_or_switch_off`; `volume_edge_fades_without_a_step`; `same_scene_same_card_same_file`; `outside_every_volume_the_sky_is_used`; `light_probe_times`: the goals of section 7.3, measured and reported; Second step: `moved_door_changes_the_light` within 10% of a new bake after 120 frames, and never over its time budget
+- *Runs:* `cargo test -p horizon-render3d; cargo test -p horizon --features nanite --lib; the GPU tests; horizon-bake on the Bistro room`
+- *Reference:* the path tracer on the processor and the test rooms of `wip/4a` (`gi/tests.rs`). The limit for the Cornell box is wider than 4A's 10%, because probes stand in a grid and light between them is interpolated.
+
 ### Wave 5: proof
 
 | Slot | Delivers | Model | Size | Needs |
 |---|---|---|:-:|---|
 | **5A** | Solstice Citadel | **Opus 5.6 Medium** | L | all of wave 4 |
-| **5B** | Screen radiance cache | **Opus 5.6 High** | L | 4A |
 | **5C** | Performance | **Opus 5.6 High** | L | 2G, 3B, 4E |
 | **5D** | Guides | **Opus 5.6 Medium** | S | 2E, 3E |
 
@@ -3141,13 +3172,6 @@ The first wave where the image is the product. Each slot delivers reference imag
 - *Owns:* `hex: samples/solstice_citadel_3d/**` (new), `crates/horizon-mesh3d/src/generate/**` (new), `hex: src/hidl_project/model/samples.rs`
 - *Accepted when:* `citadel_checks_clean`; `citadel_headless_3600_ticks`; `citadel_replay_verifies`; A scripted fly-through that saves 12 reference images
 - *Runs:* `hidl check samples/solstice_citadel_3d; horizon-player --headless 3600`
-
-**5B. Screen radiance cache.** `gi: radiance_cache` of section 7.3.
-
-- *Model:* Opus 5.6 High. *Needs:* 4A.
-- *Owns:* `crates/horizon-render3d/src/gi/**`, `crates/horizon-render3d/src/wgsl/gi.wgsl`, `crates/horizon-render3d/src/wgsl/gi_screen.wgsl` (new)
-- *Accepted when:* `gather_matches_path_tracer` within 6% mean error; `no_light_across_a_depth_edge`
-- *Runs:* `cargo test -p horizon-render3d; the GPU tests`
 
 **5C. Performance.** The gates of section 16, with the reports that explain them. Changes stay inside the four listed modules.
 
@@ -3261,7 +3285,7 @@ The allocation gates use what the workspace already has, `measure_thread_allocat
 | R1 | `meshopt` is C++ and does not run in the browser build | A cook is requested on wasm32 | Cooking is native only. Browser games load cooked `.hmesh` files |
 | R2 | wgpu's mesh shaders are experimental: naga or driver bugs on cards nobody tried | A pipeline fails to compile, or the image differs between tiers | `request_3d` falls back to vertex pulling and logs why. The tiers are compared in every GPU test. wgpu stays pinned to 31.0.1 until the tests pass on a newer one |
 | R3 | Mesh shaders are slower than vertex pulling, as in the small-cluster trial | 5C: hardware raster over budget | Choose per adapter through `Settings3D::hardware_raster`. Raise `sw_max_px`, then `threshold_px` |
-| R4 | GI leaks through thin walls | `closed_room_stays_dark` fails | 12.5 cm voxels near the camera, a warning in Hex, occlusion by the screen gather |
+| R4 | Light leaks through thin walls between light probes | `closed_room_stays_dark` fails | Visibility bits, probes moved out of walls, then half the spacing of the bits (section 7.3) |
 | R5 | Rapier results differ after a restore | 1F's bit-exact test | Rebuild both worlds from the same canonical state at every snapshot |
 | R6 | Snapshots with physics are too large for 128 history entries | Memory of the time-travel ring | Static shapes by hash (section 9.4), then a full copy every 8 ticks with replay between |
 | R7 | wgpu validation cost of many small indirect dispatches | Render thread over 0.5 ms | Fewer BVH levels by a wider root. Compare with `WGPU_VALIDATION_INDIRECT_CALL=0` before deciding |
@@ -3290,7 +3314,7 @@ The allocation gates use what the workspace already has, `measure_thread_allocat
 | Integer edge rules on 120 random grids | Every pixel covered exactly once |
 | `CharacterController3D.hor` through today's `hidl check` | Clean, apart from `length`, `quat` and `physics3d`, which this plan adds. Exit code 0 with stand-ins |
 | 3D scene and prefab against a copy of `DocumentV2`'s grammar | Both parse, with `3d` accepted in the header |
-| File ownership of the 44 slots | No two slots share a file unless one waits for the other. Every file marked as existing was found on 22 December, and no list covers a folder of existing files with `/**` |
+| File ownership of the slots, 44 at the time and 43 now, with 4G not checked yet | No two slots share a file unless one waits for the other. Every file marked as existing was found on 22 December, and no list covers a folder of existing files with `/**` |
 
 The GPU and Cranelift trials were small programs in a scratch folder, compiled with plain `rustc` against libraries already in the shared build folder. `cargo` was never run, and nothing in the Horizon, Hex or HIDL trees was changed.
 

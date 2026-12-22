@@ -308,7 +308,9 @@ impl Collider2D {
             None
         };
         let transform = ctx.world_transform();
-        let size = (self.size * transform.scale).abs();
+        // One that nobody gave a size is as big as its entity.
+        let own = if self.size == Vec2::ONE && transform.size.min_element() > 0.0 { transform.size } else { self.size };
+        let size = (own * transform.scale).abs();
         let offset = self.offset * transform.scale;
         if size.min_element() <= 0.0 || !size.is_finite() || !offset.is_finite() {
             if let Some(physics) = ctx.resources.get_mut::<PhysicsWorld2D>() {

@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 
 use glam::Vec2;
 use hidl_runtime::vm::{Checkpoint, LineCount};
-use horizon_scene::{EntityId, World, WorldSnapshot};
+use horizon_scene::{EntityId, Transform3D, World, WorldSnapshot};
 
 use super::host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, State, TickInput, ReloadReport};
 
@@ -19,13 +19,15 @@ pub(crate) struct RingEntry {
     /// The input the tick that *ended* here consumed (the next tick's is in the entry after).
     pub input: TickInput,
     pub lines: Vec<LineCount>,
-    /// Where every entity with a pose was, in world space, for trails.
-    pub poses: Vec<(EntityId, Vec2, f32)>,
+    /// Where every entity with a pose was, in world space, for trails. The last is of one in 3D.
+    pub poses: Vec<(EntityId, Vec2, f32, Option<Transform3D>)>,
 }
 
 pub(crate) struct Ring {
     entries: VecDeque<RingEntry>,
     capacity: usize,
+    /// The memory of the snapshot that went last, for the next one.
+    pub room: Vec<u8>,
 }
 
 impl Default for Ring {
@@ -33,6 +35,7 @@ impl Default for Ring {
         Self {
             entries: VecDeque::new(),
             capacity: 128,
+            room: Vec::new(),
         }
     }
 }
@@ -49,7 +52,9 @@ impl Ring {
         }
         self.entries.push_back(entry);
         while self.entries.len() > self.capacity {
-            self.entries.pop_front();
+            if let Some(old) = self.entries.pop_front() {
+                self.room = old.world.into_bytes();
+            }
         }
     }
 

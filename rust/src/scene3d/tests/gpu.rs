@@ -1,0 +1,366 @@
+//! The whole way from a scene to the picture in a window, on DX12 and on Vulkan, each in a process of its
+//! own. Run with `HORIZON_GPU_TEST=1 cargo test -p horizon --features nanite --lib scene3d -- --ignored`.
+//! With `HORIZON_SCENE3D_PICTURES` set to a folder the pictures are kept there.
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use glam::Vec2;
+use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalSize;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::platform::windows::EventLoopBuilderExtWindows;
+use winit::window::{Window, WindowId};
+
+use super::*;
+use crate::core::Rect;
+use crate::render3d::PickAnswer;
+use crate::render3d::nanite::NaniteMesh;
+use crate::{Capture, Presenter, RunError};
+
+const SIZE: [u32; 2] = [1280, 720];
+const BACKEND: &str = "HORIZON_SCENE3D_TEST_BACKEND";
+/// Where the 2D rectangle lies over the scene.
+const LABEL: Rect = Rect { x: 40.0, y: 40.0, width: 160.0, height: 48.0 };
+
+/// A sphere with waves on it, of about 130,000 triangles.
+fn boulder() -> NaniteMesh {
+    let (rings, sides) = (256u32, 256u32);
+    let mut mesh = canonical_spec(&PrototypeBlock3D::default().spec()).mesh();
+    (mesh.colors, mesh.indices) = (None, vec![]);
+    (mesh.positions, mesh.normals, mesh.uvs) = (vec![], vec![], vec![]);
+    let point = |u: f32, v: f32| {
+        let (turn, tilt) = (u * std::f32::consts::TAU, v * std::f32::consts::PI);
+        let out = Vec3::new(tilt.sin() * turn.cos(), tilt.cos(), tilt.sin() * turn.sin());
+        out * (1.0 + 0.06 * (out.x * 9.0).sin() * (out.y * 7.0).cos() * (out.z * 8.0).sin())
+    };
+    for ring in 0..=rings {
+        for side in 0..=sides {
+            // The seam and the poles are the same points, not nearly the same ones.
+            let u = if ring == 0 || ring == rings { 0.0 } else { (side % sides) as f32 / sides as f32 };
+            let at = point(u, ring as f32 / rings as f32);
+            mesh.positions.push(at);
+            mesh.normals.push(at.normalize());
+            mesh.uvs.push(Vec2::new(side as f32 / sides as f32, ring as f32 / rings as f32));
+        }
+    }
+    for ring in 0..rings {
+        for side in 0..sides {
+            let [a, b] = [ring, ring + 1].map(|ring| ring * (sides + 1) + side);
+            if ring > 0 {
+                mesh.indices.push([a, a + 1, b]);
+            }
+            if ring + 1 < rings {
+                mesh.indices.push([a + 1, b + 1, b]);
+            }
+        }
+    }
+    mesh.triangle_slots = vec![0; mesh.indices.len()];
+    mesh.slots.truncate(1);
+    cook(&mesh, &CookOptions::default(), &SerialJobs).unwrap()
+}
+
+/// Blocks of every kind on a floor, a stone in the middle, and a label in 2D.
+struct Gallery;
+
+impl Scene for Gallery {
+    fn on_shown(&mut self, ctx: &mut SceneContext<'_>) {
+        let world = &mut *ctx.world;
+        let camera = place(world, Vec3::new(0.0, 4.6, 11.5));
+        world.entity_mut(camera).unwrap().transform3d_mut().unwrap().rotation = Quat::from_rotation_x(-0.32);
+        world.add(camera, Camera3D::default());
+        let sun = place(world, Vec3::ZERO);
+        world.entity_mut(sun).unwrap().transform3d_mut().unwrap().rotation =
+            Quat::from_rotation_y(0.7) * Quat::from_rotation_x(-0.9);
+        world.add(sun, DirectionalLight3D::default());
+        let mut block = |shape, at: Vec3, size: Vec3, material: &str| {
+            let id = place(world, at);
+            world.add(id, PrototypeBlock3D { shape, size, material: material.into(), ..Default::default() });
+            id
+        };
+        use BlockKind3D::*;
+        let floor = block(Box, Vec3::new(0.0, -0.25, 0.0), Vec3::new(18.0, 0.5, 14.0), "slate");
+        block(Box, Vec3::new(-5.5, 0.75, 1.5), Vec3::splat(1.5), "orange");
+        block(Sphere, Vec3::new(5.3, 0.9, 1.8), Vec3::splat(1.8), "blue");
+        block(Cylinder, Vec3::new(3.0, 1.0, -2.5), Vec3::new(1.4, 2.0, 1.4), "red");
+        block(LinearStairs, Vec3::new(-3.2, 0.0, -2.8), Vec3::new(2.0, 2.0, 3.0), "putty");
+        block(Pillar, Vec3::new(6.6, 0.0, -2.5), Vec3::new(1.0, 3.5, 1.0), "putty");
+        block(Wedge, Vec3::new(-6.8, 0.6, -2.0), Vec3::new(1.6, 1.2, 2.4), "blue");
+        let wall = block(Box, Vec3::new(0.0, 2.5, -6.3), Vec3::new(10.0, 5.0, 0.3), "slate");
+        let window = block(Box, Vec3::new(0.0, 1.2, 0.0), Vec3::new(2.0, 1.6, 1.0), "orange");
+        world.get_mut::<PrototypeBlock3D>(window).unwrap().csg = BlockCsg3D::Subtract;
+        world.set_parent(window, Some(wall)).unwrap();
+        world.entity_mut(wall).unwrap().name = "wall".into();
+        world.entity_mut(floor).unwrap().name = "floor".into();
+        let stone = place(world, Vec3::new(0.0, 1.45, 1.0));
+        world.entity_mut(stone).unwrap().name = "stone".into();
+        world.entity_mut(stone).unwrap().transform3d_mut().unwrap().scale = Vec3::splat(1.45);
+        world.add(stone, NaniteMesh3D { asset: AssetPath::new("stone.glb"), ..Default::default() });
+        world.add(stone, Material3D { base_color: glam::Vec4::new(0.72, 0.75, 0.62, 1.0), ..Default::default() });
+    }
+
+    fn draw(&mut self, _: &mut SceneContext<'_>, frame: &mut Frame) {
+        frame.canvas.fill_rect(LABEL, Color::rgb8(250, 200, 0));
+    }
+}
+
+struct Show {
+    backend: String,
+    pictures: Option<PathBuf>,
+    done: bool,
+}
+
+impl Show {
+    fn run(&mut self, window: Arc<Window>) {
+        let mut engine = GameEngine::new(EngineConfig::default());
+        let mut shelf = Shelf::default();
+        shelf.files.insert(0, ready(Arc::new(boulder())));
+        engine.resources.insert(Meshes3D::shared(Arc::new(Mutex::new(shelf))));
+        engine.start(Gallery);
+
+        let mut presenter = self.presenter(&window);
+        engine.resize(presenter.size(), 1.0);
+        let first = settle(&mut engine, &mut presenter);
+        self.keep(&first, "lit");
+        self.check(&first);
+        self.compare(&mut engine, &mut presenter, &first);
+        self.pick(&mut engine, &mut presenter);
+        self.time(&mut engine, &mut presenter);
+
+        // Everything on the device is gone, and with a new one the picture is the same.
+        presenter.gpu.device.destroy();
+        presenter.gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let lost = presenter.present(engine.tick(0.0));
+        assert!(matches!(lost, Err(RunError::DeviceLost(_))), "{lost:?}");
+        drop(presenter);
+        let mut presenter = self.presenter(&window);
+        let second = settle(&mut engine, &mut presenter);
+        let differ = differences(&first, &second);
+        println!("{differ} pixels differ after the device was lost");
+        assert_eq!(differ, 0);
+
+        let settings = Pipeline3D { debug: crate::render3d::DebugView::Clusters, ..Default::default() };
+        engine.resources.insert(settings);
+        let clusters = settle(&mut engine, &mut presenter);
+        self.keep(&clusters, "clusters");
+        assert!(clusters.rgba != second.rgba);
+
+        // What a scene can show of the renderer's work.
+        engine.resources.insert(Pipeline3D { time_steps: true, ..Default::default() });
+        engine.resources.insert(crate::render3d::Stats3D::default());
+        for _ in 0..10 {
+            engine.tick(0.0);
+            presenter.present_engine(&mut engine, &mut vec![]).unwrap();
+        }
+        let stats = engine.resources.get::<crate::render3d::Stats3D>().unwrap();
+        assert!(stats.triangles > 1000 && !stats.gpu_ms.is_empty(), "{stats:?}");
+
+        // An editor that is left alone draws nothing, also after its scene has lost its camera.
+        engine.resources.insert(Pipeline3D::default());
+        engine.tick(0.0);
+        presenter.present_engine(&mut engine, &mut vec![]).unwrap();
+        assert!(engine.scenes.commands.next_frame.is_some(), "pages may still arrive");
+        let camera = engine.scenes.world().unwrap().query::<Camera3D>().next().unwrap().0;
+        engine.scenes.world_mut().unwrap().destroy(camera);
+        engine.tick(0.0);
+        engine.scenes.commands.next_frame = None;
+        presenter.present_engine(&mut engine, &mut vec![]).unwrap();
+        assert!(engine.frame().world3d.is_none() && engine.scenes.commands.next_frame.is_none());
+        self.done = true;
+    }
+
+    fn presenter(&self, window: &Arc<Window>) -> Presenter {
+        let presenter = pollster::block_on(Presenter::new(window.clone(), false)).unwrap();
+        let info = presenter.gpu.adapter.get_info();
+        println!("{:?} on {}", info.backend, info.name);
+        assert_eq!(info.backend.to_str(), self.backend);
+        presenter
+    }
+
+    fn keep(&self, picture: &Capture, name: &str) {
+        if let Some(folder) = &self.pictures {
+            let path = folder.join(format!("first_frame_{}_{name}.png", self.backend));
+            picture.save_png(&path).unwrap();
+            println!("{}", path.display());
+        }
+    }
+
+    fn check(&self, picture: &Capture) {
+        let at = |x: u32, y: u32| {
+            let i = ((y * picture.width + x) * 4) as usize;
+            [picture.rgba[i], picture.rgba[i + 1], picture.rgba[i + 2]]
+        };
+        assert_eq!([picture.width, picture.height], SIZE);
+        // The 2D canvas lies over the scene, and the scene begins where the canvas is empty.
+        assert_eq!(at(60, 60), [250, 200, 0]);
+        let sky = at(640, 10);
+        assert!(sky[2] > sky[0], "the sky is blue: {sky:?}");
+        let [r, g, b] = at(640, 400);
+        assert!(r > 60 && g > 60 && b < g, "the stone is a pale green: {:?}", [r, g, b]);
+        // No holes: below the horizon everything is floor or stands on it.
+        let floor = at(640, 640);
+        assert!(u32::from(floor[2]) * 2 < u32::from(floor[0]) * 3, "the floor is nearly grey: {floor:?}");
+    }
+
+    /// Every way to draw shows the same things, and none of them has holes in it.
+    fn compare(&self, engine: &mut GameEngine, presenter: &mut Presenter, first: &Capture) {
+        use crate::render3d::{HardwareRaster::*, SoftwareRaster};
+        let stock = Settings3D::default();
+        let ways = [
+            ("stock", stock.clone()),
+            ("mesh", Settings3D { software_raster: Some(SoftwareRaster::Off), ..stock.clone() }),
+            ("pulled", Settings3D {
+                hardware_raster: Some(VertexPulling),
+                software_raster: Some(SoftwareRaster::Off),
+                ..stock.clone()
+            }),
+            ("finest", Settings3D { threshold_px: 0.01, ..stock.clone() }),
+            ("coarse", Settings3D { threshold_px: 16.0, ..stock }),
+        ];
+        let mut holes = vec![];
+        for (name, settings) in ways {
+            engine.resources.insert(Pipeline3D { settings, ..Default::default() });
+            let picture = settle(engine, presenter);
+            // Inside the outline of the stone everything is stone, which is more green than blue.
+            let open = |(x, y): &(u32, u32)| {
+                let at = ((y * picture.width + x) * 4) as usize;
+                picture.rgba[at + 2] >= picture.rgba[at + 1]
+            };
+            let inside = (0..720).flat_map(|y| (0..1280).map(move |x| (x, y)));
+            let inside = inside.filter(|(x, y)| (*x as f32 - 641.0).hypot(*y as f32 - 344.0) < 58.0);
+            let open = inside.filter(open).count();
+            let differ = differences(first, &picture);
+            println!("{name}: {open} pixels of the stone are open, {differ} differ from the first picture");
+            holes.push(open);
+        }
+        engine.resources.insert(Pipeline3D::default());
+        settle(engine, presenter);
+        assert!(holes.iter().all(|open| *open == 0), "{holes:?}");
+    }
+
+    fn pick(&self, engine: &mut GameEngine, presenter: &mut Presenter) {
+        // The sky is seen above the wall and through its window.
+        let seen = [
+            ([640, 380], Some("stone")),
+            ([640, 560], Some("floor")),
+            ([740, 188], Some("wall")),
+            ([640, 218], None),
+            ([640, 5], None),
+        ];
+        for (pixel, name) in seen {
+            let ticket = presenter.render3d().unwrap().pick(0, pixel);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let answer = loop {
+                assert!(Instant::now() < deadline, "no answer to the pick");
+                presenter.present(engine.tick(0.0)).unwrap();
+                match presenter.render3d().unwrap().picked(ticket) {
+                    PickAnswer::Pending => {}
+                    PickAnswer::Nothing => break None,
+                    PickAnswer::Hit(hit) => break Some(hit),
+                }
+            };
+            println!("{pixel:?}: {answer:?}");
+            let entity = answer.and_then(|hit| engine.entity_at(&hit));
+            let world = engine.scenes.world().unwrap();
+            assert_eq!(entity.map(|id| world.entity(id).unwrap().name.to_string()), name.map(String::from));
+            if name == Some("floor") {
+                let hit = answer.unwrap();
+                assert!(hit.position.y.abs() < 1e-3 && (hit.normal - Vec3::Y).length() < 1e-3, "{hit:?}");
+            }
+        }
+    }
+
+    /// Prints how long a frame takes with nothing moving.
+    fn time(&self, engine: &mut GameEngine, presenter: &mut Presenter) {
+        presenter.render3d().unwrap().time_steps(true);
+        let started = Instant::now();
+        for _ in 0..60 {
+            presenter.present(engine.tick(1.0 / 60.0)).unwrap();
+        }
+        let ms = started.elapsed().as_secs_f64() * 1e3 / 60.0;
+        let render = presenter.render3d().unwrap();
+        let stats = render.stats().clone();
+        render.time_steps(false);
+        println!("{ms:.2} ms a frame, of which the GPU {:.3}", stats.gpu_ms.iter().map(|step| step.1).sum::<f32>());
+        println!("{stats:?}");
+        assert!(stats.triangles > 1000 && stats.overflow == 0 && stats.pages_missing == 0);
+        assert!(!stats.gpu_ms.is_empty());
+    }
+}
+
+/// How many pixels of two pictures differ. Names them if they are few.
+fn differences(a: &Capture, b: &Capture) -> usize {
+    let pixels = a.rgba.chunks(4).zip(b.rgba.chunks(4)).enumerate().filter(|(_, (a, b))| a != b);
+    let differ = pixels.clone().count();
+    if differ < 20 {
+        for (i, (a, b)) in pixels {
+            println!("  at {}, {}: {a:?} and {b:?}", i % SIZE[0] as usize, i / SIZE[0] as usize);
+        }
+    }
+    differ
+}
+
+/// Draws until the scene has all it asked for, and gives back the last frame.
+fn settle(engine: &mut GameEngine, presenter: &mut Presenter) -> Capture {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let (mut frames, mut still, mut resident) = (0, 0, 0);
+    // What the shaders ask for is known a few frames later, and it comes a few frames after that.
+    while still < 30 {
+        assert!(Instant::now() < deadline, "the scene never came to rest");
+        let shown = presenter.present(engine.tick(1.0 / 60.0)).unwrap();
+        frames += u32::from(shown);
+        let stats = presenter.render3d().unwrap().stats();
+        let quiet = shown && stats.pages_missing == 0 && stats.pages_resident == resident;
+        (still, resident) = (if quiet { still + 1 } else { 0 }, stats.pages_resident);
+    }
+    println!("at rest after {frames} frames");
+    let (send, receive) = mpsc::channel();
+    let shown = presenter.present_with_readback(engine.tick(0.0), move |picture| send.send(picture).unwrap());
+    assert!(shown.unwrap());
+    presenter.finish_captures();
+    receive.recv_timeout(Duration::from_secs(10)).unwrap().unwrap()
+}
+
+impl ApplicationHandler for Show {
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        let attributes = Window::default_attributes()
+            .with_title("Horizon 3D test")
+            .with_visible(false)
+            .with_active(false)
+            .with_inner_size(PhysicalSize::new(SIZE[0], SIZE[1]));
+        self.run(Arc::new(events.create_window(attributes).unwrap()));
+        events.exit();
+    }
+    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+}
+
+#[test]
+#[ignore = "needs a GPU and a desktop"]
+fn a_scene_is_drawn_in_a_window_and_again_on_a_new_device() {
+    assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
+    if let Ok(backend) = std::env::var(BACKEND) {
+        let pictures = std::env::var_os("HORIZON_SCENE3D_PICTURES").map(PathBuf::from);
+        let mut show = Show { backend, pictures, done: false };
+        EventLoop::builder().with_any_thread(true).build().unwrap().run_app(&mut show).unwrap();
+        assert!(show.done);
+        return;
+    }
+    let path = format!("{}::{}", module_path!().split_once("::").unwrap().1, "a_scene_is_drawn_in_a_window_and_again_on_a_new_device");
+    let mut failed = vec![];
+    for backend in ["dx12", "vulkan"] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&path, "--exact", "--ignored", "--nocapture", "--test-threads=1"])
+            .env(BACKEND, backend)
+            .env("WGPU_BACKEND", backend)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        println!("{text}{}", String::from_utf8_lossy(&output.stderr));
+        if !output.status.success() || !text.contains("1 passed") {
+            failed.push(backend);
+        }
+    }
+    assert!(failed.is_empty(), "failed on {failed:?}");
+}

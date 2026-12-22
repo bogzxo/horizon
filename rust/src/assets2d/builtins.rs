@@ -8,6 +8,7 @@
 //! | `Horizon.Rendering.RenderPipeline2D` (also `LightingSettings2D`) | [`PipelineSettings2D`](crate::components2d::PipelineSettings2D) (feature `effects`) | `Preset`, `LightingMode`, `Ambient`, `AmbientIntensity`, `Shadows`, `ShadowSoftness`, `GiRays`, `GiBounces`, `GiIntensity`, `GiScale`, `Bloom`, `BloomIntensity`, `BloomThreshold`, `Tonemap`, `Exposure` |
 //! | `Horizon.Rendering.Spriting.Components.SpriteAnimatorComponent` | [`SpriteAnimator`] | `Speed`, `Playing` |
 //! | `Horizon.Rendering.Text.Text2DComponent` | [`Text2D`] | `Text`, `FontPath`, `Scale`, `Size`, `Color`, `Alignment`, `SortingLayer`, `OrderInLayer`, `Offset` |
+//! | `Horizon.Rendering.NaniteMesh3D` and every other 3D component (feature `nanite`) | [`components3d`](crate::components3d) | the names of its fields |
 //! | `Horizon.Physics.PhysicsBodyComponent2D` | `RigidBody2D` (feature `gameplay`) | `SimulationType`, `Mass`, `Restitution`, `LinearDrag`, `GravityScale`, `MaxFallSpeed`, `StopsFlush`, `Friction`, `ContinuousCollision`, `PassesOneWay`, `CollisionGroup`, `CollisionLayer`, `CollisionMask` |
 //!
 //! Entity types: `Horizon.Engine.SceneNode2D` (also `Empty`, `Entity`), `Sprite`
@@ -20,6 +21,7 @@ use horizon_graphics::{BlendMode, TextAlign};
 use horizon_hidl::Value;
 use horizon_scene::Component;
 
+use super::layers::LayerUse;
 use super::props::{self, PropertyKind};
 use super::registry::{ComponentType, Props, Registry, SpawnContext, filter_for};
 use super::spawn_point::SpawnPoint2D;
@@ -142,6 +144,8 @@ fn align_from(index: usize) -> TextAlign {
 /// Registers every built-in type in `registry`.
 pub fn register(registry: &mut Registry) {
     super::authoring::register(registry);
+    #[cfg(feature = "nanite")]
+    crate::components3d::register(registry);
     registry
         .component_alias("Sprite2D", SPRITE_RENDERER)
         .component_alias("Animator2D", SPRITE_ANIMATOR)
@@ -251,6 +255,7 @@ fn sprite_renderer() -> ComponentType<SpriteRenderer> {
     .category("Rendering 2D")
     .color("Tint", |s| s.tint, |s, v| s.tint = v)
     .int("SortingLayer", |s| s.layer, |s, v| s.layer = v)
+    .layered("SortingLayer", LayerUse::Number)
     .int("OrderInLayer", |s| s.order, |s, v| s.order = v)
     .bool("YSort", |s| s.y_sort, |s, v| s.y_sort = v)
     .bool(
@@ -525,6 +530,7 @@ fn text_2d() -> ComponentType<Text2D> {
         |t, v| t.options.align = align_from(v),
     )
     .int("SortingLayer", |t| t.layer, |t, v| t.layer = v)
+    .layered("SortingLayer", LayerUse::Number)
     .int("OrderInLayer", |t| t.order, |t, v| t.order = v)
     .vec2("Offset", |t| t.offset, |t, v| t.offset = v)
     .accepts("FontPath", PropertyKind::Text)
@@ -631,6 +637,8 @@ fn physics_body() -> ComponentType<horizon_physics2d::RigidBody2D> {
             |b, v| b.filter.layer = v,
         )
         .uint("CollisionMask", |b| b.filter.mask, |b, v| b.filter.mask = v)
+        .layered("CollisionLayer", LayerUse::Bits)
+        .layered("CollisionMask", LayerUse::Bits)
 }
 
 fn camera_controller() -> ComponentType<horizon_camera::Camera2DControllerComponent> {
@@ -798,6 +806,7 @@ fn tile_map() -> ComponentType<crate::components2d::TileMapComponent> {
             |s, v| s.snap_parallax = v,
         )
         .int("SortingLayer", |s| s.layer, |s, v| s.layer = v)
+        .layered("SortingLayer", LayerUse::Number)
         .int("OrderInLayer", |s| s.order, |s, v| s.order = v)
         .int(
             "ForegroundLayer",
@@ -880,6 +889,14 @@ mod tests {
             if name == "Transform2D" {
                 continue;
             }
+            assert!(registry.is_registered(name), "{name} does not resolve");
+        }
+        #[cfg(feature = "nanite")]
+        for name in [
+            "NaniteMesh3D", "PrototypeBlock3D", "Material3D", "DirectionalLight3D", "OmniLight3D", "SpotLight3D",
+            "WorldEnvironment3D", "ReflectionProbe3D", "Camera3D", "SpringArm3D", "RigidBody3D", "CharacterBody3D",
+            "Collider3D", "AudioSource3D", "AudioListener3D",
+        ] {
             assert!(registry.is_registered(name), "{name} does not resolve");
         }
     }
@@ -1129,6 +1146,7 @@ fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::Pa
         .float("EndEmissive", |s| s.end_emissive, |s, v| s.end_emissive = v)
         .bool("Lights", |s| s.lights, |s, v| s.lights = v)
         .int("SortingLayer", |s| s.layer, |s, v| s.layer = v)
+        .layered("SortingLayer", LayerUse::Number)
         .int("OrderInLayer", |s| s.order, |s, v| s.order = v)
         .choice(
             "BlendMode",

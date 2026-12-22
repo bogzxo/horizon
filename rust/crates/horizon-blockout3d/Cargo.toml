@@ -7,8 +7,14 @@ publish.workspace = true
 [dependencies]
 horizon-mesh3d.workspace = true
 glam.workspace = true
+# The boolean operation. MPL-2.0: a shipped game names it and says where its source is.
+boolmesh = "=0.2.3"
 serde.workspace = true
 thiserror = "2"
+
+[dev-dependencies]
+horizon-nanite.workspace = true
+rapier3d.workspace = true
 
 [lints]
 workspace = true

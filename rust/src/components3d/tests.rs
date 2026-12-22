@@ -1,0 +1,858 @@
+use glam::{Quat, Vec2, Vec3, Vec4};
+
+use super::*;
+use crate::assets2d::{ComponentNames, EntityLayer, Registry, SceneSpec, SpawnReport, standard_snapshot_codecs};
+use crate::components2d::{Hurtbox2D, SpriteRenderer};
+use crate::physics3d::{Filter, Hit3D};
+use crate::render3d::nanite::CollisionMesh;
+use crate::scene::{EntityId, SnapshotError, Spatial, Transform3D, World};
+
+const DT: f32 = 1.0 / 60.0;
+
+/// One of each, and no field has its default value.
+fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World, EntityId))) {
+    macro_rules! each {
+        ($($value:expr),* $(,)?) => {
+            $({
+                let value = $value;
+                let name = std::any::type_name_of_val(&value).rsplit("::").next().unwrap();
+                each(name, &mut |world, id| {
+                    world.add(id, value.clone());
+                });
+            })*
+        };
+    }
+    let color = |r: f32| Color::rgba(r, 0.25, 0.75, 0.5);
+    each!(
+        NaniteMesh3D {
+            asset: AssetPath::new("assets/models/arch.glb"),
+            cast_shadows: false,
+            visible: false,
+            lod_bias: -1.5,
+            tint: color(0.1),
+        },
+        PrototypeBlock3D {
+            shape: BlockKind3D::CurvedStairs,
+            size: Vec3::new(3.0, 2.4, 3.1),
+            material: "orange".into(),
+            collide: false,
+            steps: 14,
+            sides: 48,
+            thickness: 0.15,
+            opening: Vec4::new(0.5, 0.1, 1.2, 2.1),
+            angle: 180.0,
+            radius: 0.7,
+            csg: BlockCsg3D::Union,
+        },
+        Material3D {
+            slot: "Trim".into(),
+            base_color: Vec4::new(0.1, 0.2, 0.3, 0.4),
+            metallic: 0.9,
+            roughness: 0.35,
+            emissive: Vec3::new(4.0, 0.5, 0.1),
+            emissive_strength: 3.0,
+            normal_strength: 0.8,
+            occlusion: 0.7,
+            clearcoat: 0.6,
+            clearcoat_roughness: 0.05,
+            opacity: 0.4,
+            ior: 1.33,
+            alpha_cutout: 0.5,
+            two_sided: true,
+            unlit: true,
+            uv_scale: Vec2::new(2.0, 3.0),
+            triplanar: true,
+            base_color_map: AssetPath::new("a.png"),
+            normal_map: AssetPath::new("b.png"),
+            orm_map: AssetPath::new("c.png"),
+            emissive_map: AssetPath::new("d.png"),
+        },
+        DirectionalLight3D { color: color(0.2), illuminance: 12_000.0, angular_size: 1.5, cast_shadows: false },
+        OmniLight3D { color: color(0.3), intensity: 90.0, range: 7.0, source_radius: 0.3, cast_shadows: true },
+        SpotLight3D {
+            color: color(0.4),
+            intensity: 95.0,
+            range: 8.0,
+            source_radius: 0.4,
+            cast_shadows: true,
+            inner_angle: 11.0,
+            outer_angle: 22.0,
+        },
+        WorldEnvironment3D {
+            sky: Sky3D::Color,
+            sky_color: color(0.5),
+            sky_intensity: 0.6,
+            ambient: color(0.6),
+            ambient_intensity: 2_500.0,
+            gi: Gi3D::RadianceCache,
+            gi_intensity: 0.9,
+            fog_density: 0.02,
+            fog_height: 2.0,
+            fog_falloff: 0.25,
+            fog_anisotropy: -0.4,
+            fog_color: color(0.7),
+            exposure: Exposure3D::Manual,
+            exposure_bias: -0.5,
+            white_temperature: 4_200.0,
+            white_tint: 0.15,
+            tonemap: ToneMap3D::Agx,
+            bloom: false,
+            bloom_intensity: 0.3,
+            bloom_threshold: 1.2,
+        },
+        ReflectionProbe3D {
+            size: Vec3::new(24.0, 4.0, 16.0),
+            blend: 0.5,
+            refresh: ProbeRefresh3D::Always,
+            priority: -3,
+        },
+        Camera3D { fov: 55.0, near: 0.1, active: false, projection: CameraProjection3D::Orthographic, height: 12.0 },
+        SpringArm3D { length: 3.5, radius: 0.25, layer: 0b1010, return_speed: 6.0, late_look: false },
+        RigidBody3D {
+            kind: BodyKind3D::Kinematic,
+            mass: 25.0,
+            velocity: Vec3::new(1.0, 2.0, 3.0),
+            angular_velocity: Vec3::new(0.1, 0.2, 0.3),
+            friction: 0.6,
+            restitution: 0.1,
+            linear_damping: 0.2,
+            angular_damping: 0.3,
+            gravity_scale: 0.5,
+            lock_rotation: true,
+            continuous: true,
+        },
+        CharacterBody3D {
+            slope_limit: 40.0,
+            step_height: 0.4,
+            snap_distance: 0.3,
+            skin: 0.03,
+            push_force: 50.0,
+            inherit_platform: false,
+            velocity: Vec3::new(0.0, -1.0, 0.5),
+        },
+        Collider3D {
+            shape: ColliderShape3D::Capsule,
+            size: Vec3::new(1.0, 2.0, 3.0),
+            radius: 0.3,
+            height: 1.8,
+            offset: Vec3::new(0.0, 0.9, 0.0),
+            sensor: true,
+            enabled: false,
+            layer: 1 << 31,
+            mask: 0b101,
+            // No field of a document.
+            geometry: None,
+        },
+        AudioSource3D {
+            clip: AssetPath::new("assets/audio/fountain.ogg"),
+            bus: AudioBus3D::Music,
+            volume: 0.8,
+            pitch: 1.1,
+            looping: true,
+            spatialize: false,
+            min_distance: 2.0,
+            max_distance: 24.0,
+            rolloff: AudioRolloff3D::Logarithmic,
+            fade_in: 0.5,
+            cone_angle: 90.0,
+        },
+        AudioListener3D { active: false },
+    );
+}
+
+/// The state of every component, by the entity that has it.
+fn state(world: &World) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    macro_rules! add {
+        ($id:ident, $entity:ident; $($type:ty),*) => {
+            $(for c in $entity.component_infos().filter_map(|i| world.component::<$type>(i.id)) {
+                out.push(($entity.name.clone(), format!("{c:?}")));
+            })*
+        };
+    }
+    for (_id, entity) in world.iter() {
+        add!(_id, entity; NaniteMesh3D, PrototypeBlock3D, Material3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
+            WorldEnvironment3D, ReflectionProbe3D, Camera3D, SpringArm3D, RigidBody3D, CharacterBody3D, Collider3D,
+            BlockCollider3D, AudioSource3D, AudioListener3D);
+    }
+    out
+}
+
+fn read(document: &str) -> SceneSpec {
+    SceneSpec::parse(document).unwrap()
+}
+
+fn load(document: &str) -> (World, SpawnReport) {
+    let mut world = World::new();
+    let report = read(document).apply(&mut world, &Registry::standard());
+    (world, report)
+}
+
+fn save(world: &World) -> String {
+    let saved = SceneSpec::capture(world, &Registry::standard(), "", "");
+    // The names a document gives its components count as skipped, in 2D as well.
+    let names = world.iter().map(|(_, entity)| entity.components::<ComponentNames>().count()).sum::<usize>();
+    assert_eq!(saved.skipped_components, names);
+    saved.spec.migrate_v2().unwrap().serialize_v2()
+}
+
+fn physics(world: &World) -> &Physics3D {
+    world.resources.get().expect("physics")
+}
+
+fn below(world: &World, x: f32, z: f32) -> Option<Hit3D> {
+    physics(world).raycast(Vec3::new(x, 50.0, z), -Vec3::Y, 100.0, Filter::default())
+}
+
+fn place_at(world: &mut World, id: EntityId, position: Vec3) {
+    world.set_spatial(id, Spatial::D3(Transform3D::at(position)));
+}
+
+/// A floor of `n` by `n` squares.
+fn grid(n: u32) -> CollisionMesh {
+    let at = |i: u32| i as f32 * 20.0 / n as f32 - 10.0;
+    let corners = (0..=n).flat_map(|z| (0..=n).map(move |x| (x, z)));
+    let corner = |x: u32, z: u32| z * (n + 1) + x;
+    let squares = (0..n).flat_map(|z| (0..n).map(move |x| (x, z)));
+    CollisionMesh {
+        positions: corners.map(|(x, z)| [at(x), 0.0, at(z)]).collect(),
+        indices: squares
+            .flat_map(|(x, z)| {
+                let (a, b, c, d) = (corner(x, z), corner(x + 1, z), corner(x, z + 1), corner(x + 1, z + 1));
+                [[a, c, b], [b, c, d]]
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn every_3d_component_round_trips_through_a_document() {
+    let mut world = World::new();
+    let mut names = Vec::new();
+    every_component(|name, add| {
+        let id = world.spawn(name);
+        place_at(&mut world, id, Vec3::X);
+        add(&mut world, id);
+        names.push(name);
+    });
+    let registry = Registry::standard();
+    // Nothing that ends in 3D is left out above.
+    let listed = registry.components().into_iter().map(|info| info.short_name).filter(|name| name.ends_with("3D"));
+    let mut listed: Vec<_> = listed.collect();
+    listed.sort();
+    names.sort();
+    assert_eq!(listed, names);
+
+    let text = save(&world);
+    let (again, report) = load(&text);
+    assert!(report.is_clean(), "{report:?}\n{text}");
+    assert_eq!(state(&again), state(&world), "{text}");
+    assert_eq!(save(&again), text);
+    // None was missed by having its default value.
+    for name in names {
+        let (fresh, _) = load(&format!("scene 3d entity {name} {{ {name} c {{}} }}"));
+        let fields = |world: &World| registry.read_component(world, world.find(name).unwrap(), name).unwrap();
+        for (default, ours) in fields(&fresh).iter().zip(&fields(&world)) {
+            assert_ne!(default, ours, "{name}");
+        }
+    }
+}
+
+#[test]
+fn ambient_light_keeps_its_intensity_and_has_one_without_being_told() {
+    for (written, lux) in [("", 10_000.0), ("ambient_intensity: 350", 350.0), ("ambient_intensity: 0", 0.0)] {
+        let document = format!("scene 3d entity Sky {{ WorldEnvironment3D world {{ ambient: 0xffffff {written} }} }}");
+        let (world, report) = load(&document);
+        assert!(report.is_clean(), "{report:?}");
+        let light = |world: &World| world.get::<WorldEnvironment3D>(world.find("Sky").unwrap()).unwrap().ambient_intensity;
+        assert_eq!(light(&world), lux, "{written}");
+        let (again, report) = load(&save(&world));
+        assert!(report.is_clean(), "{report:?}");
+        assert_eq!(light(&again), lux, "{written}");
+    }
+}
+
+#[test]
+fn the_white_point_is_kept_and_is_daylight_without_being_told() {
+    for (written, white) in [
+        ("", (6500.0, 0.0)),
+        ("white_temperature: 3200", (3200.0, 0.0)),
+        ("white_temperature: 7500 white_tint: -0.25", (7500.0, -0.25)),
+    ] {
+        let (world, report) = load(&format!("scene 3d entity Sky {{ WorldEnvironment3D world {{ {written} }} }}"));
+        assert!(report.is_clean(), "{report:?}");
+        let point = |world: &World| {
+            let sky = world.get::<WorldEnvironment3D>(world.find("Sky").unwrap()).unwrap();
+            (sky.white_temperature, sky.white_tint)
+        };
+        assert_eq!(point(&world), white, "{written}");
+        let (again, report) = load(&save(&world));
+        assert!(report.is_clean(), "{report:?}");
+        assert_eq!(point(&again), white, "{written}");
+    }
+}
+
+/// Part of the round trip: what a set of layers looks like in a document.
+#[test]
+fn sets_of_layers_round_trip_as_a_list_or_as_all() {
+    for (written, bits, saved) in [
+        ("all", u32::MAX, "mask:all"),
+        ("\"all\"", u32::MAX, "mask:all"),
+        ("4294967295", u32::MAX, "mask:all"),
+        // The number is the bits, so this is layer 3 alone.
+        ("4", 0b100, "mask:[3,]"),
+        ("[3]", 0b100, "mask:[3,]"),
+        ("[32]", 1 << 31, "mask:[32,]"),
+        ("[]", 0, "mask:[]"),
+        ("[2, 1, 2]", 0b11, "mask:[1,2,]"),
+    ] {
+        let (world, report) = load(&format!("scene 3d entity Crate {{ Collider3D hull {{ mask: {written} }} }}"));
+        assert!(report.is_clean(), "{written}: {report:?}");
+        let mask = |world: &World| world.get::<Collider3D>(world.find("Crate").unwrap()).unwrap().mask;
+        assert_eq!(mask(&world), bits, "{written}");
+        let text = save(&world);
+        let tight = text.replace(char::is_whitespace, "").replace('"', "");
+        assert!(tight.contains(saved), "{written}: {text}");
+        let (again, report) = load(&text);
+        assert!(report.is_clean(), "{report:?}");
+        assert_eq!(mask(&again), bits, "{text}");
+        assert_eq!(save(&again), text);
+    }
+}
+
+#[test]
+fn documents_use_the_names_of_the_plan() {
+    let (world, report) = load(
+        r#"scene 3d
+entity Environment {
+  WorldEnvironment3D world { sky: atmosphere gi: radiance_cache exposure: auto tonemap: agx bloom_threshold: 1.0 }
+}
+entity Stairs {
+  PrototypeBlock3D block { shape: linear_stairs size: (3, 2.4, 4.2) steps: 14 material: "orange" }
+}
+entity Statue {
+  Material3D bronze { slot: "Armour" base_color: 0xb08050 metallic: 1 normal_map: "assets/textures/bronze_n.png" }
+  Collider3D hull { shape: mesh layer: 3 mask: [1, 3] }
+}
+entity Fountain {
+  AudioSource3D water { audio: "assets/audio/fountain.ogg" loop: true volume: 0.8 min_distance: 2 }
+}"#,
+    );
+    assert!(report.is_clean(), "{report:?}");
+    let find = |name: &str| world.find(name).unwrap();
+    let environment = world.get::<WorldEnvironment3D>(find("Environment")).unwrap();
+    assert_eq!((environment.gi, environment.tonemap), (Gi3D::RadianceCache, ToneMap3D::Agx));
+    let block = world.get::<PrototypeBlock3D>(find("Stairs")).unwrap();
+    assert_eq!((block.shape, block.steps), (BlockKind3D::LinearStairs, 14));
+    let bronze = world.get::<Material3D>(find("Statue")).unwrap();
+    assert_eq!(bronze.base_color, Vec4::new(176.0, 128.0, 80.0, 255.0) / 255.0);
+    let hull = world.get::<Collider3D>(find("Statue")).unwrap();
+    assert_eq!((hull.shape, hull.layer, hull.mask), (ColliderShape3D::Mesh, 0b11, 0b101));
+    let water = world.get::<AudioSource3D>(find("Fountain")).unwrap();
+    assert_eq!((water.clip.as_str(), water.looping), ("assets/audio/fountain.ogg", true));
+
+    // Bits come back as a list, and mean the same when they are read again.
+    let text = save(&world);
+    let tight = text.replace(char::is_whitespace, "");
+    assert!(tight.contains("layer:[1,2,]") && tight.contains("mask:[1,3,]"), "{text}");
+    let (again, report) = load(&text);
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(state(&again), state(&world));
+}
+
+#[test]
+fn a_wrong_layer_is_reported_with_its_entity_and_field() {
+    for (wrong, message) in [
+        ("mask: [0]", "there is no layer 0"),
+        ("mask: [1, 33]", "there is no layer 33"),
+        ("mask: [1.5]", "there is no layer 1.5"),
+        ("mask: [actors]", "no layer names yet"),
+        ("mask: [all]", "no layer names yet"),
+        ("mask: actors", "no layer names yet"),
+        ("mask: -1", "no set of 32 layers"),
+    ] {
+        let (world, report) = load(&format!("scene 3d entity Crate {{ Collider3D hull {{ {wrong} }} }}"));
+        let [(entity, field, found)] = &report.failures[..] else { panic!("{wrong}: {report:?}") };
+        assert_eq!((entity.as_str(), field.as_str()), ("Crate", "Horizon.Physics.Collider3D.mask"));
+        assert!(found.contains(message), "{found}");
+        // The field keeps its default.
+        assert_eq!(world.get::<Collider3D>(world.find("Crate").unwrap()).unwrap().mask, u32::MAX);
+    }
+}
+
+/// Entities, 2D and 3D components all take the names of `project.hor`, and none of them turns a wrong one into 0.
+#[test]
+fn layers_are_written_by_name() {
+    let mut registry = Registry::standard();
+    registry.set_layers(["world", "actors", "camera_blockers"].map(String::from));
+    let load = |document: &str| {
+        let mut world = World::new();
+        let report = read(document).apply(&mut world, &registry);
+        (world, report)
+    };
+    let (world, report) = load(
+        r#"scene 3d
+        entity Wall { Collider3D hull { layer: "camera_blockers" mask: [actors, 1] } }
+        entity Hero { layer: actors  Collider3D hull { layer: [world, "actors"] mask: all } }"#,
+    );
+    assert!(report.is_clean(), "{report:?}");
+    let collider = |name: &str| world.get::<Collider3D>(world.find(name).unwrap()).unwrap();
+    assert_eq!((collider("Wall").layer, collider("Wall").mask), (0b100, 0b11));
+    assert_eq!((collider("Hero").layer, collider("Hero").mask), (0b11, u32::MAX));
+    let layer = |world: &World, name: &str| {
+        world.get::<EntityLayer>(world.find(name).unwrap()).map_or(0, |layer| layer.0)
+    };
+    assert_eq!((layer(&world, "Wall"), layer(&world, "Hero")), (0, 2));
+
+    let (world, report) = load(
+        "scene 2d
+        entity Coin { layer: actors  SpriteRendererComponent sprite {} }
+        entity Sign { layer: actors  SpriteRendererComponent sprite { sorting_layer: camera_blockers } }
+        entity Hurt { Hurtbox2D box { layer: actors mask: [world, camera_blockers] } }",
+    );
+    assert!(report.is_clean(), "{report:?}");
+    let sprite = |name: &str| world.get::<SpriteRenderer>(world.find(name).unwrap()).unwrap().layer;
+    assert_eq!((sprite("Coin"), sprite("Sign")), (2, 3));
+    let hurt = world.get::<Hurtbox2D>(world.find("Hurt").unwrap()).unwrap();
+    assert_eq!((hurt.bounds.layer, hurt.bounds.mask), (0b10, 0b101));
+
+    for (wrong, field) in [
+        ("layer: actor", "layer"),
+        ("Collider3D hull { mask: [world, actor] }", "Horizon.Physics.Collider3D.mask"),
+        ("SpriteRendererComponent sprite { sorting_layer: actor }", "sorting_layer"),
+        ("Hurtbox2D box { mask: actor }", "mask"),
+    ] {
+        let (_, report) = load(&format!("scene 3d entity Crate {{ {wrong} }}"));
+        let [(entity, found, message)] = &report.failures[..] else { panic!("{wrong}: {report:?}") };
+        assert!(entity == "Crate" && found.ends_with(field), "{found}");
+        assert!(message.contains("'actor'") && message.contains("world, actors, camera_blockers"), "{message}");
+    }
+
+    // An editor sets one property at a time.
+    let mut world = World::new();
+    let id = world.spawn("Late");
+    world.add(id, Collider3D::default());
+    let set = |world: &mut World, name: &str| {
+        registry.set_property(world, id, "Collider3D", "mask", &horizon_hidl::Value::String(name.into()))
+    };
+    assert!(set(&mut world, "actors").is_ok());
+    assert_eq!(world.get::<Collider3D>(id).unwrap().mask, 0b10);
+    assert!(set(&mut world, "actor").is_err());
+}
+
+#[test]
+fn a_3d_component_gives_its_entity_a_3d_pose() {
+    every_component(|name, add| {
+        // Added by code, at the first tick.
+        let mut world = World::new();
+        let id = world.spawn(name);
+        add(&mut world, id);
+        world.initialize_all();
+        assert_eq!(world.entity(id).unwrap().transform3d(), Some(&Transform3D::default()), "{name}");
+        // From a document, at once, even one for 2D.
+        for scene in ["scene 2d", "scene 3d"] {
+            let (world, report) = load(&format!("{scene} entity A {{ {name} c {{}} }}"));
+            assert!(report.is_clean(), "{report:?}");
+            assert!(world.entity(world.find("A").unwrap()).unwrap().transform3d().is_some(), "{name}");
+        }
+    });
+}
+
+#[test]
+fn a_block_keeps_its_collider_up_to_date() {
+    let mut world = World::new();
+    let id = world.spawn("Tower");
+    place_at(&mut world, id, Vec3::ZERO);
+    let block = world.add(id, PrototypeBlock3D { size: Vec3::new(1.0, 4.0, 1.0), ..Default::default() }).unwrap();
+    world.fixed_update(DT);
+    let top = |world: &World| below(world, 0.0, 0.0).map(|hit| hit.point.y);
+    assert_eq!(top(&world), Some(2.0));
+    // Dragging its size leaves no old shapes behind.
+    for i in 1..20 {
+        world.component_mut::<PrototypeBlock3D>(block).unwrap().size.y = 4.0 + i as f32;
+        world.fixed_update(DT);
+        assert_eq!(top(&world), Some(2.0 + i as f32 * 0.5));
+    }
+    assert_eq!(physics(&world).shapes().len(), 1);
+    // The one beside it is as tall, so they share a shape.
+    let other = world.spawn("Other");
+    place_at(&mut world, other, Vec3::X * 5.0);
+    let copy = world.component::<PrototypeBlock3D>(block).unwrap().clone();
+    world.add(other, copy);
+    world.fixed_update(DT);
+    assert_eq!((below(&world, 5.0, 0.0).unwrap().entity, physics(&world).shapes().len()), (other, 1));
+
+    let gone = |world: &mut World| {
+        world.fixed_update(DT);
+        world.get::<BlockCollider3D>(id).is_none() && top(world).is_none()
+    };
+    world.component_mut::<PrototypeBlock3D>(block).unwrap().collide = false;
+    assert!(gone(&mut world));
+    let edit = world.component_mut::<PrototypeBlock3D>(block).unwrap();
+    (edit.collide, edit.csg) = (true, BlockCsg3D::Subtract);
+    assert!(gone(&mut world));
+    world.component_mut::<PrototypeBlock3D>(block).unwrap().csg = BlockCsg3D::None;
+    assert!(!gone(&mut world));
+    world.set_enabled(block, false);
+    assert!(gone(&mut world));
+    world.set_enabled(block, true);
+    assert!(!gone(&mut world));
+    // Also when it was the only block there is.
+    world.destroy(other);
+    world.remove(block);
+    assert!(gone(&mut world));
+}
+
+#[test]
+fn a_block_that_cannot_be_built_is_reported_once() {
+    let (mut world, _) = load("scene 3d entity Tube { PrototypeBlock3D b { shape: hollow_room thickness: 3 } }");
+    for _ in 0..3 {
+        world.fixed_update(DT);
+    }
+    let problems = world.resources.get_mut::<Physics3D>().unwrap().take_problems();
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].message.starts_with("The block 'Tube' has no collider: walls of 3 m"), "{problems:?}");
+}
+
+/// A wall across the Z axis, with a door in the middle, a lintel over it and a pillar at the side.
+const WALL: &str = "scene 3d
+entity Wall {
+  at: (10, 0, 0)
+  PrototypeBlock3D b { size: (8, 4, 1) }
+  entity Door { at: (0, -1, 0) PrototypeBlock3D b { size: (2, 2, 2) csg: subtract } }
+  entity Pillar { at: (3, 0, 1) PrototypeBlock3D b { size: (1, 4, 2) csg: union } }
+  entity Curtain { at: (-3, 0, 1) PrototypeBlock3D b { size: (1, 4, 2) csg: union collide: false } }
+  entity Lamp { at: (0, 6, 0) PrototypeBlock3D b {} }
+}";
+
+/// How far into the wall a ray along Z comes.
+fn into_wall(world: &World, x: f32, y: f32) -> Option<(f32, EntityId)> {
+    let hit = physics(world).raycast(Vec3::new(10.0 + x, y, 10.0), -Vec3::Z, 20.0, Filter::default())?;
+    Some(((hit.point.z * 1000.0).round() / 1000.0, hit.entity))
+}
+
+#[test]
+fn a_cut_block_collides_with_what_is_left() {
+    let (mut world, report) = load(WALL);
+    assert!(report.is_clean(), "{report:?}");
+    world.fixed_update(DT);
+    let [wall, door, lamp] = ["Wall", "Door", "Lamp"].map(|name| world.find(name).unwrap());
+    assert_eq!(into_wall(&world, 0.0, -1.0), None, "the door is open");
+    assert_eq!(into_wall(&world, 0.0, 1.0), Some((0.5, wall)), "over the door");
+    assert_eq!(into_wall(&world, 3.0, 0.0), Some((2.0, wall)), "the pillar belongs to the wall");
+    assert_eq!(into_wall(&world, -3.0, 0.0), Some((0.5, wall)), "nothing collides with the curtain");
+    assert_eq!(into_wall(&world, 0.0, 6.0), Some((0.5, lamp)), "a child that is no part");
+    let colliders = world.iter().filter(|(id, _)| world.get::<BlockCollider3D>(*id).is_some()).count();
+    assert_eq!((colliders, physics(&world).shapes().len()), (2, 2));
+
+    // The mesh to draw has the curtain too.
+    let tree = block_tree(&world, wall).unwrap();
+    assert_eq!(tree.parts.iter().map(|part| part.name.as_str()).collect::<Vec<_>>(), ["Door", "Pillar", "Curtain"]);
+    assert_eq!(
+        (tree.slot.as_str(), block_tree(&world, door), block_tree(&world, lamp).unwrap().parts.len()),
+        ("putty", None, 0)
+    );
+
+    // Dragging the door moves the hole and leaves no shapes behind.
+    for i in 1..=10 {
+        world.entity_mut(door).unwrap().transform3d_mut().unwrap().position.x = i as f32 * 0.125;
+        world.fixed_update(DT);
+        assert_eq!(into_wall(&world, i as f32 * 0.125 + 0.95, -1.0), None);
+        assert_eq!(into_wall(&world, i as f32 * 0.125 - 1.05, -1.0), Some((0.5, wall)));
+        assert_eq!(physics(&world).shapes().len(), 2);
+    }
+    // The wall takes its hole along.
+    place_at(&mut world, wall, Vec3::new(10.0, 0.0, 1.0));
+    world.fixed_update(DT);
+    assert_eq!((into_wall(&world, 1.25, -1.0), into_wall(&world, 0.0, 1.0)), (None, Some((1.5, wall))));
+
+    // Without the wall the door is a hole in nothing, and the pillar stands by itself.
+    let block = world.entity(wall).unwrap().component_infos().next().unwrap().id;
+    world.set_enabled(block, false);
+    world.fixed_update(DT);
+    let pillar = world.find("Pillar").unwrap();
+    assert_eq!((into_wall(&world, 0.0, 1.0), into_wall(&world, 3.0, 0.0)), (None, Some((3.0, pillar))));
+    assert!(block_tree(&world, pillar).is_some() && block_tree(&world, door).is_none());
+    world.set_enabled(block, true);
+    world.fixed_update(DT);
+    assert_eq!((into_wall(&world, 1.25, -1.0), into_wall(&world, 0.0, 1.0)), (None, Some((1.5, wall))));
+    // Two for the wall and the lamp again.
+    assert_eq!(physics(&world).shapes().len(), 2);
+    world.destroy(door);
+    world.fixed_update(DT);
+    assert_eq!(into_wall(&world, 1.25, -1.0), Some((1.5, wall)));
+}
+
+#[test]
+fn a_part_can_have_parts_and_a_mesh_collider_takes_the_cut_shape() {
+    let (mut world, report) = load(
+        "scene 3d
+entity Block {
+  PrototypeBlock3D b { size: (4, 4, 4) collide: false }
+  Collider3D hull { shape: mesh }
+  entity Hole {
+    PrototypeBlock3D b { size: (2, 2, 8) csg: subtract }
+    entity Bar { PrototypeBlock3D b { size: (0.5, 4, 4) csg: subtract collide: false } }
+  }
+}",
+    );
+    assert!(report.is_clean(), "{report:?}");
+    world.fixed_update(DT);
+    assert_eq!(into_wall(&world, -10.0, 0.0).map(|hit| hit.0), Some(2.0), "the bar is left of the hole");
+    assert_eq!(into_wall(&world, -9.5, 0.0), None);
+    let hole = world.find("Hole").unwrap();
+    for i in 0..5 {
+        world.entity_mut(hole).unwrap().transform3d_mut().unwrap().position.y = i as f32 * 0.1;
+        world.fixed_update(DT);
+        assert_eq!(physics(&world).shapes().len(), 1);
+    }
+}
+
+#[test]
+fn a_cut_that_fails_keeps_the_last_collider_and_names_the_part() {
+    let (mut world, _) = load(WALL);
+    world.fixed_update(DT);
+    let door = world.find("Door").unwrap();
+    let edit = |world: &mut World, size: Vec3| {
+        let block = world.entity(door).unwrap().component_infos().next().unwrap().id;
+        world.component_mut::<PrototypeBlock3D>(block).unwrap().size = size;
+        (0..3).for_each(|_| world.fixed_update(DT));
+        let problems = world.resources.get_mut::<Physics3D>().unwrap().take_problems();
+        problems.into_iter().map(|problem| problem.message).collect::<Vec<_>>()
+    };
+    let problems = edit(&mut world, Vec3::ZERO);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].starts_with("The block 'Wall' keeps the collider it had: Door: the width is 0"),
+        "{problems:?}"
+    );
+    assert_eq!(into_wall(&world, 0.0, -1.0), None);
+    assert!(into_wall(&world, 0.0, 1.0).is_some());
+    assert_eq!(edit(&mut world, Vec3::new(1.0, 1.0, 2.0)), Vec::<String>::new());
+    assert!(into_wall(&world, 0.8, -1.0).is_some());
+}
+
+/// `cargo test -p horizon --features nanite --lib --release -- --ignored --nocapture speed_of_cut_colliders`
+#[test]
+#[ignore = "a measurement"]
+fn speed_of_cut_colliders() {
+    for openings in [1, 20] {
+        let mut world = World::new();
+        let wall = world.spawn("Wall");
+        place_at(&mut world, wall, Vec3::ZERO);
+        world.add(wall, PrototypeBlock3D { size: Vec3::new(20.0, 3.0, 0.25), ..Default::default() });
+        let mut last = wall;
+        for i in 0..openings {
+            last = world.spawn_child(wall, "Window").unwrap();
+            place_at(&mut world, last, Vec3::X * (i as f32 - 9.5));
+            let size = Vec3::new(0.5, 1.0, 1.0);
+            world.add(last, PrototypeBlock3D { size, csg: BlockCsg3D::Subtract, ..Default::default() });
+        }
+        world.fixed_update(DT);
+        let mut times: Vec<_> = (0..200)
+            .map(|i| {
+                place_at(&mut world, last, Vec3::new(openings as f32 - 10.5, i as f32 * 0.001, 0.0));
+                let start = std::time::Instant::now();
+                world.fixed_update(DT);
+                start.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        println!(
+            "{openings} openings: a tick with a new shape takes {:.3} ms, at most {:.3} ms",
+            times[100], times[199]
+        );
+    }
+}
+
+#[test]
+fn a_mesh_collider_joins_when_its_mesh_is_cooked() {
+    let (mut world, report) = load(
+        r#"scene 3d
+entity Ground { NaniteMesh3D mesh { asset: "ground.glb" } Collider3D hull { shape: mesh } }
+entity Ramp {
+  at: (30, 0, 0)
+  PrototypeBlock3D block { shape: wedge collide: false }
+  Collider3D hull { shape: convex }
+}"#,
+    );
+    assert!(report.is_clean(), "{report:?}");
+    world.fixed_update(DT);
+    assert_eq!(below(&world, 1.0, 1.0), None);
+    // The hull of a block, though the block itself doesn't collide.
+    assert_eq!(below(&world, 30.0, 0.0).map(|hit| hit.entity), world.find("Ramp"));
+
+    let asset = AssetPath::new("ground.glb");
+    provide_collision(&mut world, &asset, &grid(4));
+    world.fixed_update(DT);
+    assert_eq!(below(&world, 1.0, 1.0).map(|hit| hit.entity), world.find("Ground"));
+    // Cooked anew, it is another one, and the old one is gone.
+    let mut raised = grid(4);
+    raised.positions.iter_mut().for_each(|p| p[1] = 2.0);
+    let shapes = physics(&world).shapes().len();
+    provide_collision(&mut world, &asset, &raised);
+    world.fixed_update(DT);
+    assert_eq!(below(&world, 1.0, 1.0).unwrap().point.y, 2.0);
+    assert_eq!(physics(&world).shapes().len(), shapes);
+}
+
+/// Crates that fall onto a floor of blocks and a cooked mesh, with a character among them.
+fn playground(squares: u32) -> World {
+    let (mut world, report) = load(
+        r#"scene 3d
+entity Floor { at: (0, -0.5, 0) PrototypeBlock3D block { size: (40, 1, 40) } }
+entity Stairs { at: (4, 0, 0) PrototypeBlock3D block { shape: linear_stairs size: (2, 1.7, 2.8) steps: 10 } }
+entity Ground { at: (0, 0.1, 0) NaniteMesh3D mesh { asset: "ground.glb" } Collider3D hull { shape: mesh } }
+entity Hero {
+  at: (-3, 1.2, 0)
+  CharacterBody3D body { velocity: (1, 0, 0) }
+  Collider3D hull { shape: capsule radius: 0.3 height: 1.8 }
+  entity Pivot { at: (0, 0.7, 0) SpringArm3D arm {} }
+}"#,
+    );
+    assert!(report.is_clean(), "{report:?}");
+    provide_collision(&mut world, &AssetPath::new("ground.glb"), &grid(squares));
+    for i in 0..12 {
+        let id = world.spawn("Crate");
+        let turn = Quat::from_rotation_z(i as f32 * 0.3);
+        let position = Vec3::new((i % 4) as f32 * 0.9, 2.0 + i as f32, 0.2 * i as f32);
+        world.set_spatial(id, Spatial::D3(Transform3D { position, rotation: turn, ..Default::default() }));
+        world.add(id, RigidBody3D::default());
+        world.add(id, Collider3D { size: Vec3::splat(0.8), ..Default::default() });
+    }
+    world
+}
+
+fn run(world: &mut World, ticks: u32) {
+    for _ in 0..ticks {
+        world.fixed_update(DT);
+    }
+}
+
+#[test]
+fn snapshot_restores_components() {
+    let codecs = standard_snapshot_codecs(None).unwrap();
+    let mut world = World::new();
+    every_component(|name, add| {
+        let id = world.spawn(name);
+        add(&mut world, id);
+    });
+    world.initialize_all();
+    let before = state(&world);
+    let snapshot = world.snapshot(&codecs).unwrap();
+    let ids: Vec<_> = world.iter().map(|(id, _)| id).collect();
+    for id in ids {
+        world.destroy(id);
+    }
+    assert!(state(&world).is_empty());
+    world.restore(&snapshot, &codecs).unwrap();
+    assert_eq!(state(&world), before);
+    assert_eq!(world.snapshot(&codecs).unwrap(), snapshot);
+
+    // In a world that moves, going back and on again gives the same bits.
+    let mut world = playground(8);
+    world.resources.get_or_default::<Physics3D>().set_gravity(Vec3::new(0.0, -8.0, 0.0));
+    run(&mut world, 60);
+    let start = world.snapshot(&codecs).unwrap();
+    let there = state(&world);
+    run(&mut world, 90);
+    let end = world.snapshot(&codecs).unwrap();
+    assert_ne!(state(&world), there);
+    world.restore(&start, &codecs).unwrap();
+    assert_eq!(state(&world), there);
+    assert_eq!(physics(&world).gravity().y, -8.0);
+    run(&mut world, 90);
+    assert!(world.snapshot(&codecs).unwrap() == end, "the second run went another way");
+    // Blocks are still looked after.
+    let stairs = world.find("Stairs").unwrap();
+    world.get_mut::<PrototypeBlock3D>(stairs).unwrap().collide = false;
+    run(&mut world, 1);
+    assert!(world.get::<BlockCollider3D>(stairs).is_none());
+}
+
+#[test]
+fn equal_runs_have_equal_physics() {
+    let digest = || {
+        let mut world = playground(8);
+        run(&mut world, 120);
+        let mut bytes = Vec::new();
+        physics(&world).encode(&mut bytes);
+        // What comes before names the world.
+        bytes.split_off(24)
+    };
+    assert!(digest() == digest());
+}
+
+#[test]
+fn static_shapes_are_not_in_the_snapshot() {
+    let size = |squares: u32| {
+        let codecs = standard_snapshot_codecs(None).unwrap();
+        let mut world = playground(squares);
+        run(&mut world, 1);
+        world.snapshot(&codecs).unwrap().into_bytes().len()
+    };
+    let (small, large) = (size(2), size(100));
+    println!("a snapshot has {small} bytes over 8 triangles and {large} over 20,000");
+    assert_eq!(small, large);
+
+    // They come back from the codecs that took it, and others say what they lack.
+    let codecs = standard_snapshot_codecs(None).unwrap();
+    let mut world = playground(100);
+    run(&mut world, 1);
+    let snapshot = world.snapshot(&codecs).unwrap();
+    let others = standard_snapshot_codecs(None).unwrap();
+    let error = world.restore(&snapshot, &others).unwrap_err();
+    assert!(matches!(&error, SnapshotError::CodecDecode { .. }), "{error}");
+    assert!(error.to_string().contains("static shape"), "{error}");
+    world.resources.remove::<Physics3D>();
+    world.restore(&snapshot, &codecs).unwrap();
+    assert_eq!(below(&world, 1.5, 9.0).map(|hit| hit.entity), world.find("Ground"));
+    assert_eq!(below(&world, 4.0, -2.7).map(|hit| hit.entity), world.find("Stairs"));
+}
+
+#[cfg(feature = "allocation-counts")]
+#[test]
+fn a_thousand_blocks_at_rest_cost_no_memory() {
+    let mut world = World::new();
+    for i in 0..1000 {
+        let id = world.spawn("block");
+        place_at(&mut world, id, Vec3::new((i % 40) as f32 * 2.0, 0.0, (i / 40) as f32 * 2.0));
+        world.add(id, PrototypeBlock3D { shape: BlockKind3D::HollowRoom, ..Default::default() });
+    }
+    for i in 0..20 {
+        let id = world.spawn("wall");
+        place_at(&mut world, id, Vec3::new(i as f32 * 2.0, 0.0, -9.0));
+        world.add(id, PrototypeBlock3D::default());
+        let door = world.spawn_child(id, "door").unwrap();
+        place_at(&mut world, door, Vec3::Z * 0.5);
+        world.add(door, PrototypeBlock3D { csg: BlockCsg3D::Subtract, ..Default::default() });
+    }
+    run(&mut world, 3);
+    let start = std::time::Instant::now();
+    for _ in 0..100 {
+        shapes::update(&mut world);
+    }
+    println!("{:?} for each look at 1,000 blocks", start.elapsed() / 100);
+    assert_eq!(allocation_counter::measure(|| shapes::update(&mut world)).count_total, 0);
+    // A whole tick, with rapier's part in it. Nothing moves here, so rapier needs nothing either.
+    let tick = allocation_counter::measure(|| world.fixed_update(DT)).count_total;
+    println!("{tick} allocations in a tick");
+    assert_eq!(tick, 0);
+}
+
+#[test]
+fn a_room_has_a_door_only_where_its_opening_has_an_area() {
+    let mut block = PrototypeBlock3D { shape: BlockKind3D::HollowRoom, ..Default::default() };
+    let openings = |block: &PrototypeBlock3D| match block.spec().shape {
+        BlockShape::HollowRoom { openings, .. } => openings.len(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(openings(&block), 1);
+    block.opening.z = 0.0;
+    assert_eq!(openings(&block), 0);
+}
+
+#[test]
+fn a_default_block_is_a_metre_cube() {
+    assert_eq!(PrototypeBlock3D::default().spec(), BlockSpec::default());
+}

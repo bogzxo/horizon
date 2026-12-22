@@ -178,8 +178,8 @@ impl CodeEditor {
     }
 
     /// How long the caret takes to glide to where it went, in seconds, all the way there in that long and quickest at
-    /// the start, 0 (the default) for it to jump there. Only the caret that is drawn glides, typing goes where the
-    /// caret is.
+    /// the start, 0 for it to jump there. It is 0.08 unless set. Only the caret that is drawn glides, typing goes where
+    /// the caret is.
     pub fn set_caret_glide(&mut self, seconds: f32) {
         self.caret_look.glide = if seconds.is_finite() {
             seconds.max(0.0)

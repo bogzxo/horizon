@@ -26,7 +26,7 @@ use horizon_graphics::effects::{
     PostEffect as GraphicsPostEffect,
 };
 use horizon_graphics::{
-    Canvas, GraphicsDevice, GraphicsError, RenderStats, RenderTarget, Renderer2D, wgpu,
+    Canvas, GpuLayers, GraphicsDevice, GraphicsError, RenderStats, RenderTarget, Renderer2D, wgpu,
 };
 #[cfg(feature = "effects")]
 use horizon_lighting::{Lighting2D, RendererLight2D};
@@ -329,6 +329,8 @@ pub struct FrameInput2D<'a> {
     pub time: f64,
     #[cfg(feature = "effects")]
     pub lighting: Option<(&'a Lighting2D, Rect)>,
+    /// The textures behind the canvases' [`Canvas::gpu_layer`] calls. Without them those draw nothing.
+    pub layers: Option<&'a GpuLayers>,
 }
 
 impl<'a> FrameInput2D<'a> {
@@ -341,6 +343,7 @@ impl<'a> FrameInput2D<'a> {
             time: 0.0,
             #[cfg(feature = "effects")]
             lighting: None,
+            layers: None,
         }
     }
 
@@ -351,6 +354,12 @@ impl<'a> FrameInput2D<'a> {
 
     pub fn with_clear(mut self, clear: Option<Color>) -> Self {
         self.clear = clear;
+        self
+    }
+
+    /// Layers whose work is submitted already, such as those of a 3D scene.
+    pub fn with_layers(mut self, layers: &'a GpuLayers) -> Self {
+        self.layers = Some(layers);
         self
     }
 
@@ -1376,6 +1385,8 @@ impl Pipeline2D {
         completed_ms: Option<f64>,
     ) -> Result<Pipeline2DStats, GraphicsError> {
         check_extent(&self.gpu, output_extent)?;
+        let no_layers = GpuLayers::default();
+        let layers = input.layers.unwrap_or(&no_layers);
         let ui_scale = sanitize_scale(scale_factor);
         let limit = self.gpu.device.limits().max_texture_dimension_2d;
         let (layout, active_custom) = if let Some(choice) = self.presentation_scale {
@@ -1531,12 +1542,13 @@ impl Pipeline2D {
             } else {
                 self.note_idle_effects();
             }
-            stats.world_draws = self.output_renderer.draw(
+            stats.world_draws = self.output_renderer.draw_with_layers(
                 output_view,
                 layout.output_extent,
                 layout.ui_scale,
                 input.world,
                 input.clear,
+                layers,
             )?;
             #[cfg(feature = "gameplay")]
             {
@@ -1565,12 +1577,13 @@ impl Pipeline2D {
             if let Some(ui) = input.ui
                 && !ui.is_empty()
             {
-                stats.ui_draws = self.output_renderer.draw(
+                stats.ui_draws = self.output_renderer.draw_with_layers(
                     output_view,
                     layout.output_extent,
                     layout.ui_scale,
                     ui,
                     None,
+                    layers,
                 )?;
             }
             #[cfg(feature = "gameplay")]
@@ -1607,12 +1620,13 @@ impl Pipeline2D {
             let offscreen_renderer = self.offscreen_renderer.get_or_insert_with(|| {
                 Renderer2D::new(&self.gpu, self.pool.format.texture_format())
             });
-            stats.world_draws = offscreen_renderer.draw(
+            stats.world_draws = offscreen_renderer.draw_with_layers(
                 current.target().view(),
                 layout.target_extent,
                 layout.world_scale,
                 input.world,
                 offscreen_clear,
+                layers,
             )?;
         }
 
@@ -1648,12 +1662,13 @@ impl Pipeline2D {
             let pass = &mut self.light_pass;
             let mut auxiliary = |canvas: &Canvas, clear: Color| -> Result<_, GraphicsError> {
                 let target = self.pool.acquire(&self.gpu, layout.target_extent)?;
-                let extra = self.offscreen_renderer.as_mut().unwrap().draw(
+                let extra = self.offscreen_renderer.as_mut().unwrap().draw_with_layers(
                     target.target().view(),
                     layout.target_extent,
                     layout.world_scale,
                     canvas,
                     Some(clear),
+                    layers,
                 )?;
                 stats.world_draws.draw_calls += extra.draw_calls;
                 stats.world_draws.instances += extra.instances;
@@ -1756,12 +1771,13 @@ impl Pipeline2D {
                 let offscreen_renderer = self.offscreen_renderer.get_or_insert_with(|| {
                     Renderer2D::new(&self.gpu, self.pool.format.texture_format())
                 });
-                offscreen_renderer.draw(
+                offscreen_renderer.draw_with_layers(
                     current.target().view(),
                     layout.target_extent,
                     layout.world_scale,
                     under,
                     None,
+                    layers,
                 )?;
             }
             if !self.glass_panes.is_empty() {
@@ -1789,6 +1805,7 @@ impl Pipeline2D {
                     layout.world_scale,
                     logical_size_u32,
                     input.dt,
+                    layers,
                     &mut retired,
                     &mut stats.ui_draws,
                 )?;
@@ -1798,12 +1815,13 @@ impl Pipeline2D {
                 let offscreen_renderer = self.offscreen_renderer.get_or_insert_with(|| {
                     Renderer2D::new(&self.gpu, self.pool.format.texture_format())
                 });
-                stats.ui_draws = offscreen_renderer.draw(
+                stats.ui_draws = offscreen_renderer.draw_with_layers(
                     current.target().view(),
                     layout.target_extent,
                     layout.world_scale,
                     ui,
                     None,
+                    layers,
                 )?;
             }
         }
@@ -1967,12 +1985,13 @@ impl Pipeline2D {
                 let offscreen_renderer = self.offscreen_renderer.get_or_insert_with(|| {
                     Renderer2D::new(&self.gpu, self.pool.format.texture_format())
                 });
-                offscreen_renderer.draw(
+                offscreen_renderer.draw_with_layers(
                     current.target().view(),
                     layout.output_extent,
                     layout.ui_scale,
                     under,
                     None,
+                    layers,
                 )?;
             }
             if separate_ui {
@@ -2001,6 +2020,7 @@ impl Pipeline2D {
                         layout.ui_scale,
                         logical_size_u32,
                         input.dt,
+                        layers,
                         &mut retired,
                         &mut stats.ui_draws,
                     )?;
@@ -2019,12 +2039,13 @@ impl Pipeline2D {
                         .get_or_insert_with(|| {
                             Renderer2D::new(&self.gpu, self.pool.format.texture_format())
                         })
-                        .draw(
+                        .draw_with_layers(
                             current.target().view(),
                             layout.output_extent,
                             layout.ui_scale,
                             ui,
                             None,
+                            layers,
                         )?;
                 }
                 #[cfg(feature = "gameplay")]
@@ -2075,12 +2096,13 @@ impl Pipeline2D {
                 && let Some(ui) = input.ui
                 && !ui.is_empty()
             {
-                stats.ui_draws = self.output_renderer.draw(
+                stats.ui_draws = self.output_renderer.draw_with_layers(
                     output_view,
                     layout.output_extent,
                     layout.ui_scale,
                     ui,
                     None,
+                    layers,
                 )?;
             }
 
@@ -2110,6 +2132,7 @@ impl Pipeline2D {
         scale: f32,
         logical: [u32; 2],
         dt: f32,
+        layers: &GpuLayers,
         retired: &mut Vec<u64>,
         stats: &mut RenderStats,
     ) -> Result<pool::PooledTarget, GraphicsError> {
@@ -2120,12 +2143,13 @@ impl Pipeline2D {
                 let renderer = self.offscreen_renderer.get_or_insert_with(|| {
                     Renderer2D::new(&self.gpu, self.pool.format.texture_format())
                 });
-                let drawn = renderer.draw(
+                let drawn = renderer.draw_with_layers(
                     current.target().view(),
                     current.size(),
                     scale,
                     content,
                     None,
+                    layers,
                 )?;
                 stats.draw_calls += drawn.draw_calls;
                 stats.instances += drawn.instances;

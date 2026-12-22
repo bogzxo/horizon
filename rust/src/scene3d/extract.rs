@@ -1,0 +1,743 @@
+//! One walk over the world a frame: the pose, mesh and materials of everything that is drawn, each in the
+//! instance slot it keeps while it lives.
+
+use std::sync::Arc;
+
+use bytemuck::Zeroable;
+use glam::{Affine3, Vec3};
+
+use crate::assets3d::Keep;
+use crate::blockout3d::csg::BlockTree;
+use crate::components3d::{
+    Camera3D, DirectionalLight3D, Exposure3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D,
+    ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WorldEnvironment3D, block_tree,
+};
+use crate::core::Color;
+use crate::render3d::nanite::gpu::*;
+use crate::render3d::{
+    Camera, DebugView, GiMode, GpuLayer, MeshHandle, Pick3D, ReflectionProbe, Settings3D, View3D,
+};
+use crate::scene::{Component, ComponentId, Entity, EntityId, World};
+
+use super::cuts::{Role, is_as_it_was, role};
+use super::link::{Link, WorldFrame3D};
+use super::materials::{MaterialTable, RunId, block_material, imported, textured};
+use super::meshes::{MeshTable, Meshes3D};
+use super::ring::Ring;
+use super::textures::{TextureTable, TextureUse};
+
+/// More ranges than this are joined, because every range is an upload of its own.
+const MOST_RANGES: usize = 256;
+
+/// A cut block that has stood still for so many frames is no longer being dragged, and its mesh is worth keeping.
+const CALM: u32 = 30;
+
+/// How a view is drawn, and from where.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewRequest3D {
+    pub layer: GpuLayer,
+    /// Pixels.
+    pub extent: [u32; 2],
+    /// `None` takes the scene's active [`Camera3D`]. Without one the view is left out.
+    pub camera: Option<Camera>,
+    pub settings: Settings3D,
+    pub debug: DebugView,
+    pub freeze_culling: bool,
+}
+
+impl Default for ViewRequest3D {
+    fn default() -> Self {
+        Self {
+            layer: GpuLayer::default(),
+            extent: [1280, 720],
+            camera: None,
+            settings: Settings3D::default(),
+            debug: DebugView::default(),
+            freeze_culling: false,
+        }
+    }
+}
+
+/// What a slot was made from, to see when it changes.
+#[derive(Clone, PartialEq)]
+enum Shape {
+    Mesh(NaniteMesh3D),
+    Block(PrototypeBlock3D),
+    Cut(Box<Cut>),
+}
+
+/// A block with everything that acts on it.
+#[derive(Clone, PartialEq)]
+struct Cut {
+    tree: BlockTree,
+    /// Frames until the mesh of its last change goes into the cache, 0 if it is there.
+    calm: u32,
+}
+
+/// Belongs to one component. Its place is the instance's.
+struct Slot {
+    component: ComponentId,
+    /// The next slot of the same entity.
+    next: u32,
+    /// The walk that last came by.
+    seen: u32,
+    shape: Shape,
+    mesh: Option<MeshHandle>,
+    /// Of the mesh the materials were chosen for.
+    version: u32,
+    /// Of a block, from its canonical mesh.
+    scale: Vec3,
+    overrides: Vec<Material3D>,
+    materials: Option<RunId>,
+    /// What the materials took from the texture table, and its version then.
+    textures: Vec<TextureUse>,
+    texture_version: u32,
+    masked: bool,
+    /// From the shape: `GpuInstance::tint`, and what its size is multiplied by to get `max_scale`.
+    look: (u32, f32),
+    /// The pose the instance was last made for and whether it was shown. `None` when something else about it
+    /// has changed since.
+    made_for: Option<(Affine3, bool)>,
+}
+
+#[derive(Clone, Copy)]
+struct LastView {
+    /// The entity it looked from, `None` for a camera of the caller's.
+    from: Option<EntityId>,
+    camera: Camera,
+    /// Of the frame that was drawn before that one.
+    previous: Camera,
+}
+
+/// Belongs to the simulation, one for each [`World`] that is drawn in 3D.
+///
+/// Everything about the renderer that could go wrong is taken care of here and in
+/// [`SceneRenderer3D`](super::SceneRenderer3D): a dropped frame, a lost device or another scene in between
+/// need no call.
+#[derive(Default)]
+pub struct Extractor3D {
+    ring: Ring,
+    link: Arc<Link>,
+    meshes: MeshTable,
+    materials: MaterialTable,
+    textures: TextureTable,
+    /// As the last extracted frame has them. A place is stable while its component lives.
+    instances: Vec<GpuInstance>,
+    slots: Vec<Option<Slot>>,
+    free: Vec<u32>,
+    /// The first slot of each entity, by its index.
+    heads: Vec<u32>,
+    /// One bit an instance that differs from the last frame's.
+    dirty: Vec<u64>,
+    lights: Vec<GpuLight>,
+    probes: Vec<ReflectionProbe>,
+    views: Vec<LastView>,
+    camera: Option<EntityId>,
+    walks: u32,
+    cut: bool,
+}
+
+impl Extractor3D {
+    /// Where meshes come from. Without a library nothing but the sky is drawn.
+    pub fn set_library(&mut self, library: Option<&Meshes3D>) {
+        if self.meshes.set_library(library) {
+            self.textures.set_library(library);
+            for slot in self.slots.iter_mut().flatten() {
+                slot.textures.clear();
+                slot.version = 0;
+            }
+        }
+    }
+
+    /// Whether something isn't drawn yet as it should be, because a mesh or texture isn't ready.
+    pub fn is_loading(&self) -> bool {
+        self.meshes.is_loading() || self.textures.is_loading()
+    }
+
+    /// The next frame has nothing to do with the last one: a snapshot was restored, the time jumped, or the
+    /// camera was moved to another place. New scenes, new cameras and cameras of other entities cut by
+    /// themselves.
+    pub fn cut(&mut self) {
+        self.cut = true;
+    }
+
+    /// The entity whose [`Camera3D`] the world is seen from: the first one that is active, on an entity that
+    /// is enabled.
+    pub fn active_camera(&mut self, world: &World) -> Option<EntityId> {
+        let active = |id: EntityId, entity: &Entity| {
+            component::<Camera3D>(world, entity).is_some_and(|(_, camera)| camera.active)
+                && world.hierarchy_enabled(id)
+        };
+        // Most of the time nothing changed. Another camera only counts when it comes first, and a world
+        // where two are active for long is a mistake anyway.
+        if let Some(id) = self.camera
+            && world.entity(id).is_some_and(|entity| active(id, entity))
+        {
+            return self.camera;
+        }
+        self.camera = world.iter().find(|(id, entity)| active(*id, entity)).map(|(id, _)| id);
+        self.camera
+    }
+
+    /// `interpolation` is `Frame::interpolation`: how far the frame is from the last tick to the next.
+    pub fn extract(&mut self, world: &World, interpolation: f32, views: &[ViewRequest3D]) -> WorldFrame3D {
+        // A frame that was made but never drawn leaves the poses of the one before it on the screen. One that
+        // is still on its way will be drawn.
+        let drawn = self.ring.is_held() || self.link.drawn() >= self.ring.epoch();
+        let cut = std::mem::take(&mut self.cut) || self.ring.epoch() == 0;
+        self.walks = self.walks.wrapping_add(1);
+        self.dirty.clear();
+        self.dirty.resize(self.instances.len().div_ceil(64), 0);
+        self.lights.clear();
+        self.probes.clear();
+        self.meshes.update(self.ring.epoch() + 1);
+        // Read once: what is sent has to fit what the renderer is told the frame needs.
+        let taken = self.link.taken();
+        self.textures.update(taken, self.ring.epoch() + 1, self.link.bc7());
+        let mut environment = GpuEnvironment::default();
+        let mut look = None;
+        let walk = Walk { world, alpha: interpolation, fresh: cut, drawn };
+        for (id, entity) in world.iter() {
+            self.entity(&walk, id, entity, &mut environment, &mut look);
+        }
+        self.remove_the_gone();
+        environment.probe_count = self.probes.len() as u32;
+
+        let own = self.active_camera(world);
+        let own = own.and_then(|id| {
+            let (_, camera) = component::<Camera3D>(world, world.entity(id)?)?;
+            let (_, rotation, position) = world.interpolated_matrix(id, interpolation)?.to_scale_rotation_translation();
+            let projection = camera.projection();
+            Some((id, Camera { position, rotation: rotation.normalize(), projection, near: camera.near }))
+        });
+
+        let moved = self.ring.advance();
+        for gap in [0, 8, 64, u32::MAX] {
+            ranges(&self.dirty, gap, moved);
+            if moved.len() <= MOST_RANGES {
+                break;
+            }
+        }
+        let world = self.ring.fill(&self.instances, &self.materials, |out| {
+            out.lights.extend_from_slice(&self.lights);
+            out.probes.extend_from_slice(&self.probes);
+            self.meshes.send(taken, &mut out.meshes);
+            self.textures.send(&mut out.textures);
+            for request in views {
+                let (from, camera) = match (request.camera, own) {
+                    (Some(camera), _) => (None, camera),
+                    (None, Some((id, camera))) => (Some(id), camera),
+                    (None, None) => continue,
+                };
+                let at = out.views.len();
+                let last = self.views.get(at).filter(|last| last.from == from && !cut).copied();
+                let previous = match last {
+                    Some(last) if drawn => last.camera,
+                    Some(last) => last.previous,
+                    None => camera,
+                };
+                let now = LastView { from, camera, previous };
+                match self.views.get_mut(at) {
+                    Some(view) => *view = now,
+                    None => self.views.push(now),
+                }
+                let mut settings = request.settings.clone();
+                if let Some(look) = look {
+                    apply_look(look, &mut settings);
+                }
+                out.views.push(View3D {
+                    layer: request.layer,
+                    extent: request.extent.map(|e| e.max(1)),
+                    camera,
+                    previous,
+                    cut: last.is_none(),
+                    settings,
+                    debug: request.debug,
+                    freeze_culling: request.freeze_culling,
+                });
+            }
+            out.environment = environment;
+        });
+        self.views.truncate(world.views.len());
+        WorldFrame3D { world, since: taken, link: self.link.clone() }
+    }
+
+    /// The entity a pick hit, unless it is gone.
+    pub fn entity_at(&self, pick: &Pick3D) -> Option<EntityId> {
+        let slot = self.slots.get(pick.instance as usize)?.as_ref()?;
+        let owner = slot.component.owner;
+        (owner.index() as u32 == pick.entity).then_some(owner)
+    }
+
+    fn entity<'w>(
+        &mut self,
+        walk: &Walk<'w>,
+        id: EntityId,
+        entity: &'w Entity,
+        environment: &mut GpuEnvironment,
+        look: &mut Option<&'w WorldEnvironment3D>,
+    ) {
+        // Found once an entity, and only if it has something to show.
+        let mut place = None;
+        let mut place = || *place.get_or_insert_with(|| (is_shown(walk.world, id), walk.matrix(id)));
+        for info in entity.component_infos() {
+            use std::any::TypeId;
+            let kind = info.type_id;
+            if kind == TypeId::of::<NaniteMesh3D>() {
+                let (Some(mesh), (shown, Some(matrix))) = (walk.world.component::<NaniteMesh3D>(info.id), place())
+                else {
+                    continue;
+                };
+                let at = self.slot(info.id, |shape| matches!(shape, Shape::Mesh(old) if old == mesh), || {
+                    Shape::Mesh(mesh.clone())
+                });
+                self.instance(walk, entity, at, matrix, shown && info.enabled && mesh.visible);
+            } else if kind == TypeId::of::<PrototypeBlock3D>() {
+                let (Some(block), (shown, Some(matrix))) = (walk.world.component::<PrototypeBlock3D>(info.id), place())
+                else {
+                    continue;
+                };
+                let plain = || Shape::Block(block.clone());
+                let at = match role(walk.world, entity, info.id, block) {
+                    // What is switched off keeps its mesh.
+                    _ if !info.enabled => self.slot(info.id, |_| true, plain),
+                    Role::Cut => self.cut_slot(walk.world, id, entity, info.id, block),
+                    Role::Whole => {
+                        self.slot(info.id, |shape| matches!(shape, Shape::Block(old) if old == block), plain)
+                    }
+                    Role::Part => continue,
+                };
+                self.instance(walk, entity, at, matrix, shown && info.enabled);
+            } else if !info.enabled {
+                continue;
+            } else if kind == TypeId::of::<OmniLight3D>() {
+                let (Some(light), (true, Some(matrix))) = (walk.world.component::<OmniLight3D>(info.id), place())
+                else {
+                    continue;
+                };
+                self.lights.push(GpuLight {
+                    position: matrix.translation.into(),
+                    range: light.range,
+                    color: rgb(light.color, light.intensity),
+                    kind: LIGHT_OMNI,
+                    direction: Vec3::NEG_Z.into(),
+                    cos_outer: -1.0,
+                    cos_inner: -1.0,
+                    source_radius: light.source_radius,
+                    shadow: if light.cast_shadows { LIGHT_CASTS_SHADOWS } else { 0 },
+                    flags: 0,
+                });
+            } else if kind == TypeId::of::<SpotLight3D>() {
+                let (Some(light), (true, Some(matrix))) = (walk.world.component::<SpotLight3D>(info.id), place())
+                else {
+                    continue;
+                };
+                let outer = light.outer_angle.clamp(0.1, 89.0);
+                let inner = light.inner_angle.clamp(0.0, outer);
+                self.lights.push(GpuLight {
+                    position: matrix.translation.into(),
+                    range: light.range,
+                    color: rgb(light.color, light.intensity),
+                    kind: LIGHT_SPOT,
+                    direction: forward(&matrix).into(),
+                    cos_outer: outer.to_radians().cos(),
+                    cos_inner: inner.to_radians().cos(),
+                    source_radius: light.source_radius,
+                    shadow: if light.cast_shadows { LIGHT_CASTS_SHADOWS } else { 0 },
+                    flags: 0,
+                });
+            } else if kind == TypeId::of::<DirectionalLight3D>() {
+                let (Some(sun), (true, Some(matrix))) = (walk.world.component::<DirectionalLight3D>(info.id), place())
+                else {
+                    continue;
+                };
+                // There is one sun, the first.
+                if environment.sun_color == [0.0; 3] {
+                    environment.sun_direction = forward(&matrix).into();
+                    environment.sun_cos_radius = (sun.angular_size * 0.5).to_radians().cos();
+                    environment.sun_color = rgb(sun.color, sun.illuminance);
+                    environment.flags |= if sun.cast_shadows { SUN_SHADOWS } else { 0 };
+                }
+            } else if kind == TypeId::of::<ReflectionProbe3D>() {
+                let (Some(probe), (true, Some(matrix))) = (walk.world.component::<ReflectionProbe3D>(info.id), place())
+                else {
+                    continue;
+                };
+                let (scale, rotation, position) = matrix.to_scale_rotation_translation();
+                self.probes.push(ReflectionProbe {
+                    entity: id.index() as u32,
+                    position,
+                    rotation: rotation.normalize(),
+                    half_extent: probe.size * scale.abs() * 0.5,
+                    blend: probe.blend,
+                    priority: probe.priority,
+                    always: probe.refresh == ProbeRefresh3D::Always,
+                });
+            } else if kind == TypeId::of::<WorldEnvironment3D>()
+                && look.is_none()
+                && walk.world.hierarchy_enabled(id)
+                && let Some(from) = walk.world.component::<WorldEnvironment3D>(info.id)
+            {
+                *look = Some(from);
+                *environment = GpuEnvironment {
+                    sun_direction: environment.sun_direction,
+                    sun_cos_radius: environment.sun_cos_radius,
+                    sun_color: environment.sun_color,
+                    flags: environment.flags | sky_flags(from),
+                    ..environment_of(from)
+                };
+            }
+        }
+    }
+
+    /// The slot of a block that others act on. Its mesh follows them one step after the other.
+    fn cut_slot(
+        &mut self,
+        world: &World,
+        id: EntityId,
+        entity: &Entity,
+        component: ComponentId,
+        block: &PrototypeBlock3D,
+    ) -> usize {
+        let tree = || block_tree(world, id).unwrap_or_else(|| BlockTree::new(block.spec(), &block.material));
+        let at = self.slot(component, |shape| matches!(shape, Shape::Cut(_)), || {
+            Shape::Cut(Box::new(Cut { tree: tree(), calm: 0 }))
+        });
+        let Some(Slot { shape: Shape::Cut(cut), mesh: Some(mesh), .. }) = &mut self.slots[at] else { return at };
+        if !is_as_it_was(world, entity, block, &cut.tree) {
+            let tree = tree();
+            if self.meshes.recut(*mesh, &tree, Keep::Passing) {
+                **cut = Cut { tree, calm: CALM };
+            }
+        } else if cut.calm > 1 || (cut.calm == 1 && self.meshes.recut(*mesh, &cut.tree, Keep::Final)) {
+            cut.calm -= 1;
+        }
+        at
+    }
+
+    /// The slot of a component, made or changed so that it has the shape.
+    fn slot(&mut self, id: ComponentId, is: impl Fn(&Shape) -> bool, shape: impl FnOnce() -> Shape) -> usize {
+        let index = id.owner.index();
+        if self.heads.len() <= index {
+            self.heads.resize(index + 1, NONE);
+        }
+        let mut at = self.heads[index];
+        while at != NONE {
+            let Some(slot) = &mut self.slots[at as usize] else { break };
+            if slot.component == id {
+                if !is(&slot.shape) {
+                    let shape = shape();
+                    // The new mesh first, so that one they share isn't given up in between.
+                    let (mesh, scale) = mesh_of(&mut self.meshes, id, &shape);
+                    if let Some(old) = std::mem::replace(&mut slot.mesh, mesh) {
+                        self.meshes.release(old);
+                    }
+                    (slot.look, slot.made_for) = (look_of(&shape), None);
+                    (slot.shape, slot.scale, slot.version) = (shape, scale, 0);
+                }
+                return at as usize;
+            }
+            at = slot.next;
+        }
+        let shape = shape();
+        let (mesh, scale) = mesh_of(&mut self.meshes, id, &shape);
+        let slot = Slot {
+            component: id,
+            next: self.heads[index],
+            seen: self.walks.wrapping_sub(1),
+            look: look_of(&shape),
+            made_for: None,
+            shape,
+            mesh,
+            version: 0,
+            scale,
+            overrides: vec![],
+            materials: None,
+            textures: vec![],
+            texture_version: 0,
+            masked: false,
+        };
+        let at = self.free.pop().map_or(self.slots.len(), |at| at as usize);
+        if at == self.slots.len() {
+            self.slots.push(None);
+            self.instances.push(GpuInstance::zeroed());
+            self.dirty.resize(self.instances.len().div_ceil(64), 0);
+        }
+        self.slots[at] = Some(slot);
+        self.heads[index] = at as u32;
+        at
+    }
+
+    fn instance(&mut self, walk: &Walk, entity: &Entity, at: usize, matrix: Affine3, shown: bool) {
+        let Some(slot) = &mut self.slots[at] else { return };
+        slot.seen = self.walks;
+        let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
+        let same = slot.overrides.iter().eq(entity.components::<Material3D>());
+        let retouched = slot.texture_version != self.textures.version && !slot.textures.is_empty();
+        if slot.version != version || !same || retouched {
+            (slot.version, slot.texture_version) = (version, self.textures.version);
+            slot.made_for = None;
+            // Given back when the new materials have theirs, so that a texture in both stays where it is.
+            let old_textures = std::mem::take(&mut slot.textures);
+            if !same {
+                slot.overrides.clear();
+                slot.overrides.extend(entity.components::<Material3D>().cloned());
+            }
+            let old = slot.materials.take();
+            if let Some(ready) = ready {
+                let block = |name: &str| match &slot.shape {
+                    Shape::Block(block) => Some(block_material(&block.material)),
+                    Shape::Cut(_) => Some(block_material(name)),
+                    Shape::Mesh(_) => None,
+                };
+                let count = (ready.mesh.header().material_slot_count as usize).max(1);
+                let run = self.materials.acquire((0..count).map(|i| {
+                    let name = ready.slots.get(i).map_or("", String::as_str);
+                    let named = |m: &&Material3D| if m.slot.is_empty() { i == 0 } else { m.slot == name };
+                    let own = ready.materials.get(i).and_then(Option::as_ref);
+                    if let Some(from) = slot.overrides.iter().rfind(named) {
+                        textured(from, &mut self.textures, &mut slot.textures)
+                    } else if let Some(block) = block(name) {
+                        block
+                    } else if let Some(from) = own {
+                        imported(from, &ready.textures, &mut self.textures, &mut slot.textures)
+                    } else {
+                        GpuMaterial::default()
+                    }
+                }));
+                slot.materials = Some(run);
+                slot.masked = self.materials.is_masked(run);
+            }
+            if let Some(old) = old {
+                self.materials.release(old);
+            }
+            old_textures.into_iter().for_each(|texture| self.textures.release(texture));
+        }
+
+        let old = &self.instances[at];
+        // Most things stand still, and what stood still in the last frame too has nothing to upload.
+        let settled = old.world == old.prev_world && old.max_scale == old.prev_max_scale;
+        if slot.made_for.replace((matrix, shown)) == Some((matrix, shown)) && settled {
+            return;
+        }
+        let mut now = GpuInstance::zeroed();
+        if let (Some(mesh), Some(run), true) = (slot.mesh, slot.materials, shown) {
+            let cast_shadows = !matches!(&slot.shape, Shape::Mesh(mesh) if !mesh.cast_shadows);
+            let (tint, finer) = slot.look;
+            let matrix = Affine3 {
+                matrix3: matrix.matrix3 * glam::Mat3::from_diagonal(slot.scale),
+                translation: matrix.translation,
+            };
+            let rows = matrix.matrix3.transpose();
+            let t = matrix.translation;
+            now.world = [rows.x_axis.extend(t.x), rows.y_axis.extend(t.y), rows.z_axis.extend(t.z)].map(Into::into);
+            now.max_scale = largest_scale(&matrix) * finer;
+            now.mesh = mesh.0;
+            now.material_base = self.materials.base(run);
+            now.entity = slot.component.owner.index() as u32;
+            now.tint = tint;
+            now.flags = INSTANCE_VISIBLE;
+            if matrix.matrix3.determinant() < 0.0 {
+                now.flags |= INSTANCE_MIRRORED;
+            }
+            if slot.masked {
+                now.flags |= INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED;
+            }
+            if !cast_shadows {
+                now.flags |= INSTANCE_NO_SHADOW;
+            }
+            // What was on the screen last, not where the last tick had it. An instance that wasn't on it, or
+            // that had another mesh, has not moved.
+            let was = old.flags & INSTANCE_VISIBLE != 0 && old.mesh == now.mesh && !walk.fresh;
+            (now.prev_world, now.prev_max_scale) = match (was, walk.drawn) {
+                (false, _) => (now.world, now.max_scale),
+                (true, true) => (old.world, old.max_scale),
+                (true, false) => (old.prev_world, old.prev_max_scale),
+            };
+        }
+        self.write(at, now);
+    }
+
+    fn write(&mut self, at: usize, now: GpuInstance) {
+        let old = &mut self.instances[at];
+        if bytemuck::bytes_of(old) != bytemuck::bytes_of(&now) {
+            *old = now;
+            self.dirty[at / 64] |= 1 << (at % 64);
+        }
+    }
+
+    /// Slots the walk didn't come by belong to components that are gone. Others get them from the next
+    /// frame on, so that nobody inherits a pose.
+    fn remove_the_gone(&mut self) {
+        for at in 0..self.slots.len() {
+            let Some(slot) = self.slots[at].take_if(|slot| slot.seen != self.walks) else { continue };
+            let index = slot.component.owner.index();
+            if self.heads[index] == at as u32 {
+                self.heads[index] = slot.next;
+            } else {
+                let mut before = self.heads[index];
+                while let Some(Some(other)) = self.slots.get_mut(before as usize) {
+                    if other.next == at as u32 {
+                        other.next = slot.next;
+                        break;
+                    }
+                    before = other.next;
+                }
+            }
+            if let Some(mesh) = slot.mesh {
+                self.meshes.release(mesh);
+            }
+            if let Some(run) = slot.materials {
+                self.materials.release(run);
+            }
+            slot.textures.into_iter().for_each(|texture| self.textures.release(texture));
+            self.write(at, GpuInstance::zeroed());
+            self.free.push(at as u32);
+        }
+    }
+}
+
+struct Walk<'w> {
+    world: &'w World,
+    alpha: f32,
+    /// Nothing has a last pose.
+    fresh: bool,
+    /// The last extracted frame is, or will be, on the screen.
+    drawn: bool,
+}
+
+impl Walk<'_> {
+    fn matrix(&self, id: EntityId) -> Option<Affine3> {
+        self.world.interpolated_matrix(id, self.alpha)
+    }
+}
+
+/// The first enabled component of a type.
+pub(super) fn component<'w, T: Component>(world: &'w World, entity: &Entity) -> Option<(ComponentId, &'w T)> {
+    let kind = std::any::TypeId::of::<T>();
+    let info = entity.component_infos().find(|info| info.enabled && info.type_id == kind)?;
+    Some((info.id, world.component::<T>(info.id)?))
+}
+
+fn is_shown(world: &World, id: EntityId) -> bool {
+    let mut next = Some(id);
+    while let Some(entity) = next.and_then(|id| world.entity(id)) {
+        if !entity.enabled || !entity.visible {
+            return false;
+        }
+        next = entity.parent();
+    }
+    true
+}
+
+fn mesh_of(meshes: &mut MeshTable, id: ComponentId, shape: &Shape) -> (Option<MeshHandle>, Vec3) {
+    match shape {
+        Shape::Mesh(mesh) => (meshes.file(&mesh.asset), Vec3::ONE),
+        Shape::Block(block) => meshes.block(&block.spec()).map_or((None, Vec3::ONE), |(mesh, scale)| (Some(mesh), scale)),
+        Shape::Cut(cut) => (meshes.cut(id, &cut.tree), Vec3::ONE),
+    }
+}
+
+/// See `Slot::look`.
+fn look_of(shape: &Shape) -> (u32, f32) {
+    match shape {
+        // A larger scale asks for finer levels. A smaller one than the real one would also shrink the spheres
+        // of the LOD test, and then a cut could have holes, so a positive bias does nothing yet.
+        Shape::Mesh(mesh) => (tint_of(mesh.tint), (-mesh.lod_bias.clamp(-8.0, 0.0)).exp2()),
+        Shape::Block(_) | Shape::Cut(_) => (0, 1.0),
+    }
+}
+
+/// Merges the set bits into ranges, over holes of up to `gap` instances.
+fn ranges(dirty: &[u64], gap: u32, into: &mut Vec<std::ops::Range<u32>>) {
+    into.clear();
+    for (word, bits) in dirty.iter().enumerate() {
+        let mut bits = *bits;
+        while bits != 0 {
+            let first = bits.trailing_zeros();
+            let length = (bits >> first).trailing_ones();
+            bits &= if first + length == 64 { 0 } else { u64::MAX << (first + length) };
+            let start = word as u32 * 64 + first;
+            match into.last_mut() {
+                Some(last) if start - last.end <= gap => last.end = start + length,
+                _ => into.push(start..start + length),
+            }
+        }
+    }
+}
+
+/// At least as large as anything the matrix stretches, and exact when it only scales and turns.
+fn largest_scale(matrix: &Affine3) -> f32 {
+    let m = matrix.matrix3;
+    let squares = m.transpose() * m;
+    let row = |v: Vec3| v.abs().element_sum();
+    row(squares.x_axis).max(row(squares.y_axis)).max(row(squares.z_axis)).sqrt()
+}
+
+fn forward(matrix: &Affine3) -> Vec3 {
+    (-matrix.matrix3.z_axis).normalize_or(Vec3::NEG_Z)
+}
+
+fn rgb(color: Color, strength: f32) -> [f32; 3] {
+    let c = color.linear();
+    [c.r, c.g, c.b].map(|v| v * strength)
+}
+
+fn packed(color: Color) -> u32 {
+    let c = color.linear().clamped();
+    u32::from_le_bytes([c.r, c.g, c.b, c.a].map(|v| (v * 255.0).round() as u8))
+}
+
+/// 0 stands for no tint.
+fn tint_of(color: Color) -> u32 {
+    match packed(color) {
+        u32::MAX => 0,
+        // Black that can't be seen through anyway would look like none.
+        0 => 1 << 24,
+        tint => tint,
+    }
+}
+
+fn sky_flags(from: &WorldEnvironment3D) -> u32 {
+    match from.sky {
+        Sky3D::None => SKY_NONE,
+        Sky3D::Atmosphere => SKY_ATMOSPHERE,
+        Sky3D::Color => SKY_COLOR | (packed(from.sky_color) & 0xff_ffff) << SKY_COLOR_SHIFT,
+    }
+}
+
+fn environment_of(from: &WorldEnvironment3D) -> GpuEnvironment {
+    GpuEnvironment {
+        sky_intensity: from.sky_intensity,
+        // The renderer counts in the radiance that comes from each direction.
+        ambient: rgb(from.ambient, from.ambient_intensity / std::f32::consts::PI),
+        gi_intensity: from.gi_intensity,
+        fog_color: rgb(from.fog_color, 1.0),
+        fog_density: from.fog_density,
+        fog_height: from.fog_height,
+        fog_falloff: from.fog_falloff,
+        fog_anisotropy: from.fog_anisotropy,
+        exposure_bias: from.exposure_bias,
+        gi_mode: match GiMode::from(from.gi) {
+            GiMode::Off => GI_OFF,
+            GiMode::Sky => GI_SKY,
+            GiMode::Probes => GI_PROBES,
+            GiMode::RadianceCache => GI_RADIANCE_CACHE,
+        },
+        tone_map: match from.tonemap {
+            ToneMap3D::None => TONE_NONE,
+            ToneMap3D::Aces => TONE_ACES,
+            ToneMap3D::Agx => TONE_AGX,
+        },
+        ..Default::default()
+    }
+}
+
+/// What the scene decides although it is a setting of the view. A switch that is off in the settings stays
+/// off.
+fn apply_look(look: &WorldEnvironment3D, settings: &mut Settings3D) {
+    settings.bloom &= look.bloom;
+    settings.bloom_intensity = look.bloom_intensity;
+    settings.bloom_threshold = look.bloom_threshold;
+    settings.auto_exposure &= look.exposure == Exposure3D::Auto;
+}

@@ -1,0 +1,259 @@
+//! The 3D components as documents write them. The names of the fields are those of the structs.
+
+use glam::{Vec3, Vec4};
+
+use super::*;
+use crate::assets2d::layers::{ALL, LayerUse};
+use crate::assets2d::props::read_text;
+use crate::assets2d::{ComponentType, PropertyKind, Registry};
+use crate::hidl::Value;
+use crate::physics3d::pose;
+
+macro_rules! fields {
+    ($type:expr; $($kind:ident: $($field:ident),+;)*) => {
+        $type $($(.$kind(stringify!($field), |c| c.$field, |c, v| c.$field = v))+)*
+    };
+}
+
+/// Adds a field with an enum for its value. The names stand in the order of the cases.
+macro_rules! choice {
+    ($type:expr, $field:ident: $enum:ident { $($name:literal = $case:ident),+ $(,)? }) => {
+        $type.choice(
+            stringify!($field),
+            &[$($name),+],
+            |c| c.$field as usize,
+            |c, i| c.$field = [$($enum::$case),+][i],
+        )
+    };
+}
+
+macro_rules! texts {
+    ($type:expr; $kind:ident: $($field:ident = $read:expr),+) => {
+        $type $(.property(
+            stringify!($field),
+            PropertyKind::$kind,
+            |c| Value::String(c.$field.as_str().to_owned()),
+            // Without a copy, because the script host asks in every tick.
+            |c, v| matches!(v, Value::String(text) if text == c.$field.as_str()),
+            |c, v| read_text(v).map(|text| c.$field = $read(text)),
+        ))+
+    };
+}
+
+/// A component of this category. It gives its entity a 3D pose, because physics and the renderer pass over
+/// an entity without one.
+fn component<T: Component + Default>(area: &str, name: &str, category: &str) -> ComponentType<T> {
+    ComponentType::new(format!("Horizon.{area}.{name}"), T::default)
+        .category(category)
+        .attach(|world, id, _| pose::ensure(world, id))
+}
+
+/// Layers as a list of their numbers, from 1 to 32, or of the names the project gives them. A single number is
+/// read as the bits themselves, as in 2D.
+fn layers<T: Component>(
+    of: ComponentType<T>,
+    name: &'static str,
+    get: fn(&T) -> u32,
+    set: fn(&mut T, u32),
+) -> ComponentType<T> {
+    let same = move |c: &T, v: &Value| {
+        let bits = get(c);
+        // As many entries as layers, so none is there twice.
+        match v {
+            Value::Array(list) if bits != u32::MAX => {
+                list.len() == bits.count_ones() as usize && read_layers(v) == Ok(bits)
+            }
+            Value::String(word) => bits == u32::MAX && word == ALL,
+            _ => false,
+        }
+    };
+    of.property(
+        name,
+        PropertyKind::Array,
+        move |c| write_layers(get(c)),
+        same,
+        move |c, v| read_layers(v).map(|bits| set(c, bits)),
+    )
+    .layered(name, LayerUse::List)
+}
+
+fn write_layers(bits: u32) -> Value {
+    if bits == u32::MAX {
+        return Value::String(ALL.into());
+    }
+    Value::Array((1..=32).filter(|n| bits >> (n - 1) & 1 == 1).map(|n| Value::Number(n.into())).collect())
+}
+
+/// Names are numbers by now, see [`LayerUse`].
+fn read_layer(value: &Value) -> Result<u32, String> {
+    match value {
+        Value::Number(n) if n.fract() == 0.0 && (1.0..=32.0).contains(n) => Ok(1 << (*n as u32 - 1)),
+        Value::Number(n) => Err(format!("there is no layer {n}, they go from 1 to 32")),
+        _ => Err("a layer is a number from 1 to 32".into()),
+    }
+}
+
+fn read_layers(value: &Value) -> Result<u32, String> {
+    match value {
+        Value::Number(n) if n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n) => Ok(*n as u32),
+        Value::Number(n) => Err(format!("{n} is no set of 32 layers")),
+        Value::String(word) if word == ALL => Ok(u32::MAX),
+        Value::Array(list) => list.iter().try_fold(0, |bits, layer| Ok(bits | read_layer(layer)?)),
+        // `(1, 3)` and `[1, 3]` mean the same.
+        Value::Vector(list) => {
+            list.iter().try_fold(0, |bits, layer| Ok(bits | read_layer(&Value::Number((*layer).into()))?))
+        }
+        other => read_layer(other),
+    }
+}
+
+/// Counts of steps and sides are smaller than the numbers of a document.
+fn count(n: u32) -> u16 {
+    n.min(u16::MAX.into()) as u16
+}
+
+fn color4(v: Vec4) -> Color {
+    Color::rgba(v.x, v.y, v.z, v.w)
+}
+
+pub fn register(registry: &mut Registry) {
+    registry
+        .register(nanite_mesh())
+        .register(block())
+        .register(material())
+        .register(fields!(component::<DirectionalLight3D>("Rendering", "DirectionalLight3D", "Lighting");
+            color: color;
+            float: illuminance, angular_size;
+            bool: cast_shadows;
+        ))
+        .register(fields!(component::<OmniLight3D>("Rendering", "OmniLight3D", "Lighting");
+            color: color;
+            float: intensity, range, source_radius;
+            bool: cast_shadows;
+        ))
+        .register(fields!(component::<SpotLight3D>("Rendering", "SpotLight3D", "Lighting");
+            color: color;
+            float: intensity, range, source_radius, inner_angle, outer_angle;
+            bool: cast_shadows;
+        ))
+        .register(environment())
+        .register(probe())
+        .register(camera())
+        .register(rigid_body())
+        .register(fields!(component::<CharacterBody3D>("Physics", "CharacterBody3D", "Physics");
+            float: slope_limit, step_height, snap_distance, skin, push_force;
+            bool: inherit_platform;
+            vec3: velocity;
+        ))
+        .register(collider())
+        .register(layers(
+            fields!(component::<SpringArm3D>("Physics", "SpringArm3D", "Physics");
+                float: length, radius, return_speed;
+                bool: late_look;
+            ),
+            "layer",
+            |c| c.layer,
+            |c, v| c.layer = v,
+        ))
+        .register(audio_source())
+        .register(fields!(component::<AudioListener3D>("Audio", "AudioListener3D", "Audio"); bool: active;));
+}
+
+fn nanite_mesh() -> ComponentType<NaniteMesh3D> {
+    let mesh = component::<NaniteMesh3D>("Rendering", "NaniteMesh3D", "Rendering");
+    let mesh = texts!(mesh; Asset: asset = AssetPath::new);
+    fields!(mesh; bool: cast_shadows, visible; float: lod_bias; color: tint;)
+}
+
+fn block() -> ComponentType<PrototypeBlock3D> {
+    let block = component::<PrototypeBlock3D>("Rendering", "PrototypeBlock3D", "Rendering");
+    let block = choice!(block, shape: BlockKind3D {
+        "box" = Box, "sphere" = Sphere, "cylinder" = Cylinder, "capsule" = Capsule, "wedge" = Wedge,
+        "linear_stairs" = LinearStairs, "curved_stairs" = CurvedStairs, "archway" = Archway,
+        "doorway_wall" = DoorwayWall, "window_wall" = WindowWall, "hollow_room" = HollowRoom,
+        "corridor" = Corridor, "pillar" = Pillar,
+    });
+    let block = texts!(fields!(block; vec3: size;); Text: material = str::to_owned);
+    let block = fields!(block; bool: collide; float: thickness, angle, radius;)
+        .uint("steps", |c| c.steps.into(), |c, v| c.steps = count(v))
+        .uint("sides", |c| c.sides.into(), |c, v| c.sides = count(v))
+        .vec4("opening", |c| c.opening.to_array(), |c, v| c.opening = v.into());
+    choice!(block, csg: BlockCsg3D { "none" = None, "subtract" = Subtract, "union" = Union })
+}
+
+fn material() -> ComponentType<Material3D> {
+    let material = texts!(component::<Material3D>("Rendering", "Material3D", "Rendering"); Text: slot = str::to_owned)
+        .color("base_color", |c| color4(c.base_color), |c, v| c.base_color = Vec4::new(v.r, v.g, v.b, v.a))
+        .color("emissive", |c| color4(c.emissive.extend(1.0)), |c, v| c.emissive = Vec3::new(v.r, v.g, v.b));
+    let material = fields!(material;
+        float: metallic, roughness, emissive_strength, normal_strength, occlusion, clearcoat, clearcoat_roughness,
+            opacity, ior, alpha_cutout;
+        bool: two_sided, unlit, triplanar;
+        vec2: uv_scale;
+    );
+    texts!(material; Asset:
+        base_color_map = AssetPath::new, normal_map = AssetPath::new,
+        orm_map = AssetPath::new, emissive_map = AssetPath::new)
+}
+
+fn environment() -> ComponentType<WorldEnvironment3D> {
+    let world = component::<WorldEnvironment3D>("Rendering", "WorldEnvironment3D", "Rendering");
+    let world = choice!(world, sky: Sky3D { "atmosphere" = Atmosphere, "color" = Color, "none" = None });
+    let world = choice!(world, gi: Gi3D {
+        "off" = Off, "sky" = Sky, "probes" = Probes, "radiance_cache" = RadianceCache,
+    });
+    let world = choice!(world, exposure: Exposure3D { "auto" = Auto, "manual" = Manual });
+    let world = choice!(world, tonemap: ToneMap3D { "none" = None, "aces" = Aces, "agx" = Agx });
+    fields!(world;
+        color: sky_color, ambient, fog_color;
+        float: sky_intensity, ambient_intensity, gi_intensity, fog_density, fog_height, fog_falloff, fog_anisotropy,
+            exposure_bias, white_temperature, white_tint, bloom_intensity, bloom_threshold;
+        bool: bloom;
+    )
+}
+
+fn probe() -> ComponentType<ReflectionProbe3D> {
+    let probe = component::<ReflectionProbe3D>("Rendering", "ReflectionProbe3D", "Lighting");
+    let probe = choice!(probe, refresh: ProbeRefresh3D { "once" = Once, "always" = Always });
+    fields!(probe; vec3: size; float: blend; int: priority;)
+}
+
+fn camera() -> ComponentType<Camera3D> {
+    let camera = choice!(component::<Camera3D>("Rendering", "Camera3D", "Rendering"), projection: CameraProjection3D {
+        "perspective" = Perspective, "orthographic" = Orthographic,
+    });
+    fields!(camera; float: fov, near, height; bool: active;)
+}
+
+fn rigid_body() -> ComponentType<RigidBody3D> {
+    let body = choice!(component::<RigidBody3D>("Physics", "RigidBody3D", "Physics"), kind: BodyKind3D {
+        "dynamic" = Dynamic, "kinematic" = Kinematic,
+    });
+    fields!(body;
+        float: mass, friction, restitution, linear_damping, angular_damping, gravity_scale;
+        vec3: velocity, angular_velocity;
+        bool: lock_rotation, continuous;
+    )
+}
+
+fn collider() -> ComponentType<Collider3D> {
+    let hull = choice!(component::<Collider3D>("Physics", "Collider3D", "Physics"), shape: ColliderShape3D {
+        "box" = Box, "sphere" = Sphere, "capsule" = Capsule, "cylinder" = Cylinder, "convex" = Convex, "mesh" = Mesh,
+    });
+    let hull = fields!(hull; vec3: size, offset; float: radius, height; bool: sensor, enabled;);
+    let hull = layers(hull, "layer", |c| c.layer, |c, v| c.layer = v);
+    layers(hull, "mask", |c| c.mask, |c, v| c.mask = v)
+}
+
+fn audio_source() -> ComponentType<AudioSource3D> {
+    let source = component::<AudioSource3D>("Audio", "AudioSource3D", "Audio")
+        .asset("audio", |c: &AudioSource3D| c.clip.as_str().to_owned(), |c, v| c.clip = AssetPath::new(v))
+        .alias("clip", "audio")
+        // As the 2D component has it.
+        .alias("sound_path", "audio")
+        .bool("loop", |c| c.looping, |c, v| c.looping = v)
+        .alias("looping", "loop");
+    let source = choice!(source, bus: AudioBus3D { "music" = Music, "effects" = Effects, "interface" = Interface });
+    let source = choice!(source, rolloff: AudioRolloff3D { "linear" = Linear, "logarithmic" = Logarithmic });
+    fields!(source; float: volume, pitch, min_distance, max_distance, fade_in, cone_angle; bool: spatialize;)
+}

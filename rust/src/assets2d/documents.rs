@@ -6,17 +6,21 @@
 //! so what a `type` name means is decided by a [`Registry`] of factories the game fills in; a
 //! name nothing is registered for is reported, not guessed at.
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use horizon_core::Origin;
 use horizon_hidl::Value;
-use horizon_scene::{Component, EntityId, Spatial, Transform2D, World};
+use horizon_scene::{Component, EntityId, Spatial, Transform2D, Transform3D, World};
 
+use super::props::read_vec3;
 use super::registry::{Registry, SpawnContext};
 use super::scope::SceneAssets;
 
 /// How deep an entity tree may nest, and how many entities one document may hold.
 pub(super) const MAX_DEPTH: usize = 64;
 pub(super) const MAX_ENTITIES: usize = 100_000;
+
+/// The `scene_type` of a `scene 3d`.
+pub(super) const SCENE_3D: &str = "Scene3D";
 
 // Kept internal to EntitySpec so callers constructing legacy specs do not need a new field.
 pub(super) const NONSPATIAL_PROPERTY: &str = "__horizon_nonspatial";
@@ -69,9 +73,78 @@ impl TransformSpec {
     }
 }
 
-/// Sets the parts of a pose that `fields` has, by the names a scene file gives them.
+/// The pose of an entity in a 3D document. Every entity of one has it, unless it is `spatial: none`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Transform3DSpec {
+    pub position: Option<Vec3>,
+    /// `(pitch, yaw, roll)` in degrees.
+    pub rotation: Option<Vec3>,
+    pub scale: Option<Vec3>,
+}
+
+impl Transform3DSpec {
+    fn parse(fields: &[(String, Value)]) -> Result<Self, String> {
+        let mut spec = Self::default();
+        for (name, value) in fields {
+            let field = match name.as_str() {
+                "at" | "pos" | "position" => &mut spec.position,
+                "rotation" => &mut spec.rotation,
+                "scale" => &mut spec.scale,
+                "size" => return Err("a 3D entity has no 'size'. A block or a collider has one".into()),
+                _ => return Err(format!("a 3D entity has no '{name}'")),
+            };
+            let numbers = read_vec3(value).map_err(|error| format!("'{name}': {error}"))?;
+            if !numbers.is_finite() {
+                return Err(format!("'{name}' is not finite"));
+            }
+            *field = Some(numbers);
+        }
+        Ok(spec)
+    }
+
+    /// Puts what the document has over `pose`.
+    fn over(&self, mut pose: Transform3D) -> Transform3D {
+        if let Some(position) = self.position {
+            pose.position = position;
+        }
+        if let Some(rotation) = self.rotation {
+            pose.rotation = Transform3D::rotation_from_euler(rotation);
+        }
+        if let Some(scale) = self.scale {
+            pose.scale = scale;
+        }
+        pose
+    }
+
+    /// An entity that is 3D already and has no pose in the document stays where it is, as in 2D.
+    fn apply(&self, world: &mut World, id: EntityId) {
+        if *self != Self::default() || !matches!(world.spatial(id), Some(Spatial::D3(_))) {
+            world.set_spatial(id, Spatial::D3(self.over(Transform3D::default())));
+        }
+    }
+}
+
+/// `pose` with the parts that `fields` has, by the names a scene file gives them. `component` is
+/// `Transform2D` or `Transform3D`, and has to be the kind of pose the entity has, if it has one.
 #[cfg(feature = "tools")]
-pub(crate) fn set_pose(pose: &mut Transform2D, fields: &[(String, Value)]) -> Result<(), String> {
+pub(crate) fn set_pose(pose: Spatial, component: &str, fields: &[(String, Value)]) -> Result<Spatial, String> {
+    match (pose, component.eq_ignore_ascii_case("Transform3D")) {
+        (Spatial::D3(pose), true) => Ok(Spatial::D3(Transform3DSpec::parse(fields)?.over(pose))),
+        (Spatial::None, true) => {
+            Ok(Spatial::D3(Transform3DSpec::parse(fields)?.over(Transform3D::default())))
+        }
+        (Spatial::D2(mut pose), false) => set_pose_2d(&mut pose, fields).map(|()| Spatial::D2(pose)),
+        (Spatial::None, false) => {
+            let mut pose = Transform2D::default();
+            set_pose_2d(&mut pose, fields).map(|()| Spatial::D2(pose))
+        }
+        (Spatial::D2(_), true) => Err("a 2D entity has no Transform3D".into()),
+        (Spatial::D3(_), false) => Err("a 3D entity has no Transform2D".into()),
+    }
+}
+
+#[cfg(feature = "tools")]
+fn set_pose_2d(pose: &mut Transform2D, fields: &[(String, Value)]) -> Result<(), String> {
     use super::props::{read_float, read_vec2};
     for (name, value) in fields {
         match name.as_str() {
@@ -110,8 +183,12 @@ pub struct EntitySpec {
     /// The C# entity `layer`. Kept on the Rust entity as an [`EntityLayer`] component (when not
     /// zero), and the starting sorting layer of the renderers the entity's type makes.
     pub layer: i32,
+    /// The same by name, as the file has it. The [`Registry`] knows the number when the entity is made.
+    pub layer_name: Option<String>,
     pub enabled: bool,
     pub transform: Option<TransformSpec>,
+    /// Set on every entity of a 3D document that is somewhere, `None` in 2D.
+    pub transform3d: Option<Transform3DSpec>,
     pub properties: Vec<(String, Value)>,
     pub components: Vec<ComponentSpec>,
     pub children: Vec<EntitySpec>,
@@ -121,6 +198,11 @@ impl EntitySpec {
     /// How many entities this one and everything under it makes.
     pub fn count(&self) -> usize {
         1 + self.children.iter().map(EntitySpec::count).sum::<usize>()
+    }
+
+    /// Whether this entity or one under it is in 3D.
+    pub(super) fn has_3d(&self) -> bool {
+        self.transform3d.is_some() || self.children.iter().any(EntitySpec::has_3d)
     }
 
     pub fn property(&self, key: &str) -> Option<&Value> {
@@ -151,7 +233,10 @@ pub struct PrefabSpec {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PrefabOverrides {
     pub name: Option<String>,
+    /// Of a 3D prefab it moves x and y.
     pub position: Option<Vec2>,
+    /// Of a 3D prefab. A 2D one has no use for it.
+    pub position3d: Option<Vec3>,
     /// Replace or add root properties (what a registered entity factory reads).
     pub properties: Vec<(String, Value)>,
 }
@@ -232,17 +317,31 @@ impl EntitySpec {
             return Err(format!("a document holds at most {MAX_ENTITIES} entities"));
         }
         *budget -= 1;
+        let (layer, layer_name) = match field(object, "layer") {
+            Some(Value::String(name)) => (0, Some(name.clone())),
+            None | Some(Value::Number(_)) => (number(object, "layer", 0.0).round() as i32, None),
+            Some(_) => {
+                let name = text(object, "name");
+                return Err(format!("entity '{name}': a layer is one of the project's names or a number"));
+            }
+        };
         let mut spec = Self {
             name: text(object, "name"),
             type_name: text(object, "type"),
             tag: text(object, "tag"),
-            layer: number(object, "layer", 0.0).round() as i32,
+            layer,
+            layer_name,
             enabled: field(object, "enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
             transform: field(object, "transform_2d")
                 .and_then(Value::as_object)
                 .map(parse_transform),
+            transform3d: field(object, "transform_3d")
+                .and_then(Value::as_object)
+                .map(Transform3DSpec::parse)
+                .transpose()
+                .map_err(|error| format!("entity '{}': {error}", text(object, "name")))?,
             properties: properties(object, "properties"),
             components: Vec::new(),
             children: Vec::new(),
@@ -296,6 +395,11 @@ impl SceneSpec {
             properties: properties(object, "properties"),
             entities,
         })
+    }
+
+    /// Whether the scene is a `scene 3d`.
+    pub fn is_3d(&self) -> bool {
+        self.scene_type == SCENE_3D || self.entities.iter().any(EntitySpec::has_3d)
     }
 
     pub fn entity_count(&self) -> usize {
@@ -412,7 +516,10 @@ impl PrefabSpec {
         if let Some(name) = overrides.name.as_ref().filter(|n| !n.trim().is_empty()) {
             root.name.clone_from(name);
         }
-        if let Some(position) = overrides.position {
+        if let Some(spec) = &mut root.transform3d {
+            let flat = overrides.position.map(|p| p.extend(spec.position.unwrap_or_default().z));
+            spec.position = overrides.position3d.or(flat).or(spec.position);
+        } else if let Some(position) = overrides.position {
             root.transform
                 .get_or_insert_with(TransformSpec::default)
                 .position = position;
@@ -535,6 +642,9 @@ fn spawn(
             transform.apply(entity.transform_mut());
         }
     }
+    if let Some(transform) = &spec.transform3d {
+        transform.apply(world, id);
+    }
     let nonspatial = spec.property(NONSPATIAL_PROPERTY).and_then(Value::as_bool) == Some(true);
     let authored;
     let entity_properties = if nonspatial {
@@ -550,11 +660,21 @@ fn spawn(
     }
     // C# sets the layer only when the document gives a non-zero one, so a reload of an entity
     // whose block has no layer keeps the layer it has.
-    if spec.layer != 0 {
+    let layer = match &spec.layer_name {
+        None => spec.layer,
+        Some(name) => registry.layer_number(name).map_or_else(
+            |message| {
+                report.failures.push((spec.name.clone(), "layer".into(), message));
+                0
+            },
+            |number| number as i32,
+        ),
+    };
+    if layer != 0 {
         match world.get_mut::<EntityLayer>(id) {
-            Some(layer) => layer.0 = spec.layer,
+            Some(kept) => kept.0 = layer,
             None => {
-                world.add(id, EntityLayer(spec.layer));
+                world.add(id, EntityLayer(layer));
             }
         }
     }

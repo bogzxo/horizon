@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use horizon_hidl::{SyntaxToken, TokenKind, Value, lex_lenient};
 
 use super::builtins::SCENE_NODE;
-use super::documents::{EntitySpec, MAX_DEPTH, MAX_ENTITIES, PrefabSpec, SceneSpec};
+use super::documents::{EntitySpec, MAX_DEPTH, MAX_ENTITIES, PrefabSpec, SCENE_3D, SceneSpec};
 
 type Fields = Vec<(String, Value)>;
 
@@ -19,6 +19,7 @@ pub enum DocumentKind {
 #[derive(Clone, Debug)]
 pub struct DocumentV2 {
     kind: DocumentKind,
+    in_3d: bool,
     source: String,
     namespace: String,
     settings: Fields,
@@ -412,17 +413,18 @@ impl DocumentV2 {
             budget: MAX_ENTITIES,
         };
         let kind = if parser.take("scene") {
-            let dimension = parser.token().index;
-            if parser.source[dimension..].starts_with("3d") {
-                return Err(parser.error("scene 3d is reserved"));
-            }
-            parser.expect("2")?;
-            parser.expect("d")?;
             DocumentKind::Scene
         } else {
             parser.expect("prefab")?;
             DocumentKind::Prefab
         };
+        // A scene says which it is. A prefab is 2D unless it says `3d`, and may say `2d`.
+        let in_3d = parser.take("3");
+        if in_3d || parser.take("2") {
+            parser.expect("d")?;
+        } else if kind == DocumentKind::Scene {
+            return Err(parser.error("expected '2'"));
+        }
         parser.take(";");
         let wrapped = parser.take("{");
         let namespace = if parser.take("namespace") {
@@ -457,6 +459,7 @@ impl DocumentV2 {
         }
         Ok(Self {
             kind,
+            in_3d,
             source: source.to_owned(),
             namespace,
             settings,
@@ -466,6 +469,11 @@ impl DocumentV2 {
 
     pub fn kind(&self) -> DocumentKind {
         self.kind
+    }
+
+    /// Whether it starts with `scene 3d` or `prefab 3d`.
+    pub fn is_3d(&self) -> bool {
+        self.in_3d
     }
 
     pub fn serialize_v2(&self) -> String {
@@ -481,6 +489,7 @@ impl DocumentV2 {
         F: FnMut(&str, &str) -> Result<(String, DocumentV2), String>,
     {
         let mut resolver = Resolver {
+            in_3d: self.in_3d,
             stack: vec![path.to_owned()],
             budget: MAX_ENTITIES,
             load,
@@ -491,7 +500,7 @@ impl DocumentV2 {
             .iter()
             .map(|node| {
                 let resolved = resolver.node(node, path, None, 0)?;
-                EntitySpec::parse(&resolved.into_value(), 0, &mut entity_budget)
+                EntitySpec::parse(&resolved.into_value(self.in_3d), 0, &mut entity_budget)
             })
             .collect::<Result<Vec<_>, String>>()?;
         let name = if !self.namespace.is_empty() {
@@ -522,7 +531,7 @@ impl DocumentV2 {
         let (name, properties, entities) = self.expand(path, load)?;
         Ok(SceneSpec {
             name,
-            scene_type: "Scene2D".into(),
+            scene_type: if self.in_3d { SCENE_3D } else { "Scene2D" }.into(),
             properties,
             entities,
         })
@@ -616,7 +625,8 @@ impl Resolved {
         Err(format!("unknown remove target '{}'", path.join(".")))
     }
 
-    fn into_value(self) -> Value {
+    fn into_value(self, in_3d: bool) -> Value {
+        let own_pose = if in_3d { "Transform3D" } else { "Transform2D" };
         let mut entity = vec![
             ("name".into(), Value::String(self.name)),
             ("type".into(), Value::String(SCENE_NODE.into())),
@@ -643,7 +653,7 @@ impl Resolved {
         }
         let mut components = Vec::new();
         for (instance, kind, fields) in self.components {
-            if kind.eq_ignore_ascii_case("Transform2D") || kind == "Horizon.Engine.Transform2D" {
+            if kind.eq_ignore_ascii_case(own_pose) || kind.strip_prefix("Horizon.Engine.") == Some(own_pose) {
                 for (key, value) in fields {
                     let key = if key == "at" || key == "position" {
                         "pos".into()
@@ -660,20 +670,24 @@ impl Resolved {
                 ]));
             }
         }
-        if !transform.is_empty() {
-            entity.push(("transform_2d".into(), Value::Object(transform)));
+        // Every entity of a 3D document is in 3D, also where it leaves its pose out.
+        let nowhere = entity.iter().any(|(key, value)| key == "spatial" && value.as_str() == Some("none"));
+        if !transform.is_empty() || (in_3d && !nowhere) {
+            let key = if in_3d { "transform_3d" } else { "transform_2d" };
+            entity.push((key.into(), Value::Object(transform)));
         }
         entity.push(("properties".into(), Value::Object(properties)));
         entity.push(("components".into(), Value::Array(components)));
         entity.push((
             "children".into(),
-            Value::Array(self.children.into_iter().map(Self::into_value).collect()),
+            Value::Array(self.children.into_iter().map(|child| child.into_value(in_3d)).collect()),
         ));
         Value::Object(entity)
     }
 }
 
 struct Resolver<F> {
+    in_3d: bool,
     stack: Vec<String>,
     budget: usize,
     load: F,
@@ -695,7 +709,8 @@ where
         }
         self.budget -= 1;
         let mut result = if let Some(base) = &node.base {
-            let (path, prefab) = (self.load)(path, base)?;
+            let owner = path;
+            let (path, prefab) = (self.load)(owner, base)?;
             if self.stack.contains(&path) {
                 return Err(format!(
                     "prefab cycle: {} -> {path}",
@@ -704,6 +719,15 @@ where
             }
             if prefab.kind != DocumentKind::Prefab {
                 return Err(format!("'{path}' is not a prefab"));
+            }
+            if prefab.in_3d != self.in_3d {
+                let kind = |in_3d| if in_3d { "3D" } else { "2D" };
+                let owner = if owner.is_empty() { "this document" } else { owner };
+                return Err(format!(
+                    "'{owner}' is {} and its prefab '{path}' is {}. They have to be the same",
+                    kind(self.in_3d),
+                    kind(prefab.in_3d)
+                ));
             }
             self.stack.push(path.clone());
             let result = self.node(&prefab.roots[0], &path, None, depth + 1);
@@ -786,7 +810,7 @@ fn name_literal(name: &str) -> String {
     }
 }
 
-fn write_node(out: &mut String, entity: &EntitySpec, depth: usize) {
+fn write_node(out: &mut String, entity: &EntitySpec, depth: usize, in_3d: bool) {
     use std::fmt::Write;
     let indent = "    ".repeat(depth);
     let inner = format!("{indent}    ");
@@ -795,7 +819,9 @@ fn write_node(out: &mut String, entity: &EntitySpec, depth: usize) {
     if let Value::Object(fields) = object {
         for (key, value) in fields {
             match (key.as_str(), value) {
-                ("transform_2d", Value::Object(fields)) => {
+                // A 2D pose, of an entity a script made, means nothing in a 3D document.
+                ("transform_2d", _) if in_3d => {}
+                ("transform_2d" | "transform_3d", Value::Object(fields)) => {
                     for (key, value) in fields {
                         write_field(out, &inner, if key == "pos" { "at" } else { &key }, &value);
                     }
@@ -820,7 +846,7 @@ fn write_node(out: &mut String, entity: &EntitySpec, depth: usize) {
         let _ = writeln!(out, "{inner}}}");
     }
     for child in &entity.children {
-        write_node(out, child, depth + 1);
+        write_node(out, child, depth + 1, in_3d);
     }
     let _ = writeln!(out, "{indent}}}");
 }
@@ -829,7 +855,8 @@ impl SceneSpec {
     /// Converts a legacy scene into an editable v2 document without expanding other documents.
     pub fn migrate_v2(&self) -> Result<DocumentV2, String> {
         use std::fmt::Write;
-        let mut source = String::from("scene 2d\n");
+        let in_3d = self.is_3d();
+        let mut source = String::from(if in_3d { "scene 3d\n" } else { "scene 2d\n" });
         if !self.name.is_empty() {
             let _ = writeln!(source, "namespace {};", name_literal(&self.name));
         }
@@ -841,7 +868,7 @@ impl SceneSpec {
             source.push_str("}\n");
         }
         for entity in &self.entities {
-            write_node(&mut source, entity, 0);
+            write_node(&mut source, entity, 0, in_3d);
         }
         DocumentV2::parse(&source)
     }
@@ -851,11 +878,12 @@ impl PrefabSpec {
     /// Converts a legacy prefab into an editable v2 document.
     pub fn migrate_v2(&self) -> Result<DocumentV2, String> {
         use std::fmt::Write;
-        let mut source = String::from("prefab\n");
+        let in_3d = self.root.has_3d();
+        let mut source = String::from(if in_3d { "prefab 3d\n" } else { "prefab\n" });
         if !self.name.is_empty() {
             let _ = writeln!(source, "namespace {};", name_literal(&self.name));
         }
-        write_node(&mut source, &self.root, 0);
+        write_node(&mut source, &self.root, 0, in_3d);
         DocumentV2::parse(&source)
     }
 }
@@ -894,16 +922,239 @@ mod tests {
     fn refuses_duplicates_and_prefab_cycles() {
         assert!(DocumentV2::parse("scene 2d entity x {} entity x {}").is_err());
         assert!(DocumentV2::parse("scene 2d entity x { Text2D a {} Text2D a {} }").is_err());
-        assert!(
-            DocumentV2::parse("scene 3d")
-                .unwrap_err()
-                .contains("reserved")
-        );
+        for not_a_dimension in ["scene", "scene 4d", "scene 3", "scene 3dx", "prefab 4d entity a {}"] {
+            assert!(DocumentV2::parse(not_a_dimension).is_err(), "{not_a_dimension}");
+        }
+        assert!(!DocumentV2::parse("prefab 2d entity a {}").unwrap().is_3d());
         let doc = DocumentV2::parse("prefab entity a: loop {}").unwrap();
         assert!(
             doc.prefab("loop", |_, _| Ok(("loop".into(), doc.clone())))
                 .unwrap_err()
                 .contains("cycle")
         );
+    }
+
+    /// The document of section 9.1 of the Horizon 3D plan.
+    const CITADEL: &str = r#"scene 3d
+settings {
+  gravity: (0, -9.81, 0)
+  tick_rate: 60
+}
+
+entity World {
+  WorldEnvironment3D environment {
+    sky: atmosphere
+    sky_intensity: 1
+    gi: probes
+    gi_intensity: 1
+    ambient: 0x202632
+    fog_density: 0.012
+    fog_height: 2
+    fog_falloff: 0.25
+    fog_anisotropy: 0.6
+    exposure: auto
+    tonemap: agx
+    bloom: true
+    bloom_intensity: 0.25
+  }
+}
+
+entity Sun {
+  rotation: (-38, 32, 0)
+  DirectionalLight3D light {
+    color: 0xfff1dc
+    illuminance: 90000
+    angular_size: 0.53
+    cast_shadows: true
+  }
+}
+
+entity Hall {
+  entity Floor {
+    at: (0, -0.1, 0)
+    PrototypeBlock3D block { shape: box size: (24, 0.2, 16) material: "slate" }
+  }
+  entity SouthWall {
+    at: (0, 2, 8)
+    PrototypeBlock3D block {
+      shape: doorway_wall
+      size: (24, 4, 0.3)
+      opening: (0, 0, 2.2, 3)
+      material: "putty"
+    }
+  }
+  entity Stairs {
+    at: (-8, 0, -4)
+    PrototypeBlock3D block { shape: linear_stairs size: (3, 2.4, 4.2) steps: 14 material: "orange" }
+  }
+  entity Lantern {
+    at: (4, 3.2, 1)
+    OmniLight3D light { color: 0xffb46b intensity: 900 range: 9 source_radius: 0.08 cast_shadows: true }
+  }
+  entity Spot {
+    at: (-4, 3.6, 0)
+    rotation: (-90, 0, 0)
+    SpotLight3D light { color: 0xdfe9ff intensity: 2400 range: 12 inner_angle: 18 outer_angle: 32 }
+  }
+  entity Reflections {
+    at: (0, 2, 0)
+    ReflectionProbe3D probe { size: (24, 4, 16) blend: 1 refresh: once }
+  }
+}
+
+entity Statue {
+  at: (0, 0, 14)
+  rotation: (0, 180, 0)
+  scale: (1.2, 1.2, 1.2)
+  NaniteMesh3D mesh {
+    asset: "assets/models/guardian.glb"
+    cast_shadows: true
+    lod_bias: 0
+  }
+  Material3D bronze {
+    slot: "Armour"
+    base_color: 0xb08050
+    metallic: 1
+    roughness: 0.35
+    normal_map: "assets/textures/bronze_n.png"
+  }
+  Collider3D hull { shape: mesh }
+}
+
+entity Crate {
+  at: (3, 1, 2)
+  PrototypeBlock3D block { shape: box size: (0.8, 0.8, 0.8) material: "blue" collide: false }
+  RigidBody3D body { mass: 25 friction: 0.6 restitution: 0.1 }
+  Collider3D hull { shape: box size: (0.8, 0.8, 0.8) }
+}
+
+entity Fountain {
+  at: (0, 0.4, 26)
+  AudioSource3D water {
+    audio: "assets/audio/fountain.ogg"
+    loop: true
+    volume: 0.8
+    min_distance: 2
+    max_distance: 24
+  }
+}
+
+entity Overview {
+  at: (0, 14, 30)
+  rotation: (-28, 0, 0)
+  Camera3D camera { fov: 55 near: 0.05 active: false }
+}
+
+entity Hero : prefabs.character_controller_3d {
+  at: (0, 0.1, 4)
+  controller.sprint_speed: 8
+}
+
+entity Hud {
+  CanvasLayer layer { layout_path: "layouts/hud.layout.hor" order: 10 }
+}
+"#;
+
+    const HERO: &str = "prefab 3d
+entity Character {
+  scale: (1, 1, 1)
+  CharacterBody3D body { step_height: 0.35 }
+  Script controller { sprint_speed: 6 }
+  entity Head { at: (0, 1.6, 0) Camera3D camera { fov: 70 } }
+}";
+
+    fn loads(source: &'static str) -> impl Fn(&str, &str) -> Result<(String, DocumentV2), String> {
+        move |_, name| Ok((format!("{}.prefab.hor", name.replace('.', "/")), DocumentV2::parse(source)?))
+    }
+
+    #[test]
+    fn citadel_scene_parses() {
+        use glam::Vec3;
+        use horizon_scene::{Spatial, Transform3D, World};
+
+        let doc = DocumentV2::parse(CITADEL).unwrap();
+        assert!(doc.is_3d());
+        let saved = doc.serialize_v2();
+        assert!(saved.starts_with("scene 3d\nsettings {\n"), "{saved}");
+        assert_eq!(DocumentV2::parse(&saved).unwrap().serialize_v2(), saved);
+
+        let spec = doc.scene("scenes/citadel.scene.hor", loads(HERO)).unwrap();
+        assert!(spec.is_3d());
+        assert_eq!(spec.properties[0], ("gravity".into(), Value::Vector(vec![0.0, -9.81, 0.0])));
+        let names: Vec<_> = spec.entities.iter().map(|entity| entity.name.as_str()).collect();
+        assert_eq!(names, ["World", "Sun", "Hall", "Statue", "Crate", "Fountain", "Overview", "Hero", "Hud"]);
+        assert_eq!(spec.entity_count(), 16);
+        let entity = |name: &str| spec.entities.iter().find(|entity| entity.name == name).unwrap();
+        let wall = &entity("Hall").children[1].components[0];
+        assert_eq!((wall.type_name.as_str(), wall.name.as_str()), ("PrototypeBlock3D", "block"));
+        assert_eq!(wall.properties[0].1.as_str(), Some("doorway_wall"));
+        assert_eq!(wall.properties[2].1, Value::Vector(vec![0.0, 0.0, 2.2, 3.0]));
+        let hero = entity("Hero");
+        assert_eq!(hero.components[1].properties, [("sprint_speed".into(), Value::Number(8.0))]);
+        assert_eq!(entity("Hud").components[0].type_name, "CanvasLayer");
+
+        // Every entity is in 3D, with or without a pose of its own, and those of the prefab too.
+        let mut world = World::new();
+        let registry = crate::assets2d::Registry::standard();
+        spec.apply(&mut world, &registry);
+        assert_eq!(world.len(), 16);
+        assert!(world.iter().all(|(_, entity)| matches!(entity.spatial(), Spatial::D3(_))));
+        let pose = |name: &str| *world.entity(world.find(name).unwrap()).unwrap().transform3d().unwrap();
+        assert_eq!(pose("World"), Transform3D::default());
+        assert_eq!(pose("Statue").position, Vec3::new(0.0, 0.0, 14.0));
+        assert_eq!(pose("Statue").scale, Vec3::splat(1.2));
+        assert!((pose("Spot").rotation * -Vec3::Z).abs_diff_eq(-Vec3::Y, 1e-6), "the spot shines down");
+        let head = world.world_matrix(world.find("Head").unwrap()).unwrap();
+        assert!(head.translation.abs_diff_eq(Vec3::new(0.0, 1.7, 4.0), 1e-6));
+
+        // Read again over the running scene, only what the document places is put back.
+        let moved = Transform3D::at(Vec3::splat(5.0));
+        for name in ["Crate", "Hall"] {
+            world.set_spatial(world.find(name).unwrap(), Spatial::D3(moved));
+        }
+        spec.apply(&mut world, &registry);
+        let pose = |name: &str| *world.entity(world.find(name).unwrap()).unwrap().transform3d().unwrap();
+        assert_eq!((pose("Crate").position, pose("Hall")), (Vec3::new(3.0, 1.0, 2.0), moved));
+    }
+
+    #[test]
+    fn prefab_dimension_mismatch_names_both_files() {
+        let flat = "prefab entity Coin { CanvasLayer hud {} }";
+        let solid = "prefab 3d entity Coin { CanvasLayer hud {} }";
+        for (scene, wrong, right) in [("scene 3d", flat, solid), ("scene 2d", solid, flat)] {
+            let doc = DocumentV2::parse(&format!("{scene} entity A : prefabs.coin {{}}")).unwrap();
+            let error = doc.scene("scenes/level.scene.hor", loads(wrong)).unwrap_err();
+            assert!(error.contains("scenes/level.scene.hor") && error.contains("prefabs/coin.prefab.hor"), "{error}");
+            assert!(error.contains("3D") && error.contains("2D"), "{error}");
+            doc.scene("scenes/level.scene.hor", loads(right)).unwrap();
+        }
+        // Also when the wrong one is only reached through another prefab, which is then the one to name.
+        let doc = DocumentV2::parse("scene 3d entity A : outer {}").unwrap();
+        let error = doc
+            .scene("scenes/level.scene.hor", |_, name| {
+                let source = if name == "outer" { "prefab 3d entity O : inner {}" } else { flat };
+                Ok((format!("{name}.prefab.hor"), DocumentV2::parse(source)?))
+            })
+            .unwrap_err();
+        assert!(error.contains("outer.prefab.hor") && error.contains("inner.prefab.hor"), "{error}");
+    }
+
+    #[test]
+    fn a_3d_entity_takes_three_numbers_and_has_no_size() {
+        let read = |fields: &str| SceneSpec::parse(&format!("scene 3d entity Box {{ {fields} }}"));
+        for (fields, says) in [
+            ("at: (1, 2)", "three numbers"),
+            ("rotation: 90", "'rotation'"),
+            ("scale: (1, 2, 3, 4)", "three numbers"),
+            ("size: (1, 2, 3)", "'size'"),
+            ("z_offset: 1", "'z_offset'"),
+        ] {
+            let error = read(fields).unwrap_err();
+            assert!(error.contains("'Box'") && error.contains(says), "{error}");
+        }
+        let spec = read("Transform3D pose { position: (1, 2, 3) scale: (2, 2, 2) }").unwrap();
+        assert!(spec.entities[0].components.is_empty());
+        assert_eq!(spec.entities[0].transform3d.unwrap().position, Some(glam::Vec3::new(1.0, 2.0, 3.0)));
+        assert_eq!(read("spatial: none").unwrap().entities[0].transform3d, None);
     }
 }

@@ -1,8 +1,9 @@
 //! Scene components for 3D: meshes, blocks, lights, cameras and sound. Those of the physics world come
 //! from [`physics3d`](crate::physics3d).
 //!
-//! The fields and defaults are the contract. Slot 2D adds registry entries, snapshot codecs and the
-//! physics sync. Angles are degrees, lengths metres.
+//! The fields and defaults are the contract. Angles are degrees, lengths metres. `registry` has what a
+//! document calls them, `snapshot` how a snapshot keeps them, and `shapes` gives blocks and meshes their
+//! colliders.
 
 use glam::{Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,18 @@ pub use crate::physics3d::{
     BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, RigidBody3D, SpringArm3D,
 };
 pub use crate::render3d::{GiMode, Projection3D};
-use crate::scene::Component;
+use crate::physics3d::{Physics3D, place};
+use crate::scene::{Component, Context};
+
+mod registry;
+mod shapes;
+mod snapshot;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use registry::register;
+pub use shapes::{MeshShapes3D, block_tree, provide_collision};
+pub use snapshot::register_snapshot_codecs;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NaniteMesh3D {
@@ -300,7 +312,10 @@ pub struct WorldEnvironment3D {
     pub sky: Sky3D,
     pub sky_color: Color,
     pub sky_intensity: f32,
+    /// Light from everywhere, for a scene without bounced light.
     pub ambient: Color,
+    /// In lux, what a surface gets of white `ambient`. The sun has 90,000.
+    pub ambient_intensity: f32,
     pub gi: Gi3D,
     pub gi_intensity: f32,
     /// 0 for no fog.
@@ -313,6 +328,10 @@ pub struct WorldEnvironment3D {
     pub exposure: Exposure3D,
     /// In stops.
     pub exposure_bias: f32,
+    /// The colour of light that looks white, in kelvin.
+    pub white_temperature: f32,
+    /// How much greener that light is, from -1 to 1. Above 0 makes the image more magenta.
+    pub white_tint: f32,
     pub tonemap: ToneMap3D,
     pub bloom: bool,
     pub bloom_intensity: f32,
@@ -326,6 +345,8 @@ impl Default for WorldEnvironment3D {
             sky_color: Color { r: 0.4, g: 0.6, b: 0.9, a: 1.0 },
             sky_intensity: 1.0,
             ambient: Color::BLACK,
+            // Open shade on a sunny day.
+            ambient_intensity: 10_000.0,
             gi: Gi3D::Probes,
             gi_intensity: 1.0,
             fog_density: 0.0,
@@ -335,6 +356,8 @@ impl Default for WorldEnvironment3D {
             fog_color: Color::WHITE,
             exposure: Exposure3D::Auto,
             exposure_bias: 0.0,
+            white_temperature: 6500.0,
+            white_tint: 0.0,
             tonemap: ToneMap3D::Aces,
             bloom: true,
             bloom_intensity: 0.25,
@@ -468,36 +491,34 @@ impl Default for AudioListener3D {
     }
 }
 
-impl Component for NaniteMesh3D {}
-impl Component for PrototypeBlock3D {}
-impl Component for Material3D {}
-impl Component for DirectionalLight3D {}
-impl Component for OmniLight3D {}
-impl Component for SpotLight3D {}
-impl Component for WorldEnvironment3D {}
-impl Component for ReflectionProbe3D {}
-impl Component for Camera3D {}
-impl Component for AudioSource3D {}
-impl Component for AudioListener3D {}
+/// Every one gives its entity a 3D pose if it has none.
+macro_rules! placed {
+    ($($name:ident),*) => {
+        $(impl Component for $name {
+            fn initialize(&mut self, ctx: &mut Context<'_>) {
+                place(ctx);
+            }
+        })*
+    };
+}
+placed!(
+    Material3D, DirectionalLight3D, OmniLight3D, SpotLight3D, WorldEnvironment3D, ReflectionProbe3D, Camera3D,
+    AudioSource3D, AudioListener3D
+);
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_room_has_a_door_only_where_its_opening_has_an_area() {
-        let mut block = PrototypeBlock3D { shape: BlockKind3D::HollowRoom, ..Default::default() };
-        let openings = |block: &PrototypeBlock3D| match block.spec().shape {
-            BlockShape::HollowRoom { openings, .. } => openings.len(),
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(openings(&block), 1);
-        block.opening.z = 0.0;
-        assert_eq!(openings(&block), 0);
+impl Component for NaniteMesh3D {
+    fn initialize(&mut self, ctx: &mut Context<'_>) {
+        place(ctx);
+        shapes::attach(ctx);
     }
+}
 
-    #[test]
-    fn a_default_block_is_a_metre_cube() {
-        assert_eq!(PrototypeBlock3D::default().spec(), BlockSpec::default());
+impl Component for PrototypeBlock3D {
+    fn initialize(&mut self, ctx: &mut Context<'_>) {
+        place(ctx);
+        shapes::attach(ctx);
+    }
+    fn fixed_update(&mut self, ctx: &mut Context<'_>, dt: f32) {
+        Physics3D::request(ctx, dt);
     }
 }

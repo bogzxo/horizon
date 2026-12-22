@@ -1,1 +1,349 @@
-//! Growing clusters of at most 64 vertices and 124 triangles (plan section 4.1). Slot 1B fills this module.
+//! The welded surface that every step of the cooker works on, and its clusters of at most 64 vertices
+//! and 124 triangles (plan section 4.1). The remapping and the clusters are meshoptimizer's.
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::collections::HashMap;
+
+use bytemuck::{NoUninit, Zeroable};
+use glam::{DVec3, Vec2, Vec3};
+use horizon_mesh3d::{RasterClass, TriMesh};
+use meshopt::{SimplifyVertex, VertexDataAdapter};
+
+use crate::gpu::{MAX_TRIANGLES, MAX_VERTICES};
+use crate::payload::{GRID_MAX, from_octahedral, octahedral};
+use crate::{CookError, CookOptions, MIN_GRID_STEP};
+
+/// Positions further out than this, in metres, leave no room between real errors and
+/// [`ROOT_ERROR`](crate::ROOT_ERROR).
+const FARTHEST: f32 = 1.0e12;
+
+/// Three places in the vertex tables of a [`Surface`].
+pub(crate) type Face = [u32; 3];
+
+/// Everything that makes two vertices different, as `repr(C)` words, so equal vertices have equal bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Zeroable, NoUninit)]
+pub(crate) struct Vertex {
+    pub grid: [u32; 3],
+    /// Octahedral, as in the payload.
+    normal: u32,
+    uv: [f32; 2],
+    pub color: [u8; 4],
+    /// A vertex belongs to one material slot. So a border between materials is a seam like any other,
+    /// and a face's slot is that of its vertices.
+    pub slot: u32,
+}
+
+impl Vertex {
+    pub fn normal(&self) -> Vec3 {
+        from_octahedral(self.normal)
+    }
+    pub fn uv(&self) -> Vec2 {
+        self.uv.into()
+    }
+}
+
+/// What all levels of a mesh share. Simplifying only picks other entries of these tables, so no vertex
+/// of any level is off the grid.
+pub(crate) struct Surface {
+    pub origin: Vec3,
+    pub step: f32,
+    pub vertices: Vec<Vertex>,
+    /// Places in grid steps from the origin. They are whole numbers below 2²¹, so `f32` holds them exactly.
+    pub places: Vec<[f32; 3]>,
+    /// The first vertex at the same place. Two vertices with the same one are welded.
+    pub welded: Vec<u32>,
+    /// Which seams the simplifier has to keep: those of UVs and materials, or of materials only.
+    pub seams: [Vec<SimplifyVertex>; 2],
+    /// By material slot: alpha-tested or two-sided.
+    pub masked: Vec<bool>,
+    /// The vertices have colours of their own.
+    pub colors: bool,
+    /// By welded vertex: the part of the mesh it belongs to that hangs together.
+    shells: Vec<u32>,
+    /// By shell: the diagonal of the box around it, in grid steps.
+    pub shell_sizes: Vec<f64>,
+}
+
+/// A view of places for meshoptimizer.
+pub(crate) fn adapter(places: &[[f32; 3]]) -> VertexDataAdapter<'_> {
+    VertexDataAdapter::new(bytemuck::cast_slice(places), size_of::<[f32; 3]>(), 0)
+        .expect("a list of places is a whole number of places long")
+}
+
+impl Surface {
+    /// In grid steps from the origin.
+    pub fn at(&self, vertex: u32) -> DVec3 {
+        Vec3::from(self.places[vertex as usize]).as_dvec3()
+    }
+
+    /// In metres, with the arithmetic of `ClusterReader::position` and of the shaders.
+    pub fn decoded(&self, vertex: u32) -> Vec3 {
+        self.origin + Vec3::from(self.places[vertex as usize]) * self.step
+    }
+
+    pub fn is_masked(&self, face: &Face) -> bool {
+        self.masked[self.vertices[face[0] as usize].slot as usize]
+    }
+
+    pub fn shell(&self, face: &Face) -> u32 {
+        self.shells[self.welded[face[0] as usize] as usize]
+    }
+
+    pub fn welded(&self, face: &Face) -> Face {
+        face.map(|v| self.welded[v as usize])
+    }
+
+    /// Twice the area of a face along its normal, in grid steps. Exact, because the products stay below 2⁵³.
+    pub fn cross(&self, face: &Face) -> DVec3 {
+        let [a, b, c] = face.map(|v| self.at(v));
+        (b - a).cross(c - a)
+    }
+}
+
+/// One number for an edge between two welded vertices, the same from both sides.
+pub(crate) fn edge_key(a: u32, b: u32) -> u64 {
+    u64::from(a.min(b)) << 32 | u64::from(a.max(b))
+}
+
+pub(crate) fn edge_keys([a, b, c]: Face) -> [u64; 3] {
+    [edge_key(a, b), edge_key(b, c), edge_key(c, a)]
+}
+
+/// The Morton code of a place on the grid. Each coordinate has 21 bits.
+pub(crate) fn morton(at: DVec3) -> u64 {
+    let spread = |v: f64| {
+        let mut v = v.max(0.0) as u64 & 0x1f_ffff;
+        v = (v | v << 32) & 0x001f_0000_0000_ffff;
+        v = (v | v << 16) & 0x001f_0000_ff00_00ff;
+        v = (v | v << 8) & 0x100f_00f0_0f00_f00f;
+        v = (v | v << 4) & 0x10c3_0c30_c30c_30c3;
+        (v | v << 2) & 0x1249_2492_4924_9249
+    };
+    spread(at.x) | spread(at.y) << 1 | spread(at.z) << 2
+}
+
+/// Splits faces into clusters. Every face lands in exactly one, and no cluster mixes raster classes.
+pub(crate) fn split(surface: &Surface, faces: &[Face]) -> Vec<Vec<Face>> {
+    let (masked, opaque): (Vec<Face>, Vec<Face>) = faces.iter().partition(|f| surface.is_masked(f));
+    let mut clusters = vec![];
+    for faces in [opaque, masked].into_iter().filter(|f| !f.is_empty()) {
+        if vertex_count(&faces) * 2 < faces.len() * 3 {
+            clusters.extend(meshlets(surface, &faces, MAX_TRIANGLES as usize));
+        } else {
+            split_flat(surface, faces, &mut clusters);
+        }
+    }
+    clusters
+}
+
+/// For flat shading, where triangles share hardly any vertices. meshoptimizer would see loose pieces and
+/// make ragged clusters of them, whose long borders then can't be simplified. So it gets the welded
+/// faces, and only about as many for a cluster as have vertices enough.
+fn split_flat(surface: &Surface, mut faces: Vec<Face>, clusters: &mut Vec<Vec<Face>>) {
+    // An eighth less than would fit on average, because a cut through a flat polygon costs vertices.
+    let triangles = MAX_VERTICES as usize * faces.len() * 7 / (vertex_count(&faces) * 8);
+    let key = |mut face: Face| {
+        face.sort_unstable();
+        face
+    };
+    faces.sort_by_cached_key(|f| key(surface.welded(f)));
+    let welded: Vec<Face> = faces.iter().map(|f| surface.welded(f)).collect();
+    let mut taken = vec![0; faces.len()];
+    let mut original = |face: Face| {
+        let first = welded.partition_point(|f| key(*f) < key(face));
+        // Faces at the same place take turns.
+        taken[first] += 1;
+        faces[first + taken[first] - 1]
+    };
+    for cluster in meshlets(surface, &welded, triangles) {
+        let cluster: Vec<Face> = cluster.into_iter().map(&mut original).collect();
+        if vertex_count(&cluster) <= MAX_VERTICES as usize {
+            clusters.push(cluster);
+        } else {
+            clusters.extend(meshlets(surface, &cluster, MAX_TRIANGLES as usize));
+        }
+    }
+}
+
+fn vertex_count(faces: &[Face]) -> usize {
+    let mut vertices = faces.as_flattened().to_vec();
+    vertices.sort_unstable();
+    vertices.dedup();
+    vertices.len()
+}
+
+fn meshlets(surface: &Surface, faces: &[Face], triangles: usize) -> Vec<Vec<Face>> {
+    let places = adapter(&surface.places);
+    let meshlets = meshopt::build_meshlets(faces.as_flattened(), &places, MAX_VERTICES as usize, triangles, 0.0);
+    let faces = |m: meshopt::Meshlet| {
+        m.triangles.as_chunks::<3>().0.iter().map(|t| t.map(|v| m.vertices[v as usize])).collect()
+    };
+    meshlets.iter().map(faces).collect()
+}
+
+/// The origin and step of the mesh's grid. The step is the smallest power of two that the mesh fits, and
+/// the origin a multiple of it, so decoding adds no rounding near the world's origin.
+fn grid_for(lo: Vec3, hi: Vec3, finest: f32) -> Result<(Vec3, f32), CookError> {
+    let reach = lo.abs().max(hi.abs()).max_element();
+    if reach > FARTHEST {
+        return Err(CookError::TooLarge { what: format!("a grid out to {reach} metres") });
+    }
+    let (lo, hi) = (lo.as_dvec3(), hi.as_dvec3());
+    let mut step = f64::from(MIN_GRID_STEP);
+    while step < f64::from(finest) && step < f64::from(FARTHEST) {
+        step *= 2.0;
+    }
+    loop {
+        let origin = (lo / step).floor() * step;
+        if ((hi - origin) / step).round().max_element() <= f64::from(GRID_MAX) {
+            return Ok((origin.as_vec3(), step as f32));
+        }
+        step *= 2.0;
+    }
+}
+
+/// Snaps a mesh to its grid, joins equal vertices, and leaves out the triangles that have nothing to show.
+pub(crate) fn weld(mesh: &TriMesh, options: &CookOptions) -> Result<(Surface, Vec<Face>), CookError> {
+    if mesh.is_empty() {
+        return Err(CookError::Empty);
+    }
+    let used = || mesh.indices.iter().flatten().map(|v| mesh.positions[*v as usize]);
+    let (lo, hi) = used().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
+    let (origin, step) = grid_for(lo, hi, options.min_grid_step)?;
+
+    const UNUSED: u32 = u32::MAX;
+    let mut vertices = vec![Vertex { slot: UNUSED, ..Vertex::zeroed() }; mesh.positions.len()];
+    // A vertex that several materials share gets a copy for each.
+    let mut copies: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut faces = mesh.indices.clone();
+    for (face, slot) in faces.iter_mut().zip(&mesh.triangle_slots) {
+        let slot = u32::from(*slot);
+        let corners = face.map(|v| mesh.positions[v as usize]);
+        for corner in face {
+            let v = *corner as usize;
+            let known = vertices[v].slot;
+            if known == slot {
+                continue;
+            }
+            let grid = ((mesh.positions[v].as_dvec3() - origin.as_dvec3()) / f64::from(step)).round();
+            let vertex = Vertex {
+                grid: grid.to_array().map(|v| v as u32),
+                normal: octahedral(usable_normal(mesh.normals[v], corners)),
+                uv: usable_uv(mesh.uvs[v]).into(),
+                color: mesh.colors.as_ref().map_or([255; 4], |c| c[v]),
+                slot,
+            };
+            if known == UNUSED {
+                vertices[v] = vertex;
+            } else {
+                *corner = *copies.entry((*corner, slot)).or_insert_with(|| {
+                    vertices.push(vertex);
+                    vertices.len() as u32 - 1
+                });
+            }
+        }
+    }
+    let (count, remap) = meshopt::generate_vertex_remap(&vertices, Some(faces.as_flattened()));
+    let indices = meshopt::remap_index_buffer(Some(faces.as_flattened()), count, &remap);
+    let vertices = meshopt::remap_vertex_buffer(&vertices, count, &remap);
+
+    // Faces with two corners at one place, and second copies of a face in the same material.
+    let keys: Vec<[u32; 4]> = vertices.iter().map(|v| [v.grid[0], v.grid[1], v.grid[2], v.slot]).collect();
+    let indices = meshopt::filter_index_buffer(&indices, &keys);
+
+    let places: Vec<[f32; 3]> = vertices.iter().map(|v| v.grid.map(|g| g as f32)).collect();
+    let welded = meshopt::generate_position_remap(&adapter(&places));
+    let seams = [true, false].map(|uvs| {
+        let mut protect = vec![SimplifyVertex::None; vertices.len()];
+        for (vertex, first) in vertices.iter().zip(&welded) {
+            let other = &vertices[*first as usize];
+            if vertex.slot != other.slot || uvs && vertex.uv != other.uv {
+                // The simplifier asks every vertex at a place, so telling one is enough.
+                protect[*first as usize] = SimplifyVertex::Protect;
+            }
+        }
+        protect
+    });
+    let masked = mesh.slots.iter().map(|s| s.raster == RasterClass::Masked).collect();
+    let colors = mesh.colors.is_some();
+    let (shells, shell_sizes) = (vec![], vec![]);
+    let mut surface = Surface { origin, step, vertices, places, welded, seams, masked, colors, shells, shell_sizes };
+    let faces = without_loose_slivers(&surface, indices.as_chunks::<3>().0.to_vec());
+    find_shells(&mut surface, &faces);
+    if faces.iter().all(|f| surface.cross(f) == DVec3::ZERO) {
+        return Err(CookError::Empty);
+    }
+    Ok((surface, faces))
+}
+
+/// Every vertex points to one of its shell with a lower number or to itself, until the whole shell has the
+/// same one.
+fn find_shells(surface: &mut Surface, faces: &[Face]) {
+    fn first(shells: &mut [u32], mut v: u32) -> u32 {
+        while shells[v as usize] != v {
+            shells[v as usize] = shells[shells[v as usize] as usize];
+            v = shells[v as usize];
+        }
+        v
+    }
+    let mut shells: Vec<u32> = (0..surface.vertices.len() as u32).collect();
+    for [a, b, c] in faces.iter().map(|f| surface.welded(f)) {
+        for other in [b, c] {
+            let (x, y) = (first(&mut shells, a), first(&mut shells, other));
+            shells[x.max(y) as usize] = x.min(y);
+        }
+    }
+    let mut boxes = vec![(DVec3::MAX, DVec3::MIN); shells.len()];
+    for v in faces.iter().flat_map(|f| surface.welded(f)) {
+        let (lo, hi) = &mut boxes[first(&mut shells, v) as usize];
+        (*lo, *hi) = (lo.min(surface.at(v)), hi.max(surface.at(v)));
+    }
+    (0..shells.len() as u32).for_each(|v| shells[v as usize] = first(&mut shells, v));
+    surface.shells = shells;
+    surface.shell_sizes = boxes.into_iter().map(|(lo, hi)| (hi - lo).length()).collect();
+}
+
+/// Files have normals that are zero or not numbers. The face's own direction is the best guess then.
+fn usable_normal(normal: Vec3, [a, b, c]: [Vec3; 3]) -> Vec3 {
+    let unit = |v: DVec3| v.try_normalize().map(DVec3::as_vec3);
+    let [a, b, c] = [a, b, c].map(Vec3::as_dvec3);
+    unit(normal.as_dvec3()).or_else(|| unit((b - a).cross(c - a))).unwrap_or(Vec3::Y)
+}
+
+fn usable_uv(uv: Vec2) -> Vec2 {
+    // Adding zero turns -0 into 0, so the two have the same bytes.
+    if uv.is_finite() { uv.clamp(Vec2::splat(-1.0e9), Vec2::splat(1.0e9)) + 0.0 } else { Vec2::ZERO }
+}
+
+/// Leaves out faces without an area, except those that lie between other faces. They draw nothing, but
+/// without them the faces on their sides would no longer be connected, and could move apart in coarser
+/// levels.
+fn without_loose_slivers(surface: &Surface, mut faces: Vec<Face>) -> Vec<Face> {
+    let mut slivers: Vec<usize> = (0..faces.len()).filter(|f| surface.cross(&faces[*f]) == DVec3::ZERO).collect();
+    if slivers.is_empty() {
+        return faces;
+    }
+    let edges = |f: &Face| edge_keys(surface.welded(f));
+    let mut uses: HashMap<u64, u32> = HashMap::new();
+    faces.iter().flat_map(edges).for_each(|e| *uses.entry(e).or_default() += 1);
+    let mut keep = vec![true; faces.len()];
+    // Taking one out can leave the next with an open edge.
+    loop {
+        let before = slivers.len();
+        slivers.retain(|f| {
+            let edges = edges(&faces[*f]);
+            keep[*f] = edges.iter().all(|e| uses[e] >= 2);
+            if !keep[*f] {
+                edges.iter().for_each(|e| *uses.entry(*e).or_default() -= 1);
+            }
+            keep[*f]
+        });
+        if slivers.len() == before {
+            break;
+        }
+    }
+    let mut keep = keep.into_iter();
+    faces.retain(|_| keep.next().unwrap_or(false));
+    faces
+}

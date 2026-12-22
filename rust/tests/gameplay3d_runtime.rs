@@ -1,0 +1,900 @@
+//! Scripts of a 3D project on the host: every name that HIDL's table of the 3D world promises, layers by name,
+//! queries, contacts, and the default character controller on the VM, on the JIT and from a NativeAOT image.
+#![cfg(all(feature = "scripting", feature = "nanite"))]
+
+use std::{collections::BTreeMap, fmt::Write as _, fs, io, path::Path, sync::Arc};
+
+use hidl_compiler::gameplay::schema::{self, Component, D3, Member, MemberKind};
+use horizon::{
+    assets2d::{Assets2D, PropertyKind, Registry, SceneAssets, SceneSpec, SpawnReport},
+    components3d::{Camera3D, RigidBody3D, WorldEnvironment3D},
+    content::{ContentStore, MemorySource},
+    gameplay::{GameplayHost, Preset3D, ProjectFiles, ScriptProject, ScriptTier, TickInput, set_scene_gravity},
+    glam::Vec3,
+    hidl::Value,
+    physics3d::Physics3D,
+    render3d::DebugView,
+    scene::{EntityId, World, WorldSnapshot},
+};
+
+const DT: f32 = 1.0 / 60.0;
+const MANIFEST: &str = "project { layers: [world, actors, camera_blockers], tags: [player, crate], actions: [jump, look_x] }";
+
+/// A project in memory.
+#[derive(Clone, Default)]
+struct Files(BTreeMap<String, Vec<u8>>);
+
+impl Files {
+    fn new(files: &[(&str, &str)]) -> Self {
+        let files = files.iter().map(|(path, text)| (path.to_string(), text.as_bytes().to_vec()));
+        Self([("project.hor".to_owned(), MANIFEST.as_bytes().to_vec())].into_iter().chain(files).collect())
+    }
+
+    /// A scene with one behaviour script in it.
+    fn scene(script: &str, scene: &str) -> Self {
+        Self::new(&[("scripts/Probe.hor", script), ("scenes/Main.scene.hor", &format!("scene 3d\n{scene}"))])
+    }
+
+    fn from_disk(root: &Path) -> Self {
+        fn walk(root: &Path, directory: &Path, into: &mut BTreeMap<String, Vec<u8>>) {
+            for entry in fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(root, &path, into);
+                } else {
+                    let name = path.strip_prefix(root).unwrap().to_str().unwrap().replace('\\', "/");
+                    into.insert(name, fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut files = BTreeMap::new();
+        walk(root, root, &mut files);
+        Self(files)
+    }
+
+    fn course() -> Self {
+        Self::from_disk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gameplay3d_fixture"))
+    }
+
+    fn project(&self) -> ScriptProject {
+        ScriptProject::scan(self)
+    }
+
+    fn assets(&self, scene: &str) -> SceneAssets {
+        let source = MemorySource::from_entries(self.0.clone()).unwrap();
+        SceneAssets::new(&Assets2D::new(Arc::new(ContentStore::new(Arc::new(source)))), scene)
+    }
+}
+
+impl ProjectFiles for Files {
+    fn list(&self) -> Vec<String> {
+        self.0.keys().cloned().collect()
+    }
+    fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+        self.0.get(path).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path))
+    }
+}
+
+struct Game {
+    host: GameplayHost,
+    world: World,
+}
+
+fn boot(files: &Files, scene: &str, make: impl FnOnce(ScriptProject, Option<SceneAssets>) -> GameplayHost) -> Game {
+    let assets = files.assets(scene);
+    let host = make(files.project(), Some(assets.clone()));
+    let spec = assets.scene_spec(scene).unwrap();
+    let mut world = World::new();
+    world.resources.insert(assets.clone());
+    let report = spec.apply_with(&mut world, host.registry(), Some(&assets));
+    assert!(report.is_clean(), "{report:?}");
+    set_scene_gravity(&mut world, &spec);
+    world.initialize_all();
+    Game { host, world }
+}
+
+fn on_the_vm(project: ScriptProject, assets: Option<SceneAssets>) -> GameplayHost {
+    GameplayHost::for_project(project, assets).unwrap_or_else(|e| panic!("{e}"))
+}
+
+impl Game {
+    /// The scene of [`Files::scene`].
+    fn new(script: &str, scene: &str) -> Self {
+        boot(&Files::scene(script, scene), "scenes/Main.scene.hor", on_the_vm)
+    }
+
+    fn step(&mut self) {
+        self.step_with(&TickInput::default());
+    }
+
+    fn step_with(&mut self, input: &TickInput) {
+        self.host.step(&mut self.world, DT, input).unwrap_or_else(|fault| panic!("{fault}"));
+    }
+
+    fn entity(&self, name: &str) -> EntityId {
+        self.world.find(name).unwrap_or_else(|| panic!("no entity {name}"))
+    }
+
+    fn at(&self, name: &str) -> Vec3 {
+        self.world.world_matrix(self.entity(name)).unwrap().translation.into()
+    }
+
+    /// A field of the behaviour that is called `probe` on `entity`.
+    fn field(&self, entity: &str, field: &str) -> Value {
+        self.host.script_field(self.entity(entity), "probe", field).unwrap_or_else(|| panic!("no field {field}"))
+    }
+
+    fn text(&self, field: &str) -> String {
+        match self.field("Probe", field) {
+            Value::String(text) => text,
+            other => panic!("{field} is {other:?}"),
+        }
+    }
+
+    fn number(&self, field: &str) -> f64 {
+        self.field("Probe", field).as_f64().unwrap_or_else(|| panic!("{field} is no number"))
+    }
+
+    /// Everything a tick can change, without the line counters, which a rewind does not turn back.
+    fn state(&self) -> String {
+        let digest = self.host.state_digest(&self.world).unwrap();
+        let text = String::from_utf8_lossy(&digest);
+        let counters = ["line horizon.hor:", "line scripts/"].iter().filter_map(|start| text.find(start)).min();
+        text[..counters.unwrap_or(text.len())].to_owned()
+    }
+}
+
+// ---- the table of names ---------------------------------------------------------------------
+
+/// An argument for a parameter of the table.
+fn argument(name: &str, ty: &str, values: &[&str]) -> String {
+    match (ty, values) {
+        ("choice", [first, ..]) => format!("\"{first}\""),
+        ("vec3", _) if name == "at" || name == "from" => "vec3(0.0, 3.0, 0.0)".into(),
+        ("vec3", _) => "vec3(0.0, -1.0, 0.0)".into(),
+        ("text", _) => "\"look_x\"".into(),
+        ("float", _) if name == "distance" => "9.0".into(),
+        ("float", _) => "0.5".into(),
+        ("bool", _) => "true".into(),
+        ("layer", _) => "\"world\"".into(),
+        ("tag", _) => "\"player\"".into(),
+        other => panic!("what is a {other:?}"),
+    }
+}
+
+/// Lines that read every member of `on`, write what can be written, and call every method. What is not there is
+/// added to `missing`.
+fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
+    for member in members {
+        let name = member.name;
+        match member.kind {
+            MemberKind::Event => {}
+            MemberKind::Field => {
+                let _ = writeln!(out, "  if ({on}.{name} == null) missing = missing + \"{shape}.{name} \";");
+                if member.writable {
+                    let _ = writeln!(out, "  {{ let value = {on}.{name}; {on}.{name} = value; }}");
+                }
+                for value in member.values {
+                    let _ = writeln!(out, "  {on}.{name} = \"{value}\";");
+                }
+            }
+            MemberKind::Method => {
+                let given = |count: usize| {
+                    let params = member.params[..count].iter();
+                    params.map(|p| argument(p.name, p.ty, p.values)).collect::<Vec<_>>().join(", ")
+                };
+                // With and without what may be left out.
+                let needed = member.params.iter().filter(|p| !p.optional).count();
+                let mut calls = vec![given(needed), given(member.params.len())];
+                calls.dedup();
+                for value in member.params.first().map_or(&[][..], |p| p.values) {
+                    calls.push(format!("\"{value}\""));
+                }
+                for arguments in calls {
+                    let call = format!("{on}.{name}({arguments})");
+                    let line = match member.ty {
+                        "void" => format!("  {call};"),
+                        ty if ty.ends_with('?') => format!("  {{ let hit = {call}; }}"),
+                        _ => format!("  if ({call} == null) missing = missing + \"{shape}.{name}() \";"),
+                    };
+                    let _ = writeln!(out, "{line}");
+                }
+            }
+        }
+    }
+}
+
+/// A script that uses the whole table, and a scene with every component for it.
+fn whole_table() -> Files {
+    let mut body = String::new();
+    for root in D3.roots {
+        use_members(&mut body, root.name, root.members, root.name);
+    }
+    for shape in D3.shapes {
+        let on = match shape.name {
+            "Entity" => "nodes.Child",
+            "Transform3D" => "me.transform",
+            "Pose3D" => "me.pose",
+            "Hit3D" => "hit",
+            other => panic!("what is a {other}"),
+        };
+        use_members(&mut body, on, shape.members, shape.name);
+    }
+    let mut scene = String::from("entity Floor { layer: world PrototypeBlock3D block { size: (40, 0.2, 40) } }\n");
+    let _ = writeln!(scene, "entity Probe {{ at: (0, 6, 0) tag: player Probe probe {{}} entity Child {{ tag: crate }} }}");
+    for component in D3.components {
+        let name = component.name;
+        let _ = writeln!(scene, "entity Has{name} {{ at: (0, 9, 0) tag: crate {name} part {{}} }}");
+        use_members(&mut body, &format!("scene.Has{name}.part"), component.members, name);
+    }
+    let script = format!(
+        r#"behaviour Probe {{
+    var missing: text = "not run";
+    var names: text = "";
+    on fixed_tick(dt) {{
+        this.missing = use_everything(me, nodes);
+        this.names = layers.camera_blockers + tags.crate + actions.look_x + prefabs.thing;
+    }}
+}}
+"#
+    );
+    // One function may only use the names of its own scope, so everything stays in the hook.
+    let script = script.replace(
+        "        this.missing = use_everything(me, nodes);\n",
+        &format!(
+            "  var missing = \"\";\n  let hit = physics3d.raycast(vec3(0.0, 3.0, 0.0), vec3(0.0, -1.0, 0.0), 9.0, \"world\");\n{body}  if (assets == null) missing = missing + \"assets\";\n  this.missing = missing;\n"
+        ),
+    );
+    let mut files = Files::scene(&script, &scene);
+    files.0.insert("prefabs/thing.prefab.hor".into(), b"prefab 3d\nentity Thing {}".to_vec());
+    files
+}
+
+#[test]
+fn host_binds_every_schema_entry() {
+    let files = whole_table();
+    let project = files.project();
+    assert!(project.is_3d);
+    // What the compiler resolves a project with is what the host installs.
+    assert_eq!(schema::host_names(true), schema::NAMES_3D);
+    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
+    for _ in 0..3 {
+        game.step();
+        assert_eq!(game.text("missing"), "");
+        assert_eq!(game.host.take_output(), "");
+    }
+    assert_eq!(game.text("names"), "camera_blockerscratelook_xprefabs/thing.prefab.hor");
+}
+
+/// The engine's own component types for 3D, under the names documents use.
+fn registered() -> Vec<String> {
+    let components = Registry::standard().components().into_iter();
+    components.map(|c| c.short_name).filter(|name| name.ends_with("3D")).collect()
+}
+
+fn load(registry: &Registry, text: &str) -> (World, SpawnReport) {
+    let mut world = World::new();
+    let report = SceneSpec::parse(text).unwrap().apply(&mut world, registry);
+    (world, report)
+}
+
+#[test]
+fn the_table_and_the_registry_have_the_same_components() {
+    let registry = Registry::standard();
+    let mut listed: Vec<_> = D3.components.iter().map(|c| c.name.to_owned()).collect();
+    let mut registered = registered();
+    listed.sort();
+    registered.sort();
+    assert_eq!(listed, registered);
+
+    let fields = |c: &'static Component| c.members.iter().filter(|m| m.kind == MemberKind::Field && !m.default.is_empty());
+    let mut count = 0;
+    for component in D3.components {
+        let name = component.name;
+        let known = registry.properties(name).unwrap();
+        let names = |list: &mut dyn Iterator<Item = &'static str>| {
+            let mut names: Vec<_> = list.collect();
+            names.sort();
+            names
+        };
+        // The switch every component has is no property of the type, unless the type has one of its own.
+        let switch = (!registry.component_knows(name, "enabled")).then_some("enabled");
+        let expected = names(&mut known.iter().map(|p| p.name).chain(switch));
+        assert_eq!(names(&mut fields(component).map(|m| m.name)), expected, "{name}");
+        // Its defaults, written out, are what it has without them.
+        let mut written = String::new();
+        for field in fields(component) {
+            let kind = match known.iter().find(|p| p.name == field.name) {
+                Some(property) => property.kind,
+                None => PropertyKind::Bool,
+            };
+            let fits = match (field.ty, kind) {
+                ("choice", PropertyKind::Choice(values)) => values == field.values,
+                ("float", PropertyKind::Float) | ("int", PropertyKind::Int) | ("bool", PropertyKind::Bool) => true,
+                ("text", PropertyKind::Text) | ("asset", PropertyKind::Asset) | ("color", PropertyKind::Color) => true,
+                ("vec2", PropertyKind::Vec2) | ("vec3", PropertyKind::Vec3) | ("vec4", PropertyKind::Vec4) => true,
+                ("layers", PropertyKind::Array) => true,
+                _ => false,
+            };
+            assert!(fits, "{name}.{} is {} here and {kind:?} there", field.name, field.ty);
+            for alias in field.aliases {
+                assert!(registry.component_knows(name, alias), "{name}.{alias}");
+            }
+            let _ = write!(written, " {}: {}", field.name, field.default);
+            count += 1;
+        }
+        let (plain, report) = load(&registry, &format!("scene 3d entity E {{ {name} c {{}} }}"));
+        assert!(report.is_clean(), "{report:?}");
+        let (full, report) = load(&registry, &format!("scene 3d entity E {{ {name} c {{{written} }} }}"));
+        assert!(report.is_clean(), "{report:?}");
+        let read = |world: &World| registry.read_component(world, world.find("E").unwrap(), name).unwrap();
+        assert_eq!(read(&plain), read(&full), "{name}");
+    }
+    // Later work adds fields. It may not take any away, or old scenes would lose them.
+    assert!(D3.components.len() >= 15 && count >= 126, "{} components, {count} fields", D3.components.len());
+}
+
+// ---- what scripts ask for -------------------------------------------------------------------
+
+const FLOOR: &str = "entity Floor { at: (0, -0.5, 0) layer: world PrototypeBlock3D block { size: (40, 1, 40) } }\n";
+
+#[test]
+fn physics_steps_once_per_tick_with_the_gravity_of_the_scene() {
+    let mut game = Game::new(
+        "behaviour Probe { var ticks: int = 0; on fixed_tick(dt) { this.ticks += 1; } }",
+        "settings { gravity: (0, -6, 3) }
+        entity Probe { Probe probe {} }
+        entity Ball { at: (0, 100, 0) RigidBody3D body {} Collider3D hull { shape: sphere } }",
+    );
+    assert_eq!(game.world.resources.get::<Physics3D>().unwrap().gravity(), Vec3::new(0.0, -6.0, 3.0));
+    for _ in 0..60 {
+        game.step();
+    }
+    let ball = game.entity("Ball");
+    // Twice the steps would give twice the speed.
+    let velocity = game.world.get::<RigidBody3D>(ball).unwrap().velocity;
+    assert!(velocity.distance(Vec3::new(0.0, -6.0, 3.0)) < 0.01, "{velocity}");
+    let fallen = 100.0 - game.at("Ball").y;
+    assert!((3.0..3.1).contains(&fallen), "{fallen}");
+    assert_eq!(game.number("ticks"), 60.0);
+}
+
+#[test]
+fn queries_take_layers_by_name_and_leave_the_asker_out() {
+    const SCENE: &str = "
+        entity Probe { at: (0, 1, 0) layer: actors Probe probe {} Collider3D hull { layer: actors } }
+        entity Shelf { at: (0, 5, 0) Collider3D hull { layer: camera_blockers size: (4, 1, 4) } }
+        entity Crate { at: (6, 1, 0) tag: crate Collider3D hull { layer: [actors, camera_blockers] } }";
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var down: text = "";
+    var up: text = "";
+    var wide: text = "";
+    var around: int = -1;
+    var pushed: float = 0.0;
+    on fixed_tick(dt) {
+        let from = me.transform.at;
+        let below = physics3d.raycast(from, vec3(0.0, -1.0, 0.0), 9.0);
+        if (below != null) { this.down = below.entity.name; this.pushed = below.distance; }
+        let past = physics3d.raycast(from, vec3(0.0, 1.0, 0.0), 9.0, "world");
+        let above = physics3d.sweep_sphere(from, vec3(0.0, 1.0, 0.0), 9.0, 0.2, layers.camera_blockers);
+        this.up = (past == null ? "nothing " : "something ") + above.entity.name;
+        let side = physics3d.sweep_capsule(from, vec3(1.0, 0.0, 0.0), 9.0, 0.2, 1.0, ["actors", "camera_blockers"]);
+        this.wide = side.entity.name;
+        this.around = physics3d.overlap(from, 8.0, "camera_blockers").length;
+    }
+}"#,
+        &format!("{FLOOR}{SCENE}"),
+    );
+    // The first tick already asks the world as it was loaded.
+    game.step();
+    assert_eq!(game.text("down"), "Floor");
+    assert!((game.number("pushed") - 1.0).abs() < 0.01, "from the feet of the probe to the floor");
+    assert_eq!(game.text("up"), "nothing Shelf");
+    assert_eq!(game.text("wide"), "Crate");
+    assert_eq!(game.number("around"), 2.0);
+}
+
+#[test]
+fn a_layer_that_is_not_there_stops_the_script_with_the_names_there_are() {
+    let mut game = Game::new(
+        "behaviour Probe { on fixed_tick(dt) {
+            let hit = physics3d.raycast(me.transform.at, vec3(0.0, -1.0, 0.0), 9.0, \"wrold\");
+        } }",
+        "entity Probe { Probe probe {} }",
+    );
+    let fault = game.host.step(&mut game.world, DT, &TickInput::default()).unwrap_err().to_string();
+    assert!(fault.contains("'wrold'") && fault.contains("world, actors, camera_blockers"), "{fault}");
+}
+
+/// Twelve scripts look at a crate that each of them moves. All see it where the last step left it.
+#[test]
+fn script_order_does_not_change_queries() {
+    let mut scene = String::from(FLOOR);
+    for index in 0..12 {
+        let _ = writeln!(scene, "entity P{index} {{ at: ({index}, 9, 0) Probe probe {{}} }}");
+    }
+    scene.push_str("entity Crate { at: (0, 1, 0) RigidBody3D body { kind: kinematic } Collider3D hull { layer: actors } }");
+    let mut game = Game::new(
+        "behaviour Probe { var seen: vec3 = vec3(0.0, 0.0, 0.0); on fixed_tick(dt) {
+            let hit = physics3d.raycast(vec3(-20.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), 40.0, \"actors\");
+            if (hit != null) this.seen = hit.point;
+            let crate_ = scene.Crate.transform;
+            crate_.at = crate_.at + vec3(0.1, 0.0, 0.0);
+        } }",
+        &scene,
+    );
+    let mut last = None;
+    for _ in 0..5 {
+        game.step();
+        let seen: Vec<_> = (0..12).map(|index| game.field(&format!("P{index}"), "seen")).collect();
+        assert!(seen.iter().all(|point| *point == seen[0]), "{seen:?}");
+        assert_ne!(last.replace(seen[0].clone()), Some(seen[0].clone()), "the crate moves between ticks");
+    }
+}
+
+#[test]
+fn contacts_name_the_entity_on_the_other_side() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var log: text = "";
+    var up: float = 0.0;
+    func on_contact(contact: dynamic) {
+        this.log = this.log + (contact.began ? "+" : "-") + contact.entity.name + (contact.sensor ? "* " : " ");
+        if (contact.began && !contact.sensor) this.up = contact.normal.y;
+    }
+}"#,
+        &format!(
+            "{FLOOR}
+            entity Probe {{ at: (0, 4, 0) Probe probe {{}} RigidBody3D body {{}} Collider3D hull {{}} }}
+            entity Zone {{ at: (0, 2.4, 0) Collider3D zone {{ sensor: true size: (2, 0.2, 2) }} }}"
+        ),
+    );
+    for _ in 0..90 {
+        game.step();
+    }
+    assert_eq!(game.text("log"), "+Zone* -Zone* +Floor ");
+    assert!(game.number("up") > 0.99, "away from the floor: {}", game.number("up"));
+}
+
+#[test]
+fn what_physics_finds_wrong_is_printed_once() {
+    let mut game = Game::new(
+        "behaviour Probe { on fixed_tick(dt) {} }",
+        "entity Probe { Probe probe {} }
+        entity Statue { PrototypeBlock3D block { size: (0, 1, 1) } }",
+    );
+    for _ in 0..4 {
+        game.step();
+    }
+    let output = game.host.take_output();
+    assert!(output.contains("Statue"), "{output:?}");
+    assert_eq!(output.lines().count(), 1, "{output:?}");
+}
+
+#[test]
+fn a_property_the_registry_refuses_is_printed_and_keeps_its_value() {
+    let mut game = Game::new(
+        "behaviour Probe { on fixed_tick(dt) { scene.Crate.hull.mask = \"wrold\"; me.position = vec3(0.0/0.0, 0.0, 0.0); } }",
+        "entity Probe { at: (1, 2, 3) Probe probe {} } entity Crate { Collider3D hull { mask: actors } }",
+    );
+    for _ in 0..3 {
+        game.step();
+    }
+    let output = game.host.take_output();
+    assert!(output.contains("'wrold'") && output.contains("not a number"), "{output}");
+    assert_eq!(output.lines().count(), 2, "{output}");
+    assert_eq!(game.at("Probe"), Vec3::new(1.0, 2.0, 3.0));
+}
+
+#[test]
+fn enum_parameter_accepts_a_bare_case() {
+    const SCRIPT: &str = "enum CameraMode { third_person, first_person }
+behaviour Probe(mode: CameraMode = third_person) {
+    var seen: text = \"\";
+    on ready { this.seen = this.mode == CameraMode.first_person ? \"first\" : \"third\"; }
+}";
+    for (written, seen) in [("", "third"), ("mode: first_person", "first"), ("mode: \"third_person\"", "third")] {
+        let mut game = Game::new(SCRIPT, &format!("entity Probe {{ Probe probe {{ {written} }} }}"));
+        game.step();
+        assert_eq!(game.text("seen"), seen, "{written}");
+    }
+}
+
+#[test]
+fn a_prefab_is_spawned_at_a_point_and_moves_with_its_parent() {
+    let mut files = Files::scene(
+        "behaviour Probe { var left: int = 1; on fixed_tick(dt) {
+            if (this.left > 0) { this.left -= 1; spawn(prefabs.shot, at: nodes.Muzzle.world_position); }
+        } }",
+        "entity Probe { at: (1, 2, 3) rotation: (0, 90, 0) Probe probe {} entity Muzzle { at: (0, 0, -2) } }",
+    );
+    files.0.insert("prefabs/shot.prefab.hor".into(), b"prefab 3d\nentity Shot { Camera3D eye { fov: 33 } }".to_vec());
+    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
+    game.step();
+    let shot = game.entity("Shot");
+    assert_eq!(game.world.get::<Camera3D>(shot).unwrap().fov, 33.0);
+    // Turned by a quarter to the left, ahead is -X.
+    assert!(game.at("Shot").distance(Vec3::new(-1.0, 2.0, 3.0)) < 1e-5, "{}", game.at("Shot"));
+}
+
+#[test]
+fn transforms_read_and_write_under_all_their_names() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var turn: vec3 = vec3(0.0, 0.0, 0.0);
+    var ahead: vec3 = vec3(0.0, 0.0, 0.0);
+    on ready {
+        me.transform.at = vec3(1.0, 0.0, 0.0);
+        nodes.A.position = vec3(0.0, 2.0, 0.0);
+        nodes.A.rotation = vec3(0.0, 370.0, 0.0);
+        nodes.B.pose.at = vec3(0.0, 3.0, 0.0);
+        nodes.B.transform.orientation = quat.from_euler(vec3(0.0, 90.0, 0.0));
+        nodes.C.world_position = vec3(5.0, 5.0, 5.0);
+        nodes.C.scale = vec3(2.0, 2.0, 2.0);
+    }
+    on tick(dt) { this.turn = nodes.A.transform.rotation; this.ahead = nodes.B.transform.forward; }
+}"#,
+        "entity Probe { rotation: (0, 90, 0) Probe probe {} entity A {} entity B {} entity C {} }",
+    );
+    game.step();
+    game.step();
+    let near = |name: &str, at: [f32; 3]| {
+        let found = game.at(name);
+        assert!(found.distance(at.into()) < 1e-5, "{name} is at {found}");
+    };
+    near("Probe", [1.0, 0.0, 0.0]);
+    near("A", [1.0, 2.0, 0.0]);
+    near("B", [1.0, 3.0, 0.0]);
+    near("C", [5.0, 5.0, 5.0]);
+    // The angles a script wrote are the ones it reads.
+    assert_eq!(game.field("Probe", "turn"), Value::Vector(vec![0.0, 370.0, 0.0]));
+    let Value::Vector(ahead) = game.field("Probe", "ahead") else { panic!() };
+    assert!((ahead[0] + 1.0).abs() < 1e-5, "{ahead:?}");
+    assert_eq!(game.world.entity(game.entity("C")).unwrap().transform3d().unwrap().scale, Vec3::splat(2.0));
+}
+
+#[test]
+fn a_script_pushes_bodies_plays_sounds_and_takes_the_mouse() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if (this.tick == 1) {
+            input.capture_mouse(true);
+            scene.Ball.body.push(vec3(6.0, 0.0, 0.0));
+            scene.Ball.body.push(vec3(0.0, 0.0, 2.0), scene.Ball.transform.at);
+            scene.Horn.sound.play();
+        }
+        if (this.tick == 2) scene.Horn.sound.stop();
+    }
+}"#,
+        "settings { gravity: (0, 0, 0) }
+        entity Probe { Probe probe {} }
+        entity Ball { at: (0, 5, 0) RigidBody3D body { mass: 2 } Collider3D hull { shape: sphere } }
+        entity Horn { AudioSource3D sound { audio: \"a.ogg\" } }",
+    );
+    game.step();
+    let horn = game.entity("Horn");
+    let sounds = |game: &mut Game| game.host.take_sounds().iter().map(|s| (s.entity, s.play)).collect::<Vec<_>>();
+    assert_eq!(sounds(&mut game), [(horn, true)]);
+    assert_eq!(game.host.take_mouse_capture(), Some(true));
+    game.step();
+    assert_eq!(sounds(&mut game), [(horn, false)]);
+    assert_eq!(game.host.take_mouse_capture(), None);
+    game.step();
+    let velocity = game.world.get::<RigidBody3D>(game.entity("Ball")).unwrap().velocity;
+    assert!(velocity.distance(Vec3::new(3.0, 0.0, 1.0)) < 1e-4, "{velocity}");
+}
+
+#[test]
+fn pipeline3d_changes_the_environment_and_the_renderer() {
+    const SCRIPT: &str = "behaviour Probe { var ok: text = \"\"; on ready {
+        pipeline3d.gi = \"radiance_cache\";
+        pipeline3d.exposure_bias = -1.0;
+        pipeline3d.debug_view = \"clusters\";
+        pipeline3d.set_fog(0.25, 3.0, 0.5);
+        pipeline3d.set_bloom(false, 0.75, 2.0);
+        this.ok = pipeline3d.set_preset(\"quality\") ? \"set\" : \"refused\";
+        if (pipeline3d.set_preset(\"ultra\")) this.ok = \"no such preset\";
+    } }";
+    // The scene's own, or one that is made.
+    for own in ["entity World { WorldEnvironment3D environment { fog_anisotropy: 0.6 } }", ""] {
+        let mut game = Game::new(SCRIPT, &format!("entity Probe {{ Probe probe {{}} }} {own}"));
+        assert_eq!(game.host.pipeline3d(), Default::default());
+        game.step();
+        game.step();
+        assert_eq!(game.text("ok"), "set");
+        let asked = game.host.pipeline3d();
+        assert_eq!((asked.debug_view, asked.preset), (DebugView::Clusters, Some(Preset3D::Quality)));
+        let found: Vec<_> =
+            game.world.iter().filter_map(|(id, _)| game.world.get::<WorldEnvironment3D>(id)).collect();
+        let [environment] = found[..] else { panic!("{} environments", found.len()) };
+        assert_eq!(environment.gi, horizon::components3d::Gi3D::RadianceCache);
+        assert_eq!((environment.exposure_bias, environment.fog_density), (-1.0, 0.25));
+        assert_eq!((environment.fog_height, environment.fog_falloff), (3.0, 0.5));
+        assert_eq!((environment.bloom, environment.bloom_intensity, environment.bloom_threshold), (false, 0.75, 2.0));
+        if !own.is_empty() {
+            assert_eq!(environment.fog_anisotropy, 0.6);
+        }
+    }
+}
+
+// ---- the character controller ---------------------------------------------------------------
+
+const COURSE: &str = "scenes/Course.scene.hor";
+const TICKS: u64 = 260;
+
+/// What the player presses: runs, jumps on the way, and stops at the wall.
+fn play(tick: u64) -> TickInput {
+    let forward = (20..240).contains(&tick);
+    let jump = (60..80).contains(&tick);
+    TickInput::default()
+        .with("move_y", f32::from(u8::from(forward)), forward, false)
+        .with("look_x", if tick < 5 { 0.5 } else { -0.4 }, true, false)
+        .with("jump", f32::from(u8::from(jump)), jump, tick == 60)
+        .with("sprint", 1.0, tick > 220, tick == 221)
+        .with("crouch", 0.0, false, false)
+}
+
+/// Plays from `start` on, and returns where the hero was and all of the state after every tick.
+fn run_course(game: &mut Game, from: u64, to: u64) -> Vec<(Vec3, String)> {
+    (from..=to)
+        .map(|tick| {
+            game.step_with(&play(tick));
+            (game.at("Hero"), game.state())
+        })
+        .collect()
+}
+
+fn same(name: &str, from: u64, a: &[(Vec3, String)], b: &[(Vec3, String)]) {
+    assert_eq!(a.len(), b.len());
+    for (tick, (a, b)) in (from..).zip(a.iter().zip(b)) {
+        if a != b {
+            let at = a.1.bytes().zip(b.1.bytes()).take_while(|(a, b)| a == b).count();
+            let around = |text: &str| {
+                String::from_utf8_lossy(&text.as_bytes()[at.saturating_sub(160)..text.len().min(at + 80)]).into_owned()
+            };
+            panic!("{name}, tick {tick}, {} and {}:\n{:?}\n{:?}", a.0, b.0, around(&a.1), around(&b.1));
+        }
+    }
+}
+
+/// Goes through the course, back to its middle and through the rest again. The world has to be the same one for
+/// every tier, because a snapshot has its number in it.
+fn course(name: &str, game: &mut Game, start: &WorldSnapshot) -> Vec<(Vec3, String)> {
+    game.world.restore(start, game.host.codecs()).unwrap();
+    let native = !matches!(name, "VM");
+    game.host.record_history(TICKS as usize + 4);
+    if native {
+        // Machine code does not run while lines are counted.
+        game.host.vm_mut().disable_counters();
+        assert!(game.host.vm().has_native(), "{name}");
+    }
+    let first = run_course(game, 1, TICKS);
+    for back_to in [130, 62, 0] {
+        game.host.rewind_to_tick(&mut game.world, back_to).unwrap();
+        let again = run_course(game, back_to + 1, TICKS);
+        same(&format!("{name} after a rewind to {back_to}"), back_to + 1, &first[back_to as usize..], &again);
+    }
+    assert_eq!(game.host.take_output(), "");
+    first
+}
+
+fn walks_the_course(run: &[(Vec3, String)]) {
+    let at = |tick: usize| run[tick - 1].0;
+    assert!(at(19).distance(Vec3::new(0.0, 0.0, 4.0)) < 0.05, "stands on the floor: {}", at(19));
+    // 4.5 m/s, after a moment to get there.
+    let walked = at(50).z - at(59).z;
+    assert!((walked - 4.5 * 9.0 / 60.0).abs() < 0.02, "{walked}");
+    // Up as high as `jump_height` says, and down again.
+    let top = run[59..110].iter().map(|(at, _)| at.y).fold(0.0, f32::max);
+    assert!((1.05..1.3).contains(&top), "jumped {top}");
+    // Up the step of 0.3, which is not a jump.
+    let up = run.iter().rposition(|(at, _)| at.y < 0.15).expect("it starts below") + 2;
+    assert!((at(up).z + 2.0).abs() < 0.6, "climbs at {}", at(up));
+    // Stopped by the wall, whose face is at z = -6, by a capsule of 0.35, sprinting or not.
+    for tick in [200, 239, 260] {
+        assert!((at(tick).z + 5.65).abs() < 0.06, "tick {tick}: {}", at(tick));
+        assert!((at(tick).y - 0.3).abs() < 0.04, "tick {tick}: {}", at(tick));
+    }
+}
+
+#[test]
+fn time_travel_3d_replays_to_the_same_digest() {
+    let mut game = boot(&Files::course(), COURSE, on_the_vm);
+    let start = game.world.snapshot(game.host.codecs()).unwrap();
+    walks_the_course(&course("VM", &mut game, &start));
+}
+
+/// The controller is all machine code, and gives bit for bit what the VM gives.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_character_controller_plays_the_same_on_every_tier() {
+    use horizon::gameplay::build_native_image_for;
+    use std::rc::Rc;
+
+    let files = Files::course();
+    let build = build_native_image_for(&files.project()).unwrap();
+    let script: Vec<_> = build.functions.iter().filter(|f| f.path.ends_with("CharacterController3D.hor")).collect();
+    // What runs once, when the game starts and when a character is made.
+    let once = ["<init>", "CharacterController3D"];
+    let left: Vec<_> = script.iter().filter(|f| f.fallback.is_some() && !once.contains(&&*f.name)).collect();
+    assert!(script.len() >= 8 && left.is_empty(), "{left:#?}");
+
+    let from_image = |project, assets| GameplayHost::for_project_with_image(project, assets, &build.image).unwrap();
+    let mut aot = boot(&files, COURSE, from_image);
+    assert!(matches!(aot.host.tier(), ScriptTier::Native { .. }), "{}", aot.host.tier());
+    let start = aot.world.snapshot(aot.host.codecs()).unwrap();
+    let from_aot = course("AOT", &mut aot, &start);
+    walks_the_course(&from_aot);
+
+    // The others play in the same world, one after the other.
+    let mut play_on = |name: &str, host: GameplayHost, world: World| {
+        let mut game = Game { host, world };
+        let run = course(name, &mut game, &start);
+        same(name, 1, &from_aot, &run);
+        game.world
+    };
+    let vm = on_the_vm(files.project(), Some(files.assets(COURSE)));
+    let world = play_on("VM", vm, aot.world);
+    let mut jit = from_image(files.project(), Some(files.assets(COURSE)));
+    let module = hidl_native::JitModule::compile(Rc::new(jit.vm().program().clone())).unwrap();
+    assert!(module.install(jit.vm_mut()));
+    play_on("JIT", jit, world);
+}
+
+/// An image of an engine with another ABI is made again, and the game runs on machine code all the same.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn an_image_of_another_abi_is_made_again() {
+    let files = Files::course();
+    let build = horizon::gameplay::build_native_image_for(&files.project()).unwrap();
+    // As the engine before this one made it: the fingerprint of its ABI, under a digest of what follows.
+    let mut old = build.image.clone();
+    old[16..24].copy_from_slice(&hidl_native::rt::fingerprint(2).to_le_bytes());
+    let digest = old[16..].iter().fold(0xcbf2_9ce4_8422_2325_u64, |digest, byte| {
+        (digest ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    old[8..16].copy_from_slice(&digest.to_le_bytes());
+    let game = boot(&files, COURSE, |project, assets| {
+        GameplayHost::for_project_with_image(project, assets, &old).unwrap()
+    });
+    assert!(matches!(game.host.tier(), ScriptTier::Native { .. }), "{}", game.host.tier());
+    let (why, image) = game.host.rebuilt_image().expect("it was made again");
+    assert!(why.contains("different version of hidl"), "{why}");
+    assert_eq!(image, build.image);
+}
+
+/// The player plays a 3D project folder, and the same again after a rewind.
+#[test]
+fn the_player_runs_a_3d_project() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gameplay3d_fixture");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_horizon-player"))
+        .args(["--project", root.to_str().unwrap(), "--headless-ticks", "40", "--verify-replay", "30"])
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success() && stderr.is_empty(), "{stdout}\n{stderr}");
+    assert!(stdout.contains("replay verified") && stdout.contains("ran 40 headless ticks"), "{stdout}");
+}
+
+/// Everything the host does in a tick, with every 3D component and with bodies on the move. The step of the
+/// physics is not the host's: it is counted apart, and only printed.
+#[cfg(feature = "allocation-counts")]
+#[test]
+fn a_steady_3d_tick_does_not_allocate() {
+    let mut scene = String::from(FLOOR);
+    for index in 0..100 {
+        let _ = writeln!(scene, "entity P{index} {{ at: ({index}, 9, 0) Probe probe {{}} Material3D paint {{}} }}");
+        let _ = writeln!(scene, "entity B{index} {{ at: ({}, 90, 20) RigidBody3D body {{ angular_velocity: (0, 1, 0) }} Collider3D hull {{}} }}", index * 3);
+        let _ = writeln!(scene, "entity C{index} {{ at: ({index}, 9, 9) CharacterBody3D body {{}} Collider3D hull {{}} }}");
+    }
+    for (index, component) in D3.components.iter().enumerate() {
+        let _ = writeln!(scene, "entity K{index} {{ at: ({index}, 0, 40) {} it {{}} }}", component.name);
+    }
+    let mut game = Game::new("behaviour Probe { on fixed_tick(dt) {} }", &scene);
+    let input = TickInput::default();
+    for _ in 0..60 {
+        game.step_with(&input);
+    }
+    let count = |work: &mut dyn FnMut()| horizon::measure_thread_allocations(work).unwrap().count;
+    let (mut host, mut step) = (0, 0);
+    for _ in 0..10 {
+        host += count(&mut || {
+            game.host.begin_tick(&mut game.world, &input).unwrap();
+            game.host.fixed_tick(&mut game.world, DT, &input).unwrap();
+        });
+        step += count(&mut || game.world.fixed_update(DT));
+        host += count(&mut || {
+            game.world.capture_transforms();
+            game.host.end_tick(&mut game.world, DT).unwrap();
+        });
+    }
+    let fallen = game.at("B0");
+    assert!(fallen.y < 89.0, "{fallen}");
+    println!("allocations in 10 ticks of 315 entities: the host {host}, the step of the world {step}");
+    assert_eq!(host, 0);
+}
+
+/// What `fixed_tick` costs on every tier. The host's own work and the physics queries are most of it, so the
+/// tiers lie close together. That machine code runs is what `the_controller_calculates_with_types` and
+/// `the_character_controller_plays_the_same_on_every_tier` are for. Run it in release:
+/// `cargo test --release --features nanite --test gameplay3d_runtime -- --ignored --nocapture the_cost`.
+#[cfg(target_arch = "x86_64")]
+#[test]
+#[ignore = "a measurement"]
+fn the_cost_of_a_controller_tick() {
+    use std::{rc::Rc, time::Instant};
+
+    let mut files = Files::course();
+    let scene = String::from_utf8(files.0[COURSE].clone()).unwrap();
+    let hero = "entity Hero : prefabs.character_controller_3d {\n  at: (0, 0.05, 4)\n}";
+    assert!(scene.contains(hero));
+    let many: String = (0..32)
+        .map(|i| format!("entity Hero{i} : prefabs.character_controller_3d {{ at: ({}, 0.05, {}) }}\n", i % 8 - 4, 4 + i / 8))
+        .collect();
+    let empty = scene.replace(hero, "");
+    files.0.insert(COURSE.into(), format!("{empty}{many}").into_bytes());
+    let build = horizon::gameplay::build_native_image_for(&files.project()).unwrap();
+    let from_image = |project, assets| GameplayHost::for_project_with_image(project, assets, &build.image).unwrap();
+    for tier in ["VM", "JIT", "AOT"] {
+        let mut game = match tier {
+            "VM" => boot(&files, COURSE, on_the_vm),
+            _ => boot(&files, COURSE, from_image),
+        };
+        if tier == "JIT" {
+            let module = hidl_native::JitModule::compile(Rc::new(game.host.vm().program().clone())).unwrap();
+            assert!(module.install(game.host.vm_mut()));
+        }
+        let mut times: Vec<f64> = (1..=600)
+            .map(|tick| {
+                let input = play(tick % 240);
+                game.host.begin_tick(&mut game.world, &input).unwrap();
+                let start = Instant::now();
+                game.host.fixed_tick(&mut game.world, DT, &input).unwrap();
+                let time = start.elapsed().as_secs_f64() * 1e6 / 32.0;
+                game.world.fixed_update(DT);
+                game.world.capture_transforms();
+                game.host.end_tick(&mut game.world, DT).unwrap();
+                time
+            })
+            .skip(60)
+            .collect();
+        times.sort_by(f64::total_cmp);
+        println!("{tier}: {:.2} us per character and tick, the slowest tick {:.2} us", times[270], times[539]);
+    }
+}
+
+/// How much of the controller machine code leaves to the rules of the interpreter, which happens where the
+/// compiler knows no type. All of it is reading and writing what the host shows.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_controller_calculates_with_types() {
+    let game = boot(&Files::course(), COURSE, |project, assets| {
+        let build = horizon::gameplay::build_native_image_for(&project).unwrap();
+        GameplayHost::for_project_with_image(project, assets, &build.image).unwrap()
+    });
+    let program = game.host.vm().program();
+    let plan = hidl_native::plan::ModulePlan::new(program);
+    let mut left = BTreeMap::<String, usize>::new();
+    let mut all = 0;
+    for (id, function) in program.mir().functions.iter() {
+        let entry = &program.bytecode()[id.0 as usize];
+        if !entry.path.ends_with("CharacterController3D.hor") {
+            continue;
+        }
+        let Some(plan) = plan.functions.get(&id) else { continue };
+        all += function.insts.values().count();
+        for &inst in &plan.dynamic {
+            let op = format!("{:?}", function.insts[inst].op);
+            let op = op.split(['(', ' ', '{']).next().unwrap().to_owned();
+            *left.entry(op).or_default() += 1;
+        }
+    }
+    println!("{} of {all} operations: {left:?}", left.values().sum::<usize>());
+    // The one calculation asks whether a ray hit anything.
+    let calculations = ["Binary", "Unary"].iter().filter_map(|op| left.get(*op)).sum::<usize>();
+    assert!(all > 400 && calculations <= 1, "{left:?}");
+}

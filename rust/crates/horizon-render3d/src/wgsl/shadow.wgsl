@@ -1,1 +1,309 @@
-// shadow.wgsl: virtual shadow pages (plan section 7.2). Empty until slot 3B fills it.
+// shadow.wgsl: how lit a point is (plan section 7.2). Put it after common.wgsl and types.wgsl, give the pass
+// `shadow::sample_bindings()` as its group 3, and call one of
+//
+//   sun_shadow(position, normal, sun_direction, sun_cos_radius, noise) -> f32
+//   local_shadow(light_index, light_position, source_radius, position, normal, noise) -> f32
+//
+// for the share of a light that arrives, 0 to 1. Positions are camera-relative, normals are of unit length and
+// face the viewer, and `noise` is shadow_noise(pixel, frame). A light without shadows, and a point no page is
+// known for, is lit. The pages themselves are made by the modules in src/shadow/.
+@group(3) @binding(0) var<storage, read> shadow_views: array<GpuShadowView>;
+@group(3) @binding(1) var<storage, read> shadow_table: array<u32>;   // slot + 1 a page, then lights
+@group(3) @binding(2) var shadow_atlas: texture_depth_2d;
+
+// The views are the sun's levels, then the views of local lights. In a sun level `pages_x` also holds where the
+// table wraps round: bits 0..8 pages a side, 8..16 and 16..24 the column and row of the window's first page.
+// `light` of level 0 is the size of a pixel one metre away, as an f32, and `light` of level 1 is 1 when that
+// size is the same at every distance. `light` of level 2 is how far the drawn geometry may be off, like level 0.
+const SUN_LEVELS = 10u;
+const SUN_PAGES = 32u;
+const SHADOW_PAGE = 128u;             // texels a side
+const SHADOW_LIGHT_BASE = 65536u;     // in the table: the first view of each light, 0 for none
+const WHOLE_FACE = 64u;               // in a local view's part of the table: one page for all of the view
+const SUN_DEPTH_RANGE = 8192.0;       // metres between depth 0 and depth 1
+const SHADOW_OFFSET = 1.5;            // texels along the normal
+/// The widest filter, in texels. A wider penumbra is read from a coarser level.
+const SHADOW_REACH = 24.0;
+
+const SHADOW_DISK = array<vec2<f32>, 16>(
+    vec2<f32>(-0.9420, -0.3991), vec2<f32>(0.9456, -0.7689), vec2<f32>(-0.0942, -0.9294), vec2<f32>(0.3450, 0.2939),
+    vec2<f32>(-0.9159, 0.4577), vec2<f32>(-0.8154, -0.8791), vec2<f32>(-0.3828, 0.2768), vec2<f32>(0.9748, 0.7565),
+    vec2<f32>(0.4432, -0.9751), vec2<f32>(0.5374, -0.4737), vec2<f32>(-0.2650, -0.4189), vec2<f32>(0.7920, 0.1909),
+    vec2<f32>(-0.2419, 0.9971), vec2<f32>(-0.8141, 0.9144), vec2<f32>(0.1998, 0.7864), vec2<f32>(0.1438, -0.1410));
+
+/// The turn of the filter at a pixel, as sine and cosine. It changes with the frame, for TAA to average.
+fn shadow_noise(pixel: vec2<u32>, frame: u32) -> vec2<f32> {
+    let at = vec2<f32>(pixel) + 5.588238 * f32(frame & 63u);
+    let turn = fract(52.9829189 * fract(dot(at, vec2<f32>(0.06711056, 0.00583715)))) * 6.2831853;
+    return vec2<f32>(sin(turn), cos(turn));
+}
+fn shadow_tap(index: u32, noise: vec2<f32>) -> vec2<f32> {
+    var disk = SHADOW_DISK;
+    let p = disk[index] * 0.72;       // the corners of the table lie outside the unit circle
+    return vec2<f32>(p.x * noise.y - p.y * noise.x, p.x * noise.x + p.y * noise.y);
+}
+/// A place of the unit disk across `along`, moved along it onto the plane of the receiver. A receiver that
+/// the light grazes would send it very far, so there the plane is taken for a little less steep.
+fn shadow_spread(tap: vec2<f32>, along: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let side = normalize(cross(along, select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(along.y) < 0.9)));
+    let across = side * tap.x + cross(along, side) * tap.y;
+    return across - along * dot(normal, across) / min(dot(normal, along), -0.15);
+}
+fn shadow_texel(entry: u32, texel: vec2<u32>) -> vec2<u32> {
+    let columns = textureDimensions(shadow_atlas).x / SHADOW_PAGE;
+    let slot = entry - 1u;
+    return vec2<u32>(slot % columns, slot / columns) * SHADOW_PAGE + (texel & vec2<u32>(SHADOW_PAGE - 1u));
+}
+
+/// How far a point is moved along its normal, so that it isn't in the shadow of its own surface. The map has
+/// the surface at its texels, in the light's level of detail, and the point lies on the camera's.
+fn shadow_offset(position: vec3<f32>, texel: f32) -> f32 {
+    let distance = select(length(position), 1.0, shadow_views[1].light == 1u);
+    return max(SHADOW_OFFSET * texel, 0.5 * texel + bitcast<f32>(shadow_views[2].light) * distance);
+}
+
+fn sun_clip(level: u32, position: vec3<f32>) -> vec3<f32> {
+    return (shadow_views[level].view_proj * vec4<f32>(position - shadow_views[level].origin, 1.0)).xyz;
+}
+fn sun_texel(clip: vec3<f32>) -> vec2<f32> {
+    return (clip.xy * vec2<f32>(0.5, -0.5) + 0.5) * f32(SUN_PAGES * SHADOW_PAGE);
+}
+/// The table's place for a page, counted from the corner of a level's window.
+fn sun_entry(level: u32, page: vec2<u32>) -> u32 {
+    let first = (vec2<u32>(shadow_views[level].pages_x) >> vec2<u32>(8u, 16u)) & vec2<u32>(255u);
+    let at = (page + first) & vec2<u32>(SUN_PAGES - 1u);
+    return shadow_views[level].page_table_base + at.y * SUN_PAGES + at.x;
+}
+/// Metres across a pixel at a point.
+fn sun_pixel(position: vec3<f32>) -> f32 {
+    return bitcast<f32>(shadow_views[0].light) * select(length(position), 1.0, shadow_views[1].light == 1u);
+}
+/// The level whose pages are drawn for a point: the first with texels as large as a pixel, whose window holds
+/// the point and the smallest filter around it.
+fn sun_level(position: vec3<f32>) -> u32 {
+    let texels = sun_pixel(position) / shadow_views[0].texel_m;
+    var level = u32(clamp(ceil(log2(max(texels, 1.0))), 0.0, f32(SUN_LEVELS - 1u)));
+    while level < SUN_LEVELS - 1u && any(abs(sun_clip(level, position).xy) > vec2<f32>(0.996)) { level++; }
+    return level;
+}
+/// Metres by which something is nearer to the sun than the point, 0 or less for nothing. Where a level has no
+/// page the next coarser one answers, with an offset that fits its texels. Texels are up to two pixels large, and
+/// the offset is always the one for two: if it went with the level, edges would jump where the levels meet.
+fn sun_gap(first: u32, position: vec3<f32>, normal: vec3<f32>) -> f32 {
+    for (var level = first; level < SUN_LEVELS; level++) {
+        let texel_m = max(shadow_views[level].texel_m, 2.0 * sun_pixel(position));
+        let clip = sun_clip(level, position + normal * shadow_offset(position, texel_m));
+        if any(abs(clip.xy) >= vec2<f32>(1.0)) { continue; }
+        let texel = vec2<u32>(sun_texel(clip));
+        let entry = shadow_table[sun_entry(level, texel / SHADOW_PAGE)];
+        if entry == 0u { continue; }
+        return (textureLoad(shadow_atlas, shadow_texel(entry, texel), 0) - clip.z) * SUN_DEPTH_RANGE;
+    }
+    return 0.0;
+}
+fn has_sun_shadow() -> bool { return arrayLength(&shadow_views) >= SUN_LEVELS && shadow_views[0].texel_m > 0.0; }
+/// The coarsest of `level` and the level where a filter of `radius` metres stays within its reach.
+fn sun_filter_level(level: u32, radius: f32) -> u32 {
+    let steps = ceil(log2(max(radius / (SHADOW_REACH * shadow_views[0].texel_m), 1.0)));
+    return min(max(level, u32(steps)), SUN_LEVELS - 1u);
+}
+
+/// Whether the sun's centre reaches a point, with one read and no filter.
+fn sun_lit(position: vec3<f32>, normal: vec3<f32>) -> bool {
+    return !has_sun_shadow() || sun_gap(sun_level(position), position, normal) <= 0.0;
+}
+fn sun_shadow(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, cos_radius: f32, noise: vec2<f32>) -> f32 {
+    if !has_sun_shadow() { return 1.0; }
+    if dot(normal, direction) >= 0.0 { return 0.0; }
+    let level = sun_level(position);
+    let sharp = SHADOW_OFFSET * shadow_views[level].texel_m;
+    let slope = sqrt(max(1.0 - cos_radius * cos_radius, 0.0)) / max(cos_radius, 0.1);
+    // Things up to 50 m away soften the edge. The search is as wide as the penumbra those would have.
+    let search = max(slope * 50.0, sharp);
+    let coarse = sun_filter_level(level, search);
+    var gaps = 0.0;
+    var blockers = 0.0;
+    for (var i = 0u; i < 8u; i++) {
+        let gap = sun_gap(coarse, position + shadow_spread(shadow_tap(i * 2u + 1u, noise), direction, normal) * search, normal);
+        if gap > 0.0 { gaps += gap; blockers += 1.0; }
+    }
+    // The coarse level may miss something thin close by, which the fine one has.
+    let near = sun_gap(level, position, normal);
+    if near > 0.0 { gaps += near; blockers += 1.0; }
+    let axis = max(max(abs(direction.x), abs(direction.y)), abs(direction.z));
+    let radius = clamp(slope * gaps / max(blockers, 1.0) / axis, sharp, search);
+    let filtered = sun_filter_level(level, radius);
+    var lit = 0.0;
+    for (var i = 0u; i < 16u; i++) {
+        let at = position + shadow_spread(shadow_tap(i, noise), direction, normal) * radius;
+        lit += select(0.0, 1.0, sun_gap(filtered, at, normal) <= 0.0);
+    }
+    return lit / 16.0;
+}
+
+/// Which of the six faces +X, -X, +Y, -Y, +Z, -Z a direction leaves a light through.
+fn cube_face(d: vec3<f32>) -> u32 {
+    let a = abs(d);
+    if a.x >= a.y && a.x >= a.z { return select(0u, 1u, d.x < 0.0); }
+    if a.y >= a.z { return select(2u, 3u, d.y < 0.0); }
+    return select(4u, 5u, d.z < 0.0);
+}
+/// The view of a light that sees a point. `first` is the light's first view.
+fn local_view(first: u32, from_light: vec3<f32>) -> u32 {
+    if shadow_views[first].kind == 2u { return first + cube_face(from_light); }
+    return first;
+}
+/// Metres by which something is nearer to the light, and the distance of that thing.
+fn local_gap(first: u32, position: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
+    let from_light = position - shadow_views[first].origin;
+    let texel = shadow_views[first].texel_m * length(from_light);
+    let side = shadow_views[first].pages_x;
+    // First the page the point lies in, and where that is missing the one with the whole view, whose larger texels
+    // need a larger offset.
+    for (var whole = 0u; whole < 2u; whole++) {
+        let pages = select(side, 1u, whole == 1u);
+        let moved = from_light + normal * shadow_offset(position, texel * f32(side / pages));
+        let view = local_view(first, moved);
+        let clip = shadow_views[view].view_proj * vec4<f32>(moved, 1.0);
+        if clip.w <= clip.z || any(abs(clip.xy) >= vec2<f32>(clip.w)) { continue; }
+        let at = vec2<u32>((clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * f32(pages * SHADOW_PAGE));
+        let page = at / SHADOW_PAGE;
+        let entry = shadow_table[shadow_views[view].page_table_base + select(page.y * 8u + page.x, WHOLE_FACE, whole == 1u)];
+        if entry == 0u { continue; }
+        let nearest = clip.z / max(textureLoad(shadow_atlas, shadow_texel(entry, at), 0), 1e-9);
+        return vec2<f32>(clip.w - nearest, nearest);
+    }
+    return vec2<f32>(0.0);
+}
+/// The first shadow view of a light, 0 for none.
+fn first_local_view(light: u32) -> u32 {
+    if arrayLength(&shadow_table) <= SHADOW_LIGHT_BASE + light { return 0u; }
+    return shadow_table[SHADOW_LIGHT_BASE + light];
+}
+/// Whether a light's centre reaches a point, with one read and no filter.
+fn local_lit(light: u32, position: vec3<f32>, normal: vec3<f32>) -> bool {
+    let first = first_local_view(light);
+    return first == 0u || local_gap(first, position, normal).x <= 0.0;
+}
+fn local_shadow(light: u32, light_position: vec3<f32>, source_radius: f32, position: vec3<f32>, normal: vec3<f32>, noise: vec2<f32>) -> f32 {
+    let first = first_local_view(light);
+    if first == 0u { return 1.0; }
+    let from_light = position - light_position;
+    let distance = length(from_light);
+    let along = from_light / max(distance, 1e-6);
+    if dot(normal, along) >= 0.0 { return 0.0; }
+    let sharp = SHADOW_OFFSET * shadow_views[first].texel_m * distance;
+    let widest = SHADOW_REACH * shadow_views[first].texel_m * distance;
+    let search = clamp(source_radius * 2.0, sharp, widest);
+    var nearest = 0.0;
+    var blockers = 0.0;
+    for (var i = 0u; i < 8u; i++) {
+        let found = local_gap(first, position + shadow_spread(shadow_tap(i * 2u + 1u, noise), along, normal) * search, normal);
+        if found.x > 0.0 { nearest += found.x / found.y; blockers += 1.0; }
+    }
+    let middle = local_gap(first, position, normal);
+    if middle.x > 0.0 { nearest += middle.x / middle.y; blockers += 1.0; }
+    let radius = clamp(source_radius * nearest / max(blockers, 1.0), sharp, widest);
+    var lit = 0.0;
+    for (var i = 0u; i < 16u; i++) {
+        let at = position + shadow_spread(shadow_tap(i, noise), along, normal) * radius;
+        lit += select(0.0, 1.0, local_gap(first, at, normal).x <= 0.0);
+    }
+    return lit / 16.0;
+}
+
+// One read for the filter and one that finds how wide it is, for cs_shadow_bits.
+
+/// What `lamp_slots` holds for a light: its bit, `LAMP_OPEN` for one without shadows, or `LAMP_ALONE` when all bits are
+/// taken where it shines. The sun has the last bit.
+const LAMP_SUN = 31u;
+const LAMP_OPEN = 32u;
+const LAMP_ALONE = 33u;
+/// The narrowest filter here, in texels. The pixels it is shared with make it wider.
+const SHADOW_SHARP = 1.5;
+
+/// Places in the unit disk: of the search for what throws the shadow, and of the filter.
+struct ShadowTaps { search: vec2<f32>, edge: vec2<f32> }
+
+/// How far the drawn geometry may be off at a point.
+fn shadow_level_of_detail(position: vec3<f32>) -> f32 {
+    return bitcast<f32>(shadow_views[2].light) * select(length(position), 1.0, shadow_views[1].light == 1u);
+}
+/// The normal, or where it is turned away from the light the nearest one that isn't.
+fn shadow_facing(normal: vec3<f32>, along: vec3<f32>) -> vec3<f32> {
+    let away = dot(normal, along) + 0.05;
+    return select(normal, normalize(normal - along * away), away > 0.0);
+}
+
+/// `local_gap` of `from`, a point relative to the light: as the part of the distance to what is nearer than the point, 0 for
+/// nothing.
+fn local_ratio(first: u32, from_light: vec3<f32>, normal: vec3<f32>, texel: f32, far_off: f32) -> f32 {
+    let side = shadow_views[first].pages_x;
+    for (var pages = side; ; pages = 1u) {
+        let wide = texel * f32(side / pages);
+        let p = from_light + normal * max(SHADOW_OFFSET * wide, 0.5 * wide + far_off);
+        var view = first;
+        var across: vec2<f32>;                                       // right and up, as `FACES` in local.rs has them
+        var w: f32;
+        if shadow_views[first].kind == 2u {
+            let a = abs(p);
+            if a.x >= a.y && a.x >= a.z {
+                w = a.x;
+                across = vec2<f32>(select(p.z, -p.z, p.x < 0.0), p.y);
+                view += select(0u, 1u, p.x < 0.0);
+            } else if a.y >= a.z {
+                w = a.y;
+                across = vec2<f32>(p.x, select(p.z, -p.z, p.y < 0.0));
+                view += select(2u, 3u, p.y < 0.0);
+            } else {
+                w = a.z;
+                across = vec2<f32>(select(-p.x, p.x, p.z < 0.0), p.y);
+                view += select(4u, 5u, p.z < 0.0);
+            }
+        } else {
+            let clip = shadow_views[first].view_proj * vec4<f32>(p, 1.0);
+            w = clip.w;
+            across = clip.xy;
+        }
+        let near = shadow_views[first].view_proj[3].z;
+        if w > near && all(abs(across) < vec2<f32>(w)) {
+            let at = vec2<u32>((across / w * vec2<f32>(0.5, -0.5) + 0.5) * f32(pages * SHADOW_PAGE));
+            let page = at / SHADOW_PAGE;
+            let entry = shadow_table[shadow_views[view].page_table_base + select(page.y * 8u + page.x, WHOLE_FACE, pages == 1u)];
+            if entry != 0u {
+                // The stored depth is `near` over the distance.
+                return max(textureLoad(shadow_atlas, shadow_texel(entry, at), 0) * w / near - 1.0, 0.0);
+            }
+        }
+        if pages == 1u { return 0.0; }
+    }
+    return 0.0;
+}
+
+/// Whether a light with its shadow views from `first` on reaches a point.
+fn local_tap(first: u32, source_radius: f32, from_light: vec3<f32>, distance: f32, along: vec3<f32>, shading: vec3<f32>,
+    far_off: f32, taps: ShadowTaps) -> bool {
+    if first == 0u { return true; }
+    let normal = shadow_facing(shading, along);
+    let texel = shadow_views[first].texel_m * distance;
+    let widest = SHADOW_REACH * texel;
+    let search = clamp(source_radius * 2.0, SHADOW_SHARP * texel, widest);
+    let ratio = local_ratio(first, from_light + shadow_spread(taps.search, along, normal) * search, normal, texel, far_off);
+    let radius = clamp(source_radius * ratio, SHADOW_SHARP * texel, widest);
+    return local_ratio(first, from_light + shadow_spread(taps.edge, along, normal) * radius, normal, texel, far_off) <= 0.0;
+}
+
+/// Whether the sun reaches a point.
+fn sun_tap(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32, taps: ShadowTaps) -> bool {
+    if !has_sun_shadow() { return true; }
+    let normal = shadow_facing(shading, direction);
+    let level = sun_level(position);
+    let sharp = SHADOW_SHARP * shadow_views[level].texel_m;
+    let slope = sqrt(max(1.0 - cos_radius * cos_radius, 0.0)) / max(cos_radius, 0.1);
+    // Things up to 50 m away soften the edge. The search is as wide as the penumbra those would have.
+    let search = max(slope * 50.0, sharp);
+    let gap = sun_gap(sun_filter_level(level, search), position + shadow_spread(taps.search, direction, normal) * search, normal);
+    let axis = max(max(abs(direction.x), abs(direction.y)), abs(direction.z));
+    let radius = clamp(slope * max(gap, 0.0) / axis, sharp, search);
+    return sun_gap(sun_filter_level(level, radius), position + shadow_spread(taps.edge, direction, normal) * radius, normal) <= 0.0;
+}

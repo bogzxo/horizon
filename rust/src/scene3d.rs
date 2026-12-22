@@ -1,80 +1,47 @@
-//! From the simulation's world to the renderer's [`RenderWorld3D`].
+//! From the simulation's world to the renderer's [`RenderWorld3D`](crate::render3d::RenderWorld3D), and to
+//! the canvas.
 //!
-//! Slot 2A fills [`Extractor3D`]: interpolated poses, stable instance slots and moved ranges. For now it
-//! hands over an empty world with a rising epoch.
+//! The simulation owns an [`Extractor3D`] for each world. It hands out [`WorldFrame3D`]s, which carry no
+//! reference into the world, and the render thread draws them with a [`SceneRenderer3D`]. An engine does all
+//! of this by itself for a scene whose world has an active `Camera3D`, as long as a [`Meshes3D`] is among
+//! its resources. [`Pipeline3D`] among them says how.
+//!
+//! # What is guaranteed
+//!
+//! - An instance keeps its place while its component lives, and `moved` names every place whose content
+//!   differs from the frame before.
+//! - `prev_world` and `View3D::previous` are of the last frame that was drawn, not of the last tick.
+//! - A frame allocates nothing once the scene has settled.
 
-use std::sync::Arc;
-
-use crate::render3d::RenderWorld3D;
-use crate::scene::World;
-
-/// Three render worlds that take turns, so that handing one to the render thread copies and allocates
-/// nothing. With one frame in flight two are enough. The third covers a held frame.
-#[derive(Default)]
-pub struct RenderWorldRing {
-    worlds: [Arc<RenderWorld3D>; 3],
-    epoch: u64,
-}
-
-impl RenderWorldRing {
-    /// Empties the first world nobody holds any more, gives it the next epoch and lets `fill` write it.
-    pub fn fill(&mut self, fill: impl FnOnce(&mut RenderWorld3D)) -> Arc<RenderWorld3D> {
-        self.epoch += 1;
-        let free = self.worlds.iter_mut().position(|world| Arc::get_mut(world).is_some());
-        let slot = &mut self.worlds[free.unwrap_or(0)];
-        if free.is_none() {
-            // Every world is held somewhere. That costs an allocation, but the frame isn't lost.
-            *slot = Arc::default();
-        }
-        if let Some(world) = Arc::get_mut(slot) {
-            world.clear();
-            world.epoch = self.epoch;
-            fill(world);
-        }
-        slot.clone()
-    }
-}
-
-/// Belongs to the simulation, one for each [`World`] that is drawn in 3D.
-#[derive(Default)]
-pub struct Extractor3D {
-    ring: RenderWorldRing,
-}
-
-impl Extractor3D {
-    /// `interpolation` is `Frame::interpolation`: how far the frame is from the last tick to the next.
-    pub fn extract(&mut self, _world: &World, _interpolation: f32) -> Arc<RenderWorld3D> {
-        self.ring.fill(|_| {})
-    }
-}
-
+mod cuts;
+mod extract;
+mod link;
+mod materials;
+mod meshes;
+mod ring;
+mod textures;
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
 
-    #[test]
-    fn a_free_world_is_used_again_and_a_held_one_is_left_alone() {
-        let mut ring = RenderWorldRing::default();
-        let held = ring.fill(|world| world.instance_materials.push(7));
-        let second = Arc::as_ptr(&ring.fill(|world| world.instance_materials.push(8)));
-        let third = ring.fill(|_| {});
-        assert_eq!(Arc::as_ptr(&third), second);
-        assert!(third.instance_materials.is_empty() && third.instance_materials.capacity() > 0);
-        assert_eq!((held.epoch, third.epoch), (1, 3));
-        assert_eq!(held.instance_materials, [7]);
-    }
+pub use extract::{Extractor3D, ViewRequest3D};
+pub use link::{SceneRenderer3D, WorldFrame3D};
+pub use meshes::{MeshLibrary3D, MeshState3D, Meshes3D, ReadyMesh3D};
 
-    #[test]
-    fn a_ring_that_is_all_held_still_gives_a_world() {
-        let mut ring = RenderWorldRing::default();
-        let held: Vec<_> = (0..4).map(|_| ring.fill(|_| {})).collect();
-        assert_eq!(held.iter().map(|world| world.epoch).collect::<Vec<_>>(), [1, 2, 3, 4]);
-    }
+use crate::render3d::{DebugView, GpuLayer, Settings3D};
 
-    #[test]
-    fn an_extracted_world_is_empty_for_now() {
-        let world = Extractor3D::default().extract(&World::new(), 0.5);
-        assert_eq!(world.epoch, 1);
-        assert!(world.views.is_empty() && world.instances.is_empty());
-    }
+/// The layer an engine draws its 3D scene into.
+pub const GAME_LAYER: GpuLayer = GpuLayer(0);
+
+/// How an engine draws its 3D scenes. Among `GameEngine::resources`, and the default without it.
+///
+/// The host also fills a [`Stats3D`](crate::render3d::Stats3D) that is among them after every frame, so a scene can
+/// show what the renderer did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pipeline3D {
+    pub settings: Settings3D,
+    pub debug: DebugView,
+    pub freeze_culling: bool,
+    /// Measures the GPU time of every step, see [`Stats3D::gpu_ms`](crate::render3d::Stats3D::gpu_ms). A frame then
+    /// takes a little longer.
+    pub time_steps: bool,
 }

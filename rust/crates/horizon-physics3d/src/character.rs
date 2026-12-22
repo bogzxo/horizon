@@ -1,0 +1,473 @@
+//! Characters: rapier's `KinematicCharacterController`, and what it lacks.
+//!
+//! The controller sweeps the capsule, slides it along walls and slopes, gets it out of what it is in, snaps
+//! it down and pushes bodies. This layer adds:
+//!
+//! - What counts as a floor. The controller calls every surface that isn't vertical ground. Here a floor
+//!   is within the slope limit. The edge of a step counts too, because a capsule on it touches it at a
+//!   slant, if a ray says that the face behind the edge is a floor.
+//! - Steps, as three sweeps of the controller: up, on and down. Its own autostep moves the capsule over
+//!   the edge and then lets it slide back down, as long as it touches the edge at more than the slope
+//!   limit. On stairs of 17 cm it lost 30 % of its speed that way.
+//! - Platforms. The character goes where the point under its feet goes, turns with it, and takes the
+//!   velocity along once when it leaves. The controller's own platform friction adds the velocity again
+//!   in each pass, so it is turned off by showing the controller no bodies.
+//! - Speed on slopes: the way along the floor is laid out before the sweep.
+//! - A limit for the push, and a height for the camera that steps don't shake.
+
+use glam::{Quat, Vec3};
+use horizon_scene::EntityId;
+use rapier3d::control::{CharacterCollision, CharacterLength, KinematicCharacterController};
+use rapier3d::dynamics::RigidBodySet;
+use rapier3d::geometry::{Collider, ColliderHandle, InteractionGroups, Ray};
+use rapier3d::math::{Pose, Vector};
+use rapier3d::na::ComplexField;
+use rapier3d::parry::query::{DefaultQueryDispatcher, ShapeCastHit};
+use rapier3d::parry::shape::Capsule;
+use rapier3d::pipeline::{QueryFilter, QueryPipeline};
+
+use crate::convert::{quat, vec3, vector};
+use crate::solver::{State, cast_to, rapier};
+use crate::{CharacterBody3D, CharacterState3D};
+
+/// Degrees above the limit that still count as within it. It only has to cover rounding.
+const SLOPE_SLACK: f32 = 0.2;
+/// The lowest `normal.y` at which a capsule may still rest on an edge.
+const EDGE: f32 = 0.1;
+/// How far above the floor a falling character lands.
+const LANDING: f32 = 0.005;
+/// Kilograms, for the exchange of momentum with what it runs into.
+const MASS: f32 = 80.0;
+/// Radians a second. The camera's spring is within 2 % after 0.15 s.
+const SPRING: f32 = 40.0;
+
+/// What a character stands on.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Floor {
+    normal: Vec3,
+    collider: ColliderHandle,
+    entity: EntityId,
+    /// The point under the feet, in the collider's space and in the world.
+    local: Vec3,
+    point: Vec3,
+    rotation: Quat,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Character {
+    pub component: CharacterBody3D,
+    /// Radius, height and middle, from the first solid collider.
+    pub hull: Option<[f32; 5]>,
+    pub leaving: bool,
+    /// What it stands on or runs into, in the order of the ids.
+    pub touching: Vec<EntityId>,
+    floor: Option<Floor>,
+    on_wall: bool,
+    on_ceiling: bool,
+    platform_velocity: Vec3,
+    /// The height of the feet, and how far the camera is off it and how fast that changes.
+    feet: f32,
+    lag: f32,
+    lag_speed: f32,
+}
+
+impl Character {
+    pub fn state(&self) -> CharacterState3D {
+        CharacterState3D {
+            on_floor: self.floor.is_some(),
+            on_wall: self.on_wall,
+            on_ceiling: self.on_ceiling,
+            floor_normal: self.floor.map_or(Vec3::ZERO, |f| f.normal),
+            platform_velocity: self.platform_velocity,
+            smooth_height: self.feet + self.lag,
+        }
+    }
+}
+
+/// Kept from one step to the next for its memory only.
+#[derive(Default)]
+pub struct Scratch {
+    hits: Vec<CharacterCollision>,
+    touched: Vec<(EntityId, Vec3, Vec3)>,
+    /// Shown to the controller in place of the real bodies.
+    no_bodies: RigidBodySet,
+}
+
+/// How one character moves.
+struct Walk {
+    core: Capsule,
+    /// `core`, a little slimmer but as tall, for looking down past the walls it leans on.
+    slim: Capsule,
+    skin: f32,
+    /// The cosine of the steepest floor.
+    steepest: f32,
+    controller: KinematicCharacterController,
+    groups: InteractionGroups,
+}
+
+impl State {
+    /// What character `id` may run into, but not `platform`.
+    fn blocks(&self, id: EntityId, platform: Option<EntityId>, handle: ColliderHandle, collider: &Collider) -> bool {
+        !collider.is_sensor()
+            && !self.belongs_to(handle, id)
+            && platform.is_none_or(|platform| self.owner(handle) != Some(platform))
+    }
+
+    fn sweep(
+        &self,
+        walk: &Walk,
+        (id, platform): (EntityId, Option<EntityId>),
+        dt: f32,
+        from: Vec3,
+        motion: Vec3,
+        hits: impl FnMut(CharacterCollision),
+    ) -> Vec3 {
+        let test = |handle: ColliderHandle, c: &Collider| self.blocks(id, platform, handle, c);
+        let filter = QueryFilter::default().groups(walk.groups).predicate(&test);
+        let queries = QueryPipeline { bodies: &self.walk.no_bodies, ..self.sim.queries(filter) };
+        let at = Pose::from_translation(vector(from));
+        let moved = rapier(|| walk.controller.move_shape(dt, &queries, &walk.core, &at, vector(motion), hits));
+        vec3(moved.translation)
+    }
+
+    /// The first thing within `reach` below, and whether it holds the character.
+    fn below(&self, walk: &Walk, id: EntityId, from: Vec3, reach: f32) -> Option<(f32, Option<Floor>)> {
+        let test = |handle: ColliderHandle, c: &Collider| self.blocks(id, None, handle, c);
+        let queries = self.sim.queries(QueryFilter::default().groups(walk.groups).predicate(&test));
+        let at = Pose::from_translation(vector(from));
+        let options = cast_to(reach, walk.skin);
+        let (first, hit) = rapier(|| queries.cast_shape(&at, -Vector::Y, &walk.slim, options))?;
+        let radius = walk.core.radius + walk.skin;
+        // The middle of the round end after the fall.
+        let end = from + vec3(walk.core.segment.a) - Vec3::Y * hit.time_of_impact;
+        let found = floor_under(walk, &queries, end, radius)
+            .or_else(|| Some((first, floor_at(walk, &queries, &hit)?, vec3(hit.witness1))));
+        let floor = found.and_then(|(collider, normal, point)| {
+            let at = self.sim.colliders.get(collider)?.position();
+            Some(Floor {
+                normal,
+                collider,
+                entity: self.owner(collider)?,
+                local: vec3(at.inverse_transform_point(vector(point))),
+                point,
+                rotation: quat(at.rotation),
+            })
+        });
+        Some((hit.time_of_impact, floor))
+    }
+
+    pub fn step_character(&mut self, id: EntityId, dt: f32) {
+        let Some(record) = self.records.get_mut(&id) else { return };
+        let (mut place, body) = (record.place, record.body);
+        let collider = record.colliders.iter().find_map(|c| c.handle);
+        let Some(mut c) = record.character.take() else { return };
+        let mut velocity = c.component.velocity;
+        let leaving = std::mem::take(&mut c.leaving);
+        let Some([radius, height, x, y, z]) = c.hull else {
+            // Nothing to run into things with.
+            place.position += velocity * dt;
+            c.floor = None;
+            c.feet = place.position.y;
+            return self.finish_character(id, c, place, body, collider);
+        };
+
+        let settings = &c.component;
+        let skin = settings.skin.clamp(0.001, radius * 0.5);
+        let slim = (radius - skin) * 0.02;
+        let limit = (settings.slope_limit.clamp(0.0, 89.0) + SLOPE_SLACK).to_radians();
+        let step = settings.step_height.max(0.0);
+        let groups = collider.and_then(|h| self.sim.colliders.get(h)).map(|c| c.collision_groups());
+        let snap = settings.snap_distance.max(0.0);
+        let mut walk = Walk {
+            // The full capsule touches things, and this smaller one stays a skin away from them.
+            core: Capsule::new_y(height * 0.5 - radius, radius - skin),
+            slim: Capsule::new_y(height * 0.5 - radius + slim, radius - skin - slim),
+            skin,
+            // Rapier's cosine, because the platform's own may differ in the last bit.
+            steepest: ComplexField::cos(limit),
+            controller: KinematicCharacterController {
+                up: Vector::Y,
+                offset: CharacterLength::Absolute(skin),
+                slide: true,
+                autostep: None,
+                max_slope_climb_angle: limit,
+                min_slope_slide_angle: limit,
+                snap_to_ground: None,
+                ..Default::default()
+            },
+            groups: groups.unwrap_or_default(),
+        };
+        let middle = Vec3::new(x, y, z);
+        let mut at = place.position + place.rotation * middle;
+        let feet_before = at.y - height * 0.5;
+        let was = c.floor;
+
+        // The platform's motion, at the point under the feet.
+        c.platform_velocity = Vec3::ZERO;
+        let mut carried = 0.0;
+        if let Some((floor, now)) = was.and_then(|f| Some((f, self.sim.colliders.get(f.collider)?.position()))) {
+            let motion = vec3(*now * vector(floor.local)) - floor.point;
+            c.platform_velocity = motion / dt;
+            if settings.inherit_platform {
+                if motion.length_squared() > 1e-14 {
+                    let moved = self.sweep(&walk, (id, Some(floor.entity)), dt, at, motion, |_| {});
+                    at += moved;
+                    carried = moved.y;
+                }
+                let turn = quat(now.rotation) * floor.rotation.inverse();
+                // Only the part of it around Y.
+                let turn = Vec3::new(0.0, turn.y, turn.w);
+                if let Some(turn) = turn.try_normalize().filter(|t| t.y != 0.0) {
+                    at -= place.rotation * middle;
+                    place.rotation = (Quat::from_xyzw(0.0, turn.y, 0.0, turn.z) * place.rotation).normalize();
+                    at += place.rotation * middle;
+                }
+            }
+        }
+        // Out of whatever has moved into the character.
+        at += self.sweep(&walk, (id, None), dt, at, Vec3::ZERO, |_| {});
+
+        let holds = was.filter(|_| !leaving);
+        let motion = match holds {
+            Some(floor) => {
+                let flat = Vec3::new(velocity.x, 0.0, velocity.z) * dt;
+                flat - Vec3::Y * (flat.dot(floor.normal) / floor.normal.y)
+            }
+            None => velocity * dt,
+        };
+        walk.controller.snap_to_ground = holds.map(|_| CharacterLength::Absolute(snap));
+        let mut hits = std::mem::take(&mut self.walk.hits);
+        hits.clear();
+        let moved = self.sweep(&walk, (id, None), dt, at, motion, |hit| hits.push(hit));
+        walk.controller.snap_to_ground = None;
+
+        // Down to the floor: as far as it snaps, or just the last bit of a fall.
+        let start = at;
+        at += moved;
+        let mut floor = None;
+        if holds.is_some() || !leaving && velocity.y <= 0.0 {
+            let reach = if holds.is_some() { snap + (moved.y - motion.y).max(0.0) } else { LANDING };
+            if let Some((fall, Some(found))) = self.below(&walk, id, at, reach) {
+                at.y -= fall;
+                floor = Some(found);
+            }
+        }
+
+        // Over what stopped it, if that is low enough.
+        let flat = Vec3::new(motion.x, 0.0, motion.z);
+        let enough = flat.length_squared();
+        if holds.is_some() && step > 0.0 && moved.dot(flat) < enough * 0.95 {
+            let up = self.sweep(&walk, (id, None), dt, start, Vec3::Y * step, |_| {});
+            let over = up + self.sweep(&walk, (id, None), dt, start + up, flat, |_| {});
+            if over.dot(flat) > moved.dot(flat) + enough * 0.05 {
+                let below = self.below(&walk, id, start + over, over.y + snap);
+                // A round capsule could slip over an edge that is higher than it was lifted.
+                let highest = start.y - height * 0.5 + step + 0.001;
+                if let Some((fall, Some(found))) = below.filter(|b| b.1.is_some_and(|f| f.point.y <= highest)) {
+                    at = start + over - Vec3::Y * fall;
+                    floor = Some(found);
+                    hits.clear();
+                }
+            }
+        }
+
+        c.on_wall = false;
+        c.on_ceiling = false;
+        let asked = velocity;
+        let mut touched = std::mem::take(&mut self.walk.touched);
+        touched.clear();
+        for hit in &hits {
+            let normal = vec3(hit.hit.normal1);
+            let Some(owner) = self.owner(hit.handle) else { continue };
+            touched.push((owner, vec3(hit.hit.witness1), -normal));
+            if normal.y < -0.1 {
+                c.on_ceiling |= asked.y > 0.0;
+                velocity.y = velocity.y.min(0.0);
+            }
+            if normal.y >= walk.steepest {
+                continue;
+            }
+            let toward = -Vec3::new(normal.x, 0.0, normal.z).normalize_or_zero();
+            let into = motion.dot(toward);
+            if floor.is_some() || normal.y <= 0.0 {
+                if into > 0.0 && moved.dot(toward) < into * 0.5 {
+                    c.on_wall = true;
+                    velocity -= toward * velocity.dot(toward).max(0.0);
+                }
+            } else {
+                // On ground that is too steep it keeps the speed along the slope, but never upwards.
+                velocity -= normal * velocity.dot(normal).min(0.0);
+                velocity.y = velocity.y.min(asked.y.max(0.0));
+            }
+        }
+        if let Some(found) = floor {
+            touched.push((found.entity, found.point, -Vec3::Y));
+            velocity.y = 0.0;
+        }
+
+        if c.component.inherit_platform {
+            match (was, floor) {
+                (Some(_), None) => velocity += c.platform_velocity,
+                // The other way round, or a jump on a platform would end with its speed twice.
+                (None, Some(found)) => {
+                    let parent = self.sim.colliders.get(found.collider).and_then(|c| c.parent());
+                    if let Some(body) = parent.and_then(|b| self.sim.bodies.get(b)) {
+                        c.platform_velocity = vec3(body.velocity_at_point(vector(found.point)));
+                        velocity -= Vec3::new(c.platform_velocity.x, 0.0, c.platform_velocity.z);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // What the feet rose or fell by beside the slope of the floor was a step, and the camera takes its time.
+        let feet = at.y - height * 0.5;
+        if let (Some(from), Some(to)) = (holds, floor) {
+            let way = at - start;
+            let slope = |n: Vec3| -(way.x * n.x + way.z * n.z) / n.y;
+            let rest = |n: Vec3| feet - feet_before - carried - slope(n);
+            let (a, b) = (rest(from.normal), rest(to.normal));
+            let most = 1.5 * step.max(snap);
+            c.lag = (c.lag - if a.abs() < b.abs() { a } else { b }).clamp(-most, most);
+        }
+        let turn = SPRING * dt;
+        // e⁻ˣ as a fraction, which has the same bits everywhere.
+        let fade = 1.0 / (1.0 + turn + 0.48 * turn * turn + 0.235 * turn * turn * turn);
+        let pull = (c.lag_speed + SPRING * c.lag) * dt;
+        c.lag_speed = (c.lag_speed - SPRING * pull) * fade;
+        c.lag = (c.lag + pull) * fade;
+
+        c.feet = feet;
+        c.floor = floor;
+        c.component.velocity = velocity;
+        place.position = at - place.rotation * middle;
+        self.push_bodies(&walk, &hits, dt, c.component.push_force);
+        self.touch(id, &mut c.touching, &mut touched, place.position);
+        self.walk.hits = hits;
+        self.walk.touched = touched;
+        self.finish_character(id, c, place, body, collider);
+    }
+
+    fn finish_character(
+        &mut self,
+        id: EntityId,
+        c: Character,
+        place: crate::solver::Place,
+        body: Option<rapier3d::dynamics::RigidBodyHandle>,
+        collider: Option<ColliderHandle>,
+    ) {
+        let Some(record) = self.records.get_mut(&id) else { return };
+        let still = record.place == place;
+        record.place = place;
+        record.character = Some(c);
+        if still {
+            return;
+        }
+        // Where it is now, for the next character, the arms and the scripts.
+        // Rapier begins a new list of changed bodies in each step.
+        if let Some(body) = body.and_then(|b| rapier(|| self.sim.bodies.get_mut(b))) {
+            body.set_position(place.pose(), true);
+        }
+        if let Some(handle) = collider {
+            if let Some(collider) = self.sim.colliders.get_mut(handle) {
+                let local = collider.position_wrt_parent().copied().unwrap_or(Pose::IDENTITY);
+                collider.set_position(place.pose() * local);
+            }
+            self.sim.refresh(handle);
+        }
+    }
+
+    /// Rapier's exchange of momentum, for each body that was hit, up to what `force` does in one step.
+    fn push_bodies(&mut self, walk: &Walk, hits: &[CharacterCollision], dt: f32, force: f32) {
+        let mut left = force.max(0.0) * dt;
+        for hit in hits {
+            let Some(handle) = self.sim.colliders.get(hit.handle).and_then(|c| c.parent()) else { continue };
+            let Some(body) = self.sim.bodies.get(handle).filter(|b| b.is_dynamic()) else { continue };
+            let (before, mass) = (*body.vels(), body.mass());
+            let only = |other: ColliderHandle, _: &Collider| other == hit.handle;
+            let sim = &mut self.sim;
+            let mut queries = sim.broad.as_query_pipeline_mut(
+                &DefaultQueryDispatcher,
+                &mut sim.bodies,
+                &mut sim.colliders,
+                QueryFilter::default().predicate(&only),
+            );
+            rapier(|| {
+                walk.controller.solve_character_collision_impulses(dt, &mut queries, &walk.core, MASS, [hit]);
+            });
+            let Some(body) = sim.bodies.get_mut(handle) else { continue };
+            let mut after = *body.vels();
+            let impulse = (after.linvel - before.linvel).length() * mass;
+            if impulse > left {
+                let part = left / impulse;
+                after.linvel = before.linvel + (after.linvel - before.linvel) * part;
+                after.angvel = before.angvel + (after.angvel - before.angvel) * part;
+                body.set_vels(after, true);
+            }
+            left = (left - impulse).max(0.0);
+        }
+    }
+
+    fn touch(
+        &mut self,
+        id: EntityId,
+        before: &mut Vec<EntityId>,
+        now: &mut Vec<(EntityId, Vec3, Vec3)>,
+        at: Vec3,
+    ) {
+        now.sort_by_key(|t| t.0);
+        now.dedup_by_key(|t| t.0);
+        for (other, point, normal) in now.iter().filter(|t| before.binary_search(&t.0).is_err()) {
+            self.contacts.begin(id, *other, false, *point, *normal);
+        }
+        for other in before.iter().filter(|old| now.binary_search_by_key(old, |t| &t.0).is_err()) {
+            self.contacts.end(id, *other, false, at);
+        }
+        before.clear();
+        before.extend(now.iter().map(|t| t.0));
+    }
+}
+
+/// The floor straight below, if the round end of the capsule lies on it: its collider, its normal and the
+/// point where they touch.
+///
+/// A sweep's normal is off by a degree now and then, and once in a long while points anywhere. A ray's
+/// is exact.
+fn floor_under(
+    walk: &Walk,
+    queries: &QueryPipeline<'_>,
+    end: Vec3,
+    radius: f32,
+) -> Option<(ColliderHandle, Vec3, Vec3)> {
+    let ray = Ray::new(vector(end), -Vector::Y);
+    let (collider, face) = queries.cast_ray_and_get_normal(&ray, radius * 4.0, true)?;
+    let normal = vec3(face.normal);
+    // How far the plane of the face is from the middle of the round end.
+    let away = face.time_of_impact * normal.y;
+    (normal.y >= walk.steepest && (away - radius).abs() < 0.005).then_some((collider, normal, end - normal * radius))
+}
+
+/// The normal of the floor that a sweep has hit somewhere else, such as on the edge of a step.
+fn floor_at(walk: &Walk, queries: &QueryPipeline<'_>, hit: &ShapeCastHit) -> Option<Vec3> {
+    let normal = vec3(hit.normal1);
+    if normal.y < EDGE {
+        return None;
+    }
+    // Down onto the face, a little inside its edge. At a corner that may be beside another edge, so it also
+    // tries to both sides.
+    let inward = -Vec3::new(normal.x, 0.0, normal.z).normalize_or_zero() * 0.01;
+    let beside = inward.cross(Vec3::Y);
+    let mut lies = false;
+    for way in [inward, inward + beside, inward - beside] {
+        let ray = Ray::new(vector(vec3(hit.witness1) + way + Vec3::Y * 0.05), -Vector::Y);
+        let Some((_, face)) = queries.cast_ray_and_get_normal(&ray, 0.1, true) else { continue };
+        let level = (face.time_of_impact - 0.05).abs() < 0.02;
+        let face = vec3(face.normal);
+        if level && face.y >= walk.steepest {
+            return Some(face);
+        }
+        lies |= level && face.dot(normal) > 0.995;
+    }
+    // The top of a ridge or the tip of something, but not a face that is too steep.
+    (!lies && normal.y >= walk.steepest).then_some(normal)
+}

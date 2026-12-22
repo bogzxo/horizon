@@ -31,6 +31,12 @@ pub struct RenderWorld3D {
     pub environment: GpuEnvironment,
     /// New since the last epoch.
     pub meshes: Vec<(MeshHandle, Arc<dyn MeshAsset>)>,
+    /// New or changed since the last epoch. The number is the handle of section 6.3, so it names the array and
+    /// layer: `1 << 15 | class << 12 | layer`, where `class` is `size_index + 4 * linear`. The size index is 0
+    /// to 3 for 512, 1024, 2048 and 4096. Base colour and emissive maps are sRGB, normal and ORM maps linear.
+    /// Layers count from 0 and none is reserved. A handle of 0 in a material means no map. All textures of one
+    /// array have the same format.
+    pub textures: Vec<(u16, Arc<CookedTexture>)>,
 }
 
 impl RenderWorld3D {
@@ -44,8 +50,23 @@ impl RenderWorld3D {
         self.lights.clear();
         self.probes.clear();
         self.meshes.clear();
+        self.textures.clear();
         self.environment = GpuEnvironment::default();
     }
+}
+
+/// A material map ready to upload. `mips` holds every level of one layer, largest first, tightly packed.
+pub struct CookedTexture {
+    pub format: TextureFormat3D,
+    /// Width and height of the largest level. One of 512, 1024, 2048, 4096.
+    pub size: u32,
+    pub mips: Vec<Vec<u8>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextureFormat3D {
+    Rgba8,
+    Bc7,
 }
 
 /// The number of a mesh, given out by the simulation and never used twice while a mesh is alive.
@@ -148,8 +169,8 @@ pub struct Settings3D {
     /// The most that may run. The scene's own `gi_mode` can ask for less.
     pub gi: GiMode,
     pub glass_layers: u32,
-    /// Clusters at most this large on screen go to the compute rasteriser. `None` takes 24 with 64-bit
-    /// atomics and 0 without.
+    /// Clusters at most this large on screen go to the compute rasteriser. `None` takes what was measured for the
+    /// card, and 0 without 64-bit atomics.
     pub sw_max_px: Option<f32>,
     pub geometry_heap_bytes: u64,
     /// `None` takes what the device does best.

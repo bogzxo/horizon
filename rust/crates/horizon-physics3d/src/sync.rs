@@ -1,0 +1,529 @@
+//! From the world's components to rapier's bodies and colliders.
+//!
+//! Entities are visited in the order of their ids, so equal worlds insert equal bodies in equal order,
+//! and rapier's handles come out the same.
+
+use glam::{Quat, Vec3};
+use horizon_scene::{Component, Entity, EntityId, World};
+use rapier3d::dynamics::{
+    CoefficientCombineRule, LockedAxes, RigidBody, RigidBodyBuilder, RigidBodyType,
+};
+use rapier3d::geometry::{ActiveCollisionTypes, ColliderBuilder, ColliderHandle, Group, InteractionGroups};
+use rapier3d::math::Pose;
+use rapier3d::parry::shape::SharedShape;
+use rapier3d::pipeline::ActiveEvents;
+use std::any::TypeId;
+
+use crate::character::Character;
+use crate::convert::{pose, vector};
+use crate::pose::world_pose;
+use crate::shapes::{Built, ShapeRegistry};
+use crate::solver::{ColliderRecord, Kind, Place, Record, Source, State};
+use crate::{
+    ALL_LAYERS, BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, RigidBody3D, SpringArm3D,
+};
+
+/// What an entity asks of physics.
+struct Wanted<'a> {
+    kind: Kind,
+    rigid: Option<&'a RigidBody3D>,
+    character: Option<&'a CharacterBody3D>,
+    arm: Option<&'a SpringArm3D>,
+}
+
+/// The first component of its type that is switched on.
+fn active<'a, T: Component>(world: &'a World, entity: &Entity) -> Option<&'a T> {
+    let info = entity.component_infos().find(|c| c.enabled && c.type_id == TypeId::of::<T>())?;
+    world.component(info.id)
+}
+
+impl State {
+    pub fn sync(&mut self, world: &World, shapes: &ShapeRegistry) {
+        self.syncs = self.syncs.wrapping_add(1);
+        for (id, entity) in world.iter() {
+            let physical = |t: TypeId| {
+                t == TypeId::of::<Collider3D>()
+                    || t == TypeId::of::<BlockCollider3D>()
+                    || t == TypeId::of::<RigidBody3D>()
+                    || t == TypeId::of::<CharacterBody3D>()
+                    || t == TypeId::of::<SpringArm3D>()
+            };
+            if !entity.component_infos().any(|c| c.enabled && physical(c.type_id)) || !world.hierarchy_enabled(id) {
+                continue;
+            }
+            let Some(place) = world_pose(world, id).map(Place::from) else { continue };
+            let rigid = active::<RigidBody3D>(world, entity);
+            let character = active::<CharacterBody3D>(world, entity);
+            let kind = match (character, rigid.map(|r| r.kind)) {
+                (Some(_), _) => Kind::Character,
+                (None, Some(BodyKind3D::Dynamic)) => Kind::Dynamic,
+                (None, Some(BodyKind3D::Kinematic)) => Kind::Kinematic,
+                (None, None) => Kind::Static,
+            };
+            let rigid = if character.is_some() { None } else { rigid };
+            let wanted = Wanted { kind, rigid, character, arm: active::<SpringArm3D>(world, entity) };
+            self.sync_entity(world, id, entity, place, wanted, shapes);
+        }
+
+        let mut gone = std::mem::take(&mut self.ids);
+        gone.clear();
+        gone.extend(self.records.iter().filter(|(_, r)| r.seen != self.syncs).map(|(id, _)| *id));
+        if !gone.is_empty() {
+            for id in gone.drain(..) {
+                self.remove(id);
+            }
+            self.built.retain(|_, shape| std::sync::Arc::strong_count(&shape.0) > 1);
+        }
+        // An arm finds what carries it once every record is up to date.
+        gone.extend(self.records.iter().filter(|(_, r)| r.arm.is_some()).map(|(id, _)| *id));
+        for id in gone.drain(..) {
+            if let Some(arm) = world.entity(id).and_then(|entity| active::<SpringArm3D>(world, entity)) {
+                self.set_arm(id, arm);
+            }
+        }
+        self.ids = gone;
+    }
+
+    /// Says so when physics moves an entity below an unevenly scaled parent. Such a parent shears whatever is
+    /// turned below it, and then no pose of the entity puts it where physics has it.
+    fn check_parent(&mut self, world: &World, id: EntityId, entity: &Entity, kind: Kind) {
+        let what = match kind {
+            Kind::Dynamic => "body",
+            Kind::Character => "character",
+            Kind::Static | Kind::Kinematic => return,
+        };
+        let parent = world.parent_of(id).flatten().filter(|parent| uneven(world, *parent));
+        let Some(parent) = parent else {
+            self.uneven.remove(&id);
+            return;
+        };
+        if !self.uneven.insert(id) {
+            return;
+        }
+        // The one with the scale may be further up.
+        let mut cause = parent;
+        while let Some(next) = world.parent_of(cause).flatten().filter(|next| uneven(world, *next)) {
+            cause = next;
+        }
+        let cause = world.entity(cause).map_or("", |e| e.name.as_str());
+        let name = &entity.name;
+        let message = format!(
+            "The {what} '{name}' lies below '{cause}', which is scaled unevenly. It gets stuck when it turns, \
+             because no pose of its own can say where it is then. Scale '{cause}' evenly, or move '{name}' out of it."
+        );
+        self.problems.push(crate::Problem3D { entity: id, message });
+    }
+
+    /// Takes the collider made from `source` out of the world until the next sync.
+    pub fn drop_collider(&mut self, id: EntityId, source: &Source) {
+        let Some(record) = self.records.get_mut(&id) else { return };
+        let mut colliders = std::mem::take(&mut record.colliders);
+        // The component may have changed since the last sync, and then it is safe to make them all again.
+        let known = colliders.iter().any(|c| c.source == *source);
+        for collider in colliders.iter_mut().filter(|c| !known || c.source == *source) {
+            self.remove_collider(id, collider.handle.take());
+        }
+        if let Some(record) = self.records.get_mut(&id) {
+            record.colliders = colliders;
+        }
+    }
+
+    fn remove(&mut self, id: EntityId) {
+        let Some(record) = self.records.remove(&id) else { return };
+        self.uneven.remove(&id);
+        for collider in &record.colliders {
+            self.remove_collider(id, collider.handle);
+        }
+        if let Some(walk) = &record.character {
+            for other in &walk.touching {
+                self.contacts.end(id, *other, false, record.place.position);
+            }
+        }
+        if let Some(body) = record.body {
+            let sim = &mut self.sim;
+            let (joints, multibodies) = (&mut sim.joints, &mut sim.multibodies);
+            sim.bodies.remove(body, &mut sim.islands, &mut sim.colliders, joints, multibodies, &mut sim.soft, true);
+        }
+    }
+
+    fn remove_collider(&mut self, id: EntityId, handle: Option<ColliderHandle>) {
+        let Some(handle) = handle else { return };
+        self.owners.remove(&handle.into_raw_parts());
+        let sim = &mut self.sim;
+        let sensor = sim.colliders.get(handle).is_some_and(|c| c.is_sensor());
+        self.retired.push((handle, id, sensor));
+        sim.colliders.remove(handle, &mut sim.islands, &mut sim.bodies, &mut sim.soft, true);
+    }
+
+    fn sync_entity(
+        &mut self,
+        world: &World,
+        id: EntityId,
+        entity: &Entity,
+        place: Place,
+        wanted: Wanted<'_>,
+        shapes: &ShapeRegistry,
+    ) {
+        if self.records.get(&id).is_some_and(|r| r.kind != wanted.kind) {
+            self.remove(id);
+        }
+        // An empty record keeps its place in the map, so that no node of the map is freed and made again.
+        let old = self.records.get_mut(&id).map(std::mem::take);
+        let fresh = old.is_none();
+        let mut record = old.unwrap_or_else(|| Record { kind: wanted.kind, place, ..Default::default() });
+        record.seen = self.syncs;
+        self.sync_ancestors(world, id, &mut record);
+        let scaled = scaled(record.place.scale, place.scale);
+        let moved = moved(record.kind, &record.place, &place);
+        if moved {
+            record.place = Place { scale: record.place.scale, ..place };
+        }
+        if scaled {
+            record.place.scale = place.scale;
+        }
+        if fresh || scaled {
+            self.check_parent(world, id, entity, record.kind);
+        }
+        self.sync_body(&mut record, &wanted, moved);
+
+        let mut slot = 0;
+        for info in entity.component_infos().filter(|c| c.enabled) {
+            let block = |b: &BlockCollider3D| Source::Block(b.clone());
+            let source = if info.type_id == TypeId::of::<Collider3D>() {
+                world.component::<Collider3D>(info.id).map(|c| Source::Collider(c.clone()))
+            } else if info.type_id == TypeId::of::<BlockCollider3D>() {
+                world.component::<BlockCollider3D>(info.id).map(block)
+            } else {
+                None
+            };
+            let Some(source) = source else { continue };
+            self.sync_collider(id, &mut record, slot, source, scaled, moved, shapes);
+            slot += 1;
+        }
+        while record.colliders.len() > slot {
+            let extra = record.colliders.pop().expect("there is one more");
+            self.remove_collider(id, extra.handle);
+        }
+        self.sync_mass(&mut record);
+        if let (Some(component), hull) = (wanted.character, hull(&record)) {
+            let walk = record.character.get_or_insert_with(Character::default);
+            walk.component = component.clone();
+            walk.hull = hull;
+        }
+        if wanted.arm.is_none() {
+            record.arm = None;
+        }
+        self.records.insert(id, record);
+        if let Some(arm) = wanted.arm {
+            self.set_arm(id, arm);
+        }
+    }
+
+    fn sync_ancestors(&self, world: &World, id: EntityId, record: &mut Record) {
+        let mut next = world.parent_of(id).flatten();
+        let mut depth = 0;
+        while let Some(parent) = next {
+            match record.ancestors.get_mut(depth) {
+                Some(old) => *old = parent,
+                None => record.ancestors.push(parent),
+            }
+            depth += 1;
+            next = world.parent_of(parent).flatten();
+        }
+        record.ancestors.truncate(depth);
+    }
+
+    fn sync_body(&mut self, record: &mut Record, wanted: &Wanted<'_>, moved: bool) {
+        let kind = match record.kind {
+            Kind::Static => return,
+            Kind::Dynamic => RigidBodyType::Dynamic,
+            Kind::Kinematic | Kind::Character => RigidBodyType::KinematicPositionBased,
+        };
+        let fresh = record.body.is_none();
+        let handle = *record
+            .body
+            .get_or_insert_with(|| self.sim.bodies.insert(RigidBodyBuilder::new(kind).pose(record.place.pose())));
+        // A platform moves to its new place during the step, so that it carries and pushes on the way.
+        if moved
+            && !fresh
+            && record.kind != Kind::Kinematic
+            && let Some(body) = self.sim.bodies.get_mut(handle)
+        {
+            body.set_position(record.place.pose(), true);
+        }
+        let Some(rigid) = wanted.rigid else { return };
+        let old = record.rigid.as_ref();
+        if old != Some(rigid) {
+            if let Some(body) = self.sim.bodies.get_mut(handle) {
+                apply(body, old, rigid);
+            }
+            record.rigid = Some(rigid.clone());
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sync_collider(
+        &mut self,
+        id: EntityId,
+        record: &mut Record,
+        slot: usize,
+        source: Source,
+        scaled: bool,
+        moved: bool,
+        shapes: &ShapeRegistry,
+    ) {
+        let old = record.colliders.get(slot);
+        let on = !matches!(&source, Source::Collider(c) if !c.enabled);
+        let same = !scaled && old.is_some_and(|old| old.source == source && old.handle.is_some() == on);
+        if same {
+            let handle = old.and_then(|old| old.handle);
+            // A collider of a body goes along with it. A static one is moved by itself.
+            if let (true, Kind::Static, Some(handle)) = (moved, record.kind, handle) {
+                let at = record.place.pose() * local(&source, record.place.scale);
+                if let Some(collider) = self.sim.colliders.get_mut(handle) {
+                    collider.set_position(at);
+                }
+                self.sim.refresh(handle);
+            }
+            return;
+        }
+        let handle = old.and_then(|old| old.handle);
+        let shape = if on { self.shape(&source, record.place.scale, record.kind, shapes) } else { None };
+        let mut next = ColliderRecord { source, handle: None, built: None };
+        if let Some((shape, built)) = shape {
+            next.built = built;
+            next.handle = Some(self.put_collider(record, &next.source, handle, shape));
+        } else {
+            self.remove_collider(id, handle);
+        }
+        if let Some(handle) = next.handle {
+            self.owners.insert(handle.into_raw_parts(), id);
+            self.sim.refresh(handle);
+        }
+        match record.colliders.get_mut(slot) {
+            Some(old) => *old = next,
+            None => record.colliders.push(next),
+        }
+    }
+
+    /// Changes the collider `handle` or adds a new one.
+    fn put_collider(
+        &mut self,
+        record: &Record,
+        source: &Source,
+        handle: Option<ColliderHandle>,
+        shape: SharedShape,
+    ) -> ColliderHandle {
+        let sim = &mut self.sim;
+        let local = local(source, record.place.scale);
+        let (layer, mask, sensor) = match source {
+            Source::Collider(c) => (c.layer, c.mask, c.sensor),
+            Source::Block(b) => (b.layer, ALL_LAYERS, false),
+        };
+        let groups =
+            InteractionGroups::new(Group::from_bits_retain(layer), Group::from_bits_retain(mask), Default::default());
+        let world = record.place.pose() * local;
+        if let Some(collider) = handle.and_then(|h| sim.colliders.get_mut(h)) {
+            collider.set_shape(shape);
+            collider.set_collision_groups(groups);
+            collider.set_sensor(sensor);
+            collider.set_active_collision_types(types(sensor));
+            if record.body.is_some() {
+                collider.set_position_wrt_parent(local);
+            }
+            collider.set_position(world);
+            return handle.expect("it was found");
+        }
+        let (friction, restitution) = record.rigid.as_ref().map_or((0.5, 0.0), |r| (r.friction, r.restitution));
+        let builder = ColliderBuilder::new(shape)
+            .collision_groups(groups)
+            .sensor(sensor)
+            .active_collision_types(types(sensor))
+            .active_events(ActiveEvents::COLLISION_EVENTS)
+            .density(0.0)
+            .friction(friction)
+            .restitution(restitution)
+            // A ball that bounces does so on any floor.
+            .restitution_combine_rule(CoefficientCombineRule::Max);
+        match record.body {
+            Some(body) => {
+                let handle = sim.colliders.insert_with_parent(builder.position(local), body, &mut sim.bodies);
+                if let Some(collider) = sim.colliders.get_mut(handle) {
+                    collider.set_position(world);
+                }
+                handle
+            }
+            None => sim.colliders.insert(builder.position(world)),
+        }
+    }
+
+    /// Shares the mass out between the solid colliders of a dynamic body, and gives them its surface.
+    fn sync_mass(&mut self, record: &mut Record) {
+        let (Kind::Dynamic | Kind::Kinematic, Some(rigid), Some(body)) = (record.kind, &record.rigid, record.body)
+        else {
+            return;
+        };
+        let dynamic = record.kind == Kind::Dynamic;
+        let handles = || record.colliders.iter().filter_map(|c| c.handle);
+        let solid = |state: &Self, h| state.sim.colliders.get(h).is_some_and(|c| !c.is_sensor());
+        let count = handles().filter(|h| solid(self, *h)).count();
+        let whole = rigid.mass.max(1e-3);
+        // Without a solid collider the mass is the body's own, so that it still falls and flies.
+        let bare = if dynamic && count == 0 { whole } else { 0.0 };
+        let share = if dynamic && count > 0 { whole / count as f32 } else { 0.0 };
+        let mut changed = record.bare != bare;
+        for handle in handles() {
+            let mass = if solid(self, handle) { share } else { 0.0 };
+            let Some(collider) = self.sim.colliders.get(handle) else { continue };
+            let same = collider.friction() == rigid.friction && collider.restitution() == rigid.restitution;
+            if same && collider.mass() == mass {
+                continue;
+            }
+            changed = true;
+            if let Some(collider) = self.sim.colliders.get_mut(handle) {
+                collider.set_mass(mass);
+                collider.set_friction(rigid.friction);
+                collider.set_restitution(rigid.restitution);
+            }
+        }
+        // Asking rapier for a body to change marks it as changed.
+        if changed && let Some(body) = self.sim.bodies.get_mut(body) {
+            if record.bare != bare {
+                body.set_additional_mass(bare, true);
+            }
+            // Now, because an impulse may come before the next step.
+            body.recompute_mass_properties_from_colliders(&self.sim.colliders);
+            record.bare = bare;
+        }
+    }
+}
+
+/// Whether someone other than physics has moved the entity. What physics wrote may come back a little
+/// rounded, by way of a parent's transform.
+fn moved(kind: Kind, old: &Place, new: &Place) -> bool {
+    if matches!(kind, Kind::Static | Kind::Kinematic) {
+        return old.position != new.position || old.rotation != new.rotation;
+    }
+    let far = 1e-5 * (1.0 + new.position.abs().max_element());
+    !old.position.abs_diff_eq(new.position, far) || old.rotation.dot(new.rotation).abs() < 1.0 - 1e-6
+}
+
+/// Whether what is turned below this entity gets sheared.
+fn uneven(world: &World, id: EntityId) -> bool {
+    let Some(matrix) = world.world_matrix(id) else { return false };
+    let axes = matrix.matrix3;
+    let square = axes.transpose() * axes;
+    let size = square.x_axis.x.max(square.y_axis.y).max(square.z_axis.z);
+    !square.abs_diff_eq(glam::Mat3::from_diagonal(Vec3::splat(size)), 1e-3 * size)
+}
+
+/// Whether the scale has changed by more than the rounding of a parent's transform. A new scale makes the
+/// colliders again and wakes the body, so a child must not get one just because its parent moves.
+fn scaled(old: Vec3, new: Vec3) -> bool {
+    !old.abs_diff_eq(new, 1e-5 * old.abs().max_element())
+}
+
+fn apply(body: &mut RigidBody, old: Option<&RigidBody3D>, new: &RigidBody3D) {
+    if new.kind == BodyKind3D::Dynamic {
+        if old.is_none_or(|old| old.velocity != new.velocity) {
+            body.set_linvel(vector(new.velocity), true);
+        }
+        if old.is_none_or(|old| old.angular_velocity != new.angular_velocity) {
+            body.set_angvel(vector(new.angular_velocity), true);
+        }
+    }
+    body.set_linear_damping(new.linear_damping);
+    body.set_angular_damping(new.angular_damping);
+    body.set_gravity_scale(new.gravity_scale, true);
+    let locked = if new.lock_rotation { LockedAxes::ROTATION_LOCKED } else { LockedAxes::empty() };
+    if body.locked_axes() != locked {
+        body.set_locked_axes(locked, true);
+    }
+    if body.is_ccd_enabled() != new.continuous {
+        body.enable_ccd(new.continuous);
+    }
+}
+
+/// A sensor also notices characters, platforms and static things that a script moves into it.
+fn types(sensor: bool) -> ActiveCollisionTypes {
+    if sensor { ActiveCollisionTypes::all() } else { ActiveCollisionTypes::default() }
+}
+
+fn local(source: &Source, scale: Vec3) -> Pose {
+    match source {
+        Source::Collider(c) => pose(c.offset * scale, Quat::IDENTITY),
+        Source::Block(_) => Pose::IDENTITY,
+    }
+}
+
+/// The capsule a character walks in: its radius, whole height and middle, in the entity's space.
+fn hull(record: &Record) -> Option<[f32; 5]> {
+    let scale = record.place.scale;
+    record.colliders.iter().filter(|c| c.handle.is_some()).find_map(|c| {
+        let Source::Collider(c) = &c.source else { return None };
+        if c.sensor {
+            return None;
+        }
+        let size = scale.abs();
+        let around = size.x.max(size.z);
+        let (radius, height) = match c.shape {
+            ColliderShape3D::Sphere => (c.radius * size.max_element(), c.radius * 2.0 * size.max_element()),
+            ColliderShape3D::Capsule | ColliderShape3D::Cylinder => (c.radius * around, c.height * size.y),
+            _ => (c.size.x.max(c.size.z) * 0.5 * around, c.size.y * size.y),
+        };
+        let middle = c.offset * scale;
+        (radius > 0.0).then_some([radius, height.max(radius * 2.0), middle.x, middle.y, middle.z])
+    })
+}
+
+impl State {
+    /// `None` for a shape without volume, or one the registry lacks.
+    fn shape(
+        &mut self,
+        source: &Source,
+        scale: Vec3,
+        kind: Kind,
+        shapes: &ShapeRegistry,
+    ) -> Option<(SharedShape, Option<Built>)> {
+        let size = scale.abs();
+        let mut registered = |key, hull| {
+            let built = Built { key, scale, hull };
+            if let Some(shape) = self.built.get(&built.order()) {
+                return Some((shape.clone(), Some(built)));
+            }
+            let shape = built.build(shapes)?;
+            self.built.insert(built.order(), shape.clone());
+            Some((shape, Some(built)))
+        };
+        let c = match source {
+            Source::Block(block) => return registered(block.geometry, false),
+            Source::Collider(c) => c,
+        };
+        let around = c.radius * size.x.max(size.z);
+        let half_height = c.height * size.y * 0.5;
+        let fits = |ok: bool, shape: fn(f32, f32, f32) -> SharedShape, a: f32, b: f32, d: f32| {
+            ok.then(|| (shape(a, b, d), None))
+        };
+        match c.shape {
+            ColliderShape3D::Box => {
+                let half = c.size * size * 0.5;
+                fits(half.min_element() > 0.0, SharedShape::cuboid, half.x, half.y, half.z)
+            }
+            ColliderShape3D::Sphere => {
+                let radius = c.radius * size.max_element();
+                fits(radius > 0.0, |r, _, _| SharedShape::ball(r), radius, 0.0, 0.0)
+            }
+            ColliderShape3D::Capsule => {
+                let straight = (half_height - around).max(0.0);
+                fits(around > 0.0, |h, r, _| SharedShape::capsule_y(h, r), straight, around, 0.0)
+            }
+            ColliderShape3D::Cylinder => {
+                let ok = around > 0.0 && half_height > 0.0;
+                fits(ok, |h, r, _| SharedShape::cylinder(h, r), half_height, around, 0.0)
+            }
+            ColliderShape3D::Convex => registered(c.geometry?, true),
+            // Triangles have no inside, so a body that moves by itself gets their hull.
+            ColliderShape3D::Mesh => registered(c.geometry?, kind == Kind::Dynamic),
+        }
+    }
+}

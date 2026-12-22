@@ -24,5 +24,6 @@ futures-channel = "0.3"
 fontdue = "0.9"
 pollster = "1"
 
-[lints]
-workspace = true
+[lints.rust]
+# `forbid` in every other crate. src/experimental.rs holds the one exception, and a test counts it.
+unsafe_code = "deny"

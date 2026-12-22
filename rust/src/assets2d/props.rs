@@ -3,7 +3,7 @@
 //! (numbers round to the nearest whole number, enum names ignore case, a colour may leave its
 //! alpha out).
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use horizon_core::Color;
 use horizon_hidl::Value;
 
@@ -15,9 +15,14 @@ pub enum PropertyKind {
     Bool,
     Text,
     Vec2,
+    Vec3,
     Vec4,
+    /// A rotation as `(pitch, yaw, roll)` in degrees.
+    Euler,
     Array,
     Color,
+    /// The path of a file in the project.
+    Asset,
     /// One of these names (written as the name, read by name or by index).
     Choice(&'static [&'static str]),
 }
@@ -40,6 +45,10 @@ pub(crate) fn number_value(n: f32) -> Value {
 
 pub(crate) fn vec2_value(v: Vec2) -> Value {
     Value::Vector(vec![v.x, v.y])
+}
+
+pub(crate) fn vec3_value(v: Vec3) -> Value {
+    Value::Vector(v.to_array().to_vec())
 }
 
 pub(crate) fn color_value(c: Color) -> Value {
@@ -103,6 +112,14 @@ pub(crate) fn read_vec2(value: &Value) -> Result<Vec2, String> {
     match floats(value)?.as_slice() {
         [x, y, ..] => Ok(Vec2::new(*x, *y)),
         _ => Err("a vector here needs two numbers".to_owned()),
+    }
+}
+
+/// Unlike the others it takes no extra numbers: there are no older files that have them.
+pub(crate) fn read_vec3(value: &Value) -> Result<Vec3, String> {
+    match floats(value)?.as_slice() {
+        &[x, y, z] => Ok(Vec3::new(x, y, z)),
+        other => Err(format!("expected three numbers like (1, 2, 3), found {}", other.len())),
     }
 }
 

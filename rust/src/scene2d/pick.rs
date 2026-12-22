@@ -102,3 +102,17 @@ impl Pick for Pick2D {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_entity_in_3d_is_not_picked_in_2d() {
+        let mut world = World::new();
+        let flat = world.spawn("flat");
+        let solid = world.spawn("solid");
+        world.set_spatial(solid, Spatial::D3(horizon_scene::Transform3D::default()));
+        assert_eq!(Pick2D::extract(&world, Affine2::IDENTITY).pick_point(Vec2::ZERO), [flat]);
+    }
+}

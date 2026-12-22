@@ -355,6 +355,9 @@ pub struct Presenter {
     diagnostics: Option<Arc<EngineDiagnostics>>,
     pub gpu: GraphicsDevice,
     pub pipeline: Pipeline2D,
+    /// Made with the first frame that has a 3D scene, on this presenter's device, and gone with it.
+    #[cfg(feature = "nanite")]
+    scene3d: Option<crate::scene3d::SceneRenderer3D>,
 }
 // Same extent and format as the surface. Sampling and writing an sRGB pair
 // decodes and encodes once each. No alpha blending or second UI/effects pass.
@@ -433,9 +436,17 @@ impl Presenter {
         enabled: bool,
         wake: Option<Box<dyn Fn() + Send + Sync>>,
     ) -> Result<Self, RunError> {
-        let instance = GraphicsDevice::instance();
+        let instance = Self::device_instance();
         let surface = instance.create_surface(window.clone())?;
         Self::create_for_surface(instance, surface, window, vsync, enabled, wake).await
+    }
+
+    /// What [`create_for_surface`](Self::create_for_surface) needs to find the device for its scenes.
+    fn device_instance() -> wgpu::Instance {
+        #[cfg(feature = "nanite")]
+        return GraphicsDevice::instance_3d();
+        #[cfg(not(feature = "nanite"))]
+        GraphicsDevice::instance()
     }
 
     async fn create_for_surface(
@@ -448,7 +459,11 @@ impl Presenter {
     ) -> Result<Self, RunError> {
         // A menu can enable adaptive scaling after device creation. Negotiate
         // the optional feature now, but allocate no markers until needed.
+        #[cfg(not(feature = "nanite"))]
         let gpu = GraphicsDevice::request_with_timestamps(&instance, Some(&surface), true).await?;
+        // The same holds for a scene in 3D. Timestamps are among what this asks for.
+        #[cfg(feature = "nanite")]
+        let (gpu, _) = GraphicsDevice::request_3d(&instance, Some(&surface)).await?;
         let lost = Arc::new(Mutex::new(None));
         let report = Arc::downgrade(&lost);
         gpu.device.set_device_lost_callback(move |reason, message| {
@@ -528,6 +543,8 @@ impl Presenter {
             probe: None,
             gpu,
             pipeline,
+            #[cfg(feature = "nanite")]
+            scene3d: None,
         };
         presenter.reconfigure();
         Ok(presenter)
@@ -595,6 +612,11 @@ impl Presenter {
         if changed || !self.configured {
             self.reconfigure();
         }
+    }
+    /// The renderer of the 3D scene, once a frame had one: for its statistics and for picks.
+    #[cfg(feature = "nanite")]
+    pub fn render3d(&mut self) -> Option<&mut crate::render3d::Render3D> {
+        self.scene3d.as_mut().map(|scene| scene.render_mut())
     }
     /// What the pipeline did for the last frame it drew.
     pub fn stats(&self) -> Pipeline2DStats {
@@ -870,6 +892,21 @@ impl Presenter {
         }
         let result = self.present_capturing(engine.frame(), captures);
         engine.clear_scale_sample();
+        #[cfg(feature = "nanite")]
+        if let Some(scene) = &mut self.scene3d {
+            let time = |pipeline: &crate::scene3d::Pipeline3D| pipeline.time_steps;
+            let render = scene.render_mut();
+            render.time_steps(engine.resources.get().is_some_and(time));
+            if let Some(stats) = engine.resources.get_mut::<crate::render3d::Stats3D>() {
+                stats.clone_from(render.stats());
+            }
+        }
+        // Pages that arrive between two frames show in the next one, also in a program that only draws when
+        // something happens.
+        #[cfg(feature = "nanite")]
+        if self.scene3d.as_ref().is_some_and(|scene| scene.wants_frame()) {
+            engine.scenes.commands.request_redraw();
+        }
         if engine.resources.get::<SurfaceRecovery>() != Some(&self.recovery) {
             engine.resources.insert(self.recovery.clone());
         }
@@ -1051,9 +1088,24 @@ impl Presenter {
             .probe
             .as_mut()
             .and_then(|probe| probe.begin(&self.gpu, profiler.as_deref(), sample_adaptive));
+        let size = self.size();
+        // Submitted before the canvas, which shows its picture.
+        #[cfg(feature = "nanite")]
+        if let Some(world) = &frame.world3d {
+            let gpu = &self.gpu;
+            let scene = self
+                .scene3d
+                .get_or_insert_with(|| crate::scene3d::SceneRenderer3D::on(gpu));
+            let mut encoder = gpu.encoder("Horizon 3D");
+            scene.draw(&mut encoder, world);
+            gpu.submit(encoder);
+            input = input.with_layers(scene.layers());
+        } else if let Some(scene) = &mut self.scene3d {
+            scene.rest();
+        }
         self.stats = self.pipeline.render_frame(
             &view,
-            self.size(),
+            size,
             frame.scale_factor,
             input,
             has_surface,

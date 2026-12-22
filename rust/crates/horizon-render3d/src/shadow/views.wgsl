@@ -1,0 +1,127 @@
+// views.wgsl: what every pass that makes shadow pages knows. Goes after common.wgsl.
+//
+// A "virtual page" is a place in the page table. The first 4 x 10 x 1,024 are the sun's, for four cameras with
+// ten levels of 32 x 32 pages each. A level's window moves with its camera, and the table wraps round, so a page
+// keeps its place for as long as it is inside. Then come 256 views of local lights with 96 places each: 8 x 8
+// pages, and one more at 64 that holds the whole view. Every set of virtual pages is a mask of 2,048 words, and
+// in the sun's part a word is one row.
+struct PageView {                     // 112 bytes
+    view_proj: mat4x4<f32>,           // relative to `origin` -> clip
+    origin: vec3<f32>, lod_scale: f32,                       // in world space
+    base: u32, side: u32,             // the first virtual page, pages a side
+    wrap: vec2<u32>,                  // the column and row in the table of the window's first page
+    kind: u32,                        // 0 sun, 1 local
+    near: f32, range: f32, pad: f32,
+}
+struct SunLevel {                     // 32 bytes
+    moved: vec2<i32>,                 // pages the window went since the last frame
+    inside: vec2<i32>,                // this window's first page, counted from twice that of the next level
+    turned: u32,                      // 1 when the next level was drawn for another direction of the sun
+    pad0: u32, pad1: u32, pad2: u32,
+}
+struct MarkLight { position: vec3<f32>, range: f32, first: u32, count: u32, pad0: u32, pad1: u32 }
+struct Shadows {
+    frame: u32, slots: u32, columns: u32, rows: u32,         // of the atlas, in pages
+    camera: u32, view_count: u32, light_count: u32, flags: u32,
+    instance_count: u32, page_capacity: u32, moved_count: u32, range_count: u32,
+    levels: array<SunLevel, 10>,
+    views: array<vec4<u32>, 67>,      // the views in use, `view_count` numbers
+    stale: array<vec4<u32>, 3>,       // a bit for each view that has to be drawn again as a whole
+    ranges: array<vec4<u32>, 128>,    // instances that may have changed: two of (first, how many come before)
+    lights: array<MarkLight, 256>,
+}
+@group(0) @binding(0) var<uniform> page_views: array<PageView, 266>;
+@group(0) @binding(1) var<uniform> shadows: Shadows;
+/// The pages that are drawn in this frame, a bit each.
+@group(0) @binding(3) var<uniform> draw_mask: array<vec4<u32>, 512>;
+
+const FLAG_SUN = 1u;
+const PAGE = 128u;
+const LEVELS = 10u; const LEVEL_PAGES = 1024u; const CAMERA_PAGES = 10240u;
+const LOCAL_PAGES = 40960u; const LOCAL_STRIDE = 96u; const WHOLE = 64u;
+const NOT_A_PAGE = 0xffffffffu;
+/// Where the view's number starts in the `instance` of work items and visible clusters.
+const VIEW_SHIFT = 20u;
+/// Workgroups in a row of a dispatch, whose sides must not pass 65,535.
+const ROW = 32768u;
+
+/// The number of an invocation in a dispatch of rows with 64 invocations a group.
+fn number(group: vec3<u32>, local: u32) -> u32 { return (group.y * ROW + group.x) * 64u + local; }
+fn is_drawn(page: u32) -> bool { return ((draw_mask[page / 128u][page / 32u % 4u] >> (page % 32u)) & 1u) != 0u; }
+
+/// The view a virtual page belongs to, or NOT_A_PAGE when it is another camera's.
+fn view_of(page: u32) -> u32 {
+    if page >= LOCAL_PAGES { return LEVELS + (page - LOCAL_PAGES) / LOCAL_STRIDE; }
+    if page / CAMERA_PAGES != shadows.camera { return NOT_A_PAGE; }
+    return page % CAMERA_PAGES / LEVEL_PAGES;
+}
+/// The place of a page in its view: column, row and pages a side, which is 1 for the page with the whole view.
+fn place_of(view: u32, page: u32) -> vec3<u32> {
+    let at = page - page_views[view].base;
+    if page_views[view].kind == 0u {
+        return vec3<u32>((vec2<u32>(at % 32u, at / 32u) - page_views[view].wrap) & vec2<u32>(31u), 32u);
+    }
+    if at == WHOLE { return vec3<u32>(0u, 0u, 1u); }
+    return vec3<u32>(at % 8u, at / 8u, page_views[view].side);
+}
+fn page_at(view: u32, place: vec2<u32>) -> u32 {
+    if page_views[view].kind == 0u {
+        let at = (place + page_views[view].wrap) & vec2<u32>(31u);
+        return page_views[view].base + at.y * 32u + at.x;
+    }
+    return page_views[view].base + place.y * 8u + place.x;
+}
+/// The word of a mask that holds row `row` of a view, and the bits of the columns from `lo` to `hi` in it.
+fn row_bits(view: u32, row: u32, lo: u32, hi: u32) -> vec2<u32> {
+    let span = (0xffffffffu >> (31u - (hi - lo))) << lo;
+    let word = page_views[view].base / 32u;
+    if page_views[view].kind == 0u {
+        let wrap = page_views[view].wrap;
+        return vec2<u32>(word + ((row + wrap.y) & 31u), (span << wrap.x) | (span >> ((32u - wrap.x) & 31u)));
+    }
+    return vec2<u32>(word + row / 4u, span << (row % 4u * 8u));
+}
+
+/// The pages of a view that a box may touch. `any` is false for none.
+struct Touched { lo: vec2<u32>, hi: vec2<u32>, any: bool }
+/// From the box's texels in the view. One texel more on each side pays for rounding.
+fn touched(view: u32, lo: vec2<f32>, hi: vec2<f32>) -> Touched {
+    let side = f32(page_views[view].side * PAGE);
+    if any(hi + 1.0 < vec2<f32>(0.0)) || any(lo - 1.0 >= vec2<f32>(side)) { return Touched(vec2<u32>(0u), vec2<u32>(0u), false); }
+    let last = vec2<f32>(side - 1.0);
+    return Touched(vec2<u32>(clamp(lo - 1.0, vec2<f32>(0.0), last)) / PAGE, vec2<u32>(clamp(hi + 1.0, vec2<f32>(0.0), last)) / PAGE, true);
+}
+fn all_of(view: u32) -> Touched { return Touched(vec2<u32>(0u), vec2<u32>(page_views[view].side - 1u), true); }
+
+/// Texels of a view, y down. `beside` is true when the box reaches behind the light, so the rest is unknown. A box
+/// that is wholly beside or behind what the view sees has no texels at all.
+struct Footprint { lo: vec2<f32>, hi: vec2<f32>, nearest: f32, beside: bool }
+fn footprint(view: u32, center: vec3<f32>, extent: vec3<f32>) -> Footprint {
+    let m = page_views[view].view_proj;
+    let texels = f32(page_views[view].side * PAGE);
+    let middle = m * vec4<f32>(center - page_views[view].origin, 1.0);
+    if page_views[view].kind == 0u {
+        let reach = abs(m[0].xyz) * extent.x + abs(m[1].xyz) * extent.y + abs(m[2].xyz) * extent.z;
+        let at = (middle.xy * vec2<f32>(0.5, -0.5) + 0.5) * texels;
+        let half = reach.xy * 0.5 * texels;
+        return Footprint(at - half, at + half, middle.z + reach.z, false);
+    }
+    let nothing = Footprint(vec2<f32>(1e30), vec2<f32>(-1e30), 0.0, false);
+    var out = nothing;
+    // Whether every corner lies beyond the right, left, upper or lower side, and whether behind the light.
+    var beyond = vec4<bool>(true);
+    var behind = true;
+    for (var i = 0u; i < 8u; i++) {
+        let corner = extent * (vec3<f32>(vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u)) * 2.0 - 1.0);
+        let clip = middle + m * vec4<f32>(corner, 0.0);
+        beyond &= vec4<f32>(clip.x, -clip.x, clip.y, -clip.y) > vec4<f32>(clip.w);
+        if clip.w <= clip.z { out.beside = true; continue; }
+        behind = false;
+        let at = (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * texels;
+        out.lo = min(out.lo, at);
+        out.hi = max(out.hi, at);
+        out.nearest = max(out.nearest, clip.z / clip.w);
+    }
+    if behind || any(beyond) { return nothing; }
+    return out;
+}

@@ -15,10 +15,10 @@ use std::{
     time::Duration,
 };
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use hidl_compiler::{
     Module, Profile, Program,
-    gameplay::{Behaviour, Lifecycle, WorldSchema},
+    gameplay::{Behaviour, Lifecycle, WorldSchema, schema},
     mir::{FnId, Global},
 };
 use hidl_runtime::{
@@ -26,21 +26,46 @@ use hidl_runtime::{
     vm::{Limits, LineCount},
 };
 use horizon_hidl::Value as Doc;
-use horizon_scene::{EntityId, SnapshotCodecs, World};
+use horizon_scene::{EntityId, SnapshotCodecs, Transform3D, World};
 
 use super::{
     binding::{ScriptBinding, register_script_types},
     convert::{from_vm, to_vm},
-    native::{NativeImage, ScriptTier},
+    native::{self, NativeImage, ScriptTier},
+    project::ScriptProject,
     ring::{Ring, RingEntry},
+    view3d::{self, View3D},
 };
+#[cfg(feature = "nanite")]
+use super::{
+    physics3d::{self, Hands, Kind3D, SoundRequest3D},
+    pipeline3d,
+};
+#[cfg(feature = "nanite")]
+use crate::physics3d::{CharacterState3D, Contact3D, ContactPhase3D, Physics3D};
 use crate::assets2d::{
-    ComponentNames, PrefabOverrides, PropertyKind, Registry, SceneAssets, standard_snapshot_codecs,
+    ComponentNames, PrefabOverrides, PropertyKind, Registry, SceneAssets, project_layers, standard_snapshot_codecs,
 };
 
 /// The prelude's path. Every user module imports `spawn` and `destroy` from it.
 pub const PRELUDE_PATH: &str = "horizon.hor";
-pub(super) const PRELUDE: &str = include_str!("prelude.hor");
+const PRELUDE: &str = include_str!("prelude.hor");
+const PRELUDE_3D: &str = concat!(include_str!("prelude.hor"), include_str!("prelude3d.hor"));
+
+/// The prelude of a 3D project, or of any other.
+pub(super) fn prelude(is_3d: bool) -> &'static str {
+    if is_3d { PRELUDE_3D } else { PRELUDE }
+}
+
+/// The names the host gives scripts without an import, [`schema::host_names`] and what they lead to that the
+/// compiler can call directly.
+pub(super) fn host_names(is_3d: bool) -> Vec<&'static str> {
+    #[cfg(feature = "nanite")]
+    if is_3d {
+        return [schema::host_names(true), &physics3d::QUERIES].concat();
+    }
+    schema::host_names(is_3d).to_vec()
+}
 
 /// One script file of a project: its project-relative path and text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,6 +202,10 @@ struct CompType {
     is_body: bool,
     is_sprite: bool,
     is_pipeline: bool,
+    /// Whether `Enabled` is the world's switch for the component, and no property of its own.
+    has_switch: bool,
+    #[cfg(feature = "nanite")]
+    kind3d: Option<Kind3D>,
     properties: Vec<PropertyNames>,
 }
 
@@ -230,6 +259,9 @@ struct CompView {
     /// For each field of the heap object, in its order, the shadow property it stands for.
     /// Checked against the object as it is read, and made again when the two do not line up.
     fields: Rc<Vec<(Text, Option<usize>)>>,
+    /// Of a `CharacterBody3D`, where it stood when its view was last refreshed.
+    #[cfg(feature = "nanite")]
+    character: Option<CharacterState3D>,
 }
 
 /// Where the fixed fields of a view sit in its heap objects, as last seen. A guess: [`peek`] and
@@ -253,6 +285,8 @@ struct View {
     pose: Handle<Object>,
     slots: Slots,
     shadow: Shadow,
+    /// The pose of an entity in 3D. `shadow` has none then.
+    spatial: Option<Box<View3D>>,
     comps: Vec<CompView>,
     key: String,
     /// The tick and hook in which a script last moved or turned the entity, or set its body going.
@@ -356,6 +390,9 @@ struct Globals {
     world_view: Handle<Object>,
     /// `pipeline`, the view of the scene's `RenderPipeline2D`.
     pipeline: Handle<Object>,
+    /// `pipeline3d`, the view of the scene's `WorldEnvironment3D`, in a 3D project.
+    #[cfg(feature = "nanite")]
+    pipeline3d: Option<Handle<Object>>,
 }
 
 /// Hook identity for fault reports.
@@ -406,6 +443,28 @@ pub struct GameplayHost {
     wrote_in: Lifecycle,
     /// Entities the scene had before the first tick, with their names from the root.
     scene_paths: HashMap<EntityId, String>,
+    is_3d: bool,
+    /// Why the image was made again, and the new one.
+    rebuilt: Option<(String, Vec<u8>)>,
+    /// What went wrong and was printed, so that it isn't printed in every tick.
+    said: HashSet<String>,
+    #[cfg(feature = "nanite")]
+    space: Space,
+}
+
+/// What the host of a 3D project has besides.
+#[cfg(feature = "nanite")]
+#[derive(Default)]
+struct Space {
+    hands: Hands,
+    /// Whether any script names `pipeline3d`, and the entity whose environment it is, as last seen.
+    uses_pipeline: bool,
+    environment: Option<EntityId>,
+    /// What the scripts asked of the engine and it has not taken yet.
+    sounds: Vec<SoundRequest3D>,
+    capture_mouse: Option<bool>,
+    cut: bool,
+    contacts: Vec<Contact3D>,
 }
 
 fn script_namespace(text: &str) -> Option<String> {
@@ -453,13 +512,14 @@ fn exported_funcs(text: &str) -> Vec<String> {
     out
 }
 
-/// Whether a script means the host's `pipeline`: it names one that it does not declare itself.
-fn names_pipeline(text: &str) -> bool {
+/// Whether a script means the host's `name`, which is `pipeline` or `pipeline3d`: it names one that it does not
+/// declare itself.
+fn names_pipeline(text: &str, name: &str) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let mut named = false;
     for line in text.lines() {
         let code = line.split("//").next().unwrap_or_default();
-        for (at, name) in code.match_indices("pipeline") {
+        for (at, name) in code.match_indices(name) {
             let (before, after) = (&code[..at], &code[at + name.len()..]);
             if before.ends_with(|c| word(c) || c == '.') || after.starts_with(word) {
                 continue;
@@ -488,12 +548,17 @@ fn read_props(
     ty: &CompType,
 ) -> Option<Vec<(String, Doc)>> {
     let mut props = registry.read_component_at(world, id, ty.slot)?;
+    // A scene only names the switch of a component that is off. A script can always ask, and set it.
+    let on = !ty.has_switch || props.pop_if(|(name, _)| name == "Enabled").is_none();
     if ty.is_sprite {
         for name in SPRITE_ASSETS {
             if !props.iter().any(|(k, _)| k == name) {
                 props.push((name.to_owned(), Doc::String(String::new())));
             }
         }
+    }
+    if ty.has_switch {
+        props.push(("Enabled".to_owned(), Doc::Bool(on)));
     }
     Some(props)
 }
@@ -571,7 +636,7 @@ fn relative_module_path(from: &str, to: &str) -> String {
 /// same namespace when referenced) on its first line (so no line moves), and a `__make_X` factory
 /// for each `component X` behind its last line.
 fn transform(source: &ScriptSource) -> String {
-    transform_with_imports(source, "")
+    transform_with_imports(source, "", false)
 }
 
 /// `await 30fr`, `await 500ms` and `await 2s` as `await wait(..)`, on the same lines. The compiler makes a
@@ -636,13 +701,15 @@ fn wait_on_durations(text: &str) -> std::borrow::Cow<'_, str> {
     out.into()
 }
 
-fn transform_with_imports(source: &ScriptSource, extra_imports: &str) -> String {
+fn transform_with_imports(source: &ScriptSource, extra_imports: &str, is_3d: bool) -> String {
     let mut text = String::with_capacity(source.text.len() + extra_imports.len() + 256);
     // An import names a module relative to the importing file's folder.
     let up = "../".repeat(source.path.matches('/').count());
     let prelude_import = if !source.text.contains(&format!("from \"{up}horizon.hor\"")) {
-        let pipeline = if names_pipeline(&source.text) { ", pipeline" } else { "" };
-        format!("import {{ spawn, destroy{pipeline} }} from \"{up}horizon.hor\"; {extra_imports}")
+        let pipeline = if names_pipeline(&source.text, "pipeline") { ", pipeline" } else { "" };
+        let pipeline3d =
+            if is_3d && names_pipeline(&source.text, "pipeline3d") { ", pipeline3d" } else { "" };
+        format!("import {{ spawn, destroy{pipeline}{pipeline3d} }} from \"{up}horizon.hor\"; {extra_imports}")
     } else {
         extra_imports.to_owned()
     };
@@ -719,13 +786,13 @@ fn line_of(text: &str, offset: usize) -> usize {
     1 + text[..offset.min(text.len())].matches('\n').count()
 }
 
-pub(super) fn transform_sources(sources: &[ScriptSource]) -> Vec<(String, String)> {
+pub(super) fn transform_sources(sources: &[ScriptSource], is_3d: bool) -> Vec<(String, String)> {
     let meta: Vec<(Option<String>, Vec<String>)> = sources
         .iter()
         .map(|s| (script_namespace(&s.text), exported_funcs(&s.text)))
         .collect();
     let mut out = Vec::with_capacity(sources.len() + 1);
-    out.push((PRELUDE_PATH.to_owned(), PRELUDE.to_owned()));
+    out.push((PRELUDE_PATH.to_owned(), prelude(is_3d).to_owned()));
     for (idx, source) in sources.iter().enumerate() {
         let mut extra = String::new();
         if let Some(ns) = &meta[idx].0 {
@@ -749,25 +816,26 @@ pub(super) fn transform_sources(sources: &[ScriptSource]) -> Vec<(String, String
                 }
             }
         }
-        out.push((source.path.clone(), transform_with_imports(source, &extra)));
+        out.push((source.path.clone(), transform_with_imports(source, &extra, is_3d)));
     }
     out
 }
 
-fn compile(sources: &[ScriptSource]) -> Result<Program, GameplayError> {
-    compile_texts(&transform_sources(sources), Profile::Dev)
+fn compile(sources: &[ScriptSource], is_3d: bool) -> Result<Program, GameplayError> {
+    compile_texts(&transform_sources(sources, is_3d), Profile::Dev, is_3d)
 }
 
 /// Compiles what [`transform_sources`] made.
 pub(super) fn compile_texts(
     texts: &[(String, String)],
     profile: Profile,
+    is_3d: bool,
 ) -> Result<Program, GameplayError> {
     let modules: Vec<Module<'_>> = texts
         .iter()
         .map(|(path, source)| Module { path, source })
         .collect();
-    let resolution = hidl_compiler::resolve(&modules);
+    let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(is_3d));
     if !resolution.errors.is_empty() {
         return Err(GameplayError::Compile(
             resolution
@@ -874,7 +942,16 @@ impl GameplayHost {
         assets: Option<SceneAssets>,
         prefabs: Vec<(String, String)>,
     ) -> Result<Self, GameplayError> {
-        let program = compile(&sources)?;
+        Self::for_project(ScriptProject { scripts: sources, prefabs, ..Default::default() }, assets)
+    }
+
+    /// [`new`](Self::new) with everything a project has: its scripts know its layers, tags and actions by name,
+    /// and those of a 3D project what 3D has.
+    pub fn for_project(
+        project: ScriptProject,
+        assets: Option<SceneAssets>,
+    ) -> Result<Self, GameplayError> {
+        let program = compile(&project.scripts, project.is_3d)?;
         let catalog = catalog_of(&program);
         let globals = program
             .global_names()
@@ -883,7 +960,7 @@ impl GameplayHost {
             .map(|(id, (_, name))| (name.clone(), *id))
             .collect();
         let vm = Vm::load(program)?;
-        Self::boot(sources, assets, prefabs, vm, catalog, &globals, ScriptTier::Vm)
+        Self::boot(project, assets, vm, catalog, &globals, ScriptTier::Vm)
     }
 
     /// [`new`](Self::new) from a NativeAOT image of `sources` that
@@ -899,33 +976,82 @@ impl GameplayHost {
         prefabs: Vec<(String, String)>,
         image: &[u8],
     ) -> Result<Self, GameplayError> {
-        let NativeImage { program, catalog, globals, code } =
-            match NativeImage::load(image, &sources) {
-                Ok(image) => image,
-                Err(why) => {
-                    let mut host = Self::new(sources, assets, prefabs)?;
-                    host.tier = ScriptTier::Declined(why);
-                    return Ok(host);
-                }
-            };
+        let project = ScriptProject { scripts: sources, prefabs, ..Default::default() };
+        match NativeImage::load(image, &project) {
+            Ok(image) => Self::boot_native(project, assets, image),
+            Err(why) => {
+                let mut host = Self::for_project(project, assets)?;
+                host.tier = ScriptTier::Declined(why);
+                Ok(host)
+            }
+        }
+    }
+
+    /// [`for_project`](Self::for_project) from an image that
+    /// [`build_native_image_for`](super::build_native_image_for) made. One that cannot be used, because it is of
+    /// another version of the engine or of other sources, is made again, and
+    /// [`rebuilt_image`](Self::rebuilt_image) has the new one to keep.
+    pub fn for_project_with_image(
+        project: ScriptProject,
+        assets: Option<SceneAssets>,
+        image: &[u8],
+    ) -> Result<Self, GameplayError> {
+        let why = match NativeImage::load(image, &project) {
+            Ok(image) => return Self::boot_native(project, assets, image),
+            Err(why) => why,
+        };
+        match native::rebuild(image, &project) {
+            Ok((image, bytes)) => {
+                let mut host = Self::boot_native(project, assets, image)?;
+                host.rebuilt = Some((why, bytes));
+                Ok(host)
+            }
+            Err(error) => {
+                let mut host = Self::for_project(project, assets)?;
+                host.tier = ScriptTier::Declined(format!("{why}, and it could not be made again: {error}"));
+                Ok(host)
+            }
+        }
+    }
+
+    /// Why the image this host was given was made again, and the bytes of the new one.
+    pub fn rebuilt_image(&self) -> Option<(&str, &[u8])> {
+        self.rebuilt.as_ref().map(|(why, bytes)| (why.as_str(), bytes.as_slice()))
+    }
+
+    fn boot_native(
+        project: ScriptProject,
+        assets: Option<SceneAssets>,
+        image: NativeImage,
+    ) -> Result<Self, GameplayError> {
+        let NativeImage { program, catalog, globals, code } = image;
         let functions = program.bytecode().len();
         let mut vm = Vm::from_shared_arc(program, Limits::default())?;
         let native = code.install(&mut vm);
         let tier = ScriptTier::Native { native, functions };
-        Self::boot(sources, assets, prefabs, vm, catalog, &globals, tier)
+        Self::boot(project, assets, vm, catalog, &globals, tier)
     }
 
     /// The host around a VM that has not run anything. `globals` are the prelude's, by name.
     fn boot(
-        sources: Vec<ScriptSource>,
+        project: ScriptProject,
         assets: Option<SceneAssets>,
-        prefabs: Vec<(String, String)>,
         mut vm: Vm,
         catalog: Catalog,
         globals: &BTreeMap<String, Global>,
         tier: ScriptTier,
     ) -> Result<Self, GameplayError> {
+        let ScriptProject { scripts: sources, prefabs, is_3d, layers, tags, actions } = project;
+        if is_3d && cfg!(not(feature = "nanite")) {
+            return Err(GameplayError::Script("a 3D project needs an engine with its `nanite` feature".into()));
+        }
         let mut registry = Registry::standard();
+        if !layers.is_empty() {
+            registry.set_layers(layers.iter().cloned());
+        } else if let Some(manifest) = assets.as_ref().and_then(|assets| assets.text("project.hor").ok()) {
+            // `new` isn't told the names, but the project's own files have them.
+            registry.set_layers(project_layers(&manifest));
+        }
         register_script_types(
             &mut registry,
             catalog
@@ -937,16 +1063,27 @@ impl GameplayHost {
         vm.heap_mut().seed_random(1);
         install_math_effects(&mut vm);
         install_standard_library(&mut vm)?;
+        #[cfg(feature = "nanite")]
+        let space = Space {
+            uses_pipeline: is_3d && sources.iter().any(|source| names_pipeline(&source.text, "pipeline3d")),
+            ..Space::default()
+        };
+        #[cfg(feature = "nanite")]
+        if is_3d {
+            space.hands.borrow_mut().set_layers(layers.as_slice().into());
+            physics3d::install(&mut vm)?;
+        }
         vm.initialize()?;
         if let Some(fault) = vm.fault() {
             return Err(GameplayError::Script(format!("module initializer: {:?}", fault.reason)));
         }
-        let globals = Self::globals(&mut vm, globals, &prefabs)?;
+        let names = [("layers", &layers[..]), ("tags", &tags[..]), ("actions", &actions[..])];
+        let globals = Self::globals(&mut vm, globals, &prefabs, names, is_3d)?;
         // Put the VM at a clean tick boundary so `record_history()` can checkpoint tick 0.
         vm.finish_tick()?;
         let codecs = standard_snapshot_codecs(assets.clone())
             .map_err(|e| GameplayError::Snapshot(e.to_string()))?;
-        let uses_pipeline = sources.iter().any(|source| names_pipeline(&source.text));
+        let uses_pipeline = sources.iter().any(|source| names_pipeline(&source.text, "pipeline"));
         Ok(Self {
             vm,
             sources,
@@ -969,6 +1106,11 @@ impl GameplayHost {
             output: String::new(),
             wrote_in: Lifecycle::Ready,
             scene_paths: HashMap::new(),
+            is_3d,
+            rebuilt: None,
+            said: HashSet::new(),
+            #[cfg(feature = "nanite")]
+            space,
         })
     }
 
@@ -976,6 +1118,8 @@ impl GameplayHost {
         vm: &mut Vm,
         names: &BTreeMap<String, Global>,
         prefabs: &[(String, String)],
+        names_of: [(&str, &[String]); 3],
+        is_3d: bool,
     ) -> Result<Globals, GameplayError> {
         let find = |name: &str| -> Result<Global, GameplayError> {
             names
@@ -990,7 +1134,9 @@ impl GameplayHost {
             }
         };
         let anchor = object(vm, "anchor")?;
-        let input = object(vm, "input_frame")?;
+        let input = object(vm, if is_3d { "input_frame3d" } else { "input_frame" })?;
+        #[cfg(feature = "nanite")]
+        let pipeline3d = is_3d.then(|| object(vm, "pipeline3d")).transpose()?;
         let world_view = object(vm, "world_view")?;
         let pipeline = object(vm, "pipeline")?;
         let presets = object(vm, "pipeline_presets")?;
@@ -998,6 +1144,10 @@ impl GameplayHost {
         let destroy_queue = find("destroy_queue")?;
         let heap = vm.heap_mut();
         heap.set_field(anchor, "pipeline", Value::Object(pipeline))?;
+        #[cfg(feature = "nanite")]
+        if let Some(pipeline3d) = pipeline3d {
+            heap.set_field(anchor, "pipeline3d", Value::Object(pipeline3d))?;
+        }
         #[cfg(feature = "effects")]
         {
             let by_name = heap.alloc_map()?;
@@ -1020,9 +1170,14 @@ impl GameplayHost {
         heap.set_field(world_view, "by_tag", Value::Map(by_tag))?;
         let scene = heap.alloc_object()?;
         heap.set_field(anchor, "scene", Value::Object(scene))?;
-        for name in ["assets", "layers", "tags", "actions"] {
-            let empty = heap.alloc_object()?;
-            heap.set_field(anchor, name, Value::Object(empty))?;
+        let empty: (&str, &[String]) = ("assets", &[]);
+        for (name, entries) in std::iter::once(empty).chain(names_of) {
+            // `layers.actors` is the text "actors", and so on.
+            let object = heap.alloc_object()?;
+            for entry in entries {
+                heap.set_field(object, entry, Value::Text(entry.as_str().into()))?;
+            }
+            heap.set_field(anchor, name, Value::Object(object))?;
         }
         Ok(Globals {
             anchor,
@@ -1031,6 +1186,8 @@ impl GameplayHost {
             input,
             world_view,
             pipeline,
+            #[cfg(feature = "nanite")]
+            pipeline3d,
         })
     }
 
@@ -1196,7 +1353,9 @@ impl GameplayHost {
         let result = (|| {
             self.sync_structure(world)?;
             self.refresh_views(world)?;
-            self.run_hook_all(world, Lifecycle::Tick, &[Value::F32(dt)])?;
+            self.with_physics(world, |host, world| {
+                host.run_hook_all(world, Lifecycle::Tick, &[Value::F32(dt)])
+            })?;
             self.wrote_in = Lifecycle::Tick;
             self.writeback(world)?;
             self.finish()
@@ -1217,16 +1376,53 @@ impl GameplayHost {
         self.sync_structure(world)?;
         self.apply_input(input)?;
         self.refresh_views(world)?;
-        self.bind_new(world)?;
-        self.deliver_hits(world)?;
-        self.deliver_tasks(world)?;
-        self.resume_ready(world)?;
-        self.run_enable_changes(world)?;
-        self.run_hook_all(world, Lifecycle::FixedTick, &[Value::F32(dt)])?;
+        self.with_physics(world, |host, world| {
+            host.bind_new(world)?;
+            host.deliver_hits(world)?;
+            #[cfg(feature = "nanite")]
+            host.deliver_contacts(world)?;
+            host.deliver_tasks(world)?;
+            host.resume_ready(world)?;
+            host.run_enable_changes(world)?;
+            host.run_hook_all(world, Lifecycle::FixedTick, &[Value::F32(dt)])
+        })?;
         self.wrote_in = Lifecycle::FixedTick;
         self.writeback(world)?;
         self.drain_queues(world)?;
+        self.drive_bodies(world);
         self.finish()
+    }
+
+    /// Runs `scripts` with the world's physics in the hands of `physics3d`, where scripts reach it.
+    fn with_physics<R>(&mut self, world: &mut World, scripts: impl FnOnce(&mut Self, &mut World) -> R) -> R {
+        #[cfg(feature = "nanite")]
+        if self.is_3d {
+            let hands = self.space.hands.clone();
+            hands.borrow_mut().swap(world);
+            let out = physics3d::lend(&hands, || scripts(self, world));
+            hands.borrow_mut().swap(world);
+            return out;
+        }
+        scripts(self, world)
+    }
+
+    /// The scripts that run next belong to `instance`, and so do the tasks they start.
+    fn run_as(&mut self, instance: Option<(u32, EntityId)>) {
+        self.vm.set_current_owner(instance.map(|(id, _)| u64::from(id)));
+        #[cfg(feature = "nanite")]
+        if self.is_3d {
+            self.space.hands.borrow_mut().asker = instance.map(|(_, entity)| entity);
+        }
+    }
+
+    /// Prints what is wrong, once.
+    fn say(&mut self, problem: String) {
+        // A game that goes wrong in ever new ways can't fill the memory with it.
+        if self.said.len() < 1000 && !self.said.contains(&problem) {
+            self.output.push_str(&problem);
+            self.output.push('\n');
+            self.said.insert(problem);
+        }
     }
 
     /// What the scripts printed since the last call. Only the newest 64 KiB are kept until then.
@@ -1379,6 +1575,7 @@ impl GameplayHost {
                     handle,
                     pose,
                     slots: Slots::default(),
+                    spatial: None,
                     shadow: Shadow {
                         // A value no entity has, so the first refresh writes every field.
                         position: Vec2::splat(f32::NAN),
@@ -1396,7 +1593,18 @@ impl GameplayHost {
             self.build_component_views(world, id)?;
         }
         self.state.order = order;
+        #[cfg(feature = "nanite")]
+        self.note_entities();
         self.rebuild_indexes(world)
+    }
+
+    /// Tells `physics3d` the views of the entities, which its answers name.
+    #[cfg(feature = "nanite")]
+    fn note_entities(&mut self) {
+        if self.is_3d {
+            let views = self.state.views.0.iter().flatten();
+            self.space.hands.borrow_mut().set_entities(views.map(|(id, view)| (*id, view.handle)));
+        }
     }
 
     /// Gives the view of `id` a field for each named built-in component.
@@ -1418,6 +1626,14 @@ impl GameplayHost {
             && !view.comps.iter().any(|comp| comp.ty.is_pipeline)
         {
             self.add_component_view(world, id, "pipeline", crate::assets2d::RENDER_PIPELINE)?;
+        }
+        #[cfg(feature = "nanite")]
+        if self.space.uses_pipeline
+            && pipeline3d::is_environment(world, id)
+            && let Some(view) = self.state.views.get(&id)
+            && !view.comps.iter().any(|comp| comp.ty.kind3d == Some(Kind3D::Environment))
+        {
+            self.add_component_view(world, id, "environment", "Horizon.Rendering.WorldEnvironment3D")?;
         }
         Ok(())
     }
@@ -1447,18 +1663,27 @@ impl GameplayHost {
         let Some(props) = read_props(&self.registry, world, id, &ty) else {
             return Ok(());
         };
-        let taken = |views: &Views| {
-            let pipeline = self.globals.pipeline;
+        let taken = |views: &Views, pipeline: Handle<Object>| {
             let mut comps = views.0.iter().flatten().flat_map(|(_, view)| &view.comps);
             comps.any(|comp| comp.handle == pipeline)
         };
-        let body_handle = if ty.is_pipeline && !taken(&self.state.views) {
+        #[cfg(feature = "nanite")]
+        let (environment, maker) = match ty.kind3d.filter(|_| self.is_3d) {
+            Some(Kind3D::Environment) => (self.globals.pipeline3d, None),
+            Some(kind) => (None, kind.maker()),
+            None => (None, None),
+        };
+        #[cfg(not(feature = "nanite"))]
+        let (environment, maker) = (None, None::<&str>);
+        let maker = if ty.is_body { Some("make_body_view") } else { maker };
+        let body_handle = if ty.is_pipeline && !taken(&self.state.views, self.globals.pipeline) {
             Some(self.globals.pipeline)
-        } else if ty.is_body {
-            let make = self
-                .vm
-                .program()
-                .lookup(PRELUDE_PATH, "make_body_view");
+        } else if let Some(pipeline) = environment
+            && !taken(&self.state.views, pipeline)
+        {
+            Some(pipeline)
+        } else if let Some(maker) = maker {
+            let make = self.vm.program().lookup(PRELUDE_PATH, maker);
             if let Some(fn_id) = make {
                 match self.vm.call(fn_id, &[]) {
                     Ok(Value::Object(h)) if self.vm.fault().is_none() => Some(h),
@@ -1486,6 +1711,8 @@ impl GameplayHost {
                 handle,
                 shadow: props,
                 fields: Rc::default(),
+                #[cfg(feature = "nanite")]
+                character: None,
             });
         }
         Ok(())
@@ -1502,6 +1729,9 @@ impl GameplayHost {
             is_body: type_name == BODY,
             is_sprite: type_name == crate::assets2d::SPRITE_RENDERER,
             is_pipeline: type_name == crate::assets2d::RENDER_PIPELINE,
+            has_switch: !self.registry.component_knows(type_name, "Enabled"),
+            #[cfg(feature = "nanite")]
+            kind3d: Kind3D::of(type_name),
             properties: self
                 .registry
                 .properties(type_name)
@@ -1649,36 +1879,48 @@ impl GameplayHost {
         for &id in order {
             let Some(entity) = world.entity(id) else { continue };
             let Some(view) = self.state.views.get_mut(&id) else { continue };
-            let local = entity.transform();
-            let world_position = if entity.parent().is_some() {
-                world.world_position(id).unwrap_or(local.position)
-            } else {
-                local.position
-            };
             let enabled = world.hierarchy_enabled(id);
-            let View { handle, pose, slots, shadow, comps, .. } = view;
+            let View { handle, pose, slots, shadow, spatial, comps, .. } = view;
             let (handle, pose) = (*handle, *pose);
-            if !same_vec(shadow.position, local.position) {
-                let v = vec2(local.position);
-                put(heap, handle, &mut slots.position, "position", v.clone())?;
-                put(heap, pose, &mut slots.at, "at", v)?;
-                shadow.position = local.position;
-            }
-            if !same_vec(shadow.world_position, world_position) {
-                put(heap, handle, &mut slots.world_position, "world_position", vec2(world_position))?;
-                shadow.world_position = world_position;
-            }
-            if shadow.rotation != local.rotation {
-                let r = Value::F32(local.rotation);
-                put(heap, handle, &mut slots.rotation, "rotation", r.clone())?;
-                put(heap, pose, &mut slots.pose_rotation, "rotation", r)?;
-                shadow.rotation = local.rotation;
-            }
-            if !same_vec(shadow.scale, local.scale) {
-                let s = vec2(local.scale);
-                put(heap, handle, &mut slots.scale, "scale", s.clone())?;
-                put(heap, pose, &mut slots.pose_scale, "scale", s)?;
-                shadow.scale = local.scale;
+            if let Some(local) = entity.transform3d() {
+                if spatial.is_none() {
+                    *spatial = Some(Box::new(View3D::new(heap, handle, pose)?));
+                    // Nothing in 2D has changed, now or later.
+                    let Shadow { position, world_position, rotation, scale, .. } = shadow;
+                    (*position, *world_position, *rotation, *scale) = Default::default();
+                }
+                if let Some(spatial) = spatial {
+                    spatial.refresh(heap, *local, view3d::world_position(world, id, *local))?;
+                }
+            } else {
+                let local = entity.transform();
+                let world_position = if entity.parent().is_some() {
+                    world.world_position(id).unwrap_or(local.position)
+                } else {
+                    local.position
+                };
+                if !same_vec(shadow.position, local.position) {
+                    let v = vec2(local.position);
+                    put(heap, handle, &mut slots.position, "position", v.clone())?;
+                    put(heap, pose, &mut slots.at, "at", v)?;
+                    shadow.position = local.position;
+                }
+                if !same_vec(shadow.world_position, world_position) {
+                    put(heap, handle, &mut slots.world_position, "world_position", vec2(world_position))?;
+                    shadow.world_position = world_position;
+                }
+                if shadow.rotation != local.rotation {
+                    let r = Value::F32(local.rotation);
+                    put(heap, handle, &mut slots.rotation, "rotation", r.clone())?;
+                    put(heap, pose, &mut slots.pose_rotation, "rotation", r)?;
+                    shadow.rotation = local.rotation;
+                }
+                if !same_vec(shadow.scale, local.scale) {
+                    let s = vec2(local.scale);
+                    put(heap, handle, &mut slots.scale, "scale", s.clone())?;
+                    put(heap, pose, &mut slots.pose_scale, "scale", s)?;
+                    shadow.scale = local.scale;
+                }
             }
             if shadow.enabled != enabled || shadow.tag != entity.tag {
                 put(heap, handle, &mut slots.enabled, "enabled", Value::Bool(enabled))?;
@@ -1687,7 +1929,27 @@ impl GameplayHost {
                 shadow.tag.clone_from(&entity.tag);
             }
             for comp in comps {
+                #[cfg(feature = "nanite")]
+                if self.is_3d
+                    && comp.ty.kind3d == Some(Kind3D::Character)
+                    && let Some(physics) = world.resources.get::<Physics3D>()
+                {
+                    let now = physics.character(id).unwrap_or_default();
+                    physics3d::show_character(heap, comp.handle, &mut comp.character, now)?;
+                }
                 let slot = comp.ty.slot;
+                let (ty, object) = (&comp.ty, comp.handle);
+                let mut shown = Ok(());
+                let mut show = |name: &str, value: &Doc| {
+                    let done = ty.names(name, |names| mirror(heap, object, names, value));
+                    if shown.is_ok() {
+                        shown = done;
+                    }
+                };
+                if self.registry.reread_component(world, id, slot, &mut comp.shadow, &mut show) {
+                    shown?;
+                    continue;
+                }
                 if self.registry.component_unchanged(world, id, slot, &comp.shadow) != Some(false) {
                     continue;
                 }
@@ -1712,10 +1974,53 @@ impl GameplayHost {
         let order = std::mem::take(&mut self.state.order);
         for &id in &order {
             if world.contains(id) {
+                self.writeback_3d(world, id);
                 self.writeback_one(world, id);
             }
         }
         self.state.order = order;
+        #[cfg(feature = "nanite")]
+        if self.is_3d {
+            let result = self.carry_out(world);
+            self.trap(result, "requests", None)?;
+        }
+        Ok(())
+    }
+
+    /// Moves an entity in 3D to where the scripts put it.
+    fn writeback_3d(&mut self, world: &mut World, id: EntityId) {
+        let Some(view) = self.state.views.get_mut(&id) else { return };
+        let Some(spatial) = &mut view.spatial else { return };
+        match spatial.write_back(self.vm.heap_mut(), world, id) {
+            Ok(false) => {}
+            Ok(true) => view.moved = Some((self.state.tick, self.wrote_in)),
+            Err(problem) => {
+                let name = world.entity(id).map_or("", |entity| entity.name.as_str());
+                self.say(format!("'{name}': {problem}"));
+            }
+        }
+    }
+
+    /// Does what the scripts asked for through the functions of their views.
+    #[cfg(feature = "nanite")]
+    fn carry_out(&mut self, world: &mut World) -> Result<(), Trap> {
+        let heap = self.vm.heap_mut();
+        if let Some(asked) = heap.object(self.globals.input)?.get("_capture")
+            && let Value::Bool(on) = *asked
+        {
+            heap.set_field(self.globals.input, "_capture", Value::Null)?;
+            self.space.capture_mouse = Some(on);
+        }
+        for &id in &self.state.order {
+            let Some(view) = self.state.views.get(&id) else { continue };
+            for comp in &view.comps {
+                if let Some(kind) = comp.ty.kind3d
+                    && world.contains(id)
+                {
+                    physics3d::carry_out(kind, heap, comp.handle, world, id, &mut self.space.sounds)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1860,6 +2165,7 @@ impl GameplayHost {
             }
         }
         let mut assets: [Option<String>; 4] = Default::default();
+        let mut refused = Vec::new();
         for (index, property, doc) in &comp_writes {
             let comp = &self.state.views[&id].comps[*index];
             let property = &comp.shadow[*property].0;
@@ -1868,9 +2174,13 @@ impl GameplayHost {
                 if let Doc::String(path) = doc {
                     assets[asset] = Some(path.clone());
                 }
-            } else {
-                let _ = self.registry.set_property(world, id, &comp.ty.name, property, doc);
+            } else if let Err(why) = self.registry.set_property(world, id, &comp.ty.name, property, doc) {
+                let name = world.entity(id).map_or("", |entity| entity.name.as_str());
+                refused.push(format!("'{name}' keeps its {}.{property}: {why}", comp.field));
             }
+        }
+        for problem in refused {
+            self.say(problem);
         }
         if assets.iter().any(Option::is_some) {
             self.swap_sprite_assets(world, id, assets);
@@ -1991,8 +2301,18 @@ impl GameplayHost {
 
     /// Scripts that name `pipeline` have one: when no entity is a `RenderPipeline2D` yet, one is
     /// made that renders the scene as it was rendered without.
-    #[cfg(feature = "effects")]
     fn ensure_pipeline(&mut self, world: &mut World) {
+        self.ensure_pipeline2d(world);
+        #[cfg(feature = "nanite")]
+        if self.space.uses_pipeline
+            && !self.space.environment.is_some_and(|id| pipeline3d::is_environment(world, id))
+        {
+            self.space.environment = Some(pipeline3d::environment(world));
+        }
+    }
+
+    #[cfg(feature = "effects")]
+    fn ensure_pipeline2d(&mut self, world: &mut World) {
         use crate::components2d::{PipelinePreset2D, PipelineSettings2D, SceneLight2D};
         let is_there = |world: &World, id| world.get::<PipelineSettings2D>(id).is_some();
         if !self.uses_pipeline || self.pipeline.is_some_and(|id| is_there(world, id)) {
@@ -2015,212 +2335,86 @@ impl GameplayHost {
     }
 
     #[cfg(not(feature = "effects"))]
-    fn ensure_pipeline(&mut self, _world: &mut World) {}
+    fn ensure_pipeline2d(&mut self, _world: &mut World) {}
 
-    /// Deterministic kinematic 2D AABB sweep for every enabled entity with a
-    /// `CharacterControllerComponent2D` (`me.body`), resolving against solid `Collider2D`s.
+    /// Tells the physics world how fast the scripts want every `CharacterBody2D` (`me.body`) they know. The world's
+    /// step moves it, with gravity and everything that is in its way, and [`read_bodies`](Self::read_bodies) tells
+    /// the scripts what came of it.
     #[cfg(feature = "gameplay")]
-    fn step_bodies(&mut self, world: &mut World, dt: f32) -> Result<(), ScriptFault> {
-        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
-        if dt == 0.0 {
-            return Ok(());
-        }
-        // Gather bodies that have a live `BodyView` in the VM.
-        let mut bodies: Vec<(EntityId, Handle<Object>, Vec2, Vec2, Vec2, Vec2)> = Vec::new();
-        for &id in &self.state.order {
-            let Some(view) = self.state.views.get(&id) else { continue };
-            let Some(comp) = view.comps.iter().find(|c| c.ty.is_body) else { continue };
-            if !world.contains(id) || !world.hierarchy_enabled(id) {
-                continue;
-            }
-            let Some(ctrl) = world.get::<horizon_physics2d::CharacterControllerComponent2D>(id)
-            else {
-                continue;
-            };
-            let heap = self.vm.heap();
-            let Ok(fields) = heap.object(comp.handle) else { continue };
-            let Some(vel) = fields.get("velocity").and_then(|v| read_vec2(heap, v)) else {
-                continue;
-            };
-            let transform = world.transform(id).unwrap_or_default();
-            let (half, offset) = if let Some(col) = world.get::<crate::components2d::Collider2D>(id)
-                && col.size.x > 1.0
-                && col.size.y > 1.0
-            {
-                (
-                    (col.size * transform.scale.abs()) * 0.5,
-                    col.offset * transform.scale,
-                )
-            } else if ctrl.size.x > 1.0 && ctrl.size.y > 1.0 {
-                (ctrl.size * 0.5, Vec2::ZERO)
-            } else if transform.size.x > 1.0 && transform.size.y > 1.0 {
-                (
-                    (transform.size * transform.scale.abs()) * 0.5,
-                    Vec2::ZERO,
-                )
-            } else {
-                (Vec2::new(8.0, 12.0), Vec2::ZERO)
-            };
-            bodies.push((id, comp.handle, vel, transform.position, half, offset));
-        }
-        if bodies.is_empty() {
-            return Ok(());
-        }
-        // Gather all solid (non-sensor) `Collider2D` world AABBs.
-        let mut solids: Vec<(EntityId, Vec2, Vec2, bool)> = Vec::new();
-        for (id, _) in world.iter() {
-            if !world.hierarchy_enabled(id) {
-                continue;
-            }
-            let Some(col) = world.get::<crate::components2d::Collider2D>(id) else {
-                continue;
-            };
-            if col.sensor {
-                continue;
-            }
-            let transform = world.transform(id).unwrap_or_default();
-            let scale = transform.scale.abs();
-            let base = if col.size.x > 0.0 && col.size.y > 0.0 && col.size != Vec2::ONE {
-                col.size
-            } else if transform.size.x > 0.0 && transform.size.y > 0.0 {
-                transform.size
-            } else {
-                col.size
-            };
-            let half = base * scale * 0.5;
-            let center = transform.position + col.offset * transform.scale;
-            solids.push((id, center, half, col.one_way));
-        }
-
-        // The sweep is in world space, like the solids. The entity's own position is not, for a
-        // body with a parent.
-        for (id, body_handle, mut vel, mut pos, half, offset) in bodies {
-            let start = pos;
-            let mut grounded = false;
-            let mut walled = false;
-            let dx = vel.x * dt;
-            if dx != 0.0 {
-                let mut cx = pos.x + offset.x + dx;
-                let cy = pos.y + offset.y;
-                for &(other, oc, oh, one_way) in &solids {
-                    if other == id || one_way {
-                        continue;
-                    }
-                    if (cy - oc.y).abs() < half.y + oh.y - 0.01
-                        && (cx - oc.x).abs() < half.x + oh.x
-                    {
-                        if dx > 0.0 {
-                            cx = oc.x - oh.x - half.x;
-                        } else {
-                            cx = oc.x + oh.x + half.x;
-                        }
-                        vel.x = 0.0;
-                        walled = true;
-                    }
+    fn drive_bodies(&mut self, world: &mut World) {
+        use horizon_physics2d::{CharacterControllerComponent2D, PhysicsWorld2D};
+        let (state, vm) = (&self.state, &self.vm);
+        world.with_resource::<PhysicsWorld2D, _>(|world, physics| {
+            for &id in &state.order {
+                let Some(comp) = state.views.get(&id).and_then(|v| v.comps.iter().find(|c| c.ty.is_body)) else { continue };
+                if !world.contains(id) || !world.hierarchy_enabled(id) {
+                    continue;
                 }
-                pos.x = cx - offset.x;
-            }
-            let dy = vel.y * dt;
-            let prev_cy = pos.y + offset.y;
-            let mut cy = prev_cy + dy;
-            let cx = pos.x + offset.x;
-            if dy != 0.0 {
-                for &(other, oc, oh, one_way) in &solids {
-                    if other == id {
-                        continue;
-                    }
-                    if (cx - oc.x).abs() >= half.x + oh.x - 0.01 {
-                        continue;
-                    }
-                    if one_way {
-                        let prev_bottom = prev_cy - half.y;
-                        let col_top = oc.y + oh.y;
-                        if dy <= 0.0 && prev_bottom >= col_top - 2.0 && cy - half.y < col_top {
-                            cy = col_top + half.y;
-                            vel.y = 0.0;
-                            grounded = true;
-                        }
-                        continue;
-                    }
-                    if (cy - oc.y).abs() < half.y + oh.y {
-                        if dy <= 0.0 {
-                            cy = oc.y + oh.y + half.y;
-                            grounded = true;
-                        } else {
-                            cy = oc.y - oh.y - half.y;
-                        }
-                        vel.y = 0.0;
-                    }
-                }
-                pos.y = cy - offset.y;
-            }
-            if !grounded {
-                // Resting floor probe (0.5 px below feet) so stationary bodies stay grounded.
-                let foot_cy = pos.y + offset.y - 0.5;
-                for &(other, oc, oh, _) in &solids {
-                    if other == id {
-                        continue;
-                    }
-                    if (cx - oc.x).abs() < half.x + oh.x - 0.01
-                        && foot_cy - half.y <= oc.y + oh.y
-                        && pos.y + offset.y - half.y >= oc.y + oh.y - 2.0
-                    {
-                        grounded = true;
-                        break;
-                    }
+                let heap = vm.heap();
+                let Ok(fields) = heap.object(comp.handle) else { continue };
+                let Some(velocity) = fields.get("velocity").and_then(|v| read_vec2(heap, v)).filter(|v| v.is_finite()) else {
+                    continue;
+                };
+                let transform = world.transform(id).unwrap_or_default();
+                let collider = world.get::<crate::components2d::Collider2D>(id).filter(|c| c.size.min_element() > 1.0);
+                let Some(body) = world.get::<CharacterControllerComponent2D>(id) else { continue };
+                let hull = if let Some(own) = collider {
+                    // A sensor stops nothing, but says how big the character is.
+                    own.sensor.then(|| (own.offset * transform.scale, own.size * transform.scale.abs()))
+                } else if body.size.min_element() > 1.0 {
+                    Some((Vec2::ZERO, body.size))
+                } else if transform.size.min_element() > 1.0 {
+                    Some((Vec2::ZERO, transform.size * transform.scale.abs()))
+                } else {
+                    Some((Vec2::ZERO, Vec2::new(16.0, 24.0)))
+                };
+                let hull = hull.map(|(middle, size)| (middle - size * 0.5, size));
+                if let Some(body) = world.get_mut::<CharacterControllerComponent2D>(id) {
+                    body.drive(physics, transform.position, velocity, hull);
                 }
             }
-
-            let parent = world
-                .entity(id)
-                .filter(|e| e.transform().inherit_parent)
-                .and_then(|e| e.parent())
-                .and_then(|parent| world.transform(parent));
-            if let Some(t) = world.transform_mut(id) {
-                match parent {
-                    None => t.position = pos,
-                    // Not through the parent and back for a body that stayed where it was.
-                    Some(parent) if !same_vec(pos, start) => {
-                        t.position = parent.inverse_transform_point(pos);
-                    }
-                    Some(_) => {}
-                }
-            }
-            let local = world.entity(id).map_or(pos, |e| e.transform().position);
-            let wpos = world.world_position(id).unwrap_or(pos);
-            let body_handle_id = world
-                .get::<horizon_physics2d::CharacterControllerComponent2D>(id)
-                .and_then(|c| c.controller().map(|ctrl| ctrl.body));
-            if let Some(body_id) = body_handle_id
-                && let Some(physics) =
-                    world.resources.get_mut::<horizon_physics2d::PhysicsWorld2D>()
-                && let Some(body) = physics.world.body_mut(body_id)
-            {
-                body.set_position(wpos);
-                body.set_velocity(vel);
-            }
-            if let Some(view) = self.state.views.get_mut(&id) {
-                view.shadow.position = local;
-                view.shadow.world_position = wpos;
-                let View { handle, pose, slots, .. } = view;
-                let heap = self.vm.heap_mut();
-                let v = vec2(local);
-                let _ = put(heap, *handle, &mut slots.position, "position", v.clone());
-                let _ = put(heap, *pose, &mut slots.at, "at", v);
-                let _ =
-                    put(heap, *handle, &mut slots.world_position, "world_position", vec2(wpos));
-                let _ = heap.set_field(body_handle, "velocity", vec2(vel));
-                let _ = heap.set_field(body_handle, "_grounded", Value::Bool(grounded));
-                let _ = heap.set_field(body_handle, "_walled", Value::Bool(walled));
-            }
-        }
-        Ok(())
+        });
     }
 
     #[cfg(not(feature = "gameplay"))]
-    fn step_bodies(&mut self, _world: &mut World, _dt: f32) -> Result<(), ScriptFault> {
-        Ok(())
+    fn drive_bodies(&mut self, _world: &mut World) {}
+
+    /// Shows the scripts where the step has taken the bodies they know, how fast they go, and what they touch.
+    #[cfg(feature = "gameplay")]
+    fn read_bodies(&mut self, world: &mut World) {
+        use horizon_physics2d::{CharacterControllerComponent2D, PhysicsWorld2D};
+        let (state, vm) = (&mut self.state, &mut self.vm);
+        world.with_resource::<PhysicsWorld2D, _>(|world, physics| {
+            for &id in &state.order {
+                let Some(view) = state.views.get_mut(&id) else { continue };
+                let Some(body) = view.comps.iter().find(|c| c.ty.is_body).map(|c| c.handle) else { continue };
+                if !world.contains(id) || !world.hierarchy_enabled(id) {
+                    continue;
+                }
+                let place = world.world_position(id).unwrap_or_default();
+                let local = world.entity(id).map_or(place, |e| e.transform().position);
+                let Some((velocity, floor, wall)) =
+                    world.get_mut::<CharacterControllerComponent2D>(id).and_then(|c| c.driven(physics, place))
+                else {
+                    continue;
+                };
+                view.shadow.position = local;
+                view.shadow.world_position = place;
+                let View { handle, pose, slots, .. } = view;
+                let heap = vm.heap_mut();
+                let at = vec2(local);
+                let _ = put(heap, *handle, &mut slots.position, "position", at.clone());
+                let _ = put(heap, *pose, &mut slots.at, "at", at);
+                let _ = put(heap, *handle, &mut slots.world_position, "world_position", vec2(place));
+                let _ = heap.set_field(body, "velocity", vec2(velocity));
+                let _ = heap.set_field(body, "_grounded", Value::Bool(floor));
+                let _ = heap.set_field(body, "_walled", Value::Bool(wall));
+            }
+        });
     }
+
+    #[cfg(not(feature = "gameplay"))]
+    fn read_bodies(&mut self, _world: &mut World) {}
 
     // ---- instances --------------------------------------------------------------------------
 
@@ -2321,14 +2515,32 @@ impl GameplayHost {
                     }
                 }
             }
+            let cases: Vec<Option<String>> = behaviour
+                .parameters
+                .iter()
+                .map(|parameter| {
+                    let given = authored.iter().find(|(k, _)| k.eq_ignore_ascii_case(&parameter.name));
+                    match (parameter.ty.as_deref(), given) {
+                        (Some(ty), Some((_, value))) => self.enum_case(ty, value),
+                        _ => Ok(None),
+                    }
+                })
+                .collect::<Result<_, _>>()
+                .map_err(&fail)?;
             let heap = self.vm.heap_mut();
             let mut params = Vec::new();
             let mut supplied = Vec::new();
-            for parameter in &behaviour.parameters {
+            for (parameter, case) in behaviour.parameters.iter().zip(cases) {
                 let given = authored
                     .iter()
                     .find(|(k, _)| k.eq_ignore_ascii_case(&parameter.name));
                 match given {
+                    Some(_) if let Some(case) = case => {
+                        let value = heap.alloc_object().map_err(|t| fail(t.to_string()))?;
+                        heap.seal_object(value, &case, None).map_err(|t| fail(t.to_string()))?;
+                        params.push(Value::Object(value));
+                        supplied.push(true);
+                    }
                     Some((_, value)) => {
                         params.push(
                             to_vm(heap, value, parameter.ty.as_deref())
@@ -2464,6 +2676,27 @@ impl GameplayHost {
         Err(fail(format!("'{type_name}' is not a behaviour or component of the scripts")))
     }
 
+    /// The case of the enum `ty` that a document means by the text `value`: what the program calls it. `None`
+    /// when `ty` is something else.
+    fn enum_case(&self, ty: &str, value: &Doc) -> Result<Option<String>, String> {
+        let ty = ty.trim().trim_end_matches('?');
+        let Doc::String(text) = value else { return Ok(None) };
+        let mut enums = self.vm.program().enums().iter().filter(|e| e.name == ty).peekable();
+        if enums.peek().is_none() {
+            return Ok(None);
+        }
+        // `CameraMode.first_person` is the same as `first_person`.
+        let name = text.strip_prefix(ty).and_then(|rest| rest.strip_prefix('.')).unwrap_or(text);
+        let mut cases = Vec::new();
+        for case in enums.flat_map(|e| &e.variants).filter(|case| case.payload_types.is_empty()) {
+            if case.name == name {
+                return Ok(Some(case.identity.clone()));
+            }
+            cases.push(case.name.as_str());
+        }
+        Err(format!("{ty} has no case '{name}', it has {}", cases.join(", ")))
+    }
+
     /// The hooks the behaviour `type_name` defines, as [`Instance::hooks`] keeps them.
     fn hooks_of(&self, type_name: &str) -> u8 {
         let Some(behaviour) = self.catalog.behaviours.iter().find(|b| b.name == type_name) else {
@@ -2497,9 +2730,10 @@ impl GameplayHost {
         }
         let Value::Object(object) = instance.object else { return Ok(()) };
         // Tasks the hook starts belong to the instance, and end with it.
-        self.vm.set_current_owner(Some(u64::from(instance.id)));
+        let owner = (instance.id, instance.entity);
+        self.run_as(Some(owner));
         let result = self.vm.call_lifecycle(object, hook, args);
-        self.vm.set_current_owner(None);
+        self.run_as(None);
         self.after_call(result, hook_name(hook), Some(index)).map(|_| ())
     }
 
@@ -2571,14 +2805,76 @@ impl GameplayHost {
                     Ok::<_, Trap>(Value::Object(event))
                 })();
                 let event = self.trap(event, "on_hit", self.state.instances.get(index))?;
-                let owner = u64::from(self.state.instances[index].id);
-                self.vm.set_current_owner(Some(owner));
+                let instance = &self.state.instances[index];
+                let owner = (instance.id, instance.entity);
+                self.run_as(Some(owner));
                 let result = self.vm.call_closure(closure, &[event]);
-                self.vm.set_current_owner(None);
+                self.run_as(None);
                 self.after_call(result, "on_hit", Some(index))?;
             }
         }
         Ok(())
+    }
+
+    /// Tells the behaviours of both entities of each contact of the last physics step, in their `on_contact`.
+    #[cfg(feature = "nanite")]
+    fn deliver_contacts(&mut self, world: &World) -> Result<(), ScriptFault> {
+        if !self.is_3d {
+            return Ok(());
+        }
+        let mut contacts = std::mem::take(&mut self.space.contacts);
+        contacts.clear();
+        contacts.extend_from_slice(self.space.hands.borrow().physics().contacts());
+        let mut result = Ok(());
+        'all: for contact in &contacts {
+            for (own, other, side) in [(contact.a, contact.b, 1.0), (contact.b, contact.a, -1.0)] {
+                for index in 0..self.state.instances.len() {
+                    let instance = &self.state.instances[index];
+                    if instance.entity != own || instance.kind != Kind::Behaviour || !self.is_on(world, own) {
+                        continue;
+                    }
+                    result = self.tell_contact(index, contact, other, side);
+                    if result.is_err() {
+                        break 'all;
+                    }
+                }
+            }
+        }
+        self.space.contacts = contacts;
+        result
+    }
+
+    /// `other` touched the entity of the instance `index`, or let go of it. `side` turns the normal so that it
+    /// points away from `other`.
+    #[cfg(feature = "nanite")]
+    fn tell_contact(
+        &mut self,
+        index: usize,
+        contact: &Contact3D,
+        other: EntityId,
+        side: f32,
+    ) -> Result<(), ScriptFault> {
+        let instance = &self.state.instances[index];
+        let owner = (instance.id, instance.entity);
+        let Value::Object(object) = instance.object else { return Ok(()) };
+        let callable = self.vm.heap().object(object).ok().and_then(|f| f.get("on_contact").cloned());
+        let Some(Value::Closure(closure)) = callable else { return Ok(()) };
+        let entity = self.state.views.get(&other).map_or(Value::Null, |view| Value::Object(view.handle));
+        let event = (|| {
+            let heap = self.vm.heap_mut();
+            let event = heap.alloc_object()?;
+            heap.set_field(event, "entity", entity)?;
+            heap.set_field(event, "began", Value::Bool(contact.phase == ContactPhase3D::Began))?;
+            heap.set_field(event, "sensor", Value::Bool(contact.sensor))?;
+            heap.set_field(event, "point", view3d::vec3(contact.point))?;
+            heap.set_field(event, "normal", view3d::vec3(contact.normal * -side))?;
+            Ok::<_, Trap>(Value::Object(event))
+        })();
+        let event = self.trap(event, "on_contact", self.state.instances.get(index))?;
+        self.run_as(Some(owner));
+        let result = self.vm.call_closure(closure, &[event]);
+        self.run_as(None);
+        self.after_call(result, "on_contact", Some(index)).map(drop)
     }
 
     /// Resumes the `await`s of `thread func` tasks that have finished, without waiting for the
@@ -2605,9 +2901,9 @@ impl GameplayHost {
                 continue;
             }
             polled = true;
-            self.vm.set_current_owner(Some(u64::from(owner)));
+            self.run_as(index.map(|i| (owner, self.state.instances[i].entity)));
             let poll = self.vm.poll_task_waiter(handle);
-            self.vm.set_current_owner(None);
+            self.run_as(None);
             match poll {
                 Ok(Some(resumed)) => {
                     self.state.suspended.remove(position);
@@ -2682,9 +2978,9 @@ impl GameplayHost {
                 let _ = self.vm.cancel_suspension(handle);
                 continue;
             }
-            self.vm.set_current_owner(Some(u64::from(owner)));
+            self.run_as(index.map(|i| (owner, self.state.instances[i].entity)));
             let resumed = self.vm.resume(handle, Value::Null);
-            self.vm.set_current_owner(None);
+            self.run_as(None);
             if let Err(fault) = self.after_call(resumed, "await", index) {
                 result = Err(fault);
                 break;
@@ -2747,10 +3043,12 @@ impl GameplayHost {
                     return Err(fault);
                 }
             };
-            let overrides = PrefabOverrides {
-                position: at,
-                ..PrefabOverrides::default()
+            let (position, position3d) = match at {
+                Some(At::Flat(at)) => (Some(at), None),
+                Some(At::Space(at)) => (None, Some(at)),
+                None => (None, None),
             };
+            let overrides = PrefabOverrides { position, position3d, ..PrefabOverrides::default() };
             let (_, report) = spec.instantiate_with(world, None, &self.registry, &overrides, Some(&assets));
             if !report.is_clean() {
                 let mut fault = self.host_fault(self.state.tick, Trap::OutOfBounds);
@@ -2770,22 +3068,25 @@ impl GameplayHost {
         // runs in the tick that spawned them.
         self.sync_structure(world)?;
         self.refresh_views(world)?;
-        self.bind_new(world)
+        self.with_physics(world, Self::bind_new)
     }
 
-    fn take_queues(&mut self) -> Result<(Vec<(String, Option<Vec2>)>, Vec<u64>), Trap> {
+    fn take_queues(&mut self) -> Result<(Vec<(String, Option<At>)>, Vec<u64>), Trap> {
         let mut spawns = Vec::new();
         let mut destroys = Vec::new();
         {
             let heap = self.vm.heap();
-            let push_spawn = |request: &Value, spawns: &mut Vec<(String, Option<Vec2>)>| -> Result<(), Trap> {
+            let push_spawn = |request: &Value, spawns: &mut Vec<(String, Option<At>)>| -> Result<(), Trap> {
                 let Value::Object(fields) = request else { return Ok(()) };
                 let fields = heap.object(*fields)?;
                 let path = match fields.get("prefab") {
                     Some(Value::Text(t)) => t.as_str().to_owned(),
                     _ => return Ok(()),
                 };
-                let at = fields.get("at").and_then(|v| read_vec2(heap, v));
+                let at = fields.get("at").and_then(|v| match v {
+                    Value::Vec3(at) => Some(At::Space((*at).into())),
+                    v => read_vec2(heap, v).map(At::Flat),
+                });
                 spawns.push((path, at));
                 Ok(())
             };
@@ -2864,16 +3165,19 @@ impl GameplayHost {
                 instance.entity == entity || world.parent_of(instance.entity).flatten() == Some(entity)
             })
             .collect();
-        for &index in &doomed {
-            if self.state.instances[index].kind != Kind::Behaviour {
-                continue;
-            }
-            for hook in [Lifecycle::Disable, Lifecycle::Destroy] {
-                if self.state.instances[index].has(hook) {
-                    self.call_hook(index, hook, &[])?;
+        self.with_physics(world, |host, _| {
+            for &index in &doomed {
+                if host.state.instances[index].kind != Kind::Behaviour {
+                    continue;
+                }
+                for hook in [Lifecycle::Disable, Lifecycle::Destroy] {
+                    if host.state.instances[index].has(hook) {
+                        host.call_hook(index, hook, &[])?;
+                    }
                 }
             }
-        }
+            Ok(())
+        })?;
         self.writeback(world)?;
         let ids: Vec<u32> = doomed.iter().map(|&i| self.state.instances[i].id).collect();
         self.release_instances(&ids)?;
@@ -2940,6 +3244,11 @@ impl GameplayHost {
         self.reap(world);
         if self.state.tick == 0 && self.scene_paths.is_empty() {
             self.note_scene_paths(world);
+            // The first scripts can ask about the world as it was loaded.
+            #[cfg(feature = "nanite")]
+            if self.is_3d {
+                Physics3D::tick(world, 0.0);
+            }
         }
         if self.recording && self.ring.is_empty() {
             self.record(world, input).map_err(|e| self.host_error(e))?;
@@ -2947,16 +3256,65 @@ impl GameplayHost {
         Ok(())
     }
 
-    /// After the world stepped: sweeps kinematic `CharacterBody2D`s, runs every `on tick`,
+    /// After the world stepped: shows the scripts what became of their `CharacterBody2D`s, runs every `on tick`,
     /// then stores the tick's state in the history ring.
     pub fn end_tick(&mut self, world: &mut World, dt: f32) -> Result<(), ScriptFault> {
-        self.step_bodies(world, dt)?;
+        self.read_bodies(world);
+        #[cfg(feature = "nanite")]
+        self.say_problems(world);
         self.frame_tick(world, dt)?;
         if self.recording {
             let input = self.last_input.clone();
             self.record(world, &input).map_err(|e| self.host_error(e))?;
         }
         Ok(())
+    }
+
+    /// Prints what physics found wrong with the scene.
+    #[cfg(feature = "nanite")]
+    fn say_problems(&mut self, world: &mut World) {
+        let Some(physics) = world.resources.get_mut::<Physics3D>() else { return };
+        if !physics.problems().is_empty() {
+            for problem in physics.take_problems() {
+                self.say(problem.message);
+            }
+        }
+    }
+
+    /// The sounds that scripts started and stopped since the last call, in that order.
+    #[cfg(feature = "nanite")]
+    pub fn take_sounds(&mut self) -> Vec<SoundRequest3D> {
+        std::mem::take(&mut self.space.sounds)
+    }
+
+    /// Whether the scripts want the pointer locked and hidden, if they said so since the last call.
+    #[cfg(feature = "nanite")]
+    pub fn take_mouse_capture(&mut self) -> Option<bool> {
+        self.space.capture_mouse.take()
+    }
+
+    /// Puts back what was not taken yet, in the place of what a preview asked for.
+    #[cfg(feature = "nanite")]
+    pub(super) fn set_requests(&mut self, (sounds, capture): (Vec<SoundRequest3D>, Option<bool>)) {
+        self.space.sounds = sounds;
+        self.space.capture_mouse = capture;
+    }
+
+    /// Whether the world was put back to another tick since the last call, so that nothing in the picture may
+    /// be carried over from the frame before.
+    #[cfg(feature = "nanite")]
+    pub fn take_cut(&mut self) -> bool {
+        std::mem::take(&mut self.space.cut)
+    }
+
+    /// Whether this is the host of a 3D project.
+    pub fn is_3d(&self) -> bool {
+        self.is_3d
+    }
+
+    #[cfg(feature = "nanite")]
+    pub(super) fn pipeline3d_view(&self) -> Option<Handle<Object>> {
+        self.globals.pipeline3d
     }
 
     fn host_error(&self, error: GameplayError) -> ScriptFault {
@@ -2978,8 +3336,9 @@ impl GameplayHost {
         world: &World,
         input: &TickInput,
     ) -> Result<RingEntry, GameplayError> {
+        let room = std::mem::take(&mut self.ring.room);
         let snapshot = world
-            .snapshot(self.codecs())
+            .snapshot_in(self.codecs(), room)
             .map_err(|e| GameplayError::Snapshot(e.to_string()))?;
         let checkpoint = self.vm.checkpoint()?;
         let lines = self.vm.line_execution_counts();
@@ -2987,7 +3346,8 @@ impl GameplayHost {
             .iter()
             .filter_map(|(id, _)| {
                 let transform = world.transform(id)?;
-                Some((id, transform.position, transform.rotation))
+                let space = world.world_matrix(id).and_then(Transform3D::from_matrix);
+                Some((id, transform.position, transform.rotation, space))
             })
             .collect();
         Ok(RingEntry {
@@ -3022,6 +3382,11 @@ impl GameplayHost {
         self.state = entry.state.clone();
         self.refresh_hooks();
         self.fault = None;
+        #[cfg(feature = "nanite")]
+        {
+            self.note_entities();
+            self.space.cut = true;
+        }
         Ok(())
     }
 
@@ -3043,7 +3408,16 @@ impl GameplayHost {
 
     /// Puts back the sources that go with a restored program.
     pub(super) fn set_sources(&mut self, sources: Vec<ScriptSource>) {
-        self.uses_pipeline = sources.iter().any(|source| names_pipeline(&source.text));
+        self.take_sources(sources);
+    }
+
+    fn take_sources(&mut self, sources: Vec<ScriptSource>) {
+        let names = |name| sources.iter().any(|source| names_pipeline(&source.text, name));
+        self.uses_pipeline = names("pipeline");
+        #[cfg(feature = "nanite")]
+        {
+            self.space.uses_pipeline = self.is_3d && names("pipeline3d");
+        }
         self.sources = sources;
         self.catalog = catalog_of(self.vm.program());
     }
@@ -3193,13 +3567,13 @@ impl GameplayHost {
             olds.push((index, value, raw_fields));
         }
         let mut report = ReloadReport::default();
-        let prelude_and_users = transform_sources(&sources);
+        let prelude_and_users = transform_sources(&sources, self.is_3d);
         for edit in edits {
             let modules: Vec<Module<'_>> = prelude_and_users
                 .iter()
                 .map(|(path, source)| Module { path, source })
                 .collect();
-            let resolution = hidl_compiler::resolve(&modules);
+            let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(self.is_3d));
             if !resolution.errors.is_empty() {
                 return Err(GameplayError::Compile(
                     resolution
@@ -3224,9 +3598,7 @@ impl GameplayHost {
             report.migrated += applied.migrated;
             report.retained += applied.retained;
         }
-        self.uses_pipeline = sources.iter().any(|source| names_pipeline(&source.text));
-        self.sources = sources;
-        self.catalog = catalog_of(self.vm.program());
+        self.take_sources(sources);
         report.behaviours = self.catalog.behaviours.len();
         self.refresh_hooks();
         // Refresh behaviour instances whose new definition added `on reload(old)` (or new hooks),
@@ -3309,6 +3681,13 @@ impl GameplayHost {
     }
 }
 
+/// Where a prefab is to be spawned.
+#[derive(Clone, Copy)]
+enum At {
+    Flat(Vec2),
+    Space(Vec3),
+}
+
 /// The component behind `me.body`.
 const BODY: &str = "Horizon.Physics.CharacterControllerComponent2D";
 
@@ -3338,7 +3717,7 @@ impl CompView {
 }
 
 /// The field `name` of an object, looked for in `slot` first and remembered there.
-fn peek<'a>(fields: &'a Fields, slot: &mut usize, name: &str) -> Option<&'a Value> {
+pub(super) fn peek<'a>(fields: &'a Fields, slot: &mut usize, name: &str) -> Option<&'a Value> {
     if let Some((key, value)) = fields.iter().nth(*slot)
         && key.as_str() == name
     {
@@ -3352,7 +3731,7 @@ fn peek<'a>(fields: &'a Fields, slot: &mut usize, name: &str) -> Option<&'a Valu
 
 /// Sets the field `name` of an object, adding it when there is none. As [`peek`], the slot is
 /// where to look first.
-fn put(
+pub(super) fn put(
     heap: &mut Heap,
     object: Handle<Object>,
     slot: &mut usize,
@@ -3395,6 +3774,9 @@ fn changed_doc(heap: &Heap, value: &Value, was: &Doc) -> Option<Doc> {
         (Value::Vec2(b), Doc::Vector(a)) => a[..] == b[..],
         (Value::Vec3(b), Doc::Vector(a)) => a[..] == b[..],
         (Value::Vec4(b), Doc::Vector(a)) => a[..] == b[..],
+        (Value::List(b), Doc::Array(a)) => heap.list(*b).is_ok_and(|b| {
+            a.len() == b.len() && b.iter().zip(a).all(|(b, a)| changed_doc(heap, b, a).is_none())
+        }),
         _ => false,
     };
     if same {
@@ -3420,7 +3802,7 @@ fn vec2(v: Vec2) -> Value {
     Value::Vec2([v.x, v.y])
 }
 
-fn read_f32(v: &Value) -> Option<f32> {
+pub(super) fn read_f32(v: &Value) -> Option<f32> {
     match v {
         Value::F32(n) => Some(*n),
         Value::F64(n) => Some(*n as f32),

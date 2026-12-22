@@ -1,11 +1,1083 @@
-//! From a triangle mesh to a [`NaniteMesh`]: the steps of plan section 4.1 in order. Slot 1B fills it.
-//! The distance field comes from [`sdf::build`](crate::sdf::build), which slot 4A fills later.
+//! From a triangle mesh to a [`NaniteMesh`]: the steps of plan section 4.1 in order. The distance field
+//! comes from [`sdf::build`](crate::sdf::build), which slot 4A fills.
+//!
+//! Cooking stands on meshoptimizer, which is C++, so it is there on native targets only. The browser
+//! loads meshes that are cooked already.
 
-use horizon_mesh3d::TriMesh;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use native::cook;
 
-use crate::{CookError, CookOptions, Jobs, NaniteMesh};
-
-pub(crate) fn cook(mesh: &TriMesh, _options: &CookOptions, _jobs: &dyn Jobs) -> Result<NaniteMesh, CookError> {
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn cook(
+    mesh: &horizon_mesh3d::TriMesh,
+    _: &crate::CookOptions,
+    _: &dyn crate::Jobs,
+) -> Result<crate::NaniteMesh, crate::CookError> {
     mesh.validate()?;
-    Err(CookError::NotBuilt)
+    Err(crate::CookError::NotBuilt)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use bytemuck::Zeroable;
+    use glam::Vec3;
+    use horizon_mesh3d::TriMesh;
+    use sha2::{Digest, Sha256};
+
+    use crate::bvh::{self, Item, enclose_boxes};
+    use crate::cluster::{Face, Surface, morton, weld};
+    use crate::dag::{self, Dag, collect, grid_place};
+    use crate::gpu::{
+        CLUSTER_MASKED, GpuBvhChild, GpuClusterHeader, HMeshHeader, HMeshPage, NONE, PAGE_WORDS, bvh_leaf,
+    };
+    use crate::group::MAX_GROUP;
+    use crate::payload::{PayloadTriangle, PayloadVertex, attribute_words, cluster_words, write_cluster};
+    use crate::{CollisionMesh, CookError, CookOptions, CookedSlot, HMESH_MAGIC, HMESH_VERSION, Jobs, NaniteMesh, sdf};
+
+    /// The hierarchy has 26 bits for a cluster's number.
+    const MAX_CLUSTERS: usize = 1 << 26;
+
+    pub(crate) fn cook(mesh: &TriMesh, options: &CookOptions, jobs: &dyn Jobs) -> Result<NaniteMesh, CookError> {
+        mesh.validate()?;
+        let (surface, faces) = weld(mesh, options)?;
+        let surface = Arc::new(surface);
+        let dag = dag::build(&surface, &faces, jobs)?;
+        if dag.nodes.len() >= MAX_CLUSTERS {
+            return Err(CookError::TooLarge { what: format!("{} clusters", dag.nodes.len()) });
+        }
+        let collision = collision(&surface, &dag, options.collision_error);
+        let sdf = sdf::build(mesh, options.sdf_resolution, jobs);
+        let layout = lay_out(&dag, mesh.colors.is_some());
+        let bvh = bvh::build(items(&surface, &dag, &layout))?;
+        let (clusters, mut pages, page_parents) = tables(&dag, &layout, mesh.colors.is_some());
+        let page_data = write_pages(surface.clone(), dag, layout, mesh.colors.is_some(), &mut pages, jobs)?;
+
+        let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
+        for vertex in faces.iter().flatten() {
+            let at = surface.decoded(*vertex);
+            (lo, hi) = (lo.min(at), hi.max(at));
+        }
+        Ok(NaniteMesh {
+            header: HMeshHeader {
+                magic: HMESH_MAGIC,
+                version: HMESH_VERSION,
+                grid_origin: surface.origin.into(),
+                grid_step: surface.step,
+                bounds_min: lo.into(),
+                bounds_max: hi.into(),
+                cluster_count: clusters.len() as u32,
+                bvh_node_count: bvh.len() as u32,
+                page_count: pages.len() as u32,
+                material_slot_count: mesh.slots.len() as u32,
+                source_triangles: mesh.indices.len() as u64,
+                ..Zeroable::zeroed()
+            },
+            clusters,
+            bvh,
+            pages,
+            page_parents,
+            page_data,
+            collision,
+            sdf,
+            slots: mesh.slots.iter().map(|s| CookedSlot { name: s.name.clone(), raster: s.raster }).collect(),
+            source: String::new(),
+        })
+    }
+
+    /// Clusters that stand next to each other and share one leaf of the hierarchy: the children of a group,
+    /// or roots that came from the same one.
+    struct Set {
+        nodes: Vec<u32>,
+        first: u32,
+        page: u32,
+        /// How late in the reduction they were replaced. Roots come last.
+        round: u32,
+    }
+
+    struct Layout {
+        sets: Vec<Set>,
+        /// By node: its set, and where in its page its words start.
+        set_of: Vec<u32>,
+        offset: Vec<u32>,
+        /// By page: words used.
+        page_words: Vec<u32>,
+    }
+
+    /// Puts the sets in order, coarsest first, and fills page after page with them. A set is never split,
+    /// because a group is refined as a whole, and for that all of it has to be there.
+    fn lay_out(dag: &Dag, colors: bool) -> Layout {
+        let mut by_origin: BTreeMap<(bool, u32), Vec<u32>> = BTreeMap::new();
+        for root in &dag.roots {
+            let from = dag.nodes[*root as usize].from;
+            by_origin.entry((from.is_none(), from.unwrap_or(*root))).or_default().push(*root);
+        }
+        let set = |nodes: Vec<u32>, round| Set { nodes, first: 0, page: 0, round };
+        let mut sets: Vec<Set> = by_origin
+            .values()
+            .flat_map(|roots| roots.chunks(MAX_GROUP))
+            .map(|roots| set(roots.to_vec(), u32::MAX))
+            .collect();
+        let mut groups: Vec<_> = dag.groups.iter().collect();
+        groups.sort_by_key(|g| std::cmp::Reverse(g.round));
+        sets.extend(groups.into_iter().map(|g| set(g.children.clone(), g.round)));
+
+        let mut layout =
+            Layout { sets, set_of: vec![0; dag.nodes.len()], offset: vec![0; dag.nodes.len()], page_words: vec![0] };
+        let mut clusters = 0;
+        for (id, set) in layout.sets.iter_mut().enumerate() {
+            let sizes: Vec<u32> = set
+                .nodes
+                .iter()
+                .map(|n| &dag.nodes[*n as usize])
+                .map(|n| cluster_words(vertices_of(&n.faces).len(), n.faces.len(), colors) as u32)
+                .collect();
+            let mut used = layout.page_words.pop().unwrap_or(0);
+            if used + sizes.iter().sum::<u32>() > PAGE_WORDS {
+                layout.page_words.push(used);
+                used = 0;
+            }
+            (set.first, set.page) = (clusters, layout.page_words.len() as u32);
+            clusters += set.nodes.len() as u32;
+            for (node, size) in set.nodes.iter().zip(sizes) {
+                layout.set_of[*node as usize] = id as u32;
+                layout.offset[*node as usize] = used;
+                used += size;
+            }
+            layout.page_words.push(used);
+        }
+        layout
+    }
+
+    /// A cluster's vertices in the order its faces use them.
+    fn vertices_of(faces: &[Face]) -> Vec<u32> {
+        let mut vertices = Vec::with_capacity(64);
+        for corner in faces.iter().flatten() {
+            if !vertices.contains(corner) {
+                vertices.push(*corner);
+            }
+        }
+        vertices
+    }
+
+    fn items(surface: &Surface, dag: &Dag, layout: &Layout) -> Vec<Item> {
+        let item = |set: &Set| {
+            let nodes = || set.nodes.iter().map(|n| &dag.nodes[*n as usize]);
+            let (center, half_extent) = enclose_boxes(nodes().map(|n| {
+                let (center, half) =
+                    (Vec3::from(n.bounds.center).as_dvec3(), Vec3::from(n.bounds.half_extent).as_dvec3());
+                (center - half, center + half)
+            }));
+            // The same for all of them, bit for bit, so asking the leaf is asking the clusters.
+            let first = &dag.nodes[set.nodes[0] as usize];
+            Item {
+                bounds: GpuBvhChild {
+                    center,
+                    half_extent,
+                    max_parent_error: first.parent_error,
+                    lod_sphere: first.parent_sphere,
+                    child: bvh_leaf(set.first, set.nodes.len() as u32),
+                },
+                round: set.round,
+                morton: morton(grid_place(surface, center)),
+            }
+        };
+        layout.sets.iter().map(item).collect()
+    }
+
+    fn tables(dag: &Dag, layout: &Layout, colors: bool) -> (Vec<GpuClusterHeader>, Vec<HMeshPage>, Vec<u32>) {
+        let page_of = |node: u32| layout.sets[layout.set_of[node as usize] as usize].page;
+        let mut clusters = Vec::with_capacity(dag.nodes.len());
+        let mut pages: Vec<HMeshPage> = vec![];
+        let mut page_parents: Vec<u32> = vec![];
+        let mut set_number = 0;
+        for sets in layout.sets.chunk_by(|a, b| a.page == b.page) {
+            let page = pages.len() as u32;
+            let first_cluster = clusters.len() as u32;
+            let mut parents = vec![];
+            let mut level = 0;
+            for set in sets {
+                for node in &set.nodes {
+                    let n = &dag.nodes[*node as usize];
+                    level = level.max(n.level);
+                    parents.extend(n.into.iter().flat_map(|g| &dag.groups[*g as usize].parents).map(|p| page_of(*p)));
+                    clusters.push(GpuClusterHeader {
+                        lod_sphere: n.lod_sphere,
+                        parent_sphere: n.parent_sphere,
+                        cull_center: n.bounds.center,
+                        self_error: n.self_error,
+                        half_extent: n.bounds.half_extent,
+                        parent_error: n.parent_error,
+                        cull_radius: n.bounds.radius,
+                        cone: n.bounds.cone,
+                        page,
+                        child_page: n.from.map_or(NONE, |g| page_of(dag.groups[g as usize].children[0])),
+                        data_offset: layout.offset[*node as usize],
+                        counts: [vertices_of(&n.faces).len() as u8, n.faces.len() as u8, n.level, 0],
+                        group: set_number,
+                        layout_bits: attribute_words(colors) | if n.masked { CLUSTER_MASKED } else { 0 },
+                    });
+                }
+                set_number += 1;
+            }
+            // A page that also holds the parents of its own clusters depends on nothing for them.
+            parents.retain(|p| *p != page);
+            parents.sort_unstable();
+            parents.dedup();
+            pages.push(HMeshPage {
+                bytes: layout.page_words[page as usize] * 4,
+                first_cluster,
+                cluster_count: clusters.len() as u32 - first_cluster,
+                first_parent: page_parents.len() as u32,
+                parent_count: parents.len() as u32,
+                lod_level: level.into(),
+                ..Zeroable::zeroed()
+            });
+            page_parents.extend(parents);
+        }
+        (clusters, pages, page_parents)
+    }
+
+    /// Writes the words of every page and fills in the hashes. Pages are independent of each other.
+    fn write_pages(
+        surface: Arc<Surface>,
+        dag: Dag,
+        layout: Layout,
+        colors: bool,
+        pages: &mut [HMeshPage],
+        jobs: &dyn Jobs,
+    ) -> Result<Vec<u32>, CookError> {
+        let mut contents: Vec<Vec<u32>> = vec![vec![]; pages.len()];
+        for set in &layout.sets {
+            contents[set.page as usize].extend(&set.nodes);
+        }
+        let written = collect(jobs, pages.len(), move |page| {
+            let mut words = Vec::with_capacity(PAGE_WORDS as usize);
+            for node in &contents[page] {
+                write_node(&surface, &dag.nodes[*node as usize].faces, colors, &mut words);
+            }
+            words.resize(PAGE_WORDS as usize, 0);
+            let mut bytes = Vec::with_capacity(words.len() * 4);
+            words.iter().for_each(|w| bytes.extend(w.to_le_bytes()));
+            let hash: [u8; 32] = Sha256::digest(&bytes).into();
+            (words, hash)
+        })?;
+        let mut data = Vec::with_capacity(pages.len() * PAGE_WORDS as usize);
+        for (page, (words, hash)) in pages.iter_mut().zip(written) {
+            page.sha256 = hash;
+            data.extend(words);
+        }
+        Ok(data)
+    }
+
+    fn write_node(surface: &Surface, faces: &[Face], colors: bool, words: &mut Vec<u32>) {
+        let corners = vertices_of(faces);
+        let entry = |v: &u32| &surface.vertices[*v as usize];
+        let vertices: Vec<PayloadVertex> = corners
+            .iter()
+            .map(entry)
+            .map(|v| PayloadVertex { grid: v.grid, normal: v.normal(), uv: v.uv(), color: v.color })
+            .collect();
+        let place = |corner: u32| corners.iter().position(|v| *v == corner).unwrap_or(0) as u8;
+        let triangles: Vec<PayloadTriangle> = faces
+            .iter()
+            // There are no more slots than a triangle of the source can name, which is 256.
+            .map(|f| PayloadTriangle { vertices: f.map(place), material_slot: entry(&f[0]).slot as u8 })
+            .collect();
+        write_cluster(surface.origin.into(), surface.step, &vertices, &triangles, colors, words);
+    }
+
+    /// The surface at one fixed error everywhere. It is a cut like any other, so it has no cracks.
+    fn collision(surface: &Surface, dag: &Dag, error: f32) -> CollisionMesh {
+        let error = error.max(0.0);
+        let mut places = vec![NONE; surface.vertices.len()];
+        let mut out = CollisionMesh::default();
+        for node in dag.nodes.iter().filter(|n| n.self_error <= error && error < n.parent_error) {
+            for face in &node.faces {
+                out.indices.push(surface.welded(face).map(|p| {
+                    let place = &mut places[p as usize];
+                    if *place == NONE {
+                        *place = out.positions.len() as u32;
+                        out.positions.push(surface.decoded(p).into());
+                    }
+                    *place
+                }));
+            }
+        }
+        out
+    }
+}
+
+/// Meshes that every test of the cooker goes through.
+#[cfg(test)]
+pub(crate) mod shapes {
+    use std::collections::HashMap;
+
+    use glam::{Vec2, Vec3};
+    use horizon_mesh3d::{MaterialSlot, RasterClass, TriMesh};
+
+    /// The same numbers on every run.
+    pub(crate) struct Random(pub u64);
+    impl Random {
+        pub fn unit(&mut self) -> f32 {
+            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 40) as f32 / (1u64 << 24) as f32
+        }
+        pub fn vector(&mut self) -> Vec3 {
+            Vec3::new(self.unit(), self.unit(), self.unit()) * 2.0 - 1.0
+        }
+    }
+
+    pub(crate) struct Shape {
+        pub name: &'static str,
+        pub mesh: TriMesh,
+        /// Every edge has two faces.
+        pub closed: bool,
+    }
+
+    /// An empty mesh with two slots, the second one masked.
+    fn empty() -> TriMesh {
+        let masked = MaterialSlot { name: "Leaves".into(), raster: RasterClass::Masked };
+        TriMesh { slots: vec![MaterialSlot::opaque("Stone"), masked], ..TriMesh::default() }
+    }
+
+    pub(crate) fn append(into: &mut TriMesh, other: &TriMesh, offset: Vec3) {
+        let base = into.positions.len() as u32;
+        into.positions.extend(other.positions.iter().map(|p| *p + offset));
+        into.normals.extend(&other.normals);
+        into.uvs.extend(&other.uvs);
+        into.indices.extend(other.indices.iter().map(|f| f.map(|v| v + base)));
+        into.triangle_slots.extend(&other.triangle_slots);
+    }
+
+    /// `wide` by `deep` quads over `at(u, v)`. The first and last row or column have the same positions
+    /// where `at` says so, but UVs of their own, so a closed shape has a UV seam.
+    pub(crate) fn patch(wide: u32, deep: u32, at: impl Fn(u32, u32) -> Vec3) -> TriMesh {
+        let mut mesh = empty();
+        for v in 0..=deep {
+            for u in 0..=wide {
+                mesh.positions.push(at(u, v));
+                mesh.uvs.push(Vec2::new(u as f32 / wide as f32, v as f32 / deep as f32) * 4.0);
+            }
+        }
+        for v in 0..deep {
+            for u in 0..wide {
+                let a = v * (wide + 1) + u;
+                let (b, c, d) = (a + 1, a + wide + 1, a + wide + 2);
+                mesh.indices.extend([[a, b, d], [a, d, c]]);
+            }
+        }
+        mesh.triangle_slots = vec![0; mesh.indices.len()];
+        smooth(&mut mesh);
+        mesh
+    }
+
+    /// One normal a position, so only the UVs split vertices.
+    fn smooth(mesh: &mut TriMesh) {
+        let key = |p: Vec3| (p + 0.0).to_array().map(f32::to_bits);
+        let mut sums: HashMap<[u32; 3], Vec3> = HashMap::new();
+        for face in &mesh.indices {
+            let [a, b, c] = face.map(|v| mesh.positions[v as usize]);
+            [a, b, c].iter().for_each(|p| *sums.entry(key(*p)).or_default() += (b - a).cross(c - a));
+        }
+        mesh.normals = mesh.positions.iter().map(|p| sums[&key(*p)].try_normalize().unwrap_or(Vec3::Y)).collect();
+    }
+
+    /// Every face gets three vertices of its own and its own normal.
+    pub(crate) fn flat(mesh: &TriMesh) -> TriMesh {
+        let mut out = TriMesh { triangle_slots: mesh.triangle_slots.clone(), slots: mesh.slots.clone(), ..empty() };
+        for face in &mesh.indices {
+            let [a, b, c] = face.map(|v| mesh.positions[v as usize]);
+            let first = out.positions.len() as u32;
+            out.positions.extend([a, b, c]);
+            out.normals.extend([(b - a).cross(c - a).try_normalize().unwrap_or(Vec3::Y); 3]);
+            out.uvs.extend(face.map(|v| mesh.uvs[v as usize]));
+            out.indices.push([first, first + 1, first + 2]);
+        }
+        out
+    }
+
+    fn turn(step: u32, steps: u32) -> (f32, f32) {
+        // The last step is the first one again, to the last bit.
+        ((step % steps) as f32 / steps as f32 * std::f32::consts::TAU).sin_cos()
+    }
+
+    pub(crate) fn sphere(wide: u32, deep: u32, radius: impl Fn(Vec3) -> f32) -> TriMesh {
+        patch(wide, deep, |u, v| {
+            let direction = if v == 0 || v == deep {
+                Vec3::Y * if v == 0 { 1.0 } else { -1.0 }
+            } else {
+                let (sin, cos) = (v as f32 / deep as f32 * std::f32::consts::PI).sin_cos();
+                let (x, z) = turn(u, wide);
+                Vec3::new(x * sin, cos, z * sin)
+            };
+            direction * radius(direction)
+        })
+    }
+
+    pub(crate) fn torus(wide: u32, deep: u32, thick: impl Fn(Vec3) -> f32) -> TriMesh {
+        patch(wide, deep, |u, v| {
+            let ((sin, cos), (up, out)) = (turn(u, wide), turn(v, deep));
+            let ring = Vec3::new(sin, 0.0, cos);
+            let around = ring * out + Vec3::Y * up;
+            ring * 3.0 + around * thick(ring * 3.0 + around)
+        })
+    }
+
+    pub(crate) fn bumps(at: Vec3) -> f32 {
+        let wave = |p: Vec3| (p.x * 3.1).sin() * (p.y * 2.7 + 1.0).sin() * (p.z * 3.7 + 2.0).sin();
+        wave(at) * 0.15 + wave(at * 3.0) * 0.05 + wave(at * 9.0) * 0.012
+    }
+
+    /// A box with hard edges, and a chart in the UVs for each side.
+    pub(crate) fn cube(steps: u32, half: f32) -> TriMesh {
+        let mut mesh = empty();
+        for side in 0..6 {
+            let sign = if side % 2 == 0 { 1.0 } else { -1.0 };
+            let at = |u: u32, v: u32| {
+                let line = |s: u32| (s as f32 / steps as f32 * 2.0 - 1.0) * half;
+                let mut p = [0.0; 3];
+                p[side / 2] = sign * half;
+                p[(side / 2 + 1) % 3] = line(u) * sign;
+                p[(side / 2 + 2) % 3] = line(v);
+                Vec3::from(p)
+            };
+            append(&mut mesh, &patch(steps, steps, at), Vec3::ZERO);
+        }
+        mesh
+    }
+
+    /// The faces of `mesh` that are left when those with `drop` are gone.
+    fn without(mut mesh: TriMesh, drop: impl Fn(Vec3) -> bool) -> TriMesh {
+        let kept: Vec<_> = mesh
+            .indices
+            .iter()
+            .copied()
+            .filter(|f| !drop(f.map(|v| mesh.positions[v as usize]).iter().sum::<Vec3>() / 3.0))
+            .collect();
+        mesh.triangle_slots.truncate(kept.len());
+        mesh.indices = kept;
+        mesh
+    }
+
+    /// The twelve the acceptance tests name, eight of them closed.
+    pub(crate) fn twelve() -> Vec<Shape> {
+        let sheet = |steps: u32| {
+            patch(steps, steps, |u, v| {
+                let p = Vec3::new(u as f32 * 0.1, 0.0, v as f32 * -0.1);
+                p + Vec3::Y * bumps(p) * 2.0
+            })
+        };
+
+        let mut random = Random(7);
+        let mut shells = empty();
+        for i in 0..400 {
+            let at = random.vector() * Vec3::new(20.0, 2.0, 20.0);
+            let size = 0.1 + random.unit() * 0.4;
+            let one = if i % 2 == 0 { cube(1, size) } else { sphere(10, 6, |_| size) };
+            append(&mut shells, &one, at);
+        }
+
+        // Three sheets that meet in one line, so its edges have three faces.
+        let mut fins = empty();
+        for blade in 0..3 {
+            let (sin, cos) = turn(blade, 3);
+            let out = Vec3::new(sin, cos, 0.0);
+            let one = patch(40, 40, |u, v| out * u as f32 * 0.05 + Vec3::Z * v as f32 * 0.05);
+            append(&mut fins, &one, Vec3::ZERO);
+        }
+
+        let mut double = sheet(60);
+        double.indices.extend(double.indices.clone().iter().map(|[a, b, c]| [*a, *c, *b]));
+        double.triangle_slots = vec![0; double.indices.len()];
+
+        let mut striped = torus(120, 48, |_| 1.0);
+        for (i, slot) in striped.triangle_slots.iter_mut().enumerate() {
+            *slot = u8::from(i / 2 % 120 / 15 % 2 == 1);
+        }
+
+        let shape = |name, closed, mesh| Shape { name, mesh, closed };
+        vec![
+            shape("box", true, cube(1, 0.5)),
+            shape("smooth sphere", true, sphere(96, 64, |_| 1.0)),
+            shape("torus", true, torus(128, 64, |_| 1.0)),
+            shape("rock", true, sphere(160, 100, |d| 1.0 + bumps(d * 2.0))),
+            shape("hard-edged cube", true, cube(32, 1.0)),
+            shape("flat-shaded torus", true, flat(&torus(96, 48, |_| 1.0))),
+            shape("400 shells", true, shells),
+            shape("two materials", true, striped),
+            shape("terrain", false, sheet(100)),
+            shape("sheet with holes", false, without(sheet(90), |p| (p.x * 1.5).sin() * (p.z * 1.5).sin() > 0.75)),
+            shape("three fins", false, fins),
+            shape("double sheet", false, double),
+        ]
+    }
+
+    /// Meshes that are wrong in some way, or hardly there.
+    pub(crate) fn broken() -> Vec<Shape> {
+        let mut random = Random(11);
+        let one = |a: Vec3, b: Vec3, c: Vec3| {
+            let mut mesh = empty();
+            mesh.positions = vec![a, b, c];
+            (mesh.normals, mesh.uvs) = (vec![Vec3::Z; 3], vec![Vec2::ZERO; 3]);
+            (mesh.indices, mesh.triangle_slots) = (vec![[0, 1, 2]], vec![0]);
+            mesh
+        };
+        let mut soup = empty();
+        for _ in 0..3000 {
+            let at = random.vector() * 2.0;
+            append(&mut soup, &one(random.vector(), random.vector(), random.vector()), at);
+        }
+
+        // Points on straight lines, pairs of equal corners, and faces that use a vertex twice.
+        let mut thin = sphere(48, 24, |_| 1.0);
+        for i in 0..400u32 {
+            let [a, b, _] = thin.indices[i as usize * 5];
+            thin.indices.extend([[a, a, b], [a, b, a]]);
+            append(&mut thin, &one(Vec3::X * i as f32, Vec3::X * (i + 1) as f32, Vec3::X * (i + 3) as f32), Vec3::Y);
+        }
+        thin.triangle_slots.resize(thin.indices.len(), 0);
+
+        // A face without an area closes the gap between one long edge and two short ones.
+        let mut closed_by_nothing = cube(2, 1.0);
+        let corner = closed_by_nothing.positions.len() as u32;
+        let [a, b] = [Vec3::new(1.0, -1.0, 4.0), Vec3::new(1.0, 1.0, 4.0)];
+        let ends = [a, b, (a + b) / 2.0, Vec3::new(3.0, 0.0, 4.0), Vec3::new(-1.0, 0.0, 4.0)];
+        closed_by_nothing.positions.extend(ends);
+        closed_by_nothing.normals.extend([Vec3::Z; 5]);
+        closed_by_nothing.uvs.extend([Vec2::ZERO; 5]);
+        closed_by_nothing.indices.extend([[0, 3, 1], [0, 1, 2], [0, 2, 4], [2, 1, 4]].map(|f| f.map(|v| v + corner)));
+        closed_by_nothing.triangle_slots.resize(closed_by_nothing.indices.len(), 0);
+
+        let mut repeated = torus(48, 24, |_| 1.0);
+        let again = repeated.clone();
+        append(&mut repeated, &again, Vec3::ZERO);
+
+        let mut book = empty();
+        for page in 0..700 {
+            let (sin, cos) = turn(page, 700);
+            append(&mut book, &one(Vec3::ZERO, Vec3::new(sin, 0.0, cos), Vec3::Y), Vec3::ZERO);
+        }
+
+        let mut numbers = sphere(40, 20, |_| 1.0);
+        for i in 0..numbers.positions.len() {
+            match i % 5 {
+                0 => numbers.normals[i] = Vec3::ZERO,
+                1 => numbers.normals[i] = Vec3::splat(f32::NAN),
+                2 => numbers.uvs[i] = Vec2::new(f32::INFINITY, f32::NAN),
+                3 => numbers.uvs[i] = Vec2::splat(f32::MAX),
+                _ => {}
+            }
+        }
+
+        let mobius = patch(120, 8, |u, v| {
+            let (sin, cos) = turn(u, 120);
+            let half = (u % 120) as f32 / 120.0 * std::f32::consts::PI;
+            let across = if u == 120 { 4.0 - v as f32 } else { v as f32 - 4.0 } * 0.1;
+            let ring = Vec3::new(sin, 0.0, cos);
+            ring * 2.0 + (ring * half.cos() + Vec3::Y * half.sin()) * across
+        });
+
+        let mut far = sphere(60, 30, |_| 0.5);
+        far.positions.iter_mut().for_each(|p| *p += Vec3::new(9000.0, -4000.0, 7000.0));
+
+        let shape = |name, mesh| Shape { name, mesh, closed: false };
+        vec![
+            shape("one triangle", one(Vec3::ZERO, Vec3::X, Vec3::Y)),
+            shape("one huge triangle", one(Vec3::ZERO, Vec3::X * 1.0e9, Vec3::Y * 1.0e9)),
+            shape("triangle soup", soup),
+            shape("zero-area triangles", thin),
+            shape("a seam closed by a zero-area triangle", closed_by_nothing),
+            shape("everything twice", repeated),
+            shape("a book of 700 pages", book),
+            shape("attributes that are not numbers", numbers),
+            shape("Moebius strip", mobius),
+            shape("nine kilometres out", far),
+            shape("random faces over a few points", {
+                let mut mesh = sphere(12, 8, |_| 1.0);
+                let count = mesh.positions.len() as f32;
+                let mut pick = || (random.unit() * count) as u32;
+                mesh.indices = (0..4000).map(|_| [pick(), pick(), pick()]).collect();
+                mesh.triangle_slots = vec![0; 4000];
+                mesh
+            }),
+        ]
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::{Arc, OnceLock};
+
+    use glam::{DVec3, Vec2, Vec3};
+    use horizon_core::threading::WorkScheduler;
+    use horizon_mesh3d::{RasterClass, TriMesh};
+    use sha2::{Digest, Sha256};
+
+    use super::shapes::{Random, Shape, broken, bumps, torus, twelve};
+    use crate::gpu::{CLUSTER_MASKED, GpuClusterHeader, NONE};
+    use crate::payload::ClusterReader;
+    use crate::{CookError, CookOptions, Jobs, NaniteMesh, PageSource, ROOT_ERROR, SerialJobs, bvh_levels, cook};
+
+    pub(crate) fn cooked() -> &'static [(Shape, NaniteMesh)] {
+        static ALL: OnceLock<Vec<(Shape, NaniteMesh)>> = OnceLock::new();
+        ALL.get_or_init(|| {
+            let jobs = WorkScheduler::new(4);
+            twelve()
+                .into_iter()
+                .map(|s| (cook(&s.mesh, &CookOptions::default(), &jobs), s))
+                .map(|(m, s)| (s, m.unwrap()))
+                .collect()
+        })
+    }
+
+    fn report(name: &str, mesh: &NaniteMesh) {
+        let triangles = |of: &dyn Fn(&&GpuClusterHeader) -> bool| {
+            mesh.clusters.iter().filter(of).map(|c| u32::from(c.counts[1])).sum::<u32>()
+        };
+        let roots = mesh.clusters.iter().filter(|c| c.parent_error == ROOT_ERROR).count();
+        let top = triangles(&|c| c.parent_error == ROOT_ERROR);
+        let leaves = triangles(&|c| c.child_page == NONE);
+        let levels = mesh.clusters.iter().map(|c| c.counts[2]).max().unwrap_or(0) + 1;
+        let error =
+            mesh.clusters.iter().filter(|c| c.parent_error == ROOT_ERROR).map(|c| c.self_error).fold(0.0, f32::max);
+        println!(
+            "{name:<40} {leaves:>7} to {top:>5} triangles ({:>5.1} %), {roots:>3} roots, {levels:>2} levels, {:>4} clusters, root error {:>8.4} m, {} BVH levels",
+            f64::from(top) / f64::from(leaves) * 100.0,
+            mesh.clusters.len(),
+            error,
+            bvh_levels(&mesh.bvh),
+        );
+    }
+
+    #[test]
+    fn errors_are_strictly_monotone() {
+        for (shape, mesh) in cooked() {
+            report(shape.name, mesh);
+            check_tables(shape.name, mesh);
+        }
+    }
+
+    /// What the streamer, the shaders and the cut rely on.
+    fn check_tables(name: &str, mesh: &NaniteMesh) {
+        let sphere = |s: [f32; 4]| (Vec3::new(s[0], s[1], s[2]).as_dvec3(), f64::from(s[3]));
+        let mut sets: BTreeMap<u32, Vec<&GpuClusterHeader>> = BTreeMap::new();
+        for (i, c) in mesh.clusters.iter().enumerate() {
+            assert!(c.parent_error > c.self_error, "{name}: cluster {i}");
+            assert!(c.parent_error == ROOT_ERROR || c.parent_error >= c.self_error + mesh.header.grid_step * 0.99);
+            let ((a, r), (b, s)) = (sphere(c.lod_sphere), sphere(c.parent_sphere));
+            assert!(a.distance(b) + r <= s, "{name}: the parent's sphere holds that of cluster {i}");
+            assert_eq!(c.child_page == NONE, c.self_error == 0.0, "{name}: only leaves have no error");
+            sets.entry(c.group).or_default().push(c);
+
+            let cluster = ClusterReader::new(mesh.cluster_words(i as u32), c).unwrap();
+            assert!(c.counts[0] >= 3 && c.counts[0] <= 64 && (1..=124).contains(&c.counts[1]));
+            let (center, half) = (Vec3::from(c.cull_center), Vec3::from(c.half_extent));
+            for v in 0..cluster.vertex_count() {
+                let d = cluster.position(v) - center;
+                assert!(
+                    d.abs().cmple(half).all() && d.length() <= c.cull_radius,
+                    "{name}: cluster {i} holds its vertices"
+                );
+            }
+            let masked = c.layout_bits & CLUSTER_MASKED != 0;
+            let axis = Vec3::new(c.cone[0] as f32, c.cone[1] as f32, c.cone[2] as f32).normalize_or_zero();
+            let sine = f32::from(c.cone[3]) / 127.0;
+            for t in 0..cluster.triangle_count() {
+                let face = cluster.triangle(t);
+                assert_eq!(mesh.slots[face.material_slot as usize].raster == RasterClass::Masked, masked);
+                let [a, b, c] = face.vertices.map(|v| cluster.position(v as usize));
+                let normal = (b - a).cross(c - a).normalize_or_zero();
+                assert!(
+                    sine >= 1.0 || normal == Vec3::ZERO || normal.dot(axis) >= (1.0 - sine * sine).sqrt() - 1e-4,
+                    "{name}"
+                );
+            }
+        }
+        for set in sets.values() {
+            assert!(set.iter().all(|c| (c.parent_sphere, c.parent_error, c.page)
+                == (set[0].parent_sphere, set[0].parent_error, set[0].page)));
+            if set[0].parent_error == ROOT_ERROR {
+                continue;
+            }
+            // Parents hold the same twenty bytes as their children, and arrive no later.
+            let page = mesh.pages[set[0].page as usize];
+            let above = &mesh.page_parents[page.first_parent as usize..][..page.parent_count as usize];
+            let parents: Vec<_> = mesh
+                .clusters
+                .iter()
+                .filter(|p| {
+                    p.child_page == set[0].page
+                        && (p.lod_sphere, p.self_error) == (set[0].parent_sphere, set[0].parent_error)
+                })
+                .collect();
+            assert!(!parents.is_empty(), "{name}: something replaces every group");
+            assert!(parents.iter().all(|p| p.page == set[0].page || above.contains(&p.page)), "{name}");
+        }
+        for (i, page) in mesh.pages.iter().enumerate() {
+            let above = &mesh.page_parents[page.first_parent as usize..][..page.parent_count as usize];
+            assert!(above.iter().all(|p| (*p as usize) < i), "{name}: coarse pages come first");
+        }
+        assert!(mesh.clusters[0].parent_error == ROOT_ERROR);
+        let leaves: u32 = mesh.clusters.iter().filter(|c| c.child_page == NONE).map(|c| u32::from(c.counts[1])).sum();
+        assert!(u64::from(leaves) <= mesh.header.source_triangles);
+    }
+
+    #[test]
+    fn broken_meshes_cook() {
+        let jobs = WorkScheduler::new(4);
+        for Shape { name, mesh, .. } in broken() {
+            let cooked = cook(&mesh, &CookOptions::default(), &jobs).unwrap_or_else(|e| panic!("{name}: {e}"));
+            report(name, &cooked);
+            check_tables(name, &cooked);
+        }
+    }
+
+    #[test]
+    fn a_mesh_with_nothing_to_show_is_an_error() {
+        let [mut line, mut huge] = [broken().remove(0).mesh, broken().remove(0).mesh];
+        line.positions[2] = Vec3::X * 2.0;
+        assert_eq!(cook(&line, &CookOptions::default(), &SerialJobs), Err(CookError::Empty));
+        // Smaller than one step of the finest grid.
+        line.positions = vec![Vec3::ZERO, Vec3::X * 1e-6, Vec3::Y * 1e-6];
+        assert_eq!(cook(&line, &CookOptions::default(), &SerialJobs), Err(CookError::Empty));
+        line.indices.clear();
+        line.triangle_slots.clear();
+        assert_eq!(cook(&line, &CookOptions::default(), &SerialJobs), Err(CookError::Empty));
+        huge.positions[1] = Vec3::X * f32::MAX;
+        assert!(matches!(cook(&huge, &CookOptions::default(), &SerialJobs), Err(CookError::TooLarge { .. })));
+    }
+
+    #[test]
+    fn jobs_that_give_up_cancel_the_cook() {
+        struct Lazy;
+        impl Jobs for Lazy {
+            fn run(&self, _: usize, _: Arc<dyn Fn(usize) + Send + Sync>) {}
+        }
+        assert_eq!(cook(&torus(8, 8, |_| 1.0), &CookOptions::default(), &Lazy), Err(CookError::Cancelled));
+    }
+
+    #[test]
+    fn cook_is_byte_identical() {
+        for shape in twelve().into_iter().chain(broken()) {
+            let serial = cook(&shape.mesh, &CookOptions::default(), &SerialJobs).unwrap();
+            for workers in [1, 2, 8] {
+                let other = cook(&shape.mesh, &CookOptions::default(), &WorkScheduler::new(workers)).unwrap();
+                // Compared as bytes, because a comparison of floats would let -0 pass for 0.
+                assert_eq!(
+                    bytemuck::cast_slice::<_, u8>(&serial.clusters),
+                    bytemuck::cast_slice::<_, u8>(&other.clusters)
+                );
+                assert_eq!(bytemuck::cast_slice::<_, u8>(&serial.bvh), bytemuck::cast_slice::<_, u8>(&other.bvh));
+                assert_eq!(bytemuck::cast_slice::<_, u8>(&serial.pages), bytemuck::cast_slice::<_, u8>(&other.pages));
+                assert!(serial == other, "{} with {workers} workers", shape.name);
+            }
+        }
+    }
+
+    /// The mean over some clusters, in percent: of triangles, of vertices, and of whichever of the two is
+    /// nearer to its limit.
+    fn fill(clusters: &[&GpuClusterHeader]) -> [f64; 3] {
+        let fills = clusters.iter().map(|c| [f64::from(c.counts[1]) / 124.0, f64::from(c.counts[0]) / 64.0]);
+        let sum = fills.fold([0.0; 3], |sum, [t, v]| [sum[0] + t, sum[1] + v, sum[2] + t.max(v)]);
+        sum.map(|v| v / clusters.len() as f64 * 100.0)
+    }
+
+    /// Not of the 124 triangles alone, because that can't be reached with 64 vertices. A patch of a smooth
+    /// surface with `F` triangles and `B` border edges has `1 + F/2 + B/2` vertices, so they are used up at
+    /// about 100 triangles, which is 81 %. A cluster is full when either limit is.
+    #[test]
+    fn fill_is_at_least_85_percent_of_the_nearer_limit() {
+        let mut every = vec![];
+        for (shape, mesh) in cooked().iter().filter(|(s, _)| s.closed) {
+            println!("{:<20} all    {:>5.1?}", shape.name, fill(&mesh.clusters.iter().collect::<Vec<_>>()));
+            every.extend(&mesh.clusters);
+        }
+        let [triangles, vertices, nearer] = fill(&every);
+        println!("together: {triangles:.1} % of triangles, {vertices:.1} % of vertices, {nearer:.1} % of the nearer");
+        assert!(nearer >= 85.0, "{nearer:.1} %");
+    }
+
+    /// The GPU pays for all 124 triangles of a cluster, so their share must not get worse unnoticed.
+    /// Flat shading and small shells need more vertices for each triangle and are left out.
+    #[test]
+    fn leaves_of_smooth_meshes_hold_at_least_70_percent_of_the_triangles() {
+        for name in ["smooth sphere", "torus", "rock", "hard-edged cube"] {
+            let (_, mesh) = cooked().iter().find(|(s, _)| s.name == name).unwrap();
+            let leaves: Vec<_> = mesh.clusters.iter().filter(|c| c.child_page == NONE).collect();
+            let [triangles, ..] = fill(&leaves);
+            println!("{name:<20} leaves {triangles:.1} % of 124 triangles");
+            assert!(triangles >= 70.0, "{name}: {triangles:.1} %");
+        }
+    }
+
+    /// A surface as parry3d looks things up on it, with the attributes that the cooker keeps.
+    struct Measure {
+        mesh: parry3d::shape::TriMesh,
+        corners: Vec<[Corner; 3]>,
+        origin: DVec3,
+        /// It is the one with the 400 shells.
+        shells: bool,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Corner {
+        at: DVec3,
+        normal: Vec3,
+        uv: Vec2,
+    }
+
+    fn between(corners: &[Corner; 3], [a, b, c]: [f32; 3]) -> Corner {
+        let [x, y, z] = corners;
+        Corner {
+            at: x.at * f64::from(a) + y.at * f64::from(b) + z.at * f64::from(c),
+            normal: (x.normal * a + y.normal * b + z.normal * c).normalize_or_zero(),
+            uv: x.uv * a + y.uv * b + z.uv * c,
+        }
+    }
+
+    impl Measure {
+        fn new(corners: Vec<[Corner; 3]>) -> Self {
+            let origin = corners[0][0].at;
+            let places = corners.iter().flatten().map(|c| (c.at - origin).as_vec3().to_array().into()).collect();
+            let faces = (0..corners.len() as u32).map(|f| [f * 3, f * 3 + 1, f * 3 + 2]).collect();
+            Self { mesh: parry3d::shape::TriMesh::new(places, faces).unwrap(), corners, origin, shells: false }
+        }
+        fn source(mesh: &TriMesh) -> Self {
+            let corner = |v: u32| {
+                let v = v as usize;
+                Corner {
+                    at: mesh.positions[v].as_dvec3(),
+                    normal: mesh.normals[v].normalize_or_zero(),
+                    uv: mesh.uvs[v],
+                }
+            };
+            Self::new(mesh.indices.iter().map(|f| f.map(corner)).collect())
+        }
+        fn cut(mesh: &NaniteMesh, cut: &[u32]) -> Self {
+            let mut corners = vec![];
+            for i in cut {
+                let cluster = ClusterReader::new(mesh.cluster_words(*i), &mesh.clusters[*i as usize]).unwrap();
+                let corner = |v: u8| {
+                    let v = v as usize;
+                    let (normal, uv) = (cluster.normal(v), cluster.uv(v));
+                    Corner { at: cluster.position(v).as_dvec3(), normal, uv }
+                };
+                corners.extend((0..cluster.triangle_count()).map(|t| cluster.triangle(t).vertices.map(corner)));
+            }
+            Self::new(corners)
+        }
+        /// The nearest place on the surface.
+        fn nearest(&self, at: DVec3) -> Corner {
+            let point = (at - self.origin).as_vec3().to_array().into();
+            let shape = parry3d::shape::CompositeShapeRef(&self.mesh);
+            let (face, _, place) = shape.project_local_point_and_get_location(point, f32::MAX, false).unwrap();
+            between(&self.corners[face as usize], place.barycentric_coordinates().unwrap())
+        }
+        /// A place anywhere on a random face, and that face.
+        fn any(&self, random: &mut Random) -> (Corner, usize) {
+            let face = (random.unit() * self.corners.len() as f32) as usize;
+            let (mut a, mut b) = (random.unit(), random.unit());
+            if a + b > 1.0 {
+                (a, b) = (1.0 - a, 1.0 - b);
+            }
+            (between(&self.corners[face], [a, b, 1.0 - a - b]), face)
+        }
+        /// The farthest that random places and vertices of this surface are from another one.
+        fn farthest_from(&self, other: &Self, samples: usize, random: &mut Random) -> f64 {
+            let away = |(at, face): (DVec3, usize)| other.nearest(at).at.distance(at).min(self.size(face));
+            let any = |_| {
+                let (place, face) = self.any(random);
+                away((place.at, face))
+            };
+            let places = (0..samples).map(any).fold(0.0, f64::max);
+            let vertices = (0..self.corners.len()).step_by(self.corners.len().div_ceil(samples));
+            vertices.map(|f| away((self.corners[f][0].at, f))).fold(places, f64::max)
+        }
+        /// A shell that vanishes counts with its size, not with the way to the next one.
+        fn size(&self, face: usize) -> f64 {
+            if !self.shells {
+                return f64::MAX;
+            }
+            // Cubes of 12 faces take turns with spheres of 120.
+            let pair = face / 132 * 132;
+            let shell = if face - pair < 12 { pair..pair + 12 } else { pair + 12..pair + 132 };
+            let corners = || self.corners[shell.clone()].iter().flatten().map(|c| c.at);
+            let lo = corners().fold(DVec3::MAX, DVec3::min);
+            lo.distance(corners().fold(DVec3::MIN, DVec3::max))
+        }
+    }
+
+    /// The errors are what the choice of a level rests on, so they are held against the real distance
+    /// between the source and cuts of one error everywhere, in both directions.
+    #[test]
+    fn errors_are_no_less_than_the_measured_distance() {
+        let samples = if cfg!(debug_assertions) { 500 } else { 5000 };
+        let mut ratios = vec![];
+        let mut under = vec![];
+        for (shape, mesh) in cooked() {
+            let mut random = Random(5);
+            let mut source = Measure::source(&shape.mesh);
+            source.shells = shape.name == "400 shells";
+            let mut errors: Vec<f32> = mesh.clusters.iter().map(|c| c.self_error).filter(|e| *e > 0.0).collect();
+            errors.sort_by(f32::total_cmp);
+            errors.dedup();
+            for share in [0.0, 0.25, 0.5, 0.7, 0.85, 0.95, 1.0] {
+                let Some(at) = errors.get((errors.len().saturating_sub(1) as f32 * share) as usize) else { continue };
+                let drawn = |i: &u32| {
+                    let c = &mesh.clusters[*i as usize];
+                    c.self_error <= *at && *at < c.parent_error
+                };
+                let cut: Vec<u32> = (0..mesh.clusters.len() as u32).filter(drawn).collect();
+                let cut = Measure::cut(mesh, &cut);
+                let out = cut.farthest_from(&source, samples, &mut random);
+                let back = source.farthest_from(&cut, samples, &mut random);
+                let ratio = f64::from(*at) / out.max(back);
+                println!("{:<20} error {at:>8.4}  out {out:>8.4}  back {back:>8.4}  ratio {ratio:>6.2}", shape.name);
+                if ratio < 1.0 {
+                    under.push((shape.name, *at, ratio));
+                }
+                if out.max(back) > 0.0005 {
+                    ratios.push(ratio);
+                }
+            }
+        }
+        ratios.sort_by(f64::total_cmp);
+        println!(
+            "{} cuts, median ratio {:.2}, worst {:.2}",
+            ratios.len(),
+            ratios[ratios.len() / 2],
+            ratios[ratios.len() - 1]
+        );
+        assert!(under.is_empty(), "{under:?}");
+        // Every bit of room in the errors is paid for with triangles in every frame.
+        assert!(ratios[ratios.len() / 2] <= 1.5);
+    }
+
+    /// What a screen of 1080 lines shows at a threshold of one pixel, from several distances.
+    fn at_one_pixel(name: &str, source: &TriMesh, mesh: &NaniteMesh) {
+        let samples = if cfg!(debug_assertions) { 100 } else { 2000 };
+        let (lo, hi) = (Vec3::from(mesh.header.bounds_min), Vec3::from(mesh.header.bounds_max));
+        let mut measure = Measure::source(source);
+        measure.shells = name == "400 shells";
+        for far in [1.5, 3.0, 10.0, 30.0] {
+            let mut random = Random(9);
+            let mut triangles = 0;
+            let (mut distances, mut normals, mut uvs) = (vec![], vec![], vec![]);
+            let views = 4;
+            for _ in 0..views {
+                let mut direction = random.vector().normalize();
+                direction.y = direction.y.abs();
+                let camera = (lo + hi) * 0.5 + direction * (hi - lo).length() * 0.5 * far;
+                let cut = crate::reference::cut(mesh, camera, 0.1, SCREEN, &|_| true);
+                let cut = Measure::cut(mesh, &cut);
+                triangles += cut.corners.len();
+                for _ in 0..samples {
+                    let (place, face) = measure.any(&mut random);
+                    let drawn = cut.nearest(place.at);
+                    let pixels = f64::from(SCREEN) / place.at.distance(camera.as_dvec3());
+                    let away = drawn.at.distance(place.at).min(measure.size(face)) * pixels;
+                    assert!(away <= 1.0, "{name}: {away} pixels");
+                    distances.push(away);
+                    // A pixel shows the mean of what lies in it, so that is what is compared.
+                    let (mut before, mut after) = (Vec3::ZERO, Vec3::ZERO);
+                    for _ in 0..12 {
+                        let near = place.at + random.vector().as_dvec3() * 0.5 / pixels;
+                        before += measure.nearest(near).normal;
+                        after += cut.nearest(near).normal;
+                    }
+                    normals.push(f64::from(before.angle_between(after).to_degrees()));
+                    // How far the texture has slid over the surface: the way on the source that changes the
+                    // UVs as much.
+                    let [a, b, c] = measure.corners[face];
+                    let (right, down) = (b.uv - a.uv, c.uv - a.uv);
+                    let (by, area) = (drawn.uv - place.uv, right.perp_dot(down));
+                    if area != 0.0 {
+                        let (s, t) = (by.perp_dot(down) / area, right.perp_dot(by) / area);
+                        let way = (b.at - a.at) * f64::from(s) + (c.at - a.at) * f64::from(t);
+                        uvs.push(way.length() * pixels);
+                    }
+                }
+            }
+            let at = |values: &mut Vec<f64>| {
+                values.sort_by(f64::total_cmp);
+                [0.5, 0.95, 0.99].map(|share| values[(values.len() as f64 * share) as usize])
+            };
+            println!(
+                "{name:<14} {far:>4} radii: {:>7} triangles, off by {:.2?} pixels, normals {:.1?} degrees, UVs {:.2?} pixels",
+                triangles / views,
+                at(&mut distances),
+                at(&mut normals),
+                at(&mut uvs),
+            );
+        }
+    }
+    const SCREEN: f32 = 935.0;
+
+    #[test]
+    fn a_pixel_threshold_is_within_a_pixel_of_the_source() {
+        for (shape, mesh) in cooked() {
+            at_one_pixel(shape.name, &shape.mesh, mesh);
+        }
+    }
+
+    #[test]
+    fn collision_is_the_surface_at_its_error() {
+        for (shape, mesh) in cooked() {
+            assert!(!mesh.collision.indices.is_empty(), "{}", shape.name);
+            assert!(mesh.collision.indices.len() as u64 <= mesh.header.source_triangles);
+            assert!(mesh.collision.indices.iter().flatten().all(|v| (*v as usize) < mesh.collision.positions.len()));
+            if shape.closed {
+                let mut edges: HashMap<(u32, u32), i32> = HashMap::new();
+                for [a, b, c] in &mesh.collision.indices {
+                    for (a, b) in [(a, b), (b, c), (c, a)] {
+                        *edges.entry((*a.min(b), *a.max(b))).or_default() += if a < b { 1 } else { 1000 };
+                    }
+                }
+                assert!(edges.values().all(|uses| *uses == 1001), "{}", shape.name);
+            }
+        }
+    }
+
+    #[test]
+    fn pages_match_their_hashes() {
+        let (_, mesh) = &cooked()[3];
+        let mut bytes = vec![0; crate::gpu::PAGE_BYTES];
+        for (i, page) in mesh.pages.iter().enumerate() {
+            mesh.read_page(i as u32, &mut bytes).unwrap();
+            assert_eq!(Sha256::digest(&bytes)[..], page.sha256);
+        }
+    }
+
+    #[test]
+    fn cooked_meshes_read_back_from_their_files() {
+        for (shape, mesh) in cooked() {
+            let mut file = vec![];
+            mesh.write(&mut file).unwrap();
+            let mut read = NaniteMesh::read(&file).unwrap_or_else(|e| panic!("{}: {e}", shape.name));
+            // Only the places in the file are new.
+            read.header = mesh.header;
+            read.pages.iter_mut().for_each(|p| p.offset = 0);
+            assert!(read == *mesh, "{}", shape.name);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "a time only means something with --release")]
+    fn cook_time_of_a_million_triangles() {
+        let mesh = torus(1000, 500, |p| 1.0 + bumps(p));
+        assert_eq!(mesh.indices.len(), 1_000_000);
+        for workers in [8, 1] {
+            let start = std::time::Instant::now();
+            let cooked = cook(&mesh, &CookOptions::default(), &WorkScheduler::new(workers)).unwrap();
+            println!("1,000,000 triangles with {workers} workers: {:.2} s", start.elapsed().as_secs_f64());
+            report("million", &cooked);
+            if workers == 8 {
+                at_one_pixel("million", &mesh, &cooked);
+            }
+        }
+    }
 }

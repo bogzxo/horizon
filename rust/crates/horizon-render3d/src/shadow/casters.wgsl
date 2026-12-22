@@ -1,0 +1,77 @@
+// casters.wgsl: finds the instances that moved, came or went, and marks the pages their shadow lies or lay in.
+// Goes after common.wgsl, views.wgsl and store.wgsl.
+@group(1) @binding(0) var<storage, read> instances: array<GpuInstance>;
+@group(1) @binding(1) var<storage, read> meshes: array<GpuMesh>;
+
+fn mix_in(hash: u32, value: u32, by: u32) -> u32 {
+    let h = (hash ^ value) * by;
+    return h ^ (h >> 15u);
+}
+fn caster(index: u32) -> Caster {
+    let nothing = Caster(vec3<f32>(0.0), 0u, vec3<f32>(0.0), 0u);
+    if index >= shadows.instance_count { return nothing; }
+    let flags = instances[index].flags & (INSTANCE_VISIBLE | INSTANCE_FORCE_MASKED | INSTANCE_NO_SHADOW);
+    let mesh = instances[index].mesh;
+    if (flags & (INSTANCE_VISIBLE | INSTANCE_NO_SHADOW)) != INSTANCE_VISIBLE { return nothing; }
+    if mesh >= arrayLength(&meshes) || meshes[mesh].cluster_count == 0u { return nothing; }
+    let world = instances[index].world;
+    // The cluster base tells a mesh that arrived again from the one before.
+    var key = vec2<u32>(mix_in(mesh, flags, 0x9e3779b1u), mix_in(mesh, meshes[mesh].cluster_base, 0x85ebca77u));
+    for (var row = 0u; row < 3u; row++) {
+        for (var column = 0u; column < 4u; column++) {
+            let bits = bitcast<u32>(world[row][column]);
+            key = vec2<u32>(mix_in(key.x, bits, 0x9e3779b1u), mix_in(key.y, bits, 0x85ebca77u));
+        }
+    }
+    return Caster(to_world(world, meshes[mesh].bounds_center), key.x | 1u, to_world_extent(world, meshes[mesh].half_extent), key.y);
+}
+
+@compute @workgroup_size(64)
+fn cs_casters(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    let at = number(group, local);
+    if at >= shadows.moved_count { return; }
+    // The last range that starts at or before this number.
+    var lo = 0u;
+    var hi = shadows.range_count;
+    while hi - lo > 1u {
+        let middle = (lo + hi) / 2u;
+        if shadows.ranges[middle / 2u][middle % 2u * 2u + 1u] <= at { lo = middle; } else { hi = middle; }
+    }
+    let index = shadows.ranges[lo / 2u][lo % 2u * 2u] + at - shadows.ranges[lo / 2u][lo % 2u * 2u + 1u];
+    let now = caster(index);
+    let before = casters[index];
+    if now.key == before.key && now.key2 == before.key2 { return; }
+    casters[index] = now;
+    let count = u32(now.key != 0u) + u32(before.key != 0u);
+    // The counter goes on past the end, and then every page counts as touched.
+    var place = atomicAdd(&state[S_BOXES], count);
+    if place + count > BOX_CAP { return; }
+    if before.key != 0u { boxes[place] = CasterBox(before.center, 0u, before.extent, 0u); place++; }
+    if now.key != 0u { boxes[place] = CasterBox(now.center, 0u, now.extent, 0u); }
+}
+
+var<workgroup> box_count: u32;
+
+/// One invocation for each box and view.
+@compute @workgroup_size(64)
+fn cs_touch(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    if local == 0u { box_count = atomicLoad(&state[S_BOXES]); }
+    let count = workgroupUniformLoad(&box_count);
+    let at = number(group, local);
+    if count > BOX_CAP || at >= count * shadows.view_count { return; }
+    let which = at % shadows.view_count;
+    let view = shadows.views[which / 4u][which % 4u];
+    let box = boxes[at / shadows.view_count];
+    let foot = footprint(view, box.center, box.extent);
+    var found = all_of(view);
+    if !foot.beside {
+        if page_views[view].kind != 0u && foot.nearest * page_views[view].range < page_views[view].near { return; }
+        found = touched(view, foot.lo, foot.hi);
+    }
+    if !found.any { return; }
+    for (var row = found.lo.y; row <= found.hi.y; row++) {
+        let bits = row_bits(view, row, found.lo.x, found.hi.x);
+        atomicOr(&masks[M_TOUCHED + bits.x], bits.y);
+    }
+    if page_views[view].kind != 0u { atomicOr(&masks[M_TOUCHED + (page_views[view].base + WHOLE) / 32u], 1u); }
+}

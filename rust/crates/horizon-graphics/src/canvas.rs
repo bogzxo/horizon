@@ -1,4 +1,4 @@
-use crate::{Color, Image, Insets, Rect, Vertex2D};
+use crate::{Color, GpuLayer, Image, Insets, Rect, Vertex2D};
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine2, Vec2};
 use std::f32::consts::TAU;
@@ -128,6 +128,8 @@ pub(crate) enum Draw {
 pub(crate) struct Batch {
     pub fade: usize,
     pub image: Option<Image>,
+    /// Drawn instead of the image, from the layers the renderer is given.
+    pub layer: Option<GpuLayer>,
     pub clip: Option<Rect>,
     pub blend: BlendMode,
     pub draw: Draw,
@@ -148,6 +150,8 @@ struct State {
     blend: BlendMode,
     mask: (usize, bool),
     depth: u8,
+    /// Set only while `Canvas::gpu_layer` records its quad.
+    layer: Option<GpuLayer>,
 }
 
 /// Inverse-transform row and distances in local UI units. Zero is the root
@@ -287,6 +291,9 @@ impl Canvas {
                 "batch {texture:?} {surface:?} {:?} {:?} {:?} {:?} {} {:?} {} {}",
                 b.factors, b.clip, b.blend, b.draw, b.fade, b.mask, b.depth, b.pop
             ));
+            if let Some(layer) = b.layer {
+                records.push(format!("{layer:?}"));
+            }
         }
         macro_rules! add {
             ($field:ident) => {
@@ -408,6 +415,9 @@ impl Canvas {
                 }
                 batch.image.as_ref().map(Image::key).hash(&mut hash);
                 batch.surface.as_ref().map(Image::key).hash(&mut hash);
+                if let Some(layer) = batch.layer {
+                    layer.hash(&mut hash);
+                }
                 let f = batch.factors;
                 [f.roughness, f.metallic, f.normal, f.emissive]
                     .map(f32::to_bits)
@@ -615,6 +625,7 @@ impl Canvas {
             if let Some(alpha) = self.state.opacity
                 && alpha < 1.
                 && !mask.1
+                && batch.layer.is_none()
             {
                 match &draw {
                     Draw::Quads(r) => {
@@ -631,7 +642,11 @@ impl Canvas {
                 }
             }
             let restore = self.state.depth > 0 && batch.depth == 1 && batch.mask.1;
-            let fade = if mask.1 { 0 } else { remap(batch.fade) };
+            let fade = if mask.1 || batch.layer.is_some() {
+                0
+            } else {
+                remap(batch.fade)
+            };
             let clip = if self.state.fade_clip {
                 match (self.state.clip, batch.clip) {
                     (Some(a), Some(b)) => Some(a.intersection(b).unwrap_or_default()),
@@ -652,6 +667,7 @@ impl Canvas {
                             == batch.surface.as_ref().map(Image::key)
                         && last.factors == batch.factors
                         && last.blend == batch.blend
+                        && last.layer == batch.layer
                         && last.image.as_ref().map(Image::key)
                             == batch.image.as_ref().map(Image::key)
                         && match (&last.draw, &draw) {
@@ -670,6 +686,7 @@ impl Canvas {
             } else {
                 self.batches.push(Batch {
                     image: batch.image.clone(),
+                    layer: batch.layer,
                     surface: batch.surface.clone(),
                     factors: batch.factors,
                     depth,
@@ -770,6 +787,8 @@ impl Canvas {
             if batch.blend != BlendMode::Replace {
                 batch.blend = BlendMode::Alpha;
             }
+            // A layer has no material: it covers the ones below as a plain surface.
+            batch.layer = None;
             match &batch.draw {
                 Draw::Quads(r) => {
                     let (map, mapped, color) = quads(batch);
@@ -1184,6 +1203,35 @@ impl Canvas {
         self.push(rect, Some(image), [0., 0., 1., 1.], tint, tint, [0.; 4])
     }
     /// Source coordinates are texels. A negative source size mirrors the sprite.
+    /// Draws a texture that is rendered on the GPU, such as a 3D view, stretched over `rect`. The
+    /// canvas records only its name: the texture is looked up when
+    /// [`Renderer2D::draw_with_layers`](crate::Renderer2D::draw_with_layers) draws, and a layer that is
+    /// missing there draws nothing.
+    ///
+    /// It takes its place in the order of the canvas, and its texels replace what is there. Transforms,
+    /// clips and masks apply. Blend modes, opacity, vertical fades and materials do not.
+    pub fn gpu_layer(&mut self, layer: GpuLayer, rect: Rect) {
+        let state = self.state;
+        let surface = self.surface.take();
+        let factors = std::mem::take(&mut self.factors);
+        let emission = std::mem::take(&mut self.emission);
+        let caster = std::mem::take(&mut self.caster);
+        self.state.layer = Some(layer);
+        self.state.blend = BlendMode::Replace;
+        self.state.opacity = None;
+        self.state.fade = 0;
+        let before = self.quads.len();
+        self.push(rect, None, [0., 0., 1., 1.], Color::WHITE, Color::WHITE, [0.; 4]);
+        // A smoothed edge would store its coverage as alpha, as nothing is blended.
+        if let Some(quad) = self.quads.get_mut(before) {
+            quad.style = [0.; 4];
+        }
+        self.state = state;
+        self.surface = surface;
+        self.factors = factors;
+        self.emission = emission;
+        self.caster = caster;
+    }
     pub fn sprite(&mut self, image: &Image, source: Rect, rect: Rect, tint: Color) {
         let a = source.min() / image.size();
         let b = source.max() / image.size();
@@ -1711,6 +1759,7 @@ impl Canvas {
             && last.surface.as_ref().map(Image::key) == self.surface.as_ref().map(Image::key)
             && last.factors == self.factors
             && last.blend == self.state.blend
+            && last.layer == self.state.layer
             && matches!(&last.draw, Draw::Mesh(r) if r.end == start)
             && last.image.as_ref().map(Image::key) == image.map(Image::key)
         {
@@ -1721,6 +1770,7 @@ impl Canvas {
         }
         self.batches.push(Batch {
             image: image.cloned(),
+            layer: self.state.layer,
             surface: self.surface.clone(),
             factors: self.factors,
             depth: self.state.depth,
@@ -1828,6 +1878,7 @@ impl Canvas {
             && last.surface.as_ref().map(Image::key) == self.surface.as_ref().map(Image::key)
             && last.factors == self.factors
             && last.blend == self.state.blend
+            && last.layer == self.state.layer
             && matches!(&last.draw, Draw::Quads(r) if r.end == index)
             && last.image.as_ref().map(Image::key) == image.map(Image::key)
         {
@@ -1838,6 +1889,7 @@ impl Canvas {
         }
         self.batches.push(Batch {
             image: image.cloned(),
+            layer: self.state.layer,
             surface: self.surface.clone(),
             factors: self.factors,
             depth: self.state.depth,

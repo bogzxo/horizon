@@ -1,0 +1,369 @@
+//! The maps of all materials in eight texture arrays: four sizes, each once sRGB and once linear (plan
+//! section 6.3). A material names a map by a handle, and [`MapArrays::upload`] brings its texels.
+
+use std::sync::Arc;
+
+use wgpu::{BindGroupLayoutEntry, ShaderStages, TextureFormat, TextureSampleType, TextureViewDimension};
+
+use crate::pass::{texture, uniform};
+use crate::resources::{Gpu, uniform_buffer};
+use crate::{CookedTexture, TextureFormat3D};
+
+const ARRAYS: usize = 8;
+/// Layers every WebGPU device has, and the most `maps_ready` in `resolve.wgsl` has bits for.
+pub const MAX_LAYERS: u32 = 256;
+/// Layers of an array of each size when its first texture arrives. It doubles from there. An `Rgba8` layer of
+/// 4096 px takes 85 MiB with its levels.
+pub const FIRST_LAYERS: [u32; 4] = [16, 16, 4, 1];
+
+/// The handle of a map: `linear` is false for base colour and emissive maps. The size is one of 512, 1024, 2048
+/// and 4096.
+pub const fn map_handle(size: u32, linear: bool, layer: u32) -> u16 {
+    assert!(size.is_power_of_two() && size >= 512 && size <= 4096 && layer < 4096);
+    let class = size.ilog2() - 9 + if linear { 4 } else { 0 };
+    (1 << 15 | class << 12 | layer) as u16
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum MapError {
+    #[error("texture {handle:#06x} has no valid handle: bit 15 has to be set")]
+    NotAHandle { handle: u16 },
+    #[error("texture {handle:#06x} belongs in an array of {expected} px and has {size} px")]
+    WrongSize { handle: u16, expected: u32, size: u32 },
+    #[error("texture {handle:#06x} lacks a level or has one of a wrong length")]
+    WrongLevels { handle: u16 },
+    #[error("texture {handle:#06x} is BC7, which this device can't read")]
+    NoBc7 { handle: u16 },
+    #[error("texture {handle:#06x} is {format:?}, and the textures of its array are not")]
+    MixedFormats { handle: u16, format: TextureFormat3D },
+    #[error("texture {handle:#06x} is past the {layers} layers a texture array can have here")]
+    NoLayer { handle: u16, layers: u32 },
+}
+
+const fn map(binding: u32, stages: ShaderStages) -> BindGroupLayoutEntry {
+    texture(binding, stages, TextureSampleType::Float { filterable: true }, TextureViewDimension::D2Array)
+}
+
+/// Group 3 as `resolve.wgsl` declares it.
+pub const fn map_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; 10] {
+    [
+        map(0, stages),
+        map(1, stages),
+        map(2, stages),
+        map(3, stages),
+        map(4, stages),
+        map(5, stages),
+        map(6, stages),
+        map(7, stages),
+        BindGroupLayoutEntry {
+            binding: 8,
+            visibility: stages,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        uniform::<[u32; READY_WORDS]>(9, stages),
+    ]
+}
+
+const READY_WORDS: usize = ARRAYS * MAX_LAYERS as usize / 32;
+
+/// What a pass needs to read maps. Cheap to clone.
+#[derive(Clone)]
+pub struct Maps {
+    generation: u64,
+    views: [wgpu::TextureView; ARRAYS],
+    sampler: wgpu::Sampler,
+    ready: wgpu::Buffer,
+}
+
+impl Maps {
+    /// Without any map: every handle is neutral.
+    pub fn empty(gpu: &Gpu) -> Self {
+        let nothing = array_texture(gpu, "no maps", 1, 1, 1, TextureFormat::Rgba8Unorm);
+        let view = view_of(&nothing);
+        Self {
+            generation: 0,
+            views: std::array::from_fn(|_| view.clone()),
+            sampler: gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("material maps"),
+                address_mode_u: wgpu::AddressMode::Repeat,
+                address_mode_v: wgpu::AddressMode::Repeat,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                anisotropy_clamp: 8,
+                ..Default::default()
+            }),
+            ready: uniform_buffer(gpu, "maps that have arrived", READY_WORDS as u64 * 4),
+        }
+    }
+
+    /// A bind group has to be made again when this changes.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// For a layout of [`map_bindings`].
+    pub fn bind_group(&self, gpu: &Gpu, layout: &wgpu::BindGroupLayout) -> wgpu::BindGroup {
+        use wgpu::BindingResource::{Sampler, TextureView};
+        let views = self.views.iter().map(TextureView);
+        let rest = [Sampler(&self.sampler), self.ready.as_entire_binding()];
+        let entries = (0..).zip(views.chain(rest)).map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource });
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("material maps"),
+            layout,
+            entries: &entries.collect::<Vec<_>>(),
+        })
+    }
+}
+
+fn array_texture(gpu: &Gpu, label: &str, size: u32, layers: u32, mips: u32, format: TextureFormat) -> wgpu::Texture {
+    use wgpu::TextureUsages as U;
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
+        mip_level_count: mips,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: U::TEXTURE_BINDING | U::COPY_DST | U::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+fn view_of(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2Array),
+        ..Default::default()
+    })
+}
+
+/// Where a handle leads.
+#[derive(Clone, Copy)]
+struct Place {
+    handle: u16,
+    array: usize,
+    layer: u32,
+}
+
+impl Place {
+    fn of(handle: u16) -> Result<Self, MapError> {
+        let word = u32::from(handle);
+        let place = Self { handle, array: (word >> 12 & 7) as usize, layer: word & 0xfff };
+        if word >> 15 == 0 { Err(MapError::NotAHandle { handle }) } else { Ok(place) }
+    }
+    fn size(self) -> u32 {
+        512 << (self.array & 3)
+    }
+}
+
+fn gpu_format(format: TextureFormat3D, linear: bool) -> TextureFormat {
+    match (format, linear) {
+        (TextureFormat3D::Rgba8, false) => TextureFormat::Rgba8UnormSrgb,
+        (TextureFormat3D::Rgba8, true) => TextureFormat::Rgba8Unorm,
+        (TextureFormat3D::Bc7, false) => TextureFormat::Bc7RgbaUnormSrgb,
+        (TextureFormat3D::Bc7, true) => TextureFormat::Bc7RgbaUnorm,
+    }
+}
+
+/// Bytes of a row of blocks, rows of blocks, and texels each way, of a square level.
+fn level_layout(format: TextureFormat3D, size: u32) -> (u32, u32, u32) {
+    match format {
+        TextureFormat3D::Rgba8 => (size * 4, size, size),
+        TextureFormat3D::Bc7 => (size.div_ceil(4) * 16, size.div_ceil(4), size.next_multiple_of(4)),
+    }
+}
+
+/// Whether a texture fits its handle, on a device with `layers` layers.
+fn check(place: Place, texture: &CookedTexture, bc7: bool, layers: u32) -> Result<(), MapError> {
+    let (handle, expected, size) = (place.handle, place.size(), texture.size);
+    if size != expected {
+        return Err(MapError::WrongSize { handle, expected, size });
+    }
+    if texture.format == TextureFormat3D::Bc7 && !bc7 {
+        return Err(MapError::NoBc7 { handle });
+    }
+    if place.layer >= layers {
+        return Err(MapError::NoLayer { handle, layers });
+    }
+    let whole = texture.mips.iter().enumerate().all(|(level, bytes)| {
+        let (row, rows, _) = level_layout(texture.format, (size >> level).max(1));
+        bytes.len() == row as usize * rows as usize
+    });
+    if texture.mips.len() as u32 != size.ilog2() + 1 || !whole {
+        return Err(MapError::WrongLevels { handle });
+    }
+    Ok(())
+}
+
+/// Layers for an array that has `have`, starts with `first` and needs `needed`, of which there can be `most`.
+fn grown(have: u32, first: u32, needed: u32, most: u32) -> u32 {
+    let mut layers = have.max(first);
+    while layers < needed {
+        layers *= 2;
+    }
+    layers.min(most)
+}
+
+/// The textures behind [`Maps`].
+pub struct MapArrays {
+    maps: Maps,
+    /// None is made before its first texture arrives.
+    arrays: [Option<(wgpu::Texture, TextureFormat3D)>; ARRAYS],
+    ready: [u32; READY_WORDS],
+}
+
+impl MapArrays {
+    pub fn new(gpu: &Gpu) -> Self {
+        Self { maps: Maps::empty(gpu), arrays: Default::default(), ready: [0; READY_WORDS] }
+    }
+
+    pub fn maps(&self) -> &Maps {
+        &self.maps
+    }
+
+    /// Takes in new textures and replaces those whose handle is in use. The good ones are used even if others
+    /// are not, and the answer names each that isn't.
+    pub fn upload(&mut self, gpu: &Gpu, textures: &[(u16, Arc<CookedTexture>)]) -> Vec<MapError> {
+        let mut errors = vec![];
+        if textures.is_empty() {
+            return errors;
+        }
+        let most = gpu.device.limits().max_texture_array_layers.min(MAX_LAYERS);
+        let mut good = vec![];
+        let mut needed = [0; ARRAYS];
+        let mut formats = std::array::from_fn::<_, ARRAYS, _>(|i| self.arrays[i].as_ref().map(|(_, format)| *format));
+        for (handle, texture) in textures {
+            let checked = Place::of(*handle).and_then(|place| {
+                check(place, texture, gpu.caps.bc, most)?;
+                let format = *formats[place.array].get_or_insert(texture.format);
+                if format != texture.format {
+                    return Err(MapError::MixedFormats { handle: *handle, format: texture.format });
+                }
+                Ok(place)
+            });
+            match checked {
+                Ok(place) => {
+                    needed[place.array] = needed[place.array].max(place.layer + 1);
+                    good.push((place, texture));
+                }
+                Err(error) => errors.push(error),
+            }
+        }
+
+        // Every array grows once at most, before anything is written to it.
+        for array in 0..ARRAYS {
+            let (Some(format), true) = (formats[array], needed[array] > 0) else { continue };
+            self.reserve(gpu, array, format, needed[array], most);
+        }
+        for (place, texture) in good {
+            let Some((array, _)) = &self.arrays[place.array] else { continue };
+            for (level, bytes) in (0..).zip(&texture.mips) {
+                let (row, rows, texels) = level_layout(texture.format, (texture.size >> level).max(1));
+                gpu.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: array,
+                        mip_level: level,
+                        origin: wgpu::Origin3d { x: 0, y: 0, z: place.layer },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    bytes,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(rows) },
+                    wgpu::Extent3d { width: texels, height: texels, depth_or_array_layers: 1 },
+                );
+            }
+            let bit = place.array * MAX_LAYERS as usize + place.layer as usize;
+            self.ready[bit / 32] |= 1 << (bit % 32);
+        }
+        gpu.queue.write_buffer(&self.maps.ready, 0, bytemuck::cast_slice(&self.ready));
+        errors
+    }
+
+    fn reserve(&mut self, gpu: &Gpu, array: usize, format: TextureFormat3D, needed: u32, most: u32) {
+        let have = self.arrays[array].as_ref().map_or(0, |(texture, _)| texture.depth_or_array_layers());
+        if needed <= have {
+            return;
+        }
+        let (size, linear) = (512u32 << (array & 3), array >= 4);
+        let label = format!("{} maps of {size} px", if linear { "linear" } else { "sRGB" });
+        let mips = size.ilog2() + 1;
+        let layers = grown(have, FIRST_LAYERS[array & 3], needed, most);
+        let larger = array_texture(gpu, &label, size, layers, mips, gpu_format(format, linear));
+        if let Some((old, _)) = &self.arrays[array] {
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(&label) });
+            for mip_level in 0..mips {
+                let (_, _, texels) = level_layout(format, (size >> mip_level).max(1));
+                let from = wgpu::TexelCopyTextureInfo { mip_level, ..old.as_image_copy() };
+                let to = wgpu::TexelCopyTextureInfo { mip_level, ..larger.as_image_copy() };
+                let extent = wgpu::Extent3d { width: texels, height: texels, depth_or_array_layers: have };
+                encoder.copy_texture_to_texture(from, to, extent);
+            }
+            // Texels that were written to the old array before this and not yet submitted go first.
+            gpu.queue.submit([encoder.finish()]);
+        }
+        self.maps.views[array] = view_of(&larger);
+        self.maps.generation += 1;
+        self.arrays[array] = Some((larger, format));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cooked(format: TextureFormat3D, size: u32) -> CookedTexture {
+        let mips = (0..=size.ilog2()).map(|level| {
+            let (row, rows, _) = level_layout(format, size >> level);
+            vec![0; row as usize * rows as usize]
+        });
+        CookedTexture { format, size, mips: mips.collect() }
+    }
+
+    #[test]
+    fn a_handle_names_its_array_and_layer() {
+        for (size, linear, layer, class) in [(512, false, 0, 0), (4096, false, 255, 3), (512, true, 7, 4), (2048, true, 9, 6)] {
+            let handle = map_handle(size, linear, layer);
+            assert_eq!(u32::from(handle), 1 << 15 | class << 12 | layer);
+            let place = Place::of(handle).unwrap();
+            assert_eq!((place.size(), place.array, place.layer), (size, class as usize, layer));
+        }
+        assert_eq!(Place::of(0).err(), Some(MapError::NotAHandle { handle: 0 }));
+    }
+
+    #[test]
+    fn textures_that_do_not_fit_are_named() {
+        let handle = map_handle(1024, false, 20);
+        let place = Place::of(handle).unwrap();
+        let good = cooked(TextureFormat3D::Bc7, 1024);
+        assert_eq!(good.mips.iter().rev().map(Vec::len).take(4).collect::<Vec<_>>(), [16, 16, 16, 64]);
+        assert_eq!(check(place, &good, true, 256), Ok(()));
+        assert_eq!(check(place, &good, false, 256), Err(MapError::NoBc7 { handle }));
+        assert_eq!(check(place, &good, true, 20), Err(MapError::NoLayer { handle, layers: 20 }));
+        assert!(MapError::NoLayer { handle, layers: 20 }.to_string().contains("0x9014"));
+        let wrong = cooked(TextureFormat3D::Rgba8, 512);
+        assert_eq!(check(place, &wrong, true, 256), Err(MapError::WrongSize { handle, expected: 1024, size: 512 }));
+        let changes: [fn(&mut CookedTexture); 3] =
+            [|t| drop(t.mips.pop()), |t| t.mips[3].truncate(7), |t| t.mips.push(vec![0; 4])];
+        for change in changes {
+            let mut texture = cooked(TextureFormat3D::Rgba8, 1024);
+            change(&mut texture);
+            assert_eq!(check(place, &texture, true, 256), Err(MapError::WrongLevels { handle }));
+        }
+    }
+
+    #[test]
+    fn arrays_start_small_and_double() {
+        for (have, needed, layers) in [(0, 1, 16), (0, 16, 16), (0, 17, 32), (16, 17, 32), (16, 100, 128), (128, 256, 256)] {
+            assert_eq!(grown(have, FIRST_LAYERS[0], needed, 256), layers);
+            assert_eq!(grown(have, FIRST_LAYERS[1], needed, 256), layers);
+        }
+        for (have, needed, layers) in [(0, 1, 4), (0, 5, 8), (4, 5, 8), (8, 200, 256)] {
+            assert_eq!(grown(have, FIRST_LAYERS[2], needed, 256), layers);
+        }
+        for (have, needed, layers) in [(0, 1, 1), (0, 3, 4), (1, 2, 2), (2, 3, 4)] {
+            assert_eq!(grown(have, FIRST_LAYERS[3], needed, 256), layers);
+        }
+        assert_eq!(grown(64, 16, 90, 100), 100);
+    }
+}

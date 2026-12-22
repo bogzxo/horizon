@@ -1,0 +1,291 @@
+// atmosphere.wgsl: the tables of the sky (plan section 7.5, after Hillaire 2020). Lengths are kilometres and heights
+// are above the ground, a sphere of radius EARTH whose top is at y = 0. Put it after common.wgsl and light.wgsl.
+//
+// Everything is worked out for a sun of 1 lux above the atmosphere. `sun_color` is what arrives on the ground
+// when the sun stands overhead, and `outer()` is what that takes above the atmosphere.
+struct SkyInputs {                    // 48 bytes
+    to_sun: vec3<f32>, altitude: f32,
+    sun_color: vec3<f32>, intensity: f32,
+    sin_radius: f32, pad0: f32, pad1: f32, pad2: f32,
+}
+@group(0) @binding(0) var<uniform> inputs: SkyInputs;
+@group(0) @binding(1) var linear: sampler;
+@group(0) @binding(2) var transmittance_map: texture_2d<f32>;
+@group(0) @binding(3) var scattered_map: texture_2d<f32>;
+@group(0) @binding(4) var sky_view_map: texture_2d<f32>;
+@group(0) @binding(5) var<uniform> sky_light: SkyLight;
+@group(0) @binding(6) var sky_map: texture_2d<f32>;
+@group(0) @binding(7) var<uniform> view: GpuView;
+@group(1) @binding(0) var map_out: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(1) var air_out: texture_storage_3d<rgba16float, write>;
+@group(1) @binding(2) var<storage, read_write> light_out: SkyLight;
+
+const PI = 3.14159265;
+const SPACE = 100.0;                  // height of the top
+const GROUND_ALBEDO = 0.2;
+
+struct Air { rayleigh: vec3<f32>, mie: f32, loss: vec3<f32> }
+fn air_at(height: f32) -> Air {
+    let rayleigh = exp(-height / 8.0);
+    let mie = exp(-height / 1.2);
+    let ozone = max(1.0 - abs(height - 25.0) / 15.0, 0.0);
+    let scattered = vec3<f32>(5.802e-3, 13.558e-3, 33.1e-3) * rayleigh;
+    return Air(scattered, 3.996e-3 * mie, scattered + 8.396e-3 * mie + vec3<f32>(0.650e-3, 1.881e-3, 0.085e-3) * ozone);
+}
+
+/// A ray by its start's height and the cosine of its angle with the vertical there. Differences of squared radii, which are
+/// close to each other, are written as products.
+struct Ray { height: f32, mu: f32 }
+fn radius_term(r: Ray) -> f32 { return r.height * (2.0 * EARTH + r.height); }
+fn to_ground(r: Ray) -> f32 {
+    let b = (EARTH + r.height) * r.mu;
+    let c = radius_term(r);
+    let d = b * b - c;
+    if b >= 0.0 || d < 0.0 { return -1.0; }
+    return c / (sqrt(d) - b);
+}
+fn to_space(r: Ray) -> f32 {
+    let b = (EARTH + r.height) * r.mu;
+    let c = (SPACE - r.height) * (2.0 * EARTH + r.height + SPACE);
+    let d = sqrt(b * b + c);
+    return select(d - b, c / (d + b), b > 0.0);
+}
+fn height_after(r: Ray, t: f32) -> f32 {
+    let q = radius_term(r) + t * (t + 2.0 * (EARTH + r.height) * r.mu);
+    return max(q / (EARTH + sqrt(max(EARTH * EARTH + q, 0.0))), 0.0);
+}
+
+fn transmittance_place(r: Ray) -> vec2<f32> {
+    let top = sqrt(SPACE * (2.0 * EARTH + SPACE));
+    let rho = sqrt(max(radius_term(r), 0.0));
+    let least = SPACE - r.height;
+    let x = (to_space(r) - least) / (rho + top - least);
+    return (vec2<f32>(clamp(x, 0.0, 1.0), rho / top) * vec2<f32>(255.0, 63.0) + 0.5) / vec2<f32>(256.0, 64.0);
+}
+/// How much of the sun arrives at a height. The ground hides it as it sets.
+fn sun_through(height: f32, mu: f32) -> vec3<f32> {
+    let horizon = -sqrt(height * (2.0 * EARTH + height)) / (EARTH + height);
+    let risen = smoothstep(-1.0, 1.0, (mu - horizon) / max(inputs.sin_radius, 1.0e-3));
+    if risen == 0.0 { return vec3<f32>(0.0); }
+    return textureSampleLevel(transmittance_map, linear, transmittance_place(Ray(height, max(mu, horizon))), 0.0).rgb * risen;
+}
+fn outer() -> vec3<f32> {
+    return inputs.sun_color / textureSampleLevel(transmittance_map, linear, transmittance_place(Ray(0.0, 1.0)), 0.0).rgb;
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_transmittance(@builtin(global_invocation_id) id: vec3<u32>) {
+    let at = vec2<f32>(id.xy) / vec2<f32>(255.0, 63.0);
+    let top = sqrt(SPACE * (2.0 * EARTH + SPACE));
+    let rho = top * at.y;
+    let height = rho * rho / (EARTH + sqrt(EARTH * EARTH + rho * rho));
+    let least = SPACE - height;
+    let far = least + at.x * (rho + top - least);
+    let mu = select((SPACE - height) * (2.0 * EARTH + height + SPACE) - far * far, 1.0, far <= 0.0) / select(2.0 * (EARTH + height) * far, 1.0, far <= 0.0);
+    let ray = Ray(height, clamp(mu, -1.0, 1.0));
+    var depth = vec3<f32>(0.0);
+    for (var i = 0u; i < 80u; i++) { depth += air_at(height_after(ray, far * (f32(i) + 0.5) / 80.0)).loss; }
+    textureStore(map_out, id.xy, vec4<f32>(exp(-depth * far / 80.0), 1.0));
+}
+
+struct March { light: vec3<f32>, through: vec3<f32>, again: vec3<f32> }
+/// A step of a ray: its length, the air in it, and there the height and the cosine between the vertical and the sun.
+struct Part { size: f32, height: f32, mu: f32, air: Air }
+/// `nu` is the cosine between the ray and the sun, `mu_sun` the one between the vertical and the sun at the start.
+fn part_of(ray: Ray, mu_sun: f32, nu: f32, start: f32, to: f32, i: u32, steps: u32) -> Part {
+    // Shorter steps near the start, where most of the air is.
+    let a = f32(i) / f32(steps);
+    let b = f32(i + 1u) / f32(steps);
+    let t0 = start + (to - start) * a * a;
+    let t1 = start + (to - start) * b * b;
+    let t = mix(t0, t1, 0.4);
+    let height = height_after(ray, t);
+    let mu = clamp(((EARTH + ray.height) * mu_sun + t * nu) / (EARTH + height), -1.0, 1.0);
+    return Part(t1 - t0, height, mu, air_at(height));
+}
+/// Adds what a step sends to the start of the ray, by the light it scatters for each kilometre.
+fn gather(m: ptr<function, March>, part: Part, source: vec3<f32>) {
+    let kept = exp(-part.air.loss * part.size);
+    let share = (*m).through * (1.0 - kept) / max(part.air.loss, vec3<f32>(1.0e-9));
+    (*m).light += source * share;
+    (*m).again += (part.air.rayleigh + part.air.mie) * share;
+    (*m).through *= kept;
+}
+/// Adds the light scattered to the start of a ray between two distances.
+fn march(m: ptr<function, March>, ray: Ray, mu_sun: f32, nu: f32, start: f32, to: f32, steps: u32) {
+    let rayleigh_phase = 3.0 / (16.0 * PI) * (1.0 + nu * nu);
+    let g = 0.8;
+    let mie_phase = 3.0 / (8.0 * PI) * (1.0 - g * g) * (1.0 + nu * nu) / ((2.0 + g * g) * pow(1.0 + g * g - 2.0 * g * nu, 1.5));
+    for (var i = 0u; i < steps; i++) {
+        let part = part_of(ray, mu_sun, nu, start, to, i, steps);
+        let place = (vec2<f32>(part.mu * 0.5 + 0.5, part.height / SPACE) * 31.0 + 0.5) / 32.0;
+        let more = textureSampleLevel(scattered_map, linear, place, 0.0).rgb;
+        let once = sun_through(part.height, part.mu) * (part.air.rayleigh * rayleigh_phase + part.air.mie * mie_phase);
+        gather(m, part, once + (part.air.rayleigh + part.air.mie) * more);
+    }
+}
+
+/// Light that was scattered twice or more, as if it came equally from everywhere, for each lux above the atmosphere.
+@compute @workgroup_size(8, 8)
+fn cs_scattered(@builtin(global_invocation_id) id: vec3<u32>) {
+    let at = vec2<f32>(id.xy) / 31.0;
+    let mu_sun = at.x * 2.0 - 1.0;
+    let height = clamp(at.y * SPACE, 0.001, SPACE - 0.001);
+    let sun = vec3<f32>(sqrt(max(1.0 - mu_sun * mu_sun, 0.0)), mu_sun, 0.0);
+    var once = vec3<f32>(0.0);
+    var again = vec3<f32>(0.0);
+    for (var i = 0u; i < 64u; i++) {
+        let mu = 1.0 - (f32(i) + 0.5) / 32.0;
+        let turn = f32(i) * 2.3999632;
+        let side = sqrt(1.0 - mu * mu);
+        let nu = dot(vec3<f32>(side * cos(turn), mu, side * sin(turn)), sun);
+        let ray = Ray(height, mu);
+        let ground = to_ground(ray);
+        let far = select(ground, to_space(ray), ground < 0.0);
+        var m = March(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(0.0));
+        for (var step = 0u; step < 20u; step++) {
+            let part = part_of(ray, mu_sun, nu, 0.0, far, step, 20u);
+            // The first bounce goes equally in all directions here.
+            gather(&m, part, sun_through(part.height, part.mu) * (part.air.rayleigh + part.air.mie) / (4.0 * PI));
+        }
+        if ground >= 0.0 {
+            let mu_there = clamp(((EARTH + height) * mu_sun + far * nu) / EARTH, -1.0, 1.0);
+            m.light += m.through * sun_through(0.0, mu_there) * max(mu_there, 0.0) * GROUND_ALBEDO / PI;
+        }
+        once += m.light / 64.0;
+        again += m.again / 64.0;
+    }
+    textureStore(map_out, id.xy, vec4<f32>(once / (1.0 - again), 1.0));
+}
+
+/// The sky in every direction from the camera's height. Alpha is how much of the ground's light arrives, 0 above the horizon.
+@compute @workgroup_size(8, 8)
+fn cs_sky_view(@builtin(global_invocation_id) id: vec3<u32>) {
+    let u = f32(id.x) / 191.0;
+    let below = id.y >= 54u;
+    let v = f32(id.y % 54u) / 53.0;
+    let height = inputs.altitude;
+    let dip = asin(sqrt(height * (2.0 * EARTH + height)) / (EARTH + height));
+    // The first row on each side is just off the horizon.
+    let lift = select((1.0 - v) * (1.0 - v) * (0.5 * PI + dip) + 1.0e-5, -v * v * (0.5 * PI - dip) - 1.0e-5, below) - dip;
+    let mu = sin(lift);
+    let away = 2.0 * u * u - 1.0;     // minus the cosine between the flat directions
+    let mu_sun = inputs.to_sun.y;
+    let nu = clamp(mu * mu_sun - cos(lift) * sqrt(max(1.0 - mu_sun * mu_sun, 0.0)) * away, -1.0, 1.0);
+    let ray = Ray(height, mu);
+    let ground = to_ground(ray);
+    let hits = below && ground >= 0.0;
+    var m = March(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(0.0));
+    march(&m, ray, mu_sun, nu, 0.0, select(to_space(ray), ground, hits), 32u);
+    let light = min(m.light * outer() * inputs.intensity, vec3<f32>(SKY_BRIGHTEST));
+    textureStore(map_out, id.xy, vec4<f32>(light, select(0.0, dot(m.through, vec3<f32>(1.0 / 3.0)), hits)));
+}
+
+fn seen(direction: vec3<f32>) -> vec4<f32> {
+    return textureSampleLevel(sky_view_map, linear, sky_view_place(inputs.altitude, direction, inputs.to_sun), 0.0);
+}
+
+const RINGS = 32u;
+const TURNS = 64u;
+/// By turn: the light times each basis function in rgb, and in alpha the same for what the ground adds, for each unit it sends.
+/// The last one is the sky's light on level ground.
+var<workgroup> parts: array<array<vec4<f32>, 10>, TURNS>;
+var<workgroup> sums: array<vec4<f32>, 10>;
+
+/// The sun and the ground at the camera, and the sky's light by direction in nine numbers a colour.
+@compute @workgroup_size(64)
+fn cs_sky_light(@builtin(local_invocation_index) id: u32) {
+    // Each invocation goes from the top to the bottom at one turn.
+    let turn = (f32(id) + 0.5) * 2.0 * PI / f32(TURNS);
+    var mine: array<vec4<f32>, 10>;
+    for (var ring = 0u; ring < RINGS; ring++) {
+        let y = 1.0 - (f32(ring) + 0.5) * 2.0 / f32(RINGS);
+        let d = vec3<f32>(sqrt(1.0 - y * y) * vec2<f32>(cos(turn), sin(turn)), y).xzy;
+        let light = seen(d) * (4.0 * PI / f32(RINGS * TURNS));
+        mine[0] += light;
+        mine[1] += light * d.y;
+        mine[2] += light * d.z;
+        mine[3] += light * d.x;
+        mine[4] += light * d.x * d.y;
+        mine[5] += light * d.y * d.z;
+        mine[6] += light * (3.0 * d.z * d.z - 1.0);
+        mine[7] += light * d.x * d.z;
+        mine[8] += light * (d.x * d.x - d.y * d.y);
+        if y > 0.0 { mine[9] += light * y; }
+    }
+    parts[id] = mine;
+    workgroupBarrier();
+    if id < 10u {
+        var sum = vec4<f32>(0.0);
+        for (var i = 0u; i < TURNS; i++) { sum += parts[i][id]; }
+        sums[id] = sum;
+    }
+    workgroupBarrier();
+    if id != 0u { return; }
+
+    let above = outer();
+    let sun = above * sun_through(inputs.altitude, inputs.to_sun.y);
+    let ground = (sums[9].rgb + sun * max(inputs.to_sun.y, 0.0)) * GROUND_ALBEDO / PI;
+    // The squares of the basis functions' factors, times pi, 2 pi / 3 and pi / 4 for the cosine.
+    var factors = array<f32, 9>(0.25, 0.5, 0.5, 0.5, 0.9375, 0.9375, 0.078125, 0.9375, 0.234375);
+    for (var i = 0u; i < 9u; i++) { light_out.sh[i] = vec4<f32>((sums[i].rgb + sums[i].a * ground) * factors[i], 0.0); }
+    light_out.sun = sun;
+    light_out.mode = SKY_ATMOSPHERE;
+    light_out.ground = ground;
+    light_out.altitude = inputs.altitude;
+    light_out.outer = above;
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_sky_map(@builtin(global_invocation_id) id: vec3<u32>) {
+    let found = seen(sky_map_way((vec2<f32>(id.xy) + 0.5) / vec2<f32>(textureDimensions(map_out))));
+    textureStore(map_out, id.xy, vec4<f32>(found.rgb + found.a * sky_light.ground, 1.0));
+}
+
+/// A rougher level of the sky map, from the sharp one, with a GGX lobe seen from straight ahead.
+@compute @workgroup_size(8, 8)
+fn cs_sky_blur(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(map_out).x;
+    let n = sky_map_way((vec2<f32>(id.xy) + 0.5) / f32(size));
+    // Level 5, of 2 px, is for a roughness of 1.
+    let roughness = (6.0 - log2(f32(size))) / 5.0;
+    let alpha = roughness * roughness;
+    let side = normalize(cross(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.y) < 0.9), n));
+    let other = cross(n, side);
+    var sum = vec4<f32>(0.0);
+    for (var i = 0u; i < 96u; i++) {
+        let u = (f32(i) + 0.5) / 96.0;
+        let turn = f32(i) * 2.3999632;
+        let c2 = (1.0 - u) / (1.0 + (alpha * alpha - 1.0) * u);
+        let away = sqrt(max(1.0 - c2, 0.0));
+        let h = side * (away * cos(turn)) + other * (away * sin(turn)) + n * sqrt(c2);
+        let l = 2.0 * dot(n, h) * h - n;
+        let n_l = dot(n, l);
+        if n_l > 0.0 { sum += vec4<f32>(textureSampleLevel(sky_map, linear, sky_map_place(l), 0.0).rgb, 1.0) * n_l; }
+    }
+    textureStore(map_out, id.xy, vec4<f32>(sum.rgb / max(sum.a, 1.0e-6), 1.0));
+}
+
+/// The air between the camera and everything on the screen, by distance: slice s ends at the square of its share of AIR_REACH.
+@compute @workgroup_size(8, 8)
+fn cs_air(@builtin(global_invocation_id) id: vec3<u32>) {
+    let place = (vec2<f32>(id.xy) + 0.5) / 32.0;
+    // Where a ray through the screen is at depth 1. It starts at the camera.
+    let at = view.inv_view_proj * vec4<f32>(place * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 1.0, 1.0);
+    let direction = normalize(at.xyz / at.w);
+    let ray = Ray(inputs.altitude, direction.y);
+    let nu = clamp(dot(direction, inputs.to_sun), -1.0, 1.0);
+    let ground = to_ground(ray);
+    let end = select(ground, to_space(ray), ground < 0.0);
+    let light = outer() * inputs.intensity;
+    var m = March(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(0.0));
+    var start = 0.0;
+    for (var slice = 0u; slice < 32u; slice++) {
+        let share = (f32(slice) + 0.5) / 32.0;
+        let to = min(share * share * AIR_REACH * 0.001, end);
+        if to > start { march(&m, ray, inputs.to_sun.y, nu, start, to, 2u); }
+        start = max(start, to);
+        let lost = 1.0 - dot(m.through, vec3<f32>(1.0 / 3.0));
+        textureStore(air_out, vec3<u32>(id.xy, slice), vec4<f32>(min(m.light * light, vec3<f32>(SKY_BRIGHTEST)), lost));
+    }
+}

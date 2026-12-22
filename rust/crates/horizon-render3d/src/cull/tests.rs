@@ -1,0 +1,1074 @@
+//! The culler against a CPU reference. What needs a device is `#[ignore]`d and wants `HORIZON_GPU_TEST=1`.
+//! `HORIZON_DXC` can name a `dxcompiler.dll`, and then DX12 is tested with both of its compilers.
+
+mod rig;
+mod shapes;
+mod with_raster;
+mod with_software;
+mod with_stream;
+
+use glam::{Quat, Vec3};
+use horizon_nanite::fixtures::three_levels;
+use horizon_nanite::gpu::*;
+use horizon_nanite::page::root_pages;
+use wgpu::ShaderStages;
+
+use self::rig::{Device, Rig, devices, local_point};
+use self::shapes::*;
+use super::*;
+use crate::resources::{Capacity, storage_buffer};
+use crate::{Camera, Projection3D, RenderWorld3D, Settings3D, SoftwareRaster, View3D};
+
+const EVERYTHING: &dyn Fn(u32) -> bool = &|_| true;
+
+fn no_features() -> Vec<Device> {
+    devices(wgpu::Features::empty())
+}
+
+fn camera(position: Vec3, yaw: f32, pitch: f32) -> Camera {
+    let rotation = Quat::from_rotation_y(yaw.to_radians()) * Quat::from_rotation_x(pitch.to_radians());
+    Camera { position, rotation, ..Default::default() }
+}
+
+fn facing(position: Vec3, target: Vec3) -> Camera {
+    let d = target - position;
+    camera(position, (-d.x).atan2(-d.z).to_degrees(), d.y.atan2(d.x.hypot(d.z)).to_degrees())
+}
+
+fn view(camera: Camera) -> View3D {
+    View3D { extent: [480, 270], camera, cut: false, ..Default::default() }
+}
+
+fn room_rig(device: Device, detail: u32) -> Rig {
+    let meshes = room_meshes().into_iter().map(|mesh| (mesh, EVERYTHING)).collect();
+    Rig::new(device, meshes, rooms(detail))
+}
+
+/// Accepts everything that is part of the cut: no frustum, no occlusion, and pixels too small to miss.
+fn only_the_cut(uniform: &mut GpuView) {
+    uniform.planes = [[0.0, 0.0, 0.0, 1.0]; 5];
+    uniform.viewport = [1e7, 1e7, 1e-7, 1e-7];
+    uniform.flags |= VIEW_NO_OCCLUSION;
+}
+
+#[test]
+fn every_dispatch_has_its_own_parameters() {
+    let all = cull_params();
+    assert_eq!(all.len() as u32, node_slot(Occlusion::Second, MAX_BVH_LEVELS - 1) + 1);
+    for pass in [Occlusion::First, Occlusion::Second] {
+        for slot in [instance_slot(pass), cluster_slot(pass)] {
+            assert_eq!(all[slot as usize].pass_index, pass as u32);
+        }
+        for level in 0..MAX_BVH_LEVELS {
+            let params = all[node_slot(pass, level) as usize];
+            // The shader derives the region it writes from the counter it adds to.
+            assert_ne!(params.src_region, params.dst_count & 1, "a level never reads the region it writes");
+            assert_eq!((params.pass_index, params.dst_count), (pass as u32, params.src_count + 1));
+            if level > 0 {
+                let before = all[node_slot(pass, level - 1) as usize];
+                assert_eq!((params.src_region, params.src_count), (before.dst_count & 1, before.dst_count));
+            }
+        }
+    }
+    let last = node_counter(Occlusion::First, MAX_BVH_LEVELS);
+    assert!(last < C_NODES_P2 && node_counter(Occlusion::Second, MAX_BVH_LEVELS) < C_OCCLUDED_INSTANCES);
+}
+
+#[test]
+fn the_structs_of_the_shaders_have_the_sizes_of_rust() {
+    for (pass, name, size) in [
+        (INSTANCES, "CullParams", size_of::<GpuCullParams>()),
+        (MAKE_ARGS, "FrameArgs", size_of::<GpuFrameArgs>()),
+    ] {
+        let module = wgpu::naga::front::wgsl::parse_str(&PASSES[pass].source()).unwrap();
+        let (_, ty) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some(name)).unwrap();
+        assert_eq!(ty.inner.size(module.to_ctx()) as usize, size, "{name}");
+    }
+}
+
+/// The five sets of pages of the fixture that streaming can leave behind.
+const RESIDENT: [&[u32]; 5] = [&[0], &[0, 1], &[0, 1, 2], &[0, 1, 3], &[0, 1, 2, 3]];
+
+#[test]
+#[ignore = "needs a GPU"]
+fn gpu_cut_equals_reference_cut() {
+    for device in no_features() {
+        let loaded = RESIDENT.map(|pages| move |page: u32| pages.contains(&page));
+        let meshes = loaded.iter().map(|r| (three_levels(), r as &dyn Fn(u32) -> bool)).collect();
+        let mut rig = Rig::new(device, meshes, vec![]);
+        rig.adjust = Some(only_the_cut);
+        // Nothing has to be drawn, and the arguments are then those of mesh shaders.
+        rig.hardware = HardwareRaster::MeshShaders;
+        rig.reserve(32);
+        let mut random = Random(7);
+        let mut by_level = [0u32; 3];
+        let mut asked = 0;
+        let (mut kept, mut rested) = (0, 0);
+        for frame in 0..200 {
+            let mut camera = camera(random.point(Vec3::splat(-300.0), Vec3::splat(300.0)), 0.0, 0.0);
+            camera.rotation = random.rotation();
+            camera.near = random.float(0.01, 0.5);
+            camera.projection = Projection3D::Perspective { fov: random.float(30.0, 110.0) };
+            rig.world.instances = (0..32)
+                .map(|_| {
+                    let direction = random.point(Vec3::NEG_ONE, Vec3::ONE).normalize_or(Vec3::X);
+                    let scale = random.float(-3.0, 3.0).exp2();
+                    // From inside the mesh to where only the roots are left.
+                    let distance = random.float(-2.0, 9.0).exp2();
+                    let (position, turn) = (camera.position + direction * distance, random.rotation());
+                    instance(random.below(5), position, turn, Vec3::splat(scale))
+                })
+                .collect();
+            for i in &mut rig.world.instances {
+                i.flags |= INSTANCE_NO_CONE;
+            }
+            let settings = Settings3D { threshold_px: random.float(-2.0, 3.0).exp2(), ..Default::default() };
+            let uniform = rig.draw(0, View3D { extent: [1920, 1080], settings, ..view(camera) });
+
+            let mut expected = vec![];
+            let mut wanted = vec![];
+            let mut used = vec![];
+            for (at, instance) in (0u32..).zip(&rig.world.instances) {
+                let mesh = &rig.meshes[instance.mesh as usize];
+                let resident = RESIDENT[instance.mesh as usize];
+                let near = uniform.near / instance.max_scale;
+                let local = local_point(instance, camera.position);
+                // Where the finer page is missing, the cut without that limit goes deeper.
+                let free = reference_cut(&mesh.mesh, local, near, uniform.lod_scale, EVERYTHING);
+                // The cut uses the pages it draws from, and those it goes through to finer ones. The latter
+                // would be drawn from if they were the only ones there. The coarsest page has no coarser one
+                // that leads to it. It is only stamped when it is drawn from, and streaming never drops it.
+                let reached = |page: u32| {
+                    mesh.mesh.pages[page as usize].parent_count > 0
+                        && !reference_cut(&mesh.mesh, local, near, uniform.lod_scale, &|p| p == page).is_empty()
+                };
+                used.extend(resident.iter().filter(|page| reached(**page)).map(|page| instance.mesh * 4 + page));
+                for cluster in rig.expected(&uniform, instance) {
+                    let id = cluster - mesh.gpu.cluster_base;
+                    let header = &mesh.mesh.clusters[id as usize];
+                    by_level[usize::from(header.counts[2])] += 1;
+                    used.push(instance.mesh * 4 + header.page);
+                    if !free.contains(&id) && header.child_page != NONE && !resident.contains(&header.child_page) {
+                        wanted.push(instance.mesh * 4 + header.child_page);
+                    }
+                    expected.push([at, cluster]);
+                }
+            }
+            let mut found: Vec<_> = rig.visible().iter().map(|v| [v.instance, v.cluster]).collect();
+            found.sort_unstable();
+            assert_eq!(found, expected, "{}, camera {frame}", rig.name);
+
+            // Every missing page is asked for exactly once.
+            wanted.sort_unstable();
+            wanted.dedup();
+            let counters = rig.counters();
+            let requests: Vec<[u32; 2]> = rig.gpu.read(&rig.scene.requests, 0, counters[C_REQUESTS as usize].into());
+            let mut pages: Vec<_> = requests.iter().map(|r| r[0]).collect();
+            pages.sort_unstable();
+            assert_eq!(pages, wanted, "{}, requests of camera {frame}", rig.name);
+            asked += pages.len();
+
+            // Used and missing pages carry the number of this frame, so that streaming keeps them. No other
+            // page does, or it could never make room.
+            used.extend(&wanted);
+            used.sort_unstable();
+            used.dedup();
+            let capacity = uniform.page_capacity;
+            let stamps: Vec<u32> = rig.gpu.read(&rig.scene.page_table, capacity.into(), capacity.into());
+            let stamped: Vec<_> = (0..capacity).filter(|page| stamps[*page as usize] == uniform.frame).collect();
+            assert_eq!(stamped, used, "{}, stamped pages of camera {frame}", rig.name);
+            let resting = capacity as usize - stamped.len();
+            (kept, rested) = (kept + stamped.len(), rested + resting);
+
+            let args: GpuFrameArgs = rig.gpu.read(&rig.scene.frame_args, 0, 1)[0];
+            let drawn = expected.len() as u32;
+            assert_eq!(args.draws[0], [drawn.div_ceil(32), 1, 1, 0]);
+            assert_eq!(args.draws[2], [0, 1, 1, 0]);
+        }
+        println!("{}: clusters drawn by level {by_level:?}, {asked} page requests", rig.name);
+        println!("{}: {kept} pages stamped, {rested} not", rig.name);
+        assert!(by_level.iter().all(|n| *n > 1000) && asked > 100, "the cameras see every case");
+        assert!(kept > 1000 && rested > 100, "the cameras see pages of both kinds");
+    }
+}
+
+/// The same for meshes from the cooker: with every page, with the first half of them, and with only those
+/// that are never thrown out. Coarser pages come first, so half of them is what streaming could leave.
+#[test]
+#[ignore = "needs a GPU"]
+fn gpu_cut_equals_reference_cut_of_cooked_meshes() {
+    let cooked = cooked();
+    let copies: Vec<_> = cooked.iter().flat_map(|mesh| [(mesh, 1), (mesh, 2), (mesh, usize::MAX)]).collect();
+    let loaded: Vec<_> = copies
+        .iter()
+        .map(|(mesh, part)| {
+            let (roots, some) = (root_pages(*mesh), (mesh.pages.len() / part) as u32);
+            move |page: u32| page < some || roots.contains(&page)
+        })
+        .collect();
+    let mut page_base = vec![0];
+    page_base.extend(copies.iter().scan(0, |sum, (mesh, _)| {
+        *sum += mesh.pages.len() as u32;
+        Some(*sum)
+    }));
+    let levels = cooked.iter().flat_map(|m| &m.clusters).map(|c| c.counts[2]).max().unwrap() as usize + 1;
+    for device in no_features() {
+        let meshes = copies.iter().zip(&loaded).map(|((m, _), r)| ((*m).clone(), r as &dyn Fn(u32) -> bool)).collect();
+        let mut rig = Rig::new(device, meshes, vec![]);
+        rig.adjust = Some(only_the_cut);
+        rig.hardware = HardwareRaster::MeshShaders;
+        rig.reserve(32);
+        let mut random = Random(11);
+        let mut by_level = vec![0u32; levels];
+        let mut asked = 0;
+        for frame in 0..200 {
+            let mut camera = camera(random.point(Vec3::splat(-300.0), Vec3::splat(300.0)), 0.0, 0.0);
+            camera.rotation = random.rotation();
+            camera.near = random.float(0.01, 0.5);
+            rig.world.instances = (0..32)
+                .map(|_| {
+                    let direction = random.point(Vec3::NEG_ONE, Vec3::ONE).normalize_or(Vec3::X);
+                    let position = camera.position + direction * random.float(-2.0, 9.0).exp2();
+                    let scale = Vec3::splat(random.float(-3.0, 3.0).exp2());
+                    let mut made = instance(random.below(copies.len() as u32), position, random.rotation(), scale);
+                    made.flags |= INSTANCE_NO_CONE;
+                    made
+                })
+                .collect();
+            let settings = Settings3D { threshold_px: random.float(-2.0, 3.0).exp2(), ..Default::default() };
+            let uniform = rig.draw(0, View3D { extent: [1920, 1080], settings, ..view(camera) });
+
+            let (mut expected, mut wanted) = (vec![], vec![]);
+            for (at, instance) in (0u32..).zip(&rig.world.instances) {
+                let mesh = &rig.meshes[instance.mesh as usize];
+                let local = local_point(instance, camera.position);
+                let free = reference_cut(&mesh.mesh, local, uniform.near / instance.max_scale, uniform.lod_scale, EVERYTHING);
+                for cluster in rig.expected(&uniform, instance) {
+                    let id = cluster - mesh.gpu.cluster_base;
+                    let header = &mesh.mesh.clusters[id as usize];
+                    by_level[usize::from(header.counts[2])] += 1;
+                    // Coarser than it should be, so its finer page is missing.
+                    if free.binary_search(&id).is_err() {
+                        assert!(!loaded[instance.mesh as usize](header.child_page));
+                        wanted.push(page_base[instance.mesh as usize] + header.child_page);
+                    }
+                    expected.push([at, cluster]);
+                }
+            }
+            let mut found: Vec<_> = rig.visible().iter().map(|v| [v.instance, v.cluster]).collect();
+            found.sort_unstable();
+            assert!(found == expected, "{}, camera {frame}: {} clusters, not {}", rig.name, found.len(), expected.len());
+
+            wanted.sort_unstable();
+            wanted.dedup();
+            let requests: Vec<[u32; 2]> =
+                rig.gpu.read(&rig.scene.requests, 0, rig.counters()[C_REQUESTS as usize].into());
+            let mut pages: Vec<_> = requests.iter().map(|r| r[0]).collect();
+            pages.sort_unstable();
+            assert_eq!(pages, wanted, "{}, requests of camera {frame}", rig.name);
+            asked += pages.len();
+        }
+        println!("{}: cooked clusters drawn by level {by_level:?}, {asked} page requests", rig.name);
+        assert!(by_level.iter().all(|n| *n > 0) && asked > 100, "the cameras see every case");
+    }
+}
+
+/// Distances where a group's answer hangs on the last bits. A node that rounds differently from the groups
+/// below it, or a parent that rounds differently from its children, would leave a hole or draw both.
+#[test]
+#[ignore = "needs a GPU"]
+fn groups_never_mix_at_the_threshold() {
+    let mesh = three_levels();
+    // One child of each group knows its sphere and its error.
+    let groups = [6, 10, 2].map(|c| mesh.clusters[c]);
+    let cut = |refined: [bool; 3]| {
+        let from = [2, 2, 0, 0, 1, 1];
+        let drawn = |i: usize| {
+            let into = mesh.clusters[i].group as usize;
+            refined.get(into).copied().unwrap_or(true) && !from.get(i).is_some_and(|g: &usize| refined[*g])
+        };
+        (0..14).filter(|i| drawn(*i)).map(|i| i as u32).collect::<Vec<_>>()
+    };
+    let states = [[false; 3], [false, false, true], [true, false, true], [false, true, true], [true; 3]];
+    let valid = states.map(cut);
+    for device in no_features() {
+        let mut rig = Rig::new(device, vec![(three_levels(), EVERYTHING)], vec![]);
+        rig.adjust = Some(only_the_cut);
+        rig.hardware = HardwareRaster::MeshShaders;
+        rig.reserve(20_000);
+        let mut random = Random(99);
+        let mut seen = [0u32; 5];
+        // The errors of groups 0 and 1 differ, so far away the same one always gives in first. From close
+        // up, with a large threshold, it is the nearer one.
+        for (origin, threshold_px) in [(0.0, 16.0), (40.0, 1.0), (3_000.0, 1.0)] {
+            let camera = camera(random.point(Vec3::splat(-origin), Vec3::splat(origin)), 0.0, 0.0);
+            let settings = Settings3D { threshold_px, ..Default::default() };
+            let shot = View3D { extent: [1920, 1080], settings, ..view(camera) };
+            let lod_scale = crate::view::lod_scale(&camera, 1080, threshold_px);
+            rig.world.instances = (0..20_000)
+                .map(|i| {
+                    let group = &groups[i % 3];
+                    let [x, y, z, radius] = group.parent_sphere;
+                    let scale = random.float(-2.0, 2.0).exp2();
+                    let turn = random.rotation();
+                    let direction = random.point(Vec3::NEG_ONE, Vec3::ONE).normalize_or(Vec3::X);
+                    let distance = (group.parent_error * lod_scale + radius) * scale;
+                    let distance = distance * (1.0 + random.float(-4e-7, 4e-7));
+                    let position = camera.position + direction * distance - turn * (Vec3::new(x, y, z) * scale);
+                    let made = instance(0, position, turn, Vec3::splat(scale));
+                    GpuInstance { flags: made.flags | INSTANCE_NO_CONE, ..made }
+                })
+                .collect();
+            rig.draw(0, shot);
+            let mut drawn = vec![vec![]; rig.world.instances.len()];
+            for v in rig.visible() {
+                drawn[v.instance as usize].push(v.cluster);
+            }
+            for (i, clusters) in drawn.iter_mut().enumerate() {
+                clusters.sort_unstable();
+                let state = valid.iter().position(|v| v == clusters);
+                let state = state.unwrap_or_else(|| panic!("{}, instance {i} {origin} m out draws {clusters:?}", rig.name));
+                seen[state] += 1;
+            }
+        }
+        println!("{}: how often each cut was drawn: {seen:?}", rig.name);
+        assert!(seen.iter().all(|n| *n > 500), "both answers of every group come up");
+    }
+}
+
+/// Points along straight lines between the corners of a path, `step` metres apart.
+fn walk(corners: &[Vec3], step: f32) -> Vec<Vec3> {
+    let mut all = vec![];
+    for pair in corners.windows(2) {
+        let count = (pair[0].distance(pair[1]) / step).ceil() as usize;
+        all.extend((0..count).map(|i| pair[0].lerp(pair[1], i as f32 / count as f32)));
+    }
+    all.push(corners[corners.len() - 1]);
+    all
+}
+
+/// Out of the left room, through the doorway into the right one, round its corner and into the corridor.
+/// Each frame is compared with one that is drawn from the CPU's cut without any culling.
+#[test]
+#[ignore = "needs a GPU"]
+fn doorway_disocclusion_has_no_missing_frame() {
+    let path = walk(
+        &[
+            Vec3::new(-4.5, 1.7, -4.0),
+            Vec3::new(-0.4, 1.7, -4.5),
+            Vec3::new(-0.4, 1.7, -2.1),
+            Vec3::new(0.6, 1.7, -1.9),
+            Vec3::new(1.5, 1.7, -0.8),
+            Vec3::new(1.5, 1.7, 1.0),
+            Vec3::new(-3.0, 1.7, 1.2),
+        ],
+        0.17,
+    );
+    for device in no_features() {
+        let mut rig = room_rig(device, 600);
+        // The door to the corridor is open.
+        rig.world.instances[DOOR].flags = 0;
+        let (mut late, mut tied, mut saved) = (0, 0, 0);
+        for (frame, position) in path.iter().enumerate() {
+            // Looks along the way, and swings from side to side faster than a player would.
+            let ahead = path[(frame + 4).min(path.len() - 1)] - *position + Vec3::X * 1e-3;
+            let mut camera = facing(*position, *position + ahead);
+            camera.rotation = Quat::from_rotation_y((frame as f32 * 0.9).sin() * 0.8) * camera.rotation;
+            let shot = view(camera);
+            let (counters, ties) = rig.check(0, shot, &format!("frame {frame}"));
+            rig.end_frame();
+            let second = counters[C_VISIBLE as usize] - (0..3).map(|b| counters[(C_RASTER_P1 + b) as usize]).sum::<u32>();
+            late += second;
+            tied += ties;
+            saved += counters[C_OCCLUDED_INSTANCES as usize];
+        }
+        println!(
+            "{}: {} frames equal the reference. The second pass drew {late} clusters, the first deferred \
+             {saved} instances, {tied} pixels were ties",
+            rig.name,
+            path.len(),
+        );
+        assert!(late > 500 && saved > 5000, "the path does uncover things");
+    }
+}
+
+/// The last HZB belongs to a camera somewhere else in the building, and nobody said that it was a cut.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_wrong_last_hzb_hides_nothing() {
+    for device in no_features() {
+        let mut rig = room_rig(device, 400);
+        let mut random = Random(4242);
+        for frame in 0..160 {
+            let position = random.point(Vec3::new(-5.8, 0.1, -5.8), Vec3::new(5.8, 2.9, 1.8));
+            let mut camera = camera(position, 0.0, 0.0);
+            camera.rotation = random.rotation();
+            camera.near = [0.02, 0.05, 0.4][frame % 3];
+            camera.projection = Projection3D::Perspective { fov: random.float(20.0, 120.0) };
+            // Things jump as well, and some of them come and go.
+            for _ in 0..20 {
+                let i = 19 + random.below(rig.world.instances.len() as u32 - 19) as usize;
+                let to = random.point(Vec3::new(-5.8, 0.1, -5.8), Vec3::new(5.8, 2.9, 1.8));
+                for (row, v) in rig.world.instances[i].world.iter_mut().zip(to.to_array()) {
+                    row[3] = v;
+                }
+                rig.world.instances[i].flags ^= INSTANCE_VISIBLE;
+            }
+            rig.check(0, view(camera), &format!("camera {frame} at {position}"));
+            rig.end_frame();
+        }
+    }
+}
+
+/// What stands between the camera and a room goes away from one frame to the next.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_occluder_that_moves_away_uncovers_the_room_at_once() {
+    for device in no_features() {
+        let mut rig = room_rig(device, 600);
+        for (moved, from, to) in [
+            (DOOR, Vec3::new(1.5, 1.6, 1.8), Vec3::new(1.6, 1.0, -3.0)),
+            (CLOSET_FRONT, Vec3::new(1.0, 1.6, -4.6), Vec3::new(5.0, 1.2, -4.5)),
+        ] {
+            let shot = view(facing(from, to));
+            let mut closed = 0;
+            for _ in 0..3 {
+                let (counters, _) = rig.check(0, shot.clone(), "closed");
+                rig.end_frame();
+                closed = counters[C_VISIBLE as usize];
+            }
+            // Half a door's width in one frame, and then out of the building.
+            for (row, by) in [(0, 0.5), (0, 40.0)] {
+                rig.world.instances[moved].world[row][3] += by;
+                let (counters, _) = rig.check(0, shot.clone(), &format!("instance {moved} moved by {by}"));
+                rig.end_frame();
+                assert!(counters[C_VISIBLE as usize] > closed, "{closed} clusters while it was closed");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn the_first_frame_without_an_hzb_is_complete() {
+    let inside = [
+        (Vec3::new(-2.0, 1.6, -3.0), Vec3::new(0.0, 1.0, -2.0)),
+        (Vec3::new(5.0, 1.2, -4.4), Vec3::new(4.0, 1.0, -4.9)), // in the closet
+        (Vec3::new(1.5, 1.6, 1.5), Vec3::new(-5.0, 1.0, 1.0)),
+    ];
+    let sizes = [[480, 270], [479, 271], [97, 513], [1, 1], [640, 8], [480, 270]];
+    for device in no_features() {
+        let mut rig = room_rig(device, 400);
+        for frame in 0..36 {
+            let (from, to) = inside[frame / 2 % 3];
+            // Each place gets two frames. The first follows a new size, a cut, or both.
+            let first = frame % 2 == 0;
+            let step = frame / 2;
+            let resized = first && step % 3 != 1;
+            let extent = sizes[(step + 1 - usize::from(step % 3 == 1)) % sizes.len()];
+            let extent = if resized || frame == 0 { extent } else { rig.targets(0).size };
+            let changed = frame == 0 || rig.targets(0).size != extent;
+            let cut = first && step % 3 != 0;
+            let shot = View3D { extent, cut, ..view(facing(from, to)) };
+            let (counters, _) = rig.check(0, shot, &format!("frame {frame}, {extent:?}, cut {cut}"));
+            rig.end_frame();
+            if changed || cut {
+                let deferred = counters[C_OCCLUDED_INSTANCES as usize] + counters[C_NODES_P2 as usize] + counters[C_CLUSTERS as usize + 1];
+                assert_eq!(deferred, 0, "with no HZB the first pass draws everything itself");
+            }
+        }
+    }
+}
+
+/// Bounds around the camera, surfaces in front of the near plane, and walls the near plane cuts open.
+#[test]
+#[ignore = "needs a GPU"]
+fn objects_around_the_camera_are_drawn() {
+    look_from_inside_things(0.05);
+}
+
+/// The same with a near plane far enough out to open a wall while the camera is still in front of it.
+#[test]
+#[ignore = "needs a GPU"]
+fn objects_the_near_plane_cuts_open_are_drawn() {
+    look_from_inside_things(0.3);
+}
+
+fn look_from_inside_things(near: f32) {
+    let through = [
+        // Through the large ball, from its front to its back.
+        ([Vec3::new(3.0, 1.0, -0.3), Vec3::new(3.0, 1.0, -3.6)], Vec3::new(3.0, 1.0, -6.0)),
+        // Low over the carpet, inside its box all the time.
+        ([Vec3::new(-5.0, 0.25, -3.0), Vec3::new(-1.0, 0.25, -3.2)], Vec3::new(0.0, 0.1, -3.3)),
+        // Along the frame of the doorway, closer than the near plane.
+        ([Vec3::new(-0.3, 1.5, -2.44), Vec3::new(0.4, 1.5, -2.44)], Vec3::new(3.0, 1.4, -2.6)),
+        // Into the wall between the rooms and out on the other side.
+        ([Vec3::new(-0.25, 1.5, -4.0), Vec3::new(0.35, 1.5, -4.0)], Vec3::new(5.0, 1.2, -4.0)),
+        // Past the closet's front with the eye on its contents.
+        ([Vec3::new(3.8, 1.2, -4.5), Vec3::new(4.4, 1.2, -4.5)], Vec3::new(6.0, 1.2, -4.5)),
+    ];
+    for device in no_features() {
+        let mut rig = room_rig(device, 400);
+        for (line, target) in &through {
+            for (frame, position) in walk(line, 0.07).into_iter().enumerate() {
+                let shot = view(Camera { near, ..facing(position, *target) });
+                rig.check(0, shot, &format!("near {near}, frame {frame} at {position}"));
+                rig.end_frame();
+            }
+        }
+    }
+}
+
+/// Culling is allowed to be careful, but it has to pay: a room behind a wall costs next to nothing.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_room_behind_a_wall_is_culled() {
+    for device in no_features() {
+        let mut rig = room_rig(device, 3000);
+        // Looks at the wall between the rooms, away from the doorway.
+        let camera = facing(Vec3::new(-1.2, 1.5, -4.6), Vec3::new(0.0, 1.5, -4.7));
+        let settings = |occlusion_culling| Settings3D { occlusion_culling, ..Default::default() };
+        let shot = |on| View3D { settings: settings(on), ..view(camera) };
+        let (open, _) = rig.check(0, shot(false), "without occlusion");
+        rig.end_frame();
+        for frame in 0..2 {
+            rig.check(0, shot(true), &format!("frame {frame}"));
+            rig.end_frame();
+        }
+        let (closed, _) = rig.check(0, shot(true), "with occlusion");
+        let [open, closed] = [open, closed].map(|c| c[C_VISIBLE as usize]);
+        println!("{}: {open} clusters drawn without occlusion culling, {closed} with it", rig.name);
+        assert!(closed * 4 < open);
+        let behind = rig.visible().iter().filter(|v| {
+            let row = rig.world.instances[v.instance as usize].world;
+            v.instance >= 19 && row[0][3] > 0.5
+        }).count();
+        assert_eq!(behind, 0, "nothing of the other room is drawn");
+    }
+}
+
+/// Things of about a pixel. One is dropped only if no pixel centre can be inside, and the rasteriser, which
+/// moves corners by up to 1/512 pixel, has the last word on that.
+#[test]
+#[ignore = "needs a GPU"]
+fn tiny_things_fall_between_pixels_only_when_they_miss_them() {
+    const SIDE: u32 = 200;
+    for device in no_features() {
+        let mut rig = Rig::new(device, vec![(cube(), EVERYTHING)], vec![]);
+        rig.reserve(SIDE * SIDE);
+        let mut random = Random(12);
+        for frame in 0..4 {
+            // A pixel is 1 / 540 of the distance with this angle and height.
+            let camera = Camera { projection: Projection3D::Perspective { fov: 90.0 }, ..Default::default() };
+            rig.world.instances = (0..SIDE * SIDE)
+                .map(|i| {
+                    let distance = random.float(2.0, 200.0);
+                    let place = [i % SIDE, i / SIDE].map(|v| (v as f32 + random.float(0.2, 0.8)) / SIDE as f32 * 1.98 - 0.99);
+                    let at = Vec3::new(place[0], place[1], -1.0) * distance;
+                    let pixel = distance / 540.0;
+                    let size = Vec3::new(random.float(0.02, 1.4), random.float(0.02, 1.4), 0.1) * pixel;
+                    instance(0, at, Quat::IDENTITY, size)
+                })
+                .collect();
+            let shot = View3D { extent: [1080, 1080], ..view(camera) };
+            let (counters, _) = rig.check(0, shot, &format!("frame {frame}"));
+            rig.end_frame();
+            let drawn = counters[C_VISIBLE as usize];
+            println!("{}: {drawn} of {} were drawn", rig.name, SIDE * SIDE);
+            assert!(drawn < SIDE * SIDE * 7 / 10, "most of those that miss are dropped");
+        }
+    }
+}
+
+/// Views share the queues and lists, and each has its own HZB.
+#[test]
+#[ignore = "needs a GPU"]
+fn several_views_and_projections_are_complete() {
+    for device in no_features() {
+        let mut rig = room_rig(device, 300);
+        for frame in 0..24 {
+            let turn = frame as f32 * 0.4;
+            let inside = facing(Vec3::new(-2.0, 1.6, -3.0), Vec3::new(turn.sin() * 5.0 - 2.0, 1.0, turn.cos() * 5.0 - 3.0));
+            rig.check(0, view(inside), &format!("first view, frame {frame}"));
+            // From above with the ceiling cut away, or from the side. The reference has no orthographic
+            // error, so the threshold asks for the leaves.
+            let from = if frame % 8 < 4 { Vec3::new(turn.sin(), 2.8, -2.0) } else { Vec3::new(-5.5, 1.5, turn.sin() - 3.0) };
+            let to = if frame % 8 < 4 { from + Vec3::new(0.01, -1.0, 0.0) } else { from + Vec3::X };
+            let mut flat = facing(from, to);
+            flat.projection = Projection3D::Orthographic { height: 5.0 };
+            flat.near = [0.05, 1.5][frame % 2];
+            let settings = Settings3D { threshold_px: 1e-6, ..Default::default() };
+            let extent = [333, 217];
+            rig.check(1, View3D { settings, extent, ..view(flat) }, &format!("second view, frame {frame}"));
+            rig.end_frame();
+        }
+    }
+}
+
+/// Small clusters go to the software list, and no cluster is in two lists or in none.
+#[test]
+#[ignore = "needs a GPU"]
+fn small_clusters_go_to_the_software_list() {
+    for device in no_features() {
+        let mut rig = room_rig(device, 500);
+        let shot = view(facing(Vec3::new(-5.5, 1.6, -5.5), Vec3::new(0.0, 1.0, -1.0)));
+        rig.software = 24.0;
+        rig.draw(0, shot.clone());
+        rig.end_frame();
+        rig.draw(0, shot);
+        let counters = rig.counters();
+        let visible = rig.visible();
+        let mut listed = vec![];
+        let mut small = 0;
+        for bin in 0..3u32 {
+            let count = counters[(C_RASTER + bin) as usize];
+            let list: Vec<u32> = rig.gpu.read(&rig.scene.raster_list, u64::from(bin * VISIBLE_CAP), count.into());
+            for at in &list {
+                let cluster = visible[*at as usize];
+                let instance = &rig.world.instances[cluster.instance as usize];
+                let mesh = &rig.meshes[instance.mesh as usize];
+                let header = &mesh.mesh.clusters[(cluster.cluster - mesh.gpu.cluster_base) as usize];
+                assert_eq!(bin == BIN_MASKED, header.layout_bits & CLUSTER_MASKED != 0);
+            }
+            listed.extend(list);
+            small += if bin == BIN_SOFTWARE { count } else { 0 };
+        }
+        listed.sort_unstable();
+        assert_eq!(listed, (0..visible.len() as u32).collect::<Vec<_>>());
+        let args: GpuFrameArgs = rig.gpu.read(&rig.scene.frame_args, 0, 1)[0];
+        let second = small - counters[(C_RASTER_P1 + BIN_SOFTWARE) as usize];
+        assert_eq!(args.software, [second.min(128), second.div_ceil(128), 1, 0]);
+        println!("{}: {small} of {} clusters are small", rig.name, visible.len());
+        assert!(small > 100 && small < visible.len() as u32);
+    }
+}
+
+/// Fills a depth texture with values from the CPU.
+struct DepthWriter {
+    pipeline: wgpu::RenderPipeline,
+}
+
+impl DepthWriter {
+    fn new(gpu: &Gpu) -> Self {
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("depth writer"),
+            source: wgpu::ShaderSource::Wgsl(
+                "@group(0) @binding(0) var<storage, read> values: array<f32>;
+                 @group(0) @binding(1) var<uniform> width: vec4<u32>;
+                 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                     return vec4<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+                 }
+                 @fragment fn fs(@builtin(position) at: vec4<f32>) -> @builtin(frag_depth) f32 {
+                     return values[u32(at.y) * width.x + u32(at.x)];
+                 }"
+                .into(),
+            ),
+        });
+        let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("depth writer"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: crate::resources::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { pipeline }
+    }
+
+    fn write(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, targets: &ViewResources, values: &[f32]) {
+        let buffer = storage_buffer(gpu, "depths", size_of_val(values) as u64);
+        gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(values));
+        let width = uniform_buffer(gpu, "width", 16);
+        gpu.queue.write_buffer(&width, 0, bytemuck::cast_slice(&[targets.size[0], 0, 0, 0]));
+        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: width.as_entire_binding() },
+            ],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("depth writer"),
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &targets.depth.view,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// Builds the HZB of a depth image through the real step.
+fn build_hzb(gpu: &Gpu, writer: &DepthWriter, size: [u32; 2], values: &[f32]) -> ViewResources {
+    let mut scene = SceneResources::new(gpu, tiny_capacity());
+    let mut targets = ViewResources::new(gpu, size, 1);
+    let mut cull = Cull::new(gpu);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    writer.write(gpu, &mut encoder, &targets, values);
+    let mut ctx = FrameContext {
+        gpu,
+        encoder: &mut encoder,
+        scene: &mut scene,
+        targets: &mut targets,
+        world: &RenderWorld3D::default(),
+        view: &View3D::default(),
+        view_index: 0,
+        frame: 1,
+        bvh_levels: 0,
+        hardware: HardwareRaster::VertexPulling,
+        software: SoftwareRaster::Off,
+    };
+    cull.hzb(&mut ctx, Occlusion::First);
+    gpu.queue.submit([encoder.finish()]);
+    targets
+}
+
+fn tiny_capacity() -> Capacity {
+    Capacity {
+        instances: 1,
+        meshes: 1,
+        headers: 1,
+        bvh_nodes: 1,
+        heap_pages: 1,
+        virtual_pages: 1,
+        instance_materials: 1,
+        materials: 1,
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn hzb_matches_cpu_pyramid() {
+    let sizes = [[1, 1], [3, 5], [7, 1], [1, 9], [17, 33], [127, 255], [641, 359], [333, 1001], [1919, 1079]];
+    for Device { gpu, name } in no_features() {
+        let writer = DepthWriter::new(&gpu);
+        let mut random = Random(31);
+        for size in sizes {
+            let [width, height] = size.map(|v| v as usize);
+            let values: Vec<f32> = (0..width * height).map(|_| random.float(0.001, 1.0)).collect();
+            let targets = build_hzb(&gpu, &writer, size, &values);
+            let drawn: Vec<f32> = gpu.read_texture(&targets.depth.texture, 0);
+            assert_eq!(drawn, values, "{name}, {size:?}: the depth itself");
+            let hzb = &targets.hzb.texture;
+            for mip in 0..hzb.mip_level_count() {
+                // Straight from the definition: the least of all pixels whose place, halved, is the texel.
+                let wide = (hzb.width() as usize >> mip).max(1);
+                let high = (hzb.height() as usize >> mip).max(1);
+                let mut expected = vec![1.0f32; wide * high];
+                for (at, value) in values.iter().enumerate() {
+                    let texel = (at / width >> (mip + 1)) * wide + (at % width >> (mip + 1));
+                    expected[texel] = expected[texel].min(*value);
+                }
+                let level: Vec<f32> = gpu.read_texture(hzb, mip);
+                assert_eq!(level, expected, "{name}, {size:?}, level {mip}");
+            }
+            assert_eq!([hzb.width() >> (hzb.mip_level_count() - 1), hzb.height() >> (hzb.mip_level_count() - 1)].iter().max(), Some(&1));
+        }
+    }
+}
+
+/// `occluded` of the culling shader against every pixel of the depth image.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_rectangle_is_occluded_only_if_every_pixel_is_nearer() {
+    const C: ShaderStages = ShaderStages::COMPUTE;
+    const ASK: PassDesc = PassDesc {
+        entry: "cs_ask",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 2,
+        shader: &[
+            COMMON,
+            CAMERA,
+            CULL,
+            "@group(3) @binding(0) var<storage, read> boxes: array<array<vec4<f32>, 2>>;
+             @group(3) @binding(1) var<storage, read_write> answers: array<u32>;
+             @compute @workgroup_size(64)
+             fn cs_ask(@builtin(global_invocation_id) id: vec3<u32>) {
+                 if id.x >= arrayLength(&boxes) { return; }
+                 let b = boxes[id.x];
+                 answers[id.x] = u32(occluded(ScreenBox(b[0].xy, b[0].zw, b[1].x, b[1].y > 0.0)));
+             }",
+        ],
+        groups: &[VIEW, &[], &[], &[storage(0, C), storage_mut(1, C)]],
+    };
+    const BOXES: usize = 40_000;
+    for Device { gpu, name } in no_features() {
+        let writer = DepthWriter::new(&gpu);
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ask"),
+            source: wgpu::ShaderSource::Wgsl(ASK.source().into()),
+        });
+        let stage = Stage::new(&gpu, &ASK, &module);
+        let mut random = Random(5);
+        for size in [[1u32, 1u32], [13, 7], [250, 141], [257, 129]] {
+            let [width, height] = size.map(|v| v as usize);
+            // Large near surfaces with a few far holes, some of them one pixel small.
+            let mut values = vec![0.5f32; width * height];
+            for hole in 0..8 {
+                let at = [random.below(size[0]), random.below(size[1])].map(|v| v as usize);
+                let reach = hole / 2 * 3;
+                for y in at[1]..(at[1] + reach + 1).min(height) {
+                    for x in at[0]..(at[0] + reach + 1).min(width) {
+                        values[y * width + x] = random.float(0.01, 0.4);
+                    }
+                }
+            }
+            let targets = build_hzb(&gpu, &writer, size, &values);
+            let uniform = GpuView {
+                viewport: [size[0] as f32, size[1] as f32, 0.0, 0.0],
+                hzb_mips: targets.hzb.texture.mip_level_count(),
+                ..bytemuck::Zeroable::zeroed()
+            };
+            gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
+            let boxes: Vec<[[f32; 4]; 2]> = (0..BOXES)
+                .map(|i| {
+                    let reach = random.float(-3.0, 8.0).exp2();
+                    let x = random.float(-20.0, size[0] as f32 + 10.0);
+                    let y = random.float(-20.0, size[1] as f32 + 10.0);
+                    let hi = [x + random.float(0.0, reach), y + random.float(0.0, reach)];
+                    [[x, y, hi[0], hi[1]], [random.float(0.005, 0.6), f32::from(u8::from(i % 50 == 0)), 0.0, 0.0]]
+                })
+                .collect();
+            let input = storage_buffer(&gpu, "boxes", size_of_val(&boxes[..]) as u64);
+            gpu.queue.write_buffer(&input, 0, bytemuck::cast_slice(&boxes));
+            let output = storage_buffer(&gpu, "answers", BOXES as u64 * 4);
+            let params = parameters(&gpu, "parameters", 256, &cull_params());
+            let first = stage.bind(
+                &gpu,
+                0,
+                &[
+                    (0, targets.uniform.as_entire_binding()),
+                    (1, BindingResource::TextureView(&targets.hzb.view)),
+                    (2, one::<GpuCullParams>(&params)),
+                ],
+            );
+            let empty = [stage.bind(&gpu, 1, &[]), stage.bind(&gpu, 2, &[])];
+            let last = stage.bind(&gpu, 3, &[(0, input.as_entire_binding()), (1, output.as_entire_binding())]);
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&stage.pipeline);
+            pass.set_bind_group(0, &first, &[0]);
+            pass.set_bind_group(1, &empty[0], &[]);
+            pass.set_bind_group(2, &empty[1], &[]);
+            pass.set_bind_group(3, &last, &[]);
+            pass.dispatch_workgroups((BOXES as u32).div_ceil(64), 1, 1);
+            drop(pass);
+            gpu.queue.submit([encoder.finish()]);
+
+            let (mut hidden, mut found) = (0, 0);
+            for (b, answer) in boxes.iter().zip(gpu.read::<u32>(&output, 0, BOXES as u64)) {
+                let [[x0, y0, x1, y1], [nearest, near, ..]] = *b;
+                // Every pixel the rectangle touches, be it by a corner.
+                let first = [x0, y0].map(|v| v.floor().max(0.0) as usize);
+                let last = [(x1, width), (y1, height)].map(|(v, end)| (v.floor() as i64 + 1).clamp(0, end as i64) as usize);
+                let mut pixels = (first[1]..last[1]).flat_map(|y| (first[0]..last[0]).map(move |x| y * width + x)).peekable();
+                let is_hidden = near == 0.0 && pixels.peek().is_some() && pixels.all(|p| nearest < values[p]);
+                assert!(answer == 0 || is_hidden, "{name}, {size:?}: {b:?} can be seen");
+                hidden += u32::from(is_hidden);
+                found += answer;
+            }
+            println!("{name}, {size:?}: {found} of {hidden} hidden rectangles were found");
+            assert!(size[0] < 100 || found * 3 > hidden, "the test is of use");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn overflow_is_reported_and_bounded() {
+    const CANARY: u32 = 0xdead_beef;
+    const SPARE: u64 = 4096;
+    for device in no_features() {
+        let name = device.name.clone();
+        // 8 levels of 2 to grow the nodes, and leaves of 31 so that groups straddle the end of the queue.
+        let meshes = vec![(shards(256, 1, 2), EVERYTHING), (shards(248, 31, 8), EVERYTHING), (cube(), EVERYTHING)];
+        let mut rig = Rig::new(device, meshes, vec![instance(2, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE); 12_000]);
+        // Buffers with room behind their end, and rubbish in everything a frame doesn't clear itself.
+        let queue = rig.gpu.queue.clone();
+        let rubbish = |buffer: &wgpu::Buffer| queue.write_buffer(buffer, 0, &CANARY.to_le_bytes().repeat(buffer.size() as usize / 4));
+        let longer = |words: u32, label| storage_buffer(&rig.gpu, label, u64::from(words) * 4 + SPARE * 4);
+        rig.scene.work_queue = longer(QUEUE_CAP * 8, "work queue");
+        rig.scene.cluster_queue = longer(CLUSTER_CAP * 4, "cluster queue");
+        rig.scene.visible_clusters = longer(VISIBLE_CAP * 2, "visible clusters");
+        rig.scene.raster_list = longer(VISIBLE_CAP * 3, "raster list");
+        rig.scene.requests = longer(REQUEST_CAP * 2, "requests");
+        rig.scene.changed();
+        let camera = camera(Vec3::new(0.0, 0.0, 3.0), 0.0, 0.0);
+
+        for (mesh, count, bits, occlusion) in [(0, 6000, 1, false), (1, 5000, 2 | 4, false), (1, 5000, 2 | 4, true)] {
+            for buffer in [&rig.scene.work_queue, &rig.scene.cluster_queue, &rig.scene.visible_clusters, &rig.scene.raster_list] {
+                rubbish(buffer);
+            }
+            // Drawing half a million triangles in one place would only cost time.
+            rig.hardware = HardwareRaster::MeshShaders;
+            let mut random = Random(3);
+            rig.world.instances = (0..count)
+                .map(|_| instance(mesh, random.point(Vec3::splat(-0.3), Vec3::splat(0.3)), Quat::IDENTITY, Vec3::ONE))
+                .collect();
+            let settings = Settings3D { occlusion_culling: occlusion, ..Default::default() };
+            let shot = View3D { extent: [2048, 2048], cut: true, settings, ..view(camera) };
+            rig.draw(0, shot);
+            let counters = rig.counters();
+            assert_eq!(counters[C_OVERFLOW as usize] & bits, bits, "{name}: {counters:?}");
+
+            // What the counters allow the next passes to read is all there and all valid.
+            let clusters = u64::from(rig.scene.capacity.headers);
+            let queued = counters[C_CLUSTERS as usize].min(CLUSTER_CAP);
+            for item in rig.gpu.read::<GpuWorkItem>(&rig.scene.cluster_queue, 0, queued.into()) {
+                assert!(item.instance < count && u64::from(item.index) < clusters, "{name}: {item:?} in the cluster queue");
+            }
+            let listed: u32 = (0..3).map(|bin| counters[(C_RASTER + bin) as usize]).sum();
+            assert_eq!(listed, counters[C_VISIBLE as usize].min(VISIBLE_CAP));
+            let visible = rig.visible();
+            assert!(visible.iter().all(|v| v.instance < count && u64::from(v.cluster) < clusters));
+            let mut unique: Vec<_> = visible.iter().map(|v| (v.instance, v.cluster)).collect();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(unique.len(), visible.len(), "{name}: nothing is drawn twice");
+            let mut list: Vec<u32> = rig.gpu.read(&rig.scene.raster_list, 0, counters[C_RASTER as usize].into());
+            list.sort_unstable();
+            assert!(list.iter().copied().eq(0..listed), "{name}: every entry is in the list once");
+
+            // Nothing was written past an end, neither of a buffer nor of a region that stayed empty.
+            let untouched = |buffer: &wgpu::Buffer, from: u64, words: u64| {
+                rig.gpu.read::<u32>(buffer, from, words).iter().all(|w| *w == CANARY)
+            };
+            assert!(untouched(&rig.scene.work_queue, u64::from(QUEUE_CAP) * 8, SPARE));
+            assert!(untouched(&rig.scene.work_queue, u64::from(QUEUE_CAP) * 4, u64::from(QUEUE_CAP) * 4), "{name}: seeds");
+            assert!(untouched(&rig.scene.cluster_queue, u64::from(CLUSTER_CAP) * 2, u64::from(CLUSTER_CAP) * 2 + SPARE));
+            assert!(untouched(&rig.scene.visible_clusters, u64::from(VISIBLE_CAP) * 2, SPARE));
+            assert!(untouched(&rig.scene.raster_list, u64::from(VISIBLE_CAP), u64::from(VISIBLE_CAP) * 2 + SPARE));
+
+            // No dispatch passes the limit of 65,535 groups, above which nothing would run at all.
+            let args: GpuFrameArgs = rig.gpu.read(&rig.scene.frame_args, 0, 1)[0];
+            assert_eq!(args.clusters[0], [queued.div_ceil(64), 1, 1, 0]);
+            for buffer in &rig.scene.node_args {
+                let groups = rig.gpu.read::<[u32; 4]>(buffer, 0, u64::from(crate::resources::NODE_ARGS));
+                assert!(groups.iter().all(|g| g[0] <= QUEUE_CAP / 8), "{name}: {groups:?}");
+            }
+            println!(
+                "{name}: overflow {:03b}, nodes {:?}, clusters {}, visible {}",
+                counters[C_OVERFLOW as usize],
+                &counters[..9],
+                counters[C_CLUSTERS as usize],
+                counters[C_VISIBLE as usize],
+            );
+        }
+
+        // The next frame that fits is complete again.
+        rig.hardware = HardwareRaster::VertexPulling;
+        rig.world.instances = vec![instance(2, Vec3::ZERO, Quat::from_rotation_y(0.5), Vec3::ONE)];
+        rig.check(0, view(camera), "the frame after");
+    }
+}
+
+/// GPU time of every step with 524,288 clusters in the queue. Run it alone, on an idle GPU.
+#[test]
+#[ignore = "needs a GPU, and measures"]
+fn culling_time_of_524288_clusters() {
+    let features = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+    const FRAMES: usize = 60;
+    let steps: Vec<_> = crate::frame::FRAME[1..].iter().take_while(|s| **s != crate::frame::Step::ShadowPages).collect();
+    let marks = steps.len() as u32 + 1;
+    for device in devices(features) {
+        if !device.gpu.device.features().contains(features) {
+            println!("{}: no timestamps between passes", device.name);
+            continue;
+        }
+        let mut rig = Rig::new(device, vec![(panel(), EVERYTHING), (cube(), EVERYTHING)], vec![]);
+        rig.reserve(65_536 + 8);
+        rig.times = Some(rig.gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: None,
+            ty: wgpu::QueryType::Timestamp,
+            count: marks,
+        }));
+        for walls in [false, true] {
+            // 64 rows and columns, 16 deep, filling the view. With walls, most of it is behind them.
+            let mut random = Random(17);
+            rig.world.instances = (0..65_536u32)
+                .map(|i| {
+                    let depth = 6.0 + (i / 4096) as f32 * 3.0;
+                    let across = Vec3::new((i % 64) as f32 / 31.5 - 1.0, (i / 64 % 64) as f32 / 31.5 - 1.0, 0.0);
+                    let at = across * Vec3::new(1.2, 0.68, 0.0) * depth - Vec3::Z * depth;
+                    instance(0, at, Quat::from_rotation_y(random.float(-0.5, 0.5)), Vec3::splat(0.02 * depth))
+                })
+                .collect();
+            if walls {
+                rig.world.instances.extend((0..8).map(|i| {
+                    let at = Vec3::new(i as f32 * 1.6 - 5.6, 0.0, -5.0);
+                    instance(1, at, Quat::IDENTITY, Vec3::new(1.5, 20.0, 0.1))
+                }));
+            }
+            let camera = camera(Vec3::ZERO, 0.0, 0.0);
+            let shot = View3D { extent: [2560, 1440], ..view(camera) };
+            let mut spent = vec![vec![]; steps.len()];
+            let output = rig.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(marks) * 8,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            for frame in 0..FRAMES + 8 {
+                rig.draw(0, shot.clone());
+                rig.end_frame();
+                let mut encoder = rig.gpu.device.create_command_encoder(&Default::default());
+                encoder.resolve_query_set(rig.times.as_ref().unwrap(), 0..marks, &output, 0);
+                rig.gpu.queue.submit([encoder.finish()]);
+                let ticks: Vec<u64> = rig.gpu.read(&output, 0, marks.into());
+                if frame >= 8 {
+                    for (all, pair) in spent.iter_mut().zip(ticks.windows(2)) {
+                        all.push(pair[1].saturating_sub(pair[0]) as f32 * rig.gpu.queue.get_timestamp_period() * 1e-6);
+                    }
+                }
+            }
+            let counters = rig.counters();
+            assert_eq!(counters[C_OVERFLOW as usize], 0);
+            println!(
+                "{}, {}: {} clusters in the first queue, {} deferred, {} visible, {} instances deferred",
+                rig.name,
+                if walls { "behind walls" } else { "all in the open" },
+                counters[C_CLUSTERS as usize],
+                counters[C_CLUSTERS as usize + 1],
+                counters[C_VISIBLE as usize],
+                counters[C_OCCLUDED_INSTANCES as usize],
+            );
+            let mut culling = 0.0;
+            for (step, all) in steps.iter().zip(&mut spent) {
+                all.sort_by(f32::total_cmp);
+                let median = all[FRAMES / 2];
+                if !matches!(step, crate::frame::Step::HardwareRaster(_) | crate::frame::Step::Hzb(_)) {
+                    culling += median;
+                }
+                if median > 0.0005 {
+                    println!("  {:<24} median {median:.3} ms, 95th percentile {:.3} ms", step.name(), all[FRAMES * 95 / 100]);
+                }
+            }
+            println!("  culling and arguments, both passes: {culling:.3} ms");
+        }
+    }
+}

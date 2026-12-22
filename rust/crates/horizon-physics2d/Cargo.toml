@@ -12,11 +12,16 @@ gpu-particles = ["horizon-particles/graphics", "dep:horizon-graphics", "dep:byte
 [dependencies]
 serde.workspace = true
 glam.workspace = true
+bincode = "1.3"
+rapier2d.workspace = true
 horizon-particles = { path = "../horizon-particles", default-features = false }
 horizon-scene = { workspace = true, optional = true }
 horizon-graphics = { workspace = true, optional = true }
 horizon-camera = { workspace = true, optional = true }
 bytemuck = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+allocation-counter = "0.8.1"
 
 [lints]
 workspace = true

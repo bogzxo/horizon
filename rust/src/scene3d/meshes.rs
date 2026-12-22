@@ -1,0 +1,386 @@
+//! Where the extraction gets its meshes from, and which handle each of them has.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crate::assets3d::{
+    AssetPath, CookService, CookState, CookTicket, Keep, MeshSource, TextureFile, TextureKind, TextureSource,
+};
+use crate::blockout3d::csg::BlockTree;
+use crate::blockout3d::{BlockKey, BlockSpec};
+use crate::core::threading::WorkScheduler;
+use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
+use crate::render3d::nanite::{CookOptions, MeshAsset};
+use crate::render3d::MeshHandle;
+use crate::scene::{ComponentId, World};
+
+/// A mesh that can be drawn.
+#[derive(Clone)]
+pub struct ReadyMesh3D {
+    pub mesh: Arc<dyn MeshAsset>,
+    /// Names of the material slots.
+    pub slots: Arc<[String]>,
+    /// What each slot looks like unless a `Material3D` replaces it. A slot without one is plain white.
+    pub materials: Arc<[Option<ImportedMaterial>]>,
+    /// What the maps of `materials` count in.
+    pub textures: Arc<[TextureFile]>,
+}
+
+pub enum MeshState3D {
+    Waiting,
+    Ready(ReadyMesh3D),
+    /// Why, for the log.
+    Failed(String),
+}
+
+/// Finds meshes for the extraction. [`CookService`] is one.
+pub trait MeshLibrary3D: Send {
+    fn request(&mut self, source: MeshSource) -> CookTicket;
+    /// Lets the ticket stand for something else. [`state`](Self::state) gives the old mesh until the new one is
+    /// ready, and for good if it fails. `false`, with nothing changed, while the last change isn't done.
+    fn replace(&mut self, ticket: CookTicket, source: MeshSource, keep: Keep) -> bool;
+    /// Whether a mesh from [`replace`](Self::replace) is still to come.
+    fn is_replacing(&self, ticket: CookTicket) -> bool;
+    /// Asked in every frame while it is `Waiting`, so that must not allocate.
+    fn state(&self, ticket: CookTicket) -> MeshState3D;
+    /// Another number when the state of a mesh that had been ready or had failed may be another one.
+    fn version(&self) -> u64;
+    /// Nobody needs the mesh or texture any more.
+    fn release(&mut self, ticket: CookTicket);
+    /// Textures are loaded on it. Without one nothing has any.
+    fn work(&self) -> Option<Arc<WorkScheduler>> {
+        None
+    }
+    /// For a picture that a component names.
+    fn request_texture(&mut self, _source: TextureSource, _kind: TextureKind) -> Option<CookTicket> {
+        None
+    }
+    fn texture_state(&self, _ticket: CookTicket) -> Option<CookState<TextureFile>> {
+        None
+    }
+    /// Gives the colliders of a world the shapes of the meshes they stand beside. Called before every tick.
+    fn provide_collisions(&mut self, _world: &mut World) {}
+}
+
+impl MeshLibrary3D for CookService {
+    fn request(&mut self, source: MeshSource) -> CookTicket {
+        CookService::request(self, source, CookOptions::default())
+    }
+
+    fn replace(&mut self, ticket: CookTicket, source: MeshSource, keep: Keep) -> bool {
+        CookService::replace(self, ticket, source, CookOptions::default(), keep)
+    }
+
+    fn is_replacing(&self, ticket: CookTicket) -> bool {
+        matches!(self.update(ticket), Some(CookState::Waiting | CookState::Cooking { .. }))
+    }
+
+    fn state(&self, ticket: CookTicket) -> MeshState3D {
+        match CookService::state(self, ticket) {
+            Some(CookState::Ready(cooked)) => {
+                MeshState3D::Ready(ReadyMesh3D {
+                    mesh: cooked.mesh,
+                    slots: cooked.slots,
+                    materials: cooked.materials,
+                    textures: cooked.textures,
+                })
+            }
+            Some(CookState::Failed(failure)) => MeshState3D::Failed(failure.to_string()),
+            Some(CookState::Waiting | CookState::Cooking { .. }) => MeshState3D::Waiting,
+            None => MeshState3D::Failed("its ticket is unknown".into()),
+        }
+    }
+
+    /// A mesh changes when some job has ended.
+    fn version(&self) -> u64 {
+        let stats = CookService::work(self).stats();
+        stats.completed + stats.failed + stats.cancelled
+    }
+
+    fn release(&mut self, ticket: CookTicket) {
+        CookService::release(self, ticket);
+    }
+
+    fn work(&self) -> Option<Arc<WorkScheduler>> {
+        Some(CookService::work(self).clone())
+    }
+
+    fn request_texture(&mut self, source: TextureSource, kind: TextureKind) -> Option<CookTicket> {
+        Some(CookService::request_texture(self, source, kind))
+    }
+
+    fn texture_state(&self, ticket: CookTicket) -> Option<CookState<TextureFile>> {
+        CookService::texture_state(self, ticket)
+    }
+
+    fn provide_collisions(&mut self, world: &mut World) {
+        CookService::provide_collisions(self, world);
+    }
+}
+
+/// The library all scenes of an engine share. Put it into `GameEngine::resources`, and every world with an
+/// active `Camera3D` is drawn in 3D.
+#[derive(Clone)]
+pub struct Meshes3D(Arc<Mutex<dyn MeshLibrary3D>>);
+
+impl Meshes3D {
+    pub fn new(library: impl MeshLibrary3D + 'static) -> Self {
+        Self(Arc::new(Mutex::new(library)))
+    }
+    /// For a library that something else holds too.
+    pub fn shared(library: Arc<Mutex<dyn MeshLibrary3D>>) -> Self {
+        Self(library)
+    }
+    pub(super) fn is_same(a: Option<&Self>, b: Option<&Self>) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => Arc::ptr_eq(&a.0, &b.0),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+    /// See [`MeshLibrary3D::provide_collisions`].
+    pub fn provide_collisions(&self, world: &mut World) {
+        self.lock().provide_collisions(world);
+    }
+    pub(super) fn lock(&self) -> MutexGuard<'_, dyn MeshLibrary3D + 'static> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Handles go up to here, which is `Capacity::meshes`.
+const MOST: usize = 16_384;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Key {
+    File(AssetPath),
+    Block(BlockKey),
+    /// Each cut block has a mesh of its own, so that it can change in place.
+    Cut(ComponentId),
+}
+
+struct Entry {
+    key: Key,
+    source: MeshSource,
+    ticket: Option<CookTicket>,
+    ready: Option<ReadyMesh3D>,
+    /// Instances with it.
+    users: u32,
+    /// Goes up when `ready` changes.
+    version: u32,
+    /// The epoch in which the mesh was first sent.
+    announced: u64,
+    failed: bool,
+    /// Its mesh is being replaced.
+    replacing: bool,
+}
+
+impl Entry {
+    /// Asks for the mesh and takes it in if it is there.
+    fn poll(&mut self, library: &mut (dyn MeshLibrary3D + 'static), epoch: u64) {
+        let ticket = *self.ticket.get_or_insert_with(|| library.request(self.source.clone()));
+        match library.state(ticket) {
+            MeshState3D::Ready(ready) => {
+                self.failed = false;
+                let same_mesh = self.ready.as_ref().is_some_and(|old| Arc::ptr_eq(&old.mesh, &ready.mesh));
+                let same = self.ready.as_ref().is_some_and(|old| {
+                    same_mesh && Arc::ptr_eq(&old.slots, &ready.slots)
+                        && old.materials == ready.materials
+                        && old.textures == ready.textures
+                });
+                if !same_mesh {
+                    self.announced = epoch;
+                }
+                if !same {
+                    self.version += 1;
+                    self.ready = Some(ready);
+                }
+            }
+            // What is drawn stays until there is something better.
+            MeshState3D::Waiting => {}
+            MeshState3D::Failed(why) => {
+                if !std::mem::replace(&mut self.failed, true) {
+                    match &self.key {
+                        Key::File(path) => crate::core::log_warning!("{} is not drawn: {why}.", path.as_str()),
+                        Key::Block(_) | Key::Cut(_) => crate::core::log_warning!("A block is not drawn: {why}."),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The meshes of one scene. An entry's place is its [`MeshHandle`].
+#[derive(Default)]
+pub(super) struct MeshTable {
+    library: Option<Meshes3D>,
+    entries: Vec<Entry>,
+    by_key: HashMap<Key, u32>,
+    seen: Option<u64>,
+    /// Of the frame being made.
+    epoch: u64,
+}
+
+impl MeshTable {
+    /// Another library starts from nothing. Returns whether it is another one.
+    pub fn set_library(&mut self, library: Option<&Meshes3D>) -> bool {
+        if Meshes3D::is_same(self.library.as_ref(), library) {
+            return false;
+        }
+        self.release_all();
+        self.library = library.cloned();
+        for entry in &mut self.entries {
+            entry.failed = false;
+        }
+        true
+    }
+
+    pub fn file(&mut self, path: &AssetPath) -> Option<MeshHandle> {
+        if path.is_empty() {
+            return None;
+        }
+        self.acquire(Key::File(path.clone()), || MeshSource::File(path.clone()))
+    }
+
+    /// The mesh of a block and the scale that gives it its size. `None` for a block nobody can build.
+    pub fn block(&mut self, spec: &BlockSpec) -> Option<(MeshHandle, glam::Vec3)> {
+        let (key, scale) = spec.canonical();
+        if key == BlockKey::default() {
+            return None;
+        }
+        Some((self.acquire(Key::Block(key), || MeshSource::Block(spec.clone()))?, scale))
+    }
+
+    /// The mesh of a block and what acts on it, in its real size.
+    pub fn cut(&mut self, block: ComponentId, tree: &BlockTree) -> Option<MeshHandle> {
+        let source = || MeshSource::Cut(tree.clone());
+        if let Some(at) = self.by_key.get(&Key::Cut(block)).copied() {
+            // What it was when somebody last wanted it.
+            self.entries[at as usize].source = source();
+        }
+        self.acquire(Key::Cut(block), source)
+    }
+
+    /// Gives a cut block another shape. The old one is drawn until the new one is ready. `false`, with nothing
+    /// changed, while the last change isn't done: then ask again in the next frame.
+    pub fn recut(&mut self, handle: MeshHandle, tree: &BlockTree, keep: Keep) -> bool {
+        let entry = &mut self.entries[handle.0 as usize];
+        let source = MeshSource::Cut(tree.clone());
+        if let (Some(ticket), Some(library)) = (entry.ticket, &self.library) {
+            if !library.lock().replace(ticket, source.clone(), keep) {
+                return false;
+            }
+            entry.replacing = true;
+            entry.failed = false;
+        }
+        entry.source = source;
+        true
+    }
+
+    fn acquire(&mut self, key: Key, source: impl FnOnce() -> MeshSource) -> Option<MeshHandle> {
+        if let Some(at) = self.by_key.get(&key).copied() {
+            self.entries[at as usize].users += 1;
+            self.poll_first(at as usize);
+            return Some(MeshHandle(at));
+        }
+        let fresh = |version| Entry {
+            key: key.clone(),
+            source: source(),
+            ticket: None,
+            ready: None,
+            users: 1,
+            version,
+            announced: 0,
+            failed: false,
+            replacing: false,
+        };
+        let at = if self.entries.len() < MOST {
+            self.entries.push(fresh(1));
+            self.entries.len() - 1
+        } else {
+            // Until the new mesh is on the GPU the old one would be drawn in its place, so an old handle is
+            // the last resort.
+            let at = self.entries.iter().position(|entry| entry.users == 0)?;
+            let entry = fresh(self.entries[at].version + 1);
+            let old = std::mem::replace(&mut self.entries[at], entry);
+            self.by_key.remove(&old.key);
+            at
+        };
+        self.by_key.insert(key, at as u32);
+        self.poll_first(at);
+        Some(MeshHandle(at as u32))
+    }
+
+    /// A mesh that is there already is drawn in the frame that first wants it.
+    fn poll_first(&mut self, at: usize) {
+        let entry = &mut self.entries[at];
+        if let (None, Some(library)) = (entry.ticket, &self.library) {
+            entry.poll(&mut *library.lock(), self.epoch);
+        }
+    }
+
+    /// Keeps the handle, in case the mesh is wanted again, but not the mesh.
+    pub fn release(&mut self, handle: MeshHandle) {
+        let entry = &mut self.entries[handle.0 as usize];
+        entry.users -= 1;
+        if entry.users == 0 {
+            entry.ready = None;
+            (entry.failed, entry.replacing) = (false, false);
+            entry.version += 1;
+            if let (Some(ticket), Some(library)) = (entry.ticket.take(), &self.library) {
+                library.lock().release(ticket);
+            }
+        }
+    }
+
+    pub fn get(&self, handle: MeshHandle) -> (u32, Option<&ReadyMesh3D>) {
+        let entry = &self.entries[handle.0 as usize];
+        (entry.version, entry.ready.as_ref())
+    }
+
+    /// Takes in what has become ready since the last frame. `epoch` is that of the frame being made.
+    pub fn update(&mut self, epoch: u64) {
+        self.epoch = epoch;
+        let Some(library) = &self.library else { return };
+        let mut library = library.lock();
+        let version = library.version();
+        let changed = self.seen.replace(version) != Some(version);
+        for entry in self.entries.iter_mut().filter(|entry| entry.users > 0) {
+            let replaced = entry.replacing && entry.ticket.is_none_or(|ticket| !library.is_replacing(ticket));
+            entry.replacing &= !replaced;
+            if changed || replaced || (entry.ready.is_none() && !entry.failed) {
+                entry.poll(&mut *library, epoch);
+            }
+        }
+    }
+
+    /// Whether an instance waits for its mesh.
+    pub fn is_loading(&self) -> bool {
+        let waits = |e: &Entry| e.users > 0 && (e.replacing || (e.ready.is_none() && !e.failed));
+        self.library.is_some() && self.entries.iter().any(waits)
+    }
+
+    /// Every mesh the renderer doesn't have yet when it has all up to `taken`.
+    pub fn send(&self, taken: u64, into: &mut Vec<(MeshHandle, Arc<dyn MeshAsset>)>) {
+        for (at, entry) in self.entries.iter().enumerate() {
+            if let Some(ready) = entry.ready.as_ref().filter(|_| entry.announced > taken) {
+                into.push((MeshHandle(at as u32), ready.mesh.clone()));
+            }
+        }
+    }
+
+    fn release_all(&mut self) {
+        let Some(library) = self.library.take() else { return };
+        let mut library = library.lock();
+        for entry in &mut self.entries {
+            if let Some(ticket) = entry.ticket.take() {
+                library.release(ticket);
+            }
+        }
+    }
+}
+
+impl Drop for MeshTable {
+    fn drop(&mut self) {
+        self.release_all();
+    }
+}

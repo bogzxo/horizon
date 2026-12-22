@@ -1,26 +1,196 @@
-//! Sky and atmosphere (plan section 7.5). Slot 3A fills it.
+//! Sky and atmosphere (plan section 7.5).
 
+pub mod atmosphere;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+
+use horizon_nanite::gpu::{GpuEnvironment, GpuView, SKY_NONE};
+use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, TextureViewDimension};
+
+pub use self::atmosphere::{GpuSkyLight, SkyMaps};
 use crate::frame::FrameContext;
-use crate::pass::{PassDesc, PassKind};
-use crate::resources::Gpu;
+use crate::pass::*;
+use crate::resources::{DEPTH_FORMAT, Gpu, HDR_FORMAT, ViewResources};
 use crate::shaders::{COMMON, SKY, TYPES};
 
+/// The functions that read [`SkyMaps`], for any pass that binds them.
+pub const SKY_LIGHT: &str = include_str!("light.wgsl");
+
+const F: ShaderStages = ShaderStages::FRAGMENT;
+const VF: ShaderStages = ShaderStages::VERTEX_FRAGMENT;
+
+/// `texture_2d<f32>` that is read with a filter.
+pub(crate) const fn texture_smooth(binding: u32, stages: ShaderStages, dimension: TextureViewDimension) -> BindGroupLayoutEntry {
+    texture(binding, stages, wgpu::TextureSampleType::Float { filterable: true }, dimension)
+}
+pub(crate) const fn filtering(binding: u32, stages: ShaderStages) -> BindGroupLayoutEntry {
+    let ty = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+    BindGroupLayoutEntry { binding, visibility: stages, ty, count: None }
+}
+
+/// `cs_*` make the tables, when [`Light::masks`](crate::light::Light::masks) asks for it. `vs_sky` draws the sky.
 pub const PASSES: &[PassDesc] = &[
-    PassDesc {
-        entry: "cs_sky",
-        also: &[],
-        kind: PassKind::Compute,
-        max_storage: 4,
-        shader: &[COMMON, TYPES, SKY],
-        groups: &[],
-    },
+    atmosphere::TABLES[0],
+    atmosphere::TABLES[1],
+    atmosphere::TABLES[2],
+    atmosphere::TABLES[3],
+    atmosphere::TABLES[4],
+    atmosphere::TABLES[5],
+    atmosphere::TABLES[6],
+    DRAW,
 ];
 
-pub struct Sky;
+const DRAW: PassDesc = PassDesc {
+    entry: "vs_sky",
+    also: &["fs_sky"],
+    kind: PassKind::Draw,
+    max_storage: 4,
+    shader: &[COMMON, TYPES, SKY_LIGHT, SKY],
+    groups: &[
+        &[uniform::<GpuView>(0, VF), uniform::<GpuEnvironment>(1, F), texture_depth(2, F)],
+        &[
+            uniform::<GpuSkyLight>(0, VF),
+            texture_smooth(1, F, TextureViewDimension::D2),
+            texture_smooth(2, F, TextureViewDimension::D3),
+            filtering(3, F),
+        ],
+    ],
+};
+
+/// A triangle over the whole view that blends into the HDR image and only reads the depth.
+pub(crate) fn over_hdr(
+    gpu: &Gpu,
+    pass: &PassDesc,
+    layouts: &[wgpu::BindGroupLayout],
+    depth_compare: wgpu::CompareFunction,
+    keep: wgpu::BlendFactor,
+) -> wgpu::RenderPipeline {
+    let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(pass.entry),
+        source: wgpu::ShaderSource::Wgsl(pass.source().into()),
+    });
+    let add = |dst_factor| wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor,
+        operation: wgpu::BlendOperation::Add,
+    };
+    gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(pass.entry),
+        layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some(pass.entry),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(depth_compare),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some(pass.also[0]),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: HDR_FORMAT,
+                blend: Some(wgpu::BlendState { color: add(keep), alpha: add(wgpu::BlendFactor::One) }),
+                write_mask: wgpu::ColorWrites::COLOR,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The pass that goes with [`over_hdr`].
+pub(crate) fn begin_over_hdr<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    targets: &ViewResources,
+    label: &str,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &targets.hdr.view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+        })],
+        // Without operations the depth is read only, so the shader may load it as well.
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &targets.depth.view,
+            depth_ops: None,
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    })
+}
+
+pub(crate) fn bind(
+    gpu: &Gpu,
+    label: &str,
+    layout: &wgpu::BindGroupLayout,
+    entries: &[(u32, BindingResource<'_>)],
+) -> wgpu::BindGroup {
+    let entries: Vec<_> =
+        entries.iter().map(|(binding, r)| wgpu::BindGroupEntry { binding: *binding, resource: r.clone() }).collect();
+    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout, entries: &entries })
+}
+
+pub(crate) const TABLE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+
+/// Draws the sky from the tables in `SceneResources::sky`.
+pub struct Sky {
+    layouts: Vec<wgpu::BindGroupLayout>,
+    pipeline: wgpu::RenderPipeline,
+    /// With the generations of the scene and of the view, by view.
+    views: Vec<Option<([u64; 2], wgpu::BindGroup)>>,
+    maps: Option<(u64, wgpu::BindGroup)>,
+}
 
 impl Sky {
-    pub fn new(_gpu: &Gpu) -> Self {
-        Self
+    pub fn new(gpu: &Gpu) -> Self {
+        let layouts = DRAW.bind_group_layouts(&gpu.device);
+        let (nearer, lost) = (wgpu::CompareFunction::GreaterEqual, wgpu::BlendFactor::OneMinusSrcAlpha);
+        Self { pipeline: over_hdr(gpu, &DRAW, &layouts, nearer, lost), layouts, views: vec![], maps: None }
     }
-    pub fn record(&mut self, _ctx: &mut FrameContext<'_>) {}
+
+    pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
+        if ctx.environment().flags & 3 == SKY_NONE {
+            return;
+        }
+        let maps = &ctx.scene.sky;
+        if self.maps.as_ref().is_none_or(|(made_for, _)| *made_for != maps.generation()) {
+            use BindingResource::{Sampler, TextureView};
+            let entries = [
+                (0, maps.light.as_entire_binding()),
+                (1, TextureView(&maps.sky_view)),
+                (2, TextureView(&maps.air)),
+                (3, Sampler(&maps.sampler)),
+            ];
+            self.maps = Some((maps.generation(), bind(ctx.gpu, "sky maps", &self.layouts[1], &entries)));
+        }
+        self.views.resize_with(ctx.world.views.len().max(ctx.view_index + 1), || None);
+        let made_for = [ctx.scene.generation(), ctx.targets.generation()];
+        let view = &mut self.views[ctx.view_index];
+        if view.as_ref().is_none_or(|(old, _)| *old != made_for) {
+            let entries = [
+                (0, ctx.targets.uniform.as_entire_binding()),
+                (1, ctx.scene.environment.as_entire_binding()),
+                (2, BindingResource::TextureView(&ctx.targets.depth.view)),
+            ];
+            *view = Some((made_for, bind(ctx.gpu, "sky view", &self.layouts[0], &entries)));
+        }
+        let (Some((_, view)), Some((_, maps))) = (view, &self.maps) else { return };
+        let mut pass = begin_over_hdr(ctx.encoder, ctx.targets, "sky");
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &*view, &[]);
+        pass.set_bind_group(1, maps, &[]);
+        pass.draw(0..3, 0..1);
+    }
 }

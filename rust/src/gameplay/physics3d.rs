@@ -1,0 +1,338 @@
+//! What scripts ask of 3D physics and what it tells them.
+//!
+//! The world owns its [`Physics3D`]. While scripts run, the host holds it in a [`Hands`] that the functions of
+//! `physics3d` share, and puts it back before the world changes again. Scripts only read it: what they want
+//! moved, pushed or played waits in their views, and [`GameplayHost`] carries it out after the hooks. So every
+//! script of a tick sees the world as the last physics step left it, whatever order they run in.
+
+use std::{cell::RefCell, rc::Rc};
+
+use glam::Vec3;
+use hidl_runtime::{
+    Handle, Heap, Object, Trap, Value, Vm,
+    bindings::{Allocate, Error},
+};
+use horizon_scene::{EntityId, World};
+
+use super::{
+    convert::as_f64,
+    host::GameplayError,
+    view3d::{read_vec3, vec3},
+};
+use crate::{
+    assets2d::{SceneSpec, layers},
+    hidl::Value as Doc,
+    physics3d::{ALL_LAYERS, CharacterState3D, Filter, Hit3D, Physics3D},
+};
+
+pub(super) type Hands = Rc<RefCell<Shared>>;
+
+thread_local! {
+    /// Those of the host whose scripts are running. A query is a plain function, so that the scripts can be
+    /// rewound with it, and finds the world here.
+    static LENT: RefCell<Option<Hands>> = const { RefCell::new(None) };
+}
+
+/// Runs `scripts`, whose queries ask `hands`.
+pub(super) fn lend<R>(hands: &Hands, scripts: impl FnOnce() -> R) -> R {
+    let before = LENT.replace(Some(hands.clone()));
+    let out = scripts();
+    LENT.set(before);
+    out
+}
+
+fn ask(question: impl FnOnce(&mut Shared) -> Result<Value, Error>) -> Result<Value, Error> {
+    let hands = LENT.with_borrow(Clone::clone);
+    let hands = hands.ok_or_else(|| Error::Failed("there is no world to ask outside of a tick".into()))?;
+    question(&mut hands.borrow_mut())
+}
+
+/// What the functions of `physics3d` share with the host.
+#[derive(Default)]
+pub(super) struct Shared {
+    /// The world's while scripts run, an empty one otherwise.
+    physics: Physics3D,
+    /// The views by the slot of their entity.
+    entities: Vec<Option<(EntityId, Handle<Object>)>>,
+    /// The entity whose script is running. Its own colliders are not in its way.
+    pub asker: Option<EntityId>,
+    layers: Rc<[String]>,
+    found: Vec<EntityId>,
+}
+
+impl Shared {
+    pub fn set_layers(&mut self, layers: Rc<[String]>) {
+        self.layers = layers;
+    }
+
+    /// Takes the world's physics, or gives it back.
+    pub fn swap(&mut self, world: &mut World) {
+        if let Some(physics) = world.resources.get_mut::<Physics3D>() {
+            std::mem::swap(physics, &mut self.physics);
+        }
+    }
+
+    pub fn physics(&self) -> &Physics3D {
+        &self.physics
+    }
+
+    pub fn set_entities(&mut self, views: impl Iterator<Item = (EntityId, Handle<Object>)>) {
+        self.entities.clear();
+        for (id, view) in views {
+            if self.entities.len() <= id.index() {
+                self.entities.resize(id.index() + 1, None);
+            }
+            self.entities[id.index()] = Some((id, view));
+        }
+    }
+
+    pub fn view(&self, entity: EntityId) -> Value {
+        match self.entities.get(entity.index()) {
+            Some(Some((id, view))) if *id == entity => Value::Object(*view),
+            _ => Value::Null,
+        }
+    }
+
+    fn filter(&self, heap: &Heap, layer: Option<&Value>) -> Result<Filter, Error> {
+        let mask = match layer {
+            None | Some(Value::Null) => ALL_LAYERS,
+            Some(layer) => self.layers_of(heap, layer)?,
+        };
+        Ok(Filter { mask, exclude: self.asker, sensors: false })
+    }
+
+    /// The bits of a layer, or of a list of them.
+    fn layers_of(&self, heap: &Heap, value: &Value) -> Result<u32, Error> {
+        match value {
+            Value::Text(name) if name.as_str() == layers::ALL => Ok(ALL_LAYERS),
+            Value::Text(name) => layers::number_of(Some(&self.layers), name.as_str())
+                .map(|number| 1 << (number - 1))
+                .map_err(Error::Failed),
+            Value::Int(number) if (1..=layers::LAYERS as i64).contains(number) => Ok(1 << (number - 1)),
+            Value::List(list) | Value::Tuple(list) => {
+                let mut bits = 0;
+                for layer in heap.list(*list).map_err(|_| Error::Failed("the list of layers is gone".into()))? {
+                    bits |= self.layers_of(heap, layer)?;
+                }
+                Ok(bits)
+            }
+            _ => Err(Error::Failed("a layer is one of the project's names, or a number from 1 to 32".into())),
+        }
+    }
+
+    fn hit(&self, heap: &mut Heap, hit: Option<Hit3D>) -> Result<Value, Error> {
+        let Some(hit) = hit else { return Ok(Value::Null) };
+        let made = (|| {
+            let object = heap.alloc_object()?;
+            heap.set_field(object, "point", vec3(hit.point))?;
+            heap.set_field(object, "normal", vec3(hit.normal))?;
+            heap.set_field(object, "distance", Value::F32(hit.distance))?;
+            heap.set_field(object, "entity", self.view(hit.entity))?;
+            Ok(Value::Object(object))
+        })();
+        made.map_err(memory)
+    }
+}
+
+fn memory(trap: Trap) -> Error {
+    Error::Failed(trap.to_string())
+}
+
+/// An argument that is a point or a direction.
+fn vector(heap: &Heap, args: &[Value], at: usize) -> Result<Vec3, Error> {
+    args.get(at).and_then(|v| read_vec3(heap, v)).filter(|v| v.is_finite()).ok_or(Error::Argument(at))
+}
+
+/// An argument that is a length. A negative one is as good as none.
+fn length(args: &[Value], at: usize) -> Result<f32, Error> {
+    let value = args.get(at).and_then(as_f64).ok_or(Error::Argument(at))? as f32;
+    Ok(value.max(0.0))
+}
+
+const FROM: (&str, &str) = ("from", "vec3");
+const DIRECTION: (&str, &str) = ("direction", "vec3");
+const DISTANCE: (&str, &str) = ("distance", "f32");
+const RADIUS: (&str, &str) = ("radius", "f32");
+const LAYER: (&str, &str) = ("layer", "dynamic");
+
+/// The names scripts call the queries by. The compiler makes a direct call of each.
+pub(super) const QUERIES: [&str; 4] =
+    ["physics3d.raycast", "physics3d.sweep_sphere", "physics3d.sweep_capsule", "physics3d.overlap"];
+
+/// Installs the functions of `physics3d`. They only read the bodies, and a rewind puts those back exactly, so
+/// they are the questions `install_query` is for.
+pub(super) fn install(vm: &mut Vm) -> Result<(), GameplayError> {
+    type Params = &'static [(&'static str, &'static str)];
+    let mut add = |name: &'static str, params: Params, call: Allocate| {
+        let done = vm.bindings_mut().install_query(name, params, "dynamic", call);
+        done.map_err(|error| GameplayError::Script(format!("{name}: {error:?}")))
+    };
+    let [raycast, sphere, capsule, overlap] = QUERIES;
+    add(raycast, &[FROM, DIRECTION, DISTANCE, LAYER], |heap, args| {
+        ask(|hands| {
+            let filter = hands.filter(heap, args.get(3))?;
+            let (from, direction) = (vector(heap, args, 0)?, vector(heap, args, 1)?);
+            let hit = hands.physics.raycast(from, direction, length(args, 2)?, filter);
+            hands.hit(heap, hit)
+        })
+    })?;
+    add(sphere, &[FROM, DIRECTION, DISTANCE, RADIUS, LAYER], |heap, args| {
+        ask(|hands| {
+            let filter = hands.filter(heap, args.get(4))?;
+            let (from, direction) = (vector(heap, args, 0)?, vector(heap, args, 1)?);
+            let hit = hands.physics.spherecast(from, direction, length(args, 2)?, length(args, 3)?, filter);
+            hands.hit(heap, hit)
+        })
+    })?;
+    add(capsule, &[FROM, DIRECTION, DISTANCE, RADIUS, ("height", "f32"), LAYER], |heap, args| {
+        ask(|hands| {
+            let filter = hands.filter(heap, args.get(5))?;
+            let (from, direction) = (vector(heap, args, 0)?, vector(heap, args, 1)?);
+            let (distance, radius, height) = (length(args, 2)?, length(args, 3)?, length(args, 4)?);
+            let hit = hands.physics.capsulecast(from, direction, distance, radius, height, filter);
+            hands.hit(heap, hit)
+        })
+    })?;
+    add(overlap, &[("at", "vec3"), RADIUS, LAYER], |heap, args| {
+        ask(|hands| {
+            let filter = hands.filter(heap, args.get(2))?;
+            let (at, radius) = (vector(heap, args, 0)?, length(args, 1)?);
+            let mut found = std::mem::take(&mut hands.found);
+            found.clear();
+            hands.physics.overlap(at, radius, filter, &mut found);
+            // An entity that came to be after the views were made has none yet.
+            let views = found.iter().map(|&id| hands.view(id)).filter(|view| !matches!(view, Value::Null));
+            let list = heap.list_from(views.collect());
+            hands.found = found;
+            list.map(Value::List).map_err(memory)
+        })
+    })
+}
+
+/// A 3D component whose view can do more than keep its fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind3D {
+    Character,
+    Rigid,
+    Audio,
+    Environment,
+}
+
+impl Kind3D {
+    pub fn of(type_name: &str) -> Option<Self> {
+        Some(match type_name {
+            "Horizon.Physics.CharacterBody3D" => Self::Character,
+            "Horizon.Physics.RigidBody3D" => Self::Rigid,
+            "Horizon.Audio.AudioSource3D" => Self::Audio,
+            "Horizon.Rendering.WorldEnvironment3D" => Self::Environment,
+            _ => return None,
+        })
+    }
+
+    /// The function of the prelude that makes its view.
+    pub fn maker(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Character => "make_character_view3d",
+            Self::Rigid => "make_rigid_view3d",
+            Self::Audio => "make_audio_view3d",
+            Self::Environment => return None,
+        })
+    }
+}
+
+/// Shows a script where its character stands. `shown` is what it saw last.
+pub(super) fn show_character(
+    heap: &mut Heap,
+    view: Handle<Object>,
+    shown: &mut Option<CharacterState3D>,
+    now: CharacterState3D,
+) -> Result<(), Trap> {
+    let was = shown.replace(now);
+    if was == Some(now) {
+        return Ok(());
+    }
+    let was = was.as_ref();
+    for (field, before, value) in [
+        ("_floor", was.map(|was| was.on_floor), now.on_floor),
+        ("_wall", was.map(|was| was.on_wall), now.on_wall),
+        ("_ceiling", was.map(|was| was.on_ceiling), now.on_ceiling),
+    ] {
+        if before != Some(value) {
+            heap.set_field(view, field, Value::Bool(value))?;
+        }
+    }
+    for (field, before, value) in [
+        ("floor_normal", was.map(|was| was.floor_normal), now.floor_normal),
+        ("platform_velocity", was.map(|was| was.platform_velocity), now.platform_velocity),
+    ] {
+        if before != Some(value) {
+            heap.set_field(view, field, vec3(value))?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether a sound should start or stop, for the engine to carry out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SoundRequest3D {
+    /// The entity with the [`AudioSource3D`](crate::components3d::AudioSource3D).
+    pub entity: EntityId,
+    /// Starts it, from the beginning if it plays already. Stops it otherwise.
+    pub play: bool,
+}
+
+/// Tells physics and `sounds` what a script asked of one component since the last time.
+pub(super) fn carry_out(
+    kind: Kind3D,
+    heap: &mut Heap,
+    view: Handle<Object>,
+    world: &mut World,
+    entity: EntityId,
+    sounds: &mut Vec<SoundRequest3D>,
+) -> Result<(), Trap> {
+    let (field, nothing) = match kind {
+        Kind3D::Character => ("_leave", Value::Bool(false)),
+        Kind3D::Rigid => ("_pushes", Value::Null),
+        Kind3D::Audio => ("_sound", Value::Null),
+        Kind3D::Environment => return Ok(()),
+    };
+    let asked = match heap.object(view)?.get(field) {
+        None | Some(Value::Null | Value::Bool(false)) if kind != Kind3D::Audio => return Ok(()),
+        None | Some(Value::Null) => return Ok(()),
+        Some(asked) => asked.clone(),
+    };
+    heap.set_field(view, field, nothing)?;
+    match (kind, asked) {
+        (Kind3D::Character, Value::Bool(true)) => {
+            world.resources.get_or_default::<Physics3D>().leave_floor(entity);
+        }
+        (Kind3D::Audio, Value::Bool(play)) => sounds.push(SoundRequest3D { entity, play }),
+        (Kind3D::Rigid, mut last) => {
+            let mut pushes = Vec::new();
+            while let Value::Object(push) = last {
+                let fields = heap.object(push)?;
+                let vector = |name: &str| fields.get(name).and_then(|v| read_vec3(heap, v)).filter(|v| v.is_finite());
+                if let Some(impulse) = vector("impulse") {
+                    pushes.push((impulse, vector("at")));
+                }
+                last = fields.get("before").cloned().unwrap_or(Value::Null);
+            }
+            let physics = world.resources.get_or_default::<Physics3D>();
+            for (impulse, at) in pushes.into_iter().rev() {
+                physics.push(entity, impulse, at);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Gives the physics of `world` the gravity that the settings of a 3D scene ask for, `gravity: (x, y, z)`.
+pub fn set_scene_gravity(world: &mut World, scene: &SceneSpec) {
+    let gravity = scene.properties.iter().find(|(name, _)| name == "gravity");
+    if let Some((_, Doc::Vector(v))) = gravity
+        && let [x, y, z] = v[..]
+    {
+        world.resources.get_or_default::<Physics3D>().set_gravity(Vec3::new(x, y, z));
+    }
+}

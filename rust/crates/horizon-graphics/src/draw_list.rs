@@ -8,7 +8,7 @@
 //! painting code against it to be able to paint directly or to record.
 
 use crate::font::{Font, TextLayout, TextOptions};
-use crate::{BlendMode, Canvas, Color, Image, Insets, Rect};
+use crate::{BlendMode, Canvas, Color, GpuLayer, Image, Insets, Rect};
 use glam::{Affine2, Vec2};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -53,6 +53,9 @@ pub trait Draw2D {
     }
     fn stroke_polyline(&mut self, points: &[Vec2], width: f32, color: Color, closed: bool);
     fn image(&mut self, image: &Image, rect: Rect, tint: Color);
+    /// A picture that was rendered on the GPU, see [`Canvas::gpu_layer`]. Custom targets that have no
+    /// place for one leave it out.
+    fn gpu_layer(&mut self, _layer: GpuLayer, _rect: Rect) {}
     fn sprite(&mut self, image: &Image, source: Rect, rect: Rect, tint: Color);
     fn nine_slice(&mut self, image: &Image, source: Rect, rect: Rect, border: Insets, tint: Color);
     fn fill_triangle(&mut self, a: Vec2, b: Vec2, c: Vec2, color: Color);
@@ -221,6 +224,9 @@ impl Draw2D for Canvas {
     }
     fn image(&mut self, image: &Image, rect: Rect, tint: Color) {
         Canvas::image(self, image, rect, tint)
+    }
+    fn gpu_layer(&mut self, layer: GpuLayer, rect: Rect) {
+        Canvas::gpu_layer(self, layer, rect)
     }
     fn sprite(&mut self, image: &Image, source: Rect, rect: Rect, tint: Color) {
         Canvas::sprite(self, image, source, rect, tint)
@@ -480,6 +486,10 @@ enum Op {
         density: f32,
         color: Color,
     },
+    GpuLayer {
+        layer: GpuLayer,
+        rect: Rect,
+    },
 }
 
 /// A recorded sequence of drawing calls. Cloning copies the calls, images, fonts and text
@@ -705,6 +715,8 @@ impl DrawList {
                 r.density.unwrap_or(*density),
                 r.paints(*color),
             ),
+            // It is never blended, so a tint and an opacity do not apply.
+            Op::GpuLayer { layer, rect } => t.gpu_layer(*layer, *rect),
         }
     }
     fn span(&self, range: &Range<u32>) -> &[Vec2] {
@@ -922,11 +934,20 @@ impl DrawList {
                     v2(h, &g.baseline);
                 }
             }
+            Op::GpuLayer { layer, rect: r } => {
+                layer.hash(h);
+                rect(h, r);
+            }
         }
     }
 }
 
 impl Draw2D for DrawList {
+    fn gpu_layer(&mut self, layer: GpuLayer, rect: Rect) {
+        if !rect.is_empty() {
+            self.push(Op::GpuLayer { layer, rect });
+        }
+    }
     fn transformed(&mut self, matrix: Affine2, draw: impl FnOnce(&mut Self)) {
         self.scope(Scope::Transform(matrix), draw)
     }

@@ -1,0 +1,874 @@
+//! The shadow pages on real devices, against rays the CPU casts and against pages drawn from nothing.
+//!
+//! Run them with `HORIZON_GPU_TEST=1 cargo test -p horizon-render3d shadow -- --ignored --test-threads=1`.
+
+mod rig;
+mod room;
+mod yard;
+
+use std::sync::Arc;
+
+use glam::{Quat, Vec3, Vec4Swizzles as _};
+use horizon_nanite::gpu::*;
+use horizon_nanite::mesh3d::primitives;
+
+use self::rig::*;
+use self::room::{near_joints, room};
+use self::yard::*;
+use super::PAGE_TEXELS;
+use crate::material::textures::{MapArrays, map_handle};
+use crate::light::tests::Stage;
+use crate::{CookedTexture, GiMode, TextureFormat3D};
+
+const POOL: [u32; 2] = [4096, 4096];
+/// As in store.wgsl.
+const SLOT_ROUGH: u32 = 2;
+
+fn lamps() -> Vec<GpuLight> {
+    vec![
+        omni(Vec3::new(-4.0, 4.0, 3.0), 14.0, Vec3::new(3.0, 1.2, 0.4)),
+        spot(Vec3::new(7.0, 6.0, 5.0), Vec3::new(3.0, 0.0, -3.0), 32.0, 18.0, Vec3::new(0.6, 2.0, 4.0)),
+    ]
+}
+
+/// The sun's texel at a point, as `sun_level` picks it, and never less than the texel of the finest level.
+fn sun_texel(world: &crate::RenderWorld3D, position: Vec3) -> f32 {
+    let view = world.views.last().unwrap();
+    let (pixel, _) = super::pixel_size(&view.camera, view.extent[1]);
+    let finest = 0.25 / 128.0;
+    let level = (pixel * view.camera.position.distance(position) / finest).max(1.0).log2().ceil();
+    finest * level.exp2()
+}
+
+/// Asks about `count` points the camera sees, and then about more dark ones until there are 100 of those.
+fn check_receivers(rig: &Rig, light: Option<u32>, margin: impl Fn(Vec3) -> f32, count: usize, what: &str) {
+    let rays = Rays::new(&rig.world);
+    let mut random = Random(3);
+    let (mut sure, mut dark) = (vec![], 0);
+    for _ in 0..200 {
+        for (receiver, lit) in rays.receivers(&rig.world, light, &margin, count, &mut random) {
+            let Some(lit) = lit else { continue };
+            if sure.len() < count || (dark < 100 && !lit) {
+                sure.push((receiver, lit));
+                dark += usize::from(!lit);
+            }
+        }
+        if sure.len() >= count && dark >= 100 {
+            break;
+        }
+    }
+    let count = sure.len();
+    let answers = rig.ask(&sure.iter().map(|(r, _)| *r).collect::<Vec<_>>());
+    let mut wrong = [0; 2];
+    for ((receiver, lit), answer) in sure.iter().zip(&answers) {
+        for (kind, wrong) in wrong.iter_mut().enumerate() {
+            if answer[kind] != f32::from(u8::from(*lit)) {
+                *wrong += 1;
+                if *wrong < 6 {
+                    println!("  {what}: {receiver:?} should be lit: {lit}, and is {answer:?}");
+                }
+            }
+        }
+    }
+    println!("{}, {what}: {count} points, {dark} in shadow, wrong with one read {}, with the filter {}", rig.name, wrong[0], wrong[1]);
+    assert!(dark >= 100 && count > dark, "{what}: only {dark} of {count} points in shadow");
+    assert_eq!(wrong, [0, 0], "{}, {what}", rig.name);
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn shadow_matches_ray_cast() {
+    each("shadow_matches_ray_cast", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        println!("{name}: {} pages drawn, state {:?}", rig.drawn(), &rig.state()[..8]);
+        let texel = |at: Vec3| sun_texel(&rig.world, at) * 5.0;
+        check_receivers(&rig, None, texel, 5_000, "sun");
+        for light in 0..2 {
+            let from = Vec3::from(rig.world.lights[light as usize].position);
+            // 256 texels for a face are the coarsest these lights may have.
+            check_receivers(&rig, Some(light), |at| at.distance(from) * 2.0 / 256.0 * 4.0, 5_000, &format!("light {light}"));
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn still_scene_draws_no_shadow_pages() {
+    each("still_scene_draws_no_shadow_pages", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        let first = rig.drawn();
+        let before = rig.pages();
+        assert_eq!(before.len() as u32, first, "{name}: every page is drawn once");
+        assert!(first > 100, "{name}: {first}");
+        for frame in 0..40 {
+            rig.draw();
+            assert_eq!(rig.drawn(), 0, "{name}: frame {frame}");
+        }
+        assert!(before == rig.pages(), "{name}: a page has changed");
+        println!("{name}: {first} pages in the first frame, 0 in the next 40");
+    });
+}
+
+#[test]
+#[ignore = "writes a picture into HORIZON_PICTURES"]
+fn picture_of_the_yard() {
+    each("picture_of_the_yard", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        world.environment.sun_cos_radius = 0.004_65f32.cos();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        rig.draw();
+        save(&rig, "yard");
+    });
+}
+
+/// The pages of the last camera that a box touches in the sun's levels and the lights' views, worked out from the
+/// corners of the box, or with `loose` from those of the upright box around it, which is what the GPU knows. `margin` is in texels. Of a view the box reaches behind, it is every page if `loose`, else none.
+fn pages_of_box(rig: &Rig, instance: &GpuInstance, margin: f32, loose: bool) -> Vec<u32> {
+    let out = Rig::world_of(&instance.world);
+    let corners = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| {
+        out.transform_point3(Vec3::new((i & 1) as f32 - 0.5, (i >> 1 & 1) as f32 - 0.5, (i >> 2) as f32 - 0.5))
+    });
+    let [lo, hi] = [corners.into_iter().reduce(Vec3::min).unwrap(), corners.into_iter().reduce(Vec3::max).unwrap()];
+    let around = [0, 1, 2, 3, 4, 5, 6, 7]
+        .map(|i| Vec3::from_array([0, 1, 2].map(|axis| if i >> axis & 1 == 0 { lo[axis] } else { hi[axis] })));
+    let corners = if loose { around } else { corners };
+    let mut pages = vec![];
+    for view in rig.shadow.scratch.page_views.iter().filter(|v| v.side != 0) {
+        let m = glam::Mat4::from_cols_array_2d(&view.view_proj);
+        let clip = corners.map(|c| m * (c - Vec3::from(view.origin)).extend(1.0));
+        if view.kind == 1 && clip.iter().any(|c| c.w <= view.near) {
+            if loose && clip.iter().any(|c| c.w > view.near) {
+                pages.extend(view.base..view.base + 65);
+            }
+            continue;
+        }
+        // The light ends before the box.
+        if view.kind == 1 && !loose && clip.iter().all(|c| c.w > view.range * 0.99) {
+            continue;
+        }
+        let texels = (view.side * PAGE_TEXELS) as f32;
+        let at = clip.map(|c| (c.xy() / c.w * glam::Vec2::new(0.5, -0.5) + 0.5) * texels);
+        let lo = at.into_iter().reduce(|a, b| a.min(b)).unwrap() - margin;
+        let hi = at.into_iter().reduce(|a, b| a.max(b)).unwrap() + margin;
+        if hi.min_element() < 0.0 || lo.max_element() >= texels {
+            continue;
+        }
+        let page = |v: f32| (v.clamp(0.0, texels - 1.0) / PAGE_TEXELS as f32) as u32;
+        for row in page(lo.y)..=page(hi.y) {
+            for column in page(lo.x)..=page(hi.x) {
+                pages.push(if view.kind == 0 {
+                    view.base + ((row + view.wrap[1]) & 31) * 32 + ((column + view.wrap[0]) & 31)
+                } else {
+                    view.base + row * 8 + column
+                });
+            }
+        }
+        if view.kind == 1 {
+            pages.push(view.base + 64);
+        }
+    }
+    pages.sort_unstable();
+    pages
+}
+
+/// Only what a box touches before or after is drawn again, all of it is, and then every page is what it would be
+/// if the box had always been there.
+#[test]
+#[ignore = "needs a GPU"]
+fn moved_box_dirties_only_its_pages() {
+    each("moved_box_dirties_only_its_pages", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        rig.draw();
+        let steps: [(u32, Vec3); 5] = [
+            (62, Vec3::new(0.5, 0.0, 0.0)),
+            (62, Vec3::new(0.01, 0.0, 0.0)),
+            (5, Vec3::new(0.0, 0.3, 0.4)),
+            (13, Vec3::new(-1.0, 0.0, 0.7)),
+            (13, Vec3::new(1.0, 0.0, -0.7)),
+        ];
+        for (number, way) in steps {
+            let wanted: Vec<_> = rig.pages().iter().map(|p| p.number).collect();
+            let before = rig.world.instances[number as usize];
+            let moved = &mut rig.world.instances[number as usize];
+            assert_eq!(moved.mesh, BOX);
+            (0..3).for_each(|row| moved.world[row][3] += way[row]);
+            let after = *moved;
+            // Others are named too, and haven't moved.
+            rig.world.moved = vec![2..4, number..number + 1];
+            rig.draw();
+            let drawn = rig.drawn_pages();
+            let may: Vec<_> = [before, after].iter().flat_map(|i| pages_of_box(&rig, i, 2.0, true)).collect();
+            assert!(drawn.iter().all(|p| may.contains(p) || !wanted.contains(p)), "{name}: a page it doesn't touch");
+            let now: Vec<_> = rig.pages().iter().map(|p| p.number).collect();
+            let must: Vec<_> = [before, after].iter().flat_map(|i| pages_of_box(&rig, i, 0.0, false)).collect();
+            assert!(
+                must.iter().all(|p| drawn.contains(p) || !now.contains(p)),
+                "{name}: a page it touches was not drawn again"
+            );
+            println!("{name}: box {number} by {way}: {} of {} pages drawn", drawn.len(), now.len());
+            assert!(!drawn.is_empty() && drawn.len() < now.len() / 3, "{name}: {} of {}", drawn.len(), now.len());
+        }
+        same_as_drawn_from_nothing(&mut rig, "after the moves");
+        // An instance that is named and hasn't moved draws nothing.
+        rig.world.moved.push(0..rig.world.instances.len() as u32);
+        rig.draw();
+        assert_eq!(rig.drawn(), 0, "{name}");
+
+        // One leaves, one is hidden, one comes, and one throws no shadow any more.
+        rig.world.instances.pop();
+        rig.draw();
+        assert!(rig.drawn() > 0, "{name}");
+        same_as_drawn_from_nothing(&mut rig, "one instance gone");
+        rig.world.instances[62].flags &= !INSTANCE_VISIBLE;
+        rig.world.instances[12].flags |= INSTANCE_NO_SHADOW;
+        rig.world.instances.push(instance(BALL, Vec3::new(0.0, 2.0, 4.0), Quat::IDENTITY, Vec3::splat(0.4)));
+        rig.world.moved = vec![12..13, 62..64];
+        rig.draw();
+        same_as_drawn_from_nothing(&mut rig, "hidden, without a shadow, and new");
+    });
+}
+
+/// Every wanted page holds what it gets when all is drawn at once.
+fn same_as_drawn_from_nothing(rig: &mut Rig, what: &str) {
+    let kept = rig.pages();
+    rig.start_again();
+    rig.draw();
+    assert!(same_but_for_rounding(&kept, &rig.pages()), "{}, {what}", rig.name);
+}
+
+/// An atlas far too small for the view. What is dark stays dark and what is lit stays lit, only with coarser edges,
+/// and the pages don't push each other out again and again.
+#[test]
+#[ignore = "needs a GPU"]
+fn full_pool_degrades_without_holes() {
+    each("full_pool_degrades_without_holes", |name, gpu| {
+        let mut world = yard([1280, 720], [1024, 512]);
+        world.lights = lamps();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        let state = rig.state();
+        println!("{name}: {} pages drawn of {} that were wanted", state[3], state[5]);
+        assert!(state[3] == 32 && state[5] > 150, "{name}: the atlas is not full");
+        for frame in 0..20 {
+            rig.draw();
+            assert_eq!(rig.drawn(), 0, "{name}: frame {frame}");
+        }
+        // Whatever level answers, it is there. Level 6 has texels of 12.5 cm.
+        check_receivers(&rig, None, |_| 0.125 * 4.0, 5_000, "sun in a full atlas");
+        for (light, count) in [(0, 1_000), (1, 500)] {
+            let source = Vec3::from(rig.world.lights[light as usize].position);
+            let texel = |at: Vec3| at.distance(source) * 2.0 / 128.0 * 5.0;
+            check_receivers(&rig, Some(light), texel, count, &format!("light {light} in a full atlas"));
+        }
+        // With room again, everything is there.
+        rig.world.views[0].settings.shadow_pool = POOL;
+        rig.draw();
+        assert!(rig.drawn() > 150, "{name}");
+        let texel = |at: Vec3| sun_texel(&rig.world, at) * 5.0;
+        check_receivers(&rig, None, texel, 2_000, "sun with room again");
+    });
+}
+
+/// Points on the floor and on the boxes that the first camera sees.
+fn points_to_watch(rig: &Rig, count: usize) -> Vec<Receiver> {
+    let found = Rays::new(&rig.world).receivers(&rig.world, None, |_| 0.0, count, &mut Random(11));
+    found.into_iter().map(|(receiver, _)| receiver).collect()
+}
+/// How often each point has changed between light and dark.
+struct Watch {
+    points: Vec<Receiver>,
+    last: Vec<f32>,
+    changes: Vec<u32>,
+}
+impl Watch {
+    fn new(rig: &Rig, points: Vec<Receiver>) -> Self {
+        let last = rig.ask(&points).iter().map(|a| a[0]).collect();
+        Self { changes: vec![0; points.len()], points, last }
+    }
+    /// Which of them have changed since the last look.
+    fn look(&mut self, rig: &Rig) -> Vec<usize> {
+        let now = rig.ask(&self.points);
+        let changed: Vec<_> = (0..now.len()).filter(|i| self.last[*i] != now[*i][0]).collect();
+        for i in &changed {
+            self.changes[*i] += 1;
+            self.last[*i] = now[*i][0];
+        }
+        changed
+    }
+    fn with(&self, changes: impl Fn(u32) -> bool) -> usize {
+        self.changes.iter().filter(|c| changes(**c)).count()
+    }
+}
+
+/// The camera glides 0.6 m in 120 steps, turning a little. The points it looks at stay lit or dark, except where
+/// another level takes over, which happens once.
+#[test]
+#[ignore = "needs a GPU"]
+fn edges_stay_still_when_the_camera_moves_slowly() {
+    each("edges_stay_still_when_the_camera_moves_slowly", |name, gpu| {
+        let mut rig = Rig::new(name, gpu, &meshes(), yard([1280, 720], POOL));
+        rig.world.lights = lamps();
+        rig.draw();
+        let points = points_to_watch(&rig, 40_000);
+        let mut watch = Watch::new(&rig, points);
+        let mut drawn = vec![];
+        for step in 1..=120 {
+            let part = step as f32 / 120.0;
+            rig.world.views[0] = looking(
+                Vec3::new(1.0 + part * 0.5, 7.0 - part * 0.1, 15.0 - part * 0.3),
+                Vec3::new(part * 0.4, 0.5, -2.0),
+                [1280, 720],
+                POOL,
+            );
+            rig.draw();
+            drawn.push(rig.drawn());
+            watch.look(&rig);
+        }
+        let [once, more] = [watch.with(|c| c == 1), watch.with(|c| c > 1)];
+        let total: u32 = drawn.iter().sum();
+        println!(
+            "{name}: of {} points {once} changed once and {more} more often. {total} pages drawn in 120 frames, at most {} in one",
+            watch.points.len(),
+            drawn.iter().max().unwrap(),
+        );
+        assert_eq!(more, 0, "{name}: edges crawl");
+        assert!(once < watch.points.len() / 200, "{name}: {once}");
+    });
+}
+
+/// The sun moves about 100 times as fast as the real one. A point changes between light and dark only while the
+/// true edge of a shadow is within two and a half texels of it, of which the offset from its own surface takes one
+/// and a half, and nearly all change once for each edge that passes.
+#[test]
+#[ignore = "needs a GPU"]
+fn edges_slide_when_the_sun_moves_slowly() {
+    each("edges_slide_when_the_sun_moves_slowly", |name, gpu| {
+        let mut rig = Rig::new(name, gpu, &meshes(), yard([1280, 720], POOL));
+        let sun = |step: u32| Quat::from_rotation_z(step as f32 * 1.2e-4) * SUN.normalize();
+        rig.draw();
+        let scene = Rays::new(&rig.world);
+        let points = points_to_watch(&rig, 40_000);
+        let mut watch = Watch::new(&rig, points);
+        let (mut quiet, mut jumps, mut flips) = (0, 0, 0);
+        for step in 1..=200 {
+            rig.world.environment.sun_direction = sun(step).to_array();
+            rig.draw();
+            quiet += u32::from(rig.drawn() == 0);
+            for number in watch.look(&rig) {
+                let point = &watch.points[number];
+                flips += 1;
+                let reach = 2.5 * sun_texel(&rig.world, point.position);
+                jumps += u32::from(scene.light_at(point, sun(step) * -1000.0, reach).is_some());
+            }
+        }
+        // As often as each point changes in the true light.
+        let more: Vec<_> = (0..watch.points.len()).filter(|i| watch.changes[*i] > 1).collect();
+        let true_changes = |point: &Receiver| {
+            let lit: Vec<_> = (0..=200).map(|step| scene.light_at(point, sun(step) * -1000.0, 0.0)).collect();
+            lit.windows(2).filter(|w| w[0] != w[1]).count() as u32
+        };
+        let to_and_fro = more.iter().filter(|i| watch.changes[**i] > true_changes(&watch.points[**i]).max(1)).count();
+        println!(
+            "{name}: {} points, {flips} changes, {jumps} away from an edge. {} points changed more than once, {to_and_fro} \
+             of them more often than with rays. {quiet} of 200 frames drew nothing",
+            watch.points.len(),
+            more.len(),
+        );
+        assert!(flips > 100, "{name}: nothing moved");
+        assert_eq!(jumps, 0, "{name}");
+        assert!(to_and_fro * 10 < flips, "{name}: {to_and_fro} points flicker");
+        // It stops, and the levels settle.
+        (0..12).for_each(|_| rig.draw());
+        assert_eq!(rig.drawn(), 0, "{name}");
+        let texel = |at: Vec3| sun_texel(&rig.world, at) * 5.0;
+        check_receivers(&rig, None, texel, 2_000, "sun after its way");
+    });
+}
+
+/// Two panes look at the same yard from different sides. Each has its own levels, both share the atlas and the
+/// lights, and neither disturbs the other.
+#[test]
+#[ignore = "needs a GPU"]
+fn two_cameras_share_the_atlas() {
+    each("two_cameras_share_the_atlas", |name, gpu| {
+        let mut world = yard([960, 540], POOL);
+        world.lights = lamps();
+        let other = looking(Vec3::new(-16.0, 5.0, -6.0), Vec3::new(0.0, 0.0, 0.0), [960, 540], POOL);
+        world.views.push(other);
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        rig.draw();
+        rig.draw();
+        assert_eq!(rig.drawn(), 0, "{name}");
+        for turn in 0..2 {
+            let texel = |at: Vec3| sun_texel(&rig.world, at) * 5.0;
+            check_receivers(&rig, None, texel, 2_000, &format!("sun of camera {}", 1 - turn));
+            let source = Vec3::from(rig.world.lights[1].position);
+            check_receivers(&rig, Some(1), |at| at.distance(source) * 2.0 / 256.0 * 4.0, 1_000, "light 1");
+            // The other one is last now. Its levels are drawn once more, because panes are told apart by their place.
+            rig.world.views.swap(0, 1);
+            rig.draw();
+            rig.draw();
+            assert_eq!(rig.drawn(), 0, "{name}");
+        }
+        // One closes, and later a new one opens in its place.
+        let closed = rig.world.views.pop().unwrap();
+        (0..3).for_each(|_| rig.draw());
+        rig.world.instances[62].world[0][3] += 1.0;
+        rig.world.moved.push(62..63);
+        rig.draw();
+        rig.world.views.push(closed);
+        rig.draw();
+        let texel = |at: Vec3| sun_texel(&rig.world, at) * 5.0;
+        check_receivers(&rig, None, texel, 2_000, "sun of a camera that came back");
+    });
+}
+
+/// Pages drawn with coarse geometry are drawn again once the fine one is there.
+#[test]
+#[ignore = "needs a GPU"]
+fn pages_wait_for_geometry() {
+    each("pages_wait_for_geometry", |name, gpu| {
+        let mut meshes = meshes();
+        meshes[BALL as usize] = cook(&horizon_nanite::mesh3d::primitives::sphere(1.0, 300));
+        let pages = meshes[BALL as usize].pages.len() as u32;
+        let mut world = yard([1280, 720], POOL);
+        world.instances.truncate(1);
+        world.instances.push(instance(BALL, Vec3::new(-1.0, 3.0, 7.0), Quat::IDENTITY, Vec3::splat(2.0)));
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        let rough = |rig: &Rig| {
+            let slots: Vec<[u32; 4]> = read(&rig.gpu, &rig.pool().slots, 0, rig.pool().slot_count().into());
+            slots.iter().filter(|s| s[0] != 0 && s[3] & SLOT_ROUGH != 0).count()
+        };
+        // Only the first page is there, which has the coarsest clusters.
+        rig.stream(BALL as usize, pages, |page| page == 0);
+        (0..3).for_each(|_| rig.draw());
+        let (coarse, waiting) = (rig.pages(), rough(&rig));
+        assert!(waiting > 0, "{name}: no page waits");
+        rig.stream(BALL as usize, pages, |_| true);
+        (0..18).for_each(|_| rig.draw());
+        println!("{name}: {waiting} pages waited for {pages} pages of geometry, {} still do", rough(&rig));
+        assert!(coarse != rig.pages(), "{name}: the ball looks the same with one page");
+        assert_eq!((rig.drawn(), rough(&rig)), (0, 0), "{name}");
+        same_as_drawn_from_nothing(&mut rig, "after streaming");
+    });
+}
+
+/// Clusters in the masked bin give the same pages as opaque ones when nothing is cut out, whether they are drawn
+/// whole or cut to the page. A material that is cut away everywhere throws no shadow, and one that faces away
+/// from the light only when it is two-sided.
+#[test]
+#[ignore = "needs a GPU"]
+fn masked_clusters_are_tested() {
+    each("masked_clusters_are_tested", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        let set = |rig: &Rig, material: GpuMaterial| {
+            rig.gpu.queue.write_buffer(&rig.scene.materials, 0, bytemuck::bytes_of(&material));
+        };
+        rig.draw();
+        let opaque = rig.pages();
+        rig.world.instances.iter_mut().for_each(|i| i.flags |= INSTANCE_FORCE_MASKED);
+        rig.start_again();
+        set(&rig, GpuMaterial { alpha_cutoff: 0.5, flags: MATERIAL_TWO_SIDED, ..Default::default() });
+        rig.draw();
+        assert!(same_but_for_rounding(&rig.pages(), &opaque), "{name}: masked and whole");
+        // Of closed shapes the nearest is always a front.
+        set(&rig, GpuMaterial { alpha_cutoff: 0.5, ..Default::default() });
+        rig.start_again();
+        rig.draw();
+        assert!(same_but_for_rounding(&rig.pages(), &opaque), "{name}: one-sided");
+        let cut = GpuMaterial { alpha_cutoff: 0.5, base_color: [1.0, 1.0, 1.0, 0.2], ..Default::default() };
+        set(&rig, cut);
+        rig.start_again();
+        rig.draw();
+        assert!(rig.drawn() == 0 || rig.pages().iter().all(|p| p.texels.iter().all(|t| *t == 0.0)), "{name}: cut away");
+    });
+}
+
+#[test]
+#[should_panic(expected = "1048577 instances are too many for shadow pages")]
+fn too_many_instances_are_refused() {
+    super::check_instance_count(super::MAX_INSTANCES);
+    super::check_instance_count(super::MAX_INSTANCES + 1);
+}
+
+/// Pages with the same numbers whose depths are the same but for rounding, which another place in the atlas or
+/// another pipeline changes. Positions are rounded to 1/256 of a texel, so on a face the light sees from the side
+/// the depth may be off by a part of what it changes by from texel to texel. For a texel on an edge rounding may
+/// decide between two surfaces, which one in 100,000 may do.
+fn same_but_for_rounding(a: &[Page], b: &[Page]) -> bool {
+    let side = PAGE_TEXELS as usize;
+    let mut other = 0;
+    for (a, b) in a.iter().zip(b) {
+        for (i, (x, y)) in a.texels.iter().zip(&b.texels).enumerate() {
+            let off = (x - y).abs() - x.max(*y) * 1e-4;
+            if off <= 0.0 {
+                continue;
+            }
+            let (column, row) = (i % side, i / side);
+            let around = (row.saturating_sub(1)..=(row + 1).min(side - 1))
+                .flat_map(|row| (column.saturating_sub(1)..=(column + 1).min(side - 1)).map(move |column| row * side + column));
+            let (least, most) = around.fold((*x, *x), |(l, m), at| (l.min(a.texels[at]), m.max(a.texels[at])));
+            other += usize::from(off > (most - least) / 64.0);
+        }
+    }
+    let texels = a.len() * side * side;
+    println!("    {other} of {texels} texels are not the same");
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.number == b.number) && other * 100_000 <= texels
+}
+
+/// Metres a texel of the map covers at a point. `light` is a local light's number, or `NONE` for the sun.
+fn texel_at(rig: &Rig, light: u32, at: Vec3) -> f32 {
+    if light == NONE {
+        return sun_texel(&rig.world, at);
+    }
+    let first = rig.shadow.scratch.first_views[light as usize] as usize;
+    rig.shadow.scratch.sampled[first].texel_m * at.distance(Vec3::from(rig.world.lights[light as usize].position))
+}
+
+/// Furniture, walls and lamps at the size of a room. Close to every line where two things meet, no light comes
+/// through a joint, no surface shades itself, and shadows start where their things stand: a point is wrong only
+/// while the edge of a shadow is within a few texels, which are millimetres here.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_room_has_no_leaks_and_no_gaps() {
+    each("a_room_has_no_leaks_and_no_gaps", |name, gpu| {
+        let mut rig = Rig::new(name, gpu, &meshes(), room([1920, 1080], [8192, 8192]));
+        rig.draw();
+        let scene = Rays::new(&rig.world);
+        let mut failed = vec![];
+        for (light, what) in [(NONE, "sun"), (0, "ceiling lamp"), (1, "wall lamp"), (2, "spot")] {
+            let mut points = near_joints(&rig.world, 12_000, 0.05);
+            let seen = scene.receivers(&rig.world, Some(light).filter(|l| *l != NONE), |_| 0.0, 6_000, &mut Random(9));
+            points.extend(seen.into_iter().map(|(receiver, _)| receiver));
+            points.iter_mut().for_each(|p| p.light = light);
+            points.retain(|p| to_light(&rig.world, p, 0.05).is_some());
+            let answers = rig.ask(&points);
+            // How many are wrong when points this many texels from an edge don't count.
+            for texels in [2.0, 3.0, 4.0, 6.0] {
+                let mut counts = [0; 2];
+                // Dark ones that are lit, and lit ones that are dark, with one read and then with the filter.
+                let mut wrong = [[0; 2]; 2];
+                let mut example = None;
+                let mut widest = 0.0f32;
+                for (point, answer) in points.iter().zip(&answers) {
+                    let texel = texel_at(&rig, light, point.position);
+                    let way = to_light(&rig.world, point, 0.05).unwrap();
+                    let Some(lit) = scene.light_at(point, way, texel * texels) else { continue };
+                    counts[usize::from(lit)] += 1;
+                    widest = widest.max(texel);
+                    for (kind, wrong) in wrong.iter_mut().enumerate() {
+                        if answer[kind] != f32::from(u8::from(lit)) {
+                            wrong[usize::from(lit)] += 1;
+                            example.get_or_insert((*point, *answer, texel));
+                        }
+                    }
+                }
+                println!(
+                    "{name}, {what}: {} dark and {} lit points {texels} texels ({:.1} mm at most) from an edge, leaks {} and \
+                     {} filtered, false shadows {} and {} filtered",
+                    counts[0], counts[1], widest * texels * 1000.0, wrong[0][0], wrong[1][0], wrong[0][1], wrong[1][1]
+                );
+                if texels == 4.0 {
+                    println!("    {example:?}");
+                    assert!(counts[0] > 300 && counts[1] > 300, "{name}, {what}: {counts:?}");
+                    if wrong != [[0; 2]; 2] {
+                        failed.push(what);
+                    }
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{name}: {failed:?}");
+    });
+}
+
+#[test]
+#[ignore = "writes a picture into HORIZON_PICTURES"]
+fn picture_of_the_room() {
+    each("picture_of_the_room", |name, gpu| {
+        let mut world = room([1920, 1080], [8192, 8192]);
+        world.environment.sun_cos_radius = 0.004_65f32.cos();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        save(&rig, "room");
+    });
+}
+fn save(rig: &Rig, what: &str) {
+    let ([width, height], bytes) = rig.picture();
+    let folder = std::env::var("HORIZON_PICTURES").expect("a folder");
+    let path = format!("{folder}/{what}-{}-{width}x{height}.rgba", rig.name.replace(' ', "-"));
+    std::fs::write(&path, bytes).unwrap();
+    println!("{path}");
+}
+
+/// The room in a whole frame, with the lighting of `light/`: where rays say that a light doesn't arrive the image is
+/// black, and where they say it does it is bright. One light at a time, and nothing else lights the room.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn the_lit_image_has_the_shadows() {
+    crate::raster::hardware::rig::Rig::each(module_path!(), "the_lit_image_has_the_shadows", |rig| {
+        let world = room([1920, 1080], [8192, 8192]);
+        let mut stage = Stage::new(&rig, world.views[0].clone());
+        let primitives = [primitives::cuboid(Vec3::ONE), primitives::sphere(1.0, 120)];
+        let [block, ball] = primitives.map(|mesh| stage.cook(&mesh));
+        assert_eq!([block, ball], [BOX, BALL]);
+        stage.world.instances = world.instances.clone();
+        stage.world.materials = vec![GpuMaterial { base_color: [0.8, 0.8, 0.8, 1.0], ..Default::default() }];
+        stage.world.instance_materials = vec![0];
+        let scene = Rays::new(&world);
+        let dark_sun = GpuEnvironment { sun_color: [0.0; 3], ..world.environment };
+        // The last time there are so many tiny lamps around the lamp that it gets no bit of its own in `cs_shadow_bits`.
+        for (light, around) in [(NONE, 0), (0, 0), (1, 0), (2, 0), (0, 31)] {
+            let lamp = world.lights.get(light as usize);
+            let tiny = lamp.map(|l| GpuLight { color: [0.0; 3], range: 0.05, ..*l });
+            stage.world.lights = tiny.into_iter().cycle().take(around).collect();
+            stage.world.lights.extend(lamp.map(|l| GpuLight { color: [100.0; 3], ..*l }));
+            stage.world.environment =
+                if light == NONE { GpuEnvironment { sun_color: [1000.0; 3], ..world.environment } } else { dark_sun };
+            stage.settle(&rig);
+            let shot = stage.shoot(&rig);
+            let mut random = Random(31);
+            let (mut counts, mut wrong) = ([0; 2], 0);
+            // Until there are enough of both.
+            for _ in 0..400_000 {
+                let pixel = [1918.0, 1078.0].map(|side| 1 + (random.unit() * side) as u32);
+                let Some((position, normal)) = scene.seen(&world, pixel) else { continue };
+                let point = Receiver { position, normal, light };
+                let Some(way) = to_light(&world, &point, 0.2) else { continue };
+                let lit = scene.light_at(&point, way, 0.0) == Some(true);
+                if counts[usize::from(lit)] >= 1_000 {
+                    if counts[usize::from(!lit)] >= 1_000 {
+                        break;
+                    }
+                    continue;
+                }
+                // Coarser than any texel here.
+                let reach = position.distance(world.views[0].camera.position).max(way.length().min(9.0)) * 0.012;
+                let Some(lit) = scene.light_at(&point, way, reach) else { continue };
+                // At the edge of a thing the image may show what is beside it.
+                let [x, y] = pixel;
+                let beside = [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]];
+                if beside.iter().any(|p| scene.seen(&world, *p).is_none_or(|(_, n)| n.dot(normal) < 0.9)) {
+                    continue;
+                }
+                counts[usize::from(lit)] += 1;
+                let arrives = shot.hdr[(pixel[1] * 1920 + pixel[0]) as usize].max_element();
+                // At the end of a lamp's range very little arrives, and in a shadow nothing at all.
+                if (arrives > 0.0) != lit {
+                    wrong += 1;
+                    if wrong < 6 {
+                        println!("    {pixel:?} {position:?} should be lit: {lit}, and has {arrives} cd/m²");
+                    }
+                }
+            }
+            let which = format!("{}, light {light:x} with {around} around it", rig.name);
+            println!("{which}: {} dark and {} lit pixels, {wrong} wrong", counts[0], counts[1]);
+            assert!(counts[0] >= 1_000 && counts[1] >= 1_000, "{counts:?}");
+            assert_eq!(wrong, 0, "{which}");
+        }
+
+        // All of it at once, for people to look at.
+        let Ok(folder) = std::env::var("HORIZON_PICTURES") else { return };
+        stage.world.lights = world.lights.iter().map(|l| GpuLight { color: l.color.map(|c| c * 900.0), ..*l }).collect();
+        stage.world.environment = GpuEnvironment {
+            sun_color: [20_000.0; 3],
+            sun_cos_radius: 0.265f32.to_radians().cos(),
+            sky_intensity: 0.12,
+            gi_intensity: 1.0,
+            gi_mode: GiMode::Sky as u32,
+            flags: SKY_ATMOSPHERE | SUN_SHADOWS,
+            ..world.environment
+        };
+        stage.settle(&rig);
+        let shot = stage.shoot(&rig);
+        let mean = shot.hdr.iter().map(|c| f64::from(c.element_sum() / 3.0).max(1e-3).ln()).sum::<f64>() / shot.hdr.len() as f64;
+        let exposure = 0.25 / mean.exp() as f32;
+        let bytes: Vec<u8> = shot
+            .hdr
+            .iter()
+            .flat_map(|light| {
+                let shown = horizon_graphics::ToneMap::Agx.apply_linear(*light * exposure).to_array();
+                let [r, g, b] = shown.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+                [r, g, b, 255]
+            })
+            .collect();
+        let path = format!("{folder}/lit_room-{}-1920x1080.rgba", rig.name);
+        std::fs::write(&path, bytes).unwrap();
+        println!("{path}");
+    });
+}
+
+/// A curtain whose lower half is cut away by its map throws the shadow of the upper half, and leaves of a
+/// one-sided material only throw one from their front.
+#[test]
+#[ignore = "needs a GPU"]
+fn maps_cut_holes_into_shadows() {
+    each("maps_cut_holes_into_shadows", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        world.instances.truncate(1);
+        let curtain = |x: f32| instance(BOX, Vec3::new(x, 2.0, 0.0), Quat::from_rotation_y(0.3), Vec3::new(2.4, 3.0, 0.02));
+        world.instances.extend([curtain(-3.0), curtain(2.0)]);
+        for curtain in &mut world.instances[1..] {
+            (curtain.flags, curtain.material_base) = (curtain.flags | INSTANCE_FORCE_MASKED, 1);
+        }
+        // What the map leaves of them: the upper half, and at the lower edge half of the face that looks down.
+        let mut truth = yard([1280, 720], POOL);
+        truth.lights = lamps();
+        truth.instances.truncate(1);
+        world.views = vec![looking(Vec3::new(0.0, 6.0, 5.0), Vec3::new(0.5, 0.0, 0.0), [1280, 720], POOL)];
+        truth.views = world.views.clone();
+        for x in [-3.0, 2.0] {
+            let half = Vec3::new(2.4, 1.5, 0.02);
+            truth.instances.push(instance(BOX, Vec3::new(x, 2.75, 0.0), Quat::from_rotation_y(0.3), half));
+            // Wide enough for the rays around a point to find it. Its own shadow is too narrow to judge.
+            let edge = Vec3::new(2.4, 0.04, 0.04);
+            truth.instances.push(instance(BOX, Vec3::new(x, 0.5, 0.0), Quat::from_rotation_y(0.3), edge));
+        }
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        let handle = map_handle(512, false, 3);
+        let level = |level: u32| {
+            let side = 512u32 >> level;
+            (0..side * side).flat_map(|i| [255, 255, 255, if i / side < side.div_ceil(2) { 255 } else { 0 }]).collect()
+        };
+        let map = CookedTexture { format: TextureFormat3D::Rgba8, size: 512, mips: (0..10).map(level).collect() };
+        let mut maps = MapArrays::new(&rig.gpu);
+        assert_eq!(maps.upload(&rig.gpu, &[(handle, Arc::new(map))]), []);
+        rig.scene.material_maps = maps.maps().clone();
+        let material =
+            GpuMaterial { alpha_cutoff: 0.5, flags: MATERIAL_TWO_SIDED, base_color_map: handle.into(), ..Default::default() };
+        rig.gpu.queue.write_buffer(&rig.scene.materials, size_of::<GpuMaterial>() as u64, bytemuck::bytes_of(&material));
+        rig.gpu.queue.write_buffer(&rig.scene.instance_materials, 4, bytemuck::bytes_of(&1u32));
+        rig.draw();
+        let scene = Rays::new(&truth);
+        for light in [NONE, 0, 1] {
+            let mut points = scene.receivers(&truth, Some(light).filter(|l| *l != NONE), |_| 0.0, 8_000, &mut Random(4));
+            // The curtains themselves are cut as well, so ask about the floor.
+            points.retain(|(p, _)| p.position.y < 1e-3);
+            let points: Vec<_> = points.into_iter().map(|(p, _)| p).collect();
+            let (mut dark, mut wrong) = (0, 0);
+            for (point, answer) in points.iter().zip(rig.ask(&points)) {
+                let way = to_light(&truth, point, 0.1).unwrap();
+                // A texel of the map is 6 mm of the curtain.
+                let reach = texel_at(&rig, light, point.position) * 4.0 + 0.02;
+                let Some(lit) = scene.light_at(point, way, reach) else { continue };
+                dark += u32::from(!lit);
+                wrong += u32::from(answer != [f32::from(u8::from(lit)); 2]);
+            }
+            let light = if light == NONE { "sun".into() } else { format!("light {light}") };
+            println!("{name}, {light}: {dark} dark points under the curtains, {wrong} wrong");
+            assert!(dark > 40, "{name}, {light}: {dark}");
+            assert_eq!(wrong, 0, "{name}, {light}");
+        }
+    });
+}
+
+/// 1,024 balls of 180,000 triangles over 100 x 100 m, at 2560 x 1440. The plan's budget is 1.2 ms.
+#[test]
+#[ignore = "measures, and needs a GPU to itself"]
+fn time_of_shadow_pages() {
+    each("time_of_shadow_pages", |name, gpu| {
+        if !gpu.device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS) {
+            println!("{name}: no timestamps");
+            return;
+        }
+        let mut meshes = meshes();
+        meshes[BALL as usize] = cook(&horizon_nanite::mesh3d::primitives::sphere(1.0, 300));
+        let mut random = Random(5);
+        let mut world = yard([2560, 1440], [8192, 8192]);
+        world.instances.truncate(1);
+        world.instances[0] = instance(BOX, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(400.0, 1.0, 400.0));
+        for i in 0..1024 {
+            let [x, z] = [i % 32, i / 32].map(|v| (v as f32 - 15.5) * 3.2 + random.between(-0.8, 0.8));
+            let size = random.between(0.4, 1.2);
+            world.instances.push(instance(BALL, Vec3::new(x, size, z), random.rotation(), Vec3::splat(size)));
+        }
+        world.views = vec![looking(Vec3::new(2.0, 5.0, 30.0), Vec3::new(0.0, 0.0, 0.0), [2560, 1440], [8192, 8192])];
+        let clusters: usize = world.instances.iter().map(|i| meshes[i.mesh as usize].clusters.len()).sum();
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        rig.measure(1);
+        rig.draw();
+        println!("{name}: {clusters} clusters, first frame {} pages, {:?} ms", rig.drawn(), rig.times());
+        #[derive(Clone, Copy, PartialEq)]
+        enum Change {
+            Nothing,
+            Sun,
+            Balls(usize),
+        }
+        let change = |rig: &mut Rig, change: Change, odd: bool| match change {
+            Change::Nothing => {}
+            Change::Sun => {
+                let turn = Quat::from_rotation_z(if odd { 0.0 } else { 0.1 });
+                rig.world.environment.sun_direction = (turn * SUN.normalize()).to_array();
+            }
+            // Spread over the field.
+            Change::Balls(count) => {
+                for i in 0..count {
+                    let number = 1 + (i * 397 + 200) % 1024;
+                    rig.world.instances[number].world[1][3] += if odd { -0.02 } else { 0.02 };
+                    rig.world.moved.push(number as u32..number as u32 + 1);
+                }
+            }
+        };
+        let measure = |rig: &mut Rig, what: &str, kind: Change| {
+            const FRAMES: usize = 120;
+            rig.measure(FRAMES as u32);
+            for frame in 0..FRAMES {
+                change(rig, kind, frame % 2 == 1);
+                rig.draw();
+            }
+            let mut all = rig.times().split_off(FRAMES / 3);
+            all.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            let [total, find, cull, draw] = all[all.len() / 2];
+            println!(
+                "{name}, {what}: {total:.3} ms (pages {find:.3}, clusters {cull:.3}, drawing {draw:.3}), \
+                 fastest tenth {:.3}, slowest {:.3}, {} of {} pages drawn",
+                all[all.len() / 10][0],
+                all[all.len() * 9 / 10][0],
+                rig.drawn(),
+                rig.pages().len()
+            );
+        };
+        // As many balls as it takes to have a tenth of the pages drawn again.
+        let tenth = |rig: &mut Rig| {
+            let wanted = rig.pages().len() as u32;
+            for balls in (2..1024).step_by(2) {
+                (0..2).for_each(|odd| {
+                    change(rig, Change::Balls(balls), odd == 1);
+                    rig.draw();
+                });
+                if rig.drawn() * 100 >= wanted * 9 {
+                    return Change::Balls(balls);
+                }
+            }
+            panic!("{name}: they are not seen");
+        };
+        measure(&mut rig, "sun, nothing moves", Change::Nothing);
+        let some = tenth(&mut rig);
+        measure(&mut rig, "sun, a tenth moves", some);
+        measure(&mut rig, "sun, the sun jumps", Change::Sun);
+        for i in 0..8 {
+            let at = Vec3::new((i % 4) as f32 * 9.0 - 13.0, 4.0, 20.0 - (i / 4) as f32 * 12.0);
+            rig.world.lights.push(omni(at, 12.0, Vec3::ONE));
+        }
+        rig.measure(1);
+        rig.draw();
+        println!("{name}: 8 lights come, {} pages, {:?} ms", rig.drawn(), rig.times());
+        measure(&mut rig, "sun and 8 lights, nothing moves", Change::Nothing);
+        let some = tenth(&mut rig);
+        measure(&mut rig, "sun and 8 lights, a tenth moves", some);
+    });
+}

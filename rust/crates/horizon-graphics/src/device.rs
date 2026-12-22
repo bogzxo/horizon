@@ -1,3 +1,4 @@
+use crate::Caps3D;
 use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 
@@ -68,6 +69,17 @@ fn announce_adapter(adapter: &wgpu::Adapter) {
     );
 }
 
+/// One line for every device that 3D gets, so that a report of a slow game says which paths ran.
+fn log_3d(gpu: &GraphicsDevice, caps: Caps3D) {
+    let info = gpu.adapter.get_info();
+    let (hardware, software) = caps.raster();
+    horizon_core::log_info!(
+        "3D on {} ({:?}): {hardware:?}, small clusters {software:?}",
+        info.name,
+        info.backend
+    );
+}
+
 #[derive(Debug, Clone)]
 pub struct GraphicsDevice {
     pub adapter: wgpu::Adapter,
@@ -90,36 +102,74 @@ impl GraphicsDevice {
     pub fn instance() -> wgpu::Instance {
         #[cfg(target_os = "windows")]
         {
-            // DirectComposition (`DxgiFromVisual`) unlocks `CompositeAlphaMode::PreMultiplied`
-            // on Windows so native DWM Acrylic/Mica backdrops work cleanly without breaking opaque mode.
-            // Default to DX12 so OpenGL's nvoglv64.dll ICD (~41 MB) is never loaded; fall back to
-            // Vulkan only when no DX12 adapter is enumerated.
-            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-            desc.backends = wgpu::Backends::DX12;
-            desc.backend_options.dx12.presentation_system =
-                wgpu::Dx12SwapchainKind::DxgiFromVisual;
-            let desc = desc.with_env();
-            let wanted = desc.backends;
-            let instance = wgpu::Instance::new(desc);
-            if wanted == wgpu::Backends::DX12 {
-                // wgpu 31 makes `enumerate_adapters` async for wasm32; on native Windows it resolves
-                // synchronously on the first poll. Fall back to Vulkan only if no DX12 adapter exists.
-                let waker = std::task::Waker::noop();
-                let mut cx = std::task::Context::from_waker(waker);
-                let mut fut = std::pin::pin!(instance.enumerate_adapters(wgpu::Backends::DX12));
-                if matches!(
-                    std::future::Future::poll(fut.as_mut(), &mut cx),
-                    std::task::Poll::Ready(adapters) if adapters.is_empty()
-                ) {
-                    let mut vk_desc = wgpu::InstanceDescriptor::new_without_display_handle();
-                    vk_desc.backends = wgpu::Backends::VULKAN;
-                    return wgpu::Instance::new(vk_desc);
-                }
-            }
-            return instance;
+            Self::windows_instance(None)
         }
         #[cfg(not(target_os = "windows"))]
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env())
+    }
+    /// [`instance`](Self::instance) for a program that shows 3D: on Windows, DX12 compiles its shaders
+    /// with `dxcompiler.dll` where that is found, which mesh shaders and 64-bit atomics need. Without
+    /// the file it is the same instance as before. A program that asks for no 3D has no use for this
+    /// and never loads the file.
+    pub fn instance_3d() -> wgpu::Instance {
+        #[cfg(target_os = "windows")]
+        {
+            let dxc = crate::dxc::find();
+            if dxc.is_none() {
+                horizon_core::log_info!(
+                    "no dxcompiler.dll beside the program or at HORIZON_DXC: on DX12, 3D runs \
+                     without mesh shaders and 64-bit atomics"
+                );
+            }
+            Self::windows_instance(dxc.as_deref())
+        }
+        #[cfg(not(target_os = "windows"))]
+        Self::instance()
+    }
+    /// `dxc` is a compiler library for DX12, or none to leave the choice to wgpu.
+    #[cfg(target_os = "windows")]
+    fn windows_instance(dxc: Option<&std::path::Path>) -> wgpu::Instance {
+        // DirectComposition (`DxgiFromVisual`) unlocks `CompositeAlphaMode::PreMultiplied`
+        // on Windows so native DWM Acrylic/Mica backdrops work cleanly without breaking opaque mode.
+        // Default to DX12 so OpenGL's nvoglv64.dll ICD (~41 MB) is never loaded; fall back to
+        // Vulkan only when no DX12 adapter is enumerated.
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::DX12;
+        desc.backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
+        if let Some(path) = dxc.and_then(std::path::Path::to_str) {
+            desc.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::DynamicDxc {
+                dxc_path: path.to_string(),
+            };
+        }
+        let desc = desc.with_env();
+        let wanted = desc.backends;
+        let instance = wgpu::Instance::new(desc);
+        // wgpu 31 makes `enumerate_adapters` async for wasm32; on native Windows it resolves
+        // synchronously on the first poll.
+        let no_dx12 = || {
+            let waker = std::task::Waker::noop();
+            let mut cx = std::task::Context::from_waker(waker);
+            let mut fut = std::pin::pin!(instance.enumerate_adapters(wgpu::Backends::DX12));
+            matches!(
+                std::future::Future::poll(fut.as_mut(), &mut cx),
+                std::task::Poll::Ready(adapters) if adapters.is_empty()
+            )
+        };
+        if let Some(path) = dxc
+            && wanted.contains(wgpu::Backends::DX12)
+            && no_dx12()
+        {
+            // wgpu drops the whole backend when the library does not load.
+            horizon_core::log_warning!("DX12 did not start with {}, trying without it", path.display());
+            return Self::windows_instance(None);
+        }
+        // Fall back to Vulkan only if no DX12 adapter exists.
+        if wanted == wgpu::Backends::DX12 && no_dx12() {
+            let mut vk_desc = wgpu::InstanceDescriptor::new_without_display_handle();
+            vk_desc.backends = wgpu::Backends::VULKAN;
+            return wgpu::Instance::new(vk_desc);
+        }
+        instance
     }
     /// Creates an instance tuned for translucent DWM backdrop composition when `translucent` is set.
     pub fn instance_for_backdrop(translucent: bool) -> wgpu::Instance {
@@ -154,6 +204,76 @@ impl GraphicsDevice {
         surface: Option<&wgpu::Surface<'_>>,
         timestamps: bool,
     ) -> Result<Self, GraphicsError> {
+        let adapter = Self::adapter(instance, surface).await?;
+        let features = requested_features(adapter.features(), timestamps);
+        let limits = required_limits(&adapter.limits());
+        Self::open(adapter, features, limits, wgpu::ExperimentalFeatures::disabled()).await
+    }
+    /// A device for the 3D renderer, and what it was given beyond the device of
+    /// [`request`](Self::request): every part of [`Caps3D`] that the adapter has. An adapter with none
+    /// of it gets the same device as `request`. Make the instance with
+    /// [`instance_3d`](Self::instance_3d).
+    pub async fn request_3d(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<(Self, Caps3D), GraphicsError> {
+        Self::request_3d_with(instance, surface, Caps3D::ALL).await
+    }
+    /// As [`request_3d`](Self::request_3d), with nothing that is not in `wanted`. Tests compare the
+    /// pictures of a full and a plain device with it.
+    pub async fn request_3d_with(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        wanted: Caps3D,
+    ) -> Result<(Self, Caps3D), GraphicsError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let experimental = crate::experimental::token;
+        #[cfg(target_arch = "wasm32")]
+        let experimental = wgpu::ExperimentalFeatures::disabled;
+        Self::request_caps(instance, surface, wanted, experimental).await
+    }
+    /// `experimental` is called only for an adapter with mesh shaders.
+    async fn request_caps(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        wanted: Caps3D,
+        experimental: fn() -> wgpu::ExperimentalFeatures,
+    ) -> Result<(Self, Caps3D), GraphicsError> {
+        let mut adapter = Self::adapter(instance, surface).await?;
+        let supported = adapter.limits();
+        let mut caps = Caps3D::offered(adapter.features(), &supported).and(wanted);
+        if caps != Caps3D::default() {
+            let limits = caps.limits(required_limits(&supported), &supported);
+            let experimental = if caps.mesh_shaders {
+                experimental()
+            } else {
+                wgpu::ExperimentalFeatures::disabled()
+            };
+            match Self::open(adapter, caps.features(), limits, experimental).await {
+                Ok(gpu) => {
+                    log_3d(&gpu, caps);
+                    return Ok((gpu, caps));
+                }
+                Err(error) => {
+                    horizon_core::log_warning!(
+                        "the device for 3D was refused, trying a plain one: {error}"
+                    );
+                    // A browser hands out one device an adapter.
+                    adapter = Self::adapter(instance, surface).await?;
+                    caps = Caps3D::default();
+                }
+            }
+        }
+        let limits = required_limits(&adapter.limits());
+        let plain = wgpu::ExperimentalFeatures::disabled();
+        let gpu = Self::open(adapter, wgpu::Features::empty(), limits, plain).await?;
+        log_3d(&gpu, caps);
+        Ok((gpu, caps))
+    }
+    async fn adapter(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<wgpu::Adapter, GraphicsError> {
         let adapter = instance
             .request_adapter(&adapter_options(
                 surface,
@@ -162,16 +282,25 @@ impl GraphicsDevice {
             .await?;
         #[cfg(not(target_arch = "wasm32"))]
         announce_adapter(&adapter);
+        Ok(adapter)
+    }
+    async fn open(
+        adapter: wgpu::Adapter,
+        required_features: wgpu::Features,
+        required_limits: wgpu::Limits,
+        experimental_features: wgpu::ExperimentalFeatures,
+    ) -> Result<Self, GraphicsError> {
         // Deliberately require only core WebGPU features. Don't inherit native binding arrays
         // from the desktop adapter when developing a portable shader. The WebGPU default limits
         // are clamped to what the adapter has, so a weak adapter still gets a device, and the
-        // texture size follows the adapter so a swapchain above 8192 pixels still fits.
-        let supported = adapter.limits();
+        // texture size follows the adapter so a swapchain above 8192 pixels still fits. Only
+        // `request_3d_with` asks for more, and only for what `Caps3D` names.
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Horizon"),
-                required_features: requested_features(adapter.features(), timestamps),
-                required_limits: required_limits(&supported),
+                required_features,
+                required_limits,
+                experimental_features,
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
                 ..Default::default()
             })

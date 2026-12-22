@@ -1,0 +1,437 @@
+//! The tables of the sky, and the numbers lighting takes from them.
+
+use bytemuck::{Pod, Zeroable};
+use glam::Vec3;
+use horizon_nanite::gpu::{GpuEnvironment, GpuView, SKY_ATMOSPHERE, SKY_COLOR, SKY_COLOR_SHIFT};
+use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
+
+use super::{SKY_LIGHT, TABLE_FORMAT, bind, filtering, texture_smooth};
+use crate::Projection3D;
+use crate::frame::FrameContext;
+use crate::pass::*;
+use crate::resources::{Gpu, uniform_buffer};
+use crate::shaders::COMMON;
+
+const C: ShaderStages = ShaderStages::COMPUTE;
+const ATMOSPHERE: &str = include_str!("atmosphere.wgsl");
+
+const TRANSMITTANCE_SIZE: [u32; 2] = [256, 64];
+const SCATTERED_SIZE: [u32; 2] = [32, 32];
+const SKY_VIEW_SIZE: [u32; 2] = [192, 108];
+const AIR_SIZE: u32 = 32;
+const SKY_MAP_SIZE: u32 = 64;
+const SKY_MAP_LEVELS: u32 = 6;
+
+/// `SkyLight` in light.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuSkyLight {
+    /// Lux that arrive at the camera across the sun's direction, after the air.
+    pub sun: [f32; 3],
+    /// `SKY_*`
+    pub mode: u32,
+    /// Light that leaves the ground below the horizon, in candela a square metre.
+    pub ground: [f32; 3],
+    /// Kilometres.
+    pub altitude: f32,
+    /// Lux of the sun above the atmosphere.
+    pub outer: [f32; 3],
+    pub pad: u32,
+    /// What `sky_irradiance` turns into lux for any normal.
+    pub sh: [[f32; 4]; 9],
+}
+
+/// `SkyInputs` in atmosphere.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+struct SkyInputs {
+    to_sun: [f32; 3],
+    altitude: f32,
+    sun_color: [f32; 3],
+    intensity: f32,
+    sin_radius: f32,
+    pad: [f32; 3],
+}
+
+impl SkyInputs {
+    /// The ground is at y = 0. Steps of 1% in height can't be seen, and a camera that walks keeps the tables.
+    fn new(environment: &GpuEnvironment, camera_y: f32) -> Self {
+        let height = (camera_y * 0.001).clamp(0.005, 99.0);
+        let cos = environment.sun_cos_radius.clamp(0.0, 1.0);
+        Self {
+            to_sun: (-Vec3::from(environment.sun_direction)).normalize_or(Vec3::Y).into(),
+            altitude: ((height.ln() * 100.0).round() * 0.01).exp(),
+            sun_color: environment.sun_color,
+            intensity: environment.sky_intensity,
+            sin_radius: (1.0 - cos * cos).sqrt(),
+            pad: [0.0; 3],
+        }
+    }
+}
+
+/// The maps of the sky, for every pass that wants to know its light. `light.wgsl` has the functions that read them.
+/// Cheap to clone.
+///
+/// Without an atmosphere every map is a single texel: the sky's colour, or black where there is no sky, and air that
+/// takes nothing away. So a reader needs no special case.
+#[derive(Clone)]
+pub struct SkyMaps {
+    generation: u64,
+    /// The share of the sun's light that gets to a height, by the angle to it. White without an atmosphere.
+    pub transmittance: wgpu::TextureView,
+    /// Light by direction, see `sky_view_place`. Alpha is how much of `GpuSkyLight::ground` arrives with it.
+    pub sky_view: wgpu::TextureView,
+    /// The air before every point of the current view, a volume that `air_before` reads.
+    pub air: wgpu::TextureView,
+    /// The sky and the ground by direction, see `sky_map_place`, blurred for rough surfaces in its lower levels.
+    pub sky_map: wgpu::TextureView,
+    /// One [`GpuSkyLight`], a uniform.
+    pub light: wgpu::Buffer,
+    /// Linear, and clamped at the edges.
+    pub sampler: wgpu::Sampler,
+}
+
+impl SkyMaps {
+    /// Of a world without a sky or a sun.
+    pub fn empty(gpu: &Gpu) -> Self {
+        let texel = |label, dimension| {
+            table(gpu, label, [1, 1, 1], 1, dimension, wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default())
+        };
+        let light = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sky light"),
+            size: size_of::<GpuSkyLight>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM
+                | wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        Self {
+            generation: 0,
+            transmittance: texel("no transmittance", wgpu::TextureDimension::D2),
+            sky_view: texel("plain sky view", wgpu::TextureDimension::D2),
+            air: table(gpu, "no air", [1, 1, 1], 1, wgpu::TextureDimension::D3, wgpu::TextureUsages::empty())
+                .create_view(&Default::default()),
+            sky_map: texel("plain sky map", wgpu::TextureDimension::D2),
+            light,
+            sampler: linear_sampler(gpu),
+        }
+    }
+
+    /// A bind group has to be made again when this changes.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Makes the single texels one colour. Their transmittance becomes white.
+    fn fill(&self, encoder: &mut wgpu::CommandEncoder, [r, g, b]: [f32; 3]) {
+        let sky = wgpu::Color { r: r.into(), g: g.into(), b: b.into(), a: 0.0 };
+        for (view, color) in [(&self.sky_view, sky), (&self.sky_map, sky), (&self.transmittance, wgpu::Color::WHITE)] {
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("plain sky"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(color), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+        }
+    }
+}
+
+pub(crate) fn linear_sampler(gpu: &Gpu) -> wgpu::Sampler {
+    gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("linear"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        ..Default::default()
+    })
+}
+
+fn table(
+    gpu: &Gpu,
+    label: &str,
+    [width, height, depth_or_array_layers]: [u32; 3],
+    mip_level_count: u32,
+    dimension: wgpu::TextureDimension,
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers },
+        mip_level_count,
+        sample_count: 1,
+        dimension,
+        format: TABLE_FORMAT,
+        usage: usage | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+const INPUTS: BindGroupLayoutEntry = uniform::<SkyInputs>(0, C);
+const SMOOTH: BindGroupLayoutEntry = filtering(1, C);
+const fn seen(binding: u32) -> BindGroupLayoutEntry {
+    texture_smooth(binding, C, TextureViewDimension::D2)
+}
+const fn written(binding: u32, view_dimension: TextureViewDimension) -> BindGroupLayoutEntry {
+    let ty = wgpu::BindingType::StorageTexture {
+        access: StorageTextureAccess::WriteOnly,
+        format: TABLE_FORMAT,
+        view_dimension,
+    };
+    BindGroupLayoutEntry { binding, visibility: C, ty, count: None }
+}
+const MAP_OUT: &[BindGroupLayoutEntry] = &[written(0, TextureViewDimension::D2)];
+
+const fn stage(entry: &'static str, groups: &'static [&'static [BindGroupLayoutEntry]]) -> PassDesc {
+    PassDesc { entry, also: &[], kind: PassKind::Compute, max_storage: 1, shader: &[COMMON, SKY_LIGHT, ATMOSPHERE], groups }
+}
+
+const TRANSMITTANCE: usize = 0;
+const SCATTERED: usize = 1;
+const SKY_VIEW: usize = 2;
+const LIGHT: usize = 3;
+const SKY_MAP: usize = 4;
+const BLUR: usize = 5;
+const AIR: usize = 6;
+
+pub(super) const TABLES: [PassDesc; 7] = [
+    stage("cs_transmittance", &[&[], MAP_OUT]),
+    stage("cs_scattered", &[&[INPUTS, SMOOTH, seen(2)], MAP_OUT]),
+    stage("cs_sky_view", &[&[INPUTS, SMOOTH, seen(2), seen(3)], MAP_OUT]),
+    stage("cs_sky_light", &[&[INPUTS, SMOOTH, seen(2), seen(4)], &[storage_mut(2, C)]]),
+    stage("cs_sky_map", &[&[INPUTS, SMOOTH, seen(4), uniform::<GpuSkyLight>(5, C)], MAP_OUT]),
+    stage("cs_sky_blur", &[&[SMOOTH, seen(6)], MAP_OUT]),
+    stage(
+        "cs_air",
+        &[&[INPUTS, SMOOTH, seen(2), seen(3), uniform::<GpuView>(7, C)], &[written(1, TextureViewDimension::D3)]],
+    ),
+];
+
+/// Bind groups of one view, which has inputs of its own because its camera has a height of its own.
+struct ViewGroups {
+    generation: u64,
+    inputs: wgpu::Buffer,
+    /// By stage.
+    groups: Vec<wgpu::BindGroup>,
+}
+
+/// What an atmosphere needs beyond the maps it fills. Made when the first world with one is drawn.
+struct Tables {
+    maps: SkyMaps,
+    pipelines: Vec<wgpu::ComputePipeline>,
+    layouts: Vec<Vec<wgpu::BindGroupLayout>>,
+    scattered: wgpu::TextureView,
+    /// The sharp level of the sky map.
+    sharp: wgpu::TextureView,
+    /// By stage, and for the blur by level.
+    outputs: Vec<Vec<wgpu::BindGroup>>,
+    views: Vec<Option<ViewGroups>>,
+    /// Whether the tables that never change are there.
+    made: bool,
+}
+
+impl Tables {
+    fn new(gpu: &Gpu, plain: &SkyMaps) -> Self {
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("atmosphere.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(TABLES[0].source().into()),
+        });
+        let layouts: Vec<_> = TABLES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
+        let pipelines = TABLES.iter().zip(&layouts).map(|(pass, layouts)| {
+            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(pass.entry),
+                layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
+                module: &module,
+                entry_point: Some(pass.entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        });
+        let pipelines = pipelines.collect();
+        let written = wgpu::TextureUsages::STORAGE_BINDING;
+        let flat = |label, [width, height]: [u32; 2], mips| {
+            table(gpu, label, [width, height, 1], mips, wgpu::TextureDimension::D2, written)
+        };
+        let whole = |texture: &wgpu::Texture| texture.create_view(&Default::default());
+        let sky_map = flat("sky map", [SKY_MAP_SIZE; 2], SKY_MAP_LEVELS);
+        let levels: Vec<_> = (0..SKY_MAP_LEVELS)
+            .map(|level| {
+                sky_map.create_view(&wgpu::TextureViewDescriptor {
+                    base_mip_level: level,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let maps = SkyMaps {
+            generation: plain.generation + 1,
+            transmittance: whole(&flat("transmittance", TRANSMITTANCE_SIZE, 1)),
+            sky_view: whole(&flat("sky view", SKY_VIEW_SIZE, 1)),
+            air: whole(&table(gpu, "aerial perspective", [AIR_SIZE; 3], 1, wgpu::TextureDimension::D3, written)),
+            sky_map: whole(&sky_map),
+            ..plain.clone()
+        };
+        let scattered = whole(&flat("light scattered again", SCATTERED_SIZE, 1));
+        let to = |stage: usize, binding: u32, view: &wgpu::TextureView| {
+            bind(gpu, "sky output", &layouts[stage][1], &[(binding, BindingResource::TextureView(view))])
+        };
+        let outputs = vec![
+            vec![to(TRANSMITTANCE, 0, &maps.transmittance)],
+            vec![to(SCATTERED, 0, &scattered)],
+            vec![to(SKY_VIEW, 0, &maps.sky_view)],
+            vec![bind(gpu, "sky output", &layouts[LIGHT][1], &[(2, maps.light.as_entire_binding())])],
+            vec![to(SKY_MAP, 0, &levels[0])],
+            levels[1..].iter().map(|level| to(BLUR, 0, level)).collect(),
+            vec![to(AIR, 1, &maps.air)],
+        ];
+        let sharp = levels[0].clone();
+        Self { maps, pipelines, layouts, scattered, sharp, outputs, views: vec![], made: false }
+    }
+
+    fn view_groups(&self, ctx: &FrameContext<'_>) -> ViewGroups {
+        let gpu = ctx.gpu;
+        let inputs = uniform_buffer(gpu, "sky inputs", size_of::<SkyInputs>() as u64);
+        let maps = &self.maps;
+        let seen = |binding, view| (binding, BindingResource::TextureView(view));
+        let start = [(0, inputs.as_entire_binding()), (1, BindingResource::Sampler(&maps.sampler))];
+        let transmittance = seen(2, &maps.transmittance);
+        let scattered = seen(3, &self.scattered);
+        let sky_view = seen(4, &maps.sky_view);
+        let more: [&[_]; 7] = [
+            &[],
+            std::slice::from_ref(&transmittance),
+            &[transmittance.clone(), scattered.clone()],
+            &[transmittance.clone(), sky_view.clone()],
+            &[sky_view, (5, maps.light.as_entire_binding())],
+            &[seen(6, &self.sharp)],
+            &[transmittance.clone(), scattered, (7, ctx.targets.uniform.as_entire_binding())],
+        ];
+        let groups = more.iter().enumerate().map(|(stage, more)| {
+            let start = match stage {
+                TRANSMITTANCE => &[][..],
+                BLUR => &start[1..],
+                _ => &start[..],
+            };
+            bind(gpu, "sky", &self.layouts[stage][0], &[start, more].concat())
+        });
+        let groups = groups.collect();
+        ViewGroups { generation: ctx.targets.generation(), inputs, groups }
+    }
+}
+
+/// What the maps hold.
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    Nothing,
+    /// One colour, and the sun as it is.
+    Plain([f32; 3], [f32; 3]),
+    Atmosphere(SkyInputs),
+}
+
+/// Fills [`SkyMaps`]. It belongs to [`Light`](crate::light::Light), whose first step comes before everything that
+/// reads them.
+pub struct Atmosphere {
+    plain: SkyMaps,
+    tables: Option<Tables>,
+    held: Held,
+}
+
+impl Atmosphere {
+    pub fn new(gpu: &Gpu) -> Self {
+        Self { plain: SkyMaps::empty(gpu), tables: None, held: Held::Nothing }
+    }
+
+    /// Makes `SceneResources::sky` right for the view. The tables are made again only if the sun, the sky's
+    /// strength or the camera's height changed. The air is made in every frame, because it belongs to the screen.
+    pub fn update(&mut self, ctx: &mut FrameContext<'_>) {
+        let environment = *ctx.environment();
+        if environment.flags & 3 != SKY_ATMOSPHERE {
+            let sky = if environment.flags & 3 == SKY_COLOR {
+                let bytes = (environment.flags >> SKY_COLOR_SHIFT).to_le_bytes();
+                [0, 1, 2].map(|i| (f32::from(bytes[i]) / 255.0 * environment.sky_intensity).min(60_000.0))
+            } else {
+                [0.0; 3]
+            };
+            let wanted = Held::Plain(sky, environment.sun_color);
+            if self.held != wanted {
+                self.held = wanted;
+                self.plain.fill(ctx.encoder, sky);
+                let light = GpuSkyLight { mode: environment.flags & 3, ..plain_light(sky, environment.sun_color) };
+                write(ctx, &self.plain.light, bytemuck::bytes_of(&light));
+            }
+            hand_over(ctx, &self.plain);
+            return;
+        }
+
+        let tables = self.tables.get_or_insert_with(|| Tables::new(ctx.gpu, &self.plain));
+        tables.views.resize_with(ctx.world.views.len().max(ctx.view_index + 1), || None);
+        if tables.views[ctx.view_index].as_ref().is_none_or(|v| v.generation != ctx.targets.generation()) {
+            tables.views[ctx.view_index] = Some(tables.view_groups(ctx));
+        }
+        let Some(view) = &tables.views[ctx.view_index] else { return };
+        let inputs = SkyInputs::new(&environment, ctx.view.camera.position.y);
+        ctx.gpu.queue.write_buffer(&view.inputs, 0, bytemuck::bytes_of(&inputs));
+
+        let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sky"), timestamp_writes: None });
+        let mut run = |stage: usize, output: usize, [x, y]: [u32; 2]| {
+            pass.set_pipeline(&tables.pipelines[stage]);
+            pass.set_bind_group(0, &view.groups[stage], &[]);
+            pass.set_bind_group(1, &tables.outputs[stage][output], &[]);
+            pass.dispatch_workgroups(x, y, 1);
+        };
+        let groups = |size: [u32; 2]| size.map(|v| v.div_ceil(8));
+        if !std::mem::replace(&mut tables.made, true) {
+            run(TRANSMITTANCE, 0, groups(TRANSMITTANCE_SIZE));
+            run(SCATTERED, 0, groups(SCATTERED_SIZE));
+        }
+        if self.held != Held::Atmosphere(inputs) {
+            self.held = Held::Atmosphere(inputs);
+            run(SKY_VIEW, 0, groups(SKY_VIEW_SIZE));
+            run(LIGHT, 0, [1, 1]);
+            run(SKY_MAP, 0, groups([SKY_MAP_SIZE; 2]));
+            for level in 1..SKY_MAP_LEVELS {
+                run(BLUR, level as usize - 1, groups([SKY_MAP_SIZE >> level; 2]));
+            }
+        }
+        // An orthographic view has no eye that the air could lie before.
+        if matches!(ctx.view.camera.projection, Projection3D::Perspective { .. }) {
+            run(AIR, 0, groups([AIR_SIZE; 2]));
+        }
+        drop(pass);
+        hand_over(ctx, &tables.maps);
+    }
+}
+
+/// Puts bytes into a buffer at this place of the frame. `Queue::write_buffer` would do it before the whole frame.
+fn write(ctx: &mut FrameContext<'_>, buffer: &wgpu::Buffer, bytes: &[u8]) {
+    let size = bytes.len() as u64;
+    let staging = ctx.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("sky light upload"),
+        size,
+        usage: wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: true,
+    });
+    // It is mapped from the start, so this can't fail.
+    if let Ok(mut range) = staging.slice(..).get_mapped_range_mut() {
+        range.copy_from_slice(bytes);
+    }
+    staging.unmap();
+    ctx.encoder.copy_buffer_to_buffer(&staging, 0, buffer, 0, size);
+}
+
+fn hand_over(ctx: &mut FrameContext<'_>, maps: &SkyMaps) {
+    ctx.scene.sky = maps.clone();
+}
+
+/// A sky of one colour all round, and a sun that nothing dims.
+fn plain_light(sky: [f32; 3], sun: [f32; 3]) -> GpuSkyLight {
+    let mut light = GpuSkyLight { sun, outer: sun, altitude: 0.005, ..Zeroable::zeroed() };
+    let [r, g, b] = sky.map(|v| v * std::f32::consts::PI);
+    light.sh[0] = [r, g, b, 0.0];
+    light
+}

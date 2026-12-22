@@ -1,0 +1,482 @@
+//! A device, a scene in GPU memory, and a frame of the real passes up to the shadow pages.
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Quat, Vec3};
+use horizon_nanite::gpu::*;
+use horizon_nanite::mesh3d::TriMesh;
+use horizon_nanite::{NaniteMesh, bvh_levels, gpu_mesh};
+use wgpu::{BindGroupLayoutEntry, ShaderStages};
+
+use super::super::*;
+use crate::cull::Cull;
+use crate::frame::{FRAME, Step};
+use crate::raster::hardware::Hardware;
+use crate::resources::{Capacity, ViewResources};
+use crate::shaders::{COMMON, SHADOW, TYPES};
+use crate::view::{self, ViewInputs, instance_rows};
+use crate::{Caps3D, HardwareRaster, Settings3D, SoftwareRaster};
+
+pub const BACKENDS: [&str; 3] = ["Vulkan", "DX12 with FXC", "DX12 with DXC"];
+const ONLY: &str = "HORIZON_GPU_TEST_ONLY";
+
+/// Runs a test on every backend, each in a process of its own. `HORIZON_GPU_TEST_ONLY` picks one by its name.
+pub fn each(test: &str, run: impl FnOnce(&'static str, Gpu)) {
+    assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
+    let has_dxc = std::env::var_os("HORIZON_DXC").is_some();
+    if let Ok(only) = std::env::var(ONLY) {
+        let name = BACKENDS.iter().find(|b| **b == only).unwrap_or_else(|| panic!("there is no {only:?}"));
+        return run(name, device(name));
+    }
+    let backends = BACKENDS.iter().filter(|b| cfg!(windows) || **b == "Vulkan").filter(|b| has_dxc || !b.ends_with("DXC"));
+    let mut failed = vec![];
+    for backend in backends {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&format!("shadow::tests::{test}"), "--exact", "--ignored", "--nocapture", "--test-threads=1"])
+            .env(ONLY, backend)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        println!("{text}{}", String::from_utf8_lossy(&output.stderr));
+        if !output.status.success() || !text.contains("1 passed") {
+            failed.push(backend);
+        }
+    }
+    assert!(failed.is_empty(), "{test} failed on {failed:?}");
+}
+
+pub fn device(name: &str) -> Gpu {
+    let mut description = wgpu::InstanceDescriptor::new_without_display_handle();
+    description.backends = if name == "Vulkan" { wgpu::Backends::VULKAN } else { wgpu::Backends::DX12 };
+    if name.ends_with("DXC") {
+        let dxc_path = std::env::var("HORIZON_DXC").expect("HORIZON_DXC names a dxcompiler.dll");
+        description.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::DynamicDxc { dxc_path };
+    }
+    let instance = wgpu::Instance::new(description);
+    let options =
+        wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() };
+    let adapter = pollster::block_on(instance.request_adapter(&options)).expect(name);
+    let info = adapter.get_info();
+    // The limits of core WebGPU, and timestamps for the test that measures.
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some(name),
+        required_features: adapter.features()
+            & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
+        required_limits: wgpu::Limits::default(),
+        ..Default::default()
+    }))
+    .expect(name);
+    println!("{name}: {} ({:?})", info.name, info.backend);
+    Gpu { device, queue, caps: Caps3D::default() }
+}
+
+pub fn read<T: Pod>(gpu: &Gpu, buffer: &wgpu::Buffer, first: u64, count: u64) -> Vec<T> {
+    let size = size_of::<T>() as u64;
+    let staging = staging(gpu, count * size);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(buffer, first * size, &staging, 0, count * size);
+    gpu.queue.submit([encoder.finish()]);
+    mapped(gpu, &staging)
+}
+fn staging(gpu: &Gpu, size: u64) -> wgpu::Buffer {
+    let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
+    gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("read back"), size, usage, mapped_at_creation: false })
+}
+fn mapped<T: Pod>(gpu: &Gpu, staging: &wgpu::Buffer) -> Vec<T> {
+    staging.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    bytemuck::pod_collect_to_vec(&staging.slice(..).get_mapped_range().unwrap()[..])
+}
+
+const C: ShaderStages = ShaderStages::COMPUTE;
+const PROBE_SHADER: &[&str] = &[COMMON, TYPES, SHADOW, include_str!("probe.wgsl")];
+const SAMPLED: &[BindGroupLayoutEntry] = &sample_bindings(C);
+const PROBE: PassDesc = PassDesc {
+    entry: "cs_probe",
+    also: &[],
+    kind: PassKind::Compute,
+    max_storage: 4,
+    shader: PROBE_SHADER,
+    groups: &[&[uniform::<[u32; 8]>(0, C), storage(1, C), storage_mut(2, C)], &[], &[], SAMPLED],
+};
+const PICTURE: PassDesc = PassDesc {
+    entry: "cs_picture",
+    groups: &[
+        &[uniform::<[u32; 8]>(0, C)],
+        &[uniform::<GpuView>(0, C), texture_depth(1, C), storage(2, C), storage_mut(3, C)],
+        &[],
+        SAMPLED,
+    ],
+    ..PROBE
+};
+
+/// A point to ask about. `light` is the number of a local light, or `NONE` for the sun.
+#[derive(Clone, Copy, Debug)]
+pub struct Receiver {
+    pub position: Vec3,
+    pub normal: Vec3,
+    pub light: u32,
+}
+
+/// A wanted page and what the atlas holds for it.
+#[derive(Clone, PartialEq)]
+pub struct Page {
+    pub number: u32,
+    pub texels: Vec<f32>,
+}
+
+pub struct Rig {
+    pub name: &'static str,
+    pub gpu: Gpu,
+    pub scene: SceneResources,
+    pub world: RenderWorld3D,
+    pub shadow: Shadow,
+    cull: Cull,
+    raster: Hardware,
+    targets: Vec<ViewResources>,
+    pub frame: u32,
+    levels: u32,
+    /// Every page of geometry is in memory when this is `None`, and otherwise those it says yes to.
+    page_base: Vec<u32>,
+    generations: u64,
+    /// Work beside the shadow pages while they are measured. With so little to do the GPU would lower its clock,
+    /// which it doesn't in a game.
+    busy: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
+}
+
+pub fn cook(mesh: &TriMesh) -> NaniteMesh {
+    horizon_nanite::cook(mesh, &Default::default(), &horizon_core::threading::WorkScheduler::new(4)).unwrap()
+}
+
+pub fn instance(mesh: u32, position: Vec3, rotation: Quat, scale: Vec3) -> GpuInstance {
+    let (world, max_scale) = instance_rows(position, rotation, scale);
+    let mirrored = scale.x * scale.y * scale.z < 0.0;
+    let flags = INSTANCE_VISIBLE | if mirrored { INSTANCE_MIRRORED } else { 0 };
+    GpuInstance { world, prev_world: world, mesh, flags, max_scale, prev_max_scale: max_scale, ..Zeroable::zeroed() }
+}
+
+impl Rig {
+    pub fn new(name: &'static str, gpu: Gpu, meshes: &[NaniteMesh], world: RenderWorld3D) -> Self {
+        let total = |count: fn(&NaniteMesh) -> usize| meshes.iter().map(count).sum::<usize>().max(1) as u32;
+        let capacity = Capacity {
+            instances: (world.instances.len() as u32).max(1) + 8,
+            meshes: meshes.len() as u32,
+            headers: total(|m| m.clusters.len()),
+            bvh_nodes: total(|m| m.bvh.len()),
+            heap_pages: total(|m| m.pages.len()),
+            virtual_pages: total(|m| m.pages.len()),
+            instance_materials: 8,
+            materials: 8,
+        };
+        let scene = SceneResources::new(&gpu, capacity);
+        let (mut clusters, mut nodes, mut records, mut heap, mut page_base) = (vec![], vec![], vec![], vec![], vec![]);
+        let mut pages = 0;
+        for mesh in meshes {
+            records.push(gpu_mesh(&mesh.header, clusters.len() as u32, nodes.len() as u32));
+            clusters.extend(mesh.clusters.iter().map(|c| GpuClusterHeader {
+                page: c.page + pages,
+                child_page: if c.child_page == NONE { NONE } else { c.child_page + pages },
+                ..*c
+            }));
+            nodes.extend_from_slice(&mesh.bvh);
+            heap.extend_from_slice(&mesh.page_data);
+            page_base.push(pages);
+            pages += mesh.pages.len() as u32;
+        }
+        let write = |buffer, bytes: &[u8]| gpu.queue.write_buffer(buffer, 0, bytes);
+        write(&scene.headers, bytemuck::cast_slice(&clusters));
+        write(&scene.bvh_nodes, bytemuck::cast_slice(&nodes));
+        write(&scene.meshes, bytemuck::cast_slice(&records));
+        write(&scene.page_table, bytemuck::cast_slice(&(0..pages).collect::<Vec<_>>()));
+        write(&scene.geometry_heap, bytemuck::cast_slice(&heap));
+        write(&scene.materials, bytemuck::cast_slice(&[GpuMaterial { alpha_cutoff: 0.0, ..Default::default() }; 8]));
+        Self {
+            name,
+            scene,
+            world,
+            shadow: Shadow::new(&gpu),
+            cull: Cull::new(&gpu),
+            raster: Hardware::new(&gpu),
+            targets: vec![],
+            frame: 0,
+            levels: meshes.iter().map(|m| bvh_levels(&m.bvh)).max().unwrap_or(1),
+            page_base,
+            generations: 0,
+            busy: None,
+            gpu,
+        }
+    }
+
+    /// Takes pages of a mesh's geometry out of memory, or puts them back.
+    pub fn stream(&self, mesh: usize, pages: u32, resident: impl Fn(u32) -> bool) {
+        let base = self.page_base[mesh];
+        let slots: Vec<_> = (0..pages).map(|p| if resident(p) { base + p } else { NONE }).collect();
+        self.gpu.queue.write_buffer(&self.scene.page_table, u64::from(base) * 4, bytemuck::cast_slice(&slots));
+    }
+
+    /// Forgets every shadow, as if the game had just started.
+    pub fn start_again(&mut self) {
+        self.shadow = Shadow::new(&self.gpu);
+    }
+
+    /// One frame of all views of the world. `moved` of the world is emptied, as the simulation does.
+    pub fn draw(&mut self) {
+        self.frame += 1;
+        self.gpu.queue.write_buffer(&self.scene.instances, 0, bytemuck::cast_slice(&self.world.instances));
+        self.gpu.queue.write_buffer(&self.scene.lights, 0, bytemuck::cast_slice(&self.world.lights));
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        self.targets.truncate(self.world.views.len());
+        for (index, view) in self.world.views.iter().enumerate() {
+            let size = view::render_size(view);
+            if self.targets.get(index).is_none_or(|t| t.size != size) {
+                self.generations += 1 << 32;
+                self.targets.truncate(index);
+                self.targets.push(ViewResources::new(&self.gpu, size, self.generations));
+            }
+            let targets = &mut self.targets[index];
+            let inputs = ViewInputs {
+                frame: self.frame,
+                instance_count: self.world.instances.len() as u32,
+                page_capacity: self.scene.capacity.virtual_pages,
+                size,
+                ..Default::default()
+            };
+            let uniform = view::gpu_view(view, &inputs);
+            self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
+            let mut ctx = FrameContext {
+                gpu: &self.gpu,
+                encoder: &mut encoder,
+                scene: &mut self.scene,
+                targets,
+                world: &self.world,
+                view,
+                view_index: index,
+                frame: self.frame,
+                bvh_levels: self.levels,
+                hardware: HardwareRaster::VertexPulling,
+                software: SoftwareRaster::Off,
+            };
+            for step in FRAME.iter().skip(1) {
+                match *step {
+                    Step::ResetArguments => self.cull.reset(&mut ctx),
+                    Step::InstanceCull(pass) => self.cull.instances(&mut ctx, pass),
+                    Step::NodeCull(pass) => self.cull.nodes(&mut ctx, pass),
+                    Step::MakeArgs(step) => self.cull.make_args(&mut ctx, step),
+                    Step::ClusterCull(pass) => self.cull.clusters(&mut ctx, pass),
+                    Step::Hzb(pass) => self.cull.hzb(&mut ctx, pass),
+                    Step::HardwareRaster(pass) => self.raster.record(&mut ctx, pass),
+                    Step::SoftwareRaster(_) | Step::MergeSoftware(_) => {}
+                    Step::ShadowPages => {
+                        self.shadow.record(&mut ctx);
+                        break;
+                    }
+                    other => panic!("{other:?} comes after the shadow pages"),
+                }
+            }
+        }
+        if let Some((pipeline, group)) = &self.busy {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.dispatch_workgroups(1024, 1, 1);
+        }
+        self.gpu.queue.submit([encoder.finish()]);
+        self.world.moved.clear();
+    }
+
+    pub fn pool(&self) -> &Pool {
+        &self.shadow.kit.as_ref().expect("something throws shadows").pool
+    }
+    pub fn state(&self) -> Vec<u32> {
+        read(&self.gpu, &self.pool().state, 0, STATE_WORDS)
+    }
+    /// Pages drawn by the last camera of the last frame. Its lists had room for everything.
+    pub fn drawn(&self) -> u32 {
+        let state = self.state();
+        assert_eq!(state[1], 0, "{}: a list was full", self.name);
+        state[3]
+    }
+    /// Takes the time of this many frames from now on, with one camera.
+    pub fn measure(&mut self, frames: u32) {
+        let desc = wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: frames * MARKS };
+        self.shadow.times = Some((self.gpu.device.create_query_set(&desc), 0));
+        let device = &self.gpu.device;
+        self.busy.get_or_insert_with(|| {
+            let source = "@group(0) @binding(0) var<storage, read_write> out: array<f32>;
+                @compute @workgroup_size(64) fn busy(@builtin(global_invocation_id) id: vec3<u32>) {
+                    var x = f32(id.x);
+                    for (var i = 0u; i < 20000u; i++) { x = fract(x * 1.37 + 0.11); }
+                    out[id.x] = x;
+                }";
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("busy"),
+                layout: None,
+                module: &module,
+                entry_point: None,
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let out = storage_buffer(&self.gpu, "busy", 65_536 * 4);
+            let entries = [BindGroupEntry { binding: 0, resource: out.as_entire_binding() }];
+            let layout = &pipeline.get_bind_group_layout(0);
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries });
+            (pipeline, group)
+        });
+    }
+    /// Milliseconds each of these frames took: all of it, finding the pages, finding the clusters, and drawing.
+    pub fn times(&self) -> Vec<[f32; 4]> {
+        let (set, count) = self.shadow.times.as_ref().unwrap();
+        let usage = wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC;
+        let desc =
+            wgpu::BufferDescriptor { label: Some("times"), size: u64::from(*count) * 8, usage, mapped_at_creation: false };
+        let output = self.gpu.device.create_buffer(&desc);
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.resolve_query_set(set, 0..*count, &output, 0);
+        self.gpu.queue.submit([encoder.finish()]);
+        let marks: Vec<u64> = read(&self.gpu, &output, 0, u64::from(*count));
+        let period = self.gpu.queue.get_timestamp_period() * 1e-6;
+        let between = |m: &[u64], a: usize, b: usize| m[b].saturating_sub(m[a]) as f32 * period;
+        marks.chunks(MARKS as usize).map(|m| [between(m, 0, 3), between(m, 0, 1), between(m, 1, 2), between(m, 2, 3)]).collect()
+    }
+    /// The virtual pages the last camera has drawn.
+    pub fn drawn_pages(&self) -> Vec<u32> {
+        let words: Vec<u32> = read(&self.gpu, &self.pool().masks, M_DRAWN, MASK_WORDS.into());
+        let bits = |(word, bits): (usize, &u32)| {
+            let bits = *bits;
+            (0..32).filter(move |b| bits >> b & 1 == 1).map(move |b| word as u32 * 32 + b)
+        };
+        words.iter().enumerate().flat_map(bits).collect()
+    }
+
+    /// What the atlas holds for every page that was wanted in the last frame.
+    pub fn pages(&self) -> Vec<Page> {
+        let pool = self.pool();
+        let slots: Vec<[u32; 4]> = read(&self.gpu, &pool.slots, 0, pool.slot_count().into());
+        let table: Vec<u32> = read(&self.gpu, &self.scene.shadow_table, 0, VIRTUAL_PAGES.into());
+        let texture = pool.atlas.texture();
+        let row = texture.width() * 4;
+        let staging = staging(&self.gpu, u64::from(row * texture.height()));
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { aspect: wgpu::TextureAspect::DepthOnly, ..texture.as_image_copy() },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
+            },
+            texture.size(),
+        );
+        self.gpu.queue.submit([encoder.finish()]);
+        let atlas: Vec<f32> = mapped(&self.gpu, &staging);
+        let mut pages = vec![];
+        for (slot, [page, used, ..]) in slots.into_iter().enumerate() {
+            if page == 0 || used != self.frame {
+                continue;
+            }
+            assert_eq!(table[page as usize - 1], slot as u32 + 1, "{}: page {} is wanted and hidden", self.name, page - 1);
+            let corner = [slot as u32 % pool.size[0], slot as u32 / pool.size[0]].map(|v| (v * PAGE_TEXELS) as usize);
+            let rows = (0..PAGE_TEXELS as usize).flat_map(|y| {
+                let at = (corner[1] + y) * texture.width() as usize + corner[0];
+                atlas[at..at + PAGE_TEXELS as usize].iter().copied()
+            });
+            pages.push(Page { number: page - 1, texels: rows.collect() });
+        }
+        pages.sort_unstable_by_key(|p| p.number);
+        pages
+    }
+
+    fn sampled(&self, layout: &wgpu::BindGroupLayout) -> wgpu::BindGroup {
+        let entries = sample_entries(&self.scene);
+        self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
+    }
+    fn run(&self, desc: &PassDesc, groups: [Vec<BindingResource<'_>>; 2], bindings: [&[u32]; 2], size: [u32; 2]) {
+        let device = &self.gpu.device;
+        let layouts = desc.bind_group_layouts(device);
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(desc.entry),
+            source: wgpu::ShaderSource::Wgsl(desc.source().into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(desc.entry),
+            layout: Some(&desc.pipeline_layout(device, &layouts)),
+            module: &module,
+            entry_point: Some(desc.entry),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        for (number, (group, bindings)) in groups.into_iter().zip(bindings).enumerate() {
+            let entries: Vec<_> =
+                bindings.iter().zip(group).map(|(binding, resource)| BindGroupEntry { binding: *binding, resource }).collect();
+            let layout = &layouts[number];
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries });
+            pass.set_bind_group(number as u32, &group, &[]);
+        }
+        let nothing =
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layouts[2], entries: &[] });
+        pass.set_bind_group(2, &nothing, &[]);
+        pass.set_bind_group(3, &self.sampled(&layouts[3]), &[]);
+        pass.dispatch_workgroups(size[0], size[1], 1);
+        drop(pass);
+        self.gpu.queue.submit([encoder.finish()]);
+    }
+
+    fn sun_uniform(&self, size: [u32; 2]) -> wgpu::Buffer {
+        let sun = &self.world.environment;
+        let [x, y, z] = sun.sun_direction.map(f32::to_bits);
+        let words = [x, y, z, sun.sun_cos_radius.to_bits(), self.world.lights.len() as u32, size[0], size[1], self.frame];
+        let buffer = uniform_buffer(&self.gpu, "sun", 32);
+        self.gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&words));
+        buffer
+    }
+
+    /// What `shadow.wgsl` says about each point: one read, and the filter. The last camera asks.
+    pub fn ask(&self, receivers: &[Receiver]) -> Vec<[f32; 2]> {
+        let camera = self.world.views.last().unwrap().camera.position;
+        let words = |r: &Receiver| {
+            let [px, py, pz] = (r.position - camera).to_array().map(f32::to_bits);
+            let [nx, ny, nz] = r.normal.to_array().map(f32::to_bits);
+            [px, py, pz, r.light, nx, ny, nz, 0]
+        };
+        let input: Vec<[u32; 8]> = receivers.iter().map(words).collect();
+        let questions = storage_buffer(&self.gpu, "receivers", size_of_val(&input[..]) as u64);
+        self.gpu.queue.write_buffer(&questions, 0, bytemuck::cast_slice(&input));
+        let answers = storage_buffer(&self.gpu, "answers", receivers.len() as u64 * 8);
+        let sun = self.sun_uniform([0; 2]);
+        let groups = [vec![sun.as_entire_binding(), questions.as_entire_binding(), answers.as_entire_binding()], vec![]];
+        self.run(&PROBE, groups, [&[0, 1, 2], &[]], [256, (receivers.len() as u32).div_ceil(64 * 256)]);
+        read(&self.gpu, &answers, 0, receivers.len() as u64)
+    }
+
+    /// The last view with lights and shadows, as RGBA bytes.
+    pub fn picture(&self) -> ([u32; 2], Vec<u8>) {
+        let targets = self.targets.last().unwrap();
+        let [width, height] = targets.size;
+        let picture = storage_buffer(&self.gpu, "picture", u64::from(width * height) * 4);
+        let sun = self.sun_uniform(targets.size);
+        let view = vec![
+            targets.uniform.as_entire_binding(),
+            BindingResource::TextureView(&targets.depth.view),
+            self.scene.lights.as_entire_binding(),
+            picture.as_entire_binding(),
+        ];
+        let size = [width.div_ceil(8), height.div_ceil(8)];
+        self.run(&PICTURE, [vec![sun.as_entire_binding()], view], [&[0], &[0, 1, 2, 3]], size);
+        (targets.size, read(&self.gpu, &picture, 0, u64::from(width * height) * 4))
+    }
+
+    pub fn world_of(rows: &[[f32; 4]; 3]) -> Mat4 {
+        Mat4::from_cols_array_2d(&[rows[0], rows[1], rows[2], [0.0, 0.0, 0.0, 1.0]]).transpose()
+    }
+}
+
+pub fn looking(from: Vec3, to: Vec3, extent: [u32; 2], shadow_pool: [u32; 2]) -> View3D {
+    let rotation = Quat::from_mat4(&glam::camera::rh::view::look_at_mat4(from, to, Vec3::Y)).conjugate();
+    let camera = Camera { position: from, rotation, ..Default::default() };
+    let settings = Settings3D { shadow_pool, ..Default::default() };
+    View3D { extent, camera, previous: camera, settings, ..Default::default() }
+}

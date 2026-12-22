@@ -1,0 +1,723 @@
+//! The compute rasteriser and the merge against the hardware raster, from lists that the CPU fills.
+
+use glam::{Mat4, Quat, Vec3, Vec4};
+use horizon_graphics::GraphicsDevice;
+use horizon_nanite::gpu::*;
+
+use super::*;
+use crate::raster::hardware::rig::{Image, PATHS, Random, Rig, Scene, Shape, uniform_of};
+use crate::raster::merge::Merge;
+use crate::resources::{ViewResources, storage_buffer};
+use crate::{Camera, Caps3D, HardwareRaster, Projection3D, RenderWorld3D, View3D};
+
+mod timing;
+
+const TIERS: [SoftwareRaster; 3] = [SoftwareRaster::S64, SoftwareRaster::S64Texture, SoftwareRaster::S32];
+const BOTH: [Occlusion; 2] = [Occlusion::First, Occlusion::Second];
+
+const ALL: Card = Card {
+    caps: Caps3D { mesh_shaders: true, int64_buffer: true, int64_texture: true, ..NO_CAPS },
+    texture_atomics: true,
+    vendor: NVIDIA,
+    backend: wgpu::Backend::Vulkan,
+    most_pixels: 1 << 24,
+    longest: 8_192,
+};
+const NO_CAPS: Caps3D = Caps3D {
+    timestamps: false,
+    mesh_shaders: false,
+    int64_buffer: false,
+    int64_texture: false,
+    subgroups: false,
+    bindless: false,
+    bc: false,
+    astc: false,
+    max_binding: 0,
+};
+const SIZE: [u32; 2] = [2560, 1440];
+
+#[test]
+fn each_card_gets_what_it_does_best() {
+    use {HardwareRaster::*, SoftwareRaster::*};
+    let choose = |card: &Card| {
+        let Choice { hardware, software, sw_max_px } = card.choose(&Settings3D::default(), SIZE);
+        (hardware, software, sw_max_px)
+    };
+    let no_buffer = Caps3D { int64_buffer: false, ..ALL.caps };
+    let only_mesh = Caps3D { mesh_shaders: true, ..NO_CAPS };
+    let only_int64 = Caps3D { mesh_shaders: false, ..ALL.caps };
+    assert_eq!(choose(&ALL), (MeshShaders, S64, 24.0));
+    assert_eq!(choose(&Card { caps: only_int64, ..ALL }), (VertexPulling, S64, 24.0));
+    assert_eq!(choose(&Card { caps: no_buffer, ..ALL }), (MeshShaders, S64Texture, 24.0));
+    assert_eq!(choose(&Card { caps: no_buffer, texture_atomics: false, ..ALL }), (VertexPulling, Off, 0.0));
+    // Nothing takes the small clusters away, with which mesh shaders are slower on Vulkan and faster on DX12.
+    assert_eq!(choose(&Card { caps: only_mesh, ..ALL }), (VertexPulling, Off, 0.0));
+    assert_eq!(choose(&Card { caps: only_mesh, backend: wgpu::Backend::Dx12, ..ALL }), (MeshShaders, Off, 0.0));
+    assert_eq!(choose(&Card { caps: NO_CAPS, ..ALL }), (VertexPulling, Off, 0.0));
+    // A card nobody has measured.
+    let amd = Card { vendor: 0x1002, ..ALL };
+    assert_eq!(choose(&amd), (MeshShaders, S64, 16.0));
+    assert_eq!(choose(&Card { caps: only_mesh, backend: wgpu::Backend::Dx12, ..amd }), (VertexPulling, Off, 0.0));
+}
+
+#[test]
+fn settings_are_followed_as_far_as_the_card_can() {
+    use {HardwareRaster::*, SoftwareRaster::*};
+    let choose = |card: &Card, hardware, software, sw_max_px, size| {
+        let settings =
+            Settings3D { hardware_raster: hardware, software_raster: software, sw_max_px, ..Default::default() };
+        let Choice { hardware, software, sw_max_px } = card.choose(&settings, size);
+        (hardware, software, sw_max_px)
+    };
+    let nothing = Card { caps: NO_CAPS, texture_atomics: false, ..ALL };
+    assert_eq!(choose(&ALL, Some(VertexPulling), Some(Off), None, SIZE), (VertexPulling, Off, 0.0));
+    assert_eq!(choose(&ALL, Some(MeshShaders), Some(Off), None, SIZE), (MeshShaders, Off, 0.0));
+    assert_eq!(choose(&ALL, None, Some(S64Texture), Some(40.0), SIZE), (MeshShaders, S64Texture, 40.0));
+    assert_eq!(choose(&nothing, Some(MeshShaders), Some(S64), Some(40.0), SIZE), (VertexPulling, Off, 0.0));
+    // S32 is for whoever asks for a split too.
+    assert_eq!(choose(&nothing, None, Some(S32), None, SIZE), (VertexPulling, Off, 0.0));
+    assert_eq!(choose(&nothing, None, Some(S32), Some(16.0), SIZE), (VertexPulling, S32, 16.0));
+    // No split leaves nothing to draw in software, and none may be larger than the shader's numbers allow.
+    assert_eq!(choose(&ALL, None, None, Some(0.0), SIZE), (VertexPulling, Off, 0.0));
+    assert_eq!(choose(&ALL, None, None, Some(-1.0), SIZE), (VertexPulling, Off, 0.0));
+    assert_eq!(choose(&ALL, None, None, Some(f32::NAN), SIZE), (VertexPulling, Off, 0.0));
+    assert_eq!(choose(&ALL, None, None, Some(1e9), SIZE), (MeshShaders, S64, MAX_CLUSTER_PX));
+    // A view whose pixels don't fit a buffer, and one that doesn't fit a texture either.
+    assert_eq!(choose(&ALL, None, None, None, [7680, 4320]), (MeshShaders, S64Texture, 24.0));
+    assert_eq!(choose(&ALL, None, Some(S32), Some(9.0), [7680, 4320]), (MeshShaders, S64Texture, 9.0));
+    assert_eq!(choose(&ALL, None, None, None, [16_384, 8_192]), (VertexPulling, Off, 0.0));
+}
+
+/// Lists for all three bins.
+struct Lists {
+    scene: Scene,
+    software: Vec<u32>,
+    /// How many of `software` belong to the first pass.
+    first: u32,
+}
+
+impl Lists {
+    fn hardware(scene: Scene) -> Self {
+        Self { scene, software: vec![], first: 0 }
+    }
+
+    /// Moves the clusters of the opaque bin that `wanted` picks into the software bin. They stay in their
+    /// pass and in their order.
+    fn pick(mut self, mut wanted: impl FnMut(&Scene, u32) -> bool) -> Self {
+        let list = std::mem::take(&mut self.scene.lists[BIN_OPAQUE as usize]);
+        let first = std::mem::take(&mut self.scene.first[BIN_OPAQUE as usize]);
+        for (at, visible) in (0u32..).zip(list) {
+            let early = u32::from(at < first);
+            if wanted(&self.scene, visible) {
+                self.software.push(visible);
+                self.first += early;
+            } else {
+                self.scene.lists[BIN_OPAQUE as usize].push(visible);
+                self.scene.first[BIN_OPAQUE as usize] += early;
+            }
+        }
+        self
+    }
+
+    /// As culling splits them: in front of the near plane, and at most `most` pixels wide and high.
+    fn split(self, view: &View3D, most: f32) -> Self {
+        let uniform = uniform_of(view);
+        self.pick(|scene, visible| pixels(scene, visible, &uniform).is_some_and(|size| size <= most))
+    }
+
+    fn counters(&self) -> [u32; COUNTER_WORDS as usize] {
+        let mut counters = self.scene.counters();
+        counters[(C_RASTER + BIN_SOFTWARE) as usize] = self.software.len() as u32;
+        counters[(C_RASTER_P1 + BIN_SOFTWARE) as usize] = self.first;
+        counters
+    }
+
+    /// What `cs_make_args` writes into `GpuFrameArgs::software`, by pass.
+    fn dispatches(&self) -> [[u32; 4]; 2] {
+        [self.first, self.software.len() as u32 - self.first].map(|n| [n.min(128), n.div_ceil(128), 1, 0])
+    }
+}
+
+/// The larger side of a cluster's rectangle on the screen. `None` if it touches the near plane.
+fn pixels(scene: &Scene, visible: u32, view: &GpuView) -> Option<f32> {
+    let item = scene.visible[visible as usize];
+    let rows = scene.instances[item.instance as usize].world.map(Vec4::from);
+    let view_proj = Mat4::from_cols_array_2d(&view.view_proj);
+    let cluster = scene.cluster(item.cluster);
+    let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    let ortho = view.flags & VIEW_ORTHO != 0;
+    for vertex in 0..scene.headers[item.cluster as usize].counts[0] {
+        let local = Vec3::from(cluster.position(vertex.into())).extend(1.0);
+        let world = Vec3::from(rows.map(|row| row.dot(local))) - Vec3::from(view.camera_pos);
+        let clip = view_proj * world.extend(1.0);
+        if if ortho { clip.z > 1.0 } else { clip.w <= view.near * 1.001 } {
+            return None;
+        }
+        let at = Vec3::new(clip.x / clip.w * 0.5 * view.viewport[0], clip.y / clip.w * 0.5 * view.viewport[1], 0.0);
+        (lo, hi) = (lo.min(at), hi.max(at));
+    }
+    Some((hi - lo).max_element())
+}
+
+/// The hardware raster, the compute rasteriser and the merge, in the order of the frame.
+struct Bench {
+    rig: Rig,
+    software: Software,
+    merge: Merge,
+    targets: Vec<ViewResources>,
+    generations: u64,
+}
+
+/// Lists in GPU memory.
+struct Loaded {
+    resources: crate::resources::SceneResources,
+    /// The software dispatch of each pass, which `cs_make_args` would put into the arguments before it.
+    dispatches: wgpu::Buffer,
+}
+
+/// What S64T needs of a device. `Caps3D` leaves out the last of the three.
+const TEXTURE_ATOMICS: wgpu::Features = wgpu::Features::SHADER_INT64
+    .union(wgpu::Features::TEXTURE_INT64_ATOMIC)
+    .union(wgpu::Features::TEXTURE_ATOMIC);
+
+impl Bench {
+    /// Runs a test on both backends. Where the renderer's device can't do S64T and the adapter can, it runs
+    /// again on a device that can, which then has no mesh shaders and no S64.
+    fn each(test: &str, mut run: impl FnMut(Self)) {
+        Rig::each(module_path!(), test, |rig| {
+            let whole = rig.gpu.device.features().contains(TEXTURE_ATOMICS);
+            let textures = (!whole).then(|| Self::with_texture_atomics(&rig)).flatten();
+            run(Self::new(rig));
+            textures.into_iter().for_each(run);
+        });
+    }
+
+    fn with_texture_atomics(rig: &Rig) -> Option<Self> {
+        let old = &rig.device;
+        if !old.adapter.features().contains(TEXTURE_ATOMICS) {
+            println!("{} has no 64-bit atomics on textures", rig.name);
+            return None;
+        }
+        let instance = if rig.name == "DX12" { GraphicsDevice::instance_3d() } else {
+            let mut vulkan = wgpu::InstanceDescriptor::new_without_display_handle();
+            vulkan.backends = wgpu::Backends::VULKAN;
+            wgpu::Instance::new(vulkan)
+        };
+        let mut device = pollster::block_on(GraphicsDevice::request(&instance, None)).unwrap();
+        let limits = wgpu::Limits {
+            max_storage_buffer_binding_size: old.device.limits().max_storage_buffer_binding_size,
+            max_buffer_size: old.device.limits().max_buffer_size,
+            ..device.device.limits()
+        };
+        let timestamps = old.device.features() & wgpu::Features::TIMESTAMP_QUERY;
+        (device.device, device.queue) = pollster::block_on(device.adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: TEXTURE_ATOMICS | timestamps,
+            required_limits: limits,
+            ..Default::default()
+        }))
+        .unwrap();
+        let caps = Caps3D { mesh_shaders: false, int64_buffer: false, ..rig.gpu.caps };
+        Some(Self::new(Rig::on(rig.name, device, caps)))
+    }
+
+    /// The ways the hardware can draw here.
+    fn paths(&self) -> &'static [HardwareRaster] {
+        if self.rig.gpu.caps.mesh_shaders { &PATHS } else { &PATHS[..1] }
+    }
+
+    fn new(rig: Rig) -> Self {
+        let (software, merge) = (Software::new(&rig.gpu), Merge::new(&rig.gpu));
+        Self { rig, software, merge, targets: vec![], generations: 0 }
+    }
+
+    fn tiers(&self) -> Vec<SoftwareRaster> {
+        let caps = &self.rig.gpu.caps;
+        let has = |tier: &SoftwareRaster| match tier {
+            SoftwareRaster::S64 => caps.int64_buffer,
+            SoftwareRaster::S64Texture => self.rig.gpu.device.features().contains(TEXTURE_ATOMICS),
+            _ => true,
+        };
+        TIERS.into_iter().filter(has).collect()
+    }
+
+    fn load(&mut self, lists: &Lists, hardware: HardwareRaster) -> Loaded {
+        let resources = self.rig.load(&lists.scene).resources;
+        let gpu = &self.rig.gpu;
+        let write = |buffer: &wgpu::Buffer, at: u64, bytes: &[u8]| gpu.queue.write_buffer(buffer, at, bytes);
+        let place = u64::from(BIN_SOFTWARE * VISIBLE_CAP) * 4;
+        write(&resources.raster_list, place, bytemuck::cast_slice(&lists.software));
+        write(&resources.counters, 0, bytemuck::cast_slice(&lists.counters()));
+        write(&resources.frame_args, 0, bytemuck::bytes_of(&lists.scene.frame_args(hardware)));
+        let dispatches = storage_buffer(gpu, "software dispatches", 32);
+        write(&dispatches, 0, bytemuck::cast_slice(&lists.dispatches()));
+        Loaded { resources, dispatches }
+    }
+
+    /// Records views, one after the other as a frame does. `around` is called before the first and after
+    /// each step of both passes.
+    fn record(
+        &mut self,
+        loaded: &mut Loaded,
+        views: &[View3D],
+        hardware: HardwareRaster,
+        software: SoftwareRaster,
+        mut around: impl FnMut(&mut wgpu::CommandEncoder),
+    ) -> wgpu::CommandEncoder {
+        for (index, view) in views.iter().enumerate() {
+            if self.targets.get(index).is_none_or(|t| t.size != view.extent) {
+                self.generations += 1 << 32;
+                let made = ViewResources::new(&self.rig.gpu, view.extent, self.generations);
+                self.targets.truncate(index);
+                self.targets.push(made);
+            }
+        }
+        let world = RenderWorld3D { views: views.to_vec(), ..Default::default() };
+        let mut encoder = self.rig.device.encoder("software raster test");
+        for (view_index, view) in views.iter().enumerate() {
+            let targets = &mut self.targets[view_index];
+            self.rig.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform_of(view)));
+            around(&mut encoder);
+            for pass in BOTH {
+                let to = offset_of!(GpuFrameArgs, software) as u64;
+                encoder.copy_buffer_to_buffer(&loaded.dispatches, pass as u64 * 16, &loaded.resources.frame_args, to, 16);
+                let mut ctx = FrameContext {
+                    gpu: &self.rig.gpu,
+                    encoder: &mut encoder,
+                    scene: &mut loaded.resources,
+                    targets,
+                    world: &world,
+                    view,
+                    view_index,
+                    frame: 1,
+                    bvh_levels: 0,
+                    hardware,
+                    software,
+                };
+                self.rig.hardware.record(&mut ctx, pass);
+                around(ctx.encoder);
+                self.software.record(&mut ctx, pass);
+                around(ctx.encoder);
+                self.merge.record(&mut ctx, pass, &self.software);
+                around(ctx.encoder);
+            }
+        }
+        encoder
+    }
+
+    fn image(&self, view: usize) -> Image {
+        let targets = &self.targets[view];
+        Image {
+            size: targets.size,
+            ids: self.rig.gpu.read_texture(&targets.visibility.texture, 0),
+            depth: self.rig.gpu.read_texture(&targets.depth.texture, 0),
+        }
+    }
+
+    fn draw(&mut self, loaded: &mut Loaded, view: &View3D, software: SoftwareRaster) -> Image {
+        self.draw_with(loaded, view, HardwareRaster::VertexPulling, software)
+    }
+
+    fn draw_with(&mut self, loaded: &mut Loaded, view: &View3D, hardware: HardwareRaster, software: SoftwareRaster) -> Image {
+        let encoder = self.record(loaded, std::slice::from_ref(view), hardware, software, |_| ());
+        self.rig.device.submit(encoder);
+        self.image(0)
+    }
+}
+
+/// Clusters all round the camera, `size` radians wide, before and behind each other. Some are mirrored, some
+/// stretched, every fourth is in the masked bin, and a few are so near that the near plane cuts them.
+fn swarm(count: usize, size: std::ops::Range<f32>, random: &mut Random) -> Scene {
+    let mut scene = Scene::new(&Shape::all());
+    for i in 0..count {
+        let near = i % 600 == 0;
+        let away = if near { 0.3 } else { random.between(2.0, 30.0) };
+        let place = random.rotation() * Vec3::X * away;
+        let scale = [(); 3].map(|_| {
+            let half = random.between(size.start, size.end) * if near { 0.2 } else { away * 0.5 };
+            if random.unit() < 0.3 { -half } else { half }
+        });
+        let bin = if i % 4 == 0 { BIN_MASKED } else { BIN_OPAQUE };
+        scene.add(bin, 1 + i as u32 % 4, place, random.rotation(), Vec3::from(scale));
+    }
+    scene
+}
+
+fn views() -> Vec<View3D> {
+    let turned = Camera { rotation: Quat::from_rotation_y(2.0) * Quat::from_rotation_x(-0.5), ..Default::default() };
+    let flat = Camera { projection: Projection3D::Orthographic { height: 14.0 }, ..turned };
+    vec![
+        View3D { extent: [1280, 720], ..Default::default() },
+        View3D { extent: [2560, 1440], camera: turned, ..Default::default() },
+        View3D { extent: [641, 359], camera: flat, ..Default::default() },
+    ]
+}
+
+/// The same scenes with every opaque cluster that may go to the software bin in it, and with none. What is
+/// left of a difference is at the edges of triangles, where the two put a corner one step apart, and where
+/// two surfaces cross. Where both show the same triangle they agree on its depth.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn software_equals_hardware_except_at_edges() {
+    Bench::each("software_equals_hardware_except_at_edges", |mut bench| {
+        for (number, view) in views().iter().enumerate() {
+            for (label, count, size) in [("large", 10_000, 0.03..0.09), ("small", 100_000, 0.004..0.03)] {
+                let scene = |random: &mut Random| {
+                    let mut scene = swarm(count, size.clone(), random);
+                    scene.split(0.4, random);
+                    Lists::hardware(scene)
+                };
+                let whole = scene(&mut Random(41));
+                let mut loaded = bench.load(&whole, HardwareRaster::VertexPulling);
+                let expected = bench.draw(&mut loaded, view, SoftwareRaster::Off);
+                let lists = scene(&mut Random(41)).split(view, MAX_CLUSTER_PX);
+                assert!(lists.software.len() > count / 40, "{}", lists.software.len());
+                let mut loaded = bench.load(&lists, HardwareRaster::VertexPulling);
+                for tier in bench.tiers() {
+                    let image = bench.draw(&mut loaded, view, tier);
+                    let mut by_software = vec![false; lists.scene.visible.len() + 1];
+                    lists.software.iter().for_each(|v| by_software[*v as usize + 1] = true);
+                    let shown = image.ids.iter().filter(|id| by_software[id[0] as usize]).count();
+                    let differ = image.ids.iter().zip(&expected.ids).filter(|(a, b)| a != b).count();
+                    let holes = image.ids.iter().zip(&expected.ids).filter(|(a, b)| (a[0] == 0) != (b[0] == 0)).count();
+                    // Two ways to interpolate, both within a few steps of a corner's own depth.
+                    let same = (0..image.ids.len()).filter(|i| image.ids[*i] == expected.ids[*i]);
+                    let off = same.map(|i| (image.depth[i] - expected.depth[i]).abs() / expected.depth[i].max(1e-6));
+                    let off = off.fold(0.0, f32::max);
+                    println!(
+                        "{} {tier:?} {label}, view {number}: {} clusters, {shown} px of {} covered; {differ} px ({:.4}%) \
+                         show another triangle, {holes} differ in being covered; depth off by {off:e}",
+                        bench.rig.name,
+                        lists.software.len(),
+                        expected.covered(),
+                        differ as f64 * 100.0 / image.ids.len() as f64,
+                    );
+                    assert!(shown * 5 > expected.covered(), "the compute rasteriser draws something");
+                    assert!(differ * 1_000 < image.ids.len(), "{differ} px");
+                    assert!(off < 1e-3, "depth off by {off:e}");
+                }
+            }
+        }
+    });
+}
+
+/// A wavy ground in clusters that share their borders. Every pixel sees it, and neighbours are in different
+/// bins.
+fn ground(random: &mut Random, across: usize, tilt: f32) -> Scene {
+    const CELLS: usize = 7;
+    let side = across * CELLS + 1;
+    let step = 3.0 / (side - 1) as f32;
+    let points: Vec<Vec3> = (0..side * side)
+        .map(|i| {
+            let (x, y) = ((i % side) as f32, (i / side) as f32);
+            // Not so far that a triangle turns its back.
+            let [dx, dy, dz] = [(); 3].map(|_| random.between(-0.3, 0.3) * step);
+            Vec3::new(x * step - 1.5 + dx, y * step - 1.5 + dy, dz * tilt)
+        })
+        .collect();
+    let shapes: Vec<_> = (0..across * across)
+        .map(|c| {
+            let corner = c / across * CELLS * side + c % across * CELLS;
+            let vertices = (0..64).map(|i| points[corner + i / 8 * side + i % 8]).collect();
+            let squares = (0..49u8).map(|i| i / 7 * 8 + i % 7);
+            // Split along either diagonal.
+            let triangles = squares.flat_map(|i| match random.below(2) {
+                0 => [[i, i + 1, i + 9], [i, i + 9, i + 8]],
+                _ => [[i, i + 1, i + 8], [i + 1, i + 9, i + 8]],
+            });
+            Shape { vertices, triangles: triangles.collect(), ..Default::default() }
+        })
+        .collect();
+    Scene::new(&shapes)
+}
+
+/// Clusters of the ground by the colours of a chessboard, the white ones in the software bin where they may go
+/// there. With all of them in the hardware's bin the sky doesn't show.
+fn chessboards(bench: &mut Bench, seed: u64, sizes: &[[u32; 2]], mut check: impl FnMut(&mut Bench, usize, &View3D, &Lists)) {
+    let mut random = Random(seed);
+    for (round, extent) in sizes.iter().enumerate() {
+        // Small enough for the software bin.
+        let across = if extent[1] > 1_200 { 90 } else { [48, 64, 90][round % 3] };
+        let mut scene = ground(&mut random, across, (round / 2 % 2) as f32);
+        let turn = Quat::from_rotation_z(random.between(0.0, 6.0)) * Quat::from_rotation_x(random.between(-0.3, 0.3));
+        let mirror = if round % 4 < 2 { 1.0 } else { -1.0 };
+        let instance = scene.place(Vec3::new(0.0, 0.0, -0.6), turn, Vec3::new(mirror, 1.0, 1.0));
+        for cluster in 0..(across * across) as u32 {
+            scene.show(BIN_OPAQUE, instance, cluster);
+        }
+        scene.first[0] = (across * across / 3) as u32;
+        let view = View3D { extent: *extent, ..Default::default() };
+        let lists = Lists::hardware(scene);
+        let mut loaded = bench.load(&lists, HardwareRaster::VertexPulling);
+        let whole = bench.draw(&mut loaded, &view, SoftwareRaster::Off);
+        assert_eq!(whole.covered(), whole.ids.len(), "round {round}: the ground fills the view");
+        let uniform = uniform_of(&view);
+        let lists = lists.pick(|scene, visible| {
+            let cluster = visible as usize;
+            (cluster / across + cluster % across) % 2 == 0
+                && pixels(scene, visible, &uniform).is_some_and(|size| size <= MAX_CLUSTER_PX)
+        });
+        assert!(lists.software.len() > 300, "{}", lists.software.len());
+        check(bench, round, &view, &lists);
+    }
+}
+
+/// How many pixels each bin shows, and how many show the sky.
+fn seams(image: &Image, lists: &Lists) -> ([usize; 2], usize) {
+    let mut small = vec![0; lists.scene.visible.len()];
+    lists.software.iter().for_each(|v| small[*v as usize] = 1);
+    let mut both = [0; 2];
+    image.ids.iter().filter(|id| id[0] != 0).for_each(|id| both[small[id[0] as usize - 1]] += 1);
+    (both, image.ids.len() - image.covered())
+}
+
+/// Pixels that show the sky through a seam between a cluster of one bin and one of the other.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn no_holes_between_bins() {
+    Bench::each("no_holes_between_bins", |mut bench| {
+        let sizes = [[1280, 720], [1279, 717], [2560, 1440], [1921, 1081], [1280, 720], [3840, 2160]];
+        chessboards(&mut bench, 43, &sizes, |bench, round, view, lists| {
+            for hardware in bench.paths().iter().copied() {
+                let mut loaded = bench.load(lists, hardware);
+                for tier in bench.tiers() {
+                    let image = bench.draw_with(&mut loaded, view, hardware, tier);
+                    let (both, holes) = seams(&image, lists);
+                    println!("{} {hardware:?} {tier:?}, round {round}: {both:?} px of each bin, {holes} holes", bench.rig.name);
+                    assert!(both.iter().all(|n| n * 4 > image.ids.len()), "{both:?}");
+                    assert_eq!(holes, 0);
+                }
+            }
+        });
+    });
+}
+
+/// On the cards at hand the compute rasteriser puts every corner where the hardware does. A card or a driver may
+/// round in another way, and here a transform with its steps in another order stands for one. The seams have to hold.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn no_holes_where_the_hardware_rounds_otherwise() {
+    Bench::each("no_holes_where_the_hardware_rounds_otherwise", |mut bench| {
+        let tier = bench.tiers()[0];
+        let number = number(tier).unwrap();
+        let right = PASSES[number].source();
+        let wrong = right.replace("if FUSED_WORLD", "if !FUSED_WORLD").replace(
+            "exact(scaled * exact(vec4<f32>(1.0 / clip.w)))",
+            "exact(exact(clip / clip.w) * vec4<f32>(half.x, -half.y, 0.0, 0.0))",
+        );
+        let line = wrong.lines().find(|line| line.starts_with("const SNAP_DOUBT")).unwrap();
+        let trusting = wrong.replace(line, "const SNAP_DOUBT: f32 = 0.0;");
+        assert!(wrong != right && trusting != wrong);
+        let mut without = 0;
+        let sizes = [[3840, 2160], [2560, 1440], [3840, 2160], [2560, 1440], [3840, 2160], [3840, 2160]];
+        chessboards(&mut bench, 44, &sizes, |bench, round, view, lists| {
+            let mut loaded = bench.load(lists, HardwareRaster::VertexPulling);
+            for (source, margin) in [(&trusting, false), (&wrong, true)] {
+                bench.software.variants[number] = Some(Variant::with(&bench.rig.gpu, &PASSES[number], source.clone()));
+                let image = bench.draw(&mut loaded, view, tier);
+                let (_, holes) = seams(&image, lists);
+                println!("{} {tier:?}, round {round}, margin {margin}: {holes} holes", bench.rig.name);
+                if margin {
+                    assert_eq!(holes, 0);
+                } else {
+                    without += holes;
+                }
+            }
+        });
+        assert!(without > 0, "the scenes have seams to open");
+    });
+}
+
+/// A triangle of the first pass has the largest number there is, and in the second a nearer one with the
+/// smallest comes before it.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn s32_forgets_pass_1() {
+    Bench::each("s32_forgets_pass_1", |mut bench| {
+        let mut scene = Scene::new(&Shape::all());
+        let place = |z: f32| (Vec3::new(0.0, 0.0, z), Quat::IDENTITY, Vec3::splat(0.4));
+        let (near, far) = (place(-6.0), place(-9.0));
+        assert_eq!(scene.add(BIN_OPAQUE, 0, near.0, near.1, near.2), 1);
+        assert_eq!(scene.add(BIN_OPAQUE, 1, far.0, far.1, far.2 * 2.0), 2);
+        scene.lists[0].reverse();
+        scene.first[0] = 1;
+        let view = View3D { extent: [640, 360], ..Default::default() };
+        let lists = Lists::hardware(scene).split(&view, MAX_CLUSTER_PX);
+        assert_eq!((&lists.software[..], lists.first), (&[1, 0][..], 1));
+        let mut loaded = bench.load(&lists, HardwareRaster::VertexPulling);
+        for tier in bench.tiers() {
+            // Through the start of new epochs too.
+            for frame in 0..8 {
+                let image = bench.draw(&mut loaded, &view, tier);
+                let middle = image.ids[180 * 640 + 320];
+                assert_eq!(middle[0], 1, "{} {tier:?}, frame {frame}", bench.rig.name);
+                let both = [1, 2].map(|id| image.ids.iter().filter(|seen| seen[0] == id).count());
+                assert!(both.iter().all(|n| *n > 500), "{} {tier:?}, frame {frame}: {both:?}", bench.rig.name);
+            }
+        }
+    });
+}
+
+/// 50 runs of every tier: the invocations race in another order each time, and equally near surfaces are
+/// everywhere.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn two_runs_give_one_image() {
+    Bench::each("two_runs_give_one_image", |mut bench| {
+        let mut random = Random(47);
+        let mut scene = swarm(100_000, 0.01..0.05, &mut random);
+        for i in 0..20_000u32 {
+            // The same cluster in the same place again.
+            let item = scene.visible[1 + i as usize * 4];
+            scene.show(BIN_OPAQUE, item.instance, item.cluster);
+        }
+        scene.split(0.5, &mut random);
+        let view = View3D { extent: [1280, 720], ..Default::default() };
+        let lists = Lists::hardware(scene).split(&view, 48.0);
+        assert!(lists.software.len() > 5_000, "{}", lists.software.len());
+        let hardware = *bench.paths().last().unwrap();
+        let mut loaded = bench.load(&lists, hardware);
+        let mut small = vec![false; lists.scene.visible.len()];
+        lists.software.iter().for_each(|v| small[*v as usize] = true);
+        let mut images = vec![];
+        for tier in bench.tiers() {
+            let once = bench.draw_with(&mut loaded, &view, hardware, tier);
+            for run in 1..50 {
+                let again = bench.draw_with(&mut loaded, &view, hardware, tier);
+                assert_eq!(once.difference(&again), 0, "{} {tier:?}, run {run}", bench.rig.name);
+            }
+            println!("{} {tier:?}: 50 equal images of {} px", bench.rig.name, once.covered());
+            let by_software = once.ids.iter().filter(|id| id[0] != 0 && small[id[0] as usize - 1]).count();
+            assert!(by_software * 3 > once.covered(), "{by_software}");
+            images.push(once);
+        }
+        // The tiers differ in how they keep a pixel, and not in what they keep.
+        for other in &images[1..] {
+            assert_eq!(images[0].difference(other), 0, "{}", bench.rig.name);
+        }
+    });
+}
+
+/// 300 frames of two views that share the pixels, each with another part of the scene. An image that shows
+/// anything of an earlier frame, or of the other view, differs from the first one of its kind.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn old_epochs_are_never_seen() {
+    Bench::each("old_epochs_are_never_seen", |mut bench| {
+        let extents = [[160, 90], [90, 160], [128, 128]];
+        let views = extents.map(|extent| View3D { extent, ..Default::default() });
+        let mut loaded = vec![];
+        for part in 0..5u64 {
+            let mut random = Random(part);
+            // The last one draws nothing at all, and the one before it only in the second pass.
+            let mut scene = Scene::crowd([400, 30, 5, 60, 0][part as usize], 0.05..0.2, &mut random);
+            scene.lists[0].remove(0);
+            scene.split([0.5, 0.2, 1.0, 0.0, 0.0][part as usize], &mut random);
+            let lists = Lists::hardware(scene).split(&views[0], 60.0);
+            loaded.push(bench.load(&lists, HardwareRaster::VertexPulling));
+        }
+        for tier in bench.tiers() {
+            let mut known: Vec<Option<Image>> = (0..loaded.len() * views.len()).map(|_| None).collect();
+            for frame in 0..300 {
+                let part = frame * 7 % 5;
+                let pair = [views[frame % 3].clone(), views[(frame + 1) % 3].clone()];
+                let encoder = bench.record(&mut loaded[part], &pair, HardwareRaster::VertexPulling, tier, |_| ());
+                bench.rig.device.submit(encoder);
+                if frame < 30 || frame > 120 && frame < 135 || frame % 23 == 0 || frame > 250 && frame < 260 {
+                    for at in 0..2 {
+                        let image = bench.image(at);
+                        assert_eq!(image.covered() == 0, part == 4, "part {part}, {} px", image.covered());
+                        let seen = &mut known[part * 3 + (frame + at) % 3];
+                        match seen {
+                            Some(first) => {
+                                assert_eq!(first.difference(&image), 0, "{} {tier:?}, frame {frame}", bench.rig.name)
+                            }
+                            None => *seen = Some(image),
+                        }
+                    }
+                }
+            }
+            // And the first ones are right: a bench that has drawn nothing before makes the same.
+            bench.software = Software::new(&bench.rig.gpu);
+            bench.merge = Merge::new(&bench.rig.gpu);
+            for (at, first) in known.iter().enumerate() {
+                let image = bench.draw(&mut loaded[at / 3], &views[at % 3], tier);
+                assert_eq!(first.as_ref().unwrap().difference(&image), 0, "{} {tier:?}, {at}", bench.rig.name);
+            }
+        }
+    });
+}
+
+/// The software bin is dispatched in rows of 128 groups. Each cluster has a pixel of its own, so none can go
+/// missing unseen, and none can be drawn by the wrong pass.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn rows_of_128_groups_draw_every_cluster() {
+    Bench::each("rows_of_128_groups_draw_every_cluster", |mut bench| {
+        const SIZE: [u32; 2] = [1024, 512];
+        assert_eq!(SIZE[0] * SIZE[1], VISIBLE_CAP);
+        let camera = Camera { projection: Projection3D::Orthographic { height: SIZE[1] as f32 }, ..Default::default() };
+        let view = View3D { extent: SIZE, camera, ..Default::default() };
+        let mut all = Scene::new(&[Shape::square()]);
+        for i in 0..VISIBLE_CAP {
+            let x = (i % SIZE[0]) as f32 + 0.5 - SIZE[0] as f32 * 0.5;
+            let y = SIZE[1] as f32 * 0.5 - (i / SIZE[0]) as f32 - 0.5;
+            all.add(BIN_OPAQUE, 0, Vec3::new(x, y, -2.0), Quat::IDENTITY, Vec3::splat(0.5));
+        }
+        let mut lists = Lists::hardware(all).pick(|_, _| true);
+        // Backwards, so that a place in the list and a cluster's number are different things.
+        lists.software.reverse();
+        let entries = lists.software.clone();
+        let limit = bench.rig.gpu.device.limits().max_compute_workgroups_per_dimension;
+        for (count, first) in [
+            (VISIBLE_CAP, VISIBLE_CAP),
+            (VISIBLE_CAP, 300_001),
+            (70_000, 65_536),
+            (257, 129),
+            (256, 128),
+            (129, 128),
+            (128, 127),
+            (127, 0),
+            (1, 1),
+            (1, 0),
+        ] {
+            lists.software = entries[..count as usize].to_vec();
+            lists.first = first;
+            assert!(lists.dispatches().iter().flatten().all(|n| *n <= limit));
+            let mut loaded = bench.load(&lists, HardwareRaster::VertexPulling);
+            for tier in bench.tiers() {
+                let image = bench.draw(&mut loaded, &view, tier);
+                let shown = |i: usize| if i as u32 >= VISIBLE_CAP - count { i as u32 + 1 } else { 0 };
+                let wrong = image.ids.iter().enumerate().filter(|(pixel, id)| id[0] != shown(*pixel)).count();
+                assert_eq!(wrong, 0, "{} {tier:?}, {count} clusters, {first} in the first pass", bench.rig.name);
+            }
+        }
+    });
+}
+
+/// S32 is for devices with core WebGPU and nothing else, on DX12 compiled by FXC, and draws the same there.
+#[test]
+#[ignore = "needs a GPU"]
+fn s32_needs_no_optional_feature() {
+    Bench::each("s32_needs_no_optional_feature", |mut bench| {
+        if bench.rig.name != "DX12" {
+            return;
+        }
+        let device = pollster::block_on(GraphicsDevice::headless()).unwrap();
+        let mut plain = Bench::new(Rig::on("DX12 with FXC", device, Caps3D::default()));
+        assert_eq!(plain.tiers(), [SoftwareRaster::S32]);
+        let mut random = Random(53);
+        let mut scene = swarm(60_000, 0.01..0.06, &mut random);
+        scene.split(0.5, &mut random);
+        let view = View3D { extent: [1280, 720], ..Default::default() };
+        let lists = Lists::hardware(scene).split(&view, 64.0);
+        assert!(lists.software.len() > 1_000, "{}", lists.software.len());
+        let images = [&mut bench, &mut plain].map(|bench| {
+            let mut loaded = bench.load(&lists, HardwareRaster::VertexPulling);
+            bench.draw(&mut loaded, &view, SoftwareRaster::S32)
+        });
+        // Two compilers may round a corner differently.
+        let differ = images[0].ids.iter().zip(&images[1].ids).filter(|(a, b)| a != b).count();
+        println!("{differ} px of {} differ between DXC and FXC", images[0].covered());
+        assert!(differ * 1_000 < images[0].ids.len());
+    });
+}

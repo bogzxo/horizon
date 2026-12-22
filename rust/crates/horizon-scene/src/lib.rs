@@ -4,7 +4,8 @@
 mod held;
 mod snapshot;
 mod transform;
-use glam::Vec2;
+mod transform3d;
+use glam::{Affine3, Vec2};
 pub use held::{CaptureContext, Captured, HeldChildren, HeldFrame, HeldPose};
 pub use snapshot::{decode_snapshot_state, encode_snapshot_state,
     MAX_COLLECTION_LEN, MAX_PAYLOAD_BYTES, MAX_SNAPSHOT_BYTES, MAX_TAG_BYTES, SnapshotCodecs,
@@ -16,12 +17,15 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
 };
 pub use transform::Transform2D;
+pub use transform3d::{Resolved, Transform3D};
+use transform3d::Pose;
 
 /// The local spatial state of an entity. A nonspatial entity can still own components and children.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Spatial {
     None,
     D2(Transform2D),
+    D3(Transform3D),
 }
 
 static IDENTITY_2D: Transform2D = Transform2D {
@@ -285,10 +289,15 @@ pub struct Context<'a> {
     pub entity: EntityId,
     pub component: ComponentId,
     pub parent: Option<EntityId>,
+    /// The local 2D pose. For a 3D entity it is the identity, and what is written to it is dropped.
     pub transform: &'a mut Transform2D,
+    /// The local 3D pose, of a 3D entity.
+    pub transform3d: Option<&'a mut Transform3D>,
     pub resources: &'a mut Resources,
     pub commands: &'a mut Commands,
     parent_resolved: Option<Transform2D>,
+    /// Worked out for a 3D entity only.
+    parent_matrix: Affine3,
     before: &'a [Binding],
     after: &'a [Binding],
     entity_name: &'a str,
@@ -315,6 +324,11 @@ impl Context<'_> {
     /// Returns the resolved world transform of this entity's parent, if any.
     pub fn parent_transform(&self) -> Option<Transform2D> {
         self.parent_resolved
+    }
+    /// Where a 3D entity is in the world, by its `transform3d` as it is now. `None` for any other.
+    pub fn world_matrix(&self) -> Option<Affine3> {
+        let local = self.transform3d.as_ref()?;
+        Some(self.parent_matrix * local.matrix())
     }
     /// Sets this entity's local `transform.position` so its resolved world position
     /// equals `position`, preserving `inherit_parent` and snapping interpolation.
@@ -444,7 +458,7 @@ pub struct Entity {
     pub tag: String,
     pub enabled: bool,
     pub visible: bool,
-    spatial: Spatial,
+    spatial: Pose,
     parent: Option<EntityId>,
     children: Vec<EntityId>,
     components: Vec<Binding>,
@@ -459,7 +473,7 @@ impl Entity {
             tag: String::new(),
             enabled: true,
             visible: true,
-            spatial: Spatial::D2(Transform2D::default()),
+            spatial: Pose::D2(Transform2D::default()),
             parent: None,
             children: vec![],
             components: vec![],
@@ -469,24 +483,30 @@ impl Entity {
         }
     }
     pub fn spatial(&self) -> Spatial {
-        self.spatial
+        self.spatial.get()
     }
 
+    /// The local 2D pose, the identity for an entity that has none.
     pub fn transform(&self) -> &Transform2D {
         match &self.spatial {
-            Spatial::None => &IDENTITY_2D,
-            Spatial::D2(transform) => transform,
+            Pose::None | Pose::D3(_) => &IDENTITY_2D,
+            Pose::D2(transform) => transform,
         }
     }
 
-    /// Editing a local transform gives a nonspatial entity a 2D pose.
+    /// Editing a local transform gives a nonspatial entity a 2D pose. A 3D entity keeps its 3D
+    /// pose: it gives an identity to write to, and what is written is dropped.
     pub fn transform_mut(&mut self) -> &mut Transform2D {
-        if self.spatial == Spatial::None {
-            self.spatial = Spatial::D2(Transform2D::default());
+        if matches!(self.spatial, Pose::None) {
+            self.spatial = Pose::D2(Transform2D::default());
         }
         match &mut self.spatial {
-            Spatial::D2(transform) => transform,
-            Spatial::None => unreachable!(),
+            Pose::D2(transform) => transform,
+            Pose::D3(pose) => {
+                pose.flat = Transform2D::default();
+                &mut pose.flat
+            }
+            Pose::None => unreachable!(),
         }
     }
     pub fn parent(&self) -> Option<EntityId> {
@@ -899,7 +919,7 @@ impl World {
         self.siblings(parent).push(id);
         let e = self.entity_mut(id).unwrap();
         e.parent = parent;
-        if let Spatial::D2(transform) = &mut e.spatial { transform.snap(); }
+        if let Pose::D2(transform) = &mut e.spatial { transform.snap(); }
         self.invalidate_transform_samples(id);
         if self
             .entity(id)
@@ -1080,9 +1100,10 @@ impl World {
         self.entity(id).map(Entity::spatial)
     }
 
+    /// Gives an entity a pose, or takes it away. Frames don't blend from where it was.
     pub fn set_spatial(&mut self, id: EntityId, spatial: Spatial) -> bool {
         let Some(entity) = self.entity_mut(id) else { return false };
-        entity.spatial = spatial;
+        entity.spatial.set(spatial);
         self.invalidate_transform_samples(id);
         true
     }
@@ -1095,8 +1116,9 @@ impl World {
     pub fn world_position(&self, id: EntityId) -> Option<Vec2> {
         self.transform(id).map(|t| t.position)
     }
+    /// `false` for an entity that is gone or in 3D, see [`set_world_matrix`](Self::set_world_matrix).
     pub fn set_world_position(&mut self, id: EntityId, position: Vec2) -> bool {
-        let Some(e) = self.entity(id) else {
+        let Some(e) = self.entity(id).filter(|e| e.transform3d().is_none()) else {
             return false;
         };
         let parent = e
@@ -1128,7 +1150,10 @@ impl World {
             };
             s.curr.epoch = epoch;
             s.curr.valid = false;
-            if let Some(e) = &s.entity {
+            if let Some(e) = &mut s.entity {
+                if let Pose::D3(pose) = &mut e.spatial {
+                    pose.forget_captures();
+                }
                 stack.extend_from_slice(&e.children);
             }
         }
@@ -1227,6 +1252,11 @@ impl World {
                 self.entity(p).map(|pe| pe.resolved)
             }
         });
+        let in_3d = self.entity(id).is_some_and(|e| e.transform3d().is_some());
+        let parent_matrix = parent_id
+            .filter(|_| in_3d)
+            .and_then(|p| self.world_matrix(p))
+            .unwrap_or(Affine3::IDENTITY);
         let e = self.slots[id.index()].entity.as_mut().unwrap();
         let entity_name = e.name.as_str();
         let parent = e.parent;
@@ -1235,18 +1265,21 @@ impl World {
         // Preserve the legacy callback's editable local pose without promoting a
         // nonspatial entity when the callback only reads it.
         let mut local = Transform2D::default();
-        let transform = match &mut e.spatial {
-            Spatial::None => &mut local,
-            Spatial::D2(transform) => transform,
+        let (transform, transform3d) = match &mut e.spatial {
+            Pose::None => (&mut local, None),
+            Pose::D2(transform) => (transform, None),
+            Pose::D3(pose) => (&mut local, Some(&mut pose.local)),
         };
         let mut ctx = Context {
             entity: id,
             component: b.id,
             parent,
             transform,
+            transform3d,
             resources: &mut self.resources,
             commands: &mut self.commands,
             parent_resolved,
+            parent_matrix,
             before,
             after,
             entity_name,
@@ -1260,8 +1293,8 @@ impl World {
             Phase::Fixed(dt) => b.value.fixed_update(&mut ctx, dt),
             Phase::Message(value) => b.value.message(&mut ctx, value),
         }
-        if e.spatial == Spatial::None && local != Transform2D::default() {
-            e.spatial = Spatial::D2(local);
+        if matches!(e.spatial, Pose::None) && local != Transform2D::default() {
+            e.spatial = Pose::D2(local);
         }
     }
     fn flush(&mut self) {
@@ -1445,9 +1478,13 @@ impl World {
             if !self.resolve(id) {
                 continue;
             }
-            let Some(e) = self.entity(id) else {
+            let Some(e) = self.entity_mut(id) else {
                 continue;
             };
+            if let Pose::D3(pose) = &mut e.spatial {
+                pose.capture();
+                continue;
+            }
             let world = e.resolved;
             let epoch = e.transform().epoch;
             let Some(s) = self.slots.get_mut(id.index()) else {

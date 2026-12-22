@@ -1,0 +1,224 @@
+// pages.wgsl: gives the wanted pages their places in the atlas and lists those to draw. Goes after common.wgsl,
+// views.wgsl and store.wgsl.
+//
+// The order is what makes a full atlas harmless. Pages that stand in for finer ones come first, the coarsest at
+// the front, and a slot in use goes only to a page that is more important than its own. So when there is no
+// room, the finest pages are missing, their parents answer, and nothing changes places from frame to frame.
+
+/// Smaller is more important. 0 to 8 for stand-ins, coarse to fine, then the pages pixels want, fine to coarse.
+/// The pages with a light's whole view are few, and nothing stands in for them, so they come early.
+fn priority_of(view: u32, above: bool) -> u32 {
+    if view >= LEVELS { return select(12u, 2u, above); }
+    return select(10u + view, 9u - view, above);
+}
+/// The least important slots go first: free ones, then unused ones by age, then those in use.
+fn bucket_of(slot: Slot) -> u32 {
+    if slot.page == 0u { return 0u; }
+    let age = shadows.frame - slot.used;
+    // The pages of other cameras were last wanted in the last frame, unless it is their turn again.
+    if age == 0u || (age == 1u && view_of(slot.page - 1u) == NOT_A_PAGE) { return BUCKETS - 1u - slot.priority; }
+    if age > 64u { return 1u; }
+    return 8u - (firstLeadingBit(age) + 1u);
+}
+
+// Pages that stand in for finer ones: the parents of everything wanted, up to the coarsest level.
+var<workgroup> above: array<array<u32, 32>, 2>;
+
+fn rows_of(view: u32, row: u32) -> u32 {              // of the wanted mask, columns of the window
+    let at = row_bits(view, row, 0u, 31u);
+    let wrap = page_views[view].wrap.x;
+    let bits = atomicLoad(&masks[M_WANTED + at.x]);
+    return (bits >> wrap) | (bits << ((32u - wrap) & 31u));
+}
+
+@compute @workgroup_size(32)
+fn cs_above(@builtin(local_invocation_index) row: u32) {
+    if (shadows.flags & FLAG_SUN) == 0u { return; }
+    above[0][row] = rows_of(0u, row);
+    workgroupBarrier();
+    for (var level = 1u; level < LEVELS; level++) {
+        let child = shadows.levels[level - 1u];
+        let source = (level - 1u) & 1u;
+        // Where the two were drawn for different directions, a point may lie one page further along.
+        let reach = i32(child.turned);
+        var found = 0u;
+        for (var below = 2 * i32(row) - child.inside.y - reach; below <= 2 * i32(row) - child.inside.y + 1 + reach; below++) {
+            if below < 0 || below > 31 { continue; }
+            var bits = above[source][below];
+            if reach != 0 { bits |= (bits << 1u) | (bits >> 1u); }
+            while bits != 0u {
+                let column = (i32(firstTrailingBit(bits)) + child.inside.x) >> 1u;
+                bits &= bits - 1u;
+                if column >= 0 && column < 32 { found |= 1u << u32(column); }
+            }
+        }
+        if found != 0u {
+            let wrap = page_views[level].wrap.x;
+            let at = row_bits(level, row, 0u, 31u).x;
+            atomicOr(&masks[M_ABOVE + at], (found << wrap) | (found >> ((32u - wrap) & 31u)));
+        }
+        above[1u - source][row] = found | rows_of(level, row);
+        workgroupBarrier();
+    }
+}
+
+/// A light that is wanted anywhere has the page with the whole view for each of its views, because a filter
+/// can reach from one into the next.
+@compute @workgroup_size(64)
+fn cs_whole(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= shadows.light_count { return; }
+    let light = shadows.lights[id.x];
+    var found = 0u;
+    for (var i = 0u; i < light.count; i++) {
+        let word = page_views[light.first + i].base / 32u;
+        found |= atomicLoad(&masks[M_WANTED + word]) | atomicLoad(&masks[M_WANTED + word + 1u]);
+    }
+    if found == 0u { return; }
+    for (var i = 0u; i < light.count; i++) { atomicOr(&masks[M_ABOVE + page_views[light.first + i].base / 32u + 2u], 1u); }
+}
+
+struct Known { overflow: u32, boxes: u32, budget: u32, asked: u32 }
+var<workgroup> asked_for: Known;
+
+fn has(mask: u32, page: u32) -> bool { return ((atomicLoad(&masks[mask + page / 32u]) >> (page % 32u)) & 1u) != 0u; }
+/// Whether the place in the table stands for another piece of ground than in the last frame.
+fn moved_on(view: u32, page: u32) -> bool {
+    if ((shadows.stale[view / 128u][view / 32u % 4u] >> (view % 32u)) & 1u) != 0u { return true; }
+    if view >= LEVELS { return false; }
+    let before = vec2<i32>(place_of(view, page).xy) + shadows.levels[view].moved;
+    return any(before < vec2<i32>(0)) || any(before > vec2<i32>(31));
+}
+
+/// What has become of each slot since the last frame.
+@compute @workgroup_size(64)
+fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    if local == 0u { asked_for = Known(atomicLoad(&state[S_OVERFLOW]), atomicLoad(&state[S_BOXES]), 0u, 0u); }
+    let known = workgroupUniformLoad(&asked_for);
+    if id.x >= shadows.slots { return; }
+    var slot = slots[id.x];
+    if slot.page != 0u {
+        let page = slot.page - 1u;
+        var is = slot.state & 255u;
+        // What was drawn from a list that was full lacks something.
+        if (is & SLOT_DRAWN) != 0u && known.overflow != 0u { is |= SLOT_STALE; }
+        if ((atomicLoad(&state[S_ROUGH + id.x / 32u]) >> (id.x % 32u)) & 1u) != 0u { is |= SLOT_ROUGH; }
+        is &= ~SLOT_DRAWN;
+        let view = view_of(page);
+        if view != NOT_A_PAGE {
+            if known.boxes > BOX_CAP || has(M_TOUCHED, page) || moved_on(view, page) { is |= SLOT_STALE; }
+            let stands_in = has(M_ABOVE, page);
+            if stands_in || has(M_WANTED, page) {
+                slot.used = shadows.frame;
+                slot.priority = priority_of(view, stands_in);
+                // The finer geometry has been asked for. A few of these pages look again in each frame.
+                if (is & SLOT_ROUGH) != 0u && (shadows.frame + id.x) % 16u == 0u { is |= SLOT_STALE; }
+            }
+            atomicOr(&masks[M_RESIDENT + page / 32u], 1u << (page % 32u));
+        }
+        if (is & SLOT_STALE) != 0u { pages[page] = 0u; }
+        slot.state = is;
+    }
+    let bucket = bucket_of(slot);
+    slot.state = (slot.state & 255u) | (bucket << 8u);
+    slots[id.x] = slot;
+    atomicAdd(&state[S_SLOT_COUNT + bucket], 1u);
+}
+
+/// The pages of one word that are wanted and not there: those that stand in, and the others.
+fn missing(word: u32) -> vec2<u32> {
+    let stands_in = atomicLoad(&masks[M_ABOVE + word]);
+    let direct = atomicLoad(&masks[M_WANTED + word]) & ~stands_in;
+    return vec2<u32>(stands_in, direct) & vec2<u32>(~atomicLoad(&masks[M_RESIDENT + word]));
+}
+
+@compute @workgroup_size(64)
+fn cs_ask(@builtin(global_invocation_id) id: vec3<u32>) {
+    let pages_here = missing(id.x);
+    if all(pages_here == vec2<u32>(0u)) { return; }
+    let view = view_of(id.x * 32u);
+    if pages_here.x != 0u { atomicAdd(&state[S_ASK_COUNT + priority_of(view, true)], countOneBits(pages_here.x)); }
+    if pages_here.y != 0u { atomicAdd(&state[S_ASK_COUNT + priority_of(view, false)], countOneBits(pages_here.y)); }
+}
+
+/// Sorts both lists by counting: where the entries of each priority and each bucket start.
+@compute @workgroup_size(1)
+fn cs_plan() {
+    var sum = 0u;
+    for (var i = 0u; i < PRIORITIES; i++) {
+        atomicStore(&state[S_ASK_NEXT + i], sum);
+        sum += atomicLoad(&state[S_ASK_COUNT + i]);
+    }
+    atomicStore(&state[S_REQUESTS], sum);
+    sum = 0u;
+    for (var i = 0u; i < BUCKETS; i++) {
+        atomicStore(&state[S_SLOT_NEXT + i], sum);
+        sum += atomicLoad(&state[S_SLOT_COUNT + i]);
+    }
+    // When a list was full, fewer pages at a time are drawn until all fit.
+    let budget = atomicLoad(&state[S_BUDGET]);
+    if atomicLoad(&state[S_OVERFLOW]) != 0u {
+        atomicStore(&state[S_BUDGET], max(budget / 2u, 16u));
+    } else {
+        atomicStore(&state[S_BUDGET], select(min(budget * 2u, shadows.slots), shadows.slots, budget == 0u));
+    }
+    atomicStore(&state[S_OVERFLOW], 0u);
+    for (var i = 0u; i < MOST_SLOTS / 32u; i++) { atomicStore(&state[S_ROUGH + i], 0u); }
+}
+
+fn list_pages(word: u32, bits: u32, priority: u32) {
+    if bits == 0u { return; }
+    var at = atomicAdd(&state[S_ASK_NEXT + priority], countOneBits(bits));
+    var rest = bits;
+    while rest != 0u && at < MOST_SLOTS {
+        orders[O_ASKED + at] = (priority << 16u) | (word * 32u + firstTrailingBit(rest));
+        rest &= rest - 1u;
+        at++;
+    }
+}
+@compute @workgroup_size(64)
+fn cs_list_pages(@builtin(global_invocation_id) id: vec3<u32>) {
+    let pages_here = missing(id.x);
+    if all(pages_here == vec2<u32>(0u)) { return; }
+    let view = view_of(id.x * 32u);
+    list_pages(id.x, pages_here.x, priority_of(view, true));
+    list_pages(id.x, pages_here.y, priority_of(view, false));
+}
+@compute @workgroup_size(64)
+fn cs_list_slots(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= shadows.slots { return; }
+    orders[O_SLOTS + atomicAdd(&state[S_SLOT_NEXT + (slots[id.x].state >> 8u)], 1u)] = id.x;
+}
+
+/// The most important page gets the least important slot, and so on, until the slots are worth more.
+@compute @workgroup_size(64)
+fn cs_assign(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    if local == 0u { asked_for = Known(0u, 0u, 0u, atomicLoad(&state[S_REQUESTS])); }
+    let count = workgroupUniformLoad(&asked_for).asked;
+    if id.x >= min(count, shadows.slots) { return; }
+    let page = orders[O_ASKED + id.x];
+    let at = orders[O_SLOTS + id.x];
+    let slot = slots[at];
+    if (slot.state >> 8u) >= 8u && slot.priority <= (page >> 16u) { return; }
+    if slot.page != 0u { pages[slot.page - 1u] = 0u; }
+    slots[at] = Slot((page & 0xffffu) + 1u, shadows.frame, page >> 16u, SLOT_STALE);
+}
+
+/// Lists the wanted slots that have to be drawn, and shows them to those who read the table.
+@compute @workgroup_size(64)
+fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    if local == 0u { asked_for = Known(0u, 0u, atomicLoad(&state[S_BUDGET]), 0u); }
+    let budget = workgroupUniformLoad(&asked_for).budget;
+    if id.x >= shadows.slots { return; }
+    let slot = slots[id.x];
+    if slot.page == 0u || (slot.state & SLOT_STALE) == 0u || slot.used != shadows.frame { return; }
+    let page = slot.page - 1u;
+    let view = view_of(page);
+    if view == NOT_A_PAGE { return; }
+    let place = atomicAdd(&state[S_DRAWN], 1u);
+    if place >= budget { return; }
+    orders[O_DRAWN + place] = id.x;
+    slots[id.x].state = SLOT_DRAWN;
+    pages[page] = id.x + 1u;
+    atomicOr(&masks[M_DRAWN + page / 32u], 1u << (page % 32u));
+    atomicOr(&state[S_VIEW_BITS + view / 32u], 1u << (view % 32u));
+}

@@ -1,1 +1,199 @@
-// lighting.wgsl: cs_lighting (plan section 7.1). Empty until slot 3A fills it.
+// lighting.wgsl: deferred lighting (plan section 7.1). One triangle covers the view and adds to the emissive light that
+// is in the HDR image already, so nothing has to read and write that image at once. The depth test leaves out the sky.
+// Put it after common.wgsl, types.wgsl, shadow.wgsl, froxels.wgsl, brdf.wgsl and the sky's light.wgsl.
+struct LightingInputs { gi: u32, pad0: u32, pad1: u32, pad2: u32 }
+@group(0) @binding(0) var<uniform> view: GpuView;
+@group(0) @binding(1) var<uniform> environment: GpuEnvironment;
+@group(0) @binding(2) var<uniform> froxel: GpuFroxelView;
+@group(0) @binding(3) var<uniform> inputs: LightingInputs;
+@group(0) @binding(4) var depth: texture_depth_2d;
+@group(0) @binding(5) var gb_color: texture_2d<f32>;                 // see shade.wgsl
+@group(0) @binding(6) var gb_normal: texture_2d<u32>;
+@group(0) @binding(7) var gb_params: texture_2d<f32>;
+@group(0) @binding(8) var occlusion_map: texture_2d<f32>;
+@group(0) @binding(9) var indirect_map: texture_2d<f32>;
+@group(0) @binding(10) var reflection_map: texture_2d<f32>;
+@group(0) @binding(13) var shadow_bits: texture_2d<u32>;             // see shadow_bits.wgsl
+@group(1) @binding(0) var<storage, read> lights: array<GpuLight>;
+@group(1) @binding(1) var<storage, read> light_masks: array<u32>;
+@group(1) @binding(2) var brdf_table: texture_2d<f32>;
+@group(1) @binding(3) var linear: sampler;
+@group(1) @binding(4) var<storage, read> lamp_slots: array<u32>;
+@group(1) @binding(5) var nearest: sampler;
+@group(2) @binding(0) var<uniform> sky_light: SkyLight;
+@group(2) @binding(1) var sky_map: texture_2d<f32>;
+
+const GI_OFF = 0u; const GI_PROBES = 2u;
+const CLASS_UNLIT = 3u;
+const SUN_SHADOWS = 4u;
+const BRIGHTEST = 60000.0;
+
+@vertex
+fn vs_lighting(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(index & 1u) * 4.0 - 1.0, f32(index >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+
+struct Point { position: vec3<f32>, to_eye: vec3<f32>, lit: Lit, roughness: f32, coat_roughness: f32, occlusion: f32, unlit: bool }
+
+fn point_at(pixel: vec2<u32>) -> Point {
+    var p: Point;
+    let params = textureLoad(gb_params, pixel, 0);
+    let packed = u32(params.a * 255.0 + 0.5);
+    p.unlit = (packed & 15u) == CLASS_UNLIT;
+    let ndc = (vec2<f32>(pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let at = view.inv_view_proj * vec4<f32>(ndc, textureLoad(depth, pixel, 0), 1.0);
+    p.position = at.xyz / at.w;
+    // Row 2 of an orthographic projection falls along the line of sight.
+    let along = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
+    p.to_eye = normalize(select(-p.position, along, (view.flags & VIEW_ORTHO) != 0u));
+    let folded = unpack2x16snorm(textureLoad(gb_normal, pixel, 0).x);
+    var n = vec3<f32>(folded, 1.0 - abs(folded.x) - abs(folded.y));
+    n -= vec3<f32>(select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0)) * max(-n.z, 0.0), 0.0);
+    n = normalize(n);
+    p.roughness = params.x;
+    p.coat_roughness = f32(packed >> 4u) / 15.0;
+    p.occlusion = params.y;
+    let roots = textureLoad(gb_color, pixel, 0);
+    let color = roots * roots;
+    let n_v = clamp(dot(n, p.to_eye), 1.0e-3, 1.0);
+    let table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.roughness), 0.0).xy;
+    let coat_table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.coat_roughness), 0.0).xy;
+    p.lit = lit_of(n, p.to_eye, color.rgb, color.a, p.roughness, params.z, p.coat_roughness, table, coat_table);
+    return p;
+}
+
+/// The part of a light's candela that arrives as lux: the inverse square, a window that ends it at the light's range,
+/// and the cone of a spot.
+fn arriving(light: GpuLight, to_light: vec3<f32>) -> f32 {
+    let d2 = dot(to_light, to_light);
+    let share = d2 / (light.range * light.range);
+    let window = max(1.0 - share * share, 0.0);
+    var part = window * window / max(d2, light.source_radius * light.source_radius);
+    if light.kind == 1u {
+        let c = dot(light.direction, -to_light) * inverseSqrt(max(d2, 1.0e-12));
+        let cone = clamp((c - light.cos_outer) / max(light.cos_inner - light.cos_outer, 1.0e-4), 0.0, 1.0);
+        part *= cone * cone;
+    }
+    return part;
+}
+
+/// How many of the pixels around one a light reaches, of each light: bit `i` of the five numbers together counts light `i`.
+struct Seen { planes: array<u32, 5>, pixels: f32 }
+
+fn count_bits(seen: ptr<function, Seen>, bits: u32) {
+    var carry = bits;
+    for (var i = 0u; i < 5u; i++) {
+        let sum = (*seen).planes[i];
+        (*seen).planes[i] = sum ^ carry;
+        carry &= sum;
+    }
+}
+/// The bits of the 4 x 4 pixels around one that lie on the same surface. The depth is linear across a plane on the screen,
+/// so where the surface goes on is known from the pixels beside it.
+fn seen_around(pixel: vec2<u32>, middle: f32) -> Seen {
+    var seen: Seen;
+    let at = vec2<i32>(pixel);
+    let sides = vec4<f32>(textureLoad(depth, at + vec2<i32>(1, 0), 0) - middle, middle - textureLoad(depth, at - vec2<i32>(1, 0), 0),
+        textureLoad(depth, at + vec2<i32>(0, 1), 0) - middle, middle - textureLoad(depth, at - vec2<i32>(0, 1), 0));
+    let slope = select(sides.yw, sides.xz, abs(sides.xz) < abs(sides.yw));
+    let off = 0.003 * middle + 0.5 * (abs(slope.x) + abs(slope.y));
+    // The middle of an even number of pixels is on one side or the other.
+    let first = select(vec2<i32>(-1), vec2<i32>(-2), (vec2<u32>(view.frame, view.frame >> 1u) & vec2<u32>(1u)) != vec2<u32>(0u));
+    for (var i = 0; i < 4; i++) {
+        let corner = first + vec2<i32>(i & 1, i >> 1u) * 2;
+        let place = vec2<f32>(at + corner + 1) * view.viewport.zw;
+        let steps = vec2<f32>(corner);
+        let expected = middle + slope.x * (steps.x + vec4<f32>(0.0, 1.0, 1.0, 0.0)) + slope.y * (steps.y + vec4<f32>(1.0, 1.0, 0.0, 0.0));
+        let same = abs(textureGather(depth, nearest, place) - expected) < vec4<f32>(off);
+        let bits = select(vec4<u32>(0u), textureGather(0, shadow_bits, nearest, place), same);
+        count_bits(&seen, bits.x);
+        count_bits(&seen, bits.y);
+        count_bits(&seen, bits.z);
+        count_bits(&seen, bits.w);
+        seen.pixels += dot(vec4<f32>(same), vec4<f32>(1.0));
+    }
+    return seen;
+}
+/// The part of a light that arrives, 0 to 1.
+fn open_to(seen: ptr<function, Seen>, slot: u32) -> f32 {
+    let n = vec4<u32>((*seen).planes[0], (*seen).planes[1], (*seen).planes[2], (*seen).planes[3]) >> vec4<u32>(slot) & vec4<u32>(1u);
+    return f32((n.x | (n.y << 1u) | (n.z << 2u) | (n.w << 3u)) + ((((*seen).planes[4] >> slot) & 1u) << 4u)) / max((*seen).pixels, 1.0);
+}
+
+fn direct(p: Point, noise: vec2<f32>, seen_here: Seen) -> vec3<f32> {
+    var seen = seen_here;
+    var sum = vec3<f32>(0.0);
+    let to_sun = -environment.sun_direction;
+    if any(sky_light.sun > vec3<f32>(0.0)) {
+        let spread = sqrt(max(1.0 - environment.sun_cos_radius * environment.sun_cos_radius, 0.0));
+        let open = select(1.0, open_to(&seen, LAMP_SUN), (environment.flags & SUN_SHADOWS) != 0u);
+        if open > 0.0 { sum += answer(p.lit, to_sun, spread) * sky_light.sun * open; }
+    }
+    let words = (froxel.light_count + 31u) / 32u;
+    if words == 0u { return sum; }
+    let first = froxel_of(p.position) * 32u;
+    for (var word = 0u; word < words; word++) {
+        var bits = light_masks[first + word];
+        while bits != 0u {
+            let i = word * 32u + firstTrailingBit(bits);
+            bits &= bits - 1u;
+            let slot = lamp_slots[i];
+            var open = 1.0;
+            if slot < LAMP_SUN { open = open_to(&seen, slot); }
+            if open <= 0.0 { continue; }
+            let to_light = lights[i].position - p.position;
+            let part = arriving(lights[i], to_light);
+            if part <= 0.0 { continue; }
+            let distance = max(length(to_light), 1.0e-6);
+            let spread = min(lights[i].source_radius / distance, 1.0);
+            let light = answer(p.lit, to_light / distance, spread) * lights[i].color * part;
+            if slot == LAMP_ALONE && any(light > vec3<f32>(0.0)) {
+                open = local_shadow(i, lights[i].position, lights[i].source_radius, p.position, p.lit.normal, noise);
+            }
+            sum += light * open;
+        }
+    }
+    return sum;
+}
+
+/// The light from everywhere else. A map with one texel is one that nobody has filled, and then the sky stands in.
+fn ambient(p: Point, place: vec2<f32>) -> vec3<f32> {
+    let n = p.lit.normal;
+    // GTAO gives how much is closed, and the way that is most open.
+    let closed = textureSampleLevel(occlusion_map, linear, place, 0.0);
+    let bent = select(normalize(n + closed.xyz), n, closed.a == 0.0);
+    let open = p.occlusion * (1.0 - closed.a);
+    var arriving = environment.ambient * PI;
+    var mirrored = environment.ambient;
+    var coat_mirrored = environment.ambient;
+    if inputs.gi != GI_OFF {
+        arriving = sky_irradiance(sky_light, bent);
+        if inputs.gi >= GI_PROBES && textureDimensions(indirect_map).x > 1u {
+            arriving = textureSampleLevel(indirect_map, linear, place, 0.0).rgb;
+        }
+        arriving *= environment.gi_intensity;
+        let way = reflect(-p.to_eye, n);
+        // A rough lobe leans towards the normal.
+        let leaning = normalize(mix(way, n, p.roughness * p.roughness * 0.5));
+        mirrored = textureSampleLevel(sky_map, linear, sky_map_place(leaning), sky_map_level(sky_map, p.roughness)).rgb;
+        if p.lit.coat > 0.0 {
+            coat_mirrored = textureSampleLevel(sky_map, linear, sky_map_place(way), sky_map_level(sky_map, p.coat_roughness)).rgb;
+        }
+    }
+    // Reflections are dimmed where the surface sees little of what is around it (Lagarde and de Rousiers 2014).
+    let clear = clamp(pow(p.lit.n_v + open, exp2(-16.0 * p.roughness - 1.0)) - 1.0 + open, 0.0, 1.0);
+    let known = textureSampleLevel(reflection_map, linear, place, 0.0);
+    mirrored = mirrored * clear * (1.0 - known.a) + known.rgb;
+    coat_mirrored = coat_mirrored * clear * (1.0 - known.a) + known.rgb;
+    let base = p.lit.diffuse / PI * arriving * open + p.lit.reflected * mirrored;
+    return base * (1.0 - p.lit.coat_reflected) + p.lit.coat_reflected * coat_mirrored;
+}
+
+@fragment
+fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let pixel = vec2<u32>(at.xy);
+    let p = point_at(pixel);
+    if p.unlit { return vec4<f32>(0.0); }
+    let light = direct(p, shadow_noise(pixel, view.frame), seen_around(pixel, textureLoad(depth, pixel, 0))) + ambient(p, at.xy * view.viewport.zw);
+    return vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), 0.0);
+}

@@ -1,0 +1,836 @@
+//! glTF 2.0, as text or as `.glb`. The `gltf` crate gives the types of the JSON part. Its own readers
+//! trust counts and offsets, so accessors are read here.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use glam::{Affine3A, Mat2, Mat4, Quat, Vec2, Vec3, Vec4};
+use gltf::json;
+use json::Index;
+use json::accessor::{ComponentType, Type};
+use json::mesh::{Mode, Semantic};
+use json::validation::Checked;
+
+use super::files::{inside, percent_decoded};
+use super::images::Images;
+use super::{
+    ImageIndex, ImportError, ImportFiles, ImportedImage, ImportedMaterial, ImportedMesh, ImportedModel, ImportedNode,
+    ModelOutline, Slots, name_or,
+};
+use crate::TriMesh;
+use crate::weld::{fill_flat_normals, fill_normals};
+
+/// Extensions a file may require. The others change what the mesh is, so without them it would be wrong.
+const KNOWN_EXTENSIONS: [&str; 7] = [
+    "KHR_materials_clearcoat",
+    "KHR_materials_emissive_strength",
+    "KHR_materials_ior",
+    "KHR_materials_transmission",
+    "KHR_materials_unlit",
+    "KHR_mesh_quantization",
+    "KHR_texture_transform",
+];
+/// Triangles a model may have, on top of one for each byte of its data. Real files stay far below that. It
+/// is there for small files that draw the same large list a million times.
+const FREE_TRIANGLES: u64 = 1 << 20;
+
+type Result<T, E = String> = std::result::Result<T, E>;
+
+fn parse(bytes: &[u8]) -> Result<(json::Root, Option<&[u8]>)> {
+    let (text, blob) = split(bytes)?;
+    Ok((json::Root::from_slice(text).map_err(|e| format!("its JSON is wrong: {e}"))?, blob))
+}
+
+/// A name for each mesh. Exporters give several the same, and the later ones get a number.
+fn part_names(root: &json::Root) -> Vec<String> {
+    let mut taken = HashSet::new();
+    // Where to go on counting, so that a million equal names don't take forever.
+    let mut next: HashMap<String, usize> = HashMap::new();
+    let named = |(index, mesh): (usize, &json::Mesh)| {
+        // Asset paths have only one kind of slash.
+        let name = name_or(mesh.name.as_deref(), "Mesh", index).replace('\\', "/");
+        let number = next.entry(name.clone()).or_insert(1);
+        let mut free = name.clone();
+        while !taken.insert(free.clone()) {
+            *number += 1;
+            free = format!("{name} ({number})");
+        }
+        free
+    };
+    root.meshes.iter().enumerate().map(named).collect()
+}
+
+pub fn outline(name: &str, bytes: &[u8]) -> Result<ModelOutline, ImportError> {
+    let damaged = |message: String| ImportError::Damaged { name: name.into(), message };
+    let (root, _) = parse(bytes).map_err(damaged)?;
+    Ok(ModelOutline { nodes: read_nodes(&root).map_err(damaged)?, parts: part_names(&root) })
+}
+
+/// The whole model, or one of its meshes and what that needs.
+pub fn read(
+    name: &str,
+    bytes: &[u8],
+    files: &dyn ImportFiles,
+    part: Option<&str>,
+) -> Result<ImportedModel, ImportError> {
+    let damaged = |message: String| ImportError::Damaged { name: name.into(), message };
+    let (root, blob) = parse(bytes).map_err(damaged)?;
+    let part = match part {
+        Some(part) => {
+            let place = part_names(&root).iter().position(|name| name == part);
+            Some(place.ok_or_else(|| damaged(format!("it has no mesh with the name {part}")))?)
+        }
+        None => None,
+    };
+    let wanted = |mesh: usize| part.is_none_or(|part| part == mesh);
+    let mut model = ImportedModel::default();
+    check_extensions(&root, &mut model).map_err(damaged)?;
+    let buffers = read_buffers(name, &root, blob, files)?;
+    let file = File { root: &root, buffers: &buffers };
+
+    let used = used_materials(&root, wanted);
+    let mut images = Images::new(name, files);
+    let mut maps = vec![];
+    for (index, material) in root.materials.iter().enumerate() {
+        // A material nobody uses costs its textures and gives nothing. It keeps its place in the list.
+        let textures = if used.contains(&index) {
+            read_textures(&file, material, index, &mut images, &mut model)?
+        } else {
+            Default::default()
+        };
+        let blended = material.alpha_mode == Checked::Valid(json::material::AlphaMode::Blend);
+        let (mut material, transform) = read_material(material, index, textures);
+        let map = material.base_color_map.and_then(|map| model.images.get(map));
+        // Leaves and labels are often marked as glass that is clear in places. One opacity can't say where, and
+        // without it the whole sheet would show.
+        if blended && material.opacity == 1.0 && map.is_some_and(has_holes) {
+            material.alpha_cutout = 0.5;
+            model.warnings.push(format!("{} blends by its texture. It is cut out at half of that.", material.name));
+        }
+        model.materials.push(material);
+        maps.push(transform);
+    }
+
+    let mut triangles = FREE_TRIANGLES + buffers.iter().map(|b| b.len() as u64).sum::<u64>();
+    for (index, mesh) in root.meshes.iter().enumerate().filter(|(index, _)| wanted(*index)) {
+        let title = name_or(mesh.name.as_deref(), "Mesh", index);
+        let mesh = read_mesh(&file, mesh, title.clone(), &mut model, &maps, &mut triangles);
+        model.meshes.push(mesh.map_err(|e| damaged(format!("{title}: {e}")))?);
+    }
+    model.nodes = match part {
+        Some(_) => {
+            let name = model.meshes.first().map(|mesh| mesh.name.clone()).unwrap_or_default();
+            vec![ImportedNode { name, parent: None, transform: Affine3A::IDENTITY, mesh: Some(0) }]
+        }
+        None => read_nodes(&root).map_err(damaged)?,
+    };
+    if root.nodes.iter().any(|n| n.skin.is_some()) {
+        model.warnings.push("The model has a skin. It is imported in its rest pose.".into());
+    }
+    if !root.animations.is_empty() {
+        model.warnings.push("The model has animations, which are not imported.".into());
+    }
+    Ok(model)
+}
+
+/// The JSON text and the binary chunk of a `.glb`.
+fn split(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
+    if !bytes.starts_with(b"glTF") {
+        return Ok((bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes), None));
+    }
+    let word = |at: usize| {
+        let word = bytes.get(at..at.checked_add(4)?)?;
+        Some(u32::from_le_bytes(word.try_into().ok()?) as usize)
+    };
+    let short = || "the file ends too early".to_string();
+    match word(4).ok_or_else(short)? {
+        2 => {}
+        version => return Err(format!("glTF version {version} is not supported")),
+    }
+    let length = word(8).ok_or_else(short)?;
+    if length > bytes.len() {
+        return Err(short());
+    }
+    let (mut text, mut blob) = (None, None);
+    let mut at = 12usize;
+    while at < length {
+        let (size, kind) = (word(at).ok_or_else(short)?, word(at + 4).ok_or_else(short)?);
+        let end = (at + 8).checked_add(size).filter(|end| *end <= length).ok_or_else(short)?;
+        let chunk = &bytes[at + 8..end];
+        match &(kind as u32).to_le_bytes() {
+            b"JSON" => text = text.or(Some(chunk)),
+            b"BIN\0" => blob = blob.or(Some(chunk)),
+            // The standard says to skip chunks of other kinds.
+            _ => {}
+        }
+        at = end;
+    }
+    Ok((text.ok_or("the file has no JSON chunk")?, blob))
+}
+
+fn check_extensions(root: &json::Root, model: &mut ImportedModel) -> Result<()> {
+    // Looks that can't be shown change nothing about the shape.
+    let looks = |name: &str| name.starts_with("KHR_materials_") || name == "KHR_lights_punctual";
+    for name in &root.extensions_required {
+        if !KNOWN_EXTENSIONS.contains(&name.as_str()) && !looks(name) {
+            return Err(format!("it needs the glTF extension {name}, which is not supported"));
+        }
+    }
+    let missing: Vec<_> =
+        root.extensions_used.iter().filter(|n| !KNOWN_EXTENSIONS.contains(&n.as_str())).map(String::as_str).collect();
+    if !missing.is_empty() {
+        model.warnings.push(format!("Extensions that are not imported: {}.", missing.join(", ")));
+    }
+    Ok(())
+}
+
+fn read_buffers(
+    name: &str,
+    root: &json::Root,
+    mut blob: Option<&[u8]>,
+    files: &dyn ImportFiles,
+) -> Result<Vec<Arc<[u8]>>, ImportError> {
+    let damaged = |message: String| ImportError::Damaged { name: name.into(), message };
+    // Many buffers can name one file. It is read and kept once.
+    let mut known: HashMap<String, Arc<[u8]>> = HashMap::new();
+    let mut buffers = Vec::with_capacity(root.buffers.len());
+    for (index, buffer) in root.buffers.iter().enumerate() {
+        let bytes: Arc<[u8]> = match &buffer.uri {
+            None => blob.take().ok_or_else(|| damaged(format!("buffer {index} has no data")))?.into(),
+            Some(uri) => match data_uri(uri) {
+                Some(data) => data.map_err(damaged)?.into(),
+                None => {
+                    let path = percent_decoded(uri).and_then(|p| inside(files.folder(), &p)).map_err(damaged)?;
+                    match known.get(&path) {
+                        Some(bytes) => bytes.clone(),
+                        None => {
+                            let read = files.read(&path);
+                            let failed = |source| ImportError::File { name: name.into(), file: path.clone(), source };
+                            let bytes: Arc<[u8]> = read.map_err(failed)?.into();
+                            known.insert(path, bytes.clone());
+                            bytes
+                        }
+                    }
+                }
+            },
+        };
+        if (bytes.len() as u64) < buffer.byte_length.0 {
+            return Err(damaged(format!("buffer {index} has {} bytes, not {}", bytes.len(), buffer.byte_length.0)));
+        }
+        buffers.push(bytes);
+    }
+    Ok(buffers)
+}
+
+/// The bytes of a `data:` URI, or `None` for any other.
+fn data_uri(uri: &str) -> Option<Result<Vec<u8>>> {
+    uri.get(..5).filter(|scheme| scheme.eq_ignore_ascii_case("data:"))?;
+    let Some((_, text)) = uri.split_once(";base64,") else {
+        return Some(Err("a data URI is not in base64".into()));
+    };
+    // The crate looks for the scheme in lower case.
+    let uri = format!("data:;base64,{text}");
+    let data = gltf::buffer::Data::from_source(gltf::buffer::Source::Uri(&uri), None);
+    Some(data.map(|data| data.0).map_err(|e| format!("a data URI is damaged: {e}")))
+}
+
+/// The document with the bytes it talks about.
+struct File<'a> {
+    root: &'a json::Root,
+    buffers: &'a [Arc<[u8]>],
+}
+
+fn get<'a, T>(list: &'a [T], index: &Index<T>, kind: &str) -> Result<&'a T> {
+    list.get(index.value()).ok_or_else(|| format!("there is no {kind} {}", index.value()))
+}
+
+fn valid<T: Copy>(value: &Checked<T>, what: &str) -> Result<T> {
+    match value {
+        Checked::Valid(value) => Ok(*value),
+        Checked::Invalid => Err(format!("an accessor has no valid {what}")),
+    }
+}
+
+/// Numbers in rows, somewhere in a buffer. Made only after the last row was found to lie inside it.
+#[derive(Clone, Copy)]
+struct Rows<'a> {
+    bytes: &'a [u8],
+    stride: usize,
+    component: ComponentType,
+}
+
+impl<'a> Rows<'a> {
+    fn new(
+        file: &File<'a>,
+        view: &Index<json::buffer::View>,
+        offset: u64,
+        count: usize,
+        width: usize,
+        component: ComponentType,
+    ) -> Result<Self> {
+        let view = get(&file.root.buffer_views, view, "buffer view")?;
+        let bytes = file.view(view)?;
+        let size = width * component.size();
+        let stride = view.byte_stride.map_or(size, |s| s.0);
+        // A row can't start before the one above it ends, or a few bytes would make any number of rows.
+        if stride < size || stride > 252.max(size) {
+            return Err(format!("a buffer view has a stride of {stride} for {size} bytes"));
+        }
+        let from = usize::try_from(offset).ok().and_then(|at| bytes.get(at..));
+        let needed = count.checked_sub(1).map_or(Some(0), |last| last.checked_mul(stride)?.checked_add(size));
+        match (from, needed) {
+            (Some(bytes), Some(needed)) if needed <= bytes.len() => Ok(Self { bytes, stride, component }),
+            _ => Err("an accessor reaches past the end of its buffer view".into()),
+        }
+    }
+
+    fn at(&self, row: usize, column: usize) -> &'a [u8] {
+        let at = row * self.stride + column * self.component.size();
+        &self.bytes[at..at + self.component.size()]
+    }
+    /// Whole numbers only.
+    fn integer(&self, row: usize, column: usize) -> u32 {
+        let bytes = self.at(row, column);
+        bytes.iter().rev().fold(0, |value, byte| value << 8 | u32::from(*byte))
+    }
+    fn float(&self, row: usize, column: usize, normalized: bool) -> f32 {
+        let bytes = self.at(row, column);
+        let (value, most) = match (self.component, bytes) {
+            (ComponentType::F32, &[a, b, c, d]) => return f32::from_le_bytes([a, b, c, d]),
+            (ComponentType::I8, &[a]) => (f32::from(a as i8), 127.0),
+            (ComponentType::I16, &[a, b]) => (f32::from(i16::from_le_bytes([a, b])), 32_767.0),
+            (ComponentType::U8, _) => (self.integer(row, column) as f32, 255.0),
+            (ComponentType::U16, _) => (self.integer(row, column) as f32, 65_535.0),
+            _ => (self.integer(row, column) as f32, u32::MAX as f32),
+        };
+        if normalized { (value / most).max(-1.0) } else { value }
+    }
+}
+
+/// An accessor whose every element can be read without a check.
+struct Elements<'a> {
+    count: usize,
+    width: usize,
+    normalized: bool,
+    /// `None` stands for zeros.
+    rows: Option<Rows<'a>>,
+    /// Elements that replace others: their places in rising order, and their values.
+    sparse: Option<(usize, Rows<'a>, Rows<'a>)>,
+}
+
+impl<'a> File<'a> {
+    fn view(&self, view: &json::buffer::View) -> Result<&'a [u8]> {
+        let buffer = self.buffers.get(view.buffer.value()).ok_or("a buffer view names a buffer that is not there")?;
+        let start = view.byte_offset.unwrap_or_default().0;
+        let range = start
+            .checked_add(view.byte_length.0)
+            .and_then(|end| Some(usize::try_from(start).ok()?..usize::try_from(end).ok()?));
+        range
+            .and_then(|range| buffer.get(range))
+            .ok_or_else(|| "a buffer view reaches past the end of its buffer".into())
+    }
+
+    fn elements(&self, accessor: &Index<json::Accessor>, types: &[Type]) -> Result<Elements<'a>> {
+        let accessor = get(&self.root.accessors, accessor, "accessor")?;
+        let kind = valid(&accessor.type_, "type")?;
+        if !types.contains(&kind) {
+            return Err(format!("an accessor of {kind:?} is used where {types:?} belongs"));
+        }
+        let component = valid(&accessor.component_type, "component type")?.0;
+        let width = kind.multiplicity();
+        let count = usize::try_from(accessor.count.0).map_err(|_| "an accessor has too many elements")?;
+        let offset = accessor.byte_offset.unwrap_or_default().0;
+        let rows = accessor
+            .buffer_view
+            .as_ref()
+            .map(|view| Rows::new(self, view, offset, count, width, component))
+            .transpose()?;
+        let sparse = match &accessor.sparse {
+            None => None,
+            Some(sparse) => {
+                let replaced =
+                    usize::try_from(sparse.count.0).map_err(|_| "a sparse accessor has too many elements")?;
+                let places = valid(&sparse.indices.component_type, "index type")?.0;
+                if !matches!(places, ComponentType::U8 | ComponentType::U16 | ComponentType::U32) {
+                    return Err("a sparse accessor has places that are not whole numbers".into());
+                }
+                let places =
+                    Rows::new(self, &sparse.indices.buffer_view, sparse.indices.byte_offset.0, replaced, 1, places)?;
+                let values = Rows::new(
+                    self,
+                    &sparse.values.buffer_view,
+                    sparse.values.byte_offset.0,
+                    replaced,
+                    width,
+                    component,
+                )?;
+                let rising = (1..replaced).all(|i| places.integer(i - 1, 0) < places.integer(i, 0));
+                if !rising || replaced.checked_sub(1).is_some_and(|last| places.integer(last, 0) as usize >= count) {
+                    return Err("a sparse accessor replaces elements that are not there, or not in order".into());
+                }
+                Some((replaced, places, values))
+            }
+        };
+        Ok(Elements { count, width, normalized: accessor.normalized, rows, sparse })
+    }
+}
+
+impl Elements<'_> {
+    /// Where element `at` is.
+    fn row(&self, at: usize) -> Option<(&Rows<'_>, usize)> {
+        if let Some((count, places, values)) = &self.sparse {
+            let (mut low, mut high) = (0, *count);
+            while low < high {
+                let middle = (low + high) / 2;
+                match (places.integer(middle, 0) as usize).cmp(&at) {
+                    std::cmp::Ordering::Less => low = middle + 1,
+                    std::cmp::Ordering::Equal => return Some((values, middle)),
+                    std::cmp::Ordering::Greater => high = middle,
+                }
+            }
+        }
+        self.rows.as_ref().map(|rows| (rows, at))
+    }
+    /// Missing columns are 1, which is what the alpha of a colour has to be.
+    fn floats<const N: usize>(&self, at: usize) -> [f32; N] {
+        let row = self.row(at);
+        std::array::from_fn(|column| match row {
+            _ if column >= self.width => 1.0,
+            Some((rows, row)) => rows.float(row, column, self.normalized),
+            None => 0.0,
+        })
+    }
+    fn integer(&self, at: usize) -> u32 {
+        self.row(at).map_or(0, |(rows, row)| rows.integer(row, 0))
+    }
+    fn is_float(&self) -> bool {
+        self.rows.or(self.sparse.map(|s| s.2)).is_some_and(|r| r.component == ComponentType::F32)
+    }
+}
+
+/// How a material's textures lie on the mesh.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct UvTransform {
+    set: u32,
+    offset: Vec2,
+    rotation: f32,
+    scale: Vec2,
+}
+
+impl UvTransform {
+    const PLAIN: Self = Self { set: 0, offset: Vec2::ZERO, rotation: 0.0, scale: Vec2::ONE };
+
+    fn of(set: u32, extension: Option<&json::extensions::texture::TextureTransform>) -> Self {
+        let Some(e) = extension else { return Self { set, ..Self::PLAIN } };
+        let whole = Self {
+            set: e.tex_coord.unwrap_or(set),
+            offset: e.offset.0.into(),
+            rotation: e.rotation.0,
+            scale: e.scale.0.into(),
+        };
+        let finite = whole.offset.is_finite() && whole.rotation.is_finite() && whole.scale.is_finite();
+        if finite { whole } else { Self { set: whole.set, ..Self::PLAIN } }
+    }
+
+    /// `KHR_texture_transform`: scale, then rotate, then move.
+    fn apply(&self, uv: Vec2) -> Vec2 {
+        self.offset
+            + Mat2::from_cols_array(&[
+                self.rotation.cos(),
+                -self.rotation.sin(),
+                self.rotation.sin(),
+                self.rotation.cos(),
+            ]) * (uv * self.scale)
+    }
+}
+
+/// Base colour, normal, ORM and emissive, and how they lie.
+#[derive(Default)]
+struct Textures {
+    maps: [Option<ImageIndex>; 4],
+    transform: Option<UvTransform>,
+}
+
+/// The materials of the meshes that are `wanted`.
+fn used_materials(root: &json::Root, wanted: impl Fn(usize) -> bool) -> HashSet<usize> {
+    let meshes = root.meshes.iter().enumerate().filter(|(index, _)| wanted(*index));
+    meshes.flat_map(|(_, m)| &m.primitives).filter_map(|p| p.material.as_ref()).map(Index::value).collect()
+}
+
+fn read_textures(
+    file: &File<'_>,
+    material: &json::Material,
+    index: usize,
+    images: &mut Images<'_>,
+    model: &mut ImportedModel,
+) -> Result<Textures, ImportError> {
+    let pbr = &material.pbr_metallic_roughness;
+    // The extension's own type is only on the two plain kinds of reference. On the others it is in a map.
+    let plain = |info: &json::texture::Info| {
+        let transform = info.extensions.as_ref().and_then(|e| e.texture_transform.as_ref());
+        (info.index, UvTransform::of(info.tex_coord, transform))
+    };
+    let other = |index, set, others: Option<&serde_json::Map<String, serde_json::Value>>| {
+        let transform =
+            others.and_then(|o| o.get("KHR_texture_transform")).and_then(|v| serde_json::from_value(v.clone()).ok());
+        (index, UvTransform::of(set, transform.as_ref()))
+    };
+    let references = [
+        pbr.base_color_texture.as_ref().map(plain),
+        material.normal_texture.as_ref().map(|t| other(t.index, t.tex_coord, t.extensions.as_ref().map(|e| &e.others))),
+        pbr.metallic_roughness_texture.as_ref().map(plain),
+        material
+            .occlusion_texture
+            .as_ref()
+            .map(|t| other(t.index, t.tex_coord, t.extensions.as_ref().map(|e| &e.others))),
+        material.emissive_texture.as_ref().map(plain),
+    ];
+    let transform = references.iter().flatten().map(|(_, transform)| *transform).next();
+    if references.iter().flatten().any(|(_, other)| Some(*other) != transform) {
+        let name = name_or(material.name.as_deref(), "Material", index);
+        model
+            .warnings
+            .push(format!("The textures of {name} use different UVs. All of them get those of the first one."));
+    }
+    let mut found = [None; 5];
+    for (found, reference) in found.iter_mut().zip(&references) {
+        if let Some((texture, _)) = reference {
+            *found = read_texture(file, texture, images, model)?;
+        }
+    }
+    let [base, normal, metallic_roughness, occlusion, emissive] = found;
+    let orm = images.combine(
+        [occlusion.map(|i| (i, 0)), metallic_roughness.map(|i| (i, 1)), metallic_roughness.map(|i| (i, 2))],
+        model,
+    )?;
+    Ok(Textures { maps: [base, normal, orm, emissive], transform })
+}
+
+fn read_texture(
+    file: &File<'_>,
+    texture: &Index<json::Texture>,
+    images: &mut Images<'_>,
+    model: &mut ImportedModel,
+) -> Result<Option<ImageIndex>, ImportError> {
+    let damaged = |message| ImportError::Damaged { name: images.model().into(), message };
+    let texture = get(&file.root.textures, texture, "texture").map_err(damaged)?;
+    // Textures in a format of an extension have no source, or one that is not there.
+    let Some(image) = file.root.images.get(texture.source.value()) else {
+        model.warnings.push("A texture has no PNG or JPEG.".into());
+        return Ok(None);
+    };
+    let at = texture.source.value();
+    match (&image.uri, &image.buffer_view) {
+        (Some(uri), _) => match data_uri(uri) {
+            Some(bytes) => {
+                let bytes = bytes.map_err(damaged)?;
+                images.embedded(at, &name_or(image.name.as_deref(), "Image", at), &bytes, model)
+            }
+            None => {
+                let path = percent_decoded(uri).map_err(damaged)?;
+                images.file(&path, model)
+            }
+        },
+        (None, Some(view)) => {
+            let bytes =
+                get(&file.root.buffer_views, view, "buffer view").and_then(|view| file.view(view)).map_err(damaged)?;
+            images.embedded(at, &name_or(image.name.as_deref(), "Image", at), bytes, model)
+        }
+        (None, None) => Err(damaged(format!("image {at} has no data"))),
+    }
+}
+
+/// Whether a picture is clear in some places and solid in others. One that is half clear everywhere is glass.
+fn has_holes(image: &ImportedImage) -> bool {
+    let any = |fits: fn(u8) -> bool| image.pixels.as_chunks::<4>().0.iter().any(|pixel| fits(pixel[3]));
+    any(|alpha| alpha < 128) && any(|alpha| alpha > 250)
+}
+
+/// A number from the file, which can be anything JSON can write.
+fn number(value: f32, lowest: f32, highest: f32, otherwise: f32) -> f32 {
+    if value.is_finite() { value.clamp(lowest, highest) } else { otherwise }
+}
+
+fn read_material(material: &json::Material, index: usize, textures: Textures) -> (ImportedMaterial, UvTransform) {
+    use json::material::AlphaMode;
+    let pbr = &material.pbr_metallic_roughness;
+    let extensions = material.extensions.as_ref();
+    let share = |value: f32, otherwise| number(value, 0.0, 1.0, otherwise);
+    let mode = match material.alpha_mode {
+        Checked::Valid(mode) => mode,
+        Checked::Invalid => AlphaMode::Opaque,
+    };
+    let mut base_color = Vec4::from(pbr.base_color_factor.0.map(|v| share(v, 1.0)));
+    let transmission =
+        extensions.and_then(|e| e.transmission.as_ref()).map_or(0.0, |t| share(t.transmission_factor.0, 0.0));
+    let opacity = match mode {
+        AlphaMode::Blend => base_color.w,
+        _ => 1.0,
+    };
+    if mode == AlphaMode::Opaque {
+        base_color.w = 1.0;
+    }
+    let clearcoat = extensions.and_then(|e| e.others.get("KHR_materials_clearcoat"));
+    let clearcoat = |field: &str| {
+        clearcoat.and_then(|c| c.get(field)).and_then(serde_json::Value::as_f64).map_or(0.0, |v| share(v as f32, 0.0))
+    };
+
+    // A plain scale stays a number the artist can change. Anything more goes into the mesh's own UVs.
+    let transform = textures.transform.unwrap_or(UvTransform::PLAIN);
+    let only_scale = transform.offset == Vec2::ZERO && transform.rotation == 0.0;
+    let (uv_scale, baked) = if only_scale {
+        (transform.scale, UvTransform { set: transform.set, ..UvTransform::PLAIN })
+    } else {
+        (Vec2::ONE, transform)
+    };
+    let [base_color_map, normal_map, orm_map, emissive_map] = textures.maps;
+    let material = ImportedMaterial {
+        name: name_or(material.name.as_deref(), "Material", index),
+        base_color,
+        metallic: share(pbr.metallic_factor.0, 1.0),
+        roughness: share(pbr.roughness_factor.0, 1.0),
+        emissive: Vec3::from(material.emissive_factor.0.map(|v| share(v, 0.0))),
+        emissive_strength: extensions
+            .and_then(|e| e.emissive_strength.as_ref())
+            .map_or(1.0, |e| number(e.emissive_strength.0, 0.0, f32::MAX, 1.0)),
+        normal_strength: material.normal_texture.as_ref().map_or(1.0, |t| number(t.scale, -100.0, 100.0, 1.0)),
+        occlusion: material.occlusion_texture.as_ref().map_or(1.0, |t| share(t.strength.0, 1.0)),
+        clearcoat: clearcoat("clearcoatFactor"),
+        clearcoat_roughness: clearcoat("clearcoatRoughnessFactor"),
+        opacity: opacity * (1.0 - transmission),
+        ior: extensions.and_then(|e| e.ior.as_ref()).map_or(1.5, |i| number(i.ior.0, 1.0, 5.0, 1.5)),
+        alpha_cutout: if mode == AlphaMode::Mask {
+            share(material.alpha_cutoff.unwrap_or_default().0, 0.5)
+        } else {
+            0.0
+        },
+        two_sided: material.double_sided,
+        unlit: extensions.is_some_and(|e| e.unlit.is_some()),
+        uv_scale,
+        base_color_map,
+        normal_map,
+        orm_map,
+        emissive_map,
+    };
+    (material, baked)
+}
+
+fn read_mesh(
+    file: &File<'_>,
+    mesh: &json::Mesh,
+    name: String,
+    model: &mut ImportedModel,
+    transforms: &[UvTransform],
+    triangles: &mut u64,
+) -> Result<ImportedMesh> {
+    let mut whole = TriMesh::default();
+    let mut slots = Slots::default();
+    let (mut tangents, mut targets, mut other_modes) = (false, false, false);
+    for primitive in &mesh.primitives {
+        let has = |semantic| primitive.attributes.contains_key(&Checked::Valid(semantic));
+        tangents |= has(Semantic::Tangents);
+        targets |= primitive.targets.as_ref().is_some_and(|t| !t.is_empty());
+        let mode = valid(&primitive.mode, "mode")?;
+        if !matches!(mode, Mode::Triangles | Mode::TriangleStrip | Mode::TriangleFan) {
+            other_modes = true;
+            continue;
+        }
+        let material = primitive
+            .material
+            .as_ref()
+            .map(|m| get(&file.root.materials, m, "material").map(|_| m.value()))
+            .transpose()?;
+        let slot = slots.of(material)?;
+        let transform = material.map_or(UvTransform::PLAIN, |m| transforms[m]);
+        let part = read_primitive(file, primitive, mode, transform, triangles)?;
+        append(&mut whole, part, slot)?;
+    }
+    for (found, what) in [
+        (
+            tangents,
+            "brings its own tangents, which are made again from its UVs. Normal maps can differ a little where UVs are mirrored",
+        ),
+        (targets, "has morph targets, which are not imported"),
+        (other_modes, "has points or lines, which are not imported"),
+    ] {
+        if found {
+            model.warnings.push(format!("{name} {what}."));
+        }
+    }
+    Ok(slots.finish(whole, name, &model.materials))
+}
+
+/// The corners of triangle `at`, as places in the list of indices.
+fn corners(mode: Mode, at: usize) -> [usize; 3] {
+    match mode {
+        // Every second triangle of a strip runs the other way round.
+        Mode::TriangleStrip if at % 2 == 1 => [at + 1, at, at + 2],
+        Mode::TriangleStrip => [at, at + 1, at + 2],
+        Mode::TriangleFan => [at + 1, at + 2, 0],
+        _ => [at * 3, at * 3 + 1, at * 3 + 2],
+    }
+}
+
+fn read_primitive(
+    file: &File<'_>,
+    primitive: &json::mesh::Primitive,
+    mode: Mode,
+    transform: UvTransform,
+    budget: &mut u64,
+) -> Result<TriMesh> {
+    let attribute = |semantic: Semantic, types: &[Type]| {
+        let accessor = primitive.attributes.get(&Checked::Valid(semantic));
+        accessor.map(|accessor| file.elements(accessor, types)).transpose()
+    };
+    let Some(positions) = attribute(Semantic::Positions, &[Type::Vec3])? else { return Ok(TriMesh::default()) };
+    let normals = attribute(Semantic::Normals, &[Type::Vec3])?;
+    let uvs = attribute(Semantic::TexCoords(transform.set), &[Type::Vec2])?;
+    let colors = attribute(Semantic::Colors(0), &[Type::Vec3, Type::Vec4])?;
+    for other in [&normals, &uvs, &colors].into_iter().flatten() {
+        if other.count != positions.count {
+            return Err(format!("its attributes have {} and {} elements", positions.count, other.count));
+        }
+    }
+    let indices = primitive.indices.as_ref().map(|indices| file.elements(indices, &[Type::Scalar])).transpose()?;
+    if indices.as_ref().is_some_and(Elements::is_float) {
+        return Err("its indices are not whole numbers".into());
+    }
+    let listed = indices.as_ref().map_or(positions.count, |i| i.count);
+    let count = if mode == Mode::Triangles { listed / 3 } else { listed.saturating_sub(2) };
+    // Nothing was allocated so far. The sum of all primitives has to be explained by the size of the file.
+    *budget = budget.checked_sub(count as u64).ok_or("it draws far more triangles than its data explains")?;
+
+    // Primitives often share one long list of vertices, so only those that are used are read.
+    let mut mesh = TriMesh { colors: colors.is_some().then(Vec::new), ..Default::default() };
+    let mut places: HashMap<u32, u32> = HashMap::new();
+    for triangle in 0..count {
+        let mut face = [0; 3];
+        for (corner, at) in face.iter_mut().zip(corners(mode, triangle)) {
+            let vertex = indices.as_ref().map_or(at as u32, |i| i.integer(at));
+            if vertex as usize >= positions.count {
+                return Err(format!("an index names vertex {vertex} of {}", positions.count));
+            }
+            *corner = *places.entry(vertex).or_insert_with(|| {
+                let vertex = vertex as usize;
+                mesh.positions.push(positions.floats::<3>(vertex).into());
+                mesh.normals.push(
+                    normals.as_ref().map_or(Vec3::ZERO, |n| Vec3::from(n.floats::<3>(vertex)).normalize_or_zero()),
+                );
+                mesh.uvs
+                    .push(uvs.as_ref().map_or(Vec2::ZERO, |u| finite(transform.apply(u.floats::<2>(vertex).into()))));
+                if let (Some(into), Some(colors)) = (&mut mesh.colors, &colors) {
+                    into.push(colors.floats::<4>(vertex).map(|v| (number(v, 0.0, 1.0, 1.0) * 255.0).round() as u8));
+                }
+                mesh.positions.len() as u32 - 1
+            });
+        }
+        // Strips are sewn together with triangles that have no area.
+        if face[0] != face[1] && face[1] != face[2] && face[2] != face[0] {
+            mesh.indices.push(face);
+        }
+    }
+    if mesh.positions.iter().any(|p| !p.is_finite()) {
+        return Err("a position is not a finite number".into());
+    }
+    match normals {
+        // glTF asks for flat faces when a mesh has no normals. A few damaged ones are only repaired.
+        None => fill_flat_normals(&mut mesh),
+        Some(_) => fill_normals(&mut mesh),
+    }
+    Ok(mesh)
+}
+
+fn finite(uv: Vec2) -> Vec2 {
+    if uv.is_finite() { uv } else { Vec2::ZERO }
+}
+
+/// Puts a part with one material behind the others.
+fn append(whole: &mut TriMesh, part: TriMesh, slot: u8) -> Result<()> {
+    let first = u32::try_from(whole.positions.len())
+        .ok()
+        .filter(|first| first.checked_add(part.positions.len() as u32).is_some());
+    let first = first.ok_or("it has too many vertices")?;
+    if part.colors.is_some() || whole.colors.is_some() {
+        let mut colors = whole.colors.take().unwrap_or_else(|| vec![[255; 4]; whole.positions.len()]);
+        colors.extend(part.colors.unwrap_or_else(|| vec![[255; 4]; part.positions.len()]));
+        whole.colors = Some(colors);
+    }
+    whole.triangle_slots.resize(whole.triangle_slots.len() + part.indices.len(), slot);
+    whole.indices.extend(part.indices.iter().map(|face| face.map(|v| v + first)));
+    whole.positions.extend(part.positions);
+    whole.normals.extend(part.normals);
+    whole.uvs.extend(part.uvs);
+    Ok(())
+}
+
+/// The nodes of the scene, or of the whole file if it has no scene, with parents before their children.
+fn read_nodes(root: &json::Root) -> Result<Vec<ImportedNode>> {
+    let mut parents: Vec<Option<usize>> = vec![None; root.nodes.len()];
+    for (index, node) in root.nodes.iter().enumerate() {
+        for child in node.children.iter().flatten() {
+            match parents.get_mut(child.value()) {
+                Some(parent @ None) => *parent = Some(index),
+                Some(Some(_)) => return Err(format!("node {} has more than one parent", child.value())),
+                None => return Err(format!("node {index} has a child {} that is not there", child.value())),
+            }
+        }
+    }
+    let tops: Vec<usize> = (0..root.nodes.len()).filter(|n| parents[*n].is_none()).collect();
+    // With one parent each, a walk from the tops visits a node once, and never one that is part of a ring.
+    let below = |tops: &[usize]| {
+        let mut order: Vec<(usize, Option<usize>)> = tops.iter().map(|top| (*top, None)).collect();
+        let mut at = 0;
+        while let Some((node, _)) = order.get(at).copied() {
+            order.extend(root.nodes[node].children.iter().flatten().map(|child| (child.value(), Some(at))));
+            at += 1;
+        }
+        order
+    };
+    let mut order = below(&tops);
+    if order.len() != root.nodes.len() {
+        return Err("its nodes are children of each other in a ring".into());
+    }
+    let scene = match &root.scene {
+        Some(scene) => Some(get(&root.scenes, scene, "scene")?),
+        None => root.scenes.first(),
+    };
+    if let Some(scene) = scene {
+        let mut chosen: Vec<usize> = scene.nodes.iter().map(Index::value).collect();
+        if let Some(wrong) = chosen.iter().find(|n| parents.get(**n).is_none_or(Option::is_some)) {
+            return Err(format!("the scene starts with node {wrong}, which is not there or has a parent"));
+        }
+        let mut seen = vec![false; root.nodes.len()];
+        chosen.retain(|node| !std::mem::replace(&mut seen[*node], true));
+        order = below(&chosen);
+    }
+    order
+        .into_iter()
+        .map(|(index, parent)| {
+            let node = &root.nodes[index];
+            let mesh =
+                node.mesh.as_ref().map(|mesh| get(&root.meshes, mesh, "mesh").map(|_| mesh.value())).transpose()?;
+            let transform =
+                local_transform(node).ok_or_else(|| format!("node {index} has a transform that is not finite"))?;
+            Ok(ImportedNode { name: name_or(node.name.as_deref(), "Node", index), parent, transform, mesh })
+        })
+        .collect()
+}
+
+fn local_transform(node: &json::Node) -> Option<Affine3A> {
+    let transform = match &node.matrix {
+        Some(matrix) => Affine3A::from_mat4(Mat4::from_cols_array(matrix)),
+        None => {
+            let rotation = node.rotation.unwrap_or_default().0;
+            // A quaternion of zeros turns nothing.
+            let rotation = Vec4::from(rotation).try_normalize().map_or(Quat::IDENTITY, Quat::from_vec4);
+            Affine3A::from_scale_rotation_translation(
+                node.scale.map_or(Vec3::ONE, Vec3::from),
+                rotation,
+                node.translation.map_or(Vec3::ZERO, Vec3::from),
+            )
+        }
+    };
+    let given =
+        [node.scale, node.translation].into_iter().flatten().flatten().chain(node.rotation.iter().flat_map(|r| r.0));
+    (transform.is_finite() && given.into_iter().all(f32::is_finite)).then_some(transform)
+}

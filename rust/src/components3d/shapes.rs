@@ -1,0 +1,412 @@
+//! Collision shapes of blocks and meshes.
+//!
+//! A block's collider is worked out here. That of a mesh is cooked, and whoever has the cooked mesh hands it
+//! over with [`provide_collision`].
+//!
+//! A block with `csg` is a part of the block it is a child of. It has no collider of its own, and the block it
+//! acts on collides with what is left.
+
+use std::collections::{BTreeMap, HashMap};
+use std::mem::size_of_val;
+
+use sha2::{Digest, Sha256};
+
+use super::{AssetPath, BlockCollider3D, BlockCsg3D, Collider3D, ColliderShape3D, NaniteMesh3D, PrototypeBlock3D};
+use crate::blockout3d::csg::{BlockPart, BlockTree, CsgError, CsgOperation};
+use crate::blockout3d::{self, ColliderPiece};
+use crate::physics3d::{Physics3D, ShapeData, ShapeKey, ShapePiece};
+use crate::render3d::nanite::CollisionMesh;
+use crate::scene::{Component, ComponentId, Context, Entity, EntityId, Transform3D, World};
+
+/// Which shape each model collides with. A world keeps it when it goes back to a snapshot.
+#[derive(Default)]
+pub struct MeshShapes3D {
+    meshes: BTreeMap<AssetPath, ShapeKey>,
+    /// The keys of the blocks as they were last seen, which saves hashing each one in every tick.
+    blocks: HashMap<EntityId, (PrototypeBlock3D, ShapeKey)>,
+    /// The same for blocks that have parts.
+    cuts: HashMap<EntityId, Cut>,
+}
+
+/// A block with parts, as it was last seen.
+struct Cut {
+    /// The block and everything that acts on it, parents before their children and in document order.
+    seen: Vec<(EntityId, PrototypeBlock3D, Transform3D)>,
+    /// The last one that could be made.
+    key: Option<ShapeKey>,
+}
+
+impl MeshShapes3D {
+    /// `None` as long as nobody has provided the collision mesh of `asset`.
+    pub fn get(&self, asset: &AssetPath) -> Option<ShapeKey> {
+        self.meshes.get(asset).copied()
+    }
+
+    fn block(&mut self, id: EntityId, block: &PrototypeBlock3D) -> ShapeKey {
+        if let Some((_, key)) = self.blocks.get(&id).filter(|(seen, _)| seen == block) {
+            return *key;
+        }
+        let key = block_key(block);
+        self.blocks.insert(id, (block.clone(), key));
+        key
+    }
+}
+
+/// Lets every `Collider3D` with `shape: mesh` or `convex` beside a `NaniteMesh3D` of `asset` collide, from the
+/// next tick on. Call it once a mesh is cooked, and again when it is cooked anew.
+pub fn provide_collision(world: &mut World, asset: &AssetPath, mesh: &CollisionMesh) {
+    let mut hash = Sha256::new_with_prefix(b"horizon collision mesh");
+    hash.update((mesh.positions.len() as u64).to_le_bytes());
+    for number in mesh.positions.as_flattened() {
+        hash.update(number.to_le_bytes());
+    }
+    for corner in mesh.indices.as_flattened() {
+        hash.update(corner.to_le_bytes());
+    }
+    let key = ShapeKey(hash.finalize().into());
+    let data = ShapeData::Mesh { positions: mesh.positions.clone(), indices: mesh.indices.clone() };
+    let physics = world.resources.get_or_default::<Physics3D>();
+    physics.prepare_with(update);
+    physics.shapes_mut().insert(key, data);
+    let old = world.resources.get_or_default::<MeshShapes3D>().meshes.insert(asset.clone(), key);
+    if let Some(old) = old.filter(|old| *old != key) {
+        // Colliders move on to the new one now, so that the old one can go.
+        update(world);
+        forget_unused(world, &[old]);
+    }
+}
+
+/// For the `initialize` of a component that others take their collision shape from.
+pub(super) fn attach(ctx: &mut Context<'_>) {
+    ctx.resources.get_or_default::<Physics3D>().prepare_with(update);
+}
+
+/// The first component of its type that is switched on.
+fn first<'a, T: Component>(world: &'a World, entity: &Entity) -> Option<&'a T> {
+    entity.component_infos().filter(|c| c.enabled).find_map(|c| world.component(c.id))
+}
+
+/// The block that `entity` is, if it is one of its own and not a part of another one.
+fn whole_block<'a>(world: &'a World, entity: &Entity) -> Option<&'a PrototypeBlock3D> {
+    let block = first::<PrototypeBlock3D>(world, entity)?;
+    (block.csg == BlockCsg3D::None || parent_block(world, entity).is_none()).then_some(block)
+}
+
+fn parent_block<'a>(world: &'a World, entity: &Entity) -> Option<&'a PrototypeBlock3D> {
+    first(world, world.entity(entity.parent()?)?)
+}
+
+/// The children that act on the block `entity` is, in document order.
+fn parts<'a>(
+    world: &'a World,
+    entity: &'a Entity,
+) -> impl Iterator<Item = (EntityId, &'a Entity, &'a PrototypeBlock3D, CsgOperation)> {
+    entity.children().iter().filter_map(|id| {
+        let entity = world.entity(*id)?;
+        let block = first::<PrototypeBlock3D>(world, entity)?;
+        let operation = match block.csg {
+            BlockCsg3D::None => return None,
+            BlockCsg3D::Subtract => CsgOperation::Subtract,
+            BlockCsg3D::Union => CsgOperation::Union,
+        };
+        Some((*id, entity, block, operation))
+    })
+}
+
+/// The block of an entity with everything that is cut out of it or joined to it, to be cooked as one mesh. Each
+/// slot has the name of a prototype material.
+///
+/// `None` if the entity has no block that is switched on, or one that makes no mesh of its own: a part of its
+/// parent, or a hole in nothing.
+pub fn block_tree(world: &World, id: EntityId) -> Option<BlockTree> {
+    let entity = world.entity(id)?;
+    let block = whole_block(world, entity).filter(|block| block.csg != BlockCsg3D::Subtract)?;
+    Some(tree(world, entity, block, false))
+}
+
+/// With `solid` without the parts that are joined on but that nothing collides with.
+fn tree(world: &World, entity: &Entity, block: &PrototypeBlock3D, solid: bool) -> BlockTree {
+    let mut tree = BlockTree::new(block.spec(), &block.material);
+    for (_, entity, block, operation) in parts(world, entity) {
+        let joined = operation == CsgOperation::Union;
+        if solid && joined && !block.collide {
+            continue;
+        }
+        tree.parts.push(BlockPart {
+            name: entity.name.clone(),
+            operation,
+            transform: place(entity).matrix().into(),
+            block: self::tree(world, entity, block, solid && joined),
+        });
+    }
+    tree
+}
+
+fn place(entity: &Entity) -> Transform3D {
+    entity.transform3d().copied().unwrap_or_default()
+}
+
+/// Calls `each` for the block and everything that acts on it, until it says no.
+fn walk(
+    world: &World,
+    id: EntityId,
+    entity: &Entity,
+    block: &PrototypeBlock3D,
+    each: &mut dyn FnMut(EntityId, &PrototypeBlock3D, Transform3D) -> bool,
+) -> bool {
+    each(id, block, place(entity))
+        && parts(world, entity).all(|(id, entity, block, _)| walk(world, id, entity, block, each))
+}
+
+/// A block with parts that isn't as it was, and its shape or the reason why there is none.
+struct Recut {
+    id: EntityId,
+    cut: Cut,
+    shape: Option<Result<ShapeData, CsgError>>,
+}
+
+/// What has to be done about a block with parts. `None` if it is as it was.
+fn recut(
+    world: &World,
+    physics: &Physics3D,
+    id: EntityId,
+    block: &PrototypeBlock3D,
+    old: Option<&Cut>,
+) -> Option<Recut> {
+    let entity = world.entity(id)?;
+    if let Some(old) = old {
+        let mut seen = old.seen.iter().enumerate();
+        // Where the block itself is makes no difference to its shape.
+        let mut same = |id: EntityId, block: &PrototypeBlock3D, at: Transform3D| {
+            seen.next().is_some_and(|(i, old)| old.0 == id && old.1 == *block && (i == 0 || old.2 == at))
+        };
+        let all = walk(world, id, entity, block, &mut same);
+        if all && seen.next().is_none() && old.key.is_none_or(|key| physics.shapes().get(key).is_some()) {
+            return None;
+        }
+    }
+    let mut seen = Vec::new();
+    walk(world, id, entity, block, &mut |id, block, at| {
+        seen.push((id, block.clone(), at));
+        true
+    });
+    let tree = tree(world, entity, block, true);
+    let mut hash = Sha256::new_with_prefix(b"horizon cut block");
+    hash_tree(&tree, &mut hash);
+    let key = ShapeKey(hash.finalize().into());
+    if physics.shapes().get(key).is_some() {
+        return Some(Recut { id, cut: Cut { seen, key: Some(key) }, shape: None });
+    }
+    let shape = tree.mesh().map(|mesh| ShapeData::Mesh {
+        positions: mesh.positions.iter().map(|p| p.to_array()).collect(),
+        indices: mesh.indices,
+    });
+    let last = old.and_then(|old| old.key).filter(|key| physics.shapes().get(*key).is_some());
+    let key = if shape.is_ok() { Some(key) } else { last };
+    Some(Recut { id, cut: Cut { seen, key }, shape: Some(shape) })
+}
+
+fn hash_tree(tree: &BlockTree, hash: &mut Sha256) {
+    // Every number in it is written with all the digits it needs, and the parts in brackets.
+    hash.update(format!("{:?}[", tree.spec));
+    for part in &tree.parts {
+        hash.update([part.operation as u8]);
+        part.transform.to_cols_array().iter().for_each(|number| hash.update(number.to_le_bytes()));
+        hash_tree(&part.block, hash);
+    }
+    hash.update("]");
+}
+
+enum Change {
+    Add(EntityId, ShapeKey),
+    Set(ComponentId, ShapeKey),
+    Remove(ComponentId),
+    Geometry(ComponentId, Option<ShapeKey>),
+}
+
+/// Gives every block that collides its collider, and every `Collider3D` that takes its shape from a sibling
+/// that shape. In a world where nothing changed it allocates nothing.
+pub(super) fn update(world: &mut World) {
+    if !world.resources.contains::<Physics3D>() {
+        return;
+    }
+    // Taken out for as long as the world is read.
+    let mut known = std::mem::take(world.resources.get_or_default::<MeshShapes3D>());
+    let Some(physics) = world.resources.get::<Physics3D>() else { return };
+    let mut changes = Vec::new();
+    let mut missing = Vec::new();
+    let mut recuts = Vec::new();
+    for (id, entity) in world.iter() {
+        let block = first::<PrototypeBlock3D>(world, entity);
+        let whole = block.and_then(|_| whole_block(world, entity));
+        let mut own = None;
+        let mut shaped = false;
+        for info in entity.component_infos() {
+            if let Some(collider) = world.component::<BlockCollider3D>(info.id) {
+                own = Some((info.id, collider.geometry));
+            }
+            shaped |= world.component::<Collider3D>(info.id).is_some_and(takes_shape);
+        }
+        // A hole is nothing to walk into, and a part is walked into with the block it belongs to.
+        let solid = whole.filter(|block| block.collide && block.csg != BlockCsg3D::Subtract);
+        let wanted = block.filter(|_| solid.is_some() || shaped);
+        let cut = wanted.and(whole).filter(|_| parts(world, entity).next().is_some());
+        let key = if let Some(block) = cut {
+            match recut(world, physics, id, block, known.cuts.get(&id)) {
+                Some(recut) => {
+                    let key = recut.cut.key;
+                    recuts.push(recut);
+                    key
+                }
+                None => known.cuts.get(&id).and_then(|cut| cut.key),
+            }
+        } else {
+            if !known.cuts.is_empty() {
+                known.cuts.remove(&id);
+            }
+            wanted.map(|block| known.block(id, block))
+        };
+        if let Some(key) = key.filter(|_| cut.is_none()).filter(|key| physics.shapes().get(*key).is_none()) {
+            missing.push((id, key));
+        }
+        match (own, key.filter(|_| solid.is_some())) {
+            (None, Some(key)) => changes.push(Change::Add(id, key)),
+            (Some((own, old)), Some(key)) if old != key => changes.push(Change::Set(own, key)),
+            (Some((own, _)), None) => changes.push(Change::Remove(own)),
+            _ => {}
+        }
+        if !shaped {
+            continue;
+        }
+        let geometry = match first::<NaniteMesh3D>(world, entity) {
+            Some(mesh) => known.get(&mesh.asset),
+            None if key.is_some() || cut.is_some() => key,
+            // Whoever made it has filled it in.
+            None => continue,
+        };
+        for info in entity.component_infos() {
+            let collider = world.component::<Collider3D>(info.id).filter(|c| takes_shape(c));
+            if collider.is_some_and(|c| c.geometry != geometry) {
+                changes.push(Change::Geometry(info.id, geometry));
+            }
+        }
+    }
+    if !changes.is_empty() || !missing.is_empty() || !recuts.is_empty() {
+        known.blocks.retain(|id, _| world.contains(*id));
+        known.cuts.retain(|id, _| world.contains(*id));
+    }
+    for Recut { id, cut, shape } in recuts {
+        let name = |id| world.entity(id).map_or("", |entity| entity.name.as_str());
+        let message = match &shape {
+            Some(Err(problem)) if cut.key.is_some() => {
+                Some(format!("The block '{}' keeps the collider it had: {problem}", name(id)))
+            }
+            Some(Err(problem)) => Some(format!("The block '{}' has no collider: {problem}", name(id))),
+            _ => None,
+        };
+        let key = cut.key;
+        known.cuts.insert(id, cut);
+        let Some(physics) = world.resources.get_mut::<Physics3D>() else { continue };
+        if let (Some(key), Some(Ok(shape))) = (key, shape) {
+            physics.shapes_mut().insert(key, shape);
+        }
+        if let Some(message) = message {
+            physics.report(id, message);
+        }
+    }
+    *world.resources.get_or_default() = known;
+    if !changes.is_empty() || !missing.is_empty() {
+        apply(world, changes, missing);
+    }
+}
+
+fn takes_shape(collider: &Collider3D) -> bool {
+    matches!(collider.shape, ColliderShape3D::Convex | ColliderShape3D::Mesh)
+}
+
+fn apply(world: &mut World, changes: Vec<Change>, missing: Vec<(EntityId, ShapeKey)>) {
+    for (id, key) in missing {
+        let block = world.entity(id).and_then(|entity| first::<PrototypeBlock3D>(world, entity));
+        let Some(block) = block else { continue };
+        let spec = block.spec();
+        let problem = blockout3d::shape::check(&spec).err();
+        // One that can't be built stands in the registry without pieces, so it is only looked at once.
+        let pieces = match problem {
+            Some(_) => Vec::new(),
+            None => spec.collider().pieces.into_iter().map(piece).collect(),
+        };
+        let message = problem.map(|problem| {
+            let name = world.entity(id).map_or("", |entity| entity.name.as_str());
+            format!("The block '{name}' has no collider: {problem}")
+        });
+        let Some(physics) = world.resources.get_mut::<Physics3D>() else { return };
+        physics.shapes_mut().insert(key, ShapeData::Pieces(pieces));
+        if let Some(message) = message {
+            physics.report(id, message);
+        }
+    }
+    let mut old = Vec::new();
+    for change in changes {
+        match change {
+            Change::Add(id, geometry) => {
+                world.add(id, BlockCollider3D { geometry, layer: 1 });
+            }
+            Change::Set(id, key) => {
+                if let Some(collider) = world.component_mut::<BlockCollider3D>(id) {
+                    old.push(std::mem::replace(&mut collider.geometry, key));
+                }
+            }
+            Change::Remove(id) => {
+                old.extend(world.component::<BlockCollider3D>(id).map(|collider| collider.geometry));
+                world.remove(id);
+            }
+            Change::Geometry(id, geometry) => {
+                if let Some(collider) = world.component_mut::<Collider3D>(id) {
+                    old.extend(std::mem::replace(&mut collider.geometry, geometry));
+                }
+            }
+        }
+    }
+    forget_unused(world, &old);
+}
+
+/// Dragging the size of a block makes a new shape at every step, and only the last one is of use.
+fn forget_unused(world: &mut World, old: &[ShapeKey]) {
+    for key in old {
+        // A cooked mesh stays for the colliders that are still to come.
+        let cooked = world.resources.get::<MeshShapes3D>().is_some_and(|s| s.meshes.values().any(|mesh| mesh == key));
+        let used = cooked
+            || world.iter().any(|(_, entity)| {
+                entity.component_infos().any(|info| {
+                    world.component::<BlockCollider3D>(info.id).is_some_and(|c| c.geometry == *key)
+                        || world.component::<Collider3D>(info.id).is_some_and(|c| c.geometry == Some(*key))
+                })
+            });
+        if !used && let Some(physics) = world.resources.get_mut::<Physics3D>() {
+            physics.shapes_mut().remove(*key);
+        }
+    }
+}
+
+/// Names the collider of a block. Equal blocks have equal names.
+fn block_key(block: &PrototypeBlock3D) -> ShapeKey {
+    let PrototypeBlock3D { shape, size, steps, sides, thickness, opening, angle, radius, .. } = block;
+    let mut bytes = [0; 13 * 4];
+    let numbers = [size.x, size.y, size.z, *thickness, opening.x, opening.y, opening.z, opening.w, *angle, *radius];
+    let words = [*shape as u32, (*steps).into(), (*sides).into()].into_iter().chain(numbers.map(f32::to_bits));
+    debug_assert_eq!(size_of_val(&numbers) + 3 * 4, bytes.len());
+    for (place, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+        *place = word.to_le_bytes();
+    }
+    ShapeKey(Sha256::digest(bytes).into())
+}
+
+fn piece(piece: ColliderPiece) -> ShapePiece {
+    match piece {
+        ColliderPiece::Box { center, rotation, half_extent } => ShapePiece::Box { center, rotation, half_extent },
+        ColliderPiece::Ball { center, radius } => ShapePiece::Ball { center, radius },
+        ColliderPiece::Cylinder { center, half_height, radius } => ShapePiece::Cylinder { center, half_height, radius },
+        ColliderPiece::Capsule { center, half_height, radius } => ShapePiece::Capsule { center, half_height, radius },
+        ColliderPiece::Convex { points } => ShapePiece::Convex { points },
+    }
+}

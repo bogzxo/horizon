@@ -1,0 +1,703 @@
+//! Requests, and the jobs that answer them. What a job does is in [`kitchen`](super::kitchen).
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+
+use super::kitchen::Kitchen;
+use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MeshSource};
+use super::{TextureFile, TextureKind, TextureSource};
+use crate::components3d::{MeshShapes3D, provide_collision};
+use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
+use crate::physics3d::ShapeKey;
+use crate::render3d::nanite::mesh3d::import::ModelOutline;
+use crate::render3d::nanite::{CollisionMesh, CookOptions, Jobs};
+use crate::scene::World;
+
+pub(super) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What a service has done so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CookStats {
+    /// Models read from their source files.
+    pub imported: usize,
+    pub meshes_cooked: usize,
+    pub textures_cooked: usize,
+    /// Meshes and textures that were in the cache already.
+    pub hits: usize,
+}
+
+/// Cooks on the workers and never makes the caller wait.
+///
+/// Requests for the same thing share one cook. When a source file changes ([`changed`](Self::changed)), the
+/// finished mesh stays in use until the new one is ready, and for good if the new one fails.
+pub struct CookService {
+    tickets: u64,
+    /// The model of each ticket that has one, oldest first.
+    models: BTreeMap<u64, AssetPath>,
+    collisions: BTreeMap<AssetPath, Collision>,
+    /// How many jobs had ended when `collisions` was put together. `None` if tickets have changed since.
+    collected: Option<u64>,
+    meshes: Desk<CookedMesh>,
+    textures: Desk<TextureFile>,
+    queue: Arc<Queue>,
+    kitchen: Arc<Kitchen>,
+}
+
+/// What a model collides with.
+struct Collision {
+    id: CookId,
+    mesh: Arc<CollisionMesh>,
+    /// Its name in the worlds that have it.
+    shape: Option<ShapeKey>,
+}
+
+impl CookService {
+    /// `root` is the project's folder. A model may name files anywhere in it, and none outside.
+    ///
+    /// Also starts to remove cached files that no request has used for 30 days.
+    pub fn new(root: impl Into<PathBuf>, work: Arc<WorkScheduler>) -> Self {
+        let kitchen = Arc::new(Kitchen::new(root.into()));
+        let cleaned = kitchen.clone();
+        let clean = move |context: WorkContext| {
+            let removed = cleaned.clean();
+            if removed > 0 {
+                context.say(&format!("Removed {removed} unused files"));
+            }
+            Ok(())
+        };
+        work.start(job_key(), "Cleaning the cache of cooked meshes", clean, None, false);
+        Self {
+            tickets: 0,
+            models: BTreeMap::new(),
+            collisions: BTreeMap::new(),
+            collected: None,
+            meshes: Desk::default(),
+            textures: Desk::default(),
+            queue: Arc::new(Queue::new(work)),
+            kitchen,
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        self.kitchen.root()
+    }
+
+    pub fn work(&self) -> &Arc<WorkScheduler> {
+        &self.queue.work
+    }
+
+    pub fn stats(&self) -> CookStats {
+        self.kitchen.stats()
+    }
+
+    /// Takes the mesh from the cache, or starts to cook it. Ask [`state`](Self::state) how it is going.
+    /// A `.hmesh` file is used as it is, whatever the options say.
+    pub fn request(&mut self, source: MeshSource, options: CookOptions) -> CookTicket {
+        self.tickets += 1;
+        self.start(self.tickets, source, options, Keep::Final);
+        CookTicket(self.tickets)
+    }
+
+    /// The nodes of a model and the names of its meshes, so that each can be an entity of its own with a
+    /// [part](AssetPath::with_part) for its asset. Reads the model's own file at once and none of those it names. An
+    /// `.obj` has no nodes.
+    pub fn outline(&self, path: &AssetPath) -> Result<ModelOutline, CookFailure> {
+        self.kitchen.outline(path)
+    }
+
+    /// Lets a ticket stand for something else, such as a block that is being dragged. Until that is ready, and for
+    /// good if it fails, [`state`](Self::state) gives the mesh there was before. [`update`](Self::update) tells how
+    /// the new one is going.
+    ///
+    /// Call it in every frame with what is wanted now. While the ticket still has a cook running it changes nothing
+    /// and returns `false`, so that a drag shows one finished step after the other and not only the last one.
+    /// `true` means that the ticket stands for `source`. When the drag has ended, call it with [`Keep::Final`] until
+    /// it says so. Only that shape is written to the disk.
+    pub fn replace(&mut self, ticket: CookTicket, source: MeshSource, options: CookOptions, keep: Keep) -> bool {
+        let Some(key) = self.meshes.tickets.get(&ticket.0).map(|holder| &holder.key) else { return false };
+        // What is kept already is as good as a passing step.
+        if *key == request_key(&source, &options, Keep::Final) || *key == request_key(&source, &options, keep) {
+            return true;
+        }
+        if matches!(self.meshes.update(ticket), Some(CookState::Waiting | CookState::Cooking { .. })) {
+            return false;
+        }
+        let before = match self.meshes.state(ticket) {
+            Some(CookState::Ready(before)) => Some(before),
+            _ => None,
+        };
+        // The new request comes first, so that what both need is not made twice.
+        let old = self.meshes.tickets.remove(&ticket.0);
+        self.models.remove(&ticket.0);
+        self.start(ticket.0, source, options, keep);
+        if let Some(holder) = self.meshes.tickets.get_mut(&ticket.0) {
+            holder.before = before;
+        }
+        if let Some(old) = old {
+            self.meshes.forget(&old.key);
+        }
+        true
+    }
+
+    fn start(&mut self, ticket: u64, source: MeshSource, options: CookOptions, keep: Keep) {
+        let key = request_key(&source, &options, keep);
+        let title = match &source {
+            MeshSource::File(path) => path.as_str().to_owned(),
+            MeshSource::Block(_) => "a block".into(),
+            MeshSource::Cut(_) => "a cut block".into(),
+        };
+        self.collected = None;
+        if let MeshSource::File(asset) = &source {
+            self.models.insert(ticket, asset.clone());
+        }
+        let kitchen = self.kitchen.clone();
+        let lanes = self.queue.lanes();
+        let run = move |live: &Arc<Live>, work: &Arc<WorkScheduler>| {
+            kitchen.mesh(&source, &options, keep, live, &Lanes::new(work.clone(), lanes, live.clone()))
+        };
+        self.meshes.request(ticket, key, title, Arc::new(run), &self.queue);
+    }
+
+    /// The same for a texture that a material names itself, rather than one that came with a model.
+    /// Ask [`texture_state`](Self::texture_state) how it is going.
+    pub fn request_texture(&mut self, source: TextureSource, kind: TextureKind) -> CookTicket {
+        let kitchen = self.kitchen.clone();
+        let (key, title) = (format!("{source:?} {kind:?}"), source.title());
+        let run = move |live: &Arc<Live>, _: &Arc<WorkScheduler>| kitchen.texture(&source, kind, live);
+        self.tickets += 1;
+        self.textures.request(self.tickets, key, title, Arc::new(run), &self.queue)
+    }
+
+    /// `None` for a ticket this service never gave out, or that was released. A mesh that is being cooked again
+    /// stays [`Ready`](CookState::Ready). Its [`id`](CookedMesh::id), materials and textures tell what changed.
+    pub fn state(&self, ticket: CookTicket) -> Option<CookState> {
+        self.meshes.state(ticket)
+    }
+
+    pub fn texture_state(&self, ticket: CookTicket) -> Option<CookState<TextureFile>> {
+        self.textures.state(ticket)
+    }
+
+    /// How the newest cook is going, even while [`state`](Self::state) still gives the mesh before it. This is
+    /// where to look for the reason when an edited file no longer cooks.
+    pub fn update(&self, ticket: CookTicket) -> Option<CookState> {
+        self.meshes.update(ticket)
+    }
+
+    pub fn texture_update(&self, ticket: CookTicket) -> Option<CookState<TextureFile>> {
+        self.textures.update(ticket)
+    }
+
+    /// Leaves no half-written file behind. Does nothing to a request that has ended, and the cook goes on while
+    /// another ticket waits for it.
+    pub fn cancel(&mut self, ticket: CookTicket) {
+        self.collected = None;
+        self.meshes.cancel(ticket);
+        self.textures.cancel(ticket);
+    }
+
+    /// Cancels the request if it is not finished and forgets the ticket. Cooked files stay in the cache.
+    pub fn release(&mut self, ticket: CookTicket) {
+        self.collected = None;
+        self.models.remove(&ticket.0);
+        self.meshes.release(ticket);
+        self.textures.release(ticket);
+    }
+
+    /// The project's watcher saw this file change, appear or go, so whatever came from it is cooked again. For a
+    /// folder that means everything in it, and an empty path stands for the whole project.
+    pub fn changed(&mut self, path: &AssetPath) {
+        self.meshes.changed(path, &self.queue);
+        self.textures.changed(path, &self.queue);
+    }
+
+    /// Lets the colliders in `world` that take their shape from a [`NaniteMesh3D`](crate::components3d::NaniteMesh3D)
+    /// use what is cooked, also after a recook. Call it before each tick, for every world. It allocates nothing
+    /// while there is nothing new. If a model was requested with several options, the oldest request counts.
+    pub fn provide_collisions(&mut self, world: &mut World) {
+        // Read first, so that a job that ends in the meantime is seen the next time.
+        let ended = self.queue.ended.load(Ordering::Acquire);
+        if self.collected != Some(ended) {
+            self.collected = Some(ended);
+            let mut before = std::mem::take(&mut self.collisions);
+            for (ticket, asset) in &self.models {
+                if self.collisions.contains_key(asset) {
+                    continue;
+                }
+                let Some(CookState::Ready(cooked)) = self.meshes.state(CookTicket(*ticket)) else { continue };
+                let shape = before.remove(asset).filter(|old| old.id == cooked.id).and_then(|old| old.shape);
+                let collision = Collision { id: cooked.id, mesh: cooked.collision, shape };
+                self.collisions.insert(asset.clone(), collision);
+            }
+        }
+        for (asset, collision) in &mut self.collisions {
+            let shape = |world: &World| world.resources.get::<MeshShapes3D>().and_then(|shapes| shapes.get(asset));
+            if collision.shape.is_none() || shape(world) != collision.shape {
+                provide_collision(world, asset, &collision.mesh);
+                collision.shape = shape(world);
+            }
+        }
+    }
+}
+
+/// Equal requests have equal keys.
+fn request_key(source: &MeshSource, options: &CookOptions, keep: Keep) -> String {
+    let options = (options.collision_error.to_bits(), options.sdf_resolution, options.min_grid_step.to_bits());
+    let source = match source {
+        MeshSource::File(path) => format!("{path:?}"),
+        MeshSource::Block(spec) => match spec.canonical().0 {
+            // All blocks that cannot be built have the same key, but not the same reason.
+            key if key == Default::default() => format!("{spec:?}"),
+            key => format!("{key:?}"),
+        },
+        MeshSource::Cut(tree) => format!("{tree:?}"),
+    };
+    format!("{source} {options:?} {keep:?}")
+}
+
+/// What the service and a running job tell each other.
+#[derive(Default)]
+pub(super) struct Live {
+    cancelled: AtomicBool,
+    /// The bits of an `f32`.
+    progress: AtomicU32,
+    /// Every file the job has looked at, also those that are missing.
+    files: Mutex<Vec<String>>,
+    context: OnceLock<WorkContext>,
+}
+
+impl Live {
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed) || self.context.get().is_some_and(WorkContext::is_cancelled)
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn check(&self) -> Result<(), CookFailure> {
+        if self.is_cancelled() { Err(CookFailure::Cancelled) } else { Ok(()) }
+    }
+
+    /// Call it before the file is read. A change after that starts the job again.
+    pub fn uses(&self, path: &str) {
+        let mut files = locked(&self.files);
+        if !files.iter().any(|known| known == path) {
+            files.push(path.into());
+        }
+    }
+
+    pub fn progress(&self) -> f32 {
+        f32::from_bits(self.progress.load(Ordering::Relaxed))
+    }
+
+    /// Never goes back.
+    pub fn report(&self, progress: f32) {
+        // Positive floats are in the same order as their bits.
+        let progress = progress.clamp(0.0, 1.0);
+        let before = self.progress.fetch_max(progress.to_bits(), Ordering::Relaxed);
+        // The work list redraws for every report, so only whole percents count.
+        if let Some(context) = self.context.get()
+            && (f32::from_bits(before) * 100.0) as u32 != (progress * 100.0) as u32
+            && f32::from_bits(before) < progress
+        {
+            context.report(progress, None);
+        }
+    }
+
+    /// Whether a changed file or folder is one the job has looked at. Some file systems ignore case, and one cook
+    /// too many costs only a look into the cache.
+    fn depends_on(&self, path: &str) -> bool {
+        let path = path.trim_matches('/').as_bytes();
+        let uses = |file: &String| {
+            let file = file.as_bytes();
+            path.is_empty()
+                || file.get(..path.len()).is_some_and(|start| start.eq_ignore_ascii_case(path))
+                    && matches!(file.get(path.len()), None | Some(b'/'))
+        };
+        locked(&self.files).iter().any(uses)
+    }
+}
+
+struct Job<T> {
+    live: Arc<Live>,
+    state: Mutex<CookState<T>>,
+    ended: AtomicBool,
+}
+
+impl<T: Clone> Job<T> {
+    fn state(&self) -> CookState<T> {
+        match &*locked(&self.state) {
+            CookState::Cooking { .. } => CookState::Cooking { progress: self.live.progress() },
+            state => state.clone(),
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        let state = locked(&self.state);
+        matches!(*state, CookState::Failed(CookFailure::Cancelled))
+            || self.live.is_cancelled() && matches!(*state, CookState::Waiting | CookState::Cooking { .. })
+    }
+}
+
+type Run<T> = Arc<dyn Fn(&Arc<Live>, &Arc<WorkScheduler>) -> Result<T, CookFailure> + Send + Sync>;
+
+struct Entry<T> {
+    title: String,
+    run: Run<T>,
+    /// The last good result, while a newer one is made or after that failed.
+    kept: Option<T>,
+    job: Arc<Job<T>>,
+}
+
+impl<T: Clone> Entry<T> {
+    fn state(&self) -> CookState<T> {
+        match (self.job.state(), &self.kept) {
+            (ready @ CookState::Ready(_), _) => ready,
+            (_, Some(kept)) => CookState::Ready(kept.clone()),
+            (state, None) => state,
+        }
+    }
+}
+
+struct Holder<T> {
+    key: String,
+    cancelled: bool,
+    /// What the ticket had when it stood for something else.
+    before: Option<T>,
+}
+
+/// The requests for one kind of result.
+struct Desk<T> {
+    entries: HashMap<String, Entry<T>>,
+    tickets: HashMap<u64, Holder<T>>,
+}
+
+impl<T> Default for Desk<T> {
+    fn default() -> Self {
+        Self { entries: HashMap::new(), tickets: HashMap::new() }
+    }
+}
+
+impl<T: Clone + Send + 'static> Desk<T> {
+    fn request(&mut self, ticket: u64, key: String, title: String, run: Run<T>, queue: &Arc<Queue>) -> CookTicket {
+        match self.entries.get_mut(&key) {
+            Some(entry) if entry.job.is_cancelled() => entry.job = start(&entry.title, &entry.run, queue),
+            Some(_) => {}
+            None => {
+                let job = start(&title, &run, queue);
+                self.entries.insert(key.clone(), Entry { title, run, kept: None, job });
+            }
+        }
+        self.tickets.insert(ticket, Holder { key, cancelled: false, before: None });
+        CookTicket(ticket)
+    }
+
+    fn find(&self, ticket: CookTicket) -> Option<(&Holder<T>, &Entry<T>)> {
+        let holder = self.tickets.get(&ticket.0)?;
+        Some((holder, self.entries.get(&holder.key)?))
+    }
+
+    fn state(&self, ticket: CookTicket) -> Option<CookState<T>> {
+        let (holder, entry) = self.find(ticket)?;
+        let state = if holder.cancelled { CookState::Failed(CookFailure::Cancelled) } else { entry.state() };
+        Some(match (state, &holder.before) {
+            (ready @ CookState::Ready(_), _) => ready,
+            (_, Some(before)) => CookState::Ready(before.clone()),
+            (state, None) => state,
+        })
+    }
+
+    fn update(&self, ticket: CookTicket) -> Option<CookState<T>> {
+        let (holder, entry) = self.find(ticket)?;
+        Some(if holder.cancelled { CookState::Failed(CookFailure::Cancelled) } else { entry.job.state() })
+    }
+
+    /// Cancels the job of `key` if nobody waits for it any more.
+    fn abandon(&self, key: &str) {
+        if !self.tickets.values().any(|holder| holder.key == key && !holder.cancelled)
+            && let Some(entry) = self.entries.get(key)
+        {
+            entry.job.live.cancel();
+        }
+    }
+
+    fn cancel(&mut self, ticket: CookTicket) {
+        let Some((_, entry)) = self.find(ticket) else { return };
+        if !matches!(entry.job.state(), CookState::Waiting | CookState::Cooking { .. }) {
+            return;
+        }
+        if entry.kept.is_some() {
+            // Only the newer version is given up, and it is everybody's.
+            let others = |holder: &&Holder<T>| holder.key == self.tickets[&ticket.0].key;
+            if self.tickets.values().filter(others).count() == 1 {
+                entry.job.live.cancel();
+            }
+            return;
+        }
+        if let Some(holder) = self.tickets.get_mut(&ticket.0) {
+            holder.cancelled = true;
+            let key = holder.key.clone();
+            self.abandon(&key);
+        }
+    }
+
+    fn release(&mut self, ticket: CookTicket) {
+        if let Some(holder) = self.tickets.remove(&ticket.0) {
+            self.forget(&holder.key);
+        }
+    }
+
+    /// A ticket for `key` is gone.
+    fn forget(&mut self, key: &str) {
+        self.abandon(key);
+        if !self.tickets.values().any(|holder| holder.key == key) {
+            self.entries.remove(key);
+        }
+    }
+
+    fn changed(&mut self, path: &AssetPath, queue: &Arc<Queue>) {
+        for entry in self.entries.values_mut() {
+            let given_up = entry.kept.is_none() && entry.job.is_cancelled();
+            if given_up || !entry.job.live.depends_on(path.as_str()) {
+                continue;
+            }
+            entry.job.live.cancel();
+            if let CookState::Ready(ready) = entry.job.state() {
+                entry.kept = Some(ready);
+            }
+            let files = locked(&entry.job.live.files).clone();
+            entry.job = start(&entry.title, &entry.run, queue);
+            // The new job may be cancelled or fail before it has looked at all of them.
+            files.iter().for_each(|file| entry.job.live.uses(file));
+        }
+    }
+}
+
+/// Without its service nobody can ask for a result.
+impl<T> Drop for Desk<T> {
+    fn drop(&mut self) {
+        self.entries.values().for_each(|entry| entry.job.live.cancel());
+    }
+}
+
+/// Keeps cooks from taking all workers and all memory at once.
+struct Queue {
+    work: Arc<WorkScheduler>,
+    at_once: usize,
+    /// How many jobs run, and those that wait.
+    jobs: Mutex<(usize, VecDeque<Launch>)>,
+    ended: AtomicU64,
+}
+
+type Launch = Box<dyn FnOnce() + Send>;
+
+impl Queue {
+    fn new(work: Arc<WorkScheduler>) -> Self {
+        Self { at_once: (work.most_at_once() / 2).clamp(1, 2), work, jobs: Mutex::default(), ended: AtomicU64::new(0) }
+    }
+
+    /// Threads one cook may use, so that a worker is left for the pages of what is on the screen.
+    fn lanes(&self) -> usize {
+        ((self.work.most_at_once() - 1) / self.at_once).max(1)
+    }
+
+    fn start_next(&self) {
+        loop {
+            let launch = {
+                let mut jobs = locked(&self.jobs);
+                if jobs.0 >= self.at_once {
+                    return;
+                }
+                let Some(launch) = jobs.1.pop_front() else { return };
+                jobs.0 += 1;
+                launch
+            };
+            launch();
+        }
+    }
+
+    /// Ends a job once, whoever gets here first.
+    fn end<T>(&self, job: &Job<T>, otherwise: CookFailure) {
+        if job.ended.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        {
+            let mut state = locked(&job.state);
+            if matches!(*state, CookState::Waiting | CookState::Cooking { .. }) {
+                *state = CookState::Failed(otherwise);
+            }
+        }
+        self.ended.fetch_add(1, Ordering::Release);
+        locked(&self.jobs).0 -= 1;
+        self.start_next();
+    }
+}
+
+/// Ends the job however its worker leaves it, also by a panic.
+struct Running<T>(Arc<Queue>, Arc<Job<T>>);
+
+impl<T> Drop for Running<T> {
+    fn drop(&mut self) {
+        self.0.end(&self.1, CookFailure::Stopped);
+    }
+}
+
+/// No two jobs of a scheduler may have the same.
+fn job_key() -> String {
+    static JOBS: AtomicU64 = AtomicU64::new(0);
+    format!("cook-{}", JOBS.fetch_add(1, Ordering::Relaxed))
+}
+
+fn start<T: Clone + Send + 'static>(title: &str, run: &Run<T>, queue: &Arc<Queue>) -> Arc<Job<T>> {
+    let job = Arc::new(Job {
+        live: Arc::<Live>::default(),
+        state: Mutex::new(CookState::Waiting),
+        ended: AtomicBool::new(false),
+    });
+    let (key, title) = (job_key(), format!("Cooking {title}"));
+    let (run, cooked) = (run.clone(), job.clone());
+    // The queue holds the launches, so a launch must not hold the queue.
+    let queue_of_job = Arc::downgrade(queue);
+    let launch = move || {
+        let Some(queue) = queue_of_job.upgrade() else { return };
+        if cooked.live.is_cancelled() {
+            return queue.end(&cooked, CookFailure::Cancelled);
+        }
+        let scheduler = queue.work.clone();
+        let in_worker = (queue.clone(), cooked.clone());
+        let worker = move |context: WorkContext| {
+            // Made here and not outside: a scheduler that drops work it never ran holds its own lock, and ending
+            // the job starts the next. `done` ends a job that never ran.
+            let running = Running(in_worker.0, in_worker.1);
+            let Running(queue, job) = &running;
+            _ = job.live.context.set(context);
+            *locked(&job.state) = CookState::Cooking { progress: 0.0 };
+            let result = job.live.check().and_then(|()| run(&job.live, &queue.work));
+            let (state, answer) = match result {
+                Ok(ready) => (CookState::Ready(ready), Ok(())),
+                // A cancelled job can fail for any reason, and none of them matters.
+                Err(_) if job.live.is_cancelled() => {
+                    (CookState::Failed(CookFailure::Cancelled), Err(WorkError::Cancelled))
+                }
+                Err(failure) => {
+                    let message = failure.to_string();
+                    (CookState::Failed(failure), Err(WorkError::Message(message)))
+                }
+            };
+            *locked(&job.state) = state;
+            drop(running);
+            answer
+        };
+        let done = move |_| queue.end(&cooked, CookFailure::Cancelled);
+        scheduler.start(key, title, worker, Some(Box::new(done)), true);
+    };
+    locked(&queue.jobs).1.push_back(Box::new(launch));
+    queue.start_next();
+    job
+}
+
+/// Runs the cooker's jobs on a few of the workers, and turns them into progress. The cooker asks for one batch for
+/// the clusters of the source and then for one after the other with ever fewer triangles, without saying how many.
+/// So the first batch counts for a third and each one after it for half of what is left.
+pub(super) struct Lanes {
+    work: Arc<WorkScheduler>,
+    lanes: usize,
+    live: Arc<Live>,
+    from: Mutex<Option<f32>>,
+}
+
+impl Lanes {
+    pub fn new(work: Arc<WorkScheduler>, lanes: usize, live: Arc<Live>) -> Self {
+        Self { work, lanes, live, from: Mutex::new(None) }
+    }
+}
+
+// Only the kitchen asks for it, and there is none on the web.
+#[cfg(not(target_arch = "wasm32"))]
+impl Lanes {
+    /// Calls `job` once with each number below `count`, on all lanes, and returns when all are done.
+    pub fn each(&self, count: usize, job: impl Fn(usize) + Send + Sync + 'static) {
+        let next = AtomicUsize::new(0);
+        let lane = move |_| {
+            loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                if index >= count {
+                    return;
+                }
+                job(index);
+            }
+        };
+        self.work.run(self.lanes.min(count), Arc::new(lane));
+    }
+}
+
+impl Jobs for Lanes {
+    fn run(&self, count: usize, job: Arc<dyn Fn(usize) + Send + Sync>) {
+        let (from, share) = {
+            let mut from = locked(&self.from);
+            let (start, share) = match *from {
+                None => (self.live.progress(), (1.0 - self.live.progress()) / 3.0),
+                Some(start) => (start, (1.0 - start) / 2.0),
+            };
+            *from = Some(start + share);
+            (start, share)
+        };
+        let (live, next, done) = (self.live.clone(), AtomicUsize::new(0), AtomicUsize::new(0));
+        let lane = move |_| {
+            // What is skipped here makes the cooker stop as well.
+            while !live.is_cancelled() {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                if index >= count {
+                    return;
+                }
+                job(index);
+                let done = done.fetch_add(1, Ordering::Relaxed) + 1;
+                live.report(from + share * done as f32 / count as f32);
+            }
+        };
+        self.work.run(self.lanes.min(count), Arc::new(lane));
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cook_that_panics_ends_and_the_next_one_starts() {
+        let queue = Arc::new(Queue::new(WorkScheduler::new(1)));
+        let mut desk = Desk::<u32>::default();
+        let panics: Run<u32> = Arc::new(|_, _| panic!("a bug"));
+        let works: Run<u32> = Arc::new(|live, _| {
+            live.report(0.5);
+            live.report(0.2);
+            Ok((live.progress() * 10.0) as u32)
+        });
+        let first = desk.request(1, "a".into(), "a".into(), panics, &queue);
+        let second = desk.request(2, "b".into(), "b".into(), works, &queue);
+        let start = std::time::Instant::now();
+        while !matches!(desk.state(second), Some(CookState::Ready(5))) {
+            assert!(start.elapsed().as_secs() < 60, "the second cook never ran");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(matches!(desk.state(first), Some(CookState::Failed(CookFailure::Stopped))));
+        assert_eq!(locked(&queue.jobs).0, 0);
+    }
+
+    #[test]
+    fn a_job_depends_on_its_files_and_their_folders() {
+        let live = Live::default();
+        live.uses("art/Models/a.obj");
+        for path in ["art/Models/a.obj", "art/models/A.OBJ", "art", "art/", "art/Models", ""] {
+            assert!(live.depends_on(path), "{path}");
+        }
+        for path in ["art/Models/a.objx", "ar", "art/Models/a", "a.obj", "art/Models/a.obj/b"] {
+            assert!(!live.depends_on(path), "{path}");
+        }
+    }
+}

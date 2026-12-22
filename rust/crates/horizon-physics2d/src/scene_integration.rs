@@ -10,7 +10,8 @@ use crate::body::{BodyHandle, BodyKind, BodyMaterial, CollisionFilter};
 use crate::character::{CharacterController2D, CharacterEvent2D};
 use crate::particle::{FluidParticleGroup, ParticleGroup};
 use crate::shape::{ColliderHandle, ColliderRole, ColliderShape};
-use crate::world::{ContactEvent, ContactPhase, PhysicsWorld};
+use crate::contacts::{ContactEvent, ContactPhase};
+use crate::world::PhysicsWorld;
 
 pub type PhysicsContactCallback = Box<dyn FnMut(&mut Context<'_>, &ContactEvent)>;
 pub type CharacterJumpCallback = Box<dyn FnMut(&mut Context<'_>)>;
@@ -592,6 +593,15 @@ impl Component for RigidBody2D {
     }
 }
 
+/// A character that goes by a speed somebody else gives it, as of the last step.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct Driven {
+    position: Vec2,
+    velocity: Vec2,
+    /// The lower corner and the size of the box it has when no collider of its entity is solid.
+    hull: Option<(Vec2, Vec2)>,
+}
+
 /// Fixed-step component wrapper around [`CharacterController2D`] with `Jumped` / `Landed` events
 /// matching C# `CharacterController2D`.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -610,9 +620,12 @@ pub struct CharacterControllerComponent2D {
     pub jump_buffer: f32,
     pub fall_gravity: f32,
     pub short_hop_gravity: f32,
+    /// How much of the world's gravity a driven character feels, see [`drive`](Self::drive).
+    pub gravity_scale: f32,
     pub max_fall_speed: f32,
     pub move_input: Vec2,
     pub holding_jump: bool,
+    driven: Option<Driven>,
     jump_queued: bool,
     controller: Option<CharacterController2D>,
     #[serde(skip)]
@@ -649,9 +662,11 @@ impl CharacterControllerComponent2D {
             jump_buffer: 0.1,
             fall_gravity: 1.45,
             short_hop_gravity: 2.6,
+            gravity_scale: 1.0,
             max_fall_speed: 420.0,
             move_input: Vec2::ZERO,
             holding_jump: true,
+            driven: None,
             jump_queued: false,
             controller: None,
             on_jumped: None,
@@ -665,6 +680,53 @@ impl CharacterControllerComponent2D {
         } else {
             self.jump_queued = true;
         }
+    }
+
+    /// Has the character go by `velocity` from here on, in units a second, instead of by its own input: gravity adds
+    /// to it, and what it runs into takes from it. Call it before every step. [`driven`](Self::driven) says after the
+    /// step what became of the speed. A position or a speed that is still the one from after the last step is left as
+    /// the world has it. `hull` is the box of a character without a solid collider of its own.
+    pub fn drive(&mut self, physics: &mut PhysicsWorld2D, position: Vec2, velocity: Vec2, hull: Option<(Vec2, Vec2)>) {
+        let Some(ctrl) = self.controller.as_mut() else { return };
+        let world = &mut physics.world;
+        if self.driven.is_none() {
+            world.remove_collider(ctrl.collider);
+            if let Some(feet) = ctrl.feet_sensor.take() {
+                world.remove_collider(feet);
+            }
+        }
+        if self.driven.is_none_or(|was| was.hull != hull) {
+            world.remove_collider(ctrl.collider);
+            if let Some((corner, size)) = hull {
+                let shape = ColliderShape::rectangle(corner, size);
+                if let Some(collider) = world.add_collider(ctrl.body, shape, ColliderRole::Solid, "character", false) {
+                    ctrl.collider = collider;
+                }
+            }
+        }
+        let Some(body) = world.body_mut(ctrl.body) else { return };
+        if self.driven.is_none_or(|was| was.position != position) {
+            body.set_position(position);
+        }
+        if self.driven.is_none_or(|was| was.velocity != velocity) {
+            body.set_velocity(velocity);
+        }
+        body.set_mass(self.mass.max(0.001));
+        body.set_filter(self.filter);
+        body.set_gravity_scale(self.gravity_scale);
+        body.set_blocked_by_all(true);
+        self.driven = Some(Driven { position, velocity, hull });
+    }
+
+    /// The speed of a driven character after the step, and whether it is on a floor and at a wall. `position` is
+    /// where its entity is now.
+    pub fn driven(&mut self, physics: &PhysicsWorld2D, position: Vec2) -> Option<(Vec2, bool, bool)> {
+        let (ctrl, driven) = (self.controller.as_mut()?, self.driven.as_mut()?);
+        let velocity = physics.world.body(ctrl.body)?.velocity();
+        let (floor, wall) = physics.world.footing(ctrl.body);
+        ctrl.grounded = floor;
+        (driven.position, driven.velocity) = (position, velocity);
+        Some((velocity, floor, wall))
     }
 
     pub fn controller(&self) -> Option<&CharacterController2D> {
@@ -749,7 +811,9 @@ impl Component for CharacterControllerComponent2D {
             if physics.auto_step {
                 PhysicsWorld2D::schedule(ctx.commands, dt, 1, false);
             }
-            ctrl.update(&mut physics.world, dt);
+            if self.driven.is_none() {
+                ctrl.update(&mut physics.world, dt);
+            }
         }
         let events: Vec<CharacterEvent2D> = ctrl.drain_events().collect();
         self.controller = Some(ctrl);
@@ -772,7 +836,8 @@ impl Component for CharacterControllerComponent2D {
     }
 
     fn update(&mut self, ctx: &mut Context<'_>, _dt: f32) {
-        let Some(ctrl) = self.controller.as_ref() else {
+        // The step has put a driven one in its place, and since then a script may have moved it.
+        let Some(ctrl) = self.controller.as_ref().filter(|_| self.driven.is_none()) else {
             return;
         };
         let Some(physics) = ctx.resources.get::<PhysicsWorld2D>() else {
@@ -1083,9 +1148,9 @@ pub fn register_snapshot_codecs(
     codecs: &mut horizon_scene::SnapshotCodecs,
 ) -> Result<(), horizon_scene::SnapshotError> {
     use horizon_scene::{decode_snapshot_state, encode_snapshot_state};
-    codecs.resource("horizon.physics-world-2d/1", |value: &PhysicsWorld2D| {
+    codecs.resource_into("horizon.physics-world-2d/3", |value: &PhysicsWorld2D, out| {
         value.world.validate_snapshot()?;
-        encode_snapshot_state(value)
+        crate::kept::encode(value, &value.world, out)
     }, |bytes| {
         let mut value: PhysicsWorld2D = decode_snapshot_state(bytes)?;
         value.world.restore_caches();
@@ -1100,7 +1165,7 @@ pub fn register_snapshot_codecs(
         }
         encode_snapshot_state(value)
     }, decode_snapshot_state::<RigidBody2D>)?;
-    codecs.component("horizon.character-body-2d/1", |value: &CharacterControllerComponent2D| {
+    codecs.component("horizon.character-body-2d/2", |value: &CharacterControllerComponent2D| {
         if value.on_jumped.is_some() || value.on_landed.is_some()
             || value.controller.as_ref().is_some_and(CharacterController2D::has_snapshot_callbacks)
         {

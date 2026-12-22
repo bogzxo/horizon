@@ -183,7 +183,7 @@ struct Game {
 fn load(packs: &Packs, arm: Arm) -> Loaded {
     let pack = Pack::open(if arm == Arm::Vm { &packs.plain } else { &packs.native }).unwrap();
     let scene = pack.entry_scene().unwrap();
-    let ScriptProject { scripts, prefabs } = ScriptProject::scan(&pack);
+    let ScriptProject { scripts, prefabs, .. } = ScriptProject::scan(&pack);
     let assets = Assets2D::new(Arc::new(ContentStore::new(pack.source().content())));
     let assets = SceneAssets::new(&assets, &scene);
     let started = Instant::now();

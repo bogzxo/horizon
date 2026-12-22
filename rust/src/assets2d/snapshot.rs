@@ -258,6 +258,8 @@ pub fn standard_snapshot_codecs(
             Ok(ComponentNames { entries })
         },
     )?;
+    #[cfg(feature = "nanite")]
+    crate::components3d::register_snapshot_codecs(&mut codecs)?;
     #[cfg(feature = "scripting")]
     crate::gameplay::register_snapshot_codecs(&mut codecs)?;
     #[cfg(feature = "gameplay")]

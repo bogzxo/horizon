@@ -15,13 +15,24 @@ use std::{
     fmt,
 };
 
-use glam::Vec2;
+use glam::{Quat, Vec2, Vec3};
 use horizon_core::Origin;
 
-use crate::{Binding, Component, ComponentId, Entity, EntityId, Resources, Slot, Spatial, Transform2D, TransformSample, World};
+use crate::{Binding, Component, ComponentId, Entity, EntityId, Resources, Slot, Transform2D, Transform3D, TransformSample, World};
+use crate::transform3d::{Pose, Pose3D};
 
 const MAGIC: &[u8; 8] = b"HZWSNAP1";
-const FORMAT_VERSION: u32 = 1;
+/// What a world with no 3D entity is written as, so it keeps the bytes it always had.
+const VERSION_2D: u32 = 1;
+/// Adds [`POSE_3D`].
+const VERSION_3D: u32 = 2;
+
+// What the occupancy byte of a slot says. Zero is a free slot.
+const POSE_2D: u8 = 1;
+const POSE_NONE: u8 = 2;
+/// One 3D pose of 40 bytes takes the place of the two 2D ones: position, rotation (x, y, z, w) and
+/// scale. Captured poses are not kept, so the first frame after a restore blends from nothing.
+const POSE_3D: u8 = 3;
 
 const MIN_TRANSFORM_BYTES: usize = 8 + 4 + 8 + 8 + 1 + 4 + 1 + 4;
 const MIN_SAMPLE_BYTES: usize = 1 + 4 + MIN_TRANSFORM_BYTES;
@@ -43,7 +54,7 @@ pub const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
 
 type ComponentEncode = Box<dyn Fn(&dyn Component) -> Result<Vec<u8>, String>>;
 type ComponentDecode = Box<dyn Fn(&[u8]) -> Result<Box<dyn Component>, String>>;
-type ResourceEncode = Box<dyn Fn(&dyn Any) -> Result<Vec<u8>, String>>;
+type ResourceEncode = Box<dyn Fn(&dyn Any, &mut Vec<u8>) -> Result<(), String>>;
 type ResourceDecode = Box<dyn Fn(&[u8]) -> Result<Box<dyn Any>, String>>;
 
 struct ComponentCodec {
@@ -241,6 +252,17 @@ impl SnapshotCodecs {
         encode: impl Fn(&T) -> Result<Vec<u8>, String> + 'static,
         decode: impl Fn(&[u8]) -> Result<T, String> + 'static,
     ) -> Result<&mut Self, SnapshotError> {
+        let encode = move |value: &T, out: &mut Vec<u8>| encode(value).map(|bytes| out.extend_from_slice(&bytes));
+        self.resource_into(tag, encode, decode)
+    }
+
+    /// Like [`resource`](Self::resource) for a big one, whose codec writes behind what is in the snapshot already.
+    pub fn resource_into<T: Any>(
+        &mut self,
+        tag: impl Into<String>,
+        encode: impl Fn(&T, &mut Vec<u8>) -> Result<(), String> + 'static,
+        decode: impl Fn(&[u8]) -> Result<T, String> + 'static,
+    ) -> Result<&mut Self, SnapshotError> {
         let tag = tag.into();
         if tag.is_empty() || tag.len() > MAX_TAG_BYTES {
             return Err(SnapshotError::InvalidCodecTag {
@@ -266,11 +288,11 @@ impl SnapshotCodecs {
         self.resources.push(ResourceCodec {
             tag: tag.clone(),
             type_id,
-            encode: Box::new(move |resource| {
+            encode: Box::new(move |resource, out| {
                 let value = resource
                     .downcast_ref::<T>()
                     .ok_or_else(|| "resource type mismatch".to_owned())?;
-                encode(value)
+                encode(value, out)
             }),
             decode: Box::new(move |bytes| Ok(Box::new(decode(bytes)?))),
         });
@@ -318,10 +340,18 @@ impl World {
     /// or resource without a registered codec. Does not mutate the world or invoke lifecycle
     /// callbacks.
     pub fn snapshot(&self, codecs: &SnapshotCodecs) -> Result<WorldSnapshot, SnapshotError> {
+        self.snapshot_in(codecs, Vec::new())
+    }
+
+    /// Like [`snapshot`](Self::snapshot), in the memory of one that isn't needed any more. New memory for a big
+    /// snapshot takes longer to get than the snapshot to write.
+    pub fn snapshot_in(&self, codecs: &SnapshotCodecs, mut room: Vec<u8>) -> Result<WorldSnapshot, SnapshotError> {
         self.ensure_quiescent()?;
-        let mut w = Writer::new();
+        room.clear();
+        let mut w = Writer { out: room };
         w.bytes(MAGIC);
-        w.u32(FORMAT_VERSION);
+        let in_3d = self.iter().any(|(_, entity)| entity.transform3d().is_some());
+        w.u32(if in_3d { VERSION_3D } else { VERSION_2D });
         w.u64(self.identity.0);
         w.u32(self.pass);
         w.u64(self.next);
@@ -338,8 +368,11 @@ impl World {
             match &slot.entity {
                 None => w.bool(false),
                 Some(entity) => {
-                    // Occupancy 1 remains byte-compatible with existing 2D snapshots.
-                    w.bytes(&[if entity.spatial == Spatial::None { 2 } else { 1 }]);
+                    w.bytes(&[match &entity.spatial {
+                        Pose::D2(_) => POSE_2D,
+                        Pose::None => POSE_NONE,
+                        Pose::D3(_) => POSE_3D,
+                    }]);
                     let entity_id = EntityId {
                         world: self.identity.0,
                         slot: slot_idx as u32,
@@ -351,8 +384,12 @@ impl World {
                     w.bool(entity.visible);
                     w.bool(entity.active);
                     w.bool(entity.shown);
-                    w.transform(entity.transform());
-                    w.transform(&entity.resolved);
+                    if let Some(pose) = entity.transform3d() {
+                        w.transform3d(pose);
+                    } else {
+                        w.transform(entity.transform());
+                        w.transform(&entity.resolved);
+                    }
                     w.opt_entity_id(entity.parent);
                     let child_count = check_len(entity.children.len(), "children")?;
                     w.u32(child_count);
@@ -445,20 +482,23 @@ impl World {
         let res_count = check_len(res_entries.len(), "resources")?;
         w.u32(res_count);
         for (codec, value) in res_entries {
-            let payload = (codec.encode)(value).map_err(|message| SnapshotError::CodecEncode {
+            w.str(&codec.tag)?;
+            w.u32(0);
+            let start = w.out.len();
+            (codec.encode)(value, &mut w.out).map_err(|message| SnapshotError::CodecEncode {
                 kind: "resource",
                 tag: codec.tag.clone(),
                 message,
             })?;
-            if payload.len() > MAX_PAYLOAD_BYTES {
+            let size = w.out.len() - start;
+            if size > MAX_PAYLOAD_BYTES {
                 return Err(SnapshotError::CodecEncode {
                     kind: "resource",
                     tag: codec.tag.clone(),
                     message: format!("payload exceeds {MAX_PAYLOAD_BYTES} bytes"),
                 });
             }
-            w.str(&codec.tag)?;
-            w.payload(&payload)?;
+            w.out[start - 4..start].copy_from_slice(&(size as u32).to_le_bytes());
         }
 
         if w.out.len() > MAX_SNAPSHOT_BYTES {
@@ -546,7 +586,7 @@ fn decode_and_validate(
         )));
     }
     let mut r = Reader::new(bytes);
-    r.expect_header()?;
+    let version = r.expect_header()?;
     let identity = r.u64()?;
     if identity == 0 {
         return Err(SnapshotError::CorruptData("world identity cannot be 0".into()));
@@ -572,7 +612,7 @@ fn decode_and_validate(
         let prev = r.sample()?;
         let curr = r.sample()?;
         let occupied = r.u8()?;
-        if occupied > 2 {
+        if occupied > if version == VERSION_2D { POSE_NONE } else { POSE_3D } {
             return Err(SnapshotError::CorruptData("invalid entity slot tag".into()));
         }
         let entity = if occupied == 0 {
@@ -589,8 +629,14 @@ fn decode_and_validate(
             let visible = r.bool()?;
             let active = r.bool()?;
             let shown = r.bool()?;
-            let transform = r.transform()?;
-            let resolved = r.transform()?;
+            let (spatial, resolved) = if occupied == POSE_3D {
+                let pose = Pose3D::new(r.transform3d()?);
+                (Pose::D3(Box::new(pose)), Transform2D::default())
+            } else {
+                let transform = r.transform()?;
+                let pose = if occupied == POSE_NONE { Pose::None } else { Pose::D2(transform) };
+                (pose, r.transform()?)
+            };
             let parent = r.opt_entity_id()?;
             let child_count = r.checked_len("children", MIN_ENTITY_ID_BYTES)?;
             let mut children = Vec::with_capacity(child_count);
@@ -655,7 +701,7 @@ fn decode_and_validate(
                 tag,
                 enabled,
                 visible,
-                spatial: if occupied == 2 { Spatial::None } else { Spatial::D2(transform) },
+                spatial,
                 parent,
                 children,
                 components,
@@ -894,9 +940,6 @@ struct Writer {
 }
 
 impl Writer {
-    fn new() -> Self {
-        Self { out: Vec::new() }
-    }
     fn bytes(&mut self, data: &[u8]) {
         self.out.extend_from_slice(data);
     }
@@ -915,6 +958,9 @@ impl Writer {
     fn vec2(&mut self, v: Vec2) {
         self.f32(v.x);
         self.f32(v.y);
+    }
+    fn vec3(&mut self, v: Vec3) {
+        v.to_array().into_iter().for_each(|n| self.f32(n));
     }
     fn str(&mut self, s: &str) -> Result<(), SnapshotError> {
         let len = check_len(s.len(), "string bytes")?;
@@ -960,6 +1006,11 @@ impl Writer {
         self.bool(t.inherit_parent);
         self.u32(t.epoch);
     }
+    fn transform3d(&mut self, t: &Transform3D) {
+        self.vec3(t.position);
+        t.rotation.to_array().into_iter().for_each(|n| self.f32(n));
+        self.vec3(t.scale);
+    }
     fn sample(&mut self, s: &TransformSample) {
         self.bool(s.valid);
         self.u32(s.epoch);
@@ -988,18 +1039,19 @@ impl<'a> Reader<'a> {
         self.pos = end;
         Ok(slice)
     }
-    fn expect_header(&mut self) -> Result<(), SnapshotError> {
+    /// Returns the version.
+    fn expect_header(&mut self) -> Result<u32, SnapshotError> {
         let magic = self.take(MAGIC.len())?;
         if magic != MAGIC {
             return Err(SnapshotError::CorruptData("invalid snapshot magic".into()));
         }
         let version = self.u32()?;
-        if version != FORMAT_VERSION {
+        if !(VERSION_2D..=VERSION_3D).contains(&version) {
             return Err(SnapshotError::CorruptData(format!(
-                "unsupported snapshot version {version} (expected {FORMAT_VERSION})"
+                "unsupported snapshot version {version} (expected {VERSION_2D} to {VERSION_3D})"
             )));
         }
-        Ok(())
+        Ok(version)
     }
     fn u8(&mut self) -> Result<u8, SnapshotError> {
         Ok(self.take(1)?[0])
@@ -1024,6 +1076,9 @@ impl<'a> Reader<'a> {
     }
     fn vec2(&mut self) -> Result<Vec2, SnapshotError> {
         Ok(Vec2::new(self.f32()?, self.f32()?))
+    }
+    fn vec3(&mut self) -> Result<Vec3, SnapshotError> {
+        Ok(Vec3::new(self.f32()?, self.f32()?, self.f32()?))
     }
     fn len(&mut self, label: &str) -> Result<usize, SnapshotError> {
         let n = self.u32()? as usize;
@@ -1093,6 +1148,13 @@ impl<'a> Reader<'a> {
             z_offset: self.f32()?,
             inherit_parent: self.bool()?,
             epoch: self.u32()?,
+        })
+    }
+    fn transform3d(&mut self) -> Result<Transform3D, SnapshotError> {
+        Ok(Transform3D {
+            position: self.vec3()?,
+            rotation: Quat::from_xyzw(self.f32()?, self.f32()?, self.f32()?, self.f32()?),
+            scale: self.vec3()?,
         })
     }
     fn sample(&mut self) -> Result<TransformSample, SnapshotError> {

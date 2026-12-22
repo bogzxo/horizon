@@ -134,8 +134,13 @@ pub struct Frame {
     /// Effects and scaling stay until changed, glass panes and the UI behind them are
     /// cleared each frame. The host applies it to the pipeline before rendering.
     pub presentation: Presentation2D,
+    /// The 3D scene of this frame, for the renderer. Set by the engine, `None` for a frame without one.
+    /// Its picture is on the canvas already, as a layer the host fills before it draws the canvas.
+    #[cfg(feature = "nanite")]
+    pub world3d: Option<crate::scene3d::WorldFrame3D>,
     /// The soonest next frame a UI asked for while it was drawn into this one.
-    pub(crate) wake_after: Option<f32>,
+    #[doc(hidden)]
+    pub wake_after: Option<f32>,
 }
 impl std::ops::Deref for Frame {
     type Target = Canvas;
@@ -170,6 +175,8 @@ impl Frame {
             #[cfg(feature = "effects")]
             switches_lighting,
             presentation,
+            #[cfg(feature = "nanite")]
+            world3d,
             wake_after: _,
         } = self;
         Self {
@@ -186,6 +193,8 @@ impl Frame {
             #[cfg(feature = "effects")]
             switches_lighting: *switches_lighting,
             presentation: presentation.clone(),
+            #[cfg(feature = "nanite")]
+            world3d: world3d.clone(),
             wake_after: None,
         }
     }
@@ -522,8 +531,18 @@ pub struct SceneCommands {
     pub(crate) ime: Option<bool>,
     pub(crate) soft_keyboard: Option<bool>,
     pub(crate) ime_cursor_area: Option<(Rect, Rect)>,
+    #[cfg(feature = "nanite")]
+    cut_3d: bool,
 }
 impl SceneCommands {
+    /// The next 3D frame has nothing to do with the last one, so nothing is blended or remembered across
+    /// them. Call it after a snapshot was restored, after the time jumped and when a camera cuts to another
+    /// place. Another scene, or a camera on another entity, needs no call.
+    #[cfg(feature = "nanite")]
+    pub fn cut_3d(&mut self) {
+        self.cut_3d = true;
+    }
+
     pub(crate) const CAN_RESIZE: bool = cfg!(any(
         windows,
         target_os = "macos",
@@ -1074,6 +1093,8 @@ struct Layer {
     world: World,
     time: f64,
     below: SceneBelow,
+    #[cfg(feature = "nanite")]
+    scene3d: crate::scene3d::Extractor3D,
 }
 impl Layer {
     fn new(scene: Box<dyn Scene>) -> Self {
@@ -1082,6 +1103,8 @@ impl Layer {
             world: World::new(),
             time: 0.,
             below: SceneBelow::Running,
+            #[cfg(feature = "nanite")]
+            scene3d: Default::default(),
         }
     }
 }
@@ -2033,6 +2056,14 @@ impl GameEngine {
                 state.end_frame();
                 state
             });
+            #[cfg(feature = "nanite")]
+            if steps > 0
+                && let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>()
+            {
+                for layer in self.scenes.layers.iter_mut().filter(|layer| layer.below.updates()) {
+                    meshes.provide_collisions(&mut layer.world);
+                }
+            }
             for turn in 0..steps {
                 for i in 0..self.scenes.layers.len() {
                     if !self.scenes.layers[i].below.updates() {
@@ -2063,6 +2094,11 @@ impl GameEngine {
         frame.canvas.clear();
         frame.ui_canvas.clear();
         frame.wake_after = None;
+        // Before the next one is made, which may then use its memory again.
+        #[cfg(feature = "nanite")]
+        {
+            frame.world3d = None;
+        }
         frame.presentation.clear_frame_overlays();
         if let Some(presentation) = self.scenes.commands.presentation.take() {
             frame.presentation = presentation;
@@ -2083,6 +2119,8 @@ impl GameEngine {
             frame.switches_lighting = false;
         }
         let lap = Lap::start(&self.loops);
+        #[cfg(feature = "nanite")]
+        let in_3d = self.layer_in_3d();
         // Loading and update callbacks can switch the language after the tick
         // began. Even a paused scene below an overlay may still be drawn.
         crate::ui::localization::with_game(game_locale(&self.resources), || {
@@ -2090,10 +2128,20 @@ impl GameEngine {
                 if !self.scenes.layers[i].below.draws() {
                     continue;
                 }
+                // Under everything else the scene draws.
+                #[cfg(feature = "nanite")]
+                if in_3d == Some(i) {
+                    let whole = frame.viewport;
+                    frame.canvas.gpu_layer(crate::scene3d::GAME_LAYER, whole);
+                }
                 let (scene, mut ctx) = self.context_at(i, i < self.scenes.depth());
                 scene.draw(&mut ctx, &mut frame);
                 if !scene.draws_world() {
                     ctx.world.draw(&mut frame);
+                }
+                #[cfg(feature = "nanite")]
+                if in_3d == Some(i) {
+                    self.extract_3d(i, &mut frame);
                 }
             }
         });
@@ -2132,6 +2180,47 @@ impl GameEngine {
         self.input.end_frame();
         self.frame = frame;
         &self.frame
+    }
+
+    /// The scene that is seen in 3D: the topmost one that is drawn and has an active camera. A frame has
+    /// one such world.
+    #[cfg(feature = "nanite")]
+    fn layer_in_3d(&mut self) -> Option<usize> {
+        if std::mem::take(&mut self.scenes.commands.cut_3d) {
+            for layer in &mut self.scenes.layers {
+                layer.scene3d.cut();
+            }
+        }
+        let layers = self.scenes.layers.iter_mut().enumerate().rev();
+        layers.filter(|(_, layer)| layer.below.draws())
+            .find_map(|(i, layer)| layer.scene3d.active_camera(&layer.world).map(|_| i))
+    }
+
+    #[cfg(feature = "nanite")]
+    fn extract_3d(&mut self, i: usize, frame: &mut Frame) {
+        let pipeline = self.resources.get::<crate::scene3d::Pipeline3D>().cloned().unwrap_or_default();
+        let layer = &mut self.scenes.layers[i];
+        layer.scene3d.set_library(self.resources.get::<crate::scene3d::Meshes3D>());
+        let pixels = |logical: f32| (logical * frame.scale_factor).round() as u32;
+        let view = crate::scene3d::ViewRequest3D {
+            layer: crate::scene3d::GAME_LAYER,
+            extent: [pixels(frame.viewport.width), pixels(frame.viewport.height)],
+            camera: None,
+            settings: pipeline.settings,
+            debug: pipeline.debug,
+            freeze_culling: pipeline.freeze_culling,
+        };
+        frame.world3d = Some(layer.scene3d.extract(&layer.world, frame.interpolation, &[view]));
+        if layer.scene3d.is_loading() {
+            // Nobody else notices when a mesh is ready.
+            self.scenes.commands.request_redraw_after(Duration::from_millis(50));
+        }
+    }
+
+    /// The entity a pick in the engine's own view hit, unless it is gone.
+    #[cfg(feature = "nanite")]
+    pub fn entity_at(&self, pick: &crate::render3d::Pick3D) -> Option<crate::scene::EntityId> {
+        self.scenes.layers.iter().rev().find_map(|layer| layer.scene3d.entity_at(pick))
     }
 }
 

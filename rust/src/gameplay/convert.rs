@@ -5,6 +5,8 @@ use std::rc::Rc;
 use hidl_runtime::{Heap, Trap, Value as Vm};
 use horizon_hidl::Value as Doc;
 
+use crate::assets2d::props;
+
 const MAX_DEPTH: usize = 8;
 
 /// A document value as the script heap holds it. `ty` is the declared type of the parameter or
@@ -22,6 +24,8 @@ fn to_vm_at(heap: &mut Heap, value: &Doc, ty: Option<&str>, depth: usize) -> Res
     Ok(match value {
         Doc::Null => Vm::Null,
         Doc::Bool(b) => Vm::Bool(*b),
+        Doc::Number(_) if matches!(ty, Some("vec3" | "vec4")) => color(value, ty)?,
+        Doc::Vector(v) if matches!((ty, v.len()), (Some("vec3"), 4) | (Some("vec4"), 3)) => color(value, ty)?,
         Doc::Number(n) => number(*n, ty),
         Doc::String(s) => Vm::Text(s.as_str().into()),
         Doc::Vector(v) => match v.as_slice() {
@@ -46,6 +50,15 @@ fn to_vm_at(heap: &mut Heap, value: &Doc, ty: Option<&str>, depth: usize) -> Res
             Vm::Object(object)
         }
         Doc::Function(_) => return Err(Trap::ExpectedReference),
+    })
+}
+
+/// A `@color` parameter, which a document may write as `0xffb46b`, with an alpha or without.
+fn color(value: &Doc, ty: Option<&str>) -> Result<Vm, Trap> {
+    let color = props::read_color(value).map_err(|_| Trap::OutOfBounds)?;
+    Ok(match ty {
+        Some("vec3") => Vm::Vec3([color.r, color.g, color.b]),
+        _ => Vm::Vec4(Rc::new([color.r, color.g, color.b, color.a])),
     })
 }
 
@@ -132,4 +145,22 @@ pub(crate) fn as_f64(value: &Vm) -> Option<f64> {
         Vm::Frames(n) => *n as f64,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_colour_is_a_vector_to_a_script() {
+        let mut heap = Heap::with_limit(1 << 20).unwrap();
+        let mut read = |value: Doc, ty: &str| to_vm(&mut heap, &value, Some(ty)).unwrap();
+        assert_eq!(read(Doc::Number(f64::from(0xff0000)), "vec3"), Vm::Vec3([1.0, 0.0, 0.0]));
+        assert_eq!(read(Doc::Number(f64::from(0x00ff00)), "vec4"), Vm::Vec4([0.0, 1.0, 0.0, 1.0].into()));
+        assert_eq!(read(Doc::Vector(vec![0.5, 0.25, 1.0]), "vec4?"), Vm::Vec4([0.5, 0.25, 1.0, 1.0].into()));
+        assert_eq!(read(Doc::Vector(vec![0.5, 0.25, 1.0, 0.5]), "vec3"), Vm::Vec3([0.5, 0.25, 1.0]));
+        // Everything else is as it was written.
+        assert_eq!(read(Doc::Vector(vec![0.5, 0.25]), "vec2"), Vm::Vec2([0.5, 0.25]));
+        assert_eq!(read(Doc::Number(3.0), "f32"), Vm::F32(3.0));
+    }
 }

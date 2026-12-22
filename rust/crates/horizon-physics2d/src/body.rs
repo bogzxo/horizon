@@ -92,6 +92,16 @@ pub struct PhysicsBody {
     /// A disabled body is out of the simulation, its colliders, queries and contacts included. It
     /// keeps its place, speed and colliders, switching it on again carries on from there.
     pub(crate) enabled: bool,
+    /// Counts up with every body and collider a world makes, so that what lies in any order can be sorted.
+    pub(crate) serial: u64,
+    pub(crate) rapier: Option<rapier2d::dynamics::RigidBodyHandle>,
+    /// Changed since rapier last heard of it, and listed in the world as such.
+    pub(crate) touched: bool,
+    /// Other bodies that stop flush are walls and floors to it, like everything else.
+    pub(crate) blocked: bool,
+    /// Whether it ran into something below it, and beside it, in the last step.
+    pub(crate) on_floor: bool,
+    pub(crate) on_wall: bool,
 }
 
 impl PhysicsBody {
@@ -126,6 +136,12 @@ impl PhysicsBody {
     pub fn colliders(&self) -> &[ColliderHandle] {
         &self.colliders
     }
+    /// A dynamic body that the world moves itself and rapier doesn't: one that stops flush, as characters do, and
+    /// one without a mass, which nothing can push.
+    pub(crate) fn walks(&self) -> bool {
+        self.kind == BodyKind::Dynamic && (self.stops_flush || self.mass <= 0.0)
+    }
+    /// Whether the body rests and is left out of the step until something wakes it.
     pub fn is_sleeping(&self) -> bool {
         self.sleeping
     }
@@ -172,6 +188,11 @@ impl PhysicsBody {
     }
     pub fn set_stops_flush(&mut self, value: bool) {
         self.stops_flush = value;
+    }
+    /// Has other bodies that stop flush stop this one as a wall does. Without it, two that meet keep the distance
+    /// they had before the step.
+    pub fn set_blocked_by_all(&mut self, value: bool) {
+        self.blocked = value;
     }
     pub fn set_continuous_collision(&mut self, value: bool) {
         self.continuous_collision = value;

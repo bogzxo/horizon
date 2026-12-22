@@ -1,4 +1,5 @@
 use super::*;
+use glam::Vec3;
 #[derive(Default)]
 struct Recorder(Vec<String>);
 struct Note(&'static str);
@@ -227,4 +228,278 @@ fn nonspatial_parent_slot_round_trips_without_disrupting_descendant_poses() {
     assert_eq!(world.spatial(group), Some(Spatial::None));
     assert_eq!(world.world_position(child), Some(Vec2::new(13.0, 25.0)));
     assert_eq!(world.snapshot(&codecs).unwrap(), snapshot);
+}
+
+/// A 2D world with every kind of state a snapshot holds: sheared and turned parents, an entity with
+/// no pose, one that ignores its parent, a freed slot, components on, off and not set up yet, a
+/// resource, and poses captured before and after a tick.
+fn world_2d_for_the_fixture() -> (World, SnapshotCodecs) {
+    struct Spin(f32);
+    impl Component for Spin {
+        fn fixed_update(&mut self, ctx: &mut Context<'_>, dt: f32) {
+            ctx.transform.rotation += self.0 * dt;
+            ctx.transform.position.x += 0.1;
+        }
+    }
+    struct Score(u32);
+    let mut codecs = SnapshotCodecs::new();
+    codecs
+        .component::<Spin>(
+            "test.spin",
+            |spin| Ok(spin.0.to_le_bytes().to_vec()),
+            |bytes| Ok(Spin(f32::from_le_bytes(bytes.try_into().map_err(|_| "length")?))),
+        )
+        .unwrap()
+        .resource::<Score>(
+            "test.score",
+            |score| Ok(score.0.to_le_bytes().to_vec()),
+            |bytes| Ok(Score(u32::from_le_bytes(bytes.try_into().map_err(|_| "length")?))),
+        )
+        .unwrap();
+
+    let mut world = World::new();
+    world.identity = WorldIdentity(0x2D);
+    world.resources.insert(Score(1234));
+    let root = world.spawn("root");
+    let gone = world.spawn("gone");
+    let group = world.spawn_child(root, "group").unwrap();
+    let hand = world.spawn_child(group, "hand").unwrap();
+    let free = world.spawn_child(hand, "free").unwrap();
+    let hidden = world.spawn("hidden \u{e9}");
+    *world.transform_mut(root).unwrap() = Transform2D {
+        position: Vec2::new(10.5, -20.25),
+        rotation: 33.0,
+        scale: Vec2::new(2.0, 0.5),
+        size: Vec2::new(64.0, 32.0),
+        origin: horizon_core::Origin::BottomLeft,
+        z_offset: 0.125,
+        ..Transform2D::default()
+    };
+    world.set_spatial(group, Spatial::None);
+    world.transform_mut(hand).unwrap().position = Vec2::new(3.0, 5.0);
+    world.transform_mut(free).unwrap().inherit_parent = false;
+    world.entity_mut(hand).unwrap().tag = "weapon".into();
+    world.entity_mut(hidden).unwrap().visible = false;
+    world.add(root, Spin(90.0));
+    let off = world.add(hand, Spin(-45.0)).unwrap();
+    world.add(hidden, Spin(7.5));
+    world.capture_transforms();
+    world.destroy(gone);
+    world.fixed_update(1.0 / 60.0);
+    world.capture_transforms();
+    world.set_enabled(off, false);
+    world.fixed_update(1.0 / 60.0);
+    world.set_entity_enabled(hidden, false);
+    // Added after the last pass, so it still waits to be set up.
+    world.add(free, Spin(1.0));
+    (world, codecs)
+}
+
+/// Written by the code as it was before 3D poses. It must never be recorded again.
+const WORLD_2D_V1: &[u8] = include_bytes!("../tests/fixtures/world2d_v1.bin");
+
+#[test]
+fn world_2d_snapshot_is_byte_identical() {
+    let (world, codecs) = world_2d_for_the_fixture();
+    assert!(world.snapshot(&codecs).unwrap().as_bytes() == WORLD_2D_V1);
+}
+
+#[test]
+fn v1_snapshot_still_reads() {
+    let (made, codecs) = world_2d_for_the_fixture();
+    let recorded = WorldSnapshot::from_bytes(WORLD_2D_V1.to_vec()).unwrap();
+    let mut world = World::new();
+    world.identity = WorldIdentity(0x2D);
+    world.restore(&recorded, &codecs).unwrap();
+    assert_eq!(world.len(), made.len());
+    for (id, entity) in made.iter() {
+        assert_eq!(world.entity(id).unwrap().name, entity.name);
+        assert_eq!(world.spatial(id), made.spatial(id));
+        assert_eq!(world.transform(id), made.transform(id));
+        assert_eq!(world.interpolated_transform(id, 0.25), made.interpolated_transform(id, 0.25));
+    }
+    // A restore leaves the order of the hierarchy to be worked out again, which the snapshot notes.
+    world.prepare();
+    assert!(world.snapshot(&codecs).unwrap() == recorded);
+}
+
+#[test]
+fn a_2d_entity_takes_no_more_memory_than_before() {
+    assert_eq!(size_of::<Transform2D>(), 40);
+    assert_eq!(size_of::<Pose>(), 40);
+    if size_of::<usize>() == 8 {
+        assert_eq!((size_of::<Entity>(), size_of::<Slot>()), (208, 312));
+    }
+}
+
+fn pose_3d(position: [f32; 3], euler: [f32; 3], scale: [f32; 3]) -> Transform3D {
+    Transform3D {
+        position: position.into(),
+        rotation: Transform3D::rotation_from_euler(euler.into()),
+        scale: scale.into(),
+    }
+}
+
+fn spawn_3d(world: &mut World, parent: Option<EntityId>, name: &str, pose: Transform3D) -> EntityId {
+    let id = world.spawn(name);
+    world.set_parent(id, parent).unwrap();
+    assert!(world.set_spatial(id, Spatial::D3(pose)));
+    id
+}
+
+#[test]
+fn parent_shear_survives_in_world_matrix() {
+    let mut world = World::new();
+    let parent = pose_3d([1.0, 2.0, 3.0], [0.0; 3], [4.0, 1.0, 1.0]);
+    let child = pose_3d([1.0, 0.0, 0.0], [0.0, 45.0, 0.0], [1.0; 3]);
+    let root = spawn_3d(&mut world, None, "root", parent);
+    // Neither an entity with no pose nor a 2D one stands between a 3D child and its 3D ancestor.
+    let group = world.spawn_child(root, "group").unwrap();
+    world.set_spatial(group, Spatial::None);
+    let flat = world.spawn_child(group, "flat").unwrap();
+    world.transform_mut(flat).unwrap().position = Vec2::splat(50.0);
+    let id = spawn_3d(&mut world, Some(flat), "child", child);
+
+    let matrix = world.world_matrix(id).unwrap();
+    assert_eq!(matrix, parent.matrix() * child.matrix());
+    assert_eq!(world.resolved(id), Some(Resolved::D3(matrix)));
+    assert_eq!(world.world_matrix(group), Some(parent.matrix()));
+    assert!(matrix.translation.abs_diff_eq(Vec3::new(5.0, 2.0, 3.0), 1e-5));
+    // Turned by 45 degrees and stretched along X, the child's X and Z axes are no longer square.
+    let (x, z) = (matrix.matrix3.x_axis, matrix.matrix3.z_axis);
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    assert!(x.abs_diff_eq(Vec3::new(4.0 * half, 0.0, -half), 1e-5), "{x}");
+    assert!((x.dot(z) - 7.5).abs() < 1e-4, "{}", x.dot(z));
+    // No position, rotation and scale can say that, and nothing pretends one could.
+    assert_eq!(Transform3D::from_matrix(matrix), None);
+    let other = spawn_3d(&mut world, None, "other", Transform3D::default());
+    assert!(!world.set_world_matrix(other, matrix));
+    assert_eq!(world.spatial(other), Some(Spatial::D3(Transform3D::default())));
+}
+
+#[test]
+fn d3_pose_round_trips() {
+    let mut world = World::new();
+    let root = spawn_3d(&mut world, None, "root", pose_3d([0.1, -0.0, 1e-20], [10.0, 200.0, -30.0], [1.0, 2.0, -3.0]));
+    let flat = world.spawn_child(root, "flat").unwrap();
+    let child = spawn_3d(&mut world, Some(flat), "child", Transform3D::at(Vec3::new(7.0, 8.0, 9.0)));
+    world.capture_transforms();
+    let codecs = SnapshotCodecs::new();
+    let snapshot = world.snapshot(&codecs).unwrap();
+    assert_eq!(&snapshot.as_bytes()[8..12], &2_u32.to_le_bytes());
+
+    // The pose is 40 bytes: position, rotation as x, y, z, w, and scale.
+    let Some(Spatial::D3(pose)) = world.spatial(root) else { panic!("not in 3D") };
+    let bytes: Vec<u8> = [pose.position.to_array().as_slice(), &pose.rotation.to_array(), &pose.scale.to_array()]
+        .concat()
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    assert_eq!(bytes.len(), 40);
+    assert_eq!(snapshot.as_bytes().windows(40).filter(|window| **window == bytes).count(), 1);
+
+    let before = [root, flat, child].map(|id| (world.spatial(id), world.world_matrix(id)));
+    world.set_spatial(root, Spatial::D3(Transform3D::default()));
+    world.set_spatial(child, Spatial::None);
+    world.restore(&snapshot, &codecs).unwrap();
+    assert_eq!([root, flat, child].map(|id| (world.spatial(id), world.world_matrix(id))), before);
+    assert_eq!(world.snapshot(&codecs).unwrap(), snapshot);
+    // What was captured before is no part of it: a frame shows the restored pose.
+    assert_eq!(world.interpolated_matrix(child, 0.0), world.world_matrix(child));
+
+    // Version 1 had no 3D, and version 3 is not known.
+    for version in [1_u32, 3] {
+        let mut other = snapshot.as_bytes().to_vec();
+        other[8..12].copy_from_slice(&version.to_le_bytes());
+        let refused = WorldSnapshot::from_bytes(other).and_then(|snapshot| world.restore(&snapshot, &codecs));
+        assert!(matches!(refused, Err(SnapshotError::CorruptData(_))), "{refused:?}");
+    }
+    // Once the last 3D entity is gone the world is written as it always was.
+    world.destroy(root);
+    assert_eq!(&world.snapshot(&codecs).unwrap().as_bytes()[8..12], &1_u32.to_le_bytes());
+}
+
+#[test]
+fn frames_blend_3d_poses_the_short_way() {
+    let mut world = World::new();
+    let arm = spawn_3d(&mut world, None, "arm", pose_3d([0.0; 3], [0.0, 170.0, 0.0], [1.0; 3]));
+    let hand = spawn_3d(&mut world, Some(arm), "hand", Transform3D::at(-Vec3::Z));
+    let at = |world: &World, alpha| world.interpolated_matrix(hand, alpha).unwrap().translation;
+    let place = |yaw: f32| Transform3D::rotation_from_euler(Vec3::Y * yaw) * -Vec3::Z;
+    world.capture_transforms();
+    let pose = world.entity_mut(arm).unwrap().transform3d_mut().unwrap();
+    pose.rotation = Transform3D::rotation_from_euler(Vec3::Y * -170.0);
+    assert!(at(&world, 1.0).abs_diff_eq(place(170.0), 1e-5), "not captured yet");
+    world.capture_transforms();
+    // Over the back in 20 degrees, not round the front in 340, and on the arc all the way.
+    for (alpha, yaw) in [(0.0, 170.0), (0.5, 180.0), (1.0, 190.0)] {
+        assert!(at(&world, alpha).abs_diff_eq(place(yaw), 1e-5), "{alpha}: {}", at(&world, alpha));
+    }
+    assert_eq!(world.interpolated_matrix(hand, 1.0), world.world_matrix(hand));
+
+    world.entity_mut(arm).unwrap().transform3d_mut().unwrap().position = Vec3::X * 100.0;
+    assert!(world.snap(arm));
+    world.capture_transforms();
+    assert_eq!(world.interpolated_matrix(hand, 0.0), world.world_matrix(hand));
+}
+
+#[test]
+fn a_component_moves_a_3d_entity_and_2d_code_leaves_it_alone() {
+    struct Mover;
+    impl Component for Mover {
+        fn update(&mut self, ctx: &mut Context<'_>, _: f32) {
+            // As a 2D component does. It must not turn the entity into a 2D one.
+            ctx.transform.position = Vec2::splat(9.0);
+            if let Some(pose) = &mut ctx.transform3d {
+                pose.position.y += 1.0;
+            }
+            let matrix = ctx.world_matrix();
+            ctx.resources.insert(matrix);
+        }
+    }
+    let mut world = World::new();
+    let root = spawn_3d(&mut world, None, "root", pose_3d([1.0, 0.0, 0.0], [0.0, 90.0, 0.0], [2.0; 3]));
+    let id = spawn_3d(&mut world, Some(root), "id", Transform3D::at(Vec3::Z));
+    world.add(id, Mover);
+    world.update(0.1);
+    assert_eq!(world.spatial(id), Some(Spatial::D3(Transform3D::at(Vec3::new(0.0, 1.0, 1.0)))));
+    assert_eq!(world.resources.get::<Option<Affine3>>(), Some(&world.world_matrix(id)));
+
+    world.transform_mut(id).unwrap().position = Vec2::ONE;
+    assert_eq!(*world.transform_mut(id).unwrap(), Transform2D::default());
+    assert_eq!(*world.entity(id).unwrap().transform(), Transform2D::default());
+    assert!(!world.set_world_position(id, Vec2::ONE));
+    assert_eq!(world.spatial(id), Some(Spatial::D3(Transform3D::at(Vec3::new(0.0, 1.0, 1.0)))));
+
+    // A 2D entity has no 3D pose to give, and one with no pose gets one.
+    let flat = world.spawn("flat");
+    assert!(world.entity_mut(flat).unwrap().transform3d_mut().is_none());
+    world.set_spatial(flat, Spatial::None);
+    assert!(world.entity_mut(flat).unwrap().transform3d_mut().is_some());
+}
+
+#[test]
+fn a_3d_entity_goes_to_a_place_in_the_world() {
+    let mut world = World::new();
+    let root = spawn_3d(&mut world, None, "root", pose_3d([5.0, 6.0, 7.0], [20.0, 30.0, 40.0], [2.0; 3]));
+    let id = spawn_3d(&mut world, Some(root), "id", Transform3D::default());
+    let wanted = pose_3d([-1.0, 2.0, -3.0], [-80.0, 10.0, 5.0], [1.0, 3.0, 0.5]).matrix();
+    assert!(world.set_world_matrix(id, wanted));
+    assert!(world.world_matrix(id).unwrap().abs_diff_eq(wanted, 1e-4));
+    // Nothing under a flattened parent can be put anywhere.
+    world.entity_mut(root).unwrap().transform3d_mut().unwrap().scale.y = 0.0;
+    assert!(!world.set_world_matrix(id, wanted));
+}
+
+#[test]
+fn euler_angles_are_pitch_yaw_roll() {
+    let turn = |euler: [f32; 3], v: Vec3| Transform3D::rotation_from_euler(euler.into()) * v;
+    // Looking down, looking left, and leaning left.
+    assert!(turn([-90.0, 0.0, 0.0], -Vec3::Z).abs_diff_eq(-Vec3::Y, 1e-6));
+    assert!(turn([0.0, 90.0, 0.0], -Vec3::Z).abs_diff_eq(-Vec3::X, 1e-6));
+    assert!(turn([0.0, 0.0, 90.0], Vec3::X).abs_diff_eq(Vec3::Y, 1e-6));
+    // Roll first, then pitch, then yaw, when seen from the world.
+    assert!(turn([-90.0, 90.0, 0.0], Vec3::Y).abs_diff_eq(-Vec3::X, 1e-6));
+    let euler = pose_3d([0.0; 3], [-38.0, 132.0, 12.0], [1.0; 3]).euler();
+    assert!(euler.abs_diff_eq(Vec3::new(-38.0, 132.0, 12.0), 1e-4), "{euler}");
 }

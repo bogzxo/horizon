@@ -1,0 +1,204 @@
+//! What the sky's tables say about daylight, and that they belong to the frame that reads them.
+
+use glam::{Quat, Vec3};
+use horizon_nanite::gpu::*;
+
+use super::*;
+use crate::frame::{FRAME, Step};
+use crate::light::tests::{NOON_LUX, Stage, looking, sun_from, texels};
+use crate::raster::hardware::rig::Rig;
+use crate::{GiMode, Settings3D, View3D};
+
+fn stage(rig: &Rig, height: f32) -> Stage {
+    let camera = looking(Vec3::new(0.0, height, 0.0), Vec3::new(0.0, height + 3.0, -10.0));
+    let settings = Settings3D { gi: GiMode::Sky, ..Default::default() };
+    Stage::new(rig, View3D { extent: [320, 180], camera, previous: camera, cut: false, settings, ..Default::default() })
+}
+
+fn daylight(elevation: f32) -> GpuEnvironment {
+    GpuEnvironment {
+        sun_direction: sun_from(elevation, 90.0),
+        sun_cos_radius: 0.265f32.to_radians().cos(),
+        sun_color: [NOON_LUX; 3],
+        sky_intensity: 1.0,
+        gi_intensity: 1.0,
+        gi_mode: GiMode::Sky as u32,
+        flags: SKY_ATMOSPHERE,
+        ..Default::default()
+    }
+}
+
+/// The sky's light after the step that has to make it.
+fn light(rig: &Rig, stage: &mut Stage) -> GpuSkyLight {
+    let encoder = stage.record(rig, &[Step::LightMasks], |_, _| ());
+    rig.device.submit(encoder);
+    stage.buffer(rig, &stage.scene.sky.light)[0]
+}
+
+/// `sky_irradiance`
+fn irradiance(light: &GpuSkyLight, n: Vec3) -> Vec3 {
+    let basis = [
+        1.0, n.y, n.z, n.x, n.x * n.y, n.y * n.z, 3.0 * n.z * n.z - 1.0, n.x * n.z, n.x * n.x - n.y * n.y,
+    ];
+    light.sh.iter().zip(basis).map(|(sh, b)| Vec3::new(sh[0], sh[1], sh[2]) * b).sum()
+}
+fn luminance(c: Vec3) -> f32 {
+    c.dot(Vec3::new(0.2126, 0.7152, 0.0722))
+}
+
+/// Lux on level ground, by the height of the sun, are those of a clear day.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_clear_day_has_the_light_of_one() {
+    Rig::each(module_path!(), "a_clear_day_has_the_light_of_one", |rig| {
+        let mut stage = stage(&rig, 2.0);
+        for (elevation, sun, sky, red_over_blue) in [
+            (90.0, 88_000.0..91_000.0, 6_000.0..25_000.0, 0.95..1.05),
+            (45.0, 75_000.0..90_000.0, 5_000.0..22_000.0, 1.0..1.35),
+            (10.0, 25_000.0..65_000.0, 1_500.0..12_000.0, 1.5..5.0),
+            (2.0, 1_000.0..25_000.0, 300.0..4_000.0, 3.0..200.0),
+        ] {
+            stage.world.environment = daylight(elevation);
+            let light = light(&rig, &mut stage);
+            let direct = Vec3::from(light.sun);
+            let from_sky = irradiance(&light, Vec3::Y);
+            println!(
+                "{} sun at {elevation}°: {direct:.0} lux across it, {from_sky:.0} lux from the sky, ground {:.0} cd/m²",
+                rig.name,
+                Vec3::from(light.ground)
+            );
+            assert!(sun.contains(&luminance(direct)), "{direct}");
+            assert!(sky.contains(&luminance(from_sky)), "{from_sky}");
+            assert!(red_over_blue.contains(&(direct.x / direct.z)), "{direct}");
+            if elevation > 5.0 {
+                assert!(from_sky.z > from_sky.x * 1.3, "the sky is blue: {from_sky}");
+            }
+        }
+        for (elevation, most) in [(-3.0, 800.0), (-20.0, 1.0)] {
+            stage.world.environment = daylight(elevation);
+            let light = light(&rig, &mut stage);
+            let from_sky = luminance(irradiance(&light, Vec3::Y));
+            println!("{} sun at {elevation}°: {from_sky:.3} lux from the sky", rig.name);
+            assert_eq!(light.sun, [0.0; 3], "the ground hides it");
+            assert!((0.0..most).contains(&from_sky));
+        }
+    });
+}
+
+/// The nine numbers against the sum over the sky map, for surfaces that face every way.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn irradiance_is_the_sum_over_the_sky_map() {
+    Rig::each(module_path!(), "irradiance_is_the_sum_over_the_sky_map", |rig| {
+        let mut stage = stage(&rig, 2.0);
+        for elevation in [70.0, 20.0, 4.0] {
+            stage.world.environment = daylight(elevation);
+            let light = light(&rig, &mut stage);
+            let map = texels(&rig, &stage.scene.sky.sky_map);
+            assert_eq!(map.len(), 64 * 64);
+            let ways = (0..64 * 64).map(|i| {
+                let p = (glam::Vec2::new((i % 64) as f32, (i / 64) as f32) + 0.5) / 32.0 - 1.0;
+                let up = 1.0 - p.x.abs() - p.y.abs();
+                let fold = (-up).max(0.0);
+                let d = Vec3::new(p.x - fold.copysign(p.x), up, p.y - fold.copysign(p.y));
+                // Of an octahedron's face, seen from the middle.
+                let part = (1.0f32 / 32.0).powi(2) / d.length().powi(3);
+                (d.normalize(), part)
+            });
+            let ways: Vec<_> = ways.collect();
+            let whole: f32 = ways.iter().map(|w| w.1).sum();
+            assert!((whole / (4.0 * std::f32::consts::PI) - 1.0).abs() < 0.01, "{whole}");
+            let mean = luminance(irradiance(&light, Vec3::Y));
+            let mut worst = 0f32;
+            for n in [Vec3::Y, Vec3::NEG_Y, Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::new(0.6, 0.7, -0.3).normalize()] {
+                let sum: Vec3 = ways.iter().zip(&map).map(|((d, part), c)| *c * (d.dot(n).max(0.0) * part)).sum();
+                let found = irradiance(&light, n);
+                worst = worst.max((luminance(found) - luminance(sum)).abs() / mean);
+            }
+            println!("{} sun at {elevation}°: at most {:.1}% of the light from above is wrong", rig.name, worst * 100.0);
+            assert!(worst < 0.1);
+        }
+    });
+}
+
+/// A frame reads its own sun, not that of the last one, and every kind of sky follows on every other.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_change_of_sky_shows_in_its_own_frame() {
+    Rig::each(module_path!(), "a_change_of_sky_shows_in_its_own_frame", |rig| {
+        let plain = |flags| GpuEnvironment { flags, sky_intensity: 500.0, sun_color: [7.0, 8.0, 9.0], ..daylight(30.0) };
+        let kinds = [
+            ("morning", daylight(8.0)),
+            ("noon", daylight(80.0)),
+            ("one colour", plain(SKY_COLOR | 0x00_80_ff << SKY_COLOR_SHIFT)),
+            ("no sky", plain(SKY_NONE)),
+        ];
+        let make = |rig: &Rig| {
+            let mut stage = stage(rig, 2.0);
+            let ball = stage.cook(&horizon_nanite::mesh3d::primitives::sphere(1.0, 24));
+            stage.place(ball, Vec3::new(0.0, 3.2, -4.0), Quat::IDENTITY, Vec3::ONE, GpuMaterial::default());
+            stage
+        };
+        let alone = kinds.map(|(_, environment)| {
+            let mut stage = make(&rig);
+            stage.world.environment = environment;
+            stage.settle(&rig);
+            stage.shoot(&rig)
+        });
+        for i in 0..4 {
+            for j in 0..4 {
+                assert_eq!(i == j, alone[i].hdr == alone[j].hdr, "{} and {}", kinds[i].0, kinds[j].0);
+            }
+        }
+        let mut stage = make(&rig);
+        stage.settle(&rig);
+        for at in [0, 1, 0, 2, 1, 3, 2, 3, 0, 3, 1, 2, 0] {
+            stage.world.environment = kinds[at].1;
+            let shot = stage.shoot(&rig);
+            assert!(shot.hdr == alone[at].hdr, "{} {} after another sky", rig.name, kinds[at].0);
+            if at == 3 {
+                assert_eq!(light(&rig, &mut stage).sun, [7.0, 8.0, 9.0], "without a sky nothing dims the sun");
+                assert!(shot.hdr.iter().zip(&shot.depth).all(|(c, d)| *d > 0.0 || *c == Vec3::ZERO));
+            }
+            if at == 2 {
+                let color = Vec3::new(1.0, 128.0 / 255.0, 0.0) * 500.0;
+                let sky = shot.hdr.iter().zip(&shot.depth).filter(|(_, d)| **d == 0.0);
+                assert!(sky.clone().count() > 10_000);
+                assert!(sky.into_iter().all(|(c, _)| (*c - color).abs().max_element() < 0.3));
+            }
+        }
+        println!("{}: {} steps in a frame, and each kind of sky after each other", rig.name, FRAME.len());
+    });
+}
+
+/// Something black far away takes on the colour of the air before it, and nothing near does.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn air_lies_before_what_is_far_away() {
+    Rig::each(module_path!(), "air_lies_before_what_is_far_away", |rig| {
+        let mut last = 0.0;
+        for distance in [50.0, 400.0, 3_000.0, 20_000.0] {
+            let mut stage = stage(&rig, 2.0);
+            let wall = stage.cook(&horizon_nanite::mesh3d::primitives::cuboid(Vec3::ONE));
+            let black = GpuMaterial { base_color: [0.0, 0.0, 0.0, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+            let size = Vec3::new(distance * 4.0, distance * 4.0, distance * 0.01);
+            stage.place(wall, Vec3::new(0.0, 0.0, -distance * 1.005), Quat::IDENTITY, size, black);
+            stage.world.environment = daylight(40.0);
+            stage.settle(&rig);
+            let shot = stage.shoot(&rig);
+            let middle = shot.hdr[(shot.size[1] / 2 * shot.size[0] + shot.size[0] / 2) as usize];
+            println!("{} {distance} m: {middle:.1} cd/m² of air", rig.name);
+            assert!(shot.depth.iter().all(|d| *d > 0.0));
+            if distance < atmosphere_start() {
+                assert_eq!(middle, Vec3::ZERO);
+            } else {
+                assert!(luminance(middle) > last * 2.0 && middle.z > middle.x, "{middle}");
+                last = luminance(middle);
+            }
+        }
+    });
+}
+fn atmosphere_start() -> f32 {
+    assert!(SKY_LIGHT.contains("const AIR_FROM = 60.0;"));
+    60.0
+}

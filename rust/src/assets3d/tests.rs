@@ -1,0 +1,1042 @@
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime};
+
+use glam::{Affine3A, Quat, Vec2, Vec3};
+
+use super::cache::{digest, save};
+use super::flatten::flatten;
+use super::service::Live;
+use super::*;
+use crate::blockout3d::BlockShape;
+use crate::blockout3d::csg::{BlockPart, CsgOperation};
+use crate::components3d::{Collider3D, ColliderShape3D, NaniteMesh3D};
+use crate::core::threading::WorkScheduler;
+use crate::physics3d::{Filter, Physics3D};
+use crate::render3d::api::{CookedTexture, TextureFormat3D};
+use crate::render3d::nanite::mesh3d::import::{ImportedImage, ImportedMesh, ImportedModel, ImportedNode};
+use crate::render3d::nanite::mesh3d::primitives;
+use crate::render3d::nanite::{BUILDER_VERSION, CookOptions, NaniteMesh};
+use crate::scene::World;
+
+/// A project of its own for each test.
+struct Project(PathBuf);
+
+impl Project {
+    fn new() -> Self {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let name = format!("horizon-assets3d-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+        let root = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        Self(root)
+    }
+
+    fn write(&self, path: &str, bytes: impl AsRef<[u8]>) {
+        let path = self.0.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn service(&self) -> CookService {
+        CookService::new(&self.0, WorkScheduler::new(3))
+    }
+
+    fn cached(&self, extension: &str) -> Vec<PathBuf> {
+        let Ok(files) = std::fs::read_dir(self.0.join(CACHE_DIRECTORY)) else { return vec![] };
+        files.map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|e| e == extension)).collect()
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn file(path: &str) -> MeshSource {
+    MeshSource::File(AssetPath::new(path))
+}
+
+fn wait<T>(what: &str, mut ask: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(answer) = ask() {
+            return answer;
+        }
+        assert!(start.elapsed() < Duration::from_secs(120), "{what} takes too long");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn ended<T>(state: Option<CookState<T>>) -> Option<Result<T, CookFailure>> {
+    match state.expect("the ticket is known") {
+        CookState::Waiting | CookState::Cooking { .. } => None,
+        CookState::Ready(ready) => Some(Ok(ready)),
+        CookState::Failed(failure) => Some(Err(failure)),
+    }
+}
+
+/// The result of the newest cook.
+fn cooked(service: &CookService, ticket: CookTicket) -> Result<CookedMesh, CookFailure> {
+    wait("cooking", || ended(service.update(ticket)))
+}
+
+fn cook(service: &mut CookService, source: MeshSource) -> Result<CookedMesh, CookFailure> {
+    let ticket = service.request(source, CookOptions::default());
+    cooked(service, ticket)
+}
+
+/// A field of `cells` by `cells` squares with hills, one metre wide.
+fn field(cells: usize, height: f32, library: &str) -> String {
+    let mut text = format!("{library}\nvt 0 0\n");
+    for y in 0..=cells {
+        for x in 0..=cells {
+            let (u, v) = (x as f32 / cells as f32, y as f32 / cells as f32);
+            text += &format!("v {u} {} {v}\n", height * (u * 9.0).sin() * (v * 7.0).cos());
+        }
+    }
+    for y in 0..cells {
+        for x in 1..=cells {
+            let a = y * (cells + 1) + x;
+            let b = a + cells + 1;
+            text += &format!("f {a}/1 {b}/1 {}/1 {}/1\n", b + 1, a + 1);
+        }
+    }
+    text
+}
+
+fn png(size: u32, pixel: [u8; 4]) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(vec![]);
+    image::RgbaImage::from_pixel(size, size, image::Rgba(pixel)).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    bytes.into_inner()
+}
+
+/// Work that keeps every worker busy until the sender is dropped.
+fn keep_busy(work: &Arc<WorkScheduler>) -> mpsc::Sender<()> {
+    let (gate, wait) = mpsc::channel::<()>();
+    let wait = Arc::new(std::sync::Mutex::new(wait));
+    for worker in 0..work.most_at_once() {
+        let wait = wait.clone();
+        let block = move |_| {
+            _ = wait.lock().unwrap().recv();
+            Ok(())
+        };
+        work.start(format!("busy-{worker}"), "busy", block, None, false);
+    }
+    gate
+}
+
+#[test]
+fn a_path_has_one_spelling() {
+    assert_eq!(AssetPath::new("models\\arch.glb"), AssetPath::new("models/arch.glb"));
+    assert!(AssetPath::default().is_empty());
+    let written = serde_json::to_string(&AssetPath::new("a/b.glb")).unwrap();
+    assert_eq!(written, "\"a/b.glb\"");
+    assert_eq!(serde_json::from_str::<AssetPath>(&written).unwrap(), AssetPath::new("a/b.glb"));
+    let id = digest(b"abc");
+    assert_eq!(serde_json::from_str::<CookId>(&serde_json::to_string(&id).unwrap()).unwrap(), id);
+    for wrong in ["\"\"", "\"abc\"", "\"zz\"", "\"é\""] {
+        assert!(serde_json::from_str::<CookId>(wrong).is_err());
+    }
+}
+
+#[test]
+fn same_input_hits_the_cache() {
+    let project = Project::new();
+    project.write("models/a.obj", field(12, 0.1, ""));
+    let mut service = project.service();
+    let first = cook(&mut service, file("models/a.obj")).unwrap();
+    assert_eq!(service.stats(), CookStats { imported: 1, meshes_cooked: 1, textures_cooked: 0, hits: 0 });
+    // The same request shares the result and starts nothing.
+    cook(&mut service, file("models\\a.obj")).unwrap();
+    assert_eq!(service.stats().hits, 0);
+
+    // The next run of the program neither imports nor cooks, and has the same mesh.
+    let mut service = project.service();
+    let again = cook(&mut service, file("models/a.obj")).unwrap();
+    assert_eq!(service.stats(), CookStats { hits: 1, ..CookStats::default() });
+    assert_eq!((first.id, &first.file, &*first.slots), (again.id, &again.file, &*again.slots));
+    assert_eq!(first.mesh.clusters(), again.mesh.clusters());
+    assert_eq!(first.collision, again.collision);
+    let mesh = NaniteMesh::read(&std::fs::read(&first.file).unwrap()).unwrap();
+    assert_eq!((mesh.source.as_str(), mesh.header.source_triangles), ("a.obj", 288));
+
+    // Other options and other names give other files.
+    let options = CookOptions { collision_error: 0.5, ..CookOptions::default() };
+    let ticket = service.request(file("models/a.obj"), options);
+    assert_ne!(cooked(&service, ticket).unwrap().id, first.id);
+    project.write("models/b.obj", field(12, 0.1, ""));
+    assert_ne!(cook(&mut service, file("models/b.obj")).unwrap().id, first.id);
+    assert_eq!(service.stats().meshes_cooked, 2);
+    assert_eq!((project.cached("hmesh").len(), project.cached("json").len()), (3, 3));
+}
+
+#[test]
+fn a_damaged_cache_is_cooked_again() {
+    let project = Project::new();
+    project.write("a.obj", field(8, 0.1, "mtllib a.mtl\nusemtl m"));
+    project.write("a.mtl", "newmtl m\nmap_Kd a.png\n");
+    project.write("a.png", png(4, [1, 2, 3, 255]));
+    let whole = cook(&mut project.service(), file("a.obj")).unwrap();
+    let bytes = std::fs::read(&whole.file).unwrap();
+    drop(whole);
+    for (extension, content) in [("hmesh", &bytes[..5000]), ("json", b"{}"), ("png", b"")] {
+        std::fs::write(&project.cached(extension)[0], content).unwrap();
+        let mut service = project.service();
+        let again = cook(&mut service, file("a.obj")).unwrap();
+        assert_eq!(service.stats().imported, 1, "{extension}");
+        assert_eq!(std::fs::read(&again.file).unwrap(), bytes);
+        again.textures[0].load().unwrap();
+    }
+}
+
+#[test]
+fn unused_files_leave_the_cache_after_a_month() {
+    let project = Project::new();
+    let days = |file: &Path, days: u64| {
+        let time = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+        std::fs::OpenOptions::new().write(true).open(file).unwrap().set_modified(time).unwrap();
+    };
+    project.write("a.obj", field(4, 0.1, "mtllib a.mtl\nusemtl m"));
+    project.write("a.mtl", "newmtl m\nmap_Kd a.png\n");
+    project.write("a.png", png(4, [1, 2, 3, 255]));
+    project.write("b.obj", field(5, 0.1, ""));
+    let open = || {
+        let service = project.service();
+        wait("cleaning", || (service.work().active_count() == 0).then_some(()));
+        service
+    };
+    let mut service = open();
+    let [a, b] = ["a.obj", "b.obj"].map(|path| cook(&mut service, file(path)).unwrap().file);
+    let all = |extension| project.cached(extension);
+    let own = ["hmesh", "json", "png"].map(all).concat();
+    assert_eq!(own.len(), 5);
+
+    // Everything is 29 days old, and then one model is used.
+    own.iter().for_each(|file| days(file, 29));
+    let mut service = open();
+    cook(&mut service, file("a.obj")).unwrap();
+    assert_eq!((service.stats().hits, ["hmesh", "json", "png"].map(all).concat().len()), (1, 5));
+    let used: Vec<_> =
+        own.iter().filter(|f| f.metadata().unwrap().modified().unwrap().elapsed().unwrap().as_secs() < 3600).collect();
+    assert_eq!(used.len(), 3, "a mesh, a record and a texture");
+    // Two days later the other one is too old. So is what a crash left. What others put there stays.
+    own.iter().filter(|file| !used.contains(file)).for_each(|file| days(file, 31));
+    let cache = |name: &str| format!("{CACHE_DIRECTORY}/{name}");
+    let id = digest(b"x");
+    let (left, others) = (
+        cache(&format!("{id}.hmesh.1f.tmp")),
+        [cache("notes.json"), cache(&format!("{id}.txt")), cache(&format!("sub/{id}.png")), format!("{id}.hmesh")],
+    );
+    for path in others.iter().chain([&left]) {
+        project.write(path, "x");
+        days(&project.0.join(path), 99);
+    }
+    let mut service = open();
+    assert!(a.exists() && !b.exists() && !project.0.join(left).exists());
+    assert_eq!((all("hmesh").len(), all("png").len(), all("json").len()), (1, 1, 2));
+    assert!(others.iter().all(|path| project.0.join(path).exists()));
+    // It is simply cooked again.
+    cook(&mut service, file("b.obj")).unwrap();
+    assert_eq!(service.stats().meshes_cooked, 1);
+}
+
+#[test]
+fn cleaning_never_follows_a_link() {
+    let (project, elsewhere) = (Project::new(), Project::new());
+    let name = format!("{}.hmesh", digest(b"x"));
+    let old = |project: &Project, path: &str| {
+        project.write(path, "x");
+        let time = SystemTime::now() - Duration::from_secs(99 * 24 * 60 * 60);
+        std::fs::OpenOptions::new().write(true).open(project.0.join(path)).unwrap().set_modified(time).unwrap();
+    };
+    old(&elsewhere, &name);
+    std::fs::create_dir_all(project.0.join(".hex/cache")).unwrap();
+    let link = project.0.join(CACHE_DIRECTORY);
+    // A junction is the link that any user of Windows may make.
+    #[cfg(windows)]
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .args([link.to_str().unwrap().replace('/', "\\"), elsewhere.0.to_str().unwrap().into()])
+        .output()
+        .unwrap()
+        .status
+        .success();
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&elsewhere.0, &link).is_ok();
+    assert!(made && link.join(&name).exists());
+    let service = project.service();
+    wait("cleaning", || (service.work().active_count() == 0).then_some(()));
+    assert!(elsewhere.0.join(&name).exists());
+    // Takes away the link alone.
+    std::fs::remove_dir(&link).or_else(|_| std::fs::remove_file(&link)).unwrap();
+    // The same file in a folder of the project goes, so the link was the reason.
+    old(&project, &format!("{CACHE_DIRECTORY}/{name}"));
+    let service = project.service();
+    wait("cleaning", || (service.work().active_count() == 0).then_some(()));
+    assert!(!link.join(&name).exists() && elsewhere.0.join(&name).exists());
+}
+
+#[test]
+fn edited_source_recooks_and_swaps() {
+    let project = Project::new();
+    let path = AssetPath::new("models/a.obj");
+    project.write("models/a.obj", field(8, 0.1, ""));
+    let mut service = project.service();
+    let ticket = service.request(file("models/a.obj"), CookOptions::default());
+    let old = cooked(&service, ticket).unwrap();
+    let now = |service: &CookService| ended(service.state(ticket)).expect("the old mesh stays").unwrap().id;
+
+    project.write("models/a.obj", field(8, 0.2, ""));
+    let gate = keep_busy(service.work());
+    service.changed(&AssetPath::new("models/other.obj"));
+    assert!(matches!(service.update(ticket), Some(CookState::Ready(_))), "another file is no reason to cook");
+    service.changed(&path);
+    assert!(matches!(service.update(ticket), Some(CookState::Waiting)));
+    assert_eq!(now(&service), old.id);
+    drop(gate);
+    let new = cooked(&service, ticket).unwrap();
+    assert_ne!(new.id, old.id);
+    assert_eq!(now(&service), new.id);
+    assert_ne!(new.mesh.header().bounds_max, old.mesh.header().bounds_max);
+    // The old one can still be drawn from.
+    let mut page = vec![0; crate::render3d::nanite::gpu::PAGE_BYTES];
+    old.mesh.read_page(0, &mut page).unwrap();
+
+    // A broken edit keeps the mesh and says why, and so does a missing file.
+    project.write("models/a.obj", "v 1 2\nf 1 2 3\n");
+    service.changed(&path);
+    assert!(matches!(cooked(&service, ticket), Err(CookFailure::Import(_))));
+    assert_eq!(now(&service), new.id);
+    std::fs::remove_file(project.0.join("models/a.obj")).unwrap();
+    service.changed(&AssetPath::new("models"));
+    let gone = cooked(&service, ticket).err().unwrap();
+    assert!(
+        matches!(&gone, CookFailure::File { source, .. } if source.kind() == std::io::ErrorKind::NotFound),
+        "{gone}"
+    );
+    assert_eq!(now(&service), new.id);
+    project.write("models/a.obj", field(8, 0.1, ""));
+    service.changed(&AssetPath::new("Models/A.obj"));
+    assert_eq!(cooked(&service, ticket).unwrap().id, old.id);
+    assert_eq!(now(&service), old.id);
+
+    // A recook that is cancelled leaves the mesh, and the next change starts it again.
+    let gate = keep_busy(service.work());
+    project.write("models/a.obj", field(8, 0.3, ""));
+    service.changed(&path);
+    service.cancel(ticket);
+    drop(gate);
+    assert!(matches!(cooked(&service, ticket), Err(CookFailure::Cancelled)));
+    assert_eq!(now(&service), old.id);
+    service.changed(&path);
+    assert_ne!(cooked(&service, ticket).unwrap().id, old.id);
+}
+
+#[test]
+fn cancel_leaves_no_partial_file() {
+    let project = Project::new();
+    let folder = project.0.join(CACHE_DIRECTORY);
+    let files = || std::fs::read_dir(&folder).map_or(0, |files| files.count());
+
+    // Half-way through writing a file.
+    let live = Live::default();
+    let result = save(&folder.join("a.hmesh"), &live, |out| {
+        out.write_all(&[1; 3000]).unwrap();
+        assert_eq!(files(), 1, "the file is being written");
+        live.cancel();
+        assert!(out.write_all(&[1; 3000]).is_err());
+        // Whatever the writer makes of it.
+        Ok(())
+    });
+    assert!(matches!(result, Err(CookFailure::Cancelled)));
+    assert_eq!(files(), 0);
+
+    // Half-way through a cook, at several places.
+    project.write("a.obj", field(90, 0.1, ""));
+    let mut service = project.service();
+    for progress in [0.0, 0.3, 0.6, 0.9] {
+        let ticket = service.request(file("a.obj"), CookOptions::default());
+        wait("the cook", || match service.state(ticket).unwrap() {
+            CookState::Cooking { progress: now } => (now >= progress).then_some(()),
+            CookState::Waiting => None,
+            _ => panic!("the cook ended before {progress}"),
+        });
+        service.cancel(ticket);
+        assert!(matches!(service.state(ticket), Some(CookState::Failed(CookFailure::Cancelled))));
+        wait("stopping", || (service.work().active_count() == 0).then_some(()));
+        assert_eq!((files(), service.stats().meshes_cooked), (0, 0), "cancelled at {progress}");
+    }
+    // Asking again cooks it after all, and cancelling what is done does nothing.
+    let ticket = service.request(file("a.obj"), CookOptions::default());
+    cooked(&service, ticket).unwrap();
+    service.cancel(ticket);
+    assert!(matches!(service.state(ticket), Some(CookState::Ready(_))));
+    assert_eq!(files(), 2);
+}
+
+#[test]
+fn requests_share_a_cook_until_the_last_one_gives_up() {
+    let project = Project::new();
+    project.write("a.obj", field(8, 0.1, ""));
+    project.write("b.obj", field(8, 0.1, ""));
+    let mut service = project.service();
+    let gate = keep_busy(service.work());
+    let mut ask = |path| service.request(file(path), CookOptions::default());
+    let [a, b, c, d] = [ask("a.obj"), ask("a.obj"), ask("b.obj"), ask("b.obj")];
+    assert!(matches!(service.state(a), Some(CookState::Waiting)));
+    service.cancel(a);
+    service.release(c);
+    service.release(d);
+    assert!(service.state(c).is_none() && service.state(CookTicket(99)).is_none());
+    drop(gate);
+    cooked(&service, b).unwrap();
+    assert!(matches!(service.state(a), Some(CookState::Failed(CookFailure::Cancelled))));
+    // The cancelled ones make room for others although they never ran.
+    let late = service.request(file("b.obj"), CookOptions::default());
+    cooked(&service, late).unwrap();
+    assert_eq!(service.stats().meshes_cooked, 2);
+
+    // Nobody can ask a service that is gone, so it stops.
+    let work = service.work().clone();
+    let gate = keep_busy(&work);
+    service.request(file("a.obj"), CookOptions { collision_error: 1.0, ..CookOptions::default() });
+    drop((service, gate));
+    wait("stopping", || (work.active_count() == 0).then_some(()));
+    assert_eq!(project.cached("hmesh").len(), 2);
+}
+
+#[test]
+fn many_cooks_get_along_with_one_worker() {
+    let project = Project::new();
+    let mut service = CookService::new(&project.0, WorkScheduler::new(1));
+    let tickets: Vec<_> = (0..6)
+        .map(|i| {
+            let path = format!("{i}.obj");
+            // Every third one is missing.
+            if i % 3 != 2 {
+                project.write(&path, field(4 + i, 0.1, ""));
+            }
+            service.request(file(&path), CookOptions::default())
+        })
+        .collect();
+    let good: Vec<_> = tickets.iter().map(|ticket| cooked(&service, *ticket).is_ok()).collect();
+    assert_eq!(good, [true, true, false, true, true, false]);
+}
+
+#[test]
+fn blocks_of_one_shape_share_a_mesh() {
+    let project = Project::new();
+    let mut service = project.service();
+    let block = |shape, x| MeshSource::Block(BlockSpec { shape, size: Vec3::new(x, 1.0, 1.0) });
+    let one = cook(&mut service, block(BlockShape::Box, 1.0)).unwrap();
+    let long = cook(&mut service, block(BlockShape::Box, 7.0)).unwrap();
+    assert_eq!(one.id, long.id);
+    assert_eq!((service.stats().meshes_cooked, one.materials.len(), one.slots.len()), (1, 1, 1));
+    assert_ne!(cook(&mut service, block(BlockShape::Wedge, 1.0)).unwrap().id, one.id);
+
+    // Two blocks that cannot be, for two reasons.
+    for (x, reason) in [(f32::NAN, "not a finite number"), (-1.0, "must be from")] {
+        let failure = cook(&mut service, block(BlockShape::Box, x)).err().unwrap();
+        assert!(matches!(failure, CookFailure::Block(_)) && failure.to_string().contains(reason), "{failure}");
+    }
+
+    // A cooked file can be a source too, and is used where it lies.
+    std::fs::copy(&one.file, project.0.join("box.hmesh")).unwrap();
+    let ticket = service.request(file("box.hmesh"), CookOptions::default());
+    let opened = cooked(&service, ticket).unwrap();
+    assert_eq!(opened.mesh.clusters(), one.mesh.clusters());
+    assert!(opened.file.ends_with("box.hmesh"));
+    project.write("box.hmesh", "nothing");
+    service.changed(&AssetPath::new("box.hmesh"));
+    assert!(matches!(cooked(&service, ticket), Err(CookFailure::HMesh { .. })));
+}
+
+#[test]
+fn a_changed_texture_does_not_cook_the_mesh_again() {
+    let project = Project::new();
+    project.write("art/models/a.obj", field(8, 0.1, "mtllib a.mtl\nusemtl wall"));
+    let material =
+        "newmtl wall\nmap_Kd ../textures/wall.png\nmap_Pr ../textures/wall.png\nmap_Bump ../textures/n.png\n";
+    project.write("art/models/a.mtl", material);
+    project.write("art/textures/wall.png", png(4, [10, 20, 30, 255]));
+    let mut service = project.service();
+    let ticket = service.request(file("art/models/a.obj"), CookOptions::default());
+    let first = cooked(&service, ticket).unwrap();
+    assert_eq!(&*first.slots, ["wall"]);
+    assert!(first.warnings.iter().any(|w| w.contains("art/textures/n.png")), "{:?}", first.warnings);
+    let wall = first.materials[0].clone().unwrap();
+    assert_eq!((wall.name.as_str(), wall.normal_map), ("wall", None));
+    let color = &first.textures[wall.base_color_map.unwrap()];
+    let orm = &first.textures[wall.orm_map.unwrap()];
+    assert_eq!((color.size, color.linear, orm.linear, first.textures.len()), (512, false, true, 2));
+    assert_eq!(color.load().unwrap().mips[9], [10, 20, 30, 255]);
+    assert_eq!(orm.load().unwrap().mips[0][..3], [255, 10, 255]);
+
+    // The picture that was missing appears.
+    project.write("art/textures/n.png", png(4, [128, 128, 255, 255]));
+    service.changed(&AssetPath::new("art/textures/n.png"));
+    let second = cooked(&service, ticket).unwrap();
+    assert_eq!(second.textures.len(), 3);
+    assert_eq!(second.textures[second.materials[0].as_ref().unwrap().normal_map.unwrap()].size, 512);
+    // Another one changes.
+    project.write("art/textures/wall.png", png(4, [90, 20, 30, 255]));
+    service.changed(&AssetPath::new("art/textures"));
+    let third = cooked(&service, ticket).unwrap();
+    assert_ne!(third.textures, second.textures);
+    assert_eq!((first.id, second.id), (second.id, third.id));
+    assert_eq!((service.stats().meshes_cooked, service.stats().textures_cooked), (1, 5));
+    // And changes back, without telling anybody. The next start sees it all the same.
+    project.write("art/textures/wall.png", png(4, [10, 20, 30, 255]));
+    let mut service = project.service();
+    assert_eq!(cook(&mut service, file("art/models/a.obj")).unwrap().textures, second.textures);
+    assert_eq!((service.stats().meshes_cooked, service.stats().textures_cooked), (0, 0));
+}
+
+#[test]
+fn a_model_cannot_leave_its_project() {
+    let outside = Project::new();
+    outside.write("secret.png", png(4, [1, 2, 3, 255]));
+    let project = Project(outside.0.join("project"));
+    project.write("models/a.obj", field(2, 0.1, "mtllib a.mtl\nusemtl m"));
+    project.write("models/a.mtl", "newmtl m\nmap_Kd ../../secret.png\n");
+    let mut service = project.service();
+    let failure = cook(&mut service, file("models/a.obj")).err().unwrap();
+    assert!(matches!(failure, CookFailure::Import(_)) && failure.to_string().contains("leads out"), "{failure}");
+    for path in ["../secret.obj", "C:/secret.obj", "/secret.obj", "", "models/", "../secret.hmesh"] {
+        assert!(matches!(cook(&mut service, file(path)), Err(CookFailure::File { .. })), "{path}");
+    }
+    let secret = service.request_texture(TextureSource::File(AssetPath::new("../secret.png")), TextureKind::Color);
+    assert!(wait("the texture", || ended(service.texture_state(secret))).is_err());
+}
+
+#[test]
+fn textures_are_cooked_on_their_own_too() {
+    let project = Project::new();
+    project.write("rough.png", png(4, [40, 0, 0, 255]));
+    project.write("metal.png", png(8, [80, 0, 0, 255]));
+    let [none, rough, metal] = ["", "rough.png", "metal.png"].map(AssetPath::new);
+    let mut service = project.service();
+    let orm = TextureSource::Orm { occlusion: none.clone(), roughness: rough.clone(), metallic: metal };
+    let ticket = service.request_texture(orm, TextureKind::Data);
+    let first = wait("the texture", || ended(service.texture_state(ticket))).unwrap();
+    assert_eq!(first.load().unwrap().mips[0][..4], [255, 40, 80, 255]);
+    project.write("rough.png", png(4, [50, 0, 0, 255]));
+    service.changed(&rough);
+    let second = wait("the texture", || ended(service.texture_update(ticket))).unwrap();
+    assert_eq!(second.load().unwrap().mips[0][..4], [255, 50, 80, 255]);
+    let white = TextureSource::Orm { occlusion: none.clone(), roughness: none.clone(), metallic: none };
+    let ticket = service.request_texture(white, TextureKind::Data);
+    assert_eq!(wait("white", || ended(service.texture_state(ticket))).unwrap().load().unwrap().mips[9], [255; 4]);
+    // The other kind of ticket is not mixed up with it.
+    assert!(service.state(ticket).is_none());
+}
+
+#[test]
+fn a_cooked_mesh_collides_and_still_does_after_a_recook() {
+    let project = Project::new();
+    let floor = |y: f32| format!("v 0 {y} 0\nv 1 {y} 0\nv 1 {y} 1\nv 0 {y} 1\nf 1 4 3 2\n");
+    let asset = AssetPath::new("floor.obj");
+    project.write("floor.obj", floor(1.0));
+    let world = || {
+        let mut world = World::new();
+        let id = world.spawn("Floor");
+        world.add(id, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+        world.add(id, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
+        world
+    };
+    let tick = |service: &mut CookService, world: &mut World| {
+        service.provide_collisions(world);
+        world.fixed_update(1.0 / 60.0);
+        let physics = world.resources.get::<Physics3D>()?;
+        let hit = physics.raycast(Vec3::new(0.4, 50.0, 0.7), -Vec3::Y, 100.0, Filter::default())?;
+        Some((hit.point.y * 1000.0).round())
+    };
+    let mut game = world();
+    let mut service = project.service();
+    let ticket = service.request(MeshSource::File(asset.clone()), CookOptions::default());
+    // The same model for another purpose. The older request decides.
+    let other =
+        service.request(MeshSource::File(asset.clone()), CookOptions { sdf_resolution: 0, ..Default::default() });
+    let first = cooked(&service, ticket).unwrap();
+    cooked(&service, other).unwrap();
+    assert_eq!(tick(&mut service, &mut game), Some(1000.0));
+    let shapes = |world: &World| world.resources.get::<Physics3D>().unwrap().shapes().len();
+    let before = shapes(&game);
+
+    // While it is cooked again, the old one stays.
+    project.write("floor.obj", floor(3.0));
+    let gate = keep_busy(service.work());
+    service.changed(&asset);
+    assert_eq!(tick(&mut service, &mut game), Some(1000.0));
+    drop(gate);
+    assert_ne!(cooked(&service, ticket).unwrap().id, first.id);
+    cooked(&service, other).unwrap();
+    assert_eq!(tick(&mut service, &mut game), Some(3000.0));
+    assert_eq!(shapes(&game), before);
+
+    // A world that comes later gets it too, and a broken edit takes nothing away.
+    project.write("floor.obj", "f 1 2 3\n");
+    service.changed(&asset);
+    assert!(cooked(&service, ticket).is_err());
+    assert_eq!(tick(&mut service, &mut world()), Some(3000.0));
+    service.release(ticket);
+    assert_eq!(tick(&mut service, &mut game), Some(3000.0));
+}
+
+fn picture(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> ImportedImage {
+    let pixels = (0..height).flat_map(|y| (0..width).map(move |x| (x, y))).flat_map(|(x, y)| pixel(x, y)).collect();
+    ImportedImage { name: "test".into(), width, height, pixels }
+}
+
+#[test]
+fn mips_are_made_for_what_a_picture_means() {
+    let sizes =
+        [(1, 1, 512), (700, 300, 512), (800, 10, 1024), (2048, 2048, 2048), (3000, 3000, 4096), (16384, 9, 4096)];
+    for (width, height, size) in sizes {
+        assert_eq!(texture::size_for(width, height), size, "{width} by {height}");
+    }
+    let make = |image: &ImportedImage, kind| texture::mips(image, 512, kind, &|| Ok(())).unwrap();
+    // A picture that has the size keeps every value.
+    let every = picture(512, 512, |x, y| [x as u8, y as u8, (x + y) as u8, x as u8]);
+    for kind in [TextureKind::Color, TextureKind::Data] {
+        let mips = make(&every, kind);
+        assert_eq!(mips[0], every.pixels);
+        assert_eq!(
+            mips.iter().map(Vec::len).collect::<Vec<_>>(),
+            (0..10).map(|l| 4 << (2 * (9 - l))).collect::<Vec<_>>()
+        );
+    }
+    // Black and white mix to half the light, which is 188 in sRGB, and to half the number otherwise.
+    let checks = picture(512, 512, |x, y| [if (x + y) % 2 == 0 { 255 } else { 0 }; 4]);
+    let middle = |kind| make(&checks, kind)[4][(16 * 32 + 16) * 4..][..4].to_vec();
+    assert_eq!(middle(TextureKind::Color), [188, 188, 188, 128]);
+    assert_eq!(middle(TextureKind::Data), [128; 4]);
+    // Slopes to both sides mix to a direction that is still one unit long.
+    let ridges = picture(512, 512, |x, _| [if x % 2 == 0 { 218 } else { 37 }, 128, 218, 255]);
+    let normal = &make(&ridges, TextureKind::Normal)[4][(16 * 32 + 16) * 4..][..3];
+    assert!(normal[2] >= 254 && normal[0].abs_diff(128) <= 1, "{normal:?}");
+    let stop = texture::mips(&every, 512, TextureKind::Data, &|| Err(CookFailure::Cancelled));
+    assert!(matches!(stop, Err(CookFailure::Cancelled)));
+}
+
+#[test]
+fn a_texture_layer_is_used_again_after_a_whole_frame() {
+    let project = Project::new();
+    let mut service = project.service();
+    let mut cooked = |name: &str, value, kind| {
+        project.write(name, png(1, [value, value, value, 255]));
+        let ticket = service.request_texture(TextureSource::File(AssetPath::new(name)), kind);
+        wait("the texture", || ended(service.texture_state(ticket))).unwrap()
+    };
+    let color = cooked("a.png", 1, TextureKind::Color);
+    let data = cooked("b.png", 2, TextureKind::Data);
+    let others = [cooked("c.png", 3, TextureKind::Color), cooked("d.png", 4, TextureKind::Color)];
+    let big = TextureFile { size: 4096, id: digest(b"big"), ..data.clone() };
+
+    let mut set = TextureSet::new(WorkScheduler::new(2), 2);
+    let mut sent: Vec<(u16, Arc<CookedTexture>)> = vec![];
+    set.acquire(&color).unwrap();
+    set.acquire(&color).unwrap();
+    set.acquire(&data).unwrap();
+    assert_eq!(set.handle(color.id), 0);
+    wait("loading", || {
+        set.collect(&mut sent);
+        (!set.is_loading()).then_some(())
+    });
+    assert_eq!((set.handle(color.id), set.handle(data.id)), (0x8000, 0xC000));
+    let of = |handle| &sent.iter().find(|(sent, _)| *sent == handle).unwrap().1.mips[9];
+    assert_eq!((sent.len(), of(0x8000)[0], of(0xC000)[0]), (2, 1, 2));
+
+    // Two layers, and one of them has two users.
+    set.acquire(&others[0]).unwrap();
+    let full = set.acquire(&others[1]).unwrap_err().to_string();
+    assert!(full.contains("d.png") && full.contains("all 2 layers"), "{full}");
+    set.release(color.id);
+    assert_eq!(set.handle(color.id), 0x8000);
+    set.release(color.id);
+    assert_eq!(set.handle(color.id), 0);
+    // It may be drawn in this frame and is not touched in the next.
+    assert!(set.acquire(&others[1]).is_err());
+    set.collect(&mut sent);
+    assert!(set.acquire(&others[1]).is_err());
+    set.collect(&mut sent);
+    set.acquire(&others[1]).unwrap();
+    wait("loading", || {
+        set.collect(&mut sent);
+        (!set.is_loading()).then_some(())
+    });
+    assert_eq!((set.handle(others[1].id), set.handle(others[0].id)), (0x8000, 0x8001));
+
+    // Every size has its array, and a file that cannot be read leaves 0 and a reason.
+    set.acquire(&big).unwrap();
+    wait("loading", || {
+        set.collect(&mut sent);
+        (!set.is_loading()).then_some(())
+    });
+    assert_eq!(set.handle(big.id), 0);
+    assert!(matches!(set.failure(big.id), Some(CookFailure::File { .. })));
+
+    // A lost device gets all of them again, in the same places.
+    sent.clear();
+    set.reload();
+    assert_eq!(set.handle(data.id), 0);
+    wait("loading", || {
+        set.collect(&mut sent);
+        (!set.is_loading()).then_some(())
+    });
+    let mut handles: Vec<_> = sent.iter().map(|(handle, _)| *handle).collect();
+    handles.sort_unstable();
+    assert_eq!(handles, [0x8000, 0x8001, 0xC000]);
+    assert!(!set.collect(&mut sent));
+}
+
+/// The largest and the mean difference of a level in BC7 from what it was made of.
+fn bc7_error(blocks: &[u8], mip: &[u8], size: usize) -> (u8, f64) {
+    assert_eq!(blocks.len(), size.div_ceil(4).pow(2) * 16);
+    let (mut most, mut sum) = (0, 0.0);
+    for (number, block) in blocks.chunks(16).enumerate() {
+        let mut texels = [0; 64];
+        bcdec_rs::bc7(block, &mut texels, 16);
+        let (left, top) = (number % size.div_ceil(4) * 4, number / size.div_ceil(4) * 4);
+        for (at, texel) in texels.chunks(4).enumerate() {
+            let (x, y) = (left + at % 4, top + at / 4);
+            if x < size && y < size {
+                for (found, wanted) in texel.iter().zip(&mip[(y * size + x) * 4..]) {
+                    most = most.max(found.abs_diff(*wanted));
+                    sum += f64::from(found.abs_diff(*wanted));
+                }
+            }
+        }
+    }
+    (most, sum / (size * size * 4) as f64)
+}
+
+#[test]
+fn bc7_looks_like_the_picture_and_is_made_once() {
+    let project = Project::new();
+    let mut service = project.service();
+    // Slopes of colour, once opaque and once with a hole in the alpha.
+    let picture = |hole: bool| {
+        image::RgbaImage::from_fn(512, 512, |x, y| {
+            let alpha = if hole && (x / 64 + y / 64) % 2 == 0 { 0 } else { 255 };
+            image::Rgba([(x / 2) as u8, (y / 2) as u8, ((x + y) / 4) as u8, alpha])
+        })
+    };
+    for (name, hole) in [("opaque.png", false), ("masked.png", true)] {
+        picture(hole).save(project.0.join(name)).unwrap();
+        let ticket = service.request_texture(TextureSource::File(AssetPath::new(name)), TextureKind::Color);
+        let file = wait("the texture", || ended(service.texture_state(ticket))).unwrap();
+        let plain = file.load().unwrap();
+        let made = file.load_bc7().unwrap();
+        assert_eq!((made.format, made.size, made.mips.len()), (TextureFormat3D::Bc7, 512, 10));
+        for (level, (blocks, mip)) in made.mips.iter().zip(&plain.mips).enumerate() {
+            let (most, mean) = bc7_error(blocks, mip, 512 >> level);
+            // Small levels have as many colours in a block as large ones have in a hundred.
+            assert!(
+                level > 2 || (most <= 12 && mean < 1.5),
+                "{name}, level {level}: {most} at most, {mean:.2} on average"
+            );
+            assert!(mean < 12.0, "{name}, level {level}: {mean:.2} on average");
+        }
+        // The next start finds it. A file that was cut short is made again.
+        let kept = file.file.with_extension("bc7");
+        let bytes = std::fs::read(&kept).unwrap();
+        assert_eq!(bytes, made.mips.concat());
+        std::fs::remove_file(&file.file).unwrap();
+        assert_eq!(file.load_bc7().unwrap().mips, made.mips);
+        std::fs::write(&kept, &bytes[..bytes.len() - 1]).unwrap();
+        assert!(matches!(file.load_bc7(), Err(CookFailure::File { .. })), "the picture is gone too");
+    }
+
+    // A set loads all of its textures in the format it was made for.
+    let ticket = service.request_texture(TextureSource::File(AssetPath::new("opaque.png")), TextureKind::Data);
+    let file = wait("the texture", || ended(service.texture_state(ticket))).unwrap();
+    let mut set = TextureSet::new(WorkScheduler::new(2), 256).with_bc7(true);
+    set.acquire(&file).unwrap();
+    let mut sent = vec![];
+    wait("loading", || {
+        set.collect(&mut sent);
+        (!set.is_loading()).then_some(())
+    });
+    assert_eq!((sent.len(), sent[0].1.format), (1, TextureFormat3D::Bc7));
+}
+
+#[test]
+fn the_nodes_of_a_model_become_one_mesh() {
+    let mesh = |slot_materials: Vec<Option<usize>>| ImportedMesh {
+        name: "box".into(),
+        mesh: primitives::cuboid(Vec3::ONE),
+        slot_materials,
+    };
+    let node = |parent, transform, mesh| ImportedNode { name: "node".into(), parent, transform, mesh };
+    let mut model = ImportedModel {
+        meshes: vec![mesh(vec![Some(1)]), mesh(vec![None])],
+        nodes: vec![
+            node(None, Affine3A::from_translation(Vec3::X * 10.0), None),
+            node(Some(0), Affine3A::from_scale(Vec3::new(4.0, 1.0, 1.0)), Some(0)),
+            node(Some(0), Affine3A::from_scale(Vec3::new(1.0, -2.0, 1.0)), Some(1)),
+            node(Some(2), Affine3A::from_rotation_translation(Quat::from_rotation_z(0.3), Vec3::Y), Some(0)),
+            node(Some(0), Affine3A::from_scale(Vec3::ZERO), Some(0)),
+        ],
+        ..ImportedModel::default()
+    };
+    model.meshes[1].mesh.colors = Some(vec![[1, 2, 3, 4]; model.meshes[1].mesh.positions.len()]);
+    let (all, materials) = flatten(&model).unwrap();
+    all.validate().unwrap();
+    assert_eq!((materials.as_slice(), all.slots.len(), all.indices.len()), (&[Some(1), None][..], 2, 36));
+    // Triangles still look to the side their normals do, also in the mirrored ones, and enclose what they should.
+    let mut volume = 0.0;
+    for corners in &all.indices {
+        let [a, b, c] = corners.map(|corner| all.positions[corner as usize]);
+        let normal = (b - a).cross(c - a).normalize();
+        assert!(corners.iter().all(|corner| all.normals[*corner as usize].dot(normal) > 0.999), "{normal}");
+        volume += a.dot(b.cross(c)) / 6.0;
+    }
+    assert!((volume - 8.0).abs() < 1e-3, "{volume}");
+    assert_eq!(all.positions.iter().map(|p| p.x).fold(f32::MIN, f32::max), 12.0);
+    let colors = all.colors.unwrap();
+    assert_eq!((colors[0], colors[24], colors[48]), ([255; 4], [1, 2, 3, 4], [255; 4]));
+    assert_eq!(all.uvs.iter().filter(|uv| **uv == Vec2::ZERO).count() % 3, 0);
+
+    let place = |transform| ImportedModel { nodes: vec![node(None, transform, Some(0))], ..model.clone() };
+    assert!(flatten(&place(Affine3A::from_translation(Vec3::NAN))).is_err());
+    assert!(
+        flatten(&place(
+            Affine3A::from_translation(Vec3::splat(f32::MAX)) * Affine3A::from_scale(Vec3::splat(f32::MAX))
+        ))
+        .is_err()
+    );
+    model.nodes = vec![node(None, Affine3A::IDENTITY, Some(0)); 5_000_000];
+    assert!(flatten(&model).unwrap_err().contains("60000000 triangles"));
+}
+
+/// If this fails, the cooker makes other bytes than before, and the caches of all projects still have the old
+/// ones. Raise `BUILDER_VERSION` in `horizon-nanite/src/lib.rs`, then write the new pair here.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn other_cooked_bytes_need_another_builder_version() {
+    let project = Project::new();
+    let mut service = project.service();
+    let sphere = BlockSpec { shape: BlockShape::Sphere { sides: 48 }, size: Vec3::ONE };
+    let cooked = cook(&mut service, MeshSource::Block(sphere)).unwrap();
+    let bytes = digest(&std::fs::read(&cooked.file).unwrap()).to_string();
+    assert_eq!((BUILDER_VERSION, &bytes[..16]), (1, "a368c77eee1514a7"));
+}
+
+/// A wall of 20 by 3 m with windows of half a metre, the first of them `up` metres over the middle.
+fn windows(count: usize, up: f32) -> MeshSource {
+    let block = |size: [f32; 3]| BlockSpec { shape: BlockShape::Box, size: Vec3::from_array(size) };
+    let mut wall = BlockTree::new(block([20.0, 3.0, 0.25]), "Plaster");
+    wall.parts = (0..count)
+        .map(|i| BlockPart {
+            name: format!("Window {i}"),
+            operation: CsgOperation::Subtract,
+            transform: Affine3A::from_translation(Vec3::new(i as f32 - 9.5, if i == 0 { up } else { 0.0 }, 0.0)),
+            block: BlockTree::new(block([0.5, 1.0, 1.0]), "Brick"),
+        })
+        .collect();
+    MeshSource::Cut(wall)
+}
+
+#[test]
+fn a_cut_block_cooks_once() {
+    let project = Project::new();
+    let mut service = project.service();
+    let first = cook(&mut service, windows(2, 0.0)).unwrap();
+    assert_eq!(first.slots[..], ["Plaster", "Brick"]);
+    assert_eq!(first.materials[..], [None, None]);
+    // Another service finds it on the disk, and a hole elsewhere is another mesh.
+    let mut service = project.service();
+    let again = cook(&mut service, windows(2, 0.0)).unwrap();
+    assert_eq!((again.id, service.stats().hits, service.stats().meshes_cooked), (first.id, 1, 0));
+    let other = cook(&mut service, windows(2, 0.25)).unwrap();
+    assert_ne!(other.id, first.id);
+    assert_eq!(project.cached("hmesh").len(), 2);
+    // The mesh decides, and not the names of the parts.
+    let MeshSource::Cut(mut renamed) = windows(2, 0.0) else { unreachable!() };
+    renamed.parts[0].name = "Hatch".into();
+    assert_eq!(cook(&mut service, MeshSource::Cut(renamed)).unwrap().id, first.id);
+}
+
+#[test]
+fn a_replaced_ticket_keeps_its_mesh_until_the_next_is_ready() {
+    let project = Project::new();
+    let mut service = project.service();
+    let options = CookOptions::default();
+    let ticket = service.request(windows(1, 0.0), options.clone());
+    let first = cooked(&service, ticket).unwrap().id;
+    let shown = |service: &CookService| match service.state(ticket) {
+        Some(CookState::Ready(mesh)) => mesh.id,
+        _ => panic!("nothing to show"),
+    };
+
+    let gate = keep_busy(service.work());
+    assert!(service.replace(ticket, windows(1, 0.1), options.clone(), Keep::Passing));
+    assert!(service.replace(ticket, windows(1, 0.1), options.clone(), Keep::Passing), "it already is that");
+    // The one that runs may finish first.
+    assert!(!service.replace(ticket, windows(1, 0.2), options.clone(), Keep::Passing));
+    assert_eq!(shown(&service), first);
+    drop(gate);
+    wait("the last step", || service.replace(ticket, windows(1, 0.2), options.clone(), Keep::Passing).then_some(()));
+    let last = cooked(&service, ticket).unwrap().id;
+    assert_eq!(shown(&service), last);
+    assert_ne!(last, first);
+    assert_eq!(service.stats().meshes_cooked, 3, "the steps in between were not cooked twice");
+    // Only what was asked for in earnest is on the disk, until the drag ends.
+    assert_eq!(project.cached("hmesh").len(), 1);
+    assert!(service.replace(ticket, windows(1, 0.2), options.clone(), Keep::Final));
+    let kept = cooked(&service, ticket).unwrap();
+    assert_eq!((kept.id, project.cached("hmesh").len()), (last, 2));
+    assert_eq!(project.cached("hmesh").iter().filter(|file| **file == kept.file).count(), 1);
+    // A step back to a shape that is kept takes it from there.
+    assert!(service.replace(ticket, windows(1, 0.0), options.clone(), Keep::Passing));
+    assert_eq!((cooked(&service, ticket).unwrap().id, service.stats().hits), (first, 1));
+    assert!(service.replace(ticket, windows(1, 0.2), options.clone(), Keep::Passing));
+    assert_eq!(cooked(&service, ticket).unwrap().id, last);
+
+    // One that fails says why, and the mesh stays.
+    let MeshSource::Cut(mut bad) = windows(1, 0.0) else { unreachable!() };
+    bad.parts[0].block.spec.size = Vec3::splat(100.0);
+    assert!(service.replace(ticket, MeshSource::Cut(bad), options.clone(), Keep::Final));
+    let failure = cooked(&service, ticket).err().expect("nothing is left of the wall");
+    assert_eq!(failure.to_string(), "Window 0: nothing is left after it is cut out");
+    assert_eq!(shown(&service), last);
+    // And the way back.
+    assert!(service.replace(ticket, windows(1, 0.0), options.clone(), Keep::Final));
+    assert_eq!(cooked(&service, ticket).unwrap().id, first);
+
+    // Giving up the newer one leaves the older.
+    let gate = keep_busy(service.work());
+    assert!(service.replace(ticket, windows(1, 0.4), options.clone(), Keep::Passing));
+    service.cancel(ticket);
+    assert_eq!(shown(&service), first);
+    drop(gate);
+    service.release(ticket);
+    assert!(service.state(ticket).is_none() && !service.replace(ticket, windows(1, 0.0), options, Keep::Final));
+}
+
+/// `cargo test -p horizon --features nanite --lib --release -- --ignored --nocapture speed_of_a_drag`
+#[test]
+#[ignore = "a measurement"]
+fn speed_of_a_drag() {
+    let project = Project::new();
+    let mut service = project.service();
+    for count in [1, 20] {
+        let options = CookOptions::default();
+        let ticket = service.request(windows(count, 0.0), options.clone());
+        cooked(&service, ticket).unwrap();
+        let (mut cooks, mut asks) = (vec![], vec![]);
+        for step in 1..=100 {
+            let source = windows(count, step as f32 * 0.002);
+            let start = Instant::now();
+            assert!(service.replace(ticket, source, options.clone(), Keep::Passing));
+            asks.push(start.elapsed().as_secs_f64() * 1000.0);
+            while ended(service.update(ticket)).is_none() {
+                std::thread::yield_now();
+            }
+            cooks.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        cooks.sort_by(f64::total_cmp);
+        asks.sort_by(f64::total_cmp);
+        println!(
+            "{count} openings: the frame waits {:.3} ms (at most {:.3}), the mesh is ready after {:.1} ms (at most {:.1})",
+            asks[50], asks[99], cooks[50], cooks[99]
+        );
+    }
+}
+
+/// A room with one chair in three places and a table, as text with its triangles in a file next to it.
+fn room(chair: f32) -> (String, Vec<u8>) {
+    let corners = |size: f32| [[0.0, 0.0, 0.0], [size, 0.0, 0.0], [0.0, size, 0.0], [0.0, 0.0, size]];
+    let mut bytes: Vec<u8> =
+        [chair, 2.0].iter().flat_map(|size| corners(*size)).flatten().flat_map(f32::to_le_bytes).collect();
+    bytes.extend([0u16, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3].iter().flat_map(|i| i.to_le_bytes()));
+    let points = |at: u32, size: f32| {
+        format!(
+            r#"{{"bufferView": {at}, "componentType": 5126, "count": 4, "type": "VEC3", "min": [0, 0, 0], "max": [{size}, {size}, {size}]}}"#
+        )
+    };
+    let mesh = |name: &str, at: u32| {
+        format!(
+            r#"{{"name": "{name}", "primitives": [{{"attributes": {{"POSITION": {at}}}, "indices": 2, "material": {at}}}]}}"#
+        )
+    };
+    let json = format!(
+        r#"{{"asset": {{"version": "2.0"}},
+        "buffers": [{{"uri": "room.bin", "byteLength": {}}}],
+        "bufferViews": [{{"buffer": 0, "byteLength": 48}}, {{"buffer": 0, "byteOffset": 48, "byteLength": 48}},
+            {{"buffer": 0, "byteOffset": 96, "byteLength": 24}}],
+        "accessors": [{}, {}, {{"bufferView": 2, "componentType": 5123, "count": 12, "type": "SCALAR"}}],
+        "images": [{{"uri": "chair.png"}}, {{"uri": "table.png"}}],
+        "textures": [{{"source": 0}}, {{"source": 1}}],
+        "materials": [{{"name": "Wood", "pbrMetallicRoughness": {{"baseColorTexture": {{"index": 0}}}}}},
+            {{"name": "Cloth", "pbrMetallicRoughness": {{"baseColorTexture": {{"index": 1}}}}}}],
+        "meshes": [{}, {}],
+        "nodes": [{{"name": "Room", "translation": [0, 1, 0], "children": [1, 2, 3, 4]}}, {{"name": "Chair", "mesh": 0}},
+            {{"name": "Chair", "mesh": 0, "translation": [3, 0, 0]}}, {{"name": "Chair", "mesh": 0, "translation": [6, 0, 0]}},
+            {{"name": "Table", "mesh": 1}}],
+        "scenes": [{{"nodes": [0]}}]}}"#,
+        bytes.len(),
+        points(0, chair),
+        points(1, 2.0),
+        mesh("Chair", 0),
+        mesh("Table", 1)
+    );
+    (json, bytes)
+}
+
+#[test]
+fn a_part_of_a_model_has_a_path_of_its_own() {
+    let model = AssetPath::new("art/C#/room.GLTF");
+    assert_eq!(model.split(), ("art/C#/room.GLTF", None));
+    let part = model.with_part("Chair #2/left");
+    assert_eq!(part.as_str(), "art/C#/room.GLTF#Chair #2/left");
+    assert_eq!(part.split(), ("art/C#/room.GLTF", Some("Chair #2/left")));
+    assert_eq!(part.with_part("Table"), model.with_part("Table"));
+    assert_eq!(AssetPath::new("a#b.hmesh").split(), ("a#b.hmesh", None));
+}
+
+#[test]
+fn the_parts_of_a_model_are_cooked_once_each() {
+    let project = Project::new();
+    let (json, bytes) = room(1.0);
+    project.write("art/room.gltf", &json);
+    project.write("art/room.bin", bytes);
+    project.write("art/chair.png", png(4, [90, 60, 30, 255]));
+    project.write("art/table.png", png(4, [200, 200, 200, 255]));
+    let model = AssetPath::new("art/room.gltf");
+    let mut service = project.service();
+    let outline = service.outline(&model).unwrap();
+    assert_eq!(outline.parts, ["Chair", "Table"]);
+    assert_eq!(outline.nodes.iter().map(|n| n.mesh).collect::<Vec<_>>(), [None, Some(0), Some(0), Some(0), Some(1)]);
+
+    let tickets: Vec<_> = outline
+        .nodes
+        .iter()
+        .filter_map(|node| Some(model.with_part(&outline.parts[node.mesh?])))
+        .map(|part| service.request(MeshSource::File(part), CookOptions::default()))
+        .collect();
+    let parts: Vec<_> = tickets.iter().map(|ticket| cooked(&service, *ticket).unwrap()).collect();
+    assert_eq!(service.stats(), CookStats { imported: 2, meshes_cooked: 2, textures_cooked: 2, hits: 0 });
+    assert_eq!((parts[0].id, parts[1].id), (parts[2].id, parts[2].id));
+    assert_ne!(parts[0].id, parts[3].id);
+    // Each has its own material and picture only, and lies where the mesh does and not where its nodes are.
+    for (part, name, size) in [(&parts[0], "Wood", 1.0), (&parts[3], "Cloth", 2.0)] {
+        assert_eq!((&*part.slots, part.textures.len()), (&[name.to_owned()][..], 1));
+        assert_eq!(part.materials[0].as_ref().unwrap().base_color_map, Some(0));
+        let most = part.collision.positions.iter().fold(Vec3::MIN, |most, p| most.max(Vec3::from(*p)));
+        assert!((most - Vec3::splat(size)).length() < 1e-3, "{name} reaches {most}");
+    }
+
+    // A picture that only the table has changes nothing for the chairs.
+    project.write("art/table.png", png(4, [10, 10, 10, 255]));
+    service.changed(&AssetPath::new("art/table.png"));
+    let table = cooked(&service, tickets[3]).unwrap();
+    assert_eq!((table.id, service.stats().imported), (parts[3].id, 3));
+    assert_ne!(table.textures[0].id, parts[3].textures[0].id);
+
+    let failure = cook(&mut service, MeshSource::File(model.with_part("Lamp"))).err().unwrap();
+    assert!(failure.to_string().contains("Lamp"), "{failure}");
+}

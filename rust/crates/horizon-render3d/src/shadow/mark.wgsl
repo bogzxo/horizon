@@ -1,0 +1,128 @@
+// mark.wgsl: which pages the pixels of a view want. Goes after common.wgsl, types.wgsl, shadow.wgsl, views.wgsl
+// and store.wgsl. It looks at one pixel in four. A page that only the others see is missed, and there the next
+// coarser page answers.
+@group(0) @binding(2) var<uniform> view: GpuView;
+@group(1) @binding(0) var depth_image: texture_depth_2d;
+
+/// Texels around a point whose pages are wanted too, for the filter.
+const MARGIN = 4.0;
+const NOTHING = 0xffffffffu;
+/// Lights near a tile that get a place of their own below. The others write straight into the mask.
+const TILE_LIGHTS = 16u;
+
+var<workgroup> keys: array<u32, 64>;
+var<workgroup> depth_lo: atomic<u32>;
+var<workgroup> depth_hi: atomic<u32>;
+var<workgroup> near_lights: array<atomic<u32>, 8>;
+/// For each light of the tile and each of its views, the two words of its pages.
+var<workgroup> wanted_pages: array<atomic<u32>, 192>;
+
+fn place_at(pixel: vec2<f32>, depth: f32) -> vec3<f32> {
+    let ndc = (pixel * view.viewport.zw * 2.0 - 1.0) * vec2<f32>(1.0, -1.0);
+    let p = view.inv_view_proj * vec4<f32>(ndc, depth, 1.0);
+    return p.xyz / p.w;
+}
+/// The pages of a point in a view: the first and the last column and row.
+fn pages_around(texel: vec2<f32>, side: u32) -> vec4<u32> {
+    let last = vec2<f32>(f32(side * PAGE) - 1.0);
+    let lo = vec2<u32>(clamp(texel - MARGIN, vec2<f32>(0.0), last)) / PAGE;
+    return vec4<u32>(lo, vec2<u32>(clamp(texel + MARGIN, vec2<f32>(0.0), last)) / PAGE);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_mark(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) local: u32,
+    @builtin(workgroup_id) group: vec3<u32>,
+) {
+    let pixel = id.xy * 2u;
+    var depth = 0.0;
+    if all(vec2<f32>(pixel) < view.viewport.xy) { depth = textureLoad(depth_image, pixel, 0); }
+    let lit = depth > 0.0;
+    var position = vec3<f32>(0.0);
+    if lit { position = place_at(vec2<f32>(pixel) + 0.5, depth); }
+
+    if (shadows.flags & FLAG_SUN) != 0u {
+        var key = NOTHING;
+        if lit {
+            let level = sun_level(position);
+            let around = pages_around(sun_texel(sun_clip(level, position)), SUN_PAGES);
+            key = level << 20u | around.x << 15u | around.y << 10u | around.z << 5u | around.w;
+        }
+        keys[local] = key;
+        workgroupBarrier();
+        // Most pixels want what their neighbours want.
+        let told = (local % 8u != 0u && keys[max(local, 1u) - 1u] == key) || (local >= 8u && keys[max(local, 8u) - 8u] == key);
+        if key != NOTHING && !told {
+            for (var row = (key >> 10u) & 31u; row <= (key & 31u); row++) {
+                let bits = row_bits(key >> 20u, row, (key >> 15u) & 31u, (key >> 5u) & 31u);
+                atomicOr(&masks[M_WANTED + bits.x], bits.y);
+            }
+        }
+    }
+
+    if shadows.light_count == 0u { return; }
+    // Depths are positive, so their bits are in the same order. 0 and the sky are left out.
+    if lit { atomicMax(&depth_hi, bitcast<u32>(depth)); atomicMax(&depth_lo, ~bitcast<u32>(depth)); }
+    workgroupBarrier();
+    let hi = bitcast<f32>(atomicLoad(&depth_hi));
+    let lo = bitcast<f32>(~atomicLoad(&depth_lo));
+    if hi > 0.0 {
+        var least = vec3<f32>(1e30);
+        var most = vec3<f32>(-1e30);
+        for (var i = 0u; i < 8u; i++) {
+            let corner = vec2<f32>((group.xy + (vec2<u32>(i, i >> 1u) & vec2<u32>(1u))) * 16u);
+            let p = place_at(corner, select(lo, hi, i >= 4u));
+            least = min(least, p);
+            most = max(most, p);
+        }
+        for (var i = local; i < shadows.light_count; i += 64u) {
+            let light = shadows.lights[i];
+            let away = light.position - clamp(light.position, least, most);
+            if dot(away, away) <= light.range * light.range { atomicOr(&near_lights[i / 32u], 1u << (i % 32u)); }
+        }
+    }
+    workgroupBarrier();
+    var place = 0u;
+    for (var word = 0u; word < 8u; word++) {
+        var bits = atomicLoad(&near_lights[word]);
+        while bits != 0u {
+            let light = shadows.lights[word * 32u + firstTrailingBit(bits)];
+            bits &= bits - 1u;
+            let mine = place;
+            place++;
+            let from_light = position - light.position;
+            if !lit || dot(from_light, from_light) > light.range * light.range { continue; }
+            let seen_by = local_view(light.first, from_light);
+            let clip = shadow_views[seen_by].view_proj * vec4<f32>(from_light, 1.0);
+            if clip.w <= clip.z || any(abs(clip.xy) >= vec2<f32>(clip.w)) { continue; }
+            let side = shadow_views[seen_by].pages_x;
+            let around = pages_around((clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * f32(side * PAGE), side);
+            for (var row = around.y; row <= around.w; row++) {
+                let pages = ((2u << around.z) - (1u << around.x)) << (row % 4u * 8u);
+                if mine < TILE_LIGHTS {
+                    atomicOr(&wanted_pages[(mine * 6u + seen_by - light.first) * 2u + row / 4u], pages);
+                } else {
+                    atomicOr(&masks[M_WANTED + shadow_views[seen_by].page_table_base / 32u + row / 4u], pages);
+                }
+            }
+        }
+    }
+    workgroupBarrier();
+    // The views of the lights by their places, which every invocation counts for itself.
+    place = 0u;
+    for (var word = 0u; word < 8u; word++) {
+        var bits = atomicLoad(&near_lights[word]);
+        while bits != 0u {
+            let light = shadows.lights[word * 32u + firstTrailingBit(bits)];
+            bits &= bits - 1u;
+            for (var i = 0u; i < 12u; i++) {
+                let at = place * 12u + i;
+                if at >= 192u || at % 64u != local { continue; }
+                let found = atomicLoad(&wanted_pages[at]);
+                if found != 0u { atomicOr(&masks[M_WANTED + (LOCAL_PAGES + (light.first - LEVELS + i / 2u) * LOCAL_STRIDE) / 32u + i % 2u], found); }
+            }
+            place++;
+        }
+    }
+}

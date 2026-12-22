@@ -9,13 +9,14 @@
 
 use std::{collections::HashMap, rc::Rc};
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use horizon_core::Color;
 use horizon_graphics::{Filter, Image};
 use horizon_hidl::Value;
 use horizon_scene::{Component, ComponentId, EntityId, World};
 
 use super::documents::{ComponentSpec, SpawnReport};
+use super::layers::{self, LayerUse};
 use super::props::{self, PropertyInfo, PropertyKind};
 use super::scope::SceneAssets;
 use crate::components2d::SpriteTexture;
@@ -37,6 +38,8 @@ pub type Factory = Box<dyn Fn(&mut World, EntityId, &Props) -> Result<(), String
 pub struct SpawnContext<'a> {
     assets: Option<&'a SceneAssets>,
     entity_layer: i32,
+    /// The project's, of the registry that is at work.
+    layers: Option<Rc<[String]>>,
     textures: HashMap<String, SpriteTexture>,
 }
 
@@ -47,6 +50,7 @@ impl<'a> SpawnContext<'a> {
         Self {
             assets,
             entity_layer: 0,
+            layers: None,
             textures: HashMap::new(),
         }
     }
@@ -81,10 +85,24 @@ impl<'a> SpawnContext<'a> {
 
 struct Property<T> {
     info: PropertyInfo,
+    /// Set for a property that takes the names of layers.
+    layers: Option<LayerUse>,
     get: Box<dyn Fn(&T) -> Value>,
     /// Whether `get` would give a value equal to this one, worked out without making it.
     same: Box<dyn Fn(&T, &Value) -> bool>,
+    /// Writes what `get` gives over the numbers of an earlier value, for a vector. A moving body
+    /// has a new velocity in every tick, and this one needs no new list for it.
+    write: Option<Box<dyn Fn(&T, &mut [f32])>>,
     set: Box<dyn Fn(&mut T, &Value) -> Result<(), String>>,
+}
+
+impl<T> Property<T> {
+    fn assign(&self, component: &mut T, value: &Value, layers: Option<&[String]>) -> Result<(), String> {
+        match self.layers {
+            Some(used) => (self.set)(component, &*layers::resolve(layers, used, value)?),
+            None => (self.set)(component, value),
+        }
+    }
 }
 
 type Finish<T> = Box<dyn Fn(&mut T, &mut SpawnContext<'_>, &Props) -> Result<(), String>>;
@@ -154,7 +172,7 @@ impl<T: Component> ComponentType<T> {
                 .find(|p| property_name_eq(p.info.name, self.canonical(name)))
             {
                 Some(p) => {
-                    if let Err(message) = (p.set)(value, v) {
+                    if let Err(message) = p.assign(value, v, ctx.layers.as_deref()) {
                         report.failures.push((
                             entity.to_owned(),
                             format!("{}.{name}", self.full_name),
@@ -218,13 +236,20 @@ impl<T: Component> ComponentType<T> {
         self
     }
 
+    /// Lets files name the layers of the project in the property `name`.
+    pub(crate) fn layered(mut self, name: &str, used: LayerUse) -> Self {
+        let property = self.properties.iter_mut().find(|p| p.info.name == name);
+        property.expect("the property is there already").layers = Some(used);
+        self
+    }
+
     /// The group a tool lists the type under.
     pub fn category(mut self, category: impl Into<String>) -> Self {
         self.category = category.into();
         self
     }
 
-    fn property(
+    pub(crate) fn property(
         mut self,
         name: &'static str,
         kind: PropertyKind,
@@ -234,10 +259,20 @@ impl<T: Component> ComponentType<T> {
     ) -> Self {
         self.properties.push(Property {
             info: PropertyInfo { name, kind },
+            layers: None,
             get: Box::new(get),
             same: Box::new(same),
+            write: None,
             set: Box::new(set),
         });
+        self
+    }
+
+    /// How the property added last writes its numbers over older ones.
+    fn numbers(mut self, write: impl Fn(&T, &mut [f32]) + 'static) -> Self {
+        if let Some(property) = self.properties.last_mut() {
+            property.write = Some(Box::new(write));
+        }
         self
     }
 
@@ -299,11 +334,31 @@ impl<T: Component> ComponentType<T> {
         get: impl Fn(&T) -> String + 'static,
         set: impl Fn(&mut T, &str) + 'static,
     ) -> Self {
+        self.string(name, PropertyKind::Text, get, set)
+    }
+
+    /// The path of a file in the project, which a tool lets one pick.
+    pub fn asset(
+        self,
+        name: &'static str,
+        get: impl Fn(&T) -> String + 'static,
+        set: impl Fn(&mut T, &str) + 'static,
+    ) -> Self {
+        self.string(name, PropertyKind::Asset, get, set)
+    }
+
+    fn string(
+        self,
+        name: &'static str,
+        kind: PropertyKind,
+        get: impl Fn(&T) -> String + 'static,
+        set: impl Fn(&mut T, &str) + 'static,
+    ) -> Self {
         let get = Rc::new(get);
         let read = get.clone();
         self.property(
             name,
-            PropertyKind::Text,
+            kind,
             move |t| Value::String(get(t)),
             move |t, v| matches!(v, Value::String(s) if *s == read(t)),
             move |t, v| props::read_text(v).map(|s| set(t, s)),
@@ -317,7 +372,7 @@ impl<T: Component> ComponentType<T> {
         set: impl Fn(&mut T, Vec2) + 'static,
     ) -> Self {
         let get = Rc::new(get);
-        let read = get.clone();
+        let (read, again) = (get.clone(), get.clone());
         self.property(
             name,
             PropertyKind::Vec2,
@@ -325,6 +380,45 @@ impl<T: Component> ComponentType<T> {
             move |t, v| matches!(v, Value::Vector(x) if x[..] == read(t).to_array()),
             move |t, v| props::read_vec2(v).map(|x| set(t, x)),
         )
+        .numbers(move |t, last| last.copy_from_slice(&again(t).to_array()))
+    }
+
+    pub fn vec3(
+        self,
+        name: &'static str,
+        get: impl Fn(&T) -> Vec3 + 'static,
+        set: impl Fn(&mut T, Vec3) + 'static,
+    ) -> Self {
+        self.three(name, PropertyKind::Vec3, get, set)
+    }
+
+    /// A rotation as `(pitch, yaw, roll)` in degrees.
+    pub fn euler(
+        self,
+        name: &'static str,
+        get: impl Fn(&T) -> Vec3 + 'static,
+        set: impl Fn(&mut T, Vec3) + 'static,
+    ) -> Self {
+        self.three(name, PropertyKind::Euler, get, set)
+    }
+
+    fn three(
+        self,
+        name: &'static str,
+        kind: PropertyKind,
+        get: impl Fn(&T) -> Vec3 + 'static,
+        set: impl Fn(&mut T, Vec3) + 'static,
+    ) -> Self {
+        let get = Rc::new(get);
+        let (read, again) = (get.clone(), get.clone());
+        self.property(
+            name,
+            kind,
+            move |t| props::vec3_value(get(t)),
+            move |t, v| matches!(v, Value::Vector(x) if x[..] == read(t).to_array()),
+            move |t, v| props::read_vec3(v).map(|x| set(t, x)),
+        )
+        .numbers(move |t, last| last.copy_from_slice(&again(t).to_array()))
     }
 
     pub fn uint(
@@ -516,12 +610,22 @@ trait Registered {
         id: ComponentId,
         last: &Props,
     ) -> Option<bool>;
+    /// Brings `last`, which [`read`](Self::read) gave earlier, up to date and tells `changed` of each property
+    /// that is another one now. `false` when it can't, and all of it has to be read again.
+    fn reread(
+        &self,
+        world: &World,
+        id: ComponentId,
+        last: &mut Props,
+        changed: &mut dyn FnMut(&str, &Value),
+    ) -> bool;
     fn set(
         &self,
         world: &mut World,
         id: ComponentId,
         property: &str,
         value: &Value,
+        layers: Option<&[String]>,
     ) -> Option<Result<(), String>>;
 }
 
@@ -652,10 +756,17 @@ impl<T: Component> Registered for ComponentType<T> {
         {
             return Some(false);
         }
-        if world.is_enabled(id) == Some(false) && !self.knows("Enabled") {
+        if !self.knows("Enabled") {
+            let on = world.is_enabled(id) != Some(false);
             match rest.split_last() {
-                Some(((name, Value::Bool(false)), before)) if name == "Enabled" => rest = before,
-                _ => return Some(false),
+                Some(((name, Value::Bool(was)), before)) if name == "Enabled" => {
+                    if *was != on {
+                        return Some(false);
+                    }
+                    rest = before;
+                }
+                _ if !on => return Some(false),
+                _ => {}
             }
         }
         Some(match (&self.extra, &self.extra_same) {
@@ -669,12 +780,48 @@ impl<T: Component> Registered for ComponentType<T> {
         })
     }
 
+    fn reread(
+        &self,
+        world: &World,
+        id: ComponentId,
+        last: &mut Props,
+        changed: &mut dyn FnMut(&str, &Value),
+    ) -> bool {
+        let Some(component) = world.component::<T>(id) else { return false };
+        if self.extra.is_some() {
+            return false;
+        }
+        let Some((plain, rest)) = last.split_at_mut_checked(self.properties.len()) else { return false };
+        let on = world.is_enabled(id) != Some(false);
+        match rest {
+            [] if on || self.knows("Enabled") => {}
+            [(name, Value::Bool(was))] if name == "Enabled" => {
+                if *was != on {
+                    *was = on;
+                    changed("Enabled", &Value::Bool(on));
+                }
+            }
+            _ => return false,
+        }
+        for (property, (name, value)) in self.properties.iter().zip(plain) {
+            if !(property.same)(component, value) {
+                match (&property.write, &mut *value) {
+                    (Some(write), Value::Vector(numbers)) => write(component, numbers),
+                    _ => *value = (property.get)(component),
+                }
+                changed(name, value);
+            }
+        }
+        true
+    }
+
     fn set(
         &self,
         world: &mut World,
         id: ComponentId,
         property: &str,
         value: &Value,
+        layers: Option<&[String]>,
     ) -> Option<Result<(), String>> {
         world.component::<T>(id)?;
         let Some(p) = self
@@ -682,13 +829,19 @@ impl<T: Component> Registered for ComponentType<T> {
             .iter()
             .find(|p| property_name_eq(p.info.name, self.canonical(property)))
         else {
+            // Every component can be switched off, as a scene file can.
+            if property.eq_ignore_ascii_case("Enabled") && !self.knows(property) {
+                return Some(props::read_bool(value).map(|on| {
+                    world.set_enabled(id, on);
+                }));
+            }
             return Some(Err(format!(
                 "{} has no property '{property}'",
                 self.full_name
             )));
         };
         let component = world.component_mut::<T>(id)?;
-        Some((p.set)(component, value))
+        Some(p.assign(component, value, layers))
     }
 }
 
@@ -753,7 +906,18 @@ impl Registered for RawComponent {
         None
     }
 
-    fn set(&self, _: &mut World, _: ComponentId, _: &str, _: &Value) -> Option<Result<(), String>> {
+    fn reread(&self, _: &World, _: ComponentId, _: &mut Props, _: &mut dyn FnMut(&str, &Value)) -> bool {
+        false
+    }
+
+    fn set(
+        &self,
+        _: &mut World,
+        _: ComponentId,
+        _: &str,
+        _: &Value,
+        _: Option<&[String]>,
+    ) -> Option<Result<(), String>> {
         None
     }
 }
@@ -841,9 +1005,25 @@ pub struct Registry {
     components: Vec<Box<dyn Registered>>,
     component_aliases: Vec<(String, String)>,
     entities: Vec<EntityType>,
+    layers: Option<Rc<[String]>>,
 }
 
 impl Registry {
+    /// The layers of the project, as `project.hor` lists them. Documents name them after this, and a name
+    /// that is not among them is reported.
+    pub fn set_layers(&mut self, names: impl IntoIterator<Item = String>) {
+        self.layers = Some(names.into_iter().collect());
+    }
+
+    pub fn layers(&self) -> &[String] {
+        self.layers.as_deref().unwrap_or_default()
+    }
+
+    /// The number of the layer `name`, from 1 on.
+    pub fn layer_number(&self, name: &str) -> Result<u32, String> {
+        layers::number_of(self.layers.as_deref(), name)
+    }
+
     /// An empty registry: every `type` a document uses is reported as unknown until registered.
     pub fn new() -> Self {
         Self::default()
@@ -1026,6 +1206,7 @@ impl Registry {
         report: &mut SpawnReport,
     ) {
         let entity = world.entity(id).map(|e| e.name.clone()).unwrap_or_default();
+        ctx.layers.clone_from(&self.layers);
         match self.component_index(type_name) {
             Ok(i) => {
                 if !self.components[i].update(world, id, ctx, authored, &entity, true, report) {
@@ -1053,6 +1234,7 @@ impl Registry {
         report: &mut SpawnReport,
     ) {
         let entity = world.entity(id).map(|e| e.name.clone()).unwrap_or_default();
+        ctx.layers.clone_from(&self.layers);
         match self.component_index(type_name) {
             Ok(i) => self.components[i].add(world, id, ctx, authored, &entity, true, report),
             Err(ResolveError::Unknown) => report.unknown_components.push(type_name.to_owned()),
@@ -1075,6 +1257,7 @@ impl Registry {
         report: &mut SpawnReport,
     ) {
         let entity = world.entity(id).map(|e| e.name.clone()).unwrap_or_default();
+        ctx.layers.clone_from(&self.layers);
         let index = match resolve(self.entities.iter().map(|e| e.name.as_str()), type_name) {
             Ok(i) => i,
             Err(ResolveError::Unknown) => {
@@ -1161,6 +1344,7 @@ impl Registry {
             return;
         }
         let entity = world.entity(id).map(|e| e.name.clone()).unwrap_or_default();
+        ctx.layers.clone_from(&self.layers);
         let Ok(index) = resolve(self.entities.iter().map(|e| e.name.as_str()), type_name) else {
             return;
         };
@@ -1247,6 +1431,21 @@ impl Registry {
             .find_map(|cid| component.unchanged(world, id, cid, last))
     }
 
+    /// Brings what [`read_component_at`](Self::read_component_at) gave earlier up to date and tells `changed` of
+    /// each property that is another one now. `false` when all of it has to be read again.
+    #[cfg_attr(not(feature = "scripting"), allow(dead_code))]
+    pub(crate) fn reread_component(
+        &self,
+        world: &World,
+        id: EntityId,
+        slot: usize,
+        last: &mut Props,
+        changed: &mut dyn FnMut(&str, &Value),
+    ) -> bool {
+        let (Some(component), Some(entity)) = (self.components.get(slot), world.entity(id)) else { return false };
+        entity.component_ids().any(|cid| component.reread(world, cid, last, changed))
+    }
+
     /// Sets one property of the first component of `type_name` on `id`.
     pub fn set_property(
         &self,
@@ -1269,7 +1468,7 @@ impl Registry {
             .component_ids()
             .collect();
         for cid in ids {
-            if let Some(result) = component.set(world, cid, property, value) {
+            if let Some(result) = component.set(world, cid, property, value, self.layers.as_deref()) {
                 return result;
             }
         }
@@ -1302,5 +1501,81 @@ pub(crate) fn filter_for(smooth: bool) -> Filter {
         Filter::Linear
     } else {
         Filter::Nearest
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Lamp {
+        size: Vec3,
+        turn: Vec3,
+        model: String,
+    }
+
+    impl Component for Lamp {}
+
+    #[test]
+    fn a_component_has_vec3_euler_and_asset_properties() {
+        let mut registry = Registry::new();
+        registry.register(
+            ComponentType::new("Test.Lamp", Lamp::default)
+                .vec3("Size", |l| l.size, |l, v| l.size = v)
+                .euler("Turn", |l| l.turn, |l, v| l.turn = v)
+                .asset("Model", |l| l.model.clone(), |l, v| l.model = v.to_owned()),
+        );
+        let kinds: Vec<_> = registry.properties("Lamp").unwrap().iter().map(|p| p.kind).collect();
+        assert_eq!(kinds, [PropertyKind::Vec3, PropertyKind::Euler, PropertyKind::Asset]);
+
+        let authored = [
+            ("size".to_owned(), Value::Vector(vec![1.0, 2.0, 3.0])),
+            ("turn".to_owned(), Value::Vector(vec![-90.0, 0.5, 0.0])),
+            ("model".to_owned(), Value::String("models/lamp.glb".into())),
+        ];
+        let mut world = World::new();
+        let id = world.spawn("lamp");
+        let mut report = SpawnReport::default();
+        registry.add_component(&mut world, id, &mut SpawnContext::new(None), "Lamp", &authored, &mut report);
+        assert!(report.is_clean(), "{report:?}");
+        let written = registry.read_component(&world, id, "Lamp").unwrap();
+        assert!(written.iter().zip(&authored).all(|((_, a), (_, b))| a == b), "{written:?}");
+        let slot = registry.component_index("Lamp").unwrap();
+        assert_eq!(registry.component_unchanged(&world, id, slot, &written), Some(true));
+
+        let mut set = |name: &str, value| registry.set_property(&mut world, id, "Lamp", name, &value);
+        for numbers in [vec![1.0, 2.0], vec![1.0; 4]] {
+            assert!(set("size", Value::Vector(numbers)).unwrap_err().contains("three numbers"));
+        }
+        assert!(set("model", Value::Number(1.0)).is_err());
+        set("turn", Value::Vector(vec![0.0, 180.0, 0.0])).unwrap();
+        assert_eq!(registry.component_unchanged(&world, id, slot, &written), Some(false));
+        assert_eq!(world.get::<Lamp>(id).unwrap().turn, Vec3::new(0.0, 180.0, 0.0));
+    }
+
+    /// `Enabled` belongs to every component without one of its own. A list that names it stays comparable.
+    #[test]
+    fn any_component_can_be_switched_off_by_name() {
+        let mut registry = Registry::new();
+        registry.register(ComponentType::new("Test.Lamp", Lamp::default).vec3("Size", |l| l.size, |l, v| l.size = v));
+        let mut world = World::new();
+        let id = world.spawn("lamp");
+        let lamp = world.add(id, Lamp::default()).unwrap();
+        let slot = registry.component_index("Lamp").unwrap();
+        let mut known = registry.read_component(&world, id, "Lamp").unwrap();
+        known.push(("Enabled".into(), Value::Bool(true)));
+        assert_eq!(registry.component_unchanged(&world, id, slot, &known), Some(true));
+
+        registry.set_property(&mut world, id, "Lamp", "enabled", &Value::Bool(false)).unwrap();
+        assert_eq!(world.is_enabled(lamp), Some(false));
+        assert_eq!(registry.component_unchanged(&world, id, slot, &known), Some(false));
+        let mut told = Vec::new();
+        assert!(registry.reread_component(&world, id, slot, &mut known, &mut |name, value| {
+            told.push((name.to_owned(), value.clone()));
+        }));
+        assert_eq!(told, [("Enabled".to_owned(), Value::Bool(false))]);
+        assert_eq!(known, registry.read_component(&world, id, "Lamp").unwrap());
+        assert!(registry.set_property(&mut world, id, "Lamp", "Enabled", &Value::String("on".into())).is_err());
     }
 }

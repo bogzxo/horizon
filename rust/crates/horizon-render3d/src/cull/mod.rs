@@ -1,15 +1,28 @@
-//! Instance, node and cluster culling, indirect arguments and the HZB (plan sections 5.2 to 5.4). Slot 1D
-//! fills it.
+//! Instance, node and cluster culling, indirect arguments and the HZB (plan sections 5.2 to 5.4).
+//!
+//! The first pass draws what last frame's HZB does not hide. It is allowed to be wrong: what it rejects
+//! goes into lists that the second pass tests again, against the depth the first one drew in this frame.
+//! So a last HZB that is missing, stale or from another camera costs time and never a pixel.
+//!
+//! The lists have fixed sizes. When one is full, what doesn't fit is dropped and a bit in the `C_OVERFLOW`
+//! counter says so. Counters keep counting past the end, so they tell how much room was needed.
 
-use horizon_nanite::gpu::{GpuCullParams, GpuView};
-use wgpu::{BindGroupLayoutEntry, ShaderStages, StorageTextureAccess};
+use horizon_nanite::MAX_BVH_LEVELS;
+use horizon_nanite::gpu::{C_NODES_P1, C_NODES_P2, C_OCCLUDED_INSTANCES, GpuCullParams, GpuFrameArgs, GpuView};
+use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess};
 
+use crate::HardwareRaster;
 use crate::frame::{ArgsStep, FrameContext, Occlusion};
 use crate::pass::*;
-use crate::resources::{Gpu, HZB_FORMAT};
+use crate::resources::{Gpu, HZB_FORMAT, SceneResources, ViewResources, uniform_buffer};
 use crate::shaders::{ARGS, COMMON, CULL, HZB};
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+
 const C: ShaderStages = ShaderStages::COMPUTE;
+/// What `cull.wgsl` culls for here. The shadow pages put another file in its place.
+const CAMERA: &str = include_str!("camera.wgsl");
 /// The view, the HZB and the pass being recorded.
 const VIEW: &[BindGroupLayoutEntry] = &[uniform::<GpuView>(0, C), texture_load(1, C), uniform_offset::<GpuCullParams>(2, C)];
 
@@ -20,7 +33,7 @@ pub const PASSES: &[PassDesc] = &[
         // The second pass is dispatched by `GpuFrameArgs::occluded_instances`.
         kind: PassKind::Compute,
         max_storage: 5,
-        shader: &[COMMON, CULL],
+        shader: &[COMMON, CAMERA, CULL],
         groups: &[VIEW, &[storage(0, C), storage(1, C)], &[storage_mut(0, C), storage_mut(2, C), storage_mut(3, C)]],
     },
     PassDesc {
@@ -28,7 +41,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 7,
-        shader: &[COMMON, CULL],
+        shader: &[COMMON, CAMERA, CULL],
         groups: &[
             VIEW,
             &[storage(0, C), storage(1, C), storage(2, C)],
@@ -40,7 +53,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 8,
-        shader: &[COMMON, CULL],
+        shader: &[COMMON, CAMERA, CULL],
         groups: &[
             VIEW,
             &[storage(0, C), storage(3, C), storage_mut(4, C)],
@@ -73,16 +86,344 @@ pub const PASSES: &[PassDesc] = &[
     },
 ];
 
-pub struct Cull;
+/// Where [`PASSES`] holds each entry point.
+const INSTANCES: usize = 0;
+const NODES: usize = 1;
+const CLUSTERS: usize = 2;
+const MAKE_ARGS: usize = 3;
+const HZB_FIRST: usize = 4;
+const HZB_NEXT: usize = 5;
+
+/// Regions of the work queue, as `cull.wgsl` numbers them. Levels alternate between 0 and 1.
+const REGION_SEEDS: u32 = 2;
+/// Bytes of one set of indirect arguments.
+const ARGS_BYTES: u64 = 16;
+const STEPS: u32 = 5;
+
+/// A pipeline and the layouts it was made from.
+struct Stage {
+    pipeline: wgpu::ComputePipeline,
+    layouts: Vec<wgpu::BindGroupLayout>,
+}
+
+impl Stage {
+    fn new(gpu: &Gpu, pass: &PassDesc, module: &wgpu::ShaderModule) -> Self {
+        let layouts = pass.bind_group_layouts(&gpu.device);
+        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(pass.entry),
+            layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
+            module,
+            entry_point: Some(pass.entry),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        Self { pipeline, layouts }
+    }
+
+    fn bind(&self, gpu: &Gpu, group: usize, entries: &[(u32, BindingResource<'_>)]) -> wgpu::BindGroup {
+        let entries: Vec<_> =
+            entries.iter().map(|(binding, r)| wgpu::BindGroupEntry { binding: *binding, resource: r.clone() }).collect();
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("culling"),
+            layout: &self.layouts[group],
+            entries: &entries,
+        })
+    }
+}
+
+/// Bind groups that hold as long as `SceneResources::generation` does.
+struct SceneGroups {
+    generation: u64,
+    instances: [wgpu::BindGroup; 2],
+    /// The input, and the output of even and of odd levels.
+    nodes: (wgpu::BindGroup, [wgpu::BindGroup; 2]),
+    clusters: [wgpu::BindGroup; 2],
+    args: wgpu::BindGroup,
+}
+
+/// Bind groups that hold as long as `ViewResources::generation` does.
+struct ViewGroups {
+    generation: u64,
+    view: wgpu::BindGroup,
+    /// One a level of the HZB, with the level's size.
+    hzb: Vec<(wgpu::BindGroup, [u32; 2])>,
+}
+
+pub struct Cull {
+    /// In the order of [`PASSES`].
+    stages: Vec<Stage>,
+    /// Every [`GpuCullParams`] a frame needs, `stride` bytes apart. Written once.
+    params: wgpu::Buffer,
+    /// The same for each argument step, first for vertex pulling and then for mesh shaders.
+    args_params: wgpu::Buffer,
+    stride: u32,
+    scene: Option<SceneGroups>,
+    views: Vec<Option<ViewGroups>>,
+}
+
+/// The place of a dispatch in the parameter buffer.
+fn instance_slot(pass: Occlusion) -> u32 {
+    pass as u32
+}
+fn cluster_slot(pass: Occlusion) -> u32 {
+    2 + pass as u32
+}
+fn node_slot(pass: Occlusion, level: u32) -> u32 {
+    4 + pass as u32 * MAX_BVH_LEVELS + level
+}
+
+/// The counter of a level's nodes, which is also the place of its dispatch arguments.
+fn node_counter(pass: Occlusion, level: u32) -> u32 {
+    level + if pass == Occlusion::First { C_NODES_P1 } else { C_NODES_P2 }
+}
+
+fn cull_params() -> Vec<GpuCullParams> {
+    use Occlusion::{First, Second};
+    let instances = |pass, src_region| GpuCullParams {
+        pass_index: pass as u32,
+        src_region,
+        src_count: node_counter(pass, 0),
+        dst_count: C_OCCLUDED_INSTANCES,
+    };
+    let clusters = |pass| GpuCullParams { pass_index: pass as u32, src_region: 0, src_count: 0, dst_count: 0 };
+    let mut all = vec![instances(First, 0), instances(Second, REGION_SEEDS), clusters(First), clusters(Second)];
+    for pass in [First, Second] {
+        for level in 0..MAX_BVH_LEVELS {
+            all.push(GpuCullParams {
+                pass_index: pass as u32,
+                src_region: if pass == Second && level == 0 { REGION_SEEDS } else { level & 1 },
+                src_count: node_counter(pass, level),
+                dst_count: node_counter(pass, level + 1),
+            });
+        }
+    }
+    all
+}
+
+/// Fills a uniform buffer with values that are picked by a dynamic offset.
+fn parameters<T: bytemuck::Pod>(gpu: &Gpu, label: &str, stride: u32, values: &[T]) -> wgpu::Buffer {
+    let mut bytes = vec![0; values.len() * stride as usize];
+    for (slot, value) in bytes.chunks_exact_mut(stride as usize).zip(values) {
+        slot[..size_of::<T>()].copy_from_slice(bytemuck::bytes_of(value));
+    }
+    let buffer = uniform_buffer(gpu, label, bytes.len() as u64);
+    gpu.queue.write_buffer(&buffer, 0, &bytes);
+    buffer
+}
+
+/// One `T` of a buffer with dynamic offsets.
+fn one<T>(buffer: &wgpu::Buffer) -> BindingResource<'_> {
+    let size = wgpu::BufferSize::new(size_of::<T>() as u64);
+    BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size })
+}
 
 impl Cull {
-    pub fn new(_gpu: &Gpu) -> Self {
-        Self
+    pub fn new(gpu: &Gpu) -> Self {
+        let module = |label, pass: usize| {
+            let source = wgpu::ShaderSource::Wgsl(PASSES[pass].source().into());
+            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source })
+        };
+        let [cull, args, hzb] =
+            [("cull.wgsl", INSTANCES), ("args.wgsl", MAKE_ARGS), ("hzb.wgsl", HZB_FIRST)].map(|(l, p)| module(l, p));
+        let modules = [&cull, &cull, &cull, &args, &hzb, &hzb];
+        let stages = PASSES.iter().zip(modules).map(|(pass, module)| Stage::new(gpu, pass, module)).collect();
+
+        let stride = gpu.device.limits().min_uniform_buffer_offset_alignment.max(ARGS_BYTES as u32);
+        let steps: Vec<[u32; 4]> = (0..STEPS * 2).map(|i| [i % STEPS, i / STEPS, 0, 0]).collect();
+        Self {
+            stages,
+            params: parameters(gpu, "culling parameters", stride, &cull_params()),
+            args_params: parameters(gpu, "argument steps", stride, &steps),
+            stride,
+            scene: None,
+            views: vec![],
+        }
     }
-    pub fn reset(&mut self, _ctx: &mut FrameContext<'_>) {}
-    pub fn instances(&mut self, _ctx: &mut FrameContext<'_>, _pass: Occlusion) {}
-    pub fn nodes(&mut self, _ctx: &mut FrameContext<'_>, _pass: Occlusion) {}
-    pub fn make_args(&mut self, _ctx: &mut FrameContext<'_>, _step: ArgsStep) {}
-    pub fn clusters(&mut self, _ctx: &mut FrameContext<'_>, _pass: Occlusion) {}
-    pub fn hzb(&mut self, _ctx: &mut FrameContext<'_>, _pass: Occlusion) {}
+
+    fn scene_groups(&self, gpu: &Gpu, scene: &SceneResources) -> SceneGroups {
+        let bind = |stage: usize, group, buffers: &[(u32, &wgpu::Buffer)]| {
+            let entries: Vec<_> = buffers.iter().map(|(at, b)| (*at, b.as_entire_binding())).collect();
+            self.stages[stage].bind(gpu, group, &entries)
+        };
+        let s = scene;
+        let nodes = |args| {
+            bind(NODES, 2, &[(0, &s.work_queue), (1, &s.cluster_queue), (2, &s.counters), (3, &s.node_args[args])])
+        };
+        SceneGroups {
+            generation: scene.generation(),
+            instances: [
+                bind(INSTANCES, 1, &[(0, &s.instances), (1, &s.meshes)]),
+                bind(INSTANCES, 2, &[(0, &s.work_queue), (2, &s.counters), (3, &s.node_args[0])]),
+            ],
+            // A level writes the arguments of the next one, which are in the other buffer.
+            nodes: (bind(NODES, 1, &[(0, &s.instances), (1, &s.meshes), (2, &s.bvh_nodes)]), [nodes(1), nodes(0)]),
+            clusters: [
+                bind(CLUSTERS, 1, &[(0, &s.instances), (3, &s.headers), (4, &s.page_table)]),
+                bind(
+                    CLUSTERS,
+                    2,
+                    &[
+                        (1, &s.cluster_queue),
+                        (2, &s.counters),
+                        (4, &s.visible_clusters),
+                        (5, &s.raster_list),
+                        (6, &s.requests),
+                    ],
+                ),
+            ],
+            args: self.stages[MAKE_ARGS].bind(
+                gpu,
+                0,
+                &[
+                    (0, one::<[u32; 4]>(&self.args_params)),
+                    (1, s.counters.as_entire_binding()),
+                    (2, s.frame_args.as_entire_binding()),
+                    (3, s.node_args[0].as_entire_binding()),
+                ],
+            ),
+        }
+    }
+
+    fn view_groups(&self, gpu: &Gpu, targets: &ViewResources) -> ViewGroups {
+        let texture = &targets.hzb.texture;
+        let levels: Vec<_> = (0..texture.mip_level_count())
+            .map(|mip| {
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("HZB level"),
+                    base_mip_level: mip,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let hzb = levels.iter().enumerate().map(|(mip, level)| {
+            let output = (2, BindingResource::TextureView(level));
+            let group = match mip.checked_sub(1) {
+                None => self.stages[HZB_FIRST].bind(gpu, 0, &[(0, BindingResource::TextureView(&targets.depth.view)), output]),
+                Some(last) => self.stages[HZB_NEXT].bind(gpu, 0, &[(1, BindingResource::TextureView(&levels[last])), output]),
+            };
+            (group, [texture.width(), texture.height()].map(|v| (v >> mip).max(1)))
+        });
+        ViewGroups {
+            generation: targets.generation(),
+            // The three culling stages describe this group alike, so it serves them all.
+            view: self.stages[INSTANCES].bind(
+                gpu,
+                0,
+                &[
+                    (0, targets.uniform.as_entire_binding()),
+                    (1, BindingResource::TextureView(&targets.hzb.view)),
+                    (2, one::<GpuCullParams>(&self.params)),
+                ],
+            ),
+            hzb: hzb.collect(),
+        }
+    }
+
+    /// Makes the bind groups again if a buffer or texture behind them was replaced.
+    fn refresh(&mut self, ctx: &FrameContext<'_>) {
+        if self.scene.as_ref().is_none_or(|s| s.generation != ctx.scene.generation()) {
+            self.scene = Some(self.scene_groups(ctx.gpu, ctx.scene));
+        }
+        // Views that are gone must not keep their textures alive.
+        self.views.truncate(ctx.world.views.len().max(ctx.view_index + 1));
+        if self.views.len() <= ctx.view_index {
+            self.views.resize_with(ctx.view_index + 1, || None);
+        }
+        if self.views[ctx.view_index].as_ref().is_none_or(|v| v.generation != ctx.targets.generation()) {
+            self.views[ctx.view_index] = Some(self.view_groups(ctx.gpu, ctx.targets));
+        }
+    }
+
+    /// Starts a compute pass for one stage.
+    fn begin<'e>(&self, ctx: &'e mut FrameContext<'_>, stage: usize) -> wgpu::ComputePass<'e> {
+        let label = Some(PASSES[stage].entry);
+        let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label, timestamp_writes: None });
+        pass.set_pipeline(&self.stages[stage].pipeline);
+        pass
+    }
+
+    fn groups(&self, view_index: usize) -> (&SceneGroups, &ViewGroups) {
+        let made = "refresh has made them";
+        (self.scene.as_ref().expect(made), self.views[view_index].as_ref().expect(made))
+    }
+
+    /// Clears the counters and restores the arguments. Has to run before the other steps of a view.
+    pub fn reset(&mut self, ctx: &mut FrameContext<'_>) {
+        self.refresh(ctx);
+        let scene = &*ctx.scene;
+        ctx.encoder.clear_buffer(&scene.counters, 0, None);
+        ctx.encoder.clear_buffer(&scene.frame_args, 0, None);
+        for args in &scene.node_args {
+            ctx.encoder.copy_buffer_to_buffer(&scene.args_template, 0, args, 0, args.size());
+        }
+    }
+
+    pub fn instances(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
+        self.refresh(ctx);
+        let (scene, view) = self.groups(ctx.view_index);
+        let count = ctx.world.instances.len() as u32;
+        let frame_args = ctx.scene.frame_args.clone();
+        let mut compute = self.begin(ctx, INSTANCES);
+        compute.set_bind_group(0, &view.view, &[instance_slot(pass) * self.stride]);
+        compute.set_bind_group(1, &scene.instances[0], &[]);
+        compute.set_bind_group(2, &scene.instances[1], &[]);
+        match pass {
+            Occlusion::First => compute.dispatch_workgroups(count.div_ceil(64), 1, 1),
+            Occlusion::Second => {
+                let at = std::mem::offset_of!(GpuFrameArgs, occluded_instances) as u64;
+                compute.dispatch_workgroups_indirect(&frame_args, at);
+            }
+        }
+    }
+
+    pub fn nodes(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
+        self.refresh(ctx);
+        let (scene, view) = self.groups(ctx.view_index);
+        let levels = ctx.bvh_levels.min(MAX_BVH_LEVELS);
+        let node_args = ctx.scene.node_args.clone();
+        let mut compute = self.begin(ctx, NODES);
+        compute.set_bind_group(1, &scene.nodes.0, &[]);
+        for level in 0..levels {
+            let odd = level as usize & 1;
+            compute.set_bind_group(0, &view.view, &[node_slot(pass, level) * self.stride]);
+            compute.set_bind_group(2, &scene.nodes.1[odd], &[]);
+            let at = u64::from(node_counter(pass, level)) * ARGS_BYTES;
+            compute.dispatch_workgroups_indirect(&node_args[odd], at);
+        }
+    }
+
+    pub fn make_args(&mut self, ctx: &mut FrameContext<'_>, step: ArgsStep) {
+        self.refresh(ctx);
+        let (scene, _) = self.groups(ctx.view_index);
+        let mesh_shaders = u32::from(ctx.hardware == HardwareRaster::MeshShaders);
+        let mut compute = self.begin(ctx, MAKE_ARGS);
+        compute.set_bind_group(0, &scene.args, &[(step as u32 + mesh_shaders * STEPS) * self.stride]);
+        compute.dispatch_workgroups(1, 1, 1);
+    }
+
+    pub fn clusters(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
+        self.refresh(ctx);
+        let (scene, view) = self.groups(ctx.view_index);
+        let frame_args = ctx.scene.frame_args.clone();
+        let mut compute = self.begin(ctx, CLUSTERS);
+        compute.set_bind_group(0, &view.view, &[cluster_slot(pass) * self.stride]);
+        compute.set_bind_group(1, &scene.clusters[0], &[]);
+        compute.set_bind_group(2, &scene.clusters[1], &[]);
+        compute.dispatch_workgroups_indirect(&frame_args, pass as u64 * ARGS_BYTES);
+    }
+
+    /// The first pass builds it for the second one, and the second one for the next frame.
+    pub fn hzb(&mut self, ctx: &mut FrameContext<'_>, _pass: Occlusion) {
+        self.refresh(ctx);
+        let (_, view) = self.groups(ctx.view_index);
+        let mut compute = self.begin(ctx, HZB_FIRST);
+        for (mip, (group, [width, height])) in view.hzb.iter().enumerate() {
+            if mip == 1 {
+                compute.set_pipeline(&self.stages[HZB_NEXT].pipeline);
+            }
+            compute.set_bind_group(0, group, &[]);
+            compute.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        }
+    }
 }

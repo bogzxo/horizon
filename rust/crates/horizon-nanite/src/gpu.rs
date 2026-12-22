@@ -147,6 +147,8 @@ pub const INSTANCE_VISIBLE: u32 = 1;
 pub const INSTANCE_MIRRORED: u32 = 2;
 pub const INSTANCE_NO_CONE: u32 = 4;
 pub const INSTANCE_FORCE_MASKED: u32 = 8;
+/// It is drawn and throws no shadow.
+pub const INSTANCE_NO_SHADOW: u32 = 16;
 
 pub const PAGE_WORDS: u32 = 32_768;
 pub const PAGE_BYTES: usize = PAGE_WORDS as usize * 4;
@@ -194,6 +196,8 @@ pub const MATERIAL_TWO_SIDED: u32 = 4;
 /// `GpuLight::kind`.
 pub const LIGHT_OMNI: u32 = 0;
 pub const LIGHT_SPOT: u32 = 1;
+/// `GpuLight::shadow` of a light that casts shadows. It is 0 for all others.
+pub const LIGHT_CASTS_SHADOWS: u32 = 1;
 
 /// `GpuEnvironment::flags`, bits 0 and 1: what fills the sky.
 pub const SKY_NONE: u32 = 0;

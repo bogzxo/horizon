@@ -154,7 +154,7 @@ impl MapIndex {
         self.for_each_near(from.min(to), from.max(to), |i| {
             let (shape, pos) = &self.shapes[i];
             if let Some((distance, normal)) =
-                crate::world::raycast_shape(shape, *pos, from, dir, length)
+                crate::ray::raycast_shape(shape, *pos, from, dir, length)
             {
                 let t = distance / length;
                 if best.is_none_or(|(b, _)| t < b) {

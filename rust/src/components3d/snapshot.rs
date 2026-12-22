@@ -1,0 +1,61 @@
+//! What a snapshot of a world holds of the 3D components and of physics.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use super::*;
+use crate::physics3d::{Physics3D, ShapeRegistry};
+use crate::scene::{SnapshotCodecs, SnapshotError, decode_snapshot_state, encode_snapshot_state};
+
+/// Adds the codecs of every 3D component and of [`Physics3D`].
+///
+/// The shapes of blocks and meshes stay out of the snapshot. The codecs keep every one they have seen, so a
+/// snapshot must be restored by the same codecs that took it.
+pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), SnapshotError> {
+    macro_rules! components {
+        ($($tag:literal: $type:ty),* $(,)?) => {
+            $(codecs.component(
+                concat!("horizon.", $tag, "/1"),
+                encode_snapshot_state::<$type>,
+                decode_snapshot_state::<$type>,
+            )?;)*
+        };
+    }
+    components!(
+        "nanite-mesh-3d": NaniteMesh3D,
+        "prototype-block-3d": PrototypeBlock3D,
+        "material-3d": Material3D,
+        "directional-light-3d": DirectionalLight3D,
+        "omni-light-3d": OmniLight3D,
+        "spot-light-3d": SpotLight3D,
+        "world-environment-3d": WorldEnvironment3D,
+        "reflection-probe-3d": ReflectionProbe3D,
+        "camera-3d": Camera3D,
+        "spring-arm-3d": SpringArm3D,
+        "rigid-body-3d": RigidBody3D,
+        "character-body-3d": CharacterBody3D,
+        "collider-3d": Collider3D,
+        "block-collider-3d": BlockCollider3D,
+        "audio-source-3d": AudioSource3D,
+        "audio-listener-3d": AudioListener3D,
+    );
+    codecs.host_resource::<MeshShapes3D>();
+    let seen = Rc::new(RefCell::new(ShapeRegistry::default()));
+    let known = seen.clone();
+    codecs.resource(
+        "horizon.physics-3d/1",
+        move |physics: &Physics3D| {
+            seen.borrow_mut().merge(physics.shapes());
+            let mut bytes = Vec::new();
+            physics.encode(&mut bytes);
+            Ok(bytes)
+        },
+        move |bytes| {
+            let mut physics = Physics3D::new();
+            physics.decode(bytes, &known.borrow()).map_err(|error| error.to_string())?;
+            physics.prepare_with(shapes::update);
+            Ok(physics)
+        },
+    )?;
+    Ok(())
+}

@@ -6,6 +6,8 @@
 
 use horizon_nanite::gpu::*;
 
+use crate::material::textures::Maps;
+use crate::sky::SkyMaps;
 use crate::{Caps3D, Settings3D, view};
 
 /// A device and what it can do.
@@ -128,6 +130,13 @@ pub struct SceneResources {
     /// Slot + 1 of each virtual shadow page. 0 stands for no page, which is lit.
     pub shadow_table: wgpu::Buffer,
     pub shadow_atlas: wgpu::TextureView,
+    /// Set by `Material::upload` (2B). A bind group made of it holds as long as its own generation, which
+    /// `changed` has no part in.
+    pub material_maps: Maps,
+    /// The sky's tables and the sunlight at the camera. `Light::masks` (3A) fills them in the step `LightMasks` of each view,
+    /// so in every step after it they belong to this frame and this view, in `Lighting` too. A step before it
+    /// would see those of the view drawn last. Without a sky they are single black texels, and the sun is still right.
+    pub sky: SkyMaps,
 }
 
 impl SceneResources {
@@ -161,6 +170,8 @@ impl SceneResources {
             shadow_views: sized("shadow views", 1, size_of::<GpuShadowView>()),
             shadow_table: sized("shadow page table", 1, 4),
             shadow_atlas: single_texel(gpu, "shadow atlas", DEPTH_FORMAT, wgpu::TextureDimension::D2),
+            material_maps: Maps::empty(gpu),
+            sky: SkyMaps::empty(gpu),
         };
         let template = [[0u32, 1, 1, 0]; NODE_ARGS as usize];
         gpu.queue.write_buffer(&this.args_template, 0, bytemuck::cast_slice(&template));

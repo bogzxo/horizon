@@ -1,0 +1,324 @@
+//! From material components to the numbers an instance carries.
+//!
+//! Equal materials share a place in the material list, and instances whose slots look the same share a run
+//! of `instance_materials`. A place that is given back may be used again in the same frame: the lists and the
+//! instances that point into them are uploaded together.
+
+use std::collections::HashMap;
+
+use bytemuck::cast;
+
+use crate::assets3d::TextureFile;
+use crate::assets3d::TextureKind::{Color as Colors, Data, Normal};
+use crate::components3d::Material3D;
+use crate::core::Color;
+use crate::render3d::material::PrototypePreset;
+use crate::render3d::nanite::gpu::*;
+use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
+
+use super::textures::{TextureTable, TextureUse};
+
+/// The bytes of a [`GpuMaterial`], which unlike its floats can be a key.
+type Bytes = [u32; 32];
+
+struct Run {
+    materials: Box<[u32]>,
+    start: u32,
+    users: u32,
+}
+
+pub(super) struct MaterialTable {
+    pub materials: Vec<GpuMaterial>,
+    pub instance_materials: Vec<u32>,
+    /// Goes up when one of the two lists changes.
+    pub version: u64,
+    users: Vec<u32>,
+    places: HashMap<Bytes, u32>,
+    free_places: Vec<u32>,
+    runs: Vec<Run>,
+    by_materials: HashMap<Box<[u32]>, u32>,
+    free_runs: Vec<u32>,
+    /// Starts of unused runs, by their length.
+    gaps: Vec<Vec<u32>>,
+    scratch: Vec<u32>,
+}
+
+impl Default for MaterialTable {
+    fn default() -> Self {
+        Self {
+            materials: vec![],
+            instance_materials: vec![],
+            version: 1,
+            users: vec![],
+            places: HashMap::new(),
+            free_places: vec![],
+            runs: vec![],
+            by_materials: HashMap::new(),
+            free_runs: vec![],
+            gaps: vec![],
+            scratch: vec![],
+        }
+    }
+}
+
+/// Names a run of `instance_materials`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RunId(u32);
+
+impl MaterialTable {
+    pub fn acquire(&mut self, materials: impl Iterator<Item = GpuMaterial>) -> RunId {
+        let mut wanted = std::mem::take(&mut self.scratch);
+        wanted.clear();
+        for material in materials {
+            let place = self.place(material);
+            wanted.push(place);
+        }
+        let id = match self.by_materials.get(&wanted[..]) {
+            Some(id) => {
+                let id = *id;
+                // The run holds its materials already.
+                wanted.iter().for_each(|place| self.give_back(*place));
+                self.runs[id as usize].users += 1;
+                id
+            }
+            None => self.new_run(&wanted),
+        };
+        self.scratch = wanted;
+        RunId(id)
+    }
+
+    pub fn release(&mut self, RunId(id): RunId) {
+        let run = &mut self.runs[id as usize];
+        run.users -= 1;
+        if run.users > 0 {
+            return;
+        }
+        let materials = std::mem::take(&mut run.materials);
+        let length = materials.len();
+        if self.gaps.len() <= length {
+            self.gaps.resize(length + 1, vec![]);
+        }
+        self.gaps[length].push(run.start);
+        self.free_runs.push(id);
+        self.by_materials.remove(&materials);
+        materials.iter().for_each(|place| self.give_back(*place));
+    }
+
+    /// `GpuInstance::material_base`.
+    pub fn base(&self, RunId(id): RunId) -> u32 {
+        self.runs[id as usize].start
+    }
+
+    /// Whether a material of the run needs the rasteriser for alpha-tested and two-sided clusters, although
+    /// the mesh was cooked without knowing.
+    pub fn is_masked(&self, RunId(id): RunId) -> bool {
+        self.runs[id as usize].materials.iter().any(|place| {
+            let material = &self.materials[*place as usize];
+            material.alpha_cutoff > 0.0 || material.flags & MATERIAL_TWO_SIDED != 0
+        })
+    }
+
+    fn new_run(&mut self, materials: &[u32]) -> u32 {
+        let start = self.gaps.get_mut(materials.len()).and_then(Vec::pop).unwrap_or_else(|| {
+            let start = self.instance_materials.len();
+            self.instance_materials.resize(start + materials.len(), 0);
+            start as u32
+        });
+        self.instance_materials[start as usize..][..materials.len()].copy_from_slice(materials);
+        self.version += 1;
+        let run = Run { materials: materials.into(), start, users: 1 };
+        let id = match self.free_runs.pop() {
+            Some(id) => {
+                self.runs[id as usize] = run;
+                id
+            }
+            None => {
+                self.runs.push(run);
+                self.runs.len() as u32 - 1
+            }
+        };
+        self.by_materials.insert(materials.into(), id);
+        id
+    }
+
+    fn place(&mut self, material: GpuMaterial) -> u32 {
+        let key: Bytes = cast(material);
+        if let Some(place) = self.places.get(&key) {
+            self.users[*place as usize] += 1;
+            return *place;
+        }
+        self.version += 1;
+        let place = match self.free_places.pop() {
+            Some(place) => {
+                self.materials[place as usize] = material;
+                self.users[place as usize] = 1;
+                place
+            }
+            None => {
+                self.materials.push(material);
+                self.users.push(1);
+                self.materials.len() as u32 - 1
+            }
+        };
+        self.places.insert(key, place);
+        place
+    }
+
+    fn give_back(&mut self, place: u32) {
+        let users = &mut self.users[place as usize];
+        *users -= 1;
+        if *users == 0 {
+            self.places.remove(&cast::<_, Bytes>(self.materials[place as usize]));
+            self.free_places.push(place);
+        }
+    }
+}
+
+/// Gives a material its maps: base colour, normal, ORM and emission. `uses` gets each one it took.
+fn with_maps(
+    mut to: GpuMaterial,
+    maps: [Option<TextureUse>; 4],
+    textures: &TextureTable,
+    uses: &mut Vec<TextureUse>,
+) -> GpuMaterial {
+    uses.extend(maps.iter().flatten());
+    let [base_color, normal, orm, emissive] = maps.map(|map| map.map_or(0, |map| textures.handle(map)));
+    (to.base_color_map, to.normal_map, to.orm_map, to.emissive_map) = (base_color, normal, orm, emissive);
+    to
+}
+
+/// A component's material and its textures.
+pub(super) fn textured(from: &Material3D, textures: &mut TextureTable, uses: &mut Vec<TextureUse>) -> GpuMaterial {
+    let maps = [
+        textures.named(&from.base_color_map, Colors),
+        textures.named(&from.normal_map, Normal),
+        textures.named(&from.orm_map, Data),
+        textures.named(&from.emissive_map, Colors),
+    ];
+    with_maps(material(from), maps, textures, uses)
+}
+
+/// The material a model came with and its textures. Its colours are linear already.
+pub(super) fn imported(
+    from: &ImportedMaterial,
+    files: &[TextureFile],
+    textures: &mut TextureTable,
+    uses: &mut Vec<TextureUse>,
+) -> GpuMaterial {
+    let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
+    let maps = maps.map(|map| textures.file(files.get(map?)?));
+    let to = GpuMaterial {
+        base_color: from.base_color.into(),
+        emissive: (from.emissive * from.emissive_strength).into(),
+        alpha_cutoff: from.alpha_cutout,
+        metallic: from.metallic,
+        roughness: from.roughness,
+        normal_scale: from.normal_strength,
+        occlusion: from.occlusion,
+        clearcoat: from.clearcoat,
+        clearcoat_roughness: from.clearcoat_roughness,
+        uv_scale: from.uv_scale.into(),
+        shader_class: class(from.unlit, from.opacity, from.clearcoat),
+        flags: if from.two_sided { MATERIAL_TWO_SIDED } else { 0 },
+        opacity: from.opacity,
+        ior: from.ior,
+        ..Default::default()
+    };
+    with_maps(to, maps, textures, uses)
+}
+
+fn class(unlit: bool, opacity: f32, clearcoat: f32) -> u32 {
+    if unlit {
+        CLASS_UNLIT
+    } else if opacity < 1.0 {
+        CLASS_GLASS
+    } else if clearcoat > 0.0 {
+        CLASS_CLEARCOAT
+    } else {
+        CLASS_STANDARD
+    }
+}
+
+/// Without the maps. Colours in documents and scripts are sRGB, and those of the renderer are linear.
+fn material(from: &Material3D) -> GpuMaterial {
+    let flag = |on: bool, bit: u32| if on { bit } else { 0 };
+    let base_color = glam::Vec4::from(Color::from(from.base_color).linear());
+    let emissive = glam::Vec4::from(Color::from(from.emissive.extend(1.0)).linear()).truncate();
+    GpuMaterial {
+        base_color: base_color.into(),
+        emissive: (emissive * from.emissive_strength).into(),
+        alpha_cutoff: from.alpha_cutout,
+        metallic: from.metallic,
+        roughness: from.roughness,
+        normal_scale: from.normal_strength,
+        occlusion: from.occlusion,
+        clearcoat: from.clearcoat,
+        clearcoat_roughness: from.clearcoat_roughness,
+        uv_scale: from.uv_scale.into(),
+        shader_class: class(from.unlit, from.opacity, from.clearcoat),
+        flags: flag(from.triplanar, MATERIAL_TRIPLANAR) | flag(from.two_sided, MATERIAL_TWO_SIDED),
+        opacity: from.opacity,
+        ior: from.ior,
+        ..Default::default()
+    }
+}
+
+/// A name nobody knows is putty.
+pub(super) fn block_material(name: &str) -> GpuMaterial {
+    PrototypePreset::from_name(name).unwrap_or(PrototypePreset::Putty).material()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn colored(red: f32) -> GpuMaterial {
+        GpuMaterial { base_color: [red, 0.0, 0.0, 1.0], ..Default::default() }
+    }
+
+    #[test]
+    fn equal_materials_share_a_place_and_equal_slots_a_run() {
+        let mut table = MaterialTable::default();
+        let a = table.acquire([colored(0.1), colored(0.2)].into_iter());
+        let version = table.version;
+        let b = table.acquire([colored(0.1), colored(0.2)].into_iter());
+        assert_eq!((a, table.version), (b, version));
+        let c = table.acquire([colored(0.2), colored(0.1)].into_iter());
+        assert_eq!((table.base(a), table.base(c)), (0, 2));
+        assert_eq!(table.instance_materials, [0, 1, 1, 0]);
+        assert_eq!(table.materials.len(), 2);
+    }
+
+    #[test]
+    fn what_is_given_back_is_used_again() {
+        let mut table = MaterialTable::default();
+        let still = table.acquire([colored(0.5)].into_iter());
+        for i in 0..100 {
+            let run = table.acquire([colored(1.0 + i as f32), colored(0.5)].into_iter());
+            let base = table.base(run) as usize;
+            assert_eq!(table.materials[table.instance_materials[base] as usize], colored(1.0 + i as f32));
+            table.release(run);
+        }
+        assert_eq!((table.materials.len(), table.instance_materials.len()), (2, 3));
+        table.release(still);
+        assert!(table.places.is_empty() && table.by_materials.is_empty());
+    }
+
+    #[test]
+    fn a_material_keeps_what_its_component_says() {
+        let gpu = material(&Material3D { emissive: glam::Vec3::ONE, emissive_strength: 3.0, ..Default::default() });
+        assert_eq!((gpu.emissive, gpu.shader_class, gpu.roughness), ([3.0; 3], CLASS_STANDARD, 0.6));
+        let grey = glam::Vec4::new(0.5, 0.5, 0.5, 0.5);
+        let gpu = material(&Material3D { base_color: grey, emissive: grey.truncate(), emissive_strength: 2.0, ..Default::default() });
+        assert!((gpu.base_color[0] - 0.21404).abs() < 1e-4 && gpu.base_color[3] == 0.5);
+        assert!((gpu.emissive[0] - 0.42808).abs() < 1e-4, "the strength comes after the conversion");
+        let class = |from: Material3D| material(&from).shader_class;
+        assert_eq!(class(Material3D { unlit: true, opacity: 0.5, ..Default::default() }), CLASS_UNLIT);
+        assert_eq!(class(Material3D { opacity: 0.5, ..Default::default() }), CLASS_GLASS);
+        assert_eq!(class(Material3D { clearcoat: 1.0, ..Default::default() }), CLASS_CLEARCOAT);
+        let mut table = MaterialTable::default();
+        let plain = table.acquire([material(&Material3D::default())].into_iter());
+        let leaf = table.acquire([material(&Material3D { alpha_cutout: 0.5, ..Default::default() })].into_iter());
+        assert!(!table.is_masked(plain) && table.is_masked(leaf));
+    }
+}

@@ -1,17 +1,764 @@
-//! Virtual shadow pages (plan section 7.2). Slot 3B fills it: mark, allocate, cull and draw.
+//! Virtual shadow pages (plan section 7.2).
+//!
+//! Every shadow map is cut into pages of 128 x 128 texels, and only those that a visible pixel needs have a place
+//! in one atlas. A page is drawn once and stays until something in it moves, so a still scene draws none. The
+//! sun has ten levels around each camera ([`clip`]), and local lights have one or six views ([`local`]).
+//!
+//! One frame of a camera, all of it decided on the GPU:
+//! - casters.wgsl finds what moved and marks the pages its shadow lay in and lies in,
+//! - mark.wgsl marks the pages that pixels need,
+//! - pages.wgsl gives them slots of the atlas and lists the ones to draw,
+//! - `cull.wgsl` with lights.wgsl finds the clusters for all of these at once, in the light's own detail,
+//! - expand.wgsl and draw.wgsl draw them.
+//!
+//! `shadow.wgsl` is what lighting calls. Where a page is missing it takes the next coarser one.
 
+mod clip;
+mod local;
+mod passes;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+
+use std::mem::offset_of;
+
+use bytemuck::{Pod, Zeroable};
+use glam::Vec3;
+use horizon_nanite::MAX_BVH_LEVELS;
+use horizon_nanite::gpu::*;
+use wgpu::{BindGroupEntry, BindGroupLayoutEntry, BindingResource, ShaderStages};
+
+use self::clip::{LEVELS, PAGE_TEXELS, PAGES, SunClip};
+use self::local::{Held, LOCAL_VIEWS, LocalViews, SHADOW_LIGHTS};
+use self::passes::{Pipeline, Resources, Stage};
 use crate::frame::FrameContext;
-use crate::pass::PassDesc;
-use crate::resources::Gpu;
+use crate::pass::*;
+use crate::resources::{DEPTH_FORMAT, Gpu, MAX_LIGHTS, SceneResources, storage_buffer, uniform_buffer};
+use crate::{Camera, Projection3D, RenderWorld3D, View3D};
 
-pub const PASSES: &[PassDesc] = &[];
+pub use self::passes::PASSES;
 
-pub struct Shadow;
+/// Group 3 of a pass that samples shadows, for the stages it samples them in. Its shader has
+/// [`SHADOW`](crate::shaders::SHADOW) after `COMMON` and `TYPES`.
+pub const fn sample_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; 3] {
+    [storage(0, stages), storage(1, stages), texture_depth(2, stages)]
+}
+
+/// What belongs into that group. Make it again when `SceneResources::generation` changes.
+pub fn sample_entries(scene: &SceneResources) -> [BindGroupEntry<'_>; 3] {
+    [
+        BindGroupEntry { binding: 0, resource: scene.shadow_views.as_entire_binding() },
+        BindGroupEntry { binding: 1, resource: scene.shadow_table.as_entire_binding() },
+        BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&scene.shadow_atlas) },
+    ]
+}
+
+/// The sun's levels of one camera, then the views of local lights.
+const VIEWS: usize = LEVELS + LOCAL_VIEWS;
+/// Cameras whose sun levels have a place in the page table. A view past these has no shadows of the sun.
+const CAMERAS: usize = 4;
+const LEVEL_PAGES: u32 = (PAGES * PAGES) as u32;
+const CAMERA_PAGES: u32 = LEVEL_PAGES * LEVELS as u32;
+const LOCAL_PAGES: u32 = CAMERA_PAGES * CAMERAS as u32;
+/// 8 x 8 pages of a view, and one for all of it.
+const LOCAL_STRIDE: u32 = 96;
+/// Places of the page table.
+const VIRTUAL_PAGES: u32 = 65_536;
+/// Words of one mask with a bit a page.
+const MASK_WORDS: u32 = VIRTUAL_PAGES / 32;
+const _: () = assert!(LOCAL_PAGES + LOCAL_STRIDE * LOCAL_VIEWS as u32 <= VIRTUAL_PAGES);
+
+/// Work items of the shadow views carry the view's number above these bits of `instance`.
+const VIEW_SHIFT: u32 = 20;
+/// Instances the shadow pages can tell apart. As many as fit in one binding of WebGPU's default limits.
+pub const MAX_INSTANCES: usize = 1 << VIEW_SHIFT;
+fn check_instance_count(count: usize) {
+    assert!(
+        count <= MAX_INSTANCES,
+        "{count} instances are too many for shadow pages, which can tell {MAX_INSTANCES} apart: the work items of \
+         culling hold the number of the shadow view above the {VIEW_SHIFT} bits of the instance",
+    );
+}
+const _: () = assert!(VIEWS <= 1 << (32 - VIEW_SHIFT));
+
+const MOST_SLOTS: u32 = 2048;
+const BOX_CAP: u32 = 16_384;
+const PAIR_CAP: u32 = 524_288 + 3 * 131_072;
+/// Four lists behind the pairs.
+const LIST_TRIANGLES: u32 = 262_144;
+/// Ranges of moved instances the uniform has room for.
+const MOVED_RANGES: usize = 256;
+/// Workgroups in a row of a large dispatch, `ROW` in views.wgsl.
+const ROW: u32 = 32_768;
+
+// Words of the `state` buffer and masks, as store.wgsl numbers them.
+const STATE_WORDS: u64 = 256;
+const S_BOXES: u64 = 2;
+const S_ROUGH: u64 = 8;
+const S_SLOT_COUNT: u64 = 72;
+const M_DRAWN: u64 = 8192;
+const ARGS: [&str; 5] = ["touch", "instances", "clusters", "expand", "triangles"];
+const A_CLEAR: u64 = ARGS.len() as u64;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct PageView {
+    view_proj: [[f32; 4]; 4],
+    origin: [f32; 3],
+    lod_scale: f32,
+    base: u32,
+    side: u32,
+    wrap: [u32; 2],
+    kind: u32,
+    near: f32,
+    range: f32,
+    pad: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct SunLevel {
+    moved: [i32; 2],
+    inside: [i32; 2],
+    turned: u32,
+    pad: [u32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct MarkLight {
+    position: [f32; 3],
+    range: f32,
+    first: u32,
+    count: u32,
+    pad: [u32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct Shadows {
+    frame: u32,
+    slots: u32,
+    columns: u32,
+    rows: u32,
+    camera: u32,
+    view_count: u32,
+    light_count: u32,
+    flags: u32,
+    instance_count: u32,
+    page_capacity: u32,
+    moved_count: u32,
+    range_count: u32,
+    levels: [SunLevel; LEVELS],
+    views: [[u32; 4]; 67],
+    stale: [[u32; 4]; 3],
+    ranges: [[[u32; 2]; 2]; MOVED_RANGES / 2],
+    lights: [MarkLight; SHADOW_LIGHTS],
+}
+const FLAG_SUN: u32 = 1;
+
+/// The atlas and the buffers that go with it. Everything about its pages is on the GPU.
+struct Pool {
+    /// Pages a row and a column of the atlas.
+    size: [u32; 2],
+    atlas: wgpu::TextureView,
+    state: wgpu::Buffer,
+    masks: wgpu::Buffer,
+    slots: wgpu::Buffer,
+    orders: wgpu::Buffer,
+    pairs: wgpu::Buffer,
+    boxes: wgpu::Buffer,
+    casters: wgpu::Buffer,
+    args: wgpu::Buffer,
+    /// Of the shadow pages' own culling run.
+    visible_clusters: wgpu::Buffer,
+    counters: wgpu::Buffer,
+    draw_mask: wgpu::Buffer,
+    /// Instances `casters` has room for.
+    capacity: u32,
+}
+
+impl Pool {
+    /// Puts the atlas and the tables into `scene`.
+    fn new(gpu: &Gpu, scene: &mut SceneResources, size: [u32; 2]) -> Self {
+        use wgpu::BufferUsages as U;
+        let words = |label: &str, count: u64| storage_buffer(gpu, label, count * 4);
+        let atlas = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shadow atlas"),
+            size: wgpu::Extent3d { width: size[0] * PAGE_TEXELS, height: size[1] * PAGE_TEXELS, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let atlas = atlas.create_view(&Default::default());
+        scene.shadow_atlas = atlas.clone();
+        scene.shadow_table = words("shadow page table", u64::from(VIRTUAL_PAGES + MAX_LIGHTS));
+        scene.shadow_views = storage_buffer(gpu, "shadow views", (VIEWS * size_of::<GpuShadowView>()) as u64);
+        scene.changed();
+        let capacity = scene.capacity.instances;
+        Self {
+            size,
+            atlas,
+            state: words("shadow state", STATE_WORDS),
+            masks: words("shadow page masks", u64::from(MASK_WORDS) * 5),
+            slots: words("shadow slots", u64::from(MOST_SLOTS) * 4),
+            orders: words("shadow orders", u64::from(MOST_SLOTS) * 3 + VIEWS as u64),
+            pairs: words("shadow pairs", u64::from(PAIR_CAP + 4 * LIST_TRIANGLES)),
+            boxes: words("moved boxes", u64::from(BOX_CAP) * 8),
+            casters: words("shadow casters", u64::from(capacity) * 8),
+            args: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shadow arguments"),
+                size: (A_CLEAR + 7) * 16,
+                usage: U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            visible_clusters: words("clusters in shadow pages", u64::from(VISIBLE_CAP) * 2),
+            counters: words("shadow counters", COUNTER_WORDS.into()),
+            draw_mask: uniform_buffer(gpu, "shadow draw mask", u64::from(MASK_WORDS) * 4),
+            capacity,
+        }
+    }
+
+    fn slot_count(&self) -> u32 {
+        self.size[0] * self.size[1]
+    }
+}
+
+/// Pages a row and a column for the texels the settings ask for.
+fn atlas_pages(gpu: &Gpu, texels: [u32; 2]) -> [u32; 2] {
+    let most = gpu.device.limits().max_texture_dimension_2d / PAGE_TEXELS;
+    let columns = (texels[0] / PAGE_TEXELS).clamp(1, most.min(MOST_SLOTS));
+    [columns, (texels[1] / PAGE_TEXELS).clamp(1, most.min(MOST_SLOTS / columns))]
+}
+
+/// What a camera has of its own, because several can be recorded into one encoder.
+struct CameraState {
+    clip: SunClip,
+    /// The last frame it was recorded in.
+    frame: u32,
+    page_views: wgpu::Buffer,
+    shadows: wgpu::Buffer,
+    /// Copied into `SceneResources::shadow_views` when it is this camera's turn.
+    sampled: wgpu::Buffer,
+    /// With the generations they were made for: of the scene, the view and the maps.
+    groups: Option<([u64; 3], Vec<Vec<wgpu::BindGroup>>)>,
+}
+
+/// Filled once a frame a camera, and kept because of its size.
+struct Scratch {
+    page_views: Box<[PageView; VIEWS]>,
+    sampled: Box<[GpuShadowView; VIEWS]>,
+    shadows: Box<Shadows>,
+    first_views: Box<[u32; MAX_LIGHTS as usize]>,
+}
+
+/// Made when something first asks for shadows.
+struct Kit {
+    stages: Vec<Stage>,
+    /// Uniforms picked by a dynamic offset, `stride` bytes apart.
+    cull_params: wgpu::Buffer,
+    sizes: wgpu::Buffer,
+    first_pairs: wgpu::Buffer,
+    stride: u32,
+    pool: Pool,
+}
+
+pub struct Shadow {
+    kit: Option<Kit>,
+    cameras: Vec<CameraState>,
+    locals: LocalViews,
+    scratch: Scratch,
+    /// Views of local lights that have to be drawn again in this frame.
+    stale: [u32; VIEWS.div_ceil(32)],
+    /// The frame of the last call, and the one it was before.
+    frame: Option<u32>,
+    epoch: u64,
+    instances: u32,
+    /// The shadows of the last frame are still in the tables.
+    shown: bool,
+    /// Timestamps of a test, [`MARKS`] a frame, and how many are taken.
+    #[cfg(test)]
+    times: Option<(wgpu::QuerySet, u32)>,
+}
+/// Before the first pass, then after finding the pages, after finding the clusters, and after drawing.
+#[cfg(test)]
+const MARKS: u32 = 4;
+
+/// Parameters of `cull.wgsl`: the node levels, then the instances and the clusters. The run counts as the second
+/// pass, whose clusters are in the second region of their queue.
+fn cull_params() -> Vec<[u32; 4]> {
+    let level = |level: u32| [1, level & 1, C_NODES_P1 + level, C_NODES_P1 + level + 1];
+    (0..MAX_BVH_LEVELS).map(level).chain([[1, 0, C_NODES_P1, 0]]).collect()
+}
+
+fn parameters(gpu: &Gpu, label: &str, stride: u32, values: &[[u32; 4]]) -> wgpu::Buffer {
+    let mut bytes = vec![0; values.len() * stride as usize];
+    for (slot, value) in bytes.chunks_exact_mut(stride as usize).zip(values) {
+        slot[..size_of_val(value)].copy_from_slice(bytemuck::bytes_of(value));
+    }
+    let buffer = uniform_buffer(gpu, label, bytes.len() as u64);
+    gpu.queue.write_buffer(&buffer, 0, &bytes);
+    buffer
+}
+
+impl Kit {
+    fn new(gpu: &Gpu, scene: &mut SceneResources, size: [u32; 2]) -> Self {
+        let stride = gpu.device.limits().min_uniform_buffer_offset_alignment.max(16);
+        // Of the first two bins, then of the lists of triangles.
+        let list = |list: u32| PAIR_CAP + list * LIST_TRIANGLES;
+        let first_pairs = [0, 524_288, list(0), list(1), list(2), list(3)];
+        let numbers = |values: &[u32]| values.iter().map(|v| [*v, 0, 0, 0]).collect::<Vec<_>>();
+        Self {
+            stages: passes::stages(gpu),
+            cull_params: parameters(gpu, "shadow culling parameters", stride, &cull_params()),
+            sizes: parameters(gpu, "shadow argument steps", stride, &numbers(&[0, 1, 2, 3, 4, 5])),
+            first_pairs: parameters(gpu, "first shadow pairs", stride, &numbers(&first_pairs)),
+            stride,
+            pool: Pool::new(gpu, scene, size),
+        }
+    }
+}
+
+/// Records dispatches of one camera.
+struct Recorder<'a, 'e> {
+    pass: wgpu::ComputePass<'e>,
+    kit: &'a Kit,
+    groups: &'a [Vec<wgpu::BindGroup>],
+}
+
+impl Recorder<'_, '_> {
+    fn set(&mut self, stage: usize, groups: usize, parameter: Option<u32>) {
+        if let Pipeline::Compute(pipeline) = &self.kit.stages[stage].pipeline {
+            self.pass.set_pipeline(pipeline);
+        }
+        let offset = parameter.map(|p| p * self.kit.stride);
+        for (number, group) in self.groups[groups].iter().enumerate() {
+            let offsets = if number == 0 { offset.as_slice() } else { &[] };
+            self.pass.set_bind_group(number as u32, group, offsets);
+        }
+    }
+    fn run(&mut self, stage: usize, workgroups: [u32; 2]) {
+        self.set(stage, stage, None);
+        self.pass.dispatch_workgroups(workgroups[0], workgroups[1], 1);
+    }
+    /// Turns counters into the arguments of the next step.
+    fn size(&mut self, step: u32) {
+        self.set(passes::SIZES, passes::SIZES, Some(step));
+        self.pass.dispatch_workgroups(1, 1, 1);
+    }
+    fn indirect(&mut self, stage: usize, parameter: Option<u32>, args: u64) {
+        self.set(stage, stage, parameter);
+        self.pass.dispatch_workgroups_indirect(&self.kit.pool.args, args * 16);
+    }
+}
+
+/// Metres a pixel covers at a distance of one metre, or anywhere in an orthographic view.
+fn pixel_size(camera: &Camera, height: u32) -> (f32, bool) {
+    match camera.projection {
+        Projection3D::Perspective { fov } => (2.0 * (fov.to_radians() * 0.5).tan() / height as f32, false),
+        Projection3D::Orthographic { height: metres } => (metres / height as f32, true),
+    }
+}
+
+/// The size of a pixel on the lit things around a light, in the view that shows them largest.
+fn pixel_near(views: &[View3D], position: Vec3, range: f32) -> f32 {
+    let one = |view: &View3D| {
+        let (size, flat) = pixel_size(&view.camera, crate::view::render_size(view)[1]);
+        let distance = view.camera.position.distance(position);
+        if flat { size } else { size * (distance - range * 0.5).max(range * 0.25) }
+    };
+    views.iter().map(one).fold(f32::MAX, f32::min)
+}
+
+fn wants_sun(world: &RenderWorld3D) -> bool {
+    let direction = Vec3::from(world.environment.sun_direction);
+    world.environment.flags & SUN_SHADOWS != 0 && direction.is_finite() && direction.length_squared() > 1e-12
+}
+
+/// Puts the ranges of instances that may have changed into `out`, each with the number of instances before it.
+/// When there are too many of them, neighbours become one. What didn't change is found out later.
+fn moved_ranges(world: &RenderWorld3D, before: u32, everything: bool, out: &mut [[u32; 2]]) -> [u32; 2] {
+    let count = world.instances.len() as u32;
+    if everything {
+        out[0] = [0, 0];
+        return [1, count.max(before)];
+    }
+    let (mut used, mut total) = (0, 0);
+    let mut add = |first: u32, end: u32| {
+        if end > first {
+            out[used] = [first, total];
+            used += 1;
+            total += end - first;
+        }
+    };
+    let room = MOVED_RANGES - 1;
+    for some in world.moved.chunks(world.moved.len().div_ceil(room).max(1)) {
+        let first = some.iter().map(|r| r.start).min().unwrap_or(0);
+        let end = some.iter().map(|r| r.end).max().unwrap_or(0);
+        add(first, end.min(count));
+    }
+    // Instances that are gone.
+    add(count, before);
+    [used as u32, total]
+}
+
+fn dispatch_rows(invocations: u32) -> [u32; 2] {
+    let groups = invocations.div_ceil(64);
+    [groups.min(ROW), groups.div_ceil(ROW)]
+}
 
 impl Shadow {
     pub fn new(_gpu: &Gpu) -> Self {
-        Self
+        Self {
+            kit: None,
+            cameras: vec![],
+            locals: LocalViews::new(),
+            scratch: Scratch {
+                page_views: Box::new([Zeroable::zeroed(); VIEWS]),
+                sampled: Box::new([Zeroable::zeroed(); VIEWS]),
+                shadows: Box::new(Zeroable::zeroed()),
+                first_views: Box::new([0; MAX_LIGHTS as usize]),
+            },
+            stale: Default::default(),
+            frame: None,
+            epoch: 0,
+            instances: 0,
+            shown: false,
+            #[cfg(test)]
+            times: None,
+        }
     }
+    #[cfg(test)]
+    fn mark(&self, encoder: &mut wgpu::CommandEncoder, number: u32) {
+        if let Some((set, taken)) = self.times.as_ref().filter(|(set, taken)| *taken < set.count()) {
+            encoder.write_timestamp(set, taken + number);
+        }
+    }
+    #[cfg(not(test))]
+    fn mark(&self, _: &mut wgpu::CommandEncoder, _: u32) {}
+
     /// Leaves the atlas, the page table and the shadow views in `SceneResources`.
-    pub fn record(&mut self, _ctx: &mut FrameContext<'_>) {}
+    pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
+        let sun = wants_sun(ctx.world) && ctx.view_index < CAMERAS;
+        let any = wants_sun(ctx.world) || ctx.world.lights.iter().any(|l| l.shadow != 0);
+        if !any {
+            self.hide(ctx);
+            return;
+        }
+        check_instance_count(ctx.world.instances.len());
+        let size = atlas_pages(ctx.gpu, ctx.world.views.first().unwrap_or(ctx.view).settings.shadow_pool);
+        // The instances' buffer has grown, so the one that goes with it has to as well.
+        let fits = |kit: &Kit| kit.pool.size == size && kit.pool.capacity >= ctx.scene.capacity.instances;
+        let mut everything = false;
+        if !self.kit.as_ref().is_some_and(fits) {
+            everything = true;
+            match &mut self.kit {
+                Some(kit) => kit.pool = Pool::new(ctx.gpu, ctx.scene, size),
+                None => self.kit = Some(Kit::new(ctx.gpu, ctx.scene, size)),
+            }
+        }
+        let first = self.frame != Some(ctx.frame);
+        if first {
+            // After a frame without, nobody knows what has moved.
+            everything |= !self.shown || self.frame.is_none_or(|f| f.wrapping_add(1) != ctx.frame);
+            self.begin_frame(ctx, everything);
+        }
+        self.write_camera(ctx, sun, first, everything);
+        self.encode(ctx, sun, first);
+        #[cfg(test)]
+        if let Some((set, taken)) = &mut self.times {
+            *taken = set.count().min(*taken + MARKS);
+        }
+    }
+
+    /// Nothing throws a shadow any more. What the tables hold is hidden, once.
+    fn hide(&mut self, ctx: &mut FrameContext<'_>) {
+        if std::mem::take(&mut self.shown) {
+            ctx.encoder.clear_buffer(&ctx.scene.shadow_views, 0, None);
+            ctx.encoder.clear_buffer(&ctx.scene.shadow_table, u64::from(VIRTUAL_PAGES) * 4, None);
+        }
+        self.frame = Some(ctx.frame);
+        self.epoch = ctx.world.epoch;
+    }
+
+    /// What all cameras share: the local lights and the instances that moved.
+    fn begin_frame(&mut self, ctx: &FrameContext<'_>, everything: bool) {
+        let world = ctx.world;
+        let stale = &mut self.stale;
+        *stale = if everything { [u32::MAX; VIEWS.div_ceil(32)] } else { Default::default() };
+        let views = if world.views.is_empty() { std::slice::from_ref(ctx.view) } else { &world.views };
+        let lights = &world.lights[..world.lights.len().min(MAX_LIGHTS as usize)];
+        self.locals.update(
+            lights,
+            |position, range| pixel_near(views, position, range),
+            |view| stale[(LEVELS + view) / 32] |= 1 << ((LEVELS + view) % 32),
+        );
+        for (first, held) in self.scratch.first_views.iter_mut().zip(self.locals.held()) {
+            *first = if held.count == 0 { 0 } else { LEVELS as u32 + held.first };
+        }
+        ctx.gpu.queue.write_buffer(
+            &ctx.scene.shadow_table,
+            u64::from(VIRTUAL_PAGES) * 4,
+            bytemuck::bytes_of(&*self.scratch.first_views),
+        );
+
+        // A mesh that arrives gives a shadow to instances that didn't move. And a world that was never drawn
+        // may have moved something this one doesn't tell of.
+        let all = everything || !world.meshes.is_empty() || world.epoch > self.epoch.saturating_add(1);
+        let shadows = &mut self.scratch.shadows;
+        let ranges = bytemuck::cast_slice_mut(&mut shadows.ranges);
+        [shadows.range_count, shadows.moved_count] = moved_ranges(world, self.instances, all, ranges);
+        self.instances = world.instances.len() as u32;
+        (self.epoch, self.frame, self.shown) = (world.epoch, Some(ctx.frame), true);
+    }
+
+    /// Fills the uniforms of a camera. Local lights are looked at once a frame, with the first camera.
+    fn write_camera(&mut self, ctx: &FrameContext<'_>, sun: bool, first: bool, everything: bool) {
+        let gpu = ctx.gpu;
+        self.cameras.truncate(ctx.world.views.len().max(ctx.view_index + 1));
+        while self.cameras.len() <= ctx.view_index {
+            self.cameras.push(CameraState {
+                clip: SunClip::default(),
+                frame: 0,
+                page_views: uniform_buffer(gpu, "shadow page views", size_of::<[PageView; VIEWS]>() as u64),
+                shadows: uniform_buffer(gpu, "shadow uniforms", size_of::<Shadows>() as u64),
+                sampled: storage_buffer(gpu, "shadow views of a camera", size_of::<[GpuShadowView; VIEWS]>() as u64),
+                groups: None,
+            });
+        }
+        let (Some(kit), Some(state)) = (&self.kit, self.cameras.get_mut(ctx.view_index)) else { return };
+        let Scratch { page_views, sampled, shadows, .. } = &mut self.scratch;
+        let camera = &ctx.view.camera;
+        let mut stale = self.stale;
+        let mut used = 0;
+        let mut use_view = |shadows: &mut Shadows, view: usize| {
+            shadows.views[used / 4][used % 4] = view as u32;
+            used += 1;
+        };
+
+        page_views.fill(Zeroable::zeroed());
+        sampled.fill(Zeroable::zeroed());
+        if sun {
+            let forgotten = everything || state.frame.wrapping_add(1) != ctx.frame;
+            if forgotten {
+                state.clip = SunClip::default();
+            }
+            let changes = state.clip.update(ctx.environment().sun_direction.into(), camera.position);
+            for (level, change) in changes.iter().enumerate() {
+                let view = state.clip.view(level);
+                let base = ctx.view_index as u32 * CAMERA_PAGES + level as u32 * LEVEL_PAGES;
+                let [column, row] = view.wrap;
+                page_views[level] = PageView {
+                    view_proj: view.view_proj.to_cols_array_2d(),
+                    origin: view.origin.as_vec3().into(),
+                    lod_scale: view.lod_scale,
+                    base,
+                    side: PAGES as u32,
+                    wrap: view.wrap,
+                    ..Zeroable::zeroed()
+                };
+                sampled[level] = GpuShadowView {
+                    view_proj: view.view_proj.to_cols_array_2d(),
+                    origin: (view.origin - camera.position.as_dvec3()).as_vec3().into(),
+                    texel_m: view.texel as f32,
+                    page_table_base: base,
+                    pages_x: PAGES as u32 | column << 8 | row << 16,
+                    kind: 0,
+                    light: 0,
+                };
+                shadows.levels[level] =
+                    SunLevel { moved: change.moved, inside: view.inside, turned: view.turned.into(), pad: [0; 3] };
+                stale[level / 32] &= !(1 << (level % 32));
+                stale[level / 32] |= u32::from(change.stale || forgotten) << (level % 32);
+                use_view(shadows, level);
+            }
+        }
+
+        // What the sampler has to know of the camera.
+        let (pixel, flat) = pixel_size(camera, ctx.targets.size[1]);
+        (sampled[0].light, sampled[1].light) = (pixel.to_bits(), flat.into());
+        sampled[2].light = (pixel * ctx.view.settings.threshold_px).to_bits();
+
+        let mut lights = 0;
+        for (number, held) in self.locals.held().iter().enumerate().filter(|(_, held)| held.count != 0) {
+            let Held { first: from, count, .. } = *held;
+            for face in 0..count {
+                let view = self.locals.view(held, face);
+                let place = LEVELS + (from + face) as usize;
+                let base = LOCAL_PAGES + (from + face) * LOCAL_STRIDE;
+                page_views[place] = PageView {
+                    view_proj: view.view_proj.to_cols_array_2d(),
+                    origin: view.position.into(),
+                    lod_scale: view.lod_scale,
+                    base,
+                    side: view.side,
+                    wrap: [0; 2],
+                    kind: 1,
+                    near: view.near,
+                    range: view.range,
+                    pad: 0.0,
+                };
+                sampled[place] = GpuShadowView {
+                    view_proj: view.view_proj.to_cols_array_2d(),
+                    origin: (view.position - camera.position).into(),
+                    texel_m: view.texel,
+                    page_table_base: base,
+                    pages_x: view.side,
+                    kind: if count == 1 { 1 } else { 2 },
+                    light: number as u32,
+                };
+                // What moved in them is marked once.
+                if first {
+                    use_view(shadows, place);
+                }
+            }
+            let light = &ctx.world.lights[number];
+            shadows.lights[lights] = MarkLight {
+                position: (Vec3::from(light.position) - camera.position).into(),
+                range: light.range,
+                first: LEVELS as u32 + from,
+                count,
+                pad: [0; 2],
+            };
+            lights += 1;
+        }
+        if !first {
+            stale.iter_mut().enumerate().for_each(|(word, s)| *s &= if word == 0 { (1 << LEVELS) - 1 } else { 0 });
+        }
+
+        (shadows.frame, shadows.slots) = (ctx.frame, kit.pool.slot_count());
+        [shadows.columns, shadows.rows] = kit.pool.size;
+        (shadows.camera, shadows.view_count) = (ctx.view_index as u32, used as u32);
+        (shadows.light_count, shadows.flags) = (lights as u32, if sun { FLAG_SUN } else { 0 });
+        shadows.instance_count = ctx.world.instances.len() as u32;
+        shadows.page_capacity = ctx.scene.capacity.virtual_pages;
+        bytemuck::cast_slice_mut::<_, u32>(&mut shadows.stale)[..stale.len()].copy_from_slice(&stale);
+        state.frame = ctx.frame;
+        gpu.queue.write_buffer(&state.page_views, 0, bytemuck::bytes_of(&**page_views));
+        gpu.queue.write_buffer(&state.sampled, 0, bytemuck::bytes_of(&**sampled));
+        gpu.queue.write_buffer(&state.shadows, 0, bytemuck::bytes_of(&**shadows));
+
+        let maps = &ctx.scene.material_maps;
+        let generations = [ctx.scene.generation(), ctx.targets.generation(), maps.generation()];
+        if state.groups.as_ref().is_none_or(|(made_for, _)| *made_for != generations) {
+            let resources = Resources {
+                scene: ctx.scene,
+                targets: ctx.targets,
+                pool: &kit.pool,
+                page_views: &state.page_views,
+                shadows: &state.shadows,
+                cull_params: &kit.cull_params,
+                sizes: &kit.sizes,
+                first_pairs: &kit.first_pairs,
+            };
+            state.groups = Some((generations, passes::bind_groups(gpu, &kit.stages, &resources, maps)));
+        }
+    }
+
+    fn encode(&self, ctx: &mut FrameContext<'_>, sun: bool, first: bool) {
+        let (Some(kit), Some(state)) = (&self.kit, self.cameras.get(ctx.view_index)) else { return };
+        let Some((_, groups)) = &state.groups else { return };
+        let Kit { pool, .. } = kit;
+        let encoder = &mut *ctx.encoder;
+        let scene = &*ctx.scene;
+        let shadows = &self.scratch.shadows;
+
+        self.mark(encoder, 0);
+        encoder.copy_buffer_to_buffer(&state.sampled, 0, &scene.shadow_views, 0, state.sampled.size());
+        if first {
+            encoder.clear_buffer(&pool.state, S_BOXES * 4, Some(4));
+        }
+        encoder.clear_buffer(&pool.state, (S_BOXES + 1) * 4, Some((S_ROUGH - S_BOXES - 1) * 4));
+        encoder.clear_buffer(&pool.state, S_SLOT_COUNT * 4, None);
+        encoder.clear_buffer(&pool.masks, 0, None);
+        encoder.clear_buffer(&pool.counters, 0, None);
+        let begin = |encoder: &'_ mut wgpu::CommandEncoder, label| {
+            encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: None }).forget_lifetime()
+        };
+
+        // Which pages are wanted, where they go, and which of them are drawn.
+        let mut run = Recorder { pass: begin(encoder, "shadow pages"), kit, groups };
+        if shadows.moved_count != 0 {
+            if first {
+                run.run(passes::FIND_CASTERS, dispatch_rows(shadows.moved_count));
+            }
+            run.size(0);
+            run.indirect(passes::TOUCH, None, 0);
+        }
+        let [width, height] = ctx.targets.size;
+        run.run(passes::MARK, [width.div_ceil(16), height.div_ceil(16)]);
+        if sun {
+            run.run(passes::ABOVE, [1, 1]);
+        }
+        if shadows.light_count != 0 {
+            run.run(passes::WHOLE, [shadows.light_count.div_ceil(64), 1]);
+        }
+        let slots = [pool.slot_count().div_ceil(64), 1];
+        let words = [MASK_WORDS / 64, 1];
+        run.run(passes::SLOT_STATES, slots);
+        run.run(passes::ASK, words);
+        run.run(passes::PLAN, [1, 1]);
+        run.run(passes::LIST_PAGES, words);
+        run.run(passes::LIST_SLOTS, slots);
+        run.run(passes::ASSIGN, slots);
+        run.run(passes::COLLECT, slots);
+        run.size(1);
+        drop(run);
+
+        self.mark(encoder, 1);
+
+        // The clusters in them. Pages of geometry that are missing go into the camera's list of requests.
+        let mask = u64::from(MASK_WORDS) * 4;
+        encoder.copy_buffer_to_buffer(&pool.masks, M_DRAWN * 4, &pool.draw_mask, 0, mask);
+        let requests = u64::from(C_REQUESTS) * 4;
+        encoder.copy_buffer_to_buffer(&scene.counters, requests, &pool.counters, requests, 4);
+        for args in &scene.node_args {
+            encoder.copy_buffer_to_buffer(&scene.args_template, 0, args, 0, args.size());
+        }
+        let mut run = Recorder { pass: begin(encoder, "clusters in shadow pages"), kit, groups };
+        run.indirect(passes::INSTANCES, Some(MAX_BVH_LEVELS), 1);
+        for level in 0..ctx.bvh_levels.min(MAX_BVH_LEVELS) {
+            let odd = level & 1 == 1;
+            run.set(passes::NODES, if odd { PASSES.len() } else { passes::NODES }, Some(level));
+            run.pass.dispatch_workgroups_indirect(&scene.node_args[usize::from(odd)], u64::from(C_NODES_P1 + level) * 16);
+        }
+        run.size(2);
+        run.indirect(passes::CLUSTERS, Some(MAX_BVH_LEVELS), 2);
+        run.size(3);
+        run.indirect(passes::EXPAND, None, 3);
+        run.size(4);
+        run.indirect(passes::TRIANGLES, None, 4);
+        run.size(5);
+        drop(run);
+        encoder.copy_buffer_to_buffer(&pool.counters, requests, &scene.counters, requests, 4);
+        self.mark(encoder, 2);
+
+        let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("shadow pages"),
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &pool.atlas,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        for stage in passes::CLEAR..PASSES.len() {
+            let Pipeline::Draw(pipeline) = &kit.stages[stage].pipeline else { continue };
+            render.set_pipeline(pipeline);
+            let bin = stage.saturating_sub(passes::DRAWS) as u32;
+            for (number, group) in groups[stage].iter().enumerate() {
+                let offset = [bin * kit.stride];
+                render.set_bind_group(number as u32, group, if number == 0 { &offset } else { &[] });
+            }
+            render.draw_indirect(&pool.args, (A_CLEAR + (stage - passes::CLEAR) as u64) * 16);
+        }
+        drop(render);
+        self.mark(encoder, 3);
+    }
 }
+
+const _: () = assert!(size_of::<PageView>() == 112 && size_of::<MarkLight>() == 32 && size_of::<SunLevel>() == 32);
+const _: () = assert!(offset_of!(Shadows, levels) == 48 && size_of::<Shadows>() & 15 == 0);

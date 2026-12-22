@@ -1,0 +1,346 @@
+//! The state of a world's physics and the order of a step.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use glam::Vec3;
+use horizon_scene::{EntityId, World};
+use rapier3d::dynamics::{
+    CCDSolver, ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet, RigidBodyHandle,
+    RigidBodySet, SoftBodySet,
+};
+use rapier3d::geometry::{BroadPhaseBvh, ColliderHandle, ColliderSet, NarrowPhase};
+use rapier3d::math::Pose;
+use rapier3d::parry::shape::SharedShape;
+use rapier3d::parry::query::{DefaultQueryDispatcher, ShapeCastOptions};
+use rapier3d::pipeline::{PhysicsPipeline, QueryFilter, QueryPipeline};
+
+use crate::character::Character;
+use crate::contacts::{Collector, Contacts};
+use crate::convert::{pose, vec3, vector};
+use crate::pose::{Pose3D, set_world_pose};
+use crate::shapes::{Built, Order};
+use crate::{
+    BlockCollider3D, CharacterBody3D, CharacterState3D, Collider3D, Contact3D, RigidBody3D, SpringArm3D, query,
+};
+
+/// Everything of rapier's that a step reads and writes.
+#[derive(Default)]
+pub struct Sim {
+    pub params: IntegrationParameters,
+    pub islands: IslandManager,
+    pub broad: BroadPhaseBvh,
+    pub narrow: NarrowPhase,
+    pub bodies: RigidBodySet,
+    pub colliders: ColliderSet,
+    pub joints: ImpulseJointSet,
+    pub multibodies: MultibodyJointSet,
+    // From here on nothing outlives a step.
+    pub soft: SoftBodySet,
+    pub ccd: CCDSolver,
+    pub pipeline: PhysicsPipeline,
+}
+
+impl Sim {
+    pub fn queries<'a>(&'a self, filter: QueryFilter<'a>) -> QueryPipeline<'a> {
+        self.broad.as_query_pipeline(&DefaultQueryDispatcher, &self.bodies, &self.colliders, filter)
+    }
+
+    /// Tells the queries where a collider is now, instead of at the next step.
+    pub fn refresh(&mut self, handle: ColliderHandle) {
+        if let Some(collider) = self.colliders.get(handle) {
+            rapier(|| self.broad.set_aabb(&self.params, handle, collider.compute_aabb()));
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Kind {
+    #[default]
+    Static,
+    Dynamic,
+    Kinematic,
+    Character,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Source {
+    Collider(Collider3D),
+    Block(BlockCollider3D),
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ColliderRecord {
+    pub source: Source,
+    /// `None` while it is switched off or its shape isn't registered.
+    pub handle: Option<ColliderHandle>,
+    /// Set for a shape from the registry.
+    pub built: Option<Built>,
+}
+
+/// A pose as physics last saw it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Place {
+    pub position: Vec3,
+    pub rotation: glam::Quat,
+    pub scale: Vec3,
+}
+
+impl From<Pose3D> for Place {
+    fn from(p: Pose3D) -> Self {
+        Self { position: p.position, rotation: p.rotation, scale: p.scale }
+    }
+}
+
+impl Place {
+    pub fn pose(&self) -> Pose {
+        pose(self.position, self.rotation)
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Arm {
+    pub component: SpringArm3D,
+    pub length: f32,
+    /// The nearest entity above that physics moves. The arm goes along with it, and never hits it.
+    pub carrier: Option<EntityId>,
+    /// From the carrier, or the world without one.
+    local: Pose,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Record {
+    pub kind: Kind,
+    /// From the parent up to the root.
+    pub ancestors: Vec<EntityId>,
+    pub place: Place,
+    pub body: Option<RigidBodyHandle>,
+    pub rigid: Option<RigidBody3D>,
+    pub character: Option<Character>,
+    pub colliders: Vec<ColliderRecord>,
+    pub arm: Option<Arm>,
+    /// The mass of a dynamic body that no collider has.
+    pub bare: f32,
+    /// The last [`State::sync`] that found the entity.
+    pub seen: u32,
+}
+
+#[derive(Default)]
+pub struct State {
+    pub sim: Sim,
+    pub records: BTreeMap<EntityId, Record>,
+    pub owners: BTreeMap<(u32, u32), EntityId>,
+    /// Owners of colliders that are gone, until the next step has reported the end of their contacts.
+    pub retired: Vec<(ColliderHandle, EntityId, bool)>,
+    pub pushes: Vec<(EntityId, Vec3, Option<Vec3>)>,
+    pub contacts: Contacts,
+    pub syncs: u32,
+    /// Shapes that are in use, so that equal colliders share one.
+    pub built: BTreeMap<Order, SharedShape>,
+    pub problems: Vec<crate::Problem3D>,
+    /// Bodies whose parent's scale has been reported.
+    pub uneven: BTreeSet<EntityId>,
+    // From here on nothing outlives a step.
+    pub ids: Vec<EntityId>,
+    pub events: Collector,
+    pub walk: crate::character::Scratch,
+}
+
+impl State {
+    pub fn owner(&self, handle: ColliderHandle) -> Option<EntityId> {
+        self.owners.get(&handle.into_raw_parts()).copied()
+    }
+
+    pub fn step(&mut self, dt: f32, gravity: Vec3) {
+        self.sim.params.dt = dt;
+        self.contacts.changes.clear();
+        for (entity, impulse, at) in self.pushes.drain(..) {
+            let Some(record) = self.records.get(&entity).filter(|r| r.kind == Kind::Dynamic) else { continue };
+            let Some(body) = record.body.and_then(|b| self.sim.bodies.get_mut(b)) else { continue };
+            match at {
+                Some(at) => body.apply_impulse_at_point(vector(impulse), vector(at), true),
+                None => body.apply_impulse(vector(impulse), true),
+            }
+        }
+        for record in self.records.values().filter(|r| r.kind == Kind::Kinematic) {
+            if let Some(body) = record.body.and_then(|b| self.sim.bodies.get_mut(b)) {
+                body.set_next_kinematic_position(record.place.pose());
+            }
+        }
+
+        let sim = &mut self.sim;
+        rapier(|| {
+            sim.pipeline.step(
+                vector(gravity),
+                &sim.params,
+                &mut sim.islands,
+                &mut sim.broad,
+                &mut sim.narrow,
+                &mut sim.bodies,
+                &mut sim.colliders,
+                &mut sim.joints,
+                &mut sim.multibodies,
+                &mut sim.soft,
+                &mut sim.ccd,
+                &(),
+                &self.events,
+            );
+        });
+        for record in self.records.values_mut().filter(|r| r.kind == Kind::Dynamic) {
+            let Some(body) = record.body.and_then(|b| self.sim.bodies.get(b)) else { continue };
+            record.place.position = vec3(body.translation());
+            record.place.rotation = crate::convert::quat(*body.rotation());
+            if let Some(rigid) = &mut record.rigid {
+                rigid.velocity = vec3(body.linvel());
+                rigid.angular_velocity = vec3(body.angvel());
+            }
+        }
+        self.read_events();
+
+        let mut ids = std::mem::take(&mut self.ids);
+        ids.clear();
+        ids.extend(self.records.iter().filter(|(_, r)| r.kind == Kind::Character).map(|(id, _)| *id));
+        for id in &ids {
+            self.step_character(*id, dt);
+        }
+        ids.clear();
+        ids.extend(self.records.iter().filter(|(_, r)| r.arm.is_some()).map(|(id, _)| *id));
+        for id in &ids {
+            self.step_arm(*id, dt);
+        }
+        self.ids = ids;
+        self.contacts.finish();
+    }
+
+    fn read_events(&mut self) {
+        let mut events = std::mem::take(self.events.events());
+        for e in events.drain(..) {
+            let (first, second) = (e.event.collider1(), e.event.collider2());
+            // Its owner, whether it is a sensor, and where it is.
+            let find = |handle: ColliderHandle| {
+                if let Some(owner) = self.owner(handle) {
+                    let collider = self.sim.colliders.get(handle);
+                    let at = collider.map_or(Vec3::ZERO, |c| vec3(c.translation()));
+                    return Some((owner, collider.is_some_and(|c| c.is_sensor()), at));
+                }
+                let gone = self.retired.iter().find(|(h, ..)| *h == handle)?;
+                Some((gone.1, gone.2, self.records.get(&gone.1).map_or(Vec3::ZERO, |r| r.place.position)))
+            };
+            let (Some(a), Some(b)) = (find(first), find(second)) else { continue };
+            let sensor = e.event.sensor();
+            // Characters count what they touch themselves.
+            let walks = |id| self.records.get(&id).is_some_and(|r| r.kind == Kind::Character);
+            if a.0 == b.0 || !sensor && (walks(a.0) || walks(b.0)) {
+                continue;
+            }
+            // The place of the other one is as near as a sensor can say.
+            let near = if a.1 { b.2 } else { a.2 };
+            if e.event.started() {
+                let (point, normal) =
+                    e.place.unwrap_or_else(|| (near, (b.2 - a.2).try_normalize().unwrap_or(Vec3::Y)));
+                self.contacts.begin(a.0, b.0, sensor, point, normal);
+            } else {
+                self.contacts.end(a.0, b.0, sensor, near);
+            }
+        }
+        *self.events.events() = events;
+        self.retired.clear();
+    }
+
+    pub fn set_arm(&mut self, id: EntityId, component: &SpringArm3D) {
+        let Some(record) = self.records.get(&id) else { return };
+        let moves = |id: &&EntityId| self.records.get(id).is_some_and(|r| r.kind != Kind::Static);
+        let carrier = record.ancestors.iter().find(moves).copied();
+        let here = record.place.pose();
+        let local = match carrier {
+            Some(carrier) => self.records[&carrier].place.pose().inv_mul(&here),
+            None => here,
+        };
+        let full = component.length.max(0.0);
+        let length = record.arm.as_ref().map_or(full, |arm| arm.length.min(full));
+        if let Some(record) = self.records.get_mut(&id) {
+            record.arm = Some(Arm { component: component.clone(), length, carrier, local });
+        }
+    }
+
+    fn step_arm(&mut self, id: EntityId, dt: f32) {
+        let Some(arm) = self.records.get(&id).and_then(|r| r.arm.as_ref()) else { return };
+        let (component, was) = (&arm.component, arm.length);
+        let pivot = match arm.carrier.and_then(|c| self.records.get(&c)) {
+            Some(carrier) => carrier.place.pose() * arm.local,
+            None => arm.local,
+        };
+        let filter = crate::Filter { mask: component.layer, exclude: arm.carrier.or(Some(id)), sensors: false };
+        let full = component.length.max(0.0);
+        let back = vec3(pivot.rotation * vector(Vec3::Z));
+        let hit = self.shapecast(vec3(pivot.translation), back, full, &query::ball(component.radius), filter);
+        let free = hit.map_or(full, |hit| hit.distance);
+        // In at once, and out again at its own speed.
+        let length = free.min(was + component.return_speed.max(0.0) * dt);
+        if let Some(arm) = self.records.get_mut(&id).and_then(|r| r.arm.as_mut()) {
+            arm.length = length;
+        }
+    }
+
+    pub fn write_back(&self, world: &mut World) {
+        let depth = self.records.values().map(|r| r.ancestors.len()).max().unwrap_or(0);
+        // Parents first, because an entity's children go where it goes.
+        for depth in 0..=depth {
+            for (id, record) in self.records.iter().filter(|(_, r)| r.ancestors.len() == depth) {
+                if !matches!(record.kind, Kind::Dynamic | Kind::Character) {
+                    continue;
+                }
+                let Place { position, rotation, scale } = record.place;
+                if world.contains(*id) {
+                    set_world_pose(world, *id, Pose3D { position, rotation, scale });
+                }
+                if let (Some(rigid), Some(out)) = (&record.rigid, world.get_mut::<RigidBody3D>(*id)) {
+                    out.velocity = rigid.velocity;
+                    out.angular_velocity = rigid.angular_velocity;
+                }
+                if let (Some(walk), Some(out)) = (&record.character, world.get_mut::<CharacterBody3D>(*id)) {
+                    out.velocity = walk.component.velocity;
+                }
+            }
+        }
+    }
+
+    pub fn character(&self, entity: EntityId) -> Option<CharacterState3D> {
+        Some(self.records.get(&entity)?.character.as_ref()?.state())
+    }
+
+    pub fn leave_floor(&mut self, entity: EntityId) {
+        if let Some(walk) = self.records.get_mut(&entity).and_then(|r| r.character.as_mut()) {
+            walk.leaving = true;
+        }
+    }
+
+    pub fn push(&mut self, entity: EntityId, impulse: Vec3, at: Option<Vec3>) {
+        self.pushes.push((entity, impulse, at));
+    }
+
+    pub fn arm_length(&self, entity: EntityId) -> Option<f32> {
+        Some(self.records.get(&entity)?.arm.as_ref()?.length)
+    }
+
+    pub fn contacts(&self) -> &[Contact3D] {
+        &self.contacts.changes
+    }
+}
+
+/// Runs a part of rapier. The tests count what it allocates apart from the rest.
+pub fn rapier<T>(run: impl FnOnce() -> T) -> T {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    return crate::tests::counted(run);
+    #[cfg(not(all(test, not(target_arch = "wasm32"))))]
+    run()
+}
+
+/// A sweep that ends `gap` away from what it hits, and starts out of what it is in.
+pub fn cast_to(distance: f32, gap: f32) -> ShapeCastOptions {
+    ShapeCastOptions {
+        max_time_of_impact: distance,
+        target_distance: gap,
+        stop_at_penetration: false,
+        compute_impact_geometry_on_penetration: true,
+    }
+}

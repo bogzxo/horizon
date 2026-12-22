@@ -1,1 +1,396 @@
-// cull.wgsl: cs_instance_cull, cs_node_cull and cs_cluster_cull (plan section 5.2). Empty until slot 1D fills it.
+// cull.wgsl: cs_instance_cull, cs_node_cull and cs_cluster_cull (plan section 5.2).
+//
+// Every test here may keep something that cannot be seen, and must never drop something that can. The
+// boxes are therefore a little larger than exact arithmetic would make them, see world_box().
+//
+// What it culls for comes from another file, which goes in front of this one: `view`, `occluded`, and `enter` and
+// `leave`, which every work item passes when it comes out of a queue and when it goes into a list. The camera's
+// is cull/camera.wgsl. The shadow pages have their own, for many views in one run.
+struct CullParams {                   // 16 bytes, dynamic offset, written once when the pipelines are made
+    pass_index: u32, src_region: u32, src_count: u32, dst_count: u32,
+}
+struct GpuDispatchArgs { x: atomic<u32>, y: u32, z: u32, pad: u32 }
+
+@group(0) @binding(2) var<uniform> params: CullParams;
+@group(1) @binding(0) var<storage, read> instances: array<GpuInstance>;
+@group(1) @binding(1) var<storage, read> meshes: array<GpuMesh>;
+@group(1) @binding(2) var<storage, read> bvh_nodes: array<GpuBvhNode>;
+@group(1) @binding(3) var<storage, read> headers: array<GpuClusterHeader>;
+@group(1) @binding(4) var<storage, read_write> page_table: array<atomic<u32>>;  // slots, then stamps
+@group(2) @binding(0) var<storage, read_write> work_queue: array<GpuWorkItem>;  // four regions
+@group(2) @binding(1) var<storage, read_write> cluster_queue: array<GpuWorkItem>;  // one region a pass
+@group(2) @binding(2) var<storage, read_write> counters: array<atomic<u32>, 64>;
+@group(2) @binding(3) var<storage, read_write> next_args: array<GpuDispatchArgs, 32>;
+@group(2) @binding(4) var<storage, read_write> visible_clusters: array<GpuVisibleCluster>;
+@group(2) @binding(5) var<storage, read_write> raster_list: array<u32>;         // one region a bin
+@group(2) @binding(6) var<storage, read_write> requests: array<vec2<u32>>;
+
+// Regions 0 and 1 of the work queue hold the levels in turn.
+const REGION_SEEDS = 2u; const REGION_OCCLUDED = 3u;
+// The bits of C_OVERFLOW.
+const OVERFLOW_NODES = 1u; const OVERFLOW_CLUSTERS = 2u; const OVERFLOW_VISIBLE = 4u;
+
+/// How far a transformed point may be off, as a share of the numbers it was made from. A vertex and the
+/// box around it each round a few times by 2^-24.
+const ROUNDING = 1e-6;
+/// Rasterisers move vertices onto a grid of 1/256 pixel. This is more than that and the rounding before it.
+const SNAP_PX = 0.015625;
+
+/// Relative to a camera. The extent holds the rounding of whatever is drawn inside.
+struct WorldBox { center: vec3<f32>, extent: vec3<f32> }
+
+fn translation(m: mat3x4<f32>) -> vec3<f32> { return vec3<f32>(m[0].w, m[1].w, m[2].w); }
+
+fn world_box(m: mat3x4<f32>, camera: vec3<f32>, center: vec3<f32>, extent: vec3<f32>) -> WorldBox {
+    let size = to_world_extent(m, abs(center) + extent) + abs(translation(m)) + abs(camera);
+    return WorldBox(to_world(m, center) - camera, to_world_extent(m, extent) + size * ROUNDING);
+}
+
+/// The LOD predicate for two groups at once: the one a cluster was simplified into and the one it came
+/// from. A group's children ask in the first place and its parents in the second, with the same bits.
+/// Both answers come out of one expression, so that a compiler has no reason to round them differently.
+fn refine(into: vec4<f32>, origin: vec4<f32>, errors: vec2<f32>, world: mat3x4<f32>, scale: f32) -> vec2<bool> {
+    let distance = vec2<f32>(length(to_world(world, into.xyz) - view.camera_pos),
+                             length(to_world(world, origin.xyz) - view.camera_pos));
+    let nearest = max(distance - vec2<f32>(into.w, origin.w) * scale, vec2<f32>(view.near));
+    let limit = select(nearest, vec2<f32>(1.0), (view.flags & VIEW_ORTHO) != 0u);
+    return errors * scale * view.lod_scale > limit;
+}
+
+/// Whether anything below a node may be refined. True whenever refine() is for a group inside, in spite of
+/// rounding: a group the traversal misses while its parents step aside would be a hole.
+fn may_refine(sphere: vec4<f32>, error: f32, world: mat3x4<f32>, scale: f32) -> bool {
+    let projected = error * scale * view.lod_scale * (1.0 + 4.0 * ROUNDING);
+    if (view.flags & VIEW_ORTHO) != 0u { return projected > 1.0; }
+    let ball = world_box(world, view.camera_pos, sphere.xyz, vec3<f32>(sphere.w));
+    let slack = (length(ball.center) + length(ball.extent) + length(view.camera_pos)) * 4.0 * ROUNDING;
+    return projected > max(length(ball.center) - sphere.w * scale - slack, view.near);
+}
+
+fn in_frustum(box: WorldBox) -> bool {
+    for (var i = 0u; i < 5u; i++) {
+        let plane = view.planes[i];
+        if dot(plane.xyz, box.center) + plane.w < -dot(abs(plane.xyz), box.extent) { return false; }
+    }
+    return true;
+}
+
+/// Pixels, and the greatest depth, which is the nearest. When it crosses the near plane the rest is unknown.
+struct ScreenBox { lo: vec2<f32>, hi: vec2<f32>, nearest: f32, crosses_near: bool }
+
+fn project_box(box: WorldBox, view_proj: mat4x4<f32>) -> ScreenBox {
+    var out = ScreenBox(vec2<f32>(1e30), vec2<f32>(-1e30), 0.0, false);
+    for (var i = 0u; i < 8u; i++) {
+        let corner = vec3<f32>(vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u)) * 2.0 - 1.0;
+        let clip = view_proj * vec4<f32>(box.center + box.extent * corner, 1.0);
+        // Depth 1 is the near plane, of this camera or of last frame's, in a perspective or an
+        // orthographic view. Behind the camera w is negative and z is not.
+        if clip.z >= clip.w { out.crosses_near = true; return out; }
+        let ndc = clip.xyz / clip.w;
+        let px = (ndc.xy * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy;
+        out.lo = min(out.lo, px);
+        out.hi = max(out.hi, px);
+        out.nearest = max(out.nearest, ndc.z);
+    }
+    return out;
+}
+
+/// Pass 0 asks where a box WAS against last frame's HZB. A wrong "yes" only sends it to pass 1.
+fn was_occluded(instance: u32, center: vec3<f32>, extent: vec3<f32>) -> bool {
+    if (view.flags & VIEW_HZB_VALID) == 0u { return false; }
+    return occluded(project_box(world_box(instances[instance].prev_world, view.prev_camera_pos, center, extent),
+                                view.prev_view_proj));
+}
+
+/// Pass 1 asks where it IS against the depth pass 0 has drawn in this frame. A "yes" is final.
+fn is_occluded(instance: u32, center: vec3<f32>, extent: vec3<f32>, now: WorldBox) -> bool {
+    if params.pass_index == 0u { return was_occluded(instance, center, extent); }
+    return occluded(project_box(now, view.view_proj));
+}
+
+// Appending. If every invocation added to the shared counters by itself, they would all wait for the same
+// word. So a workgroup counts among itself first, one invocation takes the places of all, and then each
+// fills its own. Every place that exists is filled, because the next dispatch reads up to the counter.
+var<workgroup> wanted: array<atomic<u32>, 6>;
+var<workgroup> places: array<u32, 6>;
+
+/// Takes the places of a whole workgroup in one list. `kind` is the list's number in `wanted`.
+fn take(kind: u32, counter: u32) -> u32 {
+    let count = atomicLoad(&wanted[kind]);
+    if count != 0u { places[kind] = atomicAdd(&counters[counter], count); }
+    return count;
+}
+/// The same for a list of nodes, whose dispatch arguments grow with it: 8 nodes a workgroup.
+fn take_nodes(kind: u32, counter: u32) {
+    let count = take(kind, counter);
+    if count != 0u { atomicMax(&next_args[counter].x, (min(places[kind] + count, QUEUE_CAP) + 7u) / 8u); }
+}
+fn put_node(region: u32, at: u32, item: GpuWorkItem) {
+    if at < QUEUE_CAP { work_queue[region * QUEUE_CAP + at] = leave(item); } else { atomicOr(&counters[C_OVERFLOW], OVERFLOW_NODES); }
+}
+fn put_cluster(pass_index: u32, at: u32, item: GpuWorkItem) {
+    if at < CLUSTER_CAP { cluster_queue[pass_index * CLUSTER_CAP + at] = leave(item); } else { atomicOr(&counters[C_OVERFLOW], OVERFLOW_CLUSTERS); }
+}
+
+const DROP = 0xffffffffu;
+
+// Reading. For DX12, naga turns atomicLoad() on a buffer into an atomic "or" with 0, so invocations that read
+// the same word wait for each other too. One of them therefore reads what all of a workgroup want to know.
+struct Asked {
+    count: u32,                       // entries in the list that is worked on
+    page: u32, child_page: u32,       // of the first cluster of the workgroup, whose neighbours often share them
+    page_resident: bool, child_page_resident: bool,
+}
+var<workgroup> asked: Asked;
+var<private> known: Asked;            // the same, once it has been read
+
+// Lists of cs_instance_cull.
+const SEEN = 0u; const LATER = 1u;
+
+fn judge_instance(instance: u32) -> u32 {
+    if (instances[instance].flags & INSTANCE_VISIBLE) == 0u { return DROP; }
+    let mesh = instances[instance].mesh;
+    // A mesh that isn't registered yet has an empty record, whose nodes would be those of another mesh.
+    if mesh >= arrayLength(&meshes) || meshes[mesh].cluster_count == 0u { return DROP; }
+    let center = meshes[mesh].bounds_center;
+    let extent = meshes[mesh].half_extent;
+    let box = world_box(instances[instance].world, view.camera_pos, center, extent);
+    if !in_frustum(box) { return DROP; }
+    if !is_occluded(instance, center, extent, box) { return SEEN; }
+    return select(DROP, LATER, params.pass_index == 0u);
+}
+
+@compute @workgroup_size(64)
+fn cs_instance_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    if local == 0u {
+        if params.pass_index == 0u {
+            asked.count = view.instance_count;
+        } else {
+            asked.count = min(atomicLoad(&counters[C_OCCLUDED_INSTANCES]), QUEUE_CAP);
+        }
+    }
+    known = workgroupUniformLoad(&asked);
+    var instance = id.x;
+    var kind = DROP;
+    if id.x < known.count {
+        if params.pass_index == 1u { instance = work_queue[REGION_OCCLUDED * QUEUE_CAP + id.x].instance; }
+        kind = judge_instance(instance);
+    }
+    var place = 0u;
+    if kind != DROP { place = atomicAdd(&wanted[kind], 1u); }
+    workgroupBarrier();
+    if local == 0u {
+        // Pass 0 seeds level 0 in region 0. Pass 1 adds to the nodes pass 0 left in the seed region, and
+        // cs_make_args counts those.
+        if params.pass_index == 0u {
+            take_nodes(SEEN, params.src_count);
+            take(LATER, C_OCCLUDED_INSTANCES);
+        } else {
+            take(SEEN, params.src_count);
+        }
+    }
+    workgroupBarrier();
+    if kind == DROP { return; }
+    put_node(select(REGION_OCCLUDED, params.src_region, kind == SEEN), places[kind] + place, GpuWorkItem(instance, 0u));
+}
+
+// Lists of cs_node_cull. Clusters have one list a pass.
+const NODES_NOW = 0u; const NODES_LATER = 1u; const CLUSTERS_NOW = 2u;
+
+/// Which list a child of a node goes to.
+fn judge_child(node: GpuBvhChild, instance: u32) -> u32 {
+    if node.child == NONE { return DROP; }
+    let world = instances[instance].world;
+    if !may_refine(node.lod_sphere, node.max_parent_error, world, instances[instance].max_scale) { return DROP; }
+    let box = world_box(world, view.camera_pos, node.center, node.half_extent);
+    if !in_frustum(box) { return DROP; }
+    let hidden = is_occluded(instance, node.center, node.half_extent, box);
+    if hidden && params.pass_index == 1u { return DROP; }
+    if (node.child >> 31u) == 0u { return select(NODES_NOW, NODES_LATER, hidden); }
+    return CLUSTERS_NOW + select(params.pass_index, 1u, hidden);
+}
+
+@compute @workgroup_size(64)          // 8 nodes a workgroup, one invocation a child
+fn cs_node_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    if local == 0u { asked.count = min(atomicLoad(&counters[params.src_count]), QUEUE_CAP); }
+    known = workgroupUniformLoad(&asked);
+    let slot = id.x >> 3u;
+    var kind = DROP;
+    var instance = 0u;
+    var child = 0u;
+    // A leaf holds bits 0..26 first cluster of the group, bits 26..31 cluster count - 1.
+    var count = 1u;
+    if slot < known.count {
+        let item = enter(work_queue[params.src_region * QUEUE_CAP + slot]);
+        let mesh = instances[item.instance].mesh;
+        let node = bvh_nodes[meshes[mesh].bvh_base + item.index].children[id.x & 7u];
+        instance = item.instance;
+        child = node.child;
+        kind = judge_child(node, instance);
+        if kind != DROP && kind >= CLUSTERS_NOW {
+            count = ((node.child >> 26u) & 31u) + 1u;
+            child = meshes[mesh].cluster_base + (node.child & 0x3ffffffu);
+        }
+    }
+    var place = 0u;
+    if kind != DROP { place = atomicAdd(&wanted[kind], count); }
+    workgroupBarrier();
+    if local == 0u {
+        take_nodes(NODES_NOW, params.dst_count);
+        take(NODES_LATER, C_NODES_P2);
+        take(CLUSTERS_NOW, C_CLUSTERS);
+        take(CLUSTERS_NOW + 1u, C_CLUSTERS + 1u);
+    }
+    workgroupBarrier();
+    if kind == DROP { return; }
+    let first = places[kind] + place;
+    if kind == NODES_NOW {
+        put_node(params.dst_count & 1u, first, GpuWorkItem(instance, child));
+    } else if kind == NODES_LATER {
+        put_node(REGION_SEEDS, first, GpuWorkItem(instance, child));
+    } else {
+        for (var i = 0u; i < count; i++) { put_cluster(kind - CLUSTERS_NOW, first + i, GpuWorkItem(instance, child + i)); }
+    }
+}
+
+fn resident(page: u32) -> bool { return atomicLoad(&page_table[page]) != NONE; }
+/// The same, from what the workgroup knows if it can be.
+fn is_resident(page: u32) -> bool {
+    if page == known.page { return known.page_resident; }
+    if page == known.child_page { return known.child_page_resident; }
+    return resident(page);
+}
+/// Marks a page as used in this frame. True for the first who does. Most come later and only look.
+fn stamp(page: u32) -> bool {
+    let at = view.page_capacity + page;
+    if atomicLoad(&page_table[at]) >= view.frame { return false; }
+    return atomicMax(&page_table[at], view.frame) < view.frame;
+}
+// Whether the workgroup has used the two pages it knows. One invocation stamps them for all.
+var<workgroup> used_page: atomic<u32>;
+var<workgroup> used_child_page: atomic<u32>;
+/// Marks a resident page as used.
+fn use_page(page: u32) {
+    if page == known.page { atomicStore(&used_page, 1u); }
+    else if page == known.child_page { atomicStore(&used_child_page, 1u); }
+    else { stamp(page); }
+}
+
+/// Whether every triangle of a cluster shows the camera its back. The question is asked in the mesh's own
+/// space, where the cone was made: which side of a triangle the camera is on doesn't change with the
+/// transform, not even with one that stretches or mirrors.
+fn faces_away(c: GpuClusterHeader, world: mat3x4<f32>, scale: f32) -> bool {
+    let cone = unpack4x8snorm(c.cone);
+    if cone.w >= 1.0 { return false; }
+    let x = cross(world[1].xyz, world[2].xyz);
+    let y = cross(world[2].xyz, world[0].xyz);
+    let z = cross(world[0].xyz, world[1].xyz);
+    let volume = dot(world[0].xyz, x);
+    // Too flat to turn the transform around.
+    if abs(volume) <= 1e-3 * scale * scale * scale { return false; }
+    let offset = view.camera_pos - translation(world);
+    let camera = (x * offset.x + y * offset.y + z * offset.z) / volume;
+    let center = c.cull_center - camera;
+    let reach = length(center);
+    let moved = (length(view.camera_pos) + length(translation(world))) * 4.0 * ROUNDING * scale * scale / abs(volume);
+    return dot(center, normalize(cone.xyz)) >= (cone.w + 1e-4) * reach + c.cull_radius + moved;
+}
+
+// Lists of cs_cluster_cull: the three bins by their numbers, then these. Triangles are only counted.
+const CLUSTER_LATER = 3u; const VISIBLE = 4u; const TRIANGLES = 5u;
+var<workgroup> crowded: bool;
+
+/// The bin of a cluster that is drawn, `CLUSTER_LATER` for one the next pass decides about, or `DROP`.
+fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
+    let world = instances[instance].world;
+    let scale = instances[instance].max_scale;
+
+    // The cut: my parent group is refined, and the group I came from is not.
+    let refined = refine(c.parent_sphere, c.lod_sphere, vec2<f32>(c.parent_error, c.self_error), world, scale);
+    if !refined.x || !is_resident(c.page) { return DROP; }
+    if c.child_page != NONE && refined.y {
+        if is_resident(c.child_page) { use_page(c.child_page); return DROP; }
+        if stamp(c.child_page) {
+            let at = atomicAdd(&counters[C_REQUESTS], 1u);
+            if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page, bitcast<u32>(c.self_error)); }
+        }
+    }
+    use_page(c.page);
+
+    let flags = instances[instance].flags;
+    let box = world_box(world, view.camera_pos, c.cull_center, c.half_extent);
+    if !in_frustum(box) { return DROP; }
+    let masked = ((c.layout_bits >> 8u) & 1u) != 0u || (flags & INSTANCE_FORCE_MASKED) != 0u;
+    if !masked && (flags & INSTANCE_NO_CONE) == 0u && (view.flags & VIEW_ORTHO) == 0u && faces_away(c, world, scale) { return DROP; }
+
+    let screen = project_box(box, view.view_proj);
+    var bin = select(BIN_OPAQUE, BIN_MASKED, masked);
+    if !screen.crosses_near {
+        // No pixel centre inside the rectangle: nothing this cluster has can be sampled.
+        if any(ceil(screen.lo - SNAP_PX - 0.5) > floor(screen.hi + SNAP_PX - 0.5)) { return DROP; }
+        let size = screen.hi - screen.lo;
+        if !masked && view.sw_max_px > 0.0 && max(size.x, size.y) <= view.sw_max_px { bin = BIN_SOFTWARE; }
+    }
+    if params.pass_index == 1u { return select(bin, DROP, occluded(screen)); }
+    return select(bin, CLUSTER_LATER, was_occluded(instance, c.cull_center, c.half_extent));
+}
+
+@compute @workgroup_size(64)
+fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    if local == 0u {
+        let count = min(atomicLoad(&counters[C_CLUSTERS + params.pass_index]), CLUSTER_CAP);
+        var first = Asked(count, NONE, NONE, false, false);
+        if id.x < count {
+            let cluster = cluster_queue[params.pass_index * CLUSTER_CAP + id.x].index;
+            first.page = headers[cluster].page;
+            first.child_page = headers[cluster].child_page;
+            first.page_resident = resident(first.page);
+            if first.child_page != NONE { first.child_page_resident = resident(first.child_page); }
+        }
+        asked = first;
+    }
+    known = workgroupUniformLoad(&asked);
+    var kind = DROP;
+    var item = GpuWorkItem(0u, 0u);
+    var triangles = 0u;
+    if id.x < known.count {
+        item = enter(cluster_queue[params.pass_index * CLUSTER_CAP + id.x]);
+        let c = headers[item.index];
+        triangles = (c.counts >> 8u) & 255u;
+        kind = judge_cluster(c, item.instance);
+    }
+    var place = 0u;
+    var shown = 0u;
+    if kind != DROP {
+        place = atomicAdd(&wanted[kind], 1u);
+        if kind != CLUSTER_LATER {
+            shown = atomicAdd(&wanted[VISIBLE], 1u);
+            atomicAdd(&wanted[TRIANGLES], triangles);
+        }
+    }
+    workgroupBarrier();
+    if local == 0u {
+        if atomicLoad(&used_page) != 0u { stamp(known.page); }
+        if atomicLoad(&used_child_page) != 0u { stamp(known.child_page); }
+        take(CLUSTER_LATER, C_CLUSTERS + 1u);
+        let count = take(VISIBLE, C_VISIBLE);
+        // When not all of them fit, those that do take their places one by one below.
+        crowded = places[VISIBLE] + count > VISIBLE_CAP;
+        if !crowded {
+            for (var bin = 0u; bin < 3u; bin++) { take(bin, C_RASTER + bin); }
+            take(TRIANGLES, C_TRIANGLES);
+        }
+    }
+    workgroupBarrier();
+    if kind == DROP { return; }
+    if kind == CLUSTER_LATER { put_cluster(1u, places[kind] + place, item); return; }
+    let visible = places[VISIBLE] + shown;
+    if visible >= VISIBLE_CAP { atomicOr(&counters[C_OVERFLOW], OVERFLOW_VISIBLE); return; }
+    var at = places[kind] + place;
+    if crowded {
+        at = atomicAdd(&counters[C_RASTER + kind], 1u);
+        atomicAdd(&counters[C_TRIANGLES], triangles);
+    }
+    visible_clusters[visible] = GpuVisibleCluster(leave(item).instance, item.index);
+    raster_list[kind * VISIBLE_CAP + at] = visible;
+}

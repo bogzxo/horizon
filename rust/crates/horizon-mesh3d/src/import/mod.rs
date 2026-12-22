@@ -1,16 +1,31 @@
-//! `.glb`, `.gltf` and `.obj` import. Slot 1A fills [`import`]; the types are the contract the cook
-//! service (2C) and Hex (4D) build on.
+//! `.glb`, `.gltf` and `.obj` import. The types are the contract the cook service (2C) and Hex (4D) build on.
+//!
+//! A model comes from anywhere, so nothing in it is believed. Every index and offset is checked before it
+//! is used, memory is taken in proportion to the bytes that are really there, and a path that leads out of
+//! the folder it may use is an error.
 
 use glam::{Affine3A, Vec2, Vec3, Vec4};
-// Named here for slot 1A, which reads glTF and its extensions with them.
-use gltf as _;
-use serde_json as _;
 
-use crate::TriMesh;
+use crate::{MaterialSlot, RasterClass, TriMesh};
+
+mod files;
+mod gltf_reader;
+mod images;
+mod obj_reader;
+
+pub use files::FolderFiles;
+pub use images::{pack_orm, read_image};
 
 /// Reads the files a model names, such as a `.bin`, a texture or an `.mtl`, by the path written in it.
 pub trait ImportFiles {
+    /// `path` is clean: it has no `..`, and `/` between its parts.
     fn read(&self, path: &str) -> std::io::Result<Vec<u8>>;
+
+    /// Where the model lies, seen from where [`read`](Self::read)'s paths start. The paths in a model start
+    /// here, and may lead out of this folder but never further up than `read` reaches.
+    fn folder(&self) -> &str {
+        ""
+    }
 }
 
 /// For models that hold everything themselves.
@@ -60,6 +75,16 @@ pub struct ImportedNode {
     pub mesh: Option<usize>,
 }
 
+/// What a model is put together from, without its triangles and pictures.
+#[derive(Clone, Debug, Default)]
+pub struct ModelOutline {
+    /// Parents come before their children. A node's `mesh` is a place in `parts`, and a part that several nodes
+    /// use is one mesh for all of them.
+    pub nodes: Vec<ImportedNode>,
+    /// A name for each mesh, all different. [`import_part`] knows the mesh by it.
+    pub parts: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ImportedMesh {
     pub name: String,
@@ -71,7 +96,7 @@ pub struct ImportedMesh {
 /// An index into [`ImportedModel::images`].
 pub type ImageIndex = usize;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ImportedMaterial {
     pub name: String,
     pub base_color: Vec4,
@@ -142,14 +167,100 @@ pub enum ImportError {
     Damaged { name: String, message: String },
     #[error("{name}: cannot read {file}: {source}")]
     File { name: String, file: String, source: std::io::Error },
+    /// No importer gives this any more.
     #[error("{name}: the importer is not built yet")]
     NotBuilt { name: String },
 }
 
-/// Reads a model. `name` is its path or file name: it picks the format and stands in front of messages.
-pub fn import(name: &str, _bytes: &[u8], _files: &dyn ImportFiles) -> Result<ImportedModel, ImportError> {
+/// The nodes of a model and the names of its meshes. It reads no other file, and an `.obj` has no parts.
+pub fn outline(name: &str, bytes: &[u8]) -> Result<ModelOutline, ImportError> {
     match ModelFormat::of(name) {
-        Some(_) => Err(ImportError::NotBuilt { name: name.into() }),
+        Some(ModelFormat::Gltf) => gltf_reader::outline(name, bytes),
+        Some(ModelFormat::Obj) => Ok(ModelOutline::default()),
         None => Err(ImportError::UnknownFormat { name: name.into() }),
     }
 }
+
+/// Reads one mesh of a model, as it is before its nodes place it, with the materials and pictures it needs and
+/// no others. `part` is a name that [`outline`] gives. The model has one node, which has that mesh and moves nothing.
+pub fn import_part(
+    name: &str,
+    bytes: &[u8],
+    files: &dyn ImportFiles,
+    part: &str,
+) -> Result<ImportedModel, ImportError> {
+    match ModelFormat::of(name) {
+        Some(ModelFormat::Gltf) => gltf_reader::read(name, bytes, files, Some(part)).map(with_few_warnings),
+        Some(ModelFormat::Obj) => {
+            Err(ImportError::Damaged { name: name.into(), message: "an .obj is one mesh and has no parts".into() })
+        }
+        None => Err(ImportError::UnknownFormat { name: name.into() }),
+    }
+}
+
+/// More than anybody reads.
+const MAX_WARNINGS: usize = 100;
+
+/// Reads a model. `name` is its path or file name: it picks the format and stands in front of messages.
+///
+/// Only paths that stay in the folder of `files` reach it. That is the model's own folder, or its project if
+/// [`ImportFiles::folder`] says where in it the model lies.
+pub fn import(name: &str, bytes: &[u8], files: &dyn ImportFiles) -> Result<ImportedModel, ImportError> {
+    match ModelFormat::of(name) {
+        Some(ModelFormat::Gltf) => gltf_reader::read(name, bytes, files, None),
+        Some(ModelFormat::Obj) => obj_reader::read(name, bytes, files),
+        None => Err(ImportError::UnknownFormat { name: name.into() }),
+    }
+    .map(with_few_warnings)
+}
+
+fn with_few_warnings(mut model: ImportedModel) -> ImportedModel {
+    // A broken exporter makes the same mistake in every face.
+    let more = model.warnings.len().saturating_sub(MAX_WARNINGS);
+    if more > 0 {
+        model.warnings.truncate(MAX_WARNINGS);
+        model.warnings.push(format!("And {more} more warnings."));
+    }
+    model
+}
+
+/// Collects the slots of one mesh. A slot stands for one material of the file.
+#[derive(Default)]
+struct Slots {
+    materials: Vec<Option<usize>>,
+}
+
+impl Slots {
+    /// The slot of a material. A mesh has at most 256, because each triangle keeps its slot in a byte.
+    fn of(&mut self, material: Option<usize>) -> Result<u8, String> {
+        let at = self.materials.iter().position(|m| *m == material).unwrap_or_else(|| {
+            self.materials.push(material);
+            self.materials.len() - 1
+        });
+        u8::try_from(at).map_err(|_| "a mesh uses more than 256 materials".into())
+    }
+
+    fn finish(self, mesh: TriMesh, name: String, materials: &[ImportedMaterial]) -> ImportedMesh {
+        let slot = |material: &Option<usize>| match material.and_then(|m| materials.get(m)) {
+            Some(material) => MaterialSlot { name: material.name.clone(), raster: raster_class(material) },
+            None => MaterialSlot::opaque("Default"),
+        };
+        let slots = self.materials.iter().map(slot).collect();
+        ImportedMesh { name, mesh: TriMesh { slots, ..mesh }, slot_materials: self.materials }
+    }
+}
+
+fn raster_class(material: &ImportedMaterial) -> RasterClass {
+    if material.two_sided || material.alpha_cutout > 0.0 { RasterClass::Masked } else { RasterClass::Opaque }
+}
+
+/// The name written in the file, or one made from its place.
+fn name_or(name: Option<&str>, kind: &str, index: usize) -> String {
+    match name.map(str::trim) {
+        Some(name) if !name.is_empty() => name.into(),
+        _ => format!("{kind} {index}"),
+    }
+}
+
+#[cfg(test)]
+mod tests;

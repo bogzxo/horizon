@@ -15,6 +15,8 @@ enum EventLoopMessage {
     Ready,
     Window(WindowUpdate),
     Presented,
+    /// The render thread's device is gone and it waits for a [`Display`] to go on with.
+    DeviceLost,
     Done(Result<(), RunError>),
 }
 
@@ -27,6 +29,19 @@ struct Tick {
     drawable: bool,
     window_status: crate::WindowSizeStatus,
 }
+
+/// What a presenter is made of. AppKit wants a surface created on the event loop's thread, so that
+/// thread makes these and the render thread makes its device from them.
+type Display = (wgpu::Instance, wgpu::Surface<'static>);
+
+fn display(window: &Arc<Window>) -> Result<Display, RunError> {
+    let instance = Presenter::device_instance();
+    let surface = instance.create_surface(window.clone())?;
+    Ok((instance, surface))
+}
+
+/// Devices lost one after the other without a frame shown before the player gives up.
+const MOST_LOSSES: u32 = 3;
 
 struct Recorded {
     frame: Frame,
@@ -121,16 +136,49 @@ fn simulation(
     Ok(())
 }
 
+/// Draws the frames as they come. A lost device is replaced by one made with `make`, on a display the
+/// event loop sends. The scene comes back by itself: what a new presenter has not seen is sent again.
 fn presentation(
-    mut presenter: Presenter,
+    make: impl Fn(Display) -> Result<Presenter, RunError>,
+    displays: Receiver<Display>,
     frames: Receiver<Recorded>,
     proxy: &EventLoopProxy<EventLoopMessage>,
 ) -> Result<(), RunError> {
+    let Ok(first) = displays.recv() else {
+        return Ok(());
+    };
+    let mut presenter = make(first)?;
+    if proxy.send_event(EventLoopMessage::Ready).is_err() {
+        return Ok(());
+    }
+    let mut losses = 0;
     while let Ok(recorded) = frames.recv() {
         if presenter.size() != recorded.extent {
             presenter.resize(recorded.extent);
         }
-        presenter.present(&recorded.frame)?;
+        match presenter.present(&recorded.frame) {
+            Ok(shown) => {
+                if shown {
+                    losses = 0;
+                }
+            }
+            Err(RunError::DeviceLost(reason)) => {
+                losses += 1;
+                if losses > MOST_LOSSES {
+                    return Err(RunError::DeviceLost(reason));
+                }
+                // The window can hold one surface at a time.
+                drop(presenter);
+                if proxy.send_event(EventLoopMessage::DeviceLost).is_err() {
+                    return Ok(());
+                }
+                let Ok(display) = displays.recv() else {
+                    return Ok(());
+                };
+                presenter = make(display)?;
+            }
+            Err(error) => return Err(error),
+        }
         if proxy.send_event(EventLoopMessage::Presented).is_err() {
             break;
         }
@@ -145,6 +193,7 @@ struct Host<F> {
     window: Option<Arc<Window>>,
     proxy: EventLoopProxy<EventLoopMessage>,
     ticks: Option<SyncSender<Tick>>,
+    displays: Option<SyncSender<Display>>,
     simulation: Option<JoinHandle<()>>,
     presentation: Option<JoinHandle<()>>,
     input: InputState,
@@ -216,10 +265,9 @@ where
         let Some(make) = self.make.take() else { return };
         let launch = || -> Result<_, RunError> {
             let window = Arc::new(events.create_window(attributes(&self.config)?)?);
-            // AppKit surface creation needs the event-loop thread. The device and
-            // its pipeline are created and used on the presentation thread.
-            let instance = GraphicsDevice::instance();
-            let surface = instance.create_surface(window.clone())?;
+            // The device and its pipeline are created and used on the presentation thread.
+            let (displays, given) = mpsc::sync_channel(1);
+            let _ = displays.send(display(&window)?);
             let render_window = window.clone();
             let vsync = self.config.vsync;
             let (render, frames) = mpsc::sync_channel(1);
@@ -230,19 +278,17 @@ where
                     .name("horizon-render".into())
                     .spawn(move || {
                         let result = run_worker(|| {
-                            let presenter = pollster::block_on(Presenter::create_for_surface(
-                                instance,
-                                surface,
-                                render_window,
-                                vsync,
-                                Presenter::diagnostics_enabled(),
-                                None,
-                            ))?;
-                            if proxy.send_event(EventLoopMessage::Ready).is_ok() {
-                                presentation(presenter, frames, &proxy)
-                            } else {
-                                Ok(())
-                            }
+                            let make = |(instance, surface): Display| {
+                                pollster::block_on(Presenter::create_for_surface(
+                                    instance,
+                                    surface,
+                                    render_window.clone(),
+                                    vsync,
+                                    Presenter::diagnostics_enabled(),
+                                    None,
+                                ))
+                            };
+                            presentation(make, given, frames, &proxy)
                         });
                         if result.is_err() {
                             let _ = proxy.send_event(EventLoopMessage::Done(result));
@@ -262,6 +308,7 @@ where
             );
             self.window = Some(window);
             self.ticks = Some(ticks);
+            self.displays = Some(displays);
             Ok(())
         };
         if let Err(error) = launch() {
@@ -299,6 +346,19 @@ where
                     }
                 } else {
                     self.request();
+                }
+            }
+            EventLoopMessage::DeviceLost => {
+                let (Some(window), Some(displays)) = (&self.window, &self.displays) else {
+                    return;
+                };
+                match display(window) {
+                    // The render thread takes it before it can lose another device.
+                    Ok(display) => drop(displays.try_send(display)),
+                    Err(error) => {
+                        self.error = Some(error);
+                        events.exit();
+                    }
                 }
             }
             EventLoopMessage::Done(result) => {
@@ -382,6 +442,7 @@ pub fn run_stock_player(
         proxy: event_loop.create_proxy(),
         window: None,
         ticks: None,
+        displays: None,
         simulation: None,
         presentation: None,
         input: InputState::default(),
@@ -399,6 +460,7 @@ pub fn run_stock_player(
     };
     let result = event_loop.run_app(&mut host);
     host.ticks.take();
+    host.displays.take();
     let panic = [host.simulation.take(), host.presentation.take()]
         .into_iter()
         .flatten()

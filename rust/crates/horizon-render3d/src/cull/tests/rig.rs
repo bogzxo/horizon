@@ -1,0 +1,666 @@
+//! A device, a scene in GPU memory, and a frame made of the real culling steps with a plain raster between.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use bytemuck::Pod;
+use glam::{Mat4, Vec2, Vec3};
+use horizon_nanite::gpu::*;
+use horizon_nanite::{NaniteMesh, bvh_levels, gpu_mesh};
+use wgpu::ShaderStages;
+
+use super::super::Cull;
+use super::shapes::reference_cut;
+use crate::frame::{FRAME, FrameContext, Occlusion, Step};
+use crate::pass::*;
+use crate::raster::hardware::{Hardware, rig::Scene as Lists};
+use crate::raster::merge::Merge;
+use crate::raster::software::Software;
+use crate::resources::*;
+use crate::shaders::{COMMON, compose};
+use crate::view::{self, ViewInputs};
+use crate::stream::Stream;
+use crate::{Caps3D, HardwareRaster, MeshHandle, PageJobs, RenderWorld3D, SoftwareRaster, View3D};
+
+pub struct Device {
+    pub name: String,
+    pub gpu: Gpu,
+}
+
+/// The adapters every GPU test runs on: Vulkan, DX12 with FXC, and DX12 with DXC when `HORIZON_DXC` names a
+/// `dxcompiler.dll`. `HORIZON_GPU_TEST_ONLY` picks one of them by its name. They have the limits of core
+/// WebGPU. `extra` features are taken where they exist.
+pub fn devices(extra: wgpu::Features) -> Vec<Device> {
+    assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
+    let mut wanted = vec![
+        ("Vulkan", wgpu::Backends::VULKAN, wgpu::Dx12Compiler::Fxc),
+        ("DX12 with FXC", wgpu::Backends::DX12, wgpu::Dx12Compiler::Fxc),
+    ];
+    if let Ok(dxc_path) = std::env::var("HORIZON_DXC") {
+        wanted.push(("DX12 with DXC", wgpu::Backends::DX12, wgpu::Dx12Compiler::DynamicDxc { dxc_path }));
+    }
+    if let Ok(only) = std::env::var("HORIZON_GPU_TEST_ONLY") {
+        wanted.retain(|(name, ..)| *name == only);
+        assert!(!wanted.is_empty(), "there is no {only:?}");
+    }
+    wanted
+        .into_iter()
+        .map(|(name, backends, compiler)| {
+            let mut description = wgpu::InstanceDescriptor::new_without_display_handle();
+            description.backends = backends;
+            description.backend_options.dx12.shader_compiler = compiler;
+            let instance = wgpu::Instance::new(description);
+            let options = wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                ..Default::default()
+            };
+            let adapter = pollster::block_on(instance.request_adapter(&options)).expect(name);
+            let info = adapter.get_info();
+            let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some(name),
+                required_features: adapter.features() & extra,
+                required_limits: wgpu::Limits::default(),
+                ..Default::default()
+            }))
+            .expect(name);
+            println!("{name}: {} ({:?})", info.name, info.backend);
+            Device { name: name.into(), gpu: Gpu { device, queue, caps: Caps3D::default() } }
+        })
+        .collect()
+}
+
+impl Gpu {
+    fn staging(&self, bytes: u64) -> wgpu::Buffer {
+        self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("read back"),
+            size: bytes,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn mapped<T: Pod>(&self, staging: &wgpu::Buffer) -> Vec<T> {
+        staging.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        self.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let view = staging.slice(..).get_mapped_range().unwrap();
+        bytemuck::pod_collect_to_vec(&view[..])
+    }
+
+    /// `count` elements of a buffer, from element `first` on.
+    pub fn read<T: Pod>(&self, buffer: &wgpu::Buffer, first: u64, count: u64) -> Vec<T> {
+        if count == 0 {
+            return vec![];
+        }
+        let size = size_of::<T>() as u64;
+        let staging = self.staging(count * size);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(buffer, first * size, &staging, 0, count * size);
+        self.queue.submit([encoder.finish()]);
+        self.mapped(&staging)
+    }
+
+    /// One level of a texture, without the padding between its rows.
+    pub fn read_texture<T: Pod>(&self, texture: &wgpu::Texture, mip: u32) -> Vec<T> {
+        let [width, height] = [texture.width(), texture.height()].map(|v| (v >> mip).max(1));
+        let row = (width * size_of::<T>() as u32).next_multiple_of(256);
+        let staging = self.staging(u64::from(row * height));
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { mip_level: mip, ..texture.as_image_copy() },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
+            },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([encoder.finish()]);
+        let bytes: Vec<u8> = self.mapped(&staging);
+        let rows = bytes.chunks_exact(row as usize);
+        rows.flat_map(|r| bytemuck::pod_collect_to_vec::<u8, T>(&r[..width as usize * size_of::<T>()])).collect()
+    }
+}
+
+const V: ShaderStages = ShaderStages::VERTEX;
+const RASTER: PassDesc = PassDesc {
+    entry: "vs",
+    also: &["fs"],
+    kind: PassKind::IndirectDraw,
+    max_storage: 7,
+    shader: &[COMMON, include_str!("raster.wgsl")],
+    groups: &[
+        &[uniform::<GpuView>(0, V), uniform_offset::<[u32; 4]>(1, V)],
+        &[storage(0, V), storage(1, V), storage(2, V), storage(3, V), storage(4, V), storage(5, V), storage(6, V)],
+    ],
+};
+
+struct Raster {
+    /// Opaque and masked.
+    pipelines: [wgpu::RenderPipeline; 2],
+    layouts: Vec<wgpu::BindGroupLayout>,
+    /// Bin and pass of the four draws.
+    draws: wgpu::Buffer,
+}
+
+impl Raster {
+    fn new(gpu: &Gpu) -> Self {
+        let layouts = RASTER.bind_group_layouts(&gpu.device);
+        let layout = RASTER.pipeline_layout(&gpu.device, &layouts);
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test raster"),
+            source: wgpu::ShaderSource::Wgsl(compose(RASTER.shader).into()),
+        });
+        let pipelines = [Some(wgpu::Face::Back), None].map(|cull_mode| {
+            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("test raster"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState { cull_mode, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(VISIBILITY_FORMAT.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+        let draws = uniform_buffer(gpu, "test draws", 1024);
+        for (i, draw) in [[BIN_OPAQUE, 0], [BIN_MASKED, 0], [BIN_OPAQUE, 1], [BIN_MASKED, 1]].iter().enumerate() {
+            gpu.queue.write_buffer(&draws, i as u64 * 256, bytemuck::cast_slice(draw));
+        }
+        Self { pipelines, layouts, draws }
+    }
+
+    fn groups(&self, gpu: &Gpu, scene: &SceneResources, targets: &ViewResources, lists: [&wgpu::Buffer; 3]) -> [wgpu::BindGroup; 2] {
+        let draw = wgpu::BufferBinding { buffer: &self.draws, offset: 0, size: wgpu::BufferSize::new(16) };
+        let view = [targets.uniform.as_entire_binding(), wgpu::BindingResource::Buffer(draw)];
+        let [visible, list, counters] = lists;
+        let buffers = [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, visible, list, counters];
+        let group = |layout, resources: Vec<wgpu::BindingResource<'_>>| {
+            let entries: Vec<_> = (0..)
+                .zip(resources)
+                .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+                .collect();
+            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
+        };
+        let buffers = buffers.iter().map(|b| b.as_entire_binding()).collect();
+        [group(&self.layouts[0], view.into()), group(&self.layouts[1], buffers)]
+    }
+}
+
+fn render_pass<'e>(encoder: &'e mut wgpu::CommandEncoder, targets: &ViewResources, clear: bool) -> wgpu::RenderPass<'e> {
+    let color = if clear { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
+    let depth = if clear { wgpu::LoadOp::Clear(0.0) } else { wgpu::LoadOp::Load };
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("test raster"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &targets.visibility.view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: color, store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &targets.depth.view,
+            depth_ops: Some(wgpu::Operations { load: depth, store: wgpu::StoreOp::Store }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    })
+}
+
+/// Which pages of a mesh are in memory.
+pub type Residency<'a> = &'a dyn Fn(u32) -> bool;
+
+pub struct Registered {
+    pub mesh: NaniteMesh,
+    pub gpu: GpuMesh,
+    resident: Vec<bool>,
+}
+
+/// The size, the previous camera and the jitter of one view, as `Render3D` keeps them.
+struct Kept {
+    targets: ViewResources,
+    camera: crate::Camera,
+    jitter: Vec2,
+}
+
+pub struct Rig {
+    pub name: String,
+    pub gpu: Gpu,
+    pub scene: SceneResources,
+    pub cull: Cull,
+    pub world: RenderWorld3D,
+    pub meshes: Vec<Registered>,
+    raster: Raster,
+    /// The renderer's own raster. When it is there, frames are drawn with it and not with the plain one.
+    pub real: Option<Hardware>,
+    /// Both with `real` only. Without them nothing draws the software bin.
+    pub real_software: Option<(Software, Merge, SoftwareRaster)>,
+    /// With it, the meshes are streamed: every frame takes in what was read, and says what it would have liked.
+    pub stream: Option<(Stream, Arc<dyn PageJobs>)>,
+    /// With `stream` only: the page table of the last frame.
+    pub slots: Vec<u32>,
+    views: HashMap<usize, Kept>,
+    reference: Option<ViewResources>,
+    reference_lists: [wgpu::Buffer; 3],
+    generations: u64,
+    pub frame: u32,
+    levels: u32,
+    pub software: f32,
+    pub hardware: HardwareRaster,
+    /// Changes the uniform after `gpu_view` has made it.
+    pub adjust: Option<fn(&mut GpuView)>,
+    /// With timestamps: one before the first step and one after each.
+    pub times: Option<wgpu::QuerySet>,
+}
+
+/// Depth bits and ids.
+pub struct Image {
+    pub size: [u32; 2],
+    pub depth: Vec<u32>,
+    pub ids: Vec<[u32; 2]>,
+}
+
+impl Rig {
+    pub fn new(device: Device, meshes: Vec<(NaniteMesh, Residency<'_>)>, instances: Vec<GpuInstance>) -> Self {
+        let Device { name, gpu } = device;
+        let total = |count: fn(&NaniteMesh) -> usize| meshes.iter().map(|m| count(&m.0)).sum::<usize>().max(1) as u32;
+        let capacity = Capacity {
+            instances: (instances.len() as u32).max(1),
+            meshes: meshes.len() as u32,
+            headers: total(|m| m.clusters.len()),
+            bvh_nodes: total(|m| m.bvh.len()),
+            heap_pages: total(|m| m.pages.len()),
+            virtual_pages: total(|m| m.pages.len()),
+            instance_materials: 1,
+            materials: 1,
+        };
+        let scene = SceneResources::new(&gpu, capacity);
+        let (mut clusters, mut nodes, mut records) = (vec![], vec![], vec![]);
+        let (mut slots, mut heap) = (vec![], vec![]);
+        let mut levels = 0;
+        let mut registered = vec![];
+        for (mesh, resident) in meshes {
+            let record = gpu_mesh(&mesh.header, clusters.len() as u32, nodes.len() as u32);
+            let page_base = slots.len() as u32;
+            clusters.extend(mesh.clusters.iter().map(|c| GpuClusterHeader {
+                page: c.page + page_base,
+                child_page: if c.child_page == NONE { NONE } else { c.child_page + page_base },
+                ..*c
+            }));
+            nodes.extend_from_slice(&mesh.bvh);
+            let resident: Vec<_> = (0..mesh.pages.len() as u32).map(resident).collect();
+            slots.extend((page_base..).zip(&resident).map(|(slot, r)| if *r { slot } else { NONE }));
+            heap.extend_from_slice(&mesh.page_data);
+            levels = levels.max(bvh_levels(&mesh.bvh));
+            records.push(record);
+            registered.push(Registered { mesh, gpu: record, resident });
+        }
+        let write = |buffer, bytes: &[u8]| gpu.queue.write_buffer(buffer, 0, bytes);
+        write(&scene.headers, bytemuck::cast_slice(&clusters));
+        write(&scene.bvh_nodes, bytemuck::cast_slice(&nodes));
+        write(&scene.meshes, bytemuck::cast_slice(&records));
+        write(&scene.page_table, bytemuck::cast_slice(&slots));
+        write(&scene.geometry_heap, bytemuck::cast_slice(&heap));
+        let list = |label, bytes| storage_buffer(&gpu, label, bytes);
+        Self {
+            cull: Cull::new(&gpu),
+            raster: Raster::new(&gpu),
+            real: None,
+            real_software: None,
+            stream: None,
+            slots: vec![],
+            reference_lists: [
+                list("reference clusters", u64::from(VISIBLE_CAP) * 8),
+                list("reference list", u64::from(VISIBLE_CAP) * 12),
+                list("reference counters", 256),
+            ],
+            name,
+            gpu,
+            scene,
+            world: RenderWorld3D { instances, ..Default::default() },
+            meshes: registered,
+            views: HashMap::new(),
+            reference: None,
+            generations: 0,
+            frame: 0,
+            levels,
+            software: 0.0,
+            hardware: HardwareRaster::VertexPulling,
+            adjust: None,
+            times: None,
+        }
+    }
+
+    /// Nothing is in memory at first, and the renderer's own streaming brings the pages.
+    pub fn streaming(device: Device, meshes: &[NaniteMesh], instances: Vec<GpuInstance>, heap_pages: u32, jobs: Arc<dyn PageJobs>) -> Self {
+        let absent: Residency<'_> = &|_| false;
+        let mut rig = Self::new(device, meshes.iter().map(|mesh| (mesh.clone(), absent)).collect(), instances);
+        rig.scene = SceneResources::new(&rig.gpu, Capacity { heap_pages, ..rig.scene.capacity });
+        rig.world.meshes = (0..).zip(meshes).map(|(i, mesh)| (MeshHandle(i), Arc::new(mesh.clone()) as _)).collect();
+        rig.stream = Some((Stream::new(&rig.gpu), jobs));
+        rig
+    }
+
+    /// Reads what the stream has put into the buffers, so that the reference draws the same pages.
+    fn follow_stream(&mut self) {
+        self.slots = self.gpu.read(&self.scene.page_table, 0, u64::from(self.scene.capacity.virtual_pages));
+        let records: Vec<GpuMesh> = self.gpu.read(&self.scene.meshes, 0, self.meshes.len() as u64);
+        let mut slots = self.slots.iter();
+        for (mesh, record) in self.meshes.iter_mut().zip(records) {
+            mesh.gpu = record;
+            // Node 0 belongs to no mesh, so a record that names it hasn't been written yet.
+            let shown = record.bvh_base != 0;
+            mesh.resident.iter_mut().zip(&mut slots).for_each(|(resident, slot)| *resident = shown && *slot != NONE);
+        }
+    }
+
+    /// Makes room for more instances than the rig was made with.
+    pub fn reserve(&mut self, instances: u32) {
+        self.scene.capacity.instances = instances;
+        self.scene.instances =
+            storage_buffer(&self.gpu, "instances", u64::from(instances) * size_of::<GpuInstance>() as u64);
+        self.scene.changed();
+    }
+
+    fn next_generation(&mut self) -> u64 {
+        self.generations += 1 << 32;
+        self.generations
+    }
+
+    /// Culls and draws one view as a frame would, and leaves its image in the view's targets. The last
+    /// camera and last transforms are filled in here. A new size starts without an HZB, as in `Render3D`.
+    pub fn draw(&mut self, index: usize, mut view: View3D) -> GpuView {
+        let size = view::render_size(&view);
+        let kept = self.views.get(&index).is_some_and(|k| k.targets.size == size);
+        if !kept {
+            let generation = self.next_generation();
+            let targets = ViewResources::new(&self.gpu, size, generation);
+            let (camera, jitter) = self.views.get(&index).map_or((view.camera, Vec2::ZERO), |k| (k.camera, k.jitter));
+            self.views.insert(index, Kept { targets, camera, jitter });
+        }
+        if let Some((stream, jobs)) = &mut self.stream {
+            stream.prepare(&self.gpu, &mut self.scene, &self.world, jobs);
+            self.world.meshes.clear();
+            self.levels = stream.bvh_levels();
+        }
+        let state = self.views.get_mut(&index).unwrap();
+        self.frame += 1;
+        // A different place inside the pixel in every frame, like the one for TAA.
+        let offset = |base: f32| (self.frame as f32 * base).fract() - 0.5;
+        let jitter = Vec2::new(offset(0.754_877_7) * 2.0 / size[0] as f32, offset(0.569_840_3) * 2.0 / size[1] as f32);
+        view.previous = state.camera;
+        let inputs = ViewInputs {
+            frame: self.frame,
+            instance_count: self.world.instances.len() as u32,
+            page_capacity: self.scene.capacity.virtual_pages,
+            size,
+            jitter,
+            previous_jitter: state.jitter,
+            hzb_valid: kept,
+            sw_max_px: self.software,
+        };
+        let mut uniform = view::gpu_view(&view, &inputs);
+        if let Some(adjust) = self.adjust {
+            adjust(&mut uniform);
+        }
+        (state.camera, state.jitter) = (view.camera, jitter);
+        self.gpu.queue.write_buffer(&state.targets.uniform, 0, bytemuck::bytes_of(&uniform));
+        self.gpu.queue.write_buffer(&self.scene.instances, 0, bytemuck::cast_slice(&self.world.instances));
+        if self.world.views.len() <= index {
+            self.world.views.resize(index + 1, view.clone());
+        }
+
+        let lists = [&self.scene.visible_clusters, &self.scene.raster_list, &self.scene.counters];
+        let [view_group, scene_group] = self.raster.groups(&self.gpu, &self.scene, &state.targets, lists);
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        if let Some(times) = &self.times {
+            encoder.write_timestamp(times, 0);
+        }
+        let streams = self.stream.is_some();
+        let steps = FRAME.iter().take_while(|step| **step != Step::ShadowPages).chain(&[Step::ReadBack]);
+        let steps = steps.filter(|step| streams || !matches!(step, Step::StreamUpload | Step::ReadBack));
+        for (at, step) in (1u32..).zip(steps) {
+            let mut ctx = FrameContext {
+                gpu: &self.gpu,
+                encoder: &mut encoder,
+                scene: &mut self.scene,
+                targets: &mut state.targets,
+                world: &self.world,
+                view: &view,
+                view_index: index,
+                frame: self.frame,
+                bvh_levels: self.levels,
+                hardware: self.hardware,
+                software: self.real_software.as_ref().map_or(SoftwareRaster::Off, |(.., tier)| *tier),
+            };
+            match *step {
+                Step::StreamUpload => self.stream.as_mut().unwrap().0.upload(&mut ctx),
+                Step::ReadBack => self.stream.as_mut().unwrap().0.read_back(&mut ctx),
+                Step::ResetArguments => self.cull.reset(&mut ctx),
+                Step::InstanceCull(pass) => self.cull.instances(&mut ctx, pass),
+                Step::NodeCull(pass) => self.cull.nodes(&mut ctx, pass),
+                Step::MakeArgs(step) => self.cull.make_args(&mut ctx, step),
+                Step::ClusterCull(pass) => self.cull.clusters(&mut ctx, pass),
+                Step::Hzb(pass) => self.cull.hzb(&mut ctx, pass),
+                Step::HardwareRaster(pass) if self.real.is_some() => self.real.as_mut().unwrap().record(&mut ctx, pass),
+                Step::HardwareRaster(pass) => {
+                    let first = pass == Occlusion::First;
+                    let mut render = render_pass(ctx.encoder, ctx.targets, first);
+                    if self.hardware == HardwareRaster::VertexPulling {
+                        for bin in 0..2 {
+                            let draw = pass as u32 * 2 + bin;
+                            render.set_pipeline(&self.raster.pipelines[bin as usize]);
+                            render.set_bind_group(0, &view_group, &[draw * 256]);
+                            render.set_bind_group(1, &scene_group, &[]);
+                            render.draw_indirect(&ctx.scene.frame_args, 64 + u64::from(draw) * 16);
+                        }
+                    }
+                }
+                Step::SoftwareRaster(pass) => {
+                    if let Some((software, ..)) = &mut self.real_software {
+                        software.record(&mut ctx, pass);
+                    }
+                }
+                Step::MergeSoftware(pass) => {
+                    if let Some((software, merge, _)) = &mut self.real_software {
+                        merge.record(&mut ctx, pass, software);
+                    }
+                }
+                other => panic!("{other:?} is not a step of culling"),
+            }
+            if let Some(times) = &self.times {
+                encoder.write_timestamp(times, at);
+            }
+        }
+        self.gpu.queue.submit([encoder.finish()]);
+        if streams {
+            self.follow_stream();
+        }
+        uniform
+    }
+
+    /// The simulation goes on: what was drawn becomes the last transform. Call it after all views.
+    pub fn end_frame(&mut self) {
+        for i in &mut self.world.instances {
+            (i.prev_world, i.prev_max_scale) = (i.world, i.max_scale);
+        }
+    }
+
+    pub fn targets(&self, index: usize) -> &ViewResources {
+        &self.views[&index].targets
+    }
+
+    fn image_of(&self, targets: &ViewResources) -> Image {
+        Image {
+            size: targets.size,
+            depth: self.gpu.read_texture(&targets.depth.texture, 0),
+            ids: self.gpu.read_texture(&targets.visibility.texture, 0),
+        }
+    }
+
+    pub fn image(&self, index: usize) -> Image {
+        self.image_of(self.targets(index))
+    }
+
+    /// The clusters the reference draws for one instance, by their global numbers.
+    pub fn expected(&self, uniform: &GpuView, instance: &GpuInstance) -> Vec<u32> {
+        let Registered { mesh, gpu, resident } = &self.meshes[instance.mesh as usize];
+        let camera = local_point(instance, uniform.camera_pos.into());
+        let ortho = uniform.flags & VIEW_ORTHO != 0;
+        assert!(!ortho || uniform.lod_scale > 1e6, "the reference has no orthographic error, so ask for the leaves");
+        let near = uniform.near / instance.max_scale;
+        let cut = reference_cut(mesh, camera, near, uniform.lod_scale, &|page| resident[page as usize]);
+        cut.into_iter().map(|c| c + gpu.cluster_base).collect()
+    }
+
+    /// Makes targets for images that are compared with a view's.
+    fn prepare_reference(&mut self, uniform: &GpuView) {
+        let size = [uniform.viewport[0] as u32, uniform.viewport[1] as u32];
+        if self.reference.as_ref().is_none_or(|r| r.size != size) {
+            let generation = self.next_generation();
+            self.reference = Some(ViewResources::new(&self.gpu, size, generation));
+        }
+        let targets = self.reference.as_ref().unwrap();
+        self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(uniform));
+    }
+
+    /// The CPU's cut of every instance with no culling of any kind, and the entries of the two bins.
+    pub fn reference_clusters(&self, uniform: &GpuView) -> (Vec<GpuVisibleCluster>, [Vec<u32>; 2]) {
+        let mut clusters = vec![];
+        let mut bins = [vec![], vec![]];
+        for (at, instance) in (0u32..).zip(&self.world.instances) {
+            if instance.flags & INSTANCE_VISIBLE == 0 {
+                continue;
+            }
+            let base = self.meshes[instance.mesh as usize].gpu.cluster_base;
+            for cluster in self.expected(uniform, instance) {
+                let header = &self.meshes[instance.mesh as usize].mesh.clusters[(cluster - base) as usize];
+                let masked = header.layout_bits & CLUSTER_MASKED != 0 || instance.flags & INSTANCE_FORCE_MASKED != 0;
+                bins[usize::from(masked)].push(clusters.len() as u32);
+                clusters.push(GpuVisibleCluster { instance: at, cluster });
+            }
+        }
+        (clusters, bins)
+    }
+
+    /// Draws lists the CPU has filled with the renderer's own raster, both passes. They take the place of
+    /// those culling has made, until the next frame.
+    pub fn draw_lists(&mut self, uniform: &GpuView, lists: &Lists) -> Image {
+        self.prepare_reference(uniform);
+        let queue = &self.gpu.queue;
+        let args = lists.frame_args(self.hardware);
+        queue.write_buffer(&self.scene.visible_clusters, 0, bytemuck::cast_slice(&lists.visible));
+        for (bin, entries) in (0u64..).zip(&lists.lists) {
+            queue.write_buffer(&self.scene.raster_list, bin * u64::from(VISIBLE_CAP) * 4, bytemuck::cast_slice(entries));
+        }
+        queue.write_buffer(&self.scene.counters, 0, bytemuck::cast_slice(&lists.counters()));
+        queue.write_buffer(&self.scene.frame_args, 0, bytemuck::bytes_of(&args));
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        let targets = self.reference.as_mut().unwrap();
+        for pass in [Occlusion::First, Occlusion::Second] {
+            let mut ctx = FrameContext {
+                gpu: &self.gpu,
+                encoder: &mut encoder,
+                scene: &mut self.scene,
+                targets,
+                world: &self.world,
+                view: &View3D::default(),
+                // Bind groups are kept by view, and this is none of the world's.
+                view_index: self.world.views.len(),
+                frame: self.frame,
+                bvh_levels: self.levels,
+                hardware: self.hardware,
+                software: SoftwareRaster::Off,
+            };
+            self.real.as_mut().expect("the renderer's own raster").record(&mut ctx, pass);
+        }
+        self.gpu.queue.submit([encoder.finish()]);
+        self.image_of(self.reference.as_ref().unwrap())
+    }
+
+    /// Draws [`reference_clusters`](Self::reference_clusters) with the plain raster.
+    pub fn reference(&mut self, uniform: &GpuView) -> Image {
+        let (clusters, bins) = self.reference_clusters(uniform);
+        self.prepare_reference(uniform);
+        let targets = self.reference.as_ref().unwrap();
+        let queue = &self.gpu.queue;
+        let [visible, list, counters] = &self.reference_lists;
+        queue.write_buffer(visible, 0, bytemuck::cast_slice(&clusters));
+        for (bin, entries) in (0u64..).zip(&bins) {
+            queue.write_buffer(list, bin * u64::from(VISIBLE_CAP) * 4, bytemuck::cast_slice(entries));
+        }
+        let [view_group, scene_group] = self.raster.groups(&self.gpu, &self.scene, targets, [visible, list, counters]);
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        let mut render = render_pass(&mut encoder, targets, true);
+        for (bin, entries) in bins.iter().enumerate() {
+            render.set_pipeline(&self.raster.pipelines[bin]);
+            render.set_bind_group(0, &view_group, &[bin as u32 * 256]);
+            render.set_bind_group(1, &scene_group, &[]);
+            render.draw(0..MAX_TRIANGLES * 3, 0..entries.len() as u32);
+        }
+        drop(render);
+        self.gpu.queue.submit([encoder.finish()]);
+        self.image_of(targets)
+    }
+
+    pub fn counters(&self) -> Vec<u32> {
+        self.gpu.read(&self.scene.counters, 0, u64::from(COUNTER_WORDS))
+    }
+
+    /// Everything both passes put into the visible list.
+    pub fn visible(&self) -> Vec<GpuVisibleCluster> {
+        let count = self.counters()[C_VISIBLE as usize].min(VISIBLE_CAP);
+        self.gpu.read(&self.scene.visible_clusters, 0, u64::from(count))
+    }
+
+    /// Draws a view, compares it with the reference and returns the counters. Every pixel must have the
+    /// same depth bits. Where two surfaces have the very same depth, either may win, and the number of
+    /// such pixels is returned as well.
+    pub fn check(&mut self, index: usize, view: View3D, what: &str) -> (Vec<u32>, usize) {
+        let uniform = self.draw(index, view);
+        self.compare(index, &uniform, what)
+    }
+
+    /// The same for a view that is drawn already.
+    pub fn compare(&mut self, index: usize, uniform: &GpuView, what: &str) -> (Vec<u32>, usize) {
+        let counters = self.counters();
+        assert_eq!(counters[C_OVERFLOW as usize], 0, "{}, {what}", self.name);
+        let drawn = self.image(index);
+        let expected = self.reference(uniform);
+        let differ = (0..drawn.depth.len()).filter(|i| drawn.depth[*i] != expected.depth[*i]);
+        if let Some(at) = differ.clone().next() {
+            let place = [at as u32 % drawn.size[0], at as u32 / drawn.size[0]];
+            let [is, should] = [&drawn, &expected].map(|i| (f32::from_bits(i.depth[at]), i.ids[at]));
+            panic!(
+                "{}, {what}: {} pixels of {:?} differ, the first at {place:?} is {is:?} and should be {should:?}",
+                self.name,
+                differ.count(),
+                drawn.size,
+            );
+        }
+        let ties = drawn.ids.iter().zip(&expected.ids).filter(|(a, b)| a != b).count();
+        (counters, ties)
+    }
+}
+
+/// A point of the world in the space of an instance's mesh.
+pub fn local_point(instance: &GpuInstance, point: Vec3) -> Vec3 {
+    let [x, y, z] = instance.world;
+    let world = Mat4::from_cols_array_2d(&[x, y, z, [0.0, 0.0, 0.0, 1.0]]).transpose();
+    world.as_dmat4().inverse().transform_point3(point.as_dvec3()).as_vec3()
+}

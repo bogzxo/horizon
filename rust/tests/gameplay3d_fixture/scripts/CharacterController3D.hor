@@ -1,0 +1,131 @@
+namespace SolsticeCitadel;
+
+/// Where the camera sits. A choice in the Inspector, because it is an enum.
+enum CameraMode {
+    third_person,
+    first_person,
+}
+
+/// Horizon's default character controller.
+/// Walk, sprint, crouch and jump, seen from behind or through the character's own eyes.
+/// The body does the hard part (slopes, stairs, platforms). This script decides what it wants.
+behaviour CharacterController3D(
+    camera_mode: CameraMode = third_person,
+    @range(1, 12) walk_speed: f32 = 4.5,
+    @range(1, 20) sprint_speed: f32 = 7.5,
+    @range(1, 8) crouch_speed: f32 = 2.2,
+    @range(1, 200) acceleration: f32 = 48.0,
+    @range(1, 200) friction: f32 = 60.0,
+    @range(0, 100) air_control: f32 = 14.0,
+    @range(0, 4) jump_height: f32 = 1.2,
+    @range(1, 60) gravity: f32 = 22.0,
+    coyote_ticks: int = 6,
+    buffer_ticks: int = 7,
+    @range(1, 2) stand_height: f32 = 1.8,
+    @range(1, 2) crouch_height: f32 = 1.1,
+    look_speed: f32 = 0.12,
+    invert_y: bool = false,
+    turn_speed: f32 = 720.0,
+) for prefabs.character_controller_3d {
+    expects {
+        body: CharacterBody3D,
+        hull: Collider3D,
+    }
+
+    var yaw: f32 = 0.0;
+    var pitch: f32 = -12.0;
+    var since_floor: int = 99;
+    var since_press: int = 99;
+    var crouching: bool = false;
+    var first_person: bool = false;
+
+    on ready {
+        this.first_person = this.camera_mode == CameraMode.first_person;
+        this.yaw = me.transform.rotation.y;
+        input.capture_mouse(true);
+        this.show_view();
+    }
+
+    on fixed_tick(dt) {
+        this.look();
+        this.crouch(dt);
+
+        // What the player asks for, turned to face where the camera looks.
+        var wish = vec3(input.axis("move_x"), 0.0, -input.axis("move_y"));
+        let asked = length(wish);
+        if (asked > 1.0) wish = wish / asked;
+        wish = quat.from_euler(vec3(0.0, this.yaw, 0.0)) * wish;
+
+        var speed = this.walk_speed;
+        if (input.held("sprint") && !this.crouching) speed = this.sprint_speed;
+        if (this.crouching) speed = this.crouch_speed;
+
+        // Speed changes over time: quickly on the ground, gently in the air.
+        let grounded = me.body.on_floor();
+        var rate = this.air_control;
+        if (grounded) rate = asked > 0.05 ? this.acceleration : this.friction;
+        let velocity = me.body.velocity;
+        let vx = move_toward(velocity.x, wish.x * speed, rate * dt);
+        let vz = move_toward(velocity.z, wish.z * speed, rate * dt);
+        var vy = velocity.y;
+
+        // Coyote time: a jump still counts just after walking off an edge.
+        // Jump buffer: a press just before landing still jumps on landing.
+        this.since_floor = grounded ? 0 : this.since_floor + 1;
+        this.since_press = input.pressed("jump") ? 0 : this.since_press + 1;
+        if (this.since_press <= this.buffer_ticks && this.since_floor <= this.coyote_ticks) {
+            vy = sqrt(2.0 * this.gravity * this.jump_height);
+            this.since_press = 99;
+            this.since_floor = 99;
+            me.body.leave_floor();
+        } else if (grounded) {
+            vy = 0.0;
+        } else {
+            vy -= this.gravity * dt;
+            // Letting go early makes a shorter jump.
+            if (vy > 0.0 && !input.held("jump")) vy -= this.gravity * dt;
+        }
+        me.body.velocity = vec3(vx, vy, vz);
+
+        this.turn(wish, asked, dt);
+    }
+
+    func look() {
+        if (input.pressed("toggle_view")) {
+            this.first_person = !this.first_person;
+            this.show_view();
+        }
+        let up = this.invert_y ? 1.0 : -1.0;
+        this.yaw -= input.axis("look_x") * this.look_speed;
+        this.pitch = clamp(this.pitch + input.axis("look_y") * this.look_speed * up, -85.0, 85.0);
+        nodes.Pivot.transform.rotation = vec3(this.pitch, this.yaw, 0.0);
+    }
+
+    // First person is the same arm with no length, and the character's own meshes out of the way.
+    func show_view() {
+        nodes.Pivot.arm.length = this.first_person ? 0.0 : 4.0;
+        nodes.Mannequin.enabled = !this.first_person;
+    }
+
+    func crouch(dt: f32) {
+        var wanted = input.held("crouch");
+        if (this.crouching && !wanted) {
+            // Stay down while something is overhead.
+            let head = me.transform.at + vec3(0.0, this.crouch_height, 0.0);
+            let hit = physics3d.raycast(head, vec3(0.0, 1.0, 0.0), this.stand_height - this.crouch_height, "world");
+            if (hit != null) wanted = true;
+        }
+        this.crouching = wanted;
+        let height = move_toward(me.hull.height, wanted ? this.crouch_height : this.stand_height, 6.0 * dt);
+        me.hull.height = height;
+        me.hull.offset = vec3(0.0, height * 0.5, 0.0);
+        nodes.Pivot.transform.at = vec3(0.0, height - 0.15, 0.0);
+    }
+
+    func turn(wish: vec3, asked: f32, dt: f32) {
+        if (this.first_person || asked <= 0.05) return;
+        let facing = quat.look_at(vec3(0.0, 0.0, 0.0), wish);
+        let now = nodes.Mannequin.transform.orientation;
+        nodes.Mannequin.transform.orientation = quat.rotate_toward(now, facing, this.turn_speed * dt);
+    }
+}

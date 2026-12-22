@@ -863,3 +863,386 @@ mod gpu {
         });
     }
 }
+
+/// The device of the 3D renderer, and that nobody else gets any of it.
+#[cfg(not(target_arch = "wasm32"))]
+mod device_3d {
+    use super::super::*;
+    use crate::{Canvas, HardwareRaster, Rect, Renderer2D, SoftwareRaster};
+
+    /// Counts the word in the sources of this crate, comment lines left out.
+    #[test]
+    fn one_unsafe_expression() {
+        const WORD: &str = concat!("un", "safe");
+        fn visit(folder: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, found);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    for line in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                        let words = line.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+                        let name = path.file_name().unwrap().to_string_lossy();
+                        found.extend(words.filter(|w| *w == WORD).map(|_| format!("{name}: {line}")));
+                        if line.contains(concat!("allow(un", "safe_code)")) {
+                            assert_eq!(name, "experimental.rs", "{line}");
+                        }
+                    }
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut found = Vec::new();
+        for folder in ["src", "tests"] {
+            visit(&root.join(folder), &mut found);
+        }
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].starts_with("experimental.rs"), "{found:?}");
+        assert!(found[0].contains("ExperimentalFeatures::enabled()"), "{found:?}");
+        let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        assert!(manifest.contains(concat!("un", "safe_code = \"deny\"")));
+    }
+
+    fn needs_opt_in() {
+        assert_eq!(
+            std::env::var("HORIZON_GPU_TEST").as_deref(),
+            Ok("1"),
+            "set HORIZON_GPU_TEST=1 to run hardware checks"
+        );
+    }
+
+    /// Runs the named test again in a process of its own and says whether this is that process.
+    /// Which libraries a process has loaded can only be told apart that way, and once DXC is loaded,
+    /// Windows hands it to everyone who asks for it by name.
+    #[cfg(windows)]
+    fn alone(test: &str) -> bool {
+        const CHILD: &str = "HORIZON_GPU_TEST_ALONE";
+        needs_opt_in();
+        if std::env::var(CHILD).as_deref() == Ok(test) {
+            return true;
+        }
+        let path = format!("device::tests::device_3d::{test}");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&path, "--exact", "--ignored", "--nocapture", "--test-threads=1"])
+            .env(CHILD, test)
+            // In reach of the 2D program too, which must leave it alone.
+            .env("HORIZON_DXC", crate::dxc::vendored().unwrap())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        eprint!("{text}{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success(), "{test} failed in its own process");
+        assert!(text.contains("1 passed"), "{test} did not run");
+        false
+    }
+
+    /// Whether this process has DXC loaded, as Windows sees it.
+    #[cfg(windows)]
+    fn has_dxc() -> bool {
+        let pid = std::process::id();
+        let output = std::process::Command::new("tasklist")
+            .args(["/m", "dxcompiler.dll", "/fo", "csv", "/nh", "/fi", &format!("PID eq {pid}")])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
+    }
+
+    fn vulkan() -> wgpu::Instance {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::VULKAN;
+        wgpu::Instance::new(desc)
+    }
+
+    /// A canvas on the device, down to the pixels.
+    async fn draws(gpu: &GraphicsDevice) {
+        let target = gpu.target(4, 4).unwrap();
+        let mut canvas = Canvas::new();
+        canvas.fill_rect(Rect::new(0., 0., 2., 4.), crate::Color::RED);
+        Renderer2D::offscreen(gpu)
+            .render(&target, &canvas, Some(crate::Color::BLUE))
+            .unwrap();
+        let pixels = target.read_rgba(gpu).await.unwrap();
+        assert_eq!(pixels[..4], [255, 0, 0, 255]);
+        assert_eq!(pixels[12..16], [0, 0, 255, 255]);
+    }
+
+    /// The same features and limits as a 2D program's device.
+    fn is_plain(gpu: &GraphicsDevice) {
+        assert_eq!(gpu.device.features(), wgpu::Features::CORE_FEATURES_AND_LIMITS);
+        assert_eq!(gpu.device.limits(), required_limits(&gpu.adapter.limits()));
+        assert_eq!(gpu.device.limits().max_mesh_output_vertices, 0);
+        assert_eq!(gpu.device.limits().max_storage_buffer_binding_size, 128 << 20);
+    }
+
+    /// 64 invocations race for one 64-bit word. The largest high half wins and keeps its low half.
+    async fn int64_atomics_work(gpu: &GraphicsDevice) {
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("int64 test"),
+            source: wgpu::ShaderSource::Wgsl(
+                "@group(0) @binding(0) var<storage, read_write> word: atomic<u64>;
+                 @compute @workgroup_size(64)
+                 fn main(@builtin(local_invocation_id) id: vec3<u32>) {
+                     atomicMax(&word, (u64(id.x) << 32u) | u64(1000u - id.x));
+                 }"
+                .into(),
+            ),
+        });
+        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: None,
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 8,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+        });
+        let mut encoder = gpu.encoder("int64 test");
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        gpu.submit(encoder);
+        let bytes = gpu.read_buffer(&buffer, 0, 8).await.unwrap();
+        assert_eq!(u64::from_le_bytes(bytes.try_into().unwrap()), (63 << 32) | 937);
+    }
+
+    /// Two task groups each send one mesh group, which fills its half of the target. A last triangle
+    /// over everything is dropped by `cull_primitive`.
+    async fn mesh_shaders_work(gpu: &GraphicsDevice) {
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mesh test"),
+            source: wgpu::ShaderSource::Wgsl(
+                "enable wgpu_mesh_shader;
+                 struct Payload { column: u32 }
+                 struct Vertex { @builtin(position) clip: vec4<f32> }
+                 struct Primitive {
+                     @builtin(triangle_indices) indices: vec3<u32>,
+                     @builtin(cull_primitive) cull: bool,
+                     @per_primitive @location(0) @interpolate(flat) id: u32,
+                 }
+                 struct Output {
+                     @builtin(vertices) vertices: array<Vertex, 4>,
+                     @builtin(primitives) primitives: array<Primitive, 3>,
+                     @builtin(vertex_count) vertex_count: u32,
+                     @builtin(primitive_count) primitive_count: u32,
+                 }
+                 var<task_payload> payload: Payload;
+                 var<workgroup> output: Output;
+                 @task @payload(payload) @workgroup_size(1)
+                 fn ts(@builtin(workgroup_id) group: vec3<u32>) -> @builtin(mesh_task_size) vec3<u32> {
+                     payload.column = group.x;
+                     return vec3<u32>(1u, 1u, 1u);
+                 }
+                 @mesh(output) @payload(payload) @workgroup_size(1)
+                 fn ms() {
+                     let left = f32(payload.column) - 1.0;
+                     output.vertex_count = 4u;
+                     output.primitive_count = 3u;
+                     output.vertices[0].clip = vec4<f32>(left, -1.0, 0.5, 1.0);
+                     output.vertices[1].clip = vec4<f32>(left + 1.0, -1.0, 0.5, 1.0);
+                     output.vertices[2].clip = vec4<f32>(left, 1.0, 0.5, 1.0);
+                     output.vertices[3].clip = vec4<f32>(left + 1.0, 1.0, 0.5, 1.0);
+                     output.primitives[0].indices = vec3<u32>(0u, 1u, 2u);
+                     output.primitives[1].indices = vec3<u32>(2u, 1u, 3u);
+                     output.primitives[2].indices = vec3<u32>(0u, 1u, 2u);
+                     for (var i = 0u; i < 3u; i++) {
+                         output.primitives[i].cull = i == 2u;
+                         output.primitives[i].id = select(payload.column, 7u, i == 2u);
+                     }
+                 }
+                 struct Input { @per_primitive @location(0) @interpolate(flat) id: u32 }
+                 @fragment
+                 fn fs(in: Input) -> @location(0) vec4<f32> {
+                     return vec4<f32>(f32(in.id == 0u), f32(in.id == 1u), f32(in.id == 7u), 1.0);
+                 }"
+                .into(),
+            ),
+        });
+        let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[],
+            immediate_size: 0,
+        });
+        let pipeline = gpu.device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+            label: Some("mesh test"),
+            layout: Some(&layout),
+            task: Some(wgpu::TaskState {
+                module: &module,
+                entry_point: Some("ts"),
+                compilation_options: Default::default(),
+            }),
+            mesh: wgpu::MeshState {
+                module: &module,
+                entry_point: Some("ms"),
+                compilation_options: Default::default(),
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(RenderTarget::FORMAT.into())],
+            }),
+            multiview: None,
+            cache: None,
+        });
+        let target = gpu.target(8, 4).unwrap();
+        let mut encoder = gpu.encoder("mesh test");
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target.view(),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Default::default(),
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline);
+            pass.draw_mesh_tasks(2, 1, 1);
+        }
+        gpu.submit(encoder);
+        let pixels = target.read_rgba(gpu).await.unwrap();
+        for (at, pixel) in pixels.chunks_exact(4).enumerate() {
+            let expected = if at % 8 < 4 { [255, 0, 0, 255] } else { [0, 255, 0, 255] };
+            assert_eq!(pixel, expected, "pixel {at}");
+        }
+    }
+
+    /// The features are there, and shaders that use them compile and give the right answer.
+    async fn is_tier_1(instance: &wgpu::Instance, backend: wgpu::Backend) {
+        let (gpu, caps) = GraphicsDevice::request_3d(instance, None).await.unwrap();
+        assert_eq!(gpu.adapter.get_info().backend, backend);
+        eprintln!("{backend:?}: {caps:?}");
+        assert!(caps.mesh_shaders && caps.int64_buffer, "{caps:?}");
+        assert_eq!(caps.raster(), (HardwareRaster::MeshShaders, SoftwareRaster::S64));
+        assert!(gpu.device.features().contains(caps.features()));
+        assert!(gpu.device.limits().max_mesh_output_primitives >= 124);
+        let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        int64_atomics_work(&gpu).await;
+        mesh_shaders_work(&gpu).await;
+        draws(&gpu).await;
+        let error = scope.pop().await;
+        assert!(error.is_none(), "{error:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a DX12 adapter with mesh shaders"]
+    fn mesh_and_int64_are_on_with_dx12_and_dxc() {
+        if alone("mesh_and_int64_are_on_with_dx12_and_dxc") {
+            let instance = GraphicsDevice::instance_3d();
+            assert!(has_dxc(), "the library is found and loaded");
+            pollster::block_on(is_tier_1(&instance, wgpu::Backend::Dx12));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan adapter with mesh shaders"]
+    fn mesh_and_int64_are_on_with_vulkan() {
+        needs_opt_in();
+        pollster::block_on(is_tier_1(&vulkan(), wgpu::Backend::Vulkan));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a DX12 adapter"]
+    fn missing_dxc_falls_back_to_tier_2() {
+        if !alone("missing_dxc_falls_back_to_tier_2") {
+            return;
+        }
+        // No file at all, and one that looks like a library and does not load.
+        let broken = std::env::temp_dir().join(format!("horizon-broken-{}.dll", std::process::id()));
+        let whole = std::fs::read(crate::dxc::vendored().unwrap()).unwrap();
+        std::fs::write(&broken, &whole[..64 << 10]).unwrap();
+        assert_eq!(crate::dxc::first_usable([broken.clone()]), Some(broken.clone()));
+        for dxc in [None, Some(broken.as_path())] {
+            let instance = GraphicsDevice::windows_instance(dxc);
+            pollster::block_on(async {
+                let (gpu, caps) = GraphicsDevice::request_3d(&instance, None).await.unwrap();
+                assert_eq!(gpu.adapter.get_info().backend, wgpu::Backend::Dx12);
+                assert_eq!(caps.raster(), (HardwareRaster::VertexPulling, SoftwareRaster::Off));
+                assert!(!gpu.device.features().intersects(wgpu::Features::all_experimental_mask()));
+                draws(&gpu).await;
+            });
+        }
+        assert!(!has_dxc());
+        std::fs::remove_file(broken).unwrap();
+    }
+
+    /// Hex and every 2D game: no new feature, no raised limit, no new library, though one is in reach.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a DX12 adapter"]
+    fn a_2d_program_asks_for_nothing_new() {
+        if !alone("a_2d_program_asks_for_nothing_new") {
+            return;
+        }
+        assert!(crate::dxc::find().is_some(), "the file is in reach");
+        pollster::block_on(async {
+            let gpu = GraphicsDevice::headless().await.unwrap();
+            assert_eq!(gpu.adapter.get_info().backend, wgpu::Backend::Dx12);
+            is_plain(&gpu);
+            draws(&gpu).await;
+            let instance = GraphicsDevice::instance();
+            let timed = GraphicsDevice::request_with_timestamps(&instance, None, true).await.unwrap();
+            assert_eq!(
+                timed.device.features(),
+                wgpu::Features::CORE_FEATURES_AND_LIMITS
+                    | (timed.adapter.features() & wgpu::Features::TIMESTAMP_QUERY)
+            );
+            assert_eq!(timed.device.limits(), required_limits(&timed.adapter.limits()));
+        });
+        assert!(!has_dxc());
+    }
+
+    #[test]
+    #[ignore = "requires a WebGPU adapter"]
+    fn request_3d_works_with_no_optional_feature() {
+        needs_opt_in();
+        for instance in [GraphicsDevice::instance(), vulkan()] {
+            pollster::block_on(async {
+                let none = Caps3D::default();
+                let (gpu, caps) =
+                    GraphicsDevice::request_3d_with(&instance, None, none).await.unwrap();
+                assert_eq!(caps, none);
+                assert_eq!(caps.raster(), (HardwareRaster::VertexPulling, SoftwareRaster::Off));
+                is_plain(&gpu);
+                draws(&gpu).await;
+            });
+        }
+    }
+
+    /// Without the token wgpu refuses mesh shaders, as a driver may for a reason of its own.
+    #[test]
+    #[ignore = "requires a Vulkan adapter with mesh shaders"]
+    fn a_refused_device_is_asked_for_again_without_extras() {
+        needs_opt_in();
+        pollster::block_on(async {
+            let refuse = wgpu::ExperimentalFeatures::disabled;
+            let (gpu, caps) =
+                GraphicsDevice::request_caps(&vulkan(), None, Caps3D::ALL, refuse).await.unwrap();
+            assert!(gpu.adapter.features().contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER));
+            assert_eq!(caps, Caps3D::default());
+            is_plain(&gpu);
+            draws(&gpu).await;
+        });
+    }
+}

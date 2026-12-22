@@ -3,6 +3,7 @@ use horizon_scene::Component;
 
 use crate::components2d::{CanvasLayer, CombatShape2D, HitShape2D, Hitbox2D, Hurtbox2D};
 
+use super::layers::LayerUse;
 use super::{ComponentType, Registry, props};
 
 const SHAPES: &[&str] = &["Aabb", "Circle"];
@@ -47,6 +48,8 @@ fn shape_fields<T: Component>(
         .vec2("Size", move |c| get(c).size, move |c, v| set(c).size = v)
         .uint("Layer", move |c| get(c).layer, move |c, v| set(c).layer = v)
         .uint("Mask", move |c| get(c).mask, move |c, v| set(c).mask = v)
+        .layered("Layer", LayerUse::Bits)
+        .layered("Mask", LayerUse::Bits)
         .bool(
             "Active",
             move |c| get(c).active,
@@ -57,10 +60,11 @@ fn shape_fields<T: Component>(
 pub(super) fn register(registry: &mut Registry) {
     registry
         .component("Horizon.Engine.Transform2D", |world, id, fields| {
-            let mut transform = *world
-                .entity(id)
-                .ok_or("missing transform owner")?
-                .transform();
+            let entity = world.entity(id).ok_or("missing transform owner")?;
+            if entity.transform3d().is_some() {
+                return Err("a 3D entity has no Transform2D".into());
+            }
+            let mut transform = *entity.transform();
             for (key, value) in fields {
                 match key.to_ascii_lowercase().as_str() {
                     "at" | "position" | "pos" => transform.position = props::read_vec2(value)?,
@@ -146,8 +150,9 @@ pub(super) fn register(registry: &mut Registry) {
                 .float("JumpSpeed", |c| c.jump_speed, |c, v| c.jump_speed = v)
                 .float(
                     "GravityScale",
-                    |c| c.fall_gravity,
+                    |c| c.gravity_scale,
                     |c, v| {
+                        c.gravity_scale = v;
                         c.fall_gravity = v;
                         c.short_hop_gravity = v;
                     },

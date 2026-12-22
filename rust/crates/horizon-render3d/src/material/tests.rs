@@ -1,0 +1,1317 @@
+//! From a visibility buffer that the raster rig draws to the G-buffer, against references in 64 bits.
+
+use glam::{DMat3, DMat4, DVec2, DVec3, DVec4, Quat, Vec2, Vec3, Vec4};
+use horizon_nanite::gpu::*;
+use horizon_nanite::payload::from_octahedral;
+
+use super::textures::map_handle;
+use super::*;
+use crate::frame::Occlusion;
+use crate::raster::hardware::rig::*;
+use crate::raster::vertex;
+use crate::{Camera, HardwareRaster, Projection3D, TextureFormat3D, View3D};
+
+/// The images a frame leaves, with the G-buffer decoded.
+struct Shaded {
+    size: [u32; 2],
+    ids: Vec<[u32; 2]>,
+    /// Linear base colour and metallic.
+    color: Vec<Vec4>,
+    normal: Vec<Vec3>,
+    /// Roughness, occlusion, clearcoat.
+    params: Vec<Vec3>,
+    class: Vec<u32>,
+    coat_roughness: Vec<u32>,
+    hdr: Vec<Vec4>,
+    motion: Vec<Vec2>,
+}
+
+impl Shaded {
+    fn covered(&self) -> usize {
+        self.ids.iter().filter(|id| id[0] != 0).count()
+    }
+    fn at(&self, x: u32, y: u32) -> usize {
+        (y * self.size[0] + x) as usize
+    }
+}
+
+fn unorm(word: u32) -> Vec4 {
+    Vec4::from(word.to_le_bytes().map(|b| f32::from(b) / 255.0))
+}
+
+/// IEEE half to single, for the finite values the tests write.
+fn half(bits: u32) -> f32 {
+    let (sign, exponent, fraction) = (bits >> 15 & 1, bits >> 10 & 31, (bits & 1023) as f32);
+    let size = if exponent == 0 { fraction * 2f32.powi(-24) } else { (1024.0 + fraction) * 2f32.powi(exponent as i32 - 25) };
+    if sign == 1 { -size } else { size }
+}
+
+/// The three steps of this folder after both raster passes.
+fn shade_with(rig: &mut Rig, loaded: &mut Loaded, view: &View3D, uniform: &GpuView, hardware: HardwareRaster) -> Shaded {
+    if rig.material.is_none() {
+        rig.material = Some(Material::with_sun(&rig.gpu, false));
+    }
+    let encoder = rig.with_frame(loaded, view, uniform, hardware, |rig, ctx| {
+        rig.hardware.record(ctx, Occlusion::First);
+        rig.hardware.record(ctx, Occlusion::Second);
+        let material = rig.material.as_mut().unwrap();
+        material.classify(ctx);
+        material.shade(ctx);
+        material.motion(ctx);
+    });
+    let t = rig.targets.as_ref().unwrap();
+    let all = wgpu::TextureAspect::All;
+    let textures = [
+        (&t.visibility.texture, all, 2),
+        (&t.gb_color.texture, all, 1),
+        (&t.gb_normal.texture, all, 1),
+        (&t.gb_params.texture, all, 1),
+        (&t.hdr.texture, all, 2),
+        (&t.motion.texture, all, 1),
+    ];
+    let [ids, color, normal, params, hdr, motion] = rig.read(encoder, &textures).try_into().unwrap();
+    let halves = |word: u32| Vec2::new(half(word & 0xffff), half(word >> 16));
+    let square = |c: Vec4| c * c;
+    Shaded {
+        size: view.extent,
+        ids: ids.as_chunks().0.to_vec(),
+        color: color.iter().map(|w| square(unorm(*w))).collect(),
+        normal: normal.iter().map(|w| from_octahedral(*w)).collect(),
+        params: params.iter().map(|w| unorm(*w).truncate()).collect(),
+        class: params.iter().map(|w| w >> 24 & 15).collect(),
+        coat_roughness: params.iter().map(|w| w >> 28).collect(),
+        hdr: hdr.as_chunks::<2>().0.iter().map(|[a, b]| halves(*a).extend(half(b & 0xffff)).extend(half(b >> 16))).collect(),
+        motion: motion.iter().map(|w| halves(*w)).collect(),
+    }
+}
+
+fn shade(rig: &mut Rig, loaded: &mut Loaded, view: &View3D) -> Shaded {
+    shade_with(rig, loaded, view, &uniform_of(view), HardwareRaster::MeshShaders)
+}
+
+/// Gives the rig these maps and expects no complaint.
+fn give(rig: &mut Rig, textures: Vec<(u16, CookedTexture)>) {
+    let textures: Vec<_> = textures.into_iter().map(|(handle, t)| (handle, Arc::new(t))).collect();
+    let mut material = rig.material.take().unwrap_or_else(|| Material::with_sun(&rig.gpu, false));
+    assert_eq!(material.arrays.upload(&rig.gpu, &textures), []);
+    rig.material = Some(material);
+}
+
+/// Every texel of every level from `texel(level, x, y)`.
+fn painted(size: u32, texel: impl Fn(u32, u32, u32) -> [u8; 4]) -> CookedTexture {
+    let level = |level: u32| {
+        let side = size >> level;
+        (0..side * side).flat_map(|i| texel(level, i % side, i / side)).collect()
+    };
+    CookedTexture { format: TextureFormat3D::Rgba8, size, mips: (0..=size.ilog2()).map(level).collect() }
+}
+
+/// One colour in BC7's mode 6. The lowest bit of each channel is lost.
+fn plain_bc7(size: u32, color: [u8; 4]) -> CookedTexture {
+    let mut block = 1u128 << 6;
+    for (i, channel) in color.into_iter().enumerate() {
+        let seven = u128::from(channel >> 1);
+        block |= seven << (7 + i * 14) | seven << (14 + i * 14);
+    }
+    let mips = (0..=size.ilog2()).map(|level| {
+        let blocks = (size >> level).max(1).div_ceil(4);
+        block.to_le_bytes().repeat((blocks * blocks) as usize)
+    });
+    CookedTexture { format: TextureFormat3D::Bc7, size, mips: mips.collect() }
+}
+
+fn flat_view(height: f32, extent: [u32; 2]) -> View3D {
+    let camera = Camera { projection: Projection3D::Orthographic { height }, ..Default::default() };
+    View3D { extent, camera, ..Default::default() }
+}
+
+/// The square with UVs that run right and down, as in an image that is upright.
+fn upright_square() -> Shape {
+    let uvs = [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)].map(Vec2::from).to_vec();
+    Shape { uvs, ..Shape::square() }
+}
+
+fn everything_first(scene: &mut Scene) {
+    scene.first = [0, 1].map(|bin| scene.lists[bin].len() as u32);
+}
+
+/// Runs a compute shader that is joined to `resolve.wgsl`. Its output is `out` at group 0, binding 7.
+fn run_probe(rig: &Rig, code: &str, entry: &str, groups: &dyn Fn(&wgpu::ComputePipeline, &mut wgpu::ComputePass<'_>, &wgpu::Buffer), dispatch: [u32; 2], bytes: u64) -> Vec<f32> {
+    let source = crate::shaders::compose(&[COMMON, TYPES, GEOMETRY, RESOLVE, code]);
+    let device = &rig.gpu.device;
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(entry),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry),
+        layout: None,
+        module: &module,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let out = storage_buffer(&rig.gpu, "out", bytes);
+    let mut encoder = rig.device.encoder(entry);
+    {
+        let mut pass = begin(&mut encoder, entry);
+        pass.set_pipeline(&pipeline);
+        groups(&pipeline, &mut pass, &out);
+        pass.dispatch_workgroups(dispatch[0], dispatch[1], 1);
+    }
+    rig.device.submit(encoder);
+    let data = pollster::block_on(rig.device.read_buffer(&out, 0, bytes)).unwrap();
+    data.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
+}
+
+/// Barycentrics from the plan's definition: the weights that give the pixel's point in homogeneous
+/// coordinates, divided by their sum.
+fn exact_lambda(clip: &[DVec4; 3], at: DVec2) -> DVec3 {
+    let m = DMat3::from_cols_array_2d(&clip.map(|c| [c.x, c.y, c.w]));
+    let weights = m.inverse() * at.extend(1.0);
+    weights / weights.element_sum()
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn barycentrics_and_gradients_match_reference() {
+    const COUNT: usize = 4_000;
+    const CODE: &str = "
+        struct Case { corners: array<vec4<f32>, 3>, ndc: vec2<f32>, pixel: vec2<f32> }
+        @group(0) @binding(0) var<uniform> view: GpuView;
+        @group(0) @binding(6) var<storage, read> cases: array<Case>;
+        @group(0) @binding(7) var<storage, read_write> out: array<array<vec4<f32>, 3>>;
+        @compute @workgroup_size(1) fn cs_probe(@builtin(global_invocation_id) id: vec3<u32>) {
+            let c = cases[id.x];
+            let l = barycentrics(c.corners[0], c.corners[1], c.corners[2], c.ndc, c.pixel);
+            out[id.x] = array<vec4<f32>, 3>(vec4<f32>(l.value, 0.0), vec4<f32>(l.ddx, 0.0), vec4<f32>(l.ddy, 0.0));
+        }";
+    let view = View3D { extent: [2560, 1440], ..Default::default() };
+    let uniform = uniform_of(&view);
+    let size = DVec2::new(2560.0, 1440.0);
+    let near = f64::from(uniform.near);
+    let view_proj = DMat4::from_cols_array_2d(&uniform.view_proj.map(|c| c.map(f64::from)));
+    let mut random = Random(77);
+    let mut cases: Vec<[Vec4; 4]> = vec![];
+    let (mut crossing, mut small) = (0, 0);
+    while cases.len() < COUNT {
+        // From a point that a pixel sees, out to three corners around it.
+        let pixel = DVec2::new(random.below(2560) as f64, random.below(1440) as f64) + 0.5;
+        let ndc = (pixel / size * 2.0 - 1.0) * DVec2::new(1.0, -1.0);
+        let ray = view_proj.inverse() * ndc.extend(0.5).extend(1.0);
+        let ray = (ray.truncate() / ray.w).normalize();
+        let distance = f64::from(random.between(-2.5, 6.0)).exp();
+        let share = f64::from(random.between(-6.0, 1.5)).exp();
+        let corner = [(); 3].map(|_| random.point(Vec3::ONE).as_dvec3() * distance * share);
+        let inside = [(); 3].map(|_| f64::from(random.between(0.05, 1.0)));
+        let sum: f64 = inside.iter().sum();
+        let centre = (0..3).map(|i| corner[i] * inside[i] / sum).sum::<DVec3>();
+        let points = corner.map(|c| (c - centre) + ray * distance);
+        let normal = (points[1] - points[0]).cross(points[2] - points[0]);
+        // Seen under less than 3 degrees nothing is left of a triangle but its rounding.
+        if normal.normalize_or_zero().dot(ray).abs() < 0.05 || distance < near * 2.0 {
+            continue;
+        }
+        let clip = points.map(|p| (view_proj * p.extend(1.0)).as_vec4());
+        crossing += usize::from(clip.iter().any(|c| f64::from(c.w) < near));
+        small += usize::from(share < 0.01);
+        let pixel = Vec2::new(uniform.viewport[2], uniform.viewport[3]);
+        cases.push([clip[0], clip[1], clip[2], Vec4::from((ndc.as_vec2(), pixel))]);
+    }
+    println!("{crossing} of {COUNT} pass through the near plane, {small} are smaller than a hundredth of their distance");
+    assert!(crossing > 500 && small > 500);
+
+    Rig::each(module_path!(), "barycentrics_and_gradients_match_reference", |rig| {
+        let input = storage_buffer(&rig.gpu, "cases", (COUNT * 64) as u64);
+        rig.gpu.queue.write_buffer(&input, 0, bytemuck::cast_slice(&cases));
+        let out = run_probe(
+            &rig,
+            CODE,
+            "cs_probe",
+            &|pipeline, pass, out| {
+                let entries = [(6, input.as_entire_binding()), (7, out.as_entire_binding())]
+                    .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource });
+                let group = rig.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: &entries,
+                });
+                pass.set_bind_group(0, &group, &[]);
+            },
+            [COUNT as u32, 1],
+            (COUNT * 48) as u64,
+        );
+        let mut worst = [0f64; 2];
+        for (case, found) in cases.iter().zip(out.as_chunks::<12>().0) {
+            let clip = [case[0], case[1], case[2]].map(|c| c.as_dvec4());
+            let at = DVec2::new(f64::from(case[3].x), f64::from(case[3].y));
+            let step = DVec2::new(f64::from(case[3].z), f64::from(case[3].w)) * DVec2::new(2.0, -2.0);
+            let row = |i: usize| DVec3::new(found[i * 4].into(), found[i * 4 + 1].into(), found[i * 4 + 2].into());
+            let expected = exact_lambda(&clip, at);
+            // Central differences, which share nothing with the algebra under test.
+            let h = 1e-3;
+            let slope = |d: DVec2| (exact_lambda(&clip, at + d * h) - exact_lambda(&clip, at - d * h)) / (2.0 * h);
+            let (dx, dy) = (slope(DVec2::new(step.x, 0.0)), slope(DVec2::new(0.0, step.y)));
+            let gradient = (dx.length_squared() + dy.length_squared()).sqrt();
+            let off = ((row(1) - dx).length_squared() + (row(2) - dy).length_squared()).sqrt();
+            worst[0] = worst[0].max((row(0) - expected).length() / expected.length());
+            worst[1] = worst[1].max(off / gradient);
+        }
+        println!("{}: largest relative error {:.2e} in barycentrics, {:.2e} in gradients", rig.name, worst[0], worst[1]);
+        assert!(worst[0] < 1e-3 && worst[1] < 1e-3, "{}: {worst:?}", rig.name);
+    });
+}
+
+/// A floor to the horizon with a map whose levels hold their own number. A fragment shader samples it as
+/// hardware does, from its quads, and `surface_at` from its gradients.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn mip_choice_matches_hardware_quads() {
+    const SIZE: [u32; 2] = [1280, 720];
+    const TILING: f32 = 24.0;
+    let quads = "
+        @fragment fn fs_quads(in: MaskedOut) -> @location(0) vec4<f32> {
+            return vec4<f32>(textureSample(linear_maps_1024, map_sampler, in.uv * 24.0, 0u).r * 255.0 / 20.0, 1.0, 0.0, 0.0);
+        }";
+    let code = "
+        @group(0) @binding(0) var<uniform> view: GpuView;
+        @group(0) @binding(1) var visibility: texture_2d<u32>;
+        @group(0) @binding(7) var<storage, read_write> out: array<f32>;
+        @compute @workgroup_size(8, 8) fn cs_probe(@builtin(global_invocation_id) id: vec3<u32>) {
+            let visible = textureLoad(visibility, id.xy, 0).xy;
+            var level = -1.0;
+            if visible.x != 0u {
+                let s = surface_at(visible, id.xy);
+                level = sample_map(0xd000u, s.uv * 24.0, s.uv_dx * 24.0, s.uv_dy * 24.0, vec4<f32>(0.0)).r * 255.0 / 20.0;
+            }
+            out[id.y * 1280u + id.x] = level;
+        }";
+    assert_eq!((map_handle(1024, true, 0), TILING), (0xd000, 24.0));
+    Rig::each(module_path!(), "mip_choice_matches_hardware_quads", |mut rig| {
+        give(&mut rig, vec![(0xd000, painted(1024, |level, _, _| [level as u8 * 20; 4]))]);
+        let mut scene = Scene::new(&[upright_square()]);
+        let floor = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        scene.add(BIN_MASKED, 0, Vec3::new(3.0, -1.5, 0.0), Quat::from_rotation_y(0.6) * floor, Vec3::splat(55.0));
+        everything_first(&mut scene);
+        let mut loaded = rig.load(&scene);
+        let view = View3D { extent: SIZE, ..Default::default() };
+        let image = shade_with(&mut rig, &mut loaded, &view, &uniform_of(&view), HardwareRaster::VertexPulling);
+        assert!(image.covered() > 300_000);
+
+        let device = rig.gpu.device.clone();
+        let desc = &vertex::PASSES[1];
+        let layouts = desc.bind_group_layouts(&device);
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl((desc.source() + quads).into()),
+        });
+        let float = wgpu::TextureFormat::Rgba16Float;
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("quads"),
+            layout: Some(&desc.pipeline_layout(&device, &layouts)),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_masked"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_quads"),
+                compilation_options: Default::default(),
+                targets: &[Some(float.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let maps = rig.material.as_ref().unwrap().maps().clone();
+        let group = |layout: &wgpu::BindGroupLayout, entries: &[(u32, wgpu::BindingResource<'_>)]| {
+            let entries: Vec<_> = entries
+                .iter()
+                .map(|(binding, r)| wgpu::BindGroupEntry { binding: *binding, resource: r.clone() })
+                .collect();
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
+        };
+        let params = uniform_buffer(&rig.gpu, "params", 256);
+        rig.gpu.queue.write_buffer(&params, 0, bytemuck::bytes_of(&GpuRasterParams { bin: 1, second_pass: 0, phase: 0, pad: 0 }));
+        let r = &loaded.resources;
+        let targets = rig.targets.as_ref().unwrap();
+        let one = wgpu::BufferBinding { buffer: &params, offset: 0, size: wgpu::BufferSize::new(16) };
+        let bound = [
+            group(&layouts[0], &[(0, targets.uniform.as_entire_binding()), (1, wgpu::BindingResource::Buffer(one))]),
+            group(
+                &layouts[1],
+                &[&r.instances, &r.headers, &r.page_table, &r.geometry_heap, &r.visible_clusters, &r.raster_list, &r.counters]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| (i as u32, b.as_entire_binding()))
+                    .collect::<Vec<_>>(),
+            ),
+            group(&layouts[2], &[(0, r.materials.as_entire_binding()), (1, r.instance_materials.as_entire_binding())]),
+            maps.bind_group(&rig.gpu, &layouts[3]),
+        ];
+        let target = Target::new(&rig.gpu, "quads", SIZE, 1, float, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let mut encoder = rig.device.encoder("quads");
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("quads"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline);
+            for (i, group) in (0..).zip(&bound) {
+                pass.set_bind_group(i, group, if i == 0 { &[0] } else { &[] });
+            }
+            pass.draw(0..372, 0..1);
+        }
+        let hardware = rig.read(encoder, &[(&target.texture, wgpu::TextureAspect::All, 2)]).remove(0);
+
+        let ours = run_probe(
+            &rig,
+            code,
+            "cs_probe",
+            &|pipeline, pass, out| {
+                let visibility = wgpu::BindingResource::TextureView(&targets.visibility.view);
+                let view = targets.uniform.as_entire_binding();
+                let first = group(&pipeline.get_bind_group_layout(0), &[(0, view), (1, visibility), (7, out.as_entire_binding())]);
+                pass.set_bind_group(0, &first, &[]);
+                let geometry = [&r.instances, &r.headers, &r.page_table, &r.geometry_heap, &r.visible_clusters];
+                let geometry: Vec<_> = (0..).zip(geometry.map(|b| b.as_entire_binding())).collect();
+                pass.set_bind_group(1, &group(&pipeline.get_bind_group_layout(1), &geometry), &[]);
+                pass.set_bind_group(3, &maps.bind_group(&rig.gpu, &pipeline.get_bind_group_layout(3)), &[]);
+            },
+            [SIZE[0] / 8, SIZE[1] / 8],
+            u64::from(SIZE[0] * SIZE[1]) * 4,
+        );
+
+        // A quad has one level for its four pixels, that of its middle, and ours changes from pixel to pixel. So
+        // it is the four together that have to agree, to within what the level changes on them. A quad counts when
+        // all of it is on one triangle.
+        let (mut worst, mut far, mut sum, mut quads) = (0f32, 0, 0.0, 0);
+        let mut seen = [false; 11];
+        let theirs = |pixel: usize| half(hardware[pixel * 2] & 0xffff);
+        for pixel in 0..ours.len() {
+            assert_eq!(ours[pixel] >= 0.0, half(hardware[pixel * 2] >> 16) == 1.0, "both see the same pixels");
+        }
+        for y in (0..SIZE[1]).step_by(2) {
+            for x in (0..SIZE[0]).step_by(2) {
+                let quad = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| image.at(x + i, y + j));
+                if quad.iter().any(|p| image.ids[*p][0] == 0 || image.ids[*p] != image.ids[quad[0]]) {
+                    continue;
+                }
+                let off = quad.iter().map(|p| ours[*p] - theirs(*p)).sum::<f32>().abs() / 4.0;
+                let (low, high) = quad.iter().fold((f32::MAX, 0f32), |(lo, hi), p| (lo.min(ours[*p]), hi.max(ours[*p])));
+                assert!(off < 0.05 + high - low, "{}: {off} at {x}, {y}, where ours are {low} to {high}", rig.name);
+                far += usize::from(off > 0.04);
+                worst = worst.max(off);
+                sum += off;
+                quads += 1;
+                seen[theirs(quad[0]).round() as usize] = true;
+            }
+        }
+        println!(
+            "{}: {quads} quads, levels {seen:?}, off by {:.4} on average and {worst:.4} at most, {far} by more than 0.04",
+            rig.name,
+            sum / quads as f32
+        );
+        assert!(quads > 100_000 && seen[..6].iter().all(|s| *s));
+        // Those are in the last rows before the horizon, where the level changes with every row.
+        assert!(far * 100 < quads, "{}", rig.name);
+    });
+}
+
+fn grid_only(major: f32) -> GpuMaterial {
+    GpuMaterial {
+        base_color: [0.0, 0.0, 0.0, 1.0],
+        shader_class: CLASS_PROTOTYPE,
+        grid_major: u32::MAX,
+        grid_minor: 0,
+        grid_major_m: major,
+        ..Default::default()
+    }
+}
+
+/// Walls of every scale, seen flat with 100 pixels a metre. The lines are where the metres are.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn grid_is_one_metre_at_any_scale() {
+    Rig::each(module_path!(), "grid_is_one_metre_at_any_scale", |mut rig| {
+        let quarter = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let deep = Quat::from_rotation_z(0.4);
+        for (label, scale, turn) in [
+            ("1", Vec3::ONE, Quat::IDENTITY),
+            ("25", Vec3::splat(25.0), Quat::IDENTITY),
+            ("25 x 3", Vec3::new(25.0, 3.0, 1.0), Quat::IDENTITY),
+            ("mirrored", Vec3::new(-7.3, 4.1, 2.0), Quat::IDENTITY),
+            ("a quarter turn", Vec3::new(3.0, 25.0, 0.1), quarter),
+            ("turned", Vec3::splat(25.0), deep),
+        ] {
+            let mut scene = Scene::new(&[upright_square()]);
+            scene.materials = vec![grid_only(1.0)];
+            scene.instance_materials = vec![0];
+            scene.add(BIN_OPAQUE, 0, Vec3::new(0.37, 1.91, -3.0), turn, scale);
+            everything_first(&mut scene);
+            let mut loaded = rig.load(&scene);
+            let mut view = flat_view(12.0, [1200, 1200]);
+            view.camera.position = Vec3::new(0.0, 2.0, 0.0);
+            let image = shade(&mut rig, &mut loaded, &view);
+            // The jitter of the rig moves the image by a part of a pixel.
+            let jitter = Vec2::new(0.37, -0.21) / 100.0;
+            let world = |along: f32, axis: usize| match axis {
+                0 => (along + 0.5) / 100.0 - 6.0 - jitter.x,
+                _ => 2.0 + 6.0 - (along + 0.5) / 100.0 - jitter.y,
+            };
+            // Rows and columns between two lines, and away from the numbers beside every fifth.
+            let wanted = |axis: usize| (0..1200).find(|i| (world(*i as f32, axis) - 2.25).abs() < 0.006).unwrap();
+            let mut lines = 0;
+            for axis in 0..2 {
+                let fixed = wanted(1 - axis);
+                let pixel = |i: u32| if axis == 0 { image.at(i, fixed) } else { image.at(fixed, i) };
+                let mut run: Option<(f32, f32)> = None;
+                let mut found = vec![];
+                for i in 0..1200 {
+                    let share = if image.ids[pixel(i)][0] == 0 { 0.0 } else { image.color[pixel(i)].x };
+                    if share > 0.02 {
+                        let (sum, weight) = run.unwrap_or_default();
+                        run = Some((sum + world(i as f32, axis) * share, weight + share));
+                    } else if let Some((sum, weight)) = run.take() {
+                        // 3 cm wide. At the edge of the wall a line can be cut.
+                        if (weight - 3.0).abs() < 0.2 {
+                            found.push(sum / weight);
+                        }
+                    }
+                }
+                let covered = (0..1200).filter(|i| image.ids[pixel(*i)][0] != 0).count() as f32 / 100.0;
+                for line in &found {
+                    assert!((line - line.round()).abs() < 0.003, "{} {label}: a line at {line}", rig.name);
+                }
+                assert!(found.windows(2).all(|p| ((p[0] - p[1]).abs() - 1.0).abs() < 0.005), "{label}: {found:?}");
+                assert!(found.len() as f32 > covered - 1.5 && found.len() as f32 <= covered + 1.0, "{label}: {found:?} on {covered} m");
+                lines += found.len();
+            }
+            println!("{} scale {label}: {lines} lines, each on its metre", rig.name);
+        }
+    });
+}
+
+/// Reads the numbers beside the lines, seen from each of the six sides a block has.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn every_fifth_line_says_its_metre() {
+    const GLYPHS: [u32; 12] = [
+        0x6999996, 0x2622227, 0x691248f, 0x6916196, 0x999f111, 0xf88e196, 0x688e996, 0xf112244, 0x6996996, 0x6997116, 0xf000, 0x66,
+    ];
+    use std::f32::consts::{FRAC_PI_2, PI};
+    Rig::each(module_path!(), "every_fifth_line_says_its_metre", |mut rig| {
+        // The camera's turn, and the axes that then point right and up.
+        let sides = [
+            (Quat::IDENTITY, Vec3::X, Vec3::Y),
+            (Quat::from_rotation_y(PI), -Vec3::X, Vec3::Y),
+            (Quat::from_rotation_y(FRAC_PI_2), -Vec3::Z, Vec3::Y),
+            (Quat::from_rotation_y(-FRAC_PI_2), Vec3::Z, Vec3::Y),
+            (Quat::from_rotation_x(-FRAC_PI_2), Vec3::X, -Vec3::Z),
+            (Quat::from_rotation_z(PI) * Quat::from_rotation_x(-FRAC_PI_2), -Vec3::X, -Vec3::Z),
+        ];
+        for (number, (turn, right, up)) in sides.into_iter().enumerate() {
+            for (spacing, corner) in [(1.0, Vec2::new(-10.0, 15.0)), (1.0, Vec2::new(0.0, -125.0)), (0.25, Vec2::new(6.25, -2.5))] {
+                let forward = turn * Vec3::NEG_Z;
+                assert!((turn * Vec3::X - right).length() < 1e-5 && (turn * Vec3::Y - up).length() < 1e-5, "side {number}");
+                let mut scene = Scene::new(&[upright_square()]);
+                scene.materials = vec![grid_only(spacing)];
+                scene.instance_materials = vec![0];
+                let crossing = right * corner.x + up * corner.y;
+                scene.add(BIN_OPAQUE, 0, crossing + forward * 3.0, turn, Vec3::splat(20.0));
+                everything_first(&mut scene);
+                let mut loaded = rig.load(&scene);
+                // Ten pixels a texel of the digits.
+                let mut view = flat_view(1.8 * spacing, [600, 600]);
+                view.camera.rotation = turn;
+                view.camera.position = crossing + (right + up) * 0.5 * spacing;
+                let mut uniform = uniform_of(&view);
+                uniform.view_proj = crate::view::view_projection(&view.camera, 1.0, Vec2::ZERO).to_cols_array_2d();
+                let image = shade_with(&mut rig, &mut loaded, &view, &uniform, HardwareRaster::MeshShaders);
+                let lit = |texel: Vec2| {
+                    let metres = texel * 0.03 * spacing - 0.5 * spacing;
+                    let pixel = Vec2::new(metres.x, -metres.y) * 600.0 / (1.8 * spacing) + 300.0;
+                    let at = image.at(pixel.x as u32, pixel.y as u32);
+                    assert_ne!(image.ids[at][0], 0);
+                    image.color[at].x > 0.5
+                };
+                // From the texel at the lower left of the first glyph.
+                let read = |from: Vec2| {
+                    let glyph = |place: usize| {
+                        let bits = (0..28).fold(0, |bits, i| {
+                            let texel = Vec2::new(place as f32 * 5.0 + (i % 4) as f32, 6.0 - (i / 4) as f32) + 0.5;
+                            bits << 1 | u32::from(lit(from + texel))
+                        });
+                        GLYPHS.iter().position(|g| *g == bits).map(|g| b"0123456789-."[g] as char)
+                    };
+                    (0..6).map_while(glyph).collect::<String>()
+                };
+                let text = |metres: f32| format!("{}", if metres == 0.0 { 0.0 } else { metres });
+                let expected = [corner.x * right.element_sum(), corner.y * up.element_sum()].map(text);
+                let width = expected[1].len() as f32 * 5.0 - 1.0;
+                let middle = 0.5 / 0.03;
+                let found = [read(Vec2::new(2.0, middle - 3.5)), read(Vec2::new(middle - 0.5 * width, 2.0))];
+                assert_eq!(found, expected, "{} side {number}, lines {spacing} m apart", rig.name);
+            }
+        }
+    });
+}
+
+/// 256 slots in three clusters, four instances with materials of their own, and every class.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn every_material_slot_resolves() {
+    Rig::each(module_path!(), "every_material_slot_resolves", |mut rig| {
+        let shapes = [0u32, 98, 196].map(|first| Shape {
+            slots: (0..98).map(|i| ((first + i) % 256) as u8).collect(),
+            ..Shape::sheet()
+        });
+        let mut scene = Scene::new(&shapes);
+        let mut random = Random(41);
+        scene.materials = (0..1500u32)
+            .map(|i| GpuMaterial {
+                base_color: [random.unit(), random.unit(), random.unit(), 1.0],
+                metallic: random.unit(),
+                roughness: random.unit(),
+                clearcoat: random.unit(),
+                clearcoat_roughness: (i % 16) as f32 / 15.0,
+                emissive: [random.unit() * 9.0, 0.0, 2.0],
+                shader_class: i % 4,
+                ..Default::default()
+            })
+            .collect();
+        // Each instance starts somewhere else, and no two neighbours share a material.
+        scene.instance_materials = (0..1200).map(|i| (i * 7 + 3) % 1500).collect();
+        for i in 0..12u32 {
+            let place = Vec3::new((i % 4) as f32 * 2.1 - 3.15, (i / 4) as f32 * 2.1 - 2.1, -4.0);
+            let instance = scene.place(place, Quat::IDENTITY, Vec3::ONE);
+            scene.instances[instance as usize].material_base = i % 4 * 300 + 11;
+            scene.show(if i % 5 == 0 { BIN_MASKED } else { BIN_OPAQUE }, instance, i / 4);
+        }
+        everything_first(&mut scene);
+        let mut loaded = rig.load(&scene);
+        let view = flat_view(6.6, [1601, 1201]);
+        for path in PATHS {
+            let image = shade_with(&mut rig, &mut loaded, &view, &uniform_of(&view), path);
+            let mut seen = vec![false; 4 * 256];
+            for (pixel, id) in image.ids.iter().enumerate() {
+                if id[0] == 0 {
+                    assert_eq!(image.hdr[pixel], Vec4::ZERO);
+                    continue;
+                }
+                let item = scene.visible[id[0] as usize - 1];
+                let slot = usize::from(scene.cluster(item.cluster).triangle(id[1] as usize).material_slot);
+                let base = scene.instances[item.instance as usize].material_base as usize;
+                let m = &scene.materials[scene.instance_materials[base + slot] as usize];
+                seen[item.instance as usize % 4 * 256 + slot] = true;
+                let class = m.shader_class;
+                let base = Vec4::from(m.base_color).truncate();
+                let near = |a: f32, b: f32| (a - b).abs() < 0.005;
+                let color = image.color[pixel];
+                let place = format!("{} {path:?}: slot {slot} of {}, pixel {pixel}", rig.name, item.instance);
+                assert_eq!(image.class[pixel], class, "{place}");
+                assert!((color.truncate() - base).abs().max_element() < 0.005, "{place}: {color}, not {base}");
+                assert!(class == CLASS_UNLIT || near(color.w, m.metallic), "{place}");
+                let params = image.params[pixel];
+                assert!(class == CLASS_UNLIT || near(params.x, m.roughness), "{place}");
+                assert_eq!(params.y, 1.0, "{place}");
+                assert!(near(params.z, if class == CLASS_CLEARCOAT { m.clearcoat } else { 0.0 }), "{place}");
+                let coat = if class == CLASS_CLEARCOAT { (m.clearcoat_roughness * 15.0).round() as u32 } else { 0 };
+                assert_eq!(image.coat_roughness[pixel], coat, "{place}");
+                let light = Vec3::from(m.emissive) + if class == CLASS_UNLIT { base } else { Vec3::ZERO };
+                assert!((image.hdr[pixel].truncate() - light).abs().max_element() < 0.01, "{place}");
+            }
+            let missing = seen.iter().filter(|s| !**s).count();
+            println!("{} {path:?}: {} px, {missing} of 1,024 slots unseen", rig.name, image.covered());
+            assert_eq!(missing, 0);
+        }
+    });
+}
+
+/// Every pixel is in a tile of its class's list, and no tile is there twice.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn tiles_are_listed_once_for_each_of_their_classes() {
+    Rig::each(module_path!(), "tiles_are_listed_once_for_each_of_their_classes", |mut rig| {
+        let mut random = Random(6);
+        let mut scene = Scene::crowd(300, 0.2..1.0, &mut random);
+        scene.materials = (0..16).map(|i| GpuMaterial { shader_class: i, ..Default::default() }).collect();
+        scene.instance_materials = (0..16).collect();
+        for i in 0..scene.instances.len() {
+            scene.instances[i].material_base = i as u32 % 16;
+        }
+        everything_first(&mut scene);
+        let mut loaded = rig.load(&scene);
+        for extent in [[1283, 717], [320, 200]] {
+            let view = View3D { extent, ..Default::default() };
+            let image = shade(&mut rig, &mut loaded, &view);
+            let [columns, rows] = tiles_of(extent);
+            let mut expected = vec![vec![]; 16];
+            for tile in 0..columns * rows {
+                let (x, y) = (tile % columns, tile / columns);
+                let mut classes = 0u32;
+                for i in 0..64 {
+                    let (px, py) = (x * 8 + i % 8, y * 8 + i / 8);
+                    if px < extent[0] && py < extent[1] && image.ids[image.at(px, py)][0] != 0 {
+                        let item = scene.visible[image.ids[image.at(px, py)][0] as usize - 1];
+                        classes |= 1 << (item.instance % 16);
+                    }
+                }
+                (0..16).filter(|c| classes >> c & 1 == 1).for_each(|c| expected[c].push(x | y << 16));
+            }
+            let tiles = &rig.material.as_ref().unwrap().tiles;
+            let bytes = pollster::block_on(rig.device.read_buffer(&tiles.buffer, 0, tiles.buffer.size())).unwrap();
+            let words: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
+            for (class, expected) in expected.iter_mut().enumerate() {
+                let count = expected.len() as u32;
+                assert_eq!(words[class * 4..][..4], [TILE_ROW, count.div_ceil(TILE_ROW), 1, count], "class {class}");
+                let first = 64 + class * tiles.capacity as usize;
+                let mut listed = words[first..][..count as usize].to_vec();
+                listed.sort_unstable();
+                expected.sort_unstable();
+                assert_eq!(&listed, expected, "{} class {class}", rig.name);
+            }
+        }
+    });
+}
+
+/// 129,600 tiles of one class, twice what one row of workgroups may hold.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn one_class_can_fill_a_4k_view() {
+    Rig::each(module_path!(), "one_class_can_fill_a_4k_view", |mut rig| {
+        let mut scene = Scene::new(&[Shape::square()]);
+        scene.materials = vec![GpuMaterial { base_color: [1.0, 0.25, 0.0, 1.0], ..Default::default() }];
+        scene.instance_materials = vec![0];
+        scene.add(BIN_OPAQUE, 0, Vec3::new(0.0, 0.0, -3.0), Quat::IDENTITY, Vec3::splat(50.0));
+        everything_first(&mut scene);
+        let mut loaded = rig.load(&scene);
+        let image = shade(&mut rig, &mut loaded, &View3D { extent: [3840, 2160], ..Default::default() });
+        let shaded = image.color.iter().filter(|c| c.x > 0.99 && c.w < 0.01).count();
+        assert_eq!((image.covered(), shaded), (3840 * 2160, 3840 * 2160), "{}", rig.name);
+    });
+}
+
+/// Both paths cut the same pixels out of the same crowd, and a flat square shows where the holes are.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn the_masked_bin_cuts_holes() {
+    let dots = |level: u32, x: u32, y: u32| {
+        let cell = 64 >> level.min(6);
+        [255, 255, 255, if (x / cell + y / cell) % 2 == 0 { 255 } else { 0 }]
+    };
+    let whole = GpuMaterial { flags: MATERIAL_TWO_SIDED, ..Default::default() };
+    let cut = |handle: u16| GpuMaterial { alpha_cutoff: 0.5, base_color_map: handle.into(), ..whole };
+    Rig::each(module_path!(), "the_masked_bin_cuts_holes", |mut rig| {
+        let handle = map_handle(512, false, 3);
+        give(&mut rig, vec![(handle, painted(512, dots))]);
+        let mut scene = Scene::new(&[upright_square()]);
+        let faint = GpuMaterial { base_color: [1.0, 1.0, 1.0, 0.4], ..cut(0) };
+        let tiled = GpuMaterial { uv_scale: [0.5, 0.25], ..cut(handle) };
+        // Opaque, cut, cut and tiled, with a map that isn't there, and cut away by its own alpha.
+        scene.materials = vec![GpuMaterial { base_color_map: handle.into(), ..whole }, cut(handle), tiled, cut(handle + 1), faint];
+        scene.instance_materials = (0..5).collect();
+        for i in 0..10u32 {
+            let turn = if i < 5 { Quat::IDENTITY } else { Quat::from_rotation_y(std::f32::consts::PI) };
+            let place = Vec3::new((i % 5) as f32 * 2.0 - 4.0, (i / 5) as f32 * 2.0 - 1.0, -3.0);
+            let instance = scene.place(place, turn, Vec3::ONE);
+            scene.instances[instance as usize].material_base = i % 5;
+            scene.show(BIN_MASKED, instance, 0);
+        }
+        everything_first(&mut scene);
+        let mut loaded = rig.load(&scene);
+        let view = flat_view(4.0, [1920, 768]);
+        for path in PATHS {
+            let image = shade_with(&mut rig, &mut loaded, &view, &uniform_of(&view), path);
+            let mut holes = [0; 10];
+            for y in 0..768 {
+                for x in 0..1920 {
+                    // 192 pixels a metre, and a square has 512 texels in 384 pixels.
+                    let at = Vec2::new((x as f32 + 0.5 - 0.37) / 192.0, 4.0 - (y as f32 + 0.5 - 0.21) / 192.0);
+                    let (column, row) = ((at.x / 2.0) as usize, (at.y / 2.0) as usize);
+                    let (number, inside) = (row.min(1) * 5 + column.min(4), at / 2.0 - Vec2::new(column as f32, row as f32));
+                    let mut uv = Vec2::new(inside.x, 1.0 - inside.y);
+                    if number >= 5 {
+                        uv.x = 1.0 - uv.x;
+                    }
+                    let edge = |v: f32, cells: f32| ((v * cells).fract() - 0.5).abs() > 0.47;
+                    let scale = if number % 5 == 2 { Vec2::new(0.5, 0.25) } else { Vec2::ONE };
+                    if edge(uv.x, 8.0 * scale.x) || edge(uv.y, 8.0 * scale.y) || uv.min_element() < 0.01 || uv.max_element() > 0.99 {
+                        continue;
+                    }
+                    let cell = (uv * scale * 8.0).floor();
+                    let solid = match number % 5 {
+                        0 | 3 => true,
+                        4 => false,
+                        _ => (cell.x + cell.y) % 2.0 == 0.0,
+                    };
+                    let id = image.ids[image.at(x, y)][0];
+                    assert_eq!(id, if solid { number as u32 + 1 } else { 0 }, "{} {path:?} at {x}, {y}", rig.name);
+                    holes[number] += usize::from(!solid);
+                }
+            }
+            println!("{} {path:?}: {holes:?} px cut out", rig.name);
+        }
+
+        let mut random = Random(19);
+        let mut shapes = Shape::all();
+        for shape in &mut shapes {
+            shape.uvs = shape.vertices.iter().map(|v| Vec2::new(v.x + v.z, v.y) * 0.8).collect();
+        }
+        for (count, size) in [(900, 0.2..1.5), (40_000, 0.01..0.06)] {
+            let mut scene = Scene::crowd(count, size, &mut random);
+            let parts = Scene::new(&shapes);
+            scene.take_clusters(parts);
+            scene.materials = vec![cut(handle), whole];
+            scene.instance_materials = vec![0, 1];
+            for i in 0..scene.instances.len() {
+                scene.instances[i].material_base = u32::from(i % 7 == 0);
+            }
+            scene.gather(BIN_MASKED);
+            scene.split(0.4, &mut random);
+            let mut loaded = rig.load(&scene);
+            let mut solid = scene;
+            solid.materials[0].alpha_cutoff = 0.0;
+            let mut solid = rig.load(&solid);
+            for extent in [[1280, 720], [641, 359]] {
+                let view = View3D { extent, ..Default::default() };
+                let [vertex, mesh] = PATHS.map(|path| rig.draw(&mut loaded, &view, path));
+                let whole = rig.draw(&mut solid, &view, HardwareRaster::MeshShaders);
+                let (differ, cut) = (vertex.difference(&mesh), whole.difference(&mesh));
+                println!("{} {count} clusters: {differ} px differ between the paths, {cut} are cut", rig.name);
+                assert_eq!(differ, 0, "{}", rig.name);
+                assert!(cut > whole.covered() / 10);
+            }
+        }
+    });
+}
+
+/// The masked bin draws a crowd of one-sided materials as the opaque bin does, mirrored instances included, and
+/// shows more of it when they are two-sided.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn one_sided_materials_hide_their_backs_in_the_masked_bin() {
+    Rig::each(module_path!(), "one_sided_materials_hide_their_backs_in_the_masked_bin", |mut rig| {
+        let mut random = Random(37);
+        for (count, size) in [(900, 0.2..1.5), (40_000, 0.01..0.06)] {
+            let mut scene = Scene::crowd(count, size, &mut random);
+            let mirrored = scene.instances.iter().filter(|i| i.flags & INSTANCE_MIRRORED != 0).count();
+            assert!((count / 4..count * 3 / 4).contains(&mirrored));
+            scene.gather(BIN_OPAQUE);
+            let mut opaque = rig.load(&scene);
+            scene.gather(BIN_MASKED);
+            let mut both_sides = rig.load(&scene);
+            // The cutoff takes nothing away, but has the shader look.
+            scene.materials = vec![GpuMaterial { alpha_cutoff: 0.5, ..Default::default() }];
+            let mut one_side = rig.load(&scene);
+            for extent in [[1280, 720], [641, 359]] {
+                let view = View3D { extent, ..Default::default() };
+                for path in PATHS {
+                    let expected = rig.draw(&mut opaque, &view, path);
+                    let differ = rig.draw(&mut one_side, &view, path).difference(&expected);
+                    let backs = rig.draw(&mut both_sides, &view, path).difference(&expected);
+                    println!("{} {path:?}, {count} clusters: {differ} px differ from the opaque bin, {backs} px of backs", rig.name);
+                    assert_eq!(differ, 0, "{} {path:?}", rig.name);
+                    assert!(backs > 10_000);
+                }
+            }
+        }
+    });
+}
+
+/// One colour in each array, in both formats, before and after an array grows and a layer is replaced.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn maps_reach_every_array_and_survive_growth() {
+    let color = |i: u32| [40 + i as u8 * 16, 250 - i as u8 * 19, 100, 255];
+    Rig::each(module_path!(), "maps_reach_every_array_and_survive_growth", |mut rig| {
+        assert!(rig.gpu.caps.bc);
+        // (size, linear, layer, BC7). The largest are BC7 only, for the sake of memory.
+        let maps = [
+            (512, false, 0, false),
+            (512, false, 15, false),
+            (1024, false, 2, false),
+            (2048, false, 1, true),
+            (4096, false, 0, true),
+            (512, true, 9, true),
+            (1024, true, 0, false),
+            (2048, true, 3, true),
+        ];
+        let late = [(512, false, 16, false), (512, false, 70, false), (512, true, 40, true), (2048, false, 4, true), (4096, false, 1, true)];
+        let all: Vec<_> = maps.iter().chain(&late).copied().collect();
+        let texture = |i: usize, (size, _, _, bc7): (u32, bool, u32, bool)| {
+            let color = color(i as u32);
+            if bc7 { plain_bc7(size, color) } else { painted(size, |_, _, _| color) }
+        };
+        let handles: Vec<_> = all.iter().map(|(size, linear, layer, _)| map_handle(*size, *linear, *layer)).collect();
+        let mut scene = Scene::new(&[upright_square()]);
+        scene.materials = handles
+            .iter()
+            .map(|h| GpuMaterial {
+                base_color_map: (*h).into(),
+                emissive: [1.0; 3],
+                emissive_map: (*h).into(),
+                orm_map: (*h).into(),
+                normal_map: (*h).into(),
+                roughness: 1.0,
+                metallic: 1.0,
+                ..Default::default()
+            })
+            .collect();
+        scene.instance_materials = (0..all.len() as u32).collect();
+        for i in 0..all.len() as u32 {
+            let instance = scene.place(Vec3::new(i as f32 - 6.0, 0.0, -3.0), Quat::IDENTITY, Vec3::splat(0.45));
+            scene.instances[instance as usize].material_base = i;
+            scene.show(BIN_OPAQUE, instance, 0);
+        }
+        everything_first(&mut scene);
+        let mut loaded = rig.load(&scene);
+        let view = flat_view(2.0, [1040, 160]);
+        let linear_of = |channel: u8| {
+            let c = f32::from(channel) / 255.0;
+            if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        let mut check = |rig: &mut Rig, colors: &[Option<[u8; 4]>]| {
+            let image = shade(rig, &mut loaded, &view);
+            for (i, color) in colors.iter().enumerate() {
+                let at = image.at(i as u32 * 80 + 38, 85);
+                assert_eq!(image.ids[at][0], i as u32 + 1);
+                let (found, params, light) = (image.color[at].truncate(), image.params[at], image.hdr[at].truncate());
+                let place = format!("{} {:?}", rig.name, all[i]);
+                let Some(color) = color else {
+                    // A texture that hasn't arrived changes nothing, and gives no light.
+                    assert_eq!((found, params.truncate(), light), (Vec3::ONE, Vec2::ONE, Vec3::ZERO), "{place}");
+                    assert!((image.normal[at] - Vec3::Z).length() < 0.001, "{place}");
+                    continue;
+                };
+                let texel = color.map(|c| if all[i].1 { f32::from(c) / 255.0 } else { linear_of(c) });
+                let rgb = Vec4::from(texel).truncate();
+                assert!((found - rgb).abs().max_element() < 0.015, "{place}: {found}, not {rgb}");
+                assert!((light - rgb).abs().max_element() < 0.015, "{place}: {light}, not {rgb}");
+                assert!((params.x - rgb.y).abs() < 0.015 && (params.y - rgb.x).abs() < 0.015, "{place}: {params}");
+            }
+        };
+        check(&mut rig, &vec![None; all.len()]);
+        give(&mut rig, maps.iter().enumerate().map(|(i, m)| (handles[i], texture(i, *m))).collect());
+        let mut colors: Vec<_> = (0..all.len()).map(|i| (i < maps.len()).then(|| color(i as u32))).collect();
+        check(&mut rig, &colors);
+        give(&mut rig, late.iter().enumerate().map(|(i, m)| (handles[i + maps.len()], texture(i + maps.len(), *m))).collect());
+        colors = (0..all.len()).map(|i| Some(color(i as u32))).collect();
+        check(&mut rig, &colors);
+        give(&mut rig, vec![(handles[1], painted(512, |_, _, _| [9, 200, 30, 255]))]);
+        colors[1] = Some([9, 200, 30, 255]);
+        check(&mut rig, &colors);
+
+        // What can't be used is named, and leaves the rest as it was.
+        let mut loaded = rig.load(&Scene::new(&[upright_square()]));
+        let (scene, material) = (&mut loaded.resources, rig.material.as_mut().unwrap());
+        assert_ne!(scene.material_maps.generation(), material.maps().generation());
+        let mixed = map_handle(2048, true, 4);
+        let far = map_handle(512, false, 300);
+        let bad = [
+            (mixed, Arc::new(painted(2048, |_, _, _| [0; 4]))),
+            (far, Arc::new(painted(512, |_, _, _| [0; 4]))),
+            (5, Arc::new(plain_bc7(512, [0; 4]))),
+        ];
+        let expected = [
+            MapError::MixedFormats { handle: mixed, format: TextureFormat3D::Rgba8 },
+            MapError::NoLayer { handle: far, layers: 256 },
+            MapError::NotAHandle { handle: 5 },
+        ];
+        assert_eq!(material.upload(&rig.gpu, scene, &bad), expected);
+        assert_eq!(scene.material_maps.generation(), material.maps().generation());
+        let mut plain = rig.gpu.clone();
+        plain.caps.bc = false;
+        let handle = map_handle(4096, true, 0);
+        assert_eq!(material.upload(&plain, scene, &[(handle, Arc::new(plain_bc7(4096, [0; 4])))]), [MapError::NoBc7 { handle }]);
+        check(&mut rig, &colors);
+    });
+}
+
+/// Normals under every kind of transform, with and without a normal map, seen from both sides.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn normals_follow_scale_mirrors_and_maps() {
+    Rig::each(module_path!(), "normals_follow_scale_mirrors_and_maps", |mut rig| {
+        let handle = map_handle(512, true, 0);
+        // Tilted to the right and, less, to the top of the image.
+        let tilt = Vec3::new(0.5, 0.3, (1.0f32 - 0.25 - 0.09).sqrt());
+        let texel = (tilt * 0.5 + 0.5) * 255.0;
+        let texel = [texel.x, texel.y, texel.z, 255.0].map(|v| v.round() as u8);
+        give(&mut rig, vec![(handle, painted(512, |_, _, _| texel))]);
+        let slanted = Vec3::new(0.35, -0.2, 0.9).normalize();
+        let mut shapes = [upright_square(), upright_square()];
+        shapes[0].normals = vec![slanted; 4];
+        shapes[1].normals = vec![slanted; 4];
+        shapes[1].uvs.iter_mut().for_each(|uv| uv.x = 1.0 - uv.x);
+        let mut scene = Scene::new(&shapes);
+        let plain = GpuMaterial { flags: MATERIAL_TWO_SIDED, ..Default::default() };
+        scene.materials = vec![plain, GpuMaterial { normal_map: handle.into(), ..plain }];
+        scene.instance_materials = vec![0, 1];
+        let mut random = Random(3);
+        for i in 0..64u32 {
+            let sign = |bit: u32| if i >> bit & 1 == 0 { 1.0 } else { -1.0 };
+            let size = if i % 5 == 0 { 0.004 } else { 0.8 };
+            let scale = Vec3::new(sign(1) * random.between(0.4, 1.0), sign(2) * random.between(0.4, 1.0), sign(3) * random.between(0.4, 3.0));
+            let turn = Quat::from_rotation_y(random.between(-0.9, 0.9) + if i & 32 != 0 { std::f32::consts::PI } else { 0.0 })
+                * Quat::from_rotation_z(random.between(0.0, 6.0));
+            let direction = Vec3::new((i % 8) as f32 - 3.5, (i / 8) as f32 - 3.5, -8.0);
+            let instance = scene.place(direction * size, turn, scale * size * 0.6);
+            scene.instances[instance as usize].material_base = i & 1;
+            scene.show(BIN_MASKED, instance, i >> 4 & 1);
+        }
+        everything_first(&mut scene);
+        let mut loaded = rig.load(&scene);
+        let camera = Camera { near: 0.001, projection: Projection3D::Perspective { fov: 60.0 }, ..Default::default() };
+        let view = View3D { extent: [1024, 1024], camera, ..Default::default() };
+        let image = shade(&mut rig, &mut loaded, &view);
+        let mut seen = [0; 64];
+        let mut worst = 0f32;
+        for (pixel, id) in image.ids.iter().enumerate().filter(|(_, id)| id[0] != 0) {
+            let number = id[0] as usize - 1;
+            let rows = scene.instances[number].world.map(|r| DVec4::from(r.map(f64::from)));
+            let m = DMat3::from_cols(rows[0].truncate(), rows[1].truncate(), rows[2].truncate()).transpose();
+            let eye = DVec3::new(rows[0].w, rows[1].w, rows[2].w);
+            let mut n = (m.inverse().transpose() * slanted.as_dvec3()).normalize();
+            let face = (m.inverse().transpose() * DVec3::Z).normalize();
+            if face.dot(eye) > 0.0 {
+                n = -n;
+            }
+            if number & 1 == 1 {
+                // The image's right and top on the surface, made square with the normal.
+                let right = m * if number >> 4 & 1 == 1 { DVec3::NEG_X } else { DVec3::X };
+                let right = (right - n * n.dot(right)).normalize();
+                let across = n.cross(right);
+                let top = across * (m * DVec3::Y).dot(across).signum();
+                n = (right * f64::from(tilt.x) + top * f64::from(tilt.y) + n * f64::from(tilt.z)).normalize();
+            }
+            seen[number] += 1;
+            let off = (image.normal[pixel].as_dvec3() - n).length() as f32;
+            worst = worst.max(off);
+            assert!(off < 0.012, "{} instance {number}: {}, not {n}", rig.name, image.normal[pixel]);
+        }
+        println!("{}: normals are off by {worst} at most", rig.name);
+        assert!(seen.iter().all(|s| *s > 200), "{seen:?}");
+    });
+}
+
+/// The map of a triplanar material lies in metres on every side, upright on walls, and the normal map with it.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn triplanar_maps_lie_in_metres() {
+    Rig::each(module_path!(), "triplanar_maps_lie_in_metres", |mut rig| {
+        let (color, normal) = (map_handle(512, false, 0), map_handle(512, true, 0));
+        let quarters = |level: u32, x: u32, y: u32| {
+            let half = (256 >> level).max(1);
+            [if x < half { 255 } else { 0 }, if y < half { 255 } else { 0 }, 0, 255]
+        };
+        give(&mut rig, vec![(color, painted(512, quarters)), (normal, painted(512, |_, _, _| [204, 128, 230, 255]))]);
+        for (turn, right, up) in [
+            (Quat::IDENTITY, Vec3::X, Vec3::Y),
+            (Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2), Vec3::Z, Vec3::Y),
+            (Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2), Vec3::X, -Vec3::Z),
+        ] {
+            let mut shape = upright_square();
+            shape.normals = vec![Vec3::Z; 4];
+            let mut scene = Scene::new(&[shape]);
+            scene.materials = vec![GpuMaterial {
+                base_color_map: color.into(),
+                normal_map: normal.into(),
+                flags: MATERIAL_TRIPLANAR,
+                uv_scale: [0.5, 0.5],
+                ..Default::default()
+            }];
+            scene.instance_materials = vec![0];
+            let forward = turn * Vec3::NEG_Z;
+            scene.add(BIN_OPAQUE, 0, forward * 2.0, turn, Vec3::new(9.0, 4.0, 1.0));
+            everything_first(&mut scene);
+            let mut loaded = rig.load(&scene);
+            let mut view = flat_view(6.0, [600, 600]);
+            view.camera.rotation = turn;
+            let image = shade(&mut rig, &mut loaded, &view);
+            for y in (3..600).step_by(7) {
+                for x in (3..600).step_by(7) {
+                    let at = Vec2::new((x as f32 + 0.13) / 100.0 - 3.0, 3.0 - (y as f32 + 0.29) / 100.0);
+                    // The image is 2 m wide, and its v runs down.
+                    let uv = Vec2::new(at.x, -at.y) * 0.5;
+                    let share = uv - uv.floor();
+                    if (share * 2.0).fract().min_element() < 0.03 || (share * 2.0).fract().max_element() > 0.97 {
+                        continue;
+                    }
+                    let expected = Vec3::new(f32::from(share.x < 0.5), f32::from(share.y < 0.5), 0.0);
+                    let pixel = image.at(x, y);
+                    let found = image.color[pixel].truncate();
+                    assert!((found - expected).abs().max_element() < 0.01, "{} {right} {up} at {at}: {found}", rig.name);
+                    let n = image.normal[pixel];
+                    assert!(n.dot(right) > 0.2 && n.dot(up).abs() < 0.02 && n.dot(-forward) > 0.8, "{} {right}: {n}", rig.name);
+                }
+            }
+        }
+    });
+}
+
+/// Where each point was a frame ago, in 64 bits.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn motion_leads_back_to_the_last_frame() {
+    Rig::each(module_path!(), "motion_leads_back_to_the_last_frame", |mut rig| {
+        let mut scene = Scene::crowd(60, 0.2..1.0, &mut Random(8));
+        everything_first(&mut scene);
+        for i in (1..scene.instances.len()).step_by(2) {
+            let mut before = scene.instances[i].world;
+            before[0][3] += 0.2;
+            before[1][3] -= 0.1;
+            before[2][0] *= 1.2;
+            scene.instances[i].prev_world = before;
+        }
+        let mut loaded = rig.load(&scene);
+        let still = Camera { position: Vec3::new(100.0, 20.0, -7.0) * 0.01, ..Default::default() };
+        let turned = Camera {
+            position: still.position + Vec3::new(0.1, 0.05, -0.2),
+            rotation: Quat::from_rotation_y(0.03) * Quat::from_rotation_x(-0.02),
+            ..still
+        };
+        let flat = |c: Camera| Camera { projection: Projection3D::Orthographic { height: 9.0 }, ..c };
+        for (label, camera, previous) in
+            [("still", still, still), ("moving", still, turned), ("orthographic", flat(still), flat(turned))]
+        {
+            let view = View3D { extent: [800, 450], camera, previous, cut: false, ..Default::default() };
+            let size = Vec2::new(800.0, 450.0);
+            let inputs = crate::view::ViewInputs {
+                size: view.extent,
+                jitter: Vec2::new(0.3, -0.4) * 2.0 / size,
+                previous_jitter: Vec2::new(-0.2, 0.1) * 2.0 / size,
+                ..Default::default()
+            };
+            let uniform = crate::view::gpu_view(&view, &inputs);
+            let image = shade_with(&mut rig, &mut loaded, &view, &uniform, HardwareRaster::MeshShaders);
+            let matrix = |m: [[f32; 4]; 4]| DMat4::from_cols_array_2d(&m.map(|c| c.map(f64::from)));
+            let (now, then) = (matrix(uniform.view_proj), matrix(uniform.prev_view_proj));
+            let (eye, eye_then) = (Vec3::from(uniform.camera_pos).as_dvec3(), Vec3::from(uniform.prev_camera_pos).as_dvec3());
+            let inverse = now.inverse();
+            let jitter = uniform.jitter.map(f64::from);
+            let (mut worst, mut sky, mut moved) = (0f64, 0, 0);
+            for (pixel, id) in image.ids.iter().enumerate() {
+                let at = DVec2::new((pixel % 800) as f64 + 0.5, (pixel / 800) as f64 + 0.5) / size.as_dvec2();
+                let ndc = DVec2::new(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0);
+                let before = if id[0] == 0 {
+                    sky += 1;
+                    let far = inverse * ndc.extend(0.0).extend(1.0);
+                    (far.truncate() + (eye - eye_then) * far.w).extend(far.w)
+                } else {
+                    let item = scene.visible[id[0] as usize - 1];
+                    let instance = &scene.instances[item.instance as usize];
+                    moved += usize::from(instance.world != instance.prev_world);
+                    let cluster = scene.cluster(item.cluster);
+                    let corners = cluster.triangle(id[1] as usize).vertices.map(|v| cluster.position(v as usize).as_dvec3());
+                    let place = |rows: [[f32; 4]; 3], p: DVec3| {
+                        let r = rows.map(|r| DVec4::from(r.map(f64::from)).dot(p.extend(1.0)));
+                        DVec3::from(r)
+                    };
+                    let clip = corners.map(|c| now * (place(instance.world, c) - eye).extend(1.0));
+                    let l = exact_lambda(&clip, ndc);
+                    let local = corners[0] * l.x + corners[1] * l.y + corners[2] * l.z;
+                    (place(instance.prev_world, local) - eye_then).extend(1.0)
+                };
+                let clip = then * before;
+                let expected = if clip.w <= 0.0 {
+                    DVec2::splat(2.0)
+                } else {
+                    let old = DVec2::new(clip.x, clip.y) / clip.w - DVec2::new(jitter[2], jitter[3]);
+                    let new = ndc - DVec2::new(jitter[0], jitter[1]);
+                    ((new - old) * DVec2::new(0.5, -0.5)).clamp(DVec2::splat(-2.0), DVec2::splat(2.0))
+                };
+                // In pixels, beside what a half float can hold.
+                let off = (image.motion[pixel].as_dvec2() - expected).abs() * size.as_dvec2();
+                let room = expected.abs() * size.as_dvec2() / 1024.0;
+                worst = worst.max((off - room).max_element());
+                let place = format!("{} {label}, pixel {pixel}: {}, not {expected}", rig.name, image.motion[pixel]);
+                if label == "still" && (id[0] == 0 || scene.visible[id[0] as usize - 1].instance % 2 == 0) {
+                    assert!(image.motion[pixel].abs().max_element() < 2e-5, "{place}");
+                }
+            }
+            println!("{} {label}: {sky} px of sky, {moved} on what moved, off by {worst:.4} px at most", rig.name);
+            assert!(moved > 5_000 && worst < 0.05);
+        }
+    });
+}
+
+/// Until deferred lighting is there the fixed sun lights the image, and only that image.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn the_fixed_sun_lights_what_faces_it() {
+    Rig::each(module_path!(), "the_fixed_sun_lights_what_faces_it", |mut rig| {
+        let mut shape = Shape::ball();
+        shape.normals = shape.vertices.clone();
+        let mut scene = Scene::new(&[shape]);
+        let look = |shader_class| GpuMaterial { base_color: [0.5; 4], shader_class, clearcoat: 1.0, ..Default::default() };
+        scene.materials = (0..4).map(look).collect();
+        scene.instance_materials = (0..4).collect();
+        for i in 0..4u32 {
+            let instance = scene.place(Vec3::new(i as f32 * 2.5 - 3.75, 0.0, -5.0), Quat::IDENTITY, Vec3::ONE);
+            scene.instances[instance as usize].material_base = i;
+            scene.show(BIN_OPAQUE, instance, 0);
+        }
+        everything_first(&mut scene);
+        let mut loaded = rig.load(&scene);
+        let view = flat_view(3.0, [1000, 300]);
+        let dark = shade(&mut rig, &mut loaded, &view);
+        rig.material = Some(Material::with_sun(&rig.gpu, true));
+        let lit = shade(&mut rig, &mut loaded, &view);
+        for (pixel, id) in lit.ids.iter().enumerate() {
+            let (light, none) = (lit.hdr[pixel], dark.hdr[pixel]);
+            match id[0] {
+                0 => assert_eq!((light, none), (Vec4::ZERO, Vec4::ZERO)),
+                4 => assert!((light - Vec4::new(0.5, 0.5, 0.5, 1.0)).length() < 0.01 && light == none),
+                _ => assert!(none == Vec4::W && light.min_element() > 0.0 && light.is_finite(), "{light}"),
+            }
+        }
+        let top = lit.hdr[lit.at(125, 110)];
+        let bottom = lit.hdr[lit.at(125, 230)];
+        assert!(top.x > 2.0 * bottom.x, "{} {top} {bottom}", rig.name);
+    });
+}
+
+#[test]
+fn presets_are_found_by_name() {
+    for preset in PrototypePreset::ALL {
+        assert_eq!(PrototypePreset::from_name(preset.name()), Some(preset));
+        let material = preset.material();
+        assert_eq!((material.grid_major_m, material.grid_minor_m), (1.0, 0.25));
+        assert!(material.grid_major >> 24 >= 40 * 255 / 100);
+    }
+    assert_eq!(PrototypePreset::from_name("mauve"), None);
+    assert_eq!(PrototypePreset::Slate.material().grid_major, 0x8cff_ffff);
+    assert_eq!(PrototypePreset::Glass.material().shader_class, CLASS_GLASS);
+}
+
+/// GPU times of classify, shade and motion in milliseconds: the lower quartile of `runs` frames, after half as
+/// many that only raise the GPU's clock.
+fn time(rig: &mut Rig, loaded: &mut Loaded, view: &View3D, runs: usize) -> [f64; 3] {
+    let device = rig.gpu.device.clone();
+    let queries = device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: 4 });
+    let usage = wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC;
+    let answer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 32, usage, mapped_at_creation: false });
+    // A compute pass with nothing in it writes the time at which the work before it is done.
+    let mark = |encoder: &mut wgpu::CommandEncoder, index| {
+        encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: None,
+            timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                query_set: &queries,
+                beginning_of_pass_write_index: Some(index),
+                end_of_pass_write_index: None,
+            }),
+        });
+    };
+    let mut times: [Vec<f64>; 3] = Default::default();
+    for run in 0..runs + runs / 2 {
+        let mut encoder = rig.with_frame(loaded, view, &uniform_of(view), HardwareRaster::MeshShaders, |rig, ctx| {
+            rig.hardware.record(ctx, Occlusion::First);
+            rig.hardware.record(ctx, Occlusion::Second);
+            let material = rig.material.as_mut().unwrap();
+            mark(ctx.encoder, 0);
+            material.classify(ctx);
+            mark(ctx.encoder, 1);
+            material.shade(ctx);
+            mark(ctx.encoder, 2);
+            material.motion(ctx);
+            mark(ctx.encoder, 3);
+        });
+        encoder.resolve_query_set(&queries, 0..4, &answer, 0);
+        rig.device.submit(encoder);
+        let bytes = pollster::block_on(rig.device.read_buffer(&answer, 0, 32)).unwrap();
+        if run < runs / 2 {
+            continue;
+        }
+        let ticks: Vec<_> = bytes.as_chunks::<8>().0.iter().map(|b| u64::from_le_bytes(*b)).collect();
+        for step in 0..3 {
+            let took = ticks[step + 1].saturating_sub(ticks[step]) as f64;
+            times[step].push(took * f64::from(rig.gpu.queue.get_timestamp_period()) / 1e6);
+        }
+    }
+    times.map(|mut t| {
+        t.sort_by(f64::total_cmp);
+        t[runs / 4]
+    })
+}
+
+/// At 2560 x 1440 with every pixel covered. It prints times and asserts none: slot 5C holds them to the
+/// budget. Run it alone, with the GPU otherwise idle.
+#[test]
+#[ignore = "measures a GPU with mesh shaders"]
+fn resolve_and_shade_times() {
+    Rig::each(module_path!(), "resolve_and_shade_times", |mut rig| {
+        let view = View3D { extent: [2560, 1440], ..Default::default() };
+        let mut random = Random(13);
+        let noise = |_: u32, x: u32, y: u32| ((x * 7919) ^ (y * 104_729)).to_le_bytes().map(|b| b | 0x40);
+        let handles = [0, 1, 2, 3].map(|layer| (map_handle(1024, false, layer), map_handle(1024, true, layer)));
+        let texture = Arc::new(painted(1024, noise));
+        let maps: Vec<_> = handles.iter().flat_map(|(c, l)| [(*c, texture.clone()), (*l, texture.clone())]).collect();
+        let mut materials_of = [false, true].map(|sun| {
+            let mut material = Material::with_sun(&rig.gpu, sun);
+            assert_eq!(material.arrays.upload(&rig.gpu, &maps), []);
+            Some(material)
+        });
+        let mapped = |i: usize, shader_class| GpuMaterial {
+            base_color_map: handles[i % 2].0.into(),
+            orm_map: handles[i % 2].1.into(),
+            normal_map: handles[2 + i % 2].1.into(),
+            emissive: [0.1; 3],
+            emissive_map: handles[2 + i % 2].0.into(),
+            clearcoat: 0.5,
+            shader_class,
+            uv_scale: [4.0; 2],
+            ..Default::default()
+        };
+        let plain = GpuMaterial::default();
+        let grid = PrototypePreset::Slate.material();
+        let scenes: [(&str, usize, Vec<GpuMaterial>); 5] = [
+            ("prototype blocks, 200 clusters", 200, vec![grid]),
+            ("plain colours, 60,000 clusters", 60_000, vec![plain]),
+            ("four maps, 200 clusters", 200, (0..4).map(|i| mapped(i, 0)).collect()),
+            ("four maps, 60,000 clusters", 60_000, (0..4).map(|i| mapped(i, 0)).collect()),
+            ("all four classes, 60,000 clusters", 60_000, vec![mapped(0, 0), grid, mapped(1, 2), GpuMaterial { shader_class: 3, ..plain }]),
+        ];
+        for (label, count, materials) in scenes {
+            let mut shape = Shape::sheet();
+            shape.uvs = shape.vertices.iter().map(|v| Vec2::new(v.x, v.y) * 0.5).collect();
+            let mut scene = Scene::new(&[shape, upright_square()]);
+            scene.instance_materials = (0..materials.len() as u32).collect();
+            scene.materials = materials;
+            // A wall behind all, so that no pixel is sky.
+            scene.add(BIN_OPAQUE, 1, Vec3::new(0.0, 0.0, -40.0), Quat::from_rotation_y(0.3), Vec3::splat(200.0));
+            for i in 0..count {
+                let distance = if count > 1_000 { random.between(5.0, 38.0) } else { random.between(4.0, 20.0) };
+                let size = if count > 1_000 { distance * 0.012 } else { distance * 0.12 };
+                let mut place = random.point(Vec3::new(1.244_8, 0.700_2, 0.0)) * distance;
+                place.z = -distance;
+                let turn = Quat::from_rotation_z(random.between(0.0, 6.0)) * Quat::from_rotation_y(random.between(-1.2, 1.2));
+                let instance = scene.place(place, turn, Vec3::splat(size));
+                scene.instances[instance as usize].material_base = i as u32 % scene.materials.len() as u32;
+                scene.show(BIN_OPAQUE, instance, 0);
+            }
+            everything_first(&mut scene);
+            let mut loaded = rig.load(&scene);
+            let [[classify, shade, motion], [_, with_sun, _]] = materials_of.each_mut().map(|material| {
+                std::mem::swap(&mut rig.material, material);
+                let times = time(&mut rig, &mut loaded, &view, 80);
+                std::mem::swap(&mut rig.material, material);
+                times
+            });
+            println!(
+                "{:6} {label:36} classify {classify:5.3}, G-buffer {shade:5.3} ({with_sun:5.3} with the fixed sun), motion {motion:5.3} ms",
+                rig.name
+            );
+        }
+    });
+}

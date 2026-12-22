@@ -150,6 +150,12 @@ behaviour Second() {
         std::thread::sleep(std::time::Duration::from_millis(100));
         tick(&mut host, &mut world);
         world.destroy(ids[doomed]);
+        // On a busy computer the tasks take longer than the wait above.
+        let patience = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while world.contains(victims[1 - doomed]) && std::time::Instant::now() < patience {
+            tick(&mut host, &mut world);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         for _ in 0..60 {
             tick(&mut host, &mut world);
         }

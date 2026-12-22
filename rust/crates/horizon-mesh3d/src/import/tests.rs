@@ -1,0 +1,801 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::Cursor;
+
+use glam::{Vec2, Vec3};
+use serde_json::{Value, json};
+
+use super::*;
+
+/// Files in memory. Also remembers what was asked for.
+#[derive(Default)]
+struct Files {
+    files: HashMap<String, Vec<u8>>,
+    asked: RefCell<Vec<String>>,
+    folder: &'static str,
+}
+impl Files {
+    fn with(files: &[(&str, &[u8])]) -> Self {
+        Self {
+            files: files.iter().map(|(name, bytes)| (name.to_string(), bytes.to_vec())).collect(),
+            ..Default::default()
+        }
+    }
+}
+impl ImportFiles for Files {
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.asked.borrow_mut().push(path.into());
+        self.files.get(path).cloned().ok_or_else(|| std::io::ErrorKind::NotFound.into())
+    }
+    fn folder(&self) -> &str {
+        self.folder
+    }
+}
+
+fn glb(json: &Value, blob: &[u8]) -> Vec<u8> {
+    let mut text = json.to_string().into_bytes();
+    text.resize(text.len().next_multiple_of(4), b' ');
+    let mut blob = blob.to_vec();
+    blob.resize(blob.len().next_multiple_of(4), 0);
+    let mut bytes = b"glTF".to_vec();
+    for word in [2, (12 + 8 + text.len() + 8 + blob.len()) as u32, text.len() as u32, u32::from_le_bytes(*b"JSON")] {
+        bytes.extend(word.to_le_bytes());
+    }
+    bytes.extend(text);
+    bytes.extend((blob.len() as u32).to_le_bytes());
+    bytes.extend(b"BIN\0");
+    bytes.extend(blob);
+    bytes
+}
+
+fn floats(values: &[f32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+fn png(width: u32, height: u32, pixel: [u8; 4]) -> Vec<u8> {
+    let mut bytes = Cursor::new(vec![]);
+    image::RgbaImage::from_pixel(width, height, image::Rgba(pixel))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+/// A square of two triangles: positions, UVs, then 16-bit indices.
+fn square() -> (Value, Vec<u8>) {
+    let mut blob = floats(&[0., 0., 0., 1., 0., 0., 1., 1., 0., 0., 1., 0.]);
+    blob.extend(floats(&[0., 1., 1., 1., 1., 0., 0., 0.]));
+    blob.extend([0u16, 1, 2, 0, 2, 3].iter().flat_map(|i| i.to_le_bytes()));
+    let json = json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": blob.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 48},
+            {"buffer": 0, "byteOffset": 48, "byteLength": 32},
+            {"buffer": 0, "byteOffset": 80, "byteLength": 12},
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC2"},
+            {"bufferView": 2, "componentType": 5123, "count": 6, "type": "SCALAR"},
+        ],
+        "materials": [{"name": "Paint"}],
+        "meshes": [{"name": "Square", "primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "indices": 2, "material": 0}]}],
+        "nodes": [{"mesh": 0}],
+        "scenes": [{"nodes": [0]}],
+        "scene": 0,
+    });
+    (json, blob)
+}
+
+fn load(json: &Value, blob: &[u8]) -> Result<ImportedModel, ImportError> {
+    import("a.glb", &glb(json, blob), &NoFiles)
+}
+
+/// The square with one value of its JSON changed.
+fn changed(path: &str, value: Value) -> Result<ImportedModel, ImportError> {
+    let (mut json, blob) = square();
+    let (parent, name) = path.rsplit_once('/').unwrap();
+    let parent = json.pointer_mut(parent).unwrap();
+    match parent.as_array_mut() {
+        Some(list) => list[name.parse::<usize>().unwrap()] = value,
+        None => parent[name] = value,
+    }
+    load(&json, &blob)
+}
+
+fn check(model: &ImportedModel) {
+    for mesh in &model.meshes {
+        mesh.mesh.validate().unwrap();
+        assert_eq!(mesh.slot_materials.len(), mesh.mesh.slots.len());
+        assert!(mesh.slot_materials.iter().flatten().all(|m| *m < model.materials.len()));
+        assert!(mesh.mesh.normals.iter().all(|n| (n.length() - 1.0).abs() < 1e-3));
+        assert!(mesh.mesh.uvs.iter().all(|uv| uv.is_finite()));
+    }
+    for (index, node) in model.nodes.iter().enumerate() {
+        assert!(node.parent.is_none_or(|p| p < index) && node.mesh.is_none_or(|m| m < model.meshes.len()));
+        assert!(node.transform.is_finite());
+    }
+    for material in &model.materials {
+        let maps = [material.base_color_map, material.normal_map, material.orm_map, material.emissive_map];
+        assert!(maps.iter().flatten().all(|i| *i < model.images.len()));
+    }
+    assert!(model.images.iter().all(|i| i.pixels.len() == i.width as usize * i.height as usize * 4));
+}
+
+#[test]
+fn gltf_nodes_keep_their_hierarchy() {
+    let (mut json, blob) = square();
+    // Children stand before their parents in the file, and one tree is not in the scene.
+    json["nodes"] = json!([
+        {"name": "Hand", "mesh": 0, "scale": [2, 2, 2]},
+        {"name": "Arm", "children": [0], "rotation": [0, 0, 0.70710677, 0.70710677]},
+        {"name": "Body", "children": [3, 1], "translation": [10, 0, 0]},
+        {"name": "Head", "mesh": 0, "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,5,0,1]},
+        {"name": "Elsewhere", "children": [5]},
+        {},
+    ]);
+    json["scenes"] = json!([{"nodes": [4]}, {"nodes": [2]}]);
+    json["scene"] = json!(1);
+    let model = load(&json, &blob).unwrap();
+    check(&model);
+    let found: Vec<_> =
+        model.nodes.iter().map(|n| (n.name.as_str(), n.parent.map(|p| model.nodes[p].name.as_str()), n.mesh)).collect();
+    assert_eq!(
+        found,
+        [
+            ("Body", None, None),
+            ("Head", Some("Body"), Some(0)),
+            ("Arm", Some("Body"), None),
+            ("Hand", Some("Arm"), Some(0))
+        ]
+    );
+    let world = |name: &str| {
+        let mut at = model.nodes.iter().position(|n| n.name == name);
+        let mut whole = Affine3A::IDENTITY;
+        while let Some(node) = at.map(|at| &model.nodes[at]) {
+            whole = node.transform * whole;
+            at = node.parent;
+        }
+        whole
+    };
+    assert!((world("Hand").transform_point3(Vec3::X) - Vec3::new(10., 2., 0.)).length() < 1e-5);
+    assert!((world("Head").transform_point3(Vec3::ZERO) - Vec3::new(10., 5., 0.)).length() < 1e-5);
+
+    // Without a scene every tree counts.
+    json.as_object_mut().unwrap().remove("scene");
+    json.as_object_mut().unwrap().remove("scenes");
+    let all = load(&json, &blob).unwrap();
+    assert_eq!(all.nodes.len(), 6);
+    assert!(all.nodes.iter().any(|n| n.name == "Node 5"));
+}
+
+#[test]
+fn node_trees_that_are_none_are_errors() {
+    for nodes in [
+        json!([{"children": [0]}]),
+        json!([{"children": [1]}, {"children": [2]}, {"children": [1]}]),
+        json!([{}, {"children": [2]}, {"children": [1]}]),
+        json!([{"children": [2]}, {"children": [2]}, {}]),
+        json!([{"children": [7]}]),
+        json!([{"mesh": 9}]),
+        json!([{"translation": [1e39, 0, 0]}]),
+    ] {
+        assert!(matches!(changed("/nodes", nodes.clone()), Err(ImportError::Damaged { .. })), "{nodes}");
+    }
+    // Deep trees take no stack.
+    let deep: Vec<_> = (0..50_000).map(|i| if i < 49_999 { json!({"children": [i + 1]}) } else { json!({}) }).collect();
+    assert_eq!(changed("/nodes", deep.into()).unwrap().nodes.len(), 50_000);
+}
+
+#[test]
+fn obj_polygons_triangulate() {
+    let text = "\
+mtllib a.mtl
+v 0 0 0
+v 2 0 0
+v 2 1 0
+v 1 1 0
+v 1 3 0
+v 0 3 0
+vt 0 0
+vt 1 0.25
+o L
+usemtl red
+f 1/1 2/2 3/2 4/1 5 6
+o Quad and \\
+triangle
+f -6 -5 -4
+usemtl blue
+f 1 2 3 \\
+  4
+usemtl red
+f 4 5 6
+o Empty
+";
+    let files = Files::with(&[("a.mtl", b"newmtl red\nKd 1 0 0\nnewmtl blue\nKd 0 0 1\nPm 1\nd 0.5\n")]);
+    let model = import("a.obj", text.as_bytes(), &files).unwrap();
+    check(&model);
+    assert_eq!(model.warnings, Vec::<String>::new());
+    assert_eq!(model.meshes.len(), 2);
+    let area = |mesh: &TriMesh| -> Vec3 {
+        mesh.indices
+            .iter()
+            .map(|t| t.map(|v| mesh.positions[v as usize]))
+            .map(|[a, b, c]| (b - a).cross(c - a) / 2.0)
+            .sum()
+    };
+    let l = &model.meshes[0];
+    assert_eq!((l.name.as_str(), l.mesh.indices.len()), ("L", 4));
+    assert!((area(&l.mesh) - Vec3::Z * 4.0).length() < 1e-5);
+    let corner = l.mesh.positions.iter().position(|p| *p == Vec3::new(2., 0., 0.)).unwrap();
+    assert_eq!(l.mesh.uvs[corner], Vec2::new(1.0, 0.75));
+
+    let both = &model.meshes[1];
+    assert_eq!((both.name.as_str(), both.mesh.indices.len()), ("Quad and  triangle", 4));
+    assert_eq!(both.mesh.triangle_slots, [0, 1, 1, 0]);
+    assert_eq!(both.slot_materials, [Some(0), Some(1)]);
+    assert!(both.mesh.normals.iter().all(|n| (*n - Vec3::Z).length() < 1e-5));
+    assert_eq!(model.materials[0].base_color, Vec4::new(1., 0., 0., 1.));
+    assert_eq!((model.materials[1].metallic, model.materials[1].opacity), (1.0, 0.5));
+}
+
+#[test]
+fn obj_faces_that_cross_themselves_are_named() {
+    let text = "v 0 0 0\nv 1 1 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\nf 1 2 3 4\n";
+    let model = import("a.obj", text.as_bytes(), &NoFiles).unwrap();
+    check(&model);
+    assert!(model.warnings.len() == 1 && model.warnings[0].contains("line 6"), "{:?}", model.warnings);
+}
+
+#[test]
+fn obj_corners_without_a_uv_colour_or_normal_mix_nothing_up() {
+    let text = "v 0 0 0 1 0 0\nv 1 0 0\nv 0 1 0 0 0 1\nv 0 0 1\nvt 0.5 0.5\nvn 0 0 1\nf 1//1 2/1 3\nf 1 3 4\n";
+    let model = import("a.obj", text.as_bytes(), &NoFiles).unwrap();
+    check(&model);
+    let mesh = &model.meshes[0].mesh;
+    let colors = mesh.colors.as_ref().unwrap();
+    for (at, position) in mesh.positions.iter().enumerate() {
+        let color = match position.to_array() {
+            [0., 0., 0.] => [255, 0, 0, 255],
+            [0., 1., 0.] => [0, 0, 255, 255],
+            _ => [255; 4],
+        };
+        assert_eq!(colors[at], color);
+        assert_eq!(mesh.uvs[at], if *position == Vec3::X { Vec2::new(0.5, 0.5) } else { Vec2::new(0., 1.) });
+    }
+}
+
+#[test]
+fn damaged_obj_files_name_the_line() {
+    for (text, line) in [
+        ("v 0 0", 1),
+        ("v 0 0 x", 1),
+        ("v nan 0 0", 1),
+        ("v 0 0 1e99", 1),
+        ("vt", 1),
+        ("v 0 0 0\nf 1 1", 2),
+        ("v 0 0 0\nf 1 1 2", 2),
+        ("v 0 0 0\nf 1 1 0", 2),
+        ("v 0 0 0\n\n# x\nf 1 1 -2", 4),
+        ("v 0 0 0\nf 1/1 1 1", 2),
+        ("v 0 0 0\nf 1/-1 1 1", 2),
+        ("v 0 0 0\nf 1//-9223372036854775808 1 1", 2),
+        ("v 0 0 0\nf 99999999999999999999 1 1", 2),
+        ("v 0 0 0\nf 1/1/1/1 1 1", 2),
+        ("usemtl", 1),
+    ] {
+        let error = import("a.obj", text.as_bytes(), &NoFiles).unwrap_err().to_string();
+        assert!(error.contains(&format!("line {line}:")), "{text:?}: {error}");
+    }
+    // `tobj` alone panics on the colours, and refuses the whole library for the others.
+    let mtl = b"Kd 1 1 1\nnewmtl a\nKd 1 2\nKd\nKe x\nNs\nd z\nmap_Kd\nnewmtl b\nKd 0.5\nillum x\n";
+    let model = import("a.obj", b"mtllib a.mtl\nv 0 0 0\n", &Files::with(&[("a.mtl", mtl)])).unwrap();
+    assert_eq!(model.materials.len(), 2);
+    assert_eq!(model.materials[1].base_color, Vec4::new(0.5, 0.5, 0.5, 1.0));
+    assert_eq!(model.warnings.len(), 6, "{:?}", model.warnings);
+}
+
+#[test]
+fn mtl_textures_come_along() {
+    let mtl = b"newmtl m\nmap_Kd -s 1 1 1 tex\\a b.png\nmap_d tex/a b.png\nnorm n.png\nmap_Pr r.png\nmap_Ke gone.png\nnewmtl unused\nmap_Kd big.png\n";
+    let files = Files::with(&[
+        ("my lib.mtl", mtl),
+        ("tex/a b.png", &png(2, 2, [1, 2, 3, 4])),
+        ("n.png", &png(1, 1, [128, 128, 255, 255])),
+        ("r.png", &png(1, 1, [77, 0, 0, 255])),
+    ]);
+    let model = import(
+        "a.obj",
+        b"mtllib my lib.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl m\nf 1 2 3\nusemtl what\nf 1 2 3\n",
+        &files,
+    )
+    .unwrap();
+    check(&model);
+    let material = &model.materials[0];
+    assert_eq!(&model.images[material.base_color_map.unwrap()].pixels[..4], [1, 2, 3, 4]);
+    assert_eq!(model.images[material.orm_map.unwrap()].pixels, [255, 77, 255, 255]);
+    assert_eq!((material.roughness, material.metallic, material.alpha_cutout), (1.0, 0.0, 0.5));
+    assert!(material.normal_map.is_some() && material.emissive_map.is_none());
+    assert_eq!(model.warnings.len(), 2, "{:?}", model.warnings);
+    assert!(!files.asked.borrow().contains(&"big.png".into()));
+}
+
+#[test]
+fn paths_out_of_the_folder_are_errors_and_never_read() {
+    let files = Files::default();
+    for path in ["../a", "%2e%2e/a", "/etc/passwd", "C:/a", "file:///a", "http://x/a", "a/../../b", "..\\a"] {
+        let (mut json, _) = square();
+        json["buffers"] = json!([{"byteLength": 92, "uri": path}]);
+        assert!(
+            matches!(import("a.gltf", json.to_string().as_bytes(), &files), Err(ImportError::Damaged { .. })),
+            "{path}"
+        );
+        let (mut json, blob) = square();
+        json["images"] = json!([{"uri": path}]);
+        json["textures"] = json!([{"source": 0}]);
+        json["materials"] = json!([{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}]);
+        assert!(matches!(import("a.glb", &glb(&json, &blob), &files), Err(ImportError::Damaged { .. })), "{path}");
+        if !path.contains('%') {
+            assert!(import("a.obj", format!("mtllib {path}").as_bytes(), &files).is_err(), "{path}");
+        }
+    }
+    assert!(files.asked.borrow().is_empty());
+}
+
+#[test]
+fn a_model_may_use_its_project_and_nothing_above_it() {
+    let picture = png(1, 1, [9, 9, 9, 255]);
+    let (json, blob) = square();
+    let gltf = |uri: &str| {
+        let mut json = json.clone();
+        json["buffers"][0]["uri"] = json!("../data/a%20b.bin");
+        json["images"] = json!([{"uri": uri}]);
+        json["textures"] = json!([{"source": 0}]);
+        json["materials"] = json!([{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}]);
+        json.to_string().into_bytes()
+    };
+    let mtl = b"newmtl m\nmap_Kd ../textures/a.png\nmap_d ..\\textures\\a.png\n";
+    let obj = |library: &str| format!("mtllib {library}\nusemtl m\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").into_bytes();
+    let files = |folder| Files {
+        folder,
+        ..Files::with(&[
+            ("art/data/a b.bin", &blob),
+            ("art/textures/a.png", &picture),
+            ("m.mtl", mtl),
+            ("art/models/m.mtl", mtl),
+        ])
+    };
+    let project = files("art/models");
+    for (name, bytes) in [("art/models/a.gltf", gltf("../textures/a.png")), ("art/models/a.obj", obj("m.mtl"))] {
+        let model = import(name, &bytes, &project).unwrap();
+        check(&model);
+        assert_eq!((model.images.len(), model.warnings.len()), (1, 0), "{name}: {:?}", model.warnings);
+        // The same model with its own folder as the limit.
+        assert!(matches!(import(name, &bytes, &files("")), Err(ImportError::Damaged { .. })), "{name}");
+    }
+    let library = import("art/models/a.obj", &obj("../../art/models/m.mtl"), &project).unwrap();
+    assert_eq!(library.materials[0].alpha_cutout, 0.5);
+    let project = files("art/models");
+    for path in ["../../../a", "../../../../a", "..\\..\\..\\a", "/a", "C:/a"] {
+        assert!(matches!(import("a.gltf", &gltf(path), &project), Err(ImportError::Damaged { .. })), "{path}");
+        assert!(matches!(import("a.obj", &obj(path), &project), Err(ImportError::Damaged { .. })), "{path}");
+    }
+    assert!(project.asked.borrow().iter().all(|path| path == "art/data/a b.bin"), "{:?}", project.asked);
+}
+
+#[test]
+fn single_pictures_are_read_and_packed() {
+    let grey = |size, value| read_image("a.png", &png(size, size, [value, 1, 2, 3])).unwrap();
+    assert_eq!(grey(2, 7).pixels[..4], [7, 1, 2, 3]);
+    let packed = pack_orm("orm", [None, Some(grey(1, 50)), Some(grey(2, 60))]).unwrap().unwrap();
+    assert_eq!((packed.width, packed.name.as_str(), &packed.pixels[..4]), (2, "orm", &[255, 50, 60, 255][..]));
+    assert_eq!(pack_orm("orm", [None, None, None]).unwrap(), None);
+    let error = read_image("a.png", b"nothing").unwrap_err().to_string();
+    assert!(error.contains("neither a PNG"), "{error}");
+}
+
+#[test]
+fn wrong_offsets_and_huge_counts_are_errors() {
+    let huge = json!(u64::MAX);
+    for (path, value) in [
+        ("/accessors/0/count", json!(5)),
+        ("/accessors/0/count", huge.clone()),
+        ("/accessors/0/byteOffset", json!(1)),
+        ("/accessors/0/byteOffset", huge.clone()),
+        ("/accessors/0/componentType", json!(1)),
+        ("/accessors/0/type", json!("VEC2")),
+        ("/accessors/0/type", json!("X")),
+        ("/accessors/0/bufferView", json!(99)),
+        ("/accessors/2/count", huge.clone()),
+        ("/accessors/2/componentType", json!(5126)),
+        ("/accessors/2/byteOffset", json!(2)),
+        ("/bufferViews/0/buffer", json!(1)),
+        ("/bufferViews/0/byteLength", json!(47)),
+        ("/bufferViews/0/byteLength", huge.clone()),
+        ("/bufferViews/2/byteOffset", huge.clone()),
+        ("/bufferViews/0/byteStride", json!(1)),
+        ("/bufferViews/0/byteStride", json!(16)),
+        ("/buffers/0/byteLength", json!(1000)),
+        ("/buffers/0/byteLength", huge),
+        ("/meshes/0/primitives/0/indices", json!(3)),
+        ("/meshes/0/primitives/0/attributes/POSITION", json!(9)),
+        ("/meshes/0/primitives/0/material", json!(1)),
+        ("/meshes/0/primitives/0/mode", json!(9)),
+        ("/scene", json!(3)),
+        ("/scenes/0/nodes", json!([4])),
+    ] {
+        assert!(changed(path, value.clone()).is_err(), "{path} = {value}");
+    }
+    // An index past the last vertex.
+    let (json, mut blob) = square();
+    blob[80] = 4;
+    assert!(load(&json, &blob).is_err());
+    // A position that is no number.
+    let (json, mut blob) = square();
+    blob[..4].copy_from_slice(&f32::NAN.to_le_bytes());
+    assert!(load(&json, &blob).is_err());
+}
+
+#[test]
+fn a_small_file_cannot_ask_for_much() {
+    // No data at all stands behind an accessor without a view, which means zeros.
+    let (mut json, blob) = square();
+    json["accessors"][0] = json!({"componentType": 5126, "count": 4_000_000_000u64, "type": "VEC3"});
+    json["accessors"][1] = json!({"componentType": 5126, "count": 4_000_000_000u64, "type": "VEC2"});
+    json["meshes"][0]["primitives"][0].as_object_mut().unwrap().remove("indices");
+    assert!(load(&json, &blob).unwrap_err().to_string().contains("triangles"));
+}
+
+#[test]
+fn a_list_drawn_again_and_again_is_refused() {
+    let (mut json, mut blob) = square();
+    blob.extend(vec![0u8; 600_000]);
+    json["buffers"][0]["byteLength"] = json!(blob.len());
+    json["bufferViews"][2]["byteLength"] = json!(600_000);
+    json["accessors"][2]["count"] = json!(300_000);
+    let primitive = json["meshes"][0]["primitives"][0].clone();
+    json["meshes"][0]["primitives"] = vec![primitive; 1000].into();
+    assert!(load(&json, &blob).is_err());
+}
+
+#[test]
+fn a_picture_that_lies_about_its_size_is_left_out() {
+    let mut lie = png(1, 1, [0; 4]);
+    lie[16..24].copy_from_slice(&[0, 0, 0x40, 0, 0, 0, 0x40, 0]);
+    let (json, blob) = textured(&lie);
+    let model = load(&json, &blob).unwrap();
+    assert!(model.images.is_empty() && !model.warnings.is_empty());
+}
+
+/// The square with one picture inside its buffer.
+fn textured(picture: &[u8]) -> (Value, Vec<u8>) {
+    let (mut json, mut blob) = square();
+    let at = blob.len();
+    blob.extend(picture);
+    json["buffers"][0]["byteLength"] = json!(blob.len());
+    json["bufferViews"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"buffer": 0, "byteOffset": at, "byteLength": picture.len()}));
+    json["images"] = json!([{"bufferView": 3, "mimeType": "image/png"}]);
+    json["textures"] = json!([{"source": 0}, {}]);
+    json["materials"] = json!([{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}]);
+    (json, blob)
+}
+
+#[test]
+fn accessors_of_every_kind_are_read() {
+    // A byte and a short of padding between rows, normalised colours, and one element replaced.
+    let mut blob = vec![];
+    for (x, y) in [(0i16, 0i16), (32767, 0), (32767, 32767), (0, 32767)] {
+        [x, y, 0, 99].iter().for_each(|v| blob.extend(v.to_le_bytes()));
+    }
+    [[255u8, 0, 0, 7], [0, 255, 0, 7], [0, 0, 255, 7], [51, 51, 51, 7]].iter().for_each(|c| blob.extend(c));
+    blob.extend([2, 0, 0, 0]);
+    [32767i16, 32767, 32767, 0].iter().for_each(|v| blob.extend(v.to_le_bytes()));
+    blob.extend([0, 1, 2, 3]);
+    let json = json!({
+        "asset": {"version": "2.0"},
+        "extensionsRequired": ["KHR_mesh_quantization"], "extensionsUsed": ["KHR_mesh_quantization"],
+        "buffers": [{"byteLength": blob.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteLength": 32, "byteStride": 8},
+            {"buffer": 0, "byteOffset": 32, "byteLength": 16, "byteStride": 4},
+            {"buffer": 0, "byteOffset": 48, "byteLength": 4},
+            {"buffer": 0, "byteOffset": 52, "byteLength": 8},
+            {"buffer": 0, "byteOffset": 60, "byteLength": 4},
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5122, "normalized": true, "count": 4, "type": "VEC3",
+             "sparse": {"count": 1, "indices": {"bufferView": 2, "componentType": 5121}, "values": {"bufferView": 3}}},
+            {"bufferView": 1, "componentType": 5121, "normalized": true, "count": 4, "type": "VEC3"},
+            {"bufferView": 4, "componentType": 5121, "count": 4, "type": "SCALAR"},
+        ],
+        "meshes": [{"primitives": [
+            {"attributes": {"POSITION": 0, "COLOR_0": 1}, "indices": 2, "mode": 5},
+            {"attributes": {"POSITION": 0}, "indices": 2, "mode": 6},
+            {"attributes": {"POSITION": 0}, "indices": 2, "mode": 1},
+        ]}],
+    });
+    let model = load(&json, &blob).unwrap();
+    check(&model);
+    let mesh = &model.meshes[0].mesh;
+    let points = |t: usize| mesh.indices[t].map(|v| mesh.positions[v as usize].to_array().map(|v| v as i32));
+    assert_eq!(points(0), [[0, 0, 0], [1, 0, 0], [1, 1, 1]]);
+    assert_eq!(points(1), [[1, 1, 1], [1, 0, 0], [0, 1, 0]]);
+    assert_eq!(points(2), [[1, 0, 0], [1, 1, 1], [0, 0, 0]]);
+    assert_eq!(points(3), [[1, 1, 1], [0, 1, 0], [0, 0, 0]]);
+    let colors = mesh.colors.as_ref().unwrap();
+    assert_eq!(mesh.indices[0].map(|v| colors[v as usize]), [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]);
+    assert_eq!(mesh.indices[3].map(|v| colors[v as usize]), [[255; 4]; 3]);
+    assert!(model.warnings.iter().any(|w| w.contains("points or lines")));
+
+    for (path, value) in [
+        ("/accessors/0/sparse/count", json!(2)),
+        ("/accessors/0/sparse/count", json!(u64::MAX)),
+        ("/accessors/0/sparse/indices/byteOffset", json!(9)),
+        ("/accessors/0/sparse/indices/componentType", json!(5126)),
+        ("/accessors/0/count", json!(2)),
+    ] {
+        let mut json = json.clone();
+        *json.pointer_mut(path).unwrap_or(&mut Value::Null) = value;
+        if path.ends_with("byteOffset") {
+            json["accessors"][0]["sparse"]["indices"]["byteOffset"] = json!(9);
+        }
+        assert!(load(&json, &blob).is_err(), "{path}");
+    }
+}
+
+#[test]
+fn materials_and_textures_are_read() {
+    let (mut json, blob) = textured(&png(3, 2, [10, 20, 30, 40]));
+    json["materials"] = json!([
+        {
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [0.5, 2, 0.25, 0.5], "metallicFactor": 0.1, "roughnessFactor": 0.2,
+                "baseColorTexture": {"index": 0, "extensions": {"KHR_texture_transform": {"scale": [4, 2]}}},
+                "metallicRoughnessTexture": {"index": 0, "extensions": {"KHR_texture_transform": {"scale": [4, 2]}}},
+            },
+            "occlusionTexture": {"index": 0, "strength": 0.5, "extensions": {"KHR_texture_transform": {"scale": [4, 2]}}},
+            "alphaMode": "MASK", "doubleSided": true, "emissiveFactor": [1, 0, 0],
+            "extensions": {
+                "KHR_materials_clearcoat": {"clearcoatFactor": 0.75, "clearcoatRoughnessFactor": 0.25},
+                "KHR_materials_emissive_strength": {"emissiveStrength": 8},
+                "KHR_materials_ior": {"ior": 1.3},
+            },
+        },
+        {"name": "Glass", "alphaMode": "BLEND", "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 0.5]},
+         "extensions": {"KHR_materials_transmission": {"transmissionFactor": 0.5}, "KHR_materials_unlit": {}}},
+        {"pbrMetallicRoughness": {"baseColorTexture": {"index": 0, "extensions": {
+            "KHR_texture_transform": {"offset": [0.5, 0], "rotation": 1.5707964, "scale": [2, 2]}}}}},
+        {"pbrMetallicRoughness": {"baseColorTexture": {"index": 1}}},
+    ]);
+    let primitive = json["meshes"][0]["primitives"][0].clone();
+    let primitives: Vec<_> = [2, 0, 1, 0, 3]
+        .iter()
+        .map(|m| {
+            let mut primitive = primitive.clone();
+            primitive["material"] = json!(m);
+            primitive
+        })
+        .collect();
+    json["meshes"][0]["primitives"] = primitives.into();
+    let model = load(&json, &blob).unwrap();
+    check(&model);
+    let paint = &model.materials[0];
+    assert_eq!(paint.base_color, Vec4::new(0.5, 1.0, 0.25, 0.5));
+    assert_eq!((paint.metallic, paint.roughness, paint.occlusion), (0.1, 0.2, 0.5));
+    assert_eq!((paint.clearcoat, paint.clearcoat_roughness, paint.ior), (0.75, 0.25, 1.3));
+    assert_eq!((paint.emissive, paint.emissive_strength), (Vec3::X, 8.0));
+    assert_eq!((paint.alpha_cutout, paint.opacity, paint.two_sided), (0.5, 1.0, true));
+    assert_eq!(paint.uv_scale, Vec2::new(4., 2.));
+    // One picture holds all three, so nothing has to be put together.
+    assert_eq!((paint.base_color_map, paint.orm_map, model.images.len()), (Some(0), Some(0), 1));
+    assert_eq!(
+        (model.images[0].width, model.images[0].height, &model.images[0].pixels[..4]),
+        (3, 2, &[10, 20, 30, 40][..])
+    );
+    let glass = &model.materials[1];
+    assert_eq!((glass.opacity, glass.unlit, glass.name.as_str()), (0.25, true, "Glass"));
+
+    let mesh = &model.meshes[0];
+    assert_eq!(mesh.slot_materials, [Some(2), Some(0), Some(1), Some(3)]);
+    assert_eq!(mesh.mesh.triangle_slots, [0, 0, 1, 1, 2, 2, 1, 1, 3, 3]);
+    assert_eq!(
+        mesh.mesh.slots.iter().map(|s| s.raster).collect::<Vec<_>>()[..2],
+        [RasterClass::Opaque, RasterClass::Masked]
+    );
+    // The formula of KHR_texture_transform for (1, 1): scaled to (2, 2), a quarter turn to (2, -2), moved.
+    let corner = mesh.mesh.indices[0][1] as usize;
+    assert_eq!(mesh.mesh.positions[corner], Vec3::X);
+    assert!((mesh.mesh.uvs[corner] - Vec2::new(2.5, -2.0)).length() < 1e-5);
+}
+
+#[test]
+fn a_blended_sheet_with_holes_is_cut_out() {
+    let leaves = |pixels: &[u8], factor: f32| {
+        let mut picture = vec![];
+        let encoder = image::codecs::png::PngEncoder::new(&mut picture);
+        image::ImageEncoder::write_image(encoder, pixels, 2, 1, image::ExtendedColorType::Rgba8).unwrap();
+        let (mut json, blob) = textured(&picture);
+        json["materials"] = json!([{ "name": "Leaves", "alphaMode": "BLEND", "pbrMetallicRoughness":
+            {"baseColorFactor": [1, 1, 1, factor], "baseColorTexture": {"index": 0}} }]);
+        load(&json, &blob).unwrap()
+    };
+    let model = leaves(&[0, 90, 0, 255, 0, 90, 0, 0], 1.0);
+    assert_eq!((model.materials[0].alpha_cutout, model.materials[0].opacity), (0.5, 1.0));
+    assert_eq!(model.meshes[0].mesh.slots[0].raster, RasterClass::Masked);
+    assert!(model.warnings[0].starts_with("Leaves blends"), "{:?}", model.warnings);
+    // A solid one stays solid, and what is clear as a whole stays glass.
+    let solid = leaves(&[0, 90, 0, 255, 0, 90, 0, 255], 1.0);
+    let half = leaves(&[0, 90, 0, 100, 0, 90, 0, 100], 1.0);
+    let glass = leaves(&[0, 90, 0, 255, 0, 90, 0, 0], 0.5);
+    for (model, opacity) in [(solid, 1.0), (half, 1.0), (glass, 0.5)] {
+        assert_eq!((model.materials[0].alpha_cutout, model.materials[0].opacity), (0.0, opacity));
+        assert_eq!(model.meshes[0].mesh.slots[0].raster, RasterClass::Opaque);
+    }
+}
+
+#[test]
+fn text_gltf_reads_its_files_once() {
+    let (mut json, blob) = square();
+    json["buffers"] = json!([{"byteLength": 92, "uri": "my%20data.bin"}, {"byteLength": 92, "uri": "./my data.bin"}]);
+    let files = Files::with(&[("my data.bin", &blob)]);
+    let mut text = b"\xef\xbb\xbf".to_vec();
+    text.extend(json.to_string().into_bytes());
+    let model = import("A.GLTF", &text, &files).unwrap();
+    check(&model);
+    assert_eq!((model.meshes[0].mesh.indices.len(), files.asked.borrow().len()), (2, 1));
+    assert!(matches!(import("a.gltf", &text, &NoFiles), Err(ImportError::File { .. })));
+    // Three bytes, 0, 0 and 0, are too few, and a letter that isn't base64 is damaged.
+    for uri in ["data:application/octet-stream;base64,AAAA", "data:;base64,A*", "data:,x", "DATA:;base64,AAAA"] {
+        json["buffers"] = json!([{"byteLength": 92, "uri": uri}]);
+        assert!(
+            matches!(import("a.gltf", json.to_string().as_bytes(), &files), Err(ImportError::Damaged { .. })),
+            "{uri}"
+        );
+    }
+}
+
+#[test]
+fn unknown_extensions_are_refused_only_when_required() {
+    assert!(changed("/extensionsUsed", json!(["KHR_draco_mesh_compression"])).unwrap().warnings.len() == 1);
+    let error = changed("/extensionsRequired", json!(["KHR_draco_mesh_compression"])).unwrap_err().to_string();
+    assert!(error.contains("KHR_draco_mesh_compression"));
+}
+
+#[test]
+fn broken_files_give_errors_not_panics() {
+    let (json, blob) = textured(&png(4, 4, [1, 2, 3, 255]));
+    let binary = glb(&json, &blob);
+    let mut json = json;
+    json["buffers"][0]["uri"] = json!("a.bin");
+    let text = json.to_string().into_bytes();
+    let mtl = b"newmtl a\nKd 1 0.5 0.25\nKe 0 0 1\nNs 10\nd 0.5\nmap_Kd a.png\n";
+    let obj = b"mtllib a.mtl\nv 0 0 0 1 1 1\nv 1 0 0 1 1 1\nv 1 1 0 1 1 1\nv 0.2 0.1 0 1 0 1\nvt 0 0\nvn 0 0 1\nusemtl a\nf 1/1/1 2/1/1 3/1/1 4/1/1\nf -1 -2 -3\n";
+    let picture = png(4, 4, [1, 2, 3, 255]);
+    let files = |bin: &[u8], mtl: &[u8]| Files::with(&[("a.bin", bin), ("a.mtl", mtl), ("a.png", &picture)]);
+    let whole = files(&blob, mtl);
+    for (name, bytes) in [("a.glb", &binary[..]), ("a.gltf", &text), ("a.obj", obj)] {
+        check(&import(name, bytes, &whole).unwrap());
+    }
+    let ends = |length: usize, count: usize| (0..count).map(move |i| i * length / count);
+
+    // 200 inputs that stop too early. Without its end a glTF file is never whole.
+    let mut inputs = 0;
+    for end in ends(binary.len(), 60) {
+        assert!(import("a.glb", &binary[..end], &whole).is_err(), "glb {end}");
+        inputs += 1;
+    }
+    for end in ends(text.len(), 50) {
+        assert!(import("a.gltf", &text[..end], &whole).is_err(), "gltf {end}");
+        inputs += 1;
+    }
+    for end in ends(blob.len(), 30) {
+        assert!(import("a.gltf", &text, &files(&blob[..end], mtl)).is_err(), "bin {end}");
+        inputs += 1;
+    }
+    // Half an OBJ or MTL can be a whole smaller one. Then what comes out has to be right.
+    for end in ends(obj.len(), 40) {
+        if let Ok(model) = import("a.obj", &obj[..end], &whole) {
+            check(&model);
+        }
+        inputs += 1;
+    }
+    for end in ends(mtl.len(), 20) {
+        check(&import("a.obj", obj, &files(&blob, &mtl[..end])).unwrap());
+        inputs += 1;
+    }
+    assert_eq!(inputs, 200);
+
+    // Bytes that are wrong instead of missing.
+    let mut random = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |below: usize| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        (random % below as u64) as usize
+    };
+    for (name, bytes) in [("a.glb", &binary[..]), ("a.gltf", &text), ("a.obj", obj)] {
+        for _ in 0..1500 {
+            let mut bytes = bytes.to_vec();
+            for _ in 0..=next(3) {
+                let at = next(bytes.len());
+                bytes[at] = if next(2) == 0 { next(256) as u8 } else { b"0987654321-/ \n"[next(14)] };
+            }
+            if let Ok(model) = import(name, &bytes, &whole) {
+                check(&model);
+            }
+        }
+    }
+    for _ in 0..500 {
+        let mut bytes = mtl.to_vec();
+        let at = next(bytes.len());
+        bytes[at] = b"0987654321-/ \n."[next(15)];
+        if let Ok(model) = import("a.obj", obj, &files(&blob, &bytes)) {
+            check(&model);
+        }
+    }
+}
+
+#[test]
+fn other_files_are_refused() {
+    assert!(matches!(import("a.fbx", b"", &NoFiles), Err(ImportError::UnknownFormat { .. })));
+    for bytes in [&b""[..], b"glTF", b"glTF\x02\0\0\0\xff\xff\xff\xff", b"glTF\x01\0\0\0\x0c\0\0\0", b"[]", b"{}"] {
+        assert!(import("a.glb", bytes, &NoFiles).is_err());
+    }
+}
+
+/// A chair twice under a table that stands somewhere, and two meshes with one name.
+fn furnished() -> (Value, Vec<u8>) {
+    let (mut json, blob) = square();
+    let primitive =
+        |material: u32| json!([{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "indices": 2, "material": material}]);
+    json["materials"] = json!([
+        {"name": "Wood", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}},
+        {"name": "Cloth", "pbrMetallicRoughness": {"baseColorTexture": {"index": 1}}},
+    ]);
+    json["images"] = json!([{"uri": "wood.png"}, {"uri": "cloth.png"}]);
+    json["textures"] = json!([{"source": 0}, {"source": 1}]);
+    json["meshes"] = json!([
+        {"name": "Seat", "primitives": primitive(0)},
+        {"name": "Seat", "primitives": primitive(1)},
+        {"primitives": primitive(0)},
+    ]);
+    json["nodes"] = json!([
+        {"name": "Table", "mesh": 2, "translation": [5, 0, 0], "children": [1, 2]},
+        {"name": "Left", "mesh": 1, "translation": [-1, 0, 0]},
+        {"name": "Right", "mesh": 1, "scale": [2, 2, 2]},
+    ]);
+    (json, blob)
+}
+
+#[test]
+fn an_outline_keeps_the_nodes_and_names_each_mesh() {
+    let (json, blob) = furnished();
+    let outline = outline("a.glb", &glb(&json, &blob)).unwrap();
+    assert_eq!(outline.parts, ["Seat", "Seat (2)", "Mesh 2"]);
+    let nodes: Vec<_> = outline.nodes.iter().map(|n| (n.name.as_str(), n.parent, n.mesh)).collect();
+    assert_eq!(nodes, [("Table", None, Some(2)), ("Left", Some(0), Some(1)), ("Right", Some(0), Some(1))]);
+    assert_eq!(outline.nodes[1].transform.translation, Vec3::NEG_X.into());
+    assert_eq!(super::outline("a.obj", b"v 0 0 0").unwrap().parts.len(), 0);
+    assert!(super::outline("a.glb", b"glTF").is_err());
+}
+
+#[test]
+fn a_part_is_one_mesh_with_only_what_it_needs() {
+    let (json, blob) = furnished();
+    let files = Files::with(&[("wood.png", &png(2, 2, [9, 0, 0, 255])), ("cloth.png", &png(2, 2, [0, 9, 0, 255]))]);
+    let bytes = glb(&json, &blob);
+    let part = import_part("a.glb", &bytes, &files, "Seat (2)").unwrap();
+    check(&part);
+    assert_eq!(*files.asked.borrow(), ["cloth.png"], "the pictures of other meshes are not read");
+    assert_eq!((part.meshes.len(), part.images.len(), part.nodes.len()), (1, 1, 1));
+    assert_eq!((part.nodes[0].mesh, part.nodes[0].transform), (Some(0), glam::Affine3A::IDENTITY));
+    assert_eq!(part.materials[part.meshes[0].slot_materials[0].unwrap()].name, "Cloth");
+    // The same triangles as in the whole model, where its nodes haven't moved them.
+    let whole = import("a.glb", &bytes, &files).unwrap();
+    assert_eq!(whole.meshes[1].mesh.positions, part.meshes[0].mesh.positions);
+    assert!(import_part("a.glb", &bytes, &files, "Seat (3)").is_err());
+    assert!(import_part("a.obj", b"v 0 0 0", &files, "Seat").is_err());
+}

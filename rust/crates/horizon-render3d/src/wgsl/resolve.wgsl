@@ -1,1 +1,191 @@
-// resolve.wgsl: barycentrics and surface_at (plan section 6.1). Empty until slot 2B fills it.
+// resolve.wgsl: from a pixel of the visibility buffer back to a surface, and the maps of a material (plan
+// sections 6.1 and 6.3). Reads geometry.wgsl and expects a `view: GpuView` in the module it is joined to.
+@group(2) @binding(0) var<storage, read> materials: array<GpuMaterial>;
+@group(2) @binding(1) var<storage, read> instance_materials: array<u32>;
+@group(3) @binding(0) var color_maps_512: texture_2d_array<f32>;     // sRGB: base colour and emissive
+@group(3) @binding(1) var color_maps_1024: texture_2d_array<f32>;
+@group(3) @binding(2) var color_maps_2048: texture_2d_array<f32>;
+@group(3) @binding(3) var color_maps_4096: texture_2d_array<f32>;
+@group(3) @binding(4) var linear_maps_512: texture_2d_array<f32>;    // normal, and occlusion, roughness, metallic
+@group(3) @binding(5) var linear_maps_1024: texture_2d_array<f32>;
+@group(3) @binding(6) var linear_maps_2048: texture_2d_array<f32>;
+@group(3) @binding(7) var linear_maps_4096: texture_2d_array<f32>;
+@group(3) @binding(8) var map_sampler: sampler;
+/// A bit for each layer of each array: whether its texture has arrived.
+@group(3) @binding(9) var<uniform> maps_ready: array<vec4<u32>, 16>;
+
+const MATERIAL_SLOPE_ACCENT = 1u; const MATERIAL_TRIPLANAR = 2u; const MATERIAL_TWO_SIDED = 4u;
+const MAP_LAYERS = 256u;
+
+fn has_map(handle: u32) -> bool {
+    let layer = handle & 4095u;
+    if (handle & 0x8000u) == 0u || layer >= MAP_LAYERS { return false; }
+    let bit = ((handle >> 12u) & 7u) * MAP_LAYERS + layer;
+    return ((maps_ready[bit >> 7u][(bit >> 5u) & 3u] >> (bit & 31u)) & 1u) != 0u;
+}
+/// `neutral` stands for a map that a material lacks or that hasn't arrived. With bindless textures only this
+/// function would differ.
+fn sample_map(handle: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, neutral: vec4<f32>) -> vec4<f32> {
+    if !has_map(handle) { return neutral; }
+    let layer = handle & 4095u;
+    switch (handle >> 12u) & 7u {
+        case 0u: { return textureSampleGrad(color_maps_512, map_sampler, uv, layer, dx, dy); }
+        case 1u: { return textureSampleGrad(color_maps_1024, map_sampler, uv, layer, dx, dy); }
+        case 2u: { return textureSampleGrad(color_maps_2048, map_sampler, uv, layer, dx, dy); }
+        case 3u: { return textureSampleGrad(color_maps_4096, map_sampler, uv, layer, dx, dy); }
+        case 4u: { return textureSampleGrad(linear_maps_512, map_sampler, uv, layer, dx, dy); }
+        case 5u: { return textureSampleGrad(linear_maps_1024, map_sampler, uv, layer, dx, dy); }
+        case 6u: { return textureSampleGrad(linear_maps_2048, map_sampler, uv, layer, dx, dy); }
+        default: { return textureSampleGrad(linear_maps_4096, map_sampler, uv, layer, dx, dy); }
+    }
+}
+
+/// The number in `materials` of one slot of an instance.
+fn material_of(instance: u32, slot: u32) -> u32 { return instance_materials[instances[instance].material_base + slot]; }
+
+struct Lambda { value: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32> }
+/// Perspective-correct barycentrics and their analytic screen derivatives (a pixel right, a pixel down).
+/// Works on homogeneous coordinates: no division by w, so a triangle through the near plane is fine.
+///
+/// The corners are taken relative to the pixel first. That changes nothing but the rounding: the edge
+/// functions of a small triangle are then small numbers, and not the difference of large ones.
+fn barycentrics(c0: vec4<f32>, c1: vec4<f32>, c2: vec4<f32>, ndc: vec2<f32>, pixel: vec2<f32>) -> Lambda {
+    let a = vec3<f32>(c0.xy - ndc * c0.w, c0.w);
+    let b = vec3<f32>(c1.xy - ndc * c1.w, c1.w);
+    let c = vec3<f32>(c2.xy - ndc * c2.w, c2.w);
+    let e0 = cross(b, c);
+    let e1 = cross(c, a);
+    let e2 = cross(a, b);
+    let inverse = 1.0 / (e0.z + e1.z + e2.z);
+    let lambda = vec3<f32>(e0.z, e1.z, e2.z) * inverse;
+    let dx = vec3<f32>(e0.x, e1.x, e2.x) * (2.0 * pixel.x);
+    let dy = vec3<f32>(e0.y, e1.y, e2.y) * (-2.0 * pixel.y);
+    return Lambda(lambda, (dx - lambda * (dx.x + dx.y + dx.z)) * inverse, (dy - lambda * (dy.x + dy.y + dy.z)) * inverse);
+}
+
+fn ndc_of(pixel: vec2<u32>) -> vec2<f32> {
+    return (vec2<f32>(pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+}
+
+/// A triangle and where a pixel's centre lies on it. Columns are corners.
+struct Hit {
+    instance: u32, cluster: u32, data: u32, vertices: vec3<u32>, material_slot: u32,
+    local: mat3x3<f32>,
+    world: mat3x3<f32>,               // camera-relative
+    lambda: Lambda,
+}
+fn hit_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {
+    var h: Hit;
+    let item = visible_clusters[visible.x - 1u];
+    h.instance = item.instance;
+    h.cluster = item.cluster;
+    h.data = cluster_data(item.cluster);
+    let t = triangle(item.cluster, h.data, visible.y);
+    h.vertices = t.vertices;
+    h.material_slot = t.material_slot;
+    h.local = mat3x3<f32>(position(h.data, t.vertices.x), position(h.data, t.vertices.y), position(h.data, t.vertices.z));
+    let m = instances[item.instance].world;
+    h.world = mat3x3<f32>(to_world(m, h.local[0]) - view.camera_pos, to_world(m, h.local[1]) - view.camera_pos,
+        to_world(m, h.local[2]) - view.camera_pos);
+    h.lambda = barycentrics(view.view_proj * vec4<f32>(h.world[0], 1.0), view.view_proj * vec4<f32>(h.world[1], 1.0),
+        view.view_proj * vec4<f32>(h.world[2], 1.0), ndc, view.viewport.zw);
+    return h;
+}
+
+struct Surface {
+    position: vec3<f32>,              // camera-relative
+    normal: vec3<f32>,                // the shading normal. It and `face` point to the side that is seen
+    face: vec3<f32>,
+    tangent: vec3<f32>,               // towards larger u
+    bitangent: vec3<f32>,             // towards smaller v, which is up in an image and in a glTF normal map
+    to_eye: vec3<f32>,
+    uv: vec2<f32>, uv_dx: vec2<f32>, uv_dy: vec2<f32>, position_dx: vec3<f32>, position_dy: vec3<f32>,
+    color: vec4<f32>,                 // vertex colour times the instance's tint
+    material_slot: u32, instance: u32, cluster: u32,
+}
+/// The direction in which the camera looks at a point.
+fn sight(at: vec3<f32>) -> vec3<f32> {
+    // Row 2 of an orthographic projection falls along the line of sight.
+    let along = -vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
+    return normalize(select(at, along, (view.flags & VIEW_ORTHO) != 0u));
+}
+fn surface_of(h: Hit) -> Surface {
+    var s: Surface;
+    let l = h.lambda;
+    s.position = h.world * l.value;
+    s.position_dx = h.world * l.ddx;
+    s.position_dy = h.world * l.ddy;
+    let v = h.vertices;
+    let uvs = mat3x2<f32>(uv_of(h.cluster, h.data, v.x), uv_of(h.cluster, h.data, v.y), uv_of(h.cluster, h.data, v.z));
+    s.uv = uvs * l.value;
+    s.uv_dx = uvs * l.ddx;
+    s.uv_dy = uvs * l.ddy;
+
+    let flags = instances[h.instance].flags;
+    let mirrored = select(1.0, -1.0, (flags & INSTANCE_MIRRORED) != 0u);
+    let e1 = h.world[1] - h.world[0];
+    let e2 = h.world[2] - h.world[0];
+    s.face = normalize(cross(e1, e2)) * mirrored;
+    let n = mat3x3<f32>(normal_of(h.cluster, h.data, v.x), normal_of(h.cluster, h.data, v.y),
+        normal_of(h.cluster, h.data, v.z)) * l.value;
+    // Cofactors give the inverse transpose: right for any non-uniform scale, with no second matrix stored.
+    let r = instances[h.instance].world;
+    let k = 1.0 / instances[h.instance].max_scale;                   // or the squares of small scales vanish
+    let r0 = r[0].xyz * k; let r1 = r[1].xyz * k; let r2 = r[2].xyz * k;
+    let turned = (n * mat3x3<f32>(cross(r1, r2), cross(r2, r0), cross(r0, r1))) * mirrored;
+    let size = length(turned);
+    s.normal = select(s.face, turned / max(size, 1e-20), size > 1e-10);
+    // The masked bin shows backs too. Seen edge-on, a face keeps its side.
+    let eye = sight(s.position);
+    s.to_eye = -eye;
+    let side = select(1.0, -1.0, dot(s.face, eye) > 1e-3);
+    s.face *= side;
+    s.normal *= side;
+
+    // Tangent frame from the triangle's own UV gradient, made square with the shading normal. The side of
+    // the bitangent is read from the gradient too, which holds for mirrored UVs, mirrored instances and backs.
+    let d1 = uvs[1] - uvs[0]; let d2 = uvs[2] - uvs[0];
+    let handed = select(-1.0, 1.0, d1.x * d2.y - d2.x * d1.y >= 0.0);
+    let along_u = (e1 * d2.y - e2 * d1.y) * handed;
+    let along_v = (e2 * d1.x - e1 * d2.x) * handed;
+    let flat_u = along_u - s.normal * dot(s.normal, along_u);
+    let reach = length(flat_u);
+    if reach > 1e-20 {
+        s.tangent = flat_u / reach;
+    } else {
+        // Without UVs any direction will do.
+        s.tangent = normalize(cross(s.normal, select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(s.normal.x) > 0.7)));
+    }
+    let across = cross(s.normal, s.tangent);
+    s.bitangent = across * select(1.0, -1.0, dot(across, along_v) > 0.0);
+
+    // An instance without a tint has 0 there, and a cluster without colours two attribute words.
+    let tint = instances[h.instance].tint;
+    s.color = select(unpack4x8unorm(tint), vec4<f32>(1.0), tint == 0u);
+    if attribute_words(h.cluster) > 2u {
+        let at = h.data + PREFIX_WORDS + vertex_count(h.cluster) * 2u + 2u;
+        s.color *= unpack4x8unorm(geometry_heap[at + v.x * 3u]) * l.value.x + unpack4x8unorm(geometry_heap[at + v.y * 3u]) * l.value.y
+            + unpack4x8unorm(geometry_heap[at + v.z * 3u]) * l.value.z;
+    }
+    s.material_slot = h.material_slot;
+    s.instance = h.instance;
+    s.cluster = h.cluster;
+    return s;
+}
+/// `visible` is what the visibility buffer holds, and not (0, 0).
+fn surface_at(visible: vec2<u32>, pixel: vec2<u32>) -> Surface { return surface_of(hit_at(visible, ndc_of(pixel))); }
+
+/// How far something came since the last frame, in shares of the screen with y down: it was at `uv - motion`.
+/// `before` is its place then, relative to the camera then, and in homogeneous coordinates.
+fn motion_from(before: vec4<f32>, ndc: vec2<f32>) -> vec2<f32> {
+    let clip = view.prev_view_proj * before;
+    // Behind the last camera: it comes from off the screen.
+    if clip.w <= 0.0 { return vec2<f32>(2.0); }
+    // Jitter comes off both ends, so a still camera over a still world has no motion.
+    let motion = ((ndc - view.jitter.xy) - (clip.xy / clip.w - view.jitter.zw)) * vec2<f32>(0.5, -0.5);
+    return clamp(motion, vec2<f32>(-2.0), vec2<f32>(2.0));
+}
+fn motion_of(h: Hit, ndc: vec2<f32>) -> vec2<f32> {
+    let before = to_world(instances[h.instance].prev_world, h.local * h.lambda.value) - view.prev_camera_pos;
+    return motion_from(vec4<f32>(before, 1.0), ndc);
+}

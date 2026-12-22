@@ -12,10 +12,13 @@ use std::{
     sync::Arc,
 };
 
+use hidl_compiler::gameplay::schema;
 use horizon_content::{ContentSource, MemorySource};
 use sha2::{Digest, Sha256};
 
 use super::host::ScriptSource;
+use super::input::parse_manifest_actions;
+use crate::assets2d::{layers::manifest_list, project_layers};
 
 const MAGIC: &[u8; 8] = b"HZPAK001";
 const ENTRY_FIELDS: usize = 2 + 8 + 8 + 32;
@@ -200,12 +203,19 @@ impl PackSource {
     }
 }
 
-/// The scripts and prefabs of a project.
+/// The scripts and prefabs of a project, and the names it gives things.
 #[derive(Clone, Debug, Default)]
 pub struct ScriptProject {
     pub scripts: Vec<ScriptSource>,
     /// `(name, project path)`: a prefab file's stem and where it is.
     pub prefabs: Vec<(String, String)>,
+    /// Whether one of its scenes or prefabs is in 3D, which gives scripts what
+    /// [`schema::D3`](hidl_compiler::gameplay::schema::D3) lists.
+    pub is_3d: bool,
+    /// From `project.hor`. The first is layer 1.
+    pub layers: Vec<String>,
+    pub tags: Vec<String>,
+    pub actions: Vec<String>,
 }
 
 impl ScriptProject {
@@ -264,7 +274,19 @@ impl ScriptProject {
                 prefabs.push((stem.to_owned(), name.clone()));
             }
         }
-        Self { scripts, prefabs }
+        let read = |name: &str| String::from_utf8(files.read(name).ok()?).ok();
+        let is_document = |name: &&String| name.ends_with(".scene.hor") || name.ends_with(".prefab.hor");
+        let documents = names.iter().filter(|name| !is_ignored_dir(name)).filter(is_document);
+        let is_3d = documents.filter_map(|name| read(name)).any(|text| schema::is_3d_document(&text));
+        let manifest = read("project.hor").unwrap_or_default();
+        Self {
+            scripts,
+            prefabs,
+            is_3d,
+            layers: project_layers(&manifest),
+            tags: manifest_list(&manifest, "tags"),
+            actions: parse_manifest_actions(&manifest),
+        }
     }
 }
 

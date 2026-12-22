@@ -56,10 +56,9 @@ fn set_component(
 ) -> Result<(), String> {
     use crate::assets2d::{ComponentNames, SceneAssets, SpawnContext, SpawnReport};
     let fields = crate::assets2d::parse_fields(fields)?;
-    if component.eq_ignore_ascii_case("Transform2D") {
-        let mut pose = *world.entity(id).ok_or("unknown entity")?.transform();
-        crate::assets2d::set_pose(&mut pose, &fields)?;
-        world.set_spatial(id, Spatial::D2(pose));
+    if ["Transform2D", "Transform3D"].iter().any(|name| component.eq_ignore_ascii_case(name)) {
+        let pose = world.spatial(id).ok_or("unknown entity")?;
+        world.set_spatial(id, crate::assets2d::set_pose(pose, component, &fields)?);
         return Ok(());
     }
     let type_name = world
@@ -133,7 +132,7 @@ impl Authoring {
             .iter()
             .map(|(id, entity)| {
                 let transform = match entity.spatial() {
-                    Spatial::None => Value::Null,
+                    Spatial::None | Spatial::D3(_) => Value::Null,
                     Spatial::D2(local) => json!({
                         "position": local.position.to_array(),
                         "rotation": local.rotation,
@@ -151,6 +150,13 @@ impl Authoring {
                     "parent": entity.parent().map(wire_id),
                     "transform2D": transform,
                 });
+                if let Some(local) = entity.transform3d() {
+                    properties["transform3D"] = json!({
+                        "position": local.position.to_array(),
+                        "rotation": local.euler().to_array(),
+                        "scale": local.scale.to_array(),
+                    });
+                }
                 #[cfg(feature = "assets")]
                 if let Some(registry) = &self.registry {
                     let (components, _) = registry.read_components(world, id);
@@ -245,6 +251,9 @@ impl Authoring {
                 if !position.is_finite() || !scale.is_finite() || !rotation.is_finite() {
                     return Err("invalid entity pose".into());
                 }
+                if world.entity(id).unwrap().transform3d().is_some() {
+                    return Err("a 3D entity has no 2D pose".into());
+                }
                 let mut pose = *world.entity(id).unwrap().transform();
                 pose.position = position;
                 pose.rotation = rotation;
@@ -293,6 +302,16 @@ impl Authoring {
                 if entity.parent() == new_parent {
                     return Ok(None);
                 }
+                if keep_world && entity.transform3d().is_some() {
+                    let pose = world
+                        .world_matrix(id)
+                        .and_then(|matrix| world.local_pose_under(new_parent, matrix))
+                        .ok_or("cannot preserve world pose under a flat or sheared parent")?;
+                    world.set_parent(id, new_parent).map_err(|error| format!("{error:?}"))?;
+                    world.set_spatial(id, Spatial::D3(pose));
+                    engine.scenes.commands.request_frame();
+                    return Ok(None);
+                }
                 let preserve = keep_world && entity.transform().inherit_parent;
                 let new_pose = if preserve {
                     let mut pose = world.transform(id).unwrap();
@@ -336,4 +355,33 @@ fn camera(world: &World, size: Vec2) -> Camera2D {
         .resources
         .get::<ActiveCamera2D>()
         .map_or(default, |active| active.camera)
+}
+
+#[cfg(all(test, feature = "assets"))]
+mod tests {
+    use super::*;
+    use glam::Vec3;
+
+    #[test]
+    fn the_pose_of_a_3d_entity_is_reported_and_set_in_3d() {
+        let mut world = World::new();
+        let solid = world.spawn("solid");
+        let flat = world.spawn("flat");
+        world.set_spatial(solid, Spatial::D3(horizon_scene::Transform3D::at(Vec3::Y)));
+        let registry = crate::assets2d::Registry::standard();
+        let mut set = |id, component, fields| set_component(&registry, &mut world, id, component, fields);
+        set(solid, "Transform3D", "rotation: (0, 90, 0)").unwrap();
+        // The wrong kind of pose is refused, and takes nothing away.
+        assert!(set(solid, "Transform2D", "at: (1, 2)").is_err());
+        assert!(set(flat, "Transform3D", "at: (1, 2, 3)").is_err());
+        set(flat, "Transform2D", "at: (1, 2)").unwrap();
+
+        let captured = Authoring::default().capture(&world);
+        let (solid, flat) = (&captured[&wire_id(solid)], &captured[&wire_id(flat)]);
+        assert_eq!(solid["transform2D"], Value::Null);
+        assert_eq!(solid["transform3D"]["position"], json!([0.0, 1.0, 0.0]));
+        assert!((solid["transform3D"]["rotation"][1].as_f64().unwrap() - 90.0).abs() < 1e-3);
+        assert_eq!(flat["transform2D"]["position"], json!([1.0, 2.0]));
+        assert!(flat.get("transform3D").is_none(), "a 2D entity is reported as it always was");
+    }
 }

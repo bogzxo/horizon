@@ -1,0 +1,11 @@
+project {
+    name: "Course",
+    namespace: SolsticeCitadel,
+    version: 0.1.0,
+    typing: strict,
+    entry_scene: "scenes/Course.scene.hor",
+    tick_rate: 60,
+    layers: [world, actors, camera_blockers],
+    tags: [player],
+    actions: [move_x, move_y, look_x, look_y, sprint, jump, crouch, toggle_view],
+}

@@ -73,7 +73,7 @@ pub enum CookError {
     TooLarge { what: String },
     #[error("cooking was cancelled")]
     Cancelled,
-    #[error("the cooker is not built yet")]
+    #[error("cooking is not available in the browser; load a mesh that is cooked already")]
     NotBuilt,
 }
 
@@ -162,6 +162,12 @@ impl NaniteMesh {
     /// taken out of them first. `resident` answers for a page of this mesh.
     pub fn cut(&self, camera: Vec3, near: f32, lod_scale: f32, resident: &dyn Fn(u32) -> bool) -> Vec<u32> {
         reference::cut(self, camera, near, lod_scale, resident)
+    }
+
+    /// The same for a view without perspective, such as the sun's. There the distance doesn't matter: a group is
+    /// refined when its error times `lod_scale` is more than 1.
+    pub fn cut_ortho(&self, lod_scale: f32, resident: &dyn Fn(u32) -> bool) -> Vec<u32> {
+        reference::cut_where(self, &|_, error| error * lod_scale > 1.0, resident)
     }
 
     /// The words of one page.

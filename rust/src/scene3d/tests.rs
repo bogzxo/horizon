@@ -1,0 +1,758 @@
+//! The acceptance tests of the seam. Those that need no GPU draw with a stand-in that keeps the rules of
+//! `Render3D::prepare`.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use glam::{Quat, Vec3};
+
+use super::extract::{Extractor3D, ViewRequest3D};
+use super::link::{FakeRenderer, WorldFrame3D};
+use super::materials::block_material;
+use super::meshes::{MeshLibrary3D, MeshState3D, Meshes3D, ReadyMesh3D};
+use super::{GAME_LAYER, Pipeline3D};
+use crate::assets3d::{AssetPath, CookTicket, Keep, MeshSource};
+use crate::blockout3d::BlockKey;
+use crate::blockout3d::shape::canonical_spec;
+use crate::components3d::*;
+use crate::core::Color;
+use crate::render3d::nanite::gpu::*;
+use crate::render3d::nanite::{CookOptions, MeshAsset, SerialJobs, cook, fixtures};
+use crate::render3d::{Camera, MeshHandle, Pick3D, Settings3D};
+use crate::scene::{EntityId, Spatial, Transform3D, World};
+use crate::{EngineConfig, Frame, GameEngine, Scene, SceneContext};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod cooked;
+#[cfg(windows)]
+mod gpu;
+
+#[derive(Default)]
+struct Shelf {
+    tickets: Vec<Option<MeshSource>>,
+    /// Requests are answered with "waiting" while this is on.
+    slow: bool,
+    /// Goes up when the file on disk changes.
+    edition: u64,
+    files: HashMap<u64, ReadyMesh3D>,
+    blocks: Mutex<HashMap<BlockKey, ReadyMesh3D>>,
+    /// What tickets had before their last replacement, while `slow` is on.
+    before: HashMap<u64, ReadyMesh3D>,
+    replaced: Vec<Keep>,
+}
+
+fn ready(mesh: Arc<dyn MeshAsset>) -> ReadyMesh3D {
+    let slots = ["left".to_string(), "right".to_string()];
+    ReadyMesh3D { mesh, slots: slots.into(), materials: [None].into(), textures: [].into() }
+}
+
+impl MeshLibrary3D for Shelf {
+    fn request(&mut self, source: MeshSource) -> CookTicket {
+        self.files.entry(self.edition).or_insert_with(|| ready(Arc::new(fixtures::three_levels())));
+        self.tickets.push(Some(source));
+        CookTicket(self.tickets.len() as u64)
+    }
+    fn state(&self, ticket: CookTicket) -> MeshState3D {
+        if self.slow {
+            return self.before.get(&ticket.0).map_or(MeshState3D::Waiting, |mesh| MeshState3D::Ready(mesh.clone()));
+        }
+        match &self.tickets[ticket.0 as usize - 1] {
+            None => MeshState3D::Failed("released".into()),
+            Some(MeshSource::File(path)) if path.as_str() == "missing.glb" => MeshState3D::Failed("no file".into()),
+            Some(MeshSource::File(_)) => MeshState3D::Ready(self.files[&self.edition].clone()),
+            Some(MeshSource::Block(spec)) => {
+                let mut blocks = self.blocks.lock().unwrap();
+                let make = || {
+                    let mesh = canonical_spec(spec).mesh();
+                    ready(Arc::new(cook(&mesh, &CookOptions::default(), &SerialJobs).unwrap()))
+                };
+                MeshState3D::Ready(blocks.entry(spec.canonical().0).or_insert_with(make).clone())
+            }
+            Some(MeshSource::Cut(tree)) => {
+                let mesh = match tree.mesh() {
+                    Ok(mesh) => mesh,
+                    Err(problem) => return MeshState3D::Failed(problem.to_string()),
+                };
+                let slots = mesh.slots.iter().map(|slot| slot.name.clone()).collect();
+                let mesh = Arc::new(cook(&mesh, &CookOptions::default(), &SerialJobs).unwrap());
+                MeshState3D::Ready(ReadyMesh3D { slots, ..ready(mesh) })
+            }
+        }
+    }
+    fn replace(&mut self, ticket: CookTicket, source: MeshSource, keep: Keep) -> bool {
+        if self.slow {
+            return false;
+        }
+        if let MeshState3D::Ready(mesh) = self.state(ticket) {
+            self.before.insert(ticket.0, mesh);
+        }
+        self.tickets[ticket.0 as usize - 1] = Some(source);
+        self.replaced.push(keep);
+        true
+    }
+    fn is_replacing(&self, _: CookTicket) -> bool {
+        self.slow
+    }
+    fn version(&self) -> u64 {
+        self.edition
+    }
+    fn release(&mut self, ticket: CookTicket) {
+        self.tickets[ticket.0 as usize - 1] = None;
+    }
+}
+
+/// A world, its extraction and a camera at (0, 0, 10).
+struct Stage {
+    world: World,
+    extractor: Extractor3D,
+    shelf: Arc<Mutex<Shelf>>,
+    camera: EntityId,
+}
+
+impl Stage {
+    fn new() -> Self {
+        let shelf = Arc::new(Mutex::new(Shelf::default()));
+        let mut extractor = Extractor3D::default();
+        extractor.set_library(Some(&Meshes3D::shared(shelf.clone())));
+        let mut world = World::new();
+        let camera = place(&mut world, Vec3::Z * 10.0);
+        world.add(camera, Camera3D::default());
+        Self { world, extractor, shelf, camera }
+    }
+
+    fn mesh(&mut self, at: Vec3) -> EntityId {
+        let id = place(&mut self.world, at);
+        self.world.add(id, NaniteMesh3D { asset: AssetPath::new("sheet.glb"), ..Default::default() });
+        id
+    }
+
+    fn move_to(&mut self, id: EntityId, at: Vec3) {
+        self.world.entity_mut(id).unwrap().transform3d_mut().unwrap().position = at;
+    }
+
+    fn frame(&mut self) -> WorldFrame3D {
+        self.frame_at(1.0)
+    }
+    fn frame_at(&mut self, alpha: f32) -> WorldFrame3D {
+        self.extractor.extract(&self.world, alpha, &[ViewRequest3D::default()])
+    }
+}
+
+fn place(world: &mut World, at: Vec3) -> EntityId {
+    let id = world.spawn("thing");
+    world.set_spatial(id, Spatial::D3(Transform3D::at(at)));
+    id
+}
+
+fn x_of(rows: [[f32; 4]; 3]) -> f32 {
+    rows[0][3]
+}
+
+fn instance(frame: &WorldFrame3D, id: EntityId) -> (usize, GpuInstance) {
+    let shown = |i: &(usize, &GpuInstance)| i.1.flags & INSTANCE_VISIBLE != 0 && i.1.entity == id.index() as u32;
+    let (at, instance) = frame.instances.iter().enumerate().find(shown).expect("the entity is drawn");
+    (at, *instance)
+}
+
+/// 10,000 entities, a tenth of which move and all others stand still, over 100 frames.
+#[test]
+#[cfg_attr(not(feature = "allocation-counts"), ignore = "needs the feature allocation-counts")]
+fn extraction_allocates_nothing_when_warm() {
+    let mut stage = Stage::new();
+    let things: Vec<_> = (0..10_000).map(|i| stage.mesh(Vec3::new((i % 100) as f32, 0.0, (i / 100) as f32))).collect();
+    let block = place(&mut stage.world, Vec3::ZERO);
+    stage.world.add(block, PrototypeBlock3D::default());
+    stage.world.add(block, Material3D::default());
+    wall_with_door(&mut stage.world);
+    let lamp = place(&mut stage.world, Vec3::Y);
+    stage.world.add(lamp, OmniLight3D::default());
+    let mut renderer = FakeRenderer::default();
+    // As in the player with three threads: one frame is being drawn while the next is made.
+    let mut in_flight = None;
+    let (mut allocations, mut bytes, mut slowest, mut total) = (0, 0, 0.0f64, 0.0);
+    for tick in 0..110 {
+        for (i, id) in things.iter().enumerate().filter(|(i, _)| i % 10 == tick % 10) {
+            stage.move_to(*id, Vec3::new((i % 100) as f32, tick as f32 * 0.01, (i / 100) as f32));
+        }
+        stage.world.capture_transforms();
+        let mut frame = None;
+        let started = std::time::Instant::now();
+        let counts = crate::measure_thread_allocations(|| frame = Some(stage.frame_at(0.5)));
+        let ms = started.elapsed().as_secs_f64() * 1e3;
+        if tick >= 10 {
+            let counts = counts.expect("the test runs with the feature allocation-counts");
+            (allocations, bytes) = (allocations + counts.count, bytes + counts.bytes);
+            (slowest, total) = (slowest.max(ms), total + ms);
+        }
+        if let Some(before) = std::mem::replace(&mut in_flight, frame) {
+            renderer.draw(&before);
+            assert_eq!(renderer.instances, before.instances);
+        }
+    }
+    println!("10,000 entities: {:.3} ms a frame, {slowest:.3} at most", total / 100.0);
+    assert_eq!((allocations, bytes), (0, 0));
+    assert_eq!(renderer.instances.len(), 10_002);
+}
+
+/// The scene the plan gives extraction 0.3 ms for. Only a release build on an idle machine says something.
+#[test]
+#[ignore = "a measurement"]
+fn time_of_2000_moving_entities() {
+    let mut stage = Stage::new();
+    let things: Vec<_> = (0..2000).map(|i| stage.mesh(Vec3::X * i as f32)).collect();
+    let mut renderer = FakeRenderer::default();
+    let mut times = vec![];
+    for tick in 0..300 {
+        for (i, id) in things.iter().enumerate() {
+            stage.move_to(*id, Vec3::new(i as f32, tick as f32 * 0.01, 0.0));
+        }
+        stage.world.capture_transforms();
+        let started = std::time::Instant::now();
+        let frame = stage.frame_at(0.5);
+        times.push(started.elapsed().as_secs_f64() * 1e3);
+        renderer.draw(&frame);
+    }
+    times.sort_by(f64::total_cmp);
+    println!("2,000 moving entities: {:.3} ms at best, median {:.3}, 95% {:.3}", times[0], times[150], times[285]);
+}
+
+#[test]
+fn uploads_only_moved_instances() {
+    let mut stage = Stage::new();
+    let things: Vec<_> = (0..1000).map(|i| stage.mesh(Vec3::X * i as f32)).collect();
+    let mut renderer = FakeRenderer::default();
+    let mut draw = |stage: &mut Stage| {
+        let frame = stage.frame();
+        renderer.draw(&frame);
+        assert_eq!(renderer.instances, frame.instances, "the renderer has what the scene has");
+        (renderer.uploaded, frame.moved.clone())
+    };
+    assert_eq!(draw(&mut stage).0, 1000);
+    assert_eq!(draw(&mut stage), (0, vec![]));
+
+    for i in [3, 4, 5, 700] {
+        stage.move_to(things[i], Vec3::new(i as f32, 1.0, 0.0));
+    }
+    assert_eq!(draw(&mut stage), (4, vec![3..6, 700..701]));
+    // They have come to rest, and the renderer has to hear that their last pose is this one.
+    assert_eq!(draw(&mut stage), (4, vec![3..6, 700..701]));
+    assert_eq!(draw(&mut stage), (0, vec![]));
+
+    // A turn of the camera moves no instance.
+    stage.move_to(stage.camera, Vec3::Z * 20.0);
+    assert_eq!(draw(&mut stage), (0, vec![]));
+
+    // A frame that never arrives costs one whole upload and nothing else.
+    stage.move_to(things[9], Vec3::Y);
+    drop(stage.frame());
+    assert_eq!(draw(&mut stage).0, 1000);
+    draw(&mut stage);
+    assert_eq!(draw(&mut stage), (0, vec![]));
+
+    // More separate instances than are worth an upload each.
+    for i in (0..1000).step_by(3) {
+        stage.move_to(things[i], Vec3::new(i as f32, 2.0, 0.0));
+    }
+    let (uploaded, ranges) = draw(&mut stage);
+    assert!(ranges.len() <= 256 && uploaded >= 334, "{} ranges", ranges.len());
+}
+
+/// The GPU test beside this one does the same with a real device.
+#[test]
+fn device_loss_restores_the_scene() {
+    let mut stage = Stage::new();
+    let sheet = stage.mesh(Vec3::ZERO);
+    let block = place(&mut stage.world, Vec3::X);
+    stage.world.add(block, PrototypeBlock3D::default());
+    let mut renderer = FakeRenderer::default();
+    for _ in 0..5 {
+        renderer.draw(&stage.frame());
+    }
+    assert_eq!(stage.frame().meshes.len(), 0, "a mesh is sent once");
+    let before = renderer.instances.clone();
+    let handles: Vec<_> = renderer.meshes.keys().copied().collect();
+    assert_eq!(handles.len(), 2);
+
+    // This one is on its way when the device goes, and the first on the new one.
+    let on_its_way = stage.frame();
+    drop(renderer);
+    let mut renderer = FakeRenderer::default();
+    renderer.draw(&on_its_way);
+    assert!(renderer.meshes.is_empty(), "it was made for a renderer that had them");
+    renderer.draw(&stage.frame());
+    assert_eq!(renderer.meshes.keys().copied().collect::<Vec<_>>(), handles);
+    assert_eq!(renderer.instances, before);
+    for id in [sheet, block] {
+        let (_, instance) = instance(&stage.frame(), id);
+        assert!(renderer.meshes.contains_key(&instance.mesh));
+    }
+    renderer.draw(&stage.frame());
+    assert_eq!(stage.frame().meshes.len(), 0);
+}
+
+#[test]
+fn previous_transform_is_last_rendered() {
+    let mut stage = Stage::new();
+    let id = stage.mesh(Vec3::ZERO);
+    let mut renderer = FakeRenderer::default();
+    let mut poses = vec![];
+    // 60 ticks a second and frames in between, which see the entity on its way from one tick to the next.
+    for tick in 0..4 {
+        stage.move_to(id, Vec3::X * tick as f32 * 10.0);
+        stage.move_to(stage.camera, Vec3::X * tick as f32);
+        stage.world.capture_transforms();
+        for alpha in [0.25, 0.75] {
+            let frame = stage.frame_at(alpha);
+            let (_, instance) = instance(&frame, id);
+            let view = &frame.views[0];
+            poses.push([
+                x_of(instance.prev_world),
+                x_of(instance.world),
+                view.previous.position.x * 10.0,
+                view.camera.position.x * 10.0,
+            ]);
+            assert_eq!(view.cut, poses.len() == 1);
+            renderer.draw(&frame);
+        }
+    }
+    let world: Vec<_> = poses.iter().map(|p| p[1]).collect();
+    assert_eq!(world, [0.0, 0.0, 2.5, 7.5, 12.5, 17.5, 22.5, 27.5]);
+    for (last, now) in poses.iter().zip(&poses[1..]) {
+        assert_eq!((now[0], now[2]), (last[1], last[3]), "the pose before is that of the frame before");
+    }
+
+    // Two frames are made and thrown away. What is on the screen is still the last one that was drawn.
+    for (alpha, drawn) in [(0.9, false), (0.95, false), (1.0, true)] {
+        let frame = stage.frame_at(alpha);
+        let (_, instance) = instance(&frame, id);
+        assert_eq!((x_of(instance.prev_world), frame.views[0].previous.position.x), (27.5, 2.75));
+        if drawn {
+            renderer.draw(&frame);
+        }
+    }
+    let (_, now) = instance(&stage.frame_at(1.0), id);
+    assert_eq!((x_of(now.prev_world), x_of(now.world)), (30.0, 30.0));
+
+    // After a cut nothing has moved.
+    stage.move_to(id, Vec3::X * 500.0);
+    stage.world.snap(id);
+    stage.extractor.cut();
+    let frame = stage.frame();
+    let (_, now) = instance(&frame, id);
+    assert_eq!((x_of(now.prev_world), x_of(now.world)), (500.0, 500.0));
+    assert!(frame.views[0].cut);
+    renderer.draw(&frame);
+    assert!(!stage.frame().views[0].cut);
+}
+
+#[test]
+fn an_instance_keeps_its_place_while_it_lives() {
+    let mut stage = Stage::new();
+    let things: Vec<_> = (0..8).map(|i| stage.mesh(Vec3::X * i as f32)).collect();
+    let mut renderer = FakeRenderer::default();
+    let first = stage.frame();
+    renderer.draw(&first);
+    let places: Vec<_> = things.iter().map(|id| instance(&first, *id).0).collect();
+    drop(first);
+
+    stage.world.destroy(things[2]);
+    let frame = stage.frame();
+    assert_eq!(frame.moved, [2..3]);
+    assert_eq!(frame.instances[2], bytemuck::Zeroable::zeroed(), "nothing is drawn there");
+    renderer.draw(&frame);
+    drop(frame);
+
+    // The new entity takes both the place in the world and the instance, and nobody's past.
+    let new = stage.mesh(Vec3::X * 50.0);
+    let frame = stage.frame();
+    renderer.draw(&frame);
+    let (at, instance_of_new) = instance(&frame, new);
+    assert_eq!((at, x_of(instance_of_new.prev_world)), (2, 50.0));
+    for (id, place) in things.iter().zip(&places).filter(|(id, _)| **id != things[2]) {
+        assert_eq!(instance(&frame, *id).0, *place);
+    }
+    let pick = Pick3D { entity: new.index() as u32, instance: 2, position: Vec3::ZERO, normal: Vec3::Y };
+    assert_eq!(stage.extractor.entity_at(&pick), Some(new));
+    assert_eq!(stage.extractor.entity_at(&Pick3D { instance: 3, ..pick }), None);
+}
+
+#[test]
+fn several_shapes_on_one_entity_each_have_a_place() {
+    let mut stage = Stage::new();
+    let id = stage.mesh(Vec3::ZERO);
+    let second = stage.world.add(id, NaniteMesh3D { asset: AssetPath::new("b.glb"), ..Default::default() }).unwrap();
+    let third = stage.world.add(id, PrototypeBlock3D::default()).unwrap();
+    let drawn = |frame: &WorldFrame3D| frame.instances.iter().filter(|i| i.flags != 0).count();
+    assert_eq!(drawn(&stage.frame()), 3);
+    stage.world.remove(second);
+    assert_eq!(drawn(&stage.frame()), 2);
+    stage.world.remove(third);
+    let frame = stage.frame();
+    assert_eq!((drawn(&frame), instance(&frame, id).0), (1, 0));
+}
+
+#[test]
+fn what_is_hidden_or_off_is_not_drawn() {
+    let mut stage = Stage::new();
+    let parent = place(&mut stage.world, Vec3::Y);
+    let id = stage.mesh(Vec3::X);
+    stage.world.set_parent(id, Some(parent)).unwrap();
+    let shown = |stage: &mut Stage| stage.frame().instances[0].flags & INSTANCE_VISIBLE != 0;
+    assert!(shown(&mut stage));
+    stage.world.entity_mut(parent).unwrap().visible = false;
+    assert!(!shown(&mut stage));
+    stage.world.entity_mut(parent).unwrap().visible = true;
+    stage.world.set_entity_enabled(parent, false);
+    assert!(!shown(&mut stage));
+    stage.world.set_entity_enabled(parent, true);
+    assert!(shown(&mut stage));
+    let component = stage.world.entity(id).unwrap().component_ids().next().unwrap();
+    stage.world.set_enabled(component, false);
+    assert!(!shown(&mut stage));
+    stage.world.set_enabled(component, true);
+    stage.world.get_mut::<NaniteMesh3D>(id).unwrap().visible = false;
+    assert!(!shown(&mut stage));
+}
+
+#[test]
+fn an_instance_carries_what_its_component_says() {
+    let mut stage = Stage::new();
+    let id = stage.mesh(Vec3::new(1.0, 2.0, 3.0));
+    {
+        let pose = stage.world.entity_mut(id).unwrap().transform3d_mut().unwrap();
+        (pose.scale, pose.rotation) = (Vec3::new(-2.0, 1.0, 3.0), Quat::from_rotation_y(0.5));
+        let mesh = stage.world.get_mut::<NaniteMesh3D>(id).unwrap();
+        (mesh.cast_shadows, mesh.lod_bias, mesh.tint) = (false, -1.0, Color::rgb8(255, 0, 0));
+    }
+    let (_, now) = instance(&stage.frame(), id);
+    assert_eq!(now.flags, INSTANCE_VISIBLE | INSTANCE_MIRRORED | INSTANCE_NO_SHADOW);
+    assert!((now.max_scale - 6.0).abs() < 1e-4, "three times the size and twice as fine: {}", now.max_scale);
+    assert_eq!(now.tint, u32::from_le_bytes([255, 0, 0, 255]));
+    let rows = crate::render3d::view::instance_rows(
+        Vec3::new(1.0, 2.0, 3.0),
+        Quat::from_rotation_y(0.5),
+        Vec3::new(-2.0, 1.0, 3.0),
+    );
+    for (a, b) in now.world.iter().flatten().zip(rows.0.iter().flatten()) {
+        assert!((a - b).abs() < 1e-6);
+    }
+    // White is no tint, and a coarser mesh is not possible yet.
+    let mesh = stage.world.get_mut::<NaniteMesh3D>(id).unwrap();
+    (mesh.lod_bias, mesh.tint) = (3.0, Color::WHITE);
+    let (_, now) = instance(&stage.frame(), id);
+    assert_eq!(now.tint, 0);
+    assert!((now.max_scale - 3.0).abs() < 1e-4);
+}
+
+#[test]
+fn a_block_shares_its_mesh_and_has_its_size_from_the_instance() {
+    let mut stage = Stage::new();
+    let block = |size: Vec3, material: &str| PrototypeBlock3D { size, material: material.into(), ..Default::default() };
+    let wide = place(&mut stage.world, Vec3::ZERO);
+    stage.world.add(wide, block(Vec3::new(25.0, 1.0, 2.0), "slate"));
+    let small = place(&mut stage.world, Vec3::X);
+    stage.world.add(small, block(Vec3::splat(0.5), "blue"));
+    let hole = place(&mut stage.world, Vec3::Y);
+    stage.world.add(hole, PrototypeBlock3D { csg: BlockCsg3D::Subtract, ..Default::default() });
+    let frame = stage.frame();
+    let (a, b) = (instance(&frame, wide).1, instance(&frame, small).1);
+    assert_eq!(a.mesh, b.mesh);
+    assert_eq!((a.world[0][0], a.world[2][2], a.max_scale), (25.0, 2.0, 25.0));
+    assert_eq!(frame.instances.iter().filter(|i| i.flags != 0).count(), 2);
+    let color = |i: &GpuInstance| frame.materials[frame.instance_materials[i.material_base as usize] as usize].base_color;
+    assert_eq!((color(&a), color(&b)), ([0.10, 0.11, 0.13, 1.0], [0.05, 0.20, 0.70, 1.0]));
+}
+
+/// A wall of 4 by 3 m with a door in it, both of them blocks.
+fn wall_with_door(world: &mut World) -> (EntityId, EntityId) {
+    let block = |size, csg, material: &str| PrototypeBlock3D { size, csg, material: material.into(), ..Default::default() };
+    let wall = place(world, Vec3::new(0.0, 1.5, 0.0));
+    world.add(wall, block(Vec3::new(4.0, 3.0, 0.25), BlockCsg3D::None, "slate"));
+    let door = place(world, Vec3::new(0.0, -0.5, 0.0));
+    world.add(door, block(Vec3::new(1.0, 2.0, 1.0), BlockCsg3D::Subtract, "orange"));
+    world.set_parent(door, Some(wall)).unwrap();
+    (wall, door)
+}
+
+/// How many triangles of the first mesh that a frame sends lie across a point of the wall, seen from the front.
+fn walls_at(shelf: &Mutex<Shelf>, wall: &World, id: EntityId, x: f32, y: f32) -> usize {
+    let wanted = MeshSource::Cut(block_tree(wall, id).unwrap());
+    assert!(shelf.lock().unwrap().tickets.iter().flatten().any(|source| *source == wanted), "it was asked for");
+    let mesh = block_tree(wall, id).unwrap().mesh().unwrap();
+    let covers = |corners: &[u32; 3]| {
+        let [a, b, c] = corners.map(|i| mesh.positions[i as usize].truncate() - glam::Vec2::new(x, y));
+        let sides = [a.perp_dot(b), b.perp_dot(c), c.perp_dot(a)];
+        sides.iter().all(|s| *s > 0.0) || sides.iter().all(|s| *s < 0.0)
+    };
+    mesh.indices.iter().filter(|corners| covers(corners)).count()
+}
+
+#[test]
+fn a_door_is_cut_out_of_its_wall() {
+    let mut stage = Stage::new();
+    let (wall, door) = wall_with_door(&mut stage.world);
+    let frame = stage.frame();
+    let shown = |frame: &WorldFrame3D| frame.instances.iter().filter(|i| i.flags != 0).count();
+    assert_eq!(shown(&frame), 1, "the door is a hole and not a thing");
+    let (_, one) = instance(&frame, wall);
+    assert_eq!((one.world[0][0], one.max_scale), (1.0, 1.0), "the mesh has the real size");
+    let shelf = stage.shelf.clone();
+    assert_eq!(walls_at(&shelf, &stage.world, wall, 0.01, -0.52), 0, "one can look through the door");
+    assert_eq!(walls_at(&shelf, &stage.world, wall, 1.51, -0.52), 2, "but not through the wall");
+    // The faces the door leaves have its colour.
+    let color = |slot: u32| frame.materials[frame.instance_materials[(one.material_base + slot) as usize] as usize].base_color;
+    assert_eq!((color(0), color(1)), ([0.10, 0.11, 0.13, 1.0], block_material("orange").base_color));
+    drop(frame);
+
+    // Moving the wall takes the door along and cooks nothing.
+    stage.move_to(wall, Vec3::new(9.0, 1.5, 0.0));
+    assert_eq!(x_of(instance(&stage.frame(), wall).1.world), 9.0);
+    assert!(stage.shelf.lock().unwrap().replaced.is_empty());
+
+    // Without the wall's block the pillar stands by itself, and the door is a hole in nothing.
+    let pillar = place(&mut stage.world, Vec3::X * 2.0);
+    stage.world.add(pillar, PrototypeBlock3D { csg: BlockCsg3D::Union, ..Default::default() });
+    stage.world.set_parent(pillar, Some(wall)).unwrap();
+    assert_eq!(shown(&stage.frame()), 1);
+    let block = stage.world.entity(wall).unwrap().component_infos().next().unwrap().id;
+    stage.world.set_enabled(block, false);
+    let frame = stage.frame();
+    assert_eq!(shown(&frame), 1);
+    instance(&frame, pillar);
+    drop(frame);
+    stage.world.set_enabled(block, true);
+    stage.world.destroy(door);
+    stage.world.destroy(pillar);
+    let frame = stage.frame();
+    assert_eq!((shown(&frame), instance(&frame, wall).1.world[0][0]), (1, 4.0), "a plain block again");
+}
+
+#[test]
+fn a_wall_stays_while_its_door_is_dragged() {
+    let mut stage = Stage::new();
+    let (wall, door) = wall_with_door(&mut stage.world);
+    let at = instance(&stage.frame(), wall).0;
+    let mesh = |frame: &WorldFrame3D| {
+        assert!(frame.instances[at].flags & INSTANCE_VISIBLE != 0, "it never blinks");
+        frame.meshes.len()
+    };
+    let mut renderer = FakeRenderer::default();
+    renderer.draw(&stage.frame());
+    // The first step is asked for at once, and all others wait until it is there.
+    stage.move_to(door, Vec3::new(0.5, -0.5, 0.0));
+    renderer.draw(&stage.frame());
+    stage.shelf.lock().unwrap().slow = true;
+    for i in 0..5 {
+        stage.move_to(door, Vec3::new(0.6 + i as f32 * 0.1, -0.5, 0.0));
+        let frame = stage.frame();
+        mesh(&frame);
+        assert!(stage.extractor.is_loading());
+        renderer.draw(&frame);
+    }
+    assert_eq!(stage.shelf.lock().unwrap().replaced, [Keep::Passing]);
+    stage.shelf.lock().unwrap().slow = false;
+    let mut sent = 0;
+    for _ in 0..40 {
+        let frame = stage.frame();
+        sent += mesh(&frame);
+        renderer.draw(&frame);
+    }
+    assert!(sent >= 1, "the renderer gets the new wall");
+    let shelf = stage.shelf.lock().unwrap();
+    assert_eq!(shelf.replaced, [Keep::Passing, Keep::Passing, Keep::Final], "where the drag ended is kept");
+    assert!(shelf.tickets.contains(&Some(MeshSource::Cut(block_tree(&stage.world, wall).unwrap()))));
+    drop(shelf);
+    assert!(!stage.extractor.is_loading());
+}
+
+#[test]
+fn a_material_component_replaces_the_slot_it_names() {
+    let mut stage = Stage::new();
+    let id = stage.mesh(Vec3::ZERO);
+    let plain = stage.mesh(Vec3::X);
+    let red = Material3D { slot: "right".into(), base_color: glam::Vec4::new(1.0, 0.0, 0.0, 1.0), ..Default::default() };
+    let component = stage.world.add(id, red).unwrap();
+    let colors = |frame: &WorldFrame3D, id| {
+        let base = instance(frame, id).1.material_base as usize;
+        [0, 1].map(|slot| frame.materials[frame.instance_materials[base + slot] as usize].base_color[1])
+    };
+    let frame = stage.frame();
+    assert_eq!(colors(&frame, id), [1.0, 0.0]);
+    assert_eq!(colors(&frame, plain), [1.0, 1.0]);
+    drop(frame);
+    stage.world.get_mut::<Material3D>(id).unwrap().slot = String::new();
+    assert_eq!(colors(&stage.frame(), id), [0.0, 1.0]);
+    stage.world.get_mut::<Material3D>(id).unwrap().alpha_cutout = 0.5;
+    let masked = INSTANCE_FORCE_MASKED | INSTANCE_NO_CONE;
+    assert_eq!(instance(&stage.frame(), id).1.flags & masked, masked);
+    stage.world.remove(component);
+    let frame = stage.frame();
+    assert_eq!(colors(&frame, id), [1.0, 1.0]);
+    assert_eq!(instance(&frame, id).1.material_base, instance(&frame, plain).1.material_base);
+}
+
+#[test]
+fn a_mesh_shows_when_it_is_ready_and_changes_in_place() {
+    let mut stage = Stage::new();
+    stage.shelf.lock().unwrap().slow = true;
+    let id = stage.mesh(Vec3::ZERO);
+    let mut renderer = FakeRenderer::default();
+    let frame = stage.frame();
+    assert!(stage.extractor.is_loading() && frame.meshes.is_empty());
+    assert_eq!(frame.instances[0].flags, 0);
+    renderer.draw(&frame);
+    drop(frame);
+
+    stage.shelf.lock().unwrap().slow = false;
+    let frame = stage.frame();
+    assert_eq!(frame.meshes.len(), 1);
+    let (_, first) = instance(&frame, id);
+    renderer.draw(&frame);
+    drop(frame);
+
+    // The file was edited, and the next cook has another mesh under the same handle.
+    let old = renderer.meshes[&first.mesh].clone();
+    {
+        let mut shelf = stage.shelf.lock().unwrap();
+        shelf.edition += 1;
+        shelf.files.insert(1, ready(Arc::new(fixtures::three_levels())));
+    }
+    let frame = stage.frame();
+    renderer.draw(&frame);
+    assert_eq!(instance(&frame, id).1.mesh, first.mesh);
+    assert!(!Arc::ptr_eq(&old, &renderer.meshes[&first.mesh]));
+    drop(frame);
+
+    // Another asset is another handle, and one that can't be had is not drawn and not asked for in vain.
+    stage.world.get_mut::<NaniteMesh3D>(id).unwrap().asset = AssetPath::new("missing.glb");
+    assert_eq!(stage.frame().instances[0].flags, 0);
+    assert!(!stage.extractor.is_loading());
+    assert!(stage.shelf.lock().unwrap().tickets[0].is_none(), "nobody uses the first one any more");
+    stage.world.get_mut::<NaniteMesh3D>(id).unwrap().asset = AssetPath::new("sheet.glb");
+    let frame = stage.frame();
+    assert_eq!((instance(&frame, id).1.mesh, frame.meshes.len()), (first.mesh, 1));
+}
+
+#[test]
+fn a_scene_that_comes_back_sends_its_meshes_again() {
+    let (mut a, mut b) = (Stage::new(), Stage::new());
+    a.mesh(Vec3::ZERO);
+    b.mesh(Vec3::ZERO);
+    let block = place(&mut b.world, Vec3::ZERO);
+    b.world.add(block, PrototypeBlock3D::default());
+    let mut renderer = FakeRenderer::default();
+    let mut draw = |stage: &mut Stage| {
+        renderer.draw(&stage.frame());
+        renderer.meshes.len()
+    };
+    assert_eq!((draw(&mut a), draw(&mut a)), (1, 1));
+    assert_eq!((draw(&mut b), draw(&mut b)), (2, 2));
+    assert_eq!((draw(&mut a), draw(&mut a)), (1, 1));
+}
+
+#[test]
+fn lights_and_surroundings_come_along() {
+    let mut stage = Stage::new();
+    let sun = place(&mut stage.world, Vec3::ZERO);
+    stage.world.entity_mut(sun).unwrap().transform3d_mut().unwrap().rotation = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    stage.world.add(sun, DirectionalLight3D { illuminance: 1000.0, ..Default::default() });
+    let spot = place(&mut stage.world, Vec3::Y * 3.0);
+    stage.world.add(spot, SpotLight3D { color: Color::rgb8(255, 0, 0), ..Default::default() });
+    let around = place(&mut stage.world, Vec3::ZERO);
+    let white = Color::WHITE;
+    let sky = WorldEnvironment3D { sky: Sky3D::Color, sky_color: white, ambient: white, bloom: false, ..Default::default() };
+    stage.world.add(around, sky);
+    stage.world.add(around, ReflectionProbe3D::default());
+    let frame = stage.frame();
+    let e = &frame.environment;
+    assert!((Vec3::from(e.sun_direction) - Vec3::NEG_Y).length() < 1e-6, "it shines down");
+    assert_eq!((e.sun_color, e.probe_count, e.tone_map), ([1000.0; 3], 1, TONE_ACES));
+    // A white surface under nothing else sends back what arrives, 10,000 lux.
+    assert!((e.ambient[0] * std::f32::consts::PI - 10_000.0).abs() < 0.1);
+    assert_eq!(e.flags, SKY_COLOR | SUN_SHADOWS | 0xff_ffff << SKY_COLOR_SHIFT);
+    assert_eq!((frame.lights.len(), frame.lights[0].kind, frame.lights[0].color), (1, LIGHT_SPOT, [800.0, 0.0, 0.0]));
+    assert_eq!((frame.lights[0].position, frame.lights[0].shadow), ([0.0, 3.0, 0.0], 0));
+    stage.world.get_mut::<SpotLight3D>(spot).unwrap().cast_shadows = true;
+    assert_eq!(stage.frame().lights[0].shadow, LIGHT_CASTS_SHADOWS);
+    assert!(!frame.views[0].settings.bloom);
+    assert_eq!(frame.probes[0].half_extent, Vec3::splat(5.0));
+}
+
+#[test]
+fn views_of_the_caller_and_of_the_scene_mix() {
+    let mut stage = Stage::new();
+    stage.mesh(Vec3::ZERO);
+    let own = Camera { position: Vec3::X, ..Default::default() };
+    let views = [ViewRequest3D { camera: Some(own), ..Default::default() }, ViewRequest3D::default()];
+    let frame = stage.extractor.extract(&stage.world, 1.0, &views);
+    assert_eq!([frame.views[0].camera.position, frame.views[1].camera.position], [Vec3::X, Vec3::Z * 10.0]);
+    stage.world.get_mut::<Camera3D>(stage.camera).unwrap().active = false;
+    let frame = stage.extractor.extract(&stage.world, 1.0, &views);
+    assert_eq!(frame.views.len(), 1, "the scene has no camera");
+    assert_eq!(frame.meshes[0].0, MeshHandle(0));
+}
+
+/// Draws its world itself, blended between ticks, and something in 2D over it.
+struct Hall {
+    in_3d: bool,
+}
+
+impl Scene for Hall {
+    fn on_shown(&mut self, ctx: &mut SceneContext<'_>) {
+        if self.in_3d {
+            let camera = place(ctx.world, Vec3::Z);
+            ctx.world.add(camera, Camera3D::default());
+            let sheet = place(ctx.world, Vec3::ZERO);
+            ctx.world.add(sheet, NaniteMesh3D { asset: AssetPath::new("sheet.glb"), ..Default::default() });
+        }
+    }
+    fn draw(&mut self, _: &mut SceneContext<'_>, frame: &mut Frame) {
+        frame.canvas.fill_rect(crate::core::Rect::new(1.0, 2.0, 3.0, 4.0), Color::WHITE);
+    }
+}
+
+fn engine_with(scene: Hall) -> GameEngine {
+    let mut engine = GameEngine::new(EngineConfig::default());
+    engine.resources.insert(Meshes3D::shared(Arc::new(Mutex::new(Shelf::default()))));
+    engine.resize([800, 600], 2.0);
+    engine.start(scene);
+    engine
+}
+
+/// The batches of a canvas in order, with the layer after a batch that shows one.
+fn batches(canvas: &crate::graphics::Canvas) -> Vec<String> {
+    let records = crate::graphics::Canvas::render_snapshots([canvas]).remove(0);
+    let first = |record: String| record.split(' ').next().unwrap().to_string();
+    records.into_iter().map(first).filter(|word| word == "batch" || word.starts_with("GpuLayer")).collect()
+}
+
+#[test]
+fn the_engine_puts_the_scene_under_everything_and_a_held_frame_keeps_it() {
+    let mut engine = engine_with(Hall { in_3d: true });
+    let settings = Settings3D { threshold_px: 3.0, ..Default::default() };
+    engine.resources.insert(Pipeline3D { settings, ..Default::default() });
+    let frame = engine.tick(1.0 / 60.0);
+    let world = frame.world3d.as_ref().expect("the scene has a camera");
+    assert_eq!((world.views.len(), world.views[0].extent, world.views[0].layer), (1, [800, 600], GAME_LAYER));
+    assert_eq!(world.views[0].settings.threshold_px, 3.0);
+    assert_eq!(batches(&frame.canvas), ["batch", "GpuLayer(0)", "batch"]);
+    let held = frame.hold();
+    let epoch = held.world3d.as_ref().unwrap().epoch;
+    for _ in 0..5 {
+        engine.tick(1.0 / 60.0);
+    }
+    assert_eq!(held.world3d.as_ref().unwrap().epoch, epoch);
+    assert_eq!(engine.frame().world3d.as_ref().unwrap().epoch, epoch + 5);
+    // Without a call the camera only cuts once.
+    assert!(!engine.frame().world3d.as_ref().unwrap().views[0].cut);
+    engine.scenes.commands.cut_3d();
+    assert!(engine.tick(0.0).world3d.as_ref().unwrap().views[0].cut);
+}
+
+#[test]
+fn a_scene_without_a_3d_camera_draws_as_it_always_did() {
+    let mut engine = engine_with(Hall { in_3d: false });
+    let frame = engine.tick(1.0 / 60.0);
+    assert!(frame.world3d.is_none());
+    assert_eq!(batches(&frame.canvas), ["batch"]);
+}

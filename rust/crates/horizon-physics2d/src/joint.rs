@@ -1,6 +1,6 @@
 use glam::Vec2;
 
-use crate::body::{BodyHandle, BodyKind};
+use crate::body::{BodyHandle, BodyKind, PhysicsBody};
 use crate::world::PhysicsWorld;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -94,10 +94,10 @@ impl DistanceJoint2D {
         if !self.enabled || dt <= 0.0 {
             return;
         }
-        let Some(a) = world.body(self.body_a).cloned() else {
+        let Some(a) = world.body(self.body_a) else {
             return;
         };
-        let b = self.body_b.and_then(|h| world.body(h).cloned());
+        let b = self.body_b.and_then(|h| world.body(h));
         let inv_a = if a.kind == BodyKind::Dynamic {
             a.inverse_mass()
         } else {
@@ -187,10 +187,10 @@ impl SpringJoint2D {
         if !self.enabled || dt <= 0.0 {
             return;
         }
-        let Some(a) = world.body(self.body_a).cloned() else {
+        let Some(a) = world.body(self.body_a) else {
             return;
         };
-        let b = self.body_b.and_then(|h| world.body(h).cloned());
+        let b = self.body_b.and_then(|h| world.body(h));
         let world_a = a.position + self.anchor_a;
         let world_b = b
             .as_ref()
@@ -206,19 +206,13 @@ impl SpringJoint2D {
         let rel_vel = b.as_ref().map(|bb| bb.velocity).unwrap_or(Vec2::ZERO) - a.velocity;
         let damping_force = rel_vel.dot(dir) * self.damping;
         let force = dir * (stretch * self.stiffness + damping_force);
-        if a.kind == BodyKind::Dynamic {
-            if let Some(body) = world.body_mut(self.body_a) {
-                body.apply_impulse(force * dt);
-            }
+        let moves = |body: &PhysicsBody| body.kind == BodyKind::Dynamic;
+        let (a_moves, b_moves) = (moves(a), b.is_some_and(moves));
+        if a_moves && let Some(body) = world.body_mut(self.body_a) {
+            body.apply_impulse(force * dt);
         }
-        if let Some(bh) = self.body_b {
-            if let Some(bb) = b.as_ref() {
-                if bb.kind == BodyKind::Dynamic {
-                    if let Some(body) = world.body_mut(bh) {
-                        body.apply_impulse(-force * dt);
-                    }
-                }
-            }
+        if b_moves && let Some(body) = self.body_b.and_then(|b| world.body_mut(b)) {
+            body.apply_impulse(-force * dt);
         }
     }
 }
@@ -245,10 +239,10 @@ impl WeldJoint2D {
         if !self.enabled || dt <= 0.0 {
             return;
         }
-        let Some(a) = world.body(self.body_a).cloned() else {
+        let Some(a) = world.body(self.body_a) else {
             return;
         };
-        let Some(b) = world.body(self.body_b).cloned() else {
+        let Some(b) = world.body(self.body_b) else {
             return;
         };
         let inv_a = if a.kind == BodyKind::Dynamic {
@@ -312,7 +306,7 @@ impl RevoluteJoint2D {
         if !self.enabled || dt <= 0.0 {
             return;
         }
-        let Some(a) = world.body(self.body_a).cloned() else {
+        let Some(a) = world.body(self.body_a) else {
             return;
         };
         if a.kind != BodyKind::Dynamic {

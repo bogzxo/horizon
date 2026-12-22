@@ -104,7 +104,8 @@ fn multi_tile_seam_contact_bounces_only_once() {
     );
 }
 
-/// C#: `Pass1PhysicsImprovementsTests.Non_pushing_dynamic_collision_preserves_perpendicular_velocity`
+/// C#: `Pass1PhysicsImprovementsTests.Non_pushing_dynamic_collision_preserves_perpendicular_velocity`. Along the
+/// line they meet on, two bodies as heavy as each other share their speed, where C# turned it round (-50 and 50).
 #[test]
 fn non_pushing_dynamic_collision_preserves_perpendicular_velocity() {
     let mut world = PhysicsWorld::new();
@@ -131,8 +132,8 @@ fn non_pushing_dynamic_collision_preserves_perpendicular_velocity() {
 
     world.step(STEP_120);
 
-    assert_places(-50.0, velocity(&world, mover_x).x, 3, "mover x");
-    assert_places(50.0, velocity(&world, target_x).x, 3, "target x");
+    assert_places(35.0, velocity(&world, mover_x).x, 3, "mover x");
+    assert_places(65.0, velocity(&world, target_x).x, 3, "target x");
     assert_places(75.0, velocity(&world, target_x).y, 3, "target y");
 
     // Now test vertical Y collision preserving perpendicular X velocity
@@ -160,8 +161,8 @@ fn non_pushing_dynamic_collision_preserves_perpendicular_velocity() {
 
     world_y.step(STEP_120);
 
-    assert_places(-50.0, velocity(&world_y, mover_y).y, 3, "mover y");
-    assert_places(50.0, velocity(&world_y, target_y).y, 3, "target y");
+    assert_places(35.0, velocity(&world_y, mover_y).y, 3, "mover y");
+    assert_places(65.0, velocity(&world_y, target_y).y, 3, "target y");
     assert_places(-42.0, velocity(&world_y, target_y).x, 3, "target x");
 }
 

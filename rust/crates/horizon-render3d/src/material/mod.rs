@@ -1,15 +1,59 @@
-//! Sorting tiles by shader class, the G-buffer and motion (plan section 6). Slot 2B fills it.
+//! Sorting tiles by shader class, the G-buffer and motion (plan section 6), and the maps of materials.
+//!
+//! What the G-buffer holds is written down at the top of `shade.wgsl`.
 
-use wgpu::{BindGroupLayoutEntry, ShaderStages};
+pub mod textures;
 
+use std::sync::Arc;
+
+use horizon_nanite::gpu::{CLASS_PROTOTYPE, CLASSES, GpuMaterial, GpuView, MATERIAL_SLOPE_ACCENT};
+use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess};
+
+use self::textures::{MapArrays, MapError, map_bindings};
+use crate::CookedTexture;
 use crate::frame::FrameContext;
 use crate::pass::*;
-use crate::resources::Gpu;
+use crate::resources::*;
 use crate::shaders::{CLASSIFY, COMMON, GEOMETRY, PROTOTYPE, RESOLVE, SHADE, TYPES};
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+
+/// One sun that never changes, for an image without deferred lighting. Off, because the folder `light` lights it.
+pub const FIXED_SUN: bool = false;
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 /// Group 1 as `geometry.wgsl` declares it.
 const GEOMETRY_GROUP: &[BindGroupLayoutEntry] = &[storage(0, C), storage(1, C), storage(2, C), storage(3, C), storage(4, C)];
+
+const fn written(binding: u32, format: wgpu::TextureFormat) -> BindGroupLayoutEntry {
+    storage_texture(binding, C, StorageTextureAccess::WriteOnly, format)
+}
+
+const SHADE_GROUPS: &[&[BindGroupLayoutEntry]] = &[
+    &[
+        uniform::<GpuView>(0, C),
+        texture_uint(1, C),
+        written(2, GB_COLOR_FORMAT),
+        written(3, GB_NORMAL_FORMAT),
+        written(4, GB_PARAMS_FORMAT),
+        written(5, HDR_FORMAT),
+    ],
+    GEOMETRY_GROUP,
+    &[storage(0, C), storage(1, C), storage(2, C)],
+    &map_bindings(C),
+];
+
+const fn shade_pass(entry: &'static str) -> PassDesc {
+    PassDesc {
+        entry,
+        also: &[],
+        kind: PassKind::IndirectCompute,
+        max_storage: 8,
+        shader: &[COMMON, TYPES, GEOMETRY, RESOLVE, PROTOTYPE, SHADE],
+        groups: SHADE_GROUPS,
+    }
+}
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
@@ -20,55 +64,334 @@ pub const PASSES: &[PassDesc] = &[
         shader: &[COMMON, TYPES, GEOMETRY, CLASSIFY],
         groups: &[&[texture_uint(1, C)], GEOMETRY_GROUP, &[storage(0, C), storage(1, C), storage_mut(2, C)]],
     },
-    PassDesc {
-        entry: "cs_shade_standard",
-        also: &[],
-        kind: PassKind::IndirectCompute,
-        max_storage: 8,
-        shader: &[COMMON, TYPES, GEOMETRY, RESOLVE, PROTOTYPE, SHADE],
-        groups: &[],
-    },
-    PassDesc {
-        entry: "cs_shade_prototype",
-        also: &[],
-        kind: PassKind::IndirectCompute,
-        max_storage: 8,
-        shader: &[COMMON, TYPES, GEOMETRY, RESOLVE, PROTOTYPE, SHADE],
-        groups: &[],
-    },
-    PassDesc {
-        entry: "cs_shade_clearcoat",
-        also: &[],
-        kind: PassKind::IndirectCompute,
-        max_storage: 8,
-        shader: &[COMMON, TYPES, GEOMETRY, RESOLVE, PROTOTYPE, SHADE],
-        groups: &[],
-    },
-    PassDesc {
-        entry: "cs_shade_unlit",
-        also: &[],
-        kind: PassKind::IndirectCompute,
-        max_storage: 8,
-        shader: &[COMMON, TYPES, GEOMETRY, RESOLVE, PROTOTYPE, SHADE],
-        groups: &[],
-    },
+    // By class.
+    shade_pass("cs_shade_standard"),
+    shade_pass("cs_shade_prototype"),
+    shade_pass("cs_shade_clearcoat"),
+    shade_pass("cs_shade_unlit"),
     PassDesc {
         entry: "cs_motion",
         also: &[],
         kind: PassKind::Compute,
         max_storage: 5,
         shader: &[COMMON, TYPES, GEOMETRY, RESOLVE, PROTOTYPE, SHADE],
-        groups: &[],
+        groups: &[&[uniform::<GpuView>(0, C), texture_uint(1, C), written(6, MOTION_FORMAT)], GEOMETRY_GROUP],
     },
 ];
 
-pub struct Material;
+/// Where [`PASSES`] holds each entry point.
+const CLASSIFY_PASS: usize = 0;
+const SHADE_PASS: usize = 1;
+const MOTION_PASS: usize = 5;
+/// Classes that have a shader here, from 0 on.
+const SHADED: u32 = (MOTION_PASS - SHADE_PASS) as u32;
+
+/// Pixels of a tile each way.
+const TILE: u32 = 8;
+/// Workgroups in a row of a class's dispatch, as `classify.wgsl` knows it.
+const TILE_ROW: u32 = 64;
+/// Bytes before the lists of tiles: dispatch arguments for every class.
+const ARGS_BYTES: u64 = CLASSES as u64 * 16;
+
+/// The looks of prototype blocks (plan section 6.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PrototypePreset {
+    /// Floors.
+    Slate,
+    /// Walls.
+    Putty,
+    /// What can be climbed or crossed.
+    Orange,
+    /// Hazards.
+    Red,
+    /// Accents and objectives.
+    Blue,
+    Glass,
+}
+
+impl PrototypePreset {
+    pub const ALL: [Self; 6] = [Self::Slate, Self::Putty, Self::Orange, Self::Red, Self::Blue, Self::Glass];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Slate => "slate",
+            Self::Putty => "putty",
+            Self::Orange => "orange",
+            Self::Red => "red",
+            Self::Blue => "blue",
+            Self::Glass => "glass",
+        }
+    }
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|preset| preset.name() == name)
+    }
+
+    pub fn material(self) -> GpuMaterial {
+        const WHITE: u32 = 0x00ff_ffff;
+        const BLACK: u32 = 0;
+        let line = |color: u32, percent: u32| color | ((percent * 255 + 50) / 100) << 24;
+        let (base, major, minor, roughness) = match self {
+            Self::Slate => ([0.10, 0.11, 0.13], line(WHITE, 55), line(WHITE, 14), 0.85),
+            Self::Putty => ([0.52, 0.49, 0.44], line(BLACK, 45), line(BLACK, 12), 0.90),
+            Self::Orange => ([0.85, 0.30, 0.04], line(WHITE, 60), line(WHITE, 18), 0.70),
+            Self::Red => ([0.62, 0.03, 0.03], line(WHITE, 60), line(WHITE, 18), 0.70),
+            Self::Blue => ([0.05, 0.20, 0.70], line(WHITE, 60), line(WHITE, 18), 0.70),
+            Self::Glass => ([0.75, 0.88, 0.92], line(WHITE, 40), 0, 0.05),
+        };
+        let [r, g, b] = base;
+        let glass = self == Self::Glass;
+        GpuMaterial {
+            base_color: [r, g, b, 1.0],
+            roughness,
+            shader_class: if glass { horizon_nanite::gpu::CLASS_GLASS } else { CLASS_PROTOTYPE },
+            opacity: if glass { 0.18 } else { 1.0 },
+            flags: if self == Self::Slate { MATERIAL_SLOPE_ACCENT } else { 0 },
+            grid_major: major,
+            grid_minor: minor,
+            ..Default::default()
+        }
+    }
+}
+
+struct Stage {
+    pipeline: wgpu::ComputePipeline,
+    layouts: Vec<wgpu::BindGroupLayout>,
+}
+
+impl Stage {
+    fn new(gpu: &Gpu, pass: &PassDesc, module: &wgpu::ShaderModule, constants: &[(&str, f64)]) -> Self {
+        let layouts = pass.bind_group_layouts(&gpu.device);
+        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(pass.entry),
+            layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
+            module,
+            entry_point: Some(pass.entry),
+            compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+            cache: None,
+        });
+        Self { pipeline, layouts }
+    }
+
+    fn bind(&self, gpu: &Gpu, group: usize, entries: &[(u32, BindingResource<'_>)]) -> wgpu::BindGroup {
+        let entries: Vec<_> =
+            entries.iter().map(|(binding, r)| wgpu::BindGroupEntry { binding: *binding, resource: r.clone() }).collect();
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("materials"),
+            layout: &self.layouts[group],
+            entries: &entries,
+        })
+    }
+}
+
+/// Dispatch arguments and lists of tiles of every class. Views use it one after the other.
+struct Tiles {
+    buffer: wgpu::Buffer,
+    /// Copied over the arguments at the start of a view.
+    template: wgpu::Buffer,
+    /// Tiles a list has room for.
+    capacity: u32,
+}
+
+impl Tiles {
+    fn new(gpu: &Gpu, capacity: u32) -> Self {
+        use wgpu::BufferUsages as U;
+        let make = |label, size, usage| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+        };
+        let bytes = ARGS_BYTES + u64::from(capacity) * u64::from(CLASSES) * 4;
+        let buffer = make("tiles by class", bytes, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
+        let template = make("tile arguments", ARGS_BYTES, U::COPY_DST | U::COPY_SRC);
+        gpu.queue.write_buffer(&template, 0, bytemuck::bytes_of(&[[TILE_ROW, 0, 1, 0]; CLASSES as usize]));
+        Self { buffer, template, capacity }
+    }
+}
+
+/// Bind groups that hold as long as `SceneResources::generation` and the list of tiles do.
+struct SceneGroups {
+    generation: u64,
+    geometry: wgpu::BindGroup,
+    classify: wgpu::BindGroup,
+    shade: wgpu::BindGroup,
+}
+
+/// Bind groups that hold as long as `ViewResources::generation` does.
+struct ViewGroups {
+    generation: u64,
+    classify: wgpu::BindGroup,
+    shade: wgpu::BindGroup,
+    motion: wgpu::BindGroup,
+}
+
+pub struct Material {
+    /// In the order of [`PASSES`].
+    stages: Vec<Stage>,
+    arrays: MapArrays,
+    tiles: Tiles,
+    scene: Option<SceneGroups>,
+    views: Vec<Option<ViewGroups>>,
+    /// With the generation of the maps.
+    maps: Option<(u64, wgpu::BindGroup)>,
+}
+
+fn tiles_of(size: [u32; 2]) -> [u32; 2] {
+    size.map(|v| v.div_ceil(TILE))
+}
 
 impl Material {
-    pub fn new(_gpu: &Gpu) -> Self {
-        Self
+    pub fn new(gpu: &Gpu) -> Self {
+        Self::with_sun(gpu, FIXED_SUN)
     }
-    pub fn classify(&mut self, _ctx: &mut FrameContext<'_>) {}
-    pub fn shade(&mut self, _ctx: &mut FrameContext<'_>) {}
-    pub fn motion(&mut self, _ctx: &mut FrameContext<'_>) {}
+
+    fn with_sun(gpu: &Gpu, sun: bool) -> Self {
+        let module = |label, pass: usize| {
+            let source = wgpu::ShaderSource::Wgsl(PASSES[pass].source().into());
+            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source })
+        };
+        let (classify, shade) = (module("classify.wgsl", CLASSIFY_PASS), module("shade.wgsl", SHADE_PASS));
+        let stages = PASSES.iter().enumerate().map(|(at, pass)| match at {
+            CLASSIFY_PASS => Stage::new(gpu, pass, &classify, &[]),
+            _ => Stage::new(gpu, pass, &shade, &[("FIXED_SUN", f64::from(u8::from(sun)))]),
+        });
+        Self {
+            stages: stages.collect(),
+            arrays: MapArrays::new(gpu),
+            tiles: Tiles::new(gpu, 1),
+            scene: None,
+            views: vec![],
+            maps: None,
+        }
+    }
+
+    /// Takes in `RenderWorld3D::textures`, before a frame is recorded, and hands the maps to every pass in
+    /// `SceneResources::material_maps`. The answer names the textures that can't be used, whose handles stay
+    /// neutral.
+    #[must_use]
+    pub fn upload(&mut self, gpu: &Gpu, scene: &mut SceneResources, textures: &[(u16, Arc<CookedTexture>)]) -> Vec<MapError> {
+        let errors = self.arrays.upload(gpu, textures);
+        scene.material_maps = self.arrays.maps().clone();
+        errors
+    }
+
+    /// The rig of the tests draws many scenes with the same maps.
+    #[cfg(test)]
+    pub(crate) fn maps(&self) -> &textures::Maps {
+        self.arrays.maps()
+    }
+
+    fn scene_groups(&self, gpu: &Gpu, scene: &SceneResources) -> SceneGroups {
+        let bind = |stage: usize, group, buffers: &[&wgpu::Buffer]| {
+            let entries: Vec<_> = (0..).zip(buffers).map(|(at, b)| (at, b.as_entire_binding())).collect();
+            self.stages[stage].bind(gpu, group, &entries)
+        };
+        let geometry =
+            [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, &scene.visible_clusters];
+        let materials = [&scene.materials, &scene.instance_materials, &self.tiles.buffer];
+        SceneGroups {
+            generation: scene.generation(),
+            // All stages describe this group alike, so it serves them all. The same goes for the classes.
+            geometry: bind(CLASSIFY_PASS, 1, &geometry),
+            classify: bind(CLASSIFY_PASS, 2, &materials),
+            shade: bind(SHADE_PASS, 2, &materials),
+        }
+    }
+
+    fn view_groups(&self, gpu: &Gpu, targets: &ViewResources) -> ViewGroups {
+        let uniform = (0, targets.uniform.as_entire_binding());
+        let visibility = (1, BindingResource::TextureView(&targets.visibility.view));
+        let output = |binding, target: &'_ Target| (binding, target.view.clone());
+        let outputs = [
+            output(2, &targets.gb_color),
+            output(3, &targets.gb_normal),
+            output(4, &targets.gb_params),
+            output(5, &targets.hdr),
+        ];
+        let outputs = outputs.each_ref().map(|(binding, view)| (*binding, BindingResource::TextureView(view)));
+        let [color, normal, params, hdr] = outputs;
+        let motion = (6, BindingResource::TextureView(&targets.motion.view));
+        ViewGroups {
+            generation: targets.generation(),
+            classify: self.stages[CLASSIFY_PASS].bind(gpu, 0, std::slice::from_ref(&visibility)),
+            shade: self.stages[SHADE_PASS].bind(
+                gpu,
+                0,
+                &[uniform.clone(), visibility.clone(), color, normal, params, hdr],
+            ),
+            motion: self.stages[MOTION_PASS].bind(gpu, 0, &[uniform, visibility, motion]),
+        }
+    }
+
+    /// Makes what the view needs again, if something behind it was replaced.
+    fn refresh(&mut self, ctx: &FrameContext<'_>) {
+        let [columns, rows] = tiles_of(ctx.targets.size);
+        if self.tiles.capacity < columns * rows {
+            self.tiles = Tiles::new(ctx.gpu, columns * rows);
+            self.scene = None;
+        }
+        if self.scene.as_ref().is_none_or(|s| s.generation != ctx.scene.generation()) {
+            self.scene = Some(self.scene_groups(ctx.gpu, ctx.scene));
+        }
+        let maps = &ctx.scene.material_maps;
+        if self.maps.as_ref().is_none_or(|(made_for, _)| *made_for != maps.generation()) {
+            self.maps = Some((maps.generation(), maps.bind_group(ctx.gpu, &self.stages[SHADE_PASS].layouts[3])));
+        }
+        // Views that are gone must not keep their textures alive.
+        self.views.resize_with(ctx.world.views.len().max(ctx.view_index + 1), || None);
+        if self.views[ctx.view_index].as_ref().is_none_or(|v| v.generation != ctx.targets.generation()) {
+            self.views[ctx.view_index] = Some(self.view_groups(ctx.gpu, ctx.targets));
+        }
+    }
+
+    /// Lists for each class the tiles that show it.
+    pub fn classify(&mut self, ctx: &mut FrameContext<'_>) {
+        self.refresh(ctx);
+        let (Some(scene), Some(view)) = (&self.scene, &self.views[ctx.view_index]) else { return };
+        ctx.encoder.copy_buffer_to_buffer(&self.tiles.template, 0, &self.tiles.buffer, 0, ARGS_BYTES);
+        let mut pass = begin(ctx.encoder, "cs_classify");
+        pass.set_pipeline(&self.stages[CLASSIFY_PASS].pipeline);
+        pass.set_bind_group(0, &view.classify, &[]);
+        pass.set_bind_group(1, &scene.geometry, &[]);
+        pass.set_bind_group(2, &scene.classify, &[]);
+        let [columns, rows] = tiles_of(ctx.targets.size);
+        pass.dispatch_workgroups(columns, rows, 1);
+    }
+
+    /// Fills the G-buffer, and makes the HDR image 0 where there is only sky.
+    pub fn shade(&mut self, ctx: &mut FrameContext<'_>) {
+        self.refresh(ctx);
+        let (Some(scene), Some(view), Some((_, maps))) = (&self.scene, &self.views[ctx.view_index], &self.maps) else { return };
+        ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("clear HDR"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &ctx.targets.hdr.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        let mut pass = begin(ctx.encoder, "cs_shade");
+        pass.set_bind_group(0, &view.shade, &[]);
+        pass.set_bind_group(1, &scene.geometry, &[]);
+        pass.set_bind_group(2, &scene.shade, &[]);
+        pass.set_bind_group(3, maps, &[]);
+        for class in 0..SHADED {
+            pass.set_pipeline(&self.stages[SHADE_PASS + class as usize].pipeline);
+            pass.dispatch_workgroups_indirect(&self.tiles.buffer, u64::from(class) * 16);
+        }
+    }
+
+    pub fn motion(&mut self, ctx: &mut FrameContext<'_>) {
+        self.refresh(ctx);
+        let (Some(scene), Some(view)) = (&self.scene, &self.views[ctx.view_index]) else { return };
+        let mut pass = begin(ctx.encoder, "cs_motion");
+        pass.set_pipeline(&self.stages[MOTION_PASS].pipeline);
+        pass.set_bind_group(0, &view.motion, &[]);
+        pass.set_bind_group(1, &scene.geometry, &[]);
+        let [columns, rows] = tiles_of(ctx.targets.size);
+        pass.dispatch_workgroups(columns, rows, 1);
+    }
+}
+
+fn begin<'e>(encoder: &'e mut wgpu::CommandEncoder, label: &str) -> wgpu::ComputePass<'e> {
+    encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: None })
 }

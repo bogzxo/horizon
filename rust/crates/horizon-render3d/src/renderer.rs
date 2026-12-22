@@ -1,23 +1,61 @@
-//! The renderer the engine and Hex hold. Slot 2A fills it: uploads, jitter, statistics and picking.
-//! For now it records the whole frame of every view, with whatever its steps do so far.
+//! The renderer the engine and Hex hold: it uploads what changed, records every view, and reads back
+//! statistics and picks without ever waiting for the GPU.
+//!
+//! # What is uploaded
+//!
+//! `RenderWorld3D::epoch` says how a world follows the one before it. The next number means only
+//! `RenderWorld3D::moved` has changed among the instances, the same number means nothing has, and a gap
+//! means everything may have. A world with epoch 0 was made by hand and is uploaded whole.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
+use bytemuck::{Pod, Zeroable};
+use glam::Vec2;
+use horizon_core::log_warning;
 use horizon_graphics::GraphicsDevice;
+use horizon_nanite::gpu::*;
+use wgpu::ShaderStages;
 
-use crate::frame::{self, FrameContext, Passes};
-use crate::resources::{Capacity, Gpu, SceneResources, ViewResources};
+use crate::frame::{self, FRAME, FrameContext, Passes, Step};
+use crate::pass::{self, PassDesc, PassKind};
+use crate::raster::software::Choice;
+use crate::resources::{
+    Capacity, Gpu, LAYER_FORMAT, MAX_LIGHTS, SceneResources, ViewResources, storage_buffer, uniform_buffer,
+};
+use crate::shaders::{COMMON, GEOMETRY, TYPES};
 use crate::view::{self, ViewInputs};
-use crate::{Caps3D, GpuLayers, PageJobs, PickAnswer, PickTicket, RenderWorld3D, SoftwareRaster, Stats3D, View3D};
+use crate::{
+    Caps3D, DebugView, GpuLayers, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
+};
+
+/// Whether the TAA of slot 3C resolves the image. Until then a jittered image would only tremble, so the
+/// jitter stays off.
+const TAA_RESOLVES: bool = false;
+/// Whether nothing else draws the layer yet. Slot 3C's tone map replaces [`Painter`], and then both go.
+const PAINTS_CLUSTERS: bool = true;
+
+struct ViewState {
+    resources: ViewResources,
+    /// Of the last frame, in NDC.
+    jitter: Vec2,
+    /// Frames since it was made.
+    age: u32,
+}
 
 pub struct Render3D {
     gpu: Gpu,
     jobs: Arc<dyn PageJobs>,
     /// Made with the first frame that has a view, so a 2D game never pays for them.
     scene: Option<(SceneResources, Passes)>,
-    views: Vec<ViewResources>,
+    uploads: Uploads,
+    views: Vec<ViewState>,
     generations: u64,
     frame: u32,
+    pressure: Pressure,
+    picks: Picks,
+    timing: Option<Timing>,
+    painter: Option<Painter>,
     stats: Stats3D,
 }
 
@@ -27,14 +65,20 @@ impl Render3D {
             gpu: Gpu { device: device.device.clone(), queue: device.queue.clone(), caps },
             jobs,
             scene: None,
+            uploads: Uploads::default(),
             views: vec![],
             generations: 0,
             frame: 0,
+            pressure: Pressure::default(),
+            picks: Picks::default(),
+            timing: None,
+            painter: None,
             stats: Stats3D::default(),
         }
     }
 
-    /// Takes in new meshes and what moved. Call it once a frame, before [`encode`](Self::encode).
+    /// Takes in new meshes and what moved. Call it once a frame, before [`encode`](Self::encode). A world
+    /// without a view is passed over whole, and so are its new meshes.
     pub fn prepare(&mut self, world: &RenderWorld3D) {
         let Some(first) = world.views.first() else { return };
         let gpu = &self.gpu;
@@ -42,6 +86,22 @@ impl Render3D {
             (SceneResources::new(gpu, Capacity::new(&first.settings, &gpu.caps)), Passes::new(gpu))
         });
         passes.stream.prepare(gpu, scene, world, &self.jobs);
+        for error in passes.material.upload(gpu, scene, &world.textures) {
+            log_warning!("A texture is left out: {error}.");
+        }
+        self.uploads.world(gpu, scene, world);
+        self.picks.receive();
+        if let Some(timing) = &mut self.timing {
+            timing.receive(&gpu.queue, &mut self.stats.gpu_ms);
+        }
+
+        // Every view uses the shared lists from the start, so the fullest view counts.
+        let stream = passes.stream.stats();
+        let counters = (0..world.views.len()).filter_map(|view| passes.stream.counters(view));
+        read_counters(&mut self.stats, counters.clone());
+        let full = stream.pages_missing > 0 && stream.pages_resident >= scene.capacity.heap_pages;
+        self.pressure.update(counters.map(fullest).fold(0.0, f32::max), full);
+        (self.stats.pages_resident, self.stats.pages_missing) = (stream.pages_resident, stream.pages_missing);
     }
 
     /// Records every view of `world` and puts its image into `layers`.
@@ -49,30 +109,42 @@ impl Render3D {
         let Some((scene, passes)) = &mut self.scene else { return };
         self.frame = self.frame.wrapping_add(1).max(1);
         self.views.truncate(world.views.len());
+        self.uploads.lights(&self.gpu, world);
+        self.picks.ask(&self.gpu, world);
+        if let Some(timing) = &mut self.timing {
+            timing.begin(&self.gpu, world.views.len());
+        }
         for (view_index, view) in world.views.iter().enumerate() {
             let size = view::render_size(view);
-            let kept = self.views.get(view_index).is_some_and(|v| v.size == size);
-            if !kept {
+            if self.views.get(view_index).is_none_or(|v| v.resources.size != size) {
                 self.generations += 1 << 32;
-                let made = ViewResources::new(&self.gpu, size, self.generations);
+                let resources = ViewResources::new(&self.gpu, size, self.generations);
+                let made = ViewState { resources, jitter: Vec2::ZERO, age: 0 };
                 if view_index < self.views.len() {
                     self.views[view_index] = made;
                 } else {
                     self.views.push(made);
                 }
             }
-            let targets = &mut self.views[view_index];
-            let (hardware, software) = raster_paths(&self.gpu.caps, view);
-            let inputs = ViewInputs {
+            let state = &mut self.views[view_index];
+            let Choice { hardware, software, sw_max_px } = passes.raster.software.choose(&view.settings, size);
+            let jitter = if TAA_RESOLVES && view.settings.taa { jitter(state.age, size) } else { Vec2::ZERO };
+            let mut inputs = ViewInputs {
                 frame: self.frame,
                 instance_count: world.instances.len() as u32,
                 page_capacity: scene.capacity.virtual_pages,
                 size,
-                hzb_valid: kept,
-                sw_max_px: sw_max_px(software, view),
-                ..Default::default()
+                jitter,
+                previous_jitter: if view.cut || state.age == 0 { jitter } else { state.jitter },
+                hzb_valid: state.age > 0,
+                sw_max_px,
             };
-            self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&view::gpu_view(view, &inputs)));
+            inputs.instance_count = inputs.instance_count.min(scene.capacity.instances);
+            let mut uniform = view::gpu_view(view, &inputs);
+            uniform.lod_scale /= self.pressure.coarser;
+            let targets = &mut state.resources;
+            self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
+            self.uploads.lights_of(encoder, scene, view_index);
             let bvh_levels = passes.stream.bvh_levels();
             let mut ctx = FrameContext {
                 gpu: &self.gpu,
@@ -87,11 +159,40 @@ impl Render3D {
                 hardware,
                 software,
             };
-            frame::record(passes, &mut ctx);
+            match &mut self.timing {
+                Some(timing) => timing.record(passes, &mut ctx),
+                None => frame::record(passes, &mut ctx),
+            }
+            if PAINTS_CLUSTERS {
+                self.painter.get_or_insert_with(|| Painter::new(&self.gpu)).record(&mut ctx);
+            }
+            self.picks.record(&mut ctx);
             layers.set(view.layer, targets.layer.view.clone());
+            (state.jitter, state.age) = (jitter, state.age.saturating_add(1));
             (self.stats.hardware, self.stats.software) = (hardware, software);
         }
+        if let Some(timing) = &mut self.timing {
+            timing.end(encoder);
+        }
+        self.picks.end(encoder);
         self.stats.instances = world.instances.len() as u32;
+    }
+
+    /// Lets go of every mesh and texture and starts with the next world as if it were the first, which may
+    /// come from another scene. Pipelines and buffers stay. The next world has to name all of its meshes.
+    pub fn forget_scene(&mut self) {
+        let Some((scene, passes)) = &mut self.scene else { return };
+        passes.stream = crate::stream::Stream::new(&self.gpu);
+        // A mesh without a record draws nothing, and a page that isn't in the table isn't read. What reports
+        // of older frames say about pages goes with the old stream.
+        let write = |buffer: &wgpu::Buffer, bytes: &[u8]| self.gpu.queue.write_buffer(buffer, 0, bytes);
+        write(&scene.meshes, bytemuck::cast_slice(&vec![GpuMesh::zeroed(); scene.capacity.meshes as usize]));
+        let mut table = vec![NONE; scene.capacity.virtual_pages as usize];
+        table.resize(table.len() * 2, 0);
+        write(&scene.page_table, bytemuck::cast_slice(&table));
+        self.uploads.epoch = 0;
+        self.views.clear();
+        self.pressure = Pressure::default();
     }
 
     /// Two or three frames old. Never waits for the GPU.
@@ -99,61 +200,1064 @@ impl Render3D {
         &self.stats
     }
 
-    /// The entity under a pixel, from the visibility buffer. Answers a few frames later.
-    pub fn pick(&mut self, _view: usize, _pixel: [u32; 2]) -> PickTicket {
-        PickTicket(0)
+    /// Fills [`Stats3D::gpu_ms`] from now on, or stops it. Every step then ends before the next one starts,
+    /// so a frame takes a little longer. Does nothing on a device without timestamps.
+    pub fn time_steps(&mut self, on: bool) {
+        if !on || !self.gpu.caps.timestamps {
+            self.timing = None;
+            self.stats.gpu_ms.clear();
+        } else if self.timing.is_none() {
+            self.timing = Some(Timing::default());
+        }
+    }
+
+    /// The entity under a pixel of a view, counted in [`View3D::extent`], from the visibility buffer of the
+    /// next frame. Answers a few frames later. Only the last 16 picks are answered.
+    pub fn pick(&mut self, view: usize, pixel: [u32; 2]) -> PickTicket {
+        self.picks.start(view, pixel)
     }
 
     /// The answer to a pick. Once it is not `Pending` the ticket is used up.
-    pub fn picked(&mut self, _ticket: PickTicket) -> PickAnswer {
-        PickAnswer::Nothing
+    pub fn picked(&mut self, ticket: PickTicket) -> PickAnswer {
+        // Lets the callback run even when no more frames are drawn.
+        let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+        self.picks.answer(ticket)
     }
 }
 
-/// What the view asks for, as far as the device can do it.
-fn raster_paths(caps: &Caps3D, view: &View3D) -> (crate::HardwareRaster, SoftwareRaster) {
-    use crate::HardwareRaster::*;
-    let (best, software) = caps.raster();
-    let hardware = match view.settings.hardware_raster {
-        Some(VertexPulling) => VertexPulling,
-        Some(MeshShaders) | None => best,
-    };
-    let software = match view.settings.software_raster {
-        Some(SoftwareRaster::S64) if !caps.int64_buffer => software,
-        Some(SoftwareRaster::S64Texture) if !caps.int64_texture => software,
-        Some(wanted) => wanted,
-        None => software,
-    };
-    (hardware, software)
+/// Adds up what the views say.
+fn read_counters<'a>(stats: &mut Stats3D, views: impl Iterator<Item = &'a [u32; COUNTER_WORDS as usize]>) {
+    stats.clusters_tested = 0;
+    stats.clusters_hardware = 0;
+    stats.clusters_software = 0;
+    stats.triangles = 0;
+    stats.overflow = 0;
+    for counters in views {
+        let at = |slot: u32| counters[slot as usize];
+        stats.clusters_tested += at(C_CLUSTERS) + at(C_CLUSTERS + 1);
+        stats.clusters_hardware += at(C_RASTER + BIN_OPAQUE) + at(C_RASTER + BIN_MASKED);
+        stats.clusters_software += at(C_RASTER + BIN_SOFTWARE);
+        stats.triangles += at(C_TRIANGLES);
+        stats.overflow |= at(C_OVERFLOW);
+    }
 }
 
-fn sw_max_px(software: SoftwareRaster, view: &View3D) -> f32 {
-    match software {
-        SoftwareRaster::Off => 0.0,
-        SoftwareRaster::S32 => view.settings.sw_max_px.unwrap_or(0.0),
-        SoftwareRaster::S64 | SoftwareRaster::S64Texture => view.settings.sw_max_px.unwrap_or(24.0),
+/// How full the fullest list of a view was, 1 for one that had no room left.
+fn fullest(counters: &[u32; COUNTER_WORDS as usize]) -> f32 {
+    let share = |slot: u32, capacity: u32| counters[slot as usize] as f32 / capacity as f32;
+    let nodes = (C_NODES_P1..C_OCCLUDED_INSTANCES).map(|level| share(level, QUEUE_CAP)).fold(0.0, f32::max);
+    let clusters = share(C_CLUSTERS, CLUSTER_CAP).max(share(C_CLUSTERS + 1, CLUSTER_CAP));
+    let lists = nodes.max(clusters).max(share(C_VISIBLE, VISIBLE_CAP));
+    if counters[C_OVERFLOW as usize] != 0 { lists.max(1.0) } else { lists }
+}
+
+/// Makes everything coarser, by up to twice the error, while a list or the page heap is about to overflow.
+struct Pressure {
+    coarser: f32,
+    /// Frames in a row in which pages were missing and the heap had no room.
+    starved: u32,
+}
+
+impl Default for Pressure {
+    fn default() -> Self {
+        Self { coarser: 1.0, starved: 0 }
+    }
+}
+
+impl Pressure {
+    /// A camera that turns quickly asks for pages that then replace others. Only a heap that stays short
+    /// after this many frames is too small.
+    const STARVED: u32 = 30;
+
+    fn update(&mut self, fullest: f32, heap_is_short: bool) {
+        self.starved = if heap_is_short { self.starved + 1 } else { 0 };
+        let heap = self.starved >= Self::STARVED;
+        if fullest > 0.8 {
+            // Three frames to the most there is.
+            self.coarser = (self.coarser * 1.26).min(2.0);
+        } else if heap {
+            self.coarser = (self.coarser * 1.01).min(2.0);
+        } else if fullest < 0.6 && !heap_is_short {
+            // Slower than it rises, or it would swing.
+            self.coarser = (self.coarser / 1.005).max(1.0);
+        }
+    }
+}
+
+/// Eight points of the Halton sequence with bases 2 and 3, up to half a pixel each way, in NDC.
+fn jitter(frame: u32, [width, height]: [u32; 2]) -> Vec2 {
+    let radical = |mut i: u32, base: u32| {
+        let (mut value, mut digit) = (0.0, 1.0);
+        while i > 0 {
+            digit /= base as f32;
+            value += digit * (i % base) as f32;
+            i /= base;
+        }
+        value
+    };
+    let point = frame % 8 + 1;
+    let pixel = Vec2::new(radical(point, 2), radical(point, 3)) - 0.5;
+    pixel * 2.0 / Vec2::new(width as f32, height as f32)
+}
+
+/// What is in the buffers that the world fills.
+#[derive(Default)]
+struct Uploads {
+    /// Of the world whose instances are uploaded.
+    epoch: u64,
+    instance_materials: Mirror<u32>,
+    materials: Mirror<GpuMaterial>,
+    /// The lights of every view, relative to its camera, in turn.
+    light_scratch: Vec<GpuLight>,
+    light_buffer: Option<wgpu::Buffer>,
+    lights: usize,
+    told: bool,
+}
+
+impl Uploads {
+    fn world(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D) {
+        let needed = world.instances.len() as u32;
+        let follows = self.epoch != 0 && (self.epoch..=self.epoch + 1).contains(&world.epoch);
+        let mut whole = world.epoch == 0 || !follows;
+        // Everything is written again, so nothing of the old buffer is kept.
+        if let Some(count) = larger::<GpuInstance>(gpu, scene.capacity.instances, needed) {
+            scene.instances = storage_buffer(gpu, "instances", u64::from(count) * size_of::<GpuInstance>() as u64);
+            scene.capacity.instances = count;
+            scene.changed();
+            whole = true;
+        }
+        let room = scene.capacity.instances.min(needed);
+        if room < needed && !std::mem::replace(&mut self.told, true) {
+            log_warning!("Only {room} of {needed} instances are drawn: the device has no larger buffers.");
+        }
+        let write = |first: u32, end: u32| {
+            let items = &world.instances[first as usize..end as usize];
+            if !items.is_empty() {
+                let at = u64::from(first) * size_of::<GpuInstance>() as u64;
+                gpu.queue.write_buffer(&scene.instances, at, bytemuck::cast_slice(items));
+            }
+        };
+        if whole {
+            write(0, room);
+        } else if world.epoch != self.epoch {
+            for range in &world.moved {
+                write(range.start.min(room), range.end.min(room));
+            }
+        }
+        self.epoch = world.epoch;
+
+        let materials = &mut scene.instance_materials;
+        let grew = self.instance_materials.upload(
+            gpu,
+            "instance materials",
+            materials,
+            &mut scene.capacity.instance_materials,
+            &world.instance_materials,
+        ) | self.materials.upload(
+            gpu,
+            "materials",
+            &mut scene.materials,
+            &mut scene.capacity.materials,
+            &world.materials,
+        );
+        if grew {
+            scene.changed();
+        }
+        gpu.queue.write_buffer(&scene.environment, 0, bytemuck::bytes_of(&world.environment));
+    }
+
+    /// Lights are relative to the camera, and each view has its own. All views share the buffer the shaders
+    /// read, so they are copied there one view after the other.
+    fn lights(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
+        self.lights = world.lights.len().min(MAX_LIGHTS as usize);
+        if self.lights == 0 {
+            return;
+        }
+        self.light_scratch.clear();
+        for view in &world.views {
+            let camera = view.camera.position;
+            self.light_scratch.extend(world.lights[..self.lights].iter().map(|light| {
+                let position = (glam::Vec3::from(light.position) - camera).into();
+                GpuLight { position, ..*light }
+            }));
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(&self.light_scratch);
+        if self.light_buffer.as_ref().is_none_or(|buffer| buffer.size() < bytes.len() as u64) {
+            let bytes = (bytes.len() as u64).next_power_of_two();
+            self.light_buffer = Some(storage_buffer(gpu, "lights of all views", bytes));
+        }
+        if let Some(buffer) = &self.light_buffer {
+            gpu.queue.write_buffer(buffer, 0, bytes);
+        }
+    }
+
+    fn lights_of(&self, encoder: &mut wgpu::CommandEncoder, scene: &SceneResources, view: usize) {
+        if let (Some(buffer), true) = (&self.light_buffer, self.lights > 0) {
+            let bytes = (self.lights * size_of::<GpuLight>()) as u64;
+            encoder.copy_buffer_to_buffer(buffer, view as u64 * bytes, &scene.lights, 0, bytes);
+        }
+    }
+}
+
+/// The next size of a buffer that is too small, unless it is as large as it can get.
+fn larger<T>(gpu: &Gpu, capacity: u32, needed: u32) -> Option<u32> {
+    if needed <= capacity {
+        return None;
+    }
+    let limits = gpu.device.limits();
+    let most = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size) / size_of::<T>() as u64;
+    let count = u64::from(needed).next_power_of_two().min(most) as u32;
+    (count > capacity).then_some(count)
+}
+
+/// A buffer whose content the CPU keeps too, to upload only what differs. For lists that rarely change.
+struct Mirror<T> {
+    held: Vec<T>,
+}
+
+impl<T> Default for Mirror<T> {
+    fn default() -> Self {
+        Self { held: vec![] }
+    }
+}
+
+impl<T: Pod + PartialEq> Mirror<T> {
+    /// Returns whether the buffer is another one now.
+    fn upload(&mut self, gpu: &Gpu, label: &str, buffer: &mut wgpu::Buffer, capacity: &mut u32, items: &[T]) -> bool {
+        let grown = larger::<T>(gpu, *capacity, items.len() as u32);
+        if let Some(count) = grown {
+            *buffer = storage_buffer(gpu, label, u64::from(count) * size_of::<T>() as u64);
+            *capacity = count;
+            self.held.clear();
+        }
+        let items = &items[..items.len().min(*capacity as usize)];
+        if let Some(range) = difference(&self.held, items) {
+            let at = (range.start * size_of::<T>()) as u64;
+            gpu.queue.write_buffer(buffer, at, bytemuck::cast_slice(&items[range]));
+            self.held.clear();
+            self.held.extend_from_slice(items);
+        }
+        grown.is_some()
+    }
+}
+
+/// From the first to the last item of `new` that isn't in the same place in `old`.
+fn difference<T: PartialEq>(old: &[T], new: &[T]) -> Option<std::ops::Range<usize>> {
+    let first = old.iter().zip(new).position(|(a, b)| a != b).unwrap_or(old.len().min(new.len()));
+    if first == new.len() {
+        return None;
+    }
+    if new.len() > old.len() {
+        return Some(first..new.len());
+    }
+    let last = old[..new.len()].iter().zip(new).rposition(|(a, b)| a != b)?;
+    Some(first..last + 1)
+}
+
+/// A buffer the GPU fills and the CPU reads when it is ready.
+struct Late {
+    buffer: wgpu::Buffer,
+    state: Arc<AtomicU8>,
+}
+
+impl Late {
+    const FREE: u8 = 0;
+    const RECORDED: u8 = 1;
+    const MAPPING: u8 = 2;
+    const READY: u8 = 3;
+    const FAILED: u8 = 4;
+
+    fn new(gpu: &Gpu, label: &str, size: u64) -> Self {
+        let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
+        let desc = wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false };
+        Self { buffer: gpu.device.create_buffer(&desc), state: Arc::new(AtomicU8::new(Self::FREE)) }
+    }
+
+    fn state(&self) -> u8 {
+        self.state.load(Ordering::Acquire)
+    }
+
+    /// Call it when the commands that fill the buffer are submitted: a buffer that is being mapped can't be
+    /// part of a submission.
+    fn map(&self) {
+        if self.state() == Self::RECORDED {
+            self.state.store(Self::MAPPING, Ordering::Release);
+            let state = self.state.clone();
+            self.buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+                state.store(if result.is_ok() { Self::READY } else { Self::FAILED }, Ordering::Release);
+            });
+        }
+    }
+
+    /// Reads it once. `None` while it isn't there, and when it never will be `Some(None)`.
+    fn take<T>(&self, read: impl FnOnce(&[u8]) -> T) -> Option<Option<T>> {
+        let answer = match self.state() {
+            Self::READY => {
+                let answer = self.buffer.get_mapped_range(..).ok().map(|bytes| read(&bytes));
+                self.buffer.unmap();
+                answer
+            }
+            Self::FAILED => None,
+            _ => return None,
+        };
+        self.state.store(Self::FREE, Ordering::Release);
+        Some(answer)
+    }
+}
+
+/// Measures every step. An empty compute pass writes the time at which the work before it is done, which
+/// works on every device that has timestamps at all.
+#[derive(Default)]
+struct Timing {
+    queries: Option<(wgpu::QuerySet, wgpu::Buffer)>,
+    copies: Vec<Late>,
+    recording: Option<usize>,
+    views: usize,
+}
+
+impl Timing {
+    /// Views after these are not measured.
+    const VIEWS: usize = 4;
+    const MARKS: usize = FRAME.len() + 1;
+    const BYTES: u64 = (Self::VIEWS * Self::MARKS * 8) as u64;
+
+    fn begin(&mut self, gpu: &Gpu, views: usize) {
+        self.views = views.min(Self::VIEWS);
+        self.queries.get_or_insert_with(|| {
+            let queries = gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("3D steps"),
+                ty: wgpu::QueryType::Timestamp,
+                count: (Self::VIEWS * Self::MARKS) as u32,
+            });
+            let usage = wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC;
+            let label = Some("3D step times");
+            let desc = wgpu::BufferDescriptor { label, size: Self::BYTES, usage, mapped_at_creation: false };
+            (queries, gpu.device.create_buffer(&desc))
+        });
+        self.recording = self.copies.iter().position(|copy| copy.state() == Late::FREE);
+        if self.recording.is_none() && self.copies.len() < 4 {
+            self.copies.push(Late::new(gpu, "3D step times read-back", Self::BYTES));
+            self.recording = Some(self.copies.len() - 1);
+        }
+    }
+
+    fn record(&mut self, passes: &mut Passes, ctx: &mut FrameContext<'_>) {
+        let (Some((queries, _)), true) = (&self.queries, self.recording.is_some() && ctx.view_index < self.views) else {
+            return frame::record(passes, ctx);
+        };
+        let first = ctx.view_index * Self::MARKS;
+        let mark = |encoder: &mut wgpu::CommandEncoder, at: usize| {
+            encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: None,
+                timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                    query_set: queries,
+                    beginning_of_pass_write_index: Some((first + at) as u32),
+                    end_of_pass_write_index: None,
+                }),
+            });
+        };
+        mark(ctx.encoder, 0);
+        for (at, step) in FRAME.iter().enumerate() {
+            ctx.encoder.push_debug_group(step.name());
+            passes.step(*step, ctx);
+            ctx.encoder.pop_debug_group();
+            mark(ctx.encoder, at + 1);
+        }
+    }
+
+    fn end(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let (Some((queries, times)), Some(copy)) = (&self.queries, self.recording.take()) else { return };
+        let marks = (self.views * Self::MARKS) as u32;
+        encoder.resolve_query_set(queries, 0..marks, times, 0);
+        encoder.copy_buffer_to_buffer(times, 0, &self.copies[copy].buffer, 0, u64::from(marks) * 8);
+        self.copies[copy].state.store(Late::RECORDED, Ordering::Release);
+    }
+
+    fn receive(&mut self, queue: &wgpu::Queue, times: &mut Vec<(&'static str, f32)>) {
+        let (period, views) = (queue.get_timestamp_period(), self.views);
+        for copy in &self.copies {
+            copy.map();
+            copy.take(|bytes| {
+                let ticks: &[u64] = bytemuck::cast_slice(bytes);
+                times.clear();
+                times.extend(FRAME.iter().enumerate().map(|(at, step): (usize, &Step)| {
+                    let views = ticks.chunks_exact(Self::MARKS).take(views);
+                    let sum: u64 = views.map(|t| t[at + 1].saturating_sub(t[at])).sum();
+                    (step.name(), sum as f32 * period / 1e6)
+                }));
+            });
+        }
+    }
+}
+
+/// `None` stands for a pixel without an answer yet.
+struct PickSlot {
+    ticket: u64,
+    view: usize,
+    pixel: [u32; 2],
+    late: Option<Late>,
+    stage: PickStage,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PickStage {
+    Free,
+    /// Waits for the next frame.
+    Asked,
+    /// Part of the frame that is being recorded.
+    Recording,
+    Drawn,
+    Done(PickAnswer),
+}
+
+/// What `cs_pick` is told.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuPickAsk {
+    pixel: [u32; 2],
+    slot: u32,
+    unused: [u32; 61],
+}
+
+/// What it says.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuPick {
+    position: [f32; 3],
+    hit: u32,
+    normal: [f32; 3],
+    instance: u32,
+    entity: u32,
+    unused: [u32; 3],
+}
+
+#[derive(Default)]
+struct Picks {
+    slots: Vec<PickSlot>,
+    tickets: u64,
+    pipeline: Option<PickPipeline>,
+}
+
+struct PickPipeline {
+    pipeline: wgpu::ComputePipeline,
+    layouts: Vec<wgpu::BindGroupLayout>,
+    asks: wgpu::Buffer,
+    answers: wgpu::Buffer,
+}
+
+const C: ShaderStages = ShaderStages::COMPUTE;
+const F: ShaderStages = ShaderStages::FRAGMENT;
+
+/// Slots of picks that are asked, drawn or not yet fetched.
+const PICKS: usize = 16;
+
+const PICK: PassDesc = PassDesc {
+    entry: "cs_pick",
+    also: &[],
+    kind: PassKind::Compute,
+    max_storage: 6,
+    shader: &[COMMON, GEOMETRY, PICK_WGSL],
+    groups: &[
+        &[
+            pass::uniform::<GpuView>(0, C),
+            pass::texture_uint(1, C),
+            pass::uniform_offset::<GpuPickAsk>(2, C),
+            pass::storage_mut(3, C),
+        ],
+        &[pass::storage(0, C), pass::storage(1, C), pass::storage(2, C), pass::storage(3, C), pass::storage(4, C)],
+    ],
+};
+
+const PICK_WGSL: &str = "
+struct Ask { pixel: vec2<u32>, slot: u32 }
+struct Pick { position: vec3<f32>, hit: u32, normal: vec3<f32>, instance: u32, entity: u32 }
+@group(0) @binding(0) var<uniform> view: GpuView;
+@group(0) @binding(1) var visibility: texture_2d<u32>;
+@group(0) @binding(2) var<uniform> ask: Ask;
+@group(0) @binding(3) var<storage, read_write> picks: array<Pick>;
+
+/// Camera-relative, on the line that a pixel sees.
+fn unproject(ndc: vec2<f32>, depth: f32) -> vec3<f32> {
+    let p = view.inv_view_proj * vec4<f32>(ndc, depth, 1.0);
+    return p.xyz / p.w;
+}
+
+@compute @workgroup_size(1)
+fn cs_pick() {
+    let seen = textureLoad(visibility, ask.pixel, 0).xy;
+    var pick = Pick();
+    if seen.x != 0u {
+        let item = visible_clusters[seen.x - 1u];
+        let data = cluster_data(item.cluster);
+        let v = triangle(item.cluster, data, seen.y).vertices;
+        let world = instances[item.instance].world;
+        let a = to_world(world, position(data, v.x)) - view.camera_pos;
+        let b = to_world(world, position(data, v.y)) - view.camera_pos;
+        let c = to_world(world, position(data, v.z)) - view.camera_pos;
+        let ndc = (vec2<f32>(ask.pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+        let near = unproject(ndc, 1.0);
+        let along = unproject(ndc, 0.5) - near;
+        let across = cross(b - a, c - a);
+        var normal = across / max(length(across), 1e-30);
+        if dot(normal, along) > 0.0 { normal = -normal; }
+        // An edge-on triangle has no point under the pixel's centre. One of its corners is close enough.
+        let slope = dot(normal, normalize(along));
+        var at = a;
+        if slope < -1e-4 { at = near + along * (dot(normal, a - near) / dot(normal, along)); }
+        pick.position = at + view.camera_pos;
+        pick.hit = 1u;
+        pick.normal = normal;
+        pick.instance = item.instance;
+        pick.entity = instances[item.instance].entity;
+    }
+    picks[ask.slot] = pick;
+}
+";
+
+fn geometry_entries(scene: &SceneResources) -> [wgpu::BindGroupEntry<'_>; 5] {
+    let buffers =
+        [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, &scene.visible_clusters];
+    let mut at = 0;
+    buffers.map(|buffer| {
+        at += 1;
+        wgpu::BindGroupEntry { binding: at - 1, resource: buffer.as_entire_binding() }
+    })
+}
+
+impl PickPipeline {
+    fn new(gpu: &Gpu) -> Self {
+        let layouts = PICK.bind_group_layouts(&gpu.device);
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(PICK.entry),
+            source: wgpu::ShaderSource::Wgsl(PICK.source().into()),
+        });
+        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(PICK.entry),
+            layout: Some(&PICK.pipeline_layout(&gpu.device, &layouts)),
+            module: &module,
+            entry_point: Some(PICK.entry),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let asks = uniform_buffer(gpu, "picks asked", (PICKS * size_of::<GpuPickAsk>()) as u64);
+        let answers = storage_buffer(gpu, "picks", (PICKS * size_of::<GpuPick>()) as u64);
+        Self { pipeline, layouts, asks, answers }
+    }
+}
+
+impl Picks {
+    fn start(&mut self, view: usize, pixel: [u32; 2]) -> PickTicket {
+        self.tickets += 1;
+        let at = (self.tickets as usize - 1) % PICKS;
+        if at == self.slots.len() {
+            let stage = PickStage::Free;
+            self.slots.push(PickSlot { ticket: 0, view: 0, pixel: [0; 2], late: None, stage });
+        }
+        let slot = &mut self.slots[at];
+        // The answer to a pick nobody fetched may still be on its way into the old buffer.
+        slot.late.take_if(|late| late.state() != Late::FREE);
+        (slot.ticket, slot.view, slot.pixel, slot.stage) = (self.tickets, view, pixel, PickStage::Asked);
+        PickTicket(self.tickets)
+    }
+
+    fn answer(&mut self, ticket: PickTicket) -> PickAnswer {
+        let slot = self.slots.iter_mut().find(|slot| slot.ticket == ticket.0 && slot.stage != PickStage::Free);
+        let Some(slot) = slot else { return PickAnswer::Nothing };
+        slot.receive();
+        let PickStage::Done(answer) = slot.stage else { return PickAnswer::Pending };
+        slot.stage = PickStage::Free;
+        answer
+    }
+
+    /// The frame before is submitted.
+    fn receive(&mut self) {
+        for slot in &mut self.slots {
+            if let (PickStage::Drawn, Some(late)) = (slot.stage, &slot.late) {
+                late.map();
+            }
+            slot.receive();
+        }
+    }
+
+    /// Tells the shader which pixels the frame that starts is asked about.
+    fn ask(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
+        if self.slots.iter().all(|slot| slot.stage != PickStage::Asked) {
+            return;
+        }
+        let pipeline = self.pipeline.get_or_insert_with(|| PickPipeline::new(gpu));
+        for (at, slot) in self.slots.iter_mut().enumerate().filter(|(_, slot)| slot.stage == PickStage::Asked) {
+            let inside = |view: &&View3D| slot.pixel[0] < view.extent[0] && slot.pixel[1] < view.extent[1];
+            let Some(view) = world.views.get(slot.view).filter(inside) else {
+                slot.stage = PickStage::Done(PickAnswer::Nothing);
+                continue;
+            };
+            let size = view::render_size(view);
+            let rendered =
+                |axis: usize| (u64::from(slot.pixel[axis]) * u64::from(size[axis]) / u64::from(view.extent[axis])) as u32;
+            let ask = GpuPickAsk { pixel: [rendered(0), rendered(1)], slot: at as u32, unused: [0; 61] };
+            gpu.queue.write_buffer(&pipeline.asks, (at * size_of::<GpuPickAsk>()) as u64, bytemuck::bytes_of(&ask));
+            slot.late.get_or_insert_with(|| Late::new(gpu, "pick read-back", size_of::<GpuPick>() as u64));
+            slot.stage = PickStage::Recording;
+        }
+    }
+
+    fn record(&self, ctx: &mut FrameContext<'_>) {
+        let here = |slot: &PickSlot| slot.stage == PickStage::Recording && slot.view == ctx.view_index;
+        let (Some(pipeline), true) = (&self.pipeline, self.slots.iter().any(here)) else { return };
+        let ask = wgpu::BufferBinding {
+            buffer: &pipeline.asks,
+            offset: 0,
+            size: std::num::NonZeroU64::new(size_of::<GpuPickAsk>() as u64),
+        };
+        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let own = ctx.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("pick"),
+            layout: &pipeline.layouts[0],
+            entries: &[
+                entry(0, ctx.targets.uniform.as_entire_binding()),
+                entry(1, wgpu::BindingResource::TextureView(&ctx.targets.visibility.view)),
+                entry(2, wgpu::BindingResource::Buffer(ask)),
+                entry(3, pipeline.answers.as_entire_binding()),
+            ],
+        });
+        let geometry = ctx.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("pick geometry"),
+            layout: &pipeline.layouts[1],
+            entries: &geometry_entries(ctx.scene),
+        });
+        let mut pass = ctx.encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline.pipeline);
+        pass.set_bind_group(1, &geometry, &[]);
+        for at in (0..self.slots.len()).filter(|at| here(&self.slots[*at])) {
+            pass.set_bind_group(0, &own, &[(at * size_of::<GpuPickAsk>()) as u32]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+    }
+
+    fn end(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let Some(pipeline) = &self.pipeline else { return };
+        let bytes = size_of::<GpuPick>() as u64;
+        for (at, slot) in self.slots.iter_mut().enumerate().filter(|(_, slot)| slot.stage == PickStage::Recording) {
+            if let Some(late) = &slot.late {
+                encoder.copy_buffer_to_buffer(&pipeline.answers, at as u64 * bytes, &late.buffer, 0, bytes);
+                late.state.store(Late::RECORDED, Ordering::Release);
+            }
+            slot.stage = PickStage::Drawn;
+        }
+    }
+}
+
+impl PickSlot {
+    fn receive(&mut self) {
+        let answer = |bytes: &[u8]| {
+            let pick: GpuPick = bytemuck::pod_read_unaligned(bytes);
+            match pick.hit {
+                0 => PickAnswer::Nothing,
+                _ => PickAnswer::Hit(Pick3D {
+                    entity: pick.entity,
+                    instance: pick.instance,
+                    position: pick.position.into(),
+                    normal: pick.normal.into(),
+                }),
+            }
+        };
+        if self.stage == PickStage::Drawn
+            && let Some(answer) = self.late.as_ref().and_then(|late| late.take(answer))
+        {
+            self.stage = PickStage::Done(answer.unwrap_or(PickAnswer::Nothing));
+        }
+    }
+}
+
+/// Draws the layer straight from the G-buffer, so that a scene can be seen before lighting and the tone map
+/// exist: the colour of each material under the sun and the ambient light, or
+/// a colour of its own for every cluster in any [`DebugView`] but `Lit`.
+struct Painter {
+    lit: wgpu::RenderPipeline,
+    clusters: wgpu::RenderPipeline,
+    layouts: Vec<wgpu::BindGroupLayout>,
+}
+
+const PAINT: PassDesc = PassDesc {
+    entry: "vs_paint",
+    also: &["fs_paint"],
+    kind: PassKind::Draw,
+    max_storage: 5,
+    shader: &[COMMON, TYPES, GEOMETRY, PAINT_WGSL],
+    groups: &[
+        &[
+            pass::uniform::<GpuView>(0, F),
+            pass::texture_uint(1, F),
+            pass::uniform::<GpuEnvironment>(2, F),
+            pass::texture_load(3, F),
+            pass::texture_uint(4, F),
+        ],
+        &[pass::storage(0, F), pass::storage(1, F), pass::storage(2, F), pass::storage(3, F), pass::storage(4, F)],
+    ],
+};
+
+const PAINT_WGSL: &str = "
+@group(0) @binding(0) var<uniform> view: GpuView;
+@group(0) @binding(1) var visibility: texture_2d<u32>;
+@group(0) @binding(2) var<uniform> environment: GpuEnvironment;
+@group(0) @binding(3) var gb_color: texture_2d<f32>;
+@group(0) @binding(4) var gb_normal: texture_2d<u32>;
+override by_cluster: bool;
+
+@vertex
+fn vs_paint(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(vec2<f32>(vec2<u32>(i & 1u, i >> 1u)) * 4.0 - 1.0, 0.0, 1.0);
+}
+
+fn color_of(id: u32) -> vec3<f32> {
+    var h = id * 0x9e3779b1u;
+    h = (h ^ (h >> 15u)) * 0x85ebca77u;
+    return 0.15 + 0.75 * vec3<f32>(vec3<u32>(h, h >> 8u, h >> 16u) & vec3<u32>(255u)) / 255.0;
+}
+
+fn under_the_sun(normal: vec3<f32>) -> f32 {
+    var sun = max(dot(normal, -environment.sun_direction), 0.0);
+    if dot(environment.sun_color, vec3<f32>(1.0)) == 0.0 { sun = 0.0; }
+    return 0.25 + 0.12 * normal.y + 0.75 * sun;
+}
+
+fn from_octahedral(packed: u32) -> vec3<f32> {
+    let p = unpack2x16snorm(packed);
+    let z = 1.0 - abs(p.x) - abs(p.y);
+    let folded = (1.0 - abs(p.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+    return normalize(vec3<f32>(select(folded, p, z >= 0.0), z));
+}
+
+@fragment
+fn fs_paint(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let seen = textureLoad(visibility, vec2<u32>(at.xy), 0).xy;
+    var color = mix(vec3<f32>(0.30, 0.42, 0.58), vec3<f32>(0.08, 0.13, 0.24), at.y * view.viewport.w);
+    if (environment.flags & 3u) == 2u { color = unpack4x8unorm(environment.flags >> 8u).rgb; }
+    if seen.x != 0u && !by_cluster {
+        let pixel = vec2<u32>(at.xy);
+        let root = textureLoad(gb_color, pixel, 0).rgb;
+        let normal = from_octahedral(textureLoad(gb_normal, pixel, 0).x);
+        color = root * root * under_the_sun(normal);
+    } else if seen.x != 0u {
+        let item = visible_clusters[seen.x - 1u];
+        let data = cluster_data(item.cluster);
+        let t = triangle(item.cluster, data, seen.y);
+        let i = instances[item.instance];
+        let a = to_world(i.world, position(data, t.vertices.x));
+        let b = to_world(i.world, position(data, t.vertices.y));
+        let c = to_world(i.world, position(data, t.vertices.z));
+        var normal = normalize(cross(b - a, c - a));
+        if dot(normal, a - view.camera_pos) > 0.0 && (view.flags & VIEW_ORTHO) == 0u { normal = -normal; }
+        color = color_of(item.cluster * 64u + item.instance) * under_the_sun(normal);
+    }
+    let low = color * 12.92;
+    let high = 1.055 * pow(max(color, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - 0.055;
+    return vec4<f32>(select(high, low, color <= vec3<f32>(0.0031308)), 1.0);
+}
+";
+
+impl Painter {
+    fn new(gpu: &Gpu) -> Self {
+        let layouts = PAINT.bind_group_layouts(&gpu.device);
+        let layout = PAINT.pipeline_layout(&gpu.device, &layouts);
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(PAINT.entry),
+            source: wgpu::ShaderSource::Wgsl(PAINT.source().into()),
+        });
+        let make = |by_cluster: f64| {
+            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(PAINT.entry),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some(PAINT.entry),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(PAINT.also[0]),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[("by_cluster", by_cluster)],
+                        ..Default::default()
+                    },
+                    targets: &[Some(LAYER_FORMAT.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let (lit, clusters) = (make(0.0), make(1.0));
+        Self { lit, clusters, layouts }
+    }
+
+    fn record(&self, ctx: &mut FrameContext<'_>) {
+        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let own = ctx.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("paint"),
+            layout: &self.layouts[0],
+            entries: &[
+                entry(0, ctx.targets.uniform.as_entire_binding()),
+                entry(1, wgpu::BindingResource::TextureView(&ctx.targets.visibility.view)),
+                entry(2, ctx.scene.environment.as_entire_binding()),
+                entry(3, wgpu::BindingResource::TextureView(&ctx.targets.gb_color.view)),
+                entry(4, wgpu::BindingResource::TextureView(&ctx.targets.gb_normal.view)),
+            ],
+        });
+        let geometry = ctx.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("paint geometry"),
+            layout: &self.layouts[1],
+            entries: &geometry_entries(ctx.scene),
+        });
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(PAINT.entry),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &ctx.targets.layer.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(if ctx.view.debug == DebugView::Lit { &self.lit } else { &self.clusters });
+        pass.set_bind_group(0, &own, &[]);
+        pass.set_bind_group(1, &geometry, &[]);
+        pass.draw(0..3, 0..1);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{HardwareRaster, Settings3D};
 
     #[test]
-    fn a_forced_raster_path_falls_back_when_the_device_lacks_it() {
-        let view = |hardware, software| View3D {
-            settings: Settings3D { hardware_raster: hardware, software_raster: software, ..Default::default() },
-            ..Default::default()
-        };
-        let none = Caps3D::default();
-        let all = Caps3D { mesh_shaders: true, int64_buffer: true, int64_texture: true, ..none };
-        let tier2 = (HardwareRaster::VertexPulling, SoftwareRaster::Off);
-        assert_eq!(raster_paths(&none, &view(None, None)), tier2);
-        assert_eq!(raster_paths(&all, &view(None, None)), (HardwareRaster::MeshShaders, SoftwareRaster::S64));
-        assert_eq!(raster_paths(&none, &view(Some(HardwareRaster::MeshShaders), Some(SoftwareRaster::S64))), tier2);
-        assert_eq!(raster_paths(&all, &view(Some(tier2.0), Some(tier2.1))), tier2);
-        assert_eq!(sw_max_px(SoftwareRaster::S64, &view(None, None)), 24.0);
-        assert_eq!(sw_max_px(SoftwareRaster::S32, &view(None, None)), 0.0);
+    fn the_jitter_stays_in_the_pixel_and_covers_it() {
+        let points: Vec<_> = (0..8).map(|frame| jitter(frame, [200, 100]) * Vec2::new(100.0, 50.0)).collect();
+        assert!(points.iter().all(|p| p.abs().max_element() <= 0.5));
+        for (i, a) in points.iter().enumerate() {
+            assert!(points[..i].iter().all(|b| a.distance(*b) > 0.15), "{points:?}");
+        }
+        assert!((points.iter().sum::<Vec2>() / 8.0).length() < 0.1);
+        assert_eq!(jitter(9, [200, 100]), jitter(1, [200, 100]));
+    }
+
+    #[test]
+    fn only_what_differs_is_written() {
+        assert_eq!(difference::<u32>(&[], &[]), None);
+        assert_eq!(difference(&[], &[1, 2]), Some(0..2));
+        assert_eq!(difference(&[1, 2, 3, 4], &[1, 5, 6, 4]), Some(1..3));
+        assert_eq!(difference(&[1, 2, 3, 4], &[1, 2, 3, 4]), None);
+        assert_eq!(difference(&[1, 2], &[1, 2, 3]), Some(2..3));
+        assert_eq!(difference(&[1, 2, 3], &[1, 2]), None);
+        assert_eq!(difference(&[1, 2, 3], &[4, 2]), Some(0..1));
+    }
+
+    #[test]
+    fn a_full_list_or_heap_makes_everything_coarser_and_then_it_recovers() {
+        let mut pressure = Pressure::default();
+        pressure.update(0.7, false);
+        assert_eq!(pressure.coarser, 1.0);
+        for _ in 0..4 {
+            pressure.update(1.0, false);
+        }
+        assert_eq!(pressure.coarser, 2.0);
+        // Between the two marks it stays, so it doesn't swing.
+        pressure.update(0.7, false);
+        assert_eq!(pressure.coarser, 2.0);
+        for _ in 0..200 {
+            pressure.update(0.1, false);
+        }
+        assert_eq!(pressure.coarser, 1.0);
+        // A turn of the camera is short of pages for a moment, a heap that is too small always.
+        for _ in 0..Pressure::STARVED - 1 {
+            pressure.update(0.1, true);
+        }
+        assert_eq!(pressure.coarser, 1.0);
+        for _ in 0..100 {
+            pressure.update(0.1, true);
+        }
+        assert_eq!(pressure.coarser, 2.0);
+    }
+
+    #[test]
+    fn every_overflow_counts_as_full() {
+        let mut counters = [0; COUNTER_WORDS as usize];
+        assert_eq!(fullest(&counters), 0.0);
+        counters[C_VISIBLE as usize] = VISIBLE_CAP / 2;
+        assert_eq!(fullest(&counters), 0.5);
+        counters[C_NODES_P1 as usize] = QUEUE_CAP;
+        assert_eq!(fullest(&counters), 1.0);
+        counters = [0; COUNTER_WORDS as usize];
+        counters[C_OVERFLOW as usize] = 4;
+        assert_eq!(fullest(&counters), 1.0);
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn the_shaders_of_the_renderer_are_valid_and_match_their_layouts() {
+        use wgpu::naga::{front::wgsl, valid};
+        for pass in [&PICK, &PAINT] {
+            let source = pass.source();
+            let module = wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            let mut validator = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all());
+            validator.validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            let size = |name: &str| {
+                let ty = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some(name)).unwrap().1;
+                ty.inner.size(module.to_ctx()) as usize
+            };
+            if pass.entry == PICK.entry {
+                assert_eq!(size("Pick"), size_of::<GpuPick>());
+                assert!(size("Ask") <= size_of::<GpuPickAsk>());
+            }
+            let bound = pass.groups.iter().map(|group| group.len()).sum::<usize>();
+            let used = module.global_variables.iter().filter(|(_, var)| var.binding.is_some()).count();
+            assert_eq!(bound, used, "{}", pass.entry);
+        }
+    }
+
+    /// Runs with `HORIZON_GPU_TEST=1 cargo test -p horizon-render3d renderer -- --ignored`, on the backend
+    /// that `WGPU_BACKEND` names, DX12 on Windows if there is none.
+    #[cfg(not(target_arch = "wasm32"))]
+    mod on_a_device {
+        use super::*;
+        use crate::{Camera, GpuLayer, InlineJobs, MeshHandle};
+        use glam::Vec3;
+        use horizon_nanite::fixtures;
+
+        struct Rig {
+            device: GraphicsDevice,
+            render: Render3D,
+            layers: GpuLayers,
+            world: RenderWorld3D,
+        }
+
+        impl Rig {
+            /// A row of sheets, 100 units from one to the next, and the camera above the first one.
+            fn new(instances: u32) -> Self {
+                assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
+                let instance = GraphicsDevice::instance_3d();
+                let (device, caps) = pollster::block_on(GraphicsDevice::request_3d(&instance, None)).unwrap();
+                println!("{:?}", device.adapter.get_info());
+                let render = Render3D::new(&device, caps, Arc::new(InlineJobs));
+                let mut world = RenderWorld3D { epoch: 1, ..Default::default() };
+                world.meshes.push((MeshHandle(0), Arc::new(fixtures::three_levels())));
+                world.instance_materials = vec![0; 8];
+                world.materials = vec![GpuMaterial::default()];
+                world.instances = (0..instances).map(|i| instance_at(i, 0.0)).collect();
+                let down = glam::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+                let camera = Camera { position: Vec3::Y * 8.0, rotation: down, ..Default::default() };
+                world.views =
+                    vec![View3D { layer: GpuLayer(0), extent: [320, 200], camera, previous: camera, ..Default::default() }];
+                Self { device, render, layers: GpuLayers::default(), world }
+            }
+
+            fn draw(&mut self) {
+                let mut encoder = self.device.device.create_command_encoder(&Default::default());
+                self.render.prepare(&self.world);
+                self.render.encode(&mut encoder, &self.world, &mut self.layers);
+                self.device.queue.submit([encoder.finish()]);
+                self.device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                self.world.meshes.clear();
+            }
+
+            fn instances(&self) -> Vec<GpuInstance> {
+                let source = &self.render.scene.as_ref().unwrap().0.instances;
+                let bytes = (self.world.instances.len() * size_of::<GpuInstance>()) as u64;
+                let copy = Late::new(&self.render.gpu, "instances read-back", bytes);
+                let mut encoder = self.device.device.create_command_encoder(&Default::default());
+                encoder.copy_buffer_to_buffer(source, 0, &copy.buffer, 0, bytes);
+                self.device.queue.submit([encoder.finish()]);
+                copy.state.store(Late::RECORDED, Ordering::Release);
+                copy.map();
+                self.device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                copy.take(|bytes| bytemuck::cast_slice(bytes).to_vec()).unwrap().unwrap()
+            }
+        }
+
+        fn instance_at(i: u32, y: f32) -> GpuInstance {
+            let rows = [[1.0, 0.0, 0.0, i as f32 * 100.0], [0.0, 1.0, 0.0, y], [0.0, 0.0, 1.0, 0.0]];
+            GpuInstance {
+                world: rows,
+                prev_world: rows,
+                flags: INSTANCE_VISIBLE,
+                entity: 100 + i,
+                max_scale: 1.0,
+                prev_max_scale: 1.0,
+                ..Zeroable::zeroed()
+            }
+        }
+
+        /// Whatever isn't named as moved is spoilt on the GPU first, and has to stay so.
+        #[test]
+        #[ignore = "needs a GPU"]
+        fn uploads_only_moved_instances() {
+            let mut rig = Rig::new(1000);
+            rig.draw();
+            assert_eq!(rig.instances(), rig.world.instances);
+
+            let spoilt = vec![GpuInstance { user: 7, ..Zeroable::zeroed() }; 1000];
+            let spoil = |rig: &Rig| {
+                let buffer = &rig.render.scene.as_ref().unwrap().0.instances;
+                rig.device.queue.write_buffer(buffer, 0, bytemuck::cast_slice(&spoilt));
+            };
+            spoil(&rig);
+            for i in [3, 4, 700] {
+                rig.world.instances[i] = instance_at(i as u32, 1.0);
+            }
+            (rig.world.epoch, rig.world.moved) = (2, vec![3..5, 700..701]);
+            rig.draw();
+            let held = rig.instances();
+            for i in 0..1000 {
+                let moved = [3, 4, 700].contains(&i);
+                assert_eq!(held[i], if moved { rig.world.instances[i] } else { spoilt[i] }, "{i}");
+            }
+            // The same world once more, and then one after a frame that never came.
+            spoil(&rig);
+            rig.draw();
+            assert_eq!(rig.instances(), spoilt);
+            rig.world.epoch = 4;
+            rig.draw();
+            assert_eq!(rig.instances(), rig.world.instances);
+            // More than the buffer had room for.
+            let more = rig.render.scene.as_ref().unwrap().0.capacity.instances + 1;
+            rig.world.instances = (0..more).map(|i| instance_at(i, 0.0)).collect();
+            (rig.world.epoch, rig.world.moved) = (5, vec![more - 1..more]);
+            rig.draw();
+            assert_eq!(rig.instances(), rig.world.instances);
+        }
+
+        #[test]
+        #[ignore = "needs a GPU"]
+        fn a_pick_names_what_is_under_the_pixel_and_the_statistics_arrive() {
+            let mut rig = Rig::new(2);
+            rig.render.time_steps(true);
+            for epoch in 1..12 {
+                rig.world.epoch = epoch;
+                rig.draw();
+            }
+            let stats = rig.render.stats().clone();
+            println!("{stats:?}");
+            assert_eq!((stats.instances, stats.overflow, stats.pages_missing), (2, 0, 0));
+            assert!(stats.pages_resident > 0 && stats.triangles > 0);
+            assert!(stats.clusters_hardware + stats.clusters_software > 0);
+            assert_eq!(stats.gpu_ms.len(), if rig.render.gpu.caps.timestamps { FRAME.len() } else { 0 });
+
+            let tickets = [[160, 100], [0, 0], [320, 0]].map(|pixel| rig.render.pick(0, pixel));
+            assert_eq!(rig.render.picked(tickets[0]), PickAnswer::Pending);
+            for _ in 0..4 {
+                rig.draw();
+            }
+            let [hit, sky, outside] = tickets.map(|ticket| rig.render.picked(ticket));
+            let PickAnswer::Hit(hit) = hit else { panic!("{hit:?}") };
+            println!("{hit:?}");
+            assert_eq!((hit.instance, hit.entity), (0, 100));
+            assert!(Vec2::new(hit.position.x, hit.position.z).length() < 0.1, "{hit:?}");
+            assert!((hit.normal.length() - 1.0).abs() < 1e-4 && hit.normal.y > 0.0);
+            assert_eq!([sky, outside], [PickAnswer::Nothing; 2]);
+            assert_eq!(rig.render.picked(tickets[0]), PickAnswer::Nothing, "a ticket is good for one answer");
+        }
     }
 }

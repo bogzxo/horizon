@@ -15,17 +15,17 @@
 //! written as `Horizon.Engine.SceneNode2D` with its components listed; reading that back makes
 //! the same entities.
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use horizon_core::Origin;
 use horizon_hidl::{HidlDocument, HidlObject, Value};
-use horizon_scene::{EntityId, Transform2D, World};
+use horizon_scene::{EntityId, Spatial, Transform2D, Transform3D, World};
 
 use super::builtins::SCENE_NODE;
 use super::documents::{
     ComponentSpec, EntityLayer, EntitySpec, MAX_DEPTH, MAX_ENTITIES, NONSPATIAL_PROPERTY, PrefabSpec, SceneSpec,
-    TransformSpec,
+    Transform3DSpec, TransformSpec,
 };
-use super::props::{number_value, vec2_value};
+use super::props::{number_value, vec2_value, vec3_value};
 use super::registry::Registry;
 
 /// What was written out and what could not be.
@@ -79,6 +79,38 @@ impl TransformSpec {
         }
         object
     }
+}
+
+impl Transform3DSpec {
+    /// The block that reproduces `transform` (rotation and scale only when they are not the defaults).
+    pub fn capture(transform: &Transform3D) -> Self {
+        let default = Transform3D::default();
+        Self {
+            position: Some(transform.position),
+            rotation: (transform.rotation != default.rotation).then(|| tidy_euler(transform)),
+            scale: (transform.scale != default.scale).then_some(transform.scale),
+        }
+    }
+
+    fn to_object(self) -> HidlObject {
+        let fields = [("pos", self.position), ("rotation", self.rotation), ("scale", self.scale)];
+        fields.into_iter().fold(HidlObject::new(), |object, (name, value)| match value {
+            Some(value) => object.add(name, vec3_value(value)),
+            None => object,
+        })
+    }
+}
+
+/// The angles of a pose with as few decimals as give the same rotation, so `32` that was read from
+/// a file is not saved as `31.999998`.
+fn tidy_euler(transform: &Transform3D) -> Vec3 {
+    let exact = transform.euler();
+    [1.0, 10.0, 100.0, 1000.0, 10_000.0]
+        .into_iter()
+        // Adding zero turns -0 into 0.
+        .map(|scale| (exact * scale).round() / scale + Vec3::ZERO)
+        .find(|&tidy| Transform3D::rotation_from_euler(tidy).abs_diff_eq(transform.rotation, 1e-7))
+        .unwrap_or(exact)
 }
 
 impl ComponentSpec {
@@ -139,12 +171,14 @@ impl EntitySpec {
             type_name: SCENE_NODE.to_owned(),
             tag: entity.tag.clone(),
             layer: world.get::<EntityLayer>(id).map_or(0, |l| l.0),
+            layer_name: None,
             enabled: entity.enabled,
             transform: match entity.spatial() {
-                horizon_scene::Spatial::None => None,
-                horizon_scene::Spatial::D2(transform) => Some(TransformSpec::capture(&transform)),
+                Spatial::None | Spatial::D3(_) => None,
+                Spatial::D2(transform) => Some(TransformSpec::capture(&transform)),
             },
-            properties: if matches!(entity.spatial(), horizon_scene::Spatial::None) {
+            transform3d: entity.transform3d().map(Transform3DSpec::capture),
+            properties: if matches!(entity.spatial(), Spatial::None) {
                 vec![(NONSPATIAL_PROPERTY.into(), Value::Bool(true))]
             } else {
                 Vec::new()
@@ -163,11 +197,16 @@ impl EntitySpec {
         if !self.tag.is_empty() {
             object = object.add("tag", self.tag.as_str());
         }
-        if self.layer != 0 {
+        if let Some(name) = &self.layer_name {
+            object = object.add("layer", name.as_str());
+        } else if self.layer != 0 {
             object = object.add("layer", self.layer);
         }
         if let Some(transform) = &self.transform {
             object = object.add("transform_2d", transform.to_object());
+        }
+        if let Some(transform) = self.transform3d {
+            object = object.add("transform_3d", transform.to_object());
         }
         if self.property(NONSPATIAL_PROPERTY).and_then(Value::as_bool) == Some(true) {
             object = object.add("spatial", "none");
@@ -206,9 +245,12 @@ fn own_components(world: &World, id: EntityId) -> usize {
     let Some(entity) = world.entity(id) else {
         return 0;
     };
-    entity.components::<EntityLayer>().count()
+    let count = entity.components::<EntityLayer>().count()
         + entity.components::<SpriteSource>().count()
-        + entity.components::<FontSource>().count()
+        + entity.components::<FontSource>().count();
+    #[cfg(feature = "nanite")]
+    let count = count + entity.components::<crate::components3d::BlockCollider3D>().count();
+    count
 }
 
 fn document(kind: &str, comment: &str, object: HidlObject) -> Result<String, String> {
@@ -434,6 +476,206 @@ mod prefab_frame_tests {
         assert_eq!(
             parsed.root.transform.as_ref().unwrap().position,
             Vec2::new(12., 24.)
+        );
+    }
+}
+
+#[cfg(test)]
+mod saved_text_tests {
+    use super::*;
+
+    /// With a turned and stretched parent, an entity with no pose, and one that leaves everything out.
+    const SCENE: &str = r#"scene 2d
+entity Root {
+    at: (10.5, -20.25)
+    rotation: 33
+    scale: (2, 0.5)
+    size: (64, 32)
+    origin: BottomLeft
+    z_offset: 0.125
+    tag: hero
+    layer: 3
+    entity Group {
+        spatial: none
+        entity Hand { at: (3, 5) CanvasLayer hud { layout_path: "layouts/hud.layout.hor" order: 10 } }
+    }
+}
+entity Plain { enabled: false }
+"#;
+
+    // What the code from before 3D poses wrote for that scene.
+    const SAVED_V1: &str = r##"// Horizon declarative scene (.scene.hor)
+#define scene
+
+let scene = {
+    name: "Pinned",
+    scene_type: "Scene2D",
+    entities: [
+        {
+            name: "Root",
+            type: "Horizon.Engine.SceneNode2D",
+            enabled: true,
+            tag: "hero",
+            layer: 3,
+            transform_2d: {
+                pos: vec(10.5, -20.25),
+                rotation: 33,
+                size: vec(64, 32),
+                z_offset: 0.125,
+                scale: vec(2, 0.5),
+                origin: "BottomLeft",
+            },
+            children: [
+                {
+                    name: "Group",
+                    type: "Horizon.Engine.SceneNode2D",
+                    enabled: true,
+                    spatial: "none",
+                    children: [
+                        {
+                            name: "Hand",
+                            type: "Horizon.Engine.SceneNode2D",
+                            enabled: true,
+                            transform_2d: {
+                                pos: vec(3, 5),
+                                rotation: 0,
+                                size: vec(1, 1),
+                                z_offset: 0,
+                            },
+                            components: [
+                                {
+                                    type: "Horizon.UI.CanvasLayer",
+                                    properties: {
+                                        LayoutPath: "layouts/hud.layout.hor",
+                                        Order: 10,
+                                        Visible: true,
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        },
+        {
+            name: "Plain",
+            type: "Horizon.Engine.SceneNode2D",
+            enabled: false,
+            transform_2d: {
+                pos: vec(0, 0),
+                rotation: 0,
+                size: vec(1, 1),
+                z_offset: 0,
+            },
+        },
+    ],
+};
+"##;
+    const SAVED_V2: &str = r#"scene 2d
+namespace Pinned;
+entity Root {
+    type: "Horizon.Engine.SceneNode2D",
+    enabled: true,
+    tag: "hero",
+    layer: 3,
+    at: vec(10.5, -20.25),
+    rotation: 33,
+    size: vec(64, 32),
+    z_offset: 0.125,
+    scale: vec(2, 0.5),
+    origin: "BottomLeft",
+    entity Group {
+        type: "Horizon.Engine.SceneNode2D",
+        enabled: true,
+        spatial: "none",
+        entity Hand {
+            type: "Horizon.Engine.SceneNode2D",
+            enabled: true,
+            at: vec(3, 5),
+            rotation: 0,
+            size: vec(1, 1),
+            z_offset: 0,
+            "Horizon.UI.CanvasLayer" component_0 {
+                LayoutPath: "layouts/hud.layout.hor",
+                Order: 10,
+                Visible: true,
+            }
+        }
+    }
+}
+entity Plain {
+    type: "Horizon.Engine.SceneNode2D",
+    enabled: false,
+    at: vec(0, 0),
+    rotation: 0,
+    size: vec(1, 1),
+    z_offset: 0,
+}
+"#;
+
+    fn apply_and_capture(spec: &SceneSpec, scene_type: &str) -> SceneSpec {
+        let registry = Registry::standard();
+        let mut world = World::new();
+        let report = spec.apply(&mut world, &registry);
+        assert!(report.is_clean(), "{report:?}");
+        SceneSpec::capture(&world, &registry, "Pinned", scene_type).spec
+    }
+
+    #[test]
+    fn a_2d_scene_saves_the_same_text_as_before() {
+        let saved = apply_and_capture(&SceneSpec::parse(SCENE).unwrap(), "Scene2D");
+        assert_eq!(saved.to_hidl().unwrap(), SAVED_V1);
+        assert_eq!(saved.migrate_v2().unwrap().serialize_v2(), SAVED_V2);
+    }
+
+    #[test]
+    fn a_3d_scene_saves_and_reads_back() {
+        let spec = SceneSpec::parse(
+            r#"scene 3d
+            entity Root {
+                at: (0.1, -2, 3.5)
+                rotation: (-38, 32, 0)
+                scale: (1.2, 1, 1)
+                entity Group { spatial: none entity Lamp { rotation: (12.5, 0, 179.5) } }
+                CanvasLayer hud { order: 10 }
+            }
+            entity Plain {}"#,
+        )
+        .unwrap();
+        let saved = apply_and_capture(&spec, "Scene3D");
+        let root = saved.entities[0].transform3d.unwrap();
+        assert_eq!(Some(root), spec.entities[0].transform3d);
+        let text = saved.migrate_v2().unwrap().serialize_v2();
+        assert!(text.starts_with("scene 3d\n"), "{text}");
+        assert!(text.contains("rotation: vec(-38, 32, 0)"), "{text}");
+        assert!(text.contains("rotation: vec(12.5, 0, 179.5)"), "{text}");
+        // Both forms give the same world again.
+        for text in [text, saved.to_hidl().unwrap()] {
+            let again = apply_and_capture(&SceneSpec::parse(&text).unwrap(), "Scene3D");
+            assert_eq!(again, saved, "{text}");
+        }
+        let prefab = PrefabSpec { name: "Root".into(), root: saved.entities[0].clone() };
+        let text = prefab.migrate_v2().unwrap().serialize_v2();
+        assert!(text.starts_with("prefab 3d\n"), "{text}");
+        assert_eq!(PrefabSpec::parse(&text).unwrap().root.transform3d, Some(root));
+    }
+
+    #[test]
+    fn a_3d_prefab_is_placed_in_3d() {
+        use crate::assets2d::PrefabOverrides;
+        let prefab = PrefabSpec::parse("prefab 3d entity Crate { at: (1, 2, 3) }").unwrap();
+        let place = |overrides: PrefabOverrides| {
+            let mut world = World::new();
+            let (id, report) = prefab.instantiate(&mut world, None, &Registry::standard(), &overrides);
+            assert!(report.is_clean(), "{report:?}");
+            world.entity(id).unwrap().transform3d().unwrap().position
+        };
+        assert_eq!(place(PrefabOverrides::default()), Vec3::new(1.0, 2.0, 3.0));
+        let to = Vec3::new(7.0, 8.0, 9.0);
+        assert_eq!(place(PrefabOverrides { position3d: Some(to), ..Default::default() }), to);
+        assert_eq!(
+            place(PrefabOverrides { position: Some(Vec2::splat(4.0)), ..Default::default() }),
+            Vec3::new(4.0, 4.0, 3.0)
         );
     }
 }

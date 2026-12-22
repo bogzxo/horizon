@@ -331,9 +331,11 @@ fn something_pushed_gets_going_and_slows_whoever_pushed_it_three_times_as_heavy(
     pushed_crate(3.0, 25.0);
 }
 
-/// C#: `CharacterControllerTests.Without_being_asked_two_bodies_meet_the_way_they_always_did`
+/// Two bodies that rapier moves share what they had between them. The hand-written solver turned both speeds
+/// round instead, whatever they weighed (C#:
+/// `CharacterControllerTests.Without_being_asked_two_bodies_meet_the_way_they_always_did`).
 #[test]
-fn without_being_asked_two_bodies_meet_the_way_they_always_did() {
+fn without_being_asked_two_bodies_share_their_speed_by_weight() {
     let mut world = PhysicsWorld::new();
 
     let one = create(&mut world, BodyKind::Dynamic, Vec2::ZERO);
@@ -356,15 +358,16 @@ fn without_being_asked_two_bodies_meet_the_way_they_always_did() {
 
     world.step(STEP);
 
-    // Sent back at half its speed, and the other off at that turned round
-    assert_places(-50.0, velocity(&world, one).x, 3, "the first, sent back");
-    assert_places(50.0, velocity(&world, other).x, 3, "the other, sent off");
+    // As heavy as each other, 100 between them, and 30 of 100 left of the speed they met with, as the less
+    // bouncy one of the two decides (0.5 and 0.3)
+    assert_places(35.0, velocity(&world, one).x, 3, "the first, slowed");
+    assert_places(65.0, velocity(&world, other).x, 3, "the other, sent off");
 }
 
-/// C#: `CharacterControllerTests.A_body_that_does_not_stop_flush_is_left_where_it_was`
+/// A body that rapier moves comes down on the floor. The hand-written solver stopped it a step above (C#:
+/// `CharacterControllerTests.A_body_that_does_not_stop_flush_is_left_where_it_was`).
 #[test]
-fn a_body_that_does_not_stop_flush_is_left_where_it_was() {
-    // The old way, which every body that never asked for the new one still gets
+fn a_body_that_does_not_stop_flush_lands_on_the_floor_as_well() {
     let mut world = world_with_gravity(Vec2::new(0.0, -GRAVITY));
     let ground = create(&mut world, BodyKind::Static, Vec2::ZERO);
     rect(
@@ -383,16 +386,11 @@ fn a_body_that_does_not_stop_flush_is_left_where_it_was() {
         Vec2::new(10.0, 10.0),
     );
 
-    let mut before = 100.0f32;
-    for i in 0..120 {
+    for _ in 0..120 {
         world.step(STEP);
-        if velocity(&world, crate_body).y == 0.0 && i > 5 {
-            break;
-        }
-        before = position(&world, crate_body).y;
+        assert!(position(&world, crate_body).y > -0.1, "it sank into the floor");
     }
 
-    // Stopped where it was the tick before it would have hit, which is short of the floor by a step
-    assert_eq!(before, position(&world, crate_body).y);
-    assert!(position(&world, crate_body).y > 0.5);
+    assert_in_range(position(&world, crate_body).y, -0.02, 0.02, "on the floor");
+    assert_in_range(velocity(&world, crate_body).y, -0.01, 0.01, "at rest");
 }

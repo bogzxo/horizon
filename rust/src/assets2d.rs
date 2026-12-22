@@ -41,6 +41,7 @@ mod builtins;
 mod catalog;
 mod documents;
 mod documents_v2;
+pub(crate) mod layers;
 mod names;
 pub use documents_v2::{DocumentKind, DocumentV2, migrate_v1_to_v2};
 mod error;
@@ -48,7 +49,7 @@ pub mod fixtures;
 #[cfg(feature = "gameplay")]
 mod physics_fixtures;
 mod preload;
-mod props;
+pub(crate) mod props;
 mod registry;
 mod scope;
 mod snapshot;
@@ -71,9 +72,10 @@ pub(crate) use documents_v2::parse_fields;
 pub use catalog::{CatalogError, GameSceneCatalog, GameSceneEntry};
 pub use documents::{
     ComponentSpec, EntityLayer, EntitySpec, PrefabOverrides, PrefabSpec, SceneSpec, SpawnReport,
-    TransformSpec,
+    Transform3DSpec, TransformSpec,
 };
 pub use error::{AssetError, AssetKind};
+pub use layers::project_layers;
 pub use names::ComponentNames;
 pub use preload::{LoadProgress, Preload};
 pub use props::{PropertyInfo, PropertyKind};

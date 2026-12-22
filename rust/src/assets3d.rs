@@ -1,17 +1,39 @@
 //! Models, block meshes and textures of a 3D scene: found by path, cooked in the background and cached.
 //!
-//! Slot 2C fills this module. The types are the contract the components (2D) and Hex build on. For now
-//! every cook fails with [`CookFailure::NotBuilt`].
+//! [`CookService`] turns models and blocks into cluster meshes and pictures into textures. Everything it makes
+//! lies in [`CACHE_DIRECTORY`] under a name made from what went into it, so nothing old is ever used by mistake
+//! and the folder can be deleted at any time. [`TextureSet`] gives the textures their places in the renderer's
+//! arrays.
+//!
+//! Cooking needs a disk and native libraries. In the browser every request ends as [`CookFailure::NotBuilt`].
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::blockout3d::BlockSpec;
-use crate::core::threading::WorkScheduler;
-use crate::render3d::nanite::mesh3d::import::ImportError;
-use crate::render3d::nanite::{CollisionMesh, CookError, CookOptions, MeshAsset, SdfVolume};
+use crate::blockout3d::csg::{BlockTree, CsgError};
+use crate::blockout3d::shape::ShapeError;
+use crate::render3d::nanite::mesh3d::import::{ImportError, ImportedMaterial, ModelFormat};
+use crate::render3d::nanite::{CollisionMesh, CookError, HMeshError, MeshAsset, SdfVolume};
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+mod bc7;
+pub mod builtin;
+#[cfg(not(target_arch = "wasm32"))]
+mod cache;
+#[cfg(not(target_arch = "wasm32"))]
+mod flatten;
+#[cfg_attr(target_arch = "wasm32", path = "assets3d/kitchen_web.rs")]
+mod kitchen;
+mod service;
+mod texture;
+mod texture_set;
+
+pub use service::{CookService, CookStats};
+pub use texture::{HAS_BC7, TextureFile, TextureKind, TextureSource};
+pub use texture_set::TextureSet;
 
 /// Where a project keeps its cooked meshes, relative to its root.
 pub const CACHE_DIRECTORY: &str = ".hex/cache/nanite";
@@ -31,6 +53,25 @@ impl AssetPath {
     }
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// One mesh of a model, by a name that [`CookService::outline`] gives, such as `models/room.gltf#Chair`.
+    pub fn with_part(&self, name: &str) -> Self {
+        Self::new(&format!("{}#{name}", self.file()))
+    }
+
+    /// The file, and the part of it if the path names one. Without a part a model is one mesh with all its nodes.
+    pub fn split(&self) -> (&str, Option<&str>) {
+        // A folder or a file may have a # in its name, so it only counts behind the ending of a model.
+        let mut hashes = self.0.match_indices('#').map(|(at, _)| at);
+        match hashes.find(|at| ModelFormat::of(&self.0[..*at]).is_some()) {
+            Some(at) => (&self.0[..at], Some(&self.0[at + 1..])),
+            None => (&self.0, None),
+        }
+    }
+
+    pub fn file(&self) -> &str {
+        self.split().0
     }
 }
 
@@ -55,19 +96,71 @@ impl From<AssetPath> for String {
 /// What to cook.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MeshSource {
-    /// A `.glb`, `.gltf`, `.obj` or an already cooked `.hmesh`.
+    /// A `.glb`, `.gltf`, `.obj` or an already cooked `.hmesh`. A model becomes one mesh, with its nodes where they
+    /// are. With [a part](AssetPath::with_part) it is that mesh alone, as it is before a node places it.
     File(AssetPath),
+    /// Cooked in the size that [`BlockSpec::canonical`] gives. The scale it gives belongs to the instance.
     Block(BlockSpec),
+    /// A block and what is cut out of it or joined to it, cooked as one mesh in its real size. The slots have the
+    /// names of the blocks' materials. [`block_tree`](crate::components3d::block_tree) finds it in a scene.
+    Cut(BlockTree),
+}
+
+/// The SHA-256 of whatever went into a cooked file. The same number stands for the same content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CookId(pub [u8; 32]);
+
+impl std::fmt::Display for CookId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl From<CookId> for String {
+    fn from(id: CookId) -> Self {
+        id.to_string()
+    }
+}
+
+impl TryFrom<String> for CookId {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+        let bytes: Option<Vec<u8>> =
+            text.as_bytes().chunks(2).map(|c| Some(digit(c[0])? << 4 | digit(*c.get(1)?)?)).collect();
+        bytes.and_then(|b| b.try_into().ok()).map(Self).ok_or_else(|| format!("{text} is not a SHA-256"))
+    }
+}
+
+/// Whether a shape that takes another's place will soon give way to the next, as each step of a drag does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Keep {
+    /// One step of many. Its mesh lies in memory only, so that a drag doesn't fill the disk.
+    Passing,
+    /// Where the drag ended. Its mesh goes into the cache.
+    Final,
 }
 
 /// A mesh that is ready to draw and to collide with.
 #[derive(Clone)]
 pub struct CookedMesh {
+    /// Names the geometry. A recook that changes only materials or textures keeps it.
+    pub id: CookId,
+    /// The `.hmesh` behind `mesh`, for a build to pack. Empty for [`Keep::Passing`], unless the cache had it.
+    pub file: PathBuf,
     pub mesh: Arc<dyn MeshAsset>,
     pub collision: Arc<CollisionMesh>,
     pub sdf: Arc<SdfVolume>,
     /// Names of the material slots, in the order of an instance's materials.
     pub slots: Arc<[String]>,
+    /// By slot: the material the model came with. Its maps are places in `textures`. Blocks, `.hmesh` files and
+    /// slots without a material have none.
+    pub materials: Arc<[Option<ImportedMaterial>]>,
+    pub textures: Arc<[TextureFile]>,
+    /// What the artist should know about the model.
+    pub warnings: Arc<[String]>,
 }
 
 #[derive(Clone, Debug, thiserror::Error)]
@@ -78,18 +171,32 @@ pub enum CookFailure {
     Cook(#[from] CookError),
     #[error("{path}: {source}")]
     File { path: PathBuf, source: Arc<std::io::Error> },
+    #[error("{path}: {source}")]
+    HMesh { path: PathBuf, source: Arc<HMeshError> },
+    #[error("this block cannot be built: {0}")]
+    Block(#[from] ShapeError),
+    #[error(transparent)]
+    Cut(#[from] CsgError),
+    #[error("there is no room for the texture {texture}: all {layers} layers for {size} pixels are taken")]
+    NoRoom { texture: String, size: u32, layers: u32 },
     #[error("cooking was cancelled")]
     Cancelled,
-    #[error("the cook service is not built yet")]
+    /// A bug in the cooker. The log has the panic.
+    #[error("cooking stopped unexpectedly")]
+    Stopped,
+    #[error("this platform cannot cook meshes and textures")]
     NotBuilt,
 }
 
+/// How a request is going, for a mesh or for a [`TextureFile`].
 #[derive(Clone)]
-pub enum CookState {
+pub enum CookState<T = CookedMesh> {
     Waiting,
     /// From 0 to 1.
-    Cooking { progress: f32 },
-    Ready(CookedMesh),
+    Cooking {
+        progress: f32,
+    },
+    Ready(T),
     Failed(CookFailure),
 }
 
@@ -97,63 +204,5 @@ pub enum CookState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CookTicket(pub u64);
 
-/// Cooks on the workers and never makes the caller wait.
-pub struct CookService {
-    root: PathBuf,
-    work: Arc<WorkScheduler>,
-    tickets: u64,
-}
-
-impl CookService {
-    /// `root` is the project's folder.
-    pub fn new(root: impl Into<PathBuf>, work: Arc<WorkScheduler>) -> Self {
-        Self { root: root.into(), work, tickets: 0 }
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    pub fn work(&self) -> &Arc<WorkScheduler> {
-        &self.work
-    }
-
-    /// Takes the mesh from the cache, or starts to cook it. Ask [`state`](Self::state) how it is going.
-    pub fn request(&mut self, _source: MeshSource, _options: CookOptions) -> CookTicket {
-        self.tickets += 1;
-        CookTicket(self.tickets)
-    }
-
-    /// `None` for a ticket this service never gave out.
-    pub fn state(&self, ticket: CookTicket) -> Option<CookState> {
-        (1..=self.tickets).contains(&ticket.0).then_some(CookState::Failed(CookFailure::NotBuilt))
-    }
-
-    /// Leaves no half-written file behind.
-    pub fn cancel(&mut self, _ticket: CookTicket) {}
-
-    /// The project's watcher saw this file change, so meshes that came from it are cooked again.
-    pub fn changed(&mut self, _path: &AssetPath) {}
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_path_has_one_spelling() {
-        assert_eq!(AssetPath::new("models\\arch.glb"), AssetPath::new("models/arch.glb"));
-        assert!(AssetPath::default().is_empty());
-        let written = serde_json::to_string(&AssetPath::new("a/b.glb")).unwrap();
-        assert_eq!(written, "\"a/b.glb\"");
-        assert_eq!(serde_json::from_str::<AssetPath>(&written).unwrap(), AssetPath::new("a/b.glb"));
-    }
-
-    #[test]
-    fn an_unbuilt_service_says_so() {
-        let mut service = CookService::new("project", WorkScheduler::new(1));
-        let ticket = service.request(MeshSource::Block(BlockSpec::default()), CookOptions::default());
-        assert!(matches!(service.state(ticket), Some(CookState::Failed(CookFailure::NotBuilt))));
-        assert!(service.state(CookTicket(9)).is_none());
-    }
-}
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;

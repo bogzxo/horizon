@@ -1,0 +1,226 @@
+//! With the real cook service: files in a project folder, cooked on workers while frames go by.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::assets3d::CookService;
+use crate::core::threading::WorkScheduler;
+use crate::physics3d::{Collider3D, ColliderShape3D, Filter, Physics3D, RigidBody3D};
+
+struct Project(PathBuf);
+
+impl Project {
+    /// A square at a height of 1, painted by its own material, and two pictures.
+    fn new() -> Self {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let name = format!("horizon-scene3d-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+        let project = Self(std::env::temp_dir().join(name));
+        std::fs::create_dir_all(&project.0).unwrap();
+        let floor = "mtllib floor.mtl\nv -5 1 -5\nv 5 1 -5\nv 5 1 5\nv -5 1 5\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n\
+                     usemtl paint\nf 1/1 4/4 3/3\nf 1/1 3/3 2/2\n";
+        project.write("floor.obj", floor);
+        project.write("floor.mtl", "newmtl paint\nKd 1 1 1\nmap_Kd paint.png\n");
+        for (name, red) in [("paint.png", 200), ("other.png", 90)] {
+            let rgba = [red, 10, 10, 255].repeat(16);
+            crate::Capture { width: 4, height: 4, rgba }.save_png(project.0.join(name)).unwrap();
+        }
+        project
+    }
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.0.join(name), text).unwrap();
+    }
+    fn library(&self) -> Meshes3D {
+        Meshes3D::new(CookService::new(&self.0, WorkScheduler::new(3)))
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < Duration::from_secs(60), "{what} takes too long");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+struct Yard;
+
+impl Scene for Yard {
+    fn on_shown(&mut self, ctx: &mut SceneContext<'_>) {
+        let camera = place(ctx.world, Vec3::Z * 10.0);
+        ctx.world.add(camera, Camera3D::default());
+        let floor = place(ctx.world, Vec3::ZERO);
+        ctx.world.add(floor, NaniteMesh3D { asset: AssetPath::new("floor.obj"), ..Default::default() });
+        ctx.world.add(floor, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
+    }
+    fn draw(&mut self, _: &mut SceneContext<'_>, _: &mut Frame) {}
+}
+
+#[test]
+fn a_cooked_mesh_collides_in_the_engine_loop() {
+    let project = Project::new();
+    let mut engine = GameEngine::new(EngineConfig::default());
+    engine.resources.insert(project.library());
+    engine.resize([800, 600], 1.0);
+    engine.start(Yard);
+    until("the floor", || {
+        engine.tick(1.0 / 60.0);
+        let physics = engine.scenes.world().unwrap().resources.get::<Physics3D>();
+        physics.is_some_and(|p| p.raycast(Vec3::new(1.0, 5.0, 0.5), Vec3::NEG_Y, 10.0, Filter::default()).is_some())
+    });
+    let world = engine.scenes.world_mut().unwrap();
+    let ball = place(world, Vec3::new(1.0, 3.0, 0.5));
+    world.add(ball, RigidBody3D::default());
+    world.add(ball, Collider3D { shape: ColliderShape3D::Sphere, radius: 0.5, ..Default::default() });
+    for _ in 0..180 {
+        engine.tick(1.0 / 60.0);
+    }
+    let height = engine.scenes.world().unwrap().entity(ball).unwrap().transform3d().unwrap().position.y;
+    assert!((height - 1.5).abs() < 0.02, "the ball lies on the floor: {height}");
+}
+
+#[test]
+fn a_dragged_door_is_cut_step_by_step_and_only_its_last_place_is_kept() {
+    let project = Project::new();
+    let cached = || {
+        let files = std::fs::read_dir(project.0.join(crate::assets3d::CACHE_DIRECTORY)).into_iter().flatten().flatten();
+        files.filter(|file| file.path().extension().is_some_and(|kind| kind == "hmesh")).count()
+    };
+    let mut stage = Stage::new();
+    stage.extractor.set_library(Some(&project.library()));
+    let (wall, door) = wall_with_door(&mut stage.world);
+    let mut renderer = FakeRenderer::default();
+    let mut draw = |stage: &mut Stage| {
+        let frame = stage.frame();
+        let shown = frame.instances.iter().filter(|i| i.flags & INSTANCE_VISIBLE != 0).count();
+        renderer.draw(&frame);
+        (shown, frame.meshes.len())
+    };
+    until("the wall", || draw(&mut stage).0 == 1);
+    assert_eq!(cached(), 1);
+    let (mut steps, mut at) = (0, 0.0);
+    until("three steps of the drag", || {
+        at += 0.001;
+        stage.move_to(door, Vec3::new(at, -0.5, 0.0));
+        let (shown, sent) = draw(&mut stage);
+        assert_eq!(shown, 1, "the wall never blinks");
+        steps += sent;
+        steps >= 3
+    });
+    assert_eq!(cached(), 1, "a drag doesn't fill the disk");
+    until("the end of the drag", || {
+        draw(&mut stage);
+        cached() == 2 && !stage.extractor.is_loading()
+    });
+    instance(&stage.frame(), wall);
+}
+
+#[test]
+fn textures_are_drawn_once_the_renderer_has_them_and_survive_a_lost_device() {
+    let project = Project::new();
+    let mut stage = Stage::new();
+    stage.extractor.set_library(Some(&project.library()));
+    let floor = stage.mesh(Vec3::ZERO);
+    stage.world.get_mut::<NaniteMesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
+    let mut renderer = FakeRenderer::default();
+    // The map of the floor. No frame may name a texture that the renderer doesn't have.
+    let map = |stage: &mut Stage, renderer: &mut FakeRenderer| {
+        let frame = stage.frame();
+        renderer.draw(&frame);
+        let instance = frame.instances[0];
+        if instance.flags & INSTANCE_VISIBLE == 0 {
+            return 0;
+        }
+        let material = frame.materials[frame.instance_materials[instance.material_base as usize] as usize];
+        let map = material.base_color_map as u16;
+        assert!(map == 0 || renderer.meshes.is_empty() || renderer.textures.contains_key(&map), "{map:#x}");
+        map
+    };
+    until("the model's own texture", || map(&mut stage, &mut renderer) != 0);
+    let own = map(&mut stage, &mut renderer);
+    assert!(!stage.extractor.is_loading());
+    assert!(stage.frame().textures.is_empty(), "a texture is sent once");
+    let red = |renderer: &FakeRenderer, map: u16| {
+        let texture = &renderer.textures[&map];
+        (texture.size, texture.mips[0][0])
+    };
+    assert_eq!(red(&renderer, own), (512, 200));
+
+    // A component names another picture.
+    let paint = Material3D { base_color_map: AssetPath::new("other.png"), ..Default::default() };
+    let component = stage.world.add(floor, paint).unwrap();
+    // It may get the place that the other one gave back.
+    until("the named texture", || {
+        let map = map(&mut stage, &mut renderer);
+        map != 0 && red(&renderer, map) == (512, 90)
+    });
+    let other = map(&mut stage, &mut renderer);
+
+    drop(renderer);
+    let mut renderer = FakeRenderer::default();
+    until("the texture on the new device", || {
+        map(&mut stage, &mut renderer) != 0 && !renderer.meshes.is_empty() && !stage.extractor.is_loading()
+    });
+    assert_eq!((map(&mut stage, &mut renderer), red(&renderer, other)), (other, (512, 90)));
+
+    // One that isn't there is no texture, and nothing waits for it.
+    stage.world.get_mut::<Material3D>(floor).unwrap().base_color_map = AssetPath::new("missing.png");
+    until("the missing texture", || map(&mut stage, &mut renderer) == 0 && !stage.extractor.is_loading());
+    stage.world.remove(component);
+    until("the model's own texture again", || map(&mut stage, &mut renderer) != 0);
+}
+
+#[test]
+fn textures_come_in_the_format_that_the_device_reads() {
+    use crate::render3d::TextureFormat3D::{self, Bc7, Rgba8};
+    let project = Project::new();
+    let mut stage = Stage::new();
+    stage.extractor.set_library(Some(&project.library()));
+    let floor = stage.mesh(Vec3::ZERO);
+    stage.world.get_mut::<NaniteMesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
+    // The second floor has its picture from a component.
+    let named = stage.mesh(Vec3::X * 20.0);
+    stage.world.get_mut::<NaniteMesh3D>(named).unwrap().asset = AssetPath::new("floor.obj");
+    stage.world.add(named, Material3D { base_color_map: AssetPath::new("other.png"), ..Default::default() });
+
+    // Without a renderer nobody knows which format to load.
+    let ready = |frame: &WorldFrame3D| frame.instances.iter().all(|i| i.flags & INSTANCE_VISIBLE != 0);
+    until("the meshes", || ready(&stage.frame()));
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(stage.frame().textures.is_empty() && stage.extractor.is_loading());
+
+    // Each device is another one than that before it.
+    let mut shows = |mut renderer: FakeRenderer, format: TextureFormat3D| {
+        let mut maps = vec![];
+        until("both textures", || {
+            let frame = stage.frame();
+            assert!(!ready(&frame) || frame.instances.len() == 2);
+            // The first frame is made before the new device has said anything.
+            if renderer.epoch != 0 {
+                assert!(frame.textures.iter().all(|(_, texture)| texture.format == format));
+            }
+            renderer.draw(&frame);
+            let material = |i: &GpuInstance| frame.instance_materials[i.material_base as usize] as usize;
+            maps = frame.instances.iter().map(|i| frame.materials[material(i)].base_color_map as u16).collect();
+            !stage.extractor.is_loading() && maps.iter().all(|map| *map != 0)
+        });
+        assert_ne!(maps[0], maps[1]);
+        for map in maps {
+            let texture = &renderer.textures[&map];
+            assert_eq!((texture.format, texture.size), (format, 512));
+            let bytes = if format == Bc7 { 512 * 512 } else { 512 * 512 * 4 };
+            assert_eq!(texture.mips[0].len(), bytes);
+        }
+    };
+    shows(FakeRenderer::default(), Rgba8);
+    shows(FakeRenderer::with_bc7(), Bc7);
+    shows(FakeRenderer::with_bc7(), Bc7);
+    shows(FakeRenderer::default(), Rgba8);
+}

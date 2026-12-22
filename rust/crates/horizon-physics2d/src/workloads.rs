@@ -29,7 +29,9 @@ use crate::fluid::{FluidParticleGroup, PairSearch};
 use crate::map_index::MapIndex;
 use crate::particle::{ParticleState2D, shape_contains_point};
 use crate::shape::{ColliderRole, ColliderShape};
-use crate::world::{ContactPhase, PhysicsWorld, raycast_shape};
+use crate::contacts::ContactPhase;
+use crate::ray::raycast_shape;
+use crate::world::PhysicsWorld;
 
 const STEP: f32 = 1.0 / 60.0;
 

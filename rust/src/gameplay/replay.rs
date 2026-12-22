@@ -8,7 +8,7 @@
 use glam::Vec2;
 use hidl_compiler::gameplay::Lifecycle;
 use horizon_hidl::Value as Doc;
-use horizon_scene::{EntityId, World};
+use horizon_scene::{EntityId, Transform3D, World};
 
 use super::{
     host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, TickInput},
@@ -24,6 +24,8 @@ pub struct TrailPose {
     pub tick: u64,
     pub position: Vec2,
     pub rotation: f32,
+    /// Of an entity in 3D, which has no `position` and `rotation` in 2D.
+    pub space: Option<Transform3D>,
 }
 
 /// A number or value to put in one field of a behaviour or component before a replay.
@@ -75,6 +77,7 @@ fn pose_of(world: &World, entity: EntityId, tick: u64) -> Option<TrailPose> {
         tick,
         position: transform.position,
         rotation: transform.rotation,
+        space: world.world_matrix(entity).and_then(Transform3D::from_matrix),
     })
 }
 
@@ -91,12 +94,13 @@ impl GameplayHost {
             .entries()
             .filter(|entry| entry.tick >= from && entry.tick <= to)
             .filter_map(|entry| {
-                let &(_, position, rotation) =
-                    entry.poses.iter().find(|(id, _, _)| *id == entity)?;
+                let &(_, position, rotation, space) =
+                    entry.poses.iter().find(|(id, ..)| *id == entity)?;
                 Some(TrailPose {
                     tick: entry.tick,
                     position,
                     rotation,
+                    space,
                 })
             })
             .collect();
@@ -174,6 +178,8 @@ impl GameplayHost {
         let sources = self.sources().to_vec();
         let fault = self.fault().cloned();
         let output = self.take_output();
+        #[cfg(feature = "nanite")]
+        let asked = (self.take_sounds(), self.take_mouse_capture());
         let recording = std::mem::replace(&mut self.recording, false);
 
         let mut after = Vec::with_capacity(inputs.len() + 1);
@@ -191,6 +197,8 @@ impl GameplayHost {
         let restored = self.restore_after_preview(world, &saved, sources);
         self.set_fault(fault);
         self.set_output(output);
+        #[cfg(feature = "nanite")]
+        self.set_requests(asked);
         restored?;
         run?;
 
@@ -371,13 +379,15 @@ fn block_at(
 /// Whether `line` assigns a position, a rotation or a velocity.
 fn writes_pose(line: &str) -> bool {
     let code = line.split("//").next().unwrap_or("");
-    [".position", ".world_position", ".rotation", ".velocity", ".pose.at"]
+    [
+        ".position", ".world_position", ".rotation", ".velocity", ".pose.at", ".transform.at", ".orientation",
+    ]
         .iter()
         .any(|member| {
             code.match_indices(member).any(|(at, _)| {
                 let mut rest = &code[at + member.len()..];
                 // `.velocity.x = 1` writes it too.
-                if rest.starts_with(".x") || rest.starts_with(".y") {
+                if [".x", ".y", ".z"].iter().any(|lane| rest.starts_with(lane)) {
                     rest = &rest[2..];
                 }
                 let rest = rest.trim_start();
@@ -396,6 +406,10 @@ mod tests {
         assert!(writes_pose("me.position = me.position + vec(1, 0);"));
         assert!(writes_pose("    body.velocity.x += 4;"));
         assert!(writes_pose("me.pose.at = vec(0, 0);"));
+        assert!(writes_pose("nodes.Pivot.transform.at = vec3(0.0, 1.0, 0.0);"));
+        assert!(writes_pose("me.transform.orientation = turned;"));
+        assert!(writes_pose("me.body.velocity.z -= 1.0;"));
+        assert!(!writes_pose("let q = me.transform.orientation;"));
         assert!(!writes_pose("if (me.position == vec(0, 0)) {}"));
         assert!(!writes_pose("let x = me.rotation; // me.rotation = 1"));
     }

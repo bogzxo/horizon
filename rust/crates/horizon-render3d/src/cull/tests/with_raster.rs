@@ -1,0 +1,193 @@
+//! The real culling, with the lists and arguments it makes on the GPU, in front of the real raster.
+
+use super::*;
+use crate::raster::hardware::rig::{PATHS, Rig as RasterRig, Scene as Lists};
+use crate::raster::hardware::{Hardware, draw_offset};
+
+/// What a frame did, by bin.
+#[derive(Default, Debug)]
+struct Drawn {
+    first: [u32; 2],
+    second: [u32; 2],
+    covered: usize,
+    /// Pixels where two surfaces have the very same depth and the other one won.
+    ties: usize,
+}
+
+/// The lists as culling has left them on the GPU, in the form in which the raster's own tests fill theirs.
+fn culled(rig: &Rig) -> Lists {
+    let counters = rig.counters();
+    assert_eq!(counters[C_OVERFLOW as usize], 0, "{}", rig.name);
+    let mut lists = Lists::default();
+    lists.visible = rig.visible();
+    for bin in 0..2 {
+        let first = bin as u64 * u64::from(VISIBLE_CAP);
+        lists.lists[bin] = rig.gpu.read(&rig.scene.raster_list, first, counters[C_RASTER as usize + bin].into());
+        lists.first[bin] = counters[C_RASTER_P1 as usize + bin];
+    }
+    lists
+}
+
+/// Culls and draws a frame, and compares it with two images whose lists and arguments the CPU has made: one
+/// from the very lists that culling left, and one from the whole cut, with nothing culled.
+fn check(rig: &mut Rig, shot: View3D, what: &str) -> Drawn {
+    let what = format!("{} {:?}, {what}", rig.name, rig.hardware);
+    let uniform = rig.draw(0, shot);
+    let drawn = rig.image(0);
+
+    // The lists are whole: each visible cluster is in one place of one bin, and in the right bin.
+    let lists = culled(rig);
+    let mut entries = lists.lists.concat();
+    entries.sort_unstable();
+    assert!(entries.iter().copied().eq(0..lists.visible.len() as u32), "{what}: the bins share out the clusters");
+    for (bin, list) in lists.lists.iter().enumerate() {
+        for entry in list {
+            let item = lists.visible[*entry as usize];
+            let instance = &rig.world.instances[item.instance as usize];
+            let mesh = &rig.meshes[instance.mesh as usize];
+            let header = &mesh.mesh.clusters[(item.cluster - mesh.gpu.cluster_base) as usize];
+            let masked = header.layout_bits & CLUSTER_MASKED != 0 || instance.flags & INSTANCE_FORCE_MASKED != 0;
+            assert_eq!(bin == BIN_MASKED as usize, masked, "{what}: {item:?}");
+        }
+    }
+
+    // The GPU's arguments are those the raster was tested with.
+    let args: GpuFrameArgs = rig.gpu.read(&rig.scene.frame_args, 0, 1)[0];
+    assert_eq!(args.draws, lists.frame_args(rig.hardware).draws, "{what}");
+    assert_eq!(draw_offset(Occlusion::Second, BIN_MASKED), 112);
+
+    let same = rig.draw_lists(&uniform, &lists);
+    let differ = (0..drawn.ids.len()).filter(|i| (drawn.ids[*i], drawn.depth[*i]) != (same.ids[*i], same.depth[*i]));
+    assert_eq!(differ.count(), 0, "{what}: pixels that differ from the same lists filled by the CPU");
+
+    // The reference is split between the passes too, at a place that no group of 32 ends at.
+    let mut whole = Lists::default();
+    (whole.visible, whole.lists) = rig.reference_clusters(&uniform);
+    whole.first = whole.lists.each_ref().map(|list| list.len() as u32 * 5 / 11);
+    let expected = rig.draw_lists(&uniform, &whole);
+    let wrong: Vec<_> = (0..drawn.depth.len()).filter(|i| drawn.depth[*i] != expected.depth[*i]).collect();
+    if let Some(at) = wrong.first() {
+        let place = [*at as u32 % drawn.size[0], *at as u32 / drawn.size[0]];
+        let [is, should] = [&drawn, &expected].map(|i| (f32::from_bits(i.depth[*at]), i.ids[*at]));
+        panic!("{what}: {} pixels differ from the whole cut, the first at {place:?} is {is:?} and should be {should:?}", wrong.len());
+    }
+    // The numbers of visible clusters differ, and what they stand for doesn't.
+    let surface = |lists: &Lists, id: [u32; 2]| id[0].checked_sub(1).map(|v| (lists.visible[v as usize], id[1]));
+    let pairs = drawn.ids.iter().zip(&expected.ids);
+    let ties = pairs.filter(|(a, b)| surface(&lists, **a) != surface(&whole, **b)).count();
+    Drawn {
+        first: lists.first,
+        second: [0, 1].map(|bin| lists.lists[bin].len() as u32 - lists.first[bin]),
+        covered: drawn.ids.iter().filter(|id| id[0] != 0).count(),
+        ties,
+    }
+}
+
+pub(super) fn with_real_raster(raster: &RasterRig, meshes: Vec<horizon_nanite::NaniteMesh>, instances: Vec<GpuInstance>) -> Rig {
+    let device = Device { name: raster.name.into(), gpu: raster.gpu.clone() };
+    let mut rig = Rig::new(device, meshes.into_iter().map(|mesh| (mesh, EVERYTHING)).collect(), instances);
+    rig.real = Some(Hardware::new(&rig.gpu));
+    rig
+}
+
+/// A walk through the doorway of the rooms while the door and the closet open. Vertex pulling and mesh
+/// shaders take turns, so each builds on the other's depth, and in the second round they change places.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn culled_rooms_equal_the_lists_of_the_cpu() {
+    RasterRig::each(module_path!(), "culled_rooms_equal_the_lists_of_the_cpu", |raster| {
+        for turn in 0..2 {
+            let mut rig = with_real_raster(&raster, room_meshes(), rooms(1_500));
+            for i in (30..rig.world.instances.len()).step_by(7) {
+                rig.world.instances[i].flags |= INSTANCE_FORCE_MASKED;
+            }
+            let mut sum = Drawn::default();
+            for frame in 0..36 {
+                rig.hardware = PATHS[(frame + turn) % 2];
+                let along = frame as f32 / 35.0;
+                let position = Vec3::new(-3.5, 1.7, -3.0).lerp(Vec3::new(2.5, 1.5, -1.8), along);
+                let mut shot = view(facing(position, Vec3::new(5.0, 1.2, -4.0 + 6.0 * along)));
+                shot.extent = [960, 540];
+                shot.cut = frame == 20;
+                if frame % 9 == 8 {
+                    // From the side, where the reference has no error of its own and asks for the leaves.
+                    shot.camera.projection = Projection3D::Orthographic { height: 5.0 };
+                    shot.settings.threshold_px = 1e-6;
+                }
+                if frame == 24 {
+                    rig.world.instances[CLOSET_FRONT].world[0][3] += 40.0;
+                }
+                let drawn = check(&mut rig, shot, &format!("frame {frame}"));
+                rig.end_frame();
+                for bin in 0..2 {
+                    sum.first[bin] += drawn.first[bin];
+                    sum.second[bin] += drawn.second[bin];
+                }
+                sum.covered += drawn.covered;
+                sum.ties += drawn.ties;
+            }
+            println!("{}, round {turn}: {sum:?}", rig.name);
+            assert!(sum.first.iter().chain(&sum.second).all(|n| *n > 500), "both bins in both passes: {sum:?}");
+            assert!(sum.ties * 1_000 < sum.covered, "{sum:?}");
+        }
+    });
+}
+
+/// 480,000 clusters, close to what the lists hold, and a wall before them that goes away.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn culled_crowd_equals_the_lists_of_the_cpu() {
+    RasterRig::each(module_path!(), "culled_crowd_equals_the_lists_of_the_cpu", |raster| {
+        let mut random = Random(29);
+        let mut instances: Vec<_> = (0..60_000u32)
+            .map(|i| {
+                let depth = 6.0 + (i / 4_096) as f32 * 3.0;
+                let across = Vec3::new((i % 64) as f32 / 31.5 - 1.0, (i / 64 % 64) as f32 / 31.5 - 1.0, 0.0);
+                let at = across * Vec3::new(1.0, 0.56, 0.0) * depth - Vec3::Z * depth;
+                let turn = Quat::from_rotation_y(random.float(-0.5, 0.5));
+                let mut made = instance(0, at, turn, Vec3::splat(0.02 * depth));
+                made.flags |= if i % 3 == 0 { INSTANCE_FORCE_MASKED } else { 0 };
+                made
+            })
+            .collect();
+        instances.push(instance(1, Vec3::new(3.0, 0.0, -5.0), Quat::IDENTITY, Vec3::new(6.0, 20.0, 0.1)));
+        let mut rig = with_real_raster(&raster, vec![panel(), cube()], instances);
+        let shot = View3D { extent: [1920, 1080], ..view(camera(Vec3::ZERO, 0.0, 0.0)) };
+        for path in PATHS {
+            rig.hardware = path;
+            let wall = rig.world.instances.len() - 1;
+            for (frame, moved) in [0.0, 0.0, 30.0, -30.0].into_iter().enumerate() {
+                rig.world.instances[wall].world[0][3] += moved;
+                let drawn = check(&mut rig, shot.clone(), &format!("frame {frame}"));
+                rig.end_frame();
+                println!("{} {path:?}, frame {frame}: {drawn:?}", rig.name);
+                if frame == 2 {
+                    assert!(drawn.second.iter().all(|n| *n > 20_000), "what the wall hid comes in the second pass");
+                }
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn culling_that_leaves_nothing_draws_nothing() {
+    RasterRig::each(module_path!(), "culling_that_leaves_nothing_draws_nothing", |raster| {
+        let mut rig = with_real_raster(&raster, vec![cube()], vec![instance(0, Vec3::Z * -4.0, Quat::IDENTITY, Vec3::ONE)]);
+        for path in PATHS {
+            rig.hardware = path;
+            // Something, behind the camera, not at all, and something again.
+            let mut check = |yaw, count: usize| {
+                let mut kept = rig.world.instances.clone();
+                rig.world.instances.truncate(count);
+                let drawn = check(&mut rig, view(camera(Vec3::ZERO, yaw, 0.0)), &format!("yaw {yaw}, {count} instances"));
+                std::mem::swap(&mut rig.world.instances, &mut kept);
+                drawn.covered
+            };
+            assert!(check(0.0, 1) > 0);
+            assert_eq!(check(180.0, 1), 0);
+            assert_eq!(check(0.0, 0), 0);
+            assert!(check(0.0, 1) > 0);
+        }
+    });
+}

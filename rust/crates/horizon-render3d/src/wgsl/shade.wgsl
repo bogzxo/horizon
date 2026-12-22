@@ -1,1 +1,211 @@
-// shade.wgsl: cs_shade_* and cs_motion (plan section 6.2). Empty until slot 2B fills it.
+// shade.wgsl: one shader a class from tiles to the G-buffer, and motion (plan sections 6.2 and 6.5).
+//
+// The G-buffer, for whoever reads it. Nothing is written where the visibility buffer shows the sky, so look at
+// the depth first (0 is the sky).
+//   gb_color   square roots of base colour (linear) and metallic: `let c = load(); c * c`
+//   gb_normal  pack2x16snorm of the octahedral shading normal, read as `normal_of` in geometry.wgsl does
+//   gb_params  roughness, occlusion, clearcoat, and `class | coat roughness << 4` in the 8 bits of alpha
+//   hdr        emissive light, and all of the light of an unlit surface. 0 for the sky
+@group(0) @binding(0) var<uniform> view: GpuView;
+@group(0) @binding(1) var visibility: texture_2d<u32>;
+@group(0) @binding(2) var gb_color: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(3) var gb_normal: texture_storage_2d<r32uint, write>;
+@group(0) @binding(4) var gb_params: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(5) var hdr: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(6) var motion: texture_storage_2d<r32uint, write>;
+@group(2) @binding(2) var<storage, read> class_tiles: array<u32>;    // see classify.wgsl
+const CLASSES = 16u;
+const TILE_ROW = 64u;
+const STANDARD = 0u; const PROTOTYPE = 1u; const CLEARCOAT = 2u; const UNLIT = 3u;
+
+/// Lights the surface here with one sun and a sky that never change, until deferred lighting does it.
+override FIXED_SUN: bool = false;
+const SUN_FROM = vec3<f32>(0.4243, 0.8, 0.4243);
+const SUN_LIGHT = vec3<f32>(3.1, 2.95, 2.7);
+const SKY_LIGHT = vec3<f32>(0.42, 0.5, 0.62);
+const GROUND_LIGHT = vec3<f32>(0.2, 0.18, 0.16);
+
+struct GBuffer {
+    color: vec3<f32>, metallic: f32,
+    normal: vec3<f32>, roughness: f32,
+    emissive: vec3<f32>, occlusion: f32,
+    clearcoat: f32, coat_roughness: f32,
+}
+
+fn octahedral(n: vec3<f32>) -> u32 {
+    let p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+    let folded = (1.0 - abs(p.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+    return pack2x16snorm(select(folded, p, n.z >= 0.0));
+}
+
+/// The GGX lobe times the cosine, with a specular colour of `f0`.
+fn lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    let h = normalize(v + l);
+    let nl = max(dot(n, l), 0.0);
+    let nv = max(dot(n, v), 1e-3);
+    let nh = max(dot(n, h), 0.0);
+    let a = max(roughness * roughness, 0.002);
+    let d = nh * nh * (a * a - 1.0) + 1.0;
+    let visible = 0.5 / max(nl * sqrt(nv * nv * (1.0 - a * a) + a * a) + nv * sqrt(nl * nl * (1.0 - a * a) + a * a), 1e-5);
+    let fresnel = f0 + (1.0 - f0) * pow(1.0 - max(dot(v, h), 0.0), 5.0);
+    return fresnel * (a * a / (3.14159265 * d * d) * visible * nl);
+}
+fn fixed_sun(g: GBuffer, v: vec3<f32>) -> vec3<f32> {
+    let f0 = mix(vec3<f32>(0.04), g.color, g.metallic);
+    let diffuse = g.color * (1.0 - g.metallic);
+    let sky = mix(GROUND_LIGHT, SKY_LIGHT, 0.5 + 0.5 * g.normal.y) * g.occlusion;
+    var light = (diffuse / 3.14159265 * max(dot(g.normal, SUN_FROM), 0.0) + lobe(g.normal, v, SUN_FROM, g.roughness, f0)) * SUN_LIGHT;
+    light += (diffuse + f0 * (1.0 - 0.5 * g.roughness)) * sky;
+    let coat = lobe(g.normal, v, SUN_FROM, g.coat_roughness, vec3<f32>(0.04));
+    return light * (1.0 - 0.04 * g.clearcoat) + coat * SUN_LIGHT * g.clearcoat;
+}
+
+/// One map by the surface's UV, or by world position from three sides.
+struct Mapping { triplanar: bool, weights: vec3<f32>, scale: vec2<f32> }
+fn sample_surface(handle: u32, m: Mapping, s: Surface, neutral: vec4<f32>) -> vec4<f32> {
+    if !m.triplanar { return sample_map(handle, s.uv * m.scale, s.uv_dx * m.scale, s.uv_dy * m.scale, neutral); }
+    if !has_map(handle) { return neutral; }
+    let p = s.position + view.camera_pos;
+    var sum = vec4<f32>(0.0);
+    // v runs down an image and up a wall.
+    let scale = m.scale * vec2<f32>(1.0, -1.0);
+    if m.weights.x > 0.01 {
+        sum += m.weights.x * sample_map(handle, p.zy * scale, s.position_dx.zy * scale, s.position_dy.zy * scale, neutral);
+    }
+    if m.weights.y > 0.01 {
+        sum += m.weights.y * sample_map(handle, p.xz * m.scale, s.position_dx.xz * m.scale, s.position_dy.xz * m.scale, neutral);
+    }
+    if m.weights.z > 0.01 {
+        sum += m.weights.z * sample_map(handle, p.xy * scale, s.position_dx.xy * scale, s.position_dy.xy * scale, neutral);
+    }
+    return sum;
+}
+fn mapping_of(material: GpuMaterial, s: Surface) -> Mapping {
+    var w = max(pow(abs(s.normal), vec3<f32>(8.0)), vec3<f32>(0.0));
+    w = select(w, vec3<f32>(0.0), w <= vec3<f32>(0.01));
+    return Mapping((material.flags & MATERIAL_TRIPLANAR) != 0u, w / (w.x + w.y + w.z), material.uv_scale);
+}
+
+const FLAT = vec4<f32>(0.5, 0.5, 1.0, 1.0);
+/// Two channels are enough for a normal map. The third is what is left of the length.
+fn tilt(texel: vec4<f32>, strength: f32) -> vec3<f32> {
+    let xy = texel.xy * 2.0 - 1.0;
+    return vec3<f32>(xy * strength, sqrt(max(1.0 - dot(xy, xy), 0.0)));
+}
+fn mapped_normal(material: GpuMaterial, m: Mapping, s: Surface) -> vec3<f32> {
+    if !has_map(material.normal_map) { return s.normal; }
+    let strength = material.normal_scale;
+    if !m.triplanar {
+        let t = tilt(sample_surface(material.normal_map, m, s, FLAT), strength);
+        return normalize(s.tangent * t.x + s.bitangent * t.y + s.normal * t.z);
+    }
+    // Each side adds its tilt to the normal, in the plane that it is seen in.
+    let p = s.position + view.camera_pos;
+    let scale = m.scale * vec2<f32>(1.0, -1.0);
+    var n = s.normal;
+    if m.weights.x > 0.0 {
+        let t = tilt(sample_map(material.normal_map, p.zy * scale, s.position_dx.zy * scale, s.position_dy.zy * scale, FLAT), strength);
+        n += m.weights.x * vec3<f32>(0.0, t.y, t.x);
+    }
+    if m.weights.y > 0.0 {
+        let t = tilt(sample_map(material.normal_map, p.xz * m.scale, s.position_dx.xz * m.scale, s.position_dy.xz * m.scale, FLAT), strength);
+        n += m.weights.y * vec3<f32>(t.x, 0.0, -t.y);
+    }
+    if m.weights.z > 0.0 {
+        let t = tilt(sample_map(material.normal_map, p.xy * scale, s.position_dx.xy * scale, s.position_dy.xy * scale, FLAT), strength);
+        n += m.weights.z * vec3<f32>(t.x, t.y, 0.0);
+    }
+    return normalize(n);
+}
+
+fn emitted(material: GpuMaterial, m: Mapping, s: Surface) -> vec3<f32> {
+    if all(material.emissive == vec3<f32>(0.0)) { return vec3<f32>(0.0); }
+    // A map that hasn't arrived is dark. Most of an emissive map is, and white would flash.
+    let absent = vec4<f32>(select(1.0, 0.0, (material.emissive_map & 0x8000u) != 0u));
+    return material.emissive * sample_surface(material.emissive_map, m, s, absent).rgb;
+}
+
+fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
+    let place = group.y * TILE_ROW + group.x;
+    if place >= class_tiles[kind * 4u + 3u] { return; }
+    let capacity = (arrayLength(&class_tiles) - CLASSES * 4u) / CLASSES;
+    let tile = class_tiles[CLASSES * 4u + kind * capacity + place];
+    let pixel = vec2<u32>(tile & 0xffffu, tile >> 16u) * 8u + local;
+    if any(pixel >= textureDimensions(visibility)) { return; }
+    let visible = textureLoad(visibility, pixel, 0).xy;
+    if visible.x == 0u { return; }
+    let item = visible_clusters[visible.x - 1u];
+    let slot = triangle(item.cluster, cluster_data(item.cluster), visible.y).material_slot;
+    let number = material_of(item.instance, slot);
+    if (materials[number].shader_class & 15u) != kind { return; }
+    let material = materials[number];
+    let s = surface_at(visible, pixel);
+
+    var g: GBuffer;
+    g.normal = s.normal;
+    g.occlusion = 1.0;
+    if kind == PROTOTYPE {
+        let p = prototype_surface(material, s.position + view.camera_pos, s.position_dx, s.position_dy, s.normal);
+        g.color = p.color * s.color.rgb;
+        g.roughness = p.roughness;
+        g.metallic = material.metallic;
+        g.emissive = material.emissive;
+    } else {
+        let m = mapping_of(material, s);
+        g.color = material.base_color.rgb * s.color.rgb * sample_surface(material.base_color_map, m, s, vec4<f32>(1.0)).rgb;
+        g.emissive = emitted(material, m, s);
+        if kind != UNLIT {
+            let orm = sample_surface(material.orm_map, m, s, vec4<f32>(1.0)).rgb;
+            g.occlusion = 1.0 + material.occlusion * (orm.r - 1.0);
+            g.roughness = material.roughness * orm.g;
+            g.metallic = material.metallic * orm.b;
+            g.normal = mapped_normal(material, m, s);
+        }
+        if kind == CLEARCOAT {
+            g.clearcoat = material.clearcoat;
+            g.coat_roughness = material.clearcoat_roughness;
+        }
+    }
+
+    var light = g.emissive;
+    if kind == UNLIT { light += g.color; } else if FIXED_SUN { light += fixed_sun(g, s.to_eye); }
+    let coat = u32(clamp(g.coat_roughness, 0.0, 1.0) * 15.0 + 0.5);
+    textureStore(gb_color, pixel, sqrt(clamp(vec4<f32>(g.color, g.metallic), vec4<f32>(0.0), vec4<f32>(1.0))));
+    textureStore(gb_normal, pixel, vec4<u32>(octahedral(g.normal), 0u, 0u, 0u));
+    textureStore(gb_params, pixel, vec4<f32>(g.roughness, g.occlusion, g.clearcoat, f32(kind | (coat << 4u)) / 255.0));
+    textureStore(hdr, pixel, vec4<f32>(light, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_shade_standard(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    shade(group, local.xy, STANDARD);
+}
+@compute @workgroup_size(8, 8)
+fn cs_shade_prototype(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    shade(group, local.xy, PROTOTYPE);
+}
+@compute @workgroup_size(8, 8)
+fn cs_shade_clearcoat(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    shade(group, local.xy, CLEARCOAT);
+}
+@compute @workgroup_size(8, 8)
+fn cs_shade_unlit(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    shade(group, local.xy, UNLIT);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_motion(@builtin(global_invocation_id) id: vec3<u32>) {
+    let pixel = id.xy;
+    if any(pixel >= textureDimensions(visibility)) { return; }
+    let visible = textureLoad(visibility, pixel, 0).xy;
+    let ndc = ndc_of(pixel);
+    var moved: vec2<f32>;
+    if visible.x == 0u {
+        // Infinitely far away in a perspective view, where w is 0 and only the camera's turn counts.
+        let far = view.inv_view_proj * vec4<f32>(ndc, 0.0, 1.0);
+        moved = motion_from(vec4<f32>(far.xyz + far.w * (view.camera_pos - view.prev_camera_pos), far.w), ndc);
+    } else {
+        moved = motion_of(hit_at(visible, ndc), ndc);
+    }
+    textureStore(motion, pixel, vec4<u32>(pack2x16float(moved), 0u, 0u, 0u));
+}

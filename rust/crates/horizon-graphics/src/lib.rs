@@ -8,6 +8,14 @@ mod tone_map;
 pub use tone_map::{TONE_MAP_WGSL, ToneMap};
 pub use ui_hdr::UiHdr;
 mod canvas;
+mod caps3d;
+#[cfg(windows)]
+mod dxc;
+#[cfg(not(target_arch = "wasm32"))]
+mod experimental;
+mod gpu_layer;
+pub use caps3d::{Caps3D, HardwareRaster, SoftwareRaster};
+pub use gpu_layer::{GpuLayer, GpuLayers};
 mod devicons;
 pub use devicons::{DEVICONS, devicon_char};
 mod device;

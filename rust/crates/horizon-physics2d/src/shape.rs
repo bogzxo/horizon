@@ -241,6 +241,11 @@ pub struct Collider {
     pub(crate) one_way: bool,
     pub(crate) is_touching: bool,
     pub(crate) active_contacts: Vec<ColliderHandle>,
+    pub(crate) serial: u64,
+    /// Its convex pieces in rapier.
+    pub(crate) parts: Vec<rapier2d::geometry::ColliderHandle>,
+    /// The shape changed since rapier last heard of it.
+    pub(crate) touched: bool,
 }
 
 impl Collider {

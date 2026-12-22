@@ -4,25 +4,37 @@
 //! is in metres, seconds and kilograms, and angular velocities are radians a second. Bodies are handled
 //! in the order of their entity ids, so the same input gives the same bits.
 //!
-//! The public types are frozen after wave 0. Slot 1F fills the crate; until then a world has no bodies
-//! and every query misses.
+//! The public types are frozen after wave 0.
+//!
+//! The solver, the queries and the character's sweep are rapier's and parry's. This crate adds what they
+//! lack: the way between them and the components, what a character does with a platform, a floor and the
+//! edge of a step (`character`), spring arms, and snapshots that leave the static shapes out.
 #![forbid(unsafe_code)]
 
 use glam::Vec3;
 use horizon_scene::{EntityId, SnapshotError, World};
 
+mod character;
 mod components;
+mod contacts;
+mod convert;
 pub mod pose;
+mod query;
+mod scene;
 mod shapes;
+mod snapshot;
+mod solver;
+mod sync;
+#[cfg(test)]
+mod tests;
 
-// Named here for slot 1F, which builds the solver and its snapshots on them.
-use bincode as _;
+// The engine turns a mesh of this crate into a `ShapeData::Mesh`.
 use horizon_mesh3d as _;
-use rapier3d as _;
 
 pub use components::{
     BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, RigidBody3D, SpringArm3D,
 };
+pub use scene::{Problem3D, place};
 pub use shapes::{ShapeData, ShapeKey, ShapePiece, ShapeRegistry};
 
 /// Layers are bits, as in 2D. Names belong to the project and are resolved when a document is read.
@@ -89,14 +101,48 @@ pub struct Contact3D {
 }
 
 /// The physics of one world. It lives in the world's resources.
-#[derive(Default)]
 pub struct Physics3D {
     shapes: ShapeRegistry,
+    /// Only away while a tick has it, see [`tick`](Self::tick).
+    state: Option<Box<solver::State>>,
+    gravity: Vec3,
+    /// The length of the step that is asked for in this tick.
+    due: Option<f32>,
+    prepare: Option<fn(&mut World)>,
 }
 
+impl Default for Physics3D {
+    fn default() -> Self {
+        Self {
+            shapes: ShapeRegistry::default(),
+            state: Some(Box::default()),
+            gravity: Vec3::new(0.0, -9.81, 0.0),
+            due: None,
+            prepare: None,
+        }
+    }
+}
+
+const AWAY: &str = "nothing asks for physics in the middle of a tick";
+
 impl Physics3D {
+    fn state(&self) -> &solver::State {
+        self.state.as_deref().expect(AWAY)
+    }
+    fn state_mut(&mut self) -> &mut solver::State {
+        self.state.as_deref_mut().expect(AWAY)
+    }
+
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Of the steps the world takes by itself. It is part of a snapshot.
+    pub fn gravity(&self) -> Vec3 {
+        self.gravity
+    }
+    pub fn set_gravity(&mut self, gravity: Vec3) {
+        self.gravity = gravity;
     }
 
     /// Static shapes by their hash. Snapshots hold the hashes only.
@@ -107,79 +153,96 @@ impl Physics3D {
         &mut self.shapes
     }
 
-    /// Adds, removes and moves what changed in the world since the last call.
-    pub fn sync(&mut self, _world: &World) {}
+    /// Adds, removes and moves what changed in the world since the last call. A collider whose shape isn't
+    /// in the registry yet joins at the first call after it is.
+    pub fn sync(&mut self, world: &World) {
+        self.state.as_mut().expect(AWAY).sync(world, &self.shapes);
+    }
 
     /// Kinematic platforms, then bodies, then characters, then spring arms.
-    pub fn step(&mut self, _dt: f32, _gravity: Vec3) {}
+    pub fn step(&mut self, dt: f32, gravity: Vec3) {
+        if dt > 0.0 {
+            self.state_mut().step(dt, gravity);
+        }
+    }
 
     /// Puts poses and velocities back into the world.
-    pub fn write_back(&self, _world: &mut World) {}
+    pub fn write_back(&self, world: &mut World) {
+        self.state().write_back(world);
+    }
 
-    pub fn raycast(&self, _from: Vec3, _direction: Vec3, _distance: f32, _filter: Filter) -> Option<Hit3D> {
-        None
+    pub fn raycast(&self, from: Vec3, direction: Vec3, distance: f32, filter: Filter) -> Option<Hit3D> {
+        self.state().raycast(from, direction, distance, filter)
     }
 
     pub fn spherecast(
         &self,
-        _from: Vec3,
-        _direction: Vec3,
-        _distance: f32,
-        _radius: f32,
-        _filter: Filter,
+        from: Vec3,
+        direction: Vec3,
+        distance: f32,
+        radius: f32,
+        filter: Filter,
     ) -> Option<Hit3D> {
-        None
+        self.state().shapecast(from, direction, distance, &query::ball(radius), filter)
     }
 
     /// Sweeps an upright capsule. `from` is its middle and `height` its whole height.
     pub fn capsulecast(
         &self,
-        _from: Vec3,
-        _direction: Vec3,
-        _distance: f32,
-        _radius: f32,
-        _height: f32,
-        _filter: Filter,
+        from: Vec3,
+        direction: Vec3,
+        distance: f32,
+        radius: f32,
+        height: f32,
+        filter: Filter,
     ) -> Option<Hit3D> {
-        None
+        self.state().shapecast(from, direction, distance, &query::capsule(radius, height), filter)
     }
 
     /// Adds every entity within `radius` of `at` to `into`, in the order of their ids.
-    pub fn overlap(&self, _at: Vec3, _radius: f32, _filter: Filter, _into: &mut Vec<EntityId>) {}
+    pub fn overlap(&self, at: Vec3, radius: f32, filter: Filter, into: &mut Vec<EntityId>) {
+        self.state().overlap(at, radius, filter, into);
+    }
 
     /// `None` for an entity without a `CharacterBody3D`.
-    pub fn character(&self, _entity: EntityId) -> Option<CharacterState3D> {
-        None
+    pub fn character(&self, entity: EntityId) -> Option<CharacterState3D> {
+        self.state().character(entity)
     }
 
     /// The character jumps: the next step doesn't hold it to the floor.
-    pub fn leave_floor(&mut self, _entity: EntityId) {}
+    pub fn leave_floor(&mut self, entity: EntityId) {
+        self.state_mut().leave_floor(entity);
+    }
 
-    /// An impulse in newton seconds on a dynamic body, at its centre of mass unless a point is given.
-    pub fn push(&mut self, _entity: EntityId, _impulse: Vec3, _at: Option<Vec3>) {}
+    /// An impulse in newton seconds on a dynamic body, at its centre of mass unless a point is given. It
+    /// acts at the start of the next step, after a velocity that a script has set.
+    pub fn push(&mut self, entity: EntityId, impulse: Vec3, at: Option<Vec3>) {
+        self.state_mut().push(entity, impulse, at);
+    }
 
     /// How long a spring arm is right now, or `None` for an entity without one.
-    pub fn arm_length(&self, _entity: EntityId) -> Option<f32> {
-        None
+    pub fn arm_length(&self, entity: EntityId) -> Option<f32> {
+        self.state().arm_length(entity)
     }
 
-    /// What began and ended during the last step, in the order of the ids.
+    /// What began and ended during the last step, in the order of the ids. Where something ended there is
+    /// no contact any more, and its normal is zero.
     pub fn contacts(&self) -> &[Contact3D] {
-        &[]
+        self.state().contacts()
     }
 
-    /// Everything the next step depends on, but not the static shapes.
-    pub fn encode(&self, _out: &mut Vec<u8>) {}
+    /// Everything the next step depends on, but not the static shapes. Two worlds that went the same way
+    /// give the same bytes after the first 24, which name the world.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        snapshot::encode(self.state(), self.gravity, out);
+    }
 
     /// Replaces the whole state. It fails when `shapes` lacks one the state names, and then nothing changes.
-    pub fn decode(&mut self, bytes: &[u8], _shapes: &ShapeRegistry) -> Result<(), SnapshotError> {
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        Err(SnapshotError::CodecDecode {
-            kind: "resource",
-            tag: "horizon.physics3d".into(),
-            message: "3D physics is not built yet".into(),
-        })
+    pub fn decode(&mut self, bytes: &[u8], shapes: &ShapeRegistry) -> Result<(), SnapshotError> {
+        let (state, gravity) = snapshot::decode(bytes, shapes)?;
+        self.state = Some(Box::new(state));
+        self.gravity = gravity;
+        self.shapes = shapes.clone();
+        Ok(())
     }
 }

@@ -17,7 +17,9 @@
 
 use crate::canvas::{Draw, MeshVertex, Quad};
 use crate::image::{Dirty, ImageData};
-use crate::{BlendMode, Canvas, Color, Filter, GraphicsDevice, GraphicsError, Image, RenderTarget};
+use crate::{
+    BlendMode, Canvas, Color, Filter, GpuLayers, GraphicsDevice, GraphicsError, Image, RenderTarget,
+};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, Weak},
@@ -455,6 +457,8 @@ pub struct Renderer2D {
     format: TextureFormat,
     white: Image,
     images: HashMap<usize, BoundImage>,
+    /// By the number of the layer. Kept while the layer stays the same texture.
+    layers: Vec<Option<(wgpu::TextureView, wgpu::BindGroup)>>,
     textures: wgpu::BindGroupLayout,
     /// Nearest and linear, shared by every image.
     samplers: [wgpu::Sampler; 2],
@@ -630,6 +634,7 @@ impl Renderer2D {
             format,
             white: Image::solid(Color::WHITE),
             images: HashMap::new(),
+            layers: Vec::new(),
             textures: shared.textures.clone(),
             samplers: shared.samplers.clone(),
             pipelines: Default::default(),
@@ -670,6 +675,20 @@ impl Renderer2D {
         canvas: &Canvas,
         clear: Option<Color>,
     ) -> Result<RenderStats, GraphicsError> {
+        self.draw_with_layers(view, extent, scale, canvas, clear, &GpuLayers::default())
+    }
+
+    /// As [`draw`](Self::draw), with the textures of the canvas's [`Canvas::gpu_layer`] calls. None of
+    /// them may be the target itself, and the work that renders them is submitted before.
+    pub fn draw_with_layers(
+        &mut self,
+        view: &wgpu::TextureView,
+        extent: [u32; 2],
+        scale: f32,
+        canvas: &Canvas,
+        clear: Option<Color>,
+        layers: &GpuLayers,
+    ) -> Result<RenderStats, GraphicsError> {
         let [w, h] = extent;
         self.gpu.check_size(w, h)?;
         let gpu = &self.gpu;
@@ -701,6 +720,38 @@ impl Renderer2D {
         // Every image of the canvas is made resident and current before the pass begins.
         let mut previous = None;
         for batch in &canvas.batches {
+            if let Some(layer) = batch.layer {
+                let at = layer.0 as usize;
+                let Some(view) = layers.get(layer) else {
+                    if let Some(gone) = self.layers.get_mut(at) {
+                        *gone = None;
+                    }
+                    continue;
+                };
+                if self.layers.len() <= at {
+                    self.layers.resize(at + 1, None);
+                }
+                if self.layers[at].as_ref().is_none_or(|(bound, _)| bound != view) {
+                    let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Horizon GPU layer"),
+                        layout: &self.textures,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: BindingResource::TextureView(view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: BindingResource::Sampler(
+                                    &self.samplers[sampler_slot(Filter::Linear)],
+                                ),
+                            },
+                        ],
+                    });
+                    self.layers[at] = Some((view.clone(), group));
+                }
+                continue;
+            }
             let image = batch.image.as_ref().unwrap_or(&self.white);
             let key = image.key();
             if previous == Some(key) {
@@ -900,10 +951,18 @@ impl Renderer2D {
                 }) else {
                     continue;
                 };
-                let key = batch.image.as_ref().unwrap_or(&self.white).key();
-                if image_key != Some(key) {
-                    pass.set_bind_group(1, &self.images[&key].group, &[]);
-                    image_key = Some(key);
+                if let Some(layer) = batch.layer {
+                    let Some(Some((_, group))) = self.layers.get(layer.0 as usize) else {
+                        continue;
+                    };
+                    pass.set_bind_group(1, group, &[]);
+                    image_key = None;
+                } else {
+                    let key = batch.image.as_ref().unwrap_or(&self.white).key();
+                    if image_key != Some(key) {
+                        pass.set_bind_group(1, &self.images[&key].group, &[]);
+                        image_key = Some(key);
+                    }
                 }
                 if scissor != Some(rect) {
                     let [x, y, width, height] = rect;

@@ -1,8 +1,9 @@
 use glam::Vec3;
-use horizon_scene::Component;
+use horizon_scene::{Component, Context, EntityId, Resources};
 use serde::{Deserialize, Serialize};
 
-use crate::{ALL_LAYERS, ShapeKey};
+use crate::solver::Source;
+use crate::{ALL_LAYERS, Physics3D, ShapeKey, place};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BodyKind3D {
@@ -152,8 +153,21 @@ impl Default for SpringArm3D {
     }
 }
 
-impl Component for RigidBody3D {}
-impl Component for CharacterBody3D {}
-impl Component for Collider3D {}
-impl Component for BlockCollider3D {}
-impl Component for SpringArm3D {}
+macro_rules! physical {
+    ($($name:ident $({ $source:ident })?),*) => {
+        $(impl Component for $name {
+            fn initialize(&mut self, ctx: &mut Context<'_>) {
+                place(ctx);
+            }
+            fn fixed_update(&mut self, ctx: &mut Context<'_>, dt: f32) {
+                Physics3D::request(ctx, dt);
+            }
+            $(fn active_changed(&mut self, owner: EntityId, resources: &mut Resources, active: bool) {
+                if !active {
+                    Physics3D::drop_collider(resources, owner, &Source::$source(self.clone()));
+                }
+            })?
+        })*
+    };
+}
+physical!(RigidBody3D, CharacterBody3D, SpringArm3D, Collider3D { Collider }, BlockCollider3D { Block });

@@ -9,7 +9,7 @@ use std::{
 
 use horizon::{
     EngineConfig, GameEngine, LocalBridge,
-    assets2d::{Assets2D, Registry, SceneAssets, SceneSpec, standard_snapshot_codecs},
+    assets2d::{Assets2D, Registry, SceneAssets, SceneSpec, project_layers, standard_snapshot_codecs},
     bridge::{self, BridgeMessage, HelloMessage},
     content::{ContentStore, DiskSource},
     core::Color,
@@ -25,7 +25,7 @@ use horizon::{
     gameplay::{
         DirFiles, FieldOverride, GameplayHost, InputBinder, Pack, ProjectFiles, ReplayChange,
         ScriptFault, ScriptProject, ScriptSource, ScriptTier, TickInput, TimeTravelStatus,
-        TrailPose, build_native_image, native_image, parse_manifest_actions,
+        TrailPose, build_native_image_for, native_entry, native_image, parse_manifest_actions,
     },
     glam::{Affine2, Vec2},
     scene::EntityId,
@@ -252,6 +252,7 @@ fn trail_json(trail: &[TrailPose]) -> bridge::json::Value {
                 "x": pose.position.x,
                 "y": pose.position.y,
                 "rotation": pose.rotation,
+                "space": pose.space.map(|space| space.position.to_array()),
             })
         })
         .collect::<Vec<_>>()
@@ -550,6 +551,8 @@ struct Player {
     title: String,
     assets: SceneAssets,
     scene: Arc<SceneSpec>,
+    /// For a game without scripts, whose host has one of its own.
+    registry: Registry,
     #[cfg(feature = "scripting")]
     gameplay: Option<Rc<RefCell<GameplayHost>>>,
     #[cfg(feature = "scripting")]
@@ -567,18 +570,12 @@ impl Scene2DApp for Player {
         }
         ctx.world.resources.insert(self.assets.clone());
         #[cfg(feature = "scripting")]
-        let report = if let Some(gameplay) = &self.gameplay {
-            let host = gameplay.borrow();
-            self.scene
-                .apply_with(ctx.world, host.registry(), Some(&self.assets))
-        } else {
-            self.scene
-                .apply_with(ctx.world, &Registry::standard(), Some(&self.assets))
-        };
+        let host = self.gameplay.as_ref().map(|host| host.borrow());
+        #[cfg(feature = "scripting")]
+        let registry = host.as_ref().map_or(&self.registry, |host| host.registry());
         #[cfg(not(feature = "scripting"))]
-        let report = self
-            .scene
-            .apply_with(ctx.world, &Registry::standard(), Some(&self.assets));
+        let registry = &self.registry;
+        let report = self.scene.apply_with(ctx.world, registry, Some(&self.assets));
         #[cfg(feature = "gameplay")]
         if let Some(Value::Vector(xy)) = setting(&self.scene, "gravity")
             && let [x, y] = xy.as_slice()
@@ -589,6 +586,8 @@ impl Scene2DApp for Player {
                 .world
                 .set_gravity(horizon::glam::Vec2::new(*x, *y));
         }
+        #[cfg(all(feature = "nanite", feature = "scripting"))]
+        horizon::gameplay::set_scene_gravity(ctx.world, &self.scene);
         if !report.is_clean() {
             let error = format!("scene application failed: {report:?}");
             eprintln!("horizon-player: {error}");
@@ -612,7 +611,7 @@ impl Scene2DApp for Player {
                 return;
             }
             let input = match &mut self.input_binder {
-                Some(binder) => binder.take_tick_input(ctx.input),
+                Some(binder) => binder.take_tick_input_for(ctx.input, dt),
                 None => TickInput::default(),
             };
             if let Err(fault) = host.begin_tick(ctx.world, &input) {
@@ -644,6 +643,10 @@ impl Scene2DApp for Player {
             let printed = host.take_output();
             if !printed.is_empty() {
                 print!("{printed}");
+            }
+            #[cfg(feature = "nanite")]
+            if let Some(on) = host.take_mouse_capture() {
+                ctx.commands.grab_pointer(on);
             }
         }
     }
@@ -852,17 +855,34 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         (Arc::new(DiskSource::with_root(project)), path, None)
     };
 
+    let mut registry = Registry::standard();
+    if let Ok(mut manifest) = content_source.open_read("project.hor") {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut manifest, &mut text)?;
+        registry.set_layers(project_layers(&text));
+    }
     let assets = Assets2D::new(Arc::new(ContentStore::new(content_source)));
     let scope = SceneAssets::new(&assets, &path);
     let scene = scope.scene_spec(&path)?;
     #[cfg(feature = "scripting")]
+    let is_3d = script_project.is_3d;
+    #[cfg(feature = "scripting")]
     let gameplay = if !script_project.scripts.is_empty() {
-        let ScriptProject { scripts, prefabs } = script_project;
         let scripts_scope = Some(scope.clone());
         let mut host = match &image {
-            Some(image) => GameplayHost::with_native_image(scripts, scripts_scope, prefabs, image)?,
-            None => GameplayHost::new(scripts, scripts_scope, prefabs)?,
+            Some(image) => GameplayHost::for_project_with_image(script_project, scripts_scope, image)?,
+            None => GameplayHost::for_project(script_project, scripts_scope)?,
         };
+        if let Some((why, image)) = host.rebuilt_image() {
+            eprintln!("horizon-player: NativeAOT image made again: {why}");
+            // A pack is as it was cooked, a project folder keeps the new one for the next start.
+            if options.pack.is_none()
+                && let Some(project) = &options.project
+                && let Err(error) = std::fs::write(project.join(native_entry()), image)
+            {
+                eprintln!("horizon-player: the new image is not kept: {error}");
+            }
+        }
         if let ScriptTier::Declined(why) = host.tier() {
             eprintln!("horizon-player: NativeAOT image not used: {why}");
         }
@@ -938,13 +958,15 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
             title: title.clone(),
             assets: scope.clone(),
             scene: scene.clone(),
+            registry,
             #[cfg(feature = "scripting")]
             gameplay: gameplay.clone(),
             #[cfg(feature = "scripting")]
             input_binder: options
                 .headless_ticks
                 .is_none()
-                .then(|| InputBinder::new(manifest_actions)),
+                .then(|| InputBinder::new(manifest_actions))
+                .map(|binder| if is_3d { binder.in_3d() } else { binder }),
             #[cfg(feature = "scripting")]
             last_fault,
             result: result.clone(),
@@ -977,7 +999,7 @@ fn emit_hni(options: &Options, output: &std::path::Path) -> Result<(), Box<dyn s
     if project.scripts.is_empty() {
         return Err("the game has no scripts".into());
     }
-    let build = build_native_image(&project.scripts)?;
+    let build = build_native_image_for(&project)?;
     if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }

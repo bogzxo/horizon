@@ -1,0 +1,79 @@
+// What a 3D project has besides. The host fills these objects before the scripts run and carries out
+// afterwards what they asked for, which they leave in the fields that begin with `_`.
+class InputFrame3D {
+    var axes: map<text, f32> = {};
+    var _held: map<text, bool> = {};
+    var edges: map<text, bool> = {};
+    var _capture: dynamic = null;
+    func axis(action: text): f32 => this.axes[action] ?? (0.0 as f32);
+    func down(action: text): bool => this._held[action] ?? false;
+    func held(action: text): bool => this._held[action] ?? false;
+    func pressed(action: text): bool => this.edges[action] ?? false;
+    func capture_mouse(on: bool) {
+        this._capture = on;
+    }
+}
+class CharacterView3D {
+    var velocity: dynamic = vec3(0.0, 0.0, 0.0);
+    var floor_normal: dynamic = vec3(0.0, 0.0, 0.0);
+    var platform_velocity: dynamic = vec3(0.0, 0.0, 0.0);
+    var _floor: bool = false;
+    var _wall: bool = false;
+    var _ceiling: bool = false;
+    var _leave: bool = false;
+    func on_floor(): bool => this._floor;
+    func on_wall(): bool => this._wall;
+    func on_ceiling(): bool => this._ceiling;
+    func leave_floor() {
+        this._leave = true;
+    }
+}
+class RigidView3D {
+    // The last push first.
+    var _pushes: dynamic = null;
+    func push(impulse: dynamic, at: dynamic) {
+        this._pushes = new { impulse: impulse, at: at, before: this._pushes };
+    }
+}
+class AudioView3D {
+    var _sound: dynamic = null;
+    func play() {
+        this._sound = true;
+    }
+    func stop() {
+        this._sound = false;
+    }
+}
+func make_character_view3d(): CharacterView3D => CharacterView3D();
+func make_rigid_view3d(): RigidView3D => RigidView3D();
+func make_audio_view3d(): AudioView3D => AudioView3D();
+// The scene's WorldEnvironment3D, and how the picture is made.
+class Pipeline3DView {
+    var gi: dynamic = "probes";
+    var exposure_bias: dynamic = 0.0;
+    var fog_density: dynamic = 0.0;
+    var fog_height: dynamic = 0.0;
+    var fog_falloff: dynamic = 0.1;
+    var bloom: dynamic = true;
+    var bloom_intensity: dynamic = 0.25;
+    var bloom_threshold: dynamic = 1.0;
+    var debug_view: dynamic = "lit";
+    var _preset: dynamic = null;
+    func set_fog(density: dynamic, height: dynamic, falloff: dynamic) {
+        this.fog_density = density;
+        this.fog_height = height;
+        this.fog_falloff = falloff;
+    }
+    func set_bloom(enabled: bool, intensity: dynamic, threshold: dynamic) {
+        this.bloom = enabled;
+        this.bloom_intensity = intensity;
+        this.bloom_threshold = threshold;
+    }
+    func set_preset(name: text): bool {
+        if (name != "performance" && name != "balanced" && name != "quality" && name != "cinematic") return false;
+        this._preset = name;
+        true
+    }
+}
+var input_frame3d = InputFrame3D();
+var pipeline3d = Pipeline3DView();

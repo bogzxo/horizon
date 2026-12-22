@@ -1,14 +1,53 @@
-//! Light masks and deferred lighting (plan section 7.1). Slot 3A fills it.
+//! Light masks and deferred lighting (plan section 7.1).
+//!
+//! Units are physical: lux for the sun, candela for omni and spot lights, and candela a square metre in the HDR
+//! image. Every colour is linear.
 
-use horizon_nanite::gpu::GpuFroxelView;
-use wgpu::ShaderStages;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod tests;
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec2};
+use horizon_nanite::gpu::{GpuEnvironment, GpuFroxelView, GpuLight, GpuView, SUN_SHADOWS};
+use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
 use crate::frame::FrameContext;
 use crate::pass::*;
-use crate::resources::Gpu;
+use crate::resources::{FROXELS, Gpu, MAX_LIGHTS, SceneResources, Target, storage_buffer, uniform_buffer};
 use crate::shaders::{COMMON, LIGHTING, LIGHTS, SHADOW, TYPES};
+use crate::shadow::{sample_bindings, sample_entries};
+use crate::sky::atmosphere::{Atmosphere, linear_sampler};
+use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, begin_over_hdr, bind, filtering, over_hdr, texture_smooth};
+use crate::{Projection3D, View3D};
+
+/// The grid of the light masks. A pass that reads them declares `froxel` and calls `froxel_of`.
+pub const FROXEL_GRID: &str = include_str!("froxels.wgsl");
+/// The answer of a surface to light, without bindings.
+pub const BRDF: &str = include_str!("brdf.wgsl");
+const SHADOW_BITS: &str = include_str!("shadow_bits.wgsl");
+const BRDF_TABLE: &str = include_str!("brdf_table.wgsl");
 
 const C: ShaderStages = ShaderStages::COMPUTE;
+const F: ShaderStages = ShaderStages::FRAGMENT;
+const FLAT: TextureViewDimension = TextureViewDimension::D2;
+const NEAREST: BindGroupLayoutEntry = BindGroupLayoutEntry {
+    binding: 5,
+    visibility: F,
+    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+    count: None,
+};
+/// Texels of the table a side.
+const TABLE_SIZE: u32 = 32;
+/// Where the froxel grid ends, in metres. Its last slice goes on from there.
+const FROXEL_FAR: f32 = 500.0;
+
+const MASKS: usize = 0;
+const TABLE: usize = 1;
+const LIT: usize = 2;
+const BITS: usize = 3;
+
+/// A bit a light, of the lights that reach a pixel.
+const BITS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
@@ -16,26 +55,380 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 2,
-        shader: &[COMMON, TYPES, LIGHTS],
+        shader: &[COMMON, TYPES, FROXEL_GRID, LIGHTS],
         groups: &[&[uniform::<GpuFroxelView>(0, C), storage(1, C), storage_mut(2, C)]],
     },
     PassDesc {
-        entry: "cs_lighting",
+        entry: "cs_brdf_table",
         also: &[],
         kind: PassKind::Compute,
+        max_storage: 0,
+        shader: &[COMMON, BRDF, BRDF_TABLE],
+        groups: &[&[storage_texture(0, C, StorageTextureAccess::WriteOnly, TABLE_FORMAT)]],
+    },
+    PassDesc {
+        entry: "vs_lighting",
+        also: &["fs_lighting"],
+        kind: PassKind::Draw,
         max_storage: 6,
-        shader: &[COMMON, TYPES, SHADOW, LIGHTING],
-        groups: &[],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, BRDF, SKY_LIGHT, LIGHTING],
+        groups: &[
+            &[
+                uniform::<GpuView>(0, F),
+                uniform::<GpuEnvironment>(1, F),
+                uniform::<GpuFroxelView>(2, F),
+                uniform::<LightingInputs>(3, F),
+                texture_depth(4, F),
+                texture_load(5, F),
+                texture_uint(6, F),
+                texture_load(7, F),
+                texture_smooth(8, F, FLAT),
+                texture_smooth(9, F, FLAT),
+                texture_smooth(10, F, FLAT),
+                texture_uint(13, F),
+            ],
+            &[storage(0, F), storage(1, F), texture_smooth(2, F, FLAT), filtering(3, F), storage(4, F), NEAREST],
+            &[uniform::<GpuSkyLight>(0, F), texture_smooth(1, F, FLAT)],
+            &sample_bindings(F),
+        ],
+    },
+    PassDesc {
+        entry: "cs_shadow_bits",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 5,
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, SHADOW_BITS],
+        groups: &[
+            &[
+                uniform::<GpuView>(0, C),
+                uniform::<GpuEnvironment>(1, C),
+                uniform::<GpuFroxelView>(2, C),
+                texture_depth(4, C),
+                texture_uint(6, C),
+                storage_texture(12, C, StorageTextureAccess::WriteOnly, BITS_FORMAT),
+            ],
+            &[storage(0, C), storage(1, C), storage(4, C)],
+            &[],
+            &sample_bindings(C),
+        ],
     },
 ];
 
-pub struct Light;
+/// `LightingInputs` in lighting.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+struct LightingInputs {
+    /// `GI_*`
+    gi: u32,
+    pad: [u32; 3],
+}
+
+/// The froxel grid of a view with `lights` lights.
+pub fn froxel_view(view: &View3D, size: [u32; 2], lights: u32) -> GpuFroxelView {
+    let camera = &view.camera;
+    let size = Vec2::new(size[0] as f32, size[1] as f32);
+    let wide = Vec2::new(size.x / size.y, 1.0) * (1.0 + 2.0 / size);
+    let tan_half = match camera.projection {
+        Projection3D::Perspective { fov } => wide * (fov.to_radians() * 0.5).tan(),
+        Projection3D::Orthographic { height } => wide * height * -0.5,
+    };
+    let z_near = camera.near.clamp(0.01, 100.0);
+    GpuFroxelView {
+        view: Mat4::from_quat(camera.rotation.conjugate()).to_cols_array_2d(),
+        tan_half: tan_half.into(),
+        z_near,
+        z_far: FROXEL_FAR,
+        dims: FROXELS,
+        light_count: lights.min(MAX_LIGHTS),
+    }
+}
+
+/// Bind groups of a view, and the uniforms that only it knows.
+struct ViewGroup {
+    /// Of the scene and of the view.
+    made_for: [u64; 2],
+    /// Copied into `SceneResources::froxel_view` when the view is drawn.
+    froxel: wgpu::Buffer,
+    inputs: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    /// Writes the bits that `group` reads.
+    bits: wgpu::BindGroup,
+}
+
+/// Bind groups that hold as long as `SceneResources::generation` does.
+struct SceneGroups {
+    made_for: u64,
+    masks: wgpu::BindGroup,
+    lights: wgpu::BindGroup,
+    shadows: wgpu::BindGroup,
+    bits_lights: wgpu::BindGroup,
+    bits_shadows: wgpu::BindGroup,
+}
+
+/// `LAMP_*` in shadow.wgsl.
+const LAMP_SUN: u32 = 31;
+const LAMP_OPEN: u32 = 32;
+const LAMP_ALONE: u32 = 33;
+
+/// The bit of each light with shadows in the image of `cs_shadow_bits`. Two lights that can reach the same point never have
+/// the same one.
+struct LampSlots {
+    /// One word a light.
+    buffer: wgpu::Buffer,
+    slots: Vec<u32>,
+    /// Position and range of the lights they were made for, with a negative range for one without shadows.
+    made_for: Vec<[f32; 4]>,
+    /// There is a light with shadows.
+    any: bool,
+}
+
+impl LampSlots {
+    fn new(gpu: &Gpu) -> Self {
+        let room = MAX_LIGHTS as usize;
+        let buffer = storage_buffer(gpu, "light slots", u64::from(MAX_LIGHTS) * 4);
+        Self { buffer, slots: Vec::with_capacity(room), made_for: Vec::with_capacity(room), any: false }
+    }
+
+    /// Lights that stay where they are keep their bits, and cost nothing.
+    fn update(&mut self, gpu: &Gpu, lights: &[GpuLight]) {
+        let lights = lights.iter().take(MAX_LIGHTS as usize);
+        let shape = |l: &GpuLight| {
+            let [x, y, z] = l.position;
+            [x, y, z, if l.shadow != 0 { l.range } else { -1.0 }]
+        };
+        if lights.clone().map(shape).eq(self.made_for.iter().copied()) {
+            return;
+        }
+        self.made_for.clear();
+        self.made_for.extend(lights.map(shape));
+        assign_slots(&self.made_for, &mut self.slots);
+        self.any = self.slots.iter().any(|slot| *slot != LAMP_OPEN);
+        gpu.queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.slots));
+    }
+}
+
+/// Gives each sphere the first bit that none before it has which it touches.
+fn assign_slots(spheres: &[[f32; 4]], slots: &mut Vec<u32>) {
+    slots.clear();
+    for [x, y, z, range] in spheres {
+        if *range < 0.0 {
+            slots.push(LAMP_OPEN);
+            continue;
+        }
+        let mut taken = 1 << LAMP_SUN;
+        for (other, slot) in spheres.iter().zip(slots.iter()).filter(|(_, slot)| **slot < LAMP_SUN) {
+            let [dx, dy, dz] = [other[0] - x, other[1] - y, other[2] - z];
+            let reach = other[3] + range;
+            taken |= u32::from(dx * dx + dy * dy + dz * dz < reach * reach) << slot;
+        }
+        slots.push(if taken == u32::MAX { LAMP_ALONE } else { taken.trailing_ones() });
+    }
+}
+
+pub struct Light {
+    layouts: Vec<Vec<wgpu::BindGroupLayout>>,
+    masks: wgpu::ComputePipeline,
+    lit: wgpu::RenderPipeline,
+    bits: wgpu::ComputePipeline,
+    slots: LampSlots,
+    table: wgpu::TextureView,
+    /// Fills the table, once.
+    make_table: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
+    sampler: wgpu::Sampler,
+    nearest: wgpu::Sampler,
+    atmosphere: Atmosphere,
+    views: Vec<Option<ViewGroup>>,
+    scene: Option<SceneGroups>,
+    /// With the generation of the maps.
+    sky: Option<(u64, wgpu::BindGroup)>,
+}
 
 impl Light {
-    pub fn new(_gpu: &Gpu) -> Self {
-        Self
+    pub fn new(gpu: &Gpu) -> Self {
+        let layouts: Vec<_> = PASSES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
+        let compute = |at: usize| {
+            let pass = &PASSES[at];
+            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(pass.entry),
+                source: wgpu::ShaderSource::Wgsl(pass.source().into()),
+            });
+            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(pass.entry),
+                layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[at])),
+                module: &module,
+                entry_point: Some(pass.entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let table = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("BRDF table"),
+            size: wgpu::Extent3d { width: TABLE_SIZE, height: TABLE_SIZE, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: TABLE_FORMAT,
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let table = table.create_view(&Default::default());
+        let into_table = bind(gpu, "BRDF table", &layouts[TABLE][0], &[(0, BindingResource::TextureView(&table))]);
+        // The sky has depth 0, and the triangle lies there too.
+        let (behind, all) = (wgpu::CompareFunction::Less, wgpu::BlendFactor::One);
+        Self {
+            masks: compute(MASKS),
+            bits: compute(BITS),
+            slots: LampSlots::new(gpu),
+            lit: over_hdr(gpu, &PASSES[LIT], &layouts[LIT], behind, all),
+            make_table: Some((compute(TABLE), into_table)),
+            table,
+            sampler: linear_sampler(gpu),
+            nearest: gpu.device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() }),
+            atmosphere: Atmosphere::new(gpu),
+            views: vec![],
+            scene: None,
+            sky: None,
+            layouts,
+        }
     }
-    pub fn masks(&mut self, _ctx: &mut FrameContext<'_>) {}
-    /// Reads the inputs other folders leave in `ViewResources` and `SceneResources`.
-    pub fn lighting(&mut self, _ctx: &mut FrameContext<'_>) {}
+
+    fn view_group(&self, ctx: &FrameContext<'_>) -> ViewGroup {
+        use BindingResource::TextureView;
+        let (gpu, targets, scene) = (ctx.gpu, &*ctx.targets, &*ctx.scene);
+        let froxel = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("froxel view of a view"),
+            size: size_of::<GpuFroxelView>() as u64,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let inputs = uniform_buffer(gpu, "lighting inputs", size_of::<LightingInputs>() as u64);
+        let bits = Target::new(gpu, "lights that reach a pixel", targets.size, 1, BITS_FORMAT, wgpu::TextureUsages::STORAGE_BINDING);
+        let to_bits = [
+            (0, targets.uniform.as_entire_binding()),
+            (1, scene.environment.as_entire_binding()),
+            (2, scene.froxel_view.as_entire_binding()),
+            (4, TextureView(&targets.depth.view)),
+            (6, TextureView(&targets.gb_normal.view)),
+            (12, TextureView(&bits.view)),
+        ];
+        let entries = [
+            (0, targets.uniform.as_entire_binding()),
+            (1, scene.environment.as_entire_binding()),
+            (2, scene.froxel_view.as_entire_binding()),
+            (3, inputs.as_entire_binding()),
+            (4, TextureView(&targets.depth.view)),
+            (5, TextureView(&targets.gb_color.view)),
+            (6, TextureView(&targets.gb_normal.view)),
+            (7, TextureView(&targets.gb_params.view)),
+            (8, TextureView(&targets.occlusion)),
+            (9, TextureView(&targets.indirect)),
+            (10, TextureView(&targets.reflections)),
+            (13, TextureView(&bits.view)),
+        ];
+        let group = bind(gpu, "lighting view", &self.layouts[LIT][0], &entries);
+        let bits = bind(gpu, "lights that reach a pixel", &self.layouts[BITS][0], &to_bits);
+        ViewGroup { made_for: [scene.generation(), targets.generation()], froxel, inputs, group, bits }
+    }
+
+    fn scene_groups(&self, gpu: &Gpu, scene: &SceneResources) -> SceneGroups {
+        let (lights, masks) = (scene.lights.as_entire_binding(), scene.light_masks.as_entire_binding());
+        let to_mask = [(0, scene.froxel_view.as_entire_binding()), (1, lights.clone()), (2, masks.clone())];
+        let to_light = [
+            (0, lights.clone()),
+            (1, masks.clone()),
+            (2, BindingResource::TextureView(&self.table)),
+            (3, BindingResource::Sampler(&self.sampler)),
+            (4, self.slots.buffer.as_entire_binding()),
+            (5, BindingResource::Sampler(&self.nearest)),
+        ];
+        let to_bits = [(0, lights), (1, masks), (4, self.slots.buffer.as_entire_binding())];
+        let shadows = |pass: usize| {
+            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shadows"),
+                layout: &self.layouts[pass][3],
+                entries: &sample_entries(scene),
+            })
+        };
+        SceneGroups {
+            made_for: scene.generation(),
+            masks: bind(gpu, "light masks", &self.layouts[MASKS][0], &to_mask),
+            lights: bind(gpu, "lights", &self.layouts[LIT][1], &to_light),
+            shadows: shadows(LIT),
+            bits_lights: bind(gpu, "lights of a pixel", &self.layouts[BITS][1], &to_bits),
+            bits_shadows: shadows(BITS),
+        }
+    }
+
+    /// Makes what the view needs again, if something behind it was replaced.
+    fn refresh(&mut self, ctx: &FrameContext<'_>) {
+        if self.scene.as_ref().is_none_or(|s| s.made_for != ctx.scene.generation()) {
+            self.scene = Some(self.scene_groups(ctx.gpu, ctx.scene));
+        }
+        self.views.resize_with(ctx.world.views.len().max(ctx.view_index + 1), || None);
+        let made_for = [ctx.scene.generation(), ctx.targets.generation()];
+        if self.views[ctx.view_index].as_ref().is_none_or(|v| v.made_for != made_for) {
+            self.views[ctx.view_index] = Some(self.view_group(ctx));
+        }
+        let maps = &ctx.scene.sky;
+        if self.sky.as_ref().is_none_or(|(made_for, _)| *made_for != maps.generation()) {
+            let entries = [(0, maps.light.as_entire_binding()), (1, BindingResource::TextureView(&maps.sky_map))];
+            self.sky = Some((maps.generation(), bind(ctx.gpu, "sky light", &self.layouts[LIT][2], &entries)));
+        }
+    }
+
+    /// Fills `SceneResources::sky` for the view, and then marks for each froxel the lights that may reach it.
+    pub fn masks(&mut self, ctx: &mut FrameContext<'_>) {
+        self.atmosphere.update(ctx);
+        self.slots.update(ctx.gpu, &ctx.world.lights);
+        self.refresh(ctx);
+        let (Some(scene), Some(view)) = (&self.scene, &self.views[ctx.view_index]) else { return };
+        let froxel = froxel_view(ctx.view, ctx.targets.size, ctx.world.lights.len() as u32);
+        let queue = &ctx.gpu.queue;
+        queue.write_buffer(&view.froxel, 0, bytemuck::bytes_of(&froxel));
+        let gi = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32);
+        queue.write_buffer(&view.inputs, 0, bytemuck::bytes_of(&LightingInputs { gi, pad: [0; 3] }));
+        let size = size_of::<GpuFroxelView>() as u64;
+        ctx.encoder.copy_buffer_to_buffer(&view.froxel, 0, &ctx.scene.froxel_view, 0, size);
+        let mut pass =
+            ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light masks"), timestamp_writes: None });
+        if let Some((pipeline, group)) = self.make_table.take() {
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(TABLE_SIZE / 8, TABLE_SIZE / 8, 1);
+        }
+        if froxel.light_count > 0 {
+            pass.set_pipeline(&self.masks);
+            pass.set_bind_group(0, &scene.masks, &[]);
+            pass.dispatch_workgroups(FROXELS.iter().product(), 1, 1);
+        }
+    }
+
+    /// Adds the light of the sun, the lights, the sky and whatever other folders left in `ViewResources` to the emissive
+    /// light in the HDR image.
+    pub fn lighting(&mut self, ctx: &mut FrameContext<'_>) {
+        self.refresh(ctx);
+        let (Some(scene), Some(view), Some((_, sky))) = (&self.scene, &self.views[ctx.view_index], &self.sky) else { return };
+        let sun = ctx.environment().flags & SUN_SHADOWS != 0;
+        if sun || self.slots.any {
+            let mut pass = ctx
+                .encoder
+                .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("shadow bits"), timestamp_writes: None });
+            pass.set_pipeline(&self.bits);
+            pass.set_bind_group(0, &view.bits, &[]);
+            pass.set_bind_group(1, &scene.bits_lights, &[]);
+            pass.set_bind_group(3, &scene.bits_shadows, &[]);
+            let [width, height] = ctx.targets.size;
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        }
+        let mut pass = begin_over_hdr(ctx.encoder, ctx.targets, "lighting");
+        pass.set_pipeline(&self.lit);
+        pass.set_bind_group(0, &view.group, &[]);
+        pass.set_bind_group(1, &scene.lights, &[]);
+        pass.set_bind_group(2, sky, &[]);
+        pass.set_bind_group(3, &scene.shadows, &[]);
+        pass.draw(0..3, 0..1);
+    }
 }

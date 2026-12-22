@@ -1,0 +1,445 @@
+//! The state as bytes.
+//!
+//! Rapier's own `serde` support writes everything the next step depends on, and also the triangles of
+//! every static shape. They would be most of a snapshot, and each world that takes one has them already.
+//! So [`Writer`] writes what `bincode` would, but leaves two things out and notes where they were:
+//!
+//! - Shapes from the registry. Their keys are kept, and [`decode`] builds them again.
+//! - The number of the world in entity ids. It differs between two runs of one process, which must have
+//!   equal digests.
+//!
+//! [`decode`] puts both back and leaves the rest to `bincode`.
+
+use std::collections::BTreeMap;
+
+use glam::Vec3;
+use horizon_scene::{EntityId, SnapshotError};
+use rapier3d::dynamics::{
+    ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet, RigidBodySet,
+};
+use rapier3d::geometry::{BroadPhaseBvh, ColliderHandle, ColliderSet, NarrowPhase};
+use serde::ser::{self, Serialize};
+use bincode::Options;
+use serde::de::DeserializeOwned;
+
+use crate::contacts::{Contacts, Pair};
+use crate::shapes::{Built, ShapeKey, ShapeRegistry};
+use crate::solver::{Record, Sim, State};
+use crate::{Contact3D, ContactPhase3D};
+
+/// The format's name and version, the number of the world, and a checksum of all the rest.
+const HEADER: usize = 24;
+const MAGIC: [u8; 8] = *b"HZPHY3D\x01";
+
+type Push = (EntityId, Vec3, Option<Vec3>);
+type Change = (bool, EntityId, EntityId, bool, Vec3, Vec3);
+
+#[derive(serde::Serialize)]
+struct Out<'a> {
+    gravity: Vec3,
+    params: &'a IntegrationParameters,
+    islands: &'a IslandManager,
+    broad: &'a BroadPhaseBvh,
+    narrow: &'a NarrowPhase,
+    bodies: &'a RigidBodySet,
+    joints: &'a ImpulseJointSet,
+    multibodies: &'a MultibodyJointSet,
+    records: &'a BTreeMap<EntityId, Record>,
+    retired: &'a [(ColliderHandle, EntityId, bool)],
+    pushes: &'a [Push],
+    counts: &'a BTreeMap<Pair, u32>,
+    changes: Vec<Change>,
+    syncs: u32,
+    /// The only place with shapes in it.
+    colliders: &'a ColliderSet,
+}
+
+/// Has the fields of [`Out`].
+#[derive(serde::Deserialize)]
+struct In {
+    gravity: Vec3,
+    params: IntegrationParameters,
+    islands: IslandManager,
+    broad: BroadPhaseBvh,
+    narrow: NarrowPhase,
+    bodies: RigidBodySet,
+    joints: ImpulseJointSet,
+    multibodies: MultibodyJointSet,
+    records: BTreeMap<EntityId, Record>,
+    retired: Vec<(ColliderHandle, EntityId, bool)>,
+    pushes: Vec<Push>,
+    counts: BTreeMap<Pair, u32>,
+    changes: Vec<Change>,
+    syncs: u32,
+    colliders: ColliderSet,
+}
+
+/// What was left out, by its place in the bytes.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Holes {
+    shapes: Vec<(u64, Built)>,
+    /// Eight bytes each, written as zeros.
+    worlds: Vec<u64>,
+}
+
+pub fn encode(state: &State, gravity: Vec3, out: &mut Vec<u8>) {
+    let registered: BTreeMap<_, _> = state
+        .records
+        .values()
+        .flat_map(|r| &r.colliders)
+        .filter_map(|c| Some((c.handle?.into_raw_parts(), c.built?)))
+        .collect();
+    let shapes = state.sim.colliders.iter().map(|(h, _)| registered.get(&h.into_raw_parts()).copied()).collect();
+    let mut writer = Writer { shapes, ..Default::default() };
+    let change = |c: &Contact3D| (c.phase == ContactPhase3D::Began, c.a, c.b, c.sensor, c.point, c.normal);
+    let sim = &state.sim;
+    let content = Out {
+        gravity,
+        params: &sim.params,
+        islands: &sim.islands,
+        broad: &sim.broad,
+        narrow: &sim.narrow,
+        bodies: &sim.bodies,
+        joints: &sim.joints,
+        multibodies: &sim.multibodies,
+        records: &state.records,
+        retired: &state.retired,
+        pushes: &state.pushes,
+        counts: &state.contacts.counts,
+        changes: state.contacts.changes.iter().map(change).collect(),
+        syncs: state.syncs,
+        colliders: &sim.colliders,
+    };
+    content.serialize(&mut writer).expect("every length in the state is known");
+
+    let start = out.len();
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&writer.world.to_le_bytes());
+    out.extend_from_slice(&[0; 8]);
+    bincode::serialize_into(&mut *out, &writer.holes).expect("a vector takes everything");
+    out.extend_from_slice(&writer.bytes);
+    let sum = checksum(writer.world, &out[start + HEADER..]);
+    out[start + 16..start + HEADER].copy_from_slice(&sum.to_le_bytes());
+}
+
+pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), SnapshotError> {
+    let corrupt = |what: &str| SnapshotError::CorruptData(format!("3D physics: {what}"));
+    let word = |at: usize| Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?));
+    if bytes.get(..8) != Some(&MAGIC) {
+        return Err(corrupt("not a snapshot of this version"));
+    }
+    let (Some(world), Some(sum)) = (word(8), word(16)) else { return Err(corrupt("the header is cut off")) };
+    let mut rest = &bytes[HEADER..];
+    if checksum(world, rest) != sum {
+        return Err(corrupt("the checksum is wrong"));
+    }
+    let holes: Holes = read(&mut rest)?;
+
+    // Back to what `bincode` would have written.
+    let mut content = rest.to_vec();
+    for at in &holes.worlds {
+        let at = *at as usize;
+        let place = content.get_mut(at..at.saturating_add(8)).ok_or_else(|| corrupt("an id lies outside"))?;
+        place.copy_from_slice(&world.to_le_bytes());
+    }
+    let mut full = Vec::with_capacity(content.len());
+    let mut built: BTreeMap<_, Vec<u8>> = BTreeMap::new();
+    let mut from = 0;
+    for (at, shape) in &holes.shapes {
+        let at = *at as usize;
+        full.extend_from_slice(content.get(from..at).ok_or_else(|| corrupt("a shape lies outside"))?);
+        from = at;
+        let key = shape.order();
+        if let std::collections::btree_map::Entry::Vacant(entry) = built.entry(key) {
+            let solid = shape.build(shapes).ok_or_else(|| missing(shape.key))?;
+            entry.insert(bincode::serialize(&solid).map_err(|e| corrupt(&e.to_string()))?);
+        }
+        full.extend_from_slice(&built[&key]);
+    }
+    full.extend_from_slice(&content[from..]);
+
+    let mut rest = &full[..];
+    let read: In = read(&mut rest)?;
+    if !rest.is_empty() {
+        return Err(corrupt("there is more than one state in it"));
+    }
+    let change = |(began, a, b, sensor, point, normal): Change| Contact3D {
+        phase: if began { ContactPhase3D::Began } else { ContactPhase3D::Ended },
+        a,
+        b,
+        sensor,
+        point,
+        normal,
+    };
+    let owner = |(id, record): (&EntityId, &Record)| {
+        let id = *id;
+        let handles: Vec<_> = record.colliders.iter().filter_map(|c| c.handle).collect();
+        handles.into_iter().map(move |handle| (handle.into_raw_parts(), id))
+    };
+    let state = State {
+        owners: read.records.iter().flat_map(owner).collect(),
+        sim: Sim {
+            params: read.params,
+            islands: read.islands,
+            broad: read.broad,
+            narrow: read.narrow,
+            bodies: read.bodies,
+            colliders: read.colliders,
+            joints: read.joints,
+            multibodies: read.multibodies,
+            ..Default::default()
+        },
+        records: read.records,
+        retired: read.retired,
+        pushes: read.pushes,
+        contacts: Contacts { counts: read.counts, changes: read.changes.into_iter().map(change).collect() },
+        syncs: read.syncs,
+        ..Default::default()
+    };
+    Ok((state, read.gravity))
+}
+
+fn read<T: DeserializeOwned>(from: &mut &[u8]) -> Result<T, SnapshotError> {
+    let mut source = bincode::Deserializer::with_reader(from, bincode::options().with_fixint_encoding());
+    T::deserialize(&mut source).map_err(|e| SnapshotError::CorruptData(format!("3D physics: {e}")))
+}
+
+fn missing(key: ShapeKey) -> SnapshotError {
+    let hash: String = key.0.iter().map(|b| format!("{b:02x}")).collect();
+    SnapshotError::CodecDecode {
+        kind: "resource",
+        tag: "physics3d".into(),
+        message: format!("the static shape {hash} isn't registered"),
+    }
+}
+
+/// FNV-1a over eight bytes at a time.
+fn checksum(world: u64, bytes: &[u8]) -> u64 {
+    let mix = |sum: u64, word: u64| {
+        let sum = (sum ^ word).wrapping_mul(0x0000_0100_0000_01b3);
+        // The product alone never carries a high bit down.
+        sum ^ sum >> 32
+    };
+    let words = bytes.chunks(8).map(|chunk| {
+        let mut word = [0; 8];
+        word[..chunk.len()].copy_from_slice(chunk);
+        u64::from_le_bytes(word)
+    });
+    words.fold(mix(0xcbf2_9ce4_8422_2325 ^ bytes.len() as u64, world), mix)
+}
+
+/// Writes what `bincode::serialize` does, apart from the holes.
+#[derive(Default)]
+struct Writer {
+    bytes: Vec<u8>,
+    holes: Holes,
+    world: u64,
+    /// What the registry knows about each collider, in the order they are written.
+    shapes: Vec<Option<Built>>,
+    next: usize,
+    /// How many shapes the current one lies in.
+    depth: usize,
+    /// Set between the start of an entity id and its number of the world.
+    id: bool,
+}
+
+impl Writer {
+    fn length(&mut self, len: Option<usize>) -> Result<(), bincode::Error> {
+        let len = len.ok_or(bincode::ErrorKind::SequenceMustHaveLength)?;
+        self.bytes.extend_from_slice(&(len as u64).to_le_bytes());
+        Ok(())
+    }
+    fn variant(&mut self, index: u32) {
+        self.bytes.extend_from_slice(&index.to_le_bytes());
+    }
+}
+
+macro_rules! numbers {
+    ($($name:ident $type:ty),*) => {
+        $(fn $name(self, v: $type) -> Result<(), bincode::Error> {
+            self.bytes.extend_from_slice(&v.to_le_bytes());
+            Ok(())
+        })*
+    };
+}
+
+impl ser::Serializer for &mut Writer {
+    type Ok = ();
+    type Error = bincode::Error;
+    type SerializeSeq = Self;
+    type SerializeTuple = Self;
+    type SerializeTupleStruct = Self;
+    type SerializeTupleVariant = Self;
+    type SerializeMap = Self;
+    type SerializeStruct = Self;
+    type SerializeStructVariant = Self;
+
+    numbers!(
+        serialize_i8 i8, serialize_i16 i16, serialize_i32 i32, serialize_i64 i64, serialize_i128 i128,
+        serialize_u8 u8, serialize_u16 u16, serialize_u32 u32, serialize_u64 u64, serialize_u128 u128,
+        serialize_f32 f32, serialize_f64 f64
+    );
+
+    fn serialize_bool(self, v: bool) -> Result<(), bincode::Error> {
+        self.serialize_u8(v.into())
+    }
+    fn serialize_char(self, v: char) -> Result<(), bincode::Error> {
+        self.bytes.extend_from_slice(v.encode_utf8(&mut [0; 4]).as_bytes());
+        Ok(())
+    }
+    fn serialize_str(self, v: &str) -> Result<(), bincode::Error> {
+        self.serialize_bytes(v.as_bytes())
+    }
+    fn serialize_bytes(self, v: &[u8]) -> Result<(), bincode::Error> {
+        self.length(Some(v.len()))?;
+        self.bytes.extend_from_slice(v);
+        Ok(())
+    }
+    fn serialize_none(self) -> Result<(), bincode::Error> {
+        self.serialize_u8(0)
+    }
+    fn serialize_some<T: Serialize + ?Sized>(self, v: &T) -> Result<(), bincode::Error> {
+        self.bytes.push(1);
+        v.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<(), bincode::Error> {
+        Ok(())
+    }
+    fn serialize_unit_struct(self, _: &'static str) -> Result<(), bincode::Error> {
+        Ok(())
+    }
+    fn serialize_unit_variant(self, _: &'static str, i: u32, _: &'static str) -> Result<(), bincode::Error> {
+        self.variant(i);
+        Ok(())
+    }
+    fn serialize_newtype_struct<T: Serialize + ?Sized>(self, _: &'static str, v: &T) -> Result<(), bincode::Error> {
+        v.serialize(self)
+    }
+    fn serialize_newtype_variant<T: Serialize + ?Sized>(
+        self,
+        name: &'static str,
+        index: u32,
+        _: &'static str,
+        v: &T,
+    ) -> Result<(), bincode::Error> {
+        // Parry writes every shape as this enum.
+        let shape = name == "TypedShape";
+        if shape && self.depth == 0 {
+            let built = self.shapes.get(self.next).copied().flatten();
+            self.next += 1;
+            if let Some(built) = built {
+                self.holes.shapes.push((self.bytes.len() as u64, built));
+                return Ok(());
+            }
+        }
+        self.variant(index);
+        self.depth += usize::from(shape);
+        v.serialize(&mut *self)?;
+        self.depth -= usize::from(shape);
+        Ok(())
+    }
+    fn serialize_seq(self, len: Option<usize>) -> Result<Self, bincode::Error> {
+        self.length(len)?;
+        Ok(self)
+    }
+    fn serialize_tuple(self, _: usize) -> Result<Self, bincode::Error> {
+        Ok(self)
+    }
+    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Self, bincode::Error> {
+        Ok(self)
+    }
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        index: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self, bincode::Error> {
+        self.variant(index);
+        Ok(self)
+    }
+    fn serialize_map(self, len: Option<usize>) -> Result<Self, bincode::Error> {
+        self.length(len)?;
+        Ok(self)
+    }
+    fn serialize_struct(self, name: &'static str, _: usize) -> Result<Self, bincode::Error> {
+        self.id = name == "EntityId";
+        Ok(self)
+    }
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        index: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self, bincode::Error> {
+        self.variant(index);
+        Ok(self)
+    }
+    fn is_human_readable(&self) -> bool {
+        false
+    }
+}
+
+macro_rules! parts {
+    ($($trait:ident $method:ident),*) => {
+        $(impl ser::$trait for &mut Writer {
+            type Ok = ();
+            type Error = bincode::Error;
+            fn $method<T: Serialize + ?Sized>(&mut self, v: &T) -> Result<(), bincode::Error> {
+                v.serialize(&mut **self)
+            }
+            fn end(self) -> Result<(), bincode::Error> {
+                Ok(())
+            }
+        })*
+    };
+}
+parts!(
+    SerializeSeq serialize_element, SerializeTuple serialize_element,
+    SerializeTupleStruct serialize_field, SerializeTupleVariant serialize_field
+);
+
+impl ser::SerializeMap for &mut Writer {
+    type Ok = ();
+    type Error = bincode::Error;
+    fn serialize_key<T: Serialize + ?Sized>(&mut self, v: &T) -> Result<(), bincode::Error> {
+        v.serialize(&mut **self)
+    }
+    fn serialize_value<T: Serialize + ?Sized>(&mut self, v: &T) -> Result<(), bincode::Error> {
+        v.serialize(&mut **self)
+    }
+    fn end(self) -> Result<(), bincode::Error> {
+        Ok(())
+    }
+}
+
+impl ser::SerializeStruct for &mut Writer {
+    type Ok = ();
+    type Error = bincode::Error;
+    fn serialize_field<T: Serialize + ?Sized>(&mut self, name: &'static str, v: &T) -> Result<(), bincode::Error> {
+        let world = std::mem::take(&mut self.id) && name == "world";
+        let at = self.bytes.len();
+        v.serialize(&mut **self)?;
+        if let (true, Some(place)) = (world, self.bytes.get_mut(at..at + 8)) {
+            self.world = u64::from_le_bytes((&*place).try_into().expect("it is eight bytes"));
+            place.fill(0);
+            self.holes.worlds.push(at as u64);
+        }
+        Ok(())
+    }
+    fn end(self) -> Result<(), bincode::Error> {
+        Ok(())
+    }
+}
+
+impl ser::SerializeStructVariant for &mut Writer {
+    type Ok = ();
+    type Error = bincode::Error;
+    fn serialize_field<T: Serialize + ?Sized>(&mut self, _: &'static str, v: &T) -> Result<(), bincode::Error> {
+        v.serialize(&mut **self)
+    }
+    fn end(self) -> Result<(), bincode::Error> {
+        Ok(())
+    }
+}
