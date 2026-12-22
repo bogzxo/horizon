@@ -782,6 +782,7 @@ fn maps_cut_holes_into_shadows() {
 fn time_of_shadow_pages() {
     each("time_of_shadow_pages", |name, gpu| {
         if !gpu.device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS) {
+            assert!(!cfg!(target_os = "macos"), "NOT POSSIBLE ON METAL: no timestamps inside an encoder");
             println!("{name}: no timestamps");
             return;
         }

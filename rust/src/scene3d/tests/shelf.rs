@@ -1,0 +1,93 @@
+//! A mesh library in memory, for the tests of this module and for the window test.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use glam::Vec3;
+
+use crate::assets3d::{CookTicket, Keep, MeshSource};
+use crate::blockout3d::BlockKey;
+use crate::blockout3d::shape::canonical_spec;
+use crate::render3d::nanite::{CookOptions, MeshAsset, SerialJobs, cook, fixtures};
+use crate::scene::{EntityId, Spatial, Transform3D, World};
+use crate::scene3d::meshes::{MeshLibrary3D, MeshState3D, ReadyMesh3D};
+
+#[derive(Default)]
+pub(super) struct Shelf {
+    pub(super) tickets: Vec<Option<MeshSource>>,
+    /// Requests are answered with "waiting" while this is on.
+    pub(super) slow: bool,
+    /// Goes up when the file on disk changes.
+    pub(super) edition: u64,
+    pub(super) files: HashMap<u64, ReadyMesh3D>,
+    pub(super) blocks: Mutex<HashMap<BlockKey, ReadyMesh3D>>,
+    /// What tickets had before their last replacement, while `slow` is on.
+    pub(super) before: HashMap<u64, ReadyMesh3D>,
+    pub(super) replaced: Vec<Keep>,
+}
+
+pub(super) fn ready(mesh: Arc<dyn MeshAsset>) -> ReadyMesh3D {
+    let slots = ["left".to_string(), "right".to_string()];
+    ReadyMesh3D { mesh, slots: slots.into(), materials: [None].into(), textures: [].into() }
+}
+
+impl MeshLibrary3D for Shelf {
+    fn request(&mut self, source: MeshSource) -> CookTicket {
+        self.files.entry(self.edition).or_insert_with(|| ready(Arc::new(fixtures::three_levels())));
+        self.tickets.push(Some(source));
+        CookTicket(self.tickets.len() as u64)
+    }
+    fn state(&self, ticket: CookTicket) -> MeshState3D {
+        if self.slow {
+            return self.before.get(&ticket.0).map_or(MeshState3D::Waiting, |mesh| MeshState3D::Ready(mesh.clone()));
+        }
+        match &self.tickets[ticket.0 as usize - 1] {
+            None => MeshState3D::Failed("released".into()),
+            Some(MeshSource::File(path)) if path.as_str() == "missing.glb" => MeshState3D::Failed("no file".into()),
+            Some(MeshSource::File(_)) => MeshState3D::Ready(self.files[&self.edition].clone()),
+            Some(MeshSource::Block(spec)) => {
+                let mut blocks = self.blocks.lock().unwrap();
+                let make = || {
+                    let mesh = canonical_spec(spec).mesh();
+                    ready(Arc::new(cook(&mesh, &CookOptions::default(), &SerialJobs).unwrap()))
+                };
+                MeshState3D::Ready(blocks.entry(spec.canonical().0).or_insert_with(make).clone())
+            }
+            Some(MeshSource::Cut(tree)) => {
+                let mesh = match tree.mesh() {
+                    Ok(mesh) => mesh,
+                    Err(problem) => return MeshState3D::Failed(problem.to_string()),
+                };
+                let slots = mesh.slots.iter().map(|slot| slot.name.clone()).collect();
+                let mesh = Arc::new(cook(&mesh, &CookOptions::default(), &SerialJobs).unwrap());
+                MeshState3D::Ready(ReadyMesh3D { slots, ..ready(mesh) })
+            }
+        }
+    }
+    fn replace(&mut self, ticket: CookTicket, source: MeshSource, keep: Keep) -> bool {
+        if self.slow {
+            return false;
+        }
+        if let MeshState3D::Ready(mesh) = self.state(ticket) {
+            self.before.insert(ticket.0, mesh);
+        }
+        self.tickets[ticket.0 as usize - 1] = Some(source);
+        self.replaced.push(keep);
+        true
+    }
+    fn is_replacing(&self, _: CookTicket) -> bool {
+        self.slow
+    }
+    fn version(&self) -> u64 {
+        self.edition
+    }
+    fn release(&mut self, ticket: CookTicket) {
+        self.tickets[ticket.0 as usize - 1] = None;
+    }
+}
+
+pub(super) fn place(world: &mut World, at: Vec3) -> EntityId {
+    let id = world.spawn("thing");
+    world.set_spatial(id, Spatial::D3(Transform3D::at(at)));
+    id
+}

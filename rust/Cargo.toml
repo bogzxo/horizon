@@ -96,6 +96,8 @@ effects = ["dep:horizon-tween", "dep:horizon-lighting", "horizon-tilemap?/lighti
 gamepad = ["horizon-input/hardware"]
 # The 3D renderer. Off until wave 2 of the Horizon 3D plan is green, then it joins `default`.
 nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-blockout3d", "dep:intel_tex_2"]
+# Builds the window test of the 3D scene as a program, for macOS.
+window-test = ["nanite"]
 
 [dependencies]
 serde.workspace = true
@@ -175,6 +177,11 @@ web-sys = { version = "0.3", features = ["Blob", "DataTransfer", "Document", "Dr
 name = "horizon-player"
 path = "src/bin/horizon_player.rs"
 required-features = ["assets", "tools"]
+
+[[test]]
+name = "scene3d_window"
+harness = false
+required-features = ["window-test"]
 
 [[example]]
 name = "editor_tools"

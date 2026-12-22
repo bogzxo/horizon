@@ -16,7 +16,8 @@ use crate::shaders::{COMMON, SHADOW, TYPES};
 use crate::view::{self, ViewInputs, instance_rows};
 use crate::{Caps3D, HardwareRaster, Settings3D, SoftwareRaster};
 
-pub const BACKENDS: [&str; 3] = ["Vulkan", "DX12 with FXC", "DX12 with DXC"];
+pub const BACKENDS: &[&str] =
+    if cfg!(target_os = "macos") { &["Metal"] } else { &["Vulkan", "DX12 with FXC", "DX12 with DXC"] };
 const ONLY: &str = "HORIZON_GPU_TEST_ONLY";
 
 /// Runs a test on every backend, each in a process of its own. `HORIZON_GPU_TEST_ONLY` picks one by its name.
@@ -27,7 +28,7 @@ pub fn each(test: &str, run: impl FnOnce(&'static str, Gpu)) {
         let name = BACKENDS.iter().find(|b| **b == only).unwrap_or_else(|| panic!("there is no {only:?}"));
         return run(name, device(name));
     }
-    let backends = BACKENDS.iter().filter(|b| cfg!(windows) || **b == "Vulkan").filter(|b| has_dxc || !b.ends_with("DXC"));
+    let backends = BACKENDS.iter().filter(|b| cfg!(windows) || **b == "Vulkan" || **b == "Metal").filter(|b| has_dxc || !b.ends_with("DXC"));
     let mut failed = vec![];
     for backend in backends {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -46,7 +47,11 @@ pub fn each(test: &str, run: impl FnOnce(&'static str, Gpu)) {
 
 pub fn device(name: &str) -> Gpu {
     let mut description = wgpu::InstanceDescriptor::new_without_display_handle();
-    description.backends = if name == "Vulkan" { wgpu::Backends::VULKAN } else { wgpu::Backends::DX12 };
+    description.backends = match name {
+        "Vulkan" => wgpu::Backends::VULKAN,
+        "Metal" => wgpu::Backends::METAL,
+        _ => wgpu::Backends::DX12,
+    };
     if name.ends_with("DXC") {
         let dxc_path = std::env::var("HORIZON_DXC").expect("HORIZON_DXC names a dxcompiler.dll");
         description.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::DynamicDxc { dxc_path };

@@ -200,7 +200,7 @@ impl Bench {
         }
         let instance = if rig.name == "DX12" { GraphicsDevice::instance_3d() } else {
             let mut vulkan = wgpu::InstanceDescriptor::new_without_display_handle();
-            vulkan.backends = wgpu::Backends::VULKAN;
+            vulkan.backends = if rig.name == "Metal" { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN };
             wgpu::Instance::new(vulkan)
         };
         let mut device = pollster::block_on(GraphicsDevice::request(&instance, None)).unwrap();
@@ -699,11 +699,12 @@ fn rows_of_128_groups_draw_every_cluster() {
 #[ignore = "needs a GPU"]
 fn s32_needs_no_optional_feature() {
     Bench::each("s32_needs_no_optional_feature", |mut bench| {
-        if bench.rig.name != "DX12" {
+        if !["DX12", "Metal"].contains(&bench.rig.name) {
             return;
         }
         let device = pollster::block_on(GraphicsDevice::headless()).unwrap();
-        let mut plain = Bench::new(Rig::on("DX12 with FXC", device, Caps3D::default()));
+        let plain_name = if bench.rig.name == "Metal" { "Metal, core WebGPU" } else { "DX12 with FXC" };
+        let mut plain = Bench::new(Rig::on(plain_name, device, Caps3D::default()));
         assert_eq!(plain.tiers(), [SoftwareRaster::S32]);
         let mut random = Random(53);
         let mut scene = swarm(60_000, 0.01..0.06, &mut random);
