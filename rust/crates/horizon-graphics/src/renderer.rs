@@ -20,9 +20,10 @@ use crate::image::{Dirty, ImageData};
 use crate::{
     BlendMode, Canvas, Color, Filter, GpuLayers, GraphicsDevice, GraphicsError, Image, RenderTarget,
 };
+use horizon_core::diagnostics::StartupTrace;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 use wgpu::{
     BindingResource, BindingType, BufferUsages, ShaderStages, TextureFormat, TextureUsages,
@@ -350,6 +351,9 @@ impl FadeResources {
     }
 }
 
+/// The format drawn to, whether it draws meshes, and how it blends.
+type PipelineKey = (TextureFormat, bool, BlendMode);
+
 /// What every canvas renderer of a device has alike: the parsed shader, the layouts, the samplers and the
 /// pipelines made so far. A pipeline is made by the first draw that needs it, so a frame waits only for the
 /// ones it uses, and the renderers of other windows and targets get it as it is.
@@ -360,7 +364,8 @@ pub(crate) struct CanvasShared {
     layout: wgpu::PipelineLayout,
     /// Nearest and linear.
     samplers: [wgpu::Sampler; 2],
-    pipelines: Mutex<HashMap<(TextureFormat, bool, BlendMode), wgpu::RenderPipeline>>,
+    /// Each has a lock of its own, so that two threads can make two at once.
+    pipelines: Mutex<HashMap<PipelineKey, Arc<OnceLock<wgpu::RenderPipeline>>>>,
 }
 impl std::fmt::Debug for CanvasShared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -416,30 +421,38 @@ impl CanvasShared {
         }
     }
 
-    fn pipeline(
+    pub(crate) fn pipeline(
         &self,
         device: &wgpu::Device,
         format: TextureFormat,
         mesh: bool,
         mode: BlendMode,
     ) -> wgpu::RenderPipeline {
-        self.pipelines
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry((format, mesh, mode))
-            .or_insert_with(|| {
-                Renderer2D::pipeline(
-                    device,
-                    format,
-                    &self.layout,
-                    &self.shader,
-                    mode,
-                    mesh,
-                    None,
-                    false,
-                )
-            })
-            .clone()
+        let slot = Arc::clone(
+            self.pipelines
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry((format, mesh, mode))
+                .or_default(),
+        );
+        slot.get_or_init(|| {
+            let made = Renderer2D::pipeline(
+                device,
+                format,
+                &self.layout,
+                &self.shader,
+                mode,
+                mesh,
+                None,
+                false,
+            );
+            if StartupTrace::is_on() {
+                let what = if mesh { "mesh" } else { "canvas" };
+                StartupTrace::mark(&format!("{what} pipeline {mode:?} for {format:?} made"));
+            }
+            made
+        })
+        .clone()
     }
 
     pub(crate) fn pipeline_count(&self) -> usize {
