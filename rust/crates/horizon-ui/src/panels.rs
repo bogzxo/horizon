@@ -5957,18 +5957,120 @@ impl EmptyState {
         self
     }
 
-    fn cta_rect(&self, font: &Font, bounds: Rect) -> Option<Rect> {
+    /// Where the description breaks to fit `width`: the end of the line that starts at `from`.
+    fn line_end(&self, font: &Font, from: usize, width: f32) -> usize {
+        let px = crate::theme::TypeScale::DEFAULT.body.size;
+        let text = &self.description;
+        let mut end = from;
+        for (at, _) in text[from..]
+            .match_indices(' ')
+            .chain([(text.len() - from, "")])
+        {
+            let next = from + at;
+            if end > from && font.measure(&text[from..next], px).x > width {
+                break;
+            }
+            end = next;
+        }
+        end
+    }
+
+    fn line_count(&self, font: &Font, width: f32) -> usize {
+        let mut from = 0;
+        let mut lines = 0;
+        while from < self.description.len() {
+            from = self.line_end(font, from, width) + 1;
+            lines += 1;
+        }
+        lines.max(1)
+    }
+
+    /// The top of the block and the height of one description line.
+    fn layout(&self, font: &Font, area: Rect) -> (f32, f32) {
+        let ts = crate::theme::TypeScale::DEFAULT;
+        let line = (font.line_height(ts.body.size) + 2.0).round();
+        let extra = (self.line_count(font, area.width - 24.0) - 1) as f32 * line;
+        let lead = if self.action_label.is_some() {
+            56.0
+        } else {
+            40.0
+        };
+        (
+            (area.center().y - lead - extra * 0.5)
+                .max(area.y + 8.0)
+                .round(),
+            line,
+        )
+    }
+
+    /// Where the button is when the state is painted in `area`, for a widget that hit-tests it itself.
+    #[must_use]
+    pub fn action_rect(&self, font: &Font, area: Rect) -> Option<Rect> {
         let label = self.action_label.as_deref()?;
         let px = crate::theme::TypeScale::DEFAULT.body_strong.size;
+        let (top, line) = self.layout(font, area);
         let w = (font.semibold().measure(label, px).x + 28.0).max(96.0);
         let h = 32.0;
-        let y = bounds.center().y + 38.0;
+        let y = top + 80.0 + self.line_count(font, area.width - 24.0) as f32 * line;
         Some(Rect::new(
-            (bounds.center().x - w * 0.5).round(),
+            (area.center().x - w * 0.5).round(),
             y.round(),
             w,
             h,
         ))
+    }
+
+    /// Paints the state in `area`, for a widget that shows it in a part of itself.
+    pub fn paint_at(
+        &self,
+        canvas: &mut Canvas,
+        font: &Font,
+        t: &Theme,
+        area: Rect,
+        hovered: bool,
+        scale: f32,
+    ) {
+        let ts = t.type_scale();
+        let cx = area.center().x;
+        let (top_y, line) = self.layout(font, area);
+
+        if let Some(ch) = crate::display::codicon_char(&self.icon) {
+            let icon_rect = Rect::new((cx - 16.0).round(), top_y, 32.0, 32.0);
+            crate::display::draw_codicon(canvas, ch, icon_rect, t.text_faint(), scale);
+        }
+        let semi = font.semibold();
+        let tw = semi.measure(&self.title, ts.headline.size).x;
+        canvas.text(
+            &semi,
+            &self.title,
+            Vec2::new((cx - tw * 0.5).round(), (top_y + 42.0).round()),
+            ts.headline.size,
+            t.text,
+        );
+        let mut from = 0;
+        let mut y = top_y + 72.0;
+        while from < self.description.len() {
+            let end = self.line_end(font, from, area.width - 24.0);
+            let shown = &self.description[from..end];
+            let dw = font.measure(shown, ts.body.size).x;
+            canvas.text(
+                font,
+                shown,
+                Vec2::new((cx - dw * 0.5).round(), y.round()),
+                ts.body.size,
+                t.text_dim(),
+            );
+            from = end + 1;
+            y += line;
+        }
+        if let Some(label) = self.action_label.as_deref()
+            && let Some(rect) = self.action_rect(font, area)
+        {
+            crate::controls::ButtonFace::new(label, crate::controls::ButtonVariant::Primary)
+                .hovered(hovered)
+                .px(ts.body_strong.size)
+                .paint(canvas, &semi, t, rect);
+        }
     }
 }
 
@@ -5982,64 +6084,14 @@ impl Widget for EmptyState {
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
-        let b = ctx.bounds;
-        let t = ctx.theme;
-        let ts = t.type_scale();
-        let cx = b.center().x;
-        let top_y = b.center().y
-            - if self.action_label.is_some() {
-                56.0
-            } else {
-                40.0
-            };
-
-        if let Some(ch) = crate::display::codicon_char(&self.icon) {
-            let icon_rect = Rect::new((cx - 16.0).round(), top_y.round(), 32.0, 32.0);
-            crate::display::draw_codicon(ctx.canvas, ch, icon_rect, t.text_faint(), ctx.scale);
-        }
-        let semi = ctx.font.semibold();
-        let tw = semi.measure(&self.title, ts.headline.size).x;
-        ctx.canvas.text(
-            &semi,
-            &self.title,
-            Vec2::new((cx - tw * 0.5).round(), (top_y + 42.0).round()),
-            ts.headline.size,
-            t.text,
-        );
-        let dw = ctx.font.measure(&self.description, ts.body.size).x;
-        ctx.canvas.text(
-            ctx.font,
-            &self.description,
-            Vec2::new((cx - dw * 0.5).round(), (top_y + 72.0).round()),
-            ts.body.size,
-            t.text_dim(),
-        );
-        if let Some(label) = self.action_label.as_deref()
-            && let Some(rect) = self.cta_rect(ctx.font, b)
-        {
-            let fill = if self.hovered_cta {
-                towards(t.accent, Color::WHITE, 0.12)
-            } else {
-                t.accent
-            };
-            ctx.canvas.rounded_rect(rect, 6.0, fill);
-            let ink = t.on_accent_for();
-            let lw = semi.measure(label, ts.body_strong.size).x;
-            let ly = (rect.y + (rect.height - semi.line_height(ts.body_strong.size)) * 0.5).round();
-            ctx.canvas.text(
-                &semi,
-                label,
-                Vec2::new((rect.center().x - lw * 0.5).round(), ly),
-                ts.body_strong.size,
-                ink,
-            );
-        }
+        let (area, scale, theme) = (ctx.bounds, ctx.scale, ctx.theme);
+        self.paint_at(ctx.canvas, ctx.font, theme, area, self.hovered_cta, scale);
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         if let InputEvent::Pointer(p) = &event.event {
             let hit = self
-                .cta_rect(&ctx.font, ctx.bounds)
+                .action_rect(&ctx.font, ctx.bounds)
                 .is_some_and(|r| r.contains(p.position));
             match p.phase {
                 Phase::Move => {

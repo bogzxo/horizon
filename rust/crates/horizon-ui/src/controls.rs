@@ -1029,6 +1029,161 @@ pub enum ButtonVariant {
     Icon,
 }
 
+/// The face and label of a button, for a widget that draws and hit-tests its own controls, so its buttons look
+/// like a [`Button`] of the same [`ButtonVariant`].
+#[derive(Clone, Copy, Debug)]
+pub struct ButtonFace<'a> {
+    pub label: &'a str,
+    /// A Codicon drawn before the label.
+    pub icon: Option<&'a str>,
+    pub variant: ButtonVariant,
+    /// The size of the label.
+    pub px: f32,
+    pub hovered: bool,
+    /// The chosen one of a group, filled neutrally.
+    pub selected: bool,
+    pub enabled: bool,
+    /// What a filled button is filled with when it is neither the accent nor the danger colour.
+    pub fill: Option<Color>,
+}
+
+impl<'a> ButtonFace<'a> {
+    pub const RADIUS: f32 = 6.0;
+    const ICON_GAP: f32 = 6.0;
+
+    #[must_use]
+    pub fn new(label: &'a str, variant: ButtonVariant) -> Self {
+        Self {
+            label,
+            icon: None,
+            variant,
+            px: 12.5,
+            hovered: false,
+            selected: false,
+            enabled: true,
+            fill: None,
+        }
+    }
+
+    /// The accent button of a view when `primary`, an ordinary one otherwise.
+    #[must_use]
+    pub fn primary_if(label: &'a str, primary: bool) -> Self {
+        let variant = if primary {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Secondary
+        };
+        Self::new(label, variant)
+    }
+
+    #[must_use]
+    pub fn hovered(mut self, hovered: bool) -> Self {
+        self.hovered = hovered;
+        self
+    }
+
+    #[must_use]
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    #[must_use]
+    pub fn icon(mut self, icon: Option<&'a str>) -> Self {
+        self.icon = icon;
+        self
+    }
+
+    #[must_use]
+    pub fn px(mut self, px: f32) -> Self {
+        self.px = px;
+        self
+    }
+
+    #[must_use]
+    pub fn fill(mut self, fill: Color) -> Self {
+        self.fill = Some(fill);
+        self
+    }
+
+    pub fn paint(&self, canvas: &mut Canvas, font: &Font, theme: &crate::Theme, rect: Rect) {
+        let base = self.fill.or(match self.variant {
+            ButtonVariant::Primary => Some(theme.accent),
+            ButtonVariant::Danger => Some(theme.danger),
+            _ => None,
+        });
+        let bare = matches!(self.variant, ButtonVariant::Ghost | ButtonVariant::Icon);
+        let (body, edge, ink) = if !self.enabled {
+            let edge = (!bare).then(|| theme.hairline());
+            (None, edge, with_alpha(theme.text, 0.45))
+        } else if let Some(base) = base {
+            let body = if self.hovered {
+                base.lerp(theme.text, 0.12)
+            } else {
+                base
+            };
+            let ink = if base == theme.accent {
+                theme.on_accent_for()
+            } else if body.luminance() > 0.35 {
+                Color::rgb8(14, 20, 16)
+            } else {
+                Color::WHITE
+            };
+            (Some(body), None, ink)
+        } else if self.selected {
+            let body = with_alpha(theme.text, 0.12);
+            (Some(body), Some(theme.hairline_strong()), theme.text)
+        } else if bare {
+            (self.hovered.then_some(theme.hover), None, theme.text)
+        } else {
+            let body = if self.hovered {
+                theme.hover
+            } else {
+                theme.raised()
+            };
+            (Some(body), Some(theme.hairline_strong()), theme.text)
+        };
+        if let Some(body) = body {
+            canvas.rounded_rect(rect, Self::RADIUS, body);
+        }
+        if let Some(edge) = edge {
+            canvas.stroke_rect(rect, Self::RADIUS, 1.0, edge);
+        }
+
+        let glyph = self.icon.and_then(crate::display::codicon_char);
+        let lead = match glyph {
+            Some(_) if self.label.is_empty() => self.px + 1.0,
+            Some(_) => self.px + 1.0 + Self::ICON_GAP,
+            None => 0.0,
+        };
+        let width = font.measure(self.label, self.px).x + lead;
+        let x = (rect.x + ((rect.width - width) * 0.5).max(4.0)).round();
+        let y = (rect.y + (rect.height - font.line_height(self.px)) * 0.5).round();
+        canvas.clipped(rect, |canvas| {
+            if let Some(glyph) = glyph {
+                let size = self.px + 1.0;
+                let icons = Font::icons();
+                let mut bytes = [0; 4];
+                let top = (rect.y + (rect.height - icons.line_height(size)) * 0.5).round();
+                canvas.text(
+                    &icons,
+                    glyph.encode_utf8(&mut bytes),
+                    Vec2::new(x, top),
+                    size,
+                    ink,
+                );
+            }
+            canvas.text(font, self.label, Vec2::new(x + lead, y), self.px, ink);
+        });
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Button {
     pub label: String,
@@ -3949,6 +4104,21 @@ impl ListRow {
         self.detail = detail.into();
         self
     }
+
+    /// What lies behind a row that is chosen or under the pointer, for a list that draws its own rows.
+    pub fn paint_state(
+        canvas: &mut Canvas,
+        theme: &crate::Theme,
+        row: Rect,
+        selected: bool,
+        hovered: bool,
+    ) {
+        if selected {
+            canvas.rounded_rect(row, 6.0, theme.selection);
+        } else if hovered {
+            canvas.rounded_rect(row, 6.0, theme.hover);
+        }
+    }
 }
 
 impl Widget for ListRow {
@@ -3968,11 +4138,13 @@ impl Widget for ListRow {
         let b = ctx.bounds;
         let theme = ctx.theme;
         let enabled = self.enabled && ctx.enabled;
-        if self.selected {
-            ctx.canvas.rounded_rect(b, 6.0, theme.selection);
-        } else if ctx.hovered && self.hovered && enabled {
-            ctx.canvas.rounded_rect(b, 6.0, theme.hover);
-        }
+        Self::paint_state(
+            ctx.canvas,
+            theme,
+            b,
+            self.selected,
+            ctx.hovered && self.hovered && enabled,
+        );
         let px = 13.0;
         let ink = if enabled {
             theme.text
