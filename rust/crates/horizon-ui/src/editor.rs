@@ -255,7 +255,52 @@ struct Syntax {
     /// The version of the document that was read.
     version: u64,
     /// The lines read since somebody last took them, whether or not they came out different.
-    fresh: RefCell<Range<usize>>,
+    fresh: RefCell<FreshLines>,
+}
+
+/// Two stretches of lines, because the rest of a long file is read far away from the edits. One
+/// stretch from the caret to there would be most of the file.
+#[derive(Clone, Default)]
+struct FreshLines([Range<usize>; 2]);
+
+impl FreshLines {
+    fn all() -> Self {
+        Self([0..usize::MAX, 0..0])
+    }
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(Range::is_empty)
+    }
+    fn add(&mut self, lines: Range<usize>) {
+        if lines.is_empty() {
+            return;
+        }
+        let join = |a: &Range<usize>, b: &Range<usize>| a.start.min(b.start)..a.end.max(b.end);
+        let [a, b] = &mut self.0;
+        if a.is_empty() {
+            *a = lines;
+        } else if b.is_empty() {
+            *b = lines;
+        } else if join(a, &lines).len() - a.len() <= join(b, &lines).len() - b.len() {
+            *a = join(a, &lines);
+        } else {
+            *b = join(b, &lines);
+        }
+        // Lines in both would be looked at twice.
+        if !b.is_empty() && a.start <= b.end && b.start <= a.end {
+            self.0 = [join(a, b), 0..0];
+        }
+    }
+    /// Makes room for lines that moved by up to `by`.
+    fn widen(&mut self, by: usize) {
+        for lines in &mut self.0 {
+            if !lines.is_empty() {
+                *lines = lines.start.saturating_sub(by)..lines.end.saturating_add(by);
+            }
+        }
+        let [a, b] = std::mem::take(&mut self.0);
+        self.add(a);
+        self.add(b);
+    }
 }
 
 impl Syntax {
@@ -268,19 +313,14 @@ impl Syntax {
             },
             truncated_lines: Vec::new(),
             version,
-            fresh: RefCell::new(0..usize::MAX),
+            fresh: RefCell::new(FreshLines::all()),
         }
     }
     fn mark_fresh(&mut self, lines: Range<usize>) {
-        let fresh = self.fresh.get_mut();
-        *fresh = if fresh.is_empty() {
-            lines
-        } else {
-            fresh.start.min(lines.start)..fresh.end.max(lines.end)
-        };
+        self.fresh.get_mut().add(lines);
     }
     fn mark_all_fresh(&mut self) {
-        *self.fresh.get_mut() = 0..usize::MAX;
+        *self.fresh.get_mut() = FreshLines::all();
     }
     /// Reads on until `end`, for a file whose text wasn't read all at once.
     fn read_through(&mut self, doc: &TextDocument, end: usize) {
@@ -327,15 +367,18 @@ impl Syntax {
         let before = tm.lexed_line_count();
         let read = tm.read_edit_fast(doc.lines(), doc.version(), edit);
         let after = tm.lexed_line_count();
+        // Below what was read so far the edit changes nothing that is known.
+        if edit.start_line >= before && read == 0 && after == before {
+            return;
+        }
         if before + edit.new_end_line != after + edit.old_end_line {
             self.mark_all_fresh();
             return;
         }
         // What was marked before the edit may have moved with it.
         let moved = edit.new_end_line.abs_diff(edit.old_end_line);
-        let fresh = self.fresh.get_mut();
-        if !fresh.is_empty() {
-            *fresh = fresh.start.saturating_sub(moved)..fresh.end.saturating_add(moved);
+        if moved != 0 {
+            self.fresh.get_mut().widen(moved);
         }
         self.mark_fresh(edit.start_line..edit.start_line + read);
     }
@@ -1551,7 +1594,7 @@ impl CodeEditor {
     /// those the highlighter had to read again because of it.
     fn read_folds(&self, cache: &mut EditorCache) -> Vec<FoldRange> {
         let count = self.doc.line_count();
-        let fresh = std::mem::replace(&mut *self.syntax().fresh.borrow_mut(), 0..0);
+        let fresh = std::mem::take(&mut *self.syntax().fresh.borrow_mut());
         let known = cache.fold_lines.len();
         let kept = cache.folds_language == Some(self.language);
         let touched = if kept && cache.folds_version == self.doc.version() && known == count {
@@ -1573,15 +1616,16 @@ impl CodeEditor {
             None
         };
         let (touched, fresh) = match touched {
-            Some(touched) => (touched, fresh.start.min(count)..fresh.end.min(count)),
+            Some(touched) => (touched, fresh.0),
             None => {
                 cache.fold_lines.clear();
                 cache.fold_lines.resize(count, overlays::FoldLine::default());
-                (0..count, 0..0)
+                (0..count, Default::default())
             }
         };
         let syntax = self.syntax();
-        for line in touched.chain(fresh) {
+        let fresh = fresh.map(|lines| lines.start.min(count)..lines.end.min(count));
+        for line in touched.chain(fresh.into_iter().flatten()) {
             cache.fold_lines[line] =
                 overlays::FoldLine::read(self.doc.line_at(line), syntax.line(line));
         }
@@ -5325,6 +5369,13 @@ mod tests {
     /// whole text again gives, whatever an edit does to the lines after it.
     #[test]
     fn folds_after_any_edit_are_those_of_the_whole_text() {
+        folds_follow_edits(|_, line| line);
+        // Most edits below what is read so far, as in a long file that was just opened.
+        folds_follow_edits(|ed, _| ed.syntax().lines_read().saturating_sub(HIGHLIGHT_LOOKAHEAD));
+    }
+
+    /// `read_to` gives the line to read on to out of a random one.
+    fn folds_follow_edits(read_to: impl Fn(&CodeEditor, usize) -> usize) {
         let block = "fn a() {\n    if b { c(\"{\"); }\n    // {\n    // }\n    /* { */ d();\n}\n\n";
         let mut ed = CodeEditor::new(block.repeat(400));
         let mut seed = 7_u64;
@@ -5347,7 +5398,10 @@ mod tests {
                     ed.document_mut().set_caret(at, to);
                     ed.insert_text(pieces[random(pieces.len())]);
                 }
-                3 => ed.ensure_highlight_through(line),
+                3 => {
+                    let line = read_to(&ed, line);
+                    ed.ensure_highlight_through(line);
+                }
                 _ => {
                     ed.document_mut().set_caret(at, at);
                     ed.insert_text(pieces[random(pieces.len())]);
@@ -5371,6 +5425,28 @@ mod tests {
             }
         }
         assert!(most > 100, "{most}");
+    }
+
+    #[test]
+    fn an_edit_below_what_is_read_so_far_marks_no_line_as_read_again() {
+        let mut ed = CodeEditor::new("fn a() {\n}\n".repeat(5_000));
+        ed.ensure_syntax_folds();
+        ed.document_mut()
+            .set_caret(TextPosition::new(8_000, 0), TextPosition::new(8_000, 0));
+        for text in ["x", "\n", "\n"] {
+            ed.insert_text(text);
+            assert!(ed.syntax().fresh.borrow().is_empty(), "after {text:?}");
+            ed.ensure_syntax_folds();
+        }
+        // An edit at the top and lines read on far away stay two short stretches.
+        ed.document_mut()
+            .set_caret(TextPosition::new(3, 0), TextPosition::new(3, 0));
+        ed.insert_text("\n");
+        let end = ed.syntax().lines_read();
+        ed.ensure_highlight_through(end);
+        let fresh = ed.syntax().fresh.borrow().clone();
+        let lines: usize = fresh.0.iter().map(Range::len).sum();
+        assert!(lines < HIGHLIGHT_LOOKAHEAD + 20, "{:?}", fresh.0);
     }
 
     #[test]
