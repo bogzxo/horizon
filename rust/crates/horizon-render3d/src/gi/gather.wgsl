@@ -36,9 +36,8 @@ fn from_square(place: vec2<f32>) -> vec3<f32> {
 }
 /// Faces look along +x, -x, +y, -y, +z and -z, as `face_rotation` in capture/mod.rs turns them.
 fn forward_of(face: u32) -> vec3<f32> {
-    var way = vec3<f32>(0.0);
-    way[face >> 1u] = select(1.0, -1.0, (face & 1u) == 1u);
-    return way;
+    // FXC, which DX12 has without dxcompiler.dll, can't write to a part of a vector that a number picks.
+    return vec3<f32>(vec3<u32>(face >> 1u) == vec3<u32>(0u, 1u, 2u)) * select(1.0, -1.0, (face & 1u) == 1u);
 }
 fn up_of(face: u32) -> vec3<f32> { return select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), (face >> 1u) == 1u); }
 
