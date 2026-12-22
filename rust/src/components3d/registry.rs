@@ -212,9 +212,11 @@ fn environment() -> ComponentType<WorldEnvironment3D> {
     fields!(world;
         color: sky_color, ambient, fog_color;
         float: sky_intensity, ambient_intensity, gi_intensity, fog_density, fog_height, fog_falloff, fog_anisotropy,
-            exposure_ev100, exposure_bias, white_temperature, white_tint, bloom_intensity, bloom_threshold;
+            exposure_ev100, exposure_bias, white_temperature, white_tint, bloom_intensity, bloom_threshold,
+            detail_error, detail_distance;
         bool: bloom;
     )
+    .uint("triangle_budget", |c| c.triangle_budget, |c, v| c.triangle_budget = v)
 }
 
 fn probe() -> ComponentType<ReflectionProbe3D> {

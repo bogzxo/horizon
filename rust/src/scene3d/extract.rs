@@ -879,4 +879,32 @@ fn apply_look(look: &WorldEnvironment3D, settings: &mut Settings3D) {
     settings.exposure_ev100 = look.exposure_ev100;
     settings.white_temperature = look.white_temperature;
     settings.white_tint = look.white_tint;
+    // A scene may ask for less than the settings allow, not for more.
+    settings.threshold_px = settings.threshold_px.max(look.detail_error);
+    settings.triangle_budget = match (settings.triangle_budget, look.triangle_budget) {
+        (0, budget) | (budget, 0) => budget,
+        (allowed, wanted) => allowed.min(wanted),
+    };
+    if look.detail_distance > 0.0 && (settings.detail_distance <= 0.0 || look.detail_distance < settings.detail_distance) {
+        settings.detail_distance = look.detail_distance;
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    #[test]
+    fn a_scene_asks_for_less_detail_and_not_for_more() {
+        let after = |look: WorldEnvironment3D, settings: Settings3D| {
+            let mut settings = settings;
+            apply_look(&look, &mut settings);
+            (settings.threshold_px, settings.triangle_budget, settings.detail_distance)
+        };
+        let of = |threshold_px, triangle_budget, detail_distance| Settings3D { threshold_px, triangle_budget, detail_distance, ..Default::default() };
+        let look = WorldEnvironment3D { detail_error: 2.0, triangle_budget: 500, detail_distance: 40.0, ..Default::default() };
+        assert_eq!(after(WorldEnvironment3D::default(), of(0.5, 700, 30.0)), (0.5, 700, 30.0));
+        assert_eq!(after(look.clone(), of(1.0, 0, 0.0)), (2.0, 500, 40.0));
+        assert_eq!(after(look, of(4.0, 300, 20.0)), (4.0, 300, 20.0));
+    }
 }
