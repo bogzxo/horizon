@@ -68,6 +68,8 @@ const HIGHLIGHT_LOOKAHEAD: usize = 200;
 #[cfg(not(target_arch = "wasm32"))]
 const READ_ON_TIME: std::time::Duration = std::time::Duration::from_millis(3);
 const READ_ON_LINES: usize = 50;
+/// How many seconds after the last scrolled or edited frame the reading goes on.
+const READ_ON_REST: f32 = 0.1;
 
 /// The columns a wrapped row of a line shows, and the part of the preedit text in it.
 type WrapSlice = (usize, usize, Option<Range<usize>>);
@@ -184,6 +186,9 @@ pub struct CodeEditor {
     revealed: Option<(TextPosition, Vec2, Vec2)>,
     scroll_dirty: bool,
     previous_scroll: Vec2,
+    /// Where the last frame stood in which version of the text, and the seconds since either changed.
+    rested_at: Option<(Vec2, u64)>,
+    rested: f32,
     match_pulse: Option<MatchPulse>,
     blink: f32,
     caret_visible: bool,
@@ -422,6 +427,8 @@ impl CodeEditor {
             ),
             scroll_dirty: false,
             previous_scroll: Vec2::ZERO,
+            rested_at: None,
+            rested: f32::INFINITY,
             match_pulse: None,
             blink: 0.0,
             caret_visible: true,
@@ -3872,12 +3879,24 @@ impl Widget for CodeEditor {
         }
         // Incrementally finish TextMate lexing on large files so the full minimap stays colored.
         self.syntax();
+        // Frames that scroll or follow an edit are left alone, what they show is read when they are drawn.
+        let place = (self.scroll.get(), self.doc.version());
+        self.rested = if self.rested_at.replace(place).is_none_or(|at| at == place) {
+            self.rested + dt
+        } else {
+            0.0
+        };
         if let Some(syntax) = self.syntax.get_mut()
             && syntax.lines_read() < self.doc.line_count()
         {
-            let more = syntax.read_on(&self.doc);
-            syntax.sync_truncated();
-            ctx.redraw();
+            let more = if self.rested >= READ_ON_REST {
+                let more = syntax.read_on(&self.doc);
+                syntax.sync_truncated();
+                ctx.redraw();
+                more
+            } else {
+                true
+            };
             if more {
                 ctx.request_smooth();
             }
@@ -5050,6 +5069,39 @@ mod tests {
         ed.event(&mut ctx, &mouse_event(InputEvent::Paste("x".into())));
         assert!(ed.composition_text.is_empty());
         assert_eq!(ed.document().text(), "first\nsecond");
+    }
+    #[test]
+    fn a_long_file_is_read_on_once_nothing_scrolls_or_changes() {
+        let mut editor = CodeEditor::new("");
+        editor.set_text("let value = 1;\n".repeat(20_000));
+        editor.syntax_spans(0);
+        let frame = |editor: &mut CodeEditor| {
+            let mut ctx = mk_ctx();
+            editor.tick(&mut ctx, 1.0 / 60.0);
+            let read = editor.syntax.get_mut().as_ref().expect("read").lines_read();
+            (read, ctx.smooth_requested())
+        };
+        let mut last = frame(&mut editor).0;
+        for step in 1..20 {
+            if step % 2 == 0 {
+                editor.insert_text("x");
+            } else {
+                editor.set_scroll_pixels(step as f32);
+            }
+            let (read, more) = frame(&mut editor);
+            assert_eq!(read, last, "frame {step} had something else to do");
+            assert!(more, "and the rest still comes");
+        }
+        for _ in 0..8 {
+            last = frame(&mut editor).0.max(last);
+        }
+        for _ in 0..20_000 {
+            if !frame(&mut editor).1 {
+                break;
+            }
+        }
+        let read = frame(&mut editor).0;
+        assert!(read > last && read >= 20_000, "{read} lines were read");
     }
     #[test]
     fn wheel_notch_travels_three_rows_and_pixels_move_one_to_one() {
