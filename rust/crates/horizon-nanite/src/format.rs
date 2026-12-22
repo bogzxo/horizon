@@ -9,7 +9,7 @@
 //!          sdf          u32x3 size, f32 voxel, f32x3 origin, f32 range, i8[]
 //!          strings      a slot: u32 raster class, u32 length, UTF-8 padded to 4 bytes
 //!                       the source: u32 length, UTF-8 padded to 4 bytes
-//!          SHA-256 of every byte before it
+//!          BLAKE3 of every byte before it
 //! 4096-aligned          pages, 128 KiB each
 //! ```
 //!
@@ -23,7 +23,6 @@ use std::io;
 use std::ops::Range;
 
 use bytemuck::{AnyBitPattern, NoUninit, Pod, Zeroable};
-use sha2::{Digest, Sha256};
 
 use crate::gpu::{
     BVH_LEAF, GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage, MAX_TRIANGLES, MAX_VERTICES, NONE, PAGE_BYTES,
@@ -117,8 +116,8 @@ pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<(
         file[at..at + size_of::<HMeshPage>()].copy_from_slice(bytemuck::bytes_of(&placed));
     }
     file[..HEADER_BYTES].copy_from_slice(bytemuck::bytes_of(&header));
-    let digest = Sha256::digest(&file);
-    file.extend_from_slice(&digest);
+    let digest = blake3::hash(&file);
+    file.extend_from_slice(digest.as_bytes());
     file.resize(header.pages_offset as usize, 0);
     read_tables(&file, header.file_bytes).map_err(refuse)?;
     out.write_all(&file)?;
@@ -156,7 +155,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<NaniteMesh, HMeshError> {
 
 /// Whether a page's 128 KiB are the ones that were cooked.
 pub fn hash_matches(record: &HMeshPage, bytes: &[u8]) -> bool {
-    Sha256::digest(bytes)[..] == record.sha256
+    *blake3::hash(bytes).as_bytes() == record.digest
 }
 
 /// Where a page starts in the file.
@@ -228,7 +227,7 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
     let source = from.text("names")?;
 
     let written = &from.bytes[..from.at];
-    if from.take(DIGEST_BYTES, "names")? != &Sha256::digest(written)[..] {
+    if from.take(DIGEST_BYTES, "names")? != blake3::hash(written).as_bytes() {
         return Err(damaged("tables", "they do not match their hash"));
     }
     if from.at.next_multiple_of(PAGE_ALIGNMENT as usize) != from.bytes.len() || from.rest().iter().any(|b| *b != 0) {
@@ -531,8 +530,8 @@ pub(crate) mod tests {
     /// Makes the hash of changed tables right again, so that the checks behind it are reached.
     /// `at` is where the hash stands in an untouched file.
     fn seal(bytes: &mut [u8], at: usize) {
-        let digest = Sha256::digest(&bytes[..at]);
-        bytes[at..at + DIGEST_BYTES].copy_from_slice(&digest);
+        let digest = blake3::hash(&bytes[..at]);
+        bytes[at..at + DIGEST_BYTES].copy_from_slice(digest.as_bytes());
     }
 
     fn digest_at(bytes: &[u8]) -> usize {
@@ -540,7 +539,7 @@ pub(crate) mod tests {
         (HEADER_BYTES..header.pages_offset as usize - DIGEST_BYTES)
             .step_by(4)
             .rev()
-            .find(|at| bytes[*at..at + DIGEST_BYTES] == Sha256::digest(&bytes[..*at])[..])
+            .find(|at| bytes[*at..at + DIGEST_BYTES] == *blake3::hash(&bytes[..*at]).as_bytes())
             .unwrap()
     }
 
@@ -608,7 +607,11 @@ pub(crate) mod tests {
             bytes[at] ^= 1;
             NaniteMesh::read(&bytes)
         };
-        assert!(matches!(changed(8), Err(HMeshError::Version { found: 0 })));
+        // A file from before the pages were hashed with BLAKE3.
+        let mut old = bytes.clone();
+        old[8..12].copy_from_slice(&1u32.to_le_bytes());
+        let refused = NaniteMesh::read(&old).unwrap_err();
+        assert_eq!(refused.to_string(), "the file has version 1, this build reads version 2");
         assert!(matches!(changed(200), Err(HMeshError::Damaged { section: "tables", .. })));
         assert!(matches!(changed(bytes.len() - 5), Err(HMeshError::PageHash { page: 3 })));
     }
@@ -693,7 +696,7 @@ pub(crate) mod tests {
             let mut broken = mesh.clone();
             broken.page_data[last] = word;
             let bytes: &[u8] = bytemuck::cast_slice(&broken.page_data[..PAGE_BYTES / 4]);
-            broken.pages[0].sha256 = Sha256::digest(bytes).into();
+            broken.pages[0].digest = blake3::hash(bytes).into();
             let mut out = vec![];
             broken.write(&mut out).unwrap();
             assert!(matches!(NaniteMesh::read(&out), Err(HMeshError::Damaged { section: "pages", .. })), "{word}");

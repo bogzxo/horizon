@@ -1,1 +1,90 @@
-// exposure.wgsl: luminance histogram and exposure (plan section 7.6). Empty until slot 3C fills it.
+// exposure.wgsl: how bright the picture is, and an eye that gets used to it (plan section 7.6). cs_exposure counts the
+// luminance of every few pixels in 64 bins of the logarithm. cs_exposure_adapt takes the mean of what is between the
+// darkest 5% and the brightest 5%, or more where that would burn out what a lamp lights in the dark, goes a part of the
+// way there, and empties the bins. Put it after common.wgsl and state.wgsl.
+struct Counted {
+    now: Adapted,
+    bins: array<atomic<u32>, 64>,
+}
+@group(0) @binding(0) var<uniform> inputs: PostInputs;
+@group(0) @binding(1) var<storage, read_write> counted: Counted;
+@group(0) @binding(2) var color: texture_2d<f32>;
+
+const BINS = 64u;
+/// Of the bins, as powers of two of candela a square metre: 0.004 to 65,536.
+const LOWEST = -8.0;
+const HIGHEST = 16.0;
+const A_BIN = (HIGHEST - LOWEST) / f32(BINS - 1u);
+/// A pixel counts this much, shared by the two bins beside it, so that the mean doesn't go in steps.
+const PARTS = 16.0;
+const DARK_SHARE = 0.05;
+const BRIGHT_SHARE = 0.95;
+/// Of the way that is left, as a rate a second. Eyes get used to the light much faster than to the dark.
+const TO_BRIGHTER = 3.0;
+const TO_DARKER = 1.0;
+/// What a surface of middle grey in the mean light comes out as.
+const GREY = 0.18;
+/// Stops from there up to the brightest that counts. More of them would come out white.
+const HEADROOM = 3.0;
+/// Below this mean, 4 cd/m² as in a dim room, a dark scene stays darker than grey, by this part of the stops it is below.
+const DIM = 2.0;
+const KEPT_DARK = 0.33;
+
+var<workgroup> local_bins: array<atomic<u32>, 64>;
+
+@compute @workgroup_size(8, 8)
+fn cs_exposure(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) index: u32) {
+    let pixel = id.xy * inputs.stride + inputs.stride / 2u;
+    if all(pixel < textureDimensions(color)) {
+        let light = luminance(textureLoad(color, pixel, 0).rgb);
+        // Black says nothing about how bright the light is.
+        if light > exp2(LOWEST) {
+            let at = clamp((log2(light) - LOWEST) / A_BIN, 0.0, f32(BINS - 1u));
+            let bin = min(u32(at), BINS - 2u);
+            let upper = u32((at - f32(bin)) * PARTS + 0.5);
+            atomicAdd(&local_bins[bin], u32(PARTS) - upper);
+            atomicAdd(&local_bins[bin + 1u], upper);
+        }
+    }
+    workgroupBarrier();
+    let found = atomicLoad(&local_bins[index]);
+    if found > 0u { atomicAdd(&counted.bins[index], found); }
+}
+
+@compute @workgroup_size(1)
+fn cs_exposure_adapt() {
+    var bins: array<f32, 64>;
+    var total = 0.0;
+    for (var i = 0u; i < BINS; i++) {
+        bins[i] = f32(atomicExchange(&counted.bins[i], 0u));
+        total += bins[i];
+    }
+    if inputs.automatic == 0u {
+        // A light meter shows the mean luminance times 100 / 12.5 (ISO 2720), so eight times that of the image.
+        let mean = inputs.ev100 - 3.0;
+        counted.now = Adapted(GREY * exp2(inputs.bias - mean), mean, mean, 0u);
+        return;
+    }
+    var now = counted.now;
+    if total > 0.0 {
+        var before = 0.0;
+        var sum = 0.0;
+        var weights = 0.0;
+        var brightest = LOWEST;
+        for (var i = 0u; i < BINS; i++) {
+            let weight = max(min(before + bins[i], BRIGHT_SHARE * total) - max(before, DARK_SHARE * total), 0.0);
+            sum += weight * (LOWEST + f32(i) * A_BIN);
+            weights += weight;
+            if weight > 0.0 { brightest = LOWEST + f32(i) * A_BIN; }
+            before += bins[i];
+        }
+        now.measured = sum / weights;
+        let right = max(now.measured, brightest - HEADROOM);
+        let rate = select(TO_DARKER, TO_BRIGHTER, right > now.mean);
+        let left = select(exp(-rate * inputs.seconds), 0.0, now.known == 0u || inputs.cut != 0u);
+        now.mean = mix(right, now.mean, left);
+        now.known = 1u;
+    }
+    now.exposure = GREY * exp2(inputs.bias - now.mean - KEPT_DARK * max(DIM - now.mean, 0.0));
+    counted.now = now;
+}

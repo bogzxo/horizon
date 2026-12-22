@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine3A, Quat, Vec2, Vec3};
 
-use super::cache::{digest, save};
+use super::cache::{Digests, digest, save};
 use super::flatten::flatten;
 use super::service::Live;
 use super::*;
@@ -189,6 +189,40 @@ fn a_damaged_cache_is_cooked_again() {
         assert_eq!(std::fs::read(&again.file).unwrap(), bytes);
         again.textures[0].load().unwrap();
     }
+}
+
+#[test]
+fn a_source_file_is_read_again_only_when_it_changed() {
+    let project = Project::new();
+    let path = project.0.join("a.bin");
+    let write = |bytes: &[u8], ago: u64| {
+        std::fs::write(&path, bytes).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 - ago)).unwrap();
+    };
+    let digests = Digests::default();
+    let now = || digests.of(&path).unwrap();
+    write(b"one", 100);
+    assert_eq!(now(), digest(b"one"));
+    // Nothing tells of this change, which shows that the file was not read.
+    write(b"two", 100);
+    assert_eq!(now(), digest(b"one"));
+    // The watcher of the project does.
+    digests.forget();
+    assert_eq!(now(), digest(b"two"));
+    write(b"one", 50);
+    assert_eq!(now(), digest(b"one"), "another time");
+    write(b"three", 50);
+    assert_eq!(now(), digest(b"three"), "another size");
+    // A file that has just changed can change again within the same time.
+    std::fs::write(&path, b"four").unwrap();
+    let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(now(), digest(b"four"));
+    std::fs::write(&path, b"five").unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+    assert_eq!(now(), digest(b"five"));
+    std::fs::remove_file(&path).unwrap();
+    assert!(digests.of(&path).is_err());
 }
 
 #[test]

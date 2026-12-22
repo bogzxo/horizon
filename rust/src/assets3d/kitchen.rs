@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
-use super::cache::{Key, digest, file_failure, mark_used, remove_unused, save};
+use super::cache::{Digests, Key, digest, file_failure, mark_used, remove_unused, save};
 use super::flatten::flatten;
 use super::service::{CookStats, Lanes, Live, locked};
 use super::texture::{self, TextureFile, TextureKind, TextureSource};
@@ -45,6 +45,7 @@ pub(super) struct Kitchen {
     counts: Counts,
     /// Held while a file is marked as used, or looked at and removed.
     cleaning: Mutex<()>,
+    digests: Digests,
 }
 
 /// What a model gave the last time, so that a model that didn't change is not read again.
@@ -70,7 +71,19 @@ struct RecordedTexture {
 struct Reader<'a> {
     files: FolderFiles,
     live: &'a Live,
+    digests: &'a Digests,
     read: RefCell<Vec<(String, Option<CookId>)>>,
+}
+
+impl Reader<'_> {
+    /// What a file holds now, or nothing if it is missing. This doesn't count as reading it.
+    fn content(&self, path: &str) -> Option<CookId> {
+        if self.live.is_cancelled() {
+            return None;
+        }
+        self.live.uses(path);
+        self.digests.of(&self.files.resolve(path).ok()?).ok()
+    }
 }
 
 impl ImportFiles for Reader<'_> {
@@ -95,11 +108,22 @@ fn import_failure(error: ImportError) -> CookFailure {
 
 impl Kitchen {
     pub fn new(root: PathBuf) -> Self {
-        Self { cache: root.join(CACHE_DIRECTORY), root, counts: Counts::default(), cleaning: Mutex::new(()) }
+        Self {
+            cache: root.join(CACHE_DIRECTORY),
+            root,
+            counts: Counts::default(),
+            cleaning: Mutex::new(()),
+            digests: Digests::default(),
+        }
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// A source file changed, and its time may not tell.
+    pub fn changed(&self) {
+        self.digests.forget();
     }
 
     /// Removes what nobody has used for a long time. Returns how many files that were.
@@ -216,14 +240,14 @@ impl Kitchen {
         Ok(self.serve(id, file, mesh, vec![None; slots], vec![], vec![]))
     }
 
-    fn reader<'a>(&self, path: &AssetPath, live: &'a Live) -> Result<Reader<'a>, CookFailure> {
+    fn reader<'a>(&'a self, path: &AssetPath, live: &'a Live) -> Result<Reader<'a>, CookFailure> {
         let files = FolderFiles::in_project(&self.root, path.as_str())
             .map_err(|source| CookFailure::File { path: path.as_str().into(), source: Arc::new(source) })?;
-        Ok(Reader { files, live, read: RefCell::default() })
+        Ok(Reader { files, live, digests: &self.digests, read: RefCell::default() })
     }
 
     /// The file a request names: a reader for what lies around it, its clean path and its bytes.
-    fn main_file<'a>(&self, path: &AssetPath, live: &'a Live) -> Result<(Reader<'a>, String, Vec<u8>), CookFailure> {
+    fn main_file<'a>(&'a self, path: &AssetPath, live: &'a Live) -> Result<(Reader<'a>, String, Vec<u8>), CookFailure> {
         let reader = self.reader(path, live)?;
         let name = reader.folder_path(path.as_str().rsplit('/').next().unwrap_or_default());
         let bytes = reader
@@ -241,16 +265,23 @@ impl Kitchen {
         jobs: &Lanes,
     ) -> Result<CookedMesh, CookFailure> {
         let (file, part) = path.split();
-        let (reader, name, bytes) = self.main_file(&AssetPath::new(file), live)?;
-        let key = Key::new("record").cooker(options).part(name.as_bytes()).part(&digest(&bytes).0);
-        let key = part.iter().fold(key, |key, part| key.part(part.as_bytes())).finish();
-        let record_file = self.cache.join(format!("{key}.json"));
-        if let Some((record, mesh)) = self.recorded(&record_file, &reader) {
+        let file = AssetPath::new(file);
+        let reader = self.reader(&file, live)?;
+        let name = reader.folder_path(file.as_str().rsplit('/').next().unwrap_or_default());
+        let record_file = |content: CookId| {
+            let key = Key::new("record").cooker(options).part(name.as_bytes()).part(&content.0);
+            let key = part.iter().fold(key, |key, part| key.part(part.as_bytes())).finish();
+            self.cache.join(format!("{key}.json"))
+        };
+        let recorded = reader.content(&name).and_then(|content| self.recorded(&record_file(content), &reader));
+        if let Some((record, mesh)) = recorded {
             count(&self.counts.hits);
             return Ok(self.serve_record(record, mesh));
         }
         live.check()?;
-        reader.read.borrow_mut().clear();
+        let (reader, _, bytes) = self.main_file(&file, live)?;
+        // The file may be another one by now.
+        let record_file = record_file(digest(&bytes));
 
         count(&self.counts.imported);
         let model = match part {
@@ -284,12 +315,8 @@ impl Kitchen {
             return None;
         }
         let record: Record = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-        for (path, content) in &record.files {
-            _ = reader.read(path);
-            // The last thing it noted down is this file.
-            if reader.read.borrow().last().is_none_or(|(_, found)| found != content) {
-                return None;
-            }
+        if record.files.iter().any(|(path, content)| reader.content(path) != *content) {
+            return None;
         }
         let whole = |t: &RecordedTexture| {
             let file = self.texture_path(t.id);

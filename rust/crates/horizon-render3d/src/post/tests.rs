@@ -1,0 +1,962 @@
+//! The post chain against references from many samples, in 64 bits, or by its own definition done the slow way.
+
+use glam::{DVec2, DVec3, Quat, Vec2, Vec3};
+use horizon_nanite::gpu::*;
+use horizon_nanite::mesh3d::primitives;
+use horizon_nanite::payload::from_octahedral;
+
+use super::*;
+use crate::frame::{FRAME, Step};
+use crate::light::tests::{Shot, Stage, gi_view, halves, lamp, looking, set_scene, sun_from, three_lights};
+use crate::raster::hardware::rig::Rig;
+use crate::{Camera, GiMode};
+
+/// The eight places of the renderer's jitter, in pixels from the middle.
+fn jitter(frame: u32) -> Vec2 {
+    let radical = |mut i: u32, base: u32| {
+        let (mut value, mut digit) = (0.0, 1.0);
+        while i > 0 {
+            digit /= base as f32;
+            value += digit * (i % base) as f32;
+            i /= base;
+        }
+        value
+    };
+    let point = frame % 8 + 1;
+    Vec2::new(radical(point, 2), radical(point, 3)) - 0.5
+}
+fn into_ndc(pixels: Vec2, size: [u32; 2]) -> Vec2 {
+    pixels * 2.0 / Vec2::new(size[0] as f32, size[1] as f32)
+}
+
+/// The two scenes of the slot's pictures: the height and turn of the sun, and the strength of three lights.
+const SCENES: [(&str, f32, f32, f32); 2] = [("noon", 48.0, 50.0, 0.0), ("evening", 4.0, 75.0, 30_000.0)];
+
+fn light_up(stage: &mut Stage, (_, elevation, turn, strength): (&str, f32, f32, f32)) {
+    stage.world.lights = if strength > 0.0 { three_lights(strength) } else { vec![] };
+    stage.world.environment = GpuEnvironment {
+        sun_direction: sun_from(elevation, turn),
+        sun_cos_radius: 0.265f32.to_radians().cos(),
+        sun_color: [crate::light::tests::NOON_LUX; 3],
+        sky_intensity: 1.0,
+        gi_intensity: 1.0,
+        gi_mode: GiMode::Sky as u32,
+        flags: SKY_ATMOSPHERE,
+        tone_map: TONE_AGX,
+        ..Default::default()
+    };
+}
+fn picture_camera() -> Camera {
+    Camera {
+        projection: Projection3D::Perspective { fov: 55.0 },
+        ..looking(Vec3::new(1.6, 2.5, 7.0), Vec3::new(-0.2, 1.15, -2.0))
+    }
+}
+
+/// Draws a frame of a view that goes on from the last one.
+fn film(rig: &Rig, stage: &mut Stage, camera: Camera, offset: Vec2, cut: bool) {
+    let view = &mut stage.world.views[0];
+    (view.previous, view.camera, view.cut) = (view.camera, camera, cut);
+    stage.jitter = [into_ndc(offset, view.extent), stage.jitter[0]];
+    let encoder = stage.record(rig, FRAME, |_, _| ());
+    rig.device.submit(encoder);
+}
+fn read(rig: &Rig, texture: &wgpu::Texture, words: u32) -> Vec<u32> {
+    let encoder = rig.device.encoder("read back");
+    rig.read(encoder, &[(texture, wgpu::TextureAspect::All, words)]).remove(0)
+}
+/// What TAA has left, or the HDR image without it.
+fn resolved(rig: &Rig, stage: &Stage) -> Vec<Vec3> {
+    let view = &stage.passes.post.views[0];
+    let texture = match Post::picture(view, stage.frame) {
+        HDR => &stage.targets.hdr.texture,
+        at => &view.images.as_ref().unwrap().history.as_ref().unwrap()[at].texture,
+    };
+    halves(&read(rig, texture, 2))
+}
+fn layer(rig: &Rig, stage: &Stage) -> Vec<Vec3> {
+    let steps = |word: u32| Vec3::from_array([0, 10, 20].map(|at| (word >> at & 1023) as f32 / 1023.0));
+    read(rig, &stage.targets.layer.texture, 1).into_iter().map(steps).collect()
+}
+fn counted(rig: &Rig, stage: &Stage) -> Counted {
+    stage.buffer::<Counted>(rig, &stage.passes.post.views[0].counted)[0]
+}
+fn luma(c: Vec3) -> f32 {
+    c.dot(Vec3::new(0.2126, 0.7152, 0.0722))
+}
+fn save(name: &str, rig: &Rig, size: [u32; 2], shown: impl Iterator<Item = Vec3>) {
+    let Ok(folder) = std::env::var("HORIZON_PICTURES") else { return };
+    let mut file = format!("P6\n{} {}\n255\n", size[0], size[1]).into_bytes();
+    for color in shown {
+        file.extend(color.to_array().map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
+    }
+    std::fs::write(format!("{folder}/{name}_{}.ppm", rig.name.to_lowercase()), file).unwrap();
+}
+
+/// A camera that stays where it is while the jitter goes on: nothing has moved, on every surface and in the sky, near the
+/// world's middle and far from it.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn still_camera_has_zero_motion() {
+    Rig::each(module_path!(), "still_camera_has_zero_motion", |rig| {
+        let eye = picture_camera();
+        for (projection, away) in [
+            (eye.projection, Vec3::ZERO),
+            (Projection3D::Orthographic { height: 7.0 }, Vec3::ZERO),
+            (eye.projection, Vec3::new(3000.0, 200.0, -5000.0)),
+        ] {
+            let camera = Camera { projection, position: eye.position + away, ..eye };
+            let size = [1280, 720];
+            let mut stage = Stage::new(&rig, gi_view(size, camera, GiMode::Off));
+            set_scene(&mut stage);
+            for instance in &mut stage.world.instances {
+                for axis in 0..3 {
+                    instance.world[axis][3] += away[axis];
+                    instance.prev_world[axis][3] += away[axis];
+                }
+            }
+            stage.settle(&rig);
+            let mut worst = 0.0f32;
+            for frame in 0..8 {
+                film(&rig, &mut stage, camera, jitter(frame), false);
+                for word in read(&rig, &stage.targets.motion.texture, 1) {
+                    let moved = Vec2::new(crate::light::tests::half(word & 0xffff), crate::light::tests::half(word >> 16));
+                    worst = worst.max((moved * Vec2::new(size[0] as f32, size[1] as f32)).length());
+                }
+            }
+            println!("{} {projection:?} {away}: at most {worst:.6} px", rig.name);
+            assert!(worst < 1.0 / 512.0, "more than TAA takes for standing still");
+        }
+    });
+}
+
+/// The pictures of the hand-over: each scene without any of the post chain but the tone map, and with all of it.
+/// `HORIZON_PICTURES` names the folder they go to.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn before_and_after_pictures() {
+    Rig::each(module_path!(), "before_and_after_pictures", |rig| {
+        let size = [1920, 1080];
+        let mut stage = Stage::new(&rig, gi_view(size, picture_camera(), GiMode::Sky));
+        stage.passes.post.pace = Some(1.0 / 60.0);
+        set_scene(&mut stage);
+        for scene in SCENES {
+            light_up(&mut stage, scene);
+            for after in [false, true] {
+                let settings = &mut stage.world.views[0].settings;
+                (settings.gtao, settings.taa, settings.bloom) = (after, after, after);
+                stage.settle(&rig);
+                for frame in 0..40 {
+                    let offset = if after { jitter(frame) } else { Vec2::ZERO };
+                    film(&rig, &mut stage, picture_camera(), offset, frame == 0);
+                }
+                let state = counted(&rig, &stage);
+                println!("{} {}, {}: {:?}", rig.name, scene.0, if after { "after" } else { "before" }, (state.exposure, state.mean));
+                save(&format!("{}_{}", scene.0, if after { "after" } else { "before" }), &rig, size, layer(&rig, &stage).into_iter());
+            }
+            // The same picture with the other curve that an environment may ask for.
+            let agx = std::mem::replace(&mut stage.world.environment.tone_map, TONE_ACES);
+            film(&rig, &mut stage, picture_camera(), jitter(40), false);
+            save(&format!("{}_after_aces", scene.0), &rig, size, layer(&rig, &stage).into_iter());
+            stage.world.environment.tone_map = agx;
+        }
+        let occlusion = &stage.passes.post.views[0].images.as_ref().unwrap().occlusion.as_ref().unwrap().whole.texture;
+        let open = read(&rig, occlusion, 1).into_iter().map(|w| Vec3::splat(1.0 - f32::from((w >> 24) as i8) / 127.0));
+        save("occlusion", &rig, size, open);
+    });
+}
+
+/// What a display would show of light at a fixed exposure.
+fn shown(light: Vec3, exposure: f32) -> Vec3 {
+    ToneMap::Agx.apply_linear(light * exposure)
+}
+/// Root mean square, the 99.9th percentile and the largest of the differences, by the channel that differs most.
+fn difference(a: &[Vec3], b: &[Vec3]) -> [f32; 3] {
+    assert_eq!(a.len(), b.len());
+    let mut off: Vec<f32> = a.iter().zip(b).map(|(a, b)| (*a - *b).abs().max_element()).collect();
+    off.sort_by(f32::total_cmp);
+    let mean = off.iter().map(|v| f64::from(v * v)).sum::<f64>() / off.len() as f64;
+    [mean.sqrt() as f32, off[off.len() * 999 / 1000], off[off.len() - 1]]
+}
+/// Sets a fixed exposure that suits a scene.
+fn expose(stage: &mut Stage, exposure: f32) {
+    stage.world.environment.exposure_bias = 0.0;
+    let settings = &mut stage.world.views[0].settings;
+    (settings.auto_exposure, settings.exposure_ev100) = (false, 3.0 - (exposure / 0.18).log2());
+}
+/// The mean of the display's values over `side * side` places in each pixel, without TAA.
+fn supersampled(rig: &Rig, stage: &mut Stage, camera: Camera, side: u32, exposure: f32) -> Vec<Vec3> {
+    let kept = stage.world.views[0].settings.clone();
+    let settings = &mut stage.world.views[0].settings;
+    (settings.taa, settings.bloom) = (false, false);
+    let mut sum = vec![Vec3::ZERO; stage.targets.size.iter().product::<u32>() as usize];
+    for i in 0..side * side {
+        let offset = (Vec2::new((i % side) as f32, (i / side) as f32) + 0.5) / side as f32 - 0.5;
+        film(rig, stage, camera, offset, true);
+        for (sum, light) in sum.iter_mut().zip(resolved(rig, stage)) {
+            *sum += shown(light, exposure);
+        }
+    }
+    stage.world.views[0].settings = kept;
+    sum.iter().map(|s| *s / (side * side) as f32).collect()
+}
+
+/// A still camera: after 64 frames the image is as near to one with 64 samples a pixel as eight samples a pixel can be,
+/// and it no longer changes from frame to frame.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn taa_converges_to_supersampled_reference() {
+    Rig::each(module_path!(), "taa_converges_to_supersampled_reference", |rig| {
+        let camera = picture_camera();
+        let mut stage = Stage::new(&rig, gi_view([640, 360], camera, GiMode::Sky));
+        set_scene(&mut stage);
+        for (scene, exposure) in SCENES.into_iter().zip([0.18 / 4100.0, 0.18 / 677.0]) {
+            light_up(&mut stage, scene);
+            expose(&mut stage, exposure);
+            stage.settle(&rig);
+            let reference = supersampled(&rig, &mut stage, camera, 8, exposure);
+            let show = |light: Vec<Vec3>| -> Vec<Vec3> { light.into_iter().map(|c| shown(c, exposure)).collect() };
+
+            stage.world.views[0].settings.taa = false;
+            let mut eight = vec![Vec3::ZERO; reference.len()];
+            let mut one = vec![];
+            for frame in 0..8 {
+                film(&rig, &mut stage, camera, jitter(frame), true);
+                one = show(resolved(&rig, &stage));
+                eight.iter_mut().zip(&one).for_each(|(sum, c)| *sum += *c / 8.0);
+            }
+            stage.world.views[0].settings.taa = true;
+            for frame in 0..64 {
+                film(&rig, &mut stage, camera, jitter(frame), frame == 0);
+            }
+            let found = show(resolved(&rig, &stage));
+            let mut last = found.clone();
+            let mut tremble = 0.0f32;
+            for frame in 64..72 {
+                film(&rig, &mut stage, camera, jitter(frame), false);
+                let next = show(resolved(&rig, &stage));
+                tremble = tremble.max(difference(&last, &next)[1]);
+                last = next;
+            }
+            let [one, eight, taa] = [&one, &eight, &found].map(|image| difference(image, &reference));
+            println!(
+                "{} {}: rms, 99.9% and largest. One frame {one:.4?}, mean of eight {eight:.4?}, TAA {taa:.4?}. From frame to frame 99.9% are below {tremble:.4}",
+                rig.name, scene.0
+            );
+            save(&format!("taa_{}", scene.0), &rig, [640, 360], found.into_iter());
+            save(&format!("reference_{}", scene.0), &rig, [640, 360], reference.into_iter());
+            assert!(taa[0] < one[0] * 0.25, "far nearer than one frame");
+            assert!(taa[0] < 0.01 && taa[1] < 0.1);
+            assert!(tremble < 0.02);
+        }
+    });
+}
+
+/// After a cut the image is the new frame and nothing else, bit for bit, and what follows is what a view that had never
+/// seen the old place shows. The exposure starts anew too.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn camera_cut_leaves_no_ghost() {
+    Rig::each(module_path!(), "camera_cut_leaves_no_ghost", |rig| {
+        let there = picture_camera();
+        let here = Camera { ..looking(Vec3::new(-4.0, 1.2, 2.0), Vec3::new(2.4, 0.8, -1.0)) };
+        let mut stage = Stage::new(&rig, gi_view([960, 540], there, GiMode::Sky));
+        set_scene(&mut stage);
+        light_up(&mut stage, SCENES[1]);
+        stage.world.views[0].camera = here;
+        stage.settle(&rig);
+        stage.passes.post.pace = Some(1.0 / 60.0);
+
+        let mut runs = [vec![], vec![]];
+        for (run, images) in runs.iter_mut().enumerate() {
+            if run == 1 {
+                for frame in 0..24 {
+                    film(&rig, &mut stage, there, jitter(frame), frame == 0);
+                }
+            } else {
+                // Nothing of this view is left, as in a view that opens.
+                stage.passes.post.views.clear();
+            }
+            // The rounding by chance goes by the frame's number.
+            stage.frame = 1000;
+            for frame in 0..12 {
+                film(&rig, &mut stage, here, jitter(frame), frame == 0);
+                let image = resolved(&rig, &stage);
+                if frame == 0 {
+                    let plain = halves(&read(&rig, &stage.targets.hdr.texture, 2));
+                    assert!(image == plain, "{} run {run}: the frame after a cut is mixed with something", rig.name);
+                    let state = counted(&rig, &stage);
+                    assert_eq!(state.mean, state.measured, "the exposure is that of the new place");
+                }
+                images.push((image, counted(&rig, &stage).exposure, layer(&rig, &stage)));
+            }
+        }
+        for (frame, (fresh, after)) in runs[0].iter().zip(&runs[1]).enumerate() {
+            let most = difference(&fresh.2, &after.2)[2];
+            assert!(fresh.0 == after.0 && fresh.1 == after.1 && most == 0.0, "{} frame {frame} after the cut: {most}", rig.name);
+        }
+        println!("{}: 12 frames after a cut are those of a new view, bit for bit", rig.name);
+    });
+}
+
+/// Fills the HDR image with one light and measures it, `times` over.
+fn flood(rig: &Rig, stage: &mut Stage, light: f32, times: usize) {
+    for _ in 0..times {
+        let hdr = stage.targets.hdr.view.clone();
+        let encoder = stage.record(rig, &[Step::Exposure], |number, encoder| {
+            if number > 0 {
+                return;
+            }
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &hdr,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: light.into(), g: light.into(), b: light.into(), a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        });
+        rig.device.submit(encoder);
+    }
+}
+
+/// The eye gets used to a brighter and to a darker place at the same speed at 24 and at 240 frames a second, and at the
+/// speed that the shader's rates say.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn exposure_is_frame_rate_independent() {
+    Rig::each(module_path!(), "exposure_is_frame_rate_independent", |rig| {
+        let mut stage = Stage::new(&rig, gi_view([256, 144], Camera::default(), GiMode::Off));
+        stage.world.views[0].settings.taa = false;
+        for (from, to, rate) in [(20.0f32, 5000.0f32, 3.0f32), (5000.0, 20.0, 1.0)] {
+            let expected = to.log2() + (from.log2() - to.log2()) * (-rate).exp();
+            for frames in [24usize, 60, 144, 240] {
+                stage.world.views[0].cut = true;
+                flood(&rig, &mut stage, from, 1);
+                stage.world.views[0].cut = false;
+                stage.passes.post.pace = Some(1.0 / frames as f32);
+                // One second.
+                flood(&rig, &mut stage, to, frames);
+                let state = counted(&rig, &stage);
+                println!("{} {from} to {to} cd/m², {frames} frames: {:.4} stops, by the rate {expected:.4}", rig.name, state.mean);
+                assert!((state.measured - to.log2()).abs() < 0.02);
+                assert!((state.mean - expected).abs() < 0.02, "2% of a stop");
+                assert!((state.exposure / (0.18 * (-state.mean).exp2()) - 1.0).abs() < 1e-4);
+            }
+        }
+        // Black says nothing, and the eye stays as it is.
+        let before = counted(&rig, &stage).mean;
+        flood(&rig, &mut stage, 0.0, 30);
+        assert_eq!(counted(&rig, &stage).mean, before);
+    });
+}
+
+/// The bins against all of the counted pixels in order.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn exposure_is_the_mean_without_the_ends() {
+    Rig::each(module_path!(), "exposure_is_the_mean_without_the_ends", |rig| {
+        let mut stage = Stage::new(&rig, gi_view([1280, 720], picture_camera(), GiMode::Sky));
+        stage.world.views[0].settings.taa = false;
+        set_scene(&mut stage);
+        for scene in SCENES {
+            light_up(&mut stage, scene);
+            stage.settle(&rig);
+            film(&rig, &mut stage, picture_camera(), Vec2::ZERO, true);
+            let every = stride(720) as usize;
+            let image = resolved(&rig, &stage);
+            let pixels = (0..720 / every).flat_map(|y| (0..1280 / every).map(move |x| [x, y].map(|v| v * every + every / 2)));
+            let mut logs: Vec<f64> = pixels.map(|[x, y]| f64::from(luma(image[y * 1280 + x])).log2()).filter(|l| *l > -8.0).collect();
+            logs.sort_by(f64::total_cmp);
+            let kept = &logs[logs.len() / 20..logs.len() * 19 / 20];
+            let expected = kept.iter().sum::<f64>() / kept.len() as f64;
+            let state = counted(&rig, &stage);
+            println!("{} {}: {:.4} stops, from {} sorted pixels {expected:.4}", rig.name, scene.0, state.measured, logs.len());
+            assert!((f64::from(state.measured) - expected).abs() < 0.03);
+        }
+    });
+}
+
+/// One lamp in the dark: what it lights must not burn out, although most of the image is dark, and the rest must not
+/// look like day.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn exposure_keeps_a_lamp_and_the_night_around_it() {
+    Rig::each(module_path!(), "exposure_keeps_a_lamp_and_the_night_around_it", |rig| {
+        let size = [1280, 720];
+        let mut stage = Stage::new(&rig, gi_view(size, picture_camera(), GiMode::Off));
+        stage.world.views[0].settings.taa = false;
+        set_scene(&mut stage);
+        // What the middle of a day comes out as, in display values.
+        let day = luma(shown(Vec3::splat(0.18), 1.0));
+        for (name, candela) in [("candle", 1.0), ("lamp", 100.0), ("floodlight", 3000.0)] {
+            stage.world.lights = vec![lamp(Vec3::new(-0.6, 1.3, 0.9), Vec3::new(1.0, 0.72, 0.42) * candela, 6.0)];
+            // About what a street lamp far away gives.
+            stage.world.environment = GpuEnvironment { ambient: [0.05; 3], tone_map: TONE_AGX, ..Default::default() };
+            stage.settle(&rig);
+            film(&rig, &mut stage, picture_camera(), Vec2::ZERO, true);
+            let image = resolved(&rig, &stage);
+            let state = counted(&rig, &stage);
+            let seen: Vec<Vec3> = image.into_iter().filter(|c| luma(*c) > 0.0).collect();
+            let look = |exposure: f32| {
+                let mut shown: Vec<f32> = seen.iter().map(|c| luma(shown(*c, exposure))).collect();
+                shown.sort_by(f32::total_cmp);
+                let white = shown.iter().filter(|l| **l > 0.9).count() as f32 / shown.len() as f32;
+                (white, shown[shown.len() / 2])
+            };
+            let (white, middle) = look(state.exposure);
+            println!(
+                "{} {name}: mean {:.2}, used {:.2} stops, white {white:.4}, the middle {middle:.4}; by the mean alone {:?}",
+                rig.name, state.measured, state.mean, look(0.18 * (-state.measured).exp2())
+            );
+            save(&format!("night_{name}"), &rig, size, layer(&rig, &stage).into_iter());
+            // The brightest 5% are those that don't count.
+            assert!(white < 0.05, "what the lamp lights is burnt out");
+            assert!(middle < 0.75 * day, "the night is as bright as the day");
+            assert!(middle > 0.2 * day, "too little of the dark can be seen");
+        }
+    });
+}
+
+/// Manual exposure is that of a camera: at the EV that a light meter shows, the image is what the automatic one makes of it.
+/// The bias adds its stops to both.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn manual_exposure_is_a_cameras() {
+    Rig::each(module_path!(), "manual_exposure_is_a_cameras", |rig| {
+        let mut stage = Stage::new(&rig, gi_view([640, 360], picture_camera(), GiMode::Sky));
+        set_scene(&mut stage);
+        light_up(&mut stage, SCENES[0]);
+        stage.settle(&rig);
+        let mut look = |automatic: bool, ev100: f32, bias: f32| {
+            let settings = &mut stage.world.views[0].settings;
+            (settings.auto_exposure, settings.exposure_ev100) = (automatic, ev100);
+            stage.world.environment.exposure_bias = bias;
+            film(&rig, &mut stage, picture_camera(), Vec2::ZERO, true);
+            counted(&rig, &stage)
+        };
+        let measured = look(true, 0.0, 0.0);
+        let shown = f64::from(measured.mean) + 3.0;
+        println!("{}: a light meter shows EV {shown:.2} at noon", rig.name);
+        // The rule of the sunny 16: f/16 at 1/100 s for ISO 100, which is EV 14.6, and the default is the full step above.
+        assert!((shown - 15.0).abs() < 0.5);
+        for bias in [0.0, 1.5, -2.0f32] {
+            let automatic = look(true, 0.0, bias).exposure;
+            let manual = look(false, shown as f32, bias).exposure;
+            assert!((automatic / measured.exposure / bias.exp2() - 1.0).abs() < 1e-3);
+            assert!((manual / automatic - 1.0).abs() < 1e-3, "{manual} and {automatic}");
+        }
+        assert!((look(false, 16.0, 0.0).exposure * 2.0 / look(false, 15.0, 0.0).exposure - 1.0).abs() < 1e-5);
+    });
+}
+
+/// The layer against `ToneMap::apply_linear` on the CPU, for each curve, and what the dither does to the rounding.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn tone_map_matches_cpu_and_dithers() {
+    Rig::each(module_path!(), "tone_map_matches_cpu_and_dithers", |rig| {
+        let mut stage = Stage::new(&rig, gi_view([1280, 720], picture_camera(), GiMode::Sky));
+        set_scene(&mut stage);
+        light_up(&mut stage, SCENES[1]);
+        let settings = &mut stage.world.views[0].settings;
+        (settings.taa, settings.bloom) = (false, false);
+        stage.settle(&rig);
+        let mut wrong = vec![];
+        for (number, kind) in [(TONE_NONE, ToneMap::None), (TONE_ACES, ToneMap::Aces), (TONE_AGX, ToneMap::Agx)] {
+            stage.world.environment.tone_map = number;
+            film(&rig, &mut stage, picture_camera(), Vec2::ZERO, true);
+            let exposure = counted(&rig, &stage).exposure;
+            let expected = resolved(&rig, &stage).into_iter().map(|c| kind.apply_linear(c * exposure));
+            let (mut sum, mut squares, mut most, mut count) = (0.0, 0.0, 0.0f64, 0.0);
+            for (found, expected) in layer(&rig, &stage).into_iter().zip(expected) {
+                for axis in 0..3 {
+                    // Beside black and white the triangle is narrower.
+                    if expected[axis] < 0.002 || expected[axis] > 0.998 {
+                        continue;
+                    }
+                    let off = f64::from(found[axis] - expected[axis]) * 1023.0;
+                    (sum, squares, most, count) = (sum + off, squares + off * off, most.max(off.abs()), count + 1.0);
+                }
+            }
+            let (mean, deviation) = (sum / count, (squares / count).sqrt());
+            println!("{} {kind:?}: in steps of the display {mean:.4} off, deviation {deviation:.3}, at most {most:.3}", rig.name);
+            assert!(count > 1e6);
+            wrong.push(mean.abs() > 0.01);
+            // A triangle of two steps and the rounding: 1/6 + 1/12 of a step squared.
+            assert!((deviation - 0.5).abs() < 0.02);
+            assert!(most < 1.55);
+        }
+        assert_eq!(wrong, [false; 3], "the dither shifts nothing");
+        // Black and white are left alone.
+        stage.world.views[0].settings.auto_exposure = false;
+        stage.world.environment = GpuEnvironment { exposure_bias: 0.0, ..Default::default() };
+        stage.world.lights.clear();
+        film(&rig, &mut stage, picture_camera(), Vec2::ZERO, true);
+        assert!(layer(&rig, &stage).iter().all(|c| *c == Vec3::ZERO));
+    });
+}
+
+/// A white floor under a lamp of 3000 K: neutral if that is the white to look for, still warm at 4000 K, and as warm as the
+/// lamp by default.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn white_balance_makes_a_lamp_white() {
+    Rig::each(module_path!(), "white_balance_makes_a_lamp_white", |rig| {
+        let size = [320, 180];
+        let camera = looking(Vec3::new(0.0, 2.0, 2.0), Vec3::ZERO);
+        let mut stage = Stage::new(&rig, gi_view(size, camera, GiMode::Off));
+        let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+        let white = GpuMaterial { base_color: [0.8, 0.8, 0.8, 1.0], roughness: 1.0, ..Default::default() };
+        stage.place(cube, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(40.0, 1.0, 40.0), white);
+        stage.world.environment = GpuEnvironment { tone_map: TONE_AGX, ..Default::default() };
+        stage.world.lights = vec![lamp(Vec3::new(0.0, 1.5, 0.0), white::light(3000.0, 0.0).as_vec3() * 1000.0, 20.0)];
+        stage.world.views[0].settings.taa = false;
+        stage.settle(&rig);
+        let mut look = |temperature: f32| {
+            stage.world.views[0].settings.white_temperature = temperature;
+            film(&rig, &mut stage, camera, Vec2::ZERO, true);
+            // The mean of 32 x 32 pixels, which leaves nothing of the dither.
+            let layer = layer(&rig, &stage);
+            let at = (74..106).flat_map(|y| (144..176).map(move |x| y * 320 + x));
+            at.map(|i| layer[i]).sum::<Vec3>() / 1024.0 * 1023.0
+        };
+        let [unchanged, neutral, warm] = [6500.0, 3000.0, 4000.0].map(&mut look);
+        println!("{}: in steps of 1023, {unchanged:.1} as it is, {neutral:.1} at 3000 K, {warm:.1} at 4000 K", rig.name);
+        assert!(neutral.min_element() > 100.0 && neutral.max_element() - neutral.min_element() < 2.0);
+        for image in [warm, unchanged] {
+            assert!(image.x > image.y + 10.0 && image.y > image.z + 10.0);
+        }
+        assert!(warm.x - warm.z < unchanged.x - unchanged.z);
+    });
+}
+
+/// The pyramid against the formulas of the 2D bloom in 64 bits, with taps that are filtered by hand.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn bloom_matches_cpu_reference() {
+    #[derive(Clone)]
+    struct Image {
+        size: [usize; 2],
+        light: Vec<DVec3>,
+    }
+    impl Image {
+        fn tap(&self, u: f64, v: f64) -> DVec3 {
+            let (x, y) = (u * self.size[0] as f64 - 0.5, v * self.size[1] as f64 - 0.5);
+            let at = |x: f64, y: f64| {
+                let [x, y] = [(x, self.size[0]), (y, self.size[1])].map(|(v, n)| v.clamp(0.0, n as f64 - 1.0) as usize);
+                self.light[y * self.size[0] + x]
+            };
+            let (left, top) = (x.floor(), y.floor());
+            let row = |y: f64| at(left, y).lerp(at(left + 1.0, y), x - left);
+            row(top).lerp(row(top + 1.0), y - top)
+        }
+        /// Each texel of an image of `size` from the taps around it, in texels of this one.
+        fn filtered(&self, size: [usize; 2], texel: impl Fn(&dyn Fn(f64, f64) -> DVec3) -> DVec3) -> Self {
+            let light = (0..size[0] * size[1]).map(|i| {
+                let (u, v) = (((i % size[0]) as f64 + 0.5) / size[0] as f64, ((i / size[0]) as f64 + 0.5) / size[1] as f64);
+                texel(&|x, y| self.tap(u + x / self.size[0] as f64, v + y / self.size[1] as f64))
+            });
+            Self { size, light: light.collect() }
+        }
+    }
+    let outer = [(-2.0, -2.0), (0.0, -2.0), (-2.0, 0.0), (0.0, 0.0)];
+    let threshold = 1.0;
+    Rig::each(module_path!(), "bloom_matches_cpu_reference", |rig| {
+        let size = [333usize, 187];
+        let mut stage = Stage::new(&rig, gi_view(size.map(|v| v as u32), picture_camera(), GiMode::Sky));
+        set_scene(&mut stage);
+        light_up(&mut stage, SCENES[1]);
+        stage.world.views[0].settings.taa = false;
+        stage.settle(&rig);
+        film(&rig, &mut stage, picture_camera(), Vec2::ZERO, true);
+        let exposure = f64::from(counted(&rig, &stage).exposure);
+        let light = resolved(&rig, &stage).into_iter().map(|c| c.as_dvec3() * exposure).collect();
+
+        let mut down = vec![Image { size, light }];
+        for level in 0..6 {
+            let above = &down[level];
+            let half = above.size.map(|v| (v / 2).max(1));
+            let next = above.filtered(half, |tap| {
+                let group = |corner: (f64, f64), step: f64| {
+                    let taps = [(0.0, 0.0), (step, 0.0), (0.0, step), (step, step)].map(|(x, y)| tap(corner.0 + x, corner.1 + y));
+                    let weigh = |c: DVec3| if level == 0 { 1.0 / (1.0 + c.dot(DVec3::new(0.2126, 0.7152, 0.0722))) } else { 1.0 };
+                    taps.iter().map(|c| *c * weigh(*c)).sum::<DVec3>() / taps.iter().map(|c| weigh(*c)).sum::<f64>()
+                };
+                let light = group((-1.0, -1.0), 2.0) * 0.5 + outer.map(|corner| group(corner, 2.0) * 0.125).into_iter().sum::<DVec3>();
+                if level > 0 {
+                    return light;
+                }
+                let brightness = light.max_element();
+                let knee = threshold * 0.5;
+                let soft = (brightness - threshold + knee).clamp(0.0, 2.0 * knee).powi(2) / (4.0 * knee + 1e-4);
+                light * (soft.max(brightness - threshold) / brightness.max(1e-4))
+            });
+            down.push(next);
+        }
+        let mut glow = down[6].clone();
+        for level in (1..6).rev() {
+            let mut up = glow.filtered(down[level].size, |tap| {
+                let around = (-1..=1).flat_map(|y| (-1..=1).map(move |x| (x, y)));
+                around.map(|(x, y): (i32, i32)| tap(x.into(), y.into()) * f64::from((2 - x.abs()) * (2 - y.abs())) / 16.0).sum()
+            });
+            up.light.iter_mut().zip(&down[level].light).for_each(|(up, down)| *up += *down);
+            glow = up;
+        }
+        let first = &stage.passes.post.views[0].images.as_ref().unwrap().up[0];
+        let encoder = rig.device.encoder("read back");
+        let words = rig.read(encoder, &[(first.texture(), wgpu::TextureAspect::All, 2)]).remove(0);
+        let found = halves(&words);
+        assert_eq!(found.len(), glow.light.len());
+        let off = found.iter().zip(&glow.light).map(|(a, b)| ((a.as_dvec3() - *b).abs() / (b.abs() + 0.01)).max_element());
+        let worst = off.fold(0.0, f64::max);
+        let bright = glow.light.iter().filter(|c| c.max_element() > 0.1).count();
+        println!("{}: {} texels, {bright} of them glow, largest relative error {worst:.1e}", rig.name, found.len());
+        assert!(bright > 1000 && worst < 0.03);
+
+        // Below the threshold nothing glows.
+        expose(&mut stage, 1e-7);
+        film(&rig, &mut stage, picture_camera(), Vec2::ZERO, true);
+        let first = &stage.passes.post.views[0].images.as_ref().unwrap().up[0];
+        let words = rig.read(rig.device.encoder("read back"), &[(first.texture(), wgpu::TextureAspect::All, 2)]).remove(0);
+        assert!(halves(&words).iter().all(|c| *c == Vec3::ZERO));
+    });
+}
+
+/// The horizons of GTAO the slow way, in 64 bits: every pixel of the depth image along 32 slices, each at its own place.
+struct Dense<'a> {
+    shot: &'a Shot,
+    camera: Camera,
+    radius: f64,
+    /// Pixels that a slice may reach.
+    most: f64,
+}
+
+impl Dense<'_> {
+    /// Half of the view's height, in metres or 1 m away, and whether rays run side by side.
+    fn tall(&self) -> (f64, bool) {
+        match self.camera.projection {
+            Projection3D::Perspective { fov } => ((f64::from(fov).to_radians() * 0.5).tan(), false),
+            Projection3D::Orthographic { height } => (f64::from(height) * 0.5, true),
+        }
+    }
+    /// View space at a place in pixels, or nothing for the sky. Depth is linear between the pixels of a plane, and between
+    /// two surfaces there is nothing, so the nearest pixel counts.
+    fn place(&self, at: DVec2) -> Option<DVec3> {
+        let [width, height] = self.shot.size.map(f64::from);
+        let depth = |x: f64, y: f64| {
+            let (x, y) = (x.clamp(0.0, width - 1.0), y.clamp(0.0, height - 1.0));
+            f64::from(self.shot.depth[(y * width + x) as usize])
+        };
+        let corner = (at - 0.5).floor();
+        let around = [0, 1, 2, 3].map(|i| depth(corner.x + f64::from(i & 1), corner.y + f64::from(i >> 1)));
+        let (least, most) = around.iter().fold((f64::MAX, 0.0f64), |(a, b), d| (a.min(*d), b.max(*d)));
+        let at = if most - least > most * 0.05 { at.floor() + 0.5 } else { at };
+        let corner = (at - 0.5).floor();
+        let part = at - 0.5 - corner;
+        let row = |y: f64| depth(corner.x, y) * (1.0 - part.x) + depth(corner.x + 1.0, y) * part.x;
+        let depth = row(corner.y) * (1.0 - part.y) + row(corner.y + 1.0) * part.y;
+        let (tall, parallel) = self.tall();
+        let way = DVec2::new((at.x * 2.0 / width - 1.0) * width / height, 1.0 - at.y * 2.0 / height) * tall;
+        let near = f64::from(self.camera.near);
+        (depth > 0.0).then(|| if parallel {
+            way.extend(-(f64::from(ORTHO_FAR) - depth * (f64::from(ORTHO_FAR) - near)))
+        } else {
+            way.extend(-1.0) * near / depth
+        })
+    }
+    /// The share that is closed, and the open way in view space.
+    fn closed(&self, pixel: [i32; 2], normal: DVec3) -> (f64, DVec3) {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        const SLICES: usize = 32;
+        const PARTS: usize = 256;
+        let pixel = DVec2::new(pixel[0].into(), pixel[1].into()) + 0.5;
+        let p = self.place(pixel).unwrap();
+        let (tall, parallel) = self.tall();
+        let (eye, away) = if parallel { (DVec3::Z, 1.0) } else { ((-p).normalize(), -p.z) };
+        let wanted = self.radius * f64::from(self.shot.size[1]) * 0.5 / (tall * away);
+        let (long, reach) = (wanted.min(self.most), self.radius * (self.most / wanted).min(1.0));
+        let (mut seen, mut bent) = (0.0, DVec3::ZERO);
+        let right = (DVec3::X - eye * eye.x).normalize();
+        for slice in 0..SLICES {
+            let angle = (slice as f64 + 0.5) * PI / SLICES as f64;
+            let side = right * angle.cos() + eye.cross(right) * angle.sin();
+            // Which way that leads in the image.
+            let flat = (side.truncate() * eye.z - eye.truncate() * side.z).normalize();
+            let inside = normal - normal.dot(side.cross(eye)) * side.cross(eye);
+            let g = inside.dot(side).atan2(inside.dot(eye));
+            let horizon = |sign: f64| {
+                let least = (g + sign * FRAC_PI_2).cos();
+                let mut most = least;
+                for step in 1..=long as i32 {
+                    let at = pixel + DVec2::new(flat.x, -flat.y) * sign * step as f64;
+                    if at.min_element() < 0.0 || at.x >= self.shot.size[0].into() || at.y >= self.shot.size[1].into() {
+                        break;
+                    }
+                    let Some(q) = self.place(at) else { continue };
+                    let counts = ((reach - q.distance(p)) / (reach * 0.6)).clamp(0.0, 1.0);
+                    most = most.max(least + ((q - p).normalize_or_zero().dot(eye) - least) * counts);
+                }
+                sign * most.clamp(-1.0, 1.0).acos()
+            };
+            let (low, high) = (horizon(-1.0), horizon(1.0));
+            // The integral itself, and not its closed form: light by the cosine to the normal, on rings around the eye.
+            for part in 0..PARTS {
+                let h = low + (high - low) * (part as f64 + 0.5) / PARTS as f64;
+                let way = side * h.sin() + eye * h.cos();
+                let light = way.dot(inside).max(0.0) * h.sin().abs() * (high - low) / PARTS as f64;
+                seen += light / SLICES as f64;
+                bent += way * light / SLICES as f64;
+            }
+        }
+        (1.0 - seen, bent.normalize_or_zero())
+    }
+}
+
+/// Occlusion and bent normals of a frame, by pixel.
+fn occlusion(rig: &Rig, stage: &Stage) -> Vec<[f32; 4]> {
+    let texture = &stage.passes.post.views[0].images.as_ref().unwrap().occlusion.as_ref().unwrap().whole.texture;
+    read(rig, texture, 1).into_iter().map(|w| w.to_le_bytes().map(|b| (f32::from(b as i8) / 127.0).max(-1.0))).collect()
+}
+
+/// The mean of the eight frames that TAA averages, against every pixel of the depth image along 32 slices.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn gtao_matches_dense_reference() {
+    Rig::each(module_path!(), "gtao_matches_dense_reference", |rig| {
+        let camera = picture_camera();
+        let size = [960, 540];
+        let mut stage = Stage::new(&rig, gi_view(size, camera, GiMode::Sky));
+        stage.world.views[0].settings.gtao = true;
+        set_scene(&mut stage);
+        light_up(&mut stage, SCENES[0]);
+        stage.settle(&rig);
+        let shot = stage.shoot(&rig);
+        let mut found = vec![[0.0f32; 4]; shot.depth.len()];
+        for frame in 0..8 {
+            film(&rig, &mut stage, camera, Vec2::ZERO, frame == 0);
+            for (sum, one) in found.iter_mut().zip(occlusion(&rig, &stage)) {
+                (0..4).for_each(|axis| sum[axis] += one[axis] / 8.0);
+            }
+        }
+        let radius = f64::from(OCCLUSION_RADIUS);
+        let dense = Dense { shot: &shot, camera, radius, most: f64::from(size[1] as f32 * OCCLUSION_REACH) };
+        let (mut errors, mut angles, mut signed, mut open) = (vec![], vec![], 0.0, 0);
+        let turn = camera.rotation.as_dquat();
+        for y in (3..size[1] as i32).step_by(9) {
+            for x in (2..size[0] as i32).step_by(9) {
+                let at = y as usize * size[0] as usize + x as usize;
+                if shot.depth[at] == 0.0 {
+                    assert_eq!(found[at], [0.0; 4], "the sky is open");
+                    continue;
+                }
+                let n = from_octahedral(shot.normal[at]).normalize().as_dvec3();
+                let (closed, bent) = dense.closed([x, y], turn.conjugate() * n);
+                let [bx, by, bz, share] = found[at].map(f64::from);
+                errors.push((share - closed).abs());
+                signed += share - closed;
+                if closed < 0.003 {
+                    open += 1;
+                    assert!(share < 0.06, "{} [{x}, {y}]: {share} is closed where nothing is", rig.name);
+                }
+                if closed > 0.1 {
+                    angles.push((n + DVec3::new(bx, by, bz)).normalize().dot(turn * bent).clamp(-1.0, 1.0).acos().to_degrees());
+                }
+            }
+        }
+        errors.sort_by(f64::total_cmp);
+        angles.sort_by(f64::total_cmp);
+        let part = |v: &[f64], share: f64| v[(v.len() as f64 * share) as usize];
+        let mean = signed / errors.len() as f64;
+        println!(
+            "{}: {} pixels, {open} of them open. Closed share off by {:.4} in the middle, {:.3} at 95% and {:.3} at most, {mean:+.4} in the mean. {} bent normals off by {:.1}° in the middle, {:.1}° at 95%",
+            rig.name, errors.len(), part(&errors, 0.5), part(&errors, 0.95), errors[errors.len() - 1], angles.len(), part(&angles, 0.5), part(&angles, 0.95)
+        );
+        assert!(errors.len() > 3000 && open > 500 && angles.len() > 200);
+        assert!(part(&errors, 0.5) < 0.02 && part(&errors, 0.95) < 0.1 && mean.abs() < 0.02);
+        assert!(part(&angles, 0.5) < 5.0 && part(&angles, 0.95) < 20.0);
+    });
+}
+
+/// Where a floor meets an endless wall half of the light is lost, and the mean of what is left, by the cosine to the
+/// normal, is atan(2 / π) = 32.5° off the normal. The wall fades out with the radius, so both are a little less. An open
+/// floor loses nothing, seen from above, along itself, or in an orthographic view.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn gtao_of_a_floor_and_a_wall() {
+    Rig::each(module_path!(), "gtao_of_a_floor_and_a_wall", |rig| {
+        let size = [640, 360];
+        for wall in [false, true] {
+            let eye = looking(Vec3::new(0.0, 1.6, 2.4), Vec3::new(0.0, 0.0, -0.2));
+            let mut views = vec![eye, Camera { projection: Projection3D::Orthographic { height: 3.0 }, ..eye }];
+            if !wall {
+                views.push(looking(Vec3::new(0.0, 0.3, 0.0), Vec3::new(0.0, 0.2, -4.0)));
+            }
+            for camera in views {
+                let mut stage = Stage::new(&rig, gi_view(size, camera, GiMode::Sky));
+                stage.world.views[0].settings.gtao = true;
+                stage.world.views[0].settings.taa = false;
+                let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+                stage.place(cube, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(40.0, 1.0, 40.0), GpuMaterial::default());
+                if wall {
+                    stage.place(cube, Vec3::new(0.0, 10.0, -0.5), Quat::IDENTITY, Vec3::new(40.0, 20.0, 1.0), GpuMaterial::default());
+                }
+                stage.settle(&rig);
+                let shot = stage.shoot(&rig);
+                let found = occlusion(&rig, &stage);
+                if !wall {
+                    let most = found.iter().map(|c| c[3]).fold(0.0, f32::max);
+                    let at: Vec<_> = (0..found.len()).filter(|i| found[*i][3] > 1.5 / 127.0).map(|i| [i % 640, i / 640]).collect();
+                    println!("{} {:?}: an open floor has at most {most}, {} px over one step, such as {:?}", rig.name, camera.projection, at.len(), at.first());
+                    assert!(most <= 1.0 / 127.0);
+                    continue;
+                }
+                // Down the middle, to the last pixel of the wall. The floor begins under it.
+                let normal = |y: usize| from_octahedral(shot.normal[y * 640 + 320]).normalize();
+                let floor = (1..360).find(|y| normal(*y).y > 0.9 && normal(*y - 1).z > 0.9).unwrap();
+                for (name, y, n) in [("wall", floor - 2, Vec3::Z), ("floor", floor + 1, Vec3::Y)] {
+                    let [bx, by, bz, share] = found[y * 640 + 320];
+                    let angle = (n + Vec3::new(bx, by, bz)).normalize().angle_between(n).to_degrees();
+                    let most = f64::from(size[1] as f32 * OCCLUSION_REACH);
+                    let dense = Dense { shot: &shot, camera, radius: f64::from(OCCLUSION_RADIUS), most };
+                    let turn = camera.rotation.as_dquat();
+                    let (closed, bent) = dense.closed([320, y as i32], turn.conjugate() * n.as_dvec3());
+                    let bent = (turn * bent).angle_between(n.as_dvec3()).to_degrees();
+                    println!(
+                        "{} {:?}: the {name} at the edge has {share:.3} closed and is open {angle:.1}° off its normal, and by the reference {closed:.3} and {bent:.1}°",
+                        rig.name, camera.projection
+                    );
+                    assert!((0.4..0.5).contains(&closed) && (25.0..33.0).contains(&bent), "the reference itself");
+                    assert!((f64::from(share) - closed).abs() < 0.1 && (f64::from(angle) - bent).abs() < 8.0);
+                }
+            }
+        }
+    });
+}
+
+/// A camera that walks sideways past the scene, one that turns, and a ball that flies past a still one: how far the image is
+/// from one with 36 samples a pixel at the same moment, and how much of that changes from frame to frame, which is what
+/// shimmers. With TAA, without it, and in the strip that the ball has just left.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn moving_images_at_noon_have_no_ghosts_and_shimmer_less() {
+    moving_images("moving_images_at_noon_have_no_ghosts_and_shimmer_less", SCENES[0], 0.18 / 4100.0);
+}
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn moving_images_in_the_evening_have_no_ghosts_and_shimmer_less() {
+    moving_images("moving_images_in_the_evening_have_no_ghosts_and_shimmer_less", SCENES[1], 0.18 / 677.0);
+}
+fn moving_images(test: &str, scene: (&str, f32, f32, f32), exposure: f32) {
+    let label = scene.0;
+    const FRAMES: u32 = 24;
+    const CHECKED: u32 = 6;
+    let size = [640u32, 360];
+    Rig::each(module_path!(), test, |rig| {
+        let mut failed = vec![];
+        for motion in ["stroll", "walk", "turn", "ball"] {
+            let start = picture_camera();
+            let mut stage = Stage::new(&rig, gi_view(size, start, GiMode::Sky));
+            set_scene(&mut stage);
+            light_up(&mut stage, scene);
+            expose(&mut stage, exposure);
+            stage.world.views[0].settings.bloom = false;
+            // The red ball of the scene, 6 px a frame.
+            let ball = 1;
+            let camera_at = |frame: u32| match motion {
+                "stroll" => Camera { position: start.position + start.rotation * Vec3::X * 0.0021 * frame as f32, ..start },
+                "walk" => Camera { position: start.position + start.rotation * Vec3::X * 0.013 * frame as f32, ..start },
+                "turn" => Camera { rotation: Quat::from_rotation_y(0.0061 * frame as f32) * start.rotation, ..start },
+                _ => start,
+            };
+            let home = stage.world.instances[ball].world[0][3];
+            let step = if motion == "ball" { -0.11 } else { 0.0 };
+            let set = |stage: &mut Stage, frame: u32, still: bool| {
+                let x = |frame: f32| home + step * frame;
+                let ball = &mut stage.world.instances[ball];
+                ball.world[0][3] = x(frame as f32);
+                ball.prev_world[0][3] = x(frame as f32 - if still { 0.0 } else { 1.0 });
+            };
+            set(&mut stage, 0, true);
+            stage.settle(&rig);
+
+            let mut images = [vec![], vec![]];
+            for (taa, images) in images.iter_mut().enumerate() {
+                stage.world.views[0].settings.taa = taa == 1;
+                for frame in 0..FRAMES {
+                    set(&mut stage, frame, false);
+                    let offset = if taa == 1 { jitter(frame) } else { Vec2::ZERO };
+                    film(&rig, &mut stage, camera_at(frame), offset, frame == 0);
+                    if frame >= FRAMES - CHECKED {
+                        let image: Vec<_> = resolved(&rig, &stage).into_iter().map(|c| shown(c, exposure)).collect();
+                        let visible: Vec<GpuVisibleCluster> = stage.buffer(&rig, &stage.scene.visible_clusters);
+                        let ids = read(&rig, &stage.targets.visibility.texture, 2);
+                        let is_ball = |id: &[u32; 2]| id[0] != 0 && visible[id[0] as usize - 1].instance == ball as u32;
+                        images.push((image, ids.as_chunks().0.iter().map(is_ball).collect::<Vec<_>>()));
+                    }
+                }
+            }
+            let references: Vec<_> = (FRAMES - CHECKED..FRAMES)
+                .map(|frame| {
+                    set(&mut stage, frame, true);
+                    supersampled(&rig, &mut stage, camera_at(frame), 6, exposure)
+                })
+                .collect();
+
+            let mut table = vec![];
+            for images in &images {
+                let off: Vec<Vec<Vec3>> =
+                    images.iter().zip(&references).map(|((image, _), r)| image.iter().zip(r).map(|(a, b)| *a - *b).collect()).collect();
+                let rms = |v: &mut dyn Iterator<Item = Vec3>| {
+                    let (sum, count) = v.fold((0.0, 0), |(s, n), c| (s + f64::from(c.length_squared()) / 3.0, n + 1));
+                    (sum / f64::from(count)).sqrt()
+                };
+                let error = rms(&mut off.iter().flatten().copied());
+                let shimmer = rms(&mut off.windows(2).flat_map(|p| p[0].iter().zip(&p[1]).map(|(a, b)| *b - *a)));
+                table.push([error, shimmer]);
+            }
+            let last = CHECKED as usize - 1;
+            save(&format!("moving_{label}_{motion}_taa"), &rig, size, images[1][last].0.iter().copied());
+            save(&format!("moving_{label}_{motion}_plain"), &rig, size, images[0][last].0.iter().copied());
+            save(&format!("moving_{label}_{motion}_reference"), &rig, size, references[last].iter().copied());
+            let [plain, taa] = [table[0], table[1]];
+            println!(
+                "{} {label}, {motion}: off by {:.4} with TAA and {:.4} without, shimmer {:.4} and {:.4}",
+                rig.name, taa[0], plain[0], taa[1], plain[1]
+            );
+            if motion == "ball" {
+                // What was the ball a frame or a few frames ago and is not now, two pixels away from it.
+                let is_ball: Vec<_> = images[0].iter().map(|(_, is_ball)| is_ball).collect();
+                let clear = |i: usize| {
+                    let (x, y) = (i as i32 % 640, i as i32 / 640);
+                    (-2..=2).all(|dy| (-2..=2).all(|dx| {
+                        let (x, y) = ((x + dx).clamp(0, 639), (y + dy).clamp(0, 359));
+                        !is_ball[last][(y * 640 + x) as usize]
+                    }))
+                };
+                let left: Vec<usize> = (0..640 * 360).filter(|i| is_ball[..last].iter().any(|b| b[*i]) && clear(*i)).collect();
+                let errors = |image: &[Vec3]| -> f64 {
+                    let sum: f64 = left.iter().map(|i| f64::from((image[*i] - references[last][*i]).length_squared()) / 3.0).sum();
+                    (sum / left.len() as f64).sqrt()
+                };
+                let worst = left.iter().map(|i| (images[1][last].0[*i] - references[last][*i]).abs().max_element()).fold(0.0, f32::max);
+                let [behind, without] = [errors(&images[1][last].0), errors(&images[0][last].0)];
+                println!("{} {label}: {} px the ball has left are off by {behind:.4} with TAA and {without:.4} without, at most {worst:.3}", rig.name, left.len());
+                assert!(left.len() > 300);
+                if behind >= without * 1.25 + 0.005 {
+                    failed.push(format!("{label}: a ghost behind the ball"));
+                }
+            }
+            if taa[0] >= plain[0] {
+                failed.push(format!("{label}, {motion}: farther from the reference than without TAA"));
+            }
+            if taa[1] >= plain[1] * if motion == "stroll" { 0.75 } else { 1.0 } {
+                failed.push(format!("{label}, {motion}: too much shimmer"));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    });
+}

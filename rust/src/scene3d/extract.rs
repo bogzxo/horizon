@@ -740,4 +740,7 @@ fn apply_look(look: &WorldEnvironment3D, settings: &mut Settings3D) {
     settings.bloom_intensity = look.bloom_intensity;
     settings.bloom_threshold = look.bloom_threshold;
     settings.auto_exposure &= look.exposure == Exposure3D::Auto;
+    settings.exposure_ev100 = look.exposure_ev100;
+    settings.white_temperature = look.white_temperature;
+    settings.white_tint = look.white_tint;
 }

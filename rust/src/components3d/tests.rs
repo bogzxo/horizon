@@ -92,6 +92,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             fog_anisotropy: -0.4,
             fog_color: color(0.7),
             exposure: Exposure3D::Manual,
+            exposure_ev100: 7.5,
             exposure_bias: -0.5,
             white_temperature: 4_200.0,
             white_tint: 0.15,
@@ -289,6 +290,19 @@ fn the_white_point_is_kept_and_is_daylight_without_being_told() {
         let (again, report) = load(&save(&world));
         assert!(report.is_clean(), "{report:?}");
         assert_eq!(point(&again), white, "{written}");
+    }
+}
+
+#[test]
+fn the_exposure_of_a_camera_is_kept_and_is_for_full_sun_without_being_told() {
+    for (written, ev100) in [("", 15.0), ("exposure: manual exposure_ev100: 6.5", 6.5), ("exposure_ev100: -2", -2.0)] {
+        let (world, report) = load(&format!("scene 3d entity Sky {{ WorldEnvironment3D world {{ {written} }} }}"));
+        assert!(report.is_clean(), "{report:?}");
+        let exposure = |world: &World| world.get::<WorldEnvironment3D>(world.find("Sky").unwrap()).unwrap().exposure_ev100;
+        assert_eq!(exposure(&world), ev100, "{written}");
+        let (again, report) = load(&save(&world));
+        assert!(report.is_clean(), "{report:?}");
+        assert_eq!(exposure(&again), ev100, "{written}");
     }
 }
 
