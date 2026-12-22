@@ -2098,6 +2098,96 @@ impl TextDocument {
         self.select(TextPosition::new(start.line, 0), to);
     }
 
+    /// The first and last line of every run of lines that a caret or a selection is on.
+    fn caret_lines(&self) -> Vec<(usize, usize)> {
+        let mut runs: Vec<(usize, usize)> = self
+            .selections()
+            .iter()
+            .map(|at| {
+                let (start, end) = (at.caret.min(at.anchor), at.caret.max(at.anchor));
+                // A selection that ends in front of a line does not mean that line.
+                let over = end.line > start.line && end.column == 0;
+                (start.line, end.line - usize::from(over))
+            })
+            .collect();
+        runs.sort_unstable();
+        runs.dedup_by(|next, run| {
+            let together = next.0 <= run.1 + 1;
+            if together {
+                run.1 = run.1.max(next.1);
+            }
+            together
+        });
+        runs
+    }
+
+    /// Takes out the lines of every caret. The caret stays at its column in the line that comes up.
+    pub fn delete_lines(&mut self) {
+        let runs = self.caret_lines();
+        let end = |line: usize| TextPosition::new(line, self.lines[line].len());
+        let edits: Vec<TextEdit> = runs
+            .iter()
+            .map(|&(first, last)| {
+                let (start, end) = if last + 1 < self.lines.len() {
+                    (TextPosition::new(first, 0), TextPosition::new(last + 1, 0))
+                } else if first > 0 {
+                    (end(first - 1), end(last))
+                } else {
+                    (TextPosition::new(0, 0), end(last))
+                };
+                TextEdit {
+                    start,
+                    end,
+                    text: String::new(),
+                }
+            })
+            .collect();
+        let (column, one) = (self.caret.column, runs.len() == 1);
+        if self.apply_edits(&edits) && one {
+            self.extra_carets.clear();
+            let line = runs[0].0.min(self.lines.len() - 1);
+            let at = self.clamp(TextPosition::new(line, column.min(self.lines[line].len())));
+            self.move_to(at, false);
+        }
+    }
+
+    /// Makes one line of the lines of every selection, or of a caret's line and the next one, with one
+    /// space where they meet.
+    pub fn join_lines(&mut self) {
+        let mut edits: Vec<TextEdit> = Vec::new();
+        let mut next_free = 0;
+        for (first, last) in self.caret_lines() {
+            let last = last.max(first + 1).min(self.lines.len() - 1);
+            if first >= last || first < next_free {
+                continue;
+            }
+            next_free = last + 1;
+            let start = self.lines[first].trim_end().len();
+            let mut text = String::new();
+            for line in &self.lines[first + 1..=last] {
+                let said = line.trim();
+                if !said.is_empty() {
+                    if start + text.len() > 0 {
+                        text.push(' ');
+                    }
+                    text.push_str(said);
+                }
+            }
+            edits.push(TextEdit {
+                start: TextPosition::new(first, start),
+                end: TextPosition::new(last, self.lines[last].len()),
+                text,
+            });
+        }
+        let one = (edits.len() == 1 && self.extra_carets.is_empty()).then(|| edits[0].start);
+        if !edits.is_empty()
+            && self.apply_edits(&edits)
+            && let Some(at) = one
+        {
+            self.move_to(at, false);
+        }
+    }
+
     pub fn move_lines(&mut self, direction: i32) {
         let dir = direction.signum();
         if dir == 0 {
@@ -3353,6 +3443,48 @@ mod tests {
         for ch in text.chars() {
             d.type_char(ch);
         }
+    }
+
+    #[test]
+    fn lines_are_taken_out_and_put_together() {
+        let text = "one\n    two\nthree\nfour";
+        let after = |select: &[(usize, usize, usize, usize)], change: fn(&mut TextDocument)| {
+            let mut doc = TextDocument::from_text(text);
+            let mut carets =
+                select
+                    .iter()
+                    .map(|&(line, column, to_line, to_column)| TextSelection {
+                        anchor: TextPosition::new(line, column),
+                        caret: TextPosition::new(to_line, to_column),
+                    });
+            let first = carets.next().unwrap();
+            doc.set_caret(first.caret, first.anchor);
+            doc.set_extra_carets(carets);
+            change(&mut doc);
+            let (changed, caret) = (doc.text(), doc.caret());
+            doc.undo();
+            assert_eq!(doc.text(), text, "one undo takes all of it back");
+            (changed, (caret.line, caret.column))
+        };
+        let delete = |select: &[_]| after(select, TextDocument::delete_lines);
+        assert_eq!(delete(&[(1, 5, 1, 5)]), ("one\nthree\nfour".into(), (1, 5)));
+        // Up to the start of a line does not take that line.
+        assert_eq!(delete(&[(0, 1, 2, 0)]), ("three\nfour".into(), (0, 0)));
+        assert_eq!(delete(&[(3, 2, 3, 2)]).0, "one\n    two\nthree");
+        assert_eq!(delete(&[(0, 0, 3, 4)]), (String::new(), (0, 0)));
+        assert_eq!(delete(&[(0, 0, 0, 0), (2, 1, 2, 1)]).0, "    two\nfour");
+        assert_eq!(delete(&[(0, 0, 0, 0), (3, 1, 3, 1)]).0, "    two\nthree");
+        let join = |select: &[_]| after(select, TextDocument::join_lines);
+        assert_eq!(
+            join(&[(0, 1, 0, 1)]),
+            ("one two\nthree\nfour".into(), (0, 3))
+        );
+        assert_eq!(join(&[(0, 1, 3, 1)]).0, "one two three four");
+        assert_eq!(join(&[(3, 1, 3, 1)]), (text.into(), (3, 1)));
+        let mut doc = TextDocument::from_text("a;  \n\n   \n  b");
+        doc.set_caret(TextPosition::new(3, 1), TextPosition::new(0, 0));
+        doc.join_lines();
+        assert_eq!(doc.text(), "a; b");
     }
 
     #[test]
