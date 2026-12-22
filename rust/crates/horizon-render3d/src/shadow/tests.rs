@@ -115,6 +115,68 @@ fn still_scene_draws_no_shadow_pages() {
     });
 }
 
+/// Frames until the passes stop, or `most`.
+fn frames_to_rest(rig: &mut Rig, most: u32) -> u32 {
+    for frame in 0..most {
+        let clock = rig.shadow.clock;
+        rig.draw();
+        // This also waits for the answer about the frame.
+        rig.state();
+        if rig.shadow.clock == clock {
+            return frame;
+        }
+    }
+    most
+}
+
+/// With the jitter going on, the passes stop when nothing changes, look again now and then, and start at once when
+/// something does.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_still_picture_records_no_passes() {
+    each("a_still_picture_records_no_passes", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.jitter = true;
+        let frames = frames_to_rest(&mut rig, 60);
+        println!("{name}: at rest after {frames} frames");
+        assert!((8..40).contains(&frames), "{name}: {frames}");
+        let clock = rig.shadow.clock;
+        for _ in 0..99 {
+            rig.draw();
+            rig.state();
+        }
+        assert_eq!(rig.shadow.clock - clock, 3, "{name}: one look in 33 frames");
+        let changes: [(&str, fn(&mut Rig)); 5] = [
+            ("box", |rig| {
+                rig.world.instances[62].world[0][3] += 0.5;
+                rig.world.moved.push(62..63);
+            }),
+            ("lamp", |rig| rig.world.lights[0].position[0] += 0.3),
+            ("sun", |rig| {
+                let turned = Quat::from_rotation_z(0.05) * Vec3::from(rig.world.environment.sun_direction);
+                rig.world.environment.sun_direction = turned.to_array();
+            }),
+            ("camera", |rig| rig.world.views[0].camera.position.x += 1.0),
+            ("instance", |rig| rig.world.instances.truncate(rig.world.instances.len() - 1)),
+        ];
+        for (what, change) in changes {
+            change(&mut rig);
+            let clock = rig.shadow.clock;
+            rig.draw();
+            assert_eq!(rig.shadow.clock, clock + 1, "{name}: the {what} went unnoticed");
+            assert!(rig.drawn() > 0, "{name}: {what}");
+            let frames = frames_to_rest(&mut rig, 60);
+            assert!(frames < 60, "{name}: no rest after the {what}");
+        }
+        rig.jitter = false;
+        rig.world.moved.push(0..1);
+        rig.draw();
+        same_as_drawn_from_nothing(&mut rig, "after resting");
+    });
+}
+
 #[test]
 #[ignore = "writes a picture into HORIZON_PICTURES"]
 fn picture_of_the_yard() {

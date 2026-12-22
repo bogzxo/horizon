@@ -11,11 +11,14 @@
 //! - `cull.wgsl` with lights.wgsl finds the clusters for all of these at once, in the light's own detail,
 //! - expand.wgsl and draw.wgsl draw them.
 //!
+//! While nothing changes at all, none of this runs ([`still`]).
+//!
 //! `shadow.wgsl` is what lighting calls. Where a page is missing it takes the next coarser one.
 
 mod clip;
 mod local;
 mod passes;
+mod still;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
@@ -30,6 +33,7 @@ use wgpu::{BindGroupEntry, BindGroupLayoutEntry, BindingResource, ShaderStages};
 use self::clip::{LEVELS, PAGE_TEXELS, PAGES, SunClip};
 use self::local::{Held, LOCAL_VIEWS, LocalViews, SHADOW_LIGHTS};
 use self::passes::{Pipeline, Resources, Stage};
+use self::still::Still;
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
@@ -100,6 +104,7 @@ const STATE_WORDS: u64 = 512;
 const S_BOXES: u64 = 2;
 const S_COARSER: u64 = 7;
 const S_SLOT_COUNT: u64 = 136;
+const S_CALM: u64 = 504;
 const M_DRAWN: u64 = 8192;
 const ARGS: [&str; 5] = ["touch", "instances", "clusters", "expand", "triangles"];
 const A_CLEAR: u64 = ARGS.len() as u64;
@@ -248,6 +253,8 @@ struct CameraState {
     clip: SunClip,
     /// The last frame it was recorded in.
     frame: u32,
+    /// How far geometry may be off, a metre away.
+    geometry: f32,
     page_views: wgpu::Buffer,
     shadows: wgpu::Buffer,
     /// Copied into `SceneResources::shadow_views` when it is this camera's turn.
@@ -284,6 +291,14 @@ pub struct Shadow {
     stale: [u32; VIEWS.div_ceil(32)],
     /// The frame of the last call, and the one it was before.
     frame: Option<u32>,
+    /// Frames in which the passes ran. The GPU counts the age of pages in these.
+    clock: u32,
+    still: Still,
+    /// The passes don't run in this frame.
+    resting: bool,
+    /// For tools that measure the passes: false runs them in every frame.
+    #[doc(hidden)]
+    pub may_rest: bool,
     epoch: u64,
     instances: u32,
     /// The shadows of the last frame are still in the tables.
@@ -433,6 +448,10 @@ impl Shadow {
             },
             stale: Default::default(),
             frame: None,
+            clock: 0,
+            still: Still::default(),
+            resting: false,
+            may_rest: true,
             epoch: 0,
             instances: 0,
             shown: false,
@@ -480,13 +499,54 @@ impl Shadow {
         if first {
             // After a frame without, nobody knows what has moved.
             everything |= !self.shown || self.frame.is_none_or(|f| f.wrapping_add(1) != ctx.frame);
-            self.begin_frame(ctx, everything);
+            self.resting = self.rests(ctx, everything);
+            if !self.resting {
+                self.clock += 1;
+                self.begin_frame(ctx, everything);
+            }
+            (self.epoch, self.frame, self.shown) = (ctx.world.epoch, Some(ctx.frame), true);
+        }
+        if self.resting {
+            self.rest(ctx);
+            return;
         }
         self.write_camera(ctx, sun, first, everything);
         self.encode(ctx, sun, first);
         #[cfg(test)]
         if let Some((set, taken)) = &mut self.times {
             *taken = set.count().min(*taken + MARKS);
+        }
+    }
+
+    /// Whether the shadows of the last frame are right for all views of this one.
+    fn rests(&mut self, ctx: &FrameContext<'_>, everything: bool) -> bool {
+        let world = ctx.world;
+        let same = self.still.same(world)
+            && !everything
+            && !ctx.targets.capture
+            && world.moved.is_empty()
+            && world.meshes.is_empty()
+            && world.epoch <= self.epoch.saturating_add(1)
+            && world.instances.len() as u32 == self.instances;
+        let Some(kit) = self.kit.as_ref().filter(|_| same && self.may_rest) else {
+            self.still.stir(self.clock + 1);
+            return false;
+        };
+        self.still.rests(ctx.gpu, kit.pool.state.slice(S_CALM * 4..S_CALM * 4 + 4), self.clock)
+    }
+
+    /// Only what the sampler has to know of the camera can be new, and other views may have left theirs.
+    fn rest(&mut self, ctx: &mut FrameContext<'_>) {
+        let Some(state) = self.cameras.get_mut(ctx.view_index) else { return };
+        let geometry = pixel_size(&ctx.view.camera, ctx.targets.size[1]).0 * ctx.view.settings.threshold_px;
+        let changed = state.geometry != geometry;
+        if changed {
+            state.geometry = geometry;
+            let at = 2 * size_of::<GpuShadowView>() + offset_of!(GpuShadowView, light);
+            ctx.gpu.queue.write_buffer(&state.sampled, at as u64, bytemuck::bytes_of(&geometry));
+        }
+        if changed || ctx.world.views.len() > 1 {
+            ctx.encoder.copy_buffer_to_buffer(&state.sampled, 0, &ctx.scene.shadow_views, 0, state.sampled.size());
         }
     }
 
@@ -529,7 +589,6 @@ impl Shadow {
         let ranges = bytemuck::cast_slice_mut(&mut shadows.ranges);
         [shadows.range_count, shadows.moved_count] = moved_ranges(world, self.instances, all, ranges);
         self.instances = world.instances.len() as u32;
-        (self.epoch, self.frame, self.shown) = (world.epoch, Some(ctx.frame), true);
     }
 
     /// Fills the uniforms of a camera. Local lights are looked at once a frame, with the first camera.
@@ -540,6 +599,7 @@ impl Shadow {
             self.cameras.push(CameraState {
                 clip: SunClip::default(),
                 frame: 0,
+                geometry: 0.0,
                 page_views: uniform_buffer(gpu, "shadow page views", size_of::<[PageView; VIEWS]>() as u64),
                 shadows: uniform_buffer(gpu, "shadow uniforms", size_of::<Shadows>() as u64),
                 sampled: storage_buffer(gpu, "shadow views of a camera", size_of::<[GpuShadowView; VIEWS]>() as u64),
@@ -558,9 +618,9 @@ impl Shadow {
 
         page_views.fill(Zeroable::zeroed());
         sampled.fill(Zeroable::zeroed());
+        // The faces of a cube are the same camera several times a frame.
+        let forgotten = everything || (state.frame + 1 != self.clock && state.frame != self.clock);
         if sun {
-            // The faces of a cube are the same camera several times a frame.
-            let forgotten = everything || (state.frame.wrapping_add(1) != ctx.frame && state.frame != ctx.frame);
             if forgotten {
                 state.clip = SunClip::default();
             }
@@ -602,6 +662,7 @@ impl Shadow {
         let pixel = if ctx.targets.capture { pixel / crate::capture::FINER_SHADOWS } else { pixel };
         (sampled[0].light, sampled[1].light) = (pixel.to_bits(), flat.into());
         sampled[2].light = geometry.to_bits();
+        state.geometry = geometry;
 
         let mut lights = 0;
         for (number, held) in self.locals.held().iter().enumerate().filter(|(_, held)| held.count != 0) {
@@ -651,7 +712,7 @@ impl Shadow {
             stale.iter_mut().enumerate().for_each(|(word, s)| *s &= if word == 0 { (1 << LEVELS) - 1 } else { 0 });
         }
 
-        (shadows.frame, shadows.slots) = (ctx.frame, kit.pool.slot_count());
+        (shadows.frame, shadows.slots) = (self.clock, kit.pool.slot_count());
         [shadows.columns, shadows.rows] = kit.pool.size;
         (shadows.camera, shadows.view_count) = (ctx.view_index as u32, used as u32);
         let hold = HOLD[usize::from(ctx.view.previous == *camera)];
@@ -659,7 +720,7 @@ impl Shadow {
         shadows.instance_count = ctx.world.instances.len() as u32;
         shadows.page_capacity = ctx.scene.capacity.virtual_pages;
         bytemuck::cast_slice_mut::<_, u32>(&mut shadows.stale)[..stale.len()].copy_from_slice(&stale);
-        state.frame = ctx.frame;
+        state.frame = self.clock;
         gpu.queue.write_buffer(&state.page_views, 0, bytemuck::bytes_of(&**page_views));
         gpu.queue.write_buffer(&state.sampled, 0, bytemuck::bytes_of(&**sampled));
         gpu.queue.write_buffer(&state.shadows, 0, bytemuck::bytes_of(&**shadows));
@@ -696,7 +757,7 @@ impl Shadow {
         }
         encoder.clear_buffer(&pool.state, (S_BOXES + 1) * 4, Some((S_COARSER - S_BOXES - 1) * 4));
         encoder.copy_buffer_to_buffer(&pool.state, S_COARSER * 4, &scene.shadow_table, COARSER_AT * 4, 4);
-        encoder.clear_buffer(&pool.state, S_SLOT_COUNT * 4, None);
+        encoder.clear_buffer(&pool.state, S_SLOT_COUNT * 4, Some((S_CALM - S_SLOT_COUNT) * 4));
         encoder.clear_buffer(&pool.masks, 0, None);
         encoder.clear_buffer(&pool.counters, 0, None);
         let begin = |encoder: &'_ mut wgpu::CommandEncoder, label| {

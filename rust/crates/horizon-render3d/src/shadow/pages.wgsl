@@ -114,7 +114,10 @@ fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
                 atomicAdd(&state[S_USED], 1u);
                 slot.priority = priority_of(view, stands_in);
                 // The finer geometry has been asked for. A few of these pages look again in each frame.
-                if (is & SLOT_ROUGH) != 0u && (shadows.frame + id.x) % 16u == 0u { is |= SLOT_STALE; }
+                if (is & SLOT_ROUGH) != 0u {
+                    if (shadows.frame + id.x) % 16u == 0u { is |= SLOT_STALE; }
+                    atomicOr(&state[S_UNREST], 1u);
+                }
             }
             atomicOr(&masks[M_RESIDENT + page / 32u], 1u << (page % 32u));
         }
@@ -164,7 +167,9 @@ fn cs_plan() {
     var by = 0.0;
     if wanted > 0.92 { by = clamp(0.25 * log2(wanted / 0.85), 0.02, 0.25); }
     if wanted < 0.65 { by = -0.01; }
-    atomicStore(&state[S_COARSER], bitcast<u32>(clamp(coarser + by, 0.0, f32(LOCAL_LEVELS - 1u))));
+    let coarser_now = clamp(coarser + by, 0.0, f32(LOCAL_LEVELS - 1u));
+    if coarser_now != coarser { atomicOr(&state[S_UNREST], 1u); }
+    atomicStore(&state[S_COARSER], bitcast<u32>(coarser_now));
     // When a list was full, fewer pages at a time are drawn until all fit.
     let budget = atomicLoad(&state[S_BUDGET]);
     if atomicLoad(&state[S_OVERFLOW]) != 0u {

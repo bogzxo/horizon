@@ -25,6 +25,8 @@ fn cs_sizes() {
             }
             atomicStore(&state[S_BUSY], busy);
             atomicMin(&state[S_DRAWN], atomicLoad(&state[S_BUDGET]));
+            let calm = atomicLoad(&state[S_DRAWN]) == 0u && atomicLoad(&state[S_UNREST]) == 0u;
+            atomicStore(&state[S_CALM], select(0u, atomicLoad(&state[S_CALM]) + 1u, calm));
             args[A_INSTANCES] = rows((busy * shadows.instance_count + 63u) / 64u);
         }
         case 2u: { args[A_CLUSTERS] = rows((min(atomicLoad(&counters[C_CLUSTERS + 1u]), CLUSTER_CAP) + 63u) / 64u); }

@@ -21,7 +21,7 @@ const ANSWERS = 66561u;               // in `pages`, `SHADOW_ANSWERS` of shadow.
 @group(3) @binding(23) var<storage, read_write> casters: array<Caster>;
 @group(3) @binding(24) var<storage, read_write> args: array<vec4<u32>>;
 
-// Words of `state`. The first two, S_COARSER and S_ROUGH last from frame to frame, S_BOXES is cleared once a frame, and
+// Words of `state`. The first two, S_COARSER, S_ROUGH and S_CALM last from frame to frame, S_BOXES is cleared once a frame, and
 // the rest is cleared for each camera.
 const S_BUDGET = 0u; const S_OVERFLOW = 1u; const S_BOXES = 2u;
 const S_DRAWN = 3u; const S_BUSY = 4u; const S_REQUESTS = 5u; const S_USED = 6u;
@@ -33,6 +33,8 @@ const S_AIM_BITS = 248u;              // a bit for each aim with a page to draw
 const AIM_WORDS = 33u;
 const S_PAIRS = 284u;                 // + bin
 const S_TRIANGLES = 288u;             // + list
+const S_UNREST = 292u;                // not 0 when the next frame may have something to do
+const S_CALM = 504u;                  // times in a row that a camera had nothing to draw and nothing to wait for
 
 // Masks, a bit a virtual page.
 const MASK = 2048u;                   // words
