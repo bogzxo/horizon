@@ -1788,7 +1788,6 @@ dependencies = [
  "image",
  "intel_tex_2",
  "js-sys",
- "libm",
  "pollster 1.0.3",
  "serde",
  "serde_json",
