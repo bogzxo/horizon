@@ -787,7 +787,7 @@ impl DesktopServices {
                 self.refresh_window_metrics(window);
             }
             DesktopCommand::SetMaximized(maximized) => {
-                window.set_maximized(maximized);
+                crate::desktop::bounds::set_maximized(window, maximized);
                 self.frame_appearance.apply_to_window(
                     window,
                     maximized,
@@ -796,7 +796,7 @@ impl DesktopServices {
             }
             DesktopCommand::ToggleMaximized => {
                 let next = !crate::desktop::bounds::is_maximized(window);
-                window.set_maximized(next);
+                crate::desktop::bounds::set_maximized(window, next);
                 self.frame_appearance
                     .apply_to_window(window, next, window.fullscreen().is_some());
             }
@@ -1051,7 +1051,7 @@ impl DesktopServices {
         for action in actions {
             match *action {
                 DropAction::Unmaximize => {
-                    window.set_maximized(false);
+                    crate::desktop::bounds::set_maximized(window, false);
                     self.frame_appearance.apply_to_window(
                         window,
                         false,

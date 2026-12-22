@@ -1398,6 +1398,10 @@ fn ime_pixels(
         PhysicalSize::new(extent(bounds.width), extent(bounds.height)),
     )
 }
+fn toggle_maximized(window: &Window) {
+    use crate::desktop::bounds;
+    bounds::set_maximized(window, !bounds::is_maximized(window));
+}
 /// Applies pending primary or secondary window commands.
 pub(crate) fn apply_window_commands(
     window: &Window,
@@ -1439,10 +1443,10 @@ pub(crate) fn apply_window_commands(
         window.set_minimized(minimized);
     }
     if std::mem::take(&mut c.toggle_maximized) {
-        window.set_maximized(!crate::desktop::bounds::is_maximized(window));
+        toggle_maximized(window);
     }
     if let Some(maximized) = c.maximized.take() {
-        window.set_maximized(maximized);
+        crate::desktop::bounds::set_maximized(window, maximized);
     }
     if std::mem::take(&mut c.drag_window) {
         let _ = window.drag_window();
@@ -1711,7 +1715,7 @@ pub(crate) fn route_caption(window: &Window, engine: &mut GameEngine, event: &Wi
             let _ = window.drag_window();
         }
         CaptionAction::ToggleMaximize if window.is_resizable() => {
-            window.set_maximized(!crate::desktop::bounds::is_maximized(window))
+            toggle_maximized(window);
         }
         CaptionAction::ToggleMaximize => {}
         CaptionAction::Resize(edges) => {
@@ -2266,6 +2270,14 @@ impl GameEngine {
         prepare_graphics();
         event_clock();
         let mut builder = EventLoop::<HostEvent>::with_user_event();
+        #[cfg(target_os = "macos")]
+        if in_the_background() {
+            use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+            // A program comes to the front as it starts, whatever its windows ask for.
+            builder
+                .with_activate_ignoring_other_apps(false)
+                .with_activation_policy(ActivationPolicy::Accessory);
+        }
         crate::mobile::prepare_event_loop(&mut builder)?;
         let loop_ = builder.build()?;
         let wake = WakeHandle(loop_.create_proxy());
