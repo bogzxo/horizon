@@ -27,9 +27,11 @@ pub struct Stage {
     pub world: RenderWorld3D,
     pub scene: SceneResources,
     pub targets: ViewResources,
-    passes: Passes,
+    pub passes: Passes,
     jobs: Arc<dyn PageJobs>,
-    frame: u32,
+    pub frame: u32,
+    /// Of the next frame and of the one before it, in NDC.
+    pub jitter: [Vec2; 2],
 }
 
 impl Stage {
@@ -42,6 +44,7 @@ impl Stage {
             world: RenderWorld3D { views: vec![view], ..Default::default() },
             jobs: Arc::new(InlineJobs),
             frame: 0,
+            jitter: [Vec2::ZERO; 2],
         }
     }
 
@@ -93,6 +96,8 @@ impl Stage {
             page_capacity: self.scene.capacity.virtual_pages,
             size: view.extent,
             hzb_valid: self.frame > 1,
+            jitter: self.jitter[0],
+            previous_jitter: self.jitter[1],
             ..Default::default()
         };
         let write = |buffer: &wgpu::Buffer, bytes: &[u8]| gpu.queue.write_buffer(buffer, 0, bytes);
@@ -166,12 +171,12 @@ pub struct Shot {
     pub hdr: Vec<Vec3>,
     pub depth: Vec<f32>,
     color: Vec<u32>,
-    normal: Vec<u32>,
+    pub normal: Vec<u32>,
     params: Vec<u32>,
 }
 
 /// IEEE half to single. The images of these tests are finite, or they are wrong.
-fn half(bits: u32) -> f32 {
+pub fn half(bits: u32) -> f32 {
     let (sign, exponent, fraction) = (bits >> 15 & 1, bits >> 10 & 31, (bits & 1023) as f32);
     assert_ne!(exponent, 31, "infinite or not a number");
     let size = if exponent == 0 { fraction * 2f32.powi(-24) } else { (1024.0 + fraction) * 2f32.powi(exponent as i32 - 25) };
@@ -198,8 +203,9 @@ pub fn sun_from(elevation: f32, turn: f32) -> [f32; 3] {
     let ((s, c), (t, u)) = (elevation.to_radians().sin_cos(), turn.to_radians().sin_cos());
     [-c * t, -s, -c * u]
 }
-fn gi_view(extent: [u32; 2], camera: Camera, gi: GiMode) -> View3D {
-    let settings = Settings3D { gi, ..Default::default() };
+/// Without GTAO, as the references here know no occlusion.
+pub fn gi_view(extent: [u32; 2], camera: Camera, gi: GiMode) -> View3D {
+    let settings = Settings3D { gi, gtao: false, ..Default::default() };
     View3D { extent, camera, previous: camera, cut: false, settings, ..Default::default() }
 }
 
@@ -245,7 +251,7 @@ pub fn probe(
     bytemuck::pod_collect_to_vec(&bytes)
 }
 
-fn lamp(position: Vec3, color: Vec3, range: f32) -> GpuLight {
+pub fn lamp(position: Vec3, color: Vec3, range: f32) -> GpuLight {
     GpuLight { position: position.into(), color: color.into(), range, kind: LIGHT_OMNI, source_radius: 0.02, ..Zeroable::zeroed() }
 }
 fn spot(position: Vec3, at: Vec3, color: Vec3, range: f32, [inner, outer]: [f32; 2]) -> GpuLight {
@@ -750,7 +756,7 @@ fn blocks(stage: &mut Stage) {
     put([5.6, 0.25, -1.0], [2.0, 0.5, 1.0], PrototypePreset::Red);
 }
 
-fn bumpy(mut mesh: TriMesh, bump: impl Fn(Vec3) -> Vec3) -> TriMesh {
+pub fn bumpy(mut mesh: TriMesh, bump: impl Fn(Vec3) -> Vec3) -> TriMesh {
     mesh.positions.iter_mut().for_each(|p| *p += bump(*p));
     weld::fill_normals(&mut mesh);
     mesh
@@ -758,7 +764,7 @@ fn bumpy(mut mesh: TriMesh, bump: impl Fn(Vec3) -> Vec3) -> TriMesh {
 
 /// Blocks in the prototype materials, and cooked meshes among them: a metal ball, a lacquered one, a rock and a knot of
 /// waves.
-fn set_scene(stage: &mut Stage) {
+pub fn set_scene(stage: &mut Stage) {
     fn waves(p: Vec3, often: f32) -> f32 {
         (p.x * often).sin() * (p.y * often + 1.0).sin() * (p.z * often + 2.0).sin()
     }
@@ -778,7 +784,7 @@ fn set_scene(stage: &mut Stage) {
     blocks(stage);
 }
 
-fn three_lights(strength: f32) -> Vec<GpuLight> {
+pub fn three_lights(strength: f32) -> Vec<GpuLight> {
     vec![
         lamp(Vec3::new(-3.6, 2.2, -3.0), Vec3::new(1.0, 0.45, 0.12) * strength, 9.0),
         spot(Vec3::new(5.0, 4.5, 1.5), Vec3::new(2.4, 0.8, -3.6), Vec3::new(0.25, 0.5, 1.0) * strength * 6.0, 14.0, [14.0, 24.0]),
@@ -1011,7 +1017,7 @@ fn blocks_and_meshes_under_sun_sky_and_lights() {
     });
 }
 
-/// GPU times of every step of the frame at 2560 x 1440, the lower quartile of 60 frames. It prints and asserts none, as slot
+/// GPU times of every step of the frame at 2560 x 1440, the median of 60 frames in a row without a pause. It prints and asserts none, as slot
 /// 5C holds them to the budget. Run it alone.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
@@ -1019,6 +1025,7 @@ fn whole_frame_times() {
     Rig::each(module_path!(), "whole_frame_times", |rig| {
         let camera = looking(Vec3::new(1.6, 2.5, 7.0), Vec3::new(-0.2, 1.15, -2.0));
         let mut stage = Stage::new(&rig, gi_view([2560, 1440], camera, GiMode::Sky));
+        stage.world.views[0].settings.gtao = true;
         set_scene(&mut stage);
         // A crowd behind the blocks, so that culling and the raster have work.
         let mut random = Random(5);
@@ -1066,46 +1073,54 @@ fn whole_frame_times() {
     });
 }
 
-fn time(rig: &Rig, stage: &mut Stage, moving: bool) -> Vec<f64> {
+pub fn time(rig: &Rig, stage: &mut Stage, moving: bool) -> Vec<f64> {
+    // The first ones only raise the GPU's clock. It stays up because every frame is recorded before the GPU is through
+    // with the ones before it.
+    const WARM: usize = 60;
     const RUNS: usize = 60;
     let device = &rig.gpu.device;
     let count = FRAME.len() as u32 + 1;
-    let queries = device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count });
+    let room = (u64::from(count) * 8).next_multiple_of(wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT);
+    let queries =
+        device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: count * RUNS as u32 });
     let usage = wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC;
-    let size = u64::from(count) * 8;
-    let answer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
-    let mut times = vec![vec![]; FRAME.len()];
-    for run in 0..RUNS + RUNS / 2 {
+    let answer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: room * RUNS as u64, usage, mapped_at_creation: false });
+    for run in 0..WARM + RUNS {
         if moving {
             stage.world.environment.sun_direction = sun_from(30.0 + run as f32 * 0.01, 60.0);
         }
+        let timed = run.checked_sub(WARM).map(|run| run as u32);
         // A compute pass with nothing in it writes the time at which the work before it is done.
         let mut encoder = stage.record(rig, FRAME, |number, encoder| {
+            let Some(run) = timed else { return };
             encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: None,
                 timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
                     query_set: &queries,
-                    beginning_of_pass_write_index: Some(number as u32),
+                    beginning_of_pass_write_index: Some(run * count + number as u32),
                     end_of_pass_write_index: None,
                 }),
             });
         });
-        encoder.resolve_query_set(&queries, 0..count, &answer, 0);
+        if let Some(run) = timed {
+            encoder.resolve_query_set(&queries, run * count..(run + 1) * count, &answer, u64::from(run) * room);
+        }
         rig.device.submit(encoder);
-        let ticks: Vec<u64> = stage.buffer(rig, &answer);
-        // The first ones only raise the GPU's clock.
-        if run >= RUNS / 2 {
-            for (step, pair) in ticks.windows(2).enumerate() {
-                let took = pair[1].saturating_sub(pair[0]) as f64;
-                times[step].push(took * f64::from(rig.gpu.queue.get_timestamp_period()) / 1e6);
-            }
+        device.poll(wgpu::PollType::Poll).unwrap();
+    }
+    let ticks: Vec<u64> = stage.buffer(rig, &answer);
+    let mut times = vec![vec![]; FRAME.len()];
+    for run in ticks.chunks(room as usize / 8) {
+        for (step, pair) in run[..count as usize].windows(2).enumerate() {
+            let took = pair[1].saturating_sub(pair[0]) as f64;
+            times[step].push(took * f64::from(rig.gpu.queue.get_timestamp_period()) / 1e6);
         }
     }
-    let quartile = |mut t: Vec<f64>| {
+    let middle = |mut t: Vec<f64>| {
         t.sort_by(f64::total_cmp);
-        t[RUNS / 4]
+        t[RUNS / 2]
     };
-    times.into_iter().map(quartile).collect()
+    times.into_iter().map(middle).collect()
 }
 
 /// Lights that can reach the same point have different bits, and where too many of them do the last ones have none.
