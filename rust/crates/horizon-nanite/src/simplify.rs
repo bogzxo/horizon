@@ -12,10 +12,10 @@ use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
 use meshopt::{SimplifyOptions, SimplifyVertex, simplify_with_attributes_and_locks};
-use parry3d::shape::{CompositeShapeRef, TriMesh};
 
 use crate::cluster::{Face, Surface, Vertex, adapter, edge_keys};
 use crate::leaves::{Mean, probes};
+use crate::near::{Found, Near};
 
 /// Weights against a position error of the group's size.
 const NORMAL_WEIGHT: f32 = 0.5;
@@ -221,12 +221,12 @@ pub(crate) struct Sample {
 
 /// The mesh as it came. Every level is measured against it and not against the level below. Adding up
 /// the steps from level to level would count every movement there and back.
-pub(crate) struct Source(TriMesh);
+pub(crate) struct Source(Near);
 
 impl Source {
     pub fn new(surface: &Surface, faces: &[Face]) -> Option<Self> {
-        let places = surface.places.iter().map(|p| (*p).into()).collect();
-        TriMesh::new(places, faces.to_vec()).ok().map(Self)
+        let places = |f: &Face| f.map(|v| Vec3::from(surface.places[v as usize]));
+        Near::new(&faces.iter().map(places).collect::<Vec<_>>()).map(Self)
     }
 
     /// How far some leaves are from the source, in grid steps.
@@ -234,7 +234,7 @@ impl Source {
         let mut mean = Mean::default();
         for triangle in triangles {
             let (places, weight) = probes(*triangle);
-            places.iter().for_each(|p| mean.add(nearest(&self.0, *p).0, weight));
+            places.iter().for_each(|p| mean.add(self.0.find(*p, f32::MAX).away, weight));
         }
         mean
     }
@@ -245,16 +245,24 @@ impl Source {
         let mut effort = triangles.len() * EFFORT;
         let mut farthest: f64 = 0.0;
         let mut open = BinaryHeap::with_capacity(effort);
-        let mut next = triangles.to_vec();
+        // Each triangle with a place near it, and how far the source is from there. The first ones have none and
+        // take a corner, because the simplifier leaves vertices where they are.
+        let mut next: Vec<([Vec3; 3], Option<(Vec3, f64)>)> = triangles.iter().map(|t| (*t, None)).collect();
         loop {
-            for corners in next.drain(..) {
+            for (corners, near) in next.drain(..) {
                 let middle = (corners[0] + corners[1] + corners[2]) / 3.0;
-                let away = nearest(&self.0, middle).0;
+                let reaches = corners.map(|c| c.distance(middle));
+                let known = match near {
+                    Some((place, away)) => place.distance(middle) + away as f32,
+                    None => reaches.into_iter().fold(f32::MAX, f32::min),
+                };
+                let away = self.0.find(middle, known).away;
                 farthest = farthest.max(away);
-                let reach = f64::from(corners.map(|c| c.distance(middle)).into_iter().fold(0.0, f32::max));
-                open.push(Open { hope: away + reach * 0.3, most: away + reach, order: open.len(), corners });
+                let reach = f64::from(reaches.into_iter().fold(0.0, f32::max));
+                let order = open.len();
+                open.push(Open { hope: away + reach * 0.3, most: away + reach, order, corners, middle, away });
             }
-            let Some(Open { most, corners: [a, b, c], .. }) = open.pop() else {
+            let Some(Open { most, corners: [a, b, c], middle, away, .. }) = open.pop() else {
                 return farthest;
             };
             if effort < 4 {
@@ -263,7 +271,8 @@ impl Source {
             if most > farthest {
                 effort -= 4;
                 let [ab, bc, ca] = [(a + b) / 2.0, (b + c) / 2.0, (c + a) / 2.0];
-                next.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+                let parts = [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]];
+                next.extend(parts.map(|part| (part, Some((middle, away)))));
             }
         }
     }
@@ -278,6 +287,9 @@ struct Open {
     /// Settles ties.
     order: usize,
     corners: [Vec3; 3],
+    middle: Vec3,
+    /// How far the middle is.
+    away: f64,
 }
 
 impl Ord for Open {
@@ -299,7 +311,7 @@ impl Eq for Open {}
 
 /// What a group became, ready to be looked things up on.
 pub(crate) struct Coarse {
-    mesh: TriMesh,
+    mesh: Near,
     origin: Vec3,
     /// Those that are no leaves, and those that are.
     pub triangles: Vec<[Vec3; 3]>,
@@ -321,8 +333,7 @@ impl Coarse {
         let places = |f: &Face| f.map(|v| Vec3::from(surface.places[v as usize]));
         let triangles: Vec<[Vec3; 3]> = clusters.iter().flatten().map(places).collect();
         let origin = triangles.first()?[0];
-        let corners = triangles.iter().flatten().map(|p| (*p - origin).to_array().into()).collect();
-        let indices = (0..triangles.len() as u32).map(|f| [f * 3, f * 3 + 1, f * 3 + 2]).collect();
+        let local: Vec<[Vec3; 3]> = triangles.iter().map(|corners| corners.map(|p| p - origin)).collect();
         let left: HashSet<u32> = clusters.iter().flatten().map(|f| surface.shell(f)).collect();
         let has_leaves = surface.leaves.is_some();
         let (leaves, rigid) = if has_leaves {
@@ -336,7 +347,7 @@ impl Coarse {
         };
         let faces_of = |(c, faces): (u32, &Vec<Face>)| (0..faces.len() as u32).map(move |f| (c, f));
         Some(Self {
-            mesh: TriMesh::new(corners, indices).ok()?,
+            mesh: Near::new(&local)?,
             origin,
             triangles: rigid,
             leaves,
@@ -357,8 +368,13 @@ impl Coarse {
     /// Between them the clusters of a level have every sample once, and each goes to the
     /// cluster that is nearest. So whichever clusters a cut picks, every sample has one among them that
     /// knows how far away it is.
-    pub fn follow(&self, sample: &Sample) -> (f64, Option<(u32, Sample)>) {
-        let (away, triangle) = nearest(&self.mesh, sample.place - self.origin);
+    ///
+    /// `before` keeps the last sample and its answer. The next one is mostly close to that, and so is its answer,
+    /// which makes the search shorter.
+    pub fn follow(&self, sample: &Sample, before: &mut Option<(Vec3, f64)>) -> (f64, Option<(u32, Sample)>) {
+        let known = before.map_or(f32::MAX, |(place, away)| place.distance(sample.place) + away as f32);
+        let Found { away, face: triangle } = self.mesh.find(sample.place - self.origin, known);
+        *before = Some((sample.place, away));
         // A shell that is gone was no larger than this, however far away the next one is.
         let most = self.gone[sample.face as usize];
         if away > most && !self.is_leaf(sample) {
@@ -367,13 +383,6 @@ impl Coarse {
         let (cluster, face) = self.owner[triangle as usize];
         (away, Some((cluster, Sample { face, ..*sample })))
     }
-}
-
-/// How far the mesh is from a place, and which face is.
-fn nearest(mesh: &TriMesh, place: Vec3) -> (f64, u32) {
-    let place = place.to_array().into();
-    let found = CompositeShapeRef(mesh).project_local_point(place, f32::MAX, false);
-    found.map_or((f64::MAX, 0), |(face, at)| (f64::from((at.point - place).length()), face))
 }
 
 /// Takes away whole shells that touch nothing outside the group, the smallest first, until the target is

@@ -463,9 +463,9 @@ fn measure(
             leaves[0] = source.mean(&coarse.leaves);
             return (*group, source.farthest(&coarse.triangles), leaves, vec![]);
         }
-        let (mut farthest, mut next) = (0.0f64, vec![]);
+        let (mut farthest, mut next, mut before) = (0.0f64, vec![], None);
         for sample in &coarse.samples[part.clone()] {
-            let (away, onto) = coarse.follow(sample);
+            let (away, onto) = coarse.follow(sample, &mut before);
             if coarse.is_leaf(sample) {
                 leaves[1].add(away, 1.0)
             } else {

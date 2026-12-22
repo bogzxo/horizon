@@ -17,7 +17,11 @@ thiserror = "2"
 # Exact, because a cooked mesh has to come out the same everywhere.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 meshopt = "=0.7.0"
-# The release that rapier3d brings.
+# Eight numbers at once.
+wide = "=1.8.0"
+
+# The tests check the cooker's search against it. The release that rapier3d brings.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 parry3d = { version = "=0.31.1", features = ["enhanced-determinism"] }
 
 [lints]
