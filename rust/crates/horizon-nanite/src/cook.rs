@@ -1034,7 +1034,7 @@ mod tests {
                 let mut direction = random.vector().normalize();
                 direction.y = direction.y.abs();
                 let camera = (lo + hi) * 0.5 + direction * (hi - lo).length() * 0.5 * far;
-                let cut = crate::reference::cut(mesh, camera, 0.1, SCREEN, &|_| true);
+                let cut = mesh.cut(camera, 0.1, SCREEN, &|_| true);
                 let cut = Measure::cut(mesh, &cut);
                 triangles += cut.corners.len();
                 for _ in 0..samples {

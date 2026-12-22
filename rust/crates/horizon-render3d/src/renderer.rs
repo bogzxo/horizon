@@ -17,6 +17,7 @@ use horizon_graphics::GraphicsDevice;
 use horizon_nanite::gpu::*;
 use wgpu::ShaderStages;
 
+use crate::budget::Budget;
 use crate::frame::{self, FRAME, FrameContext, Passes, Step};
 use crate::pass::{self, PassDesc, PassKind};
 use crate::raster::software::Choice;
@@ -35,6 +36,7 @@ struct ViewState {
     jitter: Vec2,
     /// Frames since it was made.
     age: u32,
+    budget: Budget,
 }
 
 pub struct Render3D {
@@ -95,6 +97,11 @@ impl Render3D {
         read_counters(&mut self.stats, counters.clone());
         let full = stream.pages_missing > 0 && stream.pages_resident >= scene.capacity.heap_pages;
         self.pressure.update(counters.map(fullest).fold(0.0, f32::max), full);
+        let hold = stream.pages_missing > 0 || self.pressure.coarser > 1.0;
+        for (number, (state, view)) in self.views.iter_mut().zip(&world.views).enumerate() {
+            let triangles = passes.stream.counters(number).map_or(0, |counters| counters[C_TRIANGLES as usize]);
+            state.budget.update(triangles, view.settings.triangle_budget, hold);
+        }
         (self.stats.pages_resident, self.stats.pages_missing) = (stream.pages_resident, stream.pages_missing);
     }
 
@@ -108,19 +115,27 @@ impl Render3D {
         if let Some(timing) = &mut self.timing {
             timing.begin(&self.gpu, world.views.len());
         }
+        let mut error_px: f32 = 0.0;
         for (view_index, view) in world.views.iter().enumerate() {
             let size = view::render_size(view);
             if self.views.get(view_index).is_none_or(|v| v.resources.size != size) {
                 self.generations += 1 << 32;
                 let resources = ViewResources::new(&self.gpu, size, self.generations);
-                let made = ViewState { resources, jitter: Vec2::ZERO, age: 0 };
+                let mut made = ViewState { resources, jitter: Vec2::ZERO, age: 0, budget: Budget::default() };
                 if view_index < self.views.len() {
+                    std::mem::swap(&mut made.budget, &mut self.views[view_index].budget);
                     self.views[view_index] = made;
                 } else {
                     self.views.push(made);
                 }
             }
             let state = &mut self.views[view_index];
+            // Every step sees the error that is really drawn. The shadows need it to know how far a surface can lie
+            // from where they have it.
+            let mut coarser = view.clone();
+            coarser.settings.threshold_px *= self.pressure.coarser * state.budget.coarser;
+            let view = &coarser;
+            error_px = view.settings.threshold_px.max(error_px);
             let Choice { hardware, software, sw_max_px } = passes.raster.software.choose(&view.settings, size);
             // Only TAA makes a still image of the jitter, and what [`Painter`] draws doesn't go through it.
             let resolved = view.settings.taa && view.debug == DebugView::Lit;
@@ -136,8 +151,7 @@ impl Render3D {
                 sw_max_px,
             };
             inputs.instance_count = inputs.instance_count.min(scene.capacity.instances);
-            let mut uniform = view::gpu_view(view, &inputs);
-            uniform.lod_scale /= self.pressure.coarser;
+            let uniform = view::gpu_view(view, &inputs);
             let targets = &mut state.resources;
             self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
             self.uploads.lights_of(encoder, scene, view_index);
@@ -172,6 +186,7 @@ impl Render3D {
         }
         self.picks.end(encoder);
         self.stats.instances = world.instances.len() as u32;
+        self.stats.error_px = error_px;
     }
 
     /// Lets go of every mesh and texture and starts with the next world as if it were the first, which may

@@ -93,8 +93,9 @@ struct Slot {
     textures: Vec<TextureUse>,
     texture_version: u32,
     masked: bool,
-    /// From the shape: `GpuInstance::tint`, and what its size is multiplied by to get `max_scale`.
-    look: (u32, f32),
+    /// From the shape: `GpuInstance::tint`, what its size is multiplied by to get `max_scale`, and how much coarser it
+    /// may be, as flags.
+    look: (u32, f32, u32),
     /// The pose the instance was last made for and whether it was shown. `None` when something else about it
     /// has changed since.
     made_for: Option<(Affine3, bool)>,
@@ -523,7 +524,7 @@ impl Extractor3D {
         let mut now = GpuInstance::zeroed();
         if let (Some(mesh), Some(run), true) = (slot.mesh, slot.materials, shown) {
             let cast_shadows = !matches!(&slot.shape, Shape::Mesh(mesh) if !mesh.cast_shadows);
-            let (tint, finer) = slot.look;
+            let (tint, finer, coarser) = slot.look;
             let matrix = Affine3 {
                 matrix3: matrix.matrix3 * glam::Mat3::from_diagonal(slot.scale),
                 translation: matrix.translation,
@@ -536,7 +537,7 @@ impl Extractor3D {
             now.material_base = self.materials.base(run);
             now.entity = slot.component.owner.index() as u32;
             now.tint = tint;
-            now.flags = INSTANCE_VISIBLE;
+            now.flags = INSTANCE_VISIBLE | coarser;
             if matrix.matrix3.determinant() < 0.0 {
                 now.flags |= INSTANCE_MIRRORED;
             }
@@ -639,12 +640,15 @@ fn mesh_of(meshes: &mut MeshTable, id: ComponentId, shape: &Shape) -> (Option<Me
 }
 
 /// See `Slot::look`.
-fn look_of(shape: &Shape) -> (u32, f32) {
+fn look_of(shape: &Shape) -> (u32, f32, u32) {
     match shape {
         // A larger scale asks for finer levels. A smaller one than the real one would also shrink the spheres
-        // of the LOD test, and then a cut could have holes, so a positive bias does nothing yet.
-        Shape::Mesh(mesh) => (tint_of(mesh.tint), (-mesh.lod_bias.clamp(-8.0, 0.0)).exp2()),
-        Shape::Block(_) | Shape::Cut(_) => (0, 1.0),
+        // of the LOD test, and then a cut could have holes, so a coarser mesh says so in its flags.
+        Shape::Mesh(mesh) => {
+            let finer = (-mesh.lod_bias.clamp(-8.0, 0.0)).exp2();
+            (tint_of(mesh.tint), finer, coarser_flags(mesh.lod_bias.clamp(0.0, 8.0).exp2()))
+        }
+        Shape::Block(_) | Shape::Cut(_) => (0, 1.0, 0),
     }
 }
 

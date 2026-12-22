@@ -10,7 +10,7 @@ use horizon_nanite::{NaniteMesh, bvh_levels, gpu_mesh};
 use wgpu::ShaderStages;
 
 use super::super::Cull;
-use super::shapes::reference_cut;
+use super::shapes::{detail_of, reference_cut};
 use crate::frame::{FRAME, FrameContext, Occlusion, Step};
 use crate::pass::*;
 use crate::raster::hardware::{Hardware, rig::Scene as Lists};
@@ -528,7 +528,7 @@ impl Rig {
         let ortho = uniform.flags & VIEW_ORTHO != 0;
         assert!(!ortho || uniform.lod_scale > 1e6, "the reference has no orthographic error, so ask for the leaves");
         let near = uniform.near / instance.max_scale;
-        let cut = reference_cut(mesh, camera, near, uniform.lod_scale, &|page| resident[page as usize]);
+        let cut = reference_cut(mesh, camera, near, detail_of(uniform, instance), &|page| resident[page as usize]);
         cut.into_iter().map(|c| c + gpu.cluster_base).collect()
     }
 

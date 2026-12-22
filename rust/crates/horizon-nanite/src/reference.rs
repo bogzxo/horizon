@@ -6,11 +6,12 @@ use glam::Vec3;
 use crate::NaniteMesh;
 use crate::gpu::NONE;
 
-/// `refine` of `cull.wgsl` for an instance without a transform.
-pub(crate) fn refine(sphere: [f32; 4], error: f32, camera: Vec3, near: f32, lod_scale: f32) -> bool {
+/// `refine` of `cull.wgsl` for an instance without a transform. The allowed error never falls with the distance, so
+/// what is coarser and has a sphere around that of the finer is never refined later.
+pub(crate) fn refine(sphere: [f32; 4], error: f32, camera: Vec3, near: f32, lod_scale: f32, falloff: f32) -> bool {
     let center = Vec3::new(sphere[0], sphere[1], sphere[2]) - camera;
     let nearest = (center.length() - sphere[3]).max(near);
-    error * lod_scale > nearest
+    error * lod_scale > nearest * (nearest * falloff).max(1.0)
 }
 
 pub(crate) fn cut(
@@ -18,9 +19,10 @@ pub(crate) fn cut(
     camera: Vec3,
     near: f32,
     lod_scale: f32,
+    falloff: f32,
     resident: &dyn Fn(u32) -> bool,
 ) -> Vec<u32> {
-    cut_where(mesh, &|sphere, error| refine(sphere, error, camera, near, lod_scale), resident)
+    cut_where(mesh, &|sphere, error| refine(sphere, error, camera, near, lod_scale, falloff), resident)
 }
 
 /// The cut for any question about a group's sphere and error whose answer never turns from no to yes on the
@@ -72,6 +74,13 @@ mod tests {
         (camera, 935.0 / 10.0f32.powf(random.unit() * 4.0 - 1.0))
     }
 
+    /// Where the allowed error begins to grow with the distance: nowhere for every third camera, and else from close
+    /// up to far behind the mesh.
+    fn falloff(mesh: &NaniteMesh, turn: usize, random: &mut Random) -> f32 {
+        let size = (Vec3::from(mesh.header.bounds_max) - Vec3::from(mesh.header.bounds_min)).length();
+        if turn % 3 == 0 { 0.0 } else { 1.0 / (size * 10.0f32.powf(random.unit() * 3.0 - 2.0)) }
+    }
+
     /// Pages loaded in a random order that keeps the streamer's promise: parents first.
     fn residency(mesh: &NaniteMesh, random: &mut Random) -> Vec<bool> {
         let share = random.unit() * 1.2;
@@ -110,7 +119,8 @@ mod tests {
                 let (camera, scale) = view(&mesh, &mut random);
                 // Every other camera sees a mesh that is still being streamed in.
                 let resident = if turn % 2 == 0 { vec![true; mesh.pages.len()] } else { residency(&mesh, &mut random) };
-                let cut = mesh.cut(camera, NEAR, scale, &|p| resident[p as usize]);
+                let falloff = falloff(&mesh, turn, &mut random);
+                let cut = mesh.cut_with(camera, NEAR, scale, falloff, &|p| resident[p as usize]);
                 assert!(!cut.is_empty(), "{name}: camera {turn}");
                 if seen.insert(cut.clone()) {
                     let open = edges(&mesh, &cut).values().filter(|uses| **uses != [1, 1]).count();
@@ -160,7 +170,8 @@ mod tests {
             for turn in 0..100 {
                 let (camera, scale) = view(&mesh, &mut random);
                 let resident = if turn % 2 == 0 { vec![true; mesh.pages.len()] } else { residency(&mesh, &mut random) };
-                let cut = mesh.cut(camera, NEAR, scale, &|p| resident[p as usize]);
+                let falloff = falloff(&mesh, turn, &mut random);
+                let cut = mesh.cut_with(camera, NEAR, scale, falloff, &|p| resident[p as usize]);
                 let mut drawn = vec![0; mesh.clusters.len()];
                 cut.iter().for_each(|c| drawn[*c as usize] = 1);
                 // The fewest and the most drawn clusters on any way up from here. Coarse clusters come
@@ -180,13 +191,13 @@ mod tests {
     }
 
     /// The clusters the shader's walk through the hierarchy finds, and the nodes it looks at.
-    fn walk(mesh: &NaniteMesh, camera: Vec3, scale: f32) -> (Vec<u32>, usize) {
+    fn walk(mesh: &NaniteMesh, camera: Vec3, scale: f32, falloff: f32) -> (Vec<u32>, usize) {
         let (mut found, mut queue, mut visited) = (vec![], vec![0u32], 0);
         while let Some(at) = queue.pop() {
             visited += 1;
             let node: &GpuBvhNode = &mesh.bvh[at as usize];
             for child in node.children.iter().filter(|c| c.child != NONE) {
-                if !refine(child.lod_sphere, child.max_parent_error, camera, NEAR, scale) {
+                if !refine(child.lod_sphere, child.max_parent_error, camera, NEAR, scale, falloff) {
                     continue;
                 }
                 if child.child & BVH_LEAF == 0 {
@@ -206,20 +217,25 @@ mod tests {
         let mut random = Random(9);
         for (name, mesh) in cooked(false) {
             let mut most = 0;
-            for _ in 0..200 {
+            for turn in 0..200 {
                 let (camera, scale) = view(&mesh, &mut random);
-                let (found, visited) = walk(&mesh, camera, scale);
+                let falloff = falloff(&mesh, turn, &mut random);
+                let (found, visited) = walk(&mesh, camera, scale, falloff);
                 most = most.max(visited);
-                let cut = mesh.cut(camera, NEAR, scale, &|_| true);
+                let cut = mesh.cut_with(camera, NEAR, scale, falloff, &|_| true);
                 assert!(found.windows(2).all(|w| w[0] < w[1]), "{name}: every cluster is found once");
                 assert!(cut.iter().all(|c| found.binary_search(c).is_ok()), "{name} from {camera}");
                 // Leaves hold exactly what their clusters hold, so nothing is found that isn't refined.
                 assert!(found.iter().all(|c| {
                     let c = &mesh.clusters[*c as usize];
-                    refine(c.parent_sphere, c.parent_error, camera, NEAR, scale)
+                    refine(c.parent_sphere, c.parent_error, camera, NEAR, scale, falloff)
                 }));
             }
-            assert_eq!(walk(&mesh, Vec3::from(mesh.header.bounds_min), 1e6).0.len(), mesh.clusters.len(), "{name}");
+            assert_eq!(
+                walk(&mesh, Vec3::from(mesh.header.bounds_min), 1e6, 0.0).0.len(),
+                mesh.clusters.len(),
+                "{name}"
+            );
             println!("{name:<20} at most {most} of {} nodes", mesh.bvh.len());
         }
     }

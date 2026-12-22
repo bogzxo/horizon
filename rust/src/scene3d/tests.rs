@@ -355,12 +355,13 @@ fn an_instance_carries_what_its_component_says() {
     for (a, b) in now.world.iter().flatten().zip(rows.0.iter().flatten()) {
         assert!((a - b).abs() < 1e-6);
     }
-    // White is no tint, and a coarser mesh is not possible yet.
+    // White is no tint, and a coarser mesh keeps its size.
     let mesh = stage.world.get_mut::<NaniteMesh3D>(id).unwrap();
     (mesh.lod_bias, mesh.tint) = (3.0, Color::WHITE);
     let (_, now) = instance(&stage.frame(), id);
     assert_eq!(now.tint, 0);
     assert!((now.max_scale - 3.0).abs() < 1e-4);
+    assert_eq!(instance_coarser(now.flags), 8.0);
 }
 
 #[test]

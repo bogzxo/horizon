@@ -86,6 +86,17 @@ fn the_structs_of_the_shaders_have_the_sizes_of_rust() {
     }
 }
 
+/// All that can make a cut finer or coarser, for the view and for each instance.
+fn any_detail(random: &mut Random, instances: &mut [GpuInstance]) -> Settings3D {
+    for instance in instances {
+        if random.below(2) == 0 {
+            instance.flags |= coarser_flags(random.float(0.0, 4.0).exp2());
+        }
+    }
+    let detail_distance = if random.below(3) == 0 { 0.0 } else { random.float(-1.0, 8.0).exp2() };
+    Settings3D { threshold_px: random.float(-2.0, 3.0).exp2(), detail_distance, ..Default::default() }
+}
+
 /// The five sets of pages of the fixture that streaming can leave behind.
 const RESIDENT: [&[u32]; 5] = [&[0], &[0, 1], &[0, 1, 2], &[0, 1, 3], &[0, 1, 2, 3]];
 
@@ -122,7 +133,7 @@ fn gpu_cut_equals_reference_cut() {
             for i in &mut rig.world.instances {
                 i.flags |= INSTANCE_NO_CONE;
             }
-            let settings = Settings3D { threshold_px: random.float(-2.0, 3.0).exp2(), ..Default::default() };
+            let settings = any_detail(&mut random, &mut rig.world.instances);
             let uniform = rig.draw(0, View3D { extent: [1920, 1080], settings, ..view(camera) });
 
             let mut expected = vec![];
@@ -134,13 +145,14 @@ fn gpu_cut_equals_reference_cut() {
                 let near = uniform.near / instance.max_scale;
                 let local = local_point(instance, camera.position);
                 // Where the finer page is missing, the cut without that limit goes deeper.
-                let free = reference_cut(&mesh.mesh, local, near, uniform.lod_scale, EVERYTHING);
+                let free = reference_cut(&mesh.mesh, local, near, detail_of(&uniform, instance), EVERYTHING);
                 // The cut uses the pages it draws from, and those it goes through to finer ones. The latter
                 // would be drawn from if they were the only ones there. The coarsest page has no coarser one
                 // that leads to it. It is only stamped when it is drawn from, and streaming never drops it.
                 let reached = |page: u32| {
                     mesh.mesh.pages[page as usize].parent_count > 0
-                        && !reference_cut(&mesh.mesh, local, near, uniform.lod_scale, &|p| p == page).is_empty()
+                        && !reference_cut(&mesh.mesh, local, near, detail_of(&uniform, instance), &|p| p == page)
+                            .is_empty()
                 };
                 used.extend(resident.iter().filter(|page| reached(**page)).map(|page| instance.mesh * 4 + page));
                 for cluster in rig.expected(&uniform, instance) {
@@ -235,14 +247,15 @@ fn gpu_cut_equals_reference_cut_of_cooked_meshes() {
                     made
                 })
                 .collect();
-            let settings = Settings3D { threshold_px: random.float(-2.0, 3.0).exp2(), ..Default::default() };
+            let settings = any_detail(&mut random, &mut rig.world.instances);
             let uniform = rig.draw(0, View3D { extent: [1920, 1080], settings, ..view(camera) });
 
             let (mut expected, mut wanted) = (vec![], vec![]);
             for (at, instance) in (0u32..).zip(&rig.world.instances) {
                 let mesh = &rig.meshes[instance.mesh as usize];
                 let local = local_point(instance, camera.position);
-                let free = reference_cut(&mesh.mesh, local, uniform.near / instance.max_scale, uniform.lod_scale, EVERYTHING);
+                let near = uniform.near / instance.max_scale;
+                let free = reference_cut(&mesh.mesh, local, near, detail_of(&uniform, instance), EVERYTHING);
                 for cluster in rig.expected(&uniform, instance) {
                     let id = cluster - mesh.gpu.cluster_base;
                     let header = &mesh.mesh.clusters[id as usize];
