@@ -442,7 +442,7 @@ mod native {
     use std::fs;
     use std::io::Read;
     use std::path::{Component, Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::thread;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -721,7 +721,7 @@ mod native {
             return denied("configured git executable was not found");
         }
 
-        let mut cmd = Command::new(&config.executable);
+        let mut cmd = horizon_tooling::process::hidden(&config.executable);
         for var in [
             "GIT_DIR",
             "GIT_WORK_TREE",

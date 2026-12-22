@@ -606,7 +606,7 @@ pub mod machine {
     use super::{Platform, Probes, ProfileCache, TerminalProfile, WslAnswer};
     use std::io::Read;
     use std::path::Path;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -631,7 +631,7 @@ pub mod machine {
 
     /// Runs a program that lists things and reads at most [`WSL_MAX_BYTES`] of what it writes, bounded by `timeout`.
     pub fn ask(program: &str, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
-        let mut child = Command::new(program)
+        let mut child = horizon_tooling::process::hidden(program)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
