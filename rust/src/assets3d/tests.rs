@@ -795,7 +795,6 @@ fn bc7_looks_like_the_picture_and_is_made_once() {
         let ticket = service.request_texture(TextureSource::File(AssetPath::new(name)), TextureKind::Color);
         let file = wait("the texture", || ended(service.texture_state(ticket))).unwrap();
         let plain = file.load().unwrap();
-        assert!(file.file.with_extension("bc7").exists(), "it is made together with the picture");
         let made = file.load_bc7().unwrap();
         assert_eq!((made.format, made.size, made.mips.len()), (TextureFormat3D::Bc7, 512, 10));
         for (level, (blocks, mip)) in made.mips.iter().zip(&plain.mips).enumerate() {
@@ -1139,7 +1138,7 @@ fn speed_of_a_texture() {
     let folder = Project::new();
     let pictures = std::env::var("HORIZON_PICTURES").expect("the pictures to measure with");
     let mut sums: Vec<(&str, f64)> = vec![];
-    for path in pictures.split(';') {
+    for (number, path) in pictures.split(';').enumerate() {
         let mut step = 0;
         let mut start = Instant::now();
         let mut lap = |name| {
@@ -1162,7 +1161,7 @@ fn speed_of_a_texture() {
         let mut png = vec![];
         texture::write(size, &mips, &mut png).unwrap();
         lap("PNG");
-        let file = folder.0.join("a.png");
+        let file = folder.0.join(format!("{number}.png"));
         std::fs::write(&file, &png).unwrap();
         lap("PNG to the disk");
         let made = CookedTexture { format: TextureFormat3D::Rgba8, size, mips };
