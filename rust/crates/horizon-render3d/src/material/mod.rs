@@ -6,7 +6,7 @@ pub mod textures;
 
 use std::sync::Arc;
 
-use horizon_nanite::gpu::{CLASS_PROTOTYPE, CLASSES, GpuMaterial, GpuView, MATERIAL_SLOPE_ACCENT};
+use horizon_nanite::gpu::{CLASS_CLEARCOAT, CLASS_FOLIAGE, CLASS_PROTOTYPE, CLASS_STANDARD, CLASS_UNLIT, CLASSES, GpuMaterial, GpuView, MATERIAL_SLOPE_ACCENT};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess};
 
 use self::textures::{MapArrays, MapError, map_bindings};
@@ -65,11 +65,12 @@ pub const PASSES: &[PassDesc] = &[
         shader: &[COMMON, TYPES, GEOMETRY, CLASSIFY],
         groups: &[&[texture_uint(1, C)], GEOMETRY_GROUP, &[storage(0, C), storage(1, C), storage_mut(2, C)]],
     },
-    // By class.
+    // In the order of `SHADED`.
     shade_pass("cs_shade_standard"),
     shade_pass("cs_shade_prototype"),
     shade_pass("cs_shade_clearcoat"),
     shade_pass("cs_shade_unlit"),
+    shade_pass("cs_shade_foliage"),
     PassDesc {
         entry: "cs_motion",
         also: &[],
@@ -83,9 +84,9 @@ pub const PASSES: &[PassDesc] = &[
 /// Where [`PASSES`] holds each entry point.
 const CLASSIFY_PASS: usize = 0;
 const SHADE_PASS: usize = 1;
-const MOTION_PASS: usize = 5;
-/// Classes that have a shader here, from 0 on.
-const SHADED: u32 = (MOTION_PASS - SHADE_PASS) as u32;
+const MOTION_PASS: usize = 6;
+/// Classes that have a shader here.
+const SHADED: [u32; MOTION_PASS - SHADE_PASS] = [CLASS_STANDARD, CLASS_PROTOTYPE, CLASS_CLEARCOAT, CLASS_UNLIT, CLASS_FOLIAGE];
 
 /// Pixels of a tile each way.
 const TILE: u32 = 8;
@@ -375,8 +376,8 @@ impl Material {
         pass.set_bind_group(1, &scene.geometry, &[]);
         pass.set_bind_group(2, &scene.shade, &[]);
         pass.set_bind_group(3, maps, &[]);
-        for class in 0..SHADED {
-            pass.set_pipeline(&self.stages[SHADE_PASS + class as usize].pipeline);
+        for (at, class) in SHADED.into_iter().enumerate() {
+            pass.set_pipeline(&self.stages[SHADE_PASS + at].pipeline);
             pass.dispatch_workgroups_indirect(&self.tiles.buffer, u64::from(class) * 16);
         }
     }

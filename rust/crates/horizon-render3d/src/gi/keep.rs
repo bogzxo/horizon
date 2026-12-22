@@ -16,7 +16,7 @@ use crate::resources::Gpu;
 use crate::{LightProbeVolume, LightStore, PageJobs, RenderWorld3D};
 
 /// Goes up when the same scene gives other light than before, or the file has another layout.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAGIC: [u8; 8] = *b"HLIGHT\0\0";
 
 #[repr(C)]
@@ -83,6 +83,7 @@ pub fn content(world: &RenderWorld3D, meshes: &[u64]) -> [u64; 2] {
             if let Some(material) = material {
                 one = mixed(one, bytemuck::bytes_of(&material.base_color));
                 one = mixed(one, bytemuck::bytes_of(&material.emissive));
+                one = mixed(one, bytemuck::bytes_of(&material.reserved));
             }
             *sum = sum.wrapping_add(one);
         }

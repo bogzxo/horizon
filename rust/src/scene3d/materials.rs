@@ -207,6 +207,7 @@ pub(super) fn imported(
 ) -> GpuMaterial {
     let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
     let maps = maps.map(|map| textures.file(files.get(map?)?));
+    let translucency = if is_leaf(from) { LEAF } else { 0.0 };
     let to = GpuMaterial {
         base_color: from.base_color.into(),
         emissive: (from.emissive * from.emissive_strength).into(),
@@ -218,20 +219,33 @@ pub(super) fn imported(
         clearcoat: from.clearcoat,
         clearcoat_roughness: from.clearcoat_roughness,
         uv_scale: from.uv_scale.into(),
-        shader_class: class(from.unlit, from.opacity, from.clearcoat),
+        shader_class: class(from.unlit, from.opacity, from.clearcoat, translucency),
         flags: if from.two_sided { MATERIAL_TWO_SIDED } else { 0 },
         opacity: from.opacity,
         ior: from.ior,
+        reserved: [translucency, 0.0, 0.0, 0.0],
         ..Default::default()
     };
     with_maps(to, maps, textures, uses)
 }
 
-fn class(unlit: bool, opacity: f32, clearcoat: f32) -> u32 {
+/// How much light comes through the leaves of a model, whose file can't say it.
+const LEAF: f32 = 0.6;
+
+/// Whether an imported material is one of leaves: it has holes and two sides, and its name says so.
+fn is_leaf(from: &ImportedMaterial) -> bool {
+    const NAMES: [&str; 10] = ["leaf", "leaves", "foliage", "hedge", "flower", "ivy", "plant", "grass", "bush", "fern"];
+    let name = from.name.to_lowercase();
+    from.two_sided && from.alpha_cutout > 0.0 && NAMES.iter().any(|part| name.contains(part))
+}
+
+fn class(unlit: bool, opacity: f32, clearcoat: f32, translucency: f32) -> u32 {
     if unlit {
         CLASS_UNLIT
     } else if opacity < 1.0 {
         CLASS_GLASS
+    } else if translucency > 0.0 {
+        CLASS_FOLIAGE
     } else if clearcoat > 0.0 {
         CLASS_CLEARCOAT
     } else {
@@ -244,6 +258,7 @@ fn material(from: &Material3D) -> GpuMaterial {
     let flag = |on: bool, bit: u32| if on { bit } else { 0 };
     let base_color = glam::Vec4::from(Color::from(from.base_color).linear());
     let emissive = glam::Vec4::from(Color::from(from.emissive.extend(1.0)).linear()).truncate();
+    let translucency = from.translucency.clamp(0.0, 1.0);
     GpuMaterial {
         base_color: base_color.into(),
         emissive: (emissive * from.emissive_strength).into(),
@@ -255,10 +270,11 @@ fn material(from: &Material3D) -> GpuMaterial {
         clearcoat: from.clearcoat,
         clearcoat_roughness: from.clearcoat_roughness,
         uv_scale: from.uv_scale.into(),
-        shader_class: class(from.unlit, from.opacity, from.clearcoat),
+        shader_class: class(from.unlit, from.opacity, from.clearcoat, translucency),
         flags: flag(from.triplanar, MATERIAL_TRIPLANAR) | flag(from.two_sided, MATERIAL_TWO_SIDED),
         opacity: from.opacity,
         ior: from.ior,
+        reserved: [translucency, 0.0, 0.0, 0.0],
         ..Default::default()
     }
 }
@@ -316,6 +332,7 @@ mod tests {
         assert_eq!(class(Material3D { unlit: true, opacity: 0.5, ..Default::default() }), CLASS_UNLIT);
         assert_eq!(class(Material3D { opacity: 0.5, ..Default::default() }), CLASS_GLASS);
         assert_eq!(class(Material3D { clearcoat: 1.0, ..Default::default() }), CLASS_CLEARCOAT);
+        assert_eq!(class(Material3D { translucency: 0.5, ..Default::default() }), CLASS_FOLIAGE);
         let mut table = MaterialTable::default();
         let plain = table.acquire([material(&Material3D::default())].into_iter());
         let leaf = table.acquire([material(&Material3D { alpha_cutout: 0.5, ..Default::default() })].into_iter());
