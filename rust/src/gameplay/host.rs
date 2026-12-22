@@ -259,6 +259,10 @@ struct CompView {
     /// For each field of the heap object, in its order, the shadow property it stands for.
     /// Checked against the object as it is read, and made again when the two do not line up.
     fields: Rc<Vec<(Text, Option<usize>)>>,
+    /// How many fields the host gave the heap object. What comes after them a script added.
+    own: usize,
+    /// Up to where `shadow` says what the heap object holds.
+    seen: Seen,
     /// Of a `CharacterBody3D`, where it stood when its view was last refreshed.
     #[cfg(feature = "nanite")]
     character: Option<CharacterState3D>,
@@ -279,10 +283,33 @@ struct Slots {
     pose_scale: usize,
 }
 
+/// Which write to an object the host looked at last. Most objects no script wrote to since, and then there is
+/// nothing to compare. Instances of classes are always looked at, see [`Heap::written`].
+#[derive(Clone, Copy, Default)]
+pub(super) struct Seen(Option<u64>);
+
+impl Seen {
+    pub fn is_current(self, heap: &mut Heap, object: Handle<Object>) -> bool {
+        self.0.is_some() && heap.written(object) == self.0
+    }
+
+    /// Remembers that the host knows what is in the object now.
+    pub fn note(&mut self, heap: &mut Heap, object: Handle<Object>) {
+        self.0 = heap.written(object);
+    }
+
+    /// Forgets it, because something the object refers to can change without it.
+    pub fn forget(&mut self) {
+        self.0 = None;
+    }
+}
+
 #[derive(Clone)]
 struct View {
     handle: Handle<Object>,
     pose: Handle<Object>,
+    /// Up to where the host knows what is in `handle`, `pose` and the `transform` of an entity in 3D.
+    seen: [Seen; 3],
     slots: Slots,
     shadow: Shadow,
     /// The pose of an entity in 3D. `shadow` has none then.
@@ -291,6 +318,35 @@ struct View {
     key: String,
     /// The tick and hook in which a script last moved or turned the entity, or set its body going.
     moved: Option<(u64, Lifecycle)>,
+}
+
+impl View {
+    fn objects(&self) -> [Option<Handle<Object>>; 3] {
+        [Some(self.handle), Some(self.pose), self.spatial.as_ref().map(|spatial| spatial.transform())]
+    }
+
+    /// Whether no script changed the pose or `enabled` since the host last looked.
+    fn is_known(&self, heap: &mut Heap) -> bool {
+        let mut objects = self.seen.iter().zip(self.objects());
+        objects.all(|(seen, object)| object.is_none_or(|object| seen.is_current(heap, object)))
+    }
+
+    fn note(&mut self, heap: &mut Heap) {
+        let objects = self.objects();
+        for (seen, object) in self.seen.iter_mut().zip(objects) {
+            // A pose can be given as a list, which can change on its own.
+            match object {
+                Some(object) if !holds_list(heap, object) => seen.note(heap, object),
+                _ => seen.forget(),
+            }
+        }
+    }
+}
+
+/// Whether one of the first fields of a view is a list, as a vector may be written.
+fn holds_list(heap: &Heap, object: Handle<Object>) -> bool {
+    let is_list = |value: &Value| matches!(value, Value::List(_) | Value::Tuple(_));
+    heap.object(object).is_ok_and(|fields| fields.iter().any(|(_, value)| is_list(value)))
 }
 
 /// The views by the slot of their entity, which finds one without hashing.
@@ -443,6 +499,8 @@ pub struct GameplayHost {
     output: String,
     /// The hook whose changes the next writeback copies to the world.
     wrote_in: Lifecycle,
+    /// How long scripts ran since somebody asked.
+    script_time: Duration,
     /// Entities the scene had before the first tick, with their names from the root.
     scene_paths: HashMap<EntityId, String>,
     is_3d: bool,
@@ -1110,6 +1168,7 @@ impl GameplayHost {
             tier,
             output: String::new(),
             wrote_in: Lifecycle::Ready,
+            script_time: Duration::ZERO,
             scene_paths: HashMap::new(),
             is_3d,
             rebuilt: None,
@@ -1350,6 +1409,12 @@ impl GameplayHost {
         result
     }
 
+    /// How long the scripts ran since this was asked last, without the copying of the world into their views and
+    /// back.
+    pub fn take_script_time(&mut self) -> Duration {
+        std::mem::take(&mut self.script_time)
+    }
+
     /// Runs every `on tick(dt)`. Windowed engines call it once per rendered frame.
     pub fn frame_tick(&mut self, world: &mut World, dt: f32) -> Result<(), ScriptFault> {
         if let Some(fault) = &self.fault {
@@ -1358,9 +1423,12 @@ impl GameplayHost {
         let result = (|| {
             self.sync_structure(world)?;
             self.refresh_views(world)?;
-            self.with_physics(world, |host, world| {
+            let start = web_time::Instant::now();
+            let ran = self.with_physics(world, |host, world| {
                 host.run_hook_all(world, Lifecycle::Tick, &[Value::F32(dt)])
-            })?;
+            });
+            self.script_time += start.elapsed();
+            ran?;
             self.wrote_in = Lifecycle::Tick;
             self.writeback(world)?;
             self.finish()
@@ -1381,7 +1449,8 @@ impl GameplayHost {
         self.sync_structure(world)?;
         self.apply_input(input)?;
         self.refresh_views(world)?;
-        self.with_physics(world, |host, world| {
+        let start = web_time::Instant::now();
+        let ran = self.with_physics(world, |host, world| {
             host.bind_new(world)?;
             host.deliver_hits(world)?;
             #[cfg(feature = "nanite")]
@@ -1390,7 +1459,9 @@ impl GameplayHost {
             host.resume_ready(world)?;
             host.run_enable_changes(world)?;
             host.run_hook_all(world, Lifecycle::FixedTick, &[Value::F32(dt)])
-        })?;
+        });
+        self.script_time += start.elapsed();
+        ran?;
         self.wrote_in = Lifecycle::FixedTick;
         self.writeback(world)?;
         self.drain_queues(world)?;
@@ -1422,12 +1493,7 @@ impl GameplayHost {
 
     /// Prints what is wrong, once.
     fn say(&mut self, problem: String) {
-        // A game that goes wrong in ever new ways can't fill the memory with it.
-        if self.said.len() < 1000 && !self.said.contains(&problem) {
-            self.output.push_str(&problem);
-            self.output.push('\n');
-            self.said.insert(problem);
-        }
+        say(&mut self.output, &mut self.said, problem);
     }
 
     /// What the scripts printed since the last call. Only the newest 64 KiB are kept until then.
@@ -1579,6 +1645,7 @@ impl GameplayHost {
                 View {
                     handle,
                     pose,
+                    seen: Default::default(),
                     slots: Slots::default(),
                     spatial: None,
                     shadow: Shadow {
@@ -1709,6 +1776,7 @@ impl GameplayHost {
             ty.names(name, |names| mirror(heap, handle, names, value))?;
         }
         heap.set_field(view_handle, field, Value::Object(handle))?;
+        let own = heap.object(handle)?.iter().len();
         if let Some(view) = self.state.views.get_mut(&id) {
             view.comps.push(CompView {
                 field: field.to_owned(),
@@ -1716,6 +1784,8 @@ impl GameplayHost {
                 handle,
                 shadow: props,
                 fields: Rc::default(),
+                own,
+                seen: Seen::default(),
                 #[cfg(feature = "nanite")]
                 character: None,
             });
@@ -1885,9 +1955,17 @@ impl GameplayHost {
             let Some(entity) = world.entity(id) else { continue };
             let Some(view) = self.state.views.get_mut(&id) else { continue };
             let enabled = world.hierarchy_enabled(id);
-            let View { handle, pose, slots, shadow, spatial, comps, .. } = view;
+            let local3d = entity.transform3d().map(|local| (*local, view3d::world_position(world, id, *local)));
+            let still = match (&view.spatial, local3d) {
+                (Some(spatial), Some((local, world_position))) => spatial.shows(local, world_position),
+                _ => false,
+            };
+            let known = !still && view.is_known(heap);
+            let View { handle, pose, slots, shadow, spatial, .. } = view;
             let (handle, pose) = (*handle, *pose);
-            if let Some(local) = entity.transform3d() {
+            if still {
+                // Nothing to show.
+            } else if let Some((local, world_position)) = local3d {
                 if spatial.is_none() {
                     *spatial = Some(Box::new(View3D::new(heap, handle, pose)?));
                     // Nothing in 2D has changed, now or later.
@@ -1895,7 +1973,7 @@ impl GameplayHost {
                     (*position, *world_position, *rotation, *scale) = Default::default();
                 }
                 if let Some(spatial) = spatial {
-                    spatial.refresh(heap, *local, view3d::world_position(world, id, *local))?;
+                    spatial.refresh(heap, local, world_position)?;
                 }
             } else {
                 let local = entity.transform();
@@ -1933,7 +2011,10 @@ impl GameplayHost {
                 shadow.enabled = enabled;
                 shadow.tag.clone_from(&entity.tag);
             }
-            for comp in comps {
+            if known {
+                view.note(heap);
+            }
+            for comp in &mut view.comps {
                 #[cfg(feature = "nanite")]
                 if self.is_3d
                     && comp.ty.kind3d == Some(Kind3D::Character)
@@ -1944,8 +2025,9 @@ impl GameplayHost {
                 }
                 let slot = comp.ty.slot;
                 let (ty, object) = (&comp.ty, comp.handle);
-                let mut shown = Ok(());
+                let (mut shown, mut known) = (Ok(()), None);
                 let mut show = |name: &str, value: &Doc| {
+                    known.get_or_insert_with(|| comp.seen.is_current(heap, object));
                     let done = ty.names(name, |names| mirror(heap, object, names, value));
                     if shown.is_ok() {
                         shown = done;
@@ -1953,6 +2035,9 @@ impl GameplayHost {
                 };
                 if self.registry.reread_component(world, id, slot, &mut comp.shadow, &mut show) {
                     shown?;
+                    if known == Some(true) {
+                        comp.note(heap);
+                    }
                     continue;
                 }
                 if self.registry.component_unchanged(world, id, slot, &comp.shadow) != Some(false) {
@@ -1978,9 +2063,17 @@ impl GameplayHost {
     fn writeback(&mut self, world: &mut World) -> Result<(), ScriptFault> {
         let order = std::mem::take(&mut self.state.order);
         for &id in &order {
-            if world.contains(id) {
+            if !world.contains(id) {
+                continue;
+            }
+            let Some(view) = self.state.views.get(&id) else { continue };
+            let posed = !view.is_known(self.vm.heap_mut());
+            if posed {
                 self.writeback_3d(world, id);
-                self.writeback_one(world, id);
+            }
+            self.writeback_one(world, id, posed);
+            if posed && let Some(view) = self.state.views.get_mut(&id) {
+                view.note(self.vm.heap_mut());
             }
         }
         self.state.order = order;
@@ -2029,9 +2122,11 @@ impl GameplayHost {
         Ok(())
     }
 
-    fn writeback_one(&mut self, world: &mut World, id: EntityId) {
+    /// `posed` is whether a script may have changed the pose or `enabled`.
+    fn writeback_one(&mut self, world: &mut World, id: EntityId, posed: bool) {
         let Some(view) = self.state.views.get_mut(&id) else { return };
-        let heap = self.vm.heap();
+        let heap = &*self.vm.heap_mut();
+        let peek = |fields, slot, name| if posed { peek(fields, slot, name) } else { None };
         let Ok(fields) = heap.object(view.handle) else { return };
         let pose = heap.object(view.pose).ok();
         let (slots, shadow) = (&mut view.slots, &view.shadow);
@@ -2081,9 +2176,16 @@ impl GameplayHost {
 
         // `(component, shadow property, value)` of each component field a script set.
         let mut comp_writes: Vec<(usize, usize, Doc)> = Vec::new();
+        let heap = self.vm.heap_mut();
         for (index, comp) in view.comps.iter_mut().enumerate() {
+            if comp.seen.is_current(heap, comp.handle) {
+                continue;
+            }
             let Ok(fields) = heap.object(comp.handle) else { continue };
-            comp.line_up(fields);
+            comp.line_up(fields, &mut |part, name| {
+                let problem = format!("'{part}' has no '{name}' that a script can set. Setting it does nothing.");
+                say(&mut self.output, &mut self.said, problem);
+            });
             let before = comp_writes.len();
             for ((_, property), (_, value)) in comp.fields.iter().zip(fields.iter()) {
                 let Some(property) = *property else { continue };
@@ -2106,6 +2208,9 @@ impl GameplayHost {
                     all[property].2 = doc;
                 }
                 comp_writes.append(&mut all);
+            }
+            if comp_writes.len() == before {
+                comp.note(heap);
             }
         }
         if !(pos_changed || wpos_changed || rot_changed || scale_changed || enabled_changed)
@@ -2225,7 +2330,11 @@ impl GameplayHost {
         if comp_writes.is_empty() {
             return;
         }
-        for comp in comps {
+        for (index, comp) in comps.iter_mut().enumerate() {
+            let written = comp_writes.iter().filter(|write| write.0 == index).map(|write| write.1);
+            if comp.show_again(heap, &self.registry, world, id, written) {
+                continue;
+            }
             let Some(props) = read_props(&self.registry, world, id, &comp.ty) else {
                 continue;
             };
@@ -3694,6 +3803,16 @@ enum At {
     Space(Vec3),
 }
 
+/// Prints what is wrong, unless it was `said` before.
+fn say(output: &mut String, said: &mut HashSet<String>, problem: String) {
+    // A game that goes wrong in ever new ways can't fill the memory with it.
+    if said.len() < 1000 && !said.contains(&problem) {
+        output.push_str(&problem);
+        output.push('\n');
+        said.insert(problem);
+    }
+}
+
 /// The component behind `me.body`.
 const BODY: &str = "Horizon.Physics.CharacterControllerComponent2D";
 
@@ -3707,18 +3826,73 @@ impl CompView {
         self.shadow = props;
     }
 
-    /// Makes `self.fields` match the heap object again if it does not.
-    fn line_up(&mut self, object: &Fields) {
-        let known = self.fields.iter().map(|(name, _)| name.as_str());
-        if known.eq(object.iter().map(|(name, _)| name.as_str())) {
+    /// Remembers that `shadow` is what the object holds.
+    fn note(&mut self, heap: &mut Heap) {
+        // The value of a list changes without a write to the object.
+        let has_list = |fields: &Fields| {
+            let properties = self.fields.iter().zip(fields.iter()).filter(|((_, property), _)| property.is_some());
+            properties.into_iter().any(|(_, (_, value))| value.is_reference())
+        };
+        match heap.object(self.handle) {
+            Ok(fields) if self.fields.len() == fields.supplied() && !has_list(fields) => {
+                self.seen.note(heap, self.handle);
+            }
+            _ => self.seen.forget(),
+        }
+    }
+
+    /// Shows what the component made of the properties a script has `written`, and what else is another value now.
+    /// `false` when all of it has to be read again.
+    fn show_again(
+        &mut self,
+        heap: &mut Heap,
+        registry: &Registry,
+        world: &World,
+        id: EntityId,
+        written: impl Iterator<Item = usize>,
+    ) -> bool {
+        if self.ty.properties.iter().any(|property| property.short.is_some()) {
+            return false;
+        }
+        let (ty, object) = (&self.ty, self.handle);
+        let mut show = |name: &str, value: &Doc| {
+            let _ = ty.names(name, |names| mirror(heap, object, names, value));
+        };
+        if !registry.reread_component(world, id, ty.slot, &mut self.shadow, &mut show) {
+            return false;
+        }
+        for property in written {
+            // Often it is what the script wrote.
+            let (name, value) = &self.shadow[property];
+            let Ok(value) = ty.names(name, |names| convert_prop(heap, value, names.kind)) else { continue };
+            for (slot, _) in self.fields.iter().enumerate().filter(|(_, field)| field.1 == Some(property)) {
+                let is = heap.get_slot(object, slot);
+                let same = |is: &Value| std::mem::discriminant(is) == std::mem::discriminant(&value) && *is == value;
+                if !is.is_some_and(same) {
+                    let _ = heap.set_slot(object, slot, value.clone());
+                }
+            }
+        }
+        self.note(heap);
+        true
+    }
+
+    /// Makes `self.fields` match the heap object again if it does not. `stranger` gets the name of the part and
+    /// each name that scripts added to it and that stands for nothing.
+    fn line_up(&mut self, object: &Fields, stranger: &mut dyn FnMut(&str, &str)) {
+        let same = |((a, _), (b, _)): (&(Text, Option<usize>), (&Text, &Value))| a.shares_storage(b) || a == b;
+        if self.fields.len() == object.iter().len() && self.fields.iter().zip(object.iter()).all(same) {
             return;
         }
         let property = |field: &str| {
             let stands_for = |k: &str| self.ty.names(k, |names| names.answers_to(field));
             self.shadow.iter().position(|(k, _)| stands_for(k))
         };
-        let fields = object.iter().map(|(name, _)| (name.clone(), property(name.as_str())));
-        self.fields = Rc::new(fields.collect());
+        let fields: Vec<_> = object.iter().map(|(name, _)| (name.clone(), property(name.as_str()))).collect();
+        for (name, _) in fields.iter().skip(self.own).filter(|(_, property)| property.is_none()) {
+            stranger(&self.field, name.as_str());
+        }
+        self.fields = Rc::new(fields);
     }
 }
 
