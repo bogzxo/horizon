@@ -27,7 +27,7 @@ use crate::resources::{
 use crate::shaders::{COMMON, GEOMETRY, TYPES};
 use crate::view::{self, ViewInputs};
 use crate::{
-    Caps3D, DebugView, GpuLayers, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
+    Caps3D, DebugView, GpuLayers, LightStore, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
 };
 
 struct ViewState {
@@ -52,6 +52,7 @@ pub struct Render3D {
     picks: Picks,
     timing: Option<Timing>,
     painter: Option<Painter>,
+    light: Option<Arc<dyn LightStore>>,
     stats: Stats3D,
 }
 
@@ -69,6 +70,7 @@ impl Render3D {
             picks: Picks::default(),
             timing: None,
             painter: None,
+            light: None,
             stats: Stats3D::default(),
         }
     }
@@ -105,6 +107,11 @@ impl Render3D {
         (self.stats.pages_resident, self.stats.pages_missing) = (stream.pages_resident, stream.pages_missing);
     }
 
+    /// Where the finished light of light probes is kept, so that the scene has it at once the next time.
+    pub fn keep_light(&mut self, store: Option<Arc<dyn LightStore>>) {
+        self.light = store;
+    }
+
     /// Records every view of `world` and puts its image into `layers`.
     pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder, world: &RenderWorld3D, layers: &mut GpuLayers) {
         let Some((scene, passes)) = &mut self.scene else { return };
@@ -112,6 +119,7 @@ impl Render3D {
         self.views.truncate(world.views.len());
         self.uploads.lights(&self.gpu, world);
         self.picks.ask(&self.gpu, world);
+        passes.gi.keep_in(self.light.as_ref(), &self.jobs);
         crate::gi::draw_probes(passes, &self.gpu, scene, world, self.frame);
         [self.stats.light_probes, self.stats.light_probes_left, self.stats.light_probe_faces] = passes.gi.counts();
         if let Some(timing) = &mut self.timing {

@@ -27,6 +27,8 @@ mod cache;
 mod flatten;
 #[cfg_attr(target_arch = "wasm32", path = "assets3d/kitchen_web.rs")]
 mod kitchen;
+#[cfg(not(target_arch = "wasm32"))]
+mod light;
 mod service;
 mod texture;
 mod texture_set;

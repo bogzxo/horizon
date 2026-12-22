@@ -15,7 +15,7 @@ use crate::components3d::{
 use crate::core::Color;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::{
-    Camera, DebugView, GiMode, GpuLayer, LightProbeVolume, MeshHandle, Pick3D, ReflectionProbe, Settings3D, View3D,
+    Camera, DebugView, GiMode, GpuLayer, LightProbeVolume, LightStore, MeshHandle, Pick3D, ReflectionProbe, Settings3D, View3D,
 };
 use crate::scene::{Component, ComponentId, Entity, EntityId, World};
 
@@ -137,6 +137,7 @@ pub struct Extractor3D {
     lights: Vec<GpuLight>,
     probes: Vec<ReflectionProbe>,
     light_probes: Vec<LightProbeVolume>,
+    light: Option<Arc<dyn LightStore>>,
     views: Vec<LastView>,
     camera: Option<EntityId>,
     walks: u32,
@@ -148,6 +149,7 @@ impl Extractor3D {
     pub fn set_library(&mut self, library: Option<&Meshes3D>) {
         if self.meshes.set_library(library) {
             self.textures.set_library(library);
+            self.light = library.and_then(Meshes3D::light);
             for slot in self.slots.iter_mut().flatten() {
                 slot.textures.clear();
                 slot.version = 0;
@@ -225,6 +227,7 @@ impl Extractor3D {
                 break;
             }
         }
+        let loading = self.is_loading();
         let world = self.ring.fill(&self.instances, &self.materials, |out| {
             out.lights.extend_from_slice(&self.lights);
             out.probes.extend_from_slice(&self.probes);
@@ -253,6 +256,10 @@ impl Extractor3D {
                 if let Some(look) = look {
                     apply_look(look, &mut settings);
                 }
+                if loading {
+                    // What a light probe sees now would be wrong as soon as the next wall is there.
+                    settings.light_probe_faces = 0;
+                }
                 out.views.push(View3D {
                     layer: request.layer,
                     extent: request.extent.map(|e| e.max(1)),
@@ -267,7 +274,7 @@ impl Extractor3D {
             out.environment = environment;
         });
         self.views.truncate(world.views.len());
-        WorldFrame3D { world, since: taken, link: self.link.clone() }
+        WorldFrame3D { world, since: taken, link: self.link.clone(), light: self.light.clone() }
     }
 
     /// The entity a pick hit, unless it is gone.
