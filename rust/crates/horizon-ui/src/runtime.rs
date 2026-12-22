@@ -203,6 +203,8 @@ pub struct Ui {
     navigator: FocusNavigator,
     /// An arrow key that nobody consumed is down, so the navigator repeats it while it is held.
     arrow_held: bool,
+    /// Keys the host used for itself, and whether that press is still to come. See [`take_key`](Self::take_key).
+    taken_keys: Vec<(Key, bool)>,
     /// The keyboard moved about the UI last, which is when a ring round what has it is drawn.
     focus_visible: bool,
     /// Modal widgets that took the keyboard, each with who had it before, outermost first.
@@ -319,6 +321,7 @@ impl Ui {
             pan_from: None,
             navigator: FocusNavigator::new(),
             arrow_held: false,
+            taken_keys: Vec::new(),
             focus_visible: false,
             surface_consumers: Vec::new(),
             modal_stack: Vec::new(),
@@ -1239,7 +1242,11 @@ impl Ui {
         if let Some(state) = self.autoscroll.as_mut().filter(|state| !state.latched) {
             state.held_for += if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         }
+        let mut taken = false;
         for e in input.events() {
+            if self.is_taken(&e.event, &mut taken) {
+                continue;
+            }
             let old_focus = self.focused;
             let previous = out.ime_area.take();
             self.route_event(e, &mut out);
@@ -2525,6 +2532,42 @@ impl Ui {
             None => true,
             Some(i) if shift => i > 0,
             Some(i) => i + 1 < stops.len(),
+        }
+    }
+
+    /// The host used this key press for itself, say for a shortcut, before it updates the UI. No widget
+    /// hears of the press, of the text it types, or of its repeats until the key is let go.
+    pub fn take_key(&mut self, key: Key) {
+        self.taken_keys.retain(|(taken, _)| *taken != key);
+        self.taken_keys.push((key, true));
+    }
+
+    /// Whether the host has this event. `text` says that the last key press was the host's, so what it types is too.
+    fn is_taken(&mut self, event: &InputEvent, text: &mut bool) -> bool {
+        match event {
+            InputEvent::Key { key, down, repeat } => {
+                let at = self.taken_keys.iter().position(|(taken, _)| taken == key);
+                let taken = match at {
+                    None => false,
+                    Some(at) if !down => {
+                        self.taken_keys.swap_remove(at);
+                        // Letting go types nothing, and what comes next belongs to the press before it.
+                        return true;
+                    }
+                    Some(at) if *repeat || std::mem::take(&mut self.taken_keys[at].1) => true,
+                    // Pressed again, so letting go was missed, for example behind another window.
+                    Some(at) => {
+                        self.taken_keys.swap_remove(at);
+                        false
+                    }
+                };
+                if *down {
+                    *text = taken;
+                }
+                taken
+            }
+            InputEvent::Text(_) => *text,
+            _ => false,
         }
     }
 
@@ -5478,6 +5521,47 @@ mod tests {
         input.push(InputEvent::key(Key::Tab, true));
         ui.update(&input, Rect::new(0., 0., 800., 600.), 0.);
         assert_eq!(ui.focused(), Some(clan));
+    }
+
+    #[test]
+    fn a_key_the_host_takes_types_nothing_until_it_is_pressed_again() {
+        let mut ui = Ui::new();
+        let name = ui.add(crate::controls::TextBox::new(""));
+        ui.set_focus(Some(name));
+        let press = |ui: &mut Ui, key, repeat, text: &str| {
+            let mut input = InputState::default();
+            input.push(InputEvent::Key {
+                key,
+                down: true,
+                repeat,
+            });
+            input.push(InputEvent::Text(text.to_owned()));
+            ui.update(&input, Rect::new(0., 0., 800., 600.), 0.);
+        };
+        let text = |ui: &Ui| {
+            ui.get::<crate::controls::TextBox>(name)
+                .unwrap()
+                .text()
+                .to_owned()
+        };
+        press(&mut ui, Key::A, false, "a");
+        ui.take_key(Key::Z);
+        press(&mut ui, Key::Z, false, "z");
+        press(&mut ui, Key::Z, true, "z");
+        assert_eq!(text(&ui), "a");
+        // Another key in between is typed, and the held one still is not.
+        press(&mut ui, Key::B, false, "b");
+        press(&mut ui, Key::Z, true, "z");
+        assert_eq!(text(&ui), "ab");
+        // Letting go was seen, or missed because another window was in front.
+        let mut up = InputState::default();
+        up.push(InputEvent::key(Key::Z, false));
+        ui.update(&up, Rect::new(0., 0., 800., 600.), 0.);
+        press(&mut ui, Key::Z, false, "z");
+        ui.take_key(Key::Y);
+        press(&mut ui, Key::Y, false, "y");
+        press(&mut ui, Key::Y, false, "y");
+        assert_eq!(text(&ui), "abzy");
     }
 
     #[test]
