@@ -1,0 +1,27 @@
+app,kind,item,basis,value
+all,text,size rule,measured,"a label's pixel size is about 80 x text_scale at 100 percent display scale: Inter ink widths of five labels in the bank capture and one each in the other three gave 78 to 85 px per 1.0 of text_scale; the window size did not change it. The font is drawn from a 96 px em, so the C# draw is about 0.83 of 96 x text_scale"
+all,text,text_scale 0.12 -> px,measured,"9.6 (measured 9.5, window backdrop heading in the bank)"
+all,text,text_scale 0.13 -> px,measured,"10.4 (measured 10.4, 10.2, 10.4: KPI captions in bank, dashboard, monitor)"
+all,text,text_scale 0.14 -> px,source x rule,11.2 (menu bar text)
+all,text,text_scale 0.15 -> px,source x rule,12.0 (flat skin body)
+all,text,text_scale 0.17 -> px,measured,"13.6 by the rule (measured 14.2 and 14.4, bold titles run wider)"
+all,text,text_scale 0.19 -> px,source x rule,15.2 (flat skin heading)
+all,text,text_scale 0.21 -> px,measured,"16.8 by the rule (measured 17.1, bold brand title)"
+all,text,text_scale 0.24 -> px,source x rule,19.2 (flat skin title)
+hello-desktop-app,text,text_scale 0.45 -> px,measured,"36 by the rule (measured 34.9, the Tasks heading)"
+all,text,Rust comparison,source,"Rust layout_script.rs text_px: with a skin on the UI it is 96 x scale (12.5 px at 0.13, 20 percent over the C# figure); with no skin on the UI it is base x scale / 0.4 (4.5 px at 0.13 with base 14, under half the C# figure). The source comment says the flat-skin layouts need the skin on the UI before they are loaded. Which one the Rust apps hit needs a Rust capture"
+acrylic-bank,window,size,source,"1360x860, CustomFrame, Application mode (Game with --quit-after); capture 1360x860"
+acrylic-bank,layout,rail width,source BankScene.cs,"clamp(0.17 x width, 195, 235); inner width = max(420, width - rail - 42); inner height = max(320, height - 82)"
+acrylic-bank,layout,KPI row,source,"4 cards 118 high, (inner width - 36)/4 wide (265 in the script); progress 14, segments 18, graph 60 high, each card width - 28"
+acrylic-bank,layout,lower row,source,"ledger card and transfer card; transfer width clamp(0.30 x inner, 275, 340); table = ledger width - 32 by lower height - 72"
+acrylic-bank,layout,form fields,source,"dropdowns, number box and text box 34 high, width = transfer width - 32"
+acrylic-bank,icon,ink boxes,measured,title bar app icon 17x14; sidebar nav icon 11x12 and 12x12 in the status bar; Send Transfer button icon 13x11; dropdown caret 12x6; window caption glyphs 12x12
+sales-dashboard,window,size,source,1440x900; capture 1440x900
+sales-dashboard,layout,cards and charts,source,"KPI cards 108 high; chart card 196 high, graph 132 high; channel bar 16, meters 8-10; pipeline table = width - 28 by height - 66; selectors 32 high (180/150/180 wide)"
+sales-dashboard,icon,ink boxes,measured,title bar icon 17x17; tab icon 17x18; YoY badge icon about 17x17
+system-monitor,window,size,source,"1180x760; capture 1180x760 (animated, so the timed picture is taken in Application mode)"
+system-monitor,layout,cards and charts,source MonitorScene.cs,3 cards 96 high; chart card 244 high; graph 108; segments 16; progress 22; tree = tree width - 24 by height - 54
+system-monitor,icon,ink boxes,measured,title bar icon 17x12; tree row icons 13x13
+hello-desktop-app,window,size,source,"960x640 (the Rust side calls this sample the desktop notes / tasks app); capture 960x640 taken at 0.15 s, the only frame an idle Application mode run draws"
+hello-desktop-app,layout,body,source layout.hor,"padding vec(20, 56, 20, 44), spacing 12, heading text_scale 0.45, text box 420 wide, buttons Add and Run background job"
+hello-desktop-app,icon,ink boxes,measured,title bar icon 15x16

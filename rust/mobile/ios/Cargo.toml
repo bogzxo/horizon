@@ -1,0 +1,30 @@
+# Horizon Testing for an iPhone or iPad: the device checks of Horizon.Testing.iOS as a binary that
+# `cargo bundle`, `xbuild` or an Xcode "Run Script" phase packs with Info.plist. Its own
+# workspace, like the Android launcher.
+#
+# Not built here: iOS targets need a Mac with Xcode, and no iOS target is installed on the machine
+# this was written on, so this crate has never been compiled.
+[package]
+name = "horizon-testing-ios"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "horizon-testing-ios"
+path = "src/main.rs"
+
+[features]
+# `audio` is `cpal`, which builds `oboe-sys` (the NDK and cmake) on Android and `coreaudio-sys` (the
+# Apple SDK headers and clang) on iOS. Off, everything else still type-checks without either.
+default = ["audio"]
+audio = ["horizon/audio"]
+
+[dependencies]
+horizon = { path = "../..", default-features = false, features = ["gameplay", "assets", "tools", "effects"] }
+
+[workspace]
+
+[package.metadata.bundle]
+name = "Horizon Testing"
+identifier = "dev.horizon.testing"

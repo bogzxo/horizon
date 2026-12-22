@@ -1,0 +1,5 @@
+prefab
+entity Coin {
+    tag: "coin",
+    Text2D label { Text: "coin" }
+}

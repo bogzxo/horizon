@@ -1,0 +1,23 @@
+﻿[package]
+name = "horizon-particles"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = ["graphics"]
+graphics = ["dep:horizon-graphics", "dep:bytemuck", "dep:futures-channel"]
+gpu = ["graphics"]
+
+[dependencies]
+serde.workspace = true
+glam.workspace = true
+horizon-graphics = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
+futures-channel = { version = "0.3", optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+pollster = "0.4"
+
+[lints]
+workspace = true

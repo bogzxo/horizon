@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 9 and later: the cutout is drawn under in landscape and portrait alike, the safe
+     area of horizon::mobile says where not to put anything. -->
+<resources>
+  <style name="HorizonTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+    <item name="android:windowFullscreen">true</item>
+    <item name="android:windowBackground">@android:color/black</item>
+    <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+  </style>
+</resources>

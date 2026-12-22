@@ -1,0 +1,18 @@
+[package]
+name = "horizon-camera"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = ["scene"]
+scene = ["dep:horizon-scene"]
+
+[dependencies]
+serde.workspace = true
+glam.workspace = true
+horizon-core.workspace = true
+horizon-scene = { workspace = true, optional = true }
+
+[lints]
+workspace = true

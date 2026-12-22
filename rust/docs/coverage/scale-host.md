@@ -1,0 +1,28 @@
+# 2D render scale in the window host
+
+## Startup and settings
+
+The C# constructor in Horizon/Core/Windowing/WindowManager.cs calls RenderScaleEnvironment.Startup once. The Rust equivalent lives in GameEngine::new_with_render_scale(config, Option<RenderScaleChoice>). GameEngine::new delegates with None. This keeps EngineConfig literals unchanged. Engine construction owns the persistent presentation before the first scene. Recreating a presenter or changing DPI does not reread settings or revert a menu choice.
+
+An explicit configuration wins over the default. Android and iOS use automatic 720 short-edge scaling, other builds including browser Wasm default to native. This is a target-based approximation of PlatformFeatures.AutomaticRenderScale. It does not detect a tablet browser. Native environment variables HORIZON_RENDER_SCALE, HORIZON_UPSCALER, HORIZON_UPSCALER_SHARPNESS and HORIZON_RENDER_COMPOSITION take precedence at startup. Invalid fields produce a named warning while unrelated valid fields still take effect. Wasm uses the same parser without process environment access.
+
+A later presentation or a scene drawing its own settings is authoritative. Apply a menu Scene request via Presentation2D::with_render_scale and with_composition. The first clears the custom request flag. Code assigning the public render_scale field directly should also set custom_upscaler to false for an explicit built-in selection, especially when switching from custom to CAS. A different non-CAS mode suppresses custom reporting. The separate gallery selector sets fields every frame and can override startup settings. The additive Presentation2D field requires updating any external exhaustive struct literal.
+
+## Planning and sampling
+
+The render path follows Horizon/Rendering/Scaling/FrameScaler.cs, especially BeginFrame and AdvanceAdaptive. Pipeline2D::apply_presentation copies settings. Queries use the existing adaptive scale without advancing it. A validated render gets one per-pipeline frame number, actual output pixels, UI density, device texture limit and availability of an attached surface. A timeout, failed acquisition, suspension or zero-sized window returns before planning. Detached draws and render_target can still plan a target but do not advance adaptation. Direct render into a caller-provided view assumes a display frame. SubmittedFrame2D publishes a plan only on success. Changing to native disables adaptive state. A newly created device starts with fresh adaptive history and the engine's retained settings.
+
+RenderScaleHost uses RenderScaleStepper for frame deduplication and adaptive updates. It reports changes including fallback reasons. The stock renderer provides the built-in WGSL modes. Hosts with a restricted set can call step_with_availability. The runtime does not catch shader failures and label them unavailable. Custom requests retain their identity but execute CAS because no custom upscaler interface exists here. The configured CAS reach policy still applies, including the optional bilinear fallback. This is distinct from claiming a custom shader ran.
+
+An explicit gpu_frame_ms takes precedence for the next presentation attempt and is cleared afterwards. Otherwise new devices request TIMESTAMP_QUERY only where advertised. Borrowed devices retain their actual features. Without diagnostics, queue marker resources are created only for attached adaptive frames that need measurements. An unavailable timestamp yields zero to the existing invalid-sample path. The controller holds its scale. No CPU elapsed time is substituted.
+
+The probe reads asynchronously, never replays the diagnostic report cache, and discards stale intervals across detach and surface replacement. Queue intervals can include idle gaps and other submissions. They are not isolated shader timings. HORIZON_GPU_DIAGNOSTICS=1 remains a separate reporting option. Ordinary nonadaptive frames with reporting off submit no timestamp markers. No GPU workload, real timestamp measurement or performance comparison was run in this batch.
+
+## Focused verification
+
+Evidence is under the C target in manual-next/owner0scale. Each command used two jobs, disabled incremental compilation and isolated profile directories. The harness uses a child process to check startup overrides and invalid-value warning output without mutating the parent environment.
+
+- default.log records cargo test --locked -p horizon --test render_scale_host --test render_scale_policy. Five host and 31 policy tests passed.
+- all-features.log records cargo test --locked -p horizon --all-features --lib --test render_scale_host -- platform::gpu_probe::tests:: detached_submissions_count_only only_distinct_attached missing_times_never automatic_short_edge_uses custom_fallback_changes startup_override_then_menu. Three library and five host tests passed. The library cases cover ordered clock conversion, stale sample eligibility and detached submission history. Host cases cover duplicate and missing surfaces, invalid timing, density, unavailable backends and a real graphics_menu::rows::requests result applied across ticks and resizes.
+- The four rows in manual-next/owner0scale.csv identify inspected C# assertions that map to executed host tests. The adaptive case is partial because change flags replace C# event callbacks.
+- wasm-final.log records cargo check --locked -p horizon --all-features --lib --test render_scale_host --test render_scale_policy --target wasm32-unknown-unknown --message-format short. The final source check exited zero with existing warnings. The native environment child is excluded from Wasm. web.log is the earlier library-only checkpoint.

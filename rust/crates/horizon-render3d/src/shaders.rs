@@ -1,0 +1,49 @@
+//! The WGSL text of every module. A pass names the modules it is made of in its [`PassDesc`](crate::pass::PassDesc),
+//! in the order they are joined, and `common.wgsl` always comes first.
+
+/// Goes in front of everything else in a module with task or mesh shaders.
+pub const ENABLE_MESH_SHADER: &str = "enable wgpu_mesh_shader;\n";
+
+/// Joins modules into one source.
+pub fn compose(modules: &[&str]) -> String {
+    let mut out = String::with_capacity(modules.iter().map(|m| m.len() + 1).sum());
+    for module in modules {
+        out.push_str(module);
+        out.push('\n');
+    }
+    out
+}
+
+pub const COMMON: &str = include_str!("wgsl/common.wgsl");
+pub const TYPES: &str = include_str!("wgsl/types.wgsl");
+pub const CULL: &str = include_str!("wgsl/cull.wgsl");
+pub const ARGS: &str = include_str!("wgsl/args.wgsl");
+pub const HZB: &str = include_str!("wgsl/hzb.wgsl");
+pub const GEOMETRY: &str = include_str!("wgsl/geometry.wgsl");
+pub const MESH: &str = include_str!("wgsl/mesh.wgsl");
+pub const RASTER: &str = include_str!("wgsl/raster.wgsl");
+pub const RESOLVE: &str = include_str!("wgsl/resolve.wgsl");
+pub const CLASSIFY: &str = include_str!("wgsl/classify.wgsl");
+pub const PROTOTYPE: &str = include_str!("wgsl/prototype.wgsl");
+pub const SHADE: &str = include_str!("wgsl/shade.wgsl");
+pub const SOFTWARE: &str = include_str!("wgsl/software.wgsl");
+pub const SOFTWARE64: &str = include_str!("wgsl/software64.wgsl");
+pub const SOFTWARE64_TEXTURE: &str = include_str!("wgsl/software64_texture.wgsl");
+pub const SOFTWARE32: &str = include_str!("wgsl/software32.wgsl");
+pub const MERGE: &str = include_str!("wgsl/merge.wgsl");
+pub const LIGHTS: &str = include_str!("wgsl/lights.wgsl");
+pub const LIGHTING: &str = include_str!("wgsl/lighting.wgsl");
+pub const SKY: &str = include_str!("wgsl/sky.wgsl");
+pub const SHADOW: &str = include_str!("wgsl/shadow.wgsl");
+pub const GTAO: &str = include_str!("wgsl/gtao.wgsl");
+pub const TAA: &str = include_str!("wgsl/taa.wgsl");
+pub const BLOOM: &str = include_str!("wgsl/bloom.wgsl");
+pub const EXPOSURE: &str = include_str!("wgsl/exposure.wgsl");
+pub const TONE_MAP: &str = include_str!("wgsl/tone_map.wgsl");
+pub const GI: &str = include_str!("wgsl/gi.wgsl");
+pub const GI_SCREEN: &str = include_str!("wgsl/gi_screen.wgsl");
+pub const PROBE: &str = include_str!("wgsl/probe.wgsl");
+pub const REFLECT: &str = include_str!("wgsl/reflect.wgsl");
+pub const GLASS: &str = include_str!("wgsl/glass.wgsl");
+pub const FOG: &str = include_str!("wgsl/fog.wgsl");
+pub const DEBUG: &str = include_str!("wgsl/debug.wgsl");

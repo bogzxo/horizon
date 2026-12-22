@@ -1,0 +1,64 @@
+// nanite_common.wgsl: prepended to every module below. Mirrors horizon-nanite/src/gpu.rs field for field.
+struct GpuView {                      // 368 bytes, uniform
+    view_proj: mat4x4<f32>,           // camera-relative world -> clip, jittered, infinite reverse-Z
+    inv_view_proj: mat4x4<f32>,
+    prev_view_proj: mat4x4<f32>,      // last frame's, relative to last frame's camera, with its jitter
+    camera_pos: vec3<f32>, near: f32,
+    prev_camera_pos: vec3<f32>,
+    lod_scale: f32,                   // 0.5 * height * cot(fov_y / 2) / error_threshold_px
+    planes: array<vec4<f32>, 5>,      // left, right, bottom, top, near; inward, camera-relative
+    viewport: vec4<f32>,              // width, height, 1/width, 1/height
+    jitter: vec4<f32>,                // this frame's xy, last frame's xy, in NDC
+    hzb_size: vec2<u32>, hzb_mips: u32, flags: u32,
+    frame: u32, instance_count: u32, page_capacity: u32, sw_max_px: f32,
+}
+struct GpuInstance {                  // 128 bytes
+    world: mat3x4<f32>,               // three ROWS of the affine matrix; p' = vec4(p, 1) * world
+    prev_world: mat3x4<f32>,
+    mesh: u32, material_base: u32, flags: u32, entity: u32,
+    max_scale: f32, prev_max_scale: f32, tint: u32, user: u32,
+}
+struct GpuMesh {                      // 64 bytes
+    bounds_center: vec3<f32>, bounds_radius: f32,
+    half_extent: vec3<f32>, grid_step: f32,
+    grid_origin: vec3<f32>, bvh_base: u32,
+    cluster_base: u32, cluster_count: u32, material_slots: u32, flags: u32,
+}
+struct GpuClusterHeader {             // 96 bytes
+    lod_sphere: vec4<f32>,            // of the group this cluster was simplified from
+    parent_sphere: vec4<f32>,         // of the group this cluster was simplified into
+    cull_center: vec3<f32>, self_error: f32,
+    half_extent: vec3<f32>, parent_error: f32,
+    cull_radius: f32, cone: u32, page: u32, child_page: u32,
+    data_offset: u32, counts: u32, group: u32, layout_bits: u32,
+}
+struct GpuBvhChild {                  // 48 bytes
+    center: vec3<f32>, max_parent_error: f32,
+    half_extent: vec3<f32>, child: u32,
+    lod_sphere: vec4<f32>,
+}
+struct GpuBvhNode { children: array<GpuBvhChild, 8> }          // 384 bytes
+struct GpuWorkItem { instance: u32, index: u32 }               // 8 bytes: of a BVH node, or a cluster
+struct GpuVisibleCluster { instance: u32, cluster: u32 }       // 8 bytes
+
+const NONE = 0xffffffffu;
+const VIEW_ORTHO = 1u; const VIEW_HZB_VALID = 2u; const VIEW_NO_OCCLUSION = 4u;
+const INSTANCE_VISIBLE = 1u; const INSTANCE_MIRRORED = 2u;
+const INSTANCE_NO_CONE = 4u; const INSTANCE_FORCE_MASKED = 8u;
+const PAGE_WORDS = 32768u;            // 128 KiB
+const MAX_TRIANGLES = 124u;
+const QUEUE_CAP = 262144u; const CLUSTER_CAP = 1048576u;
+const VISIBLE_CAP = 524288u; const REQUEST_CAP = 1024u;
+
+// Slots of the `counters` buffer (64 words, 256 bytes).
+const C_NODES_P1 = 0u; const C_NODES_P2 = 16u;                 // + BVH level
+const C_OCCLUDED_INSTANCES = 32u; const C_CLUSTERS = 33u;      // + pass
+const C_VISIBLE = 35u; const C_RASTER = 36u;                   // + bin (opaque, masked, software)
+const C_RASTER_P1 = 39u;                                       // + bin, latched after pass 1
+const C_OVERFLOW = 42u; const C_REQUESTS = 43u; const C_TRIANGLES = 44u;
+const BIN_OPAQUE = 0u; const BIN_MASKED = 1u; const BIN_SOFTWARE = 2u;
+
+fn to_world(m: mat3x4<f32>, p: vec3<f32>) -> vec3<f32> { return vec4<f32>(p, 1.0) * m; }
+fn to_world_extent(m: mat3x4<f32>, e: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(abs(m[0].xyz), e), dot(abs(m[1].xyz), e), dot(abs(m[2].xyz), e));
+}

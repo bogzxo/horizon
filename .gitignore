@@ -1,0 +1,10 @@
+# Builds and packaged games
+target/
+dist/
+node_modules/
+__pycache__/
+
+# What a machine leaves behind
+*.log
+.hex/
+/rust/Microsoft/

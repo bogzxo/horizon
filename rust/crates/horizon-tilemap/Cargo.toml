@@ -1,0 +1,29 @@
+[package]
+name = "horizon-tilemap"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = ["graphics"]
+graphics = ["dep:horizon-graphics"]
+physics2d = ["dep:horizon-physics2d"]
+particles = ["dep:horizon-particles"]
+content = ["dep:horizon-content"]
+lighting = ["dep:horizon-lighting", "dep:horizon-core"]
+
+[dependencies]
+serde.workspace = true
+glam.workspace = true
+roxmltree = "0.20"
+base64 = "0.22"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+horizon-graphics = { workspace = true, optional = true }
+horizon-physics2d = { workspace = true, optional = true }
+horizon-particles = { workspace = true, optional = true }
+horizon-content = { workspace = true, optional = true }
+horizon-lighting = { workspace = true, optional = true }
+horizon-core = { workspace = true, optional = true }
+
+[lints]
+workspace = true

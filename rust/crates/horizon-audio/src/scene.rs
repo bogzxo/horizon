@@ -1,0 +1,475 @@
+use std::sync::Arc;
+
+use glam::Vec2;
+use horizon_scene::{Component, Context, EntityId, Resources, Transform2D};
+
+use crate::{AudioListener2D, AudioMixer, AudioSource2D, SoundHandle};
+
+/// Shared 2D listener state stored in [`horizon_scene::Resources`].
+///
+/// Updated automatically by [`SceneAudioListener2D`] (or explicitly by the host/camera) and read
+/// by [`SceneAudioSource2D`] so spatial panning and attenuation follow the moving listener.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct ActiveAudioListener2D {
+    pub position: Vec2,
+    pub owner: Option<EntityId>,
+}
+
+/// Scene component that updates a spatial 2D source from the entity's transform and the active
+/// listener position in [`Resources`].
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct SceneAudioSource2D {
+    pub source: AudioSource2D,
+    #[serde(skip)]
+    pub mixer: Option<Arc<AudioMixer>>,
+    pub listener_position: Vec2,
+    /// Optional content path used to load `source.clip` when `content` is enabled.
+    pub sound_path: String,
+    last_source_pos: Vec2,
+    pending_play: bool,
+    enabled: bool,
+    #[serde(skip)]
+    listener_provider: Option<Arc<dyn Fn() -> Vec2 + Send + Sync>>,
+}
+
+impl SceneAudioSource2D {
+    pub fn new(source: AudioSource2D, mixer: Option<Arc<AudioMixer>>) -> Self {
+        Self {
+            source,
+            mixer,
+            listener_position: Vec2::ZERO,
+            sound_path: String::new(),
+            last_source_pos: Vec2::ZERO,
+            pending_play: false,
+            enabled: true,
+            listener_provider: None,
+        }
+    }
+
+    pub fn with_sound_path(mut self, path: impl Into<String>) -> Self {
+        self.sound_path = path.into();
+        self
+    }
+
+    pub fn with_listener_provider(mut self, provider: Arc<dyn Fn() -> Vec2 + Send + Sync>) -> Self {
+        self.listener_provider = Some(provider);
+        self
+    }
+
+    pub fn set_listener_provider(&mut self, provider: Option<Arc<dyn Fn() -> Vec2 + Send + Sync>>) {
+        self.listener_provider = provider;
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.mixer
+            .as_ref()
+            .is_some_and(|mixer| self.source.is_playing(mixer))
+    }
+
+    /// Plays at the source's last known transform position and current listener position.
+    ///
+    /// If no mixer is attached yet (for example before `initialize` resolves one from
+    /// `Resources`), playback is queued and begins as soon as the component initializes or updates.
+    pub fn play(&mut self) {
+        let Some(mixer) = self
+            .mixer
+            .clone()
+            .filter(|_| self.enabled && self.source.clip.is_some())
+        else {
+            self.pending_play = true;
+            return;
+        };
+        self.pending_play = false;
+        let listener_pos = self
+            .listener_provider
+            .as_ref()
+            .map_or(self.listener_position, |f| f());
+        self.listener_position = listener_pos;
+        self.source.play(&mixer, self.last_source_pos, listener_pos);
+    }
+
+    pub fn play_at(&mut self, source_pos: Vec2) {
+        self.last_source_pos = source_pos;
+        let Some(mixer) = self
+            .mixer
+            .clone()
+            .filter(|_| self.enabled && self.source.clip.is_some())
+        else {
+            self.pending_play = true;
+            return;
+        };
+        self.pending_play = false;
+        let listener_pos = self
+            .listener_provider
+            .as_ref()
+            .map_or(self.listener_position, |f| f());
+        self.listener_position = listener_pos;
+        self.source.play(&mixer, source_pos, listener_pos);
+    }
+
+    pub fn play_with_listener(&mut self, source_pos: Vec2, listener_pos: Vec2) -> SoundHandle {
+        self.last_source_pos = source_pos;
+        self.listener_position = listener_pos;
+        let Some(mixer) = self
+            .mixer
+            .clone()
+            .filter(|_| self.enabled && self.source.clip.is_some())
+        else {
+            self.pending_play = true;
+            return SoundHandle::NONE;
+        };
+        self.pending_play = false;
+        self.source.play(&mixer, source_pos, listener_pos)
+    }
+
+    /// Plays immediately using `ctx` to resolve mixer, world transform position, and listener position.
+    pub fn play_in(&mut self, ctx: &mut Context<'_>) -> SoundHandle {
+        self.last_source_pos = ctx.world_position();
+        #[cfg(feature = "content")]
+        self.ensure_clip_loaded(ctx.resources);
+        let Some(mixer) = self
+            .resolve_mixer(ctx.resources)
+            .filter(|_| self.enabled && self.source.clip.is_some())
+        else {
+            self.pending_play = true;
+            return SoundHandle::NONE;
+        };
+        let listener_pos = self.resolve_listener(ctx.resources);
+        self.pending_play = false;
+        self.source.play(&mixer, self.last_source_pos, listener_pos)
+    }
+
+    pub fn stop(&mut self, fade_seconds: f32) {
+        self.pending_play = false;
+        if let Some(mixer) = self.mixer.clone() {
+            self.source.stop(&mixer, fade_seconds);
+        }
+    }
+
+    /// Holds the sound where it is, for a pause menu. Says whether there was one playing.
+    pub fn pause(&self) -> bool {
+        self.mixer.as_ref().is_some_and(|mixer| self.source.pause(mixer))
+    }
+
+    /// Carries a paused sound on from where it was held.
+    pub fn resume(&self) -> bool {
+        self.mixer.as_ref().is_some_and(|mixer| self.source.resume(mixer))
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.mixer.as_ref().is_some_and(|mixer| self.source.is_paused(mixer))
+    }
+
+    /// Moves the playing sound to `seconds` into the clip.
+    pub fn seek(&self, seconds: f32) -> bool {
+        self.mixer
+            .as_ref()
+            .is_some_and(|mixer| self.source.seek(mixer, seconds))
+    }
+
+    /// Where the playing sound is, in seconds of the clip.
+    pub fn playback_position(&self) -> Option<f64> {
+        self.mixer.as_ref().and_then(|mixer| self.source.position(mixer))
+    }
+
+    /// Sets whether the clip goes round again, for a sound that is playing and for the next one started.
+    pub fn set_looping(&mut self, looping: bool) {
+        match self.mixer.clone() {
+            Some(mixer) => self.source.set_looping(&mixer, looping),
+            None => self.source.looping = looping,
+        }
+    }
+
+    fn resolve_mixer(&mut self, resources: &Resources) -> Option<Arc<AudioMixer>> {
+        if let Some(mixer) = &self.mixer {
+            return Some(mixer.clone());
+        }
+        let mixer = resources.get::<Arc<AudioMixer>>()?.clone();
+        self.mixer = Some(mixer.clone());
+        Some(mixer)
+    }
+
+    fn resolve_listener(&mut self, resources: &Resources) -> Vec2 {
+        let pos = if let Some(provider) = &self.listener_provider {
+            provider()
+        } else if let Some(active) = resources.get::<ActiveAudioListener2D>() {
+            active.position
+        } else if let Some(listener) = resources.get::<AudioListener2D>() {
+            listener.position
+        } else {
+            self.listener_position
+        };
+        self.listener_position = pos;
+        pos
+    }
+
+    #[cfg(feature = "content")]
+    fn ensure_clip_loaded(&mut self, resources: &Resources) {
+        if self.source.clip.is_some() || self.sound_path.is_empty() {
+            return;
+        }
+        if let (Some(cache), Some(store)) = (
+            resources.get::<crate::SoundCache>(),
+            resources.get::<Arc<horizon_content::ContentStore>>(),
+        ) {
+            if let Ok(clip) = cache.load_from_store(store, &self.sound_path, None) {
+                self.source.clip = Some(clip);
+                return;
+            }
+        }
+        if let Some(store) = resources.get::<Arc<horizon_content::ContentStore>>() {
+            if let Ok(clip) = crate::Sound::load_from_store(store, &self.sound_path) {
+                self.source.clip = Some(clip);
+                return;
+            }
+        }
+        if let Some(source) = resources.get::<Arc<dyn horizon_content::ContentSource>>() {
+            if let Ok(clip) = crate::Sound::load_from_source(source.as_ref(), &self.sound_path) {
+                self.source.clip = Some(clip);
+            }
+        }
+    }
+}
+
+impl Drop for SceneAudioSource2D {
+    fn drop(&mut self) {
+        self.pending_play = false;
+        if let Some(mixer) = self.mixer.take() {
+            self.source.stop(&mixer, 0.0);
+        }
+    }
+}
+
+impl Component for SceneAudioSource2D {
+    fn active_changed(&mut self, _owner: EntityId, _resources: &mut Resources, active: bool) {
+        self.enabled = active;
+        if !active {
+            let resume = self.pending_play || (self.source.looping && self.is_playing());
+            self.stop(0.);
+            self.pending_play = resume;
+        }
+    }
+    fn initialize(&mut self, ctx: &mut Context<'_>) {
+        self.last_source_pos = ctx.world_position();
+        #[cfg(feature = "content")]
+        self.ensure_clip_loaded(ctx.resources);
+        let mixer = self.resolve_mixer(ctx.resources);
+        let listener_pos = self.resolve_listener(ctx.resources);
+        if self.pending_play
+            && let Some(mixer) = mixer
+            && self.source.clip.is_some()
+        {
+            self.pending_play = false;
+            self.source.play(&mixer, self.last_source_pos, listener_pos);
+        }
+    }
+
+    fn update(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        self.last_source_pos = ctx.world_position();
+        let Some(mixer) = self.resolve_mixer(ctx.resources) else {
+            return;
+        };
+        let listener_pos = self.resolve_listener(ctx.resources);
+        if self.pending_play {
+            #[cfg(feature = "content")]
+            self.ensure_clip_loaded(ctx.resources);
+            if self.source.clip.is_some() {
+                self.pending_play = false;
+                self.source.play(&mixer, self.last_source_pos, listener_pos);
+            }
+            return;
+        }
+        self.source
+            .update(&mixer, self.last_source_pos, listener_pos);
+    }
+
+    fn removed(&mut self, _owner: EntityId, resources: &mut Resources) {
+        self.pending_play = false;
+        if let Some(mixer) = self.resolve_mixer(resources) {
+            self.source.stop(&mixer, 0.0);
+        }
+    }
+}
+
+/// Scene marker/component for the active 2D audio listener position.
+///
+/// Mirrors C#'s `AudioListener2D`: initializing or calling [`Self::activate`] marks this
+/// component as the active listener and publishes its position to [`ActiveAudioListener2D`] and
+/// [`AudioListener2D`] in [`Resources`].
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct SceneAudioListener2D {
+    id: Option<horizon_scene::ComponentId>,
+    pub listener: AudioListener2D,
+    active: bool,
+}
+
+impl SceneAudioListener2D {
+    pub fn new(position: Vec2) -> Self {
+        Self {
+            id: None,
+            listener: AudioListener2D { position },
+            active: true,
+        }
+    }
+
+    pub fn sync_from_transform(&mut self, transform: &Transform2D) {
+        self.listener.position = transform.position;
+    }
+
+    /// Explicitly sets this listener as the active 2D listener in `resources`.
+    pub fn activate(&mut self, resources: &mut Resources, owner: Option<EntityId>) {
+        self.active = true;
+        publish_listener(resources, self.listener.position, owner, self.id);
+    }
+
+    /// Explicitly sets this listener as the active 2D listener for `ctx`.
+    pub fn activate_in(&mut self, ctx: &mut Context<'_>) {
+        self.listener.position = ctx.world_position();
+        self.activate(ctx.resources, Some(ctx.entity));
+    }
+
+    fn sync_resources(&mut self, ctx: &mut Context<'_>) {
+        self.listener.position = ctx.world_position();
+        let is_owner = ctx
+            .resources
+            .get::<ActiveAudioListener2D>()
+            .is_none_or(|state| {
+                (state.owner == Some(ctx.entity)
+                    && ctx
+                        .resources
+                        .get::<Publisher>()
+                        .is_none_or(|p| p.0 == self.id))
+                    || (state.owner.is_none() && self.active)
+            });
+        if is_owner {
+            publish_listener(
+                ctx.resources,
+                self.listener.position,
+                Some(ctx.entity),
+                Some(ctx.component),
+            );
+        }
+    }
+}
+
+impl Component for SceneAudioListener2D {
+    fn active_changed(&mut self, owner: EntityId, resources: &mut Resources, active: bool) {
+        if active {
+            self.activate(resources, Some(owner));
+        } else {
+            self.removed(owner, resources);
+        }
+    }
+    fn initialize(&mut self, ctx: &mut Context<'_>) {
+        self.id = Some(ctx.component);
+        self.listener.position = ctx.world_position();
+        self.active = true;
+        publish_listener(
+            ctx.resources,
+            self.listener.position,
+            Some(ctx.entity),
+            Some(ctx.component),
+        );
+    }
+
+    fn fixed_update(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        self.sync_resources(ctx);
+    }
+
+    fn update(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        self.sync_resources(ctx);
+    }
+
+    fn removed(&mut self, owner: EntityId, resources: &mut Resources) {
+        self.active = false;
+        if resources
+            .get::<ActiveAudioListener2D>()
+            .is_some_and(|state| state.owner == Some(owner))
+            && resources.get::<Publisher>().is_some_and(|p| p.0 == self.id)
+        {
+            resources.remove::<Publisher>();
+            resources.remove::<ActiveAudioListener2D>();
+            resources.remove::<AudioListener2D>();
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Publisher(Option<horizon_scene::ComponentId>);
+fn publish_listener(
+    resources: &mut Resources,
+    position: Vec2,
+    owner: Option<EntityId>,
+    id: Option<horizon_scene::ComponentId>,
+) {
+    resources.insert(Publisher(id));
+    resources.insert(ActiveAudioListener2D { position, owner });
+    resources.insert(AudioListener2D { position });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horizon_scene::World;
+    #[test]
+    fn disabled_loop_and_shared_listener_owner() {
+        let mut world = World::new();
+        let id = world.spawn("rig");
+        let old = world
+            .add(id, SceneAudioListener2D::new(Vec2::ZERO))
+            .unwrap();
+        let current = world
+            .add(id, SceneAudioListener2D::new(Vec2::ZERO))
+            .unwrap();
+        let mixer = Arc::new(AudioMixer::new(48000));
+        let mut source = SceneAudioSource2D::new(AudioSource2D::default(), Some(mixer.clone()));
+        source.source.looping = true;
+        source.play();
+        source.source.clip = Some(crate::Sound::from_levels(&[0.5, -0.5], 48000, "loop").unwrap());
+        let sound = world.add(id, source).unwrap();
+        world.initialize_all();
+        world.remove(old);
+        assert!(world.resources.contains::<ActiveAudioListener2D>());
+        assert_eq!(mixer.playing(), 1);
+        world.set_enabled(current, false);
+        assert!(!world.resources.contains::<ActiveAudioListener2D>());
+        world.set_enabled(sound, false);
+        assert_eq!(mixer.playing(), 0);
+        world.set_enabled(sound, true);
+        world.update(0.01);
+        assert_eq!(mixer.playing(), 1);
+        world.clear();
+        assert_eq!(mixer.playing(), 0);
+    }
+}
+
+
+/// Registers scene audio state. The real-time output mixer and callback providers are
+/// external to deterministic simulation and must not be active during a checkpoint.
+pub fn register_snapshot_codecs(
+    codecs: &mut horizon_scene::SnapshotCodecs,
+) -> Result<(), horizon_scene::SnapshotError> {
+    use horizon_scene::{decode_snapshot_state, encode_snapshot_state};
+    codecs.component("horizon.audio-source-2d/1", |value: &SceneAudioSource2D| {
+        if value.mixer.is_some() || value.listener_provider.is_some() || !value.source.handle().is_none() {
+            return Err("audio source has an external mixer, voice, or listener provider".into());
+        }
+        encode_snapshot_state(value)
+    }, |bytes| {
+        let value: SceneAudioSource2D = decode_snapshot_state(bytes)?;
+        if !value.source.handle().is_none() {
+            return Err("audio snapshot references an external mixer voice".into());
+        }
+        Ok(value)
+    })?;
+    codecs.component("horizon.audio-listener-2d/1", encode_snapshot_state::<SceneAudioListener2D>,
+        decode_snapshot_state::<SceneAudioListener2D>)?;
+    codecs.resource("horizon.active-audio-listener-2d/1", encode_snapshot_state::<ActiveAudioListener2D>,
+        decode_snapshot_state::<ActiveAudioListener2D>)?;
+    codecs.resource("horizon.audio-listener-publisher/1", encode_snapshot_state::<Publisher>,
+        decode_snapshot_state::<Publisher>)?;
+    codecs.resource("horizon.audio-listener-position/1", encode_snapshot_state::<AudioListener2D>,
+        decode_snapshot_state::<AudioListener2D>)?;
+    Ok(())
+}

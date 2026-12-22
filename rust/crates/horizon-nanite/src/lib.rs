@@ -1,0 +1,263 @@
+//! Cooked cluster meshes: the DAG builder, the `.hmesh` file, the layouts shared with the GPU, and a
+//! CPU reference for the cut.
+//!
+//! The public types of this file, [`gpu`] and [`payload`] are frozen after wave 0. The other modules
+//! are filled by their own slots.
+//!
+//! # Local and global numbers
+//!
+//! Inside a [`NaniteMesh`] every number is the mesh's own. When a mesh is registered with the renderer
+//! only `GpuClusterHeader::page` and `child_page` are rebased. BVH node and cluster numbers stay local,
+//! because the shaders add `GpuMesh::bvh_base` and `cluster_base` themselves.
+#![forbid(unsafe_code)]
+
+use std::io;
+
+use glam::Vec3;
+pub use horizon_mesh3d as mesh3d;
+use horizon_mesh3d::{MeshError, RasterClass, TriMesh};
+
+pub mod bvh;
+pub mod cluster;
+pub mod cook;
+pub mod dag;
+pub mod fixtures;
+pub mod format;
+pub mod gpu;
+pub mod group;
+mod jobs;
+pub mod page;
+pub mod payload;
+pub mod reference;
+pub mod sdf;
+pub mod simplify;
+pub mod skin;
+
+pub use jobs::{Jobs, SerialJobs};
+
+use gpu::{BVH_LEAF, GpuBvhNode, GpuClusterHeader, GpuMesh, HMeshHeader, HMeshPage, NONE, PAGE_BYTES, PAGE_WORDS};
+
+/// Part of the cache key of a cooked mesh. Raise it whenever the same input cooks to other bytes.
+pub const BUILDER_VERSION: u32 = 1;
+pub const HMESH_MAGIC: [u8; 8] = *b"HZMESH01";
+pub const HMESH_VERSION: u32 = 1;
+/// `parent_error` of a root cluster. Finite, so that it can be multiplied without making a NaN.
+pub const ROOT_ERROR: f32 = 1.0e30;
+/// The finest grid a mesh may have, 2⁻¹⁴ m.
+pub const MIN_GRID_STEP: f32 = 1.0 / 16_384.0;
+/// The BVH never gets deeper, so the renderer can record a fixed number of levels.
+pub const MAX_BVH_LEVELS: u32 = 10;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CookOptions {
+    /// How far, in metres, the collision mesh may be from the source.
+    pub collision_error: f32,
+    /// Voxels along the longest side of the distance field, 16 to 64. 0 leaves it out.
+    pub sdf_resolution: u8,
+    pub min_grid_step: f32,
+}
+
+impl Default for CookOptions {
+    fn default() -> Self {
+        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum CookError {
+    #[error("the mesh has no triangles left after snapping it to its grid")]
+    Empty,
+    #[error(transparent)]
+    Mesh(#[from] MeshError),
+    #[error("the mesh needs {what}, more than the format can hold")]
+    TooLarge { what: String },
+    #[error("cooking was cancelled")]
+    Cancelled,
+    #[error("the cooker is not built yet")]
+    NotBuilt,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HMeshError {
+    #[error("this is not a .hmesh file")]
+    Magic,
+    #[error("the file has version {found}, this build reads version {HMESH_VERSION}")]
+    Version { found: u32 },
+    #[error("the file ends in the middle of its {section}")]
+    Truncated { section: &'static str },
+    #[error("the file's {section} is damaged: {message}")]
+    Damaged { section: &'static str, message: String },
+    #[error("page {page} does not match its hash")]
+    PageHash { page: u32 },
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("reading .hmesh files is not built yet")]
+    NotBuilt,
+}
+
+/// Welded triangles at a fixed error, for physics.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CollisionMesh {
+    pub positions: Vec<[f32; 3]>,
+    pub indices: Vec<[u32; 3]>,
+}
+
+/// Distances to the surface on a regular grid, for the GI cascades. Empty when it was left out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SdfVolume {
+    /// Voxels along each axis.
+    pub size: [u32; 3],
+    /// The centre of voxel (0, 0, 0).
+    pub origin: [f32; 3],
+    /// Metres from one voxel to the next.
+    pub voxel: f32,
+    /// Metres that a stored value of 127 stands for. Negative values are inside.
+    pub range: f32,
+    /// X runs fastest, then Y.
+    pub distances: Vec<i8>,
+}
+
+/// A slot of the source mesh, as the cooked mesh remembers it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CookedSlot {
+    pub name: String,
+    pub raster: RasterClass,
+}
+
+/// A whole cooked mesh in memory. Pages go from the coarsest LOD to the finest, and page 0 holds the roots.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NaniteMesh {
+    /// Counts and bounds are always right. The section offsets are 0 until the mesh is written.
+    pub header: HMeshHeader,
+    pub clusters: Vec<GpuClusterHeader>,
+    pub bvh: Vec<GpuBvhNode>,
+    pub pages: Vec<HMeshPage>,
+    /// The ranges `HMeshPage::first_parent` and `parent_count` point into it.
+    pub page_parents: Vec<u32>,
+    /// `PAGE_WORDS` words a page.
+    pub page_data: Vec<u32>,
+    pub collision: CollisionMesh,
+    pub sdf: SdfVolume,
+    pub slots: Vec<CookedSlot>,
+    /// File name of the source, for messages.
+    pub source: String,
+}
+
+/// Turns a triangle mesh into clusters. The same input gives the same bytes, whatever `jobs` does.
+pub fn cook(mesh: &TriMesh, options: &CookOptions, jobs: &dyn Jobs) -> Result<NaniteMesh, CookError> {
+    cook::cook(mesh, options, jobs)
+}
+
+impl NaniteMesh {
+    pub fn write(&self, out: &mut impl io::Write) -> io::Result<()> {
+        format::write(self, out)
+    }
+
+    pub fn read(bytes: &[u8]) -> Result<Self, HMeshError> {
+        format::read(bytes)
+    }
+
+    /// The reference cut the GPU's answer is tested against: the clusters to draw, in rising order.
+    /// `camera` and `near` are in the mesh's own space, so an instance's transform and scale have to be
+    /// taken out of them first. `resident` answers for a page of this mesh.
+    pub fn cut(&self, camera: Vec3, near: f32, lod_scale: f32, resident: &dyn Fn(u32) -> bool) -> Vec<u32> {
+        reference::cut(self, camera, near, lod_scale, resident)
+    }
+
+    /// The words of one page.
+    pub fn page_words(&self, page: u32) -> &[u32] {
+        let at = page as usize * PAGE_WORDS as usize;
+        &self.page_data[at..at + PAGE_WORDS as usize]
+    }
+
+    /// A cluster's own words, from its prefix on. They run past its end to the end of the page.
+    pub fn cluster_words(&self, cluster: u32) -> &[u32] {
+        let header = &self.clusters[cluster as usize];
+        &self.page_words(header.page)[header.data_offset as usize..]
+    }
+}
+
+/// Levels of the hierarchy that starts at node 0, which is how many node passes the mesh needs. A
+/// damaged hierarchy never makes it run on: it stops at [`MAX_BVH_LEVELS`].
+pub fn bvh_levels(nodes: &[GpuBvhNode]) -> u32 {
+    let mut level = if nodes.is_empty() { vec![] } else { vec![0u32] };
+    let mut levels = 0;
+    while !level.is_empty() && levels < MAX_BVH_LEVELS {
+        levels += 1;
+        level = level
+            .iter()
+            .filter_map(|node| nodes.get(*node as usize))
+            .flat_map(|node| node.children.iter())
+            .filter(|child| child.child != NONE && child.child & BVH_LEAF == 0)
+            .map(|child| child.child)
+            .collect();
+        level.sort_unstable();
+        level.dedup();
+    }
+    levels
+}
+
+/// The record of a registered mesh, whose clusters and nodes start at these places in the global buffers.
+pub fn gpu_mesh(header: &HMeshHeader, cluster_base: u32, bvh_base: u32) -> GpuMesh {
+    let lo = Vec3::from(header.bounds_min);
+    let hi = Vec3::from(header.bounds_max);
+    let half = (hi - lo) * 0.5;
+    GpuMesh {
+        bounds_center: ((lo + hi) * 0.5).into(),
+        bounds_radius: half.length(),
+        half_extent: half.into(),
+        grid_step: header.grid_step,
+        grid_origin: header.grid_origin,
+        bvh_base,
+        cluster_base,
+        cluster_count: header.cluster_count,
+        material_slots: header.material_slot_count,
+        flags: 0,
+    }
+}
+
+/// Where a mesh's pages come from: memory, a file, a range of a pack, or HTTP ranges on the web.
+/// Called on a worker, never on the render thread.
+pub trait PageSource: Send + Sync {
+    /// Fills `into`, which is [`PAGE_BYTES`] long. The caller checks the hash.
+    fn read_page(&self, page: u32, into: &mut [u8]) -> io::Result<()>;
+}
+
+/// A mesh the renderer can take: its tables, which stay in memory, and a way to its pages.
+pub trait MeshAsset: PageSource {
+    fn header(&self) -> &HMeshHeader;
+    fn clusters(&self) -> &[GpuClusterHeader];
+    fn bvh(&self) -> &[GpuBvhNode];
+    fn pages(&self) -> &[HMeshPage];
+    fn page_parents(&self) -> &[u32];
+}
+
+impl PageSource for NaniteMesh {
+    fn read_page(&self, page: u32, into: &mut [u8]) -> io::Result<()> {
+        if page as usize >= self.pages.len() || into.len() != PAGE_BYTES {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("no page {page} of {PAGE_BYTES} bytes")));
+        }
+        for (bytes, word) in into.as_chunks_mut::<4>().0.iter_mut().zip(self.page_words(page)) {
+            *bytes = word.to_le_bytes();
+        }
+        Ok(())
+    }
+}
+
+impl MeshAsset for NaniteMesh {
+    fn header(&self) -> &HMeshHeader {
+        &self.header
+    }
+    fn clusters(&self) -> &[GpuClusterHeader] {
+        &self.clusters
+    }
+    fn bvh(&self) -> &[GpuBvhNode] {
+        &self.bvh
+    }
+    fn pages(&self) -> &[HMeshPage] {
+        &self.pages
+    }
+    fn page_parents(&self) -> &[u32] {
+        &self.page_parents
+    }
+}

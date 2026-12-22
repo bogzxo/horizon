@@ -1,0 +1,13 @@
+# Static WGSL checker for the Rust port. Independent of the main workspace
+# (own [workspace] table) and never built by `cargo build` at rust/.
+# naga is pinned to the version in rust/Cargo.lock (wgpu 31.0.1 -> naga 31.0.1).
+[package]
+name = "wgsl-check"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+naga = { version = "=31.0.1", default-features = false, features = ["wgsl-in"] }

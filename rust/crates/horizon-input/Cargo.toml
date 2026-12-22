@@ -1,0 +1,23 @@
+[package]
+name = "horizon-input"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+hardware = ["dep:gilrs", "dep:wasm-bindgen", "dep:js-sys", "dep:web-sys"]
+
+[dependencies]
+glam.workspace = true
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
+gilrs = { version = "0.11", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { version = "0.2", optional = true }
+js-sys = { version = "0.3", optional = true }
+web-sys = { version = "0.3", optional = true, features = ["Window", "Navigator", "Gamepad", "GamepadButton"] }
+
+[lints]
+workspace = true

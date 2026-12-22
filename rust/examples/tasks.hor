@@ -1,0 +1,35 @@
+// The tasks of this folder, each a command line Dawn runs in a terminal of its own. Run Task in the Run menu
+// picks one, Ctrl+Shift+B runs the build task and F5 on a file that isn't HIDL the run task, after the one it
+// depends on. Configure Build and Run in the Run menu updates the build and run tasks. What a compiler says in one goes in
+// the Problems panel.
+
+let tasks = {
+    build: {
+        // The command line, run by the usual shell.
+        command: "cargo build",
+        // Where it runs, from the workspace's folder. The folder itself when it doesn't say.
+        folder: ".",
+        // build, test or run. Ctrl+Shift+B runs the build one, F5 on a file that isn't HIDL the run one.
+        group: "build",
+        // Whether it is the one of its group run without asking, the first of a group is when none says.
+        default: true,
+        // Another task of this file run first, this one only once that worked. The run task names the build one.
+        depends_on: "",
+        // Where it runs, "panel" for a terminal tab under the editor, "dusk" for a Dusk window of its own.
+        terminal: "panel",
+    },
+    run: {
+        // The command line, run by the usual shell.
+        command: "cargo run",
+        // Where it runs, from the workspace's folder. The folder itself when it doesn't say.
+        folder: ".",
+        // build, test or run. Ctrl+Shift+B runs the build one, F5 on a file that isn't HIDL the run one.
+        group: "run",
+        // Whether it is the one of its group run without asking, the first of a group is when none says.
+        default: true,
+        // Another task of this file run first, this one only once that worked. The run task names the build one.
+        depends_on: "build",
+        // Where it runs, "panel" for a terminal tab under the editor, "dusk" for a Dusk window of its own.
+        terminal: "panel",
+    },
+};

@@ -1,0 +1,627 @@
+//! `.scene.hor` and `.prefab.hor` documents: parsed from HIDL values, spawned into a [`World`].
+//!
+//! The document format is the C# one (`let scene = { name, scene_type, properties, entities }`
+//! and `let prefab = { name, root }`, entities with `name`, `type`, `tag`, `layer`, `enabled`,
+//! `transform_2d`, `properties`, `components` and `children`). Rust components are plain types,
+//! so what a `type` name means is decided by a [`Registry`] of factories the game fills in; a
+//! name nothing is registered for is reported, not guessed at.
+
+use glam::Vec2;
+use horizon_core::Origin;
+use horizon_hidl::Value;
+use horizon_scene::{Component, EntityId, Spatial, Transform2D, World};
+
+use super::registry::{Registry, SpawnContext};
+use super::scope::SceneAssets;
+
+/// How deep an entity tree may nest, and how many entities one document may hold.
+pub(super) const MAX_DEPTH: usize = 64;
+pub(super) const MAX_ENTITIES: usize = 100_000;
+
+// Kept internal to EntitySpec so callers constructing legacy specs do not need a new field.
+pub(super) const NONSPATIAL_PROPERTY: &str = "__horizon_nonspatial";
+
+/// The `layer` an entity was authored with (C# `Entity.Layer`), which the Rust entity has no
+/// field for. Only entities with a layer other than zero have one; a captured scene writes it
+/// back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EntityLayer(pub i32);
+
+impl Component for EntityLayer {}
+
+/// A parsed `transform_2d` block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransformSpec {
+    pub position: Vec2,
+    pub rotation: f32,
+    pub size: Vec2,
+    pub z_offset: f32,
+    pub scale: Option<Vec2>,
+    pub origin: Option<Origin>,
+}
+
+impl Default for TransformSpec {
+    fn default() -> Self {
+        Self {
+            position: Vec2::ZERO,
+            rotation: 0.0,
+            size: Vec2::ONE,
+            z_offset: 0.0,
+            scale: None,
+            origin: None,
+        }
+    }
+}
+
+impl TransformSpec {
+    fn apply(&self, transform: &mut Transform2D) {
+        transform.position = self.position;
+        transform.rotation = self.rotation;
+        transform.size = self.size;
+        transform.z_offset = self.z_offset;
+        if let Some(scale) = self.scale {
+            transform.scale = scale;
+        }
+        if let Some(origin) = self.origin {
+            transform.origin = origin;
+        }
+        transform.snap();
+    }
+}
+
+/// Sets the parts of a pose that `fields` has, by the names a scene file gives them.
+#[cfg(feature = "tools")]
+pub(crate) fn set_pose(pose: &mut Transform2D, fields: &[(String, Value)]) -> Result<(), String> {
+    use super::props::{read_float, read_vec2};
+    for (name, value) in fields {
+        match name.as_str() {
+            "at" | "pos" | "position" => pose.position = read_vec2(value)?,
+            "rotation" | "rotate" => pose.rotation = read_float(value)?,
+            "scale" => pose.scale = read_vec2(value)?,
+            "size" => pose.size = read_vec2(value)?,
+            "z_offset" => pose.z_offset = read_float(value)?,
+            _ => return Err(format!("unknown property Transform2D.{name}")),
+        }
+    }
+    let numbers = [pose.position, pose.scale, pose.size];
+    if !numbers.iter().all(|v| v.is_finite()) || !pose.rotation.is_finite() {
+        return Err("invalid entity pose".into());
+    }
+    pose.snap();
+    Ok(())
+}
+
+/// A component to add to an entity: a registered type name and its authored properties.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComponentSpec {
+    /// The instance name a document gave the component (`Sprite2D skin { .. }`), empty when it
+    /// has none. Scripts reach a sibling component through it (`me.skin`).
+    pub name: String,
+    pub type_name: String,
+    pub properties: Vec<(String, Value)>,
+}
+
+/// One entity of a document and everything under it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntitySpec {
+    pub name: String,
+    pub type_name: String,
+    pub tag: String,
+    /// The C# entity `layer`. Kept on the Rust entity as an [`EntityLayer`] component (when not
+    /// zero), and the starting sorting layer of the renderers the entity's type makes.
+    pub layer: i32,
+    pub enabled: bool,
+    pub transform: Option<TransformSpec>,
+    pub properties: Vec<(String, Value)>,
+    pub components: Vec<ComponentSpec>,
+    pub children: Vec<EntitySpec>,
+}
+
+impl EntitySpec {
+    /// How many entities this one and everything under it makes.
+    pub fn count(&self) -> usize {
+        1 + self.children.iter().map(EntitySpec::count).sum::<usize>()
+    }
+
+    pub fn property(&self, key: &str) -> Option<&Value> {
+        self.properties
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v)
+    }
+}
+
+/// A parsed `.scene.hor`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneSpec {
+    pub name: String,
+    pub scene_type: String,
+    pub properties: Vec<(String, Value)>,
+    pub entities: Vec<EntitySpec>,
+}
+
+/// A parsed `.prefab.hor`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrefabSpec {
+    pub name: String,
+    pub root: EntitySpec,
+}
+
+/// Per-instance changes applied to a prefab's root before it is spawned.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PrefabOverrides {
+    pub name: Option<String>,
+    pub position: Option<Vec2>,
+    /// Replace or add root properties (what a registered entity factory reads).
+    pub properties: Vec<(String, Value)>,
+}
+
+fn field<'a>(object: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+    object
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, v)| v)
+}
+
+fn text(object: &[(String, Value)], key: &str) -> String {
+    field(object, key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn number(object: &[(String, Value)], key: &str, default: f32) -> f32 {
+    field(object, key)
+        .and_then(Value::as_f64)
+        .map_or(default, |n| n as f32)
+}
+
+fn vec2(value: Option<&Value>) -> Option<Vec2> {
+    match value? {
+        Value::Vector(v) if v.len() >= 2 => Some(Vec2::new(v[0], v[1])),
+        _ => None,
+    }
+}
+
+fn origin(name: &str) -> Option<Origin> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "topleft" | "top_left" => Origin::TopLeft,
+        "top" => Origin::Top,
+        "topright" | "top_right" => Origin::TopRight,
+        "left" => Origin::Left,
+        "center" | "centre" => Origin::Center,
+        "right" => Origin::Right,
+        "bottomleft" | "bottom_left" => Origin::BottomLeft,
+        "bottom" => Origin::Bottom,
+        "bottomright" | "bottom_right" => Origin::BottomRight,
+        _ => return None,
+    })
+}
+
+fn properties(object: &[(String, Value)], key: &str) -> Vec<(String, Value)> {
+    field(object, key)
+        .and_then(Value::as_object)
+        .map(<[(String, Value)]>::to_vec)
+        .unwrap_or_default()
+}
+
+fn parse_transform(object: &[(String, Value)]) -> TransformSpec {
+    TransformSpec {
+        position: vec2(field(object, "pos")).unwrap_or(Vec2::ZERO),
+        rotation: number(object, "rotation", 0.0),
+        size: vec2(field(object, "size")).unwrap_or(Vec2::ONE),
+        z_offset: number(object, "z_offset", 0.0),
+        scale: vec2(field(object, "scale")),
+        origin: field(object, "origin")
+            .and_then(Value::as_str)
+            .and_then(origin),
+    }
+}
+
+impl EntitySpec {
+    /// Reads an entity block. `budget` counts down the entities left so a hostile document
+    /// cannot make an unbounded tree.
+    pub(super) fn parse(value: &Value, depth: usize, budget: &mut usize) -> Result<Self, String> {
+        let Some(object) = value.as_object() else {
+            return Err("an entity must be an object".to_owned());
+        };
+        if depth > MAX_DEPTH {
+            return Err(format!("entities nest deeper than {MAX_DEPTH} levels"));
+        }
+        if *budget == 0 {
+            return Err(format!("a document holds at most {MAX_ENTITIES} entities"));
+        }
+        *budget -= 1;
+        let mut spec = Self {
+            name: text(object, "name"),
+            type_name: text(object, "type"),
+            tag: text(object, "tag"),
+            layer: number(object, "layer", 0.0).round() as i32,
+            enabled: field(object, "enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            transform: field(object, "transform_2d")
+                .and_then(Value::as_object)
+                .map(parse_transform),
+            properties: properties(object, "properties"),
+            components: Vec::new(),
+            children: Vec::new(),
+        };
+        if field(object, "spatial").and_then(Value::as_str) == Some("none") {
+            spec.properties.push((NONSPATIAL_PROPERTY.into(), Value::Bool(true)));
+        }
+        for item in field(object, "components")
+            .and_then(Value::as_array)
+            .unwrap_or_default()
+        {
+            if let Some(component) = item.as_object() {
+                spec.components.push(ComponentSpec {
+                    name: text(component, "name"),
+                    type_name: text(component, "type"),
+                    properties: properties(component, "properties"),
+                });
+            }
+        }
+        for item in field(object, "children")
+            .and_then(Value::as_array)
+            .unwrap_or_default()
+        {
+            if item.as_object().is_some() {
+                spec.children.push(Self::parse(item, depth + 1, budget)?);
+            }
+        }
+        Ok(spec)
+    }
+}
+
+impl SceneSpec {
+    /// Reads the `scene` object of a document.
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        let Some(object) = value.as_object() else {
+            return Err("`scene` must be an object".to_owned());
+        };
+        let mut budget = MAX_ENTITIES;
+        let mut entities = Vec::new();
+        for item in field(object, "entities")
+            .and_then(Value::as_array)
+            .unwrap_or_default()
+        {
+            if item.as_object().is_some() {
+                entities.push(EntitySpec::parse(item, 0, &mut budget)?);
+            }
+        }
+        Ok(Self {
+            name: text(object, "name"),
+            scene_type: text(object, "scene_type"),
+            properties: properties(object, "properties"),
+            entities,
+        })
+    }
+
+    pub fn entity_count(&self) -> usize {
+        self.entities.iter().map(EntitySpec::count).sum()
+    }
+
+    /// Applies the scene to `world`: an entity named like one already at that level is updated
+    /// (transform, tag, enabled, and its components in place) rather than made twice, as
+    /// `HidlScene.LoadInto` does. The scene's own `properties` go to the components of the
+    /// `parent` the scene is applied under (see [`apply_under`](Self::apply_under)).
+    pub fn apply(&self, world: &mut World, registry: &Registry) -> SpawnReport {
+        self.apply_with(world, registry, None)
+    }
+
+    /// [`apply`](Self::apply) with the scene's assets, which `AssetPath` and `FontPath`
+    /// properties load through (so from the content store, never from the operating system).
+    pub fn apply_with(
+        &self,
+        world: &mut World,
+        registry: &Registry,
+        assets: Option<&SceneAssets>,
+    ) -> SpawnReport {
+        self.apply_under(world, None, registry, assets)
+    }
+
+    /// [`apply_with`](Self::apply_with) with the scene's entities put under `parent` (the
+    /// scene's own root entity, say) instead of at the top of the world. Same-named entities
+    /// are matched among `parent`'s children.
+    pub fn apply_under(
+        &self,
+        world: &mut World,
+        parent: Option<EntityId>,
+        registry: &Registry,
+        assets: Option<&SceneAssets>,
+    ) -> SpawnReport {
+        let mut report = SpawnReport::default();
+        let mut ctx = SpawnContext::new(assets);
+        if let Some(parent) = parent
+            && !self.properties.is_empty()
+        {
+            // C# `ApplyToEntityTree` sets the scene's `properties` on the scene root. The root
+            // here is `parent`: each registered component on it takes the properties it knows,
+            // and a key nothing on it knows is ignored, as the C# reflection bag ignores it.
+            let (components, _) = registry.read_components(world, parent);
+            let mut done: Vec<String> = Vec::new();
+            for component in components {
+                if done.contains(&component.type_name) {
+                    continue;
+                }
+                let known: Vec<(String, Value)> = self
+                    .properties
+                    .iter()
+                    .filter(|(key, _)| registry.component_knows(&component.type_name, key))
+                    .cloned()
+                    .collect();
+                if !known.is_empty() {
+                    registry.update_or_add_component(
+                        world,
+                        parent,
+                        &mut ctx,
+                        &component.type_name,
+                        &known,
+                        &mut report,
+                    );
+                }
+                done.push(component.type_name);
+            }
+        }
+        for entity in &self.entities {
+            spawn(world, parent, entity, registry, &mut ctx, true, &mut report);
+        }
+        report
+    }
+}
+
+impl PrefabSpec {
+    /// Reads the `prefab` object of a document.
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        let Some(object) = value.as_object() else {
+            return Err("`prefab` must be an object".to_owned());
+        };
+        let root = field(object, "root")
+            .ok_or_else(|| "a prefab needs a `root` entity block".to_owned())?;
+        let mut budget = MAX_ENTITIES;
+        Ok(Self {
+            name: text(object, "name"),
+            root: EntitySpec::parse(root, 0, &mut budget)?,
+        })
+    }
+
+    /// Spawns a fresh copy under `parent` (or as a root), with `overrides` applied to its root.
+    pub fn instantiate(
+        &self,
+        world: &mut World,
+        parent: Option<EntityId>,
+        registry: &Registry,
+        overrides: &PrefabOverrides,
+    ) -> (EntityId, SpawnReport) {
+        self.instantiate_with(world, parent, registry, overrides, None)
+    }
+
+    /// [`instantiate`](Self::instantiate) with the scene's assets, see
+    /// [`SceneSpec::apply_with`].
+    pub fn instantiate_with(
+        &self,
+        world: &mut World,
+        parent: Option<EntityId>,
+        registry: &Registry,
+        overrides: &PrefabOverrides,
+        assets: Option<&SceneAssets>,
+    ) -> (EntityId, SpawnReport) {
+        let mut root = self.root.clone();
+        // A blank name keeps the authored one (C# `!string.IsNullOrWhiteSpace(nameOverride)`).
+        if let Some(name) = overrides.name.as_ref().filter(|n| !n.trim().is_empty()) {
+            root.name.clone_from(name);
+        }
+        if let Some(position) = overrides.position {
+            root.transform
+                .get_or_insert_with(TransformSpec::default)
+                .position = position;
+        }
+        let capture_node = root.type_name.is_empty()
+            || root.type_name.eq_ignore_ascii_case(super::SCENE_NODE);
+        for (key, value) in &overrides.properties {
+            let mut routed = false;
+            if capture_node && !root.components.is_empty() {
+                // Captured prefabs use SceneNode2D with properties stored under components.
+                for component in &mut root.components {
+                    let already_has = component
+                        .properties
+                        .iter()
+                        .any(|(k, _)| k.eq_ignore_ascii_case(key));
+                    if already_has || registry.component_knows(&component.type_name, key) {
+                        match component
+                            .properties
+                            .iter_mut()
+                            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                        {
+                            Some(slot) => slot.1 = value.clone(),
+                            None => component.properties.push((key.clone(), value.clone())),
+                        }
+                        routed = true;
+                    }
+                }
+            }
+            if !routed {
+                match root
+                    .properties
+                    .iter_mut()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                {
+                    Some(slot) => slot.1 = value.clone(),
+                    None => root.properties.push((key.clone(), value.clone())),
+                }
+            }
+        }
+        let mut report = SpawnReport::default();
+        let mut ctx = SpawnContext::new(assets);
+        let id = spawn(world, parent, &root, registry, &mut ctx, false, &mut report);
+        (id, report)
+    }
+}
+
+/// What spawning did and what it could not do.
+#[derive(Debug, Default)]
+pub struct SpawnReport {
+    /// Entities created.
+    pub spawned: usize,
+    /// Entities that already existed at their level and were updated (scenes only).
+    pub merged: usize,
+    /// Entity `type` names with nothing registered (the entity is still made, bare).
+    pub unknown_entity_types: Vec<String>,
+    /// Component `type` names with nothing registered (the component is skipped).
+    pub unknown_components: Vec<String>,
+    /// Properties a registered type does not have: `entity: Type.Property`.
+    pub unknown_properties: Vec<String>,
+    /// A property that could not be read, a type name that is ambiguous, an asset that did not
+    /// load, a factory that returned an error: `(entity name, type or type.property, message)`.
+    pub failures: Vec<(String, String, String)>,
+}
+
+impl SpawnReport {
+    pub fn is_clean(&self) -> bool {
+        self.unknown_entity_types.is_empty()
+            && self.unknown_components.is_empty()
+            && self.unknown_properties.is_empty()
+            && self.failures.is_empty()
+    }
+}
+
+fn existing(world: &World, parent: Option<EntityId>, name: &str) -> Option<EntityId> {
+    if name.is_empty() {
+        return None;
+    }
+    let level: &[EntityId] = match parent {
+        Some(parent) => world.children_of(parent)?,
+        None => world.roots(),
+    };
+    level
+        .iter()
+        .copied()
+        .find(|id| world.entity(*id).is_some_and(|e| e.name == name))
+}
+
+fn spawn(
+    world: &mut World,
+    parent: Option<EntityId>,
+    spec: &EntitySpec,
+    registry: &Registry,
+    ctx: &mut SpawnContext<'_>,
+    merge: bool,
+    report: &mut SpawnReport,
+) -> EntityId {
+    let found = merge.then(|| existing(world, parent, &spec.name)).flatten();
+    let created = found.is_none();
+    let id = match found {
+        Some(id) => {
+            report.merged += 1;
+            id
+        }
+        None => {
+            report.spawned += 1;
+            match parent {
+                Some(parent) => world
+                    .spawn_child(parent, spec.name.clone())
+                    .unwrap_or_else(|_| world.spawn(spec.name.clone())),
+                None => world.spawn(spec.name.clone()),
+            }
+        }
+    };
+    if let Some(entity) = world.entity_mut(id) {
+        entity.enabled = spec.enabled;
+        if !spec.tag.is_empty() {
+            entity.tag.clone_from(&spec.tag);
+        }
+        if let Some(transform) = &spec.transform {
+            transform.apply(entity.transform_mut());
+        }
+    }
+    let nonspatial = spec.property(NONSPATIAL_PROPERTY).and_then(Value::as_bool) == Some(true);
+    let authored;
+    let entity_properties = if nonspatial {
+        world.set_spatial(id, Spatial::None);
+        authored = spec.properties.iter().filter(|(name, _)| name != NONSPATIAL_PROPERTY)
+            .cloned().collect::<Vec<_>>();
+        authored.as_slice()
+    } else {
+        spec.properties.as_slice()
+    };
+    if !created {
+        world.set_entity_enabled(id, spec.enabled);
+    }
+    // C# sets the layer only when the document gives a non-zero one, so a reload of an entity
+    // whose block has no layer keeps the layer it has.
+    if spec.layer != 0 {
+        match world.get_mut::<EntityLayer>(id) {
+            Some(layer) => layer.0 = spec.layer,
+            None => {
+                world.add(id, EntityLayer(spec.layer));
+            }
+        }
+    }
+    ctx.set_entity_layer(world.get::<EntityLayer>(id).map_or(0, |layer| layer.0));
+    if created {
+        // A preset with an explicit body describes one body. Explicit fields
+        // override entity defaults without duplicating a second simulation link.
+        let body = if ["PhysicsBody2D", "RigidBody2D"]
+            .iter()
+            .any(|name| spec.type_name.eq_ignore_ascii_case(name))
+        {
+            spec.components.iter().position(|c| {
+                registry.resolve_component(&c.type_name).ok() == Some(super::PHYSICS_BODY)
+            })
+        } else {
+            None
+        };
+        if !spec.type_name.is_empty() {
+            let mut merged;
+            let properties = if let Some(index) = body {
+                let explicit = &spec.components[index].properties;
+                merged = entity_properties
+                    .iter()
+                    .filter(|(key, _)| !explicit.iter().any(|(k, _)| key.eq_ignore_ascii_case(k)))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                merged.extend_from_slice(explicit);
+                &merged
+            } else {
+                entity_properties
+            };
+            registry.make_entity(world, id, ctx, &spec.type_name, properties, report);
+        }
+        for (index, component) in spec.components.iter().enumerate() {
+            if Some(index) == body {
+                continue;
+            }
+            registry.add_component(
+                world,
+                id,
+                ctx,
+                &component.type_name,
+                &component.properties,
+                report,
+            );
+            super::names::record(world, id, registry, component);
+        }
+    } else {
+        // Scene reload/merge updates existing preset and explicit components in place and adds
+        // missing explicit components (matching C# HidlScene.LoadInto).
+        if !spec.type_name.is_empty() && !entity_properties.is_empty() {
+            registry.update_entity(world, id, ctx, &spec.type_name, entity_properties, report);
+        }
+        for component in &spec.components {
+            registry.update_or_add_component(
+                world,
+                id,
+                ctx,
+                &component.type_name,
+                &component.properties,
+                report,
+            );
+            super::names::record(world, id, registry, component);
+        }
+    }
+    for child in &spec.children {
+        spawn(world, Some(id), child, registry, ctx, merge, report);
+    }
+    id
+}

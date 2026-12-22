@@ -1,0 +1,2 @@
+let hud = include("canvas/lang/fr/hud.hor");
+let strings = { title: "Horizon 2D · Toile WebGPU", controls: hud.controls, drop: hud.drop };

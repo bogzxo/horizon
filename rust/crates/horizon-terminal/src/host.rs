@@ -1,0 +1,588 @@
+use std::collections::VecDeque;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::{Read, Write};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::thread;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub struct TerminalProcessConfig {
+    pub command: String,
+    pub args: Vec<String>,
+    pub cwd: Option<std::path::PathBuf>,
+    pub env: Vec<(String, String)>,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+impl Default for TerminalProcessConfig {
+    fn default() -> Self {
+        Self {
+            command: String::new(),
+            args: Vec::new(),
+            cwd: None,
+            env: Vec::new(),
+            cols: 80,
+            rows: 24,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum TerminalEvent {
+    Output(Vec<u8>),
+    Exit(Option<i32>),
+    Error(String),
+}
+
+/// Portable transport for web/host callback integrations.
+pub trait TerminalTransport: Send {
+    fn send_input(&mut self, bytes: &[u8]) -> std::io::Result<()>;
+    fn resize(&mut self, cols: u16, rows: u16) -> std::io::Result<()>;
+    fn close(&mut self) -> std::io::Result<()>;
+}
+
+/// In-memory transport bridge. Host callbacks can poll/drain output and events.
+pub struct InMemoryTerminalBridge {
+    input: Arc<Mutex<VecDeque<u8>>>,
+    waker: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+    resize: Arc<Mutex<VecDeque<(u16, u16)>>>,
+    closed: Arc<AtomicBool>,
+    output: Arc<Mutex<BoundedQueue<Vec<u8>>>>,
+    events: Arc<Mutex<BoundedQueue<TerminalEvent>>>,
+}
+
+impl Clone for InMemoryTerminalBridge {
+    fn clone(&self) -> Self {
+        Self {
+            input: Arc::clone(&self.input),
+            waker: Arc::clone(&self.waker),
+            resize: Arc::clone(&self.resize),
+            closed: Arc::clone(&self.closed),
+            output: Arc::clone(&self.output),
+            events: Arc::clone(&self.events),
+        }
+    }
+}
+
+impl InMemoryTerminalBridge {
+    #[must_use]
+    pub fn new(output_capacity: usize, event_capacity: usize) -> Self {
+        Self {
+            input: Arc::new(Mutex::new(VecDeque::new())),
+            waker: Default::default(),
+            resize: Arc::new(Mutex::new(VecDeque::new())),
+            closed: Arc::new(AtomicBool::new(false)),
+            output: Arc::new(Mutex::new(BoundedQueue::new(output_capacity.max(1)))),
+            events: Arc::new(Mutex::new(BoundedQueue::new(event_capacity.max(1)))),
+        }
+    }
+
+    /// Wake an idle host on arrival of output or events. Callbacks run outside queue locks,
+    /// on the producing thread, and should only schedule the next UI update.
+    pub fn set_waker(&self, waker: Option<Arc<dyn Fn() + Send + Sync>>) {
+        *self.waker.lock().unwrap_or_else(|e| e.into_inner()) = waker;
+        if self.output_pending() > 0 || self.events.lock().is_ok_and(|q| !q.items.is_empty()) {
+            self.wake();
+        }
+    }
+    fn wake(&self) {
+        let callback = self.waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(wake) = callback {
+            wake();
+        }
+    }
+    /// Queues output for the pane. A host that cannot wait (a browser callback) uses this: when the
+    /// pane has fallen so far behind that the queue is full, the oldest chunk is dropped. A host that
+    /// can wait, like the pty reader, uses [`push_output_wait`](Self::push_output_wait), which loses
+    /// nothing.
+    pub fn push_output(&self, bytes: Vec<u8>) {
+        if bytes.is_empty() {
+            return;
+        }
+        if let Ok(mut q) = self.output.lock() {
+            let first = q.items.is_empty();
+            q.push(bytes);
+            drop(q);
+            if first {
+                self.wake();
+            }
+        }
+    }
+
+    /// Queues output, waiting while the queue is full for the pane to read some, so the stream a
+    /// program writes arrives whole however slow the pane is. Gives up (dropping the chunk) when
+    /// `abandon` is set, so a reader never waits on a pane that is gone. False when it gave up.
+    pub fn push_output_wait(&self, bytes: Vec<u8>, abandon: &AtomicBool) -> bool {
+        if bytes.is_empty() {
+            return true;
+        }
+        let mut bytes = Some(bytes);
+        loop {
+            if let Ok(mut q) = self.output.lock() {
+                if !q.is_full() {
+                    let first = q.items.is_empty();
+                    if let Some(bytes) = bytes.take() {
+                        q.push(bytes);
+                    }
+                    drop(q);
+                    if first {
+                        self.wake();
+                    }
+                    return true;
+                }
+            } else {
+                return false;
+            }
+            if abandon.load(Ordering::Relaxed) || self.is_closed() {
+                return false;
+            }
+            #[cfg(target_arch = "wasm32")]
+            return false;
+            #[cfg(not(target_arch = "wasm32"))]
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// How many chunks of output wait to be read.
+    #[must_use]
+    pub fn output_pending(&self) -> usize {
+        self.output.lock().map(|q| q.items.len()).unwrap_or(0)
+    }
+
+    pub fn push_event(&self, event: TerminalEvent) {
+        if let Ok(mut q) = self.events.lock() {
+            let first = q.items.is_empty();
+            q.push(event);
+            drop(q);
+            if first {
+                self.wake();
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn drain_input(&self) -> Vec<u8> {
+        if let Ok(mut q) = self.input.lock() {
+            let mut out = Vec::with_capacity(q.len());
+            while let Some(b) = q.pop_front() {
+                out.push(b);
+            }
+            return out;
+        }
+        Vec::new()
+    }
+
+    #[must_use]
+    pub fn drain_resizes(&self) -> Vec<(u16, u16)> {
+        if let Ok(mut q) = self.resize.lock() {
+            return q.drain(..).collect();
+        }
+        Vec::new()
+    }
+
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
+    }
+
+    #[must_use]
+    pub fn pop_output(&self) -> Option<Vec<u8>> {
+        self.output.lock().ok().and_then(|mut q| q.pop())
+    }
+
+    #[must_use]
+    pub fn pop_event(&self) -> Option<TerminalEvent> {
+        self.events.lock().ok().and_then(|mut q| q.pop())
+    }
+
+    #[must_use]
+    pub fn drain_output(&self) -> Vec<Vec<u8>> {
+        if let Ok(mut q) = self.output.lock() {
+            return q.drain();
+        }
+        Vec::new()
+    }
+
+    #[must_use]
+    pub fn drain_events(&self) -> Vec<TerminalEvent> {
+        if let Ok(mut q) = self.events.lock() {
+            return q.drain();
+        }
+        Vec::new()
+    }
+}
+
+impl TerminalTransport for InMemoryTerminalBridge {
+    fn send_input(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if self.is_closed() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "terminal closed",
+            ));
+        }
+        if let Ok(mut q) = self.input.lock() {
+            q.extend(bytes.iter().copied());
+        }
+        Ok(())
+    }
+
+    fn resize(&mut self, cols: u16, rows: u16) -> std::io::Result<()> {
+        if self.is_closed() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "terminal closed",
+            ));
+        }
+        if let Ok(mut q) = self.resize.lock() {
+            q.push_back((cols.max(2), rows.max(1)));
+        }
+        Ok(())
+    }
+
+    fn close(&mut self) -> std::io::Result<()> {
+        self.closed.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct BoundedQueue<T> {
+    items: VecDeque<T>,
+    cap: usize,
+}
+
+impl<T> BoundedQueue<T> {
+    fn new(cap: usize) -> Self {
+        Self {
+            items: VecDeque::with_capacity(cap.min(1024)),
+            cap: cap.max(1),
+        }
+    }
+    fn is_full(&self) -> bool {
+        self.items.len() >= self.cap
+    }
+    fn push(&mut self, item: T) {
+        if self.items.len() >= self.cap {
+            let _ = self.items.pop_front();
+        }
+        self.items.push_back(item);
+    }
+    fn pop(&mut self) -> Option<T> {
+        self.items.pop_front()
+    }
+    fn drain(&mut self) -> Vec<T> {
+        self.items.drain(..).collect()
+    }
+}
+
+/// Native PTY-backed terminal process. Spawn is explicit; no shell is launched by this module.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct PtyTerminalProcess {
+    bridge: InMemoryTerminalBridge,
+    writer: Mutex<mpsc::Sender<Vec<u8>>>,
+    master: Arc<Mutex<Box<dyn portable_pty::MasterPty + Send>>>,
+    child: Arc<Mutex<Box<dyn portable_pty::Child + Send + Sync>>>,
+    shutdown: Arc<AtomicBool>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PtyTerminalProcess {
+    pub fn spawn(config: TerminalProcessConfig) -> std::io::Result<Self> {
+        use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows: config.rows.max(1),
+                cols: config.cols.max(2),
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+
+        let mut cmd = CommandBuilder::new(&config.command);
+        cmd.args(&config.args);
+        if let Some(cwd) = &config.cwd {
+            cmd.cwd(cwd);
+        }
+        for (k, v) in &config.env {
+            cmd.env(k, v);
+        }
+
+        let reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+        let writer = pair
+            .master
+            .take_writer()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+        drop(pair.slave);
+
+        let bridge = InMemoryTerminalBridge::new(4096, 256);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let reading = Arc::new(Reading::default());
+        let bridge_for_reader = bridge.clone();
+        let shutdown_for_reader = Arc::clone(&shutdown);
+        let reading_for_reader = Arc::clone(&reading);
+        thread::spawn(move || {
+            read_loop(
+                reader,
+                bridge_for_reader,
+                shutdown_for_reader,
+                reading_for_reader,
+            );
+        });
+
+        // What is typed goes to the pty from a thread of its own: a program that isn't reading its
+        // input fills the pty's buffer, and the write then waits, which must never be the pane's thread
+        let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>();
+        let bridge_for_writer = bridge.clone();
+        let mut writer = writer;
+        let writer_shutdown = Arc::clone(&shutdown);
+        thread::spawn(move || {
+            while !writer_shutdown.load(Ordering::Acquire) {
+                let chunk = match writer_rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(bytes) => bytes,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                if let Err(error) = writer.write_all(&chunk).and_then(|()| writer.flush()) {
+                    bridge_for_writer.push_event(TerminalEvent::Error(format!("input: {error}")));
+                    break;
+                }
+            }
+        });
+
+        let child: Arc<Mutex<Box<dyn portable_pty::Child + Send + Sync>>> =
+            Arc::new(Mutex::new(child));
+        let child_for_wait = Arc::clone(&child);
+        let bridge_for_wait = bridge.clone();
+        let shutdown_for_wait = Arc::clone(&shutdown);
+        let reading_for_wait = Arc::clone(&reading);
+        thread::spawn(move || {
+            // wait for exit
+            let status = loop {
+                // Keep reaping even after the UI requested shutdown. Never wait on the UI thread.
+                let mut c = match child_for_wait.lock() {
+                    Ok(g) => g,
+                    Err(_) => return,
+                };
+                match c.try_wait() {
+                    Ok(Some(status)) => break status.exit_code() as i32,
+                    Ok(None) => {
+                        drop(c);
+                        thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        let _ = c.kill();
+                        let _ = c.wait();
+                        if !shutdown_for_wait.swap(true, Ordering::AcqRel) {
+                            bridge_for_wait.push_event(TerminalEvent::Error(format!("wait: {e}")));
+                            bridge_for_wait.push_event(TerminalEvent::Exit(None));
+                        }
+                        return;
+                    }
+                }
+            };
+            // The program's last words are still on their way through the pty: the exit is said once
+            // they are read, so the pane has everything it wrote on the screen when it is told it ended
+            reading_for_wait.settle(&shutdown_for_wait);
+            if !shutdown_for_wait.swap(true, Ordering::AcqRel) {
+                bridge_for_wait.push_event(TerminalEvent::Exit(Some(status)));
+            }
+        });
+
+        Ok(Self {
+            bridge,
+            writer: Mutex::new(writer_tx),
+            master: Arc::new(Mutex::new(pair.master)),
+            child,
+            shutdown,
+        })
+    }
+
+    #[must_use]
+    pub fn bridge(&self) -> InMemoryTerminalBridge {
+        self.bridge.clone()
+    }
+
+    pub fn poll(&self) -> std::io::Result<()> {
+        // Forward bridge input/resizes to PTY.
+        let input = self.bridge.drain_input();
+        if !input.is_empty() {
+            self.send_input(&input)?;
+        }
+        for (cols, rows) in self.bridge.drain_resizes() {
+            let m = self
+                .master
+                .lock()
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "master lock"))?;
+            m.resize(portable_pty::PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+        }
+        if self.bridge.is_closed() {
+            self.shutdown();
+        }
+        Ok(())
+    }
+
+    /// Queues bytes for the program's input, written by the process's writer thread in order, so the
+    /// caller never waits on a program that isn't reading.
+    pub fn send_input(&self, bytes: &[u8]) -> std::io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        if !self.is_running() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "program ended",
+            ));
+        }
+        let writer = self
+            .writer
+            .lock()
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "writer lock"))?;
+        writer
+            .send(bytes.to_vec())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "program ended"))
+    }
+
+    pub fn send_ctrl_c(&self) -> std::io::Result<()> {
+        self.send_input(&[0x03])
+    }
+
+    pub fn send_paste(&self, text: &str, bracketed: bool) -> std::io::Result<()> {
+        let payload = crate::TerminalInput::paste(text, bracketed);
+        self.send_input(payload.as_bytes())
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) -> std::io::Result<()> {
+        let m = self
+            .master
+            .lock()
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "master lock"))?;
+        m.resize(portable_pty::PtySize {
+            rows: rows.max(1),
+            cols: cols.max(2),
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+    }
+
+    pub fn shutdown(&self) {
+        if self.shutdown.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+        }
+        self.bridge.push_event(TerminalEvent::Exit(None));
+    }
+
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        !self.shutdown.load(Ordering::Relaxed)
+    }
+}
+
+/// What the reader thread has read, for whoever has to know it has read everything.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Reading {
+    bytes: AtomicU64,
+    delivering: AtomicBool,
+    done: AtomicBool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Reading {
+    /// Waits until the reader reached the end of the pty, or has read nothing for a moment, which on
+    /// Windows is as much of an end as the pseudo console gives while it is still open.
+    fn settle(&self, shutdown: &AtomicBool) {
+        const QUIET: Duration = Duration::from_millis(60);
+        const MOST: Duration = Duration::from_millis(750);
+        let mut began = Instant::now();
+        let mut seen = self.bytes.load(Ordering::Relaxed);
+        let mut since = Instant::now();
+        while !self.done.load(Ordering::Acquire) && began.elapsed() < MOST {
+            if shutdown.load(Ordering::Relaxed) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+            let now = self.bytes.load(Ordering::Relaxed);
+            if self.delivering.load(Ordering::Acquire) {
+                // Backpressure is not EOF. Give the host time to drain without abandoning the tail.
+                since = Instant::now();
+                began = since;
+                continue;
+            }
+            if now != seen {
+                seen = now;
+                since = Instant::now();
+            } else if since.elapsed() >= QUIET {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for PtyTerminalProcess {
+    /// A process nobody holds any more ends, so a pane that was closed or given another one doesn't
+    /// leave its shell running.
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_loop(
+    mut reader: Box<dyn Read + Send>,
+    bridge: InMemoryTerminalBridge,
+    shutdown: Arc<AtomicBool>,
+    reading: Arc<Reading>,
+) {
+    let mut buf = [0u8; 16 * 1024];
+    while !shutdown.load(Ordering::Relaxed) {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                reading.bytes.fetch_add(n as u64, Ordering::Relaxed);
+                // Nothing is dropped: the reader waits while the pane catches up
+                reading.delivering.store(true, Ordering::Release);
+                let delivered = bridge.push_output_wait(buf[..n].to_vec(), &shutdown);
+                reading.delivering.store(false, Ordering::Release);
+                if !delivered {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                bridge.push_event(TerminalEvent::Error(e.to_string()));
+                break;
+            }
+        }
+    }
+    reading.done.store(true, Ordering::Relaxed);
+}

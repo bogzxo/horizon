@@ -1,0 +1,16 @@
+[package]
+name = "horizon-syntax"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = ["bundled-grammars"]
+# Packages the VS Code grammars under `grammars/vscode` (about 6.5 MB of JSON) into the library.
+bundled-grammars = []
+
+[dependencies]
+
+
+[lints]
+workspace = true

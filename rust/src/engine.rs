@@ -1,0 +1,2334 @@
+mod haptics;
+#[cfg(test)]
+mod held_draw_tests;
+#[cfg(feature = "tools")]
+mod local_bridge;
+#[cfg(feature = "assets")]
+mod replacement;
+use crate::capture::{CaptureOptions, Lap, Loop, LoopLog, Schedule};
+use crate::core::{
+    Color, Rect,
+    diagnostics::{EngineDiagnostics, FrameStage},
+    threading::{FixedStepAccumulator, PumpWaker, SimulationContext, WorkPump},
+};
+use crate::graphics::Canvas;
+use crate::input::{InputEvent, InputScript, InputState, KeyboardGamepad, ScriptPlayer};
+use crate::presentation::{Presentation2D, Transition2D, TransitionSpec2D};
+use crate::scene::{Resources, World};
+use glam::{Affine2, Vec2};
+#[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
+pub use local_bridge::EditorBridge;
+#[cfg(feature = "tools")]
+pub use local_bridge::LocalBridge;
+use std::{
+    any::{Any, TypeId},
+    collections::{HashMap, VecDeque},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RunMode {
+    /// Continuously request frames. The surface controls presentation pacing.
+    #[default]
+    Game,
+    /// Only redraw on input, window events, animation or a requested timer.
+    Application,
+}
+
+#[derive(Debug, Clone)]
+pub struct WindowConfig {
+    pub title: String,
+    /// Logical window dimensions before display scaling.
+    pub size: [u32; 2],
+    pub resizable: bool,
+    pub fullscreen: bool,
+    pub decorations: bool,
+    pub visible: bool,
+    pub vsync: bool,
+    /// An existing HTML canvas to use instead of creating one.
+    pub canvas_id: Option<String>,
+}
+impl Default for WindowConfig {
+    fn default() -> Self {
+        Self {
+            title: "Horizon".into(),
+            size: [1280, 720],
+            resizable: true,
+            fullscreen: false,
+            decorations: true,
+            visible: true,
+            vsync: true,
+            canvas_id: None,
+        }
+    }
+}
+#[derive(Debug, Clone)]
+pub struct EngineConfig {
+    pub window: WindowConfig,
+    pub mode: RunMode,
+    pub clear_color: Color,
+    pub physics_hz: u32,
+    pub max_catch_up: usize,
+    pub max_delta: f32,
+}
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            window: WindowConfig::default(),
+            mode: RunMode::Game,
+            clear_color: Color::rgb8(20, 23, 29),
+            physics_hz: 60,
+            max_catch_up: 8,
+            max_delta: 0.25,
+        }
+    }
+}
+impl EngineConfig {
+    pub fn new(title: impl Into<String>, width: u32, height: u32) -> Self {
+        Self {
+            window: WindowConfig {
+                title: title.into(),
+                size: [width, height],
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+    pub fn application(mut self) -> Self {
+        self.mode = RunMode::Application;
+        self
+    }
+}
+
+/// Reused each frame, containing owned draw data that outlives a scene borrow.
+///
+/// The world layer (`canvas`, which `Frame` derefs to) and the screen-space
+/// layer (`ui_canvas`) stay separate so the 2D pipeline can light, scale and
+/// post-process the world without touching the UI drawn over it.
+#[derive(Debug, Default)]
+pub struct Frame {
+    pub canvas: Canvas,
+    /// Screen-space overlay presented over the world, in logical pixels.
+    pub ui_canvas: Canvas,
+    pub clear_color: Color,
+    pub viewport: Rect,
+    pub scale_factor: f32,
+    pub interpolation: f32,
+    /// Seconds since the previous frame, as clamped for the simulation.
+    pub dt: f32,
+    /// Seconds the engine has run, for animated pipeline effects.
+    pub time: f64,
+    /// Lights applied to the world layer, with the world rectangle they cover.
+    /// Cleared each frame, a scene sets it while drawing.
+    #[cfg(feature = "effects")]
+    pub lighting: Option<(crate::lighting::Lighting2D, Rect)>,
+    /// The scene can switch its lighting on or off at any time, so the shaders are made ready for
+    /// it. Cleared each frame, as the lighting is.
+    #[cfg(feature = "effects")]
+    pub switches_lighting: bool,
+    /// How the pipeline presents this frame: scaling, post effects, glass, transitions.
+    /// Effects and scaling stay until changed, glass panes and the UI behind them are
+    /// cleared each frame. The host applies it to the pipeline before rendering.
+    pub presentation: Presentation2D,
+    /// The soonest next frame a UI asked for while it was drawn into this one.
+    pub(crate) wake_after: Option<f32>,
+}
+impl std::ops::Deref for Frame {
+    type Target = Canvas;
+    fn deref(&self) -> &Canvas {
+        &self.canvas
+    }
+}
+impl std::ops::DerefMut for Frame {
+    fn deref_mut(&mut self) -> &mut Canvas {
+        &mut self.canvas
+    }
+}
+impl Frame {
+    /// Retain a completed draw recording for presentation after another tick.
+    /// Call on the frame returned by GameEngine::tick, after all layers flush.
+    /// Copying is opt-in. Image updates and GPU particle buffers remain live.
+    /// Replay consumes no simulation time. It does not re-enter draw callbacks,
+    /// rewind device state, or preserve the framebuffer's exact pixel values.
+    #[must_use]
+    pub fn hold(&self) -> Self {
+        let Self {
+            canvas,
+            ui_canvas,
+            clear_color,
+            viewport,
+            scale_factor,
+            interpolation,
+            dt: _,
+            time,
+            #[cfg(feature = "effects")]
+            lighting,
+            #[cfg(feature = "effects")]
+            switches_lighting,
+            presentation,
+            wake_after: _,
+        } = self;
+        Self {
+            canvas: canvas.clone(),
+            ui_canvas: ui_canvas.clone(),
+            clear_color: *clear_color,
+            viewport: *viewport,
+            scale_factor: *scale_factor,
+            interpolation: *interpolation,
+            dt: 0.,
+            time: *time,
+            #[cfg(feature = "effects")]
+            lighting: lighting.clone(),
+            #[cfg(feature = "effects")]
+            switches_lighting: *switches_lighting,
+            presentation: presentation.clone(),
+            wake_after: None,
+        }
+    }
+    /// Draws a UI tree into the screen-space overlay, and its panes of glass into
+    /// the presentation to be blurred behind it.
+    pub fn draw_ui(&mut self, ui: &mut crate::ui::Ui) {
+        // The widget paint path records panes even for a retained tree. A culled
+        // or fully transparent widget must not resurrect its pane via a second walk.
+        ui.set_scales(self.scale_factor, self.scale_factor);
+        self.ui_canvas.set_pixel_scale(self.scale_factor);
+        ui.draw(&mut self.ui_canvas, self.scale_factor);
+        if let Some(after) = ui.redraw_after_seconds() {
+            self.wake_after = Some(self.wake_after.map_or(after, |a| a.min(after)));
+        }
+    }
+    /// Draws every enabled module of a UI compositor into the screen-space overlay,
+    /// bottom first, then its tooltip and autoscroll marker, and the modules' panes of
+    /// glass (moved to where the module sits on the screen) into the presentation.
+    /// Draw one compositor once a frame, instead of calling its `draw`.
+    ///
+    /// A module is painted again only when something that shows in it changed
+    /// (`UiCompositor::draw_retained_between`), otherwise what it painted before is appended
+    /// to the overlay as it was. A module with `retained` off is painted every frame.
+    /// Returns how many modules were painted again.
+    pub fn draw_compositor(&mut self, ui: &mut crate::ui::compositor::UiCompositor) -> usize {
+        let retained = ui.draw_retained_between(self.interpolation);
+        for layer in &retained.layers {
+            self.ui_canvas.append(layer);
+        }
+        retained.repainted
+    }
+    /// Runs `draw` with the world layer transformed by `matrix`, such as a camera.
+    /// The screen-space overlay is not affected.
+    pub fn transformed(&mut self, matrix: Affine2, draw: impl FnOnce(&mut Frame)) {
+        let mut world = std::mem::take(&mut self.canvas);
+        world.transformed(matrix, |canvas| {
+            std::mem::swap(canvas, &mut self.canvas);
+            draw(self);
+            std::mem::swap(canvas, &mut self.canvas);
+        });
+        self.canvas = world;
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SceneBelow {
+    #[default]
+    Suspended,
+    Drawn,
+    Updated,
+    Running,
+}
+impl SceneBelow {
+    pub fn draws(self) -> bool {
+        matches!(self, Self::Running | Self::Drawn)
+    }
+    pub fn updates(self) -> bool {
+        matches!(self, Self::Running | Self::Updated)
+    }
+}
+/// How one scene hands over to the next: the old scene is covered up, the scenes
+/// are swapped while nobody can see, and the new one is uncovered. The cover is
+/// drawn by the 2D pipeline over the finished frame (C# `SceneTransition` and its
+/// fade, crossfade, blur and rot), the engine only moves it along.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SceneTransition {
+    /// What covering looks like, and how long and along which curve it takes.
+    pub spec: TransitionSpec2D,
+}
+impl SceneTransition {
+    /// A fade through black, `seconds` in all, half covering and half uncovering.
+    pub fn fade(seconds: f32) -> Self {
+        Self::fade_through(crate::core::Color::BLACK, seconds * 0.5, seconds * 0.5)
+    }
+    /// A fade through `color`, covering for `out_time` seconds and uncovering for `in_time`.
+    pub fn fade_through(color: Color, out_time: f32, in_time: f32) -> Self {
+        TransitionSpec2D::fade(color, out_time, in_time).into()
+    }
+    /// The old scene is kept and dissolves into the new one over `in_time` seconds.
+    pub fn crossfade(in_time: f32) -> Self {
+        TransitionSpec2D::crossfade(in_time).into()
+    }
+    /// The scene blurs out up to `radius` pixels, then the new one blurs in.
+    pub fn blur(radius: f32, out_time: f32, in_time: f32) -> Self {
+        TransitionSpec2D::blur(radius, out_time, in_time).into()
+    }
+    /// The picture rots away into `color` and `edge_color`, and the new one grows back.
+    pub fn rot(color: Color, edge_color: Color, seed: f32) -> Self {
+        TransitionSpec2D::rot(color, edge_color, seed).into()
+    }
+}
+impl From<TransitionSpec2D> for SceneTransition {
+    fn from(spec: TransitionSpec2D) -> Self {
+        Self { spec }
+    }
+}
+
+type Within = Box<dyn for<'a> FnOnce(&mut SceneContext<'a>)>;
+type Preparation = Box<dyn FnOnce(&mut SceneContext<'_>) -> Result<(), String>>;
+struct Replacement {
+    scene: Box<dyn Scene>,
+    prepare: Preparation,
+    rejected: Box<dyn FnOnce(String)>,
+}
+enum Change {
+    Safe(Replacement),
+    Replace(Box<dyn Scene>),
+    Push(Box<dyn Scene>, SceneBelow),
+    Pop,
+    Reset(Box<dyn Scene>),
+    Restore(TypeId),
+    /// A scene set up ahead with [`SceneCommands::preload`], taking the place of the one on screen.
+    ReplacePreloaded(TypeId),
+    PushPreloaded(TypeId, SceneBelow),
+    /// A change inside the scene on screen, made while it is covered.
+    Within(Within),
+}
+
+/// Where a scene change is in its transition. C# `SceneManager` moves the same
+/// four steps with a tween: cover up, one last frame of the old scene, swap, then
+/// hold until the new scene has been drawn whole and uncover.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Step {
+    /// Covering up the old scene, `elapsed` seconds in.
+    Covering,
+    /// The old scene is drawn once more, all the way covered. A transition that
+    /// remembers the old scene (a crossfade) takes its picture of it from this frame.
+    LastFrame,
+    /// That frame is out, the scenes are swapped at the start of the next tick.
+    Swap,
+    /// The new scene is covered until it has been drawn whole.
+    Holding,
+    /// The cover comes off, `elapsed` seconds in.
+    Uncovering,
+}
+struct Fade {
+    change: Option<Change>,
+    spec: TransitionSpec2D,
+    step: Step,
+    elapsed: f32,
+}
+impl Fade {
+    /// The longest a new scene is held covered while it reports itself unfinished.
+    const MAX_HOLD: f32 = 0.5;
+
+    /// How far the scene is hidden, and whether the new one is the one under the cover.
+    fn cover(&self) -> (f32, bool) {
+        match self.step {
+            Step::Covering => {
+                let raw = if self.spec.out_time > 0. {
+                    (self.elapsed / self.spec.out_time).clamp(0., 1.)
+                } else {
+                    1.
+                };
+                (self.spec.out_curve.apply(raw), false)
+            }
+            Step::LastFrame | Step::Swap => (1., false),
+            Step::Holding => (1., true),
+            Step::Uncovering => {
+                let raw = (self.elapsed / self.spec.in_time.max(f32::EPSILON)).clamp(0., 1.);
+                (1. - self.spec.in_curve.apply(raw), true)
+            }
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FramePacing {
+    OnDemand,
+    Smooth,
+    Uncapped,
+}
+
+/// Requests are handled in order by the window host after scene drawing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SurfaceCommand {
+    Detach,
+    ResizeDetached([u32; 2]),
+    Reattach,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SurfaceState {
+    Attached,
+    Detached,
+    DeviceLost,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SurfaceStatus {
+    pub state: SurfaceState,
+    pub device_id: u64,
+    pub extent: [u32; 2],
+    pub offscreen_frames: u64,
+    /// Retained through device recovery so the first update on the replacement can observe loss.
+    pub last_device_loss: Option<(u64, String)>,
+    pub last_request: u64,
+    pub error: Option<String>,
+}
+
+/// Snapshot of a real graphics submission. This does not imply GPU completion.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubmittedFrame2D {
+    pub frame_id: u64,
+    pub device_id: u64,
+    pub offscreen: bool,
+    pub stats: crate::pipeline2d::Pipeline2DStats,
+    pub scale_plan: Option<crate::presentation::RenderScalePlan2D>,
+}
+
+/// Runtime pacing inputs. Set through engine or scene resources. A zero limit follows the display.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FramePolicy {
+    pub limit_hz: f64,
+    /// Opt in to host battery and energy-saver observations where available.
+    pub observe_power: bool,
+    pub battery: bool,
+    pub low_power: bool,
+    pub thermal: ThermalLevel,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ThermalLevel {
+    #[default]
+    Nominal,
+    Fair,
+    Serious,
+    Critical,
+}
+
+/// Allocation calls and cumulative bytes requested on the calling thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AllocationCounts {
+    pub count: u64,
+    pub bytes: u64,
+}
+
+/// Runs the closure once. Returns None without native `allocation-counts` support.
+/// That diagnostic feature installs a process-wide counting allocator and conflicts
+/// with an application's own global allocator. Leave it off for performance baselines.
+/// Counts exclude work performed on other threads.
+#[inline]
+pub fn measure_thread_allocations(draw: impl FnOnce()) -> Option<AllocationCounts> {
+    #[cfg(all(feature = "allocation-counts", not(target_arch = "wasm32")))]
+    {
+        let stats = allocation_counter::measure(draw);
+        Some(AllocationCounts {
+            count: stats.count_total,
+            bytes: stats.bytes_total,
+        })
+    }
+    #[cfg(not(all(feature = "allocation-counts", not(target_arch = "wasm32"))))]
+    {
+        draw();
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowSize {
+    Logical([u32; 2]),
+    Physical([u32; 2]),
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizeResult {
+    #[default]
+    Unsupported,
+    Invalid,
+    Pending,
+    Observed,
+    Constrained,
+}
+
+/// Live client area, independent of any detached rendering target.
+/// A pending request may remain pending if the window manager ignores it.
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
+pub struct WindowSizeStatus {
+    pub last_request: u64,
+    pub physical: [u32; 2],
+    pub logical: [f64; 2],
+    pub result: ResizeResult,
+}
+
+#[derive(Default)]
+pub struct SceneCommands {
+    preparing: bool,
+    warmup: bool,
+    rejection: Option<String>,
+    factories: HashMap<TypeId, (&'static str, Box<dyn Fn() -> Box<dyn Scene>>)>,
+    pub(crate) size_request: Option<(u64, WindowSize)>,
+    pub(crate) window_status: WindowSizeStatus,
+    pub(crate) expected_size: Option<[u32; 2]>,
+    size_sequence: u64,
+    pub(crate) streaming: Option<bool>,
+    pub(crate) surface_requests: VecDeque<(u64, SurfaceCommand)>,
+    surface_request_id: u64,
+    pending: VecDeque<(Change, Option<SceneTransition>)>,
+    /// The transition [`SceneCommands::set_scene`] goes through, as C# `SceneManager.Transition`.
+    /// `None` is a hard cut. `replace`, `push` and `pop` take their own.
+    pub transition: Option<SceneTransition>,
+    to_preload: Option<Box<dyn Scene>>,
+    unfinished: bool,
+    pub(crate) exit: bool,
+    pub(crate) captures: Vec<crate::capture::Sink>,
+    pub(crate) presentation: Option<Presentation2D>,
+    /// The cursor last given to the window, so it is set when it changes.
+    pub(crate) shown_cursor: Option<winit::window::CursorIcon>,
+    /// What the window was last told about the input method, so it is told again only on change.
+    pub(crate) shown_ime: Option<bool>,
+    pub(crate) shown_ime_area: Option<(Rect, Rect)>,
+    pub(crate) close: bool,
+    pub(crate) close_veto: bool,
+    pub(crate) next_frame: Option<Duration>,
+    pub(crate) frames_requested: u32,
+    pub(crate) pacing: Option<FramePacing>,
+    pub(crate) ui_smooth: bool,
+    pub(crate) pause_request: Option<bool>,
+    pub(crate) title: Option<String>,
+    pub(crate) fullscreen: Option<bool>,
+    pub(crate) minimized: Option<bool>,
+    pub(crate) maximized: Option<bool>,
+    pub(crate) toggle_maximized: bool,
+    pub(crate) drag_window: bool,
+    pub(crate) begin_resize: Option<winit::window::ResizeDirection>,
+    pub(crate) cursor: Option<winit::window::CursorIcon>,
+    /// The resize pointer of the border of a frameless window the pointer is on, which wins over
+    /// `cursor` (see `route_caption`).
+    pub(crate) edge_cursor: Option<winit::window::CursorIcon>,
+    pub(crate) grab: Option<bool>,
+    pub(crate) copy: Option<String>,
+    pub(crate) last_copied: Option<String>,
+    pub(crate) ime: Option<bool>,
+    pub(crate) soft_keyboard: Option<bool>,
+    pub(crate) ime_cursor_area: Option<(Rect, Rect)>,
+}
+impl SceneCommands {
+    pub(crate) const CAN_RESIZE: bool = cfg!(any(
+        windows,
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ));
+    /// Requests are coalesced until presentation. The latest request wins.
+    pub fn request_inner_size(&mut self, size: WindowSize) -> u64 {
+        self.size_sequence = self.size_sequence.wrapping_add(1).max(1);
+        self.size_request = Some((self.size_sequence, size));
+        self.request_frames(2);
+        self.size_sequence
+    }
+
+    pub fn window_size(&self) -> WindowSizeStatus {
+        self.window_status
+    }
+
+    pub(crate) fn observe_size(&mut self, physical: [u32; 2], scale: f64) {
+        let status = &mut self.window_status;
+        status.physical = physical;
+        status.logical = physical.map(|n| f64::from(n) / scale);
+        if let Some(expected) = self.expected_size.take() {
+            status.result = if expected == physical {
+                ResizeResult::Observed
+            } else {
+                ResizeResult::Constrained
+            };
+        } else if status.last_request == 0 && Self::CAN_RESIZE {
+            status.result = ResizeResult::Observed;
+        }
+    }
+
+    /// Acknowledged by SurfaceStatus::last_request on the next update.
+    pub fn surface(&mut self, command: SurfaceCommand) -> u64 {
+        self.surface_request_id = self.surface_request_id.wrapping_add(1).max(1);
+        self.surface_requests
+            .push_back((self.surface_request_id, command));
+        self.request_frames(2);
+        self.surface_request_id
+    }
+
+    /// Register an application-owned factory, including scenes without Default.
+    pub fn register_scene<T: Scene>(&mut self, make: impl Fn() -> T + 'static) {
+        self.factories.insert(
+            TypeId::of::<T>(),
+            (
+                std::any::type_name::<T>(),
+                Box::new(move || Box::new(make())),
+            ),
+        );
+    }
+    pub fn change_instance(&mut self, key: TypeId) -> bool {
+        let Some((_, factory)) = self.factories.get(&key) else {
+            return false;
+        };
+        self.pending
+            .push_back((Change::Replace(factory()), self.transition));
+        true
+    }
+    /// Match a full Rust type name or an unambiguous short name, ignoring ASCII case.
+    pub fn try_set_registered_scene(&mut self, name: &str) -> bool {
+        let mut matches = self.factories.iter().filter(|(_, (full, _))| {
+            full.eq_ignore_ascii_case(name)
+                || full
+                    .rsplit("::")
+                    .next()
+                    .is_some_and(|short| short.eq_ignore_ascii_case(name))
+        });
+        let Some((&key, _)) = matches.next() else {
+            return false;
+        };
+        if matches.next().is_some() {
+            return false;
+        }
+        self.change_instance(key)
+    }
+    /// Prepare on an isolated world and command list, retaining the live stack until activation.
+    /// Failure drops the candidate before reporting the error. External effects and changes to
+    /// shared application resources cannot be reversed. Commit those from Scene::on_shown.
+    pub fn set_scene_safely(&mut self, next: impl Scene, rejected: impl FnOnce(String) + 'static) {
+        self.set_scene_safely_with(next, |_| Ok(()), rejected);
+    }
+    pub fn set_scene_safely_with(
+        &mut self,
+        next: impl Scene,
+        prepare: impl FnOnce(&mut SceneContext<'_>) -> Result<(), String> + 'static,
+        rejected: impl FnOnce(String) + 'static,
+    ) {
+        self.pending.retain(|(c, _)| !matches!(c, Change::Safe(_)));
+        self.pending.push_back((
+            Change::Safe(Replacement {
+                scene: Box::new(next),
+                prepare: Box::new(prepare),
+                rejected: Box::new(rejected),
+            }),
+            None,
+        ));
+        self.request_frame();
+    }
+    pub fn is_warmup_draw(&self) -> bool {
+        self.warmup
+    }
+    pub fn is_preparing(&self) -> bool {
+        self.preparing
+    }
+    /// Report a recoverable error from any candidate hook, including on panic-abort targets.
+    pub fn reject_preparation(&mut self, error: impl Into<String>) {
+        if self.preparing {
+            self.rejection.get_or_insert_with(|| error.into());
+        }
+    }
+    fn check_preparation(&mut self) -> Result<(), String> {
+        if let Some(error) = self.rejection.take() {
+            return Err(error);
+        }
+        if !self.pending.is_empty() || self.to_preload.is_some() || self.exit || self.close {
+            return Err("scene preparation requested a redirect or exit".into());
+        }
+        Ok(())
+    }
+    /// Has `next` take over, through [`SceneCommands::transition`] if there is one.
+    pub fn set_scene(&mut self, next: impl Scene) {
+        self.replace(next, self.transition)
+    }
+    pub fn replace(&mut self, next: impl Scene, transition: Option<SceneTransition>) {
+        self.pending
+            .push_back((Change::Replace(Box::new(next)), transition));
+    }
+    pub fn push(&mut self, scene: impl Scene, below: SceneBelow) {
+        self.push_with(scene, below, None)
+    }
+    pub fn push_with(
+        &mut self,
+        scene: impl Scene,
+        below: SceneBelow,
+        transition: Option<SceneTransition>,
+    ) {
+        self.pending
+            .push_back((Change::Push(Box::new(scene), below), transition))
+    }
+    pub fn pop(&mut self) {
+        self.pop_with(None)
+    }
+    pub fn pop_with(&mut self, transition: Option<SceneTransition>) {
+        self.pending.push_back((Change::Pop, transition))
+    }
+    pub fn reset_to(&mut self, scene: impl Scene) {
+        self.pending
+            .push_back((Change::Reset(Box::new(scene)), None))
+    }
+    pub fn restore<T: Scene>(&mut self) {
+        self.pending
+            .push_back((Change::Restore(TypeId::of::<T>()), None))
+    }
+    /// Sets a scene up ahead of it being shown (made, initialized, assets loaded) at
+    /// the start of the next frame, so that [`SceneCommands::replace_preloaded`] or
+    /// [`SceneCommands::push_preloaded`] swaps to it without the wait. One scene is
+    /// kept like that at a time: preloading another lets go of the first.
+    pub fn preload(&mut self, scene: impl Scene) {
+        self.to_preload = Some(Box::new(scene));
+        self.request_redraw();
+    }
+    /// Has the scene [`SceneCommands::preload`] set up take over, through [`SceneCommands::transition`].
+    /// Nothing happens if there is no preloaded `T` by then.
+    pub fn set_preloaded<T: Scene>(&mut self) {
+        self.replace_preloaded::<T>(self.transition)
+    }
+    pub fn replace_preloaded<T: Scene>(&mut self, transition: Option<SceneTransition>) {
+        self.pending
+            .push_back((Change::ReplacePreloaded(TypeId::of::<T>()), transition))
+    }
+    pub fn push_preloaded<T: Scene>(
+        &mut self,
+        below: SceneBelow,
+        transition: Option<SceneTransition>,
+    ) {
+        self.pending
+            .push_back((Change::PushPreloaded(TypeId::of::<T>(), below), transition))
+    }
+    /// A change inside the scene on screen made through a transition, as a change of
+    /// scene would be: the scene is covered, `while_covered` runs with the
+    /// simulation standing still, and the scene comes out from under the cover once
+    /// it has been updated and drawn after it. For a scene with faces of its own.
+    pub fn cover(
+        &mut self,
+        transition: SceneTransition,
+        while_covered: impl for<'a> FnOnce(&mut SceneContext<'a>) + 'static,
+    ) {
+        self.pending
+            .push_back((Change::Within(Box::new(while_covered)), Some(transition)))
+    }
+    /// For whatever is drawn in a scene and can't show all of itself yet (a UI that
+    /// has not been updated once, art on its way to the GPU). Called while drawing. A
+    /// scene that was just set stays covered while anything says this, up to half a
+    /// second, and frames are drawn until it stops.
+    pub fn report_unfinished(&mut self) {
+        self.unfinished = true;
+        self.request_frames(1);
+    }
+    pub fn exit(&mut self) {
+        self.exit = true;
+    }
+    /// Pauses or resumes every scene from the next frame, as the debugger's pause does: the
+    /// world stands still and `SceneManager::step` runs a single tick.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.pause_request = Some(paused);
+    }
+    /// Asks to close the window. The scene's `close_requested` can veto it,
+    /// unlike `exit`.
+    pub fn close(&mut self) {
+        self.close = true;
+    }
+    /// Refuses a close request while `Scene::close_requested` runs.
+    pub fn veto_close(&mut self) {
+        self.close_veto = true;
+    }
+    pub fn request_redraw(&mut self) {
+        self.request_redraw_after(Duration::ZERO)
+    }
+    pub fn request_redraw_after(&mut self, delay: Duration) {
+        self.next_frame = Some(self.next_frame.map_or(delay, |d| d.min(delay)))
+    }
+    pub fn request_frame(&mut self) {
+        self.request_frames(1);
+    }
+    /// Draws `n` more frames after the current one, then sleeps again.
+    pub fn request_frames(&mut self, n: u32) {
+        self.frames_requested = self.frames_requested.max(n);
+    }
+    /// Sustain background updates across long idle gaps until explicitly released.
+    pub fn set_streaming(&mut self, active: bool) {
+        self.streaming = Some(active);
+    }
+    pub fn request_smooth(&mut self) {
+        self.pacing = Some(FramePacing::Smooth);
+    }
+    pub fn request_uncapped_frames(&mut self) {
+        self.pacing = Some(FramePacing::Uncapped);
+    }
+    pub fn set_frame_pacing(&mut self, pacing: FramePacing) {
+        self.pacing = Some(pacing);
+    }
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.title = Some(title.into())
+    }
+    pub fn set_fullscreen(&mut self, yes: bool) {
+        self.fullscreen = Some(yes)
+    }
+    pub fn set_minimized(&mut self, yes: bool) {
+        self.minimized = Some(yes);
+    }
+    pub fn set_maximized(&mut self, yes: bool) {
+        self.maximized = Some(yes);
+    }
+    pub fn toggle_maximized(&mut self) {
+        self.toggle_maximized = true;
+    }
+    pub fn drag_window(&mut self) {
+        self.drag_window = true;
+    }
+    pub fn begin_resize(&mut self, direction: winit::window::ResizeDirection) {
+        self.begin_resize = Some(direction);
+    }
+    /// Starts resizing by the given edges of a frameless window, for as long as the left button is
+    /// held (C# `BeginResize(WindowEdges)`). Opposite edges, or none, do nothing.
+    pub fn begin_resize_edges(&mut self, edges: crate::desktop::WindowEdges) {
+        if let Some(direction) = edges.direction() {
+            self.begin_resize = Some(direction);
+        }
+    }
+    pub fn set_cursor(&mut self, cursor: winit::window::CursorIcon) {
+        self.cursor = Some(cursor)
+    }
+    /// Replaces how the pipeline presents frames, from the next one on.
+    pub fn set_presentation(&mut self, presentation: Presentation2D) {
+        self.presentation = Some(presentation);
+        self.request_redraw();
+    }
+    pub fn grab_pointer(&mut self, yes: bool) {
+        self.grab = Some(yes)
+    }
+    pub fn copy_text(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if self.last_copied.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        self.last_copied = Some(text.clone());
+        self.copy = Some(text);
+    }
+    pub fn set_ime(&mut self, enabled: bool) {
+        self.ime = Some(enabled);
+        self.soft_keyboard = None;
+    }
+    /// Pair text focus with a separate touch keyboard request for hosts
+    /// where winit's input-method switch directly controls the keyboard.
+    pub(crate) fn set_ui_ime(&mut self, enabled: bool, keyboard: bool) {
+        self.set_ime(enabled);
+        self.soft_keyboard = Some(keyboard);
+    }
+    pub fn set_ime_cursor_area(&mut self, position: Rect, bounds: Rect) {
+        self.ime_cursor_area = Some((position, bounds));
+    }
+}
+
+pub struct SceneContext<'a> {
+    /// Entity tree and resources private to the scene.
+    pub world: &'a mut World,
+    /// Services and assets shared across scene changes.
+    pub resources: &'a mut Resources,
+    pub input: &'a InputState,
+    pub commands: &'a mut SceneCommands,
+    pub viewport: Rect,
+    pub scale_factor: f32,
+    pub time: f64,
+    pub runtime: f64,
+    pub suspended: bool,
+    pub can_return: bool,
+}
+// A detached pane has its own engine but follows the host language.
+pub(crate) struct InheritedLocale(pub crate::ui::localization::LocaleSnapshot);
+pub(crate) fn game_locale(
+    resources: &Resources,
+) -> Option<crate::ui::localization::LocaleSnapshot> {
+    resources
+        .get::<InheritedLocale>()
+        .map(|l| l.0.clone())
+        .or_else(|| {
+            resources
+                .get::<crate::ui::localization::Localization>()
+                .map(|l| l.snapshot())
+        })
+}
+
+impl SceneContext<'_> {
+    pub fn go_to(&mut self, scene: impl Scene) {
+        self.commands.set_scene(scene)
+    }
+    /// See [`SceneCommands::report_unfinished`].
+    pub fn report_unfinished(&mut self) {
+        self.commands.report_unfinished()
+    }
+    /// The timers and coroutines the engine advances every simulated tick, shared by
+    /// all scenes. They stand still while paused and follow the time scale.
+    #[cfg(feature = "effects")]
+    pub fn timers(&mut self) -> &mut crate::tween::TimerScheduler {
+        self.resources.get_or_default()
+    }
+    /// The tweens the engine advances every simulated tick, shared by all scenes.
+    /// While one runs, frames come at the display's rate.
+    #[cfg(feature = "effects")]
+    pub fn tweens(&mut self) -> &mut crate::tween::TweenContext {
+        self.resources.get_or_default()
+    }
+    pub fn open(&mut self, scene: impl Scene, below: SceneBelow) {
+        self.commands.push(scene, below)
+    }
+    pub fn return_to_previous(&mut self) -> bool {
+        if self.can_return {
+            self.commands.pop()
+        }
+        self.can_return
+    }
+    pub fn exit(&mut self) {
+        self.commands.exit()
+    }
+    pub fn request_redraw(&mut self) {
+        self.commands.request_redraw()
+    }
+    /// Saves what the window shows at the end of this frame as a PNG.
+    pub fn capture_screenshot(&mut self, path: impl Into<std::path::PathBuf>) {
+        self.commands.capture_screenshot(path)
+    }
+    /// Updates a retained UI tree and forwards host-facing outputs to scene commands.
+    pub fn update_ui(&mut self, ui: &mut crate::ui::Ui, dt: f32) {
+        crate::ui::localization::with_game(game_locale(self.resources), || {
+            ui.set_scales(self.scale_factor, self.scale_factor);
+            ui.update(self.input, self.viewport, dt);
+        });
+        self.commands.ui_smooth |= ui.take_smooth_requested();
+        if ui.needs_redraw() {
+            self.commands.request_redraw();
+        }
+        if let Some(after) = ui.redraw_after_seconds() {
+            self.commands
+                .request_redraw_after(Duration::from_secs_f32(after.max(0.0)));
+        }
+        if let Some(text) = ui.clipboard_text() {
+            self.commands.copy_text(text.to_owned());
+        }
+        self.commands
+            .set_cursor(crate::keys::cursor_icon(ui.cursor()));
+        self.commands
+            .set_ui_ime(ui.ime_enabled(), ui.soft_keyboard_requested());
+        if let Some(area) = ui.ime_area() {
+            self.commands.set_ime_cursor_area(area, area);
+        }
+    }
+    /// Updates a compositor of UI modules and forwards what the window has to be told:
+    /// the cursor of the module under the pointer, the clipboard text and input
+    /// method of the modules, and when to draw again. The compositor sends the pointer
+    /// to the topmost module under it and the keyboard to the one with the focus, so
+    /// don't also update the same modules through [`SceneContext::update_ui`]. A scene
+    /// underneath another is given no input, as with a single `Ui`.
+    pub fn update_compositor(&mut self, ui: &mut crate::ui::compositor::UiCompositor, dt: f32) {
+        crate::ui::localization::with_game(game_locale(self.resources), || {
+            ui.update(self.input, self.viewport, dt);
+        });
+        if ui.needs_redraw() {
+            self.commands.request_redraw();
+        }
+        if let Some(after) = ui.redraw_after_seconds() {
+            self.commands
+                .request_redraw_after(Duration::from_secs_f32(after.max(0.0)));
+        }
+        self.commands.ui_smooth |= ui.take_smooth_requested();
+        let cursor = ui
+            .pointer_owner()
+            .and_then(|id| ui.module(id))
+            .map_or(crate::ui::Cursor::Default, |module| module.ui.cursor());
+        self.commands.set_cursor(crate::keys::cursor_icon(cursor));
+        for (_, module) in ui.modules() {
+            if module.enabled
+                && let Some(text) = module.ui.clipboard_text()
+            {
+                self.commands.copy_text(text.to_owned());
+            }
+        }
+        let focused = ui
+            .focus_owner()
+            .and_then(|id| ui.module(id))
+            .filter(|module| module.ui.ime_enabled());
+        self.commands.set_ui_ime(
+            focused.is_some(),
+            focused.is_some_and(|m| m.ui.soft_keyboard_requested()),
+        );
+        if let Some(module) = focused
+            && let Some(area) = module.ui.ime_area()
+        {
+            let a = module.to_screen(area.min());
+            let b = module.to_screen(Vec2::new(area.x + area.width, area.y + area.height));
+            let area = Rect::from_min_size(a, b - a);
+            self.commands.set_ime_cursor_area(area, area);
+        }
+    }
+    /// Applies common window actions emitted by UI controls.
+    pub fn apply_ui_action(&mut self, action: &crate::ui::Action) -> bool {
+        match action {
+            crate::ui::Action::Custom(name) => self.apply_window_action(name),
+            _ => false,
+        }
+    }
+    pub fn apply_window_action(&mut self, name: &str) -> bool {
+        match name {
+            "window.drag" => {
+                self.commands.drag_window();
+                true
+            }
+            "window.minimize" => {
+                self.commands.set_minimized(true);
+                true
+            }
+            "window.maximize" => {
+                self.commands.set_maximized(true);
+                true
+            }
+            "window.toggle-maximize" => {
+                self.commands.toggle_maximized();
+                true
+            }
+            "window.close" => {
+                self.commands.close();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// A scene owns its application state. Horizon owns its world, and runs the
+/// world's matching phase after each scene callback.
+pub trait Scene: Any {
+    /// What the scene is called, in logs and as the name of the assets it loads.
+    fn name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+    fn persistent(&self) -> bool {
+        false
+    }
+    fn initialize(&mut self, _ctx: &mut SceneContext<'_>) {}
+    fn on_shown(&mut self, _ctx: &mut SceneContext<'_>) {}
+    fn on_suspended(&mut self, _ctx: &mut SceneContext<'_>) {}
+    fn on_resumed(&mut self, _ctx: &mut SceneContext<'_>) {}
+    fn on_left(&mut self, _ctx: &mut SceneContext<'_>) {}
+    /// A nonpersistent scene has left the stack. The world and its assets still exist.
+    fn on_retired(&mut self, _ctx: &mut SceneContext<'_>) {}
+    fn on_returned(&mut self, _ctx: &mut SceneContext<'_>) {}
+    fn update(&mut self, _ctx: &mut SceneContext<'_>, _dt: f32) {}
+    fn fixed_update(&mut self, _ctx: &mut SceneContext<'_>, _dt: f32) {}
+    fn draw(&mut self, _ctx: &mut SceneContext<'_>, _frame: &mut Frame) {}
+    fn close_requested(&mut self, _ctx: &mut SceneContext<'_>) -> bool {
+        true
+    }
+    fn file_hovered(&mut self, _ctx: &mut SceneContext<'_>, _path: Option<std::path::PathBuf>) {}
+    fn file_dropped(&mut self, _ctx: &mut SceneContext<'_>, _path: std::path::PathBuf) {}
+    /// A dropped file whose contents the host read, as a browser has no paths.
+    fn file_dropped_data(&mut self, _ctx: &mut SceneContext<'_>, _name: String, _data: Vec<u8>) {}
+    /// The world's transforms were captured after a fixed step, for a scene that
+    /// [`interpolates`](Scene::interpolates). The place to capture what else is drawn between steps.
+    fn fixed_step_captured(&mut self, _ctx: &mut SceneContext<'_>) {}
+    /// A desktop service finished or noticed something, see [`GameEngine::desktop_event`].
+    fn desktop_event(
+        &mut self,
+        _ctx: &mut SceneContext<'_>,
+        _event: &crate::desktop::DesktopEvent,
+    ) {
+    }
+    /// Whether the scene draws its own world, so the engine doesn't draw it again.
+    fn draws_world(&self) -> bool {
+        false
+    }
+    /// Whether the scene draws its world between fixed steps. The engine then
+    /// captures the world's transforms after each fixed step, once the scene and
+    /// its components have both moved.
+    fn interpolates(&self) -> bool {
+        false
+    }
+}
+
+struct Layer {
+    scene: Box<dyn Scene>,
+    world: World,
+    time: f64,
+    below: SceneBelow,
+}
+impl Layer {
+    fn new(scene: Box<dyn Scene>) -> Self {
+        Self {
+            scene,
+            world: World::new(),
+            time: 0.,
+            below: SceneBelow::Running,
+        }
+    }
+}
+#[derive(Default)]
+pub struct SceneManager {
+    layers: Vec<Layer>,
+    persistent: HashMap<TypeId, Layer>,
+    fade: Option<Fade>,
+    /// The scene [`SceneCommands::preload`] set up ahead.
+    preloaded: Option<Layer>,
+    /// Whether the frame's transition is the engine's, so it is taken off again.
+    transition_owned: bool,
+    pub commands: SceneCommands,
+    pub paused: bool,
+    single_step: bool,
+    pub generation: u64,
+}
+impl SceneManager {
+    pub fn depth(&self) -> usize {
+        self.layers.len().saturating_sub(1)
+    }
+    pub fn can_pop(&self) -> bool {
+        self.layers.len() > 1
+    }
+    pub fn active<T: Scene>(&self) -> Option<&T> {
+        (&*self.layers.last()?.scene as &dyn Any).downcast_ref()
+    }
+    pub fn active_mut<T: Scene>(&mut self) -> Option<&mut T> {
+        (&mut *self.layers.last_mut()?.scene as &mut dyn Any).downcast_mut()
+    }
+    pub fn world(&self) -> Option<&World> {
+        Some(&self.layers.last()?.world)
+    }
+    pub fn world_mut(&mut self) -> Option<&mut World> {
+        Some(&mut self.layers.last_mut()?.world)
+    }
+    pub fn time(&self) -> f64 {
+        self.layers.last().map_or(0., |s| s.time)
+    }
+    pub fn is_transitioning(&self) -> bool {
+        self.fade.is_some()
+    }
+    pub fn step(&mut self) {
+        self.paused = true;
+        self.single_step = true;
+    }
+}
+
+// The engine alone keeps a registration alive. A worker that copied its
+// callback before detach cannot mark the next registration as pending.
+struct WorkWake {
+    pending: AtomicBool,
+    signal: PumpWaker,
+}
+
+impl WorkWake {
+    fn callback(self: &Arc<Self>) -> PumpWaker {
+        let weak = Arc::downgrade(self);
+        Arc::new(move || {
+            if let Some(wake) = weak.upgrade()
+                && !wake.pending.swap(true, Ordering::AcqRel)
+            {
+                (wake.signal)();
+            }
+        })
+    }
+}
+
+pub struct GameEngine {
+    pub config: EngineConfig,
+    pub scenes: SceneManager,
+    pub input: InputState,
+    haptics: haptics::Gestures,
+    pub resources: Resources,
+    pub time_scale: f32,
+    pub total_time: f64,
+    pub runtime: f64,
+    viewport: Rect,
+    scale_factor: f32,
+    frame: Frame,
+    inactive: InputState,
+    physics: FixedStepAccumulator,
+    pub(crate) capture: Schedule,
+    pub(crate) loops: Option<LoopLog>,
+    /// Frame stage timings and the stats the hosts and services supply, for the
+    /// performance overlay (`PerformanceOverlay::update_engine`). The host opens and
+    /// closes each frame around [`GameEngine::tick`] and presenting it, the engine
+    /// times its own stages inside.
+    pub diagnostics: Arc<EngineDiagnostics>,
+    /// How long one frame spends pumping work schedulers, as in
+    /// [`WorkPump::pump_budgeted`]. Callbacks always run, the work yields at the budget.
+    pub pump_budget: Duration,
+    simulation: Arc<SimulationContext>,
+    work_wake: Option<Arc<WorkWake>>,
+    pumps: Vec<Arc<dyn WorkPump>>,
+    #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
+    waker: Option<PumpWaker>,
+    script: Option<ScriptPlayer>,
+    /// Reads the keys into a gamepad of their own when set, before scenes read input.
+    pub keyboard_pad: Option<KeyboardGamepad>,
+    /// What the host's display, bounds, backdrop and clipboard services start from.
+    pub desktop: crate::desktop::DesktopConfig,
+    /// The clear colour the host wants instead of the config's (a translucent backdrop clears to nothing).
+    pub(crate) clear_override: Option<Color>,
+}
+impl Default for GameEngine {
+    fn default() -> Self {
+        Self::new(EngineConfig::default())
+    }
+}
+impl GameEngine {
+    pub fn new(config: EngineConfig) -> Self {
+        Self::new_with_render_scale(config, None)
+    }
+
+    /// Resolve configured scale and platform defaults once, before scene setup.
+    /// Later menu changes, scene transitions and surface recovery do not re-read overrides.
+    pub fn new_with_render_scale(
+        config: EngineConfig,
+        configured: Option<crate::presentation::RenderScaleChoice>,
+    ) -> Self {
+        let choice = crate::presentation::RenderScaleEnvironment::startup(
+            configured,
+            cfg!(any(target_os = "android", target_os = "ios")),
+            &config.window.title,
+            crate::desktop::display::env_var,
+            |message| crate::capture::log(&message),
+        );
+        let [w, h] = config.window.size;
+        let physics = FixedStepAccumulator::new(1. / config.physics_hz.max(1) as f64)
+            .with_max_steps(config.max_catch_up.max(1));
+        let mut inactive = InputState::default();
+        inactive.focused = false;
+        let mut resources = Resources::default();
+        let diagnostics = Arc::new(EngineDiagnostics::new(60.));
+        let simulation = SimulationContext::new();
+        resources.insert(simulation.clone());
+        resources.insert(diagnostics.clone());
+        resources.insert(crate::core::logging::logger());
+        resources.insert(FramePolicy::default());
+        #[cfg(feature = "assets")]
+        resources.insert(crate::content::localization::Localization::new());
+        Self {
+            config,
+            scenes: SceneManager::default(),
+            input: InputState::default(),
+            haptics: haptics::Gestures::new(),
+            resources,
+            time_scale: 1.,
+            total_time: 0.,
+            runtime: 0.,
+            viewport: Rect::new(0., 0., w as f32, h as f32),
+            scale_factor: 1.,
+            frame: Frame {
+                presentation: Presentation2D::default().with_scale_choice(choice),
+                ..Default::default()
+            },
+            inactive,
+            physics,
+            capture: Schedule::new(CaptureOptions::default()),
+            loops: None,
+            diagnostics,
+            pump_budget: Duration::from_millis(4),
+            simulation,
+            work_wake: None,
+            pumps: Vec::new(),
+            #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
+            waker: None,
+            script: None,
+            keyboard_pad: None,
+            desktop: crate::desktop::DesktopConfig::default(),
+            clear_override: None,
+        }
+        .with_capture(CaptureOptions::from_env())
+        .with_input_script_from_environment()
+    }
+    /// Plays an input script into the game's input from the next frame on, honoring
+    /// its `quit`. [`GameEngine::new`] starts the one `HORIZON_INPUT_SCRIPT` names.
+    pub fn with_input_script(mut self, script: InputScript) -> Self {
+        self.script = Some(ScriptPlayer::new(script));
+        self
+    }
+    /// Where a script is not given in code, the one the environment names (a path, not
+    /// on the web, which has no environment).
+    fn with_input_script_from_environment(mut self) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        match InputScript::from_environment() {
+            Some(Ok((script, problems))) => {
+                for problem in problems {
+                    eprintln!("[Input] {problem}");
+                }
+                self.script = Some(ScriptPlayer::new(script));
+            }
+            Some(Err(error)) => eprintln!("[Input] the input script can't be read: {error}"),
+            None => {}
+        }
+        self
+    }
+    /// The script being played, if any.
+    pub fn input_script(&self) -> Option<&ScriptPlayer> {
+        self.script.as_ref()
+    }
+    /// Has the keys stand in for a gamepad, see [`KeyboardGamepad`].
+    pub fn with_keyboard_gamepad(mut self) -> Self {
+        self.keyboard_pad = Some(KeyboardGamepad::new());
+        self
+    }
+    /// Has the engine run a work scheduler's completion callbacks (and, where there
+    /// are no threads, its work) once every frame, and wake the window when
+    /// something is queued for it. `Arc<WorkScheduler>` is one.
+    pub fn add_work_pump(&mut self, pump: Arc<dyn WorkPump>) {
+        if self.pumps.iter().any(|other| Arc::ptr_eq(other, &pump)) {
+            return;
+        }
+        if let Some(wake) = &self.work_wake {
+            let signal = wake.callback();
+            pump.set_waker(Some(signal.clone()));
+            if pump.has_pending() {
+                signal();
+            }
+        }
+        self.pumps.push(pump);
+    }
+
+    /// Detach without cancelling the scheduler or draining its queued callbacks.
+    pub fn remove_work_pump(&mut self, pump: &Arc<dyn WorkPump>) -> bool {
+        let Some(index) = self.pumps.iter().position(|other| Arc::ptr_eq(other, pump)) else {
+            return false;
+        };
+        self.pumps.remove(index).set_waker(None);
+        if let Some(wake) = &self.work_wake {
+            self.set_work_waker(Some(wake.signal.clone()));
+        }
+        true
+    }
+
+    /// The same queue is available to scenes as an Arc<SimulationContext> resource.
+    pub fn simulation_context(&self) -> Arc<SimulationContext> {
+        self.simulation.clone()
+    }
+
+    /// Includes completions without callbacks, which can change visible work state.
+    pub fn pumps_pending(&self) -> bool {
+        self.work_wake
+            .as_ref()
+            .is_some_and(|wake| wake.pending.load(Ordering::Acquire))
+            || self.simulation.has_pending()
+            || self.pumps.iter().any(|pump| pump.has_pending())
+    }
+
+    /// Install a nonblocking event-loop signal. Pass None while suspended.
+    /// The host rechecks pumps_pending on receipt, as a queued signal can be stale.
+    pub fn set_work_waker(&mut self, signal: Option<PumpWaker>) {
+        self.work_wake = signal.map(|signal| {
+            Arc::new(WorkWake {
+                signal,
+                pending: AtomicBool::new(false),
+            })
+        });
+        let callback = self.work_wake.as_ref().map(WorkWake::callback);
+        self.simulation.set_waker(callback.clone());
+        for pump in &self.pumps {
+            pump.set_waker(callback.clone());
+        }
+        if let Some(callback) = callback
+            && self.pumps_pending()
+        {
+            callback();
+        }
+    }
+
+    #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
+    pub(crate) fn set_waker(&mut self, waker: PumpWaker) {
+        self.waker = Some(waker);
+    }
+    /// Sets what an unattended run asks for: pictures at a time, leaving, vsync
+    /// and loop statistics. [`GameEngine::new`] starts from the `HORIZON_*`
+    /// environment, this replaces it.
+    pub fn with_capture(mut self, options: CaptureOptions) -> Self {
+        if let Some(vsync) = options.vsync {
+            self.config.window.vsync = vsync;
+        }
+        self.loops = options.log_loops_every.map(LoopLog::new);
+        self.capture = Schedule::new(options);
+        self
+    }
+    /// The queue that opens, moves and closes secondary windows, once the host runs.
+    /// Scenes reach it as the `SecondaryWindowQueue` resource.
+    pub fn secondary_windows(&self) -> Option<&crate::secondary::SecondaryWindowQueue> {
+        self.resources.get()
+    }
+    /// Next screenshot or quit time, in seconds from the start of the run.
+    pub fn capture_deadline(&self) -> Option<f64> {
+        if self.scenes.commands.exit {
+            None
+        } else {
+            self.capture.deadline()
+        }
+    }
+    pub fn capture_options(&self) -> &CaptureOptions {
+        self.capture.options()
+    }
+    pub fn viewport(&self) -> Rect {
+        self.viewport
+    }
+    pub fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+    pub fn resize(&mut self, physical: [u32; 2], scale_factor: f32) {
+        let scale_factor = if scale_factor.is_finite() && scale_factor > 0. {
+            scale_factor
+        } else {
+            1.
+        };
+        if self.scale_factor != scale_factor {
+            self.input.reset_pointer_origin();
+            self.scenes.commands.shown_ime_area = None;
+            self.scale_factor = scale_factor;
+        }
+        self.viewport = Rect::from_min_size(
+            Vec2::ZERO,
+            Vec2::new(physical[0] as f32, physical[1] as f32) / self.scale_factor,
+        );
+    }
+    pub fn start(&mut self, scene: impl Scene) {
+        self.scenes.fade = None;
+        self.scenes.commands.pending.clear();
+        self.scenes.commands.exit = false;
+        let locale = game_locale(&self.resources);
+        crate::ui::localization::with_game(locale, || self.apply(Change::Reset(Box::new(scene))));
+    }
+    pub fn set_scene(&mut self, scene: impl Scene) {
+        self.scenes.commands.set_scene(scene)
+    }
+    /// Sets how the pipeline presents frames, from the next one on.
+    pub fn set_presentation(&mut self, presentation: Presentation2D) {
+        self.frame.presentation = presentation;
+    }
+    pub fn exit(&mut self) {
+        self.scenes.commands.exit()
+    }
+    pub fn exiting(&self) -> bool {
+        self.scenes.commands.exit
+    }
+    /// Process one queued close after the frame, as the window host does.
+    /// A veto consumes this request and leaves the engine running.
+    pub fn process_close_request(&mut self) {
+        if std::mem::take(&mut self.scenes.commands.close) && self.close_requested() {
+            self.exit();
+        }
+    }
+
+    pub fn close_requested(&mut self) -> bool {
+        let index = self.scenes.depth();
+        if self.scenes.layers.is_empty() {
+            return true;
+        }
+        self.scenes.commands.close_veto = false;
+        let (scene, mut ctx) = self.context_at(index, false);
+        let allow = scene.close_requested(&mut ctx);
+        allow && !self.scenes.commands.close_veto
+    }
+    pub fn file_hovered(&mut self, path: Option<std::path::PathBuf>) {
+        let _gesture = haptics::Scope::enter(self.input.focused && path.is_some());
+        let index = self.scenes.depth();
+        if self.scenes.layers.is_empty() {
+            return;
+        }
+        let (scene, mut ctx) = self.context_at(index, false);
+        scene.file_hovered(&mut ctx, path);
+    }
+    pub fn file_dropped(&mut self, path: std::path::PathBuf) {
+        let index = self.scenes.depth();
+        if self.scenes.layers.is_empty() {
+            return;
+        }
+        let (scene, mut ctx) = self.context_at(index, false);
+        scene.file_dropped(&mut ctx, path);
+    }
+    pub fn file_dropped_data(&mut self, name: String, data: Vec<u8>) {
+        let index = self.scenes.depth();
+        if self.scenes.layers.is_empty() {
+            return;
+        }
+        let (scene, mut ctx) = self.context_at(index, false);
+        scene.file_dropped_data(&mut ctx, name, data);
+    }
+    /// Tells the scene on top what the desktop services did or saw: a clipboard read
+    /// that finished, a dialog answered, the monitors or the theme changing.
+    pub fn desktop_event(&mut self, event: &crate::desktop::DesktopEvent) {
+        let index = self.scenes.depth();
+        if self.scenes.layers.is_empty() {
+            return;
+        }
+        let (scene, mut ctx) = self.context_at(index, false);
+        scene.desktop_event(&mut ctx, event);
+    }
+    pub fn push_input(&mut self, event: InputEvent) {
+        self.input.push_at(self.runtime, event)
+    }
+    pub fn frame(&self) -> &Frame {
+        &self.frame
+    }
+
+    pub(crate) fn clear_scale_sample(&mut self) {
+        self.frame.presentation.render_scale.gpu_frame_ms = None;
+    }
+
+    fn context_at(&mut self, index: usize, suspended: bool) -> (&mut dyn Scene, SceneContext<'_>) {
+        let layer = &mut self.scenes.layers[index];
+        (
+            &mut *layer.scene,
+            SceneContext {
+                world: &mut layer.world,
+                resources: &mut self.resources,
+                input: if suspended {
+                    &self.inactive
+                } else {
+                    &self.input
+                },
+                commands: &mut self.scenes.commands,
+                viewport: self.viewport,
+                scale_factor: self.scale_factor,
+                time: layer.time,
+                runtime: self.runtime,
+                suspended,
+                can_return: index > 0,
+            },
+        )
+    }
+    pub(crate) fn finish_scenes(&mut self) {
+        while let Some(layer) = self.scenes.layers.pop() {
+            self.retire(layer);
+        }
+        self.scenes.preloaded = None;
+        self.scenes.persistent.clear();
+    }
+    fn retire(&mut self, mut layer: Layer) {
+        let key = (*layer.scene).type_id();
+        let mut ctx = SceneContext {
+            world: &mut layer.world,
+            resources: &mut self.resources,
+            input: &self.inactive,
+            commands: &mut self.scenes.commands,
+            viewport: self.viewport,
+            scale_factor: self.scale_factor,
+            time: layer.time,
+            runtime: self.runtime,
+            suspended: false,
+            can_return: false,
+        };
+        if layer.scene.persistent() {
+            layer.scene.on_left(&mut ctx);
+            self.scenes.persistent.insert(key, layer);
+        } else {
+            layer.scene.on_retired(&mut ctx);
+        }
+    }
+    /// A layer for a scene, with the assets it loads kept in its world (C# `Scene.Assets`)
+    /// when the engine has [`Assets2D`](crate::assets2d::Assets2D) as a resource.
+    fn new_layer(&self, scene: Box<dyn Scene>) -> Layer {
+        #[allow(unused_mut)]
+        let mut layer = Layer::new(scene);
+        #[cfg(feature = "assets")]
+        if let Some(assets) = self.resources.get::<crate::assets2d::Assets2D>() {
+            crate::assets2d::SceneAssets::install(&mut layer.world, assets, layer.scene.name());
+        }
+        layer
+    }
+    fn push_layer(&mut self, layer: Layer, below: SceneBelow) {
+        if !self.scenes.layers.is_empty() {
+            let index = self.scenes.depth();
+            self.scenes.layers[index].below = below;
+            let (scene, mut ctx) = self.context_at(index, true);
+            scene.on_suspended(&mut ctx);
+        }
+        self.scenes.layers.push(layer);
+    }
+    /// The scene set up ahead, if it is a `key`.
+    fn take_preloaded(&mut self, key: TypeId) -> Option<Layer> {
+        let layer = self.scenes.preloaded.take()?;
+        if (*layer.scene).type_id() == key {
+            Some(layer)
+        } else {
+            self.scenes.preloaded = Some(layer);
+            None
+        }
+    }
+    /// Sets up the scene [`SceneCommands::preload`] asked for, at the start of a
+    /// frame with the simulation standing still. Whatever was set up ahead before is let go of.
+    fn preload_now(&mut self) {
+        let Some(scene) = self.scenes.commands.to_preload.take() else {
+            return;
+        };
+        if let Some(old) = self.scenes.preloaded.take()
+            && old.scene.persistent()
+        {
+            self.scenes.persistent.insert((*old.scene).type_id(), old);
+        }
+        let mut layer = self.new_layer(scene);
+        let mut ctx = SceneContext {
+            world: &mut layer.world,
+            resources: &mut self.resources,
+            input: &self.inactive,
+            commands: &mut self.scenes.commands,
+            viewport: self.viewport,
+            scale_factor: self.scale_factor,
+            time: 0.,
+            runtime: self.runtime,
+            suspended: false,
+            can_return: false,
+        };
+        layer.scene.initialize(&mut ctx);
+        ctx.world.initialize_all();
+        self.scenes.preloaded = Some(layer);
+    }
+    fn prepare_replacement(&mut self, replacement: Replacement, dt: f32) -> Option<Layer> {
+        let Replacement {
+            scene,
+            prepare,
+            rejected,
+        } = replacement;
+        let mut layer = self.new_layer(scene);
+        let mut commands = SceneCommands {
+            preparing: true,
+            ..Default::default()
+        };
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
+                let mut ctx = SceneContext {
+                    world: &mut layer.world,
+                    resources: &mut self.resources,
+                    input: &self.inactive,
+                    commands: &mut commands,
+                    viewport: self.viewport,
+                    scale_factor: self.scale_factor,
+                    time: 0.,
+                    runtime: self.runtime,
+                    suspended: false,
+                    can_return: self.scenes.can_pop(),
+                };
+                let scene = &mut layer.scene;
+                scene.initialize(&mut ctx);
+                ctx.commands.check_preparation()?;
+                ctx.world.initialize_all();
+                for _ in 0..8 {
+                    scene.update(&mut ctx, dt);
+                    ctx.commands.check_preparation()?;
+                    ctx.world.update(dt);
+                    scene.fixed_update(&mut ctx, dt);
+                    ctx.commands.check_preparation()?;
+                    ctx.world.fixed_update(dt);
+                    if scene.interpolates() {
+                        ctx.world.capture_transforms();
+                        scene.fixed_step_captured(&mut ctx);
+                    }
+                    let mut frame = Frame {
+                        viewport: ctx.viewport,
+                        scale_factor: ctx.scale_factor,
+                        dt,
+                        time: self.runtime,
+                        interpolation: 1.,
+                        clear_color: self.config.clear_color,
+                        ..Default::default()
+                    };
+                    ctx.commands.unfinished = false;
+                    ctx.commands.warmup = true;
+                    scene.draw(&mut ctx, &mut frame);
+                    if !scene.draws_world() {
+                        ctx.world.draw(&mut frame);
+                    }
+                    ctx.commands.warmup = false;
+                    ctx.commands.check_preparation()?;
+                    if !ctx.commands.unfinished {
+                        break;
+                    }
+                }
+                prepare(&mut ctx)?;
+                ctx.commands.check_preparation()
+            }))
+            .unwrap_or_else(|panic| {
+                Err(panic
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_else(|| "scene preparation panicked".into()))
+            });
+        drop(commands);
+        if let Err(error) = result {
+            drop(layer);
+            rejected(error);
+            None
+        } else {
+            Some(layer)
+        }
+    }
+    fn apply(&mut self, change: Change) {
+        self.apply_timed(change, 0.);
+    }
+    fn apply_timed(&mut self, change: Change, dt: f32) {
+        let mut previous = None;
+        let mut reset_layers = Vec::new();
+        let mut returned = false;
+        let mut popped = false;
+        // A scene set up ahead has been initialized, and must not be again.
+        let mut ready = false;
+        match change {
+            Change::Safe(replacement) => {
+                let Some(layer) = self.prepare_replacement(replacement, dt) else {
+                    return;
+                };
+                ready = true;
+                previous = self.scenes.layers.pop();
+                self.scenes.layers.push(layer);
+            }
+            Change::Pop => {
+                if !self.scenes.can_pop() {
+                    return;
+                }
+                previous = self.scenes.layers.pop();
+                self.scenes.layers.last_mut().unwrap().below = SceneBelow::Running;
+                popped = true;
+            }
+            Change::Push(scene, below) => {
+                let layer = self.new_layer(scene);
+                self.push_layer(layer, below)
+            }
+            Change::PushPreloaded(key, below) => {
+                let Some(layer) = self.take_preloaded(key) else {
+                    return;
+                };
+                ready = true;
+                self.push_layer(layer, below);
+            }
+            Change::Restore(key) => {
+                let Some(layer) = self.scenes.persistent.remove(&key) else {
+                    return;
+                };
+                previous = self.scenes.layers.pop();
+                self.scenes.layers.push(layer);
+                returned = true;
+            }
+            Change::Reset(scene) => {
+                // Keep assets shared with the new scene alive until it has finished setup.
+                reset_layers = std::mem::take(&mut self.scenes.layers);
+                let layer = self.new_layer(scene);
+                self.scenes.layers.push(layer);
+            }
+            Change::Replace(scene) => {
+                previous = self.scenes.layers.pop();
+                let layer = self.new_layer(scene);
+                self.scenes.layers.push(layer);
+            }
+            Change::ReplacePreloaded(key) => {
+                let Some(layer) = self.take_preloaded(key) else {
+                    return;
+                };
+                ready = true;
+                previous = self.scenes.layers.pop();
+                self.scenes.layers.push(layer);
+            }
+            Change::Within(change) => {
+                if !self.scenes.layers.is_empty() {
+                    let (_, mut ctx) = self.context_at(self.scenes.depth(), false);
+                    change(&mut ctx);
+                }
+                return;
+            }
+        }
+        self.scenes.generation += 1;
+        self.physics.reset();
+        // Before the scene initializes, so it finds the mixer and listener in its world.
+        crate::sound::sync_scene_audio(self);
+        let (scene, mut ctx) = self.context_at(self.scenes.depth(), false);
+        if popped {
+            scene.on_resumed(&mut ctx)
+        } else if returned {
+            scene.on_returned(&mut ctx)
+        } else if !ready {
+            scene.initialize(&mut ctx);
+            ctx.world.initialize_all();
+        }
+        scene.on_shown(&mut ctx);
+        for layer in reset_layers.into_iter().rev() {
+            self.retire(layer);
+        }
+        if let Some(previous) = previous {
+            self.retire(previous)
+        }
+    }
+    /// Takes the next scene change and moves the one in progress along. A change
+    /// through a transition covers the old scene first, the swap is made at the
+    /// start of the tick after the old scene's last frame (see [`Step`]).
+    fn changes(&mut self, dt: f32) {
+        if self.scenes.fade.is_none()
+            && let Some((change, transition)) = self.scenes.commands.pending.pop_front()
+        {
+            match transition {
+                Some(transition) if !self.scenes.layers.is_empty() => {
+                    let spec = transition.spec;
+                    self.scenes.fade = Some(Fade {
+                        change: Some(change),
+                        spec,
+                        step: if spec.out_time > 0. {
+                            Step::Covering
+                        } else {
+                            Step::LastFrame
+                        },
+                        elapsed: 0.,
+                    });
+                }
+                // Nothing to cover up: the first scene comes out from under the cover.
+                Some(transition) => {
+                    self.apply(change);
+                    self.scenes.fade = Some(Fade {
+                        change: None,
+                        spec: transition.spec,
+                        step: Step::Holding,
+                        elapsed: 0.,
+                    });
+                }
+                None => self.apply_timed(change, dt),
+            }
+        }
+        if let Some(mut fade) = self.scenes.fade.take() {
+            let mut over = false;
+            match fade.step {
+                Step::Covering => {
+                    fade.elapsed += dt;
+                    if fade.elapsed >= fade.spec.out_time {
+                        fade.step = Step::LastFrame;
+                    }
+                }
+                Step::Swap => {
+                    if let Some(change) = fade.change.take() {
+                        self.apply(change);
+                    }
+                    fade.step = Step::Holding;
+                    fade.elapsed = 0.;
+                }
+                Step::Uncovering => {
+                    fade.elapsed += dt;
+                    over = fade.elapsed >= fade.spec.in_time;
+                }
+                Step::LastFrame | Step::Holding => {}
+            }
+            if !over {
+                self.scenes.fade = Some(fade);
+            }
+        }
+        self.preload_now();
+    }
+    /// After the scenes were drawn: the old scene's last frame is out, or the new one
+    /// has been drawn whole and the cover can come off.
+    fn after_draw(&mut self, dt: f32) {
+        let unfinished = std::mem::take(&mut self.scenes.commands.unfinished);
+        let Some(fade) = &mut self.scenes.fade else {
+            return;
+        };
+        match fade.step {
+            Step::LastFrame => fade.step = Step::Swap,
+            Step::Holding => {
+                if unfinished {
+                    fade.elapsed += dt;
+                }
+                if unfinished && fade.elapsed < Fade::MAX_HOLD {
+                    return;
+                }
+                if fade.spec.in_time > 0. {
+                    fade.step = Step::Uncovering;
+                    fade.elapsed = 0.;
+                } else {
+                    self.scenes.fade = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Moves the scripted and keyboard-driven inputs on, before any scene reads input.
+    fn drive_input(&mut self, elapsed: f32) {
+        #[cfg(feature = "tools")]
+        if self.resources.contains::<LocalBridge>() {
+            let _ = self.pump_local_bridge();
+        }
+        #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
+        if self.resources.contains::<EditorBridge>() {
+            self.dispatch_editor_bridge();
+        }
+        if let Some(script) = &mut self.script {
+            script.advance(elapsed as f64, &mut self.input);
+            if script.wants_quit() {
+                self.scenes.commands.exit = true;
+            }
+            if !script.is_finished() {
+                // A script plays in time, so the frames it plays in keep coming.
+                self.scenes.commands.request_smooth();
+            }
+        }
+        if let Some(pad) = &mut self.keyboard_pad {
+            pad.update(&mut self.input);
+        }
+    }
+    /// Runs what finished on other threads, and work that has no thread to run on.
+    fn pump_work(&mut self, dt: f32) {
+        // Files that changed on disk are noticed, and what was cached from them dropped.
+        #[cfg(feature = "assets")]
+        if let Some(assets) = self.resources.get::<crate::assets2d::Assets2D>() {
+            assets.pump(dt);
+        }
+        #[cfg(not(feature = "assets"))]
+        let _ = dt;
+        let mut more = false;
+        for pump in &self.pumps {
+            more |= pump.pump_budgeted(self.pump_budget).more_pending();
+        }
+        if more {
+            // The queue wasn't emptied inside the budget, carry on next frame.
+            self.scenes.commands.request_frames(1);
+        }
+    }
+    /// Timers, coroutines and tweens ride on the simulation clock: they stand still
+    /// while paused and follow the time scale.
+    #[cfg(feature = "effects")]
+    fn tick_services(&mut self, scaled: f32) {
+        use crate::tween::{TimerScheduler, TweenContext};
+        if let Some(timers) = self.resources.get_mut::<TimerScheduler>() {
+            timers.update(scaled);
+            if timers.active_timer_count() + timers.active_coroutine_count() > 0 {
+                self.scenes.commands.request_frames(1);
+            }
+        }
+        if let Some(tweens) = self.resources.get_mut::<TweenContext>() {
+            tweens.tick(scaled);
+            if tweens.needs_smooth_frame() {
+                self.scenes.commands.request_smooth();
+            } else if tweens.needs_frame() {
+                self.scenes.commands.request_frame();
+            }
+        }
+    }
+
+    /// Advance one display frame without a window. Native and browser hosts use
+    /// this same path. Feed platform events before calling this method.
+    pub fn tick(&mut self, elapsed: f32) -> &Frame {
+        let locale = game_locale(&self.resources);
+        let h = self
+            .resources
+            .get::<crate::presentation::DisplayColorStatus>()
+            .map_or(1., |status| status.ui_headroom);
+        horizon_graphics::UiHdr::with_headroom(h, || {
+            crate::ui::localization::with_game(locale, || self.tick_frame(elapsed))
+        })
+    }
+
+    fn tick_frame(&mut self, elapsed: f32) -> &Frame {
+        let diagnostics = std::sync::Arc::clone(&self.diagnostics);
+        let stages = &diagnostics.frames;
+        let elapsed = if elapsed.is_finite() {
+            elapsed.max(0.)
+        } else {
+            0.
+        };
+        self.runtime += elapsed as f64;
+        let dt = elapsed.min(self.config.max_delta.max(0.));
+        let _gesture = haptics::Scope::enter(false);
+        stages.time(FrameStage::Input, || self.drive_input(elapsed));
+        self.haptics.activate(&self.input);
+        stages.time(FrameStage::Pump, || {
+            // Re-arm before taking the batch so a nested post wakes the next tick.
+            if let Some(wake) = &self.work_wake {
+                wake.pending.store(false, Ordering::Release);
+            }
+            self.simulation.run_pending();
+            self.pump_work(dt);
+            crate::loading::pump_engine(self);
+        });
+        self.changes(dt);
+        if let Some(paused) = self.scenes.commands.pause_request.take() {
+            self.scenes.paused = paused;
+        }
+        crate::sound::sync_scene_audio(self);
+        let single = std::mem::take(&mut self.scenes.single_step);
+        let scaled = if single {
+            self.physics.step_seconds() as f32
+        } else if self.scenes.paused {
+            0.
+        } else {
+            let delta = dt * self.time_scale.max(0.);
+            if delta.is_finite() { delta } else { 0. }
+        };
+        self.total_time += scaled as f64;
+        let updating = stages.stage(FrameStage::Update);
+        if !self.scenes.paused || single {
+            #[cfg(feature = "effects")]
+            self.tick_services(scaled);
+            let lap = Lap::start(&self.loops);
+            for i in 0..self.scenes.layers.len() {
+                if !self.scenes.layers[i].below.updates() {
+                    continue;
+                }
+                self.scenes.layers[i].time += scaled as f64;
+                let (scene, mut ctx) = self.context_at(i, i < self.scenes.depth());
+                scene.update(&mut ctx, scaled);
+                ctx.world.update(scaled);
+            }
+            lap.record(&mut self.loops, Loop::Update);
+            let lap = Lap::start(&self.loops);
+            let steps = if single {
+                1
+            } else {
+                self.physics.advance(scaled as f64)
+            };
+            let step = self.physics.step_seconds() as f32;
+            // A catch-up tick must not replay a click or a text edit.
+            let steady = (steps > 1).then(|| {
+                let mut state = self.input.clone();
+                state.end_frame();
+                state
+            });
+            for turn in 0..steps {
+                for i in 0..self.scenes.layers.len() {
+                    if !self.scenes.layers[i].below.updates() {
+                        continue;
+                    }
+                    let (scene, mut ctx) = self.context_at(i, i < self.scenes.depth());
+                    if turn > 0
+                        && !ctx.suspended
+                        && let Some(held) = &steady
+                    {
+                        ctx.input = held;
+                    }
+                    scene.fixed_update(&mut ctx, step);
+                    ctx.world.fixed_update(step);
+                    if scene.interpolates() {
+                        ctx.world.capture_transforms();
+                        scene.fixed_step_captured(&mut ctx);
+                    }
+                }
+            }
+            if steps > 0 {
+                lap.record(&mut self.loops, Loop::Fixed);
+            }
+        }
+        drop(updating);
+        let drawing = stages.stage(FrameStage::Draw);
+        let mut frame = std::mem::take(&mut self.frame);
+        frame.canvas.clear();
+        frame.ui_canvas.clear();
+        frame.wake_after = None;
+        frame.presentation.clear_frame_overlays();
+        if let Some(presentation) = self.scenes.commands.presentation.take() {
+            frame.presentation = presentation;
+        }
+        frame.viewport = self.viewport;
+        frame.scale_factor = self.scale_factor;
+        frame.clear_color = self.clear_override.unwrap_or(self.config.clear_color);
+        frame.interpolation = if self.scenes.paused || single {
+            1.
+        } else {
+            self.physics.alpha()
+        };
+        frame.dt = dt;
+        frame.time = self.runtime;
+        #[cfg(feature = "effects")]
+        {
+            frame.lighting = None;
+            frame.switches_lighting = false;
+        }
+        let lap = Lap::start(&self.loops);
+        // Loading and update callbacks can switch the language after the tick
+        // began. Even a paused scene below an overlay may still be drawn.
+        crate::ui::localization::with_game(game_locale(&self.resources), || {
+            for i in 0..self.scenes.layers.len() {
+                if !self.scenes.layers[i].below.draws() {
+                    continue;
+                }
+                let (scene, mut ctx) = self.context_at(i, i < self.scenes.depth());
+                scene.draw(&mut ctx, &mut frame);
+                if !scene.draws_world() {
+                    ctx.world.draw(&mut frame);
+                }
+            }
+        });
+        self.after_draw(dt);
+        if let Some(after) = frame.wake_after {
+            self.scenes
+                .commands
+                .request_redraw_after(Duration::from_secs_f32(after.max(0.0)));
+        }
+        // The boot screen comes down once a scene has drawn, and a covering load puts it over the frame.
+        if let Some(loading) = self.resources.get::<crate::loading::LoadingService>() {
+            if !self.scenes.layers.is_empty() {
+                loading.scene_drawn();
+            }
+            loading.draw(&mut frame);
+        }
+        // The cover goes over everything, drawn by the pipeline on the finished frame.
+        if let Some(fade) = &self.scenes.fade {
+            let (cover, arriving) = fade.cover();
+            frame.presentation.transition = Some(Transition2D::manual(fade.spec, cover, arriving));
+            self.scenes.transition_owned = true;
+        } else if std::mem::take(&mut self.scenes.transition_owned) {
+            frame.presentation.transition = None;
+        }
+        lap.record(&mut self.loops, Loop::Draw);
+        drop(drawing);
+        if self.scenes.fade.is_some() {
+            // The cover moves with every frame the display shows.
+            self.scenes.commands.request_smooth();
+            self.scenes.commands.request_redraw()
+        } else if !self.scenes.commands.pending.is_empty() {
+            self.scenes.commands.request_redraw()
+        }
+        self.capture
+            .advance(self.runtime, &mut self.scenes.commands);
+        self.input.end_frame();
+        self.frame = frame;
+        &self.frame
+    }
+}
+
+#[cfg(test)]
+mod transition_tests {
+    use super::*;
+    #[test]
+    fn direct_ui_scales_pixel_titles_before_input_and_draw() {
+        use crate::ui::{Ui, panels::TitleBar};
+        struct Title;
+        fn check(mut apply: impl FnMut(&mut Ui)) {
+            let mut ui = Ui::new();
+            let id = ui.add(TitleBar::new("Window").with_pixel_sized(true));
+            ui.set_scales(2., 1.);
+            assert_eq!(ui.get::<TitleBar>(id).unwrap().bar_height(), 16.);
+            apply(&mut ui);
+            assert_eq!(ui.display_scale(), 2.);
+            assert_eq!(ui.get::<TitleBar>(id).unwrap().bar_height(), 32.);
+        }
+        impl Scene for Title {
+            fn update(&mut self, ctx: &mut SceneContext<'_>, dt: f32) {
+                check(|ui| ctx.update_ui(ui, dt));
+                ctx.resources.insert(true);
+            }
+            fn draw(&mut self, ctx: &mut SceneContext<'_>, frame: &mut Frame) {
+                check(|ui| frame.draw_ui(ui));
+                ctx.resources.insert(2u8);
+            }
+        }
+        let mut engine = GameEngine::new(Default::default());
+        engine.resize([1024, 768], 2.);
+        engine.start(Title);
+        engine.tick(1. / 60.);
+        assert_eq!(engine.resources.get::<bool>(), Some(&true));
+        assert_eq!(engine.resources.get::<u8>(), Some(&2));
+    }
+
+    #[test]
+    fn catching_up_repeats_held_input_but_not_the_press_and_isolates_the_scene_below() {
+        use crate::input::Key;
+        struct Observer;
+        impl Scene for Observer {
+            fn fixed_update(&mut self, c: &mut SceneContext<'_>, _: f32) {
+                let sample = (
+                    c.suspended,
+                    c.input.pressed(Key::Space),
+                    c.input.down(Key::Space),
+                );
+                c.resources
+                    .get_or_default::<Vec<(bool, bool, bool)>>()
+                    .push(sample);
+            }
+        }
+        let mut engine = GameEngine::new(Default::default());
+        engine.start(Observer);
+        engine.scenes.commands.push(Observer, SceneBelow::Updated);
+        engine.tick(0.);
+        engine.push_input(InputEvent::key(Key::Space, true));
+        engine.tick((engine.physics.step_seconds() * 2.5) as f32);
+        let seen = engine.resources.get::<Vec<(bool, bool, bool)>>().unwrap();
+        assert_eq!(
+            seen,
+            &[
+                (true, false, false),
+                (false, true, true),
+                (true, false, false),
+                (false, false, true)
+            ]
+        );
+    }
+    struct FactoryScene;
+    impl Scene for FactoryScene {
+        fn on_shown(&mut self, c: &mut SceneContext<'_>) {
+            c.resources
+                .get_or_default::<Vec<&'static str>>()
+                .push("shown");
+        }
+        fn on_retired(&mut self, c: &mut SceneContext<'_>) {
+            c.resources
+                .get_or_default::<Vec<&'static str>>()
+                .push("retired");
+        }
+        fn fixed_update(&mut self, c: &mut SceneContext<'_>, _: f32) {
+            *c.resources.get_or_default::<u32>() += 1;
+        }
+    }
+    #[test]
+    fn reset_prepares_incoming_before_releasing_old_and_step_draws_current() {
+        let mut engine = GameEngine::new(EngineConfig::default());
+        engine.start(FactoryScene);
+        engine.start(FactoryScene);
+        assert_eq!(
+            engine.resources.get::<Vec<&str>>().unwrap(),
+            &["shown", "shown", "retired"]
+        );
+        engine.scenes.commands.register_scene(|| FactoryScene);
+        assert!(!engine.scenes.commands.try_set_registered_scene("Missing"));
+        assert!(
+            engine
+                .scenes
+                .commands
+                .try_set_registered_scene("factoryscene")
+        );
+        engine.tick(0.);
+        engine.scenes.step();
+        assert_eq!(engine.tick(0.5).interpolation, 1.);
+        engine.tick(0.5);
+        assert_eq!(engine.resources.get::<u32>(), Some(&1));
+        engine.finish_scenes();
+        assert!(engine.scenes.layers.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod replacement_tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+    struct Live;
+    impl Scene for Live {}
+    struct Probe {
+        drops: Rc<Cell<usize>>,
+        draws: Rc<Cell<usize>>,
+        redirect: bool,
+    }
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            self.drops.set(self.drops.get() + 1);
+        }
+    }
+    impl Scene for Probe {
+        fn update(&mut self, ctx: &mut SceneContext<'_>, _: f32) {
+            if self.redirect {
+                ctx.commands.set_scene(Live);
+            }
+        }
+        fn draw(&mut self, ctx: &mut SceneContext<'_>, _: &mut Frame) {
+            if ctx.commands.is_warmup_draw() {
+                self.draws.set(self.draws.get() + 1);
+                if self.draws.get() == 1 {
+                    ctx.commands.report_unfinished();
+                }
+            }
+        }
+    }
+    #[test]
+    fn held_load_is_checked_before_activation() {
+        use crate::loading::{Load, LoadingExt};
+        let mut e = GameEngine::new(Default::default());
+        e.start(Live);
+        let service = e.loading();
+        let load = service.start(
+            Load::new("bad redirect")
+                .build(|_, _| {
+                    Ok(Probe {
+                        drops: Default::default(),
+                        draws: Default::default(),
+                        redirect: true,
+                    })
+                })
+                .hold(),
+        );
+        e.tick(0.);
+        assert!(!service.activate_safely::<Live>(
+            &load,
+            &mut e.scenes.commands,
+            |_| unreachable!()
+        ));
+        let seen = Rc::new(Cell::new(false));
+        let mark = seen.clone();
+        assert!(
+            service
+                .activate_safely::<Probe>(&load, &mut e.scenes.commands, move |_| mark.set(true))
+        );
+        e.tick(0.);
+        assert!(seen.get());
+        assert!(e.scenes.active::<Live>().is_some());
+        assert!(service.held().is_none());
+    }
+
+    #[test]
+    fn failed_activation_and_redirect_preserve_the_stack() {
+        let mut e = GameEngine::new(Default::default());
+        e.start(Live);
+        e.scenes.commands.push(Live, SceneBelow::Suspended);
+        e.tick(0.);
+        let generation = e.scenes.generation;
+        for redirect in [false, true] {
+            let drops = Rc::new(Cell::new(0));
+            let draws = Rc::new(Cell::new(0));
+            let seen = Rc::new(Cell::new(false));
+            let mark = seen.clone();
+            let probe = Probe {
+                drops: drops.clone(),
+                draws: draws.clone(),
+                redirect,
+            };
+            e.scenes.commands.set_scene_safely_with(
+                probe,
+                |_| Err("activation".into()),
+                move |_| {
+                    assert_eq!(drops.get(), 1);
+                    mark.set(true);
+                },
+            );
+            e.tick(0.);
+            assert!(seen.get());
+            assert_eq!(draws.get(), if redirect { 0 } else { 2 });
+            assert_eq!(e.scenes.depth(), 1);
+            assert_eq!(e.scenes.generation, generation);
+            assert!(e.scenes.active::<Live>().is_some());
+            assert!(e.scenes.commands.pending.is_empty());
+        }
+        let draws = Rc::new(Cell::new(0));
+        e.scenes.commands.set_scene_safely(
+            Probe {
+                drops: Default::default(),
+                draws: draws.clone(),
+                redirect: false,
+            },
+            |err| panic!("{err}"),
+        );
+        e.tick(0.);
+        assert_eq!(draws.get(), 2);
+        assert_eq!(e.scenes.generation, generation + 1);
+        assert!(e.scenes.active::<Probe>().is_some());
+    }
+    #[cfg(feature = "assets")]
+    #[test]
+    fn missing_reload_retains_current_scene() {
+        let mut e = GameEngine::new(Default::default());
+        e.start(Live);
+        let generation = e.scenes.generation;
+        let reported = Rc::new(Cell::new(false));
+        let seen = reported.clone();
+        e.replace_asset_scene(
+            "absent.scene.hor",
+            crate::assets2d::Registry::standard(),
+            None,
+            true,
+            move |_| seen.set(true),
+        );
+        e.tick(0.);
+        assert!(reported.get());
+        assert_eq!(e.scenes.generation, generation);
+        assert!(e.scenes.active::<Live>().is_some());
+    }
+}

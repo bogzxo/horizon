@@ -1,0 +1,22 @@
+﻿[package]
+name = "horizon-physics2d"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = ["scene"]
+scene = ["dep:horizon-scene", "dep:horizon-graphics", "dep:horizon-camera"]
+gpu-particles = ["horizon-particles/graphics", "dep:horizon-graphics", "dep:bytemuck"]
+
+[dependencies]
+serde.workspace = true
+glam.workspace = true
+horizon-particles = { path = "../horizon-particles", default-features = false }
+horizon-scene = { workspace = true, optional = true }
+horizon-graphics = { workspace = true, optional = true }
+horizon-camera = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
+
+[lints]
+workspace = true

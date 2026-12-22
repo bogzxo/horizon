@@ -1,0 +1,381 @@
+//! What crosses from the simulation to the renderer and back.
+
+use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use glam::{Quat, Vec3};
+use horizon_core::threading::WorkScheduler;
+use horizon_nanite::MeshAsset;
+use horizon_nanite::gpu::{GpuEnvironment, GpuInstance, GpuLight, GpuMaterial};
+
+use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
+
+/// Written by the simulation, read by the renderer. `Send + Sync`, no `Rc`, no references into the world.
+#[derive(Default)]
+pub struct RenderWorld3D {
+    /// Goes up with every filled world.
+    pub epoch: u64,
+    /// Usually one. Hex has one a pane.
+    pub views: Vec<View3D>,
+    /// Dense, with a stable index while an entity lives. `GpuInstance::mesh` is a [`MeshHandle`]'s number.
+    pub instances: Vec<GpuInstance>,
+    /// Merged ranges of `instances`, the only part that is uploaded.
+    pub moved: Vec<Range<u32>>,
+    /// Material numbers. An instance's slots start at its `material_base`.
+    pub instance_materials: Vec<u32>,
+    pub materials: Vec<GpuMaterial>,
+    /// Positions are in world space here. The renderer makes them relative to each view's camera.
+    pub lights: Vec<GpuLight>,
+    pub probes: Vec<ReflectionProbe>,
+    pub environment: GpuEnvironment,
+    /// New since the last epoch.
+    pub meshes: Vec<(MeshHandle, Arc<dyn MeshAsset>)>,
+}
+
+impl RenderWorld3D {
+    /// Empties it for the next frame and keeps every allocation. `epoch` stays.
+    pub fn clear(&mut self) {
+        self.views.clear();
+        self.instances.clear();
+        self.moved.clear();
+        self.instance_materials.clear();
+        self.materials.clear();
+        self.lights.clear();
+        self.probes.clear();
+        self.meshes.clear();
+        self.environment = GpuEnvironment::default();
+    }
+}
+
+/// The number of a mesh, given out by the simulation and never used twice while a mesh is alive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MeshHandle(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Projection3D {
+    /// Vertical angle in degrees. There is no far plane.
+    Perspective { fov: f32 },
+    /// Metres from the bottom of the view to its top.
+    Orthographic { height: f32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Camera {
+    pub position: Vec3,
+    /// Identity looks along -Z with Y up.
+    pub rotation: Quat,
+    pub projection: Projection3D,
+    /// Metres.
+    pub near: f32,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            projection: Projection3D::Perspective { fov: 70.0 },
+            near: 0.05,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct View3D {
+    pub layer: GpuLayer,
+    /// Pixels of the pane. The layer is `Settings3D::render_scale` times as large.
+    pub extent: [u32; 2],
+    pub camera: Camera,
+    /// Of the last rendered frame, not of the last tick.
+    pub previous: Camera,
+    /// The camera jumped, or time did: history and the last HZB are not used.
+    pub cut: bool,
+    pub settings: Settings3D,
+    pub debug: DebugView,
+    pub freeze_culling: bool,
+}
+
+impl Default for View3D {
+    fn default() -> Self {
+        Self {
+            layer: GpuLayer::default(),
+            extent: [1280, 720],
+            camera: Camera::default(),
+            previous: Camera::default(),
+            cut: true,
+            settings: Settings3D::default(),
+            debug: DebugView::Lit,
+            freeze_culling: false,
+        }
+    }
+}
+
+/// A box that captures its surroundings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReflectionProbe {
+    /// Stays the same while the probe lives.
+    pub entity: u32,
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub half_extent: Vec3,
+    /// Metres over which it fades at the box's edge.
+    pub blend: f32,
+    /// The higher one wins where boxes overlap.
+    pub priority: i32,
+    /// Captured again all the time, and not only when it moves.
+    pub always: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GiMode {
+    Off,
+    Sky,
+    #[default]
+    Probes,
+    RadianceCache,
+}
+
+/// Everything about one view that is a matter of taste or speed. What the scene looks like, such as the
+/// sun and the fog, is in `GpuEnvironment`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings3D {
+    /// How far, in pixels, a drawn LOD may be from the finest one.
+    pub threshold_px: f32,
+    pub render_scale: f32,
+    /// Texels of the shadow atlas.
+    pub shadow_pool: [u32; 2],
+    /// The most that may run. The scene's own `gi_mode` can ask for less.
+    pub gi: GiMode,
+    pub glass_layers: u32,
+    /// Clusters at most this large on screen go to the compute rasteriser. `None` takes 24 with 64-bit
+    /// atomics and 0 without.
+    pub sw_max_px: Option<f32>,
+    pub geometry_heap_bytes: u64,
+    /// `None` takes what the device does best.
+    pub hardware_raster: Option<HardwareRaster>,
+    pub software_raster: Option<SoftwareRaster>,
+    pub occlusion_culling: bool,
+    pub gtao: bool,
+    pub taa: bool,
+    pub bloom: bool,
+    pub bloom_intensity: f32,
+    pub bloom_threshold: f32,
+    /// Off keeps the exposure at the environment's `exposure_bias`.
+    pub auto_exposure: bool,
+}
+
+impl Default for Settings3D {
+    fn default() -> Self {
+        Self {
+            threshold_px: 1.0,
+            render_scale: 1.0,
+            shadow_pool: [4096, 4096],
+            gi: GiMode::Probes,
+            glass_layers: 2,
+            sw_max_px: None,
+            geometry_heap_bytes: 128 << 20,
+            hardware_raster: None,
+            software_raster: None,
+            occlusion_culling: true,
+            gtao: true,
+            taa: true,
+            bloom: true,
+            bloom_intensity: 0.25,
+            bloom_threshold: 1.0,
+            auto_exposure: true,
+        }
+    }
+}
+
+impl Settings3D {
+    pub fn low() -> Self {
+        Self {
+            threshold_px: 2.0,
+            render_scale: 0.67,
+            shadow_pool: [2048, 2048],
+            gi: GiMode::Sky,
+            glass_layers: 1,
+            geometry_heap_bytes: 64 << 20,
+            ..Self::default()
+        }
+    }
+
+    /// The geometry heap is cut to what the device can bind.
+    pub fn high() -> Self {
+        Self {
+            threshold_px: 0.7,
+            shadow_pool: [8192, 4096],
+            gi: GiMode::RadianceCache,
+            glass_layers: 4,
+            geometry_heap_bytes: 2 << 30,
+            ..Self::default()
+        }
+    }
+}
+
+/// The visualisers of plan section 13.4.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DebugView {
+    #[default]
+    Lit,
+    Clusters,
+    Triangles,
+    Lod,
+    Overdraw,
+    Normals,
+    RoughnessMetallic,
+    Lighting,
+}
+
+impl DebugView {
+    pub const ALL: [Self; 8] = [
+        Self::Lit,
+        Self::Clusters,
+        Self::Triangles,
+        Self::Lod,
+        Self::Overdraw,
+        Self::Normals,
+        Self::RoughnessMetallic,
+        Self::Lighting,
+    ];
+
+    /// The name `pipeline3d.debug_view` takes. `freeze_culling` is a switch of its own, see [`View3D`].
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Lit => "lit",
+            Self::Clusters => "clusters",
+            Self::Triangles => "triangles",
+            Self::Lod => "lod",
+            Self::Overdraw => "overdraw",
+            Self::Normals => "normals",
+            Self::RoughnessMetallic => "roughness_metallic",
+            Self::Lighting => "lighting",
+        }
+    }
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|view| view.name() == name)
+    }
+}
+
+/// Of a frame two or three frames ago.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stats3D {
+    pub instances: u32,
+    pub clusters_tested: u32,
+    pub clusters_hardware: u32,
+    pub clusters_software: u32,
+    pub triangles: u32,
+    pub pages_resident: u32,
+    pub pages_missing: u32,
+    /// The bits of the `C_OVERFLOW` counter: 1 nodes, 2 clusters, 4 visible clusters.
+    pub overflow: u32,
+    pub hardware: HardwareRaster,
+    pub software: SoftwareRaster,
+    /// Milliseconds a step, by [`frame::Step::name`](crate::frame::Step::name). Empty without timestamps.
+    pub gpu_ms: Vec<(&'static str, f32)>,
+}
+
+impl Default for Stats3D {
+    fn default() -> Self {
+        Self {
+            instances: 0,
+            clusters_tested: 0,
+            clusters_hardware: 0,
+            clusters_software: 0,
+            triangles: 0,
+            pages_resident: 0,
+            pages_missing: 0,
+            overflow: 0,
+            hardware: HardwareRaster::VertexPulling,
+            software: SoftwareRaster::Off,
+            gpu_ms: vec![],
+        }
+    }
+}
+
+/// Asks [`Render3D::picked`](crate::Render3D::picked) for the answer of one pick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PickTicket(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PickAnswer {
+    /// Ask again in the next frame.
+    Pending,
+    /// The sky, a pixel outside the view, or a ticket that was already answered.
+    Nothing,
+    Hit(Pick3D),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pick3D {
+    /// `GpuInstance::entity` of what is there.
+    pub entity: u32,
+    /// Place in [`RenderWorld3D::instances`] when the pick was drawn.
+    pub instance: u32,
+    /// In world space, on the surface under the pixel.
+    pub position: Vec3,
+    pub normal: Vec3,
+}
+
+/// Runs the page reads of the streamer somewhere else than on the render thread.
+pub trait PageJobs: Send + Sync {
+    /// Runs `job` once, soon, on any thread. It must not wait for it.
+    fn start(&self, job: Box<dyn FnOnce() + Send>);
+}
+
+impl PageJobs for Arc<WorkScheduler> {
+    fn start(&self, job: Box<dyn FnOnce() + Send>) {
+        static READS: AtomicU64 = AtomicU64::new(0);
+        let key = format!("nanite-page-{}", READS.fetch_add(1, Ordering::Relaxed));
+        let work = move |_| {
+            job();
+            Ok(())
+        };
+        WorkScheduler::start(self, key, "Streaming geometry", work, None, false);
+    }
+}
+
+/// Reads on the caller's thread, for tests.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InlineJobs;
+
+impl PageJobs for InlineJobs {
+    fn start(&self, job: Box<dyn FnOnce() + Send>) {
+        job();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_render_world_crosses_threads() {
+        fn crosses<T: Send + Sync>() {}
+        crosses::<RenderWorld3D>();
+    }
+
+    #[test]
+    fn debug_views_are_found_by_name() {
+        for view in DebugView::ALL {
+            assert_eq!(DebugView::from_name(view.name()), Some(view));
+        }
+        assert_eq!(DebugView::from_name("freeze_culling"), None);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn page_jobs_run_on_the_scheduler() {
+        let jobs: Arc<dyn PageJobs> = Arc::new(WorkScheduler::new(2));
+        let (done, ended) = std::sync::mpsc::channel();
+        for page in 0..8 {
+            let done = done.clone();
+            jobs.start(Box::new(move || done.send(page).unwrap()));
+        }
+        drop(done);
+        let mut pages: Vec<i32> = ended.iter().collect();
+        pages.sort_unstable();
+        assert_eq!(pages, (0..8).collect::<Vec<_>>());
+    }
+}

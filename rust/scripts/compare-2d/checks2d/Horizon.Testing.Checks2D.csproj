@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    A build overlay for scripts/compare-2d.ps1, not part of any solution. It compiles the ORIGINAL sources of
+    Horizon.Testing, linked in place and never copied or edited, into an assembly of its own whose entry point is
+    Program.cs in this folder instead of Horizon.Testing/Program.cs. The only thing the entry point changes is which
+    check scenes the original TestHost is given: an explicit 2D allowlist. The 3D check sources are compiled because
+    the original catalog names them, and are never instantiated.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <OutputType>Exe</OutputType>
+    <!-- Horizon, Horizon.UI and Horizon.Terminal grant InternalsVisibleTo to the assembly named Horizon.Testing and to no other,
+         and the original sources use those internals. Under any other name they do not compile (CS0122, CS0507; checked by
+         compare-2d\typecheck.ps1). The project and its output folder keep the name Horizon.Testing.Checks2D, so nothing
+         shares a folder with the original build. -->
+    <AssemblyName>Horizon.Testing</AssemblyName>
+    <RootNamespace>Horizon.Testing</RootNamespace>
+    <OriginalTesting>$(MSBuildThisFileDirectory)..\..\..\..\Horizon.Testing\</OriginalTesting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="$(OriginalTesting)**\*.cs"
+             Exclude="$(OriginalTesting)Program.cs;$(OriginalTesting)bin\**;$(OriginalTesting)obj\**"
+             LinkBase="original" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="$(OriginalTesting)shaders\**\*" Link="shaders\%(RecursiveDir)%(Filename)%(Extension)">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="$(OriginalTesting)Assets\**\*" Link="Assets\%(RecursiveDir)%(Filename)%(Extension)">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\..\Horizon\Horizon.csproj" />
+    <ProjectReference Include="..\..\..\..\Horizon.Platform.Desktop\Horizon.Platform.Desktop.csproj" />
+    <ProjectReference Include="..\..\..\..\Horizon.UI\Horizon.UI.csproj" />
+    <ProjectReference Include="..\..\..\..\Horizon.Terminal\Horizon.Terminal.csproj" />
+    <ProjectReference Include="..\..\..\..\Horizon.HIDL\Horizon.HIDL.csproj" />
+  </ItemGroup>
+
+</Project>

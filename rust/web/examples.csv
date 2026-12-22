@@ -1,0 +1,12 @@
+example,features
+web_canvas,assets+audio
+hello_desktop_app,assets
+hello_game,effects
+acrylic_bank,assets
+sales_dashboard,assets
+system_monitor,assets
+gallery2d,assets+gameplay+effects+editor+audio+tools+gamepad
+three_body,assets+effects
+editor_tools,assets+editor+tools
+gameplay2d,assets+gameplay+effects+gamepad
+dock_workspace,assets+editor

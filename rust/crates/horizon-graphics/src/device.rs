@@ -1,0 +1,493 @@
+use std::sync::{Arc, OnceLock};
+use thiserror::Error;
+
+mod formats;
+mod readback;
+pub use formats::{
+    TargetFormat, convert_rgb10a2_to_float32, convert_rgb10a2_to_rgba8, convert_rgba8_to_float32,
+    convert_rgba16f_to_float32, convert_rgba16f_to_srgb8, half_to_f32, linear_to_srgb_byte,
+    srgb_byte_to_linear,
+};
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug, Error)]
+pub enum GraphicsError {
+    #[error("WebGPU adapter unavailable: {0}")]
+    Adapter(#[from] wgpu::RequestAdapterError),
+    #[error("WebGPU device unavailable: {0}")]
+    Device(#[from] wgpu::RequestDeviceError),
+    #[error("invalid render size {width} x {height}, maximum dimension is {limit}")]
+    Size { width: u32, height: u32, limit: u32 },
+    #[error("GPU readback failed: {0}")]
+    Readback(String),
+    #[error("device cannot address {bytes} bytes in one buffer")]
+    BufferSize { bytes: u64 },
+    #[error("render target format {format} is not supported by this device")]
+    UnsupportedFormat { format: String },
+    #[error(
+        "readback region {x},{y} {width}x{height} is outside the {texture_width}x{texture_height} texture"
+    )]
+    Region {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        texture_width: u32,
+        texture_height: u32,
+    },
+    #[error(
+        "readback byte range offset {offset} length {length} is outside the {buffer_size}-byte source"
+    )]
+    BufferRange {
+        offset: u64,
+        length: u64,
+        buffer_size: u64,
+    },
+    #[error("readback source is not readable: {0}")]
+    ReadbackSource(String),
+}
+
+/// The tag of the line [`announce_adapter`] prints. `scripts/verify.ps1` matches it per test case.
+#[cfg(not(target_arch = "wasm32"))]
+pub const GPU_DEVICE_TAG: &str = "HORIZON_GPU_DEVICE";
+
+/// With `HORIZON_GPU_TEST=1`, the native GPU opt-ins, says on stderr which adapter a device was made on,
+/// one line for every device: `HORIZON_GPU_DEVICE name="<adapter>" backend=<Backend> type=<DeviceType>`.
+/// Without the variable nothing is printed. Every adapter of the workspace is requested here, so
+/// the line follows the test that made the device, wherever its helper lives.
+#[cfg(not(target_arch = "wasm32"))]
+fn announce_adapter(adapter: &wgpu::Adapter) {
+    if std::env::var("HORIZON_GPU_TEST").as_deref() != Ok("1") {
+        return;
+    }
+    let info = adapter.get_info();
+    eprintln!(
+        "{GPU_DEVICE_TAG} name={:?} backend={:?} type={:?}",
+        info.name, info.backend, info.device_type
+    );
+}
+
+#[derive(Debug, Clone)]
+pub struct GraphicsDevice {
+    pub adapter: wgpu::Adapter,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    /// What the canvas renderers of the device share, made by the first of them.
+    canvas: Arc<OnceLock<crate::renderer::CanvasShared>>,
+}
+
+impl GraphicsDevice {
+    pub(crate) fn canvas_shared(&self) -> &crate::renderer::CanvasShared {
+        self.canvas
+            .get_or_init(|| crate::renderer::CanvasShared::new(&self.device))
+    }
+    /// How many canvas pipelines the device has compiled so far, for measuring a start.
+    #[doc(hidden)]
+    pub fn canvas_pipeline_count(&self) -> usize {
+        self.canvas.get().map_or(0, |shared| shared.pipeline_count())
+    }
+    pub fn instance() -> wgpu::Instance {
+        #[cfg(target_os = "windows")]
+        {
+            // DirectComposition (`DxgiFromVisual`) unlocks `CompositeAlphaMode::PreMultiplied`
+            // on Windows so native DWM Acrylic/Mica backdrops work cleanly without breaking opaque mode.
+            // Default to DX12 so OpenGL's nvoglv64.dll ICD (~41 MB) is never loaded; fall back to
+            // Vulkan only when no DX12 adapter is enumerated.
+            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+            desc.backends = wgpu::Backends::DX12;
+            desc.backend_options.dx12.presentation_system =
+                wgpu::Dx12SwapchainKind::DxgiFromVisual;
+            let desc = desc.with_env();
+            let wanted = desc.backends;
+            let instance = wgpu::Instance::new(desc);
+            if wanted == wgpu::Backends::DX12 {
+                // wgpu 31 makes `enumerate_adapters` async for wasm32; on native Windows it resolves
+                // synchronously on the first poll. Fall back to Vulkan only if no DX12 adapter exists.
+                let waker = std::task::Waker::noop();
+                let mut cx = std::task::Context::from_waker(waker);
+                let mut fut = std::pin::pin!(instance.enumerate_adapters(wgpu::Backends::DX12));
+                if matches!(
+                    std::future::Future::poll(fut.as_mut(), &mut cx),
+                    std::task::Poll::Ready(adapters) if adapters.is_empty()
+                ) {
+                    let mut vk_desc = wgpu::InstanceDescriptor::new_without_display_handle();
+                    vk_desc.backends = wgpu::Backends::VULKAN;
+                    return wgpu::Instance::new(vk_desc);
+                }
+            }
+            return instance;
+        }
+        #[cfg(not(target_os = "windows"))]
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env())
+    }
+    /// Creates an instance tuned for translucent DWM backdrop composition when `translucent` is set.
+    pub fn instance_for_backdrop(translucent: bool) -> wgpu::Instance {
+        #[cfg(target_os = "windows")]
+        {
+            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+            if translucent {
+                desc.backends = wgpu::Backends::DX12;
+                desc.backend_options.dx12.presentation_system =
+                    wgpu::Dx12SwapchainKind::DxgiFromVisual;
+            }
+            return wgpu::Instance::new(desc.with_env());
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = translucent;
+            Self::instance()
+        }
+    }
+    pub async fn headless() -> Result<Self, GraphicsError> {
+        Self::request(&Self::instance(), None).await
+    }
+    pub async fn request(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<Self, GraphicsError> {
+        Self::request_with_timestamps(instance, surface, false).await
+    }
+    /// Request optional pass timestamps only on adapters advertising the feature.
+    pub async fn request_with_timestamps(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        timestamps: bool,
+    ) -> Result<Self, GraphicsError> {
+        let adapter = instance
+            .request_adapter(&adapter_options(
+                surface,
+                wgpu::PowerPreference::HighPerformance,
+            ))
+            .await?;
+        #[cfg(not(target_arch = "wasm32"))]
+        announce_adapter(&adapter);
+        // Deliberately require only core WebGPU features. Don't inherit native binding arrays
+        // from the desktop adapter when developing a portable shader. The WebGPU default limits
+        // are clamped to what the adapter has, so a weak adapter still gets a device, and the
+        // texture size follows the adapter so a swapchain above 8192 pixels still fits.
+        let supported = adapter.limits();
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("Horizon"),
+                required_features: requested_features(adapter.features(), timestamps),
+                required_limits: required_limits(&supported),
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                ..Default::default()
+            })
+            .await?;
+        Ok(Self {
+            adapter,
+            device,
+            queue,
+            canvas: Arc::default(),
+        })
+    }
+    pub fn encoder(&self, label: &str) -> wgpu::CommandEncoder {
+        self.device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
+    }
+    pub fn submit(&self, encoder: wgpu::CommandEncoder) -> Option<wgpu::SubmissionIndex> {
+        self.queue.submit([encoder.finish()])
+    }
+    /// Creates the existing RGBA8 (`rgba8unorm`) render target.
+    pub fn target(&self, width: u32, height: u32) -> Result<RenderTarget, GraphicsError> {
+        self.target_with_format(width, height, TargetFormat::Rgba8)
+    }
+    /// Whether `format` can be used as a render target on this device: it must be allowed as a
+    /// render attachment, a sampled texture and a copy source for readback.
+    pub fn supports_format(&self, format: TargetFormat) -> bool {
+        formats::supported_by_features(
+            self.adapter
+                .get_texture_format_features(format.texture_format()),
+        )
+    }
+    /// Returns the first format in `candidates` that this device supports, in caller preference
+    /// order. Returns [`GraphicsError::UnsupportedFormat`] listing the candidates when none are
+    /// supported or the list is empty.
+    pub fn choose_target_format(
+        &self,
+        candidates: &[TargetFormat],
+    ) -> Result<TargetFormat, GraphicsError> {
+        candidates
+            .iter()
+            .copied()
+            .find(|&format| self.supports_format(format))
+            .ok_or_else(|| GraphicsError::UnsupportedFormat {
+                format: if candidates.is_empty() {
+                    "no candidates".to_string()
+                } else {
+                    candidates
+                        .iter()
+                        .map(|format| format.name())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                },
+            })
+    }
+    /// Creates an offscreen render target in `format`. The target can be rendered to, sampled by
+    /// a later pass and copied back with [`RenderTarget::read_rgba`] or
+    /// [`RenderTarget::read_rgba_float`].
+    pub fn target_with_format(
+        &self,
+        width: u32,
+        height: u32,
+        format: TargetFormat,
+    ) -> Result<RenderTarget, GraphicsError> {
+        self.check_size(width, height)?;
+        if !self.supports_format(format) {
+            return Err(GraphicsError::UnsupportedFormat {
+                format: format.name().to_string(),
+            });
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Horizon offscreen color"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: format.texture_format(),
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&Default::default());
+        Ok(RenderTarget {
+            texture,
+            view,
+            format,
+        })
+    }
+    /// Copies `length` bytes starting at `byte_offset` out of `buffer` through a staging buffer
+    /// and returns them.
+    ///
+    /// A zero length is a no-op returning an empty vector. The source must have
+    /// [`wgpu::BufferUsages::COPY_SRC`]; a buffer without it returns
+    /// [`GraphicsError::ReadbackSource`]. The requested byte range must lie inside the buffer
+    /// (otherwise [`GraphicsError::BufferRange`]); it need not be copy-aligned, the copy is
+    /// widened to the 4-byte WebGPU copy alignment and only the requested bytes are returned.
+    /// On `wasm32` this awaits the browser's map callback, so it must be driven by an executor on
+    /// the browser event loop rather than a blocking executor.
+    pub async fn read_buffer(
+        &self,
+        buffer: &wgpu::Buffer,
+        byte_offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>, GraphicsError> {
+        if length == 0 {
+            return Ok(Vec::new());
+        }
+        readback::read_buffer_range(self, buffer, byte_offset, length).await
+    }
+    pub(crate) fn check_size(&self, width: u32, height: u32) -> Result<(), GraphicsError> {
+        let limit = self.device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width > limit || height > limit {
+            Err(GraphicsError::Size {
+                width,
+                height,
+                limit,
+            })
+        } else {
+            Ok(())
+        }
+    }
+    pub(crate) fn check_buffer(&self, bytes: u64) -> Result<(), GraphicsError> {
+        if bytes > self.device.limits().max_buffer_size {
+            Err(GraphicsError::BufferSize { bytes })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// An offscreen color target. The view can also be sampled by a subsequent post-processing pass.
+///
+/// [`RenderTarget::FORMAT`] remains the RGBA8 format of [`GraphicsDevice::target`];
+/// [`GraphicsDevice::target_with_format`] creates linear `Rgba16Float` and packed `Rgb10A2`
+/// targets as well.
+pub struct RenderTarget {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    format: TargetFormat,
+}
+impl RenderTarget {
+    /// The format of the existing RGBA8 target ([`TargetFormat::Rgba8`]).
+    pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+    pub fn view(&self) -> &wgpu::TextureView {
+        &self.view
+    }
+    pub fn size(&self) -> [u32; 2] {
+        [self.texture.width(), self.texture.height()]
+    }
+    /// The underlying WebGPU texture format.
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.format.texture_format()
+    }
+    /// The portable target format this target was created with.
+    pub fn target_format(&self) -> TargetFormat {
+        self.format
+    }
+    /// Reads the whole target as sRGB8 `RGBA8` rows in top-left order with the 256-byte transfer
+    /// padding removed. Call on the render owner after submitting the desired frame.
+    pub async fn read_rgba(&self, gpu: &GraphicsDevice) -> Result<Vec<u8>, GraphicsError> {
+        let [width, height] = self.size();
+        self.read_rgba_region(gpu, 0, 0, width, height).await
+    }
+    /// Reads a bounded region of the target as sRGB8 `RGBA8` rows in top-left order.
+    ///
+    /// An empty region returns an empty vector. `Rgba8` texels are copied unchanged;
+    /// `Rgba16Float` texels are converted with the reference linear-to-sRGB clamp rules (values
+    /// above 1.0 clip to 255, negatives and NaN to 0, non-finite alpha to 0) and `Rgb10A2`
+    /// texels are unpacked with the reference rounding.
+    pub async fn read_rgba_region(
+        &self,
+        gpu: &GraphicsDevice,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, GraphicsError> {
+        if width == 0 || height == 0 {
+            return Ok(Vec::new());
+        }
+        let readback = readback::read_texture_region(self, gpu, x, y, width, height).await?;
+        readback::to_rgba8(self.format, &readback.bytes, width, height, readback.plan)
+    }
+    /// Reads the whole target as unclamped `RGBA32F` (4 floats per texel) in top-left order.
+    ///
+    /// `Rgba16Float` values above 1.0 and below 0.0 are preserved, as are non-finite values;
+    /// `Rgba8` and `Rgb10A2` texels are normalized to `0.0..=1.0`.
+    pub async fn read_rgba_float(&self, gpu: &GraphicsDevice) -> Result<Vec<f32>, GraphicsError> {
+        let [width, height] = self.size();
+        self.read_rgba_float_region(gpu, 0, 0, width, height).await
+    }
+    /// Reads a bounded region of the target as unclamped `RGBA32F`, 4 floats per texel in
+    /// top-left order. An empty region returns an empty vector.
+    pub async fn read_rgba_float_region(
+        &self,
+        gpu: &GraphicsDevice,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<f32>, GraphicsError> {
+        if width == 0 || height == 0 {
+            return Ok(Vec::new());
+        }
+        let readback = readback::read_texture_region(self, gpu, x, y, width, height).await?;
+        readback::to_float32(self.format, &readback.bytes, width, height, readback.plan)
+    }
+}
+
+/// Builds adapter request options preserving explicit power preference and never forcing a
+/// software fallback adapter. On `wasm32`, `wgpu` 31.0.1 maps `HighPerformance`/`LowPower` to
+/// `powerPreference` on `GpuRequestAdapterOptions` and omits the field only for `None`.
+fn adapter_options<'a, 'b>(
+    surface: Option<&'a wgpu::Surface<'b>>,
+    power_preference: wgpu::PowerPreference,
+) -> wgpu::RequestAdapterOptions<'a, 'b> {
+    wgpu::RequestAdapterOptions {
+        compatible_surface: surface,
+        power_preference,
+        force_fallback_adapter: false,
+        ..Default::default()
+    }
+}
+
+/// Selects only core WebGPU features plus optional `TIMESTAMP_QUERY` when advertised.
+fn requested_features(supported: wgpu::Features, timestamps: bool) -> wgpu::Features {
+    if timestamps {
+        supported & wgpu::Features::TIMESTAMP_QUERY
+    } else {
+        wgpu::Features::empty()
+    }
+}
+
+/// Clamps WebGPU default limits down to what `supported` provides while preserving its texture
+/// resolution limits (both above and below 8192).
+fn required_limits(supported: &wgpu::Limits) -> wgpu::Limits {
+    wgpu::Limits::default()
+        .or_worse_values_from(supported)
+        .using_resolution(supported.clone())
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+
+    #[test]
+    fn adapter_options_preserve_power_preference_and_reject_forced_fallback() {
+        for pref in [
+            wgpu::PowerPreference::HighPerformance,
+            wgpu::PowerPreference::LowPower,
+            wgpu::PowerPreference::None,
+        ] {
+            let options = adapter_options(None, pref);
+            assert_eq!(options.power_preference, pref);
+            assert!(!options.force_fallback_adapter);
+            assert!(options.compatible_surface.is_none());
+        }
+    }
+
+    #[test]
+    fn requested_features_stay_webgpu_portable_and_opt_into_timestamps_only() {
+        let rich = wgpu::Features::TIMESTAMP_QUERY
+            | wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::POLYGON_MODE_LINE;
+        assert_eq!(requested_features(rich, false), wgpu::Features::empty());
+        assert_eq!(
+            requested_features(rich, true),
+            wgpu::Features::TIMESTAMP_QUERY
+        );
+        assert!(wgpu::Features::ALLOWED_ON_WEB_BACKEND.contains(requested_features(rich, true)));
+        assert_eq!(
+            requested_features(wgpu::Features::TEXTURE_BINDING_ARRAY, true),
+            wgpu::Features::empty()
+        );
+    }
+
+    #[test]
+    fn required_limits_clamp_weak_adapters_and_keep_adapter_resolution() {
+        let weak = wgpu::Limits {
+            max_texture_dimension_1d: 4096,
+            max_texture_dimension_2d: 4096,
+            max_texture_dimension_3d: 1024,
+            max_buffer_size: 64 * 1024 * 1024,
+            max_bind_groups: 2,
+            ..wgpu::Limits::default()
+        };
+        let weak_req = required_limits(&weak);
+        assert_eq!(weak_req.max_texture_dimension_1d, 4096);
+        assert_eq!(weak_req.max_texture_dimension_2d, 4096);
+        assert_eq!(weak_req.max_texture_dimension_3d, 1024);
+        assert_eq!(weak_req.max_buffer_size, 64 * 1024 * 1024);
+        assert_eq!(weak_req.max_bind_groups, 2);
+
+        let desktop = wgpu::Limits {
+            max_texture_dimension_1d: 16384,
+            max_texture_dimension_2d: 16384,
+            max_texture_dimension_3d: 4096,
+            max_buffer_size: 1024 * 1024 * 1024,
+            max_bind_groups: 8,
+            ..wgpu::Limits::default()
+        };
+        let desktop_req = required_limits(&desktop);
+        assert_eq!(desktop_req.max_texture_dimension_1d, 16384);
+        assert_eq!(desktop_req.max_texture_dimension_2d, 16384);
+        assert_eq!(desktop_req.max_texture_dimension_3d, 4096);
+        assert_eq!(
+            desktop_req.max_buffer_size,
+            wgpu::Limits::default().max_buffer_size
+        );
+        assert_eq!(
+            desktop_req.max_bind_groups,
+            wgpu::Limits::default().max_bind_groups
+        );
+    }
+}

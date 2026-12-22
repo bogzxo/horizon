@@ -1,0 +1,20 @@
+// Dark Acrylic Slate theme for Northstar Revenue Ops.
+let theme = {
+    title: "Acrylic Slate",
+    background: vec(0.075, 0.090, 0.122, 1.0),
+    surface: vec(0.112, 0.135, 0.178, 1.0),
+    control_color: vec(0.158, 0.192, 0.252, 1.0),
+    text_color: vec(0.92, 0.94, 0.97, 1.0),
+    dim_text_color: vec(0.65, 0.71, 0.80, 1.0),
+    accent_color: "system",
+    border_color: vec(0.75, 0.84, 0.96, 0.16),
+    highlight_color: vec(0.42, 0.76, 1.0, 1.0),
+    hover_color: vec(0.76, 0.86, 1.0, 0.11),
+    selection_color: vec(0.24, 0.56, 0.94, 0.28),
+    success_color: vec(0.35, 0.85, 0.62, 1.0),
+    warning_color: vec(0.98, 0.75, 0.34, 1.0),
+    error_color: vec(0.98, 0.44, 0.48, 1.0),
+    corner_radius: 7,
+    popup_radius: 10,
+    row_height: 29
+};

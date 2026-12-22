@@ -1,0 +1,46 @@
+[package]
+name = "horizon-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+horizon-core.workspace = true
+horizon-layout.workspace = true
+horizon-graphics.workspace = true
+horizon-text.workspace = true
+horizon-input.workspace = true
+horizon-docking.workspace = true
+horizon-hidl.workspace = true
+horizon-syntax.workspace = true
+horizon-terminal.workspace = true
+horizon-tween.workspace = true
+horizon-atlas.workspace = true
+horizon-content.workspace = true
+horizon-tooling.workspace = true
+glam.workspace = true
+serde_json = "1"
+unicode-segmentation = "1"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# What the system says about light or dark, the accent colour, reduced motion and transparency and contrast; on the
+# web it reads the same from media queries.
+mundy = { version = "0.2", default-features = false, features = ["callback", "async-io", "color-scheme", "accent-color", "contrast", "reduced-motion", "reduced-transparency"] }
+
+# Native file and message dialogs. On Linux they go through the desktop portal.
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+
+# The browser: the file picker and dialogs of rfd, and the media queries and navigator the platform module reads.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rfd = { version = "0.18", default-features = false }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "Element", "EventTarget", "MediaQueryList", "MediaQueryListEvent", "Navigator", "Window"] }
+
+[features]
+# The host of the terminal plugins over the terminal panes (`terminal_widget::plugin_host`), which needs the terminal's HIDL parts.
+terminal-hidl = ["horizon-terminal/hidl"]
+
+[lints]
+workspace = true

@@ -1,0 +1,21 @@
+﻿[package]
+name = "horizon-terminal"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam.workspace = true
+horizon-core.workspace = true
+# The HIDL runtime and highlighter, for the plugin host and the REPL (`hidl` feature). Nothing here starts unless the host asks.
+horizon-hidl = { workspace = true, optional = true }
+horizon-syntax = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+portable-pty = "0.9"
+
+[features]
+hidl = ["dep:horizon-hidl", "dep:horizon-syntax"]
+
+[lints]
+workspace = true

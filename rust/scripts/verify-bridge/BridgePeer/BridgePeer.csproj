@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    A disposable editor-side peer for the bridge. It compiles the engine's own protocol, preview ring,
+    game agent and input sources, unchanged and by link, so what it reads and writes is what Hex's
+    side of the C# code reads and writes. Only the types those files use from the rest of the engine
+    are stubbed (Stubs.cs).
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>preview</LangVersion>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <NoWarn>$(NoWarn);CS8618;CS8600;CS8601;CS8602;CS8603;CS8604;CS8625;CS1591;CS0618;CS0649;CS0169;CS0414</NoWarn>
+    <EngineRoot>$(MSBuildThisFileDirectory)..\..\..\..\Horizon\</EngineRoot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="$(EngineRoot)Engine\Bridge\HorizonBridgeProtocol.cs" Link="Engine\HorizonBridgeProtocol.cs" />
+    <Compile Include="$(EngineRoot)Engine\Bridge\PreviewFrameRing.cs" Link="Engine\PreviewFrameRing.cs" />
+    <Compile Include="$(EngineRoot)Engine\Bridge\GameAgent.cs" Link="Engine\GameAgent.cs" />
+    <Compile Include="$(EngineRoot)Input\InputEvent.cs" Link="Engine\InputEvent.cs" />
+    <Compile Include="$(EngineRoot)Input\Key.cs" Link="Engine\Key.cs" />
+    <Compile Include="$(EngineRoot)Input\MouseButton.cs" Link="Engine\MouseButton.cs" />
+    <Compile Include="$(EngineRoot)Logging\LogLevel.cs" Link="Engine\LogLevel.cs" />
+  </ItemGroup>
+
+</Project>

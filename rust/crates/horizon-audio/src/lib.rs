@@ -1,0 +1,27 @@
+#[cfg(feature = "content")]
+mod content;
+mod device;
+mod effects;
+mod error;
+mod mixer;
+#[cfg(feature = "scene")]
+mod scene;
+#[cfg(feature = "scene")]
+pub use scene::register_snapshot_codecs;
+mod sound;
+mod spatial;
+mod stream;
+mod wave;
+
+#[cfg(feature = "content")]
+pub use content::SoundCache;
+pub use device::AudioDevice;
+pub use effects::{AudioFilterMode, AudioPeaks, BiquadFilter, EchoEffect, LimiterEffect};
+pub use error::AudioError;
+pub use mixer::{AudioBus, AudioMixer, MAX_VOICES, PlayOptions, SoundHandle, clamp_output};
+#[cfg(feature = "scene")]
+pub use scene::{ActiveAudioListener2D, SceneAudioListener2D, SceneAudioSource2D};
+pub use sound::Sound;
+pub use spatial::{AudioListener2D, AudioRolloffMode, AudioSource2D, compute_spatial};
+pub use stream::{AudioStream, OggStream, decode_ogg};
+pub use wave::decode_wav;

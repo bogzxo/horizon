@@ -1,0 +1,596 @@
+//! DPI scale validation, window bounds restoration, work-area clamping, and window tiling.
+
+mod title_bar;
+pub(crate) use title_bar::CaptionAction;
+pub use title_bar::{
+    FrameMetrics, RESIZE_CORNER, RESIZE_EDGE, TitleBarDragArea, WindowEdges, window_edges_at,
+};
+
+use crate::secondary::SecondaryWindowBounds;
+use winit::{
+    dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
+    event::InnerSizeWriter,
+    window::Window,
+};
+
+use super::display::{
+    DisplaySettings, FullscreenMode, FullscreenOutcome, ScreenRect, apply_fullscreen_mode,
+    enumerate_monitors, monitor_rect, sanitize_scale_f32,
+};
+
+/// Standard 100% display DPI baseline on Windows/desktops.
+pub const DEFAULT_DPI: f32 = 96.0;
+
+/// Minimum window dimensions matching C# `DesktopWindow.MinimumSize` so custom title bars remain usable.
+pub const DEFAULT_MIN_WINDOW_SIZE: [u32; 2] = [480, 320];
+
+/// Regions of a display's usable working area that a desktop window can be tiled into
+/// (mirrors C# `Horizon.Platform.WindowTileKind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WindowTileKind {
+    LeftHalf,
+    RightHalf,
+    TopHalf,
+    BottomHalf,
+    CenterStage,
+    Fill,
+}
+
+/// Persisted or restored top-level window placement.
+///
+/// `position` is optional because platforms such as Wayland and WebAssembly do not
+/// report or accept outer window coordinates; keeping it `Option<[i32; 2]>` avoids
+/// fabricating `[0, 0]` positions.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowBounds {
+    pub position: Option<[i32; 2]>,
+    pub size: [u32; 2],
+    pub maximized: bool,
+    pub scale_factor: f32,
+}
+
+impl WindowBounds {
+    #[must_use]
+    pub const fn new(position: Option<[i32; 2]>, size: [u32; 2], maximized: bool) -> Self {
+        Self {
+            position,
+            size,
+            maximized,
+            scale_factor: 1.0,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.size[0] > 0 && self.size[1] > 0
+    }
+
+    #[must_use]
+    pub fn as_rect(&self) -> Option<ScreenRect> {
+        let [x, y] = self.position?;
+        if !self.is_valid() {
+            return None;
+        }
+        Some(ScreenRect::new(
+            x,
+            y,
+            i32::try_from(self.size[0]).unwrap_or(i32::MAX),
+            i32::try_from(self.size[1]).unwrap_or(i32::MAX),
+        ))
+    }
+
+    #[must_use]
+    pub fn to_secondary_bounds(&self) -> SecondaryWindowBounds {
+        let [x, y] = self.position.unwrap_or([0, 0]);
+        SecondaryWindowBounds {
+            x,
+            y,
+            width: self.size[0],
+            height: self.size[1],
+            maximized: self.maximized,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_secondary_bounds(bounds: SecondaryWindowBounds) -> Self {
+        Self {
+            position: Some([bounds.x, bounds.y]),
+            size: [bounds.width, bounds.height],
+            maximized: bounds.maximized,
+            scale_factor: 1.0,
+        }
+    }
+}
+
+impl From<SecondaryWindowBounds> for WindowBounds {
+    fn from(value: SecondaryWindowBounds) -> Self {
+        Self::from_secondary_bounds(value)
+    }
+}
+
+/// Result of restoring [`WindowBounds`] onto a `winit` window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundsRestoreOutcome {
+    Restored,
+    RestoredSizeOnly,
+    InvalidBounds,
+}
+
+/// Result of applying [`DisplaySettings`] to a `winit` window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayApplyOutcome {
+    pub fullscreen: FullscreenOutcome,
+    pub resized_window: bool,
+    pub restored_bounds: bool,
+}
+
+/// Tracks normal/restored window bounds across maximize, minimize, DPI, and fullscreen transitions.
+#[derive(Clone, Debug)]
+pub struct WindowBoundsTracker {
+    normal: WindowBounds,
+    min_size: [u32; 2],
+    scale_to_display: bool,
+    handling_dpi_change: bool,
+}
+
+impl Default for WindowBoundsTracker {
+    fn default() -> Self {
+        Self::new(DEFAULT_MIN_WINDOW_SIZE, false)
+    }
+}
+
+impl WindowBoundsTracker {
+    #[must_use]
+    pub const fn new(min_size: [u32; 2], scale_to_display: bool) -> Self {
+        Self {
+            normal: WindowBounds {
+                position: None,
+                size: [1280, 720],
+                maximized: false,
+                scale_factor: 1.0,
+            },
+            min_size: [
+                if min_size[0] == 0 { 1 } else { min_size[0] },
+                if min_size[1] == 0 { 1 } else { min_size[1] },
+            ],
+            scale_to_display,
+            handling_dpi_change: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn normal_bounds(&self) -> WindowBounds {
+        self.normal
+    }
+
+    #[must_use]
+    pub const fn min_size(&self) -> [u32; 2] {
+        self.min_size
+    }
+
+    pub fn set_min_size(&mut self, min_size: [u32; 2]) {
+        self.min_size = [min_size[0].max(1), min_size[1].max(1)];
+    }
+
+    #[must_use]
+    pub const fn scale_to_display(&self) -> bool {
+        self.scale_to_display
+    }
+
+    pub fn set_scale_to_display(&mut self, scale_to_display: bool) {
+        self.scale_to_display = scale_to_display;
+    }
+
+    /// Captures current window geometry, updating restored `normal` bounds only when the
+    /// window is neither maximized, minimized, nor fullscreen.
+    pub fn capture_from_window(&mut self, window: &Window) -> WindowBounds {
+        let inner = window.inner_size();
+        let scale = sanitize_scale_f32(window.scale_factor() as f32);
+        let minimized =
+            inner.width == 0 || inner.height == 0 || window.is_minimized().unwrap_or(false);
+        let maximized = window.is_maximized();
+        let fullscreen = window.fullscreen().is_some();
+        let position = window.outer_position().ok().map(|p| [p.x, p.y]);
+
+        self.observe_geometry(
+            WindowBounds {
+                position,
+                size: [inner.width, inner.height],
+                scale_factor: scale,
+                maximized,
+            },
+            minimized,
+            fullscreen,
+        )
+    }
+
+    /// Update the restore rectangle from a host snapshot in physical pixels.
+    /// Minimized, maximized and fullscreen sizes are never restore sizes.
+    pub fn observe_geometry(
+        &mut self,
+        snapshot: WindowBounds,
+        minimized: bool,
+        fullscreen: bool,
+    ) -> WindowBounds {
+        let WindowBounds {
+            position,
+            size,
+            maximized,
+            scale_factor,
+        } = snapshot;
+        let scale = sanitize_scale_f32(scale_factor);
+        if !minimized && !maximized && !fullscreen && !size.contains(&0) {
+            if let Some(pos) = position {
+                self.normal.position = Some(pos);
+            }
+            self.normal.size = size;
+            self.normal.maximized = false;
+        }
+        self.normal.scale_factor = scale;
+
+        WindowBounds {
+            position: position.or(self.normal.position),
+            size: if size.contains(&0) {
+                self.normal.size
+            } else {
+                size
+            },
+            maximized,
+            scale_factor: scale,
+        }
+    }
+
+    /// Handles `WindowEvent::ScaleFactorChanged` cleanly, guarding against re-entrancy and
+    /// respecting maximized/minimized/fullscreen states and minimum track sizes.
+    pub fn handle_scale_factor_changed(
+        &mut self,
+        window: &Window,
+        new_scale_factor: f64,
+        writer: &mut InnerSizeWriter,
+    ) -> f32 {
+        let new_scale = sanitize_scale_f32(new_scale_factor as f32);
+        if self.handling_dpi_change {
+            return new_scale;
+        }
+        let is_maximized = window.is_maximized();
+        let is_minimized = window.is_minimized().unwrap_or(false);
+        let is_fullscreen = window.fullscreen().is_some();
+
+        let old_scale = sanitize_scale_f32(self.normal.scale_factor);
+        self.normal.scale_factor = new_scale;
+
+        if self.scale_to_display && !is_maximized && !is_minimized && !is_fullscreen {
+            let current = window.inner_size();
+            if current.width > 0 && current.height > 0 {
+                let ratio = new_scale / old_scale;
+                let suggested_w = ((current.width as f32) * ratio).round().max(1.0) as i32;
+                let suggested_h = ((current.height as f32) * ratio).round().max(1.0) as i32;
+                let min_w = ((self.min_size[0] as f32) * new_scale).ceil().max(1.0) as i32;
+                let min_h = ((self.min_size[1] as f32) * new_scale).ceil().max(1.0) as i32;
+                if let Some(clamped) = try_compute_dpi_suggested_rect(
+                    0,
+                    0,
+                    suggested_w,
+                    suggested_h,
+                    min_w,
+                    min_h,
+                    is_maximized,
+                    is_minimized,
+                    is_fullscreen,
+                    self.handling_dpi_change,
+                ) {
+                    self.handling_dpi_change = true;
+                    let _ = writer.request_inner_size(PhysicalSize::new(
+                        clamped.width as u32,
+                        clamped.height as u32,
+                    ));
+                    self.normal.size = [clamped.width as u32, clamped.height as u32];
+                    self.handling_dpi_change = false;
+                }
+            }
+        }
+
+        new_scale
+    }
+
+    /// Restores saved [`WindowBounds`] onto `window`, clamping against available monitor rectangles.
+    pub fn restore_bounds(
+        &mut self,
+        window: &Window,
+        bounds: WindowBounds,
+    ) -> BoundsRestoreOutcome {
+        if !bounds.is_valid() {
+            return BoundsRestoreOutcome::InvalidBounds;
+        }
+        let monitors: Vec<ScreenRect> = enumerate_monitors(window)
+            .into_iter()
+            .map(|m| m.bounds_rect())
+            .collect();
+        let clamped = clamp_bounds_to_monitors(bounds, &monitors, self.min_size);
+
+        window.set_maximized(false);
+        let mut positioned = false;
+        if let Some([x, y]) = clamped.position {
+            window.set_outer_position(PhysicalPosition::new(x, y));
+            positioned = !cfg!(target_arch = "wasm32");
+        }
+        let _ = window.request_inner_size(PhysicalSize::new(clamped.size[0], clamped.size[1]));
+        self.normal = WindowBounds {
+            maximized: false,
+            ..clamped
+        };
+        if clamped.maximized {
+            window.set_maximized(true);
+        }
+
+        if positioned {
+            BoundsRestoreOutcome::Restored
+        } else {
+            BoundsRestoreOutcome::RestoredSizeOnly
+        }
+    }
+
+    /// Tiles `window` into a region of its current monitor's bounds.
+    ///
+    /// Note: `winit` does not expose OS taskbar work-area insets directly, so this
+    /// uses the active monitor's bounds (`MonitorHandle::position` + `size`).
+    pub fn tile_window(&mut self, window: &Window, kind: WindowTileKind) -> bool {
+        if window.fullscreen().is_some() {
+            return false;
+        }
+        let Some(monitor) = window
+            .current_monitor()
+            .or_else(|| window.primary_monitor())
+        else {
+            return false;
+        };
+        let area = super::workarea::PlatformWorkArea::of(monitor_rect(&monitor));
+        let target = compute_tile_bounds(area, kind);
+        if target.is_empty() {
+            return false;
+        }
+        if window.is_maximized() {
+            window.set_maximized(false);
+        }
+        window.set_outer_position(PhysicalPosition::new(target.x, target.y));
+        let _ =
+            window.request_inner_size(PhysicalSize::new(target.width as u32, target.height as u32));
+        self.capture_from_window(window);
+        true
+    }
+
+    /// Applies [`DisplaySettings`] to `window`, preserving and restoring windowed bounds across fullscreen toggles.
+    pub fn apply_display_settings(
+        &mut self,
+        window: &Window,
+        settings: &DisplaySettings,
+    ) -> DisplayApplyOutcome {
+        let was_fullscreen = window.fullscreen().is_some();
+        if !was_fullscreen {
+            self.capture_from_window(window);
+        }
+
+        self.scale_to_display = settings.scale_to_display;
+        let fullscreen_outcome = apply_fullscreen_mode(window, &settings.fullscreen);
+
+        if matches!(settings.fullscreen, FullscreenMode::Windowed) {
+            let mut resized_window = false;
+            let mut restored_bounds = false;
+            if was_fullscreen {
+                let restore = self.normal;
+                if restore.is_valid() {
+                    let outcome = self.restore_bounds(window, restore);
+                    restored_bounds = !matches!(outcome, BoundsRestoreOutcome::InvalidBounds);
+                }
+            }
+            let [w, h] = settings.window_size;
+            if w > 0 && h > 0 {
+                let target_phys = if settings.scale_to_display {
+                    let scale = sanitize_scale_f32(window.scale_factor() as f32);
+                    [
+                        ((w as f32) * scale).round().max(1.0) as u32,
+                        ((h as f32) * scale).round().max(1.0) as u32,
+                    ]
+                } else {
+                    [w, h]
+                };
+                if target_phys != self.normal.size || !was_fullscreen {
+                    if settings.scale_to_display {
+                        let _ = window.request_inner_size(LogicalSize::new(w, h));
+                    } else {
+                        let _ = window
+                            .request_inner_size(PhysicalSize::new(target_phys[0], target_phys[1]));
+                    }
+                    self.normal.size = target_phys;
+                    resized_window = true;
+                }
+            }
+            return DisplayApplyOutcome {
+                fullscreen: fullscreen_outcome,
+                resized_window,
+                restored_bounds,
+            };
+        }
+
+        DisplayApplyOutcome {
+            fullscreen: fullscreen_outcome,
+            resized_window: false,
+            restored_bounds: false,
+        }
+    }
+}
+
+/// Computes display scale factor from horizontal/vertical DPI, returning `0.0` when invalid.
+#[must_use]
+pub fn scale_from_dpi(dpi_x: u32, dpi_y: u32) -> f32 {
+    let dpi = if dpi_x > 0 { dpi_x } else { dpi_y };
+    if dpi > 0 {
+        dpi as f32 / DEFAULT_DPI
+    } else {
+        0.0
+    }
+}
+
+/// Decodes the display scale from a Win32 `WM_DPICHANGED` `wParam` (`LOWORD` = dpiX, `HIWORD` = dpiY).
+#[must_use]
+pub fn scale_from_dpi_wparam(wparam: usize) -> f32 {
+    let dpi_x = (wparam & 0xFFFF) as u32;
+    let dpi_y = ((wparam >> 16) & 0xFFFF) as u32;
+    scale_from_dpi(dpi_x, dpi_y)
+}
+
+/// Validates and clamps a DPI-suggested window rectangle, matching C# `DesktopWindow.TryComputeDpiSuggestedRect`.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn try_compute_dpi_suggested_rect(
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    min_width: i32,
+    min_height: i32,
+    is_maximized: bool,
+    is_minimized: bool,
+    is_fullscreen: bool,
+    in_dpi_change: bool,
+) -> Option<ScreenRect> {
+    if in_dpi_change || is_maximized || is_minimized || is_fullscreen {
+        return None;
+    }
+    let raw_width = right.saturating_sub(left);
+    let raw_height = bottom.saturating_sub(top);
+    if raw_width <= 0 || raw_height <= 0 {
+        return None;
+    }
+    Some(ScreenRect::new(
+        left,
+        top,
+        raw_width.max(min_width.max(1)),
+        raw_height.max(min_height.max(1)),
+    ))
+}
+
+/// Computes the target tiled window rectangle inside `work_area` (mirrors C# `DesktopWindow.ComputeTileBounds`).
+#[must_use]
+pub fn compute_tile_bounds(work_area: ScreenRect, kind: WindowTileKind) -> ScreenRect {
+    if work_area.is_empty() {
+        return ScreenRect::new(work_area.x, work_area.y, 0, 0);
+    }
+    let x = work_area.x;
+    let y = work_area.y;
+    let width = work_area.width;
+    let height = work_area.height;
+    match kind {
+        WindowTileKind::LeftHalf => ScreenRect::new(x, y, (width / 2).max(1), height),
+        WindowTileKind::RightHalf => {
+            let left_w = width / 2;
+            ScreenRect::new(x + left_w, y, (width - left_w).max(1), height)
+        }
+        WindowTileKind::TopHalf => ScreenRect::new(x, y, width, (height / 2).max(1)),
+        WindowTileKind::BottomHalf => {
+            let top_h = height / 2;
+            ScreenRect::new(x, y + top_h, width, (height - top_h).max(1))
+        }
+        WindowTileKind::CenterStage => {
+            let stage_w = ((width as f32) * 0.80)
+                .round_ties_even()
+                .clamp(1.0, width as f32) as i32;
+            let stage_h = ((height as f32) * 0.86)
+                .round_ties_even()
+                .clamp(1.0, height as f32) as i32;
+            ScreenRect::new(
+                x + (width - stage_w) / 2,
+                y + (height - stage_h) / 2,
+                stage_w,
+                stage_h,
+            )
+        }
+        WindowTileKind::Fill => ScreenRect::new(x, y, width, height),
+    }
+}
+
+/// Picks the work area of the screen a rectangle overlaps the most, or the nearest screen if disjoint
+/// (mirrors C# `DesktopWindow.WorkAreaFor`).
+#[must_use]
+pub fn work_area_for(rect: ScreenRect, screens: &[(ScreenRect, ScreenRect)]) -> ScreenRect {
+    let mut best: Option<usize> = None;
+    let mut most: i64 = -1;
+    let mut nearest = f64::MAX;
+    for (idx, &(monitor, _work)) in screens.iter().enumerate() {
+        let overlap = rect.intersect(monitor);
+        let area = if overlap.is_empty() {
+            0
+        } else {
+            i64::from(overlap.width) * i64::from(overlap.height)
+        };
+        let dx = 0i64
+            .max(i64::from(monitor.x) - i64::from(rect.right()))
+            .max(i64::from(rect.x) - i64::from(monitor.right())) as f64;
+        let dy = 0i64
+            .max(i64::from(monitor.y) - i64::from(rect.bottom()))
+            .max(i64::from(rect.y) - i64::from(monitor.bottom())) as f64;
+        let distance = dx * dx + dy * dy;
+        if area > most || (area == 0 && most == 0 && distance < nearest) {
+            best = Some(idx);
+            most = area;
+            nearest = distance;
+        }
+    }
+    best.map_or_else(ScreenRect::default, |idx| screens[idx].1)
+}
+
+/// Region a maximized window is clipped to in window-local coordinates (mirrors C# `DesktopWindow.MaximisedRegion`).
+#[must_use]
+pub fn maximized_region(window: ScreenRect, work: ScreenRect) -> ScreenRect {
+    let on = window.intersect(work);
+    if on.is_empty() || on == window {
+        return ScreenRect::default();
+    }
+    ScreenRect::new(on.x - window.x, on.y - window.y, on.width, on.height)
+}
+
+/// Clamps [`WindowBounds`] so its size respects `min_size` and its outer origin lands on
+/// the nearest available monitor when `monitors` is non-empty.
+#[must_use]
+pub fn clamp_bounds_to_monitors(
+    mut bounds: WindowBounds,
+    monitors: &[ScreenRect],
+    min_size: [u32; 2],
+) -> WindowBounds {
+    let min_w = min_size[0].max(1);
+    let min_h = min_size[1].max(1);
+    bounds.size = [bounds.size[0].max(min_w), bounds.size[1].max(min_h)];
+
+    if monitors.is_empty() {
+        return bounds;
+    }
+
+    let Some([px, py]) = bounds.position else {
+        return bounds;
+    };
+    let rect = ScreenRect::new(
+        px,
+        py,
+        i32::try_from(bounds.size[0]).unwrap_or(i32::MAX),
+        i32::try_from(bounds.size[1]).unwrap_or(i32::MAX),
+    );
+    let pairs: Vec<(ScreenRect, ScreenRect)> = monitors.iter().map(|&m| (m, m)).collect();
+    let target = work_area_for(rect, &pairs);
+    if target.is_empty() {
+        return bounds;
+    }
+
+    let clamped_w = bounds.size[0]
+        .min(target.width.max(1) as u32)
+        .max(min_w.min(target.width.max(1) as u32));
+    let clamped_h = bounds.size[1]
+        .min(target.height.max(1) as u32)
+        .max(min_h.min(target.height.max(1) as u32));
+    let max_x = target.right().saturating_sub(clamped_w as i32);
+    let max_y = target.bottom().saturating_sub(clamped_h as i32);
+    let clamped_x = px.clamp(target.x, max_x.max(target.x));
+    let clamped_y = py.clamp(target.y, max_y.max(target.y));
+    bounds.position = Some([clamped_x, clamped_y]);
+    bounds.size = [clamped_w, clamped_h];
+    bounds
+}

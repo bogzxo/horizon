@@ -1,0 +1,104 @@
+{
+    "generated":  "2026-12-20T15:10:15",
+    "rust_root":  "D:\\Dev\\bogdan\\repos\\bogzxo\\horizon\\horizon\\rust",
+    "csharp_public_types_2d":  1142,
+    "csharp_public_types_2d_not_found_in_rust":  423,
+    "csharp_test_methods":  4584,
+    "csharp_test_classes":  649,
+    "csharp_by_scope":  {
+                            "2d":  {
+                                       "classes":  295,
+                                       "methods":  1982
+                                   },
+                            "3d":  {
+                                       "classes":  282,
+                                       "methods":  2150
+                                   },
+                            "gpu-backend":  {
+                                                "classes":  3,
+                                                "methods":  22
+                                            },
+                            "platform-os":  {
+                                                "classes":  39,
+                                                "methods":  225
+                                            },
+                            "tooling":  {
+                                            "classes":  6,
+                                            "methods":  42
+                                        },
+                            "upscaler":  {
+                                             "classes":  24,
+                                             "methods":  163
+                                         }
+                        },
+    "classes_2d_by_status":  {
+                                 "cited-only":  {
+                                                    "classes":  20,
+                                                    "methods":  108
+                                                },
+                                 "mapped":  {
+                                                "classes":  30,
+                                                "methods":  249
+                                            },
+                                 "partial":  {
+                                                 "classes":  42,
+                                                 "methods":  401
+                                             },
+                                 "unmapped":  {
+                                                  "classes":  203,
+                                                  "methods":  1224
+                                              }
+                             },
+    "methods_2d_by_tier":  {
+                               "cited":  353,
+                               "diverges":  15,
+                               "named":  74,
+                               "none":  1387,
+                               "values":  279
+                           },
+    "mapped_2d_methods_by_run":  {
+                                     "fail":  23,
+                                     "not-in-logs":  5,
+                                     "pass":  340
+                                 },
+    "rust_tests":  2435,
+    "rust_tests_by_run":  {
+                              "fail":  79,
+                              "not-in-logs":  247,
+                              "not-in-logs(cfg)":  3,
+                              "not-in-logs(needs:tools)":  2,
+                              "opt-in-not-run":  60,
+                              "opt-in-pass":  29,
+                              "pass":  2015
+                          },
+    "rust_tests_unmapped_to_any_csharp":  2083,
+    "features_judged":  14,
+    "features_by_verdict":  {
+                                "missing-portable":  5,
+                                "partial":  1,
+                                "present":  2,
+                                "tests-thin":  1,
+                                "unverified":  5
+                            },
+    "features_flagged":  0,
+    "rust_pub_items_without_prod_reference":  1385,
+    "rust_pub_items_reached_only_by_tests":  494,
+    "compiler_never_used_warnings":  76,
+    "gallery_ids":  {
+                        "csharp":  43,
+                        "rust":  41,
+                        "both":  39,
+                        "csharp_only":  [
+                                            "check-environment-probe",
+                                            "check-geometry-visibility",
+                                            "meshes",
+                                            "pathtraced"
+                                        ],
+                        "rust_only":  [
+                                          "check-particles",
+                                          "render-scale"
+                                      ]
+                    },
+    "newest_rust_source":  "2026-12-20T15:10:24",
+    "seconds":  69
+}

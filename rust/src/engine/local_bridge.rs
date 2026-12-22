@@ -1,0 +1,409 @@
+//! Explicit session for a trusted local editor. No endpoint is opened automatically.
+use super::*;
+use crate::bridge::{
+    self, BridgeControlAction as Control, BridgeMessage as Msg, MemoryLink, Metrics, StateMessage,
+};
+
+mod authoring;
+
+type Reload = Box<dyn FnMut(&mut GameEngine, &str) -> Result<usize, String>>;
+type TimeTravelHandler =
+    Box<dyn FnMut(&mut GameEngine, &str, &bridge::json::Value) -> Result<bridge::json::Value, String>>;
+
+/// Install in engine resources. Native callers may pass the link returned by
+/// bridge::spawn_io_pump. Keep the application in charge of endpoints and reload permissions.
+pub struct LocalBridge {
+    link: MemoryLink,
+    reload: Option<Reload>,
+    time_travel: Option<TimeTravelHandler>,
+    authoring: Option<authoring::Authoring>,
+    #[cfg(feature = "audio")]
+    unmute: Option<(Arc<horizon_audio::AudioMixer>, f32)>,
+}
+impl LocalBridge {
+    pub fn new(link: MemoryLink) -> Self {
+        Self {
+            link,
+            reload: None,
+            time_travel: None,
+            authoring: None,
+            #[cfg(feature = "audio")]
+            unmute: None,
+        }
+    }
+    /// Handles [`Msg::TimeTravel`] commands (pause, resume, step, rewind, heatmap, reload, fix_and_resume).
+    pub fn with_time_travel(
+        mut self,
+        handler: impl FnMut(&mut GameEngine, &str, &bridge::json::Value) -> Result<bridge::json::Value, String>
+            + 'static,
+    ) -> Self {
+        self.time_travel = Some(Box::new(handler));
+        self
+    }
+    /// Enables live world edits for a trusted local editor.
+    pub fn with_authoring(mut self) -> Self {
+        self.authoring = Some(authoring::Authoring::default());
+        self
+    }
+    pub fn with_reload(
+        mut self,
+        handler: impl FnMut(&mut GameEngine, &str) -> Result<usize, String> + 'static,
+    ) -> Self {
+        self.reload = Some(Box::new(handler));
+        self
+    }
+    fn state(&self, engine: &GameEngine) -> StateMessage {
+        #[cfg(feature = "audio")]
+        let muted = self.unmute.is_some();
+        #[cfg(not(feature = "audio"))]
+        let muted = false;
+        StateMessage {
+            paused: engine.scenes.paused,
+            time_scale: engine.time_scale,
+            scene_name: engine
+                .scenes
+                .layers
+                .last()
+                .map_or("", |l| l.scene.name())
+                .to_owned(),
+            muted,
+            scene_generation: Some(engine.scenes.generation as i64),
+            agent_command_count: None,
+        }
+    }
+    fn pump(&mut self, engine: &mut GameEngine) -> Result<(), bridge::BridgeMessageError> {
+        if let Some(authoring) = &mut self.authoring {
+            authoring.observe(engine);
+        }
+        for _ in 0..64 {
+            if self.link.pending_outbound() >= 128 {
+                return Ok(());
+            }
+            let Some(msg) = self.link.try_read_message()? else {
+                return Ok(());
+            };
+            if let Some(reply) = self.respond(engine, msg) {
+                self.link.send(&reply)?;
+            }
+        }
+        // A bounded batch that may have more work. A sleeping peer wakes the host on arrival.
+        engine.scenes.commands.request_frame();
+        Ok(())
+    }
+    fn respond(&mut self, engine: &mut GameEngine, msg: Msg) -> Option<Msg> {
+        let reply = match msg {
+            Msg::Ping { id } => Msg::Pong { id },
+            Msg::Input { events } => {
+                bridge::apply_bridge_events_to_input_state(&mut engine.input, &events);
+                return None;
+            }
+            Msg::Focus { focused } => {
+                engine.input.push(InputEvent::Focus(focused));
+                return None;
+            }
+            Msg::Resize { width, height, .. } if width > 0 && height > 0 => {
+                engine
+                    .scenes
+                    .commands
+                    .request_inner_size(WindowSize::Physical([width as u32, height as u32]));
+                return None;
+            }
+            Msg::Control { action, value } => {
+                match action {
+                    Control::Pause => engine.scenes.paused = true,
+                    Control::Resume => engine.scenes.paused = false,
+                    Control::Step => engine.scenes.step(),
+                    Control::TimeScale => {
+                        if let Some(scale) = value
+                            .and_then(|v| v.as_f64())
+                            .map(|s| s as f32)
+                            .filter(|s| s.is_finite() && *s >= 0.)
+                        {
+                            engine.time_scale = scale;
+                        }
+                    }
+                    Control::Stop => engine.exit(),
+                    #[cfg(feature = "audio")]
+                    Control::Mute => {
+                        let mute = value
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(self.unmute.is_none());
+                        if mute
+                            && self.unmute.is_none()
+                            && let Some(m) =
+                                engine.resources.get::<Arc<horizon_audio::AudioMixer>>()
+                        {
+                            self.unmute = Some((m.clone(), m.master_volume()));
+                            m.set_master_volume(0.);
+                        } else if !mute {
+                            self.restore_volume();
+                        }
+                    }
+                    _ => {}
+                }
+                Msg::State(self.state(engine))
+            }
+            Msg::GetMetrics {
+                request_id,
+                gpu_passes,
+            } => Msg::Metrics {
+                request_id,
+                metrics: engine.bridge_metrics_with_passes(gpu_passes),
+            },
+            Msg::ReloadAsset { path, request_id } => {
+                let result = match &mut self.reload {
+                    Some(handler) => handler(engine, &path),
+                    None => Err("asset reload is disabled".to_owned()),
+                };
+                Msg::ReloadResult(bridge::ReloadResult {
+                    request_id,
+                    path,
+                    kind: "asset".into(),
+                    ok: result.is_ok(),
+                    reloaded_count: result.as_ref().copied().unwrap_or(0).min(i32::MAX as usize)
+                        as i32,
+                    error: result.err(),
+                    diagnostics: None,
+                })
+            }
+            Msg::TimeTravel { op, args } => match &mut self.time_travel {
+                Some(handler) => match handler(engine, &op, &args) {
+                    Ok(state) => Msg::TimeTravelState {
+                        ok: true,
+                        state,
+                        error: None,
+                    },
+                    Err(error) => Msg::TimeTravelState {
+                        ok: false,
+                        state: bridge::json::Value::Null,
+                        error: Some(error),
+                    },
+                },
+                None => Msg::TimeTravelState {
+                    ok: false,
+                    state: bridge::json::Value::Null,
+                    error: Some("time travel is not active".to_owned()),
+                },
+            },
+            message @ (Msg::SetEditorCamera { .. } | Msg::PickAt { .. } | Msg::PickRect { .. }
+                | Msg::SetTransform2D { .. } | Msg::SetComponent { .. } | Msg::SpawnEntity { .. } | Msg::DestroyEntity { .. }
+                | Msg::ReparentEntity { .. } | Msg::GetRuntimeChanges) => {
+                return self.authoring.as_ref().and_then(|authoring| authoring.handle(engine, message));
+            }
+            _ => return None,
+        };
+        Some(reply)
+    }
+    #[cfg(feature = "audio")]
+    fn restore_volume(&mut self) {
+        if let Some((m, volume)) = self.unmute.take()
+            && m.master_volume() == 0.
+        {
+            m.set_master_volume(volume);
+        }
+    }
+}
+impl Drop for LocalBridge {
+    fn drop(&mut self) {
+        #[cfg(feature = "audio")]
+        self.restore_volume();
+        self.link.close();
+    }
+}
+impl GameEngine {
+    pub fn pump_local_bridge(&mut self) -> Result<(), bridge::BridgeMessageError> {
+        let Some(mut session) = self.resources.remove::<LocalBridge>() else {
+            return Ok(());
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(waker) = &self.waker {
+            session.link.set_waker(Some(waker.clone()));
+        }
+        session.pump(self)?;
+        if !session.link.is_finished() && !self.resources.contains::<LocalBridge>() {
+            self.resources.insert(session);
+        }
+        Ok(())
+    }
+    /// Last completed profiler interval and last submitted Canvas geometry counters.
+    /// No GPU time is inferred from CPU submission time.
+    pub fn bridge_metrics(&self) -> Metrics {
+        self.bridge_metrics_with_passes(false)
+    }
+    fn bridge_metrics_with_passes(&self, include_passes: bool) -> Metrics {
+        let snapshot = self.diagnostics.snapshot();
+        let report = snapshot.last_frame.filter(|_| snapshot.profiling);
+        let interval = report.map_or(0., |r| r.since_last_ms);
+        let gpu_frame_ms = snapshot.gpu.as_ref().and_then(|g| g.frame_ms);
+        let gpu_passes=snapshot.gpu.filter(|g|include_passes && !g.passes.is_empty()).map(|gpu|{
+            bridge::json::Value::Array(gpu.passes.iter().map(|p|bridge::json::json!({"name":p.name,"milliseconds":p.milliseconds,"depth":p.depth,"count":p.count})).collect())
+        });
+        Metrics {
+            fps: if interval > 0. { 1000. / interval } else { 0. },
+            frame_time_ms: interval,
+            cpu_frame_ms: report.map(|r| r.cpu_ms),
+            gpu_frame_ms,
+            gpu_passes,
+            draw_calls: snapshot.counters.map(|c| c.draw_calls),
+            triangles: snapshot.counters.map(|c| u64::from(c.triangles)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn controls_and_denied_reload_are_pumped() {
+        let (game, mut peer) = MemoryLink::pair();
+        let mut engine = GameEngine::new(Default::default());
+        engine.resources.insert(LocalBridge::new(game));
+        peer.send(&Msg::Control {
+            action: Control::Pause,
+            value: None,
+        })
+        .unwrap();
+        peer.send(&Msg::ReloadAsset {
+            path: "data".into(),
+            request_id: Some(2),
+        })
+        .unwrap();
+        engine.pump_local_bridge().unwrap();
+        assert!(engine.scenes.paused);
+        assert!(matches!(
+            peer.try_read_message().unwrap(),
+            Some(Msg::State(_))
+        ));
+        assert!(
+            matches!(peer.try_read_message().unwrap(),Some(Msg::ReloadResult(r)) if !r.ok && r.request_id==Some(2))
+        );
+    }
+
+    #[test]
+    fn authoring_picks_edits_and_reports_changes() {
+        let (game, mut peer) = MemoryLink::pair();
+        let mut engine = GameEngine::new(EngineConfig::new("test", 500, 400));
+        let center = engine.viewport().center();
+        struct TestScene;
+        impl crate::scene2d::Scene2DApp for TestScene {
+            fn init(&mut self, ctx: &mut crate::scene2d::Scene2DContext<'_>) {
+                let id = ctx.world.spawn("original");
+                ctx.world.transform_mut(id).unwrap().size = glam::Vec2::splat(40.0);
+            }
+        }
+        let config = engine.config.clone();
+        engine.start(crate::scene2d::Scene2D::new(TestScene, &config));
+        engine.resources.insert(LocalBridge::new(game).with_authoring());
+        peer.send(&Msg::SetEditorCamera { enabled: true, position: [0.0, 0.0], zoom: 1.0 }).unwrap();
+        peer.send(&Msg::PickAt { x: center.x, y: center.y }).unwrap();
+        engine.pump_local_bridge().unwrap();
+        let Some(Msg::PickResult { entity_ids }) = peer.try_read_message().unwrap() else {
+            panic!("missing pick reply");
+        };
+        assert_eq!(entity_ids.len(), 1);
+        let id = entity_ids[0];
+        let commands = [
+            Msg::SetTransform2D { entity_id: id, position: [12.0, 25.0], rotation: 30.0, scale: [2.0, 2.0] },
+            Msg::SpawnEntity { name: "child".into(), parent: Some(id) },
+            Msg::GetRuntimeChanges,
+        ];
+        for command in commands {
+            assert_eq!(Msg::from_json(&command.to_json()).unwrap(), command);
+            peer.send(&command).unwrap();
+        }
+        engine.pump_local_bridge().unwrap();
+        let Some(Msg::EntitySpawned { entity_id: child }) = peer.try_read_message().unwrap() else {
+            panic!("missing spawn reply");
+        };
+        let Some(Msg::RuntimeChanges { changes }) = peer.try_read_message().unwrap() else {
+            panic!("missing changes reply");
+        };
+        assert_eq!(changes[0]["entityId"], id);
+        assert_eq!(changes[0]["properties"]["transform2D"]["position"], bridge::json::json!([12.0, 25.0]));
+        assert_eq!(changes[1]["kind"], "spawned");
+
+        peer.send(&Msg::ReparentEntity { entity_id: child, new_parent: None, keep_world: true }).unwrap();
+        peer.send(&Msg::DestroyEntity { entity_id: id }).unwrap();
+        engine.pump_local_bridge().unwrap();
+        let world = engine.scenes.world().unwrap();
+        let (remaining, entity) = world.iter().next().unwrap();
+        assert_eq!(entity.name, "child");
+        assert_eq!(world.world_position(remaining), Some(glam::Vec2::new(12.0, 25.0)));
+        assert_eq!(world.len(), 1);
+    }
+
+    #[cfg(all(feature = "assets", feature = "effects"))]
+    #[test]
+    fn authoring_sets_components_of_the_running_scene() {
+        use crate::components2d::{LightingMode2D, PipelineSettings2D, SceneLight2D};
+        struct TestScene;
+        impl crate::scene2d::Scene2DApp for TestScene {
+            fn init(&mut self, ctx: &mut crate::scene2d::Scene2DContext<'_>) {
+                let room = ctx.world.spawn("Room");
+                let torch = ctx.world.spawn_child(room, "Torch").unwrap();
+                ctx.world.add(torch, SceneLight2D::default());
+                ctx.world.add(torch, crate::assets2d::ComponentNames {
+                    entries: vec![("glow".into(), "Horizon.Rendering.Lighting.Light2D".into())],
+                });
+            }
+        }
+        let (game, mut peer) = MemoryLink::pair();
+        let mut engine = GameEngine::new(EngineConfig::new("test", 500, 400));
+        let config = engine.config.clone();
+        engine.start(crate::scene2d::Scene2D::new(TestScene, &config));
+        engine.resources.insert(LocalBridge::new(game).with_authoring());
+        let set = |entity: &[&str], component: &str, fields: &str| Msg::SetComponent {
+            entity: entity.iter().map(|name| (*name).to_owned()).collect(),
+            component: component.into(),
+            fields: fields.into(),
+        };
+        for command in [
+            set(&["Room", "Torch"], "glow", "radius: 90\nz_height: 12"),
+            set(&["Room", "Torch"], "Transform2D", "at: (3, 4)\nrotation: 0.5"),
+            set(&["Room"], "RenderPipeline2D", "preset: \"pathtraced\"\ngi_rays: 16"),
+        ] {
+            assert_eq!(Msg::from_json(&command.to_json()).unwrap(), command);
+            peer.send(&command).unwrap();
+        }
+        engine.pump_local_bridge().unwrap();
+        assert_eq!(peer.try_read_message().unwrap(), None);
+        let world = engine.scenes.world().unwrap();
+        let room = world.roots()[0];
+        let torch = world.children_of(room).unwrap()[0];
+        let light = world.get::<SceneLight2D>(torch).unwrap().0;
+        assert_eq!((light.radius, light.height), (90.0, 12.0));
+        let pose = world.entity(torch).unwrap().transform();
+        assert_eq!((pose.position, pose.rotation), (glam::Vec2::new(3.0, 4.0), 0.5));
+        let pipeline = PipelineSettings2D::active(world).unwrap();
+        assert_eq!((pipeline.lighting_mode, pipeline.gi_rays), (LightingMode2D::PathTraced, 16));
+
+        // One field at a time leaves the others as they are, and what is wrong is reported.
+        peer.send(&set(&["Room"], "RenderPipeline2D", "exposure: 2")).unwrap();
+        for wrong in [
+            set(&["Hall"], "Light2D", "radius: 1"),
+            set(&["Room"], "Lamp", "radius: 1"),
+            set(&["Room"], "Light2D", "radios: 1"),
+            set(&["Room"], "Light2D", "} entity X {"),
+        ] {
+            peer.send(&wrong).unwrap();
+        }
+        engine.pump_local_bridge().unwrap();
+        for says in ["Hall", "Lamp", "radios", ""] {
+            let Some(Msg::Error { message, .. }) = peer.try_read_message().unwrap() else {
+                panic!("nothing said about {says}");
+            };
+            assert!(message.contains(says), "{message}");
+        }
+        let world = engine.scenes.world().unwrap();
+        let pipeline = PipelineSettings2D::active(world).unwrap();
+        assert_eq!((pipeline.exposure, pipeline.gi_rays), (2.0, 16));
+        assert_eq!(world.len(), 2);
+    }
+
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "editor_bridge.rs"]
+mod editor_bridge;
+#[cfg(not(target_arch = "wasm32"))]
+pub use editor_bridge::EditorBridge;

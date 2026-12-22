@@ -1,0 +1,307 @@
+//! Buffers and textures that more than one folder uses (plan section 3.4).
+//!
+//! New memory from wgpu is zero, and everything here is made so that zero is neutral: page 0 of the
+//! shadow table means "lit", an occlusion of 0 means "open", a fog of 0 means "clear". So a pass whose
+//! slot hasn't run yet leaves a correct input for the passes after it.
+
+use horizon_nanite::gpu::*;
+
+use crate::{Caps3D, Settings3D, view};
+
+/// A device and what it can do.
+#[derive(Clone)]
+pub struct Gpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub caps: Caps3D,
+}
+
+pub const VISIBILITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
+pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub const HZB_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+pub const GB_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub const GB_NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+pub const GB_PARAMS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Two packed half floats.
+pub const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+pub const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
+
+/// Froxels of the light masks, and lights they have room for.
+pub const FROXELS: [u32; 3] = [16, 9, 24];
+pub const MAX_LIGHTS: u32 = 1024;
+/// Argument slots of each of the two node argument buffers.
+pub const NODE_ARGS: u32 = 32;
+
+/// Elements a buffer holds. The baseline is what fits a binding of 128 MiB, and where the plan lets a
+/// buffer grow it is where it starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capacity {
+    pub instances: u32,
+    pub meshes: u32,
+    pub headers: u32,
+    pub bvh_nodes: u32,
+    /// Page slots of the geometry heap.
+    pub heap_pages: u32,
+    /// Virtual pages, `GpuView::page_capacity`.
+    pub virtual_pages: u32,
+    pub instance_materials: u32,
+    pub materials: u32,
+}
+
+impl Capacity {
+    pub fn new(settings: &Settings3D, caps: &Caps3D) -> Self {
+        let binding = caps.max_binding.max(128 << 20);
+        let heap = settings.geometry_heap_bytes.clamp(PAGE_BYTES as u64, binding);
+        Self {
+            instances: 131_072,
+            meshes: 16_384,
+            headers: (4 << 20) / size_of::<GpuClusterHeader>() as u32,
+            bvh_nodes: (2 << 20) / size_of::<GpuBvhNode>() as u32,
+            heap_pages: (heap / PAGE_BYTES as u64) as u32,
+            virtual_pages: 65_536,
+            instance_materials: 262_144,
+            materials: 4_096,
+        }
+    }
+}
+
+fn buffer(gpu: &Gpu, label: &str, bytes: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes, usage, mapped_at_creation: false })
+}
+
+/// A storage buffer the CPU can fill and tests can read back.
+pub fn storage_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
+    use wgpu::BufferUsages as U;
+    buffer(gpu, label, bytes, U::STORAGE | U::COPY_DST | U::COPY_SRC)
+}
+
+pub fn uniform_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
+    buffer(gpu, label, bytes, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST)
+}
+
+fn args_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
+    use wgpu::BufferUsages as U;
+    buffer(gpu, label, bytes, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC)
+}
+
+/// What all views share. Queues, lists and counters are used by one view after the other.
+///
+/// Whoever replaces a buffer or texture calls [`changed`](Self::changed), and whoever keeps a bind group
+/// makes it again when [`generation`](Self::generation) is no longer the one it was made for.
+pub struct SceneResources {
+    generation: u64,
+    pub capacity: Capacity,
+    /// Filled from `RenderWorld3D` (2A).
+    pub instances: wgpu::Buffer,
+    pub instance_materials: wgpu::Buffer,
+    pub materials: wgpu::Buffer,
+    pub lights: wgpu::Buffer,
+    /// One [`GpuEnvironment`].
+    pub environment: wgpu::Buffer,
+    /// Filled when a mesh is registered, and by streaming (1C).
+    pub meshes: wgpu::Buffer,
+    pub headers: wgpu::Buffer,
+    pub bvh_nodes: wgpu::Buffer,
+    pub geometry_heap: wgpu::Buffer,
+    /// Slot numbers of all virtual pages, `NONE` for one that isn't resident, then their stamps.
+    pub page_table: wgpu::Buffer,
+    /// Work lists of culling (1D), read by both rasterisers.
+    pub work_queue: wgpu::Buffer,
+    pub cluster_queue: wgpu::Buffer,
+    pub visible_clusters: wgpu::Buffer,
+    pub raster_list: wgpu::Buffer,
+    pub counters: wgpu::Buffer,
+    pub requests: wgpu::Buffer,
+    /// Even and odd levels. One buffer can't be read as arguments and written in the same dispatch.
+    pub node_args: [wgpu::Buffer; 2],
+    /// One [`GpuFrameArgs`].
+    pub frame_args: wgpu::Buffer,
+    /// [`NODE_ARGS`] times `(0, 1, 1, 0)`, copied over the argument buffers at the start of a view.
+    pub args_template: wgpu::Buffer,
+    /// 32 words a froxel, written by the light masks (3A), read by lighting and fog.
+    pub light_masks: wgpu::Buffer,
+    /// One [`GpuFroxelView`] (3A).
+    pub froxel_view: wgpu::Buffer,
+    /// Of the shadow pages (3B), read by lighting and fog. All three start with a single element.
+    pub shadow_views: wgpu::Buffer,
+    /// Slot + 1 of each virtual shadow page. 0 stands for no page, which is lit.
+    pub shadow_table: wgpu::Buffer,
+    pub shadow_atlas: wgpu::TextureView,
+}
+
+impl SceneResources {
+    pub fn new(gpu: &Gpu, capacity: Capacity) -> Self {
+        let sized = |label: &str, count: u32, size: usize| storage_buffer(gpu, label, u64::from(count) * size as u64);
+        let item = size_of::<GpuWorkItem>();
+        let this = Self {
+            generation: 0,
+            capacity,
+            instances: sized("instances", capacity.instances, size_of::<GpuInstance>()),
+            instance_materials: sized("instance materials", capacity.instance_materials, 4),
+            materials: sized("materials", capacity.materials, size_of::<GpuMaterial>()),
+            lights: sized("lights", MAX_LIGHTS, size_of::<GpuLight>()),
+            environment: uniform_buffer(gpu, "environment", size_of::<GpuEnvironment>() as u64),
+            meshes: sized("meshes", capacity.meshes, size_of::<GpuMesh>()),
+            headers: sized("cluster headers", capacity.headers, size_of::<GpuClusterHeader>()),
+            bvh_nodes: sized("BVH nodes", capacity.bvh_nodes, size_of::<GpuBvhNode>()),
+            geometry_heap: sized("geometry heap", capacity.heap_pages, PAGE_BYTES),
+            page_table: sized("page table", capacity.virtual_pages, 8),
+            work_queue: sized("work queue", QUEUE_CAP * 4, item),
+            cluster_queue: sized("cluster queue", CLUSTER_CAP * 2, item),
+            visible_clusters: sized("visible clusters", VISIBLE_CAP, size_of::<GpuVisibleCluster>()),
+            raster_list: sized("raster list", VISIBLE_CAP * 3, 4),
+            counters: sized("counters", COUNTER_WORDS, 4),
+            requests: sized("page requests", REQUEST_CAP, 8),
+            node_args: ["even node args", "odd node args"].map(|l| args_buffer(gpu, l, u64::from(NODE_ARGS) * 16)),
+            frame_args: args_buffer(gpu, "frame args", size_of::<GpuFrameArgs>() as u64),
+            args_template: sized("args template", NODE_ARGS, 16),
+            light_masks: sized("light masks", FROXELS.iter().product::<u32>() * (MAX_LIGHTS / 32), 4),
+            froxel_view: uniform_buffer(gpu, "froxel view", size_of::<GpuFroxelView>() as u64),
+            shadow_views: sized("shadow views", 1, size_of::<GpuShadowView>()),
+            shadow_table: sized("shadow page table", 1, 4),
+            shadow_atlas: single_texel(gpu, "shadow atlas", DEPTH_FORMAT, wgpu::TextureDimension::D2),
+        };
+        let template = [[0u32, 1, 1, 0]; NODE_ARGS as usize];
+        gpu.queue.write_buffer(&this.args_template, 0, bytemuck::cast_slice(&template));
+        // Zero would name slot 0, so no page is resident before it says so.
+        let absent = vec![NONE; capacity.virtual_pages as usize];
+        gpu.queue.write_buffer(&this.page_table, 0, bytemuck::cast_slice(&absent));
+        this
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    /// A buffer or texture was replaced, so bind groups have to be made again.
+    pub fn changed(&mut self) {
+        self.generation += 1;
+    }
+}
+
+fn single_texel(gpu: &Gpu, label: &str, format: wgpu::TextureFormat, dimension: wgpu::TextureDimension) -> wgpu::TextureView {
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    texture.create_view(&Default::default())
+}
+
+/// A screen-sized texture with its whole view.
+pub struct Target {
+    pub texture: wgpu::Texture,
+    pub view: wgpu::TextureView,
+}
+
+impl Target {
+    pub fn new(gpu: &Gpu, label: &str, [width, height]: [u32; 2], mips: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> Self {
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: mips,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: usage | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&Default::default());
+        Self { texture, view }
+    }
+}
+
+/// What one view keeps from frame to frame. It is made anew when the size changes, and then its
+/// `generation` differs from every earlier one.
+pub struct ViewResources {
+    generation: u64,
+    /// Rendered pixels.
+    pub size: [u32; 2],
+    /// One [`GpuView`], written before the frame is recorded.
+    pub uniform: wgpu::Buffer,
+    /// `(visible cluster + 1, triangle)`, 0 for the sky.
+    pub visibility: Target,
+    pub depth: Target,
+    pub hzb: Target,
+    pub gb_color: Target,
+    pub gb_normal: Target,
+    pub gb_params: Target,
+    pub hdr: Target,
+    pub motion: Target,
+    /// The finished image, in display values.
+    pub layer: Target,
+    /// Inputs of deferred lighting that other slots make. Each starts as one neutral texel, and its slot
+    /// replaces it by one of the size it wants and calls [`changed`](Self::changed).
+    ///
+    /// Bent normal in rgb and occlusion in alpha, 0 for open (3C).
+    pub occlusion: wgpu::TextureView,
+    /// Indirect diffuse light arriving at a pixel (4A).
+    pub indirect: wgpu::TextureView,
+    /// Reflected light in rgb, and in alpha how much of it is known. The sky fills the rest (4B).
+    pub reflections: wgpu::TextureView,
+    /// Volume of scattered light in rgb and opacity in alpha (4C).
+    pub fog: wgpu::TextureView,
+}
+
+impl ViewResources {
+    /// `generation` has to be one no earlier resources of this view had.
+    pub fn new(gpu: &Gpu, size: [u32; 2], generation: u64) -> Self {
+        use wgpu::TextureUsages as U;
+        let target = |label: &str, format, usage| Target::new(gpu, label, size, 1, format, usage);
+        let (hzb_size, hzb_mips) = view::hzb_size(size);
+        let input = |label: &str, dimension| single_texel(gpu, label, wgpu::TextureFormat::Rgba16Float, dimension);
+        let flat = wgpu::TextureDimension::D2;
+        Self {
+            generation,
+            size,
+            uniform: uniform_buffer(gpu, "view", size_of::<GpuView>() as u64),
+            visibility: target("visibility", VISIBILITY_FORMAT, U::RENDER_ATTACHMENT),
+            depth: target("depth", DEPTH_FORMAT, U::RENDER_ATTACHMENT),
+            hzb: Target::new(gpu, "HZB", hzb_size, hzb_mips, HZB_FORMAT, U::STORAGE_BINDING),
+            gb_color: target("G-buffer colour", GB_COLOR_FORMAT, U::STORAGE_BINDING),
+            gb_normal: target("G-buffer normal", GB_NORMAL_FORMAT, U::STORAGE_BINDING),
+            gb_params: target("G-buffer parameters", GB_PARAMS_FORMAT, U::STORAGE_BINDING),
+            hdr: target("HDR colour", HDR_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
+            motion: target("motion", MOTION_FORMAT, U::STORAGE_BINDING),
+            layer: target("3D layer", LAYER_FORMAT, U::RENDER_ATTACHMENT),
+            occlusion: input("occlusion", flat),
+            indirect: input("indirect light", flat),
+            reflections: input("reflections", flat),
+            fog: input("fog", wgpu::TextureDimension::D3),
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    pub fn changed(&mut self) {
+        self.generation += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn baseline_capacities_fit_a_baseline_binding() {
+        let limit = u64::from(wgpu::Limits::default().max_storage_buffer_binding_size);
+        assert_eq!(limit, 128 << 20);
+        for settings in [Settings3D::low(), Settings3D::default(), Settings3D::high()] {
+            let c = Capacity::new(&settings, &Caps3D::default());
+            assert!(u64::from(c.heap_pages) * PAGE_BYTES as u64 <= limit);
+            assert!(u64::from(c.instances) * size_of::<GpuInstance>() as u64 <= limit);
+            assert!(u64::from(CLUSTER_CAP) * 2 * size_of::<GpuWorkItem>() as u64 <= limit);
+        }
+        assert_eq!(Capacity::new(&Settings3D::default(), &Caps3D::default()).heap_pages, 1024);
+        let large = Caps3D { max_binding: 2 << 30, ..Default::default() };
+        assert_eq!(Capacity::new(&Settings3D::high(), &large).heap_pages, 16_384);
+    }
+}

@@ -1,0 +1,62 @@
+#define layout
+
+let title = compositor.title_bar({
+    title: "Hello Horizon.UI",
+    icon: "notebook",
+    anchor: "top",
+    fill: "horizontal"
+});
+
+let menu = compositor.menu_bar({ parent: title });
+
+let body = compositor.stack({
+    anchor: "center",
+    fill: "both",
+    padding: vec(20, 56, 20, 44),
+    spacing: 12,
+    stretch: true
+});
+
+let heading = compositor.label({
+    parent: body,
+    text: "Tasks",
+    text_scale: 0.45
+});
+
+let input_row = compositor.stack({
+    parent: body,
+    direction: "horizontal",
+    spacing: 8
+});
+
+let input = compositor.textbox({
+    parent: input_row,
+    placeholder: "Type a task and press Enter...",
+    size: vec(420, 0)
+});
+
+let add_btn = compositor.button({
+    parent: input_row,
+    label: "Add"
+});
+
+let sync_btn = compositor.button({
+    parent: input_row,
+    label: "Run background job"
+});
+
+let tasks = compositor.list({
+    parent: body,
+    rows: 12,
+    fill: "both",
+    items: [
+        "Try typing a new task above",
+        "Click 'Run background job' to see safe off-thread updates",
+        "Use File -> Clear to empty the list"
+    ]
+});
+
+let status = compositor.status_bar({
+    anchor: "bottom",
+    fill: "horizontal"
+});

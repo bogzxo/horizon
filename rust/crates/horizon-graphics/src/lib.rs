@@ -1,0 +1,53 @@
+//! WebGPU rendering for Horizon. All GPU objects belong to one explicit device.
+//! Simulation may prepare images and draw lists without a device or a running window.
+
+pub use horizon_core::{Color, Insets, Origin, Rect};
+pub use wgpu;
+mod ui_hdr;
+mod tone_map;
+pub use tone_map::{TONE_MAP_WGSL, ToneMap};
+pub use ui_hdr::UiHdr;
+mod canvas;
+mod devicons;
+pub use devicons::{DEVICONS, devicon_char};
+mod device;
+mod font;
+pub use font::{
+    Affinity, AtlasStats, Caret, ClusterMetrics, Font, FontFeatures, GlyphCoverage, GlyphStyle,
+    Hit, LineMetrics, PositionedGlyph, TextAlign, TextBuilder, TextDirection, TextLayout,
+    TextOptions, TextSmoothing, TextWrap,
+};
+mod renderer;
+pub use canvas::{BlendMode, Canvas, SurfaceFactors};
+pub use renderer::{RenderStats, Renderer2D};
+mod image;
+pub use device::{
+    GraphicsDevice, GraphicsError, RenderTarget, TargetFormat, convert_rgb10a2_to_float32,
+    convert_rgb10a2_to_rgba8, convert_rgba8_to_float32, convert_rgba16f_to_float32,
+    convert_rgba16f_to_srgb8, half_to_f32, linear_to_srgb_byte, srgb_byte_to_linear,
+};
+pub use image::{
+    Filter, FloatImage, Image, ImageError, MAX_DECODED_BYTES, MAX_ENCODED_BYTES, MAX_IMAGE_EDGE,
+};
+pub mod batch;
+pub mod bitmap_font;
+pub mod debug_draw;
+pub mod distance_field;
+pub mod draw_list;
+pub use draw_list::{Draw2D, DrawList};
+pub mod effects;
+pub mod mesh2d;
+pub mod shapes;
+pub mod wrap_shape;
+
+pub use bitmap_font::{
+    BitmapFont, BitmapFontError, BitmapFontInfo, BitmapFontPage, BitmapGlyph, BitmapTextLayout,
+    PositionedBitmapGlyph,
+};
+pub use debug_draw::{DebugDraw2D, DebugLayer2D};
+pub use distance_field::{
+    DistanceFieldFont, FieldKind, halve_field, median, signed_distance_field,
+};
+pub use mesh2d::{Mesh2D, MeshBatch2D, Vertex2D};
+pub use shapes::{GpuShapeInstance, ShapeInstance, ShapeKind, ShapeList};
+pub use wrap_shape::{SOLID, TextBand, WrapArea, WrapShape, available_spans, flow_text_bands};

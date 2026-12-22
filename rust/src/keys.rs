@@ -1,0 +1,432 @@
+//! Translation of winit window events into Horizon input, shared by the primary
+//! window and secondary windows so both route events identically.
+use glam::Vec2;
+use horizon_input::{
+    InputEvent as Input, InputState, Key, Modifiers, MouseButton, Phase, Pointer, Scroll,
+    ScrollPhase, ScrollUnit,
+};
+use winit::event::{ElementState, Ime, MouseScrollDelta, TouchPhase, WindowEvent};
+use winit::keyboard::{KeyCode, PhysicalKey};
+
+/// What `route_input` did with a window event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Routed {
+    /// The event was input and has been pushed to the `InputState`.
+    pub handled: bool,
+    /// The user asked to paste. The host owns the clipboard and answers with `Input::Paste`.
+    pub paste: bool,
+}
+
+/// Pushes the input carried by `event` into `input`, stamped with `time`.
+/// Lifecycle events (close, resize, focus of the surface, files) are not input and
+/// return `Routed::default()` for the host to handle.
+pub(crate) fn route_input(
+    event: &WindowEvent,
+    scale: f32,
+    input: &mut InputState,
+    time: f64,
+) -> Routed {
+    let scale = if scale.is_finite() && scale > 0. {
+        scale
+    } else {
+        1.
+    };
+    let logical = |x: f64, y: f64| Vec2::new(x as f32, y as f32) / scale;
+    let down = |s: ElementState| s == ElementState::Pressed;
+    let mut paste = false;
+    match event {
+        WindowEvent::Focused(value) => input.push_at(time, Input::Focus(*value)),
+        WindowEvent::ModifiersChanged(m) => {
+            let m = m.state();
+            input.push_at(
+                time,
+                Input::Modifiers(Modifiers {
+                    control: m.control_key(),
+                    alt: m.alt_key(),
+                    shift: m.shift_key(),
+                    super_key: m.super_key(),
+                }),
+            )
+        }
+        WindowEvent::KeyboardInput { event, .. } => {
+            let key = match event.physical_key {
+                PhysicalKey::Code(code) => key(code),
+                _ => Key::Unknown,
+            };
+            let held = down(event.state);
+            input.push_at(
+                time,
+                Input::Key {
+                    key,
+                    down: held,
+                    repeat: event.repeat,
+                },
+            );
+            let mods = input.modifiers;
+            paste = held && mods.primary() && key == Key::V && !mods.alt && !event.repeat;
+            if held
+                && !mods.super_key
+                && (!mods.control || mods.alt)
+                && let Some(text) = event.text.as_deref()
+            {
+                let printable: String = text.chars().filter(|c| !c.is_control()).collect();
+                if !printable.is_empty() {
+                    input.push_at(time, Input::Text(printable))
+                }
+            }
+        }
+        WindowEvent::Ime(Ime::Commit(text)) => input.push_at(time, Input::Text(text.clone())),
+        WindowEvent::Ime(Ime::Preedit(text, cursor)) => input.push_at(
+            time,
+            Input::Composition {
+                text: text.clone(),
+                cursor: cursor.and_then(|(a, b)| {
+                    (text.is_char_boundary(a) && text.is_char_boundary(b))
+                        .then_some(a.min(b)..a.max(b))
+                }),
+            },
+        ),
+        WindowEvent::Ime(Ime::Disabled) => input.push_at(
+            time,
+            Input::Composition {
+                text: String::new(),
+                cursor: None,
+            },
+        ),
+        WindowEvent::CursorMoved { position, .. } => {
+            input.push_at(time, Input::moved(logical(position.x, position.y)))
+        }
+        WindowEvent::MouseInput { state, button, .. } => {
+            use winit::event::MouseButton as M;
+            let b = match button {
+                M::Left => MouseButton::Left,
+                M::Middle => MouseButton::Middle,
+                M::Right => MouseButton::Right,
+                M::Back => MouseButton::Button4,
+                M::Forward => MouseButton::Button5,
+                M::Other(n) => MouseButton::from_value(*n as i32),
+            };
+            let at = input.mouse;
+            input.push_at(time, Input::mouse(b, down(*state), at))
+        }
+        WindowEvent::MouseWheel { delta, phase, .. } => {
+            let (delta, unit) = match delta {
+                MouseScrollDelta::LineDelta(x, y) => (Vec2::new(*x, *y), ScrollUnit::Lines),
+                MouseScrollDelta::PixelDelta(d) => (logical(d.x, d.y), ScrollUnit::Pixels),
+            };
+            input.push_at(
+                time,
+                Input::Scroll(Scroll {
+                    delta,
+                    unit,
+                    phase: if unit == ScrollUnit::Lines {
+                        ScrollPhase::None
+                    } else {
+                        match phase {
+                            TouchPhase::Started => ScrollPhase::MayBegin,
+                            TouchPhase::Moved => ScrollPhase::Touching,
+                            TouchPhase::Cancelled | TouchPhase::Ended => ScrollPhase::Released,
+                        }
+                    },
+                }),
+            )
+        }
+        WindowEvent::Touch(t) => {
+            let phase = match t.phase {
+                TouchPhase::Started => Phase::Down,
+                TouchPhase::Moved => Phase::Move,
+                TouchPhase::Ended => Phase::Up,
+                TouchPhase::Cancelled => Phase::Cancel,
+            };
+            input.push_at(
+                time,
+                Input::Pointer(Pointer::touch(
+                    t.id,
+                    phase,
+                    logical(t.location.x, t.location.y),
+                    t.force.map_or(1., |f| f.normalized() as f32),
+                )),
+            )
+        }
+        WindowEvent::PinchGesture { delta, .. } => {
+            input.push_at(time, Input::Magnify(*delta as f32))
+        }
+        WindowEvent::PanGesture { delta, .. } => {
+            input.push_at(time, Input::Swipe(Vec2::new(delta.x, delta.y) / scale))
+        }
+        WindowEvent::RotationGesture { delta, .. } => input.push_at(time, Input::Rotate(*delta)),
+        WindowEvent::DoubleTapGesture { .. } => input.push_at(time, Input::SmartMagnify),
+        WindowEvent::TouchpadPressure {
+            pressure, stage, ..
+        } => input.push_at(
+            time,
+            Input::Pressure {
+                pressure: *pressure,
+                stage: (*stage).clamp(0, 2) as u8,
+            },
+        ),
+        _ => return Routed::default(),
+    }
+    Routed {
+        handled: true,
+        paste,
+    }
+}
+
+/// The pointer a UI asks for, as winit names it.
+pub(crate) fn cursor_icon(cursor: horizon_ui::Cursor) -> winit::window::CursorIcon {
+    use horizon_ui::Cursor as C;
+    use winit::window::CursorIcon as I;
+    match cursor {
+        C::Default => I::Default,
+        C::Pointer => I::Pointer,
+        C::Text => I::Text,
+        C::Crosshair => I::Crosshair,
+        C::Move => I::Move,
+        C::Grab => I::Grab,
+        C::Grabbing => I::Grabbing,
+        C::NotAllowed => I::NotAllowed,
+        C::Wait => I::Wait,
+        C::Progress => I::Progress,
+        C::Help => I::Help,
+        C::ResizeHorizontal => I::EwResize,
+        C::ResizeVertical => I::NsResize,
+        C::ResizeNwSe => I::NwseResize,
+        C::ResizeNeSw => I::NeswResize,
+        C::ZoomIn => I::ZoomIn,
+        C::ZoomOut => I::ZoomOut,
+        #[allow(unreachable_patterns)]
+        _ => I::Default,
+    }
+}
+
+/// Conversion between physical winit keys and Horizon binding identifiers.
+pub fn key(code: KeyCode) -> Key {
+    match code {
+        KeyCode::Space => Key::Space,
+        KeyCode::Quote => Key::Apostrophe,
+        KeyCode::Comma => Key::Comma,
+        KeyCode::Minus => Key::Minus,
+        KeyCode::Period => Key::Period,
+        KeyCode::Slash => Key::Slash,
+        KeyCode::Digit0 => Key::Number0,
+        KeyCode::Digit1 => Key::Number1,
+        KeyCode::Digit2 => Key::Number2,
+        KeyCode::Digit3 => Key::Number3,
+        KeyCode::Digit4 => Key::Number4,
+        KeyCode::Digit5 => Key::Number5,
+        KeyCode::Digit6 => Key::Number6,
+        KeyCode::Digit7 => Key::Number7,
+        KeyCode::Digit8 => Key::Number8,
+        KeyCode::Digit9 => Key::Number9,
+        KeyCode::Semicolon => Key::Semicolon,
+        KeyCode::Equal => Key::Equal,
+        KeyCode::KeyA => Key::A,
+        KeyCode::KeyB => Key::B,
+        KeyCode::KeyC => Key::C,
+        KeyCode::KeyD => Key::D,
+        KeyCode::KeyE => Key::E,
+        KeyCode::KeyF => Key::F,
+        KeyCode::KeyG => Key::G,
+        KeyCode::KeyH => Key::H,
+        KeyCode::KeyI => Key::I,
+        KeyCode::KeyJ => Key::J,
+        KeyCode::KeyK => Key::K,
+        KeyCode::KeyL => Key::L,
+        KeyCode::KeyM => Key::M,
+        KeyCode::KeyN => Key::N,
+        KeyCode::KeyO => Key::O,
+        KeyCode::KeyP => Key::P,
+        KeyCode::KeyQ => Key::Q,
+        KeyCode::KeyR => Key::R,
+        KeyCode::KeyS => Key::S,
+        KeyCode::KeyT => Key::T,
+        KeyCode::KeyU => Key::U,
+        KeyCode::KeyV => Key::V,
+        KeyCode::KeyW => Key::W,
+        KeyCode::KeyX => Key::X,
+        KeyCode::KeyY => Key::Y,
+        KeyCode::KeyZ => Key::Z,
+        KeyCode::BracketLeft => Key::LeftBracket,
+        KeyCode::Backslash => Key::BackSlash,
+        KeyCode::BracketRight => Key::RightBracket,
+        KeyCode::Backquote => Key::GraveAccent,
+        KeyCode::IntlBackslash => Key::World1,
+        KeyCode::IntlRo => Key::World2,
+        KeyCode::Escape => Key::Escape,
+        KeyCode::Enter => Key::Enter,
+        KeyCode::Tab => Key::Tab,
+        KeyCode::Backspace => Key::Backspace,
+        KeyCode::Insert => Key::Insert,
+        KeyCode::Delete => Key::Delete,
+        KeyCode::ArrowRight => Key::Right,
+        KeyCode::ArrowLeft => Key::Left,
+        KeyCode::ArrowDown => Key::Down,
+        KeyCode::ArrowUp => Key::Up,
+        KeyCode::PageUp => Key::PageUp,
+        KeyCode::PageDown => Key::PageDown,
+        KeyCode::Home => Key::Home,
+        KeyCode::End => Key::End,
+        KeyCode::CapsLock => Key::CapsLock,
+        KeyCode::ScrollLock => Key::ScrollLock,
+        KeyCode::NumLock => Key::NumLock,
+        KeyCode::PrintScreen => Key::PrintScreen,
+        KeyCode::Pause => Key::Pause,
+        KeyCode::F1 => Key::F1,
+        KeyCode::F2 => Key::F2,
+        KeyCode::F3 => Key::F3,
+        KeyCode::F4 => Key::F4,
+        KeyCode::F5 => Key::F5,
+        KeyCode::F6 => Key::F6,
+        KeyCode::F7 => Key::F7,
+        KeyCode::F8 => Key::F8,
+        KeyCode::F9 => Key::F9,
+        KeyCode::F10 => Key::F10,
+        KeyCode::F11 => Key::F11,
+        KeyCode::F12 => Key::F12,
+        KeyCode::F13 => Key::F13,
+        KeyCode::F14 => Key::F14,
+        KeyCode::F15 => Key::F15,
+        KeyCode::F16 => Key::F16,
+        KeyCode::F17 => Key::F17,
+        KeyCode::F18 => Key::F18,
+        KeyCode::F19 => Key::F19,
+        KeyCode::F20 => Key::F20,
+        KeyCode::F21 => Key::F21,
+        KeyCode::F22 => Key::F22,
+        KeyCode::F23 => Key::F23,
+        KeyCode::F24 => Key::F24,
+        KeyCode::F25 => Key::F25,
+        KeyCode::Numpad0 => Key::Keypad0,
+        KeyCode::Numpad1 => Key::Keypad1,
+        KeyCode::Numpad2 => Key::Keypad2,
+        KeyCode::Numpad3 => Key::Keypad3,
+        KeyCode::Numpad4 => Key::Keypad4,
+        KeyCode::Numpad5 => Key::Keypad5,
+        KeyCode::Numpad6 => Key::Keypad6,
+        KeyCode::Numpad7 => Key::Keypad7,
+        KeyCode::Numpad8 => Key::Keypad8,
+        KeyCode::Numpad9 => Key::Keypad9,
+        KeyCode::NumpadDecimal => Key::KeypadDecimal,
+        KeyCode::NumpadDivide => Key::KeypadDivide,
+        KeyCode::NumpadMultiply => Key::KeypadMultiply,
+        KeyCode::NumpadSubtract => Key::KeypadSubtract,
+        KeyCode::NumpadAdd => Key::KeypadAdd,
+        KeyCode::NumpadEnter => Key::KeypadEnter,
+        KeyCode::NumpadEqual => Key::KeypadEqual,
+        KeyCode::ShiftLeft => Key::ShiftLeft,
+        KeyCode::ControlLeft => Key::ControlLeft,
+        KeyCode::AltLeft => Key::AltLeft,
+        KeyCode::SuperLeft => Key::SuperLeft,
+        KeyCode::ShiftRight => Key::ShiftRight,
+        KeyCode::ControlRight => Key::ControlRight,
+        KeyCode::AltRight => Key::AltRight,
+        KeyCode::SuperRight => Key::SuperRight,
+        KeyCode::ContextMenu => Key::Menu,
+        _ => Key::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::{
+        dpi::PhysicalPosition,
+        event::{DeviceId, Force, Touch},
+    };
+    #[test]
+    fn pressure_click_is_an_edge_and_rotation_accumulates_until_end_of_frame() {
+        let mut input = InputState::default();
+        let pressure = |stage| WindowEvent::TouchpadPressure {
+            device_id: DeviceId::dummy(),
+            pressure: 1.2,
+            stage,
+        };
+        route_input(&pressure(2), 1., &mut input, 0.);
+        assert!(input.gestures().force_click());
+        assert_eq!(input.gestures().pressure(), 1.);
+        input.end_frame();
+        route_input(&pressure(2), 1., &mut input, 1.);
+        assert!(!input.gestures().force_click());
+        for delta in [12., -4.] {
+            route_input(
+                &WindowEvent::RotationGesture {
+                    device_id: DeviceId::dummy(),
+                    delta,
+                    phase: TouchPhase::Moved,
+                },
+                2.,
+                &mut input,
+                1.,
+            );
+        }
+        assert_eq!(input.gestures().rotation(), 8.);
+        route_input(&WindowEvent::Focused(false), 1., &mut input, 2.);
+        assert_eq!(input.gestures().pressure_stage(), 0);
+        input.end_frame();
+        assert_eq!(input.gestures().rotation(), 0.);
+        route_input(&pressure(2), 1., &mut input, 3.);
+        assert!(input.gestures().force_click());
+    }
+    #[test]
+    fn changing_scale_rebases_motion_without_manufacturing_a_drag() {
+        let mut e = crate::GameEngine::new(Default::default());
+        e.resize([800, 600], 1.);
+        let cursor = |x| WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: PhysicalPosition::new(x, 100.),
+        };
+        route_input(&cursor(200.), 1., &mut e.input, 0.);
+        e.resize([800, 600], 2.);
+        route_input(&cursor(200.), 2., &mut e.input, 1.);
+        assert_eq!(e.input.mouse_delta, Vec2::ZERO);
+        e.resize([900, 600], 2.);
+        route_input(&cursor(206.), 2., &mut e.input, 2.);
+        assert_eq!(e.input.mouse_delta, Vec2::new(3., 0.));
+    }
+    #[test]
+    fn wheel_phase_and_logical_pixels() {
+        let mut i = InputState::default();
+        let wheel = |delta| WindowEvent::MouseWheel {
+            device_id: DeviceId::dummy(),
+            delta,
+            phase: TouchPhase::Moved,
+        };
+        route_input(&wheel(MouseScrollDelta::LineDelta(0., 1.)), 2., &mut i, 0.);
+        assert!(!i.scroll_gesture().fingers_on());
+        route_input(
+            &wheel(MouseScrollDelta::PixelDelta(PhysicalPosition::new(10., 8.))),
+            2.,
+            &mut i,
+            1.,
+        );
+        assert!(i.scroll_gesture().fingers_on());
+        assert!(matches!(&i.events()[1].event,Input::Scroll(s) if s.delta==Vec2::new(5.,4.)));
+        route_input(&WindowEvent::Focused(false), 2., &mut i, 2.);
+        assert!(!i.scroll_gesture().fingers_on());
+    }
+    #[test]
+    fn focus_cancels_contacts_modifiers_and_ime() {
+        let mut i = InputState::default();
+        let touch = Touch {
+            device_id: DeviceId::dummy(),
+            phase: TouchPhase::Started,
+            location: PhysicalPosition::new(18., 12.),
+            force: Some(Force::Normalized(0.7)),
+            id: 42,
+        };
+        route_input(&WindowEvent::Touch(touch), 1.5, &mut i, 0.);
+        assert_eq!(i.contacts().next().unwrap().position, Vec2::new(12., 8.));
+        i.push(Input::key(Key::ControlLeft, true));
+        route_input(
+            &WindowEvent::Ime(Ime::Preedit("abc".into(), Some((1, 2)))),
+            1.,
+            &mut i,
+            1.,
+        );
+        assert!(i.composition.is_some());
+        route_input(&WindowEvent::Focused(false), 1., &mut i, 2.);
+        assert!(i.composition.is_none() && !i.modifiers.control && i.contacts().next().is_none());
+        assert!(i.released(Key::ControlLeft));
+    }
+}

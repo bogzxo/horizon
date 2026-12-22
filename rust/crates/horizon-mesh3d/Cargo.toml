@@ -1,0 +1,15 @@
+[package]
+name = "horizon-mesh3d"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam.workspace = true
+serde.workspace = true
+serde_json = "1"
+thiserror = "2"
+gltf.workspace = true
+
+[lints]
+workspace = true

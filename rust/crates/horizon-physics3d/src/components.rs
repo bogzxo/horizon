@@ -1,0 +1,159 @@
+use glam::Vec3;
+use horizon_scene::Component;
+use serde::{Deserialize, Serialize};
+
+use crate::{ALL_LAYERS, ShapeKey};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BodyKind3D {
+    #[default]
+    Dynamic,
+    /// Moved by its pose, and pushes others.
+    Kinematic,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RigidBody3D {
+    pub kind: BodyKind3D,
+    pub mass: f32,
+    pub velocity: Vec3,
+    /// Radians a second.
+    pub angular_velocity: Vec3,
+    pub friction: f32,
+    pub restitution: f32,
+    pub linear_damping: f32,
+    pub angular_damping: f32,
+    pub gravity_scale: f32,
+    pub lock_rotation: bool,
+    /// Continuous collision detection, for small fast bodies.
+    pub continuous: bool,
+}
+
+impl Default for RigidBody3D {
+    fn default() -> Self {
+        Self {
+            kind: BodyKind3D::Dynamic,
+            mass: 1.0,
+            velocity: Vec3::ZERO,
+            angular_velocity: Vec3::ZERO,
+            friction: 0.5,
+            restitution: 0.0,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            gravity_scale: 1.0,
+            lock_rotation: false,
+            continuous: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CharacterBody3D {
+    /// The steepest floor it can stand on, in degrees.
+    pub slope_limit: f32,
+    pub step_height: f32,
+    pub snap_distance: f32,
+    pub skin: f32,
+    /// Newtons.
+    pub push_force: f32,
+    pub inherit_platform: bool,
+    pub velocity: Vec3,
+}
+
+impl Default for CharacterBody3D {
+    fn default() -> Self {
+        Self {
+            slope_limit: 46.0,
+            step_height: 0.35,
+            snap_distance: 0.25,
+            skin: 0.02,
+            push_force: 40.0,
+            inherit_platform: true,
+            velocity: Vec3::ZERO,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ColliderShape3D {
+    #[default]
+    Box,
+    Sphere,
+    Capsule,
+    Cylinder,
+    /// The hull of the sibling mesh.
+    Convex,
+    /// The collision section of the sibling mesh. For static and kinematic bodies only.
+    Mesh,
+}
+
+/// Static, unless a `RigidBody3D` or `CharacterBody3D` stands beside it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Collider3D {
+    pub shape: ColliderShape3D,
+    /// Of a box.
+    pub size: Vec3,
+    pub radius: f32,
+    /// Whole height of a capsule or cylinder.
+    pub height: f32,
+    pub offset: Vec3,
+    pub sensor: bool,
+    pub enabled: bool,
+    /// The layers this collider is on.
+    pub layer: u32,
+    /// The layers it touches.
+    pub mask: u32,
+    /// The shape `Convex` and `Mesh` stand for. The engine fills it in from the sibling's `.hmesh`, and it
+    /// is no document field.
+    pub geometry: Option<ShapeKey>,
+}
+
+impl Default for Collider3D {
+    fn default() -> Self {
+        Self {
+            shape: ColliderShape3D::Box,
+            size: Vec3::ONE,
+            radius: 0.5,
+            height: 2.0,
+            offset: Vec3::ZERO,
+            sensor: false,
+            enabled: true,
+            layer: 1,
+            mask: ALL_LAYERS,
+            geometry: None,
+        }
+    }
+}
+
+/// The static collider of a `PrototypeBlock3D` with `collide: true`. The engine adds and removes it with
+/// the block, and it is never written into a document.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BlockCollider3D {
+    pub geometry: ShapeKey,
+    pub layer: u32,
+}
+
+/// Holds a camera behind its pivot and pulls it in when something is in between.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpringArm3D {
+    pub length: f32,
+    pub radius: f32,
+    /// The layers that stop it.
+    pub layer: u32,
+    /// Metres a second at which it gets longer again.
+    pub return_speed: f32,
+    /// Lets the renderer add mouse motion the simulation hasn't seen yet.
+    pub late_look: bool,
+}
+
+impl Default for SpringArm3D {
+    fn default() -> Self {
+        Self { length: 4.0, radius: 0.2, layer: ALL_LAYERS, return_speed: 8.0, late_look: true }
+    }
+}
+
+impl Component for RigidBody3D {}
+impl Component for CharacterBody3D {}
+impl Component for Collider3D {}
+impl Component for BlockCollider3D {}
+impl Component for SpringArm3D {}

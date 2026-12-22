@@ -1,0 +1,116 @@
+//! The component that ties an entity to a HIDL `behaviour` or `component` declaration.
+
+use std::{any::Any, cell::{Cell, RefCell}};
+
+use horizon_hidl::Value;
+use horizon_scene::{Component, Context, SnapshotCodecs, SnapshotError};
+
+use crate::assets2d::Registry;
+use crate::components2d::Hit2DEvent;
+
+/// A script declaration attached to an entity by a `.scene.hor` / `.prefab.hor` document, with
+/// the values the document authored. The host turns it into a live script instance on the next
+/// gameplay tick; `instance` is that instance's id, zero until then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptBinding {
+    pub type_name: String,
+    pub authored: Vec<(String, Value)>,
+    pub instance: Cell<u32>,
+    /// Hits delivered to the entity since the host last ran. Transient: empty at every tick
+    /// boundary, so it is neither snapshotted nor compared.
+    pub(crate) inbox: RefCell<Vec<Hit2DEvent>>,
+}
+
+impl ScriptBinding {
+    pub fn new(type_name: impl Into<String>, authored: Vec<(String, Value)>) -> Self {
+        Self {
+            type_name: type_name.into(),
+            authored,
+            instance: Cell::new(0),
+            inbox: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl Component for ScriptBinding {
+    fn message(&mut self, _ctx: &mut Context<'_>, message: &dyn Any) {
+        if let Some(hit) = message.downcast_ref::<Hit2DEvent>() {
+            self.inbox.borrow_mut().push(*hit);
+        }
+    }
+}
+
+/// Makes `names` (the script's `behaviour` and `component` declarations) valid component types
+/// in `registry`, so documents can write `PlayerController pc { speed: 300 }`.
+pub fn register_script_types<'a>(
+    registry: &mut Registry,
+    names: impl IntoIterator<Item = &'a str>,
+) {
+    for name in names {
+        let type_name = name.to_owned();
+        registry.component(name, move |world, id, props| {
+            world.add(id, ScriptBinding::new(type_name.clone(), props.to_vec()));
+            Ok(())
+        });
+    }
+}
+
+pub(crate) fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), SnapshotError> {
+    codecs.component(
+        "horizon.script-binding/1",
+        |value: &ScriptBinding| {
+            let mut out = Vec::new();
+            put_text(&mut out, &value.type_name);
+            put_text(
+                &mut out,
+                &horizon_hidl::write_value(&Value::Object(value.authored.clone())),
+            );
+            out.extend(value.instance.get().to_le_bytes());
+            Ok(out)
+        },
+        |bytes| {
+            let mut cursor = bytes;
+            let type_name = take_text(&mut cursor)?;
+            let authored = match horizon_hidl::parse_value(&take_text(&mut cursor)?) {
+                Ok(Value::Object(fields)) => fields,
+                _ => return Err("script binding values are malformed".into()),
+            };
+            let instance = u32::from_le_bytes(
+                cursor
+                    .get(..4)
+                    .ok_or("truncated script binding")?
+                    .try_into()
+                    .unwrap(),
+            );
+            if cursor.len() != 4 {
+                return Err("trailing script binding state".into());
+            }
+            Ok(ScriptBinding {
+                type_name,
+                authored,
+                instance: Cell::new(instance),
+                inbox: RefCell::new(Vec::new()),
+            })
+        },
+    )?;
+    Ok(())
+}
+
+fn put_text(out: &mut Vec<u8>, text: &str) {
+    out.extend((text.len() as u32).to_le_bytes());
+    out.extend(text.as_bytes());
+}
+
+fn take_text(cursor: &mut &[u8]) -> Result<String, String> {
+    let length = u32::from_le_bytes(
+        cursor
+            .get(..4)
+            .ok_or("truncated script binding")?
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    let rest = &cursor[4..];
+    let text = rest.get(..length).ok_or("truncated script binding")?;
+    *cursor = &rest[length..];
+    String::from_utf8(text.to_vec()).map_err(|error| error.to_string())
+}

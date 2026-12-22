@@ -1,0 +1,248 @@
+//! The CPU half of `horizon-render3d/src/wgsl/common.wgsl` and `types.wgsl`, field for field, and
+//! the records of a `.hmesh`. Frozen after wave 0: a change goes through the integrator, and the
+//! test `gpu_layouts_match_wgsl` holds both sides together.
+use bytemuck::{Pod, Zeroable};
+
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuView {
+    pub view_proj: [[f32; 4]; 4], pub inv_view_proj: [[f32; 4]; 4], pub prev_view_proj: [[f32; 4]; 4],
+    pub camera_pos: [f32; 3], pub near: f32,
+    pub prev_camera_pos: [f32; 3], pub lod_scale: f32,
+    pub planes: [[f32; 4]; 5],
+    pub viewport: [f32; 4], pub jitter: [f32; 4],
+    pub hzb_size: [u32; 2], pub hzb_mips: u32, pub flags: u32,
+    pub frame: u32, pub instance_count: u32, pub page_capacity: u32, pub sw_max_px: f32,
+}
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuInstance {
+    /// Rows of the affine matrix, so `p' = (dot(row0, p1), dot(row1, p1), dot(row2, p1))`.
+    pub world: [[f32; 4]; 3], pub prev_world: [[f32; 4]; 3],
+    pub mesh: u32, pub material_base: u32, pub flags: u32, pub entity: u32,
+    pub max_scale: f32, pub prev_max_scale: f32, pub tint: u32, pub user: u32,
+}
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuMesh {
+    pub bounds_center: [f32; 3], pub bounds_radius: f32,
+    pub half_extent: [f32; 3], pub grid_step: f32,
+    pub grid_origin: [f32; 3], pub bvh_base: u32,
+    pub cluster_base: u32, pub cluster_count: u32, pub material_slots: u32, pub flags: u32,
+}
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuClusterHeader {
+    pub lod_sphere: [f32; 4], pub parent_sphere: [f32; 4],
+    pub cull_center: [f32; 3], pub self_error: f32,
+    pub half_extent: [f32; 3], pub parent_error: f32,
+    pub cull_radius: f32,
+    /// `i8x4` snorm: axis xyz, cutoff w. A cutoff of 127 turns the test off.
+    pub cone: [i8; 4],
+    /// Global page ids. `child_page` is `NONE` for a leaf (LOD 0) cluster.
+    pub page: u32, pub child_page: u32,
+    /// In words, inside the page.
+    pub data_offset: u32,
+    /// Vertices, triangles, LOD level, reserved.
+    pub counts: [u8; 4],
+    pub group: u32,
+    /// Bits 0..8 attribute words a vertex, bit 8 raster class (0 opaque, 1 masked or two-sided).
+    pub layout_bits: u32,
+}
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuBvhChild {
+    pub center: [f32; 3], pub max_parent_error: f32,
+    pub half_extent: [f32; 3],
+    /// `NONE` empty; bit 31 clear: node index; bit 31 set: bits 0..26 first cluster, 26..31 count - 1.
+    pub child: u32,
+    pub lod_sphere: [f32; 4],
+}
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuBvhNode { pub children: [GpuBvhChild; 8] }
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuWorkItem { pub instance: u32, pub index: u32 }
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuVisibleCluster { pub instance: u32, pub cluster: u32 }
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuCullParams { pub pass_index: u32, pub src_region: u32, pub src_count: u32, pub dst_count: u32 }
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuRasterParams { pub bin: u32, pub second_pass: u32, pub phase: u32, pub pad: u32 }
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuFrameArgs {
+    pub clusters: [[u32; 4]; 2], pub occluded_instances: [u32; 4], pub software: [u32; 4], pub draws: [[u32; 4]; 4],
+}
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuMaterial {
+    pub base_color: [f32; 4],
+    pub emissive: [f32; 3], pub alpha_cutoff: f32,
+    pub metallic: f32, pub roughness: f32, pub normal_scale: f32, pub occlusion: f32,
+    pub clearcoat: f32, pub clearcoat_roughness: f32, pub uv_scale: [f32; 2],
+    /// Texture handles: bits 0..12 layer, bits 12..15 size class, bit 15 present.
+    pub base_color_map: u32, pub normal_map: u32, pub orm_map: u32, pub emissive_map: u32,
+    pub shader_class: u32, pub flags: u32, pub opacity: f32, pub ior: f32,
+    pub grid_major: u32, pub grid_minor: u32, pub grid_major_m: f32, pub grid_minor_m: f32,
+    pub reserved: [f32; 4],
+}
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuLight {
+    pub position: [f32; 3], pub range: f32,
+    pub color: [f32; 3], pub kind: u32,
+    pub direction: [f32; 3], pub cos_outer: f32,
+    pub cos_inner: f32, pub source_radius: f32, pub shadow: u32, pub flags: u32,
+}
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuFroxelView {
+    pub view: [[f32; 4]; 4], pub tan_half: [f32; 2], pub z_near: f32, pub z_far: f32,
+    pub dims: [u32; 3], pub light_count: u32,
+}
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuShadowView {
+    pub view_proj: [[f32; 4]; 4],
+    pub origin: [f32; 3], pub texel_m: f32,
+    pub page_table_base: u32, pub pages_x: u32, pub kind: u32, pub light: u32,
+}
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuEnvironment {
+    pub sun_direction: [f32; 3], pub sun_cos_radius: f32,
+    pub sun_color: [f32; 3], pub sky_intensity: f32,
+    pub ambient: [f32; 3], pub gi_intensity: f32,
+    pub fog_color: [f32; 3], pub fog_density: f32,
+    pub fog_height: f32, pub fog_falloff: f32, pub fog_anisotropy: f32, pub exposure_bias: f32,
+    pub gi_mode: u32, pub tone_map: u32, pub flags: u32, pub probe_count: u32,
+}
+
+/// The first 144 bytes of a `.hmesh`. Little-endian.
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct HMeshHeader {
+    pub magic: [u8; 8], pub version: u32, pub flags: u32,
+    pub grid_origin: [f32; 3], pub grid_step: f32,
+    pub bounds_min: [f32; 3], pub cluster_count: u32,
+    pub bounds_max: [f32; 3], pub bvh_node_count: u32,
+    pub page_count: u32, pub material_slot_count: u32, pub source_triangles: u64,
+    pub clusters_offset: u64, pub bvh_offset: u64, pub page_index_offset: u64, pub pages_offset: u64,
+    pub collision_offset: u64, pub sdf_offset: u64, pub strings_offset: u64, pub file_bytes: u64,
+}
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct HMeshPage {
+    pub offset: u64, pub bytes: u32, pub first_cluster: u32, pub cluster_count: u32,
+    /// Range in the page-dependency list: pages that hold this page's parent clusters.
+    pub first_parent: u32, pub parent_count: u32, pub lod_level: u32,
+    pub sha256: [u8; 32],
+}
+
+macro_rules! layout { ($($t:ty = $size:literal),* $(,)?) => { $(const _: () = assert!(size_of::<$t>() == $size);)* } }
+layout! {
+    GpuView = 368, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
+    GpuWorkItem = 8, GpuVisibleCluster = 8, GpuCullParams = 16, GpuRasterParams = 16, GpuFrameArgs = 128,
+    GpuMaterial = 128, GpuLight = 64, GpuFroxelView = 96, GpuShadowView = 96, GpuEnvironment = 96,
+    HMeshHeader = 144, HMeshPage = 64,
+}
+
+/// No page, no cluster, no child.
+pub const NONE: u32 = u32::MAX;
+
+/// `GpuView::flags`.
+pub const VIEW_ORTHO: u32 = 1;
+pub const VIEW_HZB_VALID: u32 = 2;
+pub const VIEW_NO_OCCLUSION: u32 = 4;
+
+/// `GpuInstance::flags`.
+pub const INSTANCE_VISIBLE: u32 = 1;
+pub const INSTANCE_MIRRORED: u32 = 2;
+pub const INSTANCE_NO_CONE: u32 = 4;
+pub const INSTANCE_FORCE_MASKED: u32 = 8;
+
+pub const PAGE_WORDS: u32 = 32_768;
+pub const PAGE_BYTES: usize = PAGE_WORDS as usize * 4;
+pub const MAX_VERTICES: u32 = 64;
+pub const MAX_TRIANGLES: u32 = 124;
+pub const QUEUE_CAP: u32 = 262_144;
+pub const CLUSTER_CAP: u32 = 1_048_576;
+pub const VISIBLE_CAP: u32 = 524_288;
+pub const REQUEST_CAP: u32 = 1_024;
+
+/// Slots of the `counters` buffer, which is 64 words.
+pub const COUNTER_WORDS: u32 = 64;
+pub const C_NODES_P1: u32 = 0;
+pub const C_NODES_P2: u32 = 16;
+pub const C_OCCLUDED_INSTANCES: u32 = 32;
+pub const C_CLUSTERS: u32 = 33;
+pub const C_VISIBLE: u32 = 35;
+pub const C_RASTER: u32 = 36;
+pub const C_RASTER_P1: u32 = 39;
+pub const C_OVERFLOW: u32 = 42;
+pub const C_REQUESTS: u32 = 43;
+pub const C_TRIANGLES: u32 = 44;
+pub const BIN_OPAQUE: u32 = 0;
+pub const BIN_MASKED: u32 = 1;
+pub const BIN_SOFTWARE: u32 = 2;
+
+/// Bit 8 of `GpuClusterHeader::layout_bits`: the cluster is alpha-tested or two-sided.
+pub const CLUSTER_MASKED: u32 = 1 << 8;
+/// Bit 31 of `GpuBvhChild::child`: the child is a group of clusters and not a node.
+pub const BVH_LEAF: u32 = 1 << 31;
+
+/// `GpuMaterial::shader_class`.
+pub const CLASS_STANDARD: u32 = 0;
+pub const CLASS_PROTOTYPE: u32 = 1;
+pub const CLASS_CLEARCOAT: u32 = 2;
+pub const CLASS_UNLIT: u32 = 3;
+pub const CLASS_GLASS: u32 = 4;
+pub const CLASSES: u32 = 16;
+
+/// `GpuMaterial::flags`.
+pub const MATERIAL_SLOPE_ACCENT: u32 = 1;
+pub const MATERIAL_TRIPLANAR: u32 = 2;
+pub const MATERIAL_TWO_SIDED: u32 = 4;
+
+/// `GpuLight::kind`.
+pub const LIGHT_OMNI: u32 = 0;
+pub const LIGHT_SPOT: u32 = 1;
+
+/// `GpuEnvironment::flags`, bits 0 and 1: what fills the sky.
+pub const SKY_NONE: u32 = 0;
+pub const SKY_ATMOSPHERE: u32 = 1;
+/// The sky is one colour: `flags >> SKY_COLOR_SHIFT` holds it as linear 8-bit red, green and blue, red
+/// lowest, to be multiplied by `sky_intensity`.
+pub const SKY_COLOR: u32 = 2;
+pub const SKY_COLOR_SHIFT: u32 = 8;
+/// `GpuEnvironment::flags`, bit 2: the sun casts shadows.
+pub const SUN_SHADOWS: u32 = 4;
+
+/// `GpuEnvironment::gi_mode`.
+pub const GI_OFF: u32 = 0;
+pub const GI_SKY: u32 = 1;
+pub const GI_PROBES: u32 = 2;
+pub const GI_RADIANCE_CACHE: u32 = 3;
+
+/// `GpuEnvironment::tone_map`.
+pub const TONE_NONE: u32 = 0;
+pub const TONE_ACES: u32 = 1;
+pub const TONE_AGX: u32 = 2;
+
+/// The leaf form of [`GpuBvhChild::child`]: `count` clusters from `first`, both of the mesh's own.
+pub const fn bvh_leaf(first: u32, count: u32) -> u32 {
+    assert!(first < 1 << 26 && count >= 1 && count <= 32);
+    BVH_LEAF | ((count - 1) << 26) | first
+}
+
+impl Default for GpuEnvironment {
+    /// No sky, no sun, no fog and no indirect light.
+    fn default() -> Self {
+        Self::zeroed()
+    }
+}
+
+impl Default for GpuMaterial {
+    /// White, rough and not metallic, with no maps.
+    fn default() -> Self {
+        Self {
+            base_color: [1.0; 4],
+            roughness: 0.8,
+            normal_scale: 1.0,
+            occlusion: 1.0,
+            uv_scale: [1.0; 2],
+            opacity: 1.0,
+            ior: 1.5,
+            grid_major_m: 1.0,
+            grid_minor_m: 0.25,
+            ..Self::zeroed()
+        }
+    }
+}

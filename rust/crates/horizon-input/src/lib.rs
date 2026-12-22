@@ -1,0 +1,572 @@
+//! Platform-neutral, replayable input. Feed events as they arrive and call
+//! `end_frame` only after *all* consumers have seen this frame's edges.
+pub mod backend;
+mod gamepad;
+mod gamepad_file;
+mod gesture;
+mod keyboard;
+mod keys;
+mod script;
+pub use backend::*;
+pub use gamepad::*;
+pub use gamepad_file::GamepadValue;
+pub use gesture::*;
+use glam::{Affine2, Vec2};
+pub use keyboard::*;
+pub use keys::{Key, MouseButton};
+pub use script::*;
+use std::{collections::BTreeMap, ops::Range};
+
+pub const MOUSE_BUTTON_SLOTS: usize = 12;
+pub const NOTCH_POINTS: f32 = 48.0;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub super_key: bool,
+}
+impl Modifiers {
+    pub fn primary(self) -> bool {
+        if cfg!(target_os = "macos") {
+            self.super_key
+        } else {
+            self.control
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Down,
+    Move,
+    Up,
+    Cancel,
+}
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum PointerKind {
+    #[default]
+    Mouse,
+    Touch,
+    Pen,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pointer {
+    pub id: u64,
+    pub kind: PointerKind,
+    pub phase: Phase,
+    pub position: Vec2,
+    pub button: MouseButton,
+    pub pressure: f32,
+    pub tilt: Vec2,
+    pub eraser: bool,
+}
+impl Pointer {
+    pub fn mouse(phase: Phase, position: Vec2, button: MouseButton) -> Self {
+        Self {
+            id: 0,
+            kind: PointerKind::Mouse,
+            phase,
+            position,
+            button,
+            pressure: 0.,
+            tilt: Vec2::ZERO,
+            eraser: false,
+        }
+    }
+    pub fn touch(id: u64, phase: Phase, position: Vec2, pressure: f32) -> Self {
+        Self {
+            id,
+            kind: PointerKind::Touch,
+            pressure,
+            ..Self::mouse(phase, position, MouseButton::Left)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollUnit {
+    Lines,
+    Pixels,
+    Pages,
+}
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollPhase {
+    #[default]
+    None,
+    Touching,
+    Released,
+    Momentum,
+    MomentumEnded,
+    MayBegin,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Scroll {
+    pub delta: Vec2,
+    pub unit: ScrollUnit,
+    pub phase: ScrollPhase,
+}
+impl Scroll {
+    pub fn lines(delta: Vec2) -> Self {
+        Self {
+            delta,
+            unit: ScrollUnit::Lines,
+            phase: ScrollPhase::None,
+        }
+    }
+    pub fn pixels(self, page: Vec2) -> Vec2 {
+        match self.unit {
+            ScrollUnit::Lines => self.delta * NOTCH_POINTS,
+            ScrollUnit::Pixels => self.delta,
+            ScrollUnit::Pages => self.delta * page,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum InputEvent {
+    Key {
+        key: Key,
+        down: bool,
+        repeat: bool,
+    },
+    Modifiers(Modifiers),
+    Text(String),
+    Composition {
+        text: String,
+        cursor: Option<Range<usize>>,
+    },
+    Paste(String),
+    Pointer(Pointer),
+    MouseMotion(Vec2),
+    Scroll(Scroll),
+    Magnify(f32),
+    SmartMagnify,
+    Swipe(Vec2),
+    Rotate(f32),
+    Pressure {
+        stage: u8,
+        pressure: f32,
+    },
+    ForceClick,
+    Focus(bool),
+    GamepadConnected {
+        id: u64,
+        name: String,
+    },
+    GamepadDisconnected(u64),
+    GamepadState {
+        id: u64,
+        state: GamepadSnapshot,
+    },
+}
+impl InputEvent {
+    pub fn key(key: Key, down: bool) -> Self {
+        Self::Key {
+            key,
+            down,
+            repeat: false,
+        }
+    }
+    pub fn mouse(button: MouseButton, down: bool, position: Vec2) -> Self {
+        Self::Pointer(Pointer::mouse(
+            if down { Phase::Down } else { Phase::Up },
+            position,
+            button,
+        ))
+    }
+    pub fn moved(position: Vec2) -> Self {
+        Self::Pointer(Pointer::mouse(Phase::Move, position, MouseButton::Unknown))
+    }
+}
+/// Keyboard modifiers and mouse position at the time of the event, even when
+/// a later event changed them before the simulation read the queue.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    pub time: f64,
+    pub event: InputEvent,
+    pub modifiers: Modifiers,
+    pub mouse: Vec2,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ButtonState {
+    pub down: bool,
+    pub pressed: bool,
+    pub released: bool,
+    pub repeated: bool,
+}
+impl ButtonState {
+    fn set(&mut self, down: bool, repeat: bool) {
+        // An auto-repeat of a key never seen going down (focus came back mid-hold, a dropped
+        // event) is the press itself, so the edge is not lost and `repeated` stays honest.
+        let repeat = repeat && self.down;
+        self.pressed |= down && !self.down && !repeat;
+        self.released |= !down && self.down;
+        self.repeated |= repeat && down;
+        self.down = down;
+    }
+    fn end_frame(&mut self) {
+        *self = Self {
+            down: self.down,
+            ..Default::default()
+        }
+    }
+    pub fn triggered(self) -> bool {
+        self.pressed || self.repeated
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct InputState {
+    keys: [ButtonState; Key::Menu as usize + 1],
+    buttons: [ButtonState; MOUSE_BUTTON_SLOTS],
+    events: Vec<Event>,
+    contacts: BTreeMap<u64, Pointer>,
+    pub modifiers: Modifiers,
+    pub mouse: Vec2,
+    pub mouse_delta: Vec2,
+    pub relative_motion: Vec2,
+    /// In wheel notches. For precise trackpad, page or phase information read `events()`.
+    pub scroll: Vec2,
+    pub text: String,
+    pub composition: Option<(String, Option<Range<usize>>)>,
+    pub focused: bool,
+    pub gamepads: Gamepads,
+    has_position: bool,
+    touch: TouchTracker,
+    scroll_gesture: ScrollGesture,
+    gestures: GestureState,
+    pen: PenSample,
+}
+impl Default for InputState {
+    fn default() -> Self {
+        Self {
+            keys: [ButtonState::default(); Key::Menu as usize + 1],
+            buttons: [ButtonState::default(); MOUSE_BUTTON_SLOTS],
+            events: Vec::new(),
+            contacts: BTreeMap::new(),
+            modifiers: Modifiers::default(),
+            mouse: Vec2::ZERO,
+            mouse_delta: Vec2::ZERO,
+            relative_motion: Vec2::ZERO,
+            scroll: Vec2::ZERO,
+            text: String::new(),
+            composition: None,
+            focused: true,
+            gamepads: Gamepads::default(),
+            has_position: false,
+            touch: TouchTracker::default(),
+            scroll_gesture: ScrollGesture::default(),
+            gestures: GestureState::default(),
+            pen: PenSample::default(),
+        }
+    }
+}
+impl InputState {
+    /// Start a new logical coordinate space without converting a DPI change to mouse motion.
+    /// Keep button, capture and accumulated input intact until the next pointer event.
+    pub fn reset_pointer_origin(&mut self) {
+        self.has_position = false;
+    }
+
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+    pub fn key(&self, key: Key) -> ButtonState {
+        key.index().map(|i| self.keys[i]).unwrap_or_default()
+    }
+    pub fn down(&self, key: Key) -> bool {
+        self.key(key).down
+    }
+    pub fn pressed(&self, key: Key) -> bool {
+        self.key(key).pressed
+    }
+    pub fn released(&self, key: Key) -> bool {
+        self.key(key).released
+    }
+    pub fn button(&self, button: MouseButton) -> ButtonState {
+        button.index().map(|i| self.buttons[i]).unwrap_or_default()
+    }
+    pub fn mouse_in(&self, world_to_screen: Affine2) -> Vec2 {
+        world_to_screen.inverse().transform_point2(self.mouse)
+    }
+    pub fn contacts(&self) -> impl Iterator<Item = &Pointer> {
+        self.contacts.values()
+    }
+    /// Finger and pen contacts with per-frame edges. Unlike `contacts()`, a contact that
+    /// went down and up inside one frame is present, with both flags set, until `end_frame`.
+    pub fn touches(&self) -> &[TouchPoint] {
+        self.touch.points()
+    }
+    /// How many contacts are down right now, not counting ones let go of this frame.
+    pub fn touch_count(&self) -> usize {
+        self.touch.count()
+    }
+    /// A contact by id, one let go of this frame included.
+    pub fn touch(&self, id: u64) -> Option<&TouchPoint> {
+        self.touch.get(id)
+    }
+    /// Trackpad scroll phase, momentum and finger state for this frame.
+    pub fn scroll_gesture(&self) -> &ScrollGesture {
+        &self.scroll_gesture
+    }
+    /// Scroll delivered by page this frame, in pages. Not part of `scroll` (wheel notches).
+    pub fn page_scroll(&self) -> Vec2 {
+        self.scroll_gesture.pages()
+    }
+    /// Pinch, rotate, swipe, smart zoom and force-touch state for this frame.
+    pub fn gestures(&self) -> &GestureState {
+        &self.gestures
+    }
+    /// The last pen sample (tilt, eraser end, pressure).
+    pub fn pen(&self) -> PenSample {
+        self.pen
+    }
+    /// Every key that is down right now.
+    pub fn keys_down(&self) -> impl Iterator<Item = Key> + '_ {
+        Key::ALL.iter().copied().filter(|&k| self.down(k))
+    }
+    pub fn axis(&self, negative: Key, positive: Key) -> f32 {
+        (self.down(positive) as i8 - self.down(negative) as i8) as f32
+    }
+    pub fn direction(&self, left: Key, right: Key, down: Key, up: Key) -> Vec2 {
+        Vec2::new(self.axis(left, right), self.axis(down, up)).clamp_length_max(1.)
+    }
+    pub fn push(&mut self, event: InputEvent) {
+        self.push_at(0., event)
+    }
+    pub fn push_at(&mut self, time: f64, event: InputEvent) {
+        let event = self.sanitize(event);
+        match &event {
+            InputEvent::Key { key, down, repeat } => {
+                if let Some(i) = key.index() {
+                    self.keys[i].set(*down, *repeat)
+                }
+                match key {
+                    Key::ShiftLeft | Key::ShiftRight => {
+                        self.modifiers.shift =
+                            self.down(Key::ShiftLeft) || self.down(Key::ShiftRight)
+                    }
+                    Key::ControlLeft | Key::ControlRight => {
+                        self.modifiers.control =
+                            self.down(Key::ControlLeft) || self.down(Key::ControlRight)
+                    }
+                    Key::AltLeft | Key::AltRight => {
+                        self.modifiers.alt = self.down(Key::AltLeft) || self.down(Key::AltRight)
+                    }
+                    Key::SuperLeft | Key::SuperRight => {
+                        self.modifiers.super_key =
+                            self.down(Key::SuperLeft) || self.down(Key::SuperRight)
+                    }
+                    _ => {}
+                }
+            }
+            InputEvent::Modifiers(mods) => self.modifiers = *mods,
+            InputEvent::Text(text) => {
+                self.text.push_str(text);
+                self.composition = None
+            }
+            InputEvent::Composition { text, cursor } => {
+                self.composition = (!text.is_empty()).then(|| (text.clone(), cursor.clone()))
+            }
+            InputEvent::Pointer(p) if p.kind == PointerKind::Mouse => {
+                self.pen.hear(p);
+                if self.has_position {
+                    self.mouse_delta += p.position - self.mouse;
+                }
+                self.mouse = p.position;
+                self.has_position = true;
+                if p.phase == Phase::Cancel {
+                    for b in &mut self.buttons {
+                        b.set(false, false)
+                    }
+                    self.gestures.cancel();
+                    self.scroll_gesture.release_fingers();
+                } else if let Some(i) = p.button.index()
+                    && p.phase != Phase::Move
+                {
+                    self.buttons[i].set(p.phase == Phase::Down, false)
+                }
+            }
+            InputEvent::Pointer(p) => {
+                self.pen.hear(p);
+                self.touch.apply(p);
+                match p.phase {
+                    Phase::Down => {
+                        self.contacts.insert(p.id, *p);
+                    }
+                    Phase::Move => {
+                        if let Some(c) = self.contacts.get_mut(&p.id) {
+                            *c = *p
+                        }
+                    }
+                    Phase::Up | Phase::Cancel => {
+                        self.contacts.remove(&p.id);
+                    }
+                }
+            }
+            InputEvent::MouseMotion(d) => self.relative_motion += *d,
+            InputEvent::Scroll(s) => {
+                let notches = self.scroll_gesture.hear(s, time);
+                self.scroll += notches;
+            }
+            InputEvent::Magnify(amount) => self.gestures.hear_magnify(*amount),
+            InputEvent::SmartMagnify => self.gestures.hear_smart_magnify(),
+            InputEvent::Swipe(delta) => self.gestures.hear_swipe(*delta),
+            InputEvent::Rotate(delta) => self.gestures.hear_rotate(*delta),
+            InputEvent::Pressure { stage, pressure } => {
+                self.gestures.hear_pressure(*stage, *pressure)
+            }
+            InputEvent::ForceClick => self.gestures.hear_force_click(),
+            InputEvent::Focus(focused) => {
+                self.focused = *focused;
+                if *focused {
+                    // The pointer may have moved while another window had it.
+                    self.has_position = false;
+                } else {
+                    self.contacts.clear();
+                    self.touch.cancel_all();
+                    self.scroll_gesture.release_fingers();
+                    self.gestures.cancel();
+                    self.pen = PenSample::default();
+                    self.modifiers = Modifiers::default();
+                    self.composition = None;
+                    self.has_position = false;
+                    for b in self.keys.iter_mut().chain(&mut self.buttons) {
+                        b.set(false, false)
+                    }
+                }
+            }
+            InputEvent::GamepadConnected { id, name } => {
+                self.gamepads.connect(*id, name);
+            }
+            InputEvent::GamepadDisconnected(id) => self.gamepads.disconnect(*id),
+            InputEvent::GamepadState { id, state } => {
+                self.gamepads.hear(*id, *state);
+            }
+            _ => {}
+        }
+        self.events.push(Event {
+            time,
+            event,
+            modifiers: self.modifiers,
+            mouse: self.mouse,
+        });
+    }
+    pub fn end_frame(&mut self) {
+        for b in self.keys.iter_mut().chain(&mut self.buttons) {
+            b.end_frame()
+        }
+        self.mouse_delta = Vec2::ZERO;
+        self.relative_motion = Vec2::ZERO;
+        self.scroll = Vec2::ZERO;
+        self.events.clear();
+        self.text.clear();
+        self.touch.end_frame();
+        self.scroll_gesture.end_frame();
+        self.gestures.end_frame();
+        self.gamepads.end_frame();
+    }
+    /// Makes untrusted platform values safe to accumulate: non-finite positions keep the
+    /// last known one, deltas become finite, pressure is 0..=1 and tilt within 90 degrees.
+    fn sanitize(&self, event: InputEvent) -> InputEvent {
+        match event {
+            InputEvent::Pointer(mut p) => {
+                if !p.position.is_finite() {
+                    let last = if p.kind == PointerKind::Mouse {
+                        self.mouse
+                    } else {
+                        self.contacts.get(&p.id).map_or(Vec2::ZERO, |c| c.position)
+                    };
+                    p.position = Vec2::new(
+                        if p.position.x.is_finite() {
+                            p.position.x
+                        } else {
+                            last.x
+                        },
+                        if p.position.y.is_finite() {
+                            p.position.y
+                        } else {
+                            last.y
+                        },
+                    );
+                }
+                p.pressure = normalize_pressure(p.pressure);
+                p.tilt = normalize_tilt(p.tilt);
+                InputEvent::Pointer(p)
+            }
+            InputEvent::MouseMotion(d) => InputEvent::MouseMotion(finite2(d)),
+            InputEvent::Scroll(mut s) => {
+                s.delta = finite2(s.delta);
+                InputEvent::Scroll(s)
+            }
+            InputEvent::Swipe(d) => InputEvent::Swipe(finite2(d)),
+            InputEvent::Magnify(d) if !d.is_finite() => InputEvent::Magnify(0.),
+            InputEvent::Rotate(d) if !d.is_finite() => InputEvent::Rotate(0.),
+            InputEvent::Pressure { stage, pressure } => InputEvent::Pressure {
+                stage,
+                pressure: normalize_pressure(pressure),
+            },
+            other => other,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn quick_tap_keeps_both_edges() {
+        let mut i = InputState::default();
+        i.push(InputEvent::key(Key::ShiftLeft, true));
+        i.push(InputEvent::key(Key::A, true));
+        i.push(InputEvent::key(Key::A, false));
+        i.push(InputEvent::key(Key::ShiftLeft, false));
+        assert!(i.pressed(Key::A) && i.released(Key::A) && !i.down(Key::A));
+        assert!(i.events()[1].modifiers.shift && !i.modifiers.shift);
+        i.end_frame();
+        assert_eq!(i.key(Key::A), ButtonState::default());
+        assert!(i.events().is_empty());
+    }
+    #[test]
+    fn repeat_and_ime_are_independent() {
+        let mut i = InputState::default();
+        i.push(InputEvent::key(Key::W, true));
+        i.end_frame();
+        i.push(InputEvent::Key {
+            key: Key::W,
+            down: true,
+            repeat: true,
+        });
+        i.push(InputEvent::Composition {
+            text: "wo".into(),
+            cursor: Some(1..2),
+        });
+        assert!(!i.pressed(Key::W) && i.key(Key::W).triggered());
+        assert!(i.text.is_empty());
+        i.push(InputEvent::Text("æˆ‘".into()));
+        assert!(i.composition.is_none());
+        assert_eq!(i.text, "æˆ‘");
+        i.push(InputEvent::Focus(false));
+        assert!(i.released(Key::W));
+    }
+    #[test]
+    fn pointers_do_not_alias_and_cancel_clears_capture() {
+        let mut i = InputState::default();
+        i.push(InputEvent::mouse(MouseButton::Left, true, Vec2::splat(10.)));
+        i.push(InputEvent::Pointer(Pointer::touch(
+            0,
+            Phase::Down,
+            Vec2::ZERO,
+            1.,
+        )));
+        i.push(InputEvent::moved(Vec2::splat(12.)));
+        assert_eq!(i.mouse_delta, Vec2::splat(2.));
+        assert_eq!(i.contacts().count(), 1);
+        i.push(InputEvent::Focus(false));
+        assert!(i.button(MouseButton::Left).released);
+        assert_eq!(i.contacts().count(), 0);
+    }
+}

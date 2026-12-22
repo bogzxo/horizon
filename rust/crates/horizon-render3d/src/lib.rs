@@ -1,0 +1,41 @@
+//! The 3D renderer: every mesh is a cooked cluster mesh, culled on the GPU, drawn into a visibility
+//! buffer and shaded once a pixel.
+//!
+//! The public types of this file, [`frame`], [`pass`], [`resources`], [`shaders`] and [`view`] are
+//! frozen after wave 0. Each later slot fills one folder and the shaders it owns:
+//!
+//! - [`frame`] holds the order of the whole frame and calls one method a step. Methods are empty until
+//!   their slot fills them, and a frame with empty steps is still a valid frame.
+//! - A folder describes its bindings in a `PASSES` list of [`pass::PassDesc`]. The tests hold every list
+//!   to the limits of core WebGPU, and to the shader once it exists.
+//! - [`resources`] holds the buffers and textures that more than one folder uses. What only one folder
+//!   uses belongs to that folder.
+#![forbid(unsafe_code)]
+
+pub use horizon_nanite as nanite;
+
+pub mod api;
+pub mod cull;
+pub mod debug;
+pub mod fog;
+pub mod frame;
+pub mod gi;
+pub mod glass;
+pub mod light;
+pub mod material;
+pub mod pass;
+pub mod post;
+pub mod probe;
+pub mod raster;
+mod renderer;
+pub mod resources;
+mod seam;
+pub mod shaders;
+pub mod shadow;
+pub mod sky;
+pub mod stream;
+pub mod view;
+
+pub use api::*;
+pub use renderer::Render3D;
+pub use seam::{Caps3D, GpuLayer, GpuLayers, HardwareRaster, SoftwareRaster};

@@ -1,0 +1,227 @@
+//! The lockstep time-travel ring: for every recorded tick the world snapshot (`HZWSNAP1`), the
+//! VM checkpoint (heap, behaviour instances, suspended coroutines), the host's own bookkeeping,
+//! the input the tick consumed and the per-line execution counts so far. Restoring one entry
+//! restores all of them, so a rewound run is byte-identical to the original at that tick.
+
+use std::collections::VecDeque;
+
+use glam::Vec2;
+use hidl_runtime::vm::{Checkpoint, LineCount};
+use horizon_scene::{EntityId, World, WorldSnapshot};
+
+use super::host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, State, TickInput, ReloadReport};
+
+pub(crate) struct RingEntry {
+    pub tick: u64,
+    pub world: WorldSnapshot,
+    pub vm: Checkpoint,
+    pub state: State,
+    /// The input the tick that *ended* here consumed (the next tick's is in the entry after).
+    pub input: TickInput,
+    pub lines: Vec<LineCount>,
+    /// Where every entity with a pose was, in world space, for trails.
+    pub poses: Vec<(EntityId, Vec2, f32)>,
+}
+
+pub(crate) struct Ring {
+    entries: VecDeque<RingEntry>,
+    capacity: usize,
+}
+
+impl Default for Ring {
+    fn default() -> Self {
+        Self {
+            entries: VecDeque::new(),
+            capacity: 128,
+        }
+    }
+}
+
+impl Ring {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn push(&mut self, entry: RingEntry) {
+        // A tick recorded again (after a rewind) replaces the future it diverged from.
+        while self.entries.back().is_some_and(|e| e.tick >= entry.tick) {
+            self.entries.pop_back();
+        }
+        self.entries.push_back(entry);
+        while self.entries.len() > self.capacity {
+            self.entries.pop_front();
+        }
+    }
+
+    pub fn get(&self, tick: u64) -> Option<&RingEntry> {
+        self.entries.iter().find(|e| e.tick == tick)
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = &RingEntry> {
+        self.entries.iter()
+    }
+
+    pub fn range(&self) -> Option<(u64, u64)> {
+        Some((self.entries.front()?.tick, self.entries.back()?.tick))
+    }
+
+    pub fn truncate_after(&mut self, tick: u64) {
+        while self.entries.back().is_some_and(|e| e.tick > tick) {
+            self.entries.pop_back();
+        }
+    }
+}
+
+/// What a debugger front end shows about the time-travel session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimeTravelStatus {
+    /// The tick the world is at.
+    pub tick: u64,
+    pub paused: bool,
+    /// The oldest and newest ticks that can be rewound to.
+    pub range: Option<(u64, u64)>,
+    pub fault: Option<ScriptFault>,
+}
+
+/// One line of the execution heat map.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeatLine {
+    pub path: String,
+    pub line: u32,
+    pub executions: u64,
+    pub allocations: u64,
+}
+
+impl GameplayHost {
+    /// Starts recording one entry per tick, keeping the newest `capacity`, and counts the lines
+    /// the scripts run. Call it before the first tick; the state at tick 0 is kept too.
+    pub fn record_history(&mut self, capacity: usize) {
+        self.ring_mut().capacity = capacity.max(2);
+        self.recording = true;
+        self.enable_counters();
+    }
+
+    pub fn time_travel_status(&self) -> TimeTravelStatus {
+        TimeTravelStatus {
+            tick: self.tick(),
+            paused: self.paused,
+            range: self.ring().range(),
+            fault: self.fault().cloned(),
+        }
+    }
+
+    /// Stops ticks from being run by [`step_unpaused`](Self::step_unpaused).
+    pub fn pause(&mut self) {
+        self.paused = true;
+    }
+
+    pub fn resume(&mut self) {
+        self.paused = false;
+    }
+
+    /// A tick the run loop wants: a no-op while paused.
+    pub fn step_unpaused(
+        &mut self,
+        world: &mut World,
+        dt: f32,
+        input: &TickInput,
+    ) -> Result<bool, ScriptFault> {
+        if self.paused || self.fault().is_some() {
+            return Ok(false);
+        }
+        self.step(world, dt, input).map(|()| true)
+    }
+
+    /// Steps exactly one tick forward: into recorded history when the world is rewound, else
+    /// by running `input` for real.
+    pub fn step_forward(
+        &mut self,
+        world: &mut World,
+        dt: f32,
+        input: &TickInput,
+    ) -> Result<(), GameplayError> {
+        let next = self.tick() + 1;
+        if self.ring().get(next).is_some() {
+            return self.rewind_to_tick(world, next);
+        }
+        self.step(world, dt, input)
+            .map_err(|fault| GameplayError::Script(fault.to_string()))
+    }
+
+    /// Puts the world and the scripts exactly as they were at the end of `tick`.
+    pub fn rewind_to_tick(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
+        let Some(entry) = self.ring().get(tick) else {
+            return Err(GameplayError::Snapshot(format!(
+                "tick {tick} is not in the history {:?}",
+                self.ring().range()
+            )));
+        };
+        // Borrow the entry out of the ring for the restore.
+        let entry = RingEntry {
+            tick: entry.tick,
+            world: entry.world.clone(),
+            vm: entry.vm.clone(),
+            state: entry.state.clone(),
+            input: entry.input.clone(),
+            lines: entry.lines.clone(),
+            poses: Vec::new(),
+        };
+        self.restore_entry(world, &entry)
+    }
+
+    /// Steps back `ticks` ticks.
+    pub fn step_back(&mut self, world: &mut World, ticks: u64) -> Result<(), GameplayError> {
+        let target = self.tick().saturating_sub(ticks);
+        self.rewind_to_tick(world, target)
+    }
+
+    /// Execution counts per source line up to the world's current tick, hottest first.
+    pub fn heatmap(&self) -> Vec<HeatLine> {
+        let lines = match self.ring().get(self.tick()) {
+            Some(entry) => entry.lines.clone(),
+            None => self.line_counts(),
+        };
+        let mut heat: Vec<HeatLine> = lines
+            .into_iter()
+            .filter(|l| l.path != super::host::PRELUDE_PATH)
+            .map(|l| HeatLine {
+                path: l.path,
+                line: l.line,
+                executions: l.executions,
+                allocations: l.allocations,
+            })
+            .collect();
+        heat.sort_by(|a, b| b.executions.cmp(&a.executions).then(a.line.cmp(&b.line)));
+        heat
+    }
+
+    /// Fix & Resume. When a script faulted on tick `T`, put everything back at the start of that
+    /// tick, swap in the corrected sources and run the tick again with the input it had.
+    pub fn fix_and_resume(
+        &mut self,
+        world: &mut World,
+        dt: f32,
+        fixes: &[ScriptSource],
+    ) -> Result<ReloadReport, GameplayError> {
+        let fault = self
+            .fault()
+            .cloned()
+            .ok_or_else(|| GameplayError::Reload("no script has faulted".into()))?;
+        self.reloadable()?;
+        let target = fault.tick.saturating_sub(1);
+        if self.ring().get(target).is_none() {
+            return Err(GameplayError::Snapshot(format!(
+                "tick {target} is not in the history {:?}",
+                self.ring().range()
+            )));
+        }
+        let input = self.last_input().clone();
+        self.rewind_to_tick(world, target)?;
+        self.clear_fault();
+        let report = self.reload_scripts(world, fixes)?;
+        self.paused = false;
+        self.step(world, dt, &input)
+            .map_err(|fault| GameplayError::Script(fault.to_string()))?;
+        Ok(report)
+    }
+}

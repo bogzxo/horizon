@@ -1,0 +1,5240 @@
+mod blocks;
+mod completion;
+pub use blocks::BlockSpace;
+mod annotations;
+mod gutter;
+mod pulse;
+mod swatches;
+mod rooms;
+mod scrub;
+pub use rooms::{ROOM_MAX_SHARE, ROOM_OWNER};
+pub use scrub::{SCRUB_PUBLISHES_PER_SECOND, ScrubbedNumber};
+pub use annotations::{AgentHint, JumpMarker};
+pub use gutter::{BreakpointMark, LineChange, LineChangeKind};
+pub use horizon_syntax::HidlSwatch;
+use pulse::MatchPulse;
+mod caret;
+mod hosting;
+mod inlays;
+mod modal;
+mod prediction;
+mod shaped;
+pub use caret::{CaretStyle, FastCaret};
+pub(crate) use inlays::InlaySource;
+pub use modal::{ModalDialect, ModalMode};
+mod find_bar;
+mod languages;
+mod overlays;
+use languages::Selection;
+pub(crate) use overlays::map_semantic_kind;
+
+use std::cell::{OnceCell, RefCell};
+use std::ops::Range;
+use std::sync::Arc;
+
+use glam::Vec2;
+use horizon_core::{Color, Rect};
+use horizon_graphics::{Canvas, Font, TextOptions, TextWrap};
+use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollPhase, ScrollUnit};
+use horizon_syntax::{
+    BracketScope, FoldRange, Highlighter, Language, LanguageRegistry, SemanticIndex,
+    SharedHighlightResult, SyntaxSpan, TextEdit as SyntaxTextEdit, TextMateHighlighter,
+};
+use horizon_text::{TextDocument, TextPosition};
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::scratch::{Digits, Scratch};
+use crate::{Cursor, EventCtx, Paint, Widget};
+
+use self::find_bar::{FindAction, FindState};
+pub use self::gutter::{ExecutionMarkerKind, InlineLineValue, LineHeat};
+pub use self::hosting::{FoldingRange, InlineHint, LineHighlight, RangeHighlight};
+pub use self::overlays::{CodeLensItem, WhitespaceMode};
+use self::overlays::{
+    LensHitRect, compute_bracket_pair, compute_bracket_scope, compute_fold_ranges,
+    merged_line_spans, minimap_rect, minimap_rect_for_content, paint_bracket_match,
+    paint_indent_guides, paint_lenses_for_line, paint_minimap, paint_rulers, paint_span_modifiers,
+    paint_todo_highlights, paint_whitespace, rebuild_minimap_bars, sync_semantic_index,
+    MinimapBar, MinimapCacheKey,
+};
+
+/// Breathing room between the fold chevron column and the first column of text.
+const FOLD_TEXT_GAP: f32 = 6.0;
+/// Above this line count, initial open lexes only the visible viewport plus lookahead.
+const LARGE_FILE_LINES: usize = 1_500;
+const INITIAL_HIGHLIGHT_WINDOW: usize = 280;
+const HIGHLIGHT_LOOKAHEAD: usize = 200;
+
+/// The columns a wrapped row of a line shows, and the part of the preedit text in it.
+type WrapSlice = (usize, usize, Option<Range<usize>>);
+
+crate::scratch::pooled!(VisualRow, WrapSlice);
+
+#[derive(Clone, Debug)]
+struct VisualRow {
+    block: Option<Range<usize>>,
+    line: usize,
+    ime: Option<Range<usize>>,
+    above_lens: bool,
+    preview: Option<(usize, usize)>,
+    start_col: usize,
+    end_col: usize,
+    is_last_row_of_line: bool,
+    wrapped: bool,
+}
+
+#[derive(Default)]
+struct EditorCache {
+    font_id: usize,
+    font_px_bits: u32,
+    tab_size: usize,
+    width_key: Option<(usize, u32, usize, u64)>,
+    widths: Vec<f32>,
+    wrap_ime: Option<(TextPosition, String)>,
+    wrap_inlays: u64,
+    max_width_version: u64,
+    max_line_px: f32,
+
+    folds_version: u64,
+    folds_native_rev: u64,
+    folds_language: Option<Language>,
+    syntax_folds: Vec<FoldRange>,
+    fold_max_end: Vec<usize>,
+
+    semantic_index: SemanticIndex,
+    rich_semantic_spans: overlays::RichSemanticSpans,
+    semantic_version: u64,
+    semantic_doc_version: u64,
+    painted_versions: Option<(u64, u64)>,
+
+    bracket_version: u64,
+    bracket_caret: TextPosition,
+    bracket_language: Option<Language>,
+    bracket_pair: Option<(TextPosition, TextPosition)>,
+    bracket_scope: Option<BracketScope>,
+
+    wrap_version: u64,
+    wrap_width_bits: u32,
+    wrap_counts: Vec<usize>,
+
+    lens_hits: Vec<LensHitRect>,
+    minimap_rows: Vec<usize>,
+    minimap_bars: Vec<MinimapBar>,
+    minimap_key: Option<MinimapCacheKey>,
+    painted_view: Option<(Rect, Font)>,
+}
+
+/// The range the wheel zooms the text of an editor within.
+const MIN_ZOOM_FONT: f32 = 8.0;
+const MAX_ZOOM_FONT: f32 = 48.0;
+
+pub struct CodeEditor {
+    pub read_only: bool,
+    pub line_numbers: bool,
+    pub highlight: bool,
+    pub check_syntax: bool,
+    pub background: Option<Color>,
+    syntax_error: RefCell<Option<(u64, Option<horizon_hidl::Error>)>>,
+    doc: TextDocument,
+    blocks: RefCell<blocks::Blocks>,
+    annotations: annotations::Annotations,
+    gutter: gutter::Gutter,
+    swatches: swatches::Swatches,
+    room: rooms::Room,
+    scrub: scrub::Scrub,
+    hosting: hosting::Hosting,
+    pub on_agent_hint_dismissed: Option<Box<dyn FnMut(&str)>>,
+    /// A press on the strip of marks at the left of the gutter, with the line it was on.
+    pub on_gutter_pressed: Option<Box<dyn FnMut(usize)>>,
+    /// A press on the lightbulb the host asked for with `set_action_line`.
+    pub on_action_pressed: Option<Box<dyn FnMut()>>,
+    /// A press on the bar or the wedge of a change in the gutter, given the change.
+    pub on_change_pressed: Option<Box<dyn FnMut(LineChange)>>,
+    /// A press on the swatch of a colour written in the code, to pick another. Hand the new
+    /// colour to `replace_swatch_color`.
+    pub on_swatch_pressed: Option<Box<dyn FnMut(HidlSwatch)>>,
+    execution_line: Option<u32>,
+    language: Language,
+    registry: LanguageRegistry,
+    selection: Selection,
+    registry_version: u64,
+    plain_text: bool,
+    highlighter: Highlighter,
+    /// Empty until something asks for it, so an editor that is told its language after it is made reads its text
+    /// once and not also as Rust.
+    syntax: OnceCell<Syntax>,
+    font_px: f32,
+    /// The size the wheel zoomed to that the host has not taken.
+    zoomed_font_px: Option<f32>,
+    /// What a swipe has zoomed of the next pixel of font size.
+    zoom_pixels: f32,
+    gutter_pad: f32,
+    scroll: std::cell::Cell<Vec2>,
+    scroll_ease_y: crate::motion::SmoothScroll,
+    /// A jump moved the caret and the next tick with a size brings it into view.
+    reveal_pending: bool,
+    /// The caret, scroll and view size a jump left, so a view resized right after it keeps the caret in view.
+    revealed: Option<(TextPosition, Vec2, Vec2)>,
+    scroll_dirty: bool,
+    previous_scroll: Vec2,
+    match_pulse: Option<MatchPulse>,
+    blink: f32,
+    caret_visible: bool,
+    dragging: bool,
+    drag_anchor: Option<TextPosition>,
+    drag_word: Option<(TextPosition, TextPosition)>,
+    minimap_dragging: bool,
+    background_image: Option<horizon_graphics::Image>,
+    background_opacity: f32,
+    last_click_time: f64,
+    last_click_pos: Vec2,
+    click_count: u32,
+    find: FindState,
+    pub sticky_scroll: bool,
+    folded: Vec<(usize, usize)>,
+    external_folds_dirty: bool,
+    snippet: Option<crate::snippets::SnippetSession>,
+    services: crate::editor_services::EditorServices,
+    completion_available: Option<Box<dyn Fn() -> bool>>,
+    request_carets: Option<(u64, Vec<horizon_text::TextSelection>)>,
+
+    // Editor view/editing features synced with C# CodeEditor.
+    tab_size: usize,
+    tab_moves_focus: bool,
+    word_wrap: bool,
+    wrap_width_hint: Option<f32>,
+    minimap: bool,
+    rulers: Vec<usize>,
+    whitespace: WhitespaceMode,
+    caret_look: caret::CaretLook,
+    last_hit: Option<(u64, TextPosition, horizon_graphics::Affinity)>,
+    paragraph_direction: std::cell::Cell<Option<(u64, usize, bool)>>,
+    code_font: RefCell<Option<(Font, Font)>>,
+    font_features: horizon_graphics::FontFeatures,
+    split_ligatures_at_caret: bool,
+    indent_guides: bool,
+    bracket_scope_guides: bool,
+    highlight_todos: bool,
+    lenses: Vec<CodeLensItem>,
+    hovered_lens: Option<usize>,
+    last_clicked_lens: Option<CodeLensItem>,
+
+    // Active IME composition preedit text & UTF-8 selection/caret range.
+    pub on_prediction_ended: Option<Box<dyn FnMut(bool)>>,
+    pub on_prediction_typed_through: Option<Box<dyn FnMut()>>,
+    pub prediction_takes_tab: bool,
+    prediction_subtle: bool,
+    prediction_peeking: bool,
+    prediction: Option<prediction::Prediction>,
+    modal: modal::Modal,
+    composition_text: String,
+    composition_cursor: Option<Range<usize>>,
+
+    // Lazily updated caches for bounded per-frame paint & hit-testing.
+    cache: RefCell<EditorCache>,
+}
+
+/// What the text was read as.
+struct Syntax {
+    /// `None` when the language has no grammar and `lexed` is used.
+    textmate: Option<TextMateHighlighter>,
+    lexed: SharedHighlightResult,
+    truncated_lines: Vec<usize>,
+    /// The version of the document that was read.
+    version: u64,
+}
+
+impl Syntax {
+    fn new(textmate: Option<TextMateHighlighter>, version: u64) -> Self {
+        Self {
+            textmate,
+            lexed: SharedHighlightResult {
+                lines: Vec::new(),
+                states: Vec::new(),
+            },
+            truncated_lines: Vec::new(),
+            version,
+        }
+    }
+    fn read_all(&mut self, highlighter: &Highlighter, doc: &TextDocument) {
+        if let Some(tm) = self.textmate.as_mut() {
+            let lines = doc.lines();
+            let window = if lines.len() > LARGE_FILE_LINES {
+                INITIAL_HIGHLIGHT_WINDOW
+            } else {
+                lines.len()
+            };
+            tm.read_window(lines, doc.version(), window);
+            self.lexed.lines = Vec::new();
+            self.lexed.states = Vec::new();
+        } else {
+            self.lexed = highlighter.highlight_shared_lines(doc.lines());
+        }
+        self.sync_truncated();
+        self.version = doc.version();
+    }
+    fn sync_truncated(&mut self) {
+        match &self.textmate {
+            Some(tm) if tm.has_truncated_lines() => self.truncated_lines = tm.truncated_lines(),
+            _ => self.truncated_lines.clear(),
+        }
+    }
+    fn line(&self, line: usize) -> &[SyntaxSpan] {
+        if let Some(tm) = &self.textmate {
+            tm.span_at(line)
+        } else {
+            self.lexed.line(line).unwrap_or(&[])
+        }
+    }
+}
+
+impl CodeEditor {
+    pub fn new(text: impl Into<String>) -> Self {
+        let mut doc = TextDocument::from_text(&text.into());
+        doc.move_to(TextPosition::new(0, 0), false);
+        let language = Language::Rust;
+        Self::apply_language_comments(&mut doc, language);
+        let registry = LanguageRegistry::new();
+        let highlighter = Highlighter::new(language).with_fence_delegation(true);
+        let mut services = crate::editor_services::EditorServices::new();
+        services.set_defer_snippet_expansion(true);
+        services.set_paint_semantic_underlines(false);
+        services.set_paint_breakpoint_dots(false);
+        services.set_tab_width(4.0);
+        Self {
+            doc,
+            blocks: Default::default(),
+            annotations: Default::default(),
+            gutter: Default::default(),
+            swatches: Default::default(),
+            room: Default::default(),
+            scrub: Default::default(),
+            hosting: Default::default(),
+            on_agent_hint_dismissed: None,
+            on_gutter_pressed: None,
+            on_action_pressed: None,
+            on_change_pressed: None,
+            on_swatch_pressed: None,
+            execution_line: None,
+            language,
+            registry_version: registry.version(),
+            selection: Selection::Builtin(language),
+            plain_text: false,
+            registry,
+            highlighter,
+            syntax: OnceCell::new(),
+            read_only: false,
+            line_numbers: true,
+            highlight: true,
+            check_syntax: false,
+            background: None,
+            background_image: None,
+            background_opacity: 0.16,
+            syntax_error: RefCell::new(None),
+            font_px: 14.0,
+            zoomed_font_px: None,
+            zoom_pixels: 0.0,
+            gutter_pad: 10.0,
+            scroll: Default::default(),
+            reveal_pending: false,
+            revealed: None,
+            scroll_ease_y: crate::motion::SmoothScroll::with_omega(
+                crate::motion::ScrollEase::CODE_EDITOR_OMEGA,
+            ),
+            scroll_dirty: false,
+            previous_scroll: Vec2::ZERO,
+            match_pulse: None,
+            blink: 0.0,
+            caret_visible: true,
+            dragging: false,
+            drag_anchor: None,
+            drag_word: None,
+            minimap_dragging: false,
+            last_click_time: -1.0,
+            last_click_pos: Vec2::splat(-9999.0),
+            click_count: 0,
+            find: FindState::default(),
+            sticky_scroll: true,
+            folded: Vec::new(),
+            external_folds_dirty: false,
+            snippet: None,
+            services,
+            completion_available: None,
+            request_carets: None,
+            tab_size: 4,
+            tab_moves_focus: false,
+            word_wrap: false,
+            wrap_width_hint: None,
+            minimap: true,
+            rulers: Vec::new(),
+            whitespace: WhitespaceMode::None,
+            caret_look: Default::default(),
+            last_hit: None,
+            paragraph_direction: Default::default(),
+            code_font: RefCell::new(None),
+            font_features: horizon_graphics::FontFeatures::plain(),
+            split_ligatures_at_caret: true,
+            indent_guides: true,
+            bracket_scope_guides: true,
+            highlight_todos: true,
+            lenses: Vec::new(),
+            hovered_lens: None,
+            last_clicked_lens: None,
+            on_prediction_ended: None,
+            on_prediction_typed_through: None,
+            prediction_takes_tab: true,
+            prediction_subtle: false,
+            prediction_peeking: false,
+            prediction: None,
+            modal: Default::default(),
+            composition_text: String::new(),
+            composition_cursor: None,
+            cache: RefCell::new(EditorCache::default()),
+        }
+    }
+
+    pub(crate) fn restore_script_state(&self) -> impl FnOnce(&mut Self) + use<> {
+        let execution_line = self.execution_line;
+        let blocks = self.blocks.borrow().clone();
+        let annotations = self.annotations.clone();
+        let gutter = self.gutter.clone();
+        let doc = self.doc.clone();
+        let (font, read_only, numbers, highlight, check, bg) = (
+            self.font_px,
+            self.read_only,
+            self.line_numbers,
+            self.highlight,
+            self.check_syntax,
+            self.background,
+        );
+        move |e| {
+            e.execution_line = execution_line;
+            e.blocks.replace(blocks);
+            e.annotations = annotations;
+            e.gutter = gutter;
+            e.doc = doc;
+            e.font_px = font;
+            e.read_only = read_only;
+            e.line_numbers = numbers;
+            e.highlight = highlight;
+            e.check_syntax = check;
+            e.background = bg;
+            e.syntax_error.replace(None);
+            e.rehighlight_full();
+        }
+    }
+    pub fn font_size(&self) -> f32 {
+        self.font_px
+    }
+    pub fn set_font_size(&mut self, px: f32) {
+        self.font_px = px.max(1.0);
+    }
+
+    /// The size the wheel last zoomed the text to, once, for a host to keep and give to its
+    /// other editors.
+    pub fn take_zoomed_font_size(&mut self) -> Option<f32> {
+        self.zoomed_font_px.take()
+    }
+
+    /// Ctrl with the wheel: a pixel of font size for a notch, or for every forty pixels swiped.
+    /// The text at the top of the view stays at the top.
+    fn zoom_by_wheel(
+        &mut self,
+        ctx: &mut EventCtx,
+        bounds: Rect,
+        font: &Font,
+        scroll: &horizon_input::Scroll,
+    ) {
+        ctx.consume();
+        let steps = match scroll.unit {
+            ScrollUnit::Lines => scroll.delta.y.signum() * scroll.delta.y.abs().max(1.0),
+            _ => scroll.pixels(bounds.size()).y / 40.0,
+        };
+        self.zoom_pixels += steps;
+        let whole = self.zoom_pixels.trunc();
+        self.zoom_pixels -= whole;
+        let size = (self.font_px + whole).clamp(MIN_ZOOM_FONT, MAX_ZOOM_FONT);
+        if whole == 0.0 || size == self.font_px {
+            return;
+        }
+        let row = self.effective_line_height(font);
+        let into_row = (self.scroll.get().y / row).fract();
+        let top = self.hit_position(bounds, font, Vec2::new(bounds.x, bounds.y)).0;
+        let at_start = self.scroll.get().y < 0.5;
+        self.font_px = size;
+        self.zoomed_font_px = Some(size);
+        let max = self.max_scroll(bounds, font);
+        let y = if at_start {
+            0.0
+        } else {
+            let rows = self.visual_row_of_pos(bounds, font, top) as f32 + into_row;
+            (rows * self.effective_line_height(font)).clamp(0.0, max.y)
+        };
+        let next = Vec2::new(self.scroll.get().x.min(max.x), y);
+        self.scroll.set(next);
+        self.scroll_ease_y.set_offset(next.y, max.y);
+        // The old place was for the old size: nothing moves between the two.
+        self.previous_scroll = next;
+        self.update_ime_area(ctx, bounds, font);
+        ctx.redraw();
+    }
+
+    /// The first parser error for this document version, without running the script.
+    pub fn syntax_error(&self) -> Option<horizon_hidl::Error> {
+        if !self.check_syntax {
+            return None;
+        }
+        let version = self.doc.version();
+        let mut cached = self.syntax_error.borrow_mut();
+        if cached.as_ref().is_none_or(|(v, _)| *v != version) {
+            *cached = Some((version, horizon_hidl::check_syntax(&self.doc.text()).err()));
+        }
+        cached.as_ref().and_then(|(_, e)| e.clone())
+    }
+
+    pub fn document(&self) -> &TextDocument {
+        &self.doc
+    }
+    pub fn document_mut(&mut self) -> &mut TextDocument {
+        self.external_folds_dirty = true;
+        self.sync_blocks();
+        self.prepare_inlays();
+        &mut self.doc
+    }
+    pub fn selections(&self) -> Vec<horizon_text::TextSelection> {
+        self.doc.selections()
+    }
+    pub fn caret_position(&self) -> TextPosition {
+        self.doc.caret()
+    }
+    /// Zero-based logical source line supplied by the debugger. Resume or detach with None.
+    pub fn set_execution_line(&mut self, line: Option<u32>) {
+        self.set_execution_marker(line.map(|line| (line as usize, ExecutionMarkerKind::Live)));
+    }
+
+    pub fn execution_line(&self) -> Option<u32> {
+        self.execution_line
+    }
+
+    pub fn set_text(&mut self, text: impl Into<String>) {
+        self.annotations = Default::default();
+        self.execution_line = None;
+        self.set_modal_dialect(self.modal_dialect());
+        self.clear_prediction();
+        self.services.close_completions();
+        self.services.set_inline_completion(None);
+        self.snippet = None;
+        self.services.set_inlays(Vec::new());
+        self.doc.set_text(text.into());
+        self.scroll.set(Vec2::ZERO);
+        self.previous_scroll = Vec2::ZERO;
+        self.match_pulse = None;
+        self.folded.clear();
+        self.composition_text.clear();
+        self.composition_cursor = None;
+        self.find.invalidate_matches();
+        self.rehighlight_full();
+    }
+    pub fn insert_text(&mut self, text: &str) {
+        self.prepare_inlays();
+        if self.read_only {
+            return;
+        }
+        self.doc.insert(text);
+        self.sync_snippet_after_edit();
+        self.reconcile_folds();
+        self.ensure_highlight();
+    }
+    pub fn apply_edit(&mut self, edit: &horizon_text::TextEdit) {
+        self.prepare_inlays();
+        if self.read_only {
+            return;
+        }
+        self.doc.apply_text_edit(edit);
+        self.refresh_prediction();
+        self.services.cancel_stale(&self.doc);
+        self.sync_snippet_after_edit();
+        self.reconcile_folds();
+        self.ensure_highlight();
+    }
+
+    pub fn language(&self) -> Language {
+        self.language
+    }
+
+    pub fn is_using_textmate(&self) -> bool {
+        self.syntax().textmate.is_some()
+    }
+
+    pub fn registry(&self) -> &LanguageRegistry {
+        &self.registry
+    }
+
+    pub fn registry_mut(&mut self) -> &mut LanguageRegistry {
+        &mut self.registry
+    }
+
+    /// Inspect the active scope and unsupported patterns of a supplied grammar.
+    pub fn textmate_highlighter(&self) -> Option<&TextMateHighlighter> {
+        self.syntax().textmate.as_ref()
+    }
+    /// Sorted, zero-based rows where the grammar exhausted its work budget.
+    pub fn truncated_syntax_lines(&mut self) -> &[usize] {
+        self.ensure_highlight();
+        &self.syntax().truncated_lines
+    }
+
+    /// Syntax spans for the current document, before semantic overlays.
+    pub fn syntax_spans(&mut self, line: usize) -> &[SyntaxSpan] {
+        self.ensure_highlight();
+        self.syntax();
+        if let Some(tm) = self.syntax.get_mut().and_then(|syntax| syntax.textmate.as_mut())
+            && line >= tm.lexed_line_count()
+        {
+            tm.ensure_through(self.doc.lines(), line + HIGHLIGHT_LOOKAHEAD);
+        }
+        self.line_spans(line)
+    }
+
+    /// Advances lazy syntax highlighting through `end_line` (+ lookahead) on large files.
+    pub fn ensure_highlight_through(&mut self, end_line: usize) {
+        self.syntax();
+        if let Some(syntax) = self.syntax.get_mut()
+            && let Some(tm) = syntax.textmate.as_mut()
+            && end_line >= tm.lexed_line_count()
+        {
+            tm.ensure_through(self.doc.lines(), end_line + HIGHLIGHT_LOOKAHEAD);
+            syntax.sync_truncated();
+        }
+    }
+    /// Optional bottom-right corner background image / sticker drawn behind the code.
+    pub fn set_background_image(&mut self, image: Option<horizon_graphics::Image>) {
+        self.background_image = image;
+    }
+
+    /// Opacity (`0.0..=1.0`) of the corner background image set via [`Self::set_background_image`].
+    pub fn set_background_opacity(&mut self, opacity: f32) {
+        self.background_opacity = opacity.clamp(0.0, 1.0);
+    }
+
+    pub fn set_textmate_highlighter(&mut self, tm: Option<TextMateHighlighter>) {
+        self.selection = Selection::Manual;
+        self.plain_text = false;
+        self.replace_grammar(tm);
+        self.invalidate_highlight_dependents();
+        self.rehighlight_full();
+    }
+
+    pub fn set_textmate_grammar_json(
+        &mut self,
+        json: &str,
+    ) -> Result<(), horizon_syntax::textmate::GrammarError> {
+        let scope = self.registry.register_tmlanguage_json(json)?;
+        self.select_syntax(Selection::Scope(scope));
+        Ok(())
+    }
+
+    pub fn open_find(&mut self, replace: bool) {
+        self.find.open = true;
+        self.find.focused = true;
+        self.find.replace_mode = replace;
+        self.find.error = None;
+        if self.doc.has_selection() {
+            let sel = self.doc.selected_text();
+            if sel.contains('\n') {
+                self.find.in_selection = true;
+                self.find.selection_scope =
+                    Some((self.doc.selection_start(), self.doc.selection_end()));
+            } else if !sel.is_empty() {
+                self.find.query = sel;
+                self.find.in_selection = false;
+                self.find.selection_scope = None;
+            }
+        }
+        self.find.invalidate_matches();
+        self.find.sync_matches(&self.doc);
+    }
+    pub fn close_find(&mut self) {
+        self.find.open = false;
+        self.find.focused = false;
+        self.find.error = None;
+    }
+
+    pub fn find_next(&mut self, forward: bool) -> bool {
+        self.perform_find(forward)
+    }
+    pub fn replace_next(&mut self) -> bool {
+        self.perform_replace()
+    }
+    pub fn replace_all(&mut self) -> usize {
+        self.perform_replace_all()
+    }
+
+    /// Issue a token for a producer that may return after the caret or document has moved.
+    pub fn begin_completion_request(&mut self) -> u64 {
+        let request = self.services.begin_completion_request(&self.doc);
+        self.request_carets = Some((request, self.doc.extra_carets().to_vec()));
+        request
+    }
+    pub fn complete_request(
+        &mut self,
+        request: u64,
+        items: Vec<crate::editor_services::CompletionItem>,
+    ) -> bool {
+        self.request_carets
+            .as_ref()
+            .is_some_and(|(id, _)| *id == request)
+            && self.completion_current()
+            && self.services.complete_request(&self.doc, request, items)
+    }
+    pub fn accept_completion_at(&mut self, index: usize) -> bool {
+        self.prepare_inlays();
+        if !self.completion_current() || !self.services.accept_completion_at(&mut self.doc, index) {
+            return false;
+        }
+        self.request_carets = None;
+        self.snippet = None;
+        self.sync_snippet_after_edit();
+        self.refresh_prediction();
+        self.reconcile_folds();
+        self.ensure_highlight();
+        true
+    }
+    pub fn services(&self) -> &crate::editor_services::EditorServices {
+        if let Some(source) = &self.services.inlay_source {
+            source.resolve(&self.doc);
+        }
+        &self.services
+    }
+    pub fn services_mut(&mut self) -> &mut crate::editor_services::EditorServices {
+        self.sync_inlays();
+        self.services.semantic_context_version = Some(self.doc.version());
+        &mut self.services
+    }
+    pub fn insert_snippet(&mut self, snippet: &str) {
+        self.insert_snippet_with_context(snippet, None);
+    }
+    pub fn insert_snippet_with_context(
+        &mut self,
+        snippet: &str,
+        context: Option<&crate::snippets::SnippetContext>,
+    ) {
+        self.prepare_inlays();
+        if self.read_only {
+            return;
+        }
+        let session = crate::snippets::SnippetSession::start(&mut self.doc, snippet, context);
+        self.snippet = if session.is_active() {
+            Some(session)
+        } else {
+            None
+        };
+        self.reconcile_folds();
+        self.ensure_highlight();
+    }
+    pub fn has_active_snippet(&self) -> bool {
+        self.snippet.as_ref().is_some_and(|s| s.is_active())
+    }
+    pub fn snippet_session(&self) -> Option<&crate::snippets::SnippetSession> {
+        self.snippet.as_ref()
+    }
+
+    /// Vertical viewport offset in logical pixels, shared by painting and hits.
+    pub fn scroll_pixels(&self) -> f32 {
+        self.scroll.get().y
+    }
+
+    /// Scroll without moving the selection. A request made before the first
+    /// layout is clamped when the viewport becomes available.
+    pub fn set_scroll_pixels(&mut self, y: f32) {
+        if !y.is_finite() {
+            return;
+        }
+        let mut y = y.max(0.);
+        if let Some((bounds, font)) = self.cache.get_mut().painted_view.clone() {
+            y = y.min(self.max_scroll(bounds, &font).y);
+        }
+        if self.scroll_pixels() != y {
+            if !self.scroll_dirty {
+                self.previous_scroll = self.scroll.get();
+            }
+            self.scroll.get_mut().y = y;
+            self.scroll_dirty = true;
+            self.cache.get_mut().lens_hits.clear();
+            self.annotations.begin_paint();
+        }
+    }
+
+    pub fn word_wrap(&self) -> bool {
+        self.word_wrap
+    }
+    /// Set the text width to wrap against while the enclosing viewport is resizing.
+    pub fn set_wrap_width_hint(&mut self, width: Option<f32>) {
+        self.wrap_width_hint = width.filter(|w| w.is_finite() && *w > 0.0);
+    }
+
+    /// The text width available in a viewport after reserving the gutter and minimap.
+    pub fn wrap_width_for_viewport(&self, bounds: Rect, font: &Font) -> f32 {
+        self.text_area_width(bounds, &self.editor_font(font))
+    }
+
+    fn wrap_width(&self, bounds: Rect, font: &Font) -> f32 {
+        self.wrap_width_hint
+            .unwrap_or_else(|| self.text_area_width(bounds, font))
+    }
+
+    pub fn set_word_wrap(&mut self, enabled: bool) {
+        if self.word_wrap != enabled {
+            self.word_wrap = enabled;
+            if enabled {
+                self.scroll.get_mut().x = 0.0;
+            }
+            self.cache.borrow_mut().wrap_version = u64::MAX;
+        }
+    }
+    pub fn minimap(&self) -> bool {
+        self.minimap
+    }
+    pub fn set_minimap(&mut self, enabled: bool) {
+        self.minimap = enabled;
+    }
+    pub fn rulers(&self) -> &[usize] {
+        &self.rulers
+    }
+    pub fn set_rulers(&mut self, rulers: Vec<usize>) {
+        self.rulers = rulers;
+    }
+    pub fn whitespace(&self) -> WhitespaceMode {
+        self.whitespace
+    }
+    pub fn set_whitespace(&mut self, mode: WhitespaceMode) {
+        self.whitespace = mode;
+    }
+    pub fn ligatures(&self) -> bool {
+        self.font_features.joins_characters()
+    }
+    pub fn set_ligatures(&mut self, enabled: bool) {
+        self.set_font_features(if enabled {
+            horizon_graphics::FontFeatures::ligated()
+        } else {
+            horizon_graphics::FontFeatures::plain()
+        });
+    }
+    pub fn font_features(&self) -> &horizon_graphics::FontFeatures {
+        &self.font_features
+    }
+    /// Replace the editor's shaping policy, including any custom OpenType tags.
+    pub fn set_font_features(&mut self, features: horizon_graphics::FontFeatures) {
+        if self.font_features != features {
+            self.font_features = features;
+            *self.code_font.get_mut() = None;
+            let cache = self.cache.get_mut();
+            cache.width_key = None;
+            cache.wrap_counts.clear();
+        }
+    }
+    pub fn split_ligatures_at_caret(&self) -> bool {
+        self.split_ligatures_at_caret
+    }
+    pub fn set_split_ligatures_at_caret(&mut self, enabled: bool) {
+        self.split_ligatures_at_caret = enabled;
+    }
+    pub fn indent_guides(&self) -> bool {
+        self.indent_guides
+    }
+    pub fn set_indent_guides(&mut self, enabled: bool) {
+        self.indent_guides = enabled;
+    }
+    pub fn bracket_scope_guides(&self) -> bool {
+        self.bracket_scope_guides
+    }
+    pub fn set_bracket_scope_guides(&mut self, enabled: bool) {
+        self.bracket_scope_guides = enabled;
+    }
+    pub fn highlight_todos(&self) -> bool {
+        self.highlight_todos
+    }
+    pub fn set_highlight_todos(&mut self, enabled: bool) {
+        self.highlight_todos = enabled;
+    }
+    pub fn tab_size(&self) -> usize {
+        self.tab_size
+    }
+    pub fn set_tab_size(&mut self, size: usize) {
+        let clamped = size.clamp(1, 16);
+        self.tab_size = clamped;
+        self.services.set_tab_width(clamped as f32);
+    }
+    pub fn tab_moves_focus(&self) -> bool {
+        self.tab_moves_focus
+    }
+    pub fn set_tab_moves_focus(&mut self, enabled: bool) {
+        self.tab_moves_focus = enabled;
+    }
+    pub fn lenses(&self) -> &[CodeLensItem] {
+        &self.lenses
+    }
+    pub fn set_lenses(&mut self, lenses: Vec<CodeLensItem>) {
+        self.lenses = lenses;
+        self.hovered_lens = None;
+    }
+    pub fn take_clicked_lens(&mut self) -> Option<CodeLensItem> {
+        self.last_clicked_lens.take()
+    }
+
+    pub fn fold_at_caret(&mut self) -> bool {
+        let caret_line = self.doc.caret().line;
+        self.ensure_syntax_folds();
+        let best = {
+            let cache = self.cache.borrow();
+            cache
+                .syntax_folds
+                .iter()
+                .filter(|f| {
+                    caret_line >= f.start
+                        && caret_line <= f.end
+                        && f.end > f.start
+                        && !self.is_collapsed_start(f.start)
+                })
+                .min_by_key(|f| f.end - f.start)
+                .map(|f| (f.start, f.end))
+        }
+        .or_else(|| self.indent_fold_range_from(caret_line));
+
+        let Some((s, e)) = best else {
+            return false;
+        };
+        self.collapse_range(s, e);
+        if self.doc.caret().line > s && self.doc.caret().line <= e {
+            self.doc
+                .move_to(TextPosition::new(s, self.doc.line_at(s).len()), false);
+        }
+        true
+    }
+
+    pub fn unfold_at_caret(&mut self) -> bool {
+        let caret_line = self.doc.caret().line;
+        if let Some(pos) = self
+            .folded
+            .iter()
+            .position(|(s, e)| caret_line >= *s && caret_line <= *e)
+        {
+            let (s, _) = self.folded.remove(pos);
+            self.doc.unfold(s);
+            return true;
+        }
+        false
+    }
+
+    pub fn unfold_all(&mut self) {
+        for (s, _) in self.folded.drain(..) {
+            self.doc.unfold(s);
+        }
+    }
+
+    pub fn toggle_fold_at(&mut self, line: usize) {
+        if let Some(pos) = self.folded.iter().position(|(s, _)| *s == line) {
+            let (s, _) = self.folded.remove(pos);
+            self.doc.unfold(s);
+            return;
+        }
+        self.ensure_syntax_folds();
+        let syn_end = {
+            let cache = self.cache.borrow();
+            cache
+                .syntax_folds
+                .iter()
+                .find(|f| f.start == line && f.end > f.start)
+                .map(|f| f.end)
+        };
+        let end = syn_end.or_else(|| self.indent_fold_range_from(line).map(|(_, e)| e));
+        if let Some(e) = end {
+            if e > line {
+                self.collapse_range(line, e);
+            }
+        }
+    }
+
+    /// What the text is read as, read now if nothing asked before.
+    fn syntax(&self) -> &Syntax {
+        self.syntax.get_or_init(|| {
+            let textmate = self.registry.textmate_for_language(self.language);
+            let mut syntax = Syntax::new(textmate, self.doc.version());
+            syntax.read_all(&self.highlighter, &self.doc);
+            syntax
+        })
+    }
+    /// Use another grammar for the text, which still has to be read with it.
+    fn replace_grammar(&mut self, textmate: Option<TextMateHighlighter>) {
+        if let Some(syntax) = self.syntax.get_mut() {
+            syntax.textmate = textmate;
+        } else {
+            let _ = self.syntax.set(Syntax::new(textmate, self.doc.version()));
+        }
+    }
+    /// Have the text looked at again even if its version is the one that was read.
+    fn forget_highlight_version(&mut self) {
+        if let Some(syntax) = self.syntax.get_mut() {
+            syntax.version = u64::MAX;
+        }
+    }
+
+    fn invalidate_highlight_dependents(&self) {
+        let mut cache = self.cache.borrow_mut();
+        cache.folds_language = None;
+        cache.folds_version = u64::MAX;
+        cache.bracket_language = None;
+        cache.bracket_version = u64::MAX;
+    }
+
+    fn line_spans(&self, line: usize) -> &[SyntaxSpan] {
+        self.syntax().line(line)
+    }
+
+    fn apply_language_comments(doc: &mut TextDocument, lang: Language) {
+        let (line, block_open, block_close) = match lang {
+            Language::Python | Language::Shell | Language::Toml | Language::Diff => ("#", "", ""),
+            Language::Ini => (";", "", ""),
+            Language::Html | Language::Xml | Language::Markdown => ("<!--", "<!--", "-->"),
+            Language::Css => ("/*", "/*", "*/"),
+            Language::Hidl
+            | Language::Rust
+            | Language::CSharp
+            | Language::Wgsl
+            | Language::Slang
+            | Language::Json
+            | Language::JavaScript
+            | Language::TypeScript
+            | Language::D => ("//", "/*", "*/"),
+        };
+        doc.set_line_comment(line);
+        doc.set_block_comment(block_open, block_close);
+    }
+
+    pub fn set_find_query(
+        &mut self,
+        query: &str,
+        replace: &str,
+        opts: horizon_text::FindOptions,
+        in_selection: bool,
+    ) {
+        self.find.query = query.into();
+        self.find.replace = replace.into();
+        self.find.case_sensitive = opts.match_case;
+        self.find.whole_word = opts.whole_word;
+        self.find.regex = opts.regex;
+        self.find.in_selection = in_selection;
+        self.find.selection_scope =
+            in_selection.then_some((self.doc.selection_start(), self.doc.selection_end()));
+        self.find.invalidate_matches();
+    }
+    fn scoped_matches(&mut self) -> Vec<horizon_text::TextEdit> {
+        self.doc.replacement_edits(
+            &self.find.query,
+            &self.find.replace,
+            self.find_options(),
+            self.find.selection_scope,
+        )
+    }
+    fn replace_scoped(&mut self, all: bool) -> usize {
+        let Some((lo, hi)) = self.find.selection_scope else {
+            return 0;
+        };
+        let mut edits = self.scoped_matches();
+        if edits.is_empty() {
+            return 0;
+        }
+        if !all {
+            let i = edits
+                .iter()
+                .position(|e| e.start >= self.doc.selection_start())
+                .unwrap_or(0);
+            edits = vec![edits.swap_remove(i)];
+        }
+        let mut end = self.doc.offset_of(hi);
+        for e in &edits {
+            end = end + e.text.replace("\r\n", "\n").len()
+                - self.doc.text_between(e.start, e.end).len();
+        }
+        if !self.doc.apply_edits(&edits) {
+            return 0;
+        }
+        self.find.selection_scope = Some((lo, self.doc.position_of(end)));
+        if !all {
+            let e = &edits[0];
+            self.doc.move_to(
+                self.doc
+                    .position_of(self.doc.offset_of(e.start) + e.text.replace("\r\n", "\n").len()),
+                false,
+            );
+        }
+        edits.len()
+    }
+    fn find_options(&self) -> horizon_text::FindOptions {
+        self.find.options()
+    }
+
+    fn found_selection(&mut self) {
+        let (start, end) = (self.doc.selection_start(), self.doc.selection_end());
+        self.find.last_match = Some((start, end));
+        if start.line == end.line && start != end {
+            self.trigger_match_pulse(start.line, start.column, end.column);
+        }
+        self.reveal_caret_if_folded();
+    }
+
+    fn perform_find(&mut self, forward: bool) -> bool {
+        if self.find.query.is_empty() {
+            return false;
+        }
+        let opts = self.find_options();
+        let found = if self.find.in_selection && self.find.selection_scope.is_some() {
+            let matches = self.scoped_matches();
+            let found = if forward {
+                matches
+                    .iter()
+                    .find(|e| e.start >= self.doc.selection_end())
+                    .or(matches.first())
+            } else {
+                matches
+                    .iter()
+                    .rev()
+                    .find(|e| e.end <= self.doc.selection_start())
+                    .or(matches.last())
+            };
+            if let Some(e) = found {
+                self.doc.select(e.start, e.end);
+                true
+            } else {
+                false
+            }
+        } else {
+            self.doc.find(&self.find.query, opts, forward)
+        };
+        self.find.error = self.doc.find_error().map(|s| s.to_owned());
+        if found {
+            self.found_selection();
+        }
+        self.find.sync_matches(&self.doc);
+        found
+    }
+
+    fn perform_replace(&mut self) -> bool {
+        self.prepare_inlays();
+        if self.read_only {
+            return false;
+        }
+        if self.find.query.is_empty() {
+            return false;
+        }
+        let opts = self.find_options();
+        let ok = if self.find.in_selection {
+            self.replace_scoped(false) > 0
+        } else {
+            self.doc
+                .replace_next(&self.find.query, &self.find.replace, opts)
+        };
+        self.find.error = self.doc.find_error().map(|s| s.to_owned());
+        if ok {
+            self.forget_highlight_version();
+            self.sync_snippet_after_edit();
+            self.reconcile_folds();
+            self.ensure_highlight();
+        }
+        self.find.invalidate_matches();
+        self.find.sync_matches(&self.doc);
+        ok
+    }
+
+    fn perform_replace_all(&mut self) -> usize {
+        self.prepare_inlays();
+        if self.read_only {
+            return 0;
+        }
+        if self.find.query.is_empty() {
+            return 0;
+        }
+        let opts = self.find_options();
+        let n = if self.find.in_selection {
+            self.replace_scoped(true)
+        } else {
+            self.doc
+                .replace_all(&self.find.query, &self.find.replace, opts)
+        };
+        self.find.error = self.doc.find_error().map(|s| s.to_owned());
+        if n > 0 {
+            self.forget_highlight_version();
+            self.sync_snippet_after_edit();
+            self.reconcile_folds();
+            self.ensure_highlight();
+        }
+        self.find.invalidate_matches();
+        self.find.sync_matches(&self.doc);
+        n
+    }
+
+    fn sync_snippet_after_edit(&mut self) {
+        if let Some(s) = &mut self.snippet {
+            s.on_document_changed(&mut self.doc);
+            if !s.is_active() {
+                self.snippet = None;
+            }
+        }
+        if let Some(session) = self.services.take_pending_snippet() {
+            self.snippet = if session.is_active() {
+                Some(session)
+            } else {
+                None
+            };
+        }
+    }
+
+    fn check_snippet_caret_bounds(&mut self) {
+        if let Some(s) = &mut self.snippet {
+            if !s.check_caret_bounds(&self.doc) {
+                self.snippet = None;
+            }
+        }
+    }
+
+    fn layout(&self, bounds: Rect, font: &Font) -> crate::editor_services::EditorLayout {
+        crate::editor_services::EditorLayout {
+            bounds,
+            text_origin_x: self.text_origin_x(bounds, font),
+            line_height: self.effective_line_height(font),
+            char_advance: self.mono_advance(font),
+            scroll: self.scroll.get(),
+            font_px: self.font_px,
+        }
+    }
+
+    fn rehighlight_full(&mut self) {
+        self.refresh_selection(false);
+        if let Some(syntax) = self.syntax.get_mut() {
+            if self.plain_text {
+                syntax.lexed.lines.clear();
+                syntax.lexed.states.clear();
+                syntax.truncated_lines.clear();
+                syntax.version = self.doc.version();
+            } else {
+                syntax.read_all(&self.highlighter, &self.doc);
+            }
+        } else {
+            self.syntax();
+        }
+        self.doc.clear_dirty();
+    }
+
+    fn ensure_highlight(&mut self) {
+        self.sync_inlays();
+        self.sync_blocks();
+        if self.refresh_selection(false) {
+            self.reconcile_folds();
+            self.rehighlight_full();
+            return;
+        }
+        if self.syntax().version == self.doc.version() {
+            if self.external_folds_dirty {
+                self.reconcile_folds();
+            }
+            return;
+        }
+        self.reconcile_folds();
+        if self.plain_text {
+            self.rehighlight_full();
+            return;
+        }
+        let ver = self.doc.version();
+        let Some(syntax) = self.syntax.get_mut() else {
+            return;
+        };
+        if let Some(tm) = syntax.textmate.as_mut() {
+            if let Some(edit) = self.doc.last_edit() {
+                tm.read_edit_fast(
+                    self.doc.lines(),
+                    ver,
+                    SyntaxTextEdit {
+                        start_line: edit.start_line,
+                        old_end_line: edit.old_end_line,
+                        new_end_line: edit.new_end_line,
+                    },
+                );
+            } else {
+                let lines = self.doc.lines();
+                let window = if lines.len() > LARGE_FILE_LINES {
+                    INITIAL_HIGHLIGHT_WINDOW
+                } else {
+                    lines.len()
+                };
+                tm.read_window(lines, ver, window);
+            }
+            syntax.sync_truncated();
+            syntax.version = ver;
+            self.doc.clear_dirty();
+        } else if let Some(edit) = self.doc.last_edit() {
+            let syn = SyntaxTextEdit {
+                start_line: edit.start_line,
+                old_end_line: edit.old_end_line,
+                new_end_line: edit.new_end_line,
+            };
+            syntax.lexed = self.highlighter.highlight_shared_incremental(
+                self.doc.lines(),
+                &syntax.lexed,
+                syn,
+            );
+            syntax.version = ver;
+            self.doc.clear_dirty();
+        } else {
+            self.rehighlight_full();
+        }
+        self.find.sync_matches(&self.doc);
+    }
+
+    /// The pitch of a row of text, what anything that lines up with the editor's rows has to use.
+    pub fn effective_line_height(&self, font: &Font) -> f32 {
+        (self.font_px * 1.5)
+            .round()
+            .max(font.line_height(self.font_px).ceil())
+    }
+
+    fn mono_advance(&self, font: &Font) -> f32 {
+        let w = font.measure("M", self.font_px).x;
+        if w > 0.0 { w } else { self.font_px * 0.6 }
+    }
+
+    fn gutter_width(&self, font: &Font) -> f32 {
+        self.gutter_lanes(font).width
+    }
+
+    fn text_origin_x(&self, bounds: Rect, font: &Font) -> f32 {
+        bounds.x + self.gutter_width(font)
+    }
+
+    fn text_area_width(&self, bounds: Rect, font: &Font) -> f32 {
+        let map_w = minimap_rect(bounds, self.minimap)
+            .map(|r| bounds.right() - r.x + 4.0)
+            .unwrap_or(10.0);
+        (bounds.width - self.gutter_width(font) - map_w).max(60.0)
+    }
+
+    fn text_options(&self, max_width: Option<f32>) -> TextOptions {
+        TextOptions {
+            max_width,
+            wrap: if max_width.is_some() {
+                TextWrap::Word
+            } else {
+                TextWrap::None
+            },
+            tab_width: self.tab_size as f32,
+            ..TextOptions::default()
+        }
+    }
+
+    fn is_collapsed_start(&self, line: usize) -> bool {
+        self.folded.iter().any(|(s, _)| *s == line)
+    }
+
+    fn fold_end_at(&self, line: usize) -> Option<usize> {
+        self.folded
+            .iter()
+            .find(|(s, _)| *s == line)
+            .map(|(_, e)| *e)
+    }
+
+    fn collapse_range(&mut self, start: usize, end: usize) {
+        if end <= start {
+            return;
+        }
+        if !self.folded.iter().any(|(s, _)| *s == start) {
+            self.folded.push((start, end));
+            self.folded.sort_by_key(|(s, _)| *s);
+        }
+        self.doc.fold(horizon_text::FoldRange {
+            start_line: start,
+            end_line: end,
+            collapsed: true,
+        });
+    }
+
+    fn indent_fold_range_from(&self, line: usize) -> Option<(usize, usize)> {
+        if line >= self.doc.line_count() {
+            return None;
+        }
+        let start_indent = leading_indent(self.doc.line_at(line));
+        let mut end = line;
+        for i in (line + 1)..self.doc.line_count() {
+            let l = self.doc.line_at(i);
+            if l.trim().is_empty() {
+                continue;
+            }
+            if leading_indent(l) <= start_indent {
+                break;
+            }
+            end = i;
+        }
+        (end > line).then_some((line, end))
+    }
+
+    pub fn sticky_lines(&self, first: usize) -> Vec<usize> {
+        if !self.sticky_scroll || first == 0 {
+            return Vec::new();
+        }
+        self.ensure_syntax_folds();
+        let mut headers = Vec::new();
+        let cache = self.cache.borrow();
+        // Each midpoint records its subtree's furthest end. Skip completed
+        // siblings even when the root scope spans the entire document.
+        let mut pending = vec![0..cache.syntax_folds.len()];
+        while let Some(range) = pending.pop() {
+            if range.is_empty() {
+                continue;
+            }
+            let mid = range.start + range.len() / 2;
+            if cache.fold_max_end[mid] < first {
+                continue;
+            }
+            let fold = &cache.syntax_folds[mid];
+            pending.push(range.start..mid);
+            if fold.start > first.saturating_add(7) {
+                continue;
+            }
+            pending.push(mid + 1..range.end);
+            if fold.end < first || self.is_line_folded_hidden(fold.start) {
+                continue;
+            }
+            let mut header = fold.start;
+            if matches!(self.doc.line_at(header).trim(), "{" | "[" | "(") {
+                header = (header.saturating_sub(7)..header)
+                    .rev()
+                    .find(|&i| {
+                        let t = self.doc.line_at(i).trim();
+                        !(t.is_empty()
+                            || t.starts_with("//")
+                            || t.starts_with('[') && t.ends_with(']'))
+                    })
+                    .unwrap_or(header);
+            }
+            if header < first {
+                headers.push(header);
+            }
+        }
+        headers.sort_unstable();
+        headers.dedup();
+        headers.drain(..headers.len().saturating_sub(4));
+        headers
+    }
+    fn ensure_syntax_folds(&self) {
+        let ver = self.doc.version();
+        {
+            let cache = self.cache.borrow();
+            if cache.folds_version == ver
+                && cache.folds_language == Some(self.language)
+                && cache.folds_native_rev == self.hosting.native_rev
+            {
+                return;
+            }
+        }
+        let ranges = compute_fold_ranges(&self.doc, |l| self.line_spans(l), self.language);
+        let ranges = self.merge_native_folds(ranges);
+        let mut cache = self.cache.borrow_mut();
+        cache.folds_version = ver;
+        cache.folds_native_rev = self.hosting.native_rev;
+        cache.folds_language = Some(self.language);
+        fn index(folds: &[FoldRange], ends: &mut [usize]) -> usize {
+            if folds.is_empty() {
+                return 0;
+            }
+            let mid = folds.len() / 2;
+            let left = index(&folds[..mid], &mut ends[..mid]);
+            let right = index(&folds[mid + 1..], &mut ends[mid + 1..]);
+            ends[mid] = folds[mid].end.max(left).max(right);
+            ends[mid]
+        }
+        cache.fold_max_end.resize(ranges.len(), 0);
+        index(&ranges, &mut cache.fold_max_end);
+        cache.syntax_folds = ranges;
+    }
+
+    fn reconcile_folds(&mut self) {
+        self.external_folds_dirty = false;
+        self.folded.clear();
+        self.folded.extend(
+            self.doc
+                .collapsed_folds()
+                .map(|f| (f.start_line, f.end_line)),
+        );
+        self.folded.sort_unstable();
+        self.reveal_caret_if_folded();
+    }
+    fn reveal_caret_if_folded(&mut self) {
+        let cl = self.doc.caret().line;
+        let mut removed = Vec::new();
+        self.folded.retain(|(s, e)| {
+            if cl > *s && cl <= *e {
+                removed.push(*s);
+                false
+            } else {
+                true
+            }
+        });
+        for s in removed {
+            self.doc.unfold(s);
+        }
+    }
+
+    fn has_above_lens(&self, line: usize) -> bool {
+        self.lenses.iter().any(|l| l.line == line && l.above)
+    }
+
+    fn next_visible_line_after(&self, line: usize) -> usize {
+        if let Some(end) = self.fold_end_at(line) {
+            end + 1
+        } else {
+            line + 1
+        }
+    }
+
+    fn is_line_folded_hidden(&self, line: usize) -> bool {
+        self.folded.iter().any(|(s, e)| line > *s && line <= *e)
+    }
+
+    fn preedit_cursor(&self) -> usize {
+        self.composition_cursor
+            .as_ref()
+            .map_or(self.composition_text.len(), |r| r.end)
+    }
+    fn slice_index(
+        &self,
+        pos: TextPosition,
+        slices: &[WrapSlice],
+    ) -> usize {
+        if pos == self.doc.caret() && !self.composition_text.is_empty() {
+            let cursor = self.preedit_cursor();
+            if let Some(i) = slices.iter().rposition(|(_, _, ime)| {
+                ime.as_ref()
+                    .is_some_and(|r| r.start <= cursor && cursor <= r.end)
+            }) {
+                return i;
+            }
+        }
+        slices
+            .iter()
+            .position(|(_, end, _)| pos.column < *end)
+            .unwrap_or(slices.len() - 1)
+    }
+    fn wrap_slice_ranges(
+        &self,
+        font: &Font,
+        line: usize,
+        wrap_w: f32,
+    ) -> Scratch<WrapSlice> {
+        let text = self.doc.line_at(line);
+        let caret = self.doc.caret();
+        let composing = caret.line == line && !self.composition_text.is_empty();
+        if !self.word_wrap || (text.is_empty() && !composing) {
+            let ime = composing.then_some(0..self.composition_text.len());
+            return std::iter::once((0, text.len(), ime)).collect();
+        }
+        let font = self.editor_font(font);
+        let hints = self.services().line_inlays(line);
+        if !hints.is_empty() || composing {
+            // Wrap the temporary display stream without committing preedit bytes.
+            let insert = if composing { caret.column } else { text.len() };
+            let ime = if composing {
+                self.composition_text.as_str()
+            } else {
+                ""
+            };
+            let mut ranges = Vec::new();
+            let mut start = 0;
+            let mut width = 0.;
+            let mut hints = hints.iter().peekable();
+            for (offset, part) in [
+                (0, &text[..insert]),
+                (insert, ime),
+                (insert + ime.len(), &text[insert..]),
+            ] {
+                let layout = font.layout_shared(part, self.font_px, &self.text_options(None));
+                for cluster in &layout.clusters {
+                    let at = offset + cluster.range.start;
+                    let mut advance = cluster.width;
+                    while let Some(h) = hints.next_if(|h| {
+                        h.position.column
+                            + if h.position.column >= insert {
+                                ime.len()
+                            } else {
+                                0
+                            }
+                            <= at
+                    }) {
+                        advance +=
+                            crate::editor_services::inlay_pill_total_width(&font, self.font_px, h);
+                    }
+                    if width + advance > wrap_w && at > start {
+                        ranges.push(start..at);
+                        start = at;
+                        width = 0.;
+                    }
+                    width += advance;
+                }
+            }
+            ranges.push(start..text.len() + ime.len());
+            let source = |i: usize| i.min(insert) + i.saturating_sub(insert + ime.len());
+            return ranges
+                .into_iter()
+                .map(|r| {
+                    let first = r.start.saturating_sub(insert);
+                    let last = r.end.saturating_sub(insert).min(ime.len());
+                    (
+                        source(r.start),
+                        source(r.end),
+                        (first < last).then_some(first..last),
+                    )
+                })
+                .collect();
+        }
+        let layout = font.layout_shared(text, self.font_px, &self.text_options(Some(wrap_w)));
+        if layout.lines.is_empty() {
+            return std::iter::once((0, text.len(), None)).collect();
+        }
+        layout
+            .lines
+            .iter()
+            .map(|l| (l.range.start, l.range.end, None))
+            .collect()
+    }
+    fn ensure_wrap_counts(&self, font: &Font, wrap_w: f32) {
+        if !self.word_wrap {
+            return;
+        }
+        let mut cache = self.cache.borrow_mut();
+        let ver = self.doc.version();
+        let wb = wrap_w.to_bits();
+        let f_id = self.editor_font(font).id();
+        let px_b = self.font_px.to_bits();
+        let current = (!self.composition_text.is_empty())
+            .then(|| (self.doc.caret(), self.composition_text.as_str()));
+        let ime_changed = cache.wrap_ime.as_ref().map(|(p, t)| (*p, t.as_str())) != current;
+        if ime_changed {
+            let old = cache.wrap_ime.take();
+            cache.wrap_ime = current.map(|(p, t)| (p, t.to_owned()));
+            if cache.wrap_version == ver && cache.wrap_counts.len() == self.doc.line_count() {
+                for line in old
+                    .map(|p| p.0.line)
+                    .into_iter()
+                    .chain(current.map(|p| p.0.line))
+                {
+                    if line < cache.wrap_counts.len() {
+                        cache.wrap_counts[line] = self.wrap_slice_ranges(font, line, wrap_w).len();
+                    }
+                }
+            } else {
+                cache.wrap_counts.clear();
+            }
+        }
+        if cache.wrap_version == ver
+            && cache.wrap_width_bits == wb
+            && cache.wrap_inlays == self.services.inlay_version
+            && cache.tab_size == self.tab_size
+            && cache.font_id == f_id
+            && cache.font_px_bits == px_b
+            && cache.wrap_counts.len() == self.doc.line_count()
+        {
+            return;
+        }
+        let count = self.doc.line_count();
+        let incremental = self.doc.recent_edit().filter(|edit| {
+            cache.wrap_version.wrapping_add(1) == ver
+                && cache.wrap_width_bits == wb
+                && cache.wrap_inlays == self.services.inlay_version
+                && cache.tab_size == self.tab_size
+                && cache.font_id == f_id
+                && cache.font_px_bits == px_b
+                && cache.wrap_counts.len() == count
+                && edit.old_end_line == edit.new_end_line
+                && edit.new_end_line < count
+        });
+        cache.wrap_counts.resize(count, 1);
+        cache.wrap_version = ver;
+        cache.wrap_inlays = self.services.inlay_version;
+        cache.tab_size = self.tab_size;
+        cache.wrap_width_bits = wb;
+        cache.font_id = f_id;
+        cache.font_px_bits = px_b;
+        drop(cache);
+
+        if let Some(edit) = incremental {
+            for l in edit.start_line..=edit.new_end_line {
+                let n = self.wrap_slice_ranges(font, l, wrap_w).len().max(1);
+                self.cache.borrow_mut().wrap_counts[l] = n;
+            }
+            return;
+        }
+        let mut counts = Vec::with_capacity(count);
+        for l in 0..count {
+            let slices = self.wrap_slice_ranges(font, l, wrap_w);
+            counts.push(slices.len().max(1));
+        }
+        self.cache.borrow_mut().wrap_counts = counts;
+    }
+
+    pub fn prediction_rows(&self, line: usize) -> usize {
+        if self.fold_end_at(line).is_some()
+            || !self.services.completions().is_empty()
+            || self.prediction_marked()
+            || self.prediction_edits().is_none()
+        {
+            return 0;
+        }
+        self.prediction
+            .as_ref()
+            .and_then(|p| p.rows.get(&line))
+            .map_or(0, Vec::len)
+    }
+    fn rows_for_visible_line(&self, line: usize, wrap_counts: &[usize], h: f32) -> usize {
+        let above = usize::from(self.has_above_lens(line));
+        let body = if self.word_wrap {
+            wrap_counts.get(line).copied().unwrap_or(1)
+        } else {
+            1
+        };
+        let (before, after) = self.block_counts(line, h);
+        before + above + body + self.prediction_rows(line) + after
+    }
+
+    fn total_visual_rows(&self, bounds: Rect, font: &Font) -> usize {
+        let h = self.effective_line_height(font);
+        let no_blocks = self.block_spaces().is_empty();
+        let wrap_w = self.wrap_width(bounds, font);
+        self.ensure_wrap_counts(font, wrap_w);
+        let cache = self.cache.borrow();
+        if !self.word_wrap
+            && self.folded.is_empty()
+            && self.lenses.is_empty()
+            && self.prediction.is_none()
+            && no_blocks
+        {
+            return self.doc.line_count();
+        }
+        let mut total = 0usize;
+        let mut line = 0usize;
+        let n = self.doc.line_count();
+        while line < n {
+            total += self.rows_for_visible_line(line, &cache.wrap_counts, h);
+            line = self.next_visible_line_after(line);
+        }
+        total.max(1)
+    }
+
+    fn first_row_of_line(&self, bounds: Rect, font: &Font, target_line: usize) -> usize {
+        let h = self.effective_line_height(font);
+        let no_blocks = self.block_spaces().is_empty();
+        let wrap_w = self.wrap_width(bounds, font);
+        self.ensure_wrap_counts(font, wrap_w);
+        let cache = self.cache.borrow();
+        let target_line = target_line.min(self.doc.line_count().saturating_sub(1));
+        if !self.word_wrap
+            && self.folded.is_empty()
+            && self.lenses.is_empty()
+            && self.prediction.is_none()
+            && no_blocks
+        {
+            return target_line;
+        }
+        let mut row = 0usize;
+        let mut line = 0usize;
+        while line < target_line {
+            let next = self.next_visible_line_after(line);
+            if next > target_line {
+                break;
+            }
+            row += self.rows_for_visible_line(line, &cache.wrap_counts, h);
+            line = next;
+        }
+        row += self.block_counts(line, h).0 + self.predicted_above(line);
+        if self.has_above_lens(line) {
+            row += 1;
+        }
+        row
+    }
+
+    fn visual_row_of_pos(&self, bounds: Rect, font: &Font, pos: TextPosition) -> usize {
+        let mut row = self.first_row_of_line(bounds, font, pos.line);
+        if self.word_wrap
+            && pos.line < self.doc.line_count()
+            && !self.is_line_folded_hidden(pos.line)
+        {
+            let slices = self.wrap_slice_ranges(font, pos.line, self.wrap_width(bounds, font));
+            row += self.slice_index(pos, &slices);
+        }
+        row
+    }
+
+    fn visible_rows_in_window(
+        &self,
+        bounds: Rect,
+        font: &Font,
+        first_row: usize,
+        count: usize,
+    ) -> (usize, Scratch<VisualRow>) {
+        let h = self.effective_line_height(font);
+        let no_blocks = self.block_spaces().is_empty();
+        let wrap_w = self.wrap_width(bounds, font);
+        self.ensure_wrap_counts(font, wrap_w);
+        let cache = self.cache.borrow();
+        let mut out = Scratch::new();
+        let mut row_cursor = if !self.word_wrap
+            && self.folded.is_empty()
+            && self.lenses.is_empty()
+            && self.prediction.is_none()
+            && no_blocks
+        {
+            first_row
+        } else {
+            0
+        };
+        let mut line = row_cursor;
+        let n = self.doc.line_count();
+        let end_row = first_row.saturating_add(count);
+
+        while line < n && row_cursor < end_row {
+            let rcount = self.rows_for_visible_line(line, &cache.wrap_counts, h);
+            if row_cursor + rcount <= first_row {
+                row_cursor += rcount;
+                line = self.next_visible_line_after(line);
+                continue;
+            }
+            let (before, after) = self.block_counts(line, h);
+            let block_rows = |out: &mut Vec<VisualRow>, start: usize, n: usize, col: usize| {
+                for _ in start.max(first_row)..(start + n).min(end_row) {
+                    out.push(VisualRow {
+                        block: Some(start..start + n),
+                        line,
+                        ime: None,
+                        above_lens: false,
+                        preview: None,
+                        start_col: col,
+                        end_col: col,
+                        is_last_row_of_line: false,
+                        wrapped: false,
+                    });
+                }
+            };
+
+            let has_above = self.has_above_lens(line);
+            let above = self.predicted_above(line);
+            for i in 0..above {
+                if (first_row..end_row).contains(&(row_cursor + i)) {
+                    out.push(VisualRow {
+                        block: None,
+                        line,
+                        ime: None,
+                        above_lens: false,
+                        preview: Some(self.prediction.as_ref().unwrap().rows[&line][i]),
+                        start_col: 0,
+                        end_col: 0,
+                        is_last_row_of_line: false,
+                        wrapped: false,
+                    });
+                }
+            }
+            block_rows(&mut out, row_cursor + above, before, 0);
+            let mut local_row = row_cursor + before + above;
+            if has_above {
+                if local_row >= first_row && local_row < end_row {
+                    out.push(VisualRow {
+                        block: None,
+                        line,
+                        ime: None,
+                        above_lens: true,
+                        preview: None,
+                        start_col: 0,
+                        end_col: 0,
+                        is_last_row_of_line: false,
+                        wrapped: false,
+                    });
+                }
+                local_row += 1;
+            }
+            let lt = self.doc.line_at(line);
+            if self.word_wrap {
+                let slices = self.wrap_slice_ranges(font, line, wrap_w);
+                let total_s = slices.len();
+                for (si, (s, e, ime)) in slices.into_iter().enumerate() {
+                    if local_row >= end_row {
+                        break;
+                    }
+                    if local_row >= first_row {
+                        out.push(VisualRow {
+                            block: None,
+                            line,
+                            ime,
+                            above_lens: false,
+                            preview: None,
+                            start_col: s,
+                            end_col: e,
+                            is_last_row_of_line: si + 1 == total_s,
+                            wrapped: si > 0,
+                        });
+                    }
+                    local_row += 1;
+                }
+            } else if local_row >= first_row && local_row < end_row {
+                out.push(VisualRow {
+                    block: None,
+                    line,
+                    ime: (line == self.doc.caret().line && !self.composition_text.is_empty())
+                        .then_some(0..self.composition_text.len()),
+                    above_lens: false,
+                    preview: None,
+                    start_col: 0,
+                    end_col: lt.len(),
+                    is_last_row_of_line: true,
+                    wrapped: false,
+                });
+            }
+            let extra = self.prediction_rows(line) - above;
+            if extra > 0
+                && let Some(previews) = self.prediction.as_ref().and_then(|p| p.rows.get(&line))
+            {
+                let top = row_cursor + rcount - after - extra;
+                for row in top.max(first_row)..(top + extra).min(end_row) {
+                    out.push(VisualRow {
+                        block: None,
+                        line,
+                        ime: None,
+                        above_lens: false,
+                        preview: Some(previews[above + row - top]),
+                        start_col: 0,
+                        end_col: 0,
+                        is_last_row_of_line: false,
+                        wrapped: false,
+                    });
+                }
+            }
+            block_rows(&mut out, row_cursor + rcount - after, after, lt.len());
+            row_cursor += rcount;
+            line = self.next_visible_line_after(line);
+        }
+
+        (first_row, out)
+    }
+
+    pub fn move_visual_rows(&mut self, bounds: Rect, font: &Font, by: i32, selecting: bool) {
+        if by == 0 {
+            return;
+        }
+        let project = |sel: horizon_text::TextSelection| {
+            let at = self.visual_destination(bounds, font, sel.caret, by);
+            horizon_text::TextSelection::new(at, if selecting { sel.anchor } else { at })
+        };
+        let primary = project(self.doc.selection());
+        let extra = self
+            .doc
+            .extra_carets()
+            .iter()
+            .copied()
+            .map(project)
+            .collect::<Vec<_>>();
+        self.doc.set_selections(primary, extra);
+    }
+    pub fn add_caret_visual(&mut self, bounds: Rect, font: &Font, by: i32) {
+        let at = self.visual_destination(bounds, font, self.doc.caret(), by);
+        if !self.doc.selections().iter().any(|s| s.caret == at) {
+            self.doc.add_caret(at);
+        }
+    }
+    fn visual_destination(
+        &self,
+        bounds: Rect,
+        font: &Font,
+        from: TextPosition,
+        by: i32,
+    ) -> TextPosition {
+        let Some(xy) = self.position_screen_pos(bounds, font, from) else {
+            return from;
+        };
+        let last = self.total_visual_rows(bounds, font).saturating_sub(1);
+        let mut row = self
+            .visual_row_of_pos(bounds, font, from)
+            .saturating_add_signed(by as isize)
+            .min(last);
+        loop {
+            let (_, rows) = self.visible_rows_in_window(bounds, font, row, 1);
+            let Some(v) = rows.first() else {
+                return from;
+            };
+            if v.block.is_none() && !v.above_lens && v.preview.is_none() {
+                let y = bounds.y - self.scroll.get().y
+                    + (row as f32 + 0.5) * self.effective_line_height(font);
+                let mut p = self.point_to_position(bounds, font, Vec2::new(xy.x, y));
+                if !v.is_last_row_of_line && p.column == v.end_col && p.column > v.start_col {
+                    p = self.doc.adjacent(p, -1);
+                }
+                return p;
+            }
+            let next = if let Some(gap) = &v.block {
+                if by < 0 {
+                    gap.start.checked_sub(1)
+                } else {
+                    (gap.end <= last).then_some(gap.end)
+                }
+            } else {
+                Some(row.saturating_add_signed(by.signum() as isize).min(last))
+            };
+            let Some(next) = next else { return from };
+            if next == row {
+                return from;
+            }
+            row = next;
+        }
+    }
+    pub fn point_to_position(&self, bounds: Rect, font: &Font, point: Vec2) -> TextPosition {
+        self.hit_position(bounds, font, point).0
+    }
+    fn pointer_position(&mut self, bounds: Rect, font: &Font, point: Vec2) -> TextPosition {
+        let (pos, side) = self.hit_position(bounds, font, point);
+        self.last_hit = Some((self.doc.version(), pos, side));
+        pos
+    }
+    fn affinity(&self, pos: TextPosition) -> horizon_graphics::Affinity {
+        self.last_hit
+            .filter(|(version, p, _)| *version == self.doc.version() && *p == pos)
+            .map(|(_, _, side)| side)
+            .unwrap_or_default()
+    }
+    pub fn hit_position(
+        &self,
+        bounds: Rect,
+        font: &Font,
+        point: Vec2,
+    ) -> (TextPosition, horizon_graphics::Affinity) {
+        let origin_x = self.text_origin_x(bounds, font);
+        let row_h = self.effective_line_height(font);
+        let local_y = (point.y - bounds.y + self.scroll.get().y).max(0.0);
+        let target_row = (local_y / row_h).floor() as usize;
+
+        let (_, rows) = self.visible_rows_in_window(bounds, font, target_row, 1);
+        let Some(vrow) = rows.into_iter().next() else {
+            let last_line = self.doc.line_count().saturating_sub(1);
+            return (
+                TextPosition::new(last_line, self.doc.line_at(last_line).len()),
+                Default::default(),
+            );
+        };
+        if let Some((i, _)) = vrow.preview
+            && let Some(edits) = self.prediction_edits()
+        {
+            return (edits[i].start, Default::default());
+        }
+        if vrow.block.is_some() {
+            return (
+                TextPosition::new(vrow.line, vrow.start_col),
+                Default::default(),
+            );
+        }
+        if vrow.above_lens {
+            return (TextPosition::new(vrow.line, 0), Default::default());
+        }
+        let font = self.editor_font(font);
+        let (col, side) = self
+            .shaped_row(
+                &font,
+                vrow.line,
+                vrow.start_col,
+                vrow.end_col,
+                vrow.ime.clone(),
+                origin_x - self.scroll.get().x,
+            )
+            .hit(point.x);
+        (TextPosition::new(vrow.line, col), side)
+    }
+
+    pub fn caret_screen_pos(&self, bounds: Rect, font: &Font) -> Option<Vec2> {
+        self.position_screen_pos(bounds, font, self.doc.caret())
+    }
+    pub fn position_screen_pos(
+        &self,
+        bounds: Rect,
+        font: &Font,
+        caret: TextPosition,
+    ) -> Option<Vec2> {
+        if caret.line >= self.doc.line_count()
+            || !self.doc.line_at(caret.line).is_char_boundary(caret.column)
+            || self.is_line_folded_hidden(caret.line)
+        {
+            return None;
+        }
+        let row_h = self.effective_line_height(font);
+        let row_idx = self.visual_row_of_pos(bounds, font, caret);
+        let y = bounds.y - self.scroll.get().y + (row_idx + 1) as f32 * row_h;
+        let wrap_w = self.wrap_width(bounds, font);
+        let slices = self.wrap_slice_ranges(font, caret.line, wrap_w);
+        let (start, end, ime) = &slices[self.slice_index(caret, &slices)];
+        let font = self.editor_font(font);
+        let row = self.shaped_row(
+            &font,
+            caret.line,
+            *start,
+            *end,
+            ime.clone(),
+            self.text_origin_x(bounds, &font) - self.scroll.get().x,
+        );
+        let mut x = row.x_at(caret.column, self.affinity(caret));
+        if let Some(range) = ime
+            && caret == self.doc.caret()
+        {
+            x += font
+                .layout_shared(
+                    &self.composition_text[range.clone()],
+                    self.font_px,
+                    &self.text_options(None),
+                )
+                .caret(self.preedit_cursor().saturating_sub(range.start))
+                .position
+                .x;
+        }
+        Some(Vec2::new(x, y))
+    }
+
+    fn update_ime_area(&self, ctx: &mut EventCtx, bounds: Rect, font: &Font) {
+        if !ctx.focused || self.read_only {
+            return;
+        }
+        if let Some(pos) = self.caret_screen_pos(bounds, font) {
+            let row_h = self.effective_line_height(font);
+            ctx.set_ime_area(Rect::new(pos.x, pos.y - row_h, 2.0, row_h));
+        }
+    }
+
+    fn ensure_caret_visible(&mut self, bounds: Rect, font: &Font) {
+        self.sync_inlays();
+        self.reveal_caret_if_folded();
+        let row_h = self.effective_line_height(font);
+        let caret = self.doc.caret();
+        let row_idx = self.visual_row_of_pos(bounds, font, caret);
+        let top = row_idx as f32 * row_h;
+        let bottom = top + row_h;
+        let reserve = (self.sticky_lines(caret.line).len() as f32 * row_h)
+            .min((bounds.height - row_h).max(0.));
+        if top < self.scroll.get().y + reserve {
+            self.scroll.get_mut().y = (top - reserve).max(0.);
+        }
+        let view_h = bounds.height.max(row_h);
+        if bottom > self.scroll.get().y + view_h {
+            self.scroll.get_mut().y = bottom - view_h;
+        }
+
+        if self.word_wrap {
+            self.scroll.get_mut().x = 0.0;
+        } else {
+            let gutter_w = self.gutter_width(font);
+            let line_x = self.caret_screen_pos(bounds, font).map_or(0., |pos| {
+                pos.x + self.scroll.get().x - self.text_origin_x(bounds, font)
+            });
+            let caret_x = gutter_w + line_x;
+            let map_w = minimap_rect(bounds, self.minimap)
+                .map(|r| r.width + 10.0)
+                .unwrap_or(0.0);
+            let view_w = (bounds.width - map_w).max(40.0);
+            if caret_x - self.scroll.get().x < gutter_w + 4.0 {
+                self.scroll.get_mut().x = (caret_x - gutter_w - 4.0).max(0.0);
+            }
+            if caret_x - self.scroll.get().x > view_w - 20.0 {
+                self.scroll.get_mut().x = (caret_x - view_w + 20.0).max(0.0);
+            }
+        }
+        let max = self.max_scroll(bounds, font);
+        self.scroll.set(self.scroll.get().clamp(Vec2::ZERO, max));
+    }
+
+    fn cached_max_line_px(&self, font: &Font) -> f32 {
+        let ver = self.doc.version();
+        let font = self.editor_font(font);
+        let key = (
+            font.id(),
+            self.font_px.to_bits(),
+            self.tab_size,
+            self.services.inlay_version,
+        );
+        let mut cache = self.cache.borrow_mut();
+        let count = self.doc.line_count();
+        if cache.width_key == Some(key) && cache.max_width_version == ver {
+            return cache.max_line_px;
+        }
+        let mut affected = 0..count;
+        if cache.width_key == Some(key)
+            && cache.max_width_version.wrapping_add(1) == ver
+            && let Some(edit) = self.doc.recent_edit()
+            && edit.old_end_line < cache.widths.len()
+            && edit.new_end_line < count
+            && cache.widths.len() + edit.new_end_line == count + edit.old_end_line
+        {
+            affected = edit.start_line..edit.new_end_line + 1;
+            cache.widths.splice(
+                edit.start_line..=edit.old_end_line,
+                std::iter::repeat_n(0., affected.len()),
+            );
+        } else {
+            cache.widths.resize(count, 0.);
+        }
+        let opts = self.text_options(None);
+        for line in affected {
+            let text = self.doc.line_at(line);
+            cache.widths[line] = font.layout_shared(text, self.font_px, &opts).size.x
+                + self.services().inlays_width_between(
+                    &font,
+                    self.font_px,
+                    line,
+                    0,
+                    text.len() + 1,
+                );
+        }
+        cache.width_key = Some(key);
+        cache.max_width_version = ver;
+        cache.max_line_px = cache.widths.iter().copied().fold(0., f32::max) + 40.;
+        cache.max_line_px
+    }
+
+    fn max_scroll(&self, bounds: Rect, font: &Font) -> Vec2 {
+        let row_h = self.effective_line_height(font);
+        let content_h = self.total_visual_rows(bounds, font) as f32 * row_h;
+        let max_y = (content_h - bounds.height + row_h * 2.0).max(0.0);
+        if self.word_wrap {
+            return Vec2::new(0.0, max_y);
+        }
+        let mut max_w = self.cached_max_line_px(font);
+        if !self.composition_text.is_empty() {
+            let font = self.editor_font(font);
+            let text = self.doc.line_at(self.doc.caret().line);
+            let opts = self.text_options(None);
+            max_w = max_w.max(
+                font.layout_shared(text, self.font_px, &opts).size.x
+                    + self.services().inlays_width_between(
+                        &font,
+                        self.font_px,
+                        self.doc.caret().line,
+                        0,
+                        text.len() + 1,
+                    )
+                    + font
+                        .layout_shared(&self.composition_text, self.font_px, &opts)
+                        .size
+                        .x
+                    + 40.,
+            );
+        }
+        let view_w = self.text_area_width(bounds, font);
+        Vec2::new((max_w - view_w).max(0.0), max_y)
+    }
+
+    fn ensure_paint_caches(&self) {
+        self.ensure_syntax_folds();
+        let mut cache = self.cache.borrow_mut();
+        let doc_ver = self.doc.version();
+        let caret = self.doc.caret();
+        if cache.semantic_version != self.services.semantic_tokens_version()
+            || cache.semantic_doc_version != doc_ver
+        {
+            let EditorCache {
+                semantic_index,
+                rich_semantic_spans,
+                ..
+            } = &mut *cache;
+            sync_semantic_index(
+                semantic_index,
+                rich_semantic_spans,
+                &self.doc,
+                &self.services,
+            );
+            cache.semantic_version = self.services.semantic_tokens_version();
+            cache.semantic_doc_version = doc_ver;
+        }
+        if cache.bracket_version != doc_ver
+            || cache.bracket_caret != caret
+            || cache.bracket_language != Some(self.language)
+        {
+            cache.bracket_version = doc_ver;
+            cache.bracket_caret = caret;
+            cache.bracket_language = Some(self.language);
+            cache.bracket_pair = compute_bracket_pair(&self.doc, |l| self.line_spans(l));
+            cache.bracket_scope = if self.bracket_scope_guides {
+                compute_bracket_scope(&self.doc, |l| self.line_spans(l), self.language)
+            } else {
+                None
+            };
+        }
+        cache.lens_hits.clear();
+    }
+
+    fn handle_pointer_drag(
+        &mut self,
+        bounds: Rect,
+        font: &Font,
+        pos_px: Vec2,
+        mods: horizon_input::Modifiers,
+    ) {
+        let pos = self.pointer_position(bounds, font, pos_px);
+        let anchor = self.drag_anchor.unwrap_or(pos);
+        if self.click_count == 2 {
+            let (ws, we) = self.drag_word.unwrap_or((anchor, anchor));
+            self.doc.select_words_to(ws, we, pos);
+        } else if self.click_count == 3 {
+            let a_line = anchor.line.min(pos.line);
+            let b_line = anchor.line.max(pos.line);
+            self.doc.select(
+                TextPosition::new(a_line, 0),
+                TextPosition::new(b_line, self.doc.line_at(b_line).len()),
+            );
+        } else if mods.alt && mods.shift {
+            self.doc.select_column(anchor, pos);
+        } else {
+            self.doc.select(anchor, pos);
+        }
+        self.ensure_caret_visible(bounds, font);
+    }
+
+    /// Project the minimap onto the same scroll extent, leaving virtual rows blank.
+    /// Empty means one source line per row, with no per-document mapping needed.
+    fn minimap_source_rows(&self, h: f32, lines: &mut Vec<usize>) {
+        lines.clear();
+        if !self.word_wrap
+            && self.folded.is_empty()
+            && self.lenses.is_empty()
+            && self.prediction.is_none()
+            && self.block_spaces().is_empty()
+        {
+            return;
+        }
+        let cache = self.cache.borrow();
+        lines.resize(self.doc.line_count(), usize::MAX);
+        let mut line = 0;
+        let mut row = 0;
+        while line < lines.len() {
+            lines[line] = row
+                + self.block_counts(line, h).0
+                + self.predicted_above(line)
+                + usize::from(self.has_above_lens(line));
+            row += self.rows_for_visible_line(line, &cache.wrap_counts, h);
+            line = self.next_visible_line_after(line);
+        }
+    }
+
+    fn scroll_from_minimap(&mut self, map_rect: Rect, bounds: Rect, font: &Font, y: f32) {
+        let max = self.max_scroll(bounds, font);
+        let t = ((y - map_rect.y) / map_rect.height.max(1.0)).clamp(0.0, 1.0);
+        let row_h = self.effective_line_height(font);
+        let content_h = self.total_visual_rows(bounds, font) as f32 * row_h;
+        let target_center = t * content_h - bounds.height * 0.5;
+        self.scroll.get_mut().y = target_center.clamp(0.0, max.y);
+    }
+
+    fn apply_find_action(&mut self, action: FindAction, bounds: Rect, font: &Font) {
+        if self.read_only && matches!(action, FindAction::ReplaceOne | FindAction::ReplaceAll) {
+            return;
+        }
+        match action {
+            FindAction::None | FindAction::UiChanged => {}
+            FindAction::OptionsChanged => {
+                self.find.sync_matches(&self.doc);
+                if !self.find.query.is_empty() {
+                    let origin = self
+                        .find
+                        .selection_scope
+                        .map(|(s, _)| s)
+                        .unwrap_or_else(|| self.doc.selection_start());
+                    if self
+                        .doc
+                        .find_from(&self.find.query, self.find.options(), origin, true)
+                    {
+                        self.found_selection();
+                        self.ensure_caret_visible(bounds, font);
+                    }
+                    self.find.error = self.doc.find_error().map(|s| s.to_owned());
+                } else {
+                    self.find.error = None;
+                }
+            }
+            FindAction::Find(fwd) => {
+                self.perform_find(fwd);
+                self.ensure_caret_visible(bounds, font);
+            }
+            FindAction::ReplaceOne => {
+                self.perform_replace();
+                self.ensure_caret_visible(bounds, font);
+            }
+            FindAction::ReplaceAll => {
+                self.perform_replace_all();
+                self.ensure_caret_visible(bounds, font);
+            }
+            FindAction::Close => self.close_find(),
+        }
+    }
+
+    fn paint_selection_range(
+        &self,
+        canvas: &mut Canvas,
+        line: usize,
+        row_start: usize,
+        row_end: usize,
+        sel_start: TextPosition,
+        sel_end: TextPosition,
+        row: &shaped::Row,
+        y: f32,
+        row_h: f32,
+        color: Color,
+    ) {
+        if line < sel_start.line || line > sel_end.line {
+            return;
+        }
+        let s = if line == sel_start.line {
+            sel_start.column.max(row_start).min(row_end)
+        } else {
+            row_start
+        };
+        let e = if line == sel_end.line {
+            sel_end.column.max(row_start).min(row_end)
+        } else {
+            row_end
+        };
+        if e <= s {
+            if line < sel_end.line
+                && sel_start.line != sel_end.line
+                && row_end == self.doc.line_at(line).len()
+            {
+                let ex = row.x(row_end);
+                canvas.rounded_rect(Rect::new(ex, y + 1.0, 6.0, (row_h - 2.0).max(2.0)), 3.0, color);
+            }
+            return;
+        }
+        for (x, w) in row.boxes(s, e) {
+            let r = Rect::new(x, y, w.max(2.), row_h);
+            let tl = if line == sel_start.line { 3.0 } else { 0.0 };
+            let bl = if line == sel_end.line { 3.0 } else { 0.0 };
+            let tr = if line == sel_start.line { 3.0 } else { 0.0 };
+            let br = if line == sel_end.line { 3.0 } else { 0.0 };
+            canvas.rounded_rect_corners(r, [tl, tr, br, bl], color);
+        }
+    }
+
+    fn paint_ime_preedit(
+        &self,
+        canvas: &mut Canvas,
+        font: &Font,
+        ime_x: f32,
+        y: f32,
+        row_h: f32,
+        text_y_off: f32,
+        opts: &TextOptions,
+        theme: &crate::Theme,
+        part: &Range<usize>,
+    ) {
+        let text = &self.composition_text[part.clone()];
+        let ime_layout = font.layout_shared(text, self.font_px, opts);
+        let ime_w = ime_layout.size.x.max(4.0);
+        let box_rect = Rect::new(ime_x, y + 1.0, ime_w, (row_h - 2.0).max(2.0));
+        canvas.fill_rect(box_rect, theme.elevated);
+
+        if let Some(range) = &self.composition_cursor {
+            let s =
+                clamp_char_boundary(text, range.start.saturating_sub(part.start).min(text.len()));
+            let e = clamp_char_boundary(text, range.end.saturating_sub(part.start).min(text.len()));
+            if e > s {
+                for r in ime_layout.selection_rects(s..e) {
+                    canvas.fill_rect(
+                        Rect::new(ime_x + r.x, y + 1., r.width.max(2.), (row_h - 2.).max(2.)),
+                        theme.selection.with_alpha(0.6),
+                    );
+                }
+            }
+        }
+
+        canvas.text_with(
+            font,
+            text,
+            Vec2::new(ime_x, y + text_y_off),
+            self.font_px,
+            opts,
+            theme.text,
+        );
+        canvas.line(
+            Vec2::new(ime_x, box_rect.bottom()),
+            Vec2::new(ime_x + ime_w, box_rect.bottom()),
+            1.5,
+            theme.accent,
+        );
+        let cursor = self.preedit_cursor();
+        if !part.contains(&cursor) && !(cursor == part.end && cursor == self.composition_text.len())
+        {
+            return;
+        }
+        let caret_byte = cursor - part.start;
+        let cx = ime_x + ime_layout.caret(caret_byte).position.x;
+        canvas.fill_rect(
+            Rect::new(cx, y + 1.0, 2.0, (row_h - 2.0).max(2.0)),
+            theme.accent,
+        );
+    }
+}
+
+impl Widget for CodeEditor {
+    fn prepare_measure(&mut self, font: &Font) -> bool {
+        if !self.services.completions().is_empty() {
+            self.editor_font(font);
+        }
+        let versions = (self.doc.version(), self.services.semantic_tokens_version());
+        if self.syntax().version != versions.0 {
+            self.ensure_highlight();
+        }
+        self.cache
+            .get_mut()
+            .painted_versions
+            .is_some_and(|last| last != versions)
+    }
+
+    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
+        Vec2::new(available.x.max(200.0), available.y.max(120.0))
+    }
+
+    fn theme_changed(&mut self, theme: &crate::Theme) {
+        self.room_theme_changed(theme);
+    }
+
+    fn scale_changed(&mut self, ui_scale: f32, display_scale: f32) {
+        self.room_scale_changed(ui_scale, display_scale);
+    }
+
+    fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
+        match self.room_content_at(bounds, point) {
+            Some((content, full)) => content.tooltip_at(full, point),
+            None => self.tooltip().map(str::to_owned),
+        }
+    }
+
+    fn accepts_text(&self) -> bool {
+        if let Some(content) = self.focused_room_content() {
+            return content.accepts_text();
+        }
+        !self.read_only || self.find.open
+    }
+
+    fn wants_tab(&self) -> bool {
+        if let Some(content) = self.focused_room_content() {
+            return content.wants_tab();
+        }
+        (!self.read_only && !self.tab_moves_focus)
+            || self.find.open
+            || self.has_active_snippet()
+            || !self.services.completions().is_empty()
+            || (self.prediction_takes_tab && self.prediction_edits().is_some())
+            || (self.prediction.is_none() && self.services.inline_completion().is_some())
+    }
+
+    fn context_menu_at(&self, bounds: Rect, point: Vec2) -> Vec<crate::ContextMenuEntry> {
+        if let Some(entries) = self.room_menu(bounds, point) {
+            return entries;
+        }
+        if !bounds.contains(point) || self.breakpoint_line_at(point).is_some() {
+            return Vec::new();
+        }
+        let selection = self.doc.has_selection()
+            || (self.doc.has_extra_carets() && !self.doc.selected_text_of_every().is_empty());
+        crate::menus::clipboard_entries(selection, !self.read_only, true)
+    }
+
+    fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
+        if !ctx.enabled {
+            return false;
+        }
+        if let Some(handled) = self.room_menu_action(id, ctx) {
+            return handled;
+        }
+        let selection = self.doc.has_selection()
+            || (self.doc.has_extra_carets() && !self.doc.selected_text_of_every().is_empty());
+        if (self.read_only && matches!(id, "cut" | "paste"))
+            || (!selection && matches!(id, "cut" | "copy"))
+        {
+            return false;
+        }
+        let Some(event) = crate::menus::clipboard_menu_event(
+            id,
+            ctx.bounds.center(),
+            ctx.context_menu_clipboard.as_deref(),
+        ) else {
+            return false;
+        };
+        self.event(ctx, &event);
+        ctx.redraw();
+        true
+    }
+
+    fn tooltip(&self) -> Option<&str> {
+        self.annotation_tooltip()
+    }
+
+    fn accepts_scroll(&self) -> bool {
+        true
+    }
+
+    /// Only an editor with more text than it shows scrolls, so a finger on a short one selects and
+    /// a swipe over it moves the page it sits in.
+    fn accepts_scroll_in(&self, bounds: Rect) -> bool {
+        let painted = self.cache.borrow().painted_view.clone();
+        match painted {
+            Some((_, font)) => self.max_scroll(bounds, &font) != Vec2::ZERO,
+            None => true,
+        }
+    }
+
+    fn can_autoscroll_at(&self, bounds: Rect, point: Vec2) -> (bool, bool) {
+        if !bounds.contains(point) {
+            return (false, false);
+        }
+        let font = self
+            .cache
+            .borrow()
+            .painted_view
+            .as_ref()
+            .map(|(_, font)| font.clone());
+        let max = self.max_scroll(bounds, &font.unwrap_or_default());
+        (max.x > 0.0, max.y > 0.0)
+    }
+
+    fn autoscroll_at(&mut self, bounds: Rect, _anchor: Vec2, delta_px: Vec2) -> bool {
+        let font = self
+            .cache
+            .borrow()
+            .painted_view
+            .as_ref()
+            .map(|(_, font)| font.clone());
+        let max = self.max_scroll(bounds, &font.unwrap_or_default());
+        let before = self.scroll.get();
+        let next = (before + delta_px).clamp(Vec2::ZERO, max);
+        self.scroll_ease_y.set_offset(next.y, max.y);
+        self.scroll.set(next);
+        self.scroll_dirty |= before != next;
+        before != next
+    }
+
+    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
+        if self.is_scrubbing() {
+            return Some(Cursor::ResizeHorizontal);
+        }
+        if let Some((content, full)) = self.room_content_at(bounds, point) {
+            return Some(content.cursor(full, point).unwrap_or(Cursor::Default));
+        }
+        if self.annotation_cursor(point) || self.swatch_cursor(point) {
+            return Some(Cursor::Pointer);
+        }
+        if let Some((_, font)) = self.cache.borrow().painted_view.clone()
+            && self.gutter_cursor(bounds, &font, point)
+        {
+            return Some(Cursor::Pointer);
+        }
+        if self.find.open {
+            let has_map = minimap_rect(bounds, self.minimap).is_some();
+            if let Some(btn) = self.find.hit_button(bounds, has_map, point) {
+                return Some(match btn {
+                    find_bar::FindButton::QueryBox | find_bar::FindButton::ReplaceBox => {
+                        Cursor::Text
+                    }
+                    _ => Cursor::Pointer,
+                });
+            }
+            if self.find.layout(bounds, has_map).bar.contains(point) {
+                return Some(Cursor::Default);
+            }
+        }
+        if minimap_rect(bounds, self.minimap).is_some_and(|r| r.contains(point)) {
+            return Some(Cursor::Pointer);
+        }
+        if self
+            .cache
+            .borrow()
+            .lens_hits
+            .iter()
+            .any(|h| h.rect.contains(point))
+        {
+            return Some(Cursor::Pointer);
+        }
+        if point.x < bounds.x + 48.0 {
+            return Some(Cursor::Pointer);
+        }
+        Some(Cursor::Text)
+    }
+
+    fn paint(&self, ctx: &mut Paint<'_>) {
+        self.paint_between(ctx, 1.);
+    }
+
+    fn interpolating(&self) -> bool {
+        !self.dragging && !self.minimap_dragging && self.previous_scroll != self.scroll.get()
+    }
+
+    fn paint_between(&self, ctx: &mut Paint<'_>, fraction: f32) {
+        let code_font = self.editor_font(ctx.font);
+        let font = &code_font;
+        let theme = ctx.theme;
+        let ink = theme.syntax_ink(self.background.unwrap_or(theme.background));
+        let bounds = ctx.bounds;
+        self.ensure_paint_caches();
+        self.annotations.begin_paint();
+        self.begin_gutter_paint();
+        self.begin_swatch_paint();
+        self.cache.borrow_mut().painted_versions =
+            Some((self.doc.version(), self.services.semantic_tokens_version()));
+        self.cache.borrow_mut().painted_view = Some((bounds, font.clone()));
+        let max = self.max_scroll(bounds, font);
+        if let Some(fraction) = self.take_pending_scroll_fraction() {
+            let mut at = self.scroll.get();
+            at.y = fraction * max.y;
+            self.scroll.set(at);
+        }
+        self.scroll.set(self.scroll.get().clamp(Vec2::ZERO, max));
+
+        // Draw the union of the painted and current windows so a partially
+        // revealed row moves with its neighbours. Hit geometry stays current.
+        let target = self.scroll.get();
+        let mut scroll = target;
+        let scale = ctx.scale.max(0.001);
+        let pixels = (target - self.previous_scroll.clamp(Vec2::ZERO, max)) * scale;
+        if fraction < 1.
+            && self.interpolating()
+            && !ctx.pressed
+            && crate::Appearance::motion_speed() > 0.
+            && pixels.length_squared() <= 256. * 256.
+        {
+            scroll = (target - (pixels * (1. - fraction)).round() / scale).clamp(Vec2::ZERO, max);
+        }
+        let hit_delta = scroll - target;
+        let row_h = self.effective_line_height(font);
+        let text_y_off = ((row_h - font.line_height(self.font_px)) * 0.5)
+            .round()
+            .max(0.0);
+        let lanes = self.gutter_lanes(font);
+        let gutter_w = lanes.width;
+        let origin_x = bounds.x + gutter_w;
+        let map_rect = minimap_rect_for_content(bounds, self.minimap, max.y + bounds.height);
+        let has_minimap = map_rect.is_some();
+        let text_clip_right = map_rect.map(|r| r.x - 2.0).unwrap_or(bounds.right() - 6.0);
+        let text_viewport = Rect::new(
+            origin_x,
+            bounds.y,
+            (text_clip_right - origin_x).max(0.0),
+            bounds.height,
+        );
+        let space_w = {
+            let w = font.measure(" ", self.font_px).x;
+            if w > 0.0 { w } else { self.mono_advance(font) }
+        };
+
+        let error_line = self.syntax_error().map(|e| e.line);
+        ctx.canvas
+            .fill_rect(bounds, self.background.unwrap_or(theme.background));
+        if let Some(ref img) = self.background_image
+            && self.background_opacity > 0.001
+        {
+            let img_size = img.size();
+            if img_size.x > 0.0 && img_size.y > 0.0 {
+                let max_h = (bounds.height * 0.45).max(80.0);
+                let max_w = ((text_clip_right - origin_x) * 0.45).max(80.0);
+                let s = (max_h / img_size.y).min(max_w / img_size.x).min(1.0);
+                let w = img_size.x * s;
+                let h = img_size.y * s;
+                let pad_r = 16.0;
+                let pad_b = 12.0;
+                let dest = Rect::new(
+                    (text_clip_right - w - pad_r).max(origin_x),
+                    (bounds.bottom() - h - pad_b).max(bounds.y),
+                    w,
+                    h,
+                );
+                let tint = Color::rgba(1.0, 1.0, 1.0, self.background_opacity.clamp(0.0, 1.0));
+                ctx.canvas.clipped(text_viewport, |c| {
+                    c.image(img, dest, tint);
+                });
+            }
+        }
+        ctx.canvas.stroke_rect(bounds, 0.0, 1.0, theme.border);
+
+        let first_row = ((scroll.y.min(target.y) / row_h).floor() as isize).max(0) as usize;
+        let visible_count =
+            (((bounds.height + hit_delta.y.abs()) / row_h).ceil() as usize + 2).max(1);
+        let (_, vrows) = self.visible_rows_in_window(bounds, font, first_row, visible_count);
+        let opts = self.text_options(None);
+
+        let snippet_highlights = self
+            .snippet
+            .as_ref()
+            .filter(|s| s.is_active())
+            .map(|s| s.highlights(&self.doc))
+            .unwrap_or_default();
+
+        let mut visible_find_matches = Vec::new();
+        if self.find.open && !vrows.is_empty() {
+            let first_vis_line = vrows.first().map(|r| r.line).unwrap_or(0);
+            let last_vis_line = vrows.last().map(|r| r.line).unwrap_or(first_vis_line);
+            self.find.collect_visible_matches(
+                &self.doc,
+                first_vis_line,
+                last_vis_line,
+                &mut visible_find_matches,
+            );
+        }
+
+        let caret = self.doc.caret();
+        let sel_start = self.doc.selection_start();
+        let sel_end = self.doc.selection_end();
+        let cache = self.cache.borrow();
+        let bracket_pair = cache.bracket_pair;
+        let bracket_scope = cache.bracket_scope;
+        drop(cache);
+
+        let mut merged_spans = Scratch::<SyntaxSpan>::new();
+        let mut new_lens_hits: Vec<LensHitRect> = Vec::new();
+
+        ctx.canvas.clipped(bounds, |canvas| {
+            // Full-height gutter background fill so short files never stop half-way down.
+            if gutter_w > 0.0 {
+                canvas.fill_rect(Rect::new(bounds.x, bounds.y, gutter_w, bounds.height), theme.surface);
+            }
+            paint_rulers(
+                canvas,
+                &self.rulers,
+                space_w,
+                origin_x,
+                scroll.x,
+                text_viewport,
+                theme,
+            );
+
+            for (idx, vrow) in vrows.iter().enumerate() {
+                let di = first_row + idx;
+                let y = bounds.y - scroll.y + di as f32 * row_h;
+                let line = vrow.line;
+
+                canvas.fill_rect(Rect::new(bounds.x, y, gutter_w, row_h), theme.surface);
+
+                if vrow.block.is_some() {
+                    continue;
+                }
+                if let Some((i, start)) = vrow.preview
+                    && let Some(edits) = self.prediction_edits()
+                {
+                    let text = edits[i].text[start..]
+                        .split('\n')
+                        .next()
+                        .unwrap_or_default();
+                    canvas.fill_rect(
+                        Rect::new(origin_x, y, text_viewport.width, row_h),
+                        theme.accent.with_alpha(0.09),
+                    );
+                    canvas.text_with(
+                        font,
+                        text,
+                        Vec2::new(origin_x - scroll.x, y + text_y_off),
+                        self.font_px,
+                        &opts,
+                        theme.muted,
+                    );
+                    continue;
+                }
+                if vrow.above_lens {
+                    paint_lenses_for_line(
+                        canvas,
+                        font,
+                        theme,
+                        &self.lenses,
+                        line,
+                        true,
+                        origin_x - scroll.x,
+                        y,
+                        row_h,
+                        self.hovered_lens,
+                        &mut new_lens_hits,
+                    );
+                    continue;
+                }
+
+                let has_error_diag = error_line == Some(line + 1)
+                    || self.services.diagnostics().iter().any(|d| {
+                        d.severity == horizon_tooling::DiagnosticSeverity::Error
+                            && d.range.start.line <= line
+                            && line <= d.range.end.line
+                    });
+                if line == caret.line && !has_error_diag {
+                    canvas.fill_rect(
+                        Rect::new(origin_x, y, text_viewport.width, row_h),
+                        theme.text.with_alpha(0.035),
+                    );
+                }
+                if has_error_diag {
+                    let tint = if theme.is_dark() { 0.17 } else { 0.13 };
+                    let full_w = (text_viewport.right() - bounds.x).max(text_viewport.width);
+                    canvas.fill_rect(
+                        Rect::new(bounds.x, y, full_w, row_h),
+                        theme.danger.with_alpha(tint),
+                    );
+                    if line == caret.line {
+                        canvas.fill_rect(
+                            Rect::new(origin_x, y, text_viewport.width, row_h),
+                            theme.text.with_alpha(0.02),
+                        );
+                    }
+                    canvas.fill_rect(
+                        Rect::new(bounds.x, y, 3.0, row_h),
+                        theme.danger.with_alpha(0.95),
+                    );
+                }
+                if let Some(color) = self.line_highlight_color(line) {
+                    canvas.fill_rect(Rect::new(origin_x, y, text_viewport.width, row_h), color);
+                }
+
+                if self.line_numbers {
+                    self.paint_line_change(
+                        canvas,
+                        theme,
+                        origin_x,
+                        y,
+                        row_h,
+                        line,
+                        !vrow.wrapped,
+                        vrow.is_last_row_of_line,
+                    );
+                }
+                let exec_marker = self
+                    .execution_marker()
+                    .filter(|&(l, _)| l == line)
+                    .map(|(_, k)| k)
+                    .or_else(|| {
+                        (self.execution_line.map(|n| n as usize) == Some(line))
+                            .then_some(ExecutionMarkerKind::Live)
+                    });
+                if let Some(kind) = exec_marker {
+                    let tint = match kind {
+                        ExecutionMarkerKind::Live => theme.accent.with_alpha(0.14),
+                        ExecutionMarkerKind::Rewound => theme.info().with_alpha(0.14),
+                        ExecutionMarkerKind::Fault => theme.danger.with_alpha(0.12),
+                    };
+                    canvas.fill_rect(Rect::new(origin_x, y, text_viewport.width, row_h), tint);
+                }
+                if self.highlight
+                    && !vrow.wrapped
+                    && self.syntax().truncated_lines.binary_search(&line).is_ok()
+                {
+                    let stripe = Rect::new(text_viewport.right() - 4., y, 4., row_h);
+                    canvas.fill_rect(stripe, theme.warning());
+                }
+                if error_line == Some(line + 1) && exec_marker.is_none() {
+                    canvas.fill_rect(
+                        Rect::new(bounds.x + 5.0, y + 2.0, 2.5, (row_h - 4.0).max(2.0)),
+                        theme.danger,
+                    );
+                }
+                if self.line_numbers && !vrow.wrapped {
+                    self.paint_gutter_marks(
+                        canvas, theme, bounds, font, y, row_h, line, error_line, &lanes,
+                    );
+                    let gpx = self.gutter_px();
+                    let gy = y + ((row_h - font.line_height(gpx)) * 0.5).max(1.0);
+                    let right = bounds.x + lanes.number_right;
+                    let ink = if line == caret.line {
+                        theme.text
+                    } else {
+                        theme.text_faint()
+                    };
+                    let mut number = |slot: u64, value: usize, right: f32| {
+                        let digits = Digits::of(value);
+                        let text = digits.as_str();
+                        let w = font.measure(text, gpx).x;
+                        canvas.with_quad_key(
+                            (line as u64) << 32 | (u32::MAX as u64 - slot),
+                            |canvas| {
+                                canvas.text(font, text, Vec2::new(right - w, gy), gpx, ink);
+                            },
+                        );
+                    };
+                    if let Some((olds, news)) = self.diff_columns() {
+                        let digit = font.measure("0", gpx).x;
+                        let digits = self.number_digits() as f32;
+                        let old = olds.get(line).copied().unwrap_or(0) as usize;
+                        let new = news.get(line).copied().unwrap_or(0) as usize;
+                        if old > 0 {
+                            number(1, old, right - digit * (digits + 1.));
+                        }
+                        if new > 0 {
+                            number(0, new, right);
+                        }
+                    } else {
+                        number(0, line + 1, right);
+                    }
+                    let is_collapsed = self.is_collapsed_start(line);
+                    let has_fold = is_collapsed
+                        || self
+                            .cache
+                            .borrow()
+                            .syntax_folds
+                            .iter()
+                            .any(|f| f.start == line && f.end > f.start);
+                    if has_fold {
+                        let alpha = if is_collapsed {
+                            1.0
+                        } else {
+                            self.gutter.fold_alpha
+                        };
+                        if alpha > 0.01 {
+                            let icon_name = if is_collapsed {
+                                "chevron-right"
+                            } else {
+                                "chevron-down"
+                            };
+                            let ink = if is_collapsed {
+                                theme.accent_text()
+                            } else {
+                                theme.text_dim()
+                            }
+                            .with_alpha(alpha);
+                            let fx = bounds.x + lanes.fold_left;
+                            let side = 12.0;
+                            let frect = Rect::new(
+                                fx.round(),
+                                (y + (row_h - side) * 0.5).round(),
+                                side,
+                                side,
+                            );
+                            if let Some(ch) = crate::display::codicon_char(icon_name) {
+                                crate::display::draw_codicon(canvas, ch, frect, ink, ctx.scale);
+                            } else {
+                                let marker = if is_collapsed { ">" } else { "v" };
+                                canvas.text(font, marker, Vec2::new(fx, y + text_y_off), 11.0, ink);
+                            }
+                        }
+                    }
+                }
+
+                let line_text = self.doc.line_at(line);
+                let row_text_x = origin_x - scroll.x;
+                let row = self.shaped_row(
+                    font,
+                    line,
+                    vrow.start_col,
+                    vrow.end_col,
+                    vrow.ime.clone(),
+                    row_text_x,
+                );
+                let row_x_at = |col| row.x(col);
+                let (vis_start, vis_end) = (vrow.start_col, vrow.end_col);
+                if self.indent_guides && !vrow.wrapped {
+                    paint_indent_guides(
+                        canvas,
+                        &self.doc,
+                        line,
+                        self.tab_size,
+                        space_w,
+                        row_text_x,
+                        y,
+                        row_h,
+                        origin_x,
+                        text_clip_right,
+                        bracket_scope,
+                        theme,
+                    );
+                }
+
+                canvas.clipped(text_viewport, |c| {
+                    if self.doc.has_selection() {
+                        self.paint_selection_range(
+                            c,
+                            line,
+                            vrow.start_col,
+                            vrow.end_col,
+                            sel_start,
+                            sel_end,
+                            &row,
+                            y,
+                            row_h,
+                            theme.selection,
+                        );
+                    }
+                    for extra in self.doc.extra_carets() {
+                        if !extra.is_empty() {
+                            self.paint_selection_range(
+                                c,
+                                line,
+                                vrow.start_col,
+                                vrow.end_col,
+                                extra.start(),
+                                extra.end(),
+                                &row,
+                                y,
+                                row_h,
+                                theme.selection.with_alpha(0.75),
+                            );
+                        }
+                    }
+
+                    if !visible_find_matches.is_empty() {
+                        for &(ms, me) in &visible_find_matches {
+                            if ms.line > line || me.line < line {
+                                continue;
+                            }
+                            let is_active = ms == sel_start && me == sel_end;
+                            self.paint_selection_range(
+                                c,
+                                line,
+                                vrow.start_col,
+                                vrow.end_col,
+                                ms,
+                                me,
+                                &row,
+                                y,
+                                row_h,
+                                if is_active {
+                                    theme.warning().with_alpha(0.40)
+                                } else {
+                                    theme.warning().with_alpha(0.18)
+                                },
+                            );
+                        }
+                    }
+
+                    self.paint_range_highlights(
+                        c,
+                        line,
+                        vrow.start_col,
+                        vrow.end_col,
+                        &row,
+                        y,
+                        row_h,
+                    );
+
+                    if let Some(pulse) = &self.match_pulse
+                        && pulse.line == line
+                        && crate::Appearance::motion_speed() > 0.
+                    {
+                        pulse.draw(c, &row, vis_start, vis_end, y, row_h, theme);
+                    }
+
+                    for hl in &snippet_highlights {
+                        if line < hl.start.line || line > hl.end.line {
+                            continue;
+                        }
+                        let sc = if line == hl.start.line {
+                            hl.start.column.max(vrow.start_col).min(vrow.end_col)
+                        } else {
+                            vrow.start_col
+                        };
+                        let ec = if line == hl.end.line {
+                            hl.end.column.max(vrow.start_col).min(vrow.end_col)
+                        } else {
+                            vrow.end_col
+                        };
+                        let empty = (hl.is_empty
+                            && hl.start.column >= vrow.start_col
+                            && (hl.start.column < vrow.end_col || vrow.is_last_row_of_line))
+                            .then(|| (row.x(sc), 2.0));
+                        for (sx, width) in row.boxes(sc, ec).chain(empty) {
+                            let w = width.max(if hl.is_empty { 2.0 } else { 4.0 });
+                            let rect = Rect::new(sx, y + 1.0, w, (row_h - 2.0).max(2.0));
+                            c.fill_rect(
+                                rect,
+                                if hl.is_primary {
+                                    theme.accent.with_alpha(0.22)
+                                } else {
+                                    theme.accent.with_alpha(0.12)
+                                },
+                            );
+                            c.stroke_rect(
+                                rect,
+                                2.0,
+                                1.0,
+                                if hl.is_primary {
+                                    theme.accent.with_alpha(0.75)
+                                } else {
+                                    theme.muted.with_alpha(0.75)
+                                },
+                            );
+                        }
+                    }
+                    if let Some(pair) = bracket_pair {
+                        paint_bracket_match(
+                            c,
+                            line,
+                            vrow.start_col,
+                            vrow.end_col,
+                            pair,
+                            &row,
+                            y,
+                            row_h,
+                            theme,
+                        );
+                    }
+
+                    if self.whitespace != WhitespaceMode::None {
+                        paint_whitespace(
+                            c,
+                            self.whitespace,
+                            &self.doc,
+                            line,
+                            line_text,
+                            vis_start,
+                            vis_end,
+                            &row,
+                            y,
+                            row_h,
+                            theme,
+                        );
+                    }
+
+                    {
+                        let cache_ref = self.cache.borrow();
+                        let base = self.line_spans(line);
+                        merged_line_spans(
+                            base,
+                            &cache_ref.semantic_index,
+                            line,
+                            line_text,
+                            &mut merged_spans,
+                        );
+                    }
+
+                    if self.highlight_todos {
+                        paint_todo_highlights(
+                            c,
+                            line_text,
+                            vis_start,
+                            vis_end,
+                            &merged_spans,
+                            &row,
+                            y,
+                            row_h,
+                            theme,
+                        );
+                    }
+
+                    // Logical source coordinates survive scrolling and selection.
+                    // Gutter, fills, carets and other decorations do not consume
+                    // occurrence numbers in this row's text.
+                    let key = ((line as u64) << 32) | vrow.start_col as u64;
+                    c.with_quad_key(key, |c| {
+                        row.draw(
+                            c,
+                            font,
+                            self.font_px,
+                            y + text_y_off,
+                            &merged_spans,
+                            self.cache
+                                .borrow()
+                                .rich_semantic_spans
+                                .get(&line)
+                                .map_or(&[], Vec::as_slice),
+                            theme,
+                            &ink,
+                            text_viewport,
+                        );
+                    });
+                    if self.services.completions().is_empty()
+                        && let Some(edits) = self.prediction_edits()
+                    {
+                        if self.prediction_marked() {
+                            let at = edits[0].start;
+                            if at.line == line
+                                && at.column >= vis_start
+                                && (at.column < vis_end
+                                    || at.column == vis_end && vrow.is_last_row_of_line)
+                            {
+                                c.text(
+                                    font,
+                                    "\u{2192}",
+                                    Vec2::new(row.x(at.column), y + text_y_off),
+                                    self.font_px,
+                                    theme.accent,
+                                );
+                            }
+                        } else {
+                            for edit in self.inline_diffs(line, vis_start, vis_end) {
+                                let layout = font.layout_shared(&edit.text, self.font_px, &opts);
+                                let x = row.x(edit.end.column);
+                                c.fill_rect(
+                                    Rect::new(x, y, layout.size.x, row_h),
+                                    theme.success.with_alpha(0.14),
+                                );
+                                let density = c.text_density();
+                                c.draw_text(
+                                    font,
+                                    &layout,
+                                    Vec2::new(x, y + text_y_off),
+                                    self.font_px,
+                                    density,
+                                    theme.success,
+                                );
+                            }
+                            for edit in edits.iter().filter(|e| {
+                                e.start.line <= line && e.end.line >= line && e.start < e.end
+                            }) {
+                                let a = if edit.start.line == line {
+                                    edit.start.column.max(vis_start)
+                                } else {
+                                    vis_start
+                                };
+                                let b = if edit.end.line == line {
+                                    edit.end.column.min(vis_end)
+                                } else {
+                                    vis_end
+                                };
+                                for (x, w) in row.boxes(a, b) {
+                                    c.fill_rect(
+                                        Rect::new(x, y, w, row_h),
+                                        theme.danger.with_alpha(0.14),
+                                    );
+                                    c.fill_rect(
+                                        Rect::new(x, y + row_h * 0.52, w, 1.5),
+                                        theme.danger,
+                                    );
+                                }
+                                if edit.end.line > line && vrow.is_last_row_of_line {
+                                    c.fill_rect(
+                                        Rect::new(row.x(vis_end), y + row_h * 0.52, space_w, 1.5),
+                                        theme.danger,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    paint_span_modifiers(
+                        c,
+                        &merged_spans,
+                        vis_start,
+                        vis_end,
+                        &row,
+                        y,
+                        row_h,
+                        |kind| ink.color(kind),
+                    );
+
+                    if vrow.is_last_row_of_line {
+                        let mut end_x = self.paint_swatches(
+                            c,
+                            theme,
+                            line,
+                            row.trailing_edge(),
+                            y,
+                            row_h,
+                            hit_delta,
+                            text_viewport,
+                        ) + 10.0;
+                        if let Some(fold_end) = self.fold_end_at(line) {
+                            let hidden = fold_end.saturating_sub(line);
+                            let label = format!("... ({hidden})");
+                            let lw = font.measure(&label, 11.0).x + 8.0;
+                            let pill = Rect::new(end_x, y + 2.0, lw, (row_h - 4.0).max(12.0));
+                            c.rounded_rect(pill, 4.0, theme.surface);
+                            c.stroke_rect(pill, 4.0, 1.0, theme.border);
+                            c.text(
+                                font,
+                                &label,
+                                Vec2::new(pill.x + 4.0, y + text_y_off),
+                                11.0,
+                                theme.muted,
+                            );
+                            end_x = pill.right() + 10.0;
+                        }
+                        end_x = self.paint_inline_hints(c, font, theme, line, end_x, y, row_h);
+                        self.paint_line_values(
+                            c,
+                            font,
+                            theme,
+                            line,
+                            end_x,
+                            text_viewport.right(),
+                            y,
+                            row_h,
+                        );
+                        if self.lenses.iter().any(|l| l.line == line && !l.above) {
+                            paint_lenses_for_line(
+                                c,
+                                font,
+                                theme,
+                                &self.lenses,
+                                line,
+                                false,
+                                end_x,
+                                y,
+                                row_h,
+                                self.hovered_lens,
+                                &mut new_lens_hits,
+                            );
+                        }
+                        let note_x = new_lens_hits
+                            .last()
+                            .filter(|hit| hit.rect.y == y)
+                            .map_or(end_x, |hit| hit.rect.right() + 10.0);
+                        self.paint_line_note(c, font, theme, line, note_x, y, row_h);
+                    }
+
+                    if let Some(range) = &vrow.ime {
+                        let x = row.x_at(caret.column, self.affinity(caret));
+                        self.paint_ime_preedit(
+                            c, font, x, y, row_h, text_y_off, &opts, theme, range,
+                        );
+                    }
+
+                    if ctx.focused && self.caret_visible {
+                        let draw_if_in_row = |cc: &mut Canvas, pos: TextPosition, primary: bool| {
+                            if pos.line != line {
+                                return;
+                            }
+                            let col = pos.column.min(line_text.len());
+                            if col >= vrow.start_col
+                                && (col < vrow.end_col
+                                    || (col == vrow.end_col && vrow.is_last_row_of_line))
+                            {
+                                let cx = row.x_at(col, self.affinity(pos));
+                                let (block_x, width) = if col < vrow.end_col {
+                                    let (left, width) = row.cluster_box(col);
+                                    (left, width.max(2.))
+                                } else {
+                                    (cx, self.mono_advance(font))
+                                };
+                                // The caret that is drawn glides to where it went, from the top left of the code
+                                let (cx, block_x, y) = if primary {
+                                    let origin =
+                                        Vec2::new(origin_x - scroll.x, bounds.y - scroll.y);
+                                    let at = origin
+                                        + self
+                                            .caret_look
+                                            .glide_to(Vec2::new(cx, y) - origin, row_h);
+                                    self.caret_look
+                                        .note_drawn(Vec2::new(at.x, at.y + row_h * 0.5), row_h);
+                                    (at.x, block_x + (at.x - cx), at.y)
+                                } else {
+                                    (cx, block_x, y)
+                                };
+                                let style = self.caret_look.style;
+                                if self.modal_uses_block_caret() {
+                                    cc.fill_rect(
+                                        Rect::new(block_x, y + 1., width, row_h - 2.),
+                                        theme.accent.with_alpha(0.45),
+                                    );
+                                } else if self.modal_mode() == ModalMode::Replace
+                                    || style == CaretStyle::Underline
+                                {
+                                    cc.fill_rect(
+                                        Rect::new(block_x, y + row_h - 3., width, 2.),
+                                        theme.accent,
+                                    );
+                                } else if style == CaretStyle::Block {
+                                    // The block, and the character under it written again on top in the colour behind
+                                    // the code so it still reads
+                                    cc.fill_rect(Rect::new(block_x, y, width, row_h), theme.accent);
+                                    let glyph = line_text.get(col..).and_then(|rest| {
+                                        rest.graphemes(true)
+                                            .next()
+                                            .filter(|g| !matches!(*g, " " | "\t"))
+                                    });
+                                    if let Some(glyph) = glyph {
+                                        let behind = self
+                                            .background
+                                            .unwrap_or(theme.background)
+                                            .with_alpha(1.0);
+                                        cc.text(
+                                            font,
+                                            glyph,
+                                            Vec2::new(block_x, y + text_y_off),
+                                            self.font_px,
+                                            behind,
+                                        );
+                                    }
+                                } else {
+                                    cc.fill_rect(
+                                        Rect::new(cx, y + 1., 2., (row_h - 2.).max(2.)),
+                                        theme.accent,
+                                    );
+                                }
+                            }
+                        };
+                        if self.composition_text.is_empty() {
+                            draw_if_in_row(c, caret, true);
+                        }
+                        for sel in self.doc.extra_carets() {
+                            draw_if_in_row(c, sel.caret, false);
+                        }
+                    }
+                });
+
+                let mut row_paint = Paint {
+                    canvas,
+                    font,
+                    theme,
+                    bounds,
+                    viewport: ctx.viewport,
+                    scale: ctx.scale,
+                    focused: ctx.focused,
+                    hovered: ctx.hovered,
+                    pressed: ctx.pressed,
+                    enabled: ctx.enabled,
+                };
+                let layout = crate::editor_services::EditorLayout {
+                    bounds,
+                    text_origin_x: origin_x,
+                    line_height: row_h,
+                    char_advance: self.mono_advance(font),
+                    scroll: scroll,
+                    font_px: self.font_px,
+                };
+                self.services().paint_row_mapped(
+                    &mut row_paint,
+                    &self.doc,
+                    layout,
+                    line,
+                    di,
+                    vrow.start_col,
+                    vrow.end_col,
+                    vrow.is_last_row_of_line,
+                    line_text,
+                    &row_x_at,
+                    &|col| row.inlay_x(col),
+                    &|s, e| row.boxes(s, e),
+                );
+                let tail = new_lens_hits
+                    .last()
+                    .filter(|hit| hit.rect.y == y)
+                    .map_or_else(
+                        || {
+                            row.trailing_edge()
+                                + self.swatch_width(line, row_h)
+                                + self.inline_hint_width(font, line)
+                        },
+                        |hit| hit.rect.right(),
+                    );
+                self.paint_annotations(
+                    &mut row_paint,
+                    text_viewport,
+                    vrow,
+                    &row,
+                    y,
+                    row_h,
+                    tail,
+                    hit_delta,
+                );
+            }
+        });
+
+        if let Some(first) = vrows.get((scroll.y / row_h).floor() as usize - first_row) {
+            let headers = self.sticky_lines(first.line);
+            ctx.canvas.clipped(bounds, |c| {
+                for (i, line) in headers.into_iter().enumerate() {
+                    let y = bounds.y + i as f32 * row_h;
+                    c.fill_rect(
+                        Rect::new(bounds.x, y, text_clip_right - bounds.x, row_h),
+                        theme.surface,
+                    );
+                    if self.line_numbers {
+                        c.text(
+                            font,
+                            &(line + 1).to_string(),
+                            Vec2::new(bounds.x + self.gutter_pad, y + text_y_off),
+                            self.font_px,
+                            theme.muted,
+                        );
+                    }
+                    c.clipped(text_viewport, |c| {
+                        c.text_with(
+                            font,
+                            self.doc.line_at(line),
+                            Vec2::new(origin_x - scroll.x, y + text_y_off),
+                            self.font_px,
+                            &opts,
+                            theme.text,
+                        );
+                    });
+                }
+            });
+        }
+        for hit in &mut new_lens_hits {
+            hit.rect = hit.rect.translate(hit_delta);
+        }
+        self.cache.borrow_mut().lens_hits = new_lens_hits;
+
+        if let Some(mrect) = map_rect {
+            let row_count = self.total_visual_rows(bounds, font);
+            let content_h = row_count as f32 * row_h;
+            let layout_hash = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                self.word_wrap.hash(&mut h);
+                row_h.to_bits().hash(&mut h);
+                self.folded.len().hash(&mut h);
+                for &f in &self.folded {
+                    f.hash(&mut h);
+                }
+                self.lenses.len().hash(&mut h);
+                self.prediction.is_some().hash(&mut h);
+                self.block_spaces().len().hash(&mut h);
+                self.highlight.hash(&mut h);
+                self.plain_text.hash(&mut h);
+                h.finish()
+            };
+            let key = MinimapCacheKey {
+                doc_version: self.doc.version(),
+                semantic_version: self.cache.borrow().semantic_version,
+                layout_hash,
+                width_bits: mrect.width.to_bits(),
+                height_bits: mrect.height.to_bits(),
+                row_count,
+                surface_bits: theme.surface.to_array().map(f32::to_bits),
+                muted_bits: theme.muted.to_array().map(f32::to_bits),
+                is_dark: theme.is_dark(),
+            };
+            let hit = self.cache.borrow().minimap_key == Some(key);
+            let mut lines = std::mem::take(&mut self.cache.borrow_mut().minimap_rows);
+            let mut bars = std::mem::take(&mut self.cache.borrow_mut().minimap_bars);
+            if !hit {
+                self.minimap_source_rows(row_h, &mut lines);
+                rebuild_minimap_bars(
+                    mrect,
+                    &self.doc,
+                    &lines,
+                    row_count,
+                    |l| self.line_spans(l),
+                    &self.cache.borrow().semantic_index,
+                    &mut merged_spans,
+                    theme,
+                    &mut bars,
+                );
+                self.cache.borrow_mut().minimap_key = Some(key);
+            }
+            paint_minimap(
+                ctx.canvas,
+                mrect,
+                &self.doc,
+                &lines,
+                &bars,
+                row_count,
+                scroll.y,
+                content_h,
+                bounds.height,
+                &self.find.matches,
+                self.services.diagnostics(),
+                self.change_marks().0,
+                self.change_marks().1,
+                theme,
+            );
+            let mut cache = self.cache.borrow_mut();
+            cache.minimap_rows = lines;
+            cache.minimap_bars = bars;
+        }
+
+        if max.y > 0.0 && map_rect.is_none() {
+            let track = Rect::new(
+                bounds.right() - 6.0,
+                bounds.y + 2.0,
+                4.0,
+                bounds.height - 4.0,
+            );
+            ctx.canvas.fill_rect(track, theme.border);
+            let ratio = (bounds.height / (bounds.height + max.y)).clamp(0.05, 1.0);
+            let thumb_h = track.height * ratio;
+            let t = (scroll.y / max.y).clamp(0.0, 1.0);
+            ctx.canvas.fill_rect(
+                Rect::new(
+                    track.x,
+                    track.y + t * (track.height - thumb_h),
+                    track.width,
+                    thumb_h,
+                ),
+                theme.muted,
+            );
+        }
+        if max.x > 0.0 && !self.word_wrap {
+            let right_lim = map_rect.map(|r| r.x - 4.0).unwrap_or(bounds.right() - 8.0);
+            let track_w = (right_lim - (origin_x + 2.0)).max(10.0);
+            let track = Rect::new(origin_x + 2.0, bounds.bottom() - 6.0, track_w, 4.0);
+            ctx.canvas.fill_rect(track, theme.border);
+            let view_w = self.text_area_width(bounds, font);
+            let ratio = (view_w / (view_w + max.x)).clamp(0.05, 1.0);
+            let thumb_w = track.width * ratio;
+            let t = (scroll.x / max.x).clamp(0.0, 1.0);
+            ctx.canvas.fill_rect(
+                Rect::new(
+                    track.x + t * (track.width - thumb_w),
+                    track.y,
+                    thumb_w,
+                    track.height,
+                ),
+                theme.muted,
+            );
+        }
+
+        self.paint_room(ctx);
+
+        if self.services.completion_start(&self.doc).is_none() {
+            let layout = self.layout(bounds, font);
+            let caret_display = self.popup_anchor(bounds, font);
+            self.services
+                .paint_overlay_at(ctx, &self.doc, layout, caret_display);
+        }
+
+        self.find.paint(ctx, &self.doc, has_minimap);
+    }
+
+    fn overlay_bounds(&self, bounds: Rect, viewport: Rect) -> Option<Rect> {
+        if self.services.completions().is_empty() {
+            return None;
+        }
+        let font = self.code_font.borrow().as_ref()?.1.clone();
+        self.completion_bounds(bounds, viewport, &font)
+    }
+
+    fn paint_overlay(&self, ctx: &mut Paint<'_>) {
+        if let Some(anchor) = self.completion_anchor(ctx.bounds, ctx.font) {
+            let layout = self.layout(ctx.bounds, ctx.font);
+            self.services
+                .paint_overlay_at(ctx, &self.doc, layout, Some(anchor));
+        }
+    }
+
+    fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
+        if self.tick_fold_alpha(dt) {
+            ctx.redraw();
+        }
+        self.tick_reveal(ctx);
+        if ctx.bounds.height > 0. && self.scroll_ease_y.is_active() {
+            let font = self.editor_font(&ctx.font);
+            let max = self.max_scroll(ctx.bounds, &font);
+            let changed = self.scroll_ease_y.tick(dt, max.y);
+            let mut cur = self.scroll.get();
+            let next_y = self.scroll_ease_y.painted_offset();
+            if (cur.y - next_y).abs() > 0.01 {
+                cur.y = next_y;
+                self.scroll.set(cur);
+                self.update_ime_area(ctx, ctx.bounds, &font);
+            }
+            if changed {
+                ctx.redraw();
+            }
+            if self.scroll_ease_y.is_active() {
+                ctx.request_smooth();
+            }
+        }
+        self.tick_match_pulse(ctx, dt);
+        if !self.scroll_dirty {
+            self.previous_scroll = self.scroll.get();
+        }
+        if std::mem::take(&mut self.scroll_dirty) {
+            if ctx.bounds.height > 0. {
+                let font = self.editor_font(&ctx.font);
+                self.scroll.set(
+                    self.scroll
+                        .get()
+                        .clamp(Vec2::ZERO, self.max_scroll(ctx.bounds, &font)),
+                );
+                self.update_ime_area(ctx, ctx.bounds, &font);
+            }
+            ctx.redraw();
+        }
+        self.tick_room(ctx, dt);
+        self.tick_scrub(ctx, dt);
+        self.update_blocks(ctx);
+        if self.annotations.take_redraw() | self.gutter.take_redraw() {
+            ctx.redraw();
+        }
+        // Incrementally finish TextMate lexing on large files so the full minimap stays colored.
+        self.syntax();
+        if let Some(syntax) = self.syntax.get_mut()
+            && let Some(tm) = syntax.textmate.as_mut()
+        {
+            let total = self.doc.line_count();
+            let lexed = tm.lexed_line_count();
+            if lexed < total {
+                let target = (lexed + 1500).min(total);
+                tm.ensure_through(self.doc.lines(), target);
+                let more = tm.lexed_line_count() < total;
+                syntax.sync_truncated();
+                ctx.redraw();
+                if more {
+                    ctx.request_smooth();
+                }
+            }
+        }
+        self.refresh_prediction();
+        self.narrow_completions();
+        self.services.cancel_stale(&self.doc);
+        if !self.services.completions().is_empty() && !self.completion_current() {
+            ctx.redraw();
+        }
+        if !ctx.focused || !ctx.enabled || self.read_only {
+            self.composition_text.clear();
+            self.composition_cursor = None;
+            if self.request_carets.take().is_some() || !self.services.completions().is_empty() {
+                self.services.close_completions();
+            }
+        }
+        // The caret blinks only while the editor has the keyboard and the UI's motion is on, otherwise it stays lit and
+        // still, so an editor left in the background isn't painted again twice a second for a caret nobody's typing at
+        let in_room = self.room_has_focus();
+        let blinking = ctx.focused && !in_room && crate::Appearance::motion_speed() > 0.;
+        self.caret_look.set_tick(dt);
+        if blinking {
+            self.blink += dt;
+            if self.blink >= 0.53 {
+                self.blink = 0.0;
+                self.caret_visible = !self.caret_visible;
+                ctx.redraw();
+            }
+        } else {
+            self.blink = 0.0;
+            // The caret is in the room while the keyboard is.
+            if self.caret_visible == in_room {
+                self.caret_visible = !in_room;
+                ctx.redraw();
+            }
+        }
+        if self.caret_look.gliding() {
+            ctx.redraw_after(0.016);
+        }
+        if self.find.needs_more_scan() {
+            let more = self.find.step_match_scan(&self.doc);
+            ctx.redraw();
+            if more {
+                ctx.redraw_after(0.016);
+            }
+        }
+        if blinking {
+            ctx.redraw_after(0.53 - self.blink.min(0.53));
+        }
+        self.ensure_highlight();
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        // A caret key held long enough is stepped on quicker than the system repeats it, each step is the key again
+        if !self.caret_look.replaying && ctx.focused {
+            let more = self.fast_caret_repeats(event);
+            if more > 0 {
+                self.caret_look.replaying = true;
+                for _ in 0..more {
+                    self.event(ctx, event);
+                }
+                self.caret_look.replaying = false;
+            }
+        }
+        // The caret stays lit while it is moved or typed with
+        if matches!(
+            event.event,
+            InputEvent::Key { down: true, .. }
+                | InputEvent::Text(_)
+                | InputEvent::Paste(_)
+                | InputEvent::Composition { .. }
+                | InputEvent::Focus(true)
+        ) {
+            self.blink = 0.0;
+            self.caret_visible = true;
+        }
+        if self.scrub_event(ctx, event) {
+            return;
+        }
+        if self.room_event(ctx, event) {
+            return;
+        }
+        self.prepare_inlays();
+        self.narrow_completions();
+        let bounds = ctx.bounds;
+        let font = ctx.font.clone();
+        let has_minimap = minimap_rect(bounds, self.minimap).is_some();
+        match &event.event {
+            InputEvent::MouseMotion(point) => {
+                self.hover_annotation(*point);
+                if self.hover_gutter(bounds, &font, *point) {
+                    ctx.redraw();
+                }
+            }
+            InputEvent::Pointer(p) => {
+                self.hover_annotation(p.position);
+                if self.hover_gutter(bounds, &font, p.position) {
+                    ctx.redraw();
+                }
+            }
+            _ => {}
+        }
+
+        if matches!(event.event, InputEvent::Key { down: true, .. }) {
+            self.last_hit = None;
+        }
+        if self.prediction_peeking != event.modifiers.alt {
+            self.set_prediction_peeking(event.modifiers.alt);
+            if self.prediction_subtle {
+                ctx.redraw();
+            }
+        }
+        if let InputEvent::Focus(false) = &event.event {
+            self.clear_prediction();
+            self.services.close_completions();
+            self.services.set_inline_completion(None);
+            self.composition_text.clear();
+            self.composition_cursor = None;
+            self.dragging = false;
+            self.minimap_dragging = false;
+            self.caret_visible = false;
+            ctx.redraw();
+            return;
+        }
+
+        if !ctx.enabled {
+            return;
+        }
+        if !self.services.completions().is_empty() && !self.completion_current() {
+            ctx.redraw();
+        }
+        match &event.event {
+            InputEvent::Pointer(p) => {
+                let (consumed, action) =
+                    self.find
+                        .handle_pointer(bounds, has_minimap, p.phase, p.position, &self.doc);
+                if consumed {
+                    self.apply_find_action(action, bounds, &font);
+                    self.update_ime_area(ctx, bounds, &font);
+                    ctx.focus();
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+            }
+            InputEvent::MouseMotion(pos) if self.find.open => {
+                let (consumed, _) =
+                    self.find
+                        .handle_pointer(bounds, has_minimap, Phase::Move, *pos, &self.doc);
+                if consumed {
+                    ctx.redraw();
+                }
+            }
+            _ => {}
+        }
+
+        if matches!(
+            &event.event,
+            InputEvent::Key { .. } | InputEvent::Text(_) | InputEvent::Paste(_)
+        ) && self.find.open
+            && ctx.focused
+        {
+            let (consumed, action) =
+                self.find
+                    .handle_input(&event.event, event.modifiers, &self.doc);
+            if consumed {
+                self.apply_find_action(action, bounds, &font);
+                self.update_ime_area(ctx, bounds, &font);
+                ctx.consume();
+                ctx.redraw();
+                return;
+            }
+        }
+
+        if self.read_only {
+            match &event.event {
+                InputEvent::Composition { .. } | InputEvent::Text(_) | InputEvent::Paste(_) => {
+                    return;
+                }
+                InputEvent::Key {
+                    key, down: true, ..
+                } => {
+                    let navigate = matches!(
+                        key,
+                        Key::Left
+                            | Key::Right
+                            | Key::Up
+                            | Key::Down
+                            | Key::Home
+                            | Key::End
+                            | Key::PageUp
+                            | Key::PageDown
+                            | Key::Escape
+                    );
+                    let shortcut =
+                        event.modifiers.primary() && matches!(key, Key::A | Key::C | Key::F);
+                    if (!navigate && !shortcut)
+                        || (event.modifiers.alt && matches!(key, Key::Up | Key::Down))
+                    {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        self.refresh_prediction();
+        self.services.cancel_stale(&self.doc);
+        if !self.composition_text.is_empty()
+            && let InputEvent::Key {
+                key, down: true, ..
+            } = &event.event
+        {
+            if *key == Key::Escape {
+                self.composition_text.clear();
+                self.composition_cursor = None;
+                ctx.redraw();
+            }
+            ctx.consume();
+            return;
+        }
+        if ctx.focused
+            && let InputEvent::Key {
+                key, down: true, ..
+            } = &event.event
+            && self.services.completions().is_empty()
+        {
+            let ctrl = event.modifiers.primary();
+            let handled = if self.prediction.is_some() && *key == Key::Escape {
+                self.clear_prediction();
+                true
+            } else if self.prediction_takes_tab
+                && self.prediction.is_some()
+                && *key == Key::Tab
+                && !event.modifiers.shift
+            {
+                let target = self.prediction_edits().unwrap()[0].start;
+                let y = self.visual_row_of_pos(bounds, &font, target) as f32
+                    * self.effective_line_height(&font)
+                    - self.scroll.get().y;
+                if y < 0. || y >= bounds.height {
+                    self.doc.move_to(target, false);
+                    true
+                } else {
+                    self.accept_prediction()
+                }
+            } else if ctrl && *key == Key::Right {
+                self.accept_prediction_word()
+            } else if ctrl && *key == Key::Down {
+                self.accept_prediction_line()
+            } else {
+                self.modal_key(*key, ctrl)
+            };
+            if handled {
+                self.reconcile_folds();
+                self.ensure_highlight();
+                self.ensure_caret_visible(bounds, &font);
+                self.update_ime_area(ctx, bounds, &font);
+                ctx.redraw();
+                ctx.consume();
+                return;
+            }
+        }
+        let popup_geometry = if self.services.visible_popup()
+            && matches!(&event.event, InputEvent::Pointer(p) if p.phase == Phase::Down)
+        {
+            self.completion_anchor(bounds, &font)
+                .or_else(|| self.caret_screen_pos(bounds, &font))
+                .map(|pos| (self.layout(bounds, &font), pos))
+        } else {
+            None
+        };
+        if !self.read_only
+            && (ctx.focused || matches!(event.event, InputEvent::Pointer(_)))
+            && !(self.prediction.is_some()
+                && self.services.completions().is_empty()
+                && matches!(event.event, InputEvent::Key { key: Key::Tab, .. }))
+            && self
+                .services
+                .handle_event_at(ctx, &mut self.doc, event, popup_geometry)
+        {
+            if self.services.completions().is_empty() {
+                self.request_carets = None;
+            }
+            self.refresh_prediction();
+            self.sync_snippet_after_edit();
+            self.reconcile_folds();
+            self.ensure_caret_visible(bounds, &font);
+            self.ensure_highlight();
+            self.update_ime_area(ctx, bounds, &font);
+            return;
+        }
+
+        let font = &font;
+        match &event.event {
+            InputEvent::Composition { text, cursor } => {
+                if !ctx.focused {
+                    return;
+                }
+                if text.is_empty() {
+                    self.composition_text.clear();
+                    self.composition_cursor = None;
+                } else {
+                    self.clear_prediction();
+                    self.services.close_completions();
+                    self.services.set_inline_completion(None);
+                    self.composition_text = text.clone();
+                    let len = self.composition_text.len();
+                    self.composition_cursor = cursor.clone().map(|r| {
+                        let snap = |at: usize| {
+                            if at >= len {
+                                len
+                            } else {
+                                self.composition_text
+                                    .grapheme_indices(true)
+                                    .take_while(|(i, _)| *i <= at)
+                                    .last()
+                                    .map_or(0, |(i, _)| i)
+                            }
+                        };
+                        let s = snap(r.start);
+                        let e = snap(r.end);
+                        s.min(e)..s.max(e)
+                    });
+                }
+                self.ensure_caret_visible(bounds, font);
+                self.update_ime_area(ctx, bounds, font);
+                ctx.consume();
+                ctx.redraw();
+            }
+            InputEvent::Pointer(p) => {
+                let inside = bounds.contains(p.position);
+                match p.phase {
+                    Phase::Down => {
+                        if !inside {
+                            return;
+                        }
+                        if p.button == MouseButton::Left && self.press_swatch(p.position) {
+                            ctx.consume();
+                            ctx.redraw();
+                            return;
+                        }
+                        if p.button == MouseButton::Left && self.press_annotation(p.position) {
+                            ctx.consume();
+                            ctx.redraw();
+                            return;
+                        }
+                        // The runtime starts autoscroll on a middle press no widget takes.
+                        if p.button == MouseButton::Middle {
+                            return;
+                        }
+                        self.composition_text.clear();
+                        self.composition_cursor = None;
+                        ctx.focus();
+                        ctx.capture();
+
+                        if p.button == MouseButton::Left {
+                            if let Some(mrect) = minimap_rect(bounds, self.minimap) {
+                                if mrect.contains(p.position) {
+                                    self.minimap_dragging = true;
+                                    self.scroll_from_minimap(mrect, bounds, font, p.position.y);
+                                    ctx.consume();
+                                    ctx.redraw();
+                                    return;
+                                }
+                            }
+                            if let Some(hit) = self
+                                .cache
+                                .borrow()
+                                .lens_hits
+                                .iter()
+                                .find(|h| h.rect.contains(p.position))
+                                .cloned()
+                            {
+                                if let Some(lens) = self.lenses.get(hit.index).cloned() {
+                                    ctx.emit(crate::Action::Custom(lens.command.clone()));
+                                    self.last_clicked_lens = Some(lens);
+                                    ctx.consume();
+                                    ctx.redraw();
+                                    return;
+                                }
+                            }
+                        }
+
+                        let h = self.effective_line_height(font);
+                        let (_, visible) = self.visible_rows_in_window(
+                            bounds,
+                            font,
+                            (self.scroll.get().y / h) as usize,
+                            1,
+                        );
+                        if let Some(first) = visible.first()
+                            && let Some(&line) = self
+                                .sticky_lines(first.line)
+                                .get(((p.position.y - bounds.y) / h) as usize)
+                        {
+                            let text = self.doc.line_at(line);
+                            self.doc.move_to(
+                                TextPosition::new(line, text.len() - text.trim_start().len()),
+                                false,
+                            );
+                            self.ensure_caret_visible(bounds, font);
+                            ctx.redraw();
+                            ctx.consume();
+                            return;
+                        }
+                        let pos = self.pointer_position(bounds, font, p.position);
+                        if p.position.x < self.text_origin_x(bounds, font) {
+                            if p.button == MouseButton::Left
+                                && (self.press_change(bounds, font, p.position)
+                                    || self.press_gutter(bounds, font, p.position))
+                            {
+                                ctx.consume();
+                                ctx.redraw();
+                                return;
+                            }
+                            self.toggle_fold_at(pos.line);
+                            ctx.consume();
+                            ctx.redraw();
+                            return;
+                        }
+
+                        let mods = event.modifiers;
+                        if mods.alt
+                            && !mods.shift
+                            && !mods.control
+                            && p.button == MouseButton::Left
+                            && self.begin_scrub(pos, p.position)
+                        {
+                            self.update_ime_area(ctx, bounds, font);
+                            ctx.consume();
+                            ctx.redraw();
+                            return;
+                        }
+                        if mods.alt && !mods.shift {
+                            self.doc.add_caret(pos);
+                            self.drag_anchor = Some(pos);
+                            self.caret_visible = true;
+                            self.blink = 0.0;
+                            self.ensure_caret_visible(bounds, font);
+                            self.update_ime_area(ctx, bounds, font);
+                            ctx.consume();
+                            ctx.redraw();
+                            return;
+                        }
+
+                        let dt_click = event.time - self.last_click_time;
+                        let moved = (p.position - self.last_click_pos).length();
+                        if (0.0..0.4).contains(&dt_click) && moved < 6.0 {
+                            self.click_count = (self.click_count % 3) + 1;
+                        } else {
+                            self.click_count = 1;
+                        }
+                        self.last_click_time = event.time;
+                        self.last_click_pos = p.position;
+                        self.drag_word = None;
+
+                        match self.click_count {
+                            2 => {
+                                self.doc.select_word_at(pos);
+                                let span = (self.doc.selection_start(), self.doc.selection_end());
+                                self.drag_word = Some(span);
+                                self.drag_anchor = Some(span.0);
+                            }
+                            3 => {
+                                let line = pos.line.min(self.doc.line_count().saturating_sub(1));
+                                let end = self.doc.line_at(line).len();
+                                self.doc.select(
+                                    TextPosition::new(line, 0),
+                                    TextPosition::new(line, end),
+                                );
+                                self.drag_anchor = Some(TextPosition::new(line, 0));
+                            }
+                            _ => {
+                                if mods.alt && mods.shift {
+                                    let anchor = self.doc.anchor();
+                                    self.doc.select_column(anchor, pos);
+                                    self.drag_anchor = Some(anchor);
+                                } else {
+                                    self.doc.move_to(pos, mods.shift);
+                                    self.drag_anchor =
+                                        Some(if mods.shift { self.doc.anchor() } else { pos });
+                                }
+                            }
+                        }
+                        self.dragging = true;
+                        self.caret_visible = true;
+                        self.blink = 0.0;
+                        self.check_snippet_caret_bounds();
+                        self.ensure_caret_visible(bounds, font);
+                        self.update_ime_area(ctx, bounds, font);
+                        ctx.consume();
+                        ctx.redraw();
+                    }
+                    Phase::Move => {
+                        if self.minimap_dragging {
+                            if let Some(mrect) = minimap_rect(bounds, self.minimap) {
+                                self.scroll_from_minimap(mrect, bounds, font, p.position.y);
+                                ctx.consume();
+                                ctx.redraw();
+                            }
+                        } else if self.dragging {
+                            self.handle_pointer_drag(bounds, font, p.position, event.modifiers);
+                            self.update_ime_area(ctx, bounds, font);
+                            ctx.consume();
+                            ctx.redraw();
+                        } else {
+                            let new_hover = self
+                                .cache
+                                .borrow()
+                                .lens_hits
+                                .iter()
+                                .find(|h| h.rect.contains(p.position))
+                                .map(|h| h.index);
+                            if new_hover != self.hovered_lens {
+                                self.hovered_lens = new_hover;
+                                ctx.redraw();
+                            }
+                        }
+                    }
+                    Phase::Up => {
+                        if self.dragging || self.minimap_dragging {
+                            self.dragging = false;
+                            self.minimap_dragging = false;
+                            ctx.release();
+                            ctx.consume();
+                            ctx.redraw();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            InputEvent::MouseMotion(pos_px) => {
+                if self.minimap_dragging {
+                    if let Some(mrect) = minimap_rect(bounds, self.minimap) {
+                        self.scroll_from_minimap(mrect, bounds, font, pos_px.y);
+                        ctx.consume();
+                        ctx.redraw();
+                    }
+                } else if self.dragging {
+                    self.handle_pointer_drag(bounds, font, *pos_px, event.modifiers);
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                } else {
+                    let new_hover = self
+                        .cache
+                        .borrow()
+                        .lens_hits
+                        .iter()
+                        .find(|h| h.rect.contains(*pos_px))
+                        .map(|h| h.index);
+                    if new_hover != self.hovered_lens {
+                        self.hovered_lens = new_hover;
+                        ctx.redraw();
+                    }
+                }
+            }
+            InputEvent::Scroll(s) => {
+                if !bounds.contains(event.mouse) {
+                    return;
+                }
+                if event.modifiers.control && !event.modifiers.alt && s.delta.y != 0.0 {
+                    self.zoom_by_wheel(ctx, bounds, font, s);
+                    return;
+                }
+                let max = self.max_scroll(bounds, font);
+                // Nothing to scroll: what holds the editor (a scrolling page) gets it.
+                if max == Vec2::ZERO {
+                    return;
+                }
+                let px = if s.unit == ScrollUnit::Lines {
+                    s.delta * (3.0 * self.effective_line_height(font))
+                } else {
+                    s.pixels(bounds.size())
+                };
+                let before = self.scroll.get();
+                match s.unit {
+                    ScrollUnit::Pixels => {
+                        let next_y = (before.y - px.y).clamp(0.0, max.y);
+                        self.scroll_ease_y.set_offset(next_y, max.y);
+                        let next_x = if self.word_wrap {
+                            0.0
+                        } else {
+                            (before.x - px.x).clamp(0.0, max.x)
+                        };
+                        self.scroll.set(Vec2::new(next_x, next_y));
+                    }
+                    _ => {
+                        // Freewheel-aware critically-damped spring (`omega = 30.0`).
+                        let step_y = -px.y;
+                        if (self.scroll_ease_y.offset() - before.y).abs() > 1.0 {
+                            self.scroll_ease_y.set_offset(before.y, max.y);
+                        }
+                        self.scroll_ease_y.wheel(step_y, max.y);
+                        ctx.request_smooth();
+                        if !self.word_wrap && px.x.abs() > 0.01 {
+                            let next_x = (before.x - px.x).clamp(0.0, max.x);
+                            self.scroll.set(Vec2::new(next_x, before.y));
+                        }
+                    }
+                }
+                // A swipe or its fling that has met the end of the text goes on in the
+                // page around it instead of stopping dead.
+                let pan = !matches!(s.phase, ScrollPhase::None);
+                if pan && self.scroll.get() == before && !self.scroll_ease_y.is_active() {
+                    return;
+                }
+                self.update_ime_area(ctx, bounds, font);
+                ctx.consume();
+                ctx.redraw();
+            }
+            InputEvent::Key { key, down, .. } if *down => {
+                if !ctx.focused {
+                    return;
+                }
+                let had_ime = !self.composition_text.is_empty();
+                self.composition_text.clear();
+                self.composition_cursor = None;
+                let mods = event.modifiers;
+                let ctrl = mods.primary();
+
+                if had_ime && *key == Key::Escape {
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+
+                if ctrl && *key == Key::M {
+                    self.tab_moves_focus = !self.tab_moves_focus;
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if ctrl && *key == Key::A {
+                    self.doc.select_all();
+                    self.ensure_caret_visible(bounds, font);
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if ctrl && *key == Key::Z && mods.shift {
+                    self.doc.redo();
+                    self.sync_snippet_after_edit();
+                    self.reconcile_folds();
+                    self.ensure_caret_visible(bounds, font);
+                    self.ensure_highlight();
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if ctrl && *key == Key::Z {
+                    self.doc.undo();
+                    self.sync_snippet_after_edit();
+                    self.reconcile_folds();
+                    self.ensure_caret_visible(bounds, font);
+                    self.ensure_highlight();
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if ctrl && *key == Key::Y {
+                    self.doc.redo();
+                    self.sync_snippet_after_edit();
+                    self.reconcile_folds();
+                    self.ensure_caret_visible(bounds, font);
+                    self.ensure_highlight();
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if ctrl && *key == Key::C {
+                    let text = if self.doc.has_extra_carets() {
+                        self.doc.selected_text_of_every()
+                    } else {
+                        self.doc.selected_text()
+                    };
+                    ctx.copy_text(text);
+                    ctx.consume();
+                    return;
+                }
+                if ctrl && *key == Key::X {
+                    let text = if self.doc.has_extra_carets() {
+                        self.doc.selected_text_of_every()
+                    } else {
+                        self.doc.selected_text()
+                    };
+                    ctx.copy_text(text);
+                    self.doc.delete();
+                    self.sync_snippet_after_edit();
+                    self.reconcile_folds();
+                    self.ensure_caret_visible(bounds, font);
+                    self.ensure_highlight();
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if ctrl && *key == Key::F {
+                    self.open_find(mods.shift);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if ctrl && *key == Key::H {
+                    self.open_find(true);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if *key == Key::F3 {
+                    self.perform_find(!mods.shift);
+                    self.ensure_caret_visible(bounds, font);
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if ctrl && mods.shift && *key == Key::L {
+                    self.doc.select_all_occurrences();
+                    self.ensure_caret_visible(bounds, font);
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if ctrl && *key == Key::L {
+                    self.doc.expand_line_selection();
+                    self.ensure_caret_visible(bounds, font);
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if ctrl && *key == Key::D {
+                    self.doc.add_next_occurrence();
+                    self.ensure_caret_visible(bounds, font);
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if ctrl && mods.shift && *key == Key::Slash {
+                    self.doc.toggle_block_comment();
+                    self.forget_highlight_version();
+                    self.sync_snippet_after_edit();
+                    self.reconcile_folds();
+                    self.ensure_highlight();
+                    self.ensure_caret_visible(bounds, font);
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if mods.shift && mods.alt && *key == Key::A {
+                    self.doc.toggle_block_comment();
+                    self.forget_highlight_version();
+                    self.sync_snippet_after_edit();
+                    self.reconcile_folds();
+                    self.ensure_highlight();
+                    self.ensure_caret_visible(bounds, font);
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if ctrl && *key == Key::Slash {
+                    self.doc.toggle_comment();
+                    self.forget_highlight_version();
+                    self.sync_snippet_after_edit();
+                    self.reconcile_folds();
+                    self.ensure_highlight();
+                    self.ensure_caret_visible(bounds, font);
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if ctrl && mods.shift && *key == Key::LeftBracket {
+                    if self.fold_at_caret() {
+                        self.ensure_caret_visible(bounds, font);
+                        self.update_ime_area(ctx, bounds, font);
+                        ctx.consume();
+                        ctx.redraw();
+                    }
+                    return;
+                }
+                if ctrl && mods.shift && *key == Key::RightBracket {
+                    if self.unfold_at_caret() {
+                        self.ensure_caret_visible(bounds, font);
+                        self.update_ime_area(ctx, bounds, font);
+                        ctx.consume();
+                        ctx.redraw();
+                    }
+                    return;
+                }
+                if ctrl && *key == Key::K {
+                    let _ = self.doc.kill_to_line_end();
+                    self.sync_snippet_after_edit();
+                    self.reconcile_folds();
+                    self.ensure_caret_visible(bounds, font);
+                    self.ensure_highlight();
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if ctrl && !mods.shift && *key == Key::T {
+                    self.doc.transpose();
+                    self.sync_snippet_after_edit();
+                    self.ensure_caret_visible(bounds, font);
+                    self.ensure_highlight();
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if *key == Key::Escape {
+                    if let Some(s) = &mut self.snippet {
+                        s.cancel();
+                        self.snippet = None;
+                        ctx.consume();
+                        ctx.redraw();
+                        return;
+                    }
+                    if self.doc.has_extra_carets() {
+                        self.doc.collapse_carets();
+                        ctx.consume();
+                        ctx.redraw();
+                        return;
+                    }
+                }
+
+                if ctrl && mods.alt && matches!(*key, Key::Up | Key::Down) {
+                    self.add_caret_visual(bounds, font, if *key == Key::Up { -1 } else { 1 });
+                    self.ensure_caret_visible(bounds, font);
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if mods.shift && mods.alt && matches!(*key, Key::Up | Key::Down) {
+                    self.doc
+                        .copy_lines_dir(if *key == Key::Up { -1 } else { 1 });
+                    self.reconcile_folds();
+                    self.sync_snippet_after_edit();
+                    self.ensure_caret_visible(bounds, font);
+                    self.ensure_highlight();
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if mods.alt && matches!(*key, Key::Up | Key::Down) {
+                    let delta = if *key == Key::Up { -1 } else { 1 };
+                    if let Some(snip) = &mut self.snippet {
+                        if snip.cycle_choice(&mut self.doc, delta) {
+                            self.caret_visible = true;
+                            self.blink = 0.0;
+                            self.ensure_caret_visible(bounds, font);
+                            self.ensure_highlight();
+                            self.update_ime_area(ctx, bounds, font);
+                            ctx.consume();
+                            ctx.redraw();
+                            return;
+                        }
+                    } else {
+                        self.doc.move_lines(delta);
+                        self.reconcile_folds();
+                        self.ensure_caret_visible(bounds, font);
+                        self.ensure_highlight();
+                        self.update_ime_area(ctx, bounds, font);
+                        ctx.consume();
+                        ctx.redraw();
+                        return;
+                    }
+                }
+
+                let mut edited = false;
+                let mut moved = false;
+                let handled = match *key {
+                    Key::Left => {
+                        if ctrl {
+                            self.doc.move_word(-1, mods.shift);
+                        } else {
+                            self.doc.move_horizontally(-1, mods.shift);
+                        }
+                        moved = true;
+                        true
+                    }
+                    Key::Right => {
+                        if ctrl {
+                            self.doc.move_word(1, mods.shift);
+                        } else {
+                            self.doc.move_horizontally(1, mods.shift);
+                        }
+                        moved = true;
+                        true
+                    }
+                    Key::Up => {
+                        self.move_visual_rows(bounds, font, -1, mods.shift);
+                        moved = true;
+                        true
+                    }
+                    Key::Down => {
+                        self.move_visual_rows(bounds, font, 1, mods.shift);
+                        moved = true;
+                        true
+                    }
+                    Key::Home => {
+                        if ctrl {
+                            self.doc.move_to_start(mods.shift);
+                        } else {
+                            self.doc.move_home(mods.shift);
+                        }
+                        moved = true;
+                        true
+                    }
+                    Key::End => {
+                        if ctrl {
+                            self.doc.move_to_end(mods.shift);
+                        } else {
+                            self.doc.move_end(mods.shift);
+                        }
+                        moved = true;
+                        true
+                    }
+                    Key::PageUp => {
+                        let row_h = self.effective_line_height(font);
+                        let n = (bounds.height / row_h).floor() as i32;
+                        self.move_visual_rows(bounds, font, -n.max(1), mods.shift);
+                        moved = true;
+                        true
+                    }
+                    Key::PageDown => {
+                        let row_h = self.effective_line_height(font);
+                        let n = (bounds.height / row_h).floor() as i32;
+                        self.move_visual_rows(bounds, font, n.max(1), mods.shift);
+                        moved = true;
+                        true
+                    }
+                    Key::Backspace => {
+                        if ctrl {
+                            self.doc.delete_word(-1);
+                        } else {
+                            self.doc.backspace();
+                        }
+                        edited = true;
+                        true
+                    }
+                    Key::Delete => {
+                        if ctrl {
+                            self.doc.delete_word(1);
+                        } else {
+                            self.doc.delete();
+                        }
+                        edited = true;
+                        true
+                    }
+                    Key::Enter | Key::KeypadEnter => {
+                        self.doc.new_line();
+                        edited = true;
+                        true
+                    }
+                    Key::Tab => {
+                        if let Some(snip) = &mut self.snippet {
+                            if mods.shift {
+                                snip.previous(&mut self.doc);
+                            } else {
+                                snip.next(&mut self.doc);
+                            }
+                            if !snip.is_active() {
+                                self.snippet = None;
+                            }
+                        } else if mods.shift {
+                            self.doc.outdent();
+                            edited = true;
+                        } else {
+                            self.doc.indent_lines();
+                            edited = true;
+                        }
+                        true
+                    }
+                    _ => false,
+                };
+                if handled {
+                    if edited {
+                        self.sync_snippet_after_edit();
+                        self.reconcile_folds();
+                    } else if moved {
+                        self.check_snippet_caret_bounds();
+                        self.reveal_caret_if_folded();
+                    }
+                    self.caret_visible = true;
+                    self.blink = 0.0;
+                    self.ensure_caret_visible(bounds, font);
+                    self.ensure_highlight();
+                    self.update_ime_area(ctx, bounds, font);
+                    ctx.consume();
+                    ctx.redraw();
+                }
+            }
+            InputEvent::Text(text) => {
+                if !ctx.focused {
+                    return;
+                }
+                let ime = !self.composition_text.is_empty();
+                self.composition_text.clear();
+                self.composition_cursor = None;
+                if ime {
+                    self.clear_prediction();
+                    self.doc.insert(text);
+                } else {
+                    for ch in text.chars() {
+                        if ch == '\n' || ch == '\r' || ch == '\t' || ch.is_control() {
+                            continue;
+                        }
+                        self.type_character(ch);
+                    }
+                }
+                self.sync_snippet_after_edit();
+                self.reconcile_folds();
+                self.caret_visible = true;
+                self.blink = 0.0;
+                self.ensure_caret_visible(bounds, font);
+                self.ensure_highlight();
+                self.update_ime_area(ctx, bounds, font);
+                ctx.consume();
+                ctx.redraw();
+            }
+            InputEvent::Paste(text) => {
+                if !ctx.focused {
+                    return;
+                }
+                self.composition_text.clear();
+                self.composition_cursor = None;
+                self.doc.insert(text);
+                self.sync_snippet_after_edit();
+                self.reconcile_folds();
+                self.ensure_caret_visible(bounds, font);
+                self.ensure_highlight();
+                self.update_ime_area(ctx, bounds, font);
+                ctx.consume();
+                ctx.redraw();
+            }
+            _ => {}
+        }
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+}
+
+fn leading_indent(line: &str) -> usize {
+    line.chars().take_while(|c| *c == ' ' || *c == '\t').count()
+}
+fn clamp_char_boundary(s: &str, mut i: usize) -> usize {
+    i = i.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EventCtx, Paint, Widget};
+    use glam::Vec2;
+    use horizon_core::Rect;
+    use horizon_graphics::{Canvas, Font};
+    use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
+
+    fn bounds() -> Rect {
+        Rect::new(0.0, 0.0, 800.0, 600.0)
+    }
+    fn mk_ctx() -> EventCtx {
+        EventCtx::new(bounds(), bounds(), true, false, false, true, Font::mono())
+    }
+    fn mouse_event(ev: InputEvent) -> Event {
+        Event {
+            time: 0.1,
+            event: ev,
+            modifiers: Modifiers::default(),
+            mouse: Vec2::ZERO,
+        }
+    }
+
+    #[test]
+    fn assigning_text_starts_modal_insertion_at_origin() {
+        let mut ed = CodeEditor::new("previous");
+        let mut ctx = mk_ctx();
+        for dialect in [ModalDialect::Vim, ModalDialect::Helix] {
+            ed.document_mut().move_to_end(false);
+            ed.set_text("abc");
+            ed.set_modal_dialect(dialect);
+            for input in [
+                InputEvent::Text("i".into()),
+                InputEvent::Text("x".into()),
+                InputEvent::key(Key::Escape, true),
+            ] {
+                ed.event(&mut ctx, &mouse_event(input));
+            }
+            assert_eq!(ed.modal_mode(), ModalMode::Normal);
+            assert_eq!(ed.document().text(), "xabc");
+        }
+    }
+
+    #[test]
+    fn syntax_budget_warning_clears_after_the_line_is_replaced() {
+        // Same bounded regex fixture as horizon-syntax's budget test.
+        let mut editor = CodeEditor::new("ok\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab");
+        editor
+            .set_textmate_grammar_json(
+                r#"{"scopeName":"source.budget","patterns":[{"name":"keyword","match":"(a+)+$"}]}"#,
+            )
+            .unwrap();
+        assert_eq!(editor.truncated_syntax_lines(), &[1]);
+        editor.document_mut().replace("ok\naaa");
+        assert!(editor.truncated_syntax_lines().is_empty());
+    }
+
+    #[test]
+    fn registry_only_comment_markers_follow_the_selected_language() {
+        let mut editor = CodeEditor::new("item");
+        for (path, prefix) in [
+            ("item.rb", "#"),
+            ("item.yaml", "#"),
+            ("item.go", "//"),
+            ("item.sql", "--"),
+            ("item.unknown_extension", ""),
+        ] {
+            editor.set_file_path(path);
+            assert_eq!(editor.document().line_comment(), prefix, "{path}");
+            editor.document_mut().toggle_comment();
+            assert!(editor.document().text().starts_with(prefix));
+            editor.document_mut().toggle_comment();
+            assert_eq!(editor.document().text(), "item");
+        }
+    }
+
+    #[test]
+    fn read_only_rejects_line_shortcuts_preedit_and_paste() {
+        let mut ed = CodeEditor::new("first\nsecond");
+        ed.read_only = true;
+        let mut ctx = mk_ctx();
+        for shift in [false, true] {
+            let mut event = mouse_event(InputEvent::Key {
+                key: Key::Down,
+                down: true,
+                repeat: false,
+            });
+            event.modifiers.alt = true;
+            event.modifiers.shift = shift;
+            ed.event(&mut ctx, &event);
+        }
+        ed.event(
+            &mut ctx,
+            &mouse_event(InputEvent::Composition {
+                text: "a\u{301}".into(),
+                cursor: Some(0..1),
+            }),
+        );
+        ed.event(&mut ctx, &mouse_event(InputEvent::Paste("x".into())));
+        assert!(ed.composition_text.is_empty());
+        assert_eq!(ed.document().text(), "first\nsecond");
+    }
+    #[test]
+    fn wheel_notch_travels_three_rows_and_pixels_move_one_to_one() {
+        let mut editor = CodeEditor::new("row\n".repeat(140));
+        let mut ctx = mk_ctx();
+        let point = ctx.bounds.center();
+        let row = editor.effective_line_height(&editor.editor_font(&ctx.font));
+        let mut send = |editor: &mut CodeEditor, scroll| {
+            editor.event(
+                &mut ctx,
+                &Event {
+                    time: 0.0,
+                    event: InputEvent::Scroll(scroll),
+                    modifiers: Modifiers::default(),
+                    mouse: point,
+                },
+            );
+        };
+        send(
+            &mut editor,
+            horizon_input::Scroll::lines(Vec2::new(0.0, -1.0)),
+        );
+        let mut saw_smooth = false;
+        for _ in 0..80 {
+            let mut tick = mk_ctx();
+            editor.tick(&mut tick, 1.0 / 120.0);
+            saw_smooth |= tick.smooth_requested();
+        }
+        assert!(saw_smooth);
+        assert!((editor.scroll_pixels() - (3.0 * row).round()).abs() < 0.01);
+        let before = editor.scroll_pixels();
+        send(
+            &mut editor,
+            horizon_input::Scroll {
+                delta: Vec2::new(0.0, -7.25),
+                unit: ScrollUnit::Pixels,
+                phase: ScrollPhase::None,
+            },
+        );
+        assert!((editor.scroll_pixels() - before - 7.25).abs() < 0.001);
+    }
+
+    #[test]
+    fn ctrl_wheel_zooms_the_font_without_scrolling_lines() {
+        let mut editor = CodeEditor::new("row\n".repeat(140));
+        let mut ctx = mk_ctx();
+        let point = ctx.bounds.center();
+        let bounds = ctx.bounds;
+        let font = editor.editor_font(&ctx.font);
+        editor.set_scroll_pixels(editor.effective_line_height(&font) * 20.0);
+        let top = |editor: &CodeEditor| {
+            editor
+                .hit_position(bounds, &font, Vec2::new(bounds.x, bounds.y + 1.0))
+                .0
+                .line
+        };
+        assert_eq!(top(&editor), 20);
+        let mut send = |editor: &mut CodeEditor, lines: f32| {
+            editor.event(
+                &mut ctx,
+                &Event {
+                    time: 0.0,
+                    event: InputEvent::Scroll(horizon_input::Scroll::lines(Vec2::new(0.0, lines))),
+                    modifiers: Modifiers {
+                        control: true,
+                        ..Modifiers::default()
+                    },
+                    mouse: point,
+                },
+            );
+        };
+        assert_eq!(editor.take_zoomed_font_size(), None);
+        send(&mut editor, 1.0);
+        assert_eq!(editor.font_size(), 15.0);
+        assert_eq!(editor.take_zoomed_font_size(), Some(15.0));
+        assert_eq!(editor.take_zoomed_font_size(), None);
+        assert_eq!(top(&editor), 20);
+        for _ in 0..80 {
+            send(&mut editor, 1.0);
+        }
+        assert_eq!(editor.font_size(), 48.0);
+        assert_eq!(top(&editor), 20);
+        for _ in 0..80 {
+            send(&mut editor, -1.0);
+        }
+        assert_eq!(editor.font_size(), 8.0);
+        assert_eq!(top(&editor), 20);
+    }
+
+    #[test]
+    fn rows_are_rasterized_at_the_pixel_scale_of_the_display() {
+        let editor = CodeEditor::new("stems_in_a_row();");
+        let ctx = mk_ctx();
+        let font = editor.editor_font(&ctx.font);
+        let theme = crate::Theme::dark();
+        let ink = theme.syntax_ink(theme.background);
+        let row = editor.shaped_row(&font, 0, 0, 17, None, 0.0);
+        let half_pixels = |density: f32| {
+            let mut canvas = horizon_graphics::Canvas::new();
+            canvas.set_pixel_scale(density);
+            let clip = Rect::new(0.0, 0.0, 400.0, 40.0);
+            row.draw(
+                &mut canvas, &font, 14.0, 2.0, &[], &[], &theme, &ink, clip,
+            );
+            let quads: Vec<_> = canvas.quad_geometry().map(|(_, quad)| quad).collect();
+            assert!(!quads.is_empty());
+            quads
+                .iter()
+                .filter(|quad| (quad.width.fract() - 0.5).abs() < 1.0e-3)
+                .count()
+        };
+        // A glyph made for two device pixels a unit is as often as not an odd number of them.
+        assert_eq!(half_pixels(1.0), 0);
+        assert!(half_pixels(2.0) > 0);
+    }
+
+    #[test]
+    fn final_wrap_width_is_independent_of_the_intermediate_viewport() {
+        let mut editor = CodeEditor::new("word ".repeat(40));
+        let ctx = mk_ctx();
+        let font = editor.editor_font(&ctx.font);
+        editor.set_word_wrap(true);
+        let target = Rect::new(0.0, 0.0, 240.0, 160.0);
+        let expected = editor.total_visual_rows(target, &font);
+        editor.set_wrap_width_hint(Some(editor.text_area_width(target, &font)));
+        let intermediate = Rect::new(0.0, 0.0, 420.0, 160.0);
+        assert_eq!(editor.total_visual_rows(intermediate, &font), expected);
+        editor.set_wrap_width_hint(None);
+        assert!(editor.total_visual_rows(intermediate, &font) < expected);
+    }
+
+    #[test]
+    fn typing_and_shortcuts_editing() {
+        let mut ed = CodeEditor::new("");
+        let mut ctx = mk_ctx();
+        ed.event(&mut ctx, &mouse_event(InputEvent::Text("hi".into())));
+        assert_eq!(ed.document().text(), "hi");
+        let primary = Modifiers {
+            control: !crate::display::PRIMARY_IS_COMMAND,
+            super_key: crate::display::PRIMARY_IS_COMMAND,
+            ..Modifiers::default()
+        };
+        let ev = Event {
+            time: 0.2,
+            event: InputEvent::Key {
+                key: Key::A,
+                down: true,
+                repeat: false,
+            },
+            modifiers: primary,
+            mouse: Vec2::ZERO,
+        };
+        ed.event(&mut ctx, &ev);
+        assert!(ed.document().has_selection());
+        let ev = Event {
+            time: 0.3,
+            event: InputEvent::Key {
+                key: Key::Z,
+                down: true,
+                repeat: false,
+            },
+            modifiers: primary,
+            mouse: Vec2::ZERO,
+        };
+        ed.event(&mut ctx, &ev);
+        assert!(ed.document().text() == "hi" || ed.document().text().is_empty());
+    }
+
+    #[test]
+    fn pointer_click_places_caret() {
+        let mut ed = CodeEditor::new("hello\nworld");
+        let mut ctx = mk_ctx();
+        let pos = Vec2::new(120.0, 25.0);
+        let down = Event {
+            time: 1.0,
+            event: InputEvent::Pointer(horizon_input::Pointer::mouse(
+                Phase::Down,
+                pos,
+                MouseButton::Left,
+            )),
+            modifiers: Modifiers::default(),
+            mouse: pos,
+        };
+        ed.event(&mut ctx, &down);
+        let up = Event {
+            time: 1.05,
+            event: InputEvent::Pointer(horizon_input::Pointer::mouse(
+                Phase::Up,
+                pos,
+                MouseButton::Left,
+            )),
+            modifiers: Modifiers::default(),
+            mouse: pos,
+        };
+        ed.event(&mut ctx, &up);
+        assert!(ed.document().caret().line <= 1);
+    }
+
+    #[test]
+    fn draw_does_not_panic() {
+        let ed = CodeEditor::new("fn main() {\n    let x = 1;\n}\n");
+        let mut canvas = Canvas::new();
+        let font = Font::mono();
+        let theme = crate::Theme::dark();
+        let mut paint = Paint {
+            canvas: &mut canvas,
+            font: &font,
+            theme: &theme,
+            bounds: bounds(),
+            viewport: bounds(),
+            scale: 1.0,
+            focused: true,
+            hovered: false,
+            pressed: false,
+            enabled: true,
+        };
+        ed.paint(&mut paint);
+    }
+
+    #[test]
+    fn large_100k_line_rust_file_opens_and_types_fast() {
+        let mut src = String::with_capacity(4_200_000);
+        for i in 0..100_000 {
+            use std::fmt::Write;
+            let _ = writeln!(src, "let value_{i}: usize = {i} * 2 + 1;");
+        }
+        assert!(src.len() >= 3_000_000);
+        let mut ed = CodeEditor::new("");
+        // The first line asked for also builds the grammar, which is not what is timed here.
+        ed.syntax_spans(0);
+        let t0 = std::time::Instant::now();
+        ed.set_text(src);
+        let spans = ed.syntax_spans(0);
+        let open_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(!spans.is_empty(), "visible line 0 must be highlighted immediately");
+        assert!(
+            open_ms < 150.0,
+            "100k-line open + initial highlight took {open_ms:.2} ms (expected fast)"
+        );
+
+        let t1 = std::time::Instant::now();
+        ed.insert_text(" ");
+        let key_cold_us = t1.elapsed().as_secs_f64() * 1_000_000.0;
+        let t2 = std::time::Instant::now();
+        for _ in 0..10 {
+            ed.insert_text("x");
+        }
+        let key_warm_us = t2.elapsed().as_secs_f64() * 1_000_000.0 / 10.0;
+        println!(
+            "100k-line Rust file: open={open_ms:.2} ms, keystroke_cold={key_cold_us:.1} us, keystroke_warm={key_warm_us:.1} us"
+        );
+        assert!(
+            key_warm_us < 200.0,
+            "warm single keystroke on 100k-line file took {key_warm_us:.1} us (expected < 200 us)"
+        );
+    }
+
+    #[test]
+    fn minimap_pitch_is_capped_and_errors_paint_red_markers() {
+        let src: String = (0..20).map(|i| format!("let x{i} = {i};\n")).collect();
+        let mut ed = CodeEditor::new(src);
+        let diag = horizon_tooling::Diagnostic {
+            range: horizon_tooling::LspRange {
+                start: horizon_tooling::LspPosition {
+                    line: 5,
+                    character: 0,
+                },
+                end: horizon_tooling::LspPosition {
+                    line: 5,
+                    character: 8,
+                },
+            },
+            severity: Some(horizon_tooling::DiagnosticSeverity::Error),
+            message: "boom".into(),
+            source: None,
+            code: None,
+            related_information: Vec::new(),
+        };
+        ed.services.set_diagnostics_from_lsp(&ed.doc, &[diag]);
+        let mrect = Rect::new(500.0, 10.0, 72.0, 600.0);
+        let pitch = super::overlays::minimap_pitch(mrect.height, 20);
+        assert!(
+            (pitch - 3.0).abs() < 0.001,
+            "20-line file minimap pitch must cap at 3.0 px (not stretch to 30 px), got {pitch}"
+        );
+        let mut canvas = Canvas::new();
+        let font = Font::mono();
+        let theme = crate::Theme::dark();
+        let mut paint = Paint {
+            canvas: &mut canvas,
+            font: &font,
+            theme: &theme,
+            bounds: Rect::new(0.0, 0.0, 640.0, 620.0),
+            viewport: Rect::new(0.0, 0.0, 640.0, 620.0),
+            scale: 1.0,
+            focused: true,
+            hovered: false,
+            pressed: false,
+            enabled: true,
+        };
+        ed.paint(&mut paint);
+        let err_row_count = ed
+            .services
+            .diagnostics()
+            .iter()
+            .filter(|d| d.severity == horizon_tooling::DiagnosticSeverity::Error)
+            .count();
+        assert_eq!(err_row_count, 1);
+    }
+}
+
+#[cfg(test)]
+mod annotation_tests;

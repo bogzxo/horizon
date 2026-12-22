@@ -1,0 +1,14 @@
+<Project>
+  <!--
+    The reference peer for the bridge checks stands apart from the engine's builds: nothing of the
+    engine's props, targets or packaging is imported, and everything it builds goes to the folder
+    that scripts/verify-bridge.ps1 names (on C:), never beside the sources.
+  -->
+  <PropertyGroup>
+    <BridgeVerifyOut Condition="'$(BridgeVerifyOut)' == ''">$(HORIZON_BRIDGE_VERIFY_OUT)</BridgeVerifyOut>
+    <BridgeVerifyOut Condition="'$(BridgeVerifyOut)' == ''">$(LOCALAPPDATA)\HorizonBridgeVerify</BridgeVerifyOut>
+    <BaseIntermediateOutputPath>$(BridgeVerifyOut)\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(BridgeVerifyOut)\bin\$(MSBuildProjectName)\</BaseOutputPath>
+    <MSBuildProjectExtensionsPath>$(BaseIntermediateOutputPath)</MSBuildProjectExtensionsPath>
+  </PropertyGroup>
+</Project>

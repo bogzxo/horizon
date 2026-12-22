@@ -1,0 +1,3 @@
+let help = include("parts/controls.hor");
+let controls = help.line;
+let drop = "Déposez brush.txt pour ajuster le pinceau";

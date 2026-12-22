@@ -1,0 +1,7 @@
+[build]
+target-dir = "C:/Users/bogdan/AppData/Local/HorizonNativePhase1"
+jobs = 10
+
+[target.x86_64-pc-windows-msvc]
+linker = "C:/Users/bogdan/.cargo/bin/lld-link.exe"
+rustflags = ["-C", "link-arg=/DEBUG:NONE"]

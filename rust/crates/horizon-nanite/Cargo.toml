@@ -1,0 +1,17 @@
+[package]
+name = "horizon-nanite"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+horizon-core.workspace = true
+horizon-mesh3d.workspace = true
+glam.workspace = true
+bytemuck.workspace = true
+serde.workspace = true
+sha2 = "0.10"
+thiserror = "2"
+
+[lints]
+workspace = true

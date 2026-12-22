@@ -1,0 +1,12 @@
+prefab
+namespace player;
+entity Player {
+    tag: "player",
+    at: (0, 0),
+    Collider2D body { Size: (8, 8) }
+    Sprite2D sprite {}
+    Health health { max: 120 }
+    Hurtbox2D hurt { Size: (16, 16), Layer: 2, Mask: 1 }
+    PlayerController controller { speed: 300 }
+    entity Muzzle { at: (10, 4) }
+}

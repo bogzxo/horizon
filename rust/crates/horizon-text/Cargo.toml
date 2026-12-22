@@ -1,0 +1,12 @@
+[package]
+name = "horizon-text"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+unicode-segmentation = "1.12"
+regex = "1"
+
+[lints]
+workspace = true

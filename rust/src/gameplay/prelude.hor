@@ -1,0 +1,119 @@
+// Horizon gameplay prelude: the host-facing half of every behaviour script.
+// Scripts get `spawn` and `destroy` imported from here, `input` and `world`
+// are ambient bindings backed by the objects below. The host owns the queues.
+shape SpawnRequest { prefab: dynamic, at: dynamic }
+var spawn_queue: map<text, SpawnRequest> = {};
+var destroy_queue: map<text, dynamic> = {};
+var queue_seq: int = 0;
+var anchor = new {};
+func spawn(prefab: dynamic, at: dynamic): dynamic {
+    spawn_queue[$"s{queue_seq}"] = { prefab: prefab, at: at };
+    queue_seq += 1;
+    null
+}
+func destroy(target: dynamic) {
+    destroy_queue[$"d{queue_seq}"] = target;
+    queue_seq += 1;
+}
+class InputFrame {
+    var axes: map<text, f32> = {};
+    var _held: map<text, bool> = {};
+    var edges: map<text, bool> = {};
+    func axis(action: text): f32 => this.axes[action] ?? (0.0 as f32);
+    func down(action: text): bool => this._held[action] ?? false;
+    func held(action: text): bool => this._held[action] ?? false;
+    func pressed(action: text): bool => this.edges[action] ?? false;
+}
+class WorldView {
+    var by_tag: map<text, dynamic> = {};
+    var count = 0;
+    func query(tag: text): dynamic => this.by_tag[tag] ?? [];
+}
+class BodyView {
+    var velocity = vec(0.0, 0.0);
+    var _grounded: bool = false;
+    var _walled: bool = false;
+    func on_floor(): bool => this._grounded;
+    func on_wall(): bool => this._walled;
+}
+func make_body_view(): BodyView => BodyView();
+// What each preset sets, by every name it goes by. The host fills it.
+class PipelinePresets {
+    var by_name: map<text, dynamic> = {};
+}
+var pipeline_presets = PipelinePresets();
+// How the scene is rendered: the scene's RenderPipeline2D, which the host keeps in step with this.
+// Every field can be read and set, the functions set the ones that go together. Numbers are
+// dynamic so that a script may write 1, 1.0 or an f32.
+class PipelineView {
+    var preset: dynamic = "unlit";
+    var lighting_mode: dynamic = "unlit";
+    var ambient: dynamic = vec(1.0, 1.0, 1.0);
+    var ambient_intensity: dynamic = 0.25;
+    var shadows: dynamic = true;
+    var shadow_softness: dynamic = 0.0;
+    var gi_rays: dynamic = 4;
+    var gi_bounces: dynamic = 4;
+    var gi_intensity: dynamic = 1.0;
+    var gi_scale: dynamic = 0.5;
+    var bloom: dynamic = false;
+    var bloom_intensity: dynamic = 0.35;
+    var bloom_threshold: dynamic = 0.8;
+    var tonemap: dynamic = "none";
+    var exposure: dynamic = 1.0;
+    func set_preset(name: text): bool {
+        let p = pipeline_presets.by_name[name];
+        if (p == null) return false;
+        this.preset = p.preset;
+        this.lighting_mode = p.lighting_mode;
+        this.shadows = p.shadows;
+        this.gi_rays = p.gi_rays;
+        this.gi_bounces = p.gi_bounces;
+        this.gi_intensity = p.gi_intensity;
+        this.gi_scale = p.gi_scale;
+        this.bloom = p.bloom;
+        this.bloom_intensity = p.bloom_intensity;
+        this.bloom_threshold = p.bloom_threshold;
+        this.tonemap = p.tonemap;
+        true
+    }
+    func is_preset(name: text): bool {
+        let p = pipeline_presets.by_name[name];
+        if (p == null) return false;
+        p.preset == this.preset
+    }
+    func set_lighting_mode(mode: text) {
+        this.lighting_mode = mode;
+    }
+    func set_pathtracing(enabled: bool, rays: dynamic, bounces: dynamic) {
+        if (enabled) {
+            this.lighting_mode = "pathtraced";
+        } else if (this.lighting_mode == "pathtraced") {
+            this.lighting_mode = "pbr";
+        }
+        this.gi_rays = rays;
+        this.gi_bounces = bounces;
+    }
+    func set_shadows(enabled: bool, softness: dynamic) {
+        this.shadows = enabled;
+        this.shadow_softness = softness;
+    }
+    func set_ambient(color: dynamic, intensity: dynamic) {
+        this.ambient = color;
+        this.ambient_intensity = intensity;
+    }
+    func set_bloom(enabled: bool, intensity: dynamic, threshold: dynamic) {
+        this.bloom = enabled;
+        this.bloom_intensity = intensity;
+        this.bloom_threshold = threshold;
+    }
+    func set_tonemap(name: text) {
+        this.tonemap = name;
+    }
+    func set_exposure(exposure: dynamic) {
+        this.exposure = exposure;
+    }
+}
+var pipeline = PipelineView();
+var input_frame = InputFrame();
+var world_view = WorldView();

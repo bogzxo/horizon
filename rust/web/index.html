@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="horizon-bundle-base" content="../target/web">
+  <link rel="icon" href="data:,">
+  <title>Horizon WebGPU</title>
+  <style>
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0d1118;
+      color: #e6eefc;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    body {
+      display: grid;
+      place-items: center;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    #horizon-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      min-width: 1px;
+      min-height: 1px;
+      outline: none;
+    }
+
+    canvas {
+      display: block;
+      max-width: 100vw;
+      max-height: 100vh;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      outline: none;
+    }
+
+    #webgpu-error {
+      box-sizing: border-box;
+      width: min(640px, calc(100vw - 32px));
+      padding: 24px 28px;
+      border-radius: 12px;
+      background: #141b27;
+      border: 1px solid #354764;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+      line-height: 1.5;
+    }
+
+    #webgpu-error h1 {
+      margin: 0 0 8px;
+      font-size: 1.25rem;
+      color: #ff8e8e;
+    }
+
+    #webgpu-error p {
+      margin: 0 0 12px;
+      color: #c8d6ea;
+    }
+
+    #webgpu-error ul {
+      margin: 0 0 16px;
+      padding-left: 20px;
+      color: #adc0dc;
+      font-size: 0.94rem;
+    }
+
+    #webgpu-error pre {
+      margin: 0;
+      padding: 12px;
+      border-radius: 8px;
+      background: #0b0f17;
+      border: 1px solid #26344a;
+      color: #93c5fd;
+      font-size: 0.82rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="horizon-canvas" tabindex="0"></canvas>
+  <main id="webgpu-error" role="alert" hidden>
+    <h1 id="error-title">WebGPU is required</h1>
+    <p id="error-summary"></p>
+    <ul id="error-steps"></ul>
+    <pre id="error-details"></pre>
+  </main>
+  <script type="module">
+    const params = new URLSearchParams(window.location.search);
+    const requested = params.get("example") ?? "web_canvas";
+    const example = /^[A-Za-z0-9_-]+$/.test(requested) ? requested : "web_canvas";
+    document.title = `Horizon — ${example}`;
+
+    const baseMeta = document.querySelector('meta[name="horizon-bundle-base"]');
+    const bundleBase = (baseMeta?.content || "../target/web").replace(/\/+$/, "");
+
+    const initialCanvas = document.getElementById("horizon-canvas");
+    const errorPanel = document.getElementById("webgpu-error");
+    const errorTitle = document.getElementById("error-title");
+    const errorSummary = document.getElementById("error-summary");
+    const errorSteps = document.getElementById("error-steps");
+    const errorDetails = document.getElementById("error-details");
+    let activeCanvas = initialCanvas;
+    if (example === "gallery2d") {
+      const originalStyle = initialCanvas.getAttribute("style");
+      new MutationObserver(() => {
+        const size = initialCanvas.dataset.size;
+        if (!size) {
+          if (originalStyle === null) initialCanvas.removeAttribute("style");
+          else initialCanvas.setAttribute("style", originalStyle);
+          return;
+        }
+        const [width, height] = size.split("x").map(Number);
+        Object.assign(initialCanvas.style, {maxWidth:"none", maxHeight:"none", width:width+"px", height:height+"px"});
+      }).observe(initialCanvas, {attributes:true, attributeFilter:["data-size"]});
+    }
+    initialCanvas.dataset.assets = new URL(`${bundleBase}/${example}/`, import.meta.url).href;
+    for (const key of ["scene", "check", "checks", "seed"]) {
+      if (params.has(key)) initialCanvas.dataset[key] = params.get(key);
+    }
+    const root = document.documentElement;
+    root.dataset.horizonState = "loading";
+    const visibility = () => { root.dataset.visibility = document.visibilityState; };
+    document.addEventListener("visibilitychange", visibility);
+    visibility();
+    // Results stay accessible to automation, including after the window closes.
+    const result = document.createElement("script");
+    result.id = "horizon-report";
+    result.type = "application/json";
+    document.body.append(result);
+    new MutationObserver(() => {
+      root.dataset.horizonState = result.dataset.state;
+      if (result.dataset.state === "error") {
+        showFatalError("Gallery launch failed", result.textContent, ["Check the gallery ID and seed."], location.search);
+      }
+    }).observe(result, { attributes: true, attributeFilter: ["data-state"] });
+
+    function focusActiveCanvas() {
+      if (errorPanel.hidden && activeCanvas && activeCanvas.isConnected) {
+        activeCanvas.focus({ preventScroll: true });
+      }
+    }
+
+    function bindCanvasBehavior(canvas) {
+      if (!canvas || canvas.dataset.horizonBound === "1") {
+        return;
+      }
+      canvas.dataset.horizonBound = "1";
+      if (!canvas.hasAttribute("tabindex")) {
+        canvas.setAttribute("tabindex", "0");
+      }
+      canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+      canvas.addEventListener("pointerdown", () => {
+        canvas.focus({ preventScroll: true });
+      });
+    }
+
+    window.addEventListener("focus", focusActiveCanvas);
+    window.addEventListener("pageshow", focusActiveCanvas);
+
+    function showFatalError(title, summary, steps, detail) {
+      root.dataset.horizonState = "error";
+      for (const canvas of document.querySelectorAll("canvas")) {
+        canvas.hidden = true;
+      }
+      errorTitle.textContent = title;
+      errorSummary.textContent = summary;
+      errorSteps.replaceChildren(
+        ...steps.map((text) => {
+          const li = document.createElement("li");
+          li.textContent = text;
+          return li;
+        }),
+      );
+      errorDetails.textContent = [
+        `example: ${example}`,
+        `origin: ${window.location.origin}`,
+        `secureContext: ${window.isSecureContext}`,
+        `navigator.gpu: ${Boolean(navigator.gpu)}`,
+        `userAgent: ${navigator.userAgent}`,
+        detail ? `detail: ${detail}` : null,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      errorPanel.hidden = false;
+    }
+
+    async function ensureCanvasLayout(canvas) {
+      if (!canvas) return;
+      bindCanvasBehavior(canvas);
+      if (canvas.clientWidth === 0 || canvas.clientHeight === 0) {
+        await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+      }
+      canvas.focus({ preventScroll: true });
+    }
+
+    // Examples that leave window.canvas_id as None append their own canvas.
+    // Replace #horizon-canvas and transfer focus/contextmenu safety to the new canvas.
+    const canvasObserver = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        for (const node of mutation.addedNodes) {
+          if (node instanceof HTMLCanvasElement && node !== initialCanvas) {
+            if (initialCanvas && initialCanvas.isConnected) {
+              initialCanvas.remove();
+            }
+            activeCanvas = node;
+            bindCanvasBehavior(node);
+            node.focus({ preventScroll: true });
+          }
+        }
+      }
+    });
+    canvasObserver.observe(document.body, { childList: true });
+
+    async function verifyWebGpuAvailable() {
+      if (!window.isSecureContext) {
+        showFatalError(
+          "WebGPU requires a secure context",
+          "Horizon renders exclusively with WebGPU (no WebGL or 2D canvas fallback).",
+          [
+            "Serve this page over https:// or http://localhost (127.0.0.1).",
+            "Do not open index.html directly via file://.",
+          ],
+          `location=${window.location.href}`,
+        );
+        return false;
+      }
+
+      if (!("gpu" in navigator) || !navigator.gpu) {
+        showFatalError(
+          "WebGPU is unavailable in this browser",
+          "navigator.gpu is missing, and Horizon does not provide a WebGL/2D fallback.",
+          [
+            "Use a WebGPU-capable browser (Chrome/Edge 113+, Safari 26+, or Firefox with WebGPU enabled).",
+            "Ensure hardware acceleration and WebGPU are enabled in browser settings.",
+          ],
+          "navigator.gpu === undefined",
+        );
+        return false;
+      }
+
+      let adapter = null;
+      try {
+        adapter = await navigator.gpu.requestAdapter();
+      } catch (err) {
+        showFatalError(
+          "WebGPU adapter request failed",
+          "The browser threw while requesting a WebGPU adapter (no fallback renderer).",
+          [
+            "Verify GPU drivers are up to date and hardware acceleration is enabled.",
+            "Try closing GPU-intensive tabs or checking chrome://gpu / about:support.",
+          ],
+          err instanceof Error ? err.message : String(err),
+        );
+        return false;
+      }
+
+      if (!adapter) {
+        showFatalError(
+          "No compatible WebGPU adapter found",
+          "navigator.gpu.requestAdapter() returned null, and Horizon does not fall back to WebGL.",
+          [
+            "Enable hardware acceleration in browser settings.",
+            "Update your Vulkan/D3D12/Metal GPU driver or test on a WebGPU-supported GPU.",
+          ],
+          "navigator.gpu.requestAdapter() -> null",
+        );
+        return false;
+      }
+
+      return true;
+    }
+
+    async function launch() {
+      await ensureCanvasLayout(initialCanvas);
+      if (!(await verifyWebGpuAvailable())) {
+        return;
+      }
+
+      // Adapter creation and device failures can happen after wasm-bindgen returns.
+      window.addEventListener("error", event => {
+        if (errorPanel.hidden && event.error) showFatalError("Horizon runtime error", event.message, ["Check the browser console."], String(event.error.stack || event.error));
+      });
+      const onBootError = (detail) => {
+        if (!errorPanel.hidden) return;
+        showFatalError(
+          `Horizon failure in "${example}"`,
+          "WebGPU or Wasm reported an error.",
+          [
+            `Rebuild the bundle: .\\web\\build.ps1 ${example} (or .\\web\\build.ps1 -All).`,
+            "Check DevTools console for adapter, canvas, or shader validation logs.",
+          ],
+          detail,
+        );
+      };
+      const rejectionListener = (event) => {
+        const reason = event?.reason;
+        onBootError(reason instanceof Error ? reason.stack || reason.message : String(reason));
+      };
+      window.addEventListener("unhandledrejection", rejectionListener, { once: true });
+
+      const moduleUrl = new URL(`${bundleBase}/${example}/${example}.js`, import.meta.url);
+      try {
+        const mod = await import(moduleUrl.href);
+        await mod.default();
+        if (root.dataset.horizonState === "loading") root.dataset.horizonState = "initialized";
+        focusActiveCanvas();
+      } catch (err) {
+        console.error(`Failed to launch Horizon example "${example}":`, err);
+        showFatalError(
+          `Failed to load "${example}"`,
+          "The WebGPU Wasm module failed to load or initialize.",
+          [
+            `Build the bundle first: .\\web\\build.ps1 ${example} (or ./web/build.sh ${example}).`,
+            "Serve horizon/rust/ (for web/) or target/web/ over HTTP so .js and _bg.wasm load.",
+          ],
+          err instanceof Error ? err.stack || err.message : String(err),
+        );
+      }
+    }
+
+    launch();
+  </script>
+</body>
+</html>

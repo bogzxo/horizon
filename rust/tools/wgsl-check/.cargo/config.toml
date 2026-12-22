@@ -1,0 +1,3 @@
+# Keep build output and logs under rust/target, away from the main workspace dirs.
+[build]
+target-dir = "../../target/wgsl-check"

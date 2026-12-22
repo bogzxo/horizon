@@ -1,0 +1,93 @@
+// Northstar Revenue Ops layout — open directly in Hex's visual layout designer.
+#define layout
+
+let title_bar = compositor.title_bar({
+    title: "Northstar Revenue Ops",
+    icon: "graph",
+    anchor: "top",
+    fill: "horizontal",
+    height: 38,
+    spacing: 6
+});
+
+let menu_bar = compositor.menu_bar({ parent: title_bar, text_scale: 0.14 });
+
+let body = compositor.stack({
+    anchor: "center",
+    fill: "both",
+    padding: vec(16, 44, 16, 36),
+    spacing: 12,
+    stretch: true
+});
+
+let tabs = compositor.tab_strip({ parent: body, fill: "horizontal" });
+
+// Toolbar card
+let toolbar_card = compositor.panel({ parent: body, padding: vec(12, 8), radius: 8 });
+let toolbar      = compositor.stack({ parent: toolbar_card, direction: "horizontal", spacing: 14 });
+let region_lbl   = compositor.label({ parent: toolbar, text: "Region:", dim: true, text_scale: 0.13 });
+let region_sel   = compositor.selector({ parent: toolbar, size: vec(180, 32), options: ["Global", "North America", "EMEA", "APAC"], value: "Global" });
+let backdrop_lbl = compositor.label({ parent: toolbar, text: "Backdrop:", dim: true, text_scale: 0.13 });
+let backdrop_sel = compositor.selector({ parent: toolbar, size: vec(150, 32), options: ["Acrylic", "Mica", "MicaAlt", "Solid"], value: "Acrylic" });
+let theme_lbl    = compositor.label({ parent: toolbar, text: "Theme:", dim: true, text_scale: 0.13 });
+let theme_sel    = compositor.selector({ parent: toolbar, size: vec(180, 32), options: ["acrylic_slate", "aero_glass", "horizon", "visual_studio", "light"], value: "acrylic_slate" });
+let live_toggle  = compositor.toggle({ parent: toolbar, label: "Live Feed", state: false });
+
+// Row 1: 4 Executive KPI Cards
+let kpi_row = compositor.stack({ parent: body, direction: "horizontal", spacing: 12 });
+
+let arr_card  = compositor.panel({ parent: kpi_row, size: vec(340, 108), padding: 14, radius: 10 });
+let arr_stack = compositor.stack({ parent: arr_card, spacing: 6, stretch: true });
+let arr_lbl   = compositor.label({ parent: arr_stack, text: "Annual Recurring Revenue", dim: true, text_scale: 0.13 });
+let arr_val   = compositor.readout({ parent: arr_stack });
+let arr_badge = compositor.badge({ parent: arr_stack });
+
+let book_card  = compositor.panel({ parent: kpi_row, size: vec(340, 108), padding: 14, radius: 10 });
+let book_stack = compositor.stack({ parent: book_card, spacing: 6, stretch: true });
+let book_lbl   = compositor.label({ parent: book_stack, text: "Q4 Bookings vs Quota", dim: true, text_scale: 0.13 });
+let book_val   = compositor.readout({ parent: book_stack });
+let quota_prog = compositor.progress_bar({ parent: book_stack, size: vec(310, 14), progress: 0.89 });
+
+let win_card  = compositor.panel({ parent: kpi_row, size: vec(340, 108), padding: 14, radius: 10 });
+let win_stack = compositor.stack({ parent: win_card, spacing: 6, stretch: true });
+let win_lbl   = compositor.label({ parent: win_stack, text: "Qualified Win Rate", dim: true, text_scale: 0.13 });
+let win_val   = compositor.readout({ parent: win_stack });
+let win_meter = compositor.meter({ parent: win_stack, size: vec(310, 10) });
+
+let cycle_card  = compositor.panel({ parent: kpi_row, size: vec(340, 108), padding: 14, radius: 10 });
+let cycle_stack = compositor.stack({ parent: cycle_card, spacing: 6, stretch: true });
+let cycle_lbl   = compositor.label({ parent: cycle_stack, text: "Average Sales Cycle", dim: true, text_scale: 0.13 });
+let cycle_val   = compositor.readout({ parent: cycle_stack });
+let cycle_badge = compositor.badge({ parent: cycle_stack });
+
+// Row 2: Monthly Bookings Graph + Channel Mix
+let mid_row = compositor.stack({ parent: body, direction: "horizontal", spacing: 12 });
+
+let revenue_chart_card = compositor.panel({ parent: mid_row, size: vec(860, 196), padding: 14, radius: 10 });
+let chart_stack        = compositor.stack({ parent: revenue_chart_card, spacing: 8, stretch: true });
+let chart_title        = compositor.label({ parent: chart_stack, text: "Monthly Bookings vs Target ($K)", bold: true, text_scale: 0.16 });
+let monthly_graph      = compositor.graph({ parent: chart_stack, size: vec(830, 132) });
+
+let channel_mix_card   = compositor.panel({ parent: mid_row, size: vec(536, 196), padding: 14, radius: 10 });
+let mix_stack          = compositor.stack({ parent: channel_mix_card, spacing: 7, stretch: true });
+let mix_title          = compositor.label({ parent: mix_stack, text: "Revenue Channel Mix", bold: true, text_scale: 0.16 });
+let channel_seg        = compositor.segments({ parent: mix_stack, size: vec(506, 16) });
+let ch_lbl_0           = compositor.label({ parent: mix_stack, text: "Enterprise Direct (48%)", dim: true, text_scale: 0.12 });
+let ch_meter_0         = compositor.meter({ parent: mix_stack, size: vec(506, 8) });
+let ch_lbl_1           = compositor.label({ parent: mix_stack, text: "Mid-Market (27%)", dim: true, text_scale: 0.12 });
+let ch_meter_1         = compositor.meter({ parent: mix_stack, size: vec(506, 8) });
+let ch_lbl_2           = compositor.label({ parent: mix_stack, text: "Self-Serve PLG (16%)", dim: true, text_scale: 0.12 });
+let ch_meter_2         = compositor.meter({ parent: mix_stack, size: vec(506, 8) });
+let ch_lbl_3           = compositor.label({ parent: mix_stack, text: "Channel Partners (9%)", dim: true, text_scale: 0.12 });
+let ch_meter_3         = compositor.meter({ parent: mix_stack, size: vec(506, 8) });
+
+// Row 3: Active Pipeline Table
+let pipeline_card  = compositor.panel({ parent: body, size: vec(1408, 360), padding: 14, radius: 10, fill: "both" });
+let pipe_stack     = compositor.stack({ parent: pipeline_card, spacing: 8, stretch: true, fill: "both" });
+let pipe_header    = compositor.stack({ parent: pipe_stack, direction: "horizontal", spacing: 12 });
+let pipe_title     = compositor.label({ parent: pipe_header, text: "Active Pipeline", bold: true, text_scale: 0.16 });
+let search_box     = compositor.textbox({ parent: pipe_header, placeholder: "Filter accounts or owners...", size: vec(280, 30) });
+let pipeline_table = compositor.table({ parent: pipe_stack, size: vec(1380, 290), fill: "both" });
+
+let notifications = compositor.notifications({ anchor: "bottom_right", pos: vec(-18, 40) });
+let status_bar    = compositor.status_bar({ anchor: "bottom", fill: "horizontal" });

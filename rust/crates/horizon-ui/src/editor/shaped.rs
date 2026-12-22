@@ -1,0 +1,319 @@
+//! Geometry shared by rendering, pointer hits, caret anchors and range highlights.
+use super::*;
+use horizon_graphics::{PositionedGlyph, TextLayout};
+pub(super) struct Row {
+    pub layout: Arc<TextLayout>,
+    pub origin: f32,
+    pub start: usize,
+    preedit_gap: Option<(f32, f32)>,
+    gaps: Vec<(f32, usize, f32, horizon_graphics::Affinity)>,
+}
+impl Row {
+    fn shift(&self, x: f32) -> f32 {
+        self.gaps.iter().take_while(|g| g.0 < x).map(|g| g.2).sum()
+    }
+    /// End of the painted row, including trailing inlays, preedit and inline predictions.
+    pub fn trailing_edge(&self) -> f32 {
+        self.origin + self.layout.size.x + self.gaps.iter().map(|g| g.2).sum::<f32>()
+    }
+    pub fn x(&self, col: usize) -> f32 {
+        self.x_at(col, Default::default())
+    }
+    pub fn x_at(&self, col: usize, affinity: horizon_graphics::Affinity) -> f32 {
+        let x = self.layout.x_at(
+            col.saturating_sub(self.start).min(self.layout.text_len),
+            affinity,
+        );
+        self.origin + x + self.shift(x)
+    }
+    pub fn inlay_x(&self, col: usize) -> f32 {
+        let x = self.x(col);
+        x + self
+            .preedit_gap
+            .filter(|(base, _)| *base == x)
+            .map_or(0., |(_, width)| width)
+    }
+    pub fn hit(&self, screen: f32) -> (usize, horizon_graphics::Affinity) {
+        let mut x = screen - self.origin;
+        for &(base, col, width, side) in &self.gaps {
+            if x < base {
+                break;
+            }
+            if x <= base + width {
+                return (col, side);
+            }
+            x -= width;
+        }
+        let hit = self.layout.hit(Vec2::new(x, 0.));
+        (self.start + hit.index, hit.affinity)
+    }
+    // A caret at a run boundary may be on the opposite side of the entire
+    // run. Use the glyph cluster itself for visible spaces and brackets.
+    pub fn cluster_box(&self, col: usize) -> (f32, f32) {
+        let local = col.saturating_sub(self.start);
+        let i = self
+            .layout
+            .clusters
+            .partition_point(|c| c.range.end <= local);
+        if let Some(c) = self.layout.clusters.get(i) {
+            let offset: f32 = self
+                .gaps
+                .iter()
+                .take_while(|g| g.0 <= c.x)
+                .map(|g| g.2)
+                .sum();
+            (self.origin + c.x + offset, c.width)
+        } else {
+            (self.x(col), 0.)
+        }
+    }
+    pub fn boxes(&self, start: usize, end: usize) -> impl Iterator<Item = (f32, f32)> + '_ {
+        let mut spans = Scratch::<(f32, f32)>::new();
+        for r in self
+            .layout
+            .selection_rects(start.saturating_sub(self.start)..end.saturating_sub(self.start))
+        {
+            let mut left = r.x;
+            let mut shift = 0.;
+            for &(x, _, w, _) in &self.gaps {
+                if x >= r.right() {
+                    break;
+                }
+                if x > left {
+                    spans.push((self.origin + left + shift, x - left));
+                    left = x;
+                }
+                shift += w;
+            }
+            if left < r.right() {
+                spans.push((self.origin + left + shift, r.right() - left));
+            }
+        }
+        spans.into_iter()
+    }
+    pub fn draw(
+        &self,
+        canvas: &mut Canvas,
+        font: &Font,
+        px: f32,
+        top: f32,
+        spans: &[SyntaxSpan],
+        rich: &[(
+            horizon_syntax::SemanticSpan,
+            crate::editor_services::SemanticTokenKind,
+        )],
+        theme: &crate::Theme,
+        ink: &crate::theme::syntax::SyntaxInk,
+        clip: Rect,
+    ) {
+        // Preserve the shaped baselines even when syntax colors change inside a run.
+        let mut glyphs = Scratch::<PositionedGlyph>::new();
+        let mut run = TextLayout {
+            glyphs: std::mem::take(&mut *glyphs),
+            ..TextLayout::default()
+        };
+        let mut style = (theme.text, false);
+        let at = Vec2::new(self.origin, top);
+        // Glyphs are made at the size of the display's pixels, not stretched up to them.
+        let density = canvas.text_density();
+        let draw_run = |canvas: &mut Canvas, run: &TextLayout, (color, italic)| {
+            if italic {
+                // Slant about the baseline, keeping the shaping positions and advances.
+                let transform = glam::Affine2::from_cols(
+                    Vec2::X,
+                    Vec2::new(-0.18, 1.0),
+                    Vec2::new(0.18 * (top + px), 0.0),
+                );
+                canvas.transformed(transform, |canvas| {
+                    canvas.draw_text(font, run, at, px, density, color)
+                });
+            } else {
+                canvas.draw_text(font, run, at, px, density, color);
+            }
+        };
+        for mut glyph in self.layout.glyphs.iter().copied() {
+            let col = self.start + glyph.cluster;
+            let edge = if self.gaps.is_empty() {
+                glyph.baseline.x
+            } else {
+                let i = self
+                    .layout
+                    .clusters
+                    .partition_point(|c| c.range.end <= glyph.cluster);
+                self.layout
+                    .clusters
+                    .get(i)
+                    .map_or(glyph.baseline.x, |c| c.x)
+            };
+            glyph.baseline.x += self
+                .gaps
+                .iter()
+                .filter(|g| g.0 <= edge)
+                .map(|g| g.2)
+                .sum::<f32>();
+            let x = self.origin + glyph.baseline.x;
+            if x + glyph.advance.abs() + px * 2. < clip.x || x - px * 2. > clip.right() {
+                continue;
+            }
+            let i = spans.partition_point(|s| s.end() <= col);
+            let next =
+                spans
+                    .get(i)
+                    .filter(|s| s.start <= col)
+                    .map_or((theme.text, false), |span| {
+                        let end = rich.partition_point(|(source, _)| source.start <= col);
+                        let styled = end.checked_sub(1).and_then(|i| rich.get(i)).and_then(
+                            |(source, kind)| {
+                                let unit = *kind == crate::editor_services::SemanticTokenKind::Unit
+                                    && span.kind == horizon_syntax::SyntaxKind::Number
+                                    && span.start == source.start
+                                    && span.length == source.length;
+                                ((source.kind == span.kind || unit)
+                                    && col < source.start + source.length)
+                                    .then(|| super::overlays::rich_semantic_ink(*kind, ink))
+                                    .flatten()
+                            },
+                        );
+                        styled.unwrap_or_else(|| (ink.color(span.kind), false))
+                    });
+            if style != next {
+                if !run.glyphs.is_empty() {
+                    draw_run(canvas, &run, style);
+                    run.glyphs.clear();
+                }
+                style = next;
+            }
+            run.glyphs.push(glyph);
+        }
+        if !run.glyphs.is_empty() {
+            draw_run(canvas, &run, style);
+        }
+        *glyphs = run.glyphs;
+    }
+}
+impl CodeEditor {
+    pub(super) fn editor_font(&self, font: &Font) -> Font {
+        let mut cache = self.code_font.borrow_mut();
+        if let Some((source, code)) = cache.as_ref()
+            && (font.id() == source.id() || font.id() == code.id())
+        {
+            return code.clone();
+        }
+        let code = font.with_features(self.font_features.clone());
+        *cache = Some((font.clone(), code.clone()));
+        code
+    }
+    pub(super) fn shaped_row(
+        &self,
+        font: &Font,
+        line: usize,
+        start: usize,
+        end: usize,
+        ime: Option<Range<usize>>,
+        origin: f32,
+    ) -> Row {
+        let text = self.doc.line_at(line);
+        let caret = self.doc.caret();
+        let inside = |p: TextPosition| {
+            p.line == line
+                && p.column >= start
+                && (p.column < end || (p.column == end && end == text.len()))
+        };
+        let split = (self.split_ligatures_at_caret && inside(caret))
+            .then(|| caret.column - start)
+            .or_else(|| {
+                self.services()
+                    .line_inlays(line)
+                    .iter()
+                    .find(|h| inside(h.position))
+                    .map(|h| h.position.column - start)
+            });
+        let mut options = self.text_options(None);
+        // Wrapping cuts a paragraph into rows, not independent bidi paragraphs.
+        // Cache the base level across every visible continuation of a long line.
+        if start != 0 || end != text.len() {
+            let version = self.doc.version();
+            let rtl = match self.paragraph_direction.get() {
+                Some((v, l, rtl)) if v == version && l == line => rtl,
+                _ => {
+                    let rtl =
+                        !text.is_ascii() && font.layout_shared(text, self.font_px, &options).rtl;
+                    self.paragraph_direction.set(Some((version, line, rtl)));
+                    rtl
+                }
+            };
+            options.direction = if rtl {
+                horizon_graphics::TextDirection::Rtl
+            } else {
+                horizon_graphics::TextDirection::Ltr
+            };
+        }
+        let layout = font.layout_at_caret(&text[start..end], self.font_px, &options, split);
+        let mut gaps = Vec::new();
+        let mut gap = |col: usize, width: f32, side: horizon_graphics::Affinity| {
+            gaps.push((layout.x_at(col - start, side), col, width, side));
+        };
+        for h in self
+            .services()
+            .line_inlays(line)
+            .iter()
+            .filter(|h| inside(h.position))
+        {
+            gap(
+                h.position.column,
+                crate::editor_services::inlay_pill_total_width(font, self.font_px, h),
+                Default::default(),
+            );
+        }
+        for edit in self.inline_diffs(line, start, end) {
+            gap(
+                edit.end.column,
+                font.layout_shared(&edit.text, self.font_px, &self.text_options(None))
+                    .size
+                    .x,
+                Default::default(),
+            );
+        }
+        let mut preedit_gap = None;
+        if inside(caret) || ime.is_some() {
+            let preview = if let Some(part) = ime {
+                Some(&self.composition_text[part])
+            } else if !self.composition_text.is_empty() {
+                None
+            } else if self.services.completions().is_empty() {
+                self.services
+                    .inline_completion()
+                    .and_then(|i| i.text.lines().next())
+            } else {
+                None
+            };
+            if let Some(text) = preview {
+                let width = font
+                    .layout_shared(text, self.font_px, &self.text_options(None))
+                    .size
+                    .x;
+                preedit_gap = Some((
+                    layout.x_at(caret.column - start, self.affinity(caret)),
+                    width,
+                ));
+                gap(caret.column, width, self.affinity(caret));
+            }
+        }
+        gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((x, _)) = &mut preedit_gap {
+            *x += origin
+                + gaps
+                    .iter()
+                    .take_while(|g| g.0 < *x)
+                    .map(|g| g.2)
+                    .sum::<f32>();
+        }
+        Row {
+            preedit_gap,
+            layout,
+            origin,
+            start,
+            gaps,
+        }
+    }
+}

@@ -1,0 +1,319 @@
+//! The order of one view (plan section 2.1). Frozen: a slot fills the methods called here and never
+//! changes the order.
+
+use horizon_nanite::gpu::GpuEnvironment;
+
+use crate::pass::PassDesc;
+use crate::resources::{Gpu, SceneResources, ViewResources};
+use crate::{HardwareRaster, RenderWorld3D, SoftwareRaster, View3D};
+use crate::{cull, debug, fog, gi, glass, light, material, post, probe, raster, shadow, sky, stream};
+
+/// The two occlusion passes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Occlusion {
+    /// What was visible in the last frame.
+    First = 0,
+    /// What the first pass took for hidden.
+    Second = 1,
+}
+
+/// The steps of `cs_make_args`, by the number the shader knows them by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ArgsStep {
+    FirstNodes = 0,
+    FirstClusters = 1,
+    SecondInstances = 2,
+    SecondNodes = 3,
+    SecondClusters = 4,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Step {
+    /// Pages that arrived, before anything reads them.
+    StreamUpload,
+    /// Clears the counters and copies the argument templates.
+    ResetArguments,
+    InstanceCull(Occlusion),
+    /// As many dispatches as the deepest mesh has levels.
+    NodeCull(Occlusion),
+    MakeArgs(ArgsStep),
+    ClusterCull(Occlusion),
+    /// Task and mesh shaders, or vertex pulling. The first pass clears the targets.
+    HardwareRaster(Occlusion),
+    SoftwareRaster(Occlusion),
+    MergeSoftware(Occlusion),
+    Hzb(Occlusion),
+    ShadowPages,
+    LightMasks,
+    Classify,
+    Shade,
+    Motion,
+    Gtao,
+    Gi,
+    Reflections,
+    Lighting,
+    Sky,
+    Fog,
+    Glass,
+    Taa,
+    Bloom,
+    Exposure,
+    ToneMap,
+    /// Draws over the layer when a visualiser is on.
+    Debug,
+    /// Copies counters and page requests to where the CPU reads them a few frames later.
+    ReadBack,
+}
+
+use ArgsStep::*;
+use Occlusion::{First, Second};
+use Step::*;
+
+/// Everything a view records, in order.
+pub const FRAME: &[Step] = &[
+    StreamUpload,
+    ResetArguments,
+    InstanceCull(First),
+    NodeCull(First),
+    MakeArgs(FirstNodes),
+    ClusterCull(First),
+    MakeArgs(FirstClusters),
+    HardwareRaster(First),
+    SoftwareRaster(First),
+    MergeSoftware(First),
+    Hzb(First),
+    InstanceCull(Second),
+    MakeArgs(SecondInstances),
+    NodeCull(Second),
+    MakeArgs(SecondNodes),
+    ClusterCull(Second),
+    MakeArgs(SecondClusters),
+    HardwareRaster(Second),
+    SoftwareRaster(Second),
+    MergeSoftware(Second),
+    Hzb(Second),
+    ShadowPages,
+    LightMasks,
+    Classify,
+    Shade,
+    Motion,
+    Gtao,
+    Gi,
+    Reflections,
+    Lighting,
+    Sky,
+    Fog,
+    Glass,
+    Taa,
+    Bloom,
+    Exposure,
+    ToneMap,
+    Debug,
+    ReadBack,
+];
+
+impl Step {
+    /// For debug groups and [`Stats3D::gpu_ms`](crate::Stats3D::gpu_ms).
+    pub fn name(self) -> &'static str {
+        match self {
+            StreamUpload => "stream upload",
+            ResetArguments => "reset arguments",
+            InstanceCull(First) => "instance cull 1",
+            InstanceCull(Second) => "instance cull 2",
+            NodeCull(First) => "node cull 1",
+            NodeCull(Second) => "node cull 2",
+            MakeArgs(FirstNodes) => "args after nodes 1",
+            MakeArgs(FirstClusters) => "args after clusters 1",
+            MakeArgs(SecondInstances) => "args after instances 2",
+            MakeArgs(SecondNodes) => "args after nodes 2",
+            MakeArgs(SecondClusters) => "args after clusters 2",
+            ClusterCull(First) => "cluster cull 1",
+            ClusterCull(Second) => "cluster cull 2",
+            HardwareRaster(First) => "hardware raster 1",
+            HardwareRaster(Second) => "hardware raster 2",
+            SoftwareRaster(First) => "software raster 1",
+            SoftwareRaster(Second) => "software raster 2",
+            MergeSoftware(First) => "software merge 1",
+            MergeSoftware(Second) => "software merge 2",
+            Hzb(First) => "hzb 1",
+            Hzb(Second) => "hzb 2",
+            ShadowPages => "shadow pages",
+            LightMasks => "light masks",
+            Classify => "classify",
+            Shade => "shade",
+            Motion => "motion",
+            Gtao => "gtao",
+            Gi => "gi",
+            Reflections => "reflections",
+            Lighting => "lighting",
+            Sky => "sky",
+            Fog => "fog",
+            Glass => "glass",
+            Taa => "taa",
+            Bloom => "bloom",
+            Exposure => "exposure",
+            ToneMap => "tone map",
+            Debug => "debug",
+            ReadBack => "read back",
+        }
+    }
+}
+
+/// All a step may use.
+pub struct FrameContext<'a> {
+    pub gpu: &'a Gpu,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    pub scene: &'a mut SceneResources,
+    /// The resources of the view being drawn.
+    pub targets: &'a mut ViewResources,
+    pub world: &'a RenderWorld3D,
+    pub view: &'a View3D,
+    /// The view's place in `RenderWorld3D::views`. History a folder keeps is kept a view.
+    pub view_index: usize,
+    /// Counts up with every encoded frame.
+    pub frame: u32,
+    /// Node levels to record: those of the deepest mesh that is loaded.
+    pub bvh_levels: u32,
+    pub hardware: HardwareRaster,
+    pub software: SoftwareRaster,
+}
+
+impl FrameContext<'_> {
+    pub fn environment(&self) -> &GpuEnvironment {
+        &self.world.environment
+    }
+}
+
+/// The state of every folder: pipelines, bind groups, history.
+pub struct Passes {
+    pub stream: stream::Stream,
+    pub cull: cull::Cull,
+    pub raster: raster::Raster,
+    pub shadow: shadow::Shadow,
+    pub light: light::Light,
+    pub material: material::Material,
+    pub post: post::Post,
+    pub gi: gi::Gi,
+    pub probe: probe::Probe,
+    pub sky: sky::Sky,
+    pub fog: fog::Fog,
+    pub glass: glass::Glass,
+    pub debug: debug::Debug,
+}
+
+impl Passes {
+    pub fn new(gpu: &Gpu) -> Self {
+        Self {
+            stream: stream::Stream::new(gpu),
+            cull: cull::Cull::new(gpu),
+            raster: raster::Raster::new(gpu),
+            shadow: shadow::Shadow::new(gpu),
+            light: light::Light::new(gpu),
+            material: material::Material::new(gpu),
+            post: post::Post::new(gpu),
+            gi: gi::Gi::new(gpu),
+            probe: probe::Probe::new(gpu),
+            sky: sky::Sky::new(gpu),
+            fog: fog::Fog::new(gpu),
+            glass: glass::Glass::new(gpu),
+            debug: debug::Debug::new(gpu),
+        }
+    }
+
+    /// One step. Tests can record any part of the frame with it.
+    pub fn step(&mut self, step: Step, ctx: &mut FrameContext<'_>) {
+        match step {
+            StreamUpload => self.stream.upload(ctx),
+            ResetArguments => self.cull.reset(ctx),
+            InstanceCull(pass) => self.cull.instances(ctx, pass),
+            NodeCull(pass) => self.cull.nodes(ctx, pass),
+            MakeArgs(step) => self.cull.make_args(ctx, step),
+            ClusterCull(pass) => self.cull.clusters(ctx, pass),
+            HardwareRaster(pass) => self.raster.hardware.record(ctx, pass),
+            SoftwareRaster(pass) => self.raster.software.record(ctx, pass),
+            MergeSoftware(pass) => self.raster.merge.record(ctx, pass, &self.raster.software),
+            Hzb(pass) => self.cull.hzb(ctx, pass),
+            ShadowPages => self.shadow.record(ctx),
+            LightMasks => self.light.masks(ctx),
+            Classify => self.material.classify(ctx),
+            Shade => self.material.shade(ctx),
+            Motion => self.material.motion(ctx),
+            Gtao => self.post.gtao(ctx),
+            Gi => self.gi.record(ctx),
+            Reflections => self.probe.record(ctx),
+            Lighting => self.light.lighting(ctx),
+            Sky => self.sky.record(ctx),
+            Fog => self.fog.record(ctx),
+            Glass => self.glass.record(ctx),
+            Taa => self.post.taa(ctx),
+            Bloom => self.post.bloom(ctx),
+            Exposure => self.post.exposure(ctx),
+            ToneMap => self.post.tone_map(ctx),
+            Debug => self.debug.record(ctx),
+            ReadBack => self.stream.read_back(ctx),
+        }
+    }
+}
+
+/// Records a whole view.
+pub fn record(passes: &mut Passes, ctx: &mut FrameContext<'_>) {
+    for step in FRAME {
+        ctx.encoder.push_debug_group(step.name());
+        passes.step(*step, ctx);
+        ctx.encoder.pop_debug_group();
+    }
+}
+
+/// The descriptions of every pass in the crate, which the tests check.
+pub fn pass_table() -> Vec<&'static PassDesc> {
+    [
+        cull::PASSES,
+        raster::hardware::PASSES,
+        raster::mesh::PASSES,
+        raster::vertex::PASSES,
+        raster::software::PASSES,
+        raster::merge::PASSES,
+        shadow::PASSES,
+        light::PASSES,
+        material::PASSES,
+        post::PASSES,
+        gi::PASSES,
+        probe::PASSES,
+        sky::PASSES,
+        fog::PASSES,
+        glass::PASSES,
+        debug::PASSES,
+        stream::PASSES,
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_follows_the_plan() {
+        let names: Vec<_> = FRAME.iter().map(|s| s.name()).collect();
+        let mut unique = names.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), names.len(), "each step runs once");
+        let at = |step: Step| FRAME.iter().position(|s| *s == step).unwrap();
+        // The arguments of a dispatch are made before it, and the lists they count before them.
+        for order in [
+            [InstanceCull(First), NodeCull(First), MakeArgs(FirstNodes), ClusterCull(First), MakeArgs(FirstClusters)],
+            [MakeArgs(FirstClusters), HardwareRaster(First), SoftwareRaster(First), MergeSoftware(First), Hzb(First)],
+            [Hzb(First), InstanceCull(Second), MakeArgs(SecondInstances), NodeCull(Second), MakeArgs(SecondNodes)],
+            [MakeArgs(SecondNodes), ClusterCull(Second), MakeArgs(SecondClusters), HardwareRaster(Second), Hzb(Second)],
+            [Hzb(Second), ShadowPages, LightMasks, Classify, Shade],
+            [Shade, Motion, Gtao, Gi, Lighting],
+            [Lighting, Sky, Fog, Glass, Taa],
+            [Taa, Bloom, Exposure, ToneMap, ReadBack],
+        ] {
+            assert!(order.windows(2).all(|pair| at(pair[0]) < at(pair[1])), "{order:?}");
+        }
+    }
+}

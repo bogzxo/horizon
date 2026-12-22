@@ -1,0 +1,36 @@
+# Horizon Testing for a phone: the device checks of Horizon.Testing.Android as one cdylib the
+# Android activity loads. Its own workspace, so the engine's workspace and its `unsafe_code`
+# lint stay as they are: the two `unsafe` lines a phone build needs live here (see src/lib.rs).
+#
+# Not built here: no Android target is installed on the machine this was written on, so this crate
+# has never been compiled. The versions of `android_logger` and `log` below were chosen without
+# being able to look them up. Build with `cargo ndk` or `xbuild`, see README.md.
+[package]
+name = "horizon-testing-android"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# `audio` is `cpal`, which builds `oboe-sys` (the NDK and cmake) on Android and `coreaudio-sys` (the
+# Apple SDK headers and clang) on iOS. Off, everything else still type-checks without either.
+default = ["audio"]
+audio = ["horizon/audio"]
+
+[dependencies]
+horizon = { path = "../..", default-features = false, features = ["gameplay", "assets", "tools", "effects"] }
+# One of the two activity backends has to be on for winit to build for Android. NativeActivity
+# needs no Java; GameActivity (feature `android-game-activity`) is what Android Studio's game
+# template uses, see README.md.
+winit = { version = "0.30", features = ["android-native-activity"] }
+log = "0.4"
+android_logger = "0.14"
+
+[workspace]
+
+[package.metadata.android]
+package = "dev.horizon.testing"
+build_targets = ["aarch64-linux-android"]

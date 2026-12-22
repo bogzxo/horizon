@@ -1,0 +1,25 @@
+﻿[package]
+name = "horizon-atlas"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# Loads sprite sheets, Aseprite files and their external tilesets straight out of any
+# `horizon_content::ContentSource` (packed, overlay, memory, fetch on the web).
+content = ["dep:horizon-content"]
+
+[dependencies]
+horizon-core.workspace = true
+horizon-graphics.workspace = true
+horizon-hidl.workspace = true
+horizon-content = { workspace = true, optional = true }
+glam.workspace = true
+flate2 = { version = "1.0", default-features = false, features = ["rust_backend"] }
+
+[dev-dependencies]
+pollster = "1.0"
+
+[lints]
+workspace = true
+

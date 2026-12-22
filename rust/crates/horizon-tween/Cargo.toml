@@ -1,0 +1,16 @@
+[package]
+name = "horizon-tween"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam.workspace = true
+
+# `Instant::now()` panics on wasm32-unknown-unknown, so a browser times motion leases with
+# `performance.now()`.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+web-sys = { version = "0.3", features = ["Window", "Performance"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,29 @@
+[package]
+name = "horizon-bridge"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+native-transport = []
+
+[dependencies]
+glam.workspace = true
+horizon-graphics.workspace = true
+horizon-input.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Overlapped named pipes for the Windows transport only (`src/windows_pipe.rs`). `tokio` has the
+# one safe client for them. Only its IO driver and a current-thread runtime are used, on a
+# thread of their own; sockets, the portable link and wasm do not see it.
+[target.'cfg(windows)'.dependencies]
+tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "sync"] }
+
+# The pipe server and the bounded waits of `tests/windows_pipe.rs`, never in the library.
+[target.'cfg(windows)'.dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["time"] }
+
+[lints]
+workspace = true

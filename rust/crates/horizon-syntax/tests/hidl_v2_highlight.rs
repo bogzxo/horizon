@@ -1,0 +1,63 @@
+use horizon_syntax::{LanguageRegistry, SyntaxKind, SyntaxSpan};
+
+fn kind_at(spans: &[SyntaxSpan], line: &str, text: &str) -> SyntaxKind {
+    let start = line.find(text).unwrap();
+    spans
+        .iter()
+        .find(|span| span.start <= start && span.end() >= start + text.len())
+        .unwrap_or_else(|| panic!("no span for {text:?} in {line:?}"))
+        .kind
+}
+
+#[test]
+fn packaged_hidl_highlights_schema_and_script_tokens() {
+    let registry = LanguageRegistry::new();
+    let source = [
+        "@range(0, 90deg) component Spinner {",
+        "    type: Rect, timeline: [0xa99bff, 0b10, 0o17, 12fr, 72px, 1.25e-2ms],",
+        "    label: $\"Rate {{literal}} {me.clock.read()}\", width: nodes.body.width",
+        "}",
+    ];
+    for file in ["a.hor", "a.scene.hor", "a.prefab.hor", "a.layout.hor"] {
+        let mut highlight = registry.textmate_for_file(file, None).unwrap();
+        let spans = highlight.read_lines(&source);
+        for (line, word, kind) in [
+            (0, "@range", SyntaxKind::Directive),
+            (0, "component", SyntaxKind::Keyword),
+            (0, "Spinner", SyntaxKind::Type),
+            (0, "90deg", SyntaxKind::Number),
+            (1, "type", SyntaxKind::Property),
+            (1, "Rect", SyntaxKind::Type),
+            (1, "0xa99bff", SyntaxKind::Number),
+            (1, "0b10", SyntaxKind::Number),
+            (1, "0o17", SyntaxKind::Number),
+            (1, "12fr", SyntaxKind::Number),
+            (1, "72px", SyntaxKind::Number),
+            (1, "1.25e-2ms", SyntaxKind::Number),
+            (2, "{{literal}}", SyntaxKind::Text),
+            (2, "me", SyntaxKind::Builtin),
+            (2, "clock", SyntaxKind::Property),
+            (2, "read", SyntaxKind::Call),
+            (2, "nodes", SyntaxKind::Builtin),
+            (2, "body", SyntaxKind::Property),
+        ] {
+            assert_eq!(
+                kind_at(&spans[line], source[line], word),
+                kind,
+                "{file} {word}"
+            );
+        }
+    }
+}
+
+#[test]
+fn packaged_hidl_incremental_matches_fresh_after_edit_inside_interpolation() {
+    let registry = LanguageRegistry::new();
+    let mut highlight = registry.textmate_for_file("a.hor", None).unwrap();
+    highlight.read_lines(&["let text = $\"value {", "  me.count", "} units\";"]);
+    let edited = ["let text = $\"value {", "  me.render(0x2a)", "} units\";"];
+    let spans = highlight.read_incremental(&edited, 2, 1).to_vec();
+    assert_eq!(kind_at(&spans[1], edited[1], "render"), SyntaxKind::Call);
+    assert_eq!(kind_at(&spans[2], edited[2], "units"), SyntaxKind::Text);
+    assert_eq!(spans, highlight.read_lines(&edited));
+}

@@ -1,0 +1,503 @@
+//! Scene components for 3D: meshes, blocks, lights, cameras and sound. Those of the physics world come
+//! from [`physics3d`](crate::physics3d).
+//!
+//! The fields and defaults are the contract. Slot 2D adds registry entries, snapshot codecs and the
+//! physics sync. Angles are degrees, lengths metres.
+
+use glam::{Vec2, Vec3, Vec4};
+use serde::{Deserialize, Serialize};
+
+pub use crate::assets3d::AssetPath;
+use crate::blockout3d::{BlockShape, BlockSpec, RoomOpening, RoomSide};
+use crate::core::Color;
+pub use crate::physics3d::{
+    BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, RigidBody3D, SpringArm3D,
+};
+pub use crate::render3d::{GiMode, Projection3D};
+use crate::scene::Component;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NaniteMesh3D {
+    pub asset: AssetPath,
+    pub cast_shadows: bool,
+    pub visible: bool,
+    /// In powers of two: 1 allows twice the error, -1 half of it.
+    pub lod_bias: f32,
+    pub tint: Color,
+}
+
+impl Default for NaniteMesh3D {
+    fn default() -> Self {
+        Self { asset: AssetPath::default(), cast_shadows: true, visible: true, lod_bias: 0.0, tint: Color::WHITE }
+    }
+}
+
+/// The `shape` of a [`PrototypeBlock3D`], in the order of [`BlockShape`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BlockKind3D {
+    #[default]
+    Box,
+    Sphere,
+    Cylinder,
+    Capsule,
+    Wedge,
+    LinearStairs,
+    CurvedStairs,
+    Archway,
+    DoorwayWall,
+    WindowWall,
+    HollowRoom,
+    Corridor,
+    Pillar,
+}
+
+/// What a block does to the blocks it overlaps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BlockCsg3D {
+    #[default]
+    None,
+    Subtract,
+    Union,
+}
+
+/// A block of the prototype kit. A shape ignores the fields it has no use for, so switching to another
+/// shape and back loses nothing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PrototypeBlock3D {
+    pub shape: BlockKind3D,
+    pub size: Vec3,
+    /// Name of a prototype material.
+    pub material: String,
+    pub collide: bool,
+    /// Of stairs.
+    pub steps: u16,
+    /// Of everything round.
+    pub sides: u16,
+    /// Of the walls of an archway, room or corridor, and the height of a pillar's base and capital.
+    pub thickness: f32,
+    /// x, y, width and height of a hole, from the middle of the wall's bottom edge. A room has it in its
+    /// front wall, unless it has no width or height.
+    pub opening: Vec4,
+    /// How far curved stairs turn.
+    pub angle: f32,
+    /// Inner radius of curved stairs.
+    pub radius: f32,
+    pub csg: BlockCsg3D,
+}
+
+impl Default for PrototypeBlock3D {
+    fn default() -> Self {
+        Self {
+            shape: BlockKind3D::Box,
+            size: Vec3::ONE,
+            material: "putty".into(),
+            collide: true,
+            steps: 8,
+            sides: 32,
+            thickness: 0.3,
+            opening: Vec4::new(0.0, 0.0, 1.0, 2.0),
+            angle: 90.0,
+            radius: 1.0,
+            csg: BlockCsg3D::None,
+        }
+    }
+}
+
+impl PrototypeBlock3D {
+    /// The block its mesh, collider and distance function are made from.
+    pub fn spec(&self) -> BlockSpec {
+        let Self { steps, sides, thickness, opening, angle, radius, .. } = *self;
+        let shape = match self.shape {
+            BlockKind3D::Box => BlockShape::Box,
+            BlockKind3D::Sphere => BlockShape::Sphere { sides },
+            BlockKind3D::Cylinder => BlockShape::Cylinder { sides },
+            BlockKind3D::Capsule => BlockShape::Capsule { sides },
+            BlockKind3D::Wedge => BlockShape::Wedge,
+            BlockKind3D::LinearStairs => BlockShape::LinearStairs { steps },
+            BlockKind3D::CurvedStairs => BlockShape::CurvedStairs { steps, angle, inner_radius: radius },
+            BlockKind3D::Archway => BlockShape::Archway { thickness, sides },
+            BlockKind3D::DoorwayWall => BlockShape::DoorwayWall { opening },
+            BlockKind3D::WindowWall => BlockShape::WindowWall { opening },
+            BlockKind3D::HollowRoom => BlockShape::HollowRoom {
+                thickness,
+                openings: (opening.z > 0.0 && opening.w > 0.0)
+                    .then_some(RoomOpening { side: RoomSide::Front, opening })
+                    .into_iter()
+                    .collect(),
+            },
+            BlockKind3D::Corridor => BlockShape::Corridor { thickness },
+            BlockKind3D::Pillar => BlockShape::Pillar { sides, base: thickness, capital: thickness },
+        };
+        BlockSpec { shape, size: self.size }
+    }
+}
+
+/// Replaces a material of the mesh beside it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Material3D {
+    /// Name of the slot to replace. Empty for slot 0.
+    pub slot: String,
+    pub base_color: Vec4,
+    pub metallic: f32,
+    pub roughness: f32,
+    pub emissive: Vec3,
+    pub emissive_strength: f32,
+    pub normal_strength: f32,
+    pub occlusion: f32,
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
+    pub opacity: f32,
+    pub ior: f32,
+    /// 0 for no alpha test.
+    pub alpha_cutout: f32,
+    pub two_sided: bool,
+    pub unlit: bool,
+    pub uv_scale: Vec2,
+    pub triplanar: bool,
+    pub base_color_map: AssetPath,
+    pub normal_map: AssetPath,
+    /// Occlusion in red, roughness in green, metallic in blue.
+    pub orm_map: AssetPath,
+    pub emissive_map: AssetPath,
+}
+
+impl Default for Material3D {
+    fn default() -> Self {
+        Self {
+            slot: String::new(),
+            base_color: Vec4::ONE,
+            metallic: 0.0,
+            roughness: 0.6,
+            emissive: Vec3::ZERO,
+            emissive_strength: 1.0,
+            normal_strength: 1.0,
+            occlusion: 1.0,
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.0,
+            opacity: 1.0,
+            ior: 1.5,
+            alpha_cutout: 0.0,
+            two_sided: false,
+            unlit: false,
+            uv_scale: Vec2::ONE,
+            triplanar: false,
+            base_color_map: AssetPath::default(),
+            normal_map: AssetPath::default(),
+            orm_map: AssetPath::default(),
+            emissive_map: AssetPath::default(),
+        }
+    }
+}
+
+/// Shines along the entity's -Z.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DirectionalLight3D {
+    pub color: Color,
+    /// Lux.
+    pub illuminance: f32,
+    /// How large it looks in the sky, which softens its shadows.
+    pub angular_size: f32,
+    pub cast_shadows: bool,
+}
+
+impl Default for DirectionalLight3D {
+    fn default() -> Self {
+        Self { color: Color::WHITE, illuminance: 90_000.0, angular_size: 0.53, cast_shadows: true }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OmniLight3D {
+    pub color: Color,
+    /// Candela.
+    pub intensity: f32,
+    pub range: f32,
+    pub source_radius: f32,
+    pub cast_shadows: bool,
+}
+
+impl Default for OmniLight3D {
+    fn default() -> Self {
+        Self { color: Color::WHITE, intensity: 800.0, range: 10.0, source_radius: 0.05, cast_shadows: false }
+    }
+}
+
+/// Shines along the entity's -Z.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpotLight3D {
+    pub color: Color,
+    /// Candela.
+    pub intensity: f32,
+    pub range: f32,
+    pub source_radius: f32,
+    pub cast_shadows: bool,
+    /// From the axis to where the light starts to fall off.
+    pub inner_angle: f32,
+    /// From the axis to where it ends.
+    pub outer_angle: f32,
+}
+
+impl Default for SpotLight3D {
+    fn default() -> Self {
+        Self {
+            color: Color::WHITE,
+            intensity: 800.0,
+            range: 10.0,
+            source_radius: 0.05,
+            cast_shadows: false,
+            inner_angle: 20.0,
+            outer_angle: 35.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Sky3D {
+    #[default]
+    Atmosphere,
+    Color,
+    None,
+}
+
+/// The `gi` of a [`WorldEnvironment3D`]. The renderer's settings may allow less.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Gi3D {
+    Off,
+    Sky,
+    #[default]
+    Probes,
+    RadianceCache,
+}
+
+impl From<Gi3D> for GiMode {
+    fn from(gi: Gi3D) -> Self {
+        match gi {
+            Gi3D::Off => Self::Off,
+            Gi3D::Sky => Self::Sky,
+            Gi3D::Probes => Self::Probes,
+            Gi3D::RadianceCache => Self::RadianceCache,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Exposure3D {
+    #[default]
+    Auto,
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ToneMap3D {
+    None,
+    #[default]
+    Aces,
+    Agx,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorldEnvironment3D {
+    pub sky: Sky3D,
+    pub sky_color: Color,
+    pub sky_intensity: f32,
+    pub ambient: Color,
+    pub gi: Gi3D,
+    pub gi_intensity: f32,
+    /// 0 for no fog.
+    pub fog_density: f32,
+    pub fog_height: f32,
+    pub fog_falloff: f32,
+    /// From -1, back towards the light, to 1, straight on.
+    pub fog_anisotropy: f32,
+    pub fog_color: Color,
+    pub exposure: Exposure3D,
+    /// In stops.
+    pub exposure_bias: f32,
+    pub tonemap: ToneMap3D,
+    pub bloom: bool,
+    pub bloom_intensity: f32,
+    pub bloom_threshold: f32,
+}
+
+impl Default for WorldEnvironment3D {
+    fn default() -> Self {
+        Self {
+            sky: Sky3D::Atmosphere,
+            sky_color: Color { r: 0.4, g: 0.6, b: 0.9, a: 1.0 },
+            sky_intensity: 1.0,
+            ambient: Color::BLACK,
+            gi: Gi3D::Probes,
+            gi_intensity: 1.0,
+            fog_density: 0.0,
+            fog_height: 0.0,
+            fog_falloff: 0.1,
+            fog_anisotropy: 0.3,
+            fog_color: Color::WHITE,
+            exposure: Exposure3D::Auto,
+            exposure_bias: 0.0,
+            tonemap: ToneMap3D::Aces,
+            bloom: true,
+            bloom_intensity: 0.25,
+            bloom_threshold: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProbeRefresh3D {
+    /// When it is placed or moved.
+    #[default]
+    Once,
+    Always,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReflectionProbe3D {
+    /// Of its box, around the entity.
+    pub size: Vec3,
+    /// How far inside the box's edge it fades.
+    pub blend: f32,
+    pub refresh: ProbeRefresh3D,
+    /// The higher one wins where boxes overlap.
+    pub priority: i32,
+}
+
+impl Default for ReflectionProbe3D {
+    fn default() -> Self {
+        Self { size: Vec3::splat(10.0), blend: 1.0, refresh: ProbeRefresh3D::Once, priority: 0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CameraProjection3D {
+    #[default]
+    Perspective,
+    Orthographic,
+}
+
+/// Looks along the entity's -Z.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Camera3D {
+    /// Vertical, for a perspective camera.
+    pub fov: f32,
+    pub near: f32,
+    pub active: bool,
+    pub projection: CameraProjection3D,
+    /// From the bottom of the view to its top, for an orthographic camera.
+    pub height: f32,
+}
+
+impl Default for Camera3D {
+    fn default() -> Self {
+        Self { fov: 70.0, near: 0.05, active: true, projection: CameraProjection3D::Perspective, height: 10.0 }
+    }
+}
+
+impl Camera3D {
+    /// As the renderer takes it.
+    pub fn projection(&self) -> Projection3D {
+        match self.projection {
+            CameraProjection3D::Perspective => Projection3D::Perspective { fov: self.fov },
+            CameraProjection3D::Orthographic => Projection3D::Orthographic { height: self.height },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AudioBus3D {
+    Music,
+    #[default]
+    Effects,
+    Interface,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AudioRolloff3D {
+    #[default]
+    Linear,
+    Logarithmic,
+}
+
+/// As `AudioSource2D`, with a place in 3D. It holds the path of its clip and no voice, so scenes that use
+/// it load without the `audio` feature too.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioSource3D {
+    pub clip: AssetPath,
+    pub bus: AudioBus3D,
+    pub volume: f32,
+    pub pitch: f32,
+    pub looping: bool,
+    pub spatialize: bool,
+    /// Full volume up to here.
+    pub min_distance: f32,
+    /// Silent from here on.
+    pub max_distance: f32,
+    pub rolloff: AudioRolloff3D,
+    /// Seconds a started sound takes to come up from silence.
+    pub fade_in: f32,
+    /// Whole angle of the cone along -Z it is heard in. 360 for every direction.
+    pub cone_angle: f32,
+}
+
+impl Default for AudioSource3D {
+    fn default() -> Self {
+        Self {
+            clip: AssetPath::default(),
+            bus: AudioBus3D::Effects,
+            volume: 1.0,
+            pitch: 1.0,
+            looping: false,
+            spatialize: true,
+            min_distance: 1.0,
+            max_distance: 40.0,
+            rolloff: AudioRolloff3D::Linear,
+            fade_in: 0.0,
+            cone_angle: 360.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioListener3D {
+    pub active: bool,
+}
+
+impl Default for AudioListener3D {
+    fn default() -> Self {
+        Self { active: true }
+    }
+}
+
+impl Component for NaniteMesh3D {}
+impl Component for PrototypeBlock3D {}
+impl Component for Material3D {}
+impl Component for DirectionalLight3D {}
+impl Component for OmniLight3D {}
+impl Component for SpotLight3D {}
+impl Component for WorldEnvironment3D {}
+impl Component for ReflectionProbe3D {}
+impl Component for Camera3D {}
+impl Component for AudioSource3D {}
+impl Component for AudioListener3D {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_room_has_a_door_only_where_its_opening_has_an_area() {
+        let mut block = PrototypeBlock3D { shape: BlockKind3D::HollowRoom, ..Default::default() };
+        let openings = |block: &PrototypeBlock3D| match block.spec().shape {
+            BlockShape::HollowRoom { openings, .. } => openings.len(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(openings(&block), 1);
+        block.opening.z = 0.0;
+        assert_eq!(openings(&block), 0);
+    }
+
+    #[test]
+    fn a_default_block_is_a_metre_cube() {
+        assert_eq!(PrototypeBlock3D::default().spec(), BlockSpec::default());
+    }
+}

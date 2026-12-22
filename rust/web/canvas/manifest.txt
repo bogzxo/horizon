@@ -1,0 +1,6 @@
+canvas/lang/en/hud.hor
+canvas/lang/en/parts/controls.hor
+canvas/lang/en.hor
+canvas/lang/fr/hud.hor
+canvas/lang/fr/parts/controls.hor
+canvas/lang/fr.hor

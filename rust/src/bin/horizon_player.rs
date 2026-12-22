@@ -1,0 +1,1048 @@
+use std::{
+    cell::{Cell, RefCell},
+    env,
+    path::PathBuf,
+    process::ExitCode,
+    rc::Rc,
+    sync::Arc,
+};
+
+use horizon::{
+    EngineConfig, GameEngine, LocalBridge,
+    assets2d::{Assets2D, Registry, SceneAssets, SceneSpec, standard_snapshot_codecs},
+    bridge::{self, BridgeMessage, HelloMessage},
+    content::{ContentStore, DiskSource},
+    core::Color,
+    hidl::Value,
+    scene::{World, WorldSnapshot},
+    scene2d::{Scene2D, Scene2DApp, Scene2DContext},
+};
+
+#[cfg(feature = "scripting")]
+use horizon::{
+    camera::{ActiveCamera2D, Camera2D},
+    core::Rect,
+    gameplay::{
+        DirFiles, FieldOverride, GameplayHost, InputBinder, Pack, ProjectFiles, ReplayChange,
+        ScriptFault, ScriptProject, ScriptSource, ScriptTier, TickInput, TimeTravelStatus,
+        TrailPose, build_native_image, native_image, parse_manifest_actions,
+    },
+    glam::{Affine2, Vec2},
+    scene::EntityId,
+    scene2d::{EditorCamera2D, Pick, Pick2D},
+};
+
+const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--vm | --no-aot] [--emit-hni FILE]\n  --vm, --no-aot  run the scripts on the bytecode VM, not from the game's NativeAOT image\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni";
+
+#[derive(Clone)]
+struct Options {
+    project: Option<PathBuf>,
+    pack: Option<PathBuf>,
+    scene: Option<String>,
+    bridge: Option<String>,
+    headless_ticks: Option<u32>,
+    verify_replay: Option<u32>,
+    /// Leave the NativeAOT image of the game alone.
+    #[cfg(feature = "scripting")]
+    vm: bool,
+    #[cfg(feature = "scripting")]
+    emit_hni: Option<PathBuf>,
+}
+
+fn options() -> Result<Option<Options>, String> {
+    let mut project = None;
+    let mut pack = None;
+    let mut scene = None;
+    let mut bridge = None;
+    let mut headless_ticks = None;
+    let mut verify_replay = None;
+    #[cfg(feature = "scripting")]
+    let (mut vm, mut emit_hni) = (false, None);
+    let mut args = env::args_os().skip(1);
+    while let Some(argument) = args.next() {
+        if argument == "--help" || argument == "-h" {
+            return Ok(None);
+        }
+        #[cfg(feature = "scripting")]
+        if argument == "--vm" || argument == "--no-aot" {
+            vm = true;
+            continue;
+        }
+        let key = argument.to_str().ok_or("argument name must be UTF-8")?;
+        let value = args
+            .next()
+            .ok_or_else(|| format!("missing value for {key}"))?;
+        if key == "--project" {
+            project = Some(PathBuf::from(value));
+            continue;
+        }
+        if key == "--pack" {
+            pack = Some(PathBuf::from(value));
+            continue;
+        }
+        #[cfg(feature = "scripting")]
+        if key == "--emit-hni" {
+            emit_hni = Some(PathBuf::from(value));
+            continue;
+        }
+        let value = value
+            .into_string()
+            .map_err(|_| format!("{key} value must be UTF-8"))?;
+        match key {
+            "--scene" => scene = Some(value),
+            "--bridge" => bridge = Some(value),
+            "--headless-ticks" => {
+                headless_ticks = Some(value.parse().map_err(|_| "invalid headless tick count")?)
+            }
+            "--verify-replay" => {
+                verify_replay = Some(value.parse().map_err(|_| "invalid replay tick count")?)
+            }
+            _ => return Err(format!("unknown argument {key}")),
+        }
+    }
+    if verify_replay.is_some() && headless_ticks.is_none() {
+        return Err("--verify-replay requires --headless-ticks".into());
+    }
+    if project.is_some() && pack.is_some() {
+        return Err("pass either --project or --pack, not both".into());
+    }
+    if project.is_none() && pack.is_none() {
+        #[cfg(feature = "scripting")]
+        {
+            if let Some(found) = Pack::beside_executable() {
+                pack = Some(found);
+            } else {
+                return Err("missing --project or --pack (and no game.hpak beside executable)".into());
+            }
+        }
+        #[cfg(not(feature = "scripting"))]
+        {
+            return Err("missing --project".into());
+        }
+    }
+    Ok(Some(Options {
+        project,
+        pack,
+        scene,
+        bridge,
+        headless_ticks,
+        verify_replay,
+        #[cfg(feature = "scripting")]
+        vm,
+        #[cfg(feature = "scripting")]
+        emit_hni,
+    }))
+}
+
+/// Extracts `entry_scene: "..."` from a `project.hor` manifest if present.
+#[cfg(feature = "scripting")]
+fn entry_scene_from_manifest(files: &dyn ProjectFiles) -> Option<String> {
+    let bytes = files.read("project.hor").ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("entry_scene") else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix(':') else {
+            continue;
+        };
+        let value = rest.trim().trim_end_matches(',').trim();
+        let unquoted = value.strip_prefix('"').and_then(|s| s.strip_suffix('"'))?;
+        if !unquoted.is_empty() {
+            return Some(unquoted.to_owned());
+        }
+    }
+    None
+}
+
+#[cfg(feature = "scripting")]
+fn status_json(status: &TimeTravelStatus) -> bridge::json::Value {
+    bridge::json::json!({
+        "tick": status.tick,
+        "paused": status.paused,
+        "range": status.range.map(|(lo, hi)| [lo, hi]),
+        "fault": status.fault.as_ref().map(|f| bridge::json::json!({
+            "tick": f.tick,
+            "typeName": f.type_name,
+            "hook": f.hook,
+            "path": f.path,
+            "line": f.line,
+            "message": f.message,
+        })),
+    })
+}
+
+#[cfg(feature = "scripting")]
+fn parse_sources(args: &bridge::json::Value) -> Result<Vec<ScriptSource>, String> {
+    let items = args
+        .get("sources")
+        .and_then(bridge::json::Value::as_array)
+        .ok_or("missing 'sources' array")?;
+    let mut sources = Vec::with_capacity(items.len());
+    for item in items {
+        let path = item
+            .get("path")
+            .and_then(bridge::json::Value::as_str)
+            .ok_or("source entry missing 'path'")?;
+        let text = item
+            .get("text")
+            .and_then(bridge::json::Value::as_str)
+            .ok_or("source entry missing 'text'")?;
+        sources.push(ScriptSource::new(path, text));
+    }
+    Ok(sources)
+}
+
+/// Entity ids on the wire, as the authoring messages give them.
+#[cfg(feature = "scripting")]
+fn wire_id(id: EntityId) -> u64 {
+    (u64::from(id.generation()) << 32) | id.index() as u64
+}
+
+#[cfg(feature = "scripting")]
+fn script_value(value: &bridge::json::Value) -> Value {
+    use bridge::json::Value as Json;
+    match value {
+        Json::Null => Value::Null,
+        Json::Bool(b) => Value::Bool(*b),
+        Json::Number(n) => Value::Number(n.as_f64().unwrap_or(0.0)),
+        Json::String(s) => Value::String(s.as_str().into()),
+        Json::Array(items) => Value::Array(items.iter().map(script_value).collect()),
+        Json::Object(entries) => Value::Object(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), script_value(value)))
+                .collect(),
+        ),
+    }
+}
+
+/// The entity `args.entity` names: its id, or its name or scene path.
+#[cfg(feature = "scripting")]
+fn entity_argument(
+    host: &GameplayHost,
+    world: &World,
+    args: &bridge::json::Value,
+) -> Result<EntityId, String> {
+    let wanted = args.get("entity").ok_or("missing 'entity'")?;
+    let found = match wanted.as_u64() {
+        Some(id) => world.iter().map(|(e, _)| e).find(|&e| wire_id(e) == id),
+        None => {
+            let name = wanted.as_str().ok_or("'entity' must be an id or a name")?;
+            world
+                .iter()
+                .map(|(e, _)| e)
+                .find(|&e| host.scene_path(e) == Some(name))
+                .or_else(|| world.find(name))
+        }
+    };
+    found.ok_or_else(|| format!("unknown entity {wanted}"))
+}
+
+#[cfg(feature = "scripting")]
+fn trail_json(trail: &[TrailPose]) -> bridge::json::Value {
+    trail
+        .iter()
+        .map(|pose| {
+            bridge::json::json!({
+                "tick": pose.tick,
+                "x": pose.position.x,
+                "y": pose.position.y,
+                "rotation": pose.rotation,
+            })
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
+
+#[cfg(feature = "scripting")]
+fn replay_change(args: &bridge::json::Value) -> Result<ReplayChange, String> {
+    let scripts = match args.get("sources") {
+        Some(_) => parse_sources(args)?,
+        None => Vec::new(),
+    };
+    let fields = args
+        .get("overrides")
+        .and_then(bridge::json::Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|item| {
+            let text = |key: &str| {
+                item.get(key)
+                    .and_then(bridge::json::Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("override missing '{key}'"))
+            };
+            Ok(FieldOverride {
+                instance: text("instance")?,
+                field: text("field")?,
+                value: script_value(item.get("value").ok_or("override missing 'value'")?),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(ReplayChange { scripts, fields })
+}
+
+/// What is at a point of the game view: `x`, `y` in its pixels, or `world_x`, `world_y`.
+#[cfg(feature = "scripting")]
+fn pick_at(
+    host: &mut GameplayHost,
+    world: &World,
+    viewport: Rect,
+    args: &bridge::json::Value,
+) -> Result<bridge::json::Value, String> {
+    let number = |key: &str| args.get(key).and_then(bridge::json::Value::as_f64);
+    let point = match (number("world_x"), number("world_y"), number("x"), number("y")) {
+        (Some(x), Some(y), _, _) => Vec2::new(x as f32, y as f32),
+        (_, _, Some(x), Some(y)) => {
+            let default = Camera2D::new(viewport.size());
+            let camera = match world.resources.get::<EditorCamera2D>() {
+                Some(editor) => editor.apply_to(default),
+                None => world
+                    .resources
+                    .get::<ActiveCamera2D>()
+                    .map_or(default, |active| active.camera),
+            };
+            camera.screen_to_world(Vec2::new(x as f32, y as f32), viewport)
+        }
+        _ => return Err("pick_at needs 'world_x' and 'world_y', or 'x' and 'y'".into()),
+    };
+    if args.get("pause").and_then(bridge::json::Value::as_bool) == Some(true) {
+        host.pause();
+    }
+    let picked = Pick2D::extract(world, Affine2::IDENTITY)
+        .pick_point(point)
+        .into_iter()
+        .next();
+    let entity = picked.and_then(|id| {
+        let entity = world.entity(id)?;
+        let writer = host.pose_writer(world, id).map(|w| {
+            bridge::json::json!({
+                "path": w.path,
+                "line": w.line,
+                "hook": w.hook,
+                "tick": w.tick,
+            })
+        });
+        Some(bridge::json::json!({
+            "entityId": wire_id(id),
+            "entityName": entity.name,
+            "scenePath": host.scene_path(id),
+            "prefab": host.declared_prefab(id),
+            "lastPoseWriter": writer,
+        }))
+    });
+    Ok(bridge::json::json!({
+        "status": status_json(&host.time_travel_status()),
+        "world": [point.x, point.y],
+        "picked": entity,
+    }))
+}
+
+#[cfg(feature = "scripting")]
+fn handle_time_travel(
+    host: &mut GameplayHost,
+    world: &mut World,
+    dt: f32,
+    viewport: Rect,
+    op: &str,
+    args: &bridge::json::Value,
+) -> Result<bridge::json::Value, String> {
+    match op {
+        "pick_at" => pick_at(host, world, viewport, args),
+        "entities" => {
+            let entities: Vec<bridge::json::Value> = world
+                .iter()
+                .map(|(id, entity)| {
+                    bridge::json::json!({
+                        "entityId": wire_id(id),
+                        "name": entity.name,
+                        "parentId": entity.parent().map(wire_id),
+                        "scenePath": host.scene_path(id),
+                    })
+                })
+                .collect();
+            Ok(bridge::json::json!({
+                "status": status_json(&host.time_travel_status()),
+                "entities": entities,
+            }))
+        }
+        "entity_trail" => {
+            let entity = entity_argument(host, world, args)?;
+            Ok(bridge::json::json!({
+                "status": status_json(&host.time_travel_status()),
+                "entityId": wire_id(entity),
+                "trail": trail_json(&host.entity_trail(entity)),
+            }))
+        }
+        "preview_replay" | "replay_from_tick" => {
+            let entity = entity_argument(host, world, args)?;
+            let from = args
+                .get("tick")
+                .and_then(bridge::json::Value::as_u64)
+                .ok_or("missing 'tick'")?;
+            let change = replay_change(args)?;
+            let run = if op == "preview_replay" {
+                host.preview_replay(world, dt, entity, from, &change)
+            } else {
+                host.replay_from_tick(world, dt, entity, from, &change)
+            }
+            .map_err(|e| e.to_string())?;
+            Ok(bridge::json::json!({
+                "status": status_json(&host.time_travel_status()),
+                "entityId": wire_id(entity),
+                "fromTick": run.from_tick,
+                "toTick": run.to_tick,
+                "before": trail_json(&run.before),
+                "after": trail_json(&run.after),
+                "fault": run.fault.as_ref().map(|f| bridge::json::json!({
+                    "tick": f.tick,
+                    "path": f.path,
+                    "line": f.line,
+                    "message": f.message,
+                })),
+            }))
+        }
+        "status" => Ok(status_json(&host.time_travel_status())),
+        "pause" => {
+            host.pause();
+            Ok(status_json(&host.time_travel_status()))
+        }
+        "resume" => {
+            host.resume();
+            Ok(status_json(&host.time_travel_status()))
+        }
+        "step" => {
+            host.step_forward(world, dt, &TickInput::default())
+                .map_err(|e| e.to_string())?;
+            Ok(status_json(&host.time_travel_status()))
+        }
+        "step_back" => {
+            let ticks = args
+                .get("ticks")
+                .and_then(bridge::json::Value::as_u64)
+                .unwrap_or(1);
+            host.step_back(world, ticks).map_err(|e| e.to_string())?;
+            Ok(status_json(&host.time_travel_status()))
+        }
+        "rewind_to_tick" => {
+            let tick = args
+                .get("tick")
+                .and_then(bridge::json::Value::as_u64)
+                .ok_or("missing 'tick'")?;
+            host.rewind_to_tick(world, tick).map_err(|e| e.to_string())?;
+            Ok(status_json(&host.time_travel_status()))
+        }
+        "heatmap" => {
+            let lines: Vec<bridge::json::Value> = host
+                .heatmap()
+                .into_iter()
+                .map(|l| {
+                    bridge::json::json!({
+                        "path": l.path,
+                        "line": l.line,
+                        "executions": l.executions,
+                        "allocations": l.allocations,
+                    })
+                })
+                .collect();
+            Ok(bridge::json::json!({
+                "status": status_json(&host.time_travel_status()),
+                "lines": lines,
+            }))
+        }
+        "reload_scripts" => {
+            let sources = parse_sources(args)?;
+            let report = host
+                .reload_scripts(world, &sources)
+                .map_err(|e| e.to_string())?;
+            Ok(bridge::json::json!({
+                "status": status_json(&host.time_travel_status()),
+                "report": {
+                    "migrated": report.migrated,
+                    "retained": report.retained,
+                    "reloadHooks": report.reload_hooks,
+                    "behaviours": report.behaviours,
+                }
+            }))
+        }
+        "fix_and_resume" => {
+            let sources = parse_sources(args)?;
+            let report = host
+                .fix_and_resume(world, dt, &sources)
+                .map_err(|e| e.to_string())?;
+            Ok(bridge::json::json!({
+                "status": status_json(&host.time_travel_status()),
+                "report": {
+                    "migrated": report.migrated,
+                    "retained": report.retained,
+                    "reloadHooks": report.reload_hooks,
+                    "behaviours": report.behaviours,
+                }
+            }))
+        }
+        other => Err(format!("unknown time_travel op '{other}'")),
+    }
+}
+
+fn manifest_name(source: &str) -> Option<String> {
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("name:") {
+            let val = rest.trim().trim_end_matches(',').trim();
+            let unquoted = val
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(val)
+                .trim();
+            if !unquoted.is_empty() {
+                return Some(unquoted.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn clean_window_title(project_name: Option<&str>, scene_name: &str) -> String {
+    fn strip_verbatim(s: &str) -> &str {
+        s.strip_prefix(r"\\?\").unwrap_or(s).trim()
+    }
+    if let Some(name) = project_name.map(strip_verbatim).filter(|s| !s.is_empty()) {
+        return name.to_owned();
+    }
+    let scene = strip_verbatim(scene_name);
+    if !scene.is_empty() {
+        return scene.to_owned();
+    }
+    "Horizon Player".to_owned()
+}
+
+struct Player {
+    title: String,
+    assets: SceneAssets,
+    scene: Arc<SceneSpec>,
+    #[cfg(feature = "scripting")]
+    gameplay: Option<Rc<RefCell<GameplayHost>>>,
+    #[cfg(feature = "scripting")]
+    input_binder: Option<InputBinder>,
+    #[cfg(feature = "scripting")]
+    last_fault: Rc<RefCell<Option<ScriptFault>>>,
+    result: Rc<RefCell<Result<(), String>>>,
+    fixed_ticks: Rc<Cell<u32>>,
+}
+
+impl Scene2DApp for Player {
+    fn init(&mut self, ctx: &mut Scene2DContext<'_>) {
+        if !self.title.is_empty() {
+            ctx.commands.set_title(self.title.clone());
+        }
+        ctx.world.resources.insert(self.assets.clone());
+        #[cfg(feature = "scripting")]
+        let report = if let Some(gameplay) = &self.gameplay {
+            let host = gameplay.borrow();
+            self.scene
+                .apply_with(ctx.world, host.registry(), Some(&self.assets))
+        } else {
+            self.scene
+                .apply_with(ctx.world, &Registry::standard(), Some(&self.assets))
+        };
+        #[cfg(not(feature = "scripting"))]
+        let report = self
+            .scene
+            .apply_with(ctx.world, &Registry::standard(), Some(&self.assets));
+        #[cfg(feature = "gameplay")]
+        if let Some(Value::Vector(xy)) = setting(&self.scene, "gravity")
+            && let [x, y] = xy.as_slice()
+        {
+            ctx.world
+                .resources
+                .get_or_default::<horizon::physics2d::PhysicsWorld2D>()
+                .world
+                .set_gravity(horizon::glam::Vec2::new(*x, *y));
+        }
+        if !report.is_clean() {
+            let error = format!("scene application failed: {report:?}");
+            eprintln!("horizon-player: {error}");
+            *self.result.borrow_mut() = Err(error);
+            ctx.commands.exit();
+        }
+    }
+
+    fn update(&mut self, ctx: &mut Scene2DContext<'_>, _dt: f32) {
+        #[cfg(feature = "scripting")]
+        if let Some(binder) = &mut self.input_binder {
+            binder.observe(ctx.input);
+        }
+    }
+
+    fn fixed_update(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32) {
+        #[cfg(feature = "scripting")]
+        if let Some(gameplay) = &self.gameplay {
+            let mut host = gameplay.borrow_mut();
+            if host.time_travel_status().paused || host.fault().is_some() {
+                return;
+            }
+            let input = match &mut self.input_binder {
+                Some(binder) => binder.take_tick_input(ctx.input),
+                None => TickInput::default(),
+            };
+            if let Err(fault) = host.begin_tick(ctx.world, &input) {
+                eprintln!("horizon-player: script fault: {fault}");
+                *self.last_fault.borrow_mut() = Some(fault);
+                return;
+            }
+            if let Err(fault) = host.fixed_tick(ctx.world, dt, &input) {
+                eprintln!("horizon-player: script fault: {fault}");
+                *self.last_fault.borrow_mut() = Some(fault);
+                return;
+            }
+        }
+        self.fixed_ticks
+            .set(self.fixed_ticks.get().saturating_add(1));
+    }
+
+    fn fixed_step_done(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32) {
+        #[cfg(feature = "scripting")]
+        if let Some(gameplay) = &self.gameplay {
+            let mut host = gameplay.borrow_mut();
+            if host.time_travel_status().paused || host.fault().is_some() {
+                return;
+            }
+            if let Err(fault) = host.end_tick(ctx.world, dt) {
+                eprintln!("horizon-player: script fault: {fault}");
+                *self.last_fault.borrow_mut() = Some(fault);
+            }
+            let printed = host.take_output();
+            if !printed.is_empty() {
+                print!("{printed}");
+            }
+        }
+    }
+}
+
+fn setting<'a>(scene: &'a SceneSpec, name: &str) -> Option<&'a Value> {
+    scene
+        .properties
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value)
+}
+
+fn replay(
+    world: &mut World,
+    scope: SceneAssets,
+    #[cfg(feature = "scripting")] gameplay: Option<&Rc<RefCell<GameplayHost>>>,
+    ticks: u32,
+    dt: f32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "scripting")]
+    if let Some(gameplay) = gameplay {
+        let mut host = gameplay.borrow_mut();
+        host.record_history((ticks as usize).saturating_add(4));
+        // Machine code does not run while lines are counted, and it is what is to be replayed.
+        if matches!(host.tier(), ScriptTier::Native { .. }) {
+            host.vm_mut().disable_counters();
+        }
+        let start = host.tick();
+        host.begin_tick(world, &TickInput::default())
+            .map_err(|f| f.to_string())?;
+        for _ in 0..ticks {
+            host.step(world, dt, &TickInput::default())
+                .map_err(|f| f.to_string())?;
+        }
+        // Compare the entire `WORLD` (HZWSNAP1) snapshot + `VM` heap/coroutine state image
+        // byte-for-byte. (Cumulative VM line execution counters keep incrementing across re-runs
+        // because `Vm::restore` does not zero profiler counters.)
+        let state_bytes = |host: &GameplayHost, world: &World| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            let full = host.state_digest(world)?;
+            let cut = full
+                .windows(6)
+                .position(|w| w == b"\nline ")
+                .unwrap_or(full.len());
+            Ok(full[..cut].to_vec())
+        };
+        let expected = state_bytes(&host, world)?;
+        host.rewind_to_tick(world, start)?;
+        for _ in 0..ticks {
+            host.step(world, dt, &TickInput::default())
+                .map_err(|f| f.to_string())?;
+        }
+        let actual = state_bytes(&host, world)?;
+        if expected != actual {
+            let at = expected
+                .iter()
+                .zip(actual.iter())
+                .position(|(a, b)| a != b)
+                .unwrap_or_else(|| expected.len().min(actual.len()));
+            let slice = |buf: &[u8]| {
+                let s = at.saturating_sub(24);
+                let e = (at + 48).min(buf.len());
+                String::from_utf8_lossy(&buf[s..e]).into_owned()
+            };
+            return Err(format!(
+                "replay snapshot differs at byte {at} (len {} vs {}):\n  expected: {:?}\n  actual:   {:?}",
+                expected.len(),
+                actual.len(),
+                slice(&expected),
+                slice(&actual),
+            )
+            .into());
+        }
+        println!(
+            "replay verified over {ticks} ticks ({} identical world+vm bytes)",
+            actual.len()
+        );
+        return Ok(());
+    }
+    let codecs = standard_snapshot_codecs(Some(scope))?;
+    let initial = world.snapshot(&codecs)?;
+    let advance = |world: &mut World| -> Result<WorldSnapshot, Box<dyn std::error::Error>> {
+        for _ in 0..ticks {
+            world.fixed_update(dt);
+            world.capture_transforms();
+        }
+        Ok(world.snapshot(&codecs)?)
+    };
+    let expected = advance(world)?;
+    world.restore(&initial, &codecs)?;
+    let actual = advance(world)?;
+    if expected.as_bytes() != actual.as_bytes() {
+        return Err("replay snapshot differs from the first run".into());
+    }
+    println!(
+        "replay verified over {ticks} ticks ({} identical snapshot bytes)",
+        actual.as_bytes().len()
+    );
+    Ok(())
+}
+
+struct Loaded {
+    engine: GameEngine,
+    game: Scene2D<Player>,
+    scope: SceneAssets,
+    #[cfg(feature = "scripting")]
+    gameplay: Option<Rc<RefCell<GameplayHost>>>,
+    result: Rc<RefCell<Result<(), String>>>,
+    fixed_ticks: Rc<Cell<u32>>,
+    dt: f32,
+}
+
+fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
+    // The IDE behind a bridge reloads scripts and counts their lines, which only the VM can.
+    #[cfg(feature = "scripting")]
+    let wants_native = !options.vm && options.bridge.is_none();
+    #[cfg(feature = "scripting")]
+    let (content_source, path, script_project, manifest_actions, pack_name, image): (
+        Arc<dyn horizon::content::ContentSource>,
+        String,
+        ScriptProject,
+        Vec<String>,
+        Option<String>,
+        Option<Vec<u8>>,
+    ) = if let Some(pack_path) = &options.pack {
+        let pack = Pack::open(pack_path)?;
+        let path = options
+            .scene
+            .clone()
+            .or_else(|| pack.entry_scene())
+            .or_else(|| entry_scene_from_manifest(&pack))
+            .ok_or("pack does not specify an entry_scene (pass --scene)")?;
+        let actions = pack
+            .read("project.hor")
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .map(|t| parse_manifest_actions(&t))
+            .unwrap_or_default();
+        let scripts = ScriptProject::scan(&pack);
+        let source = pack.source().content();
+        let name = pack.name();
+        let image = wants_native.then(|| native_image(&pack)).flatten();
+        (source, path, scripts, actions, name, image)
+    } else {
+        let project = options.project.as_ref().ok_or("missing --project")?.canonicalize()?;
+        let files = DirFiles(project.clone());
+        let path = if let Some(scene) = &options.scene {
+            let scene_path = project.join(scene).canonicalize()?;
+            let relative = scene_path
+                .strip_prefix(&project)
+                .map_err(|_| "scene path must be inside the project")?;
+            relative
+                .to_str()
+                .ok_or("scene path must be UTF-8")?
+                .replace('\\', "/")
+        } else {
+            entry_scene_from_manifest(&files)
+                .ok_or("missing --scene (and project.hor has no entry_scene)")?
+        };
+        let manifest_text = files
+            .read("project.hor")
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok());
+        let actions = manifest_text
+            .as_deref()
+            .map(parse_manifest_actions)
+            .unwrap_or_default();
+        let project_name = manifest_text.as_deref().and_then(manifest_name);
+        let scripts = ScriptProject::scan(&files);
+        let image = wants_native.then(|| native_image(&files)).flatten();
+        let source: Arc<dyn horizon::content::ContentSource> = Arc::new(DiskSource::with_root(project));
+        (source, path, scripts, actions, project_name, image)
+    };
+    #[cfg(not(feature = "scripting"))]
+    let (content_source, path, pack_name): (
+        Arc<dyn horizon::content::ContentSource>,
+        String,
+        Option<String>,
+    ) = {
+        let project = options.project.as_ref().ok_or("missing --project")?.canonicalize()?;
+        let scene = options.scene.as_ref().ok_or("missing --scene")?;
+        let scene_path = project.join(scene).canonicalize()?;
+        let relative = scene_path
+            .strip_prefix(&project)
+            .map_err(|_| "scene path must be inside the project")?;
+        let path = relative
+            .to_str()
+            .ok_or("scene path must be UTF-8")?
+            .replace('\\', "/");
+        (Arc::new(DiskSource::with_root(project)), path, None)
+    };
+
+    let assets = Assets2D::new(Arc::new(ContentStore::new(content_source)));
+    let scope = SceneAssets::new(&assets, &path);
+    let scene = scope.scene_spec(&path)?;
+    #[cfg(feature = "scripting")]
+    let gameplay = if !script_project.scripts.is_empty() {
+        let ScriptProject { scripts, prefabs } = script_project;
+        let scripts_scope = Some(scope.clone());
+        let mut host = match &image {
+            Some(image) => GameplayHost::with_native_image(scripts, scripts_scope, prefabs, image)?,
+            None => GameplayHost::new(scripts, scripts_scope, prefabs)?,
+        };
+        if let ScriptTier::Declined(why) = host.tier() {
+            eprintln!("horizon-player: NativeAOT image not used: {why}");
+        }
+        if options.bridge.is_some() {
+            host.record_history(256);
+        }
+        Some(Rc::new(RefCell::new(host)))
+    } else {
+        None
+    };
+
+    let title = clean_window_title(pack_name.as_deref(), scene.name.as_str());
+    let mut config = EngineConfig::new(&title, 1280, 720);
+    if let Some(tick_rate) = setting(&scene, "tick_rate").and_then(Value::as_f64) {
+        if !(1.0..=1000.0).contains(&tick_rate) || tick_rate.fract() != 0.0 {
+            return Err("tick_rate must be an integer between 1 and 1000".into());
+        }
+        config.physics_hz = tick_rate as u32;
+    }
+    if let Some(clear) = setting(&scene, "clear").and_then(Value::as_f64) {
+        if !(0.0..=16_777_215.0).contains(&clear) || clear.fract() != 0.0 {
+            return Err("clear must be an RGB color from 0x000000 to 0xffffff".into());
+        }
+        let clear = clear as u32;
+        config.clear_color = Color::rgb8((clear >> 16) as u8, (clear >> 8) as u8, clear as u8);
+    }
+    let dt = 1.0 / config.physics_hz as f32;
+    if options.headless_ticks.is_some() {
+        config.max_catch_up = 1;
+        config.max_delta = dt.next_up();
+    }
+    let mut engine = GameEngine::new(config.clone());
+    #[cfg(feature = "audio")]
+    if options.headless_ticks.is_none() {
+        use horizon::sound::{AudioConfig, GameEngineAudioExt};
+        engine.install_audio(AudioConfig::auto());
+    }
+    if let Some(endpoint) = &options.bridge {
+        let mut link = bridge::spawn_io_pump(bridge::connect_endpoint(endpoint)?)?;
+        link.send(&BridgeMessage::Hello(HelloMessage {
+            protocol_version: bridge::PROTOCOL_VERSION,
+            pid: std::process::id() as i32,
+            process_name: "horizon-player".into(),
+            scene_name: title.clone(),
+            width: config.window.size[0] as i32,
+            height: config.window.size[1] as i32,
+            external_memory_kind: None,
+            hdr: None,
+            debugger: Some("hidl".into()),
+        }))?;
+        let local = LocalBridge::new(link).with_authoring();
+        #[cfg(feature = "scripting")]
+        let local = if let Some(host_rc) = gameplay.clone() {
+            local.with_time_travel(move |engine, op, args| {
+                let viewport = engine.viewport();
+                let world = engine.scenes.world_mut().ok_or("no active scene")?;
+                let mut host = host_rc.borrow_mut();
+                let reply = handle_time_travel(&mut host, world, dt, viewport, op, args);
+                engine.scenes.commands.request_frame();
+                reply
+            })
+        } else {
+            local
+        };
+        engine.resources.insert(local);
+    }
+    let result = Rc::new(RefCell::new(Ok(())));
+    let fixed_ticks = Rc::new(Cell::new(0));
+    #[cfg(feature = "scripting")]
+    let last_fault = Rc::new(RefCell::new(None));
+    let game = Scene2D::new(
+        Player {
+            title: title.clone(),
+            assets: scope.clone(),
+            scene: scene.clone(),
+            #[cfg(feature = "scripting")]
+            gameplay: gameplay.clone(),
+            #[cfg(feature = "scripting")]
+            input_binder: options
+                .headless_ticks
+                .is_none()
+                .then(|| InputBinder::new(manifest_actions)),
+            #[cfg(feature = "scripting")]
+            last_fault,
+            result: result.clone(),
+            fixed_ticks: fixed_ticks.clone(),
+        },
+        &config,
+    )
+    .with_render_extraction();
+    Ok(Loaded {
+        engine,
+        game,
+        scope,
+        #[cfg(feature = "scripting")]
+        gameplay,
+        result,
+        fixed_ticks,
+        dt,
+    })
+}
+
+/// Writes the NativeAOT image of a game's scripts.
+#[cfg(feature = "scripting")]
+fn emit_hni(options: &Options, output: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let started = std::time::Instant::now();
+    let project = match (&options.pack, &options.project) {
+        (Some(pack), _) => ScriptProject::scan(&Pack::open(pack)?),
+        (None, Some(project)) => ScriptProject::scan(&DirFiles(project.canonicalize()?)),
+        (None, None) => return Err("missing --project or --pack".into()),
+    };
+    if project.scripts.is_empty() {
+        return Err("the game has no scripts".into());
+    }
+    let build = build_native_image(&project.scripts)?;
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(output, &build.image)?;
+    println!(
+        "wrote NativeAOT image {} ({} bytes, {} of {} functions native, {:.1} ms)",
+        output.display(),
+        build.image.len(),
+        build.native_count(),
+        build.functions.len(),
+        started.elapsed().as_secs_f64() * 1e3
+    );
+    Ok(())
+}
+
+fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "scripting")]
+    if let Some(output) = &options.emit_hni {
+        return emit_hni(&options, output);
+    }
+    #[cfg(target_os = "macos")]
+    if options.headless_ticks.is_none() {
+        let window = EngineConfig::new("Horizon Player", 1280, 720).window;
+        horizon::run_stock_player(window, move |extent, scale| {
+            let Loaded {
+                mut engine,
+                game,
+                result,
+                ..
+            } = load(&options).map_err(|error| error.to_string())?;
+            engine.resize(extent, scale);
+            engine.start(game);
+            result.borrow().clone()?;
+            Ok(engine)
+        })?;
+        return Ok(());
+    }
+    let Loaded {
+        mut engine,
+        game,
+        scope,
+        #[cfg(feature = "scripting")]
+        gameplay,
+        result,
+        fixed_ticks,
+        dt,
+    } = load(&options)?;
+    if let Some(ticks) = options.headless_ticks {
+        engine.start(game);
+        result.borrow().clone()?;
+        for _ in 0..ticks {
+            if engine.exiting() {
+                break;
+            }
+            engine.tick(dt.next_up());
+        }
+        let world = engine.scenes.world_mut().ok_or("scene did not start")?;
+        let completed = fixed_ticks.get();
+        #[cfg(feature = "scripting")]
+        let script_summary = gameplay
+            .as_ref()
+            .map(|h| format!(" ({} script instances)", h.borrow().instance_count()))
+            .unwrap_or_default();
+        #[cfg(feature = "scripting")]
+        if let Some(host) = &gameplay {
+            println!("scripts: {}", host.borrow().tier());
+        }
+        #[cfg(not(feature = "scripting"))]
+        let script_summary = String::new();
+        println!(
+            "loaded {} entities{script_summary} and ran {completed} headless ticks",
+            world.iter().count()
+        );
+        if completed != ticks && options.verify_replay.is_some() {
+            return Err(
+                format!("replay needs {ticks} initial ticks, completed {completed}").into(),
+            );
+        }
+        if let Some(ticks) = options.verify_replay {
+            replay(
+                world,
+                scope,
+                #[cfg(feature = "scripting")]
+                gameplay.as_ref(),
+                ticks,
+                dt,
+            )?;
+        }
+    } else {
+        engine.run(game)?;
+        result.borrow().clone()?;
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let result = match options() {
+        Ok(Some(options)) => run(options),
+        Ok(None) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => Err(format!("{error}\n{USAGE}").into()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("horizon-player: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

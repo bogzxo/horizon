@@ -1,0 +1,178 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive", "rc"] }
+glam = { version = "0.34.3", features = ["bytemuck", "serde"] }
+bytemuck = { version = "1", features = ["derive"] }
+wgpu = "31.0.1"
+horizon-hidl = { path = "crates/horizon-hidl" }
+hidl-compiler = { path = "../../hidl/rust/crates/hidl-compiler" }
+hidl-runtime = { path = "../../hidl/rust/crates/hidl-runtime", features = ["vm", "bindings", "debugger"] }
+hidl-aot = { path = "../../hidl/rust/crates/hidl-aot" }
+hidl-std = { path = "../../hidl/rust/crates/hidl-std" }
+horizon-physics2d = { path = "crates/horizon-physics2d" }
+horizon-input = { path = "crates/horizon-input" }
+horizon-audio = { path = "crates/horizon-audio" }
+horizon-content = { path = "crates/horizon-content" }
+horizon-tween = { path = "crates/horizon-tween" }
+horizon-camera = { path = "crates/horizon-camera" }
+horizon-tilemap = { path = "crates/horizon-tilemap" }
+horizon-particles = { path = "crates/horizon-particles" }
+horizon-text = { path = "crates/horizon-text" }
+horizon-terminal = { path = "crates/horizon-terminal" }
+horizon-layout = { path = "crates/horizon-layout" }
+horizon-core = { path = "crates/horizon-core" }
+horizon-graphics = { path = "crates/horizon-graphics" }
+horizon-ui = { path = "crates/horizon-ui" }
+
+horizon-docking = { path = "crates/horizon-docking" }
+horizon-syntax = { path = "crates/horizon-syntax" }
+horizon-atlas = { path = "crates/horizon-atlas" }
+horizon-lighting = { path = "crates/horizon-lighting" }
+horizon-tooling = { path = "crates/horizon-tooling" }
+horizon-scene = { path = "crates/horizon-scene" }
+horizon-bridge = { path = "crates/horizon-bridge" }
+horizon-mesh3d = { path = "crates/horizon-mesh3d" }
+horizon-nanite = { path = "crates/horizon-nanite" }
+horizon-render3d = { path = "crates/horizon-render3d" }
+horizon-physics3d = { path = "crates/horizon-physics3d" }
+horizon-blockout3d = { path = "crates/horizon-blockout3d" }
+gltf = { version = "1.4.1", features = ["extensions", "KHR_materials_emissive_strength", "KHR_materials_ior", "KHR_materials_transmission", "KHR_materials_unlit", "KHR_texture_transform"] }
+# Exact, because replays and snapshots hold its results.
+rapier3d = { version = "=0.36.1", features = ["enhanced-determinism", "serde-serialize"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.dev]
+debug = 0
+
+[profile.fast]
+inherits = "dev"
+opt-level = 1
+debug = 0
+debug-assertions = false
+overflow-checks = false
+incremental = true
+codegen-units = 256
+
+[profile.fast.package."*"]
+opt-level = 2
+codegen-units = 16
+
+[profile.release]
+debug = 0
+codegen-units = 16
+strip = "symbols"
+
+[package]
+name = "horizon"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+allocation-counts = ["dep:allocation-counter"]
+default = ["gameplay", "assets", "tools", "audio", "editor", "effects", "gamepad", "scripting"]
+scripting = ["gameplay", "assets", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-std", "dep:libm"]
+gameplay = ["dep:horizon-physics2d", "horizon-physics2d/gpu-particles", "dep:horizon-particles", "horizon-tilemap?/physics2d", "horizon-tilemap?/particles"]
+assets = ["dep:horizon-hidl", "dep:horizon-content", "dep:horizon-atlas", "horizon-atlas/content", "dep:horizon-tilemap", "horizon-tilemap/content", "horizon-audio?/content"]
+tools = ["dep:horizon-tooling", "dep:horizon-bridge"]
+audio = ["dep:horizon-audio", "horizon-audio/device", "horizon-audio/scene"]
+editor = ["dep:horizon-terminal", "horizon-terminal/hidl", "horizon-ui/terminal-hidl", "dep:horizon-syntax", "dep:horizon-docking"]
+effects = ["dep:horizon-tween", "dep:horizon-lighting", "horizon-tilemap?/lighting"]
+gamepad = ["horizon-input/hardware"]
+# The 3D renderer. Off until wave 2 of the Horizon 3D plan is green, then it joins `default`.
+nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-blockout3d"]
+
+[dependencies]
+serde.workspace = true
+glam.workspace = true
+bytemuck.workspace = true
+web-time = "1"
+wgpu.workspace = true
+winit = "0.30"
+thiserror = "2"
+serde_json = "1"
+sha2 = "0.10"
+
+horizon-hidl = { workspace = true, optional = true }
+hidl-compiler = { workspace = true, optional = true }
+hidl-runtime = { workspace = true, optional = true }
+# The same version and features as hidl-std, whose sin and cos the scripts' own have to match.
+libm = { version = "=0.2.16", default-features = false, features = ["force-soft-floats"], optional = true }
+horizon-physics2d = { workspace = true, optional = true }
+horizon-input.workspace = true
+horizon-audio = { workspace = true, optional = true }
+horizon-content = { workspace = true, optional = true }
+horizon-tween = { workspace = true, optional = true }
+horizon-camera.workspace = true
+horizon-tilemap = { workspace = true, optional = true }
+horizon-particles = { workspace = true, optional = true }
+horizon-text.workspace = true
+horizon-terminal = { workspace = true, optional = true }
+horizon-layout.workspace = true
+horizon-core.workspace = true
+horizon-graphics.workspace = true
+horizon-ui.workspace = true
+
+horizon-docking = { workspace = true, optional = true }
+horizon-syntax = { workspace = true, optional = true }
+horizon-atlas = { workspace = true, optional = true }
+horizon-lighting = { workspace = true, optional = true }
+horizon-tooling = { workspace = true, optional = true }
+horizon-scene.workspace = true
+horizon-bridge = { workspace = true, optional = true }
+horizon-render3d = { workspace = true, optional = true }
+horizon-physics3d = { workspace = true, optional = true }
+horizon-blockout3d = { workspace = true, optional = true }
+
+# Loads and makes NativeAOT images of scripts, see src/gameplay/native.rs.
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+hidl-aot = { workspace = true, optional = true }
+hidl-std = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["System_Power", "System_Diagnostics"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+allocation-counter = { version = "0.8.1", optional = true }
+image = { version = "0.25", default-features = false, features = ["png"] }
+pollster = "1"
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
+arboard = { version = "3", default-features = false, features = ["image-data"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Blob", "DataTransfer", "Document", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "HtmlCanvasElement", "Window", "console"] }
+
+[[bin]]
+name = "horizon-player"
+path = "src/bin/horizon_player.rs"
+required-features = ["assets", "tools"]
+
+[[example]]
+name = "editor_tools"
+required-features = ["editor", "tools"]
+
+[[test]]
+name = "editor_tools_workflows"
+required-features = ["tools"]
+
+[[test]]
+name = "host_lifecycle"
+harness = false
+required-features = ["editor"]
+
+[lints]
+workspace = true
