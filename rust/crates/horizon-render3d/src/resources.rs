@@ -298,6 +298,11 @@ impl ViewResources {
     pub fn changed(&mut self) {
         self.generation += 1;
     }
+    /// The fog is one neutral texel again.
+    pub(crate) fn no_fog(&mut self, gpu: &Gpu) {
+        self.fog = single_texel(gpu, "fog", wgpu::TextureFormat::Rgba16Float, wgpu::TextureDimension::D3);
+        self.changed();
+    }
 }
 
 #[cfg(test)]

@@ -18,7 +18,8 @@ use horizon_nanite::gpu::GpuView;
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
 pub use self::work::draw_probes;
-use self::grid::{Grid, GpuVolumes};
+pub(crate) use self::grid::GpuVolumes;
+use self::grid::Grid;
 use self::work::Work;
 use crate::capture::{self, view_slots};
 use crate::frame::FrameContext;
@@ -212,6 +213,20 @@ impl Gi {
     /// Light probes that have to be drawn at least once more.
     pub fn probes_left(&self) -> usize {
         self.work.as_ref().map_or(0, Work::left)
+    }
+
+    /// Group 1 of a pass that asks the probes in this view, as [`probe_bindings`] has it, and generations that are others once
+    /// it has to be made again. Nothing for a view without light from probes. It holds after the step `Gi`.
+    pub(crate) fn lent(&self, view_index: usize) -> Option<([u64; 3], [(u32, BindingResource<'_>); 5])> {
+        let (field, view) = (self.field.as_ref()?, self.views.get(view_index)?.as_ref()?);
+        let entries = [
+            (0, view.volumes.as_entire_binding()),
+            (1, BindingResource::TextureView(&field.light.view)),
+            (2, BindingResource::Sampler(self.sampler.as_ref()?)),
+            (3, field.places.as_entire_binding()),
+            (4, field.sight.as_entire_binding()),
+        ];
+        Some((view.made_for, entries))
     }
 
     /// Writes the light that arrives at each pixel from anywhere but the lamps and the sun into `ViewResources::indirect`.
