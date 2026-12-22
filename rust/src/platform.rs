@@ -1150,7 +1150,11 @@ impl Presenter {
             }
             if let Some(scene) = &mut self.scene3d {
                 let mut encoder = gpu.encoder("Horizon 3D");
-                scene.draw(&mut encoder, world);
+                {
+                    let _slow = crate::core::diagnostics::SlowRender::scope("3D scene", "record");
+                    scene.draw(&mut encoder, world);
+                }
+                let _slow = crate::core::diagnostics::SlowRender::scope("3D scene", "submit");
                 gpu.submit(encoder);
                 input = input.with_layers(scene.layers());
             }
