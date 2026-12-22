@@ -63,8 +63,8 @@ fn cs_touch(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     let which = at % shadows.view_count;
     let view = shadows.views[which / 4u][which % 4u];
     let box = boxes[at / shadows.view_count];
+    if out_of_range(view, box.center, box.extent) { return; }
     let foot = footprint(view, box.center, box.extent);
-    if !foot.beside && page_views[view].kind != 0u && foot.nearest * page_views[view].range < page_views[view].near { return; }
     let levels = select(LOCAL_LEVELS, 1u, page_views[view].kind == 0u);
     for (var level = 0u; level < levels; level++) {
         let aim = aim_at(view, level);

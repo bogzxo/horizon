@@ -58,8 +58,8 @@ fn cs_shadow_groups(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocat
     let view = view_of_aim(aim);
     let lo = groups[which].lo;
     let hi = groups[which].hi;
+    if out_of_range(view, (lo + hi) * 0.5, (hi - lo) * 0.5) { return; }
     let foot = footprint(aim, (lo + hi) * 0.5, (hi - lo) * 0.5);
-    if !foot.beside && page_views[view].kind != 0u && foot.nearest * page_views[view].range < page_views[view].near { return; }
     var found = all_of(aim);
     if !foot.beside { found = touched(aim, foot.lo, foot.hi); }
     if !found.any { return; }

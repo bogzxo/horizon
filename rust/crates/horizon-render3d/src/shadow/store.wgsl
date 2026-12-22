@@ -62,6 +62,14 @@ fn boxes_known() -> u32 {
     let moved = atomicLoad(&state[S_BOXES]);
     return select(moved, min(atomicLoad(&state[S_JOINED]), BOX_CAP), moved > BOX_CAP);
 }
+/// Whether a box lies wholly further along a lamp's view than its range. The depth of the pages goes by the same measure,
+/// so it doesn't matter which boxes of a thing are asked. Far cheaper than looking at the corners.
+fn out_of_range(view: u32, center: vec3<f32>, extent: vec3<f32>) -> bool {
+    if page_views[view].kind == 0u { return false; }
+    let m = page_views[view].view_proj;
+    let along = vec3<f32>(m[0].w, m[1].w, m[2].w);
+    return dot(along, center - page_views[view].origin) - dot(abs(along), extent) > page_views[view].range * 1.0001;
+}
 /// Pages this camera may draw in this frame.
 fn page_budget() -> u32 { return min(atomicLoad(&state[S_BUDGET]), shadows.page_limit); }
 
