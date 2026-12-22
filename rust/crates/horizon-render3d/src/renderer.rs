@@ -139,9 +139,7 @@ impl Render3D {
             let view = &coarser;
             error_px = view.settings.threshold_px.max(error_px);
             let Choice { hardware, software, sw_max_px } = passes.raster.software.choose(&view.settings, size);
-            // Only TAA makes a still image of the jitter, and what [`Painter`] draws doesn't go through it.
-            let resolved = view.settings.taa && view.debug == DebugView::Lit;
-            let jitter = if resolved { jitter(state.age, size) } else { Vec2::ZERO };
+            let jitter = if view::is_jittered(view) { jitter(state.age, size) } else { Vec2::ZERO };
             let mut inputs = ViewInputs {
                 frame: self.frame,
                 instance_count: world.instances.len() as u32,
@@ -298,7 +296,7 @@ impl Pressure {
     }
 }
 
-/// Eight points of the Halton sequence with bases 2 and 3, up to half a pixel each way, in NDC.
+/// [`JITTER_FRAMES`](view::JITTER_FRAMES) points of the Halton sequence with bases 2 and 3, up to half a pixel each way, in NDC.
 fn jitter(frame: u32, [width, height]: [u32; 2]) -> Vec2 {
     let radical = |mut i: u32, base: u32| {
         let (mut value, mut digit) = (0.0, 1.0);
@@ -309,7 +307,7 @@ fn jitter(frame: u32, [width, height]: [u32; 2]) -> Vec2 {
         }
         value
     };
-    let point = frame % 8 + 1;
+    let point = frame % view::JITTER_FRAMES + 1;
     let pixel = Vec2::new(radical(point, 2), radical(point, 3)) - 0.5;
     pixel * 2.0 / Vec2::new(width as f32, height as f32)
 }
