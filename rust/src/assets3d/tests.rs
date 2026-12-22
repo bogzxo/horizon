@@ -7,6 +7,7 @@ use glam::{Affine3A, Quat, Vec2, Vec3};
 
 use super::cache::{Digests, digest, save};
 use super::flatten::flatten;
+use super::kitchen::Kitchen;
 use super::service::Live;
 use super::*;
 use crate::blockout3d::BlockShape;
@@ -274,6 +275,37 @@ fn unused_files_leave_the_cache_after_a_month() {
     // It is simply cooked again.
     cook(&mut service, file("b.obj")).unwrap();
     assert_eq!(service.stats().meshes_cooked, 1);
+}
+
+#[test]
+fn a_copy_of_a_project_cooks_nothing_again() {
+    let [first, copy, shared] = [Project::new(), Project::new(), Project::new()];
+    let open = |project: &Project| {
+        let kitchen = Kitchen::with_shared(project.0.clone(), Some((shared.0.clone(), "nanite")));
+        CookService::with_kitchen(kitchen, WorkScheduler::new(3))
+    };
+    for project in [&first, &copy] {
+        project.write("a.obj", field(4, 0.1, "mtllib a.mtl\nusemtl m"));
+        project.write("a.mtl", "newmtl m\nmap_Kd a.png\n");
+        project.write("a.png", png(4, [1, 2, 3, 255]));
+    }
+    let mut service = open(&first);
+    let cooked = cook(&mut service, file("a.obj")).unwrap();
+    assert!(cooked.file.starts_with(&shared.0) && cooked.textures[0].file.starts_with(&shared.0));
+    assert!(first.cached("hmesh").is_empty());
+    let mut service = open(&copy);
+    assert_eq!(cook(&mut service, file("a.obj")).unwrap().file, cooked.file);
+    let CookStats { imported, meshes_cooked, textures_cooked, .. } = service.stats();
+    assert_eq!((imported, meshes_cooked, textures_cooked), (0, 0, 0));
+
+    // What a project has in a cache of its own counts too.
+    let mut service = first.service();
+    first.write("b.obj", field(5, 0.1, ""));
+    let own = cook(&mut service, file("b.obj")).unwrap().file;
+    assert!(own.starts_with(&first.0));
+    let mut service = open(&first);
+    assert_eq!(cook(&mut service, file("b.obj")).unwrap().file, own);
+    assert_eq!(service.stats().meshes_cooked, 0);
 }
 
 #[test]

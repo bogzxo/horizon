@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use super::service::{Live, locked};
-use super::{CACHE_DIRECTORY, CookFailure, CookId};
+use super::{CookFailure, CookId};
 use crate::desktop::{DiskStorage, StorageBackend};
 use crate::render3d::nanite::{BUILDER_VERSION, CookOptions, HMESH_VERSION};
 
@@ -153,11 +153,11 @@ fn is_own(name: &str) -> bool {
     ["bc7", "hmesh", "json", "png", "tmp"].contains(&extension) && CookId::try_from(id.to_owned()).is_ok()
 }
 
-/// Removes the cooked files of a project that nobody has used for [`KEPT`], and returns how many. It touches
-/// nothing else, and nothing at all if a link leads to the cache or out of it.
-pub fn remove_unused(root: &Path, cleaning: &Mutex<()>) -> usize {
+/// Removes the cooked files that nobody has used for [`KEPT`] from the cache at `place` in `root`, and returns how
+/// many. It touches nothing else, and nothing at all if a link leads from `root` to the cache or out of it.
+pub fn remove_unused(root: &Path, place: &str, cleaning: &Mutex<()>) -> usize {
     let Ok(mut folder) = root.canonicalize() else { return 0 };
-    folder.extend(CACHE_DIRECTORY.split('/'));
+    folder.extend(place.split('/').filter(|part| !part.is_empty()));
     if !folder.canonicalize().is_ok_and(|real| real == folder) {
         return 0;
     }
