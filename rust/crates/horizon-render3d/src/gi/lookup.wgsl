@@ -1,0 +1,38 @@
+// lookup.wgsl: the indirect light of every pixel, from the probes and outside of their volumes from the sky (plan section
+// 7.3). Alpha is the share of the sky, by which lighting dims the sky's mirror image. Goes after common.wgsl, types.wgsl,
+// the sky's light.wgsl and gi.wgsl.
+@group(0) @binding(0) var<uniform> view: GpuView;
+@group(0) @binding(1) var depth: texture_depth_2d;
+@group(0) @binding(2) var gb_normal: texture_2d<u32>;
+@group(0) @binding(3) var occlusion_map: texture_2d<f32>;
+@group(0) @binding(4) var<uniform> sky_light: SkyLight;
+@group(0) @binding(5) var indirect: texture_storage_2d<rgba16float, write>;
+
+@compute @workgroup_size(8, 8)
+fn cs_light_probes(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(vec2<f32>(id.xy) >= view.viewport.xy) { return; }
+    let z = textureLoad(depth, id.xy, 0);
+    if z <= 0.0 { textureStore(indirect, id.xy, vec4<f32>(0.0)); return; }
+    let place = (vec2<f32>(id.xy) + 0.5) * view.viewport.zw;
+    let ndc = place * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let at = view.inv_view_proj * vec4<f32>(ndc, z, 1.0);
+    let p = at.xyz / at.w;
+    let folded = unpack2x16snorm(textureLoad(gb_normal, id.xy, 0).x);
+    var n = vec3<f32>(folded, 1.0 - abs(folded.x) - abs(folded.y));
+    n -= vec3<f32>(select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0)) * max(-n.z, 0.0), 0.0);
+    n = normalize(n);
+    // The way that is most open, as lighting takes it for the sky.
+    let closed = textureSampleLevel(occlusion_map, probe_sampler, place, 0.0);
+    let bent = select(normalize(n + closed.xyz), n, closed.a == 0.0);
+
+    var light = vec4<f32>(0.0);
+    var rest = 1.0;
+    for (var i = 0u; i < probe_volumes.count && rest > 0.001; i++) {
+        let share = volume_share(probe_volumes.volumes[i], p) * rest;
+        if share <= 0.0 { continue; }
+        light += volume_light(probe_volumes.volumes[i], p, n, bent) * share;
+        rest -= share;
+    }
+    if rest > 0.001 { light += vec4<f32>(sky_irradiance(sky_light, bent), 1.0) * rest; }
+    textureStore(indirect, id.xy, vec4<f32>(min(light.rgb, vec3<f32>(60000.0)), light.a));
+}

@@ -105,6 +105,7 @@ impl Render3D {
         self.views.truncate(world.views.len());
         self.uploads.lights(&self.gpu, world);
         self.picks.ask(&self.gpu, world);
+        crate::gi::draw_probes(passes, &self.gpu, scene, world, self.frame);
         if let Some(timing) = &mut self.timing {
             timing.begin(&self.gpu, world.views.len());
         }

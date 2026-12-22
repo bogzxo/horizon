@@ -133,6 +133,8 @@ fn put_cluster(pass_index: u32, at: u32, item: GpuWorkItem) {
 }
 
 const DROP = 0xffffffffu;
+/// Set by `capture::both_sides`, for a point that may stand inside something.
+const BOTH_SIDES = false;
 
 // Reading. For DX12, naga turns atomicLoad() on a buffer into an atomic "or" with 0, so invocations that read
 // the same word wait for each other too. One of them therefore reads what all of a workgroup want to know.
@@ -321,7 +323,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
     let box = world_box(world, view.camera_pos, c.cull_center, c.half_extent);
     if !in_frustum(box) { return DROP; }
     let masked = ((c.layout_bits >> 8u) & 1u) != 0u || (flags & INSTANCE_FORCE_MASKED) != 0u;
-    if !masked && (flags & INSTANCE_NO_CONE) == 0u && (view.flags & VIEW_ORTHO) == 0u && faces_away(c, world, scale) { return DROP; }
+    if !masked && !BOTH_SIDES && (flags & INSTANCE_NO_CONE) == 0u && (view.flags & VIEW_ORTHO) == 0u && faces_away(c, world, scale) { return DROP; }
 
     let screen = project_box(box, view.view_proj);
     var bin = select(BIN_OPAQUE, BIN_MASKED, masked);

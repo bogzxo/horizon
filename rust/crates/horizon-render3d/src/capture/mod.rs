@@ -1,0 +1,284 @@
+//! What can be seen from a point, in the six faces of a cube (plan sections 7.3 and 7.4). Each face goes through the same
+//! passes as a view of the world.
+//!
+//! A face is a submission of its own, in front of the frame. So it may use the lists that all views share, and the frame
+//! that is being recorded finds them as if nothing had happened.
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat3, Quat, Vec2, Vec3};
+use horizon_nanite::gpu::{GpuLight, GpuView};
+use wgpu::{BindingResource, ShaderStages, TextureViewDimension};
+
+use crate::frame::{ArgsStep, FrameContext, Occlusion, Passes, Step};
+use crate::pass::*;
+use crate::resources::{Gpu, MAX_LIGHTS, SceneResources, ViewResources, storage_buffer, uniform_buffer};
+use crate::shaders::{COMMON, GEOMETRY, RESOLVE, TYPES};
+use crate::sky::{SKY_LIGHT, bind, filtering, texture_smooth};
+use crate::view::{ViewInputs, gpu_view};
+use crate::{Camera, GiMode, HardwareRaster, Projection3D, RenderWorld3D, Settings3D, SoftwareRaster, View3D};
+
+const C: ShaderStages = ShaderStages::COMPUTE;
+/// Pixels a side of a face, `SIDE` in face.wgsl.
+pub const SIDE: u32 = 64;
+pub const FACES: u32 = 6;
+/// The distance of every pixel, and 8 words for each block of 4 x 4 of them.
+const FACE_WORDS: u64 = (SIDE * SIDE * FACES) as u64 * 3 / 2;
+/// Metres. A probe has to stand farther than this from everything.
+pub const NEAR: f32 = 0.02;
+
+/// Goes into the group of materials, behind the two that resolve.wgsl declares.
+pub const FACE: PassDesc = PassDesc {
+    entry: "cs_face",
+    also: &[],
+    kind: PassKind::Compute,
+    max_storage: 8,
+    shader: &[COMMON, TYPES, GEOMETRY, RESOLVE, SKY_LIGHT, include_str!("face.wgsl")],
+    groups: &[
+        &[
+            uniform::<GpuView>(0, C),
+            texture_uint(1, C),
+            texture_load(2, C),
+            texture_smooth(3, C, TextureViewDimension::D2),
+            filtering(4, C),
+            uniform::<GpuFace>(5, C),
+        ],
+        &[storage(0, C), storage(1, C), storage(2, C), storage(3, C), storage(4, C)],
+        &[storage(0, C), storage(1, C), storage_mut(2, C)],
+    ],
+};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct GpuFace {
+    number: u32,
+    pad: [u32; 3],
+}
+
+/// The steps of a frame that a face takes. Nothing is hidden in the first pass of culling when nothing is known of the last
+/// frame, so there is no second one. The sky comes from its map, without the sun, which is not indirect light.
+const STEPS: &[Step] = &[
+    Step::ResetArguments,
+    Step::InstanceCull(Occlusion::First),
+    Step::NodeCull(Occlusion::First),
+    Step::MakeArgs(ArgsStep::FirstNodes),
+    Step::ClusterCull(Occlusion::First),
+    Step::MakeArgs(ArgsStep::FirstClusters),
+    Step::HardwareRaster(Occlusion::First),
+    Step::ShadowPages,
+    Step::LightMasks,
+    Step::Classify,
+    Step::Shade,
+    Step::Gi,
+    Step::Lighting,
+];
+
+/// Views that a folder keeps something for: those of the world, and behind them the faces, if there are any.
+pub fn view_slots(ctx: &FrameContext<'_>) -> usize {
+    (ctx.world.views.len() + usize::from(!ctx.world.light_probes.is_empty())).max(ctx.view_index + 1)
+}
+
+/// The shader that draws the backs of surfaces too. Something that stands inside a wall has to see that it does.
+pub fn both_sides(source: &str) -> String {
+    const ONE: &str = "const BOTH_SIDES = false;";
+    debug_assert_eq!(source.matches(ONE).count(), 1);
+    source.replace(ONE, "const BOTH_SIDES = true;")
+}
+
+/// The camera of a face. They look along +x, -x, +y, -y, +z and -z, as `forward_of` and `up_of` in gather.wgsl know.
+pub fn face_rotation(face: u32) -> Quat {
+    let mut ahead = Vec3::ZERO;
+    ahead[face as usize / 2] = if face.is_multiple_of(2) { 1.0 } else { -1.0 };
+    let up = if face / 2 == 1 { Vec3::Z } else { Vec3::Y };
+    Quat::from_mat3(&Mat3::from_cols(ahead.cross(up), up, -ahead))
+}
+
+/// What faces are drawn with, all of it borrowed from the renderer.
+pub struct Studio<'a> {
+    pub gpu: &'a Gpu,
+    pub scene: &'a mut SceneResources,
+    pub passes: &'a mut Passes,
+    pub world: &'a RenderWorld3D,
+    pub frame: u32,
+}
+
+pub struct Capture {
+    layouts: Vec<wgpu::BindGroupLayout>,
+    pipeline: wgpu::ComputePipeline,
+    targets: ViewResources,
+    /// The same view with a frame number that stays, so that the noise of the shadows is the same in every face.
+    still: wgpu::Buffer,
+    face: wgpu::Buffer,
+    /// What `cs_face` leaves of all six faces.
+    pub faces: wgpu::Buffer,
+    lights: Vec<GpuLight>,
+    /// With the generations of the scene, the targets and the sky.
+    groups: Option<([u64; 3], [wgpu::BindGroup; 3])>,
+}
+
+impl Capture {
+    pub fn new(gpu: &Gpu) -> Self {
+        let pass = &FACE;
+        let layouts = pass.bind_group_layouts(&gpu.device);
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(pass.entry),
+            source: wgpu::ShaderSource::Wgsl(pass.source().into()),
+        });
+        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(pass.entry),
+            layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
+            module: &module,
+            entry_point: Some(pass.entry),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        // No view of the world ever has this generation.
+        let mut targets = ViewResources::new(gpu, [SIDE; 2], 1 << 63);
+        targets.capture = true;
+        Self {
+            layouts,
+            pipeline,
+            targets,
+            still: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("still view"),
+                size: size_of::<GpuView>() as u64,
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            face: uniform_buffer(gpu, "cube face", size_of::<GpuFace>() as u64),
+            faces: storage_buffer(gpu, "cube faces", FACE_WORDS * 4),
+            lights: Vec::with_capacity(MAX_LIGHTS as usize),
+            groups: None,
+        }
+    }
+
+    /// Draws one face from a place in the world and leaves what it shows in `faces`. `finish` may add commands that read it.
+    pub fn draw(&mut self, studio: &mut Studio<'_>, place: Vec3, face: u32, finish: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::Buffer)) {
+        let Studio { gpu, scene, passes, world, frame } = studio;
+        let camera = Camera {
+            position: place,
+            rotation: face_rotation(face),
+            projection: Projection3D::Perspective { fov: 90.0 },
+            near: NEAR,
+        };
+        let settings = Settings3D {
+            threshold_px: 0.5,
+            gi: GiMode::Probes,
+            occlusion_culling: false,
+            sw_max_px: Some(0.0),
+            gtao: false,
+            taa: false,
+            bloom: false,
+            ..Settings3D::default()
+        };
+        let view = View3D { extent: [SIDE; 2], camera, previous: camera, cut: true, settings, ..View3D::default() };
+        let inputs = ViewInputs {
+            frame: *frame,
+            instance_count: (world.instances.len() as u32).min(scene.capacity.instances),
+            page_capacity: scene.capacity.virtual_pages,
+            size: [SIDE; 2],
+            jitter: Vec2::ZERO,
+            previous_jitter: Vec2::ZERO,
+            hzb_valid: false,
+            sw_max_px: 0.0,
+        };
+        let uniform = gpu_view(&view, &inputs);
+        let still = GpuView { frame: 0, ..uniform };
+        let write = |buffer: &wgpu::Buffer, bytes: &[u8]| gpu.queue.write_buffer(buffer, 0, bytes);
+        write(&self.targets.uniform, bytemuck::bytes_of(&uniform));
+        write(&self.still, bytemuck::bytes_of(&still));
+        write(&self.face, bytemuck::bytes_of(&GpuFace { number: face, pad: [0; 3] }));
+        self.lights.clear();
+        self.lights.extend(world.lights.iter().take(MAX_LIGHTS as usize).map(|light| GpuLight {
+            position: (Vec3::from(light.position) - place).into(),
+            ..*light
+        }));
+        if !self.lights.is_empty() {
+            write(&scene.lights, bytemuck::cast_slice(&self.lights));
+        }
+
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("cube face") });
+        let bvh_levels = passes.stream.bvh_levels();
+        for step in STEPS {
+            if *step == Step::ShadowPages {
+                encoder.copy_buffer_to_buffer(&self.still, 0, &self.targets.uniform, 0, size_of::<GpuView>() as u64);
+            }
+            let mut ctx = FrameContext {
+                gpu,
+                encoder: &mut encoder,
+                scene,
+                targets: &mut self.targets,
+                world,
+                view: &view,
+                view_index: world.views.len(),
+                frame: *frame,
+                bvh_levels,
+                hardware: HardwareRaster::VertexPulling,
+                software: SoftwareRaster::Off,
+            };
+            passes.step(*step, &mut ctx);
+        }
+        self.refresh(gpu, scene);
+        if let Some((_, groups)) = &self.groups {
+            let mut pass = encoder
+                .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("what a face shows"), timestamp_writes: None });
+            pass.set_pipeline(&self.pipeline);
+            for (at, group) in (0..).zip(groups) {
+                pass.set_bind_group(at, group, &[]);
+            }
+            pass.dispatch_workgroups(SIDE / 8, SIDE / 8, 1);
+        }
+        finish(&mut encoder, &self.faces);
+        gpu.queue.submit([encoder.finish()]);
+    }
+
+    fn refresh(&mut self, gpu: &Gpu, scene: &SceneResources) {
+        let made_for = [scene.generation(), self.targets.generation(), scene.sky.generation()];
+        if self.groups.as_ref().is_some_and(|(old, _)| *old == made_for) {
+            return;
+        }
+        use BindingResource::{Sampler, TextureView};
+        let make = |group: usize, entries: &[(u32, BindingResource<'_>)]| bind(gpu, "cube face", &self.layouts[group], entries);
+        let geometry =
+            [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, &scene.visible_clusters];
+        let geometry: Vec<_> = (0..).zip(geometry).map(|(at, b)| (at, b.as_entire_binding())).collect();
+        let groups = [
+            make(
+                0,
+                &[
+                    (0, self.targets.uniform.as_entire_binding()),
+                    (1, TextureView(&self.targets.visibility.view)),
+                    (2, TextureView(&self.targets.hdr.view)),
+                    (3, TextureView(&scene.sky.sky_map)),
+                    (4, Sampler(&scene.sky.sampler)),
+                    (5, self.face.as_entire_binding()),
+                ],
+            ),
+            make(1, &geometry),
+            make(
+                2,
+                &[
+                    (0, scene.materials.as_entire_binding()),
+                    (1, scene.instance_materials.as_entire_binding()),
+                    (2, self.faces.as_entire_binding()),
+                ],
+            ),
+        ];
+        self.groups = Some((made_for, groups));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn six_faces_see_every_direction_once() {
+        for face in 0..FACES {
+            let turn = face_rotation(face);
+            let ahead = turn * Vec3::NEG_Z;
+            assert!((ahead[face as usize / 2] - if face % 2 == 0 { 1.0 } else { -1.0 }).abs() < 1e-6, "{face}: {ahead}");
+            let up = if face / 2 == 1 { Vec3::Z } else { Vec3::Y };
+            assert!((turn * Vec3::Y - up).length() < 1e-6 && (turn * Vec3::X - ahead.cross(up)).length() < 1e-6);
+        }
+    }
+}

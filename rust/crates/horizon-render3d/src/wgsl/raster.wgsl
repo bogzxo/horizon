@@ -12,6 +12,9 @@ struct RasterOut {
     @location(1) @interpolate(flat, first) triangle: u32,
 }
 
+/// Set by `capture::both_sides`, which also turns off that the hardware drops backs.
+const BOTH_SIDES = false;
+
 struct Drawn { clip: vec4<f32>, visible: u32, triangle: u32, vertex: u32 }
 /// The corner that a vertex of the draw stands for.
 fn pull(vertex: u32, instance: u32) -> Drawn {
@@ -62,7 +65,7 @@ fn vs_masked(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instan
 /// `place` is one in `instance_materials`. The derivatives are those of `uv`.
 fn is_cut_out(place: u32, front: bool, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> bool {
     let material = instance_materials[place];
-    if !front && (materials[material].flags & MATERIAL_TWO_SIDED) == 0u { return true; }
+    if !front && !BOTH_SIDES && (materials[material].flags & MATERIAL_TWO_SIDED) == 0u { return true; }
     let cutoff = materials[material].alpha_cutoff;
     if cutoff <= 0.0 { return false; }
     let scale = materials[material].uv_scale;

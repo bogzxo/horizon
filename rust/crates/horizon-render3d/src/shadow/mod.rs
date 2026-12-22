@@ -30,6 +30,7 @@ use wgpu::{BindGroupEntry, BindGroupLayoutEntry, BindingResource, ShaderStages};
 use self::clip::{LEVELS, PAGE_TEXELS, PAGES, SunClip};
 use self::local::{Held, LOCAL_VIEWS, LocalViews, SHADOW_LIGHTS};
 use self::passes::{Pipeline, Resources, Stage};
+use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
 use crate::resources::{DEPTH_FORMAT, Gpu, MAX_LIGHTS, SceneResources, storage_buffer, uniform_buffer};
@@ -518,7 +519,7 @@ impl Shadow {
     /// Fills the uniforms of a camera. Local lights are looked at once a frame, with the first camera.
     fn write_camera(&mut self, ctx: &FrameContext<'_>, sun: bool, first: bool, everything: bool) {
         let gpu = ctx.gpu;
-        self.cameras.truncate(ctx.world.views.len().max(ctx.view_index + 1));
+        self.cameras.truncate(view_slots(ctx));
         while self.cameras.len() <= ctx.view_index {
             self.cameras.push(CameraState {
                 clip: SunClip::default(),
@@ -542,7 +543,8 @@ impl Shadow {
         page_views.fill(Zeroable::zeroed());
         sampled.fill(Zeroable::zeroed());
         if sun {
-            let forgotten = everything || state.frame.wrapping_add(1) != ctx.frame;
+            // The faces of a cube are the same camera several times a frame.
+            let forgotten = everything || (state.frame.wrapping_add(1) != ctx.frame && state.frame != ctx.frame);
             if forgotten {
                 state.clip = SunClip::default();
             }

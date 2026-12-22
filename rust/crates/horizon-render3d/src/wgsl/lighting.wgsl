@@ -1,7 +1,7 @@
 // lighting.wgsl: deferred lighting (plan section 7.1). One triangle covers the view and adds to the emissive light that
 // is in the HDR image already, so nothing has to read and write that image at once. The depth test leaves out the sky.
 // Put it after common.wgsl, types.wgsl, shadow.wgsl, froxels.wgsl, brdf.wgsl and the sky's light.wgsl.
-struct LightingInputs { gi: u32, pad0: u32, pad1: u32, pad2: u32 }
+struct LightingInputs { gi: u32, capture: u32, pad1: u32, pad2: u32 }   // capture is 1 for a face of a cube
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
 @group(0) @binding(2) var<uniform> froxel: GpuFroxelView;
@@ -50,7 +50,8 @@ fn point_at(pixel: vec2<u32>) -> Point {
     var n = vec3<f32>(folded, 1.0 - abs(folded.x) - abs(folded.y));
     n -= vec3<f32>(select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0)) * max(-n.z, 0.0), 0.0);
     n = normalize(n);
-    p.roughness = params.x;
+    // The gloss that a light probe happens to see is not there for the points around it.
+    p.roughness = select(params.x, 1.0, inputs.capture != 0u);
     p.coat_roughness = f32(packed >> 4u) / 15.0;
     p.occlusion = params.y;
     let roots = textureLoad(gb_color, pixel, 0);
@@ -168,10 +169,13 @@ fn ambient(p: Point, place: vec2<f32>) -> vec3<f32> {
     var coat_mirrored = environment.ambient;
     if inputs.gi != GI_OFF {
         arriving = sky_irradiance(sky_light, bent);
+        var sky_share = 1.0;
         if inputs.gi >= GI_PROBES && textureDimensions(indirect_map).x > 1u {
-            arriving = textureSampleLevel(indirect_map, linear, place, 0.0).rgb;
+            // Of the pixel's own size, so this is the pixel. Alpha is how much of what is around it is sky.
+            let found = textureSampleLevel(indirect_map, linear, place, 0.0);
+            arriving = found.rgb;
+            sky_share = found.a;
         }
-        arriving *= environment.gi_intensity;
         let way = reflect(-p.to_eye, n);
         // A rough lobe leans towards the normal.
         let leaning = normalize(mix(way, n, p.roughness * p.roughness * 0.5));
@@ -179,6 +183,11 @@ fn ambient(p: Point, place: vec2<f32>) -> vec3<f32> {
         if p.lit.coat > 0.0 {
             coat_mirrored = textureSampleLevel(sky_map, linear, sky_map_place(way), sky_map_level(sky_map, p.coat_roughness)).rgb;
         }
+        // Where there is no sky a smooth surface mirrors the light of its surroundings, as far as the probes know it.
+        let around = arriving / PI * (1.0 - sky_share);
+        mirrored = mirrored * sky_share + around;
+        coat_mirrored = coat_mirrored * sky_share + around;
+        arriving *= environment.gi_intensity;
     }
     // Reflections are dimmed where the surface sees little of what is around it (Lagarde and de Rousiers 2014).
     let clear = clamp(pow(p.lit.n_v + open, exp2(-16.0 * p.roughness - 1.0)) - 1.0 + open, 0.0, 1.0);

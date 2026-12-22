@@ -1,0 +1,135 @@
+// gather.wgsl: from the six faces around a probe to what is kept of it (plan section 7.3). `faces` is what face.wgsl wrote.
+struct Gather {                       // 96 bytes, uniform
+    to_world: mat3x4<f32>,            // from the grid, as in gi.wgsl
+    moved: vec3<f32>, first: u32,     // how far the probe is from its place in the grid; the first of its volume
+    counts: vec3<u32>, index: u32,    // probes along each axis; its own number
+    cell: vec3<u32>, slot: u32,       // where it is in the grid; where its answer goes
+}
+struct Answer {                       // 48 bytes
+    backs: f32, back: f32, front: f32, pad: f32,       // share of directions with backs; distance of the nearest back and front
+    to_back: vec3<f32>, pad1: f32,
+    to_front: vec3<f32>, pad2: f32,
+}
+@group(0) @binding(0) var<uniform> gather: Gather;
+@group(0) @binding(1) var<storage, read> faces: array<f32>;
+@group(0) @binding(2) var light: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(3) var<storage, read_write> sight: array<u32>;
+@group(0) @binding(4) var<storage, read_write> answers: array<Answer>;
+
+const SIDE = 64u;
+const BLOCKS = 24576u;
+const NOWHERE = 1.0e9;
+const HALF_TURN = 3.14159265;
+const PROBE_SCALE = 16.0;
+const COLUMNS = 64u;                  // tiles in a row of `light`
+
+/// Also for places up to a texel beyond the edge, which are those on the other half of the same edge.
+fn from_square(place: vec2<f32>) -> vec3<f32> {
+    var p = place;
+    if abs(p.x) > 1.0 { p = vec2<f32>(sign(p.x) * 2.0 - p.x, -p.y); }
+    if abs(p.y) > 1.0 { p = vec2<f32>(-p.x, sign(p.y) * 2.0 - p.y); }
+    var d = vec3<f32>(p, 1.0 - abs(p.x) - abs(p.y));
+    let fold = max(-d.z, 0.0);
+    d.x -= select(-fold, fold, d.x >= 0.0);
+    d.y -= select(-fold, fold, d.y >= 0.0);
+    return normalize(d);
+}
+/// Faces look along +x, -x, +y, -y, +z and -z, as `face_rotation` in capture/mod.rs turns them.
+fn forward_of(face: u32) -> vec3<f32> {
+    var way = vec3<f32>(0.0);
+    way[face >> 1u] = select(1.0, -1.0, (face & 1u) == 1u);
+    return way;
+}
+fn up_of(face: u32) -> vec3<f32> { return select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), (face >> 1u) == 1u); }
+
+/// The light that arrives across each of the 64 directions of a tile, its border included.
+@compute @workgroup_size(8, 8)
+fn cs_probe_light(@builtin(local_invocation_id) texel: vec3<u32>) {
+    let normal = from_square((vec2<f32>(texel.xy) - 0.5) / 6.0 * 2.0 - 1.0);
+    var sum = vec4<f32>(0.0);
+    var all = 0.0;
+    for (var block = 0u; block < 1536u; block++) {
+        let at = BLOCKS + block * 8u;
+        let share = dot(normal, vec3<f32>(faces[at + 4u], faces[at + 5u], faces[at + 6u]));
+        if share <= 0.0 { continue; }
+        sum += vec4<f32>(faces[at], faces[at + 1u], faces[at + 2u], faces[at + 3u]) * share;
+        all += share;
+    }
+    sum /= all;
+    let tile = vec2<u32>(gather.index % COLUMNS, gather.index / COLUMNS) * 8u;
+    textureStore(light, tile + texel.xy, vec4<f32>(min(sum.rgb * (HALF_TURN / PROBE_SCALE), vec3<f32>(60000.0)), sum.a));
+}
+
+/// How far one can see from the probe along a way: the farthest of the four pixels around it, because a surface that is
+/// seen at a flat angle would hide itself otherwise. That is safe: it is wrong by less than the thinnest wall up to 2 m away.
+fn reach(way: vec3<f32>) -> f32 {
+    let size = abs(way);
+    var axis = 2u;
+    if size.x >= size.y && size.x >= size.z { axis = 0u; } else if size.y >= size.z { axis = 1u; }
+    let face = axis * 2u + select(0u, 1u, way[axis] < 0.0);
+    let ahead = forward_of(face);
+    let up = up_of(face);
+    let flat_ = vec2<f32>(dot(way, cross(ahead, up)), -dot(way, up)) / dot(way, ahead);
+    let corner = floor((flat_ * 0.5 + 0.5) * f32(SIDE) - 0.5);
+    var far = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let pixel = vec2<u32>(clamp(corner + vec2<f32>(vec2<u32>(i & 1u, i >> 1u)), vec2<f32>(0.0), vec2<f32>(f32(SIDE) - 1.0)));
+        far = max(far, abs(faces[face * SIDE * SIDE + pixel.y * SIDE + pixel.x]));
+    }
+    return far;
+}
+
+/// The bits of this probe in the 8 cells around it. An invocation has a word of its own, which holds four places in a row.
+@compute @workgroup_size(64)
+fn cs_probe_sight(@builtin(global_invocation_id) id: vec3<u32>) {
+    let probe = id.x >> 7u;
+    let word = id.x & 127u;
+    let corner = vec3<u32>(probe, probe >> 1u, probe >> 2u) & vec3<u32>(1u);
+    if any(gather.cell < corner) { return; }
+    let cell = gather.cell - corner;
+    if any(cell + 1u >= gather.counts) { return; }
+    let index = gather.first + cell.x + gather.counts.x * (cell.y + gather.counts.y * cell.z);
+    let at = index * 128u + word;
+    var bits = sight[at] & ~(0x01010101u << probe);
+    for (var i = 0u; i < 4u; i++) {
+        let place = (vec3<f32>(vec3<u32>((word & 1u) * 4u + i, (word >> 1u) & 7u, word >> 4u)) + 0.5) / 8.0;
+        let way = vec4<f32>(place - vec3<f32>(corner), 0.0) * gather.to_world - gather.moved;
+        if length(way) <= reach(way) { bits |= 1u << (i * 8u + probe); }
+    }
+    sight[at] = bits;
+}
+
+var<workgroup> found: array<vec3<f32>, 64>;      // backs, nearest back, nearest front
+var<workgroup> pixels: array<vec2<u32>, 64>;
+
+fn way_of(pixel: u32) -> vec3<f32> {
+    let face = pixel / (SIDE * SIDE);
+    let at = vec2<u32>(pixel % SIDE, pixel / SIDE % SIDE);
+    let flat_ = (vec2<f32>(at) + 0.5) / f32(SIDE) * 2.0 - 1.0;
+    return forward_of(face) + cross(forward_of(face), up_of(face)) * flat_.x - up_of(face) * flat_.y;
+}
+
+/// What the processor needs to know to move a probe out of a wall.
+@compute @workgroup_size(64)
+fn cs_probe_place(@builtin(local_invocation_index) local: u32) {
+    var mine = vec3<f32>(0.0, NOWHERE, NOWHERE);
+    var at = vec2<u32>(0u);
+    for (var pixel = local; pixel < BLOCKS; pixel += 64u) {
+        let distance = faces[pixel];
+        if distance < 0.0 {
+            let long = length(way_of(pixel));
+            mine.x += 4.0 / f32(SIDE * SIDE) / (long * long * long);
+            if -distance < mine.y { mine.y = -distance; at.x = pixel; }
+        } else if distance < mine.z { mine.z = distance; at.y = pixel; }
+    }
+    found[local] = mine;
+    pixels[local] = at;
+    workgroupBarrier();
+    if local != 0u { return; }
+    for (var i = 1u; i < 64u; i++) {
+        mine.x += found[i].x;
+        if found[i].y < mine.y { mine.y = found[i].y; at.x = pixels[i].x; }
+        if found[i].z < mine.z { mine.z = found[i].z; at.y = pixels[i].y; }
+    }
+    answers[gather.slot] = Answer(mine.x / (4.0 * HALF_TURN), mine.y, mine.z, 0.0, normalize(way_of(at.x)), 0.0, normalize(way_of(at.y)), 0.0);
+}

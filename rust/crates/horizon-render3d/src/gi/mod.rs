@@ -1,17 +1,260 @@
-//! Global illumination (plan section 7.3). Slot 4A fills it, and 5B adds the screen gather.
+//! Light probes: indirect light from points in a room that know how much light arrives there from everywhere (plan section
+//! 7.3).
+//!
+//! [`draw_probes`] runs in front of a frame and draws a few faces for the probes that need it. The step `Gi` then writes the
+//! indirect light of every pixel. `gather.wgsl` turns the faces around a probe into what is kept of it, and the processor
+//! only decides which probe is next and where it stands.
 
+mod grid;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+mod work;
+
+use bytemuck::Zeroable;
+use horizon_nanite::gpu::GpuView;
+use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
+
+pub use self::work::draw_probes;
+use self::grid::{Grid, GpuVolumes};
+use self::work::Work;
+use crate::capture::{self, view_slots};
 use crate::frame::FrameContext;
-use crate::pass::PassDesc;
-use crate::resources::Gpu;
+use crate::pass::*;
+use crate::resources::{Gpu, HDR_FORMAT, Target, storage_buffer, uniform_buffer};
+use crate::shaders::{COMMON, GI, TYPES};
+use crate::sky::{GpuSkyLight, SKY_LIGHT, bind, filtering, texture_smooth};
+use crate::{GiMode, RenderWorld3D};
 
-pub const PASSES: &[PassDesc] = &[];
+const C: ShaderStages = ShaderStages::COMPUTE;
+const FLAT: TextureViewDimension = TextureViewDimension::D2;
+const GATHER: &str = include_str!("gather.wgsl");
 
-pub struct Gi;
+/// Tiles in a row of the image with the light, `COLUMNS` in gather.wgsl.
+const COLUMNS: u32 = 64;
+/// Texels a side of a probe's tile.
+const TILE: u32 = 8;
+/// Words of the bits that say which probes see the 8 x 8 x 8 places of a cell.
+const SIGHT_WORDS: u64 = 128;
+
+/// Group 1 of a pass that asks the probes, as gi.wgsl declares it.
+pub const fn probe_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; 5] {
+    [
+        uniform::<GpuVolumes>(0, stages),
+        texture_smooth(1, stages, FLAT),
+        filtering(2, stages),
+        storage(3, stages),
+        storage(4, stages),
+    ]
+}
+
+const GATHER_PASS: PassDesc = PassDesc {
+    entry: "cs_probe_light",
+    also: &[],
+    kind: PassKind::Compute,
+    max_storage: 1,
+    shader: &[COMMON, GATHER],
+    groups: &[&[
+        uniform::<work::GpuGather>(0, C),
+        storage(1, C),
+        storage_texture(2, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
+    ]],
+};
+
+pub const PASSES: &[PassDesc] = &[
+    PassDesc {
+        entry: "cs_light_probes",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 6,
+        shader: &[COMMON, TYPES, SKY_LIGHT, GI, include_str!("lookup.wgsl")],
+        groups: &[
+            &[
+                uniform::<GpuView>(0, C),
+                texture_depth(1, C),
+                texture_uint(2, C),
+                texture_smooth(3, C, FLAT),
+                uniform::<GpuSkyLight>(4, C),
+                storage_texture(5, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
+            ],
+            &probe_bindings(C),
+        ],
+    },
+    GATHER_PASS,
+    PassDesc {
+        entry: "cs_probe_sight",
+        max_storage: 2,
+        groups: &[&[uniform::<work::GpuGather>(0, C), storage(1, C), storage_mut(3, C)]],
+        ..GATHER_PASS
+    },
+    PassDesc {
+        entry: "cs_probe_place",
+        max_storage: 2,
+        groups: &[&[uniform::<work::GpuGather>(0, C), storage(1, C), storage_mut(4, C)]],
+        ..GATHER_PASS
+    },
+    capture::FACE,
+];
+const LOOKUP: usize = 0;
+const LIGHT: usize = 1;
+const SIGHT: usize = 2;
+const PLACE: usize = 3;
+
+struct Stage {
+    pipeline: wgpu::ComputePipeline,
+    layouts: Vec<wgpu::BindGroupLayout>,
+}
+
+impl Stage {
+    fn new(gpu: &Gpu, pass: &PassDesc) -> Self {
+        let layouts = pass.bind_group_layouts(&gpu.device);
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(pass.entry),
+            source: wgpu::ShaderSource::Wgsl(pass.source().into()),
+        });
+        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(pass.entry),
+            layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
+            module: &module,
+            entry_point: Some(pass.entry),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        Self { pipeline, layouts }
+    }
+}
+
+/// Everything that is kept of the probes, and where they stand.
+struct Field {
+    /// Differs from that of every earlier one.
+    generation: u64,
+    /// The one with the highest priority first.
+    grids: Vec<Grid>,
+    light: Target,
+    /// How far each probe was moved, and 1 for one that counts.
+    places: wgpu::Buffer,
+    sight: wgpu::Buffer,
+}
+
+impl Field {
+    fn new(gpu: &Gpu, generation: u64, grids: Vec<Grid>) -> Self {
+        let probes: u32 = grids.iter().map(Grid::len).sum();
+        let rows = probes.div_ceil(COLUMNS).max(1);
+        let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST;
+        Self {
+            generation,
+            grids,
+            light: Target::new(gpu, "light of the probes", [COLUMNS * TILE, rows * TILE], 1, HDR_FORMAT, usage),
+            places: storage_buffer(gpu, "places of the probes", u64::from(probes.max(1)) * 16),
+            sight: storage_buffer(gpu, "what the probes see", u64::from(probes.max(1)) * SIGHT_WORDS * 4),
+        }
+    }
+}
+
+/// What a view needs to ask the probes.
+struct ViewState {
+    /// The generations of the view, the field and the sky.
+    made_for: [u64; 3],
+    volumes: wgpu::Buffer,
+    target: Target,
+    groups: [wgpu::BindGroup; 2],
+}
+
+pub struct Gi {
+    lookup: Option<Stage>,
+    sampler: Option<wgpu::Sampler>,
+    field: Option<Field>,
+    generations: u64,
+    /// Not here while it draws, because the faces go through this folder too.
+    work: Option<Work>,
+    views: Vec<Option<ViewState>>,
+}
+
+/// Whether any view of a world wants light from probes.
+fn is_wanted(world: &RenderWorld3D) -> bool {
+    !world.light_probes.is_empty()
+        && world.environment.gi_mode >= GiMode::Probes as u32
+        && world.views.iter().any(|view| view.settings.gi >= GiMode::Probes)
+}
 
 impl Gi {
     pub fn new(_gpu: &Gpu) -> Self {
-        Self
+        Self { lookup: None, sampler: None, field: None, generations: 0, work: None, views: vec![] }
     }
-    /// Leaves `ViewResources::indirect`.
-    pub fn record(&mut self, _ctx: &mut FrameContext<'_>) {}
+
+    /// Light probes that have to be drawn at least once more.
+    pub fn probes_left(&self) -> usize {
+        self.work.as_ref().map_or(0, Work::left)
+    }
+
+    /// Writes the light that arrives at each pixel from anywhere but the lamps and the sun into `ViewResources::indirect`.
+    pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
+        let on = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32) >= GiMode::Probes as u32;
+        self.views.resize_with(view_slots(ctx), || None);
+        let Some(field) = self.field.as_ref().filter(|_| on) else {
+            // Lighting takes the sky wherever this image is a single texel.
+            if self.views[ctx.view_index].take().is_some() {
+                let usage = wgpu::TextureUsages::empty();
+                ctx.targets.indirect = Target::new(ctx.gpu, "no indirect light", [1; 2], 1, HDR_FORMAT, usage).view;
+                ctx.targets.changed();
+            }
+            return;
+        };
+        let lookup = self.lookup.get_or_insert_with(|| Stage::new(ctx.gpu, &PASSES[LOOKUP]));
+        let sampler = self.sampler.get_or_insert_with(|| crate::sky::atmosphere::linear_sampler(ctx.gpu));
+        let slot = &mut self.views[ctx.view_index];
+        let made_for = |ctx: &FrameContext<'_>| [ctx.targets.generation(), field.generation, ctx.scene.sky.generation()];
+        if slot.as_ref().is_none_or(|v| v.made_for != made_for(ctx)) {
+            let old = slot.take();
+            let (volumes, target) = match old {
+                Some(v) if v.target.texture.width() == ctx.targets.size[0] && v.target.texture.height() == ctx.targets.size[1] => {
+                    (v.volumes, v.target)
+                }
+                _ => {
+                    let usage = wgpu::TextureUsages::STORAGE_BINDING;
+                    let volumes = uniform_buffer(ctx.gpu, "probe volumes", size_of::<GpuVolumes>() as u64);
+                    (volumes, Target::new(ctx.gpu, "indirect light", ctx.targets.size, 1, HDR_FORMAT, usage))
+                }
+            };
+            if ctx.targets.indirect != target.view {
+                ctx.targets.indirect = target.view.clone();
+                ctx.targets.changed();
+            }
+            use BindingResource::{Sampler, TextureView};
+            let view = [
+                (0, ctx.targets.uniform.as_entire_binding()),
+                (1, TextureView(&ctx.targets.depth.view)),
+                (2, TextureView(&ctx.targets.gb_normal.view)),
+                (3, TextureView(&ctx.targets.occlusion)),
+                (4, ctx.scene.sky.light.as_entire_binding()),
+                (5, TextureView(&target.view)),
+            ];
+            let probes = [
+                (0, volumes.as_entire_binding()),
+                (1, TextureView(&field.light.view)),
+                (2, Sampler(sampler)),
+                (3, field.places.as_entire_binding()),
+                (4, field.sight.as_entire_binding()),
+            ];
+            let groups = [
+                bind(ctx.gpu, "indirect light", &lookup.layouts[0], &view),
+                bind(ctx.gpu, "light probes", &lookup.layouts[1], &probes),
+            ];
+            *slot = Some(ViewState { made_for: made_for(ctx), volumes, target, groups });
+        }
+        let Some(view) = slot else { return };
+
+        let mut volumes = GpuVolumes::zeroed();
+        // A face sees no light at all where the probes have none yet. The sky would come through the walls.
+        volumes.fill(&field.grids, ctx.view.camera.position, ctx.targets.capture);
+        volumes.tiles = [COLUMNS, field.light.texture.height() / TILE];
+        ctx.gpu.queue.write_buffer(&view.volumes, 0, bytemuck::bytes_of(&volumes));
+        let mut pass = ctx
+            .encoder
+            .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light probes"), timestamp_writes: None });
+        pass.set_pipeline(&lookup.pipeline);
+        pass.set_bind_group(0, &view.groups[0], &[]);
+        pass.set_bind_group(1, &view.groups[1], &[]);
+        let [width, height] = ctx.targets.size;
+        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+    }
 }
