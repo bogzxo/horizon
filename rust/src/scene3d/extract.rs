@@ -1,6 +1,7 @@
 //! One walk over the world a frame: the pose, mesh and materials of everything that is drawn, each in the
 //! instance slot it keeps while it lives.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use bytemuck::Zeroable;
@@ -10,12 +11,15 @@ use crate::assets3d::Keep;
 use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
     Camera3D, DirectionalLight3D, Exposure3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D,
-    ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WorldEnvironment3D, block_tree,
+    ReflectionProbe3D, Sky3D, SpotLight3D, SpringArm3D, ToneMap3D, WorldEnvironment3D, block_tree,
 };
 use crate::core::Color;
+use crate::physics3d::Physics3D;
+use crate::render3d::debug::MARKED;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::{
-    Camera, DebugView, GiMode, GpuLayer, LightProbeVolume, LightStore, MeshHandle, Pick3D, ReflectionProbe, Settings3D, View3D,
+    Camera, DebugView, GiMode, GpuLayer, LightProbeVolume, LightStore, MeshHandle, Pick3D, PickAnswer, PickTicket,
+    ReflectionProbe, Settings3D, Stats3D, View3D,
 };
 use crate::scene::{Component, ComponentId, Entity, EntityId, World};
 
@@ -47,6 +51,8 @@ pub struct ViewRequest3D {
     pub settings: Settings3D,
     pub debug: DebugView,
     pub freeze_culling: bool,
+    /// The colour of the line round what is [marked](Extractor3D::mark), in sRGB from 0 to 1.
+    pub outline: Option<[f32; 3]>,
 }
 
 impl Default for ViewRequest3D {
@@ -58,8 +64,23 @@ impl Default for ViewRequest3D {
             settings: Settings3D::default(),
             debug: DebugView::default(),
             freeze_culling: false,
+            outline: None,
         }
     }
+}
+
+/// How far a camera right below a [`SpringArm3D`] stands behind it. Physics says how long the arm is, because
+/// something may be in the way. Without physics, as in an editor, it has its full length.
+fn behind_the_pivot(world: &World, camera: EntityId, interpolation: f32) -> Vec3 {
+    let behind = || {
+        let pivot = world.parent_of(camera).flatten()?;
+        let (_, arm) = component::<SpringArm3D>(world, world.entity(pivot)?)?;
+        let physics = world.resources.get::<Physics3D>();
+        let length = physics.and_then(|physics| physics.arm_length(pivot)).unwrap_or(arm.length.max(0.0));
+        let (_, rotation, _) = world.interpolated_matrix(pivot, interpolation)?.to_scale_rotation_translation();
+        Some(rotation.normalize() * Vec3::Z * length)
+    };
+    behind().unwrap_or(Vec3::ZERO)
 }
 
 /// What a slot was made from, to see when it changes.
@@ -143,6 +164,7 @@ pub struct Extractor3D {
     camera: Option<EntityId>,
     walks: u32,
     cut: bool,
+    marked: HashSet<EntityId>,
 }
 
 impl Extractor3D {
@@ -168,6 +190,54 @@ impl Extractor3D {
     /// themselves.
     pub fn cut(&mut self) {
         self.cut = true;
+    }
+
+    /// With `true`, a frame that would look like the last one is not drawn again, and the layers keep their
+    /// picture. For a view inside a window that is redrawn for other reasons, such as an editor's.
+    pub fn rest_when_still(&self, on: bool) {
+        self.link.rest_when_still(on);
+    }
+
+    /// Whether the program goes on without a picture of this scene while the renderer is made, which can take
+    /// seconds. Otherwise the first frame waits for it.
+    pub fn wait_for_renderer(&self, on: bool) {
+        self.link.wait_for_renderer(on);
+    }
+
+    /// Whether the renderer has drawn this scene.
+    pub fn was_drawn(&self) -> bool {
+        self.link.drawn() > 0
+    }
+
+    /// Asks what is under a pixel of a view, counted in [`ViewRequest3D::extent`], for a caller who has no hold of
+    /// the renderer. It is drawn with the next frame and answered a few frames later, see [`picked`](Self::picked).
+    pub fn pick(&self, view: usize, pixel: [u32; 2]) -> PickTicket {
+        self.link.ask(view, pixel)
+    }
+
+    /// The answer to a [`pick`](Self::pick). Once it is not `Pending` the ticket is used up.
+    /// [`entity_at`](Self::entity_at) says which entity it is.
+    pub fn picked(&self, ticket: PickTicket) -> PickAnswer {
+        self.link.answer(ticket)
+    }
+
+    /// Chooses what [`ViewRequest3D::outline`] draws its line round, in place of what was chosen before. The children
+    /// of an entity are not part of it.
+    pub fn mark(&mut self, entities: impl IntoIterator<Item = EntityId>) {
+        let entities: HashSet<_> = entities.into_iter().collect();
+        for slot in self.slots.iter_mut().flatten() {
+            let owner = &slot.component.owner;
+            if entities.contains(owner) != self.marked.contains(owner) {
+                slot.made_for = None;
+            }
+        }
+        self.marked = entities;
+    }
+
+    /// What the renderer did for this world a few frames ago. It is kept from the first time
+    /// somebody asks, so that answer is empty.
+    pub fn read_stats(&self, into: &mut Stats3D) {
+        self.link.read_stats(into);
     }
 
     /// The entity whose [`Camera3D`] the world is seen from: the first one that is active, on an entity that
@@ -217,6 +287,7 @@ impl Extractor3D {
         let own = own.and_then(|id| {
             let (_, camera) = component::<Camera3D>(world, world.entity(id)?)?;
             let (_, rotation, position) = world.interpolated_matrix(id, interpolation)?.to_scale_rotation_translation();
+            let position = position + behind_the_pivot(world, id, interpolation);
             let projection = camera.projection();
             Some((id, Camera { position, rotation: rotation.normalize(), projection, near: camera.near }))
         });
@@ -270,6 +341,7 @@ impl Extractor3D {
                     settings,
                     debug: request.debug,
                     freeze_culling: request.freeze_culling,
+                    outline: request.outline.filter(|_| !self.marked.is_empty()),
                 });
             }
             out.environment = environment;
@@ -283,6 +355,31 @@ impl Extractor3D {
         let slot = self.slots.get(pick.instance as usize)?.as_ref()?;
         let owner = slot.component.owner;
         (owner.index() as u32 == pick.entity).then_some(owner)
+    }
+
+    /// The lowest and highest corner of everything an entity itself shows, in the world, where the last frame had
+    /// it. `None` while nothing of it is ready.
+    pub fn bounds(&self, id: EntityId) -> Option<(Vec3, Vec3)> {
+        let mut at = *self.heads.get(id.index())?;
+        let mut sum: Option<(Vec3, Vec3)> = None;
+        while let Some(Some(slot)) = self.slots.get(at as usize) {
+            if slot.component.owner != id {
+                return None;
+            }
+            at = slot.next;
+            let ready = slot.mesh.and_then(|mesh| self.meshes.get(mesh).1);
+            let (Some(ready), Some((matrix, true))) = (ready, slot.made_for) else { continue };
+            let header = ready.mesh.header();
+            let (low, high) = (Vec3::from(header.bounds_min) * slot.scale, Vec3::from(header.bounds_max) * slot.scale);
+            let centre = matrix.transform_point3((low + high) * 0.5);
+            let half = (high - low).abs() * 0.5;
+            let half = matrix.matrix3.x_axis.abs() * half.x
+                + matrix.matrix3.y_axis.abs() * half.y
+                + matrix.matrix3.z_axis.abs() * half.z;
+            let (low, high) = (centre - half, centre + half);
+            sum = Some(sum.map_or((low, high), |sum| (sum.0.min(low), sum.1.max(high))));
+        }
+        sum
     }
 
     fn entity<'w>(
@@ -575,6 +672,7 @@ impl Extractor3D {
             now.entity = slot.component.owner.index() as u32;
             now.tint = tint;
             now.flags = INSTANCE_VISIBLE | coarser | slot.raster;
+            now.user = if self.marked.contains(&slot.component.owner) { MARKED } else { 0 };
             if matrix.matrix3.determinant() < 0.0 {
                 now.flags |= INSTANCE_MIRRORED;
             }

@@ -2209,6 +2209,7 @@ impl GameEngine {
             settings: pipeline.settings,
             debug: pipeline.debug,
             freeze_culling: pipeline.freeze_culling,
+            outline: None,
         };
         frame.world3d = Some(layer.scene3d.extract(&layer.world, frame.interpolation, &[view]));
         if layer.scene3d.is_loading() {
