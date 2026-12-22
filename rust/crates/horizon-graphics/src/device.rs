@@ -146,7 +146,8 @@ impl GraphicsDevice {
         let instance = wgpu::Instance::new(desc);
         // wgpu 31 makes `enumerate_adapters` async for wasm32; on native Windows it resolves
         // synchronously on the first poll.
-        let no_dx12 = || {
+        // Asked once, because it opens a device on every adapter.
+        let no_dx12 = wanted.contains(wgpu::Backends::DX12) && {
             let waker = std::task::Waker::noop();
             let mut cx = std::task::Context::from_waker(waker);
             let mut fut = std::pin::pin!(instance.enumerate_adapters(wgpu::Backends::DX12));
@@ -156,15 +157,14 @@ impl GraphicsDevice {
             )
         };
         if let Some(path) = dxc
-            && wanted.contains(wgpu::Backends::DX12)
-            && no_dx12()
+            && no_dx12
         {
             // wgpu drops the whole backend when the library does not load.
             horizon_core::log_warning!("DX12 did not start with {}, trying without it", path.display());
             return Self::windows_instance(None);
         }
         // Fall back to Vulkan only if no DX12 adapter exists.
-        if wanted == wgpu::Backends::DX12 && no_dx12() {
+        if wanted == wgpu::Backends::DX12 && no_dx12 {
             let mut vk_desc = wgpu::InstanceDescriptor::new_without_display_handle();
             vk_desc.backends = wgpu::Backends::VULKAN;
             return wgpu::Instance::new(vk_desc);
