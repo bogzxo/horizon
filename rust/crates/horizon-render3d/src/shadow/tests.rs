@@ -15,7 +15,7 @@ use horizon_nanite::mesh3d::primitives;
 use self::rig::*;
 use self::room::{near_joints, room};
 use self::yard::*;
-use super::PAGE_TEXELS;
+use super::{BOX_CAP, PAGE_TEXELS, S_BOXES};
 use crate::material::textures::{MapArrays, map_handle};
 use crate::light::tests::Stage;
 use crate::{CookedTexture, GiMode, TextureFormat3D};
@@ -112,6 +112,139 @@ fn still_scene_draws_no_shadow_pages() {
         }
         assert!(before == rig.pages(), "{name}: a page has changed");
         println!("{name}: {first} pages in the first frame, 0 in the next 40");
+    });
+}
+
+/// Frames until the passes stop, or `most`.
+fn frames_to_rest(rig: &mut Rig, most: u32) -> u32 {
+    for frame in 0..most {
+        let clock = rig.shadow.clock;
+        rig.draw();
+        // This also waits for the answer about the frame.
+        rig.state();
+        if rig.shadow.clock == clock {
+            return frame;
+        }
+    }
+    most
+}
+
+/// With the jitter going on, the passes stop when nothing changes, look again now and then, and start at once when
+/// something does.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_still_picture_records_no_passes() {
+    each("a_still_picture_records_no_passes", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.jitter = true;
+        let frames = frames_to_rest(&mut rig, 60);
+        println!("{name}: at rest after {frames} frames");
+        assert!((8..40).contains(&frames), "{name}: {frames}");
+        let clock = rig.shadow.clock;
+        for _ in 0..99 {
+            rig.draw();
+            rig.state();
+        }
+        assert_eq!(rig.shadow.clock - clock, 3, "{name}: one look in 33 frames");
+        let changes: [(&str, fn(&mut Rig)); 5] = [
+            ("box", |rig| {
+                rig.world.instances[62].world[0][3] += 0.5;
+                rig.world.moved.push(62..63);
+            }),
+            ("lamp", |rig| rig.world.lights[0].position[0] += 0.3),
+            ("sun", |rig| {
+                let turned = Quat::from_rotation_z(0.05) * Vec3::from(rig.world.environment.sun_direction);
+                rig.world.environment.sun_direction = turned.to_array();
+            }),
+            ("camera", |rig| rig.world.views[0].camera.position.x += 1.0),
+            ("instance", |rig| rig.world.instances.truncate(rig.world.instances.len() - 1)),
+        ];
+        for (what, change) in changes {
+            change(&mut rig);
+            let clock = rig.shadow.clock;
+            rig.draw();
+            assert_eq!(rig.shadow.clock, clock + 1, "{name}: the {what} went unnoticed");
+            assert!(rig.drawn() > 0, "{name}: {what}");
+            let frames = frames_to_rest(&mut rig, 60);
+            assert!(frames < 60, "{name}: no rest after the {what}");
+        }
+        rig.jitter = false;
+        rig.world.moved.push(0..1);
+        rig.draw();
+        same_as_drawn_from_nothing(&mut rig, "after resting");
+    });
+}
+
+/// More things move than the list of boxes has room for. Their groups stand in for them, so pages far from all of them
+/// stay as they are.
+#[test]
+#[ignore = "needs a GPU"]
+fn ten_thousand_movers_leave_far_pages_alone() {
+    each("ten_thousand_movers_leave_far_pages_alone", |name, gpu| {
+        let mut world = yard([1280, 720], [8192, 8192]);
+        world.lights = lamps();
+        let first = world.instances.len();
+        // Not quite in rows. Where the edges of a row all meet the middles of texels, rounding decides each of them, and
+        // that differs with the place a page has in the atlas.
+        let mut random = Random(7);
+        for i in 0..10_000 {
+            let [x, y, z] = [i % 25, i / 25 % 16, i / 400].map(|v| v as f32 * 0.3 + random.between(0.0, 0.1));
+            let place = Vec3::new(18.0 + x, 0.2 + y, -26.0 + z);
+            world.instances.push(instance(BOX, place, Quat::IDENTITY, Vec3::splat(0.1)));
+        }
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        for step in 0..4 {
+            let wanted = rig.pages().len();
+            for mover in &mut rig.world.instances[first..] {
+                mover.world[0][3] += 0.05;
+            }
+            rig.world.moved.push(first as u32..first as u32 + 10_000);
+            rig.draw();
+            let boxes = rig.state()[S_BOXES as usize];
+            println!("{name}: step {step}, {boxes} boxes, {} of {wanted} pages drawn", rig.drawn());
+            assert!(boxes > BOX_CAP, "{name}: {boxes}");
+            assert!(rig.drawn() > 0 && rig.drawn() as usize * 2 < wanted, "{name}: {} of {wanted}", rig.drawn());
+        }
+        same_as_drawn_from_nothing(&mut rig, "after ten thousand moves");
+    });
+}
+
+/// With a limit, pages take turns. One that waits shows what it had before, and at the end all are right.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_page_over_the_limit_shows_its_old_shadow() {
+    each("a_page_over_the_limit_shows_its_old_shadow", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        // Above the picture, so that only its shadow is seen.
+        world.instances.push(instance(BOX, Vec3::new(-6.3, 14.0, -6.2), Quat::IDENTITY, Vec3::new(4.0, 0.2, 4.0)));
+        let mover = world.instances.len() - 1;
+        world.views[0].cut = false;
+        world.views[0].settings.shadow_page_limit = 4;
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        assert!(rig.drawn() > 50, "{name}: the first picture is whole, {}", rig.drawn());
+        rig.draw();
+        let before = rig.pages();
+        rig.world.instances[mover].world[0][3] += 1.0;
+        rig.world.moved.push(mover as u32..mover as u32 + 1);
+        rig.draw();
+        // `pages` fails when one that is wanted is hidden.
+        let after = rig.pages();
+        assert_eq!((rig.drawn(), after.len()), (4, before.len()), "{name}");
+        let changed = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+        assert!(changed <= 4, "{name}: {changed}");
+        let mut turns = 1;
+        while rig.drawn() > 0 {
+            rig.draw();
+            turns += 1;
+            assert!(rig.drawn() <= 4 && turns < 200, "{name}: turn {turns}");
+        }
+        println!("{name}: {turns} frames until all pages were right");
+        assert!(turns > 3, "{name}: {turns}");
+        same_as_drawn_from_nothing(&mut rig, "after waiting");
     });
 }
 
@@ -516,6 +649,7 @@ fn same_but_for_rounding(a: &[Page], b: &[Page]) -> bool {
     let side = PAGE_TEXELS as usize;
     let mut other = 0;
     for (a, b) in a.iter().zip(b) {
+        let mut off_here = vec![];
         for (i, (x, y)) in a.texels.iter().zip(&b.texels).enumerate() {
             let off = (x - y).abs() - x.max(*y) * 1e-4;
             if off <= 0.0 {
@@ -525,7 +659,14 @@ fn same_but_for_rounding(a: &[Page], b: &[Page]) -> bool {
             let around = (row.saturating_sub(1)..=(row + 1).min(side - 1))
                 .flat_map(|row| (column.saturating_sub(1)..=(column + 1).min(side - 1)).map(move |column| row * side + column));
             let (least, most) = around.fold((*x, *x), |(l, m), at| (l.min(a.texels[at]), m.max(a.texels[at])));
-            other += usize::from(off > (most - least) / 64.0);
+            if off > (most - least) / 64.0 {
+                off_here.push((column, row, *x, *y));
+            }
+        }
+        other += off_here.len();
+        if off_here.len() > 8 {
+            let some: Vec<_> = off_here.iter().step_by(off_here.len() / 8).collect();
+            println!("    page {} has {} other texels (column, row, both depths), {some:?}", a.number, off_here.len());
         }
     }
     let texels = a.len() * side * side;
@@ -539,7 +680,11 @@ fn texel_at(rig: &Rig, light: u32, at: Vec3) -> f32 {
         return sun_texel(&rig.world, at);
     }
     let first = rig.shadow.scratch.first_views[light as usize] as usize;
-    rig.shadow.scratch.sampled[first].texel_m * at.distance(Vec3::from(rig.world.lights[light as usize].position))
+    let finest = rig.shadow.scratch.sampled[first].texel_m * at.distance(Vec3::from(rig.world.lights[light as usize].position));
+    // The level that `lamp_level_near` picks for a pixel of this size.
+    let view = rig.world.views.last().unwrap();
+    let pixel = super::pixel_size(&view.camera, view.extent[1]).0 * view.camera.position.distance(at);
+    finest * (pixel / finest).log2().round().clamp(0.0, 3.0).exp2()
 }
 
 /// Furniture, walls and lamps at the size of a room. Close to every line where two things meet, no light comes
@@ -776,6 +921,24 @@ fn maps_cut_holes_into_shadows() {
             assert!(dark > 40, "{name}, {light}: {dark}");
             assert_eq!(wrong, 0, "{name}, {light}");
         }
+        // Said to have no holes, the curtains are drawn as opaque things are, and the change of the flag is enough for
+        // their pages. The camera still sees the holes, so it may want other pages.
+        let cut = rig.pages();
+        let mut change = |set: fn(&mut u32)| {
+            rig.world.instances[1..].iter_mut().for_each(|curtain| set(&mut curtain.flags));
+            rig.world.moved.push(1..3);
+            rig.draw();
+            rig.pages()
+        };
+        let mut without = change(|flags| *flags |= INSTANCE_NO_HOLES);
+        let mut opaque = change(|flags| *flags &= !(INSTANCE_NO_HOLES | INSTANCE_FORCE_MASKED));
+        let had = |pages: &[Page], number: u32| pages.iter().any(|page| page.number == number);
+        opaque.retain(|page| had(&without, page.number));
+        without.retain(|page| had(&opaque, page.number));
+        let changed = without.iter().filter(|a| cut.iter().any(|b| a.number == b.number && a.texels != b.texels)).count();
+        println!("{name}: {} pages in both, {changed} of them other than with holes", without.len());
+        assert!(changed > 3, "{name}: {changed}");
+        assert!(same_but_for_rounding(&without, &opaque), "{name}: without holes");
     });
 }
 
@@ -803,6 +966,8 @@ fn time_of_shadow_pages() {
         world.views = vec![looking(Vec3::new(2.0, 5.0, 30.0), Vec3::new(0.0, 0.0, 0.0), [2560, 1440], [8192, 8192])];
         let clusters: usize = world.instances.iter().map(|i| meshes[i.mesh as usize].clusters.len()).sum();
         let mut rig = Rig::new(name, gpu, &meshes, world);
+        // Even when nothing moves, the time is that of the passes.
+        rig.shadow.may_rest = false;
         rig.measure(1);
         rig.draw();
         println!("{name}: {clusters} clusters, first frame {} pages, {:?} ms", rig.drawn(), rig.times());

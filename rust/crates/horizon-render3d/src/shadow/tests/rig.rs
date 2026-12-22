@@ -1,7 +1,7 @@
 //! A device, a scene in GPU memory, and a frame of the real passes up to the shadow pages.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::TriMesh;
 use horizon_nanite::{NaniteMesh, bvh_levels, gpu_mesh};
@@ -139,6 +139,8 @@ pub struct Rig {
     raster: Hardware,
     targets: Vec<ViewResources>,
     pub frame: u32,
+    /// Moves the image within a pixel, in eight steps, as TAA wants it.
+    pub jitter: bool,
     levels: u32,
     /// Every page of geometry is in memory when this is `None`, and otherwise those it says yes to.
     page_base: Vec<u32>,
@@ -203,6 +205,7 @@ impl Rig {
             raster: Hardware::new(&gpu),
             targets: vec![],
             frame: 0,
+            jitter: false,
             levels: meshes.iter().map(|m| bvh_levels(&m.bvh)).max().unwrap_or(1),
             page_base,
             generations: 0,
@@ -238,7 +241,10 @@ impl Rig {
                 self.targets.push(ViewResources::new(&self.gpu, size, self.generations));
             }
             let targets = &mut self.targets[index];
+            let step = |by: u32| ((self.frame * by % 8) as f32 - 3.5) / 8.0;
+            let jitter = Vec2::new(step(3) / size[0] as f32, step(5) / size[1] as f32) * 2.0;
             let inputs = ViewInputs {
+                jitter: if self.jitter { jitter } else { Vec2::ZERO },
                 frame: self.frame,
                 instance_count: self.world.instances.len() as u32,
                 page_capacity: self.scene.capacity.virtual_pages,
@@ -377,7 +383,7 @@ impl Rig {
         let atlas: Vec<f32> = mapped(&self.gpu, &staging);
         let mut pages = vec![];
         for (slot, [page, used, ..]) in slots.into_iter().enumerate() {
-            if page == 0 || used != self.frame {
+            if page == 0 || used != self.shadow.clock {
                 continue;
             }
             assert_eq!(table[page as usize - 1], slot as u32 + 1, "{}: page {} is wanted and hidden", self.name, page - 1);

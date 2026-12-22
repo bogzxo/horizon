@@ -198,6 +198,9 @@ pub struct Settings3D {
     pub render_scale: f32,
     /// Texels of the shadow atlas.
     pub shadow_pool: [u32; 2],
+    /// Pages of the shadow atlas a view may draw in one frame, 0 for no limit. The others show their old shadow for a few
+    /// frames, the least important ones longest. The first frame and one after a cut have no limit.
+    pub shadow_page_limit: u32,
     /// The most that may run. The scene's own `gi_mode` can ask for less.
     pub gi: GiMode,
     pub glass_layers: u32,
@@ -241,6 +244,7 @@ impl Default for Settings3D {
             detail_distance: 0.0,
             render_scale: 1.0,
             shadow_pool: [4096, 4096],
+            shadow_page_limit: 256,
             gi: GiMode::Probes,
             glass_layers: 2,
             reflections: true,
@@ -271,6 +275,7 @@ impl Settings3D {
             detail_distance: 60.0,
             render_scale: 0.67,
             shadow_pool: [2048, 2048],
+            shadow_page_limit: 128,
             gi: GiMode::Sky,
             glass_layers: 1,
             reflections: false,
@@ -292,6 +297,7 @@ impl Settings3D {
             triangle_budget: 6_000_000,
             detail_distance: 250.0,
             shadow_pool: [8192, 4096],
+            shadow_page_limit: 512,
             gi: GiMode::RadianceCache,
             glass_layers: 4,
             geometry_heap_bytes: 2 << 30,

@@ -44,7 +44,9 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     var found = all_of(aim);
     if !foot.beside { found = touched(aim, foot.lo, foot.hi); }
     if !found.any { return; }
-    let is_masked = ((c.layout_bits >> 8u) & 1u) != 0u || (instances[instance].flags & INSTANCE_FORCE_MASKED) != 0u;
+    // Leaves without holes need no look at their map. The pipelines without one draw both sides, as leaves need it.
+    let flags = instances[instance].flags;
+    let is_masked = (flags & INSTANCE_NO_HOLES) == 0u && (((c.layout_bits >> 8u) & 1u) != 0u || (flags & INSTANCE_FORCE_MASKED) != 0u);
     let masked = select(BIN_OPAQUE, BIN_MASKED, is_masked);
     var next = vec4<u32>(0u);
     // Counts, takes its places, and then fills them.
