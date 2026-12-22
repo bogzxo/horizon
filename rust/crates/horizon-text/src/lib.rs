@@ -1663,7 +1663,19 @@ impl TextDocument {
         self.delete_selection_raw();
         let line = self.lines[self.caret.line].clone();
         let indent_len = leading_whitespace_len(&line).min(self.caret.column);
-        let indent = line[..indent_len].to_owned();
+        let mut indent = line[..indent_len].to_owned();
+        if line.is_empty() {
+            // Nothing says how far in this line is, so the text above it does.
+            let above = self.lines[..self.caret.line]
+                .iter()
+                .rfind(|above| !above.trim().is_empty());
+            if let Some(above) = above {
+                indent = above[..leading_whitespace_len(above)].to_owned();
+                if above.trim_end().ends_with(['{', '[', '(']) {
+                    indent.push_str(&self.indent);
+                }
+            }
+        }
         let before = previous_non_space(&line, self.caret.column);
         let after = line[self.caret.column..].chars().next().unwrap_or('\0');
         let opens = before == '{' || before == '[' || before == '(';
@@ -3341,6 +3353,26 @@ mod tests {
         for ch in text.chars() {
             d.type_char(ch);
         }
+    }
+
+    #[test]
+    fn enter_in_an_empty_line_goes_on_as_deep_as_the_text_above() {
+        let mut doc = TextDocument::from_text("func a() {\n    b();\n\n}\n\n");
+        let enter_at = |doc: &mut TextDocument, line| {
+            doc.move_to(TextPosition::new(line, 0), false);
+            doc.new_line();
+            (doc.caret().line, doc.caret().column)
+        };
+        assert_eq!(enter_at(&mut doc, 2), (3, 4));
+        // The empty line stays as it was, and one undo takes the new one away.
+        assert_eq!(doc.text(), "func a() {\n    b();\n\n    \n}\n\n");
+        doc.undo();
+        assert_eq!(doc.text(), "func a() {\n    b();\n\n}\n\n");
+        assert_eq!(enter_at(&mut doc, 4), (5, 0));
+        let mut doc = TextDocument::from_text("func a() {\n\n}\n");
+        assert_eq!(enter_at(&mut doc, 1), (2, 4));
+        let mut doc = TextDocument::from_text("");
+        assert_eq!(enter_at(&mut doc, 0), (1, 0));
     }
 
     #[test]
