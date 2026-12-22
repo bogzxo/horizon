@@ -60,8 +60,8 @@ fn cs_probe_light(@builtin(local_invocation_id) texel: vec3<u32>) {
     textureStore(light, tile + texel.xy, vec4<f32>(min(sum.rgb * (HALF_TURN / PROBE_SCALE), vec3<f32>(60000.0)), sum.a));
 }
 
-/// How far one can see from the probe along a way: the farthest of the four pixels around it, because a surface that is
-/// seen at a flat angle would hide itself otherwise. That is safe: it is wrong by less than the thinnest wall up to 2 m away.
+/// How far one can see from the probe along a way. Across a plane one over the depth is linear in the picture, so between
+/// four pixels it is exact there, and at the edge of a face it goes on past the last one.
 fn reach(way: vec3<f32>) -> f32 {
     let size = abs(way);
     var axis = 2u;
@@ -70,13 +70,17 @@ fn reach(way: vec3<f32>) -> f32 {
     let ahead = forward_of(face);
     let up = up_of(face);
     let flat_ = vec2<f32>(dot(way, cross(ahead, up)), -dot(way, up)) / dot(way, ahead);
-    let corner = floor((flat_ * 0.5 + 0.5) * f32(SIDE) - 0.5);
-    var far = 0.0;
+    let at = (flat_ * 0.5 + 0.5) * f32(SIDE) - 0.5;
+    let corner = clamp(floor(at), vec2<f32>(0.0), vec2<f32>(f32(SIDE) - 2.0));
+    let part = at - corner;
+    var near: array<f32, 4>;
     for (var i = 0u; i < 4u; i++) {
-        let pixel = vec2<u32>(clamp(corner + vec2<f32>(vec2<u32>(i & 1u, i >> 1u)), vec2<f32>(0.0), vec2<f32>(f32(SIDE) - 1.0)));
-        far = max(far, abs(faces[face * SIDE * SIDE + pixel.y * SIDE + pixel.x]));
+        let pixel = vec2<u32>(corner) + vec2<u32>(i & 1u, i >> 1u);
+        let place = (vec2<f32>(pixel) + 0.5) / f32(SIDE) * 2.0 - 1.0;
+        near[i] = sqrt(1.0 + dot(place, place)) / abs(faces[face * SIDE * SIDE + pixel.y * SIDE + pixel.x]);
     }
-    return far;
+    let one_over = mix(mix(near[0], near[1], part.x), mix(near[2], near[3], part.x), part.y);
+    return sqrt(1.0 + dot(flat_, flat_)) / max(one_over, 1.0e-9);
 }
 
 /// The bits of this probe in the 8 cells around it. An invocation has a word of its own, which holds four places in a row.
@@ -94,7 +98,7 @@ fn cs_probe_sight(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var i = 0u; i < 4u; i++) {
         let place = (vec3<f32>(vec3<u32>((word & 1u) * 4u + i, (word >> 1u) & 7u, word >> 4u)) + 0.5) / 8.0;
         let way = vec4<f32>(place - vec3<f32>(corner), 0.0) * gather.to_world - gather.moved;
-        if length(way) <= reach(way) { bits |= 1u << (i * 8u + probe); }
+        if length(way) * 1.005 + 0.005 <= reach(way) { bits |= 1u << (i * 8u + probe); }
     }
     sight[at] = bits;
 }

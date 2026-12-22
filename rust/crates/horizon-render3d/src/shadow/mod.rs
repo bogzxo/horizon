@@ -581,8 +581,11 @@ impl Shadow {
 
         // What the sampler has to know of the camera.
         let (pixel, flat) = pixel_size(camera, ctx.targets.size[1]);
+        let geometry = pixel * ctx.view.settings.threshold_px;
+        // The filter of a shadow is a few pixels wide. In a cube face that is more than a wall, and the sun would come in.
+        let pixel = if ctx.targets.capture { pixel / crate::capture::FINER_SHADOWS } else { pixel };
         (sampled[0].light, sampled[1].light) = (pixel.to_bits(), flat.into());
-        sampled[2].light = (pixel * ctx.view.settings.threshold_px).to_bits();
+        sampled[2].light = geometry.to_bits();
 
         let mut lights = 0;
         for (number, held) in self.locals.held().iter().enumerate().filter(|(_, held)| held.count != 0) {

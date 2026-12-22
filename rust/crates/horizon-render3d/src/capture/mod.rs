@@ -26,6 +26,9 @@ const FACE_WORDS: u64 = (SIDE * SIDE * FACES) as u64 * 3 / 2;
 /// Metres. A probe has to stand farther than this from everything.
 pub const NEAR: f32 = 0.02;
 
+/// How many texels of a sun's shadow go into a pixel of a face, along each side.
+pub const FINER_SHADOWS: f32 = 8.0;
+
 /// Goes into the group of materials, behind the two that resolve.wgsl declares.
 pub const FACE: PassDesc = PassDesc {
     entry: "cs_face",
@@ -161,7 +164,8 @@ impl Capture {
             near: NEAR,
         };
         let settings = Settings3D {
-            threshold_px: 0.5,
+            // Pixels are 3 cm wide a metre away, and walls have to stay where they are.
+            threshold_px: 0.125,
             gi: GiMode::Probes,
             occlusion_culling: false,
             sw_max_px: Some(0.0),
