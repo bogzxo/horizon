@@ -586,6 +586,14 @@ pub(crate) mod rig {
         }
     }
 
+    /// Metal gives every mark of a pass without work the same time, and a test must not pass on that.
+    pub fn assert_measured(ticks: &[u64]) {
+        assert!(
+            !cfg!(target_os = "macos") || ticks.iter().any(|tick| *tick != ticks[0]),
+            "NOT POSSIBLE ON METAL: the timestamps of empty passes measure nothing"
+        );
+    }
+
     pub struct Rig {
         pub name: &'static str,
         pub device: GraphicsDevice,
@@ -598,7 +606,8 @@ pub(crate) mod rig {
     }
 
     impl Rig {
-        /// Runs a test on Vulkan, and on Windows on DX12 with DXC too, each in a process of its own.
+        /// Runs a test on Vulkan, and on Windows on DX12 with DXC too, each in a process of its own. On macOS
+        /// it runs on Metal alone.
         ///
         /// Beside a Vulkan device in the same process, NVIDIA's DX12 driver (621.14) refuses mesh pipelines that
         /// it takes otherwise. A program has only one of the two, but tests would share a process.
@@ -608,6 +617,11 @@ pub(crate) mod rig {
             assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
             match std::env::var(BACKEND).as_deref() {
                 Ok("DX12") => return run(Self::new("DX12", GraphicsDevice::instance_3d(), wgpu::Backend::Dx12)),
+                Ok("Metal") => {
+                    let mut metal = wgpu::InstanceDescriptor::new_without_display_handle();
+                    metal.backends = wgpu::Backends::METAL;
+                    return run(Self::new("Metal", wgpu::Instance::new(metal), wgpu::Backend::Metal));
+                }
                 Ok(_) => {
                     let mut vulkan = wgpu::InstanceDescriptor::new_without_display_handle();
                     vulkan.backends = wgpu::Backends::VULKAN;
@@ -618,7 +632,14 @@ pub(crate) mod rig {
             let _turn = ONE_AT_A_TIME.lock();
             let path = format!("{}::{test}", module.split_once("::").unwrap().1);
             let mut failed = vec![];
-            for backend in if cfg!(windows) { &["DX12", "Vulkan"][..] } else { &["Vulkan"] } {
+            let backends: &[&str] = if cfg!(windows) {
+                &["DX12", "Vulkan"]
+            } else if cfg!(target_os = "macos") {
+                &["Metal"]
+            } else {
+                &["Vulkan"]
+            };
+            for backend in backends {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
                     .args([&path, "--exact", "--ignored", "--nocapture", "--test-threads=1"])
                     .env(BACKEND, backend)
@@ -832,6 +853,7 @@ pub(crate) mod rig {
                     self.device.submit(encoder);
                     let bytes = pollster::block_on(self.device.read_buffer(&answer, 0, 16)).unwrap();
                     let ticks = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+                    assert_measured(&[ticks(0), ticks(8)]);
                     ticks(8).saturating_sub(ticks(0)) as f64 * f64::from(self.gpu.queue.get_timestamp_period()) / 1e6
                 })
                 .collect();
@@ -1022,7 +1044,7 @@ mod tests {
     #[ignore = "needs a GPU"]
     fn vertex_pulling_needs_no_optional_feature() {
         Rig::each(module_path!(), "vertex_pulling_needs_no_optional_feature", |mut rig| {
-            if rig.name != "DX12" {
+            if !["DX12", "Metal"].contains(&rig.name) {
                 return;
             }
             let instance = GraphicsDevice::instance_3d();

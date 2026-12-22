@@ -326,7 +326,9 @@ fn tone_map(color: vec3<f32>, kind: u32) -> vec3<f32> {
         assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
         let vulkan = || {
             let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-            desc.backends = wgpu::Backends::VULKAN;
+            // On macOS Metal is the only API there is.
+            desc.backends =
+                if cfg!(target_os = "macos") { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN };
             wgpu::Instance::new(desc)
         };
         let instances: [fn() -> wgpu::Instance; 3] =

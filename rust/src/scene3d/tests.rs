@@ -1,7 +1,6 @@
 //! The acceptance tests of the seam. Those that need no GPU draw with a stand-in that keeps the rules of
 //! `Render3D::prepare`.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use glam::{Quat, Vec3};
@@ -9,97 +8,23 @@ use glam::{Quat, Vec3};
 use super::extract::{Extractor3D, ViewRequest3D};
 use super::link::{FakeRenderer, WorldFrame3D};
 use super::materials::block_material;
-use super::meshes::{MeshLibrary3D, MeshState3D, Meshes3D, ReadyMesh3D};
+use super::meshes::Meshes3D;
 use super::{GAME_LAYER, Pipeline3D};
-use crate::assets3d::{AssetPath, CookTicket, Keep, MeshSource};
-use crate::blockout3d::BlockKey;
-use crate::blockout3d::shape::canonical_spec;
+use crate::assets3d::{AssetPath, Keep, MeshSource};
 use crate::components3d::*;
 use crate::core::Color;
 use crate::render3d::nanite::gpu::*;
-use crate::render3d::nanite::{CookOptions, MeshAsset, SerialJobs, cook, fixtures};
+use crate::render3d::nanite::fixtures;
 use crate::render3d::{Camera, MeshHandle, Pick3D, Settings3D};
-use crate::scene::{EntityId, Spatial, Transform3D, World};
+use crate::scene::{EntityId, World};
 use crate::{EngineConfig, Frame, GameEngine, Scene, SceneContext};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod cooked;
 #[cfg(windows)]
 mod gpu;
-
-#[derive(Default)]
-struct Shelf {
-    tickets: Vec<Option<MeshSource>>,
-    /// Requests are answered with "waiting" while this is on.
-    slow: bool,
-    /// Goes up when the file on disk changes.
-    edition: u64,
-    files: HashMap<u64, ReadyMesh3D>,
-    blocks: Mutex<HashMap<BlockKey, ReadyMesh3D>>,
-    /// What tickets had before their last replacement, while `slow` is on.
-    before: HashMap<u64, ReadyMesh3D>,
-    replaced: Vec<Keep>,
-}
-
-fn ready(mesh: Arc<dyn MeshAsset>) -> ReadyMesh3D {
-    let slots = ["left".to_string(), "right".to_string()];
-    ReadyMesh3D { mesh, slots: slots.into(), materials: [None].into(), textures: [].into() }
-}
-
-impl MeshLibrary3D for Shelf {
-    fn request(&mut self, source: MeshSource) -> CookTicket {
-        self.files.entry(self.edition).or_insert_with(|| ready(Arc::new(fixtures::three_levels())));
-        self.tickets.push(Some(source));
-        CookTicket(self.tickets.len() as u64)
-    }
-    fn state(&self, ticket: CookTicket) -> MeshState3D {
-        if self.slow {
-            return self.before.get(&ticket.0).map_or(MeshState3D::Waiting, |mesh| MeshState3D::Ready(mesh.clone()));
-        }
-        match &self.tickets[ticket.0 as usize - 1] {
-            None => MeshState3D::Failed("released".into()),
-            Some(MeshSource::File(path)) if path.as_str() == "missing.glb" => MeshState3D::Failed("no file".into()),
-            Some(MeshSource::File(_)) => MeshState3D::Ready(self.files[&self.edition].clone()),
-            Some(MeshSource::Block(spec)) => {
-                let mut blocks = self.blocks.lock().unwrap();
-                let make = || {
-                    let mesh = canonical_spec(spec).mesh();
-                    ready(Arc::new(cook(&mesh, &CookOptions::default(), &SerialJobs).unwrap()))
-                };
-                MeshState3D::Ready(blocks.entry(spec.canonical().0).or_insert_with(make).clone())
-            }
-            Some(MeshSource::Cut(tree)) => {
-                let mesh = match tree.mesh() {
-                    Ok(mesh) => mesh,
-                    Err(problem) => return MeshState3D::Failed(problem.to_string()),
-                };
-                let slots = mesh.slots.iter().map(|slot| slot.name.clone()).collect();
-                let mesh = Arc::new(cook(&mesh, &CookOptions::default(), &SerialJobs).unwrap());
-                MeshState3D::Ready(ReadyMesh3D { slots, ..ready(mesh) })
-            }
-        }
-    }
-    fn replace(&mut self, ticket: CookTicket, source: MeshSource, keep: Keep) -> bool {
-        if self.slow {
-            return false;
-        }
-        if let MeshState3D::Ready(mesh) = self.state(ticket) {
-            self.before.insert(ticket.0, mesh);
-        }
-        self.tickets[ticket.0 as usize - 1] = Some(source);
-        self.replaced.push(keep);
-        true
-    }
-    fn is_replacing(&self, _: CookTicket) -> bool {
-        self.slow
-    }
-    fn version(&self) -> u64 {
-        self.edition
-    }
-    fn release(&mut self, ticket: CookTicket) {
-        self.tickets[ticket.0 as usize - 1] = None;
-    }
-}
+mod shelf;
+use shelf::{Shelf, place, ready};
 
 /// A world, its extraction and a camera at (0, 0, 10).
 struct Stage {
@@ -136,12 +61,6 @@ impl Stage {
     fn frame_at(&mut self, alpha: f32) -> WorldFrame3D {
         self.extractor.extract(&self.world, alpha, &[ViewRequest3D::default()])
     }
-}
-
-fn place(world: &mut World, at: Vec3) -> EntityId {
-    let id = world.spawn("thing");
-    world.set_spatial(id, Spatial::D3(Transform3D::at(at)));
-    id
 }
 
 fn x_of(rows: [[f32; 4]; 3]) -> f32 {

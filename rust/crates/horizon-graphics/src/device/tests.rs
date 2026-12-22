@@ -955,6 +955,16 @@ mod device_3d {
         wgpu::Instance::new(desc)
     }
 
+    /// The API that a test takes beside DX12: Vulkan, and on macOS Metal, the only one there.
+    fn second() -> wgpu::Instance {
+        if !cfg!(target_os = "macos") {
+            return vulkan();
+        }
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::METAL;
+        wgpu::Instance::new(desc)
+    }
+
     /// A canvas on the device, down to the pixels.
     async fn draws(gpu: &GraphicsDevice) {
         let target = gpu.target(4, 4).unwrap();
@@ -1154,6 +1164,15 @@ mod device_3d {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a Metal adapter with mesh shaders"]
+    fn mesh_and_int64_are_on_with_metal() {
+        needs_opt_in();
+        pollster::block_on(is_tier_1(&second(), wgpu::Backend::Metal));
+    }
+
+    #[cfg(not(target_os = "macos"))]
     #[test]
     #[ignore = "requires a Vulkan adapter with mesh shaders"]
     fn mesh_and_int64_are_on_with_vulkan() {
@@ -1217,7 +1236,7 @@ mod device_3d {
     #[ignore = "requires a WebGPU adapter"]
     fn request_3d_works_with_no_optional_feature() {
         needs_opt_in();
-        for instance in [GraphicsDevice::instance(), vulkan()] {
+        for instance in [GraphicsDevice::instance(), second()] {
             pollster::block_on(async {
                 let none = Caps3D::default();
                 let (gpu, caps) =
@@ -1238,7 +1257,7 @@ mod device_3d {
         pollster::block_on(async {
             let refuse = wgpu::ExperimentalFeatures::disabled;
             let (gpu, caps) =
-                GraphicsDevice::request_caps(&vulkan(), None, Caps3D::ALL, refuse).await.unwrap();
+                GraphicsDevice::request_caps(&second(), None, Caps3D::ALL, refuse).await.unwrap();
             assert!(gpu.adapter.features().contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER));
             assert_eq!(caps, Caps3D::default());
             is_plain(&gpu);

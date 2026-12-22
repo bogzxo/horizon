@@ -1109,6 +1109,7 @@ pub fn time(rig: &Rig, stage: &mut Stage, moving: bool) -> Vec<f64> {
         device.poll(wgpu::PollType::Poll).unwrap();
     }
     let ticks: Vec<u64> = stage.buffer(rig, &answer);
+    crate::raster::hardware::rig::assert_measured(&ticks);
     let mut times = vec![vec![]; FRAME.len()];
     for run in ticks.chunks(room as usize / 8) {
         for (step, pair) in run[..count as usize].windows(2).enumerate() {

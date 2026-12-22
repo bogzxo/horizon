@@ -22,6 +22,9 @@ mod ring;
 mod textures;
 #[cfg(test)]
 mod tests;
+#[cfg(all(target_os = "macos", feature = "window-test"))]
+#[doc(hidden)]
+pub mod window_test;
 
 pub use extract::{Extractor3D, ViewRequest3D};
 pub use link::{SceneRenderer3D, WorldFrame3D};

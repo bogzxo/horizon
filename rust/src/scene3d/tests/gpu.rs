@@ -1,5 +1,8 @@
 //! The whole way from a scene to the picture in a window, on DX12 and on Vulkan, each in a process of its
 //! own. Run with `HORIZON_GPU_TEST=1 cargo test -p horizon --features nanite --lib scene3d -- --ignored`.
+//! On macOS it runs on Metal, as the program `tests/scene3d_window.rs`, because an event loop is allowed on
+//! the main thread only: `HORIZON_GPU_TEST=1 cargo test -p horizon --features window-test --test
+//! scene3d_window -- --ignored`.
 //! With `HORIZON_SCENE3D_PICTURES` set to a folder the pictures are kept there.
 
 use std::path::PathBuf;
@@ -11,16 +14,19 @@ use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
+#[cfg(windows)]
 use winit::platform::windows::EventLoopBuilderExtWindows;
 use winit::window::{Window, WindowId};
 
 use super::*;
+use crate::blockout3d::shape::canonical_spec;
 use crate::core::Rect;
 use crate::render3d::PickAnswer;
-use crate::render3d::nanite::NaniteMesh;
+use crate::render3d::nanite::{CookOptions, NaniteMesh, SerialJobs, cook};
 use crate::{Capture, Presenter, RunError};
 
 const SIZE: [u32; 2] = [1280, 720];
+#[cfg(windows)]
 const BACKEND: &str = "HORIZON_SCENE3D_TEST_BACKEND";
 /// Where the 2D rectangle lies over the scene.
 const LABEL: Rect = Rect { x: 40.0, y: 40.0, width: 160.0, height: 48.0 };
@@ -336,6 +342,16 @@ impl ApplicationHandler for Show {
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
 }
 
+/// Called on the main thread by `tests/scene3d_window.rs`.
+#[cfg(target_os = "macos")]
+pub fn run() {
+    let pictures = std::env::var_os("HORIZON_SCENE3D_PICTURES").map(PathBuf::from);
+    let mut show = Show { backend: "metal".into(), pictures, done: false };
+    EventLoop::new().unwrap().run_app(&mut show).unwrap();
+    assert!(show.done);
+}
+
+#[cfg(windows)]
 #[test]
 #[ignore = "needs a GPU and a desktop"]
 fn a_scene_is_drawn_in_a_window_and_again_on_a_new_device() {

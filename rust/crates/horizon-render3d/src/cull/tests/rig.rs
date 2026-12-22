@@ -28,14 +28,18 @@ pub struct Device {
 }
 
 /// The adapters every GPU test runs on: Vulkan, DX12 with FXC, and DX12 with DXC when `HORIZON_DXC` names a
-/// `dxcompiler.dll`. `HORIZON_GPU_TEST_ONLY` picks one of them by its name. They have the limits of core
+/// `dxcompiler.dll`. On macOS it is Metal alone. `HORIZON_GPU_TEST_ONLY` picks one of them by its name. They have the limits of core
 /// WebGPU. `extra` features are taken where they exist.
 pub fn devices(extra: wgpu::Features) -> Vec<Device> {
     assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
-    let mut wanted = vec![
-        ("Vulkan", wgpu::Backends::VULKAN, wgpu::Dx12Compiler::Fxc),
-        ("DX12 with FXC", wgpu::Backends::DX12, wgpu::Dx12Compiler::Fxc),
-    ];
+    let mut wanted = if cfg!(target_os = "macos") {
+        vec![("Metal", wgpu::Backends::METAL, wgpu::Dx12Compiler::Fxc)]
+    } else {
+        vec![
+            ("Vulkan", wgpu::Backends::VULKAN, wgpu::Dx12Compiler::Fxc),
+            ("DX12 with FXC", wgpu::Backends::DX12, wgpu::Dx12Compiler::Fxc),
+        ]
+    };
     if let Ok(dxc_path) = std::env::var("HORIZON_DXC") {
         wanted.push(("DX12 with DXC", wgpu::Backends::DX12, wgpu::Dx12Compiler::DynamicDxc { dxc_path }));
     }
