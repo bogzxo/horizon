@@ -6,6 +6,8 @@ use glam::{EulerRot, Quat, Vec3};
 use horizon::core::Color;
 use serde::Deserialize;
 
+use crate::walk::{Fill, Room, Walk};
+
 #[derive(Deserialize)]
 pub struct Show {
     pub models: Vec<Model>,
@@ -13,6 +15,11 @@ pub struct Show {
     pub lamps: Vec<Lamp>,
     pub lights: Vec<Light>,
     pub cameras: Vec<Shot>,
+    /// Without one the light of the room is everywhere.
+    #[serde(default)]
+    pub room: Option<Room>,
+    #[serde(default)]
+    pub walk: Option<Walk>,
 }
 
 #[derive(Deserialize)]
@@ -46,11 +53,15 @@ fn one() -> f32 {
     1.0
 }
 
+fn yes() -> bool {
+    true
+}
+
 fn daylight() -> f32 {
     6500.0
 }
 
-/// A lamp that shines to all sides.
+/// A lamp that shines to all sides, or into a cone.
 #[derive(Deserialize)]
 pub struct Lamp {
     pub at: Vec3,
@@ -58,6 +69,20 @@ pub struct Lamp {
     pub kelvin: f32,
     pub radius: f32,
     pub range: f32,
+    /// The middle of the cone. Without one there is none.
+    #[serde(default)]
+    pub towards: Option<Vec3>,
+    /// From the middle of the cone to its edge.
+    #[serde(default)]
+    pub angle: f32,
+    /// The colour of its glass in linear sRGB, instead of its `kelvin`.
+    #[serde(default)]
+    pub color: Option<Vec3>,
+    #[serde(default = "yes")]
+    pub shadows: bool,
+    /// The name of the light it is lit in. Without one it is lit in all of them.
+    #[serde(default)]
+    pub light: Option<String>,
 }
 
 /// The part of the light that changes with the hour.
@@ -70,6 +95,12 @@ pub struct Light {
     /// Light from everywhere, in cd/m².
     #[serde(default)]
     pub ambient: Vec3,
+    /// Share of the light of the sky that reaches surfaces.
+    #[serde(default)]
+    pub sky: f32,
+    /// Outside the room, instead of `ambient` and `sky`.
+    #[serde(default)]
+    pub outside: Option<Fill>,
     /// 1 when the lamps are lit.
     #[serde(default)]
     pub lamps: f32,
@@ -123,6 +154,10 @@ impl Lamp {
     /// The colour of a glowing body, with its brightest channel at 1. After Tanner Helland's fit, which is good from
     /// 1,000 to 40,000 K.
     pub fn color(&self) -> Color {
+        if let Some(glass) = self.color {
+            let color = glass / glass.max_element().max(1e-6);
+            return Color::rgb(color.x, color.y, color.z).srgb();
+        }
         let t = self.kelvin / 100.0;
         let color = if t <= 66.0 {
             let blue = if t <= 19.0 { 0.0 } else { 138.517_73 * (t - 10.0).ln() - 305.044_8 };
@@ -137,6 +172,15 @@ impl Lamp {
 }
 
 impl Light {
+    /// What surfaces get from everywhere when the eye is at a place.
+    pub fn fill(&self, room: Option<&Room>, eye: Vec3) -> Fill {
+        let inside = Fill { ambient: self.ambient, sky: self.sky, ev: 0.0 };
+        match (room, self.outside) {
+            (Some(room), Some(outside)) => inside.towards(outside, room.outside(eye)),
+            _ => inside,
+        }
+    }
+
     /// The way its rays go.
     pub fn direction(&self) -> Vec3 {
         let [(rise, flat), (east, south)] = self.sun.map(|angle| angle.to_radians().sin_cos());

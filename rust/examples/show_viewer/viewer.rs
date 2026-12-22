@@ -1,6 +1,6 @@
 //! The project as an ordinary scene, drawn by the engine, with a camera that flies.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -18,15 +18,19 @@ use horizon::scene3d::{Meshes3D, Pipeline3D};
 use horizon::ui::{Ui, WidgetId, controls::Label};
 
 use crate::show::{Light, Model, Place, Show};
+use crate::walk::{Fill, Way};
 
 /// Metres a second, until the wheel changes it.
 const SPEED: f32 = 2.5;
 const FASTER: f32 = 4.0;
 /// Radians for each count of the mouse.
 const TURN: f32 = 0.0022;
-const HELP: &str = "WASD: move    E, Q: up and down    Shift: faster    Right mouse button: look around    F1: clusters    L: light";
+const HELP: &str = "WASD: move    E, Q: up and down    Shift: faster    Right mouse button: look around    F1: clusters    L: light    1 to 9: cameras    Space: walk";
 /// How long the numbers stay before new ones are shown, in seconds.
 const NUMBERS: f32 = 0.25;
+/// Pictures in a row at the start of the walk in which nothing is built or loaded, before it begins. The textures
+/// don't tell when they are there, and they come right after the meshes.
+const WAIT: u32 = 240;
 
 type Library = Arc<Mutex<CookService>>;
 
@@ -65,8 +69,10 @@ struct Viewer {
     cooking: Vec<(AssetPath, CookTicket)>,
     failures: Vec<String>,
     light: usize,
-    /// The models, and which light each belongs to.
-    models: Vec<(EntityId, Option<String>)>,
+    /// The models, which light each belongs to, and its mesh.
+    models: Vec<(EntityId, Option<String>, AssetPath)>,
+    /// The triangles of the meshes that are ready.
+    triangles: BTreeMap<AssetPath, u64>,
     lamps: Vec<EntityId>,
     sun: Option<EntityId>,
     environment: Option<EntityId>,
@@ -79,6 +85,43 @@ struct Viewer {
     ui: Ui,
     numbers: WidgetId,
     clock: Clock,
+    walk: Option<Going>,
+    /// What the last walk took.
+    walked: Vec<String>,
+    /// Of the panel.
+    lines: usize,
+}
+
+/// On the walk.
+struct Going {
+    way: Way,
+    steps: u32,
+    /// Pictures since it began. It waits while this is 0.
+    step: u32,
+    /// Pictures in a row in which nothing was built or loaded, and the pages in memory then.
+    quiet: (u32, u32),
+    last: Instant,
+    /// Milliseconds of each picture.
+    times: Vec<f32>,
+    triangles: u32,
+}
+
+impl Going {
+    /// Lines for the panel.
+    fn sum(mut self) -> Vec<String> {
+        if self.times.is_empty() {
+            return vec![];
+        }
+        let count = self.times.len();
+        let mean = self.times.iter().sum::<f32>() / count as f32;
+        self.times.sort_by(f32::total_cmp);
+        let at = |share: f32| self.times[((count - 1) as f32 * share) as usize];
+        vec![
+            format!("Walk: {count} pictures, {mean:.1} ms in the mean"),
+            format!("  {:.1} the middle, {:.1} for 95 of 100, {:.1} the slowest", at(0.5), at(0.95), at(1.0)),
+            format!("  at most {} triangles", grouped(self.triangles.into())),
+        ]
+    }
 }
 
 /// A mesh at its place in a model.
@@ -170,8 +213,12 @@ impl Viewer {
         let mut label = Label::new("");
         (label.size, label.color) = (14.0, Some(Color::WHITE));
         let numbers = ui.add(label);
-        let style =
-            Style { position: vec2(24.0, 22.0), anchor: Origin::TopLeft, pivot: Some(Origin::TopLeft), ..Style::default() };
+        let style = Style {
+            position: vec2(24.0, 22.0),
+            anchor: Origin::TopLeft,
+            pivot: Some(Origin::TopLeft),
+            ..Style::default()
+        };
         ui.set_style(numbers, style);
         let mut label = Label::new(HELP);
         (label.size, label.color) = (13.0, Some(Color::rgba(1.0, 1.0, 1.0, 0.8)));
@@ -193,6 +240,7 @@ impl Viewer {
             failures: vec![],
             light: 0,
             models: vec![],
+            triangles: BTreeMap::new(),
             lamps: vec![],
             sun: None,
             environment: None,
@@ -202,6 +250,9 @@ impl Viewer {
             ui,
             numbers,
             clock: Clock { since: Instant::now(), frames: 0 },
+            walk: None,
+            walked: vec![],
+            lines: 0,
         }
     }
 
@@ -213,8 +264,8 @@ impl Viewer {
                     let (scale, rotation, position) = (whole * piece.place).to_scale_rotation_translation();
                     let id = place(world, piece.asset.as_str(), Transform3D { position, rotation, scale });
                     let asset = piece.asset.clone();
+                    self.models.push((id, model.light.clone(), asset.clone()));
                     world.add(id, NaniteMesh3D { asset, cast_shadows: !model.backdrop, ..Default::default() });
-                    self.models.push((id, model.light.clone()));
                 }
             }
         }
@@ -227,13 +278,18 @@ impl Viewer {
         }
         drop(library);
         for lamp in &self.show.lamps {
-            let id = place(world, "lamp", Transform3D::at(lamp.at));
-            world.add(id, OmniLight3D {
-                color: lamp.color(),
-                range: lamp.range,
-                source_radius: lamp.radius,
-                ..Default::default()
-            });
+            let rotation = lamp.towards.map_or(Quat::IDENTITY, |towards| Fly::towards(Vec3::ZERO, towards).rotation());
+            let id = place(world, "lamp", Transform3D { rotation, ..Transform3D::at(lamp.at) });
+            let (color, range, source_radius) = (lamp.color(), lamp.range, lamp.radius);
+            if lamp.towards.is_some() {
+                let (inner_angle, outer_angle) = (lamp.angle * 0.6, lamp.angle);
+                world.add(
+                    id,
+                    SpotLight3D { color, range, source_radius, inner_angle, outer_angle, ..Default::default() },
+                );
+            } else {
+                world.add(id, OmniLight3D { color, range, source_radius, ..Default::default() });
+            }
             self.lamps.push(id);
         }
         let sun = place(world, "sun", Transform3D::default());
@@ -249,15 +305,20 @@ impl Viewer {
     /// Sets the scene's lights to the chosen hour.
     fn shine(&self, world: &mut World) {
         let light = &self.show.lights[self.light];
-        for (id, belongs) in &self.models {
+        for (id, belongs, _) in &self.models {
             if let Some(mut mesh) = world.get_mut::<NaniteMesh3D>(*id) {
                 mesh.visible = belongs.as_ref().is_none_or(|name| *name == light.name);
             }
         }
         for (id, lamp) in self.lamps.iter().zip(&self.show.lamps) {
-            if let Some(mut omni) = world.get_mut::<OmniLight3D>(*id) {
-                omni.intensity = lamp.candela() * light.lamps;
-                omni.cast_shadows = light.lamp_shadows;
+            let there = lamp.light.as_ref().is_none_or(|name| *name == light.name) && light.lamps > 0.0;
+            world.set_entity_enabled(*id, there);
+            let (intensity, shadows) = (lamp.candela() * light.lamps, light.lamp_shadows && lamp.shadows);
+            if let Some(omni) = world.get_mut::<OmniLight3D>(*id) {
+                (omni.intensity, omni.cast_shadows) = (intensity, shadows);
+            }
+            if let Some(spot) = world.get_mut::<SpotLight3D>(*id) {
+                (spot.intensity, spot.cast_shadows) = (intensity, shadows);
             }
         }
         if let Some(id) = self.sun {
@@ -267,9 +328,71 @@ impl Viewer {
                 (sun.illuminance, sun.cast_shadows) = (light.sun_lux, light.sun_shadows);
             }
         }
-        if let Some(mut environment) = self.environment.and_then(|id| world.get_mut::<WorldEnvironment3D>(id)) {
-            *environment = surroundings(light);
+        self.surround(world);
+    }
+
+    /// The light from everywhere, for the place of the eye.
+    fn surround(&self, world: &mut World) {
+        let light = &self.show.lights[self.light];
+        let wanted = surroundings(light, light.fill(self.show.room.as_ref(), self.fly.at));
+        if let Some(environment) = self.environment.and_then(|id| world.get_mut::<WorldEnvironment3D>(id))
+            && *environment != wanted
+        {
+            *environment = wanted;
         }
+    }
+
+    /// Starts the show's walk, or ends it. Each picture is one step, however long it takes.
+    fn start_walk(&mut self, ctx: &mut SceneContext<'_>) {
+        let walk = self.show.walk.as_ref().filter(|_| self.walk.is_none());
+        self.walk = walk.map(|walk| Going {
+            way: walk.way(),
+            steps: walk.steps,
+            step: 0,
+            quiet: (0, 0),
+            last: Instant::now(),
+            times: Vec::with_capacity(walk.steps as usize + 1),
+            triangles: 0,
+        });
+        // The time of each step makes frames slower.
+        if let Some(pipeline) = ctx.resources.get_mut::<Pipeline3D>() {
+            pipeline.time_steps = self.walk.is_none();
+        }
+        ctx.commands.cut_3d();
+    }
+
+    fn go(&mut self, ctx: &mut SceneContext<'_>) {
+        let Some(walk) = &mut self.walk else { return };
+        let stats = ctx.resources.get::<Stats3D>().cloned().unwrap_or_default();
+        if walk.step == 0 {
+            // A time counts only when nothing else is going on.
+            let quiet = self.cooking.is_empty() && stats.pages_missing == 0 && stats.pages_resident == walk.quiet.1;
+            walk.quiet = (if quiet { walk.quiet.0 + 1 } else { 0 }, stats.pages_resident);
+        } else {
+            walk.times.push(walk.last.elapsed().as_secs_f32() * 1e3);
+            walk.triangles = walk.triangles.max(stats.triangles);
+        }
+        let step = walk.step;
+        walk.step += u32::from(walk.quiet.0 >= WAIT);
+        walk.last = Instant::now();
+        let eye = (step <= walk.steps).then(|| walk.way.eye(step as f32 / walk.steps.max(1) as f32)).flatten();
+        if let Some(eye) = eye {
+            self.fly = Fly { speed: self.fly.speed, ..Fly::towards(eye.at, eye.to) };
+        } else if let Some(walk) = self.walk.take() {
+            self.walked = walk.sum();
+            println!("Light: {}\n{}", self.show.lights[self.light].name, self.walked.join("\n"));
+            if let Some(pipeline) = ctx.resources.get_mut::<Pipeline3D>() {
+                pipeline.time_steps = true;
+            }
+        }
+    }
+
+    /// Triangles of everything that is there in this light, and whether some are still missing.
+    fn whole(&self) -> (u64, bool) {
+        let name = &self.show.lights[self.light].name;
+        let there = self.models.iter().filter(|(_, belongs, _)| belongs.as_ref().is_none_or(|only| only == name));
+        let known = there.map(|(.., asset)| self.triangles.get(asset));
+        known.fold((0, false), |(sum, missing), count| (sum + count.unwrap_or(&0), missing || count.is_none()))
     }
 
     fn keys(&mut self, ctx: &mut SceneContext<'_>) {
@@ -283,9 +406,13 @@ impl Viewer {
             self.light = (self.light + 1) % self.show.lights.len();
             self.shine(ctx.world);
         }
+        if ctx.input.pressed(Key::Space) {
+            self.start_walk(ctx);
+        }
         for typed in ctx.input.text.chars() {
             let shot = typed.to_digit(10).and_then(|number| self.show.cameras.get((number as usize).checked_sub(1)?));
             if let Some(shot) = shot {
+                self.walk = None;
                 self.fly = Fly { speed: self.fly.speed, ..Fly::towards(shot.from, shot.to) };
                 ctx.commands.cut_3d();
             }
@@ -316,23 +443,42 @@ impl Viewer {
                 self.failures.push(failure);
                 false
             }
-            Some(CookState::Ready(_)) | None => false,
+            Some(CookState::Ready(cooked)) => {
+                self.triangles.insert(asset.clone(), cooked.mesh.header().source_triangles);
+                false
+            }
+            None => false,
         });
         let mut lines = vec![];
         if !self.cooking.is_empty() {
-            lines.push(format!("Preparing meshes, {} left", self.cooking.len()));
+            let all = self.models.iter().map(|(.., asset)| asset).collect::<BTreeSet<_>>().len();
+            lines.push(format!("Meshes still being built {} of {all}", self.cooking.len()));
         }
         if let Some(first) = self.failures.first() {
             lines.push(format!("{} meshes are missing. {first}", self.failures.len()));
         }
+        if stats.pages_missing > 0 {
+            lines.push(format!("Pages still being loaded {}", stats.pages_missing));
+        }
         lines.push(format!("Frame {ms:.1} ms, {:.0} a second", 1e3 / ms));
-        lines.push(match stats.gpu_ms.len() {
-            0 => "GPU not measured".into(),
-            _ => format!("GPU {:.1} ms", stats.gpu_ms.iter().map(|step| step.1).sum::<f32>()),
-        });
-        lines.push(format!("Clusters {}", grouped(stats.clusters_hardware + stats.clusters_software)));
-        lines.push(format!("Triangles {}", grouped(stats.triangles)));
+        // Metal has no timestamps inside of a pass, and all its steps say 0.
+        let gpu: f32 = stats.gpu_ms.iter().map(|step| step.1).sum();
+        lines.push(if gpu > 0.0 { format!("GPU {gpu:.1} ms") } else { "GPU not measured".into() });
+        drop(library);
+        let (whole, missing) = self.whole();
+        lines.push(format!("Triangles in the scene {}{}", grouped(whole), if missing { " so far" } else { "" }));
+        lines.push(format!("Triangles drawn {}", grouped(stats.triangles.into())));
+        lines.push(format!("Clusters {}", grouped((stats.clusters_hardware + stats.clusters_software).into())));
         lines.push(format!("Light: {}", self.show.lights[self.light].name));
+        if let Some(walk) = &self.walk {
+            lines.push(match walk.step.checked_sub(1) {
+                None => "The walk begins when everything is built and loaded".into(),
+                Some(step) => format!("Walk, step {step} of {}", walk.steps),
+            });
+        } else {
+            lines.extend(self.walked.iter().cloned());
+        }
+        self.lines = lines.len();
         lines.join("\n")
     }
 }
@@ -345,15 +491,16 @@ fn turn(world: &mut World, id: EntityId, change: impl FnOnce(&mut Transform3D)) 
     }
 }
 
-fn surroundings(light: &Light) -> WorldEnvironment3D {
-    let strongest = light.ambient.max_element();
-    let ambient = light.ambient / strongest.max(1e-6);
+fn surroundings(light: &Light, fill: Fill) -> WorldEnvironment3D {
+    let strongest = fill.ambient.max_element();
+    let ambient = fill.ambient / strongest.max(1e-6);
     WorldEnvironment3D {
         ambient: Color::rgb(ambient.x, ambient.y, ambient.z).srgb(),
         // The file has what comes from each direction, and the component what arrives on a surface.
         ambient_intensity: strongest * std::f32::consts::PI,
         // `ambient` stands in for the light that bounces.
-        gi: Gi3D::Off,
+        gi: if fill.sky > 0.0 { Gi3D::Sky } else { Gi3D::Off },
+        gi_intensity: fill.sky,
         white_temperature: light.white,
         tonemap: ToneMap3D::Agx,
         ..Default::default()
@@ -361,7 +508,7 @@ fn surroundings(light: &Light) -> WorldEnvironment3D {
 }
 
 /// 1234567 as "1,234,567".
-fn grouped(number: u32) -> String {
+fn grouped(number: u64) -> String {
     let digits = number.to_string();
     let mut text = String::new();
     for (at, digit) in digits.char_indices() {
@@ -380,12 +527,23 @@ impl Scene for Viewer {
 
     fn update(&mut self, ctx: &mut SceneContext<'_>, dt: f32) {
         self.keys(ctx);
-        self.mouse(ctx);
-        // After a long frame the camera shall not jump.
-        self.fly.walk(ctx.input, dt.min(0.1));
+        if self.walk.is_some() {
+            self.go(ctx);
+        } else {
+            self.mouse(ctx);
+            // After a long frame the camera shall not jump.
+            self.fly.walk(ctx.input, dt.min(0.1));
+        }
+        self.surround(ctx.world);
         if let Some(id) = self.camera {
             let fly = self.fly;
             turn(ctx.world, id, |transform| (transform.position, transform.rotation) = (fly.at, fly.rotation()));
+            // The walk has its own, so that it draws what `show3d` draws.
+            let walk = self.show.walk.as_ref().filter(|_| self.walk.is_some());
+            let fov = walk.map_or(self.show.cameras[0].fov.max(55.0), |walk| walk.fov);
+            if let Some(camera) = ctx.world.get_mut::<Camera3D>(id) {
+                camera.fov = fov;
+            }
         }
         if let Some(ms) = self.clock.frame() {
             let text = ctx.resources.get::<Stats3D>().cloned().map(|stats| self.report(ms, &stats));
@@ -397,7 +555,7 @@ impl Scene for Viewer {
     }
 
     fn draw(&mut self, _: &mut SceneContext<'_>, frame: &mut Frame) {
-        let panel = Rect::new(12.0, 12.0, 300.0, 116.0);
+        let panel = Rect::new(12.0, 12.0, 400.0, 20.0 + 19.0 * self.lines.max(4) as f32);
         frame.ui_canvas.rounded_rect(panel, 8.0, Color::rgba(0.0, 0.0, 0.0, 0.55));
         frame.draw_ui(&mut self.ui);
     }

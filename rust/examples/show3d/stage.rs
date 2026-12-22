@@ -2,7 +2,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytemuck::Pod;
 use glam::{Affine3A, Mat4, Vec2, Vec3};
@@ -18,7 +18,8 @@ use horizon::render3d::view::{ViewInputs, gpu_view};
 use horizon::render3d::{InlineJobs, MeshHandle, PageJobs, RenderWorld3D, SoftwareRaster, View3D};
 
 use crate::Outcome;
-use crate::scene::{Lamp, Light, Model, Place, Show};
+use crate::scene::{Light, Model, Place, Show};
+use crate::walk::{Fill, Room};
 
 pub struct Stage {
     pub name: &'static str,
@@ -29,8 +30,9 @@ pub struct Stage {
     targets: ViewResources,
     passes: Passes,
     jobs: Arc<dyn PageJobs>,
-    /// At full strength.
-    lamps: Vec<GpuLight>,
+    /// At full strength, each with whether it may cast shadows and the light it belongs to.
+    lamps: Vec<(GpuLight, bool, Option<String>)>,
+    room: Option<Room>,
     /// For each instance, the light it belongs to.
     only_in: Vec<Option<String>>,
     frame: u32,
@@ -42,9 +44,18 @@ pub struct Stage {
 
 pub struct Clusters {
     pub picture: Vec<[u8; 4]>,
+    pub drawn: Drawn,
+}
+
+/// What the last frame drew.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Drawn {
     pub clusters: u32,
     pub triangles: u32,
     pub pages: u32,
+    pub missing: u32,
+    /// 1 for nodes, 2 for clusters and 4 for visible clusters that had no room in their list.
+    pub overflow: u32,
 }
 
 fn finished(service: &CookService, file: &AssetPath, ticket: CookTicket) -> Outcome<CookedMesh> {
@@ -239,7 +250,8 @@ impl Stage {
                 wgpu::Backend::Metal => "Metal",
                 _ => "DX12",
             },
-            lamps: show.lamps.iter().map(Lamp::gpu).collect(),
+            lamps: show.lamps.iter().map(|lamp| (lamp.gpu(), lamp.shadows, lamp.light.clone())).collect(),
+            room: show.room.clone(),
             targets: ViewResources::new(&gpu, [64, 64], 1 << 32),
             jobs: Arc::new(InlineJobs),
             frame: 0,
@@ -264,23 +276,84 @@ impl Stage {
         self.world.instances.iter().filter(|instance| instance.flags & INSTANCE_VISIBLE != 0)
     }
 
-    pub fn look(&mut self, view: View3D, light: &Light) {
+    /// Triangles of each mesh, counted once.
+    pub fn shape_triangles(&self) -> u64 {
+        self.world.meshes.iter().map(|(_, mesh)| mesh.header().source_triangles).sum()
+    }
+
+    /// Turns to a camera and lets the scene start anew. The answer is the fill light there.
+    pub fn look(&mut self, view: View3D, light: &Light) -> Fill {
         self.targets = ViewResources::new(&self.gpu, view.extent, u64::from(self.frame + 2) << 32);
         self.still = 0;
         self.jitter = Vec2::ZERO;
-        self.world.environment = light.environment();
-        let dimmed = |lamp: &GpuLight| GpuLight {
+        let lit = |lamp: &&(GpuLight, bool, Option<String>)| {
+            light.lamps > 0.0 && lamp.2.as_ref().is_none_or(|name| *name == light.name)
+        };
+        let dimmed = |(lamp, shadows, _): &(GpuLight, bool, Option<String>)| GpuLight {
             color: lamp.color.map(|c| c * light.lamps),
-            shadow: light.lamp_shadows.into(),
+            shadow: (light.lamp_shadows && *shadows).into(),
             ..*lamp
         };
-        self.world.lights = if light.lamps > 0.0 { self.lamps.iter().map(dimmed).collect() } else { vec![] };
+        self.world.lights = self.lamps.iter().filter(lit).map(dimmed).collect();
+        let fill = self.surround(&view, light);
         self.world.views = vec![view];
         for (instance, only_in) in self.world.instances.iter_mut().zip(&self.only_in) {
             let there = only_in.as_ref().is_none_or(|name| *name == light.name);
             instance.flags = instance.flags & !INSTANCE_VISIBLE | if there { INSTANCE_VISIBLE } else { 0 };
         }
         self.gpu.queue.write_buffer(&self.scene.instances, 0, bytemuck::cast_slice(&self.world.instances));
+        fill
+    }
+
+    fn surround(&mut self, view: &View3D, light: &Light) -> Fill {
+        let fill = light.fill(self.room.as_ref(), view.camera.position);
+        self.world.environment = light.environment(fill);
+        fill
+    }
+
+    /// Moves the camera by a step, as in a game, and draws. The answer has the milliseconds from the first call to
+    /// the end of the work on the GPU.
+    pub fn step(&mut self, view: View3D, light: &Light) -> Outcome<(Fill, f64)> {
+        let previous = self.world.views[0].camera;
+        let fill = self.surround(&view, light);
+        self.world.views = vec![View3D { previous, ..view }];
+        Ok((fill, self.frame_ms()?))
+    }
+
+    /// Draws a frame and waits for it. Milliseconds, with what the processor does for it.
+    fn frame_ms(&mut self) -> Outcome<f64> {
+        let start = Instant::now();
+        let encoder = self.record(|_, _| ());
+        self.device.submit(encoder);
+        self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+        Ok(start.elapsed().as_secs_f64() * 1e3)
+    }
+
+    /// The middle and the slowest of 60 frames of a still camera.
+    pub fn still_ms(&mut self) -> Outcome<[f64; 2]> {
+        let mut times = (0..80).map(|_| self.frame_ms()).collect::<Outcome<Vec<_>>>()?.split_off(20);
+        times.sort_by(f64::total_cmp);
+        Ok([times[times.len() / 2], times[times.len() - 1]])
+    }
+
+    pub fn drawn(&self) -> Outcome<Drawn> {
+        let counters: Vec<u32> = self.buffer(&self.scene.counters, 0, u64::from(COUNTER_WORDS) * 4)?;
+        let stats = self.passes.stream.stats();
+        Ok(Drawn {
+            clusters: counters[C_VISIBLE as usize],
+            triangles: counters[C_TRIANGLES as usize],
+            overflow: counters[C_OVERFLOW as usize],
+            pages: stats.pages_resident,
+            missing: stats.pages_missing,
+        })
+    }
+
+    /// Pages of shadow maps that have a place in the atlas.
+    pub fn shadow_pages(&self) -> Outcome<usize> {
+        let table: Vec<u32> = self.buffer(&self.scene.shadow_table, 0, self.scene.shadow_table.size())?;
+        // Behind the pages come the first views of the lights.
+        let pages = table.len().saturating_sub(horizon::render3d::resources::MAX_LIGHTS as usize);
+        Ok(table[..pages].iter().filter(|slot| **slot != 0).count())
     }
 
     /// Records a frame, and calls `around` before the first step and after each.
@@ -362,28 +435,23 @@ impl Stage {
         let empty = || self.device.encoder("read back");
         let ids: Vec<[u32; 2]> = self.read(empty(), &self.targets.visibility.texture)?;
         let normals: Vec<u32> = self.read(empty(), &self.targets.gb_normal.texture)?;
-        let counters: Vec<u32> = self.buffer(&self.scene.counters, 0, u64::from(COUNTER_WORDS) * 4)?;
-        let visible = counters[C_VISIBLE as usize];
+        let drawn = self.drawn()?;
+        let visible = drawn.clusters;
         let size = size_of::<GpuVisibleCluster>() as u64;
         let list: Vec<GpuVisibleCluster> =
             self.buffer(&self.scene.visible_clusters, 0, u64::from(visible.max(1)) * size)?;
         let eye = self.world.views[0].camera.rotation * Vec3::Z;
         let pixel = |([cluster, _], normal): (&[u32; 2], &u32)| {
-            let Some(drawn) = cluster.checked_sub(1).and_then(|at| list.get(at as usize)) else {
+            let Some(shown) = cluster.checked_sub(1).and_then(|at| list.get(at as usize)) else {
                 return [16, 18, 22, 255];
             };
-            let name = (drawn.cluster ^ drawn.instance.wrapping_mul(0x9e37_79b9)).wrapping_mul(0x85eb_ca6b);
+            let name = (shown.cluster ^ shown.instance.wrapping_mul(0x9e37_79b9)).wrapping_mul(0x85eb_ca6b);
             let name = (name ^ name >> 13).wrapping_mul(0xc2b2_ae35);
             let facing = 0.45 + 0.55 * unpacked(*normal).dot(eye).abs();
             let channel = |shift: u32| ((70 + (name >> shift & 0xff) * 185 / 255) as f32 * facing) as u8;
             [channel(8), channel(16), channel(24), 255]
         };
-        Ok(Clusters {
-            picture: ids.iter().zip(&normals).map(pixel).collect(),
-            clusters: visible,
-            triangles: counters[C_TRIANGLES as usize],
-            pages: self.passes.stream.stats().pages_resident,
-        })
+        Ok(Clusters { picture: ids.iter().zip(&normals).map(pixel).collect(), drawn })
     }
 
     /// GPU time of each step, the lower quartile of 40 frames.
@@ -432,6 +500,10 @@ impl Stage {
                 times[times.len() / 4]
             })
             .collect();
+        if quartiles.iter().all(|ms| *ms == 0.0) {
+            // Metal leaves out a pass with nothing in it.
+            return Ok("the timestamps of this device stay 0".into());
+        }
         let shown = FRAME.iter().zip(&quartiles).filter(|(_, ms)| **ms > 0.004);
         let shown: Vec<_> = shown.map(|(step, ms)| format!("{} {ms:.3}", step.name())).collect();
         Ok(format!("{:.2} ms on the GPU: {}", quartiles.iter().sum::<f64>(), shown.join(", ")))

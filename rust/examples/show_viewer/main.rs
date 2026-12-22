@@ -5,13 +5,17 @@
 //!
 //! WASD moves, E and Q go up and down, Shift is faster. The right mouse button looks around while it is held, and
 //! the wheel then changes the speed. Escape gives the mouse back. F1 shows the clusters. L changes the light, and 1
-//! to 9 go to the project's cameras.
+//! to 9 go to the project's cameras. Space starts and ends the show's walk, which draws the same pictures each time
+//! and then says how long they took. It begins once no mesh is being built and no page is being loaded.
 
 // Without the 3D renderer there is nothing to see.
 #[cfg(feature = "nanite")]
 mod show;
 #[cfg(feature = "nanite")]
 mod viewer;
+#[cfg(feature = "nanite")]
+#[path = "../show3d/walk.rs"]
+mod walk;
 
 #[cfg(feature = "nanite")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
