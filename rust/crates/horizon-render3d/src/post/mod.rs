@@ -506,17 +506,14 @@ fn occlusion_inputs(ctx: &FrameContext<'_>, radius: f32) -> GtaoInputs {
         Projection3D::Perspective { fov } => (fov.to_radians() * 0.5).tan(),
         Projection3D::Orthographic { height } => height * 0.5,
     };
-    // TAA averages these too. Without it they would only tremble.
-    let turn = if ctx.view.settings.taa { ctx.frame % 8 } else { 0 };
     GtaoInputs {
         to_view: Mat4::from_quat(camera.rotation.conjugate()).to_cols_array_2d(),
         scale: [tall * width / height, tall],
         radius,
         pixels: height * 0.25 / tall,
         far: ORTHO_FAR,
-        turn: (turn * 5 % 8) as f32 / 8.0,
-        shift: turn as f32 / 32.0,
         most: height * 0.5 * OCCLUSION_REACH,
+        _pad: [0.0; 2],
     }
 }
 
