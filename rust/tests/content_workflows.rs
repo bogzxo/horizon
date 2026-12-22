@@ -2,10 +2,12 @@
 //! real assets of the C# Fighter2D game (loose, packed and overlaid), fallbacks and substitutions, a file that
 //! changes on disk, a scene that loads assets and is replaced, and a browser-style source whose files arrive later.
 //!
-//! The files are Fighter2D's own (`Fighter2D/Assets`, next to this repository's `horizon` folder), as
-//! `crates/horizon-hidl/tests/real_files.rs` reads the repository's `.hor` files: a checkout without them fails
-//! here, it does not pass without looking.
+//! The files are Fighter2D's own. `HORIZON_FIGHTER2D` says where the game is. Without it these tests are ignored
+//! (see `build.rs`), they do not pass without looking.
 #![cfg(all(feature = "assets", not(target_arch = "wasm32")))]
+
+#[path = "support/fighter2d.rs"]
+mod fighter2d;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,13 +25,7 @@ const LANGUAGES: &str = "ui/localisation";
 const SCENE: &str = "scenes/cpu-inferno.scene.hor";
 
 fn fighter_assets() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Fighter2D/Assets");
-    assert!(
-        root.join(LANGUAGES).join("en-gb.hor").is_file(),
-        "the C# Fighter2D assets are not at {}",
-        root.display()
-    );
-    root
+    fighter2d::assets("")
 }
 
 fn real(path: &str) -> Vec<u8> {
@@ -120,6 +116,10 @@ fn load_language(loc: &mut Localization, store: &ContentStore, language: &str) {
 // ------------------------------------------------------------------------------------------ the game's language
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn the_language_of_the_game_installs_on_the_engine_and_reads_back() {
     let store = on_disk();
     let mut engine = GameEngine::default();
@@ -180,7 +180,11 @@ fn the_language_of_the_game_installs_on_the_engine_and_reads_back() {
 }
 
 #[test]
-fn every_key_the_fighter_layouts_and_code_ask_for_is_in_the_language() {
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
+fn every_key_the_fighter_layouts_ask_for_is_in_the_language() {
     let assets = fighter_assets();
     let store = on_disk();
     let mut loc = Localization::new();
@@ -213,7 +217,29 @@ fn every_key_the_fighter_layouts_and_code_ask_for_is_in_the_language() {
         "{} keys asked for in the layouts",
         asked.len()
     );
+    all_are_in_the_language(&loc, &asked);
+}
 
+/// The keys and who asks for each.
+fn all_are_in_the_language(loc: &Localization, asked: &[(String, String)]) {
+    let missing: Vec<_> = asked.iter().filter(|(_, key)| !loc.has(key)).collect();
+    assert!(
+        missing.is_empty(),
+        "{} of {} keys the game asks for are not in en-gb.hor: {missing:#?}",
+        missing.len(),
+        asked.len()
+    );
+}
+
+#[test]
+#[ignore = "searches the C# sources of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and ask for it by name"]
+fn every_key_the_fighter_code_asks_for_is_in_the_language() {
+    let assets = fighter_assets();
+    let store = on_disk();
+    let mut loc = Localization::new();
+    load_language(&mut loc, &store, "en-gb");
+
+    let mut asked = Vec::new();
     let mut code = Vec::new();
     fn cs_files(dir: &Path, out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -258,13 +284,7 @@ fn every_key_the_fighter_layouts_and_code_ask_for_is_in_the_language() {
     }
     assert!(prefixes.len() > 5, "{} keys built in code", prefixes.len());
 
-    let missing: Vec<_> = asked.iter().filter(|(_, key)| !loc.has(key)).collect();
-    assert!(
-        missing.is_empty(),
-        "{} of {} keys the game asks for are not in en-gb.hor: {missing:#?}",
-        missing.len(),
-        asked.len()
-    );
+    all_are_in_the_language(&loc, &asked);
     let unmatched: Vec<_> = prefixes
         .iter()
         .filter(|(_, prefix)| !loc.keys().any(|key| key.starts_with(prefix.as_str())))
@@ -289,6 +309,10 @@ fn packed_game() -> MemorySource {
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn a_loose_language_shadows_the_packed_one_and_a_partial_one_falls_back_to_the_other() {
     let loose = Loose::new("shadow");
     let overlay = OverlaySource::new(vec![
@@ -345,6 +369,10 @@ fn a_loose_language_shadows_the_packed_one_and_a_partial_one_falls_back_to_the_o
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn a_language_that_changes_on_disk_is_noticed_and_loaded_again_without_disturbing_readers() {
     let loose = Loose::new("reload");
     let file = format!("{LANGUAGES}/en-gb.hor");
@@ -420,6 +448,10 @@ fn a_language_that_changes_on_disk_is_noticed_and_loaded_again_without_disturbin
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn a_scene_document_that_changes_on_disk_is_read_again_through_the_engines_assets() {
     let loose = Loose::new("scene");
     let overlay = OverlaySource::new(vec![
@@ -502,6 +534,10 @@ fn level_engine() -> (GameEngine, Assets2D) {
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn what_a_scene_loaded_goes_when_the_scene_is_replaced_and_its_finalizers_run_once() {
     let (mut engine, assets) = level_engine();
     let (finalized, saw_empty) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -532,6 +568,10 @@ fn what_a_scene_loaded_goes_when_the_scene_is_replaced_and_its_finalizers_run_on
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn what_two_scenes_load_is_kept_until_the_last_of_them_goes() {
     let (mut engine, assets) = level_engine();
     engine.start(Sharing);
@@ -555,6 +595,10 @@ fn what_two_scenes_load_is_kept_until_the_last_of_them_goes() {
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn a_scene_that_releases_its_assets_itself_cannot_load_more_and_dropping_does_not_release_twice() {
     let (_, assets) = level_engine();
     let mine = SceneAssets::new(&assets, "Held");
@@ -585,6 +629,10 @@ fn a_scene_that_releases_its_assets_itself_cannot_load_more_and_dropping_does_no
 // -------------------------------------------------------------------------- a browser: files that arrive later
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn a_browser_style_source_says_pending_until_the_files_arrive_and_then_everything_reads() {
     let primed = PrimedSource::new();
     let language = format!("{LANGUAGES}/en-gb.hor");

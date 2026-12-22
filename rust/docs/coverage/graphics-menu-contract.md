@@ -39,8 +39,8 @@ The crosswalk proposed 31 of 34 C# `GraphicsMenuTests` methods as portable UI pa
 - Note: `A_blocked_restart_disables_apply_and_says_why`, `Restart_features_show_separate_requests_and_dependency_reasons`, `Pending_state_help_and_control_agree_on_a_restart_only_row`, `Apply_restarts_and_discard_drops_what_waits`, and `A_game_that_cannot_restart_says_the_change_waits_for_next_launch` also depend on C#'s 3D restart-required host model; every 2D row applies live. `Dispose_takes_the_menu_and_its_hint_out_of_the_compositor` has no separate hint module in Rust.
 
 ### Covered in `tests/graphics_menu_contract.rs` (20/20 PASS, default features)
-- `An_unavailable_setting_is_disabled_with_its_reason` — `runtime_capability_refresh_updates_unavailable_reasons_without_rebuilding_or_losing_focus` + `selector_left_and_right_end_clicks_and_disabled_choice_refusal`.
-- `A_click_on_the_toggle_and_on_either_end_of_a_selector_does_it_once_and_selects_it` — `pointer_click_toggles_vsync_and_applies_via_actual_ui_compositor` + `selector_left_and_right_end_clicks_and_disabled_choice_refusal`.
+- `An_unavailable_setting_is_disabled_with_its_reason` — `runtime_capability_refresh_updates_unavailable_reasons_without_rebuilding_or_losing_focus` + `selector_left_and_right_end_clicks_step_over_an_unavailable_choice_and_say_why`.
+- `A_click_on_the_toggle_and_on_either_end_of_a_selector_does_it_once_and_selects_it` — `pointer_click_toggles_vsync_and_applies_via_actual_ui_compositor` + `selector_left_and_right_end_clicks_step_over_an_unavailable_choice_and_say_why`.
 - `Down_and_Tab_visit_every_control_once_in_reading_order_and_scroll_each_into_view` — `down_tab_shift_tab_and_up_visit_every_control_in_reading_order_and_scroll` + `keyboard_and_gamepad_navigation_visit_rows_scroll_into_view_and_preview_presets`.
 - `Shift_Tab_and_Up_go_back_one_control_each` — `down_tab_shift_tab_and_up_visit_every_control_in_reading_order_and_scroll` (exact).
 - `A_pads_bumpers_step_through_the_presets_and_select_the_one_chosen` — `gamepad_bumpers_cycle_presets_and_keyboard_gamepad_is_suppressed` (exact, `LeftBumper`/`RightBumper`).
@@ -50,7 +50,7 @@ The crosswalk proposed 31 of 34 C# `GraphicsMenuTests` methods as portable UI pa
 - `The_footer_buttons_never_overlap_stay_in_the_sheet_and_fit_their_words` — `footer_buttons_never_overlap_and_stay_inside_sheet_across_sizes` (partial: non-overlap + inside sheet verified across 6 sizes; font-metric word fit not measured here).
 
 ### Remaining portable UI / follow-up notes
-- Row control width detail: `NAME_WIDTH (160) + spacing (8) + CONTROL_WIDTH (232) = 400` exceeds `inner - 12 = 396` by 4px into the right scrollbar gutter; `selector_left_and_right_end_clicks_and_disabled_choice_refusal` clicks 20px inside each edge.
+- Row control width detail: `NAME_WIDTH (160) + spacing (8) + CONTROL_WIDTH (232) = 400` exceeds `inner - 12 = 396` by 4px into the right scrollbar gutter; `selector_left_and_right_end_clicks_step_over_an_unavailable_choice_and_say_why` clicks 20px inside each edge.
 - Inline comment preservation on modified HIDL writes requires `horizon_hidl::write_data` support (outside ownership); no-op saves (even reordered keys) preserve comments verbatim, and unknown keys survive modified saves.
 - Existing `tests/graphics_menu.rs` re-run hit a concurrent mid-edit error in `crates/horizon-ui/src/layout_script/live.rs:614` (`scale` type annotation); re-run once settled.
 

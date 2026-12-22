@@ -1,14 +1,16 @@
 //! Audio from authored scene source to the mixer, through the real `GameEngine`: scene components made by the
 //! registry from `.hor` source, a parented listener and source moved through the transform tree, lifecycle
 //! activation, resampling, looping, bus levels, pause and resume, scene unload and reload, and the end of a stream.
-//! Every clip is bundled content (the Ogg Vorbis hit sounds of the Fighter2D game next to this checkout), decoded
+//! Every clip is bundled content (the Ogg Vorbis hit sounds of the Fighter2D game, see `build.rs`), decoded
 //! by the real decoder, and mixed by the real mixer offline: nothing is mocked and no device is opened.
 //!
 //! The one test that opens the output device is `#[ignore]`d and runs only on request, see `device_opens_pauses_and
 //! _stops_with_nothing_to_hear`.
 #![cfg(all(feature = "audio", feature = "assets"))]
 
-use std::path::PathBuf;
+#[path = "support/fighter2d.rs"]
+mod fighter2d;
+
 use std::sync::Arc;
 
 use glam::{Vec2, vec2};
@@ -24,24 +26,9 @@ const RATE: u32 = 48_000;
 const HIT: &str = "sounds/hit_light_0.ogg";
 const STEP: &str = "sounds/step_0.ogg";
 
-/// Where the bundled sounds are: `HORIZON_AUDIO_CONTENT` or the Fighter2D game that sits beside this repository.
-fn content_dir() -> PathBuf {
-    std::env::var_os("HORIZON_AUDIO_CONTENT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Fighter2D/Assets/sounds/hits")
-        })
-}
-
 fn bundled(name: &str) -> Vec<u8> {
-    let path = content_dir().join(name.rsplit('/').next().unwrap());
-    std::fs::read(&path).unwrap_or_else(|e| {
-        panic!(
-            "the bundled sound {} is needed for the audio workflows ({e}); set HORIZON_AUDIO_CONTENT to the \
-             folder with it",
-            path.display()
-        )
-    })
+    let path = fighter2d::assets("sounds/hits").join(name.rsplit('/').next().unwrap());
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
 fn clip(name: &str) -> Sound {
@@ -131,6 +118,10 @@ let scene = {
 "#;
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn the_bundled_clips_decode_and_the_mixer_keeps_their_length_at_any_output_rate() {
     for name in [HIT, STEP] {
         let sound = clip(name);
@@ -168,6 +159,10 @@ fn the_bundled_clips_decode_and_the_mixer_keeps_their_length_at_any_output_rate(
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn a_scene_made_from_source_plays_its_bundled_clip_where_the_parented_listener_is() {
     let mut engine = engine(&[("stage.hor", STAGE)]);
     load(&mut engine, "stage.hor", false);
@@ -239,6 +234,10 @@ fn a_scene_made_from_source_plays_its_bundled_clip_where_the_parented_listener_i
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn a_looping_source_outlives_its_clip_and_a_one_shot_ends_with_it() {
     let hit = clip(HIT);
     let one_shot = r#"
@@ -279,6 +278,10 @@ let scene = { name: "s", entities: [
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn a_bus_and_the_master_scale_what_is_mixed_and_a_dead_bus_is_silent_not_stopped() {
     let sound = clip(HIT);
     let make = |bus_level: f32, master: f32| {
@@ -318,6 +321,10 @@ fn a_bus_and_the_master_scale_what_is_mixed_and_a_dead_bus_is_silent_not_stopped
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn a_paused_system_is_silent_and_holds_the_sound_where_it_was_until_it_is_resumed() {
     let mut engine = engine(&[("stage.hor", STAGE)]);
     load(&mut engine, "stage.hor", false);
@@ -382,6 +389,10 @@ fn a_paused_system_is_silent_and_holds_the_sound_where_it_was_until_it_is_resume
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn leaving_a_scene_stops_its_sounds_and_loading_it_again_starts_over_with_one_voice() {
     let mut engine = engine(&[
         ("stage.hor", STAGE),
@@ -435,6 +446,10 @@ fn leaving_a_scene_stops_its_sounds_and_loading_it_again_starts_over_with_one_vo
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn a_source_disabled_with_its_entity_goes_quiet_and_a_looping_one_comes_back_when_enabled() {
     let mut engine = engine(&[("stage.hor", STAGE)]);
     load(&mut engine, "stage.hor", false);
@@ -467,6 +482,10 @@ fn a_source_disabled_with_its_entity_goes_quiet_and_a_looping_one_comes_back_whe
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn music_streams_from_the_bundled_ogg_and_ends_or_loops_by_what_it_is_told() {
     let bytes = bundled(HIT);
     let whole = Sound::from_bytes(&bytes, "whole").unwrap();
@@ -529,6 +548,10 @@ fn music_streams_from_the_bundled_ogg_and_ends_or_loops_by_what_it_is_told() {
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn a_decoded_stream_rewinds_to_the_start_and_reads_the_same_clip_again() {
     for name in [HIT, STEP] {
         let bytes = bundled(name);

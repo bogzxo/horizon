@@ -14,7 +14,7 @@
 use glam::{Vec2, vec2};
 use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
-use horizon_input::{Event, InputEvent, Modifiers, Scroll};
+use horizon_input::{Event, InputEvent, Modifiers, Scroll, ScrollPhase, ScrollUnit};
 use horizon_text::{TextEdit, TextPosition as P};
 use horizon_ui::editor::CodeEditor;
 use horizon_ui::{EventCtx, Paint, Theme, Widget};
@@ -72,6 +72,9 @@ impl Rig {
         let font = Font::mono();
         let mut editor = CodeEditor::new(text);
         editor.set_word_wrap(wrap);
+        // An editor that is kept glides its caret to where it went over some frames. A new one has nowhere to glide
+        // from, so where the caret is drawn could not be compared.
+        editor.set_caret_glide(0.0);
         let ctx = EventCtx::new(BOUNDS, BOUNDS, true, false, false, true, font.clone());
         Self {
             editor,
@@ -81,13 +84,19 @@ impl Rig {
         }
     }
 
-    /// Scroll down by `lines` wheel lines (up when negative), the way the wheel does it.
+    /// Scroll down by `lines` wheel lines (up when negative). A wheel's scroll would only move with the ticks that
+    /// follow it, and nothing ticks here, so this is a touchpad's, which is there at once.
     pub fn scroll(&mut self, lines: f32) {
+        let row = self.editor.effective_line_height(&self.font);
         let event = Event {
             time: 0.0,
             mouse: vec2(300.0, 300.0),
             modifiers: Modifiers::default(),
-            event: InputEvent::Scroll(Scroll::lines(Vec2::new(0.0, -lines))),
+            event: InputEvent::Scroll(Scroll {
+                delta: Vec2::new(0.0, -lines * 3.0 * row),
+                unit: ScrollUnit::Pixels,
+                phase: ScrollPhase::None,
+            }),
         };
         self.editor.event(&mut self.ctx, &event);
     }

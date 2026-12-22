@@ -192,10 +192,17 @@ fn a_preset_takes_the_first_candidate_that_can_be_asked_for() {
     assert!(skipped.is_empty());
     // candidate 1 (Nearest) is refused, 2 (CAS) is next
     assert_eq!(settings.get("upscaler").unwrap().requested_index(), 2);
-    // C# GraphicsSettings.ActivePreset takes the first match. High only asks
-    // for Fancy and precedes Best, which also asks for a scaler.
     assert_eq!(
         settings.active_preset().map(|p| p.name.as_str()),
+        Some("Best"),
+        "the preset that was chosen, though High matches too and comes first"
+    );
+
+    // The same values set by hand go by the first preset they match. High only asks for Fancy.
+    let mut by_hand = small();
+    by_hand.stage("upscaler", 2.0).unwrap();
+    assert_eq!(
+        by_hand.active_preset().map(|p| p.name.as_str()),
         Some("High")
     );
     assert_eq!(
@@ -587,7 +594,7 @@ fn portable_spatial_choices_enable_sharpness_and_apply_without_display_rows() {
 }
 
 #[test]
-fn a_refused_choice_changes_nothing() {
+fn an_unavailable_choice_is_stepped_over_and_never_asked_for() {
     let mut rig = Rig::with(
         state(),
         GraphicsOptions {
@@ -595,7 +602,13 @@ fn a_refused_choice_changes_nothing() {
             exclusive: false,
         },
     );
+    // The selector only steps to the one beside, and past the end it goes on at the other. If it stopped at a
+    // choice that can't be had, the ones behind it could not be reached.
     rig.pick("mode", 2);
+    let asked = |rig: &Rig| rig.menu.settings().get("mode").unwrap().requested_index();
+    assert_eq!(asked(&rig), 1, "back from Windowed, over Exclusive, is Borderless");
+    rig.pick("mode", 2);
+    assert_eq!(asked(&rig), 0, "on from Borderless, over Exclusive, is Windowed");
     assert!(!rig.menu.settings().has_pending());
 }
 

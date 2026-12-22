@@ -195,6 +195,10 @@ mod portable {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[path = "support/fighter2d.rs"]
+mod fighter2d;
+
+#[cfg(not(target_arch = "wasm32"))]
 mod native_disk {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -206,13 +210,7 @@ mod native_disk {
     };
 
     fn fighter_assets() -> PathBuf {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Fighter2D/Assets");
-        assert!(
-            root.join("ui/localisation/en-gb.hor").is_file(),
-            "missing Fighter2D assets at {}",
-            root.display()
-        );
-        root
+        super::fighter2d::assets("")
     }
 
     struct IsolatedDir {
@@ -278,6 +276,10 @@ mod native_disk {
     }
 
     #[test]
+    #[cfg_attr(
+        not(fighter2d),
+        ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+    )]
     fn loose_vs_packed_disk_overlay_precedence_and_removal() {
         let loose = IsolatedDir::new("overlay");
         let packed_bytes = std::fs::read(fighter_assets().join("data/maps.hor")).unwrap();
@@ -355,6 +357,10 @@ mod native_disk {
     }
 
     #[test]
+    #[cfg_attr(
+        not(fighter2d),
+        ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+    )]
     fn packaged_repo_assets_round_trip_through_memory_source() {
         let root = fighter_assets();
         let rel_paths = [
@@ -375,6 +381,10 @@ mod native_disk {
     }
 
     #[test]
+    #[cfg_attr(
+        not(fighter2d),
+        ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+    )]
     fn disk_overlay_lists_and_reads_other_language_without_replacing_active() {
         let loose = IsolatedDir::new("loc-overlay");
         loose.write(
@@ -405,6 +415,10 @@ mod native_disk {
     }
 
     #[test]
+    #[cfg_attr(
+        not(fighter2d),
+        ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+    )]
     fn packaged_2d_assets_decode_in_memory_via_public_loaders() {
         use horizon::atlas::AsepriteFile;
         use horizon::audio::SoundCache;
@@ -435,6 +449,10 @@ mod native_disk {
             (
                 "Assets/maps/town.tmx",
                 testing_assets.join("examples/checks/tilemap/town.tmx"),
+            ),
+            (
+                "Assets/maps/objects/light.tx",
+                testing_assets.join("examples/checks/tilemap/objects/light.tx"),
             ),
             (
                 "Assets/maps/slanted.tmx",

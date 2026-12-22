@@ -2,7 +2,9 @@
 //! Uses real bundled Fighter2D Ogg content, silent offline mixer only (no device playback).
 #![cfg(all(feature = "audio", feature = "assets"))]
 
-use std::path::PathBuf;
+#[path = "support/fighter2d.rs"]
+mod fighter2d;
+
 use std::sync::Arc;
 
 use glam::Vec2;
@@ -18,22 +20,9 @@ use horizon::sound::GameEngineAudioExt;
 const RATE: u32 = 48_000;
 const HIT: &str = "sounds/hit_light_0.ogg";
 
-fn content_dir() -> PathBuf {
-    std::env::var_os("HORIZON_AUDIO_CONTENT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Fighter2D/Assets/sounds/hits")
-        })
-}
-
 fn bundled(name: &str) -> Vec<u8> {
-    let path = content_dir().join(name.rsplit('/').next().unwrap());
-    std::fs::read(&path).unwrap_or_else(|e| {
-        panic!(
-            "bundled sound {} required for sound_scene_integration ({e})",
-            path.display()
-        )
-    })
+    let path = fighter2d::assets("sounds/hits").join(name.rsplit('/').next().unwrap());
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
 #[derive(Default)]
@@ -94,6 +83,10 @@ fn peak(output: &[f32], channel: usize) -> f32 {
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn generation_scoped_scene_activation_and_retirement_stops_old_voices() {
     let (mut engine, _clip) = engine_with_scene();
     engine.replace_asset_scene("stage.hor", Registry::standard(), None, false, |e| {
@@ -138,6 +131,10 @@ fn generation_scoped_scene_activation_and_retirement_stops_old_voices() {
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn master_voice_handle_loop_and_pause_hold_position_offline() {
     let (mut engine, clip) = engine_with_scene();
     engine.replace_asset_scene("stage.hor", Registry::standard(), None, false, |e| {
@@ -175,6 +172,10 @@ fn master_voice_handle_loop_and_pause_hold_position_offline() {
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn host_pause_and_occlusion_like_hidden_path_hold_offline_mix() {
     let (mut engine, clip) = engine_with_scene();
     engine.replace_asset_scene("stage.hor", Registry::standard(), None, false, |e| {
@@ -200,6 +201,10 @@ fn host_pause_and_occlusion_like_hidden_path_hold_offline_mix() {
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn bundled_stream_loops_and_stops_offline() {
     let bytes = bundled(HIT);
     let mixer = AudioMixer::new(RATE);

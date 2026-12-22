@@ -20,7 +20,7 @@ use horizon::input::{GamepadInput, GamepadSnapshot, InputEvent, InputState, Key,
 use horizon::pipeline2d::CompositionMode2D;
 use horizon::presentation::{AdaptiveRenderScale, FrameScalerMode, RenderScale2D, RenderScalePolicy2D};
 use horizon::ui::compositor::UiCompositor;
-use horizon::ui::prelude::{Rect, ScrollPanel, Toggle, WidgetId};
+use horizon::ui::prelude::{Label, Rect, ScrollPanel, Toggle, WidgetId};
 
 fn mode(width: u32, height: u32, hz: u32) -> VideoModeInfo {
     VideoModeInfo {
@@ -112,6 +112,16 @@ fn find_scroll_panel(ui: &horizon::ui::Ui) -> Option<WidgetId> {
         }
     }
     None
+}
+
+fn label_texts(ui: &horizon::ui::Ui) -> Vec<String> {
+    let mut texts = Vec::new();
+    let mut stack = ui.roots().to_vec();
+    while let Some(id) = stack.pop() {
+        texts.extend(ui.get::<Label>(id).map(|label| label.text().to_owned()));
+        stack.extend_from_slice(ui.children(id).unwrap_or_default());
+    }
+    texts
 }
 
 fn center(bounds: Rect) -> (f32, f32) {
@@ -818,7 +828,7 @@ fn down_tab_shift_tab_and_up_visit_every_control_in_reading_order_and_scroll() {
 }
 
 #[test]
-fn selector_left_and_right_end_clicks_and_disabled_choice_refusal() {
+fn selector_left_and_right_end_clicks_step_over_an_unavailable_choice_and_say_why() {
     let running = state();
     let monitors = vec![monitor(0, "Main", [1920, 1080], vec![])];
     let no_exclusive = GraphicsOptions {
@@ -859,14 +869,21 @@ fn selector_left_and_right_end_clicks_and_disabled_choice_refusal() {
     pump(&mut compositor, &mut menu, &lu, viewport, 0.016);
     assert_eq!(menu.settings().get(rows::POLICY).unwrap().requested_index(), 0);
 
-    // Attempting to select disabled Exclusive mode choice (index 2) refuses and preserves Windowed.
+    // One step left of Windowed is Exclusive, which this monitor has no modes for. The menu goes on to Borderless
+    // and the row says why.
     let mode_widget = menu.control_of(rows::MODE).unwrap();
-    menu.handle_actions(
-        &mut compositor,
-        &[(menu.module(), mode_widget, horizon::ui::prelude::Action::Selected(2))],
-    );
-    assert_eq!(menu.settings().get(rows::MODE).unwrap().requested_index(), 0);
     assert!(menu.settings().get(rows::MODE).unwrap().choice_unavailable[2].is_some());
+    let bounds = compositor.module(menu.module()).unwrap().ui.bounds(mode_widget).expect("mode bounds");
+    let (down, up) = click_input(bounds.x + 20.0, bounds.y + bounds.height * 0.5);
+    pump(&mut compositor, &mut menu, &down, viewport, 0.016);
+    pump(&mut compositor, &mut menu, &up, viewport, 0.016);
+    assert_eq!(menu.settings().get(rows::MODE).unwrap().requested_index(), 1);
+    pump(&mut compositor, &mut menu, &InputState::default(), viewport, 0.016);
+    let texts = label_texts(&compositor.module(menu.module()).unwrap().ui);
+    assert!(
+        texts.iter().any(|t| t.starts_with("Exclusive is unavailable.") && t.ends_with("Selected Borderless.")),
+        "{texts:?}"
+    );
 }
 
 #[test]

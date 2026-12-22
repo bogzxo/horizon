@@ -1,14 +1,13 @@
 ﻿use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use horizon_audio::{AudioBus, AudioMixer, AudioStream, OggStream, Sound, decode_ogg};
 
+/// A sound of the Fighter2D game. `build.rs` ignores the tests that use it when `HORIZON_FIGHTER2D` is not set.
 fn bundled_hit_path() -> PathBuf {
-    if let Ok(dir) = std::env::var("HORIZON_AUDIO_CONTENT") {
-        return PathBuf::from(dir).join("hits/hit_heavy_0.ogg");
-    }
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../Fighter2D/Assets/sounds/hits/hit_heavy_0.ogg")
+    let game = std::env::var_os("HORIZON_FIGHTER2D")
+        .expect("HORIZON_FIGHTER2D is not set to the folder of the Fighter2D game");
+    PathBuf::from(game).join("Assets/sounds/hits/hit_heavy_0.ogg")
 }
 
 fn load_bundled_hit() -> Sound {
@@ -27,6 +26,10 @@ fn rms(samples: &[f32]) -> f32 {
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn bundled_clip_decodes_and_mixer_resamples_and_ends() {
     let sound = load_bundled_hit();
     let source_frames = sound.frames();
@@ -55,6 +58,10 @@ fn bundled_clip_decodes_and_mixer_resamples_and_ends() {
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn loop_bus_master_pause_like_controls_are_offline_and_deterministic() {
     let sound = load_bundled_hit();
     let mixer = AudioMixer::new(48_000);
@@ -93,6 +100,10 @@ fn loop_bus_master_pause_like_controls_are_offline_and_deterministic() {
 }
 
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn ogg_stream_ends_or_loops_and_rewinds_from_real_content() {
     let path = bundled_hit_path();
     let bytes = fs::read(&path)
@@ -160,6 +171,10 @@ fn read_stream_frames(stream: &mut dyn horizon_audio::AudioStream, out: &mut [f3
 
 #[cfg(feature = "scene")]
 #[test]
+#[cfg_attr(
+    not(fighter2d),
+    ignore = "needs the files of the Fighter2D game: set HORIZON_FIGHTER2D to its folder and build again"
+)]
 fn scene_parented_listener_source_activation_lifecycle_and_unload() {
     use std::sync::Arc;
 

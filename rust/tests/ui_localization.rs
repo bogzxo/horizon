@@ -37,6 +37,11 @@ fn source() -> MemorySource {
     ])
     .unwrap()
 }
+/// These tests count letters by the quads that are drawn. Windows draws smoothed text in two passes, so a letter is
+/// two quads there. In plain grey it is one everywhere.
+fn one_quad_a_letter() {
+    Font::set_smoothing(horizon::graphics::TextSmoothing::Grayscale);
+}
 fn locale(language: &str) -> Localization {
     let mut l = Localization::new();
     l.load(&source(), "languages", language).unwrap();
@@ -103,6 +108,7 @@ impl Scene for Screen {
 }
 #[test]
 fn host_switches_measured_and_painted_programmatic_and_scripted_keys() {
+    one_quad_a_letter();
     let mut engine = GameEngine::default();
     engine.resources.insert(locale("en-gb"));
     engine.start(Screen::new());
@@ -184,6 +190,7 @@ fn retained_fixed_bounds_invalidate_on_independent_equal_generation_and_override
 
 #[test]
 fn switched_language_reaches_a_drawn_but_suspended_layer() {
+    one_quad_a_letter();
     struct Overlay;
     impl Scene for Overlay {}
     let mut engine = GameEngine::default();
@@ -202,6 +209,7 @@ fn switched_language_reaches_a_drawn_but_suspended_layer() {
 
 #[test]
 fn nested_views_follow_parent_and_keep_overrides_local() {
+    one_quad_a_letter();
     use horizon::ui::{Paint, Widget};
     use std::cell::RefCell;
     struct Child(RefCell<Ui>);
@@ -261,6 +269,7 @@ fn pinned_tooltip_switches_without_reauthoring_the_key() {
 
 #[test]
 fn transferred_ui_uses_its_new_host_language_without_retaining_old_text() {
+    one_quad_a_letter();
     use horizon::secondary::UiScene;
     let mut ui = Ui::new();
     ui.add(Label::new("@main_menu.quit"));
