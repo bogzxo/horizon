@@ -1857,11 +1857,25 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
 #[derive(Debug, Clone)]
 pub struct TabStripView {
     pub strip: TabStrip<String>,
+    quiet: bool,
 }
 
 impl TabStripView {
     pub fn new(strip: TabStrip<String>) -> Self {
-        Self { strip }
+        Self {
+            strip,
+            quiet: false,
+        }
+    }
+
+    /// Softens the strip ([`crate::Theme::quiet_chrome`]) while another part of the window is
+    /// being worked in.
+    pub fn set_quiet(&mut self, quiet: bool) {
+        self.quiet = quiet;
+    }
+
+    pub fn is_quiet(&self) -> bool {
+        self.quiet
     }
 
     pub fn from_labels(labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -1947,7 +1961,23 @@ impl Widget for TabStripView {
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
-        <TabStrip<String> as Widget>::paint(&self.strip, ctx);
+        if !self.quiet {
+            <TabStrip<String> as Widget>::paint(&self.strip, ctx);
+            return;
+        }
+        let quiet = ctx.theme.quiet_chrome();
+        let mut theme = *ctx.theme;
+        theme.text = quiet.title;
+        theme.muted = quiet.icon;
+        theme.accent = quiet.accent;
+        <TabStrip<String> as Widget>::paint(
+            &self.strip,
+            &mut Paint {
+                canvas: &mut *ctx.canvas,
+                theme: &theme,
+                ..*ctx
+            },
+        );
     }
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         self.strip.event(ctx, event);

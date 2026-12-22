@@ -342,6 +342,8 @@ pub struct DockHost {
     chrome_style: DockChromeStyle,
     /// The chrome of the panes without the keyboard steps back.
     quiet_neighbours: bool,
+    /// The document in the middle has the keyboard, so no pane is the one being worked in.
+    center_working: std::cell::Cell<bool>,
     inner: RefCell<Inner>,
     views: RefCell<HashMap<String, DockPaneView>>,
 }
@@ -366,6 +368,7 @@ impl DockHost {
             host_surface: None,
             chrome_style: DockChromeStyle::Auto,
             quiet_neighbours: false,
+            center_working: std::cell::Cell::new(false),
             inner: RefCell::new(Inner::default()),
             views: RefCell::new(HashMap::new()),
         }
@@ -810,6 +813,13 @@ impl DockHost {
     /// and no accent. Their contents are painted as they are. Off unless asked for.
     pub fn set_quiet_neighbours(&mut self, quiet: bool) {
         self.quiet_neighbours = quiet;
+    }
+
+    /// Says that the host's own document has the keyboard. The dock cannot see that, and keeps
+    /// its last focused pane meanwhile. With [`Self::set_quiet_neighbours`] every header is then
+    /// softened.
+    pub fn set_center_working(&self, working: bool) {
+        self.center_working.set(working);
     }
 
     pub fn quiet_neighbours(&self) -> bool {
@@ -1577,8 +1587,9 @@ impl Widget for DockHost {
             if show_chrome && group.header_rect.height > 0.0 {
                 let mut header_theme = *gp.theme;
                 if self.quiet_neighbours
-                    && inner.focused_pane.is_some()
-                    && inner.focused_pane != group.active_pane_id
+                    && (self.center_working.get()
+                        || inner.focused_pane.is_some()
+                            && inner.focused_pane != group.active_pane_id)
                 {
                     let quiet = gp.theme.quiet_chrome();
                     header_theme.text = quiet.title;
