@@ -12,6 +12,7 @@ use horizon_tooling::DiagnosticSeverity;
 
 use super::*;
 use crate::Theme;
+use horizon_graphics::Image;
 
 /// What kind of breakpoint a line has, drawn in the strip in place of a plain dot. Marks combine:
 /// a conditional breakpoint that is off is `CONDITIONAL | DISABLED`.
@@ -218,6 +219,8 @@ const TELEMETRY_W: f32 = 44.0;
 const TELEMETRY_PAD: f32 = 3.0;
 const NUMBER_GAP: f32 = 8.0;
 const FOLD_W: f32 = 16.0;
+/// Room after a margin picture.
+const PICTURE_GAP: f32 = 4.0;
 /// The text size the editor starts at, what `set_most_gutter_scale` is a multiple of.
 pub(super) const DEFAULT_FONT_PX: f32 = 14.;
 
@@ -248,6 +251,8 @@ pub(super) struct Gutter {
     heat_labels: HashMap<usize, HeatLabel>,
     exec_marker: Option<(usize, ExecutionMarkerKind)>,
     line_values: HashMap<usize, Vec<InlineLineValue>>,
+    /// Small pictures the host shows beside lines, in line order.
+    pictures: Vec<(usize, Image)>,
 }
 
 #[derive(Default)]
@@ -256,6 +261,7 @@ pub(super) struct GutterLanes {
     pub(super) number_right: f32,
     pub(super) fold_left: f32,
     telemetry_width: f32,
+    picture_width: f32,
 }
 
 impl GutterLanes {
@@ -498,14 +504,51 @@ impl CodeEditor {
             digits
         };
         let number_width = font.measure("0", self.gutter_px()).x * digits as f32;
-        let number_right = MARKER_INSET + MARKER_W + telemetry_width + NUMBER_GAP + number_width;
+        let picture_width = if self.gutter.pictures.is_empty() {
+            0.0
+        } else {
+            self.mark_side(font) + PICTURE_GAP
+        };
+        let number_right =
+            MARKER_INSET + MARKER_W + telemetry_width + picture_width + NUMBER_GAP + number_width;
         let fold_left = number_right + 4.0;
         GutterLanes {
             width: fold_left + FOLD_W + super::FOLD_TEXT_GAP,
             number_right,
             fold_left,
             telemetry_width,
+            picture_width,
         }
+    }
+
+    /// Small pictures shown in the margin beside their lines, one a line at most. Empty takes
+    /// them away again.
+    pub fn set_line_pictures(&mut self, pictures: &[(usize, Image)]) {
+        let g = &mut self.gutter;
+        if g.pictures.is_empty() && pictures.is_empty() {
+            return;
+        }
+        g.pictures.clear();
+        g.pictures.extend_from_slice(pictures);
+        g.pictures.sort_by_key(|(line, _)| *line);
+        g.pictures.dedup_by_key(|(line, _)| *line);
+        g.redraw = true;
+    }
+
+    /// The lines that have a picture in the margin, with it.
+    pub fn line_pictures(&self) -> &[(usize, Image)] {
+        &self.gutter.pictures
+    }
+
+    /// Where the picture of a row at `y` goes, fitted in the lane with its own shape kept.
+    fn picture_bounds(&self, x: f32, y: f32, row_h: f32, size: Vec2, lanes: &GutterLanes) -> Rect {
+        let side = (lanes.picture_width - PICTURE_GAP).min(row_h).max(1.0);
+        let fitted = size * (side / size.x.max(size.y).max(1.0));
+        let centre = Vec2::new(
+            x + MARKER_INSET + MARKER_W + lanes.telemetry_width + side * 0.5,
+            y + row_h * 0.5,
+        );
+        Rect::from_min_size((centre - fitted * 0.5).round(), fitted)
     }
 
     /// The line of the row a point is on, when the point is in the strip of marks and the row is a
@@ -874,6 +917,16 @@ impl CodeEditor {
             (None, None) => {}
         }
 
+        if let Ok(found) = self
+            .gutter
+            .pictures
+            .binary_search_by_key(&line, |(line, _)| *line)
+        {
+            let image = &self.gutter.pictures[found].1;
+            let at = self.picture_bounds(bounds.x, y, row_h, image.size(), lanes);
+            canvas.image(image, at, Color::WHITE);
+        }
+
         let side = self.mark_side(font);
         let slot = Rect::new(
             bounds.x + MARKER_INSET + (MARKER_W - side) * 0.5,
@@ -1211,5 +1264,19 @@ mod tests {
             assert!((0.01..=0.1001).contains(&heat_alpha(t)), "{t}");
         }
         assert!(heat_ratio(u64::MAX, u64::MAX).is_finite());
+    }
+
+    #[test]
+    fn margin_pictures_get_a_lane_of_their_own_only_while_there_are_some() {
+        let mut editor = CodeEditor::new("a\nb\nc");
+        let font = Font::inter();
+        let without = editor.gutter_lanes(&font).number_right;
+        let picture = Image::from_rgba(2, 2, vec![255; 16], horizon_graphics::Filter::Nearest)
+            .expect("a picture");
+        editor.set_line_pictures(&[(2, picture.clone()), (0, picture)]);
+        assert_eq!(editor.line_pictures()[0].0, 0);
+        assert!(editor.gutter_lanes(&font).number_right > without);
+        editor.set_line_pictures(&[]);
+        assert_eq!(editor.gutter_lanes(&font).number_right, without);
     }
 }
