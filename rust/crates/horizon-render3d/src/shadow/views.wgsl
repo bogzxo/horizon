@@ -36,6 +36,8 @@ struct Shadows {
 @group(0) @binding(3) var<uniform> draw_mask: array<vec4<u32>, 512>;
 
 const FLAG_SUN = 1u;
+/// From this bit of `flags` on: for how many frames a page keeps its place after a pixel wanted it.
+const HOLD_SHIFT = 8u;
 const PAGE = 128u;
 const LEVELS = 10u; const LEVEL_PAGES = 1024u; const CAMERA_PAGES = 10240u;
 const LOCAL_PAGES = 40960u; const LOCAL_STRIDE = 96u; const WHOLE = 64u;

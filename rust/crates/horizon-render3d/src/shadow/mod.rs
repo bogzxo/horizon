@@ -156,6 +156,9 @@ struct Shadows {
     lights: [MarkLight; SHADOW_LIGHTS],
 }
 const FLAG_SUN: u32 = 1;
+const HOLD_SHIFT: u32 = 8;
+/// Frames a page keeps its place after a pixel wanted it, `[moving, still]` camera. The jitter repeats after eight.
+const HOLD: [u32; 2] = [1, 8];
 
 /// The atlas and the buffers that go with it. Everything about its pages is on the GPU.
 struct Pool {
@@ -644,7 +647,8 @@ impl Shadow {
         (shadows.frame, shadows.slots) = (ctx.frame, kit.pool.slot_count());
         [shadows.columns, shadows.rows] = kit.pool.size;
         (shadows.camera, shadows.view_count) = (ctx.view_index as u32, used as u32);
-        (shadows.light_count, shadows.flags) = (lights as u32, if sun { FLAG_SUN } else { 0 });
+        let hold = HOLD[usize::from(ctx.view.previous == *camera)];
+        (shadows.light_count, shadows.flags) = (lights as u32, u32::from(sun) * FLAG_SUN | hold << HOLD_SHIFT);
         shadows.instance_count = ctx.world.instances.len() as u32;
         shadows.page_capacity = ctx.scene.capacity.virtual_pages;
         bytemuck::cast_slice_mut::<_, u32>(&mut shadows.stale)[..stale.len()].copy_from_slice(&stale);

@@ -15,8 +15,10 @@ fn priority_of(view: u32, above: bool) -> u32 {
 fn bucket_of(slot: Slot) -> u32 {
     if slot.page == 0u { return 0u; }
     let age = shadows.frame - slot.used;
-    // The pages of other cameras were last wanted in the last frame, unless it is their turn again.
-    if age == 0u || (age == 1u && view_of(slot.page - 1u) == NOT_A_PAGE) { return BUCKETS - 1u - slot.priority; }
+    // The jitter wants a page in one frame and not in the next. If that cost it its place, two pages would push each
+    // other out for ever. The pages of other cameras were last wanted in the last frame, unless it is their turn again.
+    let hold = shadows.flags >> HOLD_SHIFT;
+    if age <= hold || (age == 1u && view_of(slot.page - 1u) == NOT_A_PAGE) { return BUCKETS - 1u - slot.priority; }
     if age > 64u { return 1u; }
     return 8u - (firstLeadingBit(age) + 1u);
 }
