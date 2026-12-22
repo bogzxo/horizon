@@ -1129,3 +1129,53 @@ fn a_model_is_open_only_while_its_parts_are_cooked() {
     tickets.iter().for_each(|ticket| _ = cooked(&service, *ticket).unwrap());
     wait("closing", || (shelf.state() == (0, false)).then_some(()));
 }
+
+/// Where the time of a texture goes. `HORIZON_PICTURES` names pictures, with a semicolon between two:
+/// `cargo test -p horizon --features nanite --lib --release -- --ignored --nocapture speed_of_a_texture`
+#[test]
+#[ignore = "a measurement"]
+fn speed_of_a_texture() {
+    let folder = Project::new();
+    let pictures = std::env::var("HORIZON_PICTURES").expect("the pictures to measure with");
+    let mut sums: Vec<(&str, f64)> = vec![];
+    for (number, path) in pictures.split(';').enumerate() {
+        let mut step = 0;
+        let mut start = Instant::now();
+        let mut lap = |name| {
+            let taken = start.elapsed().as_secs_f64() * 1000.0;
+            if sums.len() == step {
+                sums.push((name, 0.0));
+            }
+            sums[step].1 += taken;
+            (step, start) = (step + 1, Instant::now());
+        };
+        let bytes = std::fs::read(path).unwrap();
+        let image = crate::render3d::nanite::mesh3d::import::read_image(path, &bytes).unwrap();
+        lap("read and decode");
+        digest(&image.pixels);
+        lap("hash");
+        let kind = if path.contains("ormal") { TextureKind::Normal } else { TextureKind::Color };
+        let size = texture::size_for(image.width, image.height);
+        let mips = texture::mips(&image, size, kind, &|| Ok(())).unwrap();
+        lap("mips");
+        let mut png = vec![];
+        texture::write(size, &mips, &mut png).unwrap();
+        lap("PNG");
+        let file = folder.0.join(format!("{number}.png"));
+        std::fs::write(&file, &png).unwrap();
+        lap("PNG to the disk");
+        let made = CookedTexture { format: TextureFormat3D::Rgba8, size, mips };
+        std::hint::black_box(super::bc7::encode(&made));
+        lap("BC7");
+        let id = digest(&[]);
+        let cooked = TextureFile { id, name: "a".into(), file, size, linear: kind != TextureKind::Color };
+        cooked.load().unwrap();
+        lap("PNG back");
+        cooked.load_bc7().unwrap();
+        lap("PNG back, BC7 and to the disk");
+        cooked.load_bc7().unwrap();
+        lap("BC7 back");
+    }
+    let count = pictures.split(';').count() as f64;
+    sums.iter().for_each(|(name, sum)| println!("{:8.1} ms {name}", sum / count));
+}
