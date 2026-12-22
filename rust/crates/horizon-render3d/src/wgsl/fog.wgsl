@@ -86,10 +86,10 @@ fn fog_light(p: vec3<f32>, wide: f32) -> vec3<f32> {
         sum = around / 3.14159265 * environment.gi_intensity;
     }
     if any(sky_light.sun > vec3<f32>(0.0)) {
-        // A froxel is many pixels wide, so a coarser level of the shadows says enough, and is there more often.
+        // Pages are only drawn for the surfaces that are seen, at levels that fit their distance. Those are the level for this
+        // place or a coarser one, and the search goes that way until one answers.
         let up = -environment.sun_direction;
-        let level = min(sun_level(p) + 2u, SUN_LEVELS - 1u);
-        if (environment.flags & SUN_SHADOWS) == 0u || !has_sun_shadow() || sun_gap(level, p, up) <= 0.0 {
+        if (environment.flags & SUN_SHADOWS) == 0u || !has_sun_shadow() || sun_gap(sun_level(p), p, up) <= 0.0 {
             sum += sky_light.sun * fog_turned(dot(environment.sun_direction, onward));
         }
     }
