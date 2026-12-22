@@ -18,6 +18,48 @@ use super::display::{
     enumerate_monitors, monitor_rect, sanitize_scale_f32,
 };
 
+/// Whether the window is maximised.
+///
+/// macOS can't say it of a window without a title bar, so winit gives it one for the question. That
+/// moves the window for the system, which sends an event, and whoever asks at each event is never
+/// done. A window that is where it was when it was asked last is therefore not asked again.
+#[cfg(target_os = "macos")]
+pub(crate) fn is_maximized(window: &Window) -> bool {
+    use std::cell::RefCell;
+    use winit::{dpi::PhysicalPosition, dpi::PhysicalSize, window::WindowId};
+    type Place = (Option<PhysicalPosition<i32>>, PhysicalSize<u32>);
+    thread_local! {
+        static ASKED: RefCell<Vec<(WindowId, Place, bool)>> = const { RefCell::new(Vec::new()) };
+    }
+    /// Windows beyond this are asked anew, those that were closed don't pile up.
+    const KEPT: usize = 16;
+
+    if window.is_decorated() {
+        return window.is_maximized();
+    }
+    let place = || (window.outer_position().ok(), window.outer_size());
+    let (id, at) = (window.id(), place());
+    let known = ASKED.with_borrow(|asked| {
+        let known = asked.iter().find(|(of, was, _)| *of == id && *was == at);
+        known.map(|(.., maximized)| *maximized)
+    });
+    known.unwrap_or_else(|| {
+        let maximized = window.is_maximized();
+        ASKED.with_borrow_mut(|asked| {
+            asked.retain(|(of, ..)| *of != id);
+            asked.truncate(KEPT - 1);
+            asked.insert(0, (id, place(), maximized));
+        });
+        maximized
+    })
+}
+
+/// Whether the window is maximised.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn is_maximized(window: &Window) -> bool {
+    window.is_maximized()
+}
+
 /// Standard 100% display DPI baseline on Windows/desktops.
 pub const DEFAULT_DPI: f32 = 96.0;
 
@@ -188,7 +230,7 @@ impl WindowBoundsTracker {
         let scale = sanitize_scale_f32(window.scale_factor() as f32);
         let minimized =
             inner.width == 0 || inner.height == 0 || window.is_minimized().unwrap_or(false);
-        let maximized = window.is_maximized();
+        let maximized = is_maximized(window);
         let fullscreen = window.fullscreen().is_some();
         let position = window.outer_position().ok().map(|p| [p.x, p.y]);
 
@@ -252,7 +294,7 @@ impl WindowBoundsTracker {
         if self.handling_dpi_change {
             return new_scale;
         }
-        let is_maximized = window.is_maximized();
+        let is_maximized = is_maximized(window);
         let is_minimized = window.is_minimized().unwrap_or(false);
         let is_fullscreen = window.fullscreen().is_some();
 
@@ -349,7 +391,7 @@ impl WindowBoundsTracker {
         if target.is_empty() {
             return false;
         }
-        if window.is_maximized() {
+        if is_maximized(window) {
             window.set_maximized(false);
         }
         window.set_outer_position(PhysicalPosition::new(target.x, target.y));

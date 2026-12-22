@@ -952,7 +952,7 @@ impl SecondaryWindow {
         let logical = Vec2::new(phys.width as f32, phys.height as f32) / scale;
         self.minimized =
             phys.width == 0 || phys.height == 0 || self.window.is_minimized().unwrap_or(false);
-        let maximized = self.window.is_maximized();
+        let maximized = crate::desktop::bounds::is_maximized(&self.window);
         if !maximized && !self.minimized {
             let pos = self.window.outer_position().unwrap_or_default();
             self.normal = SecondaryWindowBounds {
