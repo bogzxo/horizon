@@ -7,6 +7,8 @@
 /// Texels around a point whose pages are wanted too, for the filter.
 const MARGIN = 4.0;
 const NOTHING = 0xffffffffu;
+/// Of all the light that lamps send to a point. A lamp that gives less gets a coarser shadow, one level for each half.
+const FULL_SHARE = 0.1;
 /// Lights near a tile that get a place of their own below. The others write straight into the mask.
 const TILE_LIGHTS = 16u;
 
@@ -14,8 +16,8 @@ var<workgroup> keys: array<u32, 64>;
 var<workgroup> depth_lo: atomic<u32>;
 var<workgroup> depth_hi: atomic<u32>;
 var<workgroup> near_lights: array<atomic<u32>, 8>;
-/// For each light of the tile and each of its views, the two words of its pages.
-var<workgroup> wanted_pages: array<atomic<u32>, 192>;
+/// For each light of the tile and each of its views, the three words of its pages.
+var<workgroup> wanted_pages: array<atomic<u32>, 288>;
 
 fn place_at(pixel: vec2<f32>, depth: f32) -> vec3<f32> {
     let ndc = (pixel * view.viewport.zw * 2.0 - 1.0) * vec2<f32>(1.0, -1.0);
@@ -27,6 +29,13 @@ fn pages_around(texel: vec2<f32>, side: u32) -> vec4<u32> {
     let last = vec2<f32>(f32(side * PAGE) - 1.0);
     let lo = vec2<u32>(clamp(texel - MARGIN, vec2<f32>(0.0), last)) / PAGE;
     return vec4<u32>(lo, vec2<u32>(clamp(texel + MARGIN, vec2<f32>(0.0), last)) / PAGE);
+}
+
+/// What a lamp sends to a point this far away, without its cone and the way the surface faces, which nobody knows here.
+fn sent(light: MarkLight, d2: f32) -> f32 {
+    let share = d2 / (light.range * light.range);
+    let window = max(1.0 - share * share, 0.0);
+    return light.candela * window * window / max(d2, max(light.source_radius * light.source_radius, 1e-4));
 }
 
 @compute @workgroup_size(8, 8)
@@ -83,6 +92,16 @@ fn cs_mark(
         }
     }
     workgroupBarrier();
+    var all_sent = 0.0;
+    for (var word = 0u; word < 8u && lit; word++) {
+        var bits = atomicLoad(&near_lights[word]);
+        while bits != 0u {
+            let light = shadows.lights[word * 32u + firstTrailingBit(bits)];
+            bits &= bits - 1u;
+            let from_light = position - light.position;
+            all_sent += sent(light, dot(from_light, from_light));
+        }
+    }
     var place = 0u;
     for (var word = 0u; word < 8u; word++) {
         var bits = atomicLoad(&near_lights[word]);
@@ -96,14 +115,18 @@ fn cs_mark(
             let seen_by = local_view(light.first, from_light);
             let clip = shadow_views[seen_by].view_proj * vec4<f32>(from_light, 1.0);
             if clip.w <= clip.z || any(abs(clip.xy) >= vec2<f32>(clip.w)) { continue; }
-            let side = shadow_views[seen_by].pages_x;
+            let share = sent(light, dot(from_light, from_light)) / max(all_sent, 1e-20);
+            let weak = max(log2(FULL_SHARE / max(share, 1e-6)), 0.0);
+            let level = lamp_level_near(max(lamp_level(position, shadow_views[seen_by].texel_m * length(from_light)), 0.0) + weak);
+            let side = LAMP_PAGES >> level;
             let around = pages_around((clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * f32(side * PAGE), side);
             for (var row = around.y; row <= around.w; row++) {
-                let pages = ((2u << around.z) - (1u << around.x)) << (row % 4u * 8u);
+                let start = level_start(level) + row * side;
+                let pages = ((2u << around.z) - (1u << around.x)) << (start % 32u);
                 if mine < TILE_LIGHTS {
-                    atomicOr(&wanted_pages[(mine * 6u + seen_by - light.first) * 2u + row / 4u], pages);
+                    atomicOr(&wanted_pages[(mine * 6u + seen_by - light.first) * 3u + start / 32u], pages);
                 } else {
-                    atomicOr(&masks[M_WANTED + shadow_views[seen_by].page_table_base / 32u + row / 4u], pages);
+                    atomicOr(&masks[M_WANTED + shadow_views[seen_by].page_table_base / 32u + start / 32u], pages);
                 }
             }
         }
@@ -116,11 +139,11 @@ fn cs_mark(
         while bits != 0u {
             let light = shadows.lights[word * 32u + firstTrailingBit(bits)];
             bits &= bits - 1u;
-            for (var i = 0u; i < 12u; i++) {
-                let at = place * 12u + i;
-                if at >= 192u || at % 64u != local { continue; }
+            for (var i = 0u; i < 18u; i++) {
+                let at = place * 18u + i;
+                if at >= 288u || at % 64u != local { continue; }
                 let found = atomicLoad(&wanted_pages[at]);
-                if found != 0u { atomicOr(&masks[M_WANTED + (LOCAL_PAGES + (light.first - LEVELS + i / 2u) * LOCAL_STRIDE) / 32u + i % 2u], found); }
+                if found != 0u { atomicOr(&masks[M_WANTED + (LOCAL_PAGES + (light.first - LEVELS + i / 3u) * LOCAL_STRIDE) / 32u + i % 3u], found); }
             }
             place++;
         }

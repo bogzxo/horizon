@@ -79,13 +79,13 @@ pub const PASSES: &[PassDesc] = &[
     indirect("cs_touch", 3, CASTERS, &[PLAIN, &[], &[], &[STATE, MASKS, BOXES]]),
     compute(
         "cs_mark",
-        2,
+        3,
         &[COMMON, TYPES, SHADOW, VIEWS, STORE, include_str!("mark.wgsl")],
         &[
             &[page_views(C), shadows(C), uniform::<GpuView>(2, C)],
             &[texture_depth(0, C)],
             &[],
-            &[storage(0, C), MASKS],
+            &[storage(0, C), storage(1, C), MASKS],
         ],
     ),
     compute("cs_above", 1, PAGES, &[PLAIN, &[], &[], &[MASKS]]),
@@ -97,6 +97,7 @@ pub const PASSES: &[PassDesc] = &[
     compute("cs_list_slots", 3, PAGES, &[PLAIN, &[], &[], &[STATE, SLOTS, ORDERS]]),
     compute("cs_assign", 4, PAGES, &[PLAIN, &[], &[], &[STATE, SLOTS, ORDERS, TABLE]]),
     compute("cs_collect", 5, PAGES, &[PLAIN, &[], &[], &[STATE, MASKS, SLOTS, ORDERS, TABLE]]),
+    compute("cs_answers", 1, PAGES, &[PLAIN, &[], &[], &[TABLE]]),
     compute(
         "cs_sizes",
         4,
@@ -183,16 +184,17 @@ pub const LIST_PAGES: usize = 8;
 pub const LIST_SLOTS: usize = 9;
 pub const ASSIGN: usize = 10;
 pub const COLLECT: usize = 11;
-pub const SIZES: usize = 12;
-pub const INSTANCES: usize = 13;
-pub const NODES: usize = 14;
-pub const CLUSTERS: usize = 15;
-pub const EXPAND: usize = 16;
-pub const TRIANGLES: usize = 17;
-pub const CLEAR: usize = 18;
+pub const ANSWERS: usize = 12;
+pub const SIZES: usize = 13;
+pub const INSTANCES: usize = 14;
+pub const NODES: usize = 15;
+pub const CLUSTERS: usize = 16;
+pub const EXPAND: usize = 17;
+pub const TRIANGLES: usize = 18;
+pub const CLEAR: usize = 19;
 /// Whole clusters, then triangles of clusters that reach far, then triangles that are cut. Of each the opaque ones
 /// and the masked ones.
-pub const DRAWS: usize = 19;
+pub const DRAWS: usize = 20;
 
 pub enum Pipeline {
     Compute(wgpu::ComputePipeline),
@@ -313,6 +315,7 @@ impl<'a> Resources<'a> {
             (2, 0) => &scene.materials,
             (2, 1) => &scene.instance_materials,
             (3, 0) => &scene.shadow_views,
+            (3, 1) => &scene.shadow_table,
             (3, 16) => &pool.state,
             (3, 17) => &pool.masks,
             (3, 18) => &pool.slots,

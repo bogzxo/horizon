@@ -3,8 +3,11 @@
 // A "virtual page" is a place in the page table. The first 4 x 10 x 1,024 are the sun's, for four cameras with
 // ten levels of 32 x 32 pages each. A level's window moves with its camera, and the table wraps round, so a page
 // keeps its place for as long as it is inside. Then come 256 views of local lights with 96 places each: 8 x 8
-// pages, and one more at 64 that holds the whole view. Every set of virtual pages is a mask of 2,048 words, and
-// in the sun's part a word is one row.
+// pages, then from 64 on the same view with half the texels each way as 4 x 4, from 80 on as 2 x 2, and at 84 as one
+// page. Every set of virtual pages is a mask of 2,048 words, and in the sun's part a word is one row.
+//
+// Pages are drawn for "aims": a level of the sun, or a level of a local light's view. The first 266 aims have the
+// numbers of the views, the finest level of local ones, and after them come 256 for each coarser level.
 struct PageView {                     // 112 bytes
     view_proj: mat4x4<f32>,           // relative to `origin` -> clip
     origin: vec3<f32>, lod_scale: f32,                       // in world space
@@ -19,7 +22,7 @@ struct SunLevel {                     // 32 bytes
     turned: u32,                      // 1 when the next level was drawn for another direction of the sun
     pad0: u32, pad1: u32, pad2: u32,
 }
-struct MarkLight { position: vec3<f32>, range: f32, first: u32, count: u32, pad0: u32, pad1: u32 }
+struct MarkLight { position: vec3<f32>, range: f32, first: u32, count: u32, candela: f32, source_radius: f32 }
 struct Shadows {
     frame: u32, slots: u32, columns: u32, rows: u32,         // of the atlas, in pages
     camera: u32, view_count: u32, light_count: u32, flags: u32,
@@ -36,9 +39,14 @@ struct Shadows {
 @group(0) @binding(3) var<uniform> draw_mask: array<vec4<u32>, 512>;
 
 const FLAG_SUN = 1u;
+/// From this bit of `flags` on: for how many frames a page keeps its place after a pixel wanted it.
+const HOLD_SHIFT = 8u;
 const PAGE = 128u;
 const LEVELS = 10u; const LEVEL_PAGES = 1024u; const CAMERA_PAGES = 10240u;
-const LOCAL_PAGES = 40960u; const LOCAL_STRIDE = 96u; const WHOLE = 64u;
+const LOCAL_PAGES = 40960u; const LOCAL_STRIDE = 96u; const WHOLE = 84u;
+const LOCAL_VIEWS = 256u;
+/// Levels of a local view, and pages a side of the finest one.
+const LOCAL_LEVELS = 4u; const LOCAL_SIDE = 8u;
 const NOT_A_PAGE = 0xffffffffu;
 /// Where the view's number starts in the `instance` of work items and visible clusters.
 const VIEW_SHIFT = 20u;
@@ -48,6 +56,21 @@ const ROW = 32768u;
 /// The number of an invocation in a dispatch of rows with 64 invocations a group.
 fn number(group: vec3<u32>, local: u32) -> u32 { return (group.y * ROW + group.x) * 64u + local; }
 fn is_drawn(page: u32) -> bool { return ((draw_mask[page / 128u][page / 32u % 4u] >> (page % 32u)) & 1u) != 0u; }
+
+fn view_of_aim(aim: u32) -> u32 { return select(LEVELS + (aim - LEVELS) % LOCAL_VIEWS, aim, aim < LEVELS); }
+/// 0 is the finest. The sun's levels are views of their own.
+fn level_of_aim(aim: u32) -> u32 { return select((aim - LEVELS) / LOCAL_VIEWS, 0u, aim < LEVELS); }
+fn aim_at(view: u32, level: u32) -> u32 { return view + level * LOCAL_VIEWS; }
+/// Pages a side.
+fn side_of(aim: u32) -> u32 { return select(LOCAL_SIDE >> level_of_aim(aim), 32u, aim < LEVELS); }
+/// The first page of a level, counted from the view's first: 0, 64, 80 and 84.
+fn level_start(level: u32) -> u32 { return (0x54504000u >> (level * 8u)) & 255u; }
+fn local_level_of(at: u32) -> u32 { return u32(at >= 64u) + u32(at >= 80u) + u32(at >= 84u); }
+/// The aim a virtual page is drawn for. `view` is the view it belongs to.
+fn aim_of(view: u32, page: u32) -> u32 {
+    if view < LEVELS { return view; }
+    return aim_at(view, local_level_of(page - page_views[view].base));
+}
 
 /// The view a virtual page belongs to, or NOT_A_PAGE when it is another camera's.
 fn view_of(page: u32) -> u32 {
@@ -61,44 +84,55 @@ fn place_of(view: u32, page: u32) -> vec3<u32> {
     if page_views[view].kind == 0u {
         return vec3<u32>((vec2<u32>(at % 32u, at / 32u) - page_views[view].wrap) & vec2<u32>(31u), 32u);
     }
-    if at == WHOLE { return vec3<u32>(0u, 0u, 1u); }
-    return vec3<u32>(at % 8u, at / 8u, page_views[view].side);
+    let level = local_level_of(at);
+    let side = LOCAL_SIDE >> level;
+    let inside = at - level_start(level);
+    return vec3<u32>(inside % side, inside / side, side);
 }
-fn page_at(view: u32, place: vec2<u32>) -> u32 {
+fn page_at(aim: u32, place: vec2<u32>) -> u32 {
+    let view = view_of_aim(aim);
     if page_views[view].kind == 0u {
         let at = (place + page_views[view].wrap) & vec2<u32>(31u);
         return page_views[view].base + at.y * 32u + at.x;
     }
-    return page_views[view].base + place.y * 8u + place.x;
+    let level = level_of_aim(aim);
+    return page_views[view].base + level_start(level) + place.y * (LOCAL_SIDE >> level) + place.x;
 }
-/// The word of a mask that holds row `row` of a view, and the bits of the columns from `lo` to `hi` in it.
-fn row_bits(view: u32, row: u32, lo: u32, hi: u32) -> vec2<u32> {
+/// The word of a mask that holds row `row` of an aim, and the bits of the columns from `lo` to `hi` in it.
+fn row_bits(aim: u32, row: u32, lo: u32, hi: u32) -> vec2<u32> {
+    let view = view_of_aim(aim);
     let span = (0xffffffffu >> (31u - (hi - lo))) << lo;
     let word = page_views[view].base / 32u;
     if page_views[view].kind == 0u {
         let wrap = page_views[view].wrap;
         return vec2<u32>(word + ((row + wrap.y) & 31u), (span << wrap.x) | (span >> ((32u - wrap.x) & 31u)));
     }
-    return vec2<u32>(word + row / 4u, span << (row % 4u * 8u));
+    let level = level_of_aim(aim);
+    let start = level_start(level) + row * (LOCAL_SIDE >> level);
+    return vec2<u32>(word + start / 32u, span << (start % 32u));
 }
 
-/// The pages of a view that a box may touch. `any` is false for none.
+/// The pages of an aim that a box may touch. `any` is false for none.
 struct Touched { lo: vec2<u32>, hi: vec2<u32>, any: bool }
 /// From the box's texels in the view. One texel more on each side pays for rounding.
-fn touched(view: u32, lo: vec2<f32>, hi: vec2<f32>) -> Touched {
-    let side = f32(page_views[view].side * PAGE);
+fn touched(aim: u32, lo: vec2<f32>, hi: vec2<f32>) -> Touched {
+    let side = f32(side_of(aim) * PAGE);
     if any(hi + 1.0 < vec2<f32>(0.0)) || any(lo - 1.0 >= vec2<f32>(side)) { return Touched(vec2<u32>(0u), vec2<u32>(0u), false); }
     let last = vec2<f32>(side - 1.0);
     return Touched(vec2<u32>(clamp(lo - 1.0, vec2<f32>(0.0), last)) / PAGE, vec2<u32>(clamp(hi + 1.0, vec2<f32>(0.0), last)) / PAGE, true);
 }
-fn all_of(view: u32) -> Touched { return Touched(vec2<u32>(0u), vec2<u32>(page_views[view].side - 1u), true); }
+fn all_of(aim: u32) -> Touched { return Touched(vec2<u32>(0u), vec2<u32>(side_of(aim) - 1u), true); }
 
-/// Texels of a view, y down. `beside` is true when the box reaches behind the light, so the rest is unknown. A box
+/// Pages with half the texels each way are drawn from geometry with twice the error.
+fn lod_scale_of(aim: u32) -> f32 { return page_views[view_of_aim(aim)].lod_scale / f32(1u << level_of_aim(aim)); }
+
+/// Texels of an aim, y down. `beside` is true when the box reaches behind the light, so the rest is unknown. A box
 /// that is wholly beside or behind what the view sees has no texels at all.
 struct Footprint { lo: vec2<f32>, hi: vec2<f32>, nearest: f32, beside: bool }
-fn footprint(view: u32, center: vec3<f32>, extent: vec3<f32>) -> Footprint {
+fn footprint(aim: u32, center: vec3<f32>, extent: vec3<f32>) -> Footprint {
+    let view = view_of_aim(aim);
     let m = page_views[view].view_proj;
-    let texels = f32(page_views[view].side * PAGE);
+    let texels = f32(side_of(aim) * PAGE);
     let middle = m * vec4<f32>(center - page_views[view].origin, 1.0);
     if page_views[view].kind == 0u {
         let reach = abs(m[0].xyz) * extent.x + abs(m[1].xyz) * extent.y + abs(m[2].xyz) * extent.z;
