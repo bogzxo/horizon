@@ -192,7 +192,7 @@ fn material() -> ComponentType<Material3D> {
         .color("emissive", |c| color4(c.emissive.extend(1.0)), |c, v| c.emissive = Vec3::new(v.r, v.g, v.b));
     let material = fields!(material;
         float: metallic, roughness, emissive_strength, normal_strength, occlusion, clearcoat, clearcoat_roughness,
-            opacity, ior, alpha_cutout;
+            opacity, ior, alpha_cutout, translucency;
         bool: two_sided, unlit, triplanar;
         vec2: uv_scale;
     );

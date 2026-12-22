@@ -163,6 +163,8 @@ pub struct Material3D {
     /// 0 for no alpha test.
     pub alpha_cutout: f32,
     pub two_sided: bool,
+    /// Of leaves, paper and cloth: how much of the light behind it comes through, up to 1. 0 for anything thick.
+    pub translucency: f32,
     pub unlit: bool,
     pub uv_scale: Vec2,
     pub triplanar: bool,
@@ -190,6 +192,7 @@ impl Default for Material3D {
             ior: 1.5,
             alpha_cutout: 0.0,
             two_sided: false,
+            translucency: 0.0,
             unlit: false,
             uv_scale: Vec2::ONE,
             triplanar: false,
