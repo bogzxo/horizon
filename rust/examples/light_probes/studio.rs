@@ -75,12 +75,14 @@ pub fn run() -> Outcome<()> {
     };
     let (mut light, mut cameras, mut size, mut faces, mut only) =
         ("day".to_owned(), "street,overview".to_owned(), [1600, 900], 96, None);
+    let mut fog = 0.0;
     for arg in rest {
         match arg.split_once('=') {
             Some(("light", name)) => light = name.into(),
             Some(("cameras", names)) => cameras = names.into(),
             Some(("faces", count)) => faces = count.parse()?,
             Some(("only", name)) => only = Some(name.to_owned()),
+            Some(("fog", density)) => fog = density.parse()?,
             Some(("size", text)) => {
                 let (width, height) = text.split_once('x').ok_or("size=<width>x<height>")?;
                 size = [width.parse()?, height.parse()?];
@@ -166,8 +168,9 @@ pub fn run() -> Outcome<()> {
             let projection = Projection3D::Perspective { fov: shot.fov };
             studio.camera = Camera { position: shot.from, rotation: towards(shot.to - shot.from), projection, near: 0.05 };
             let fill = hour.fill(show.room.as_ref(), shot.from);
-            if let Some(mut environment) = studio.world.get_mut::<WorldEnvironment3D>(surroundings) {
+            if let Some(environment) = studio.world.get_mut::<WorldEnvironment3D>(surroundings) {
                 *environment = look(hour, Fill { ev: fill.ev + shot.ev, ..fill }, probes);
+                environment.fog_density = fog;
             }
             studio.extractor.cut();
             studio.settle()?;

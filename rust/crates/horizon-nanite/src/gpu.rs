@@ -215,6 +215,8 @@ pub const CLASS_PROTOTYPE: u32 = 1;
 pub const CLASS_CLEARCOAT: u32 = 2;
 pub const CLASS_UNLIT: u32 = 3;
 pub const CLASS_GLASS: u32 = 4;
+/// Leaves and other thin things that light comes through. The first number of [`GpuMaterial::reserved`] says how much.
+pub const CLASS_FOLIAGE: u32 = 5;
 pub const CLASSES: u32 = 16;
 
 /// `GpuMaterial::flags`.

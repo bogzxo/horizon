@@ -270,7 +270,7 @@ impl Passes {
             Reflections => self.probe.record(ctx),
             Lighting => self.light.lighting(ctx),
             Sky => self.sky.record(ctx),
-            Fog => self.fog.record(ctx),
+            Fog => self.fog.record(ctx, &self.gi),
             Glass => self.glass.record(ctx),
             Taa => self.post.taa(ctx),
             Bloom => self.post.bloom(ctx),

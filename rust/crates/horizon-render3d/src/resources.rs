@@ -263,10 +263,16 @@ pub struct ViewResources {
     pub nearest: wgpu::TextureView,
     /// The light of the last frame that was finished before the tone map, and which frame that was.
     pub last: Option<(u32, wgpu::TextureView)>,
-    /// Volume of scattered light in rgb and opacity in alpha (4C).
-    pub fog: wgpu::TextureView,
+    /// Volume of scattered light in rgb and opacity in alpha (4C). Even frames have the first of them and odd ones the other,
+    /// and in between each holds the light that the next frame goes on from.
+    pub fog: [wgpu::TextureView; 2],
     /// This is a face of a cube, which shows the backs of surfaces too.
     pub capture: bool,
+}
+
+fn no_fog(gpu: &Gpu) -> [wgpu::TextureView; 2] {
+    let texel = single_texel(gpu, "fog", wgpu::TextureFormat::Rgba16Float, wgpu::TextureDimension::D3);
+    [texel.clone(), texel]
 }
 
 impl ViewResources {
@@ -296,7 +302,7 @@ impl ViewResources {
             reflections: input("reflections", flat),
             nearest: single_texel(gpu, "no nearest depths", HZB_FORMAT, flat),
             last: None,
-            fog: input("fog", wgpu::TextureDimension::D3),
+            fog: no_fog(gpu),
             capture: false,
         }
     }
@@ -306,6 +312,11 @@ impl ViewResources {
     }
     pub fn changed(&mut self) {
         self.generation += 1;
+    }
+    /// The fog is one neutral texel again.
+    pub(crate) fn no_fog(&mut self, gpu: &Gpu) {
+        self.fog = no_fog(gpu);
+        self.changed();
     }
 }
 

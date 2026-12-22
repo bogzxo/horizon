@@ -1,0 +1,181 @@
+//! The four rules of fog: what it hides, where the sun reaches it, that it stands still, and that a closed room is dark.
+
+use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
+use horizon_nanite::gpu::*;
+use horizon_nanite::mesh3d::primitives;
+
+use crate::gi::tests::{bake, block, noon, run, volume, walls};
+use crate::light::tests::{Shot, Stage, gi_view, looking};
+use crate::raster::hardware::rig::Rig;
+use crate::view::{ViewInputs, gpu_view};
+use crate::{Camera, GiMode};
+
+const SIZE: [u32; 2] = [320, 180];
+const SUN_SHADOWS: u32 = 4;
+const SUN: f32 = 1000.0;
+
+/// Black things that give no light, so all of the picture is fog.
+fn black(rig: &Rig, camera: Camera, blocks: &[(Vec3, Vec3)], environment: GpuEnvironment) -> Stage {
+    let mut stage = Stage::new(rig, gi_view(SIZE, camera, GiMode::Off));
+    let cube = stage.cook(&primitives::cuboid(Vec3::splat(2.0)));
+    let material = GpuMaterial { base_color: [0.0, 0.0, 0.0, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+    for (low, high) in blocks {
+        stage.place(cube, (*low + *high) * 0.5, Quat::IDENTITY, (*high - *low) * 0.5, material);
+    }
+    stage.world.environment = environment;
+    stage.settle(rig);
+    stage
+}
+
+/// Where each pixel lies in the world. Nothing for the sky.
+fn places(stage: &Stage, shot: &Shot) -> Vec<Option<Vec3>> {
+    let view = &stage.world.views[0];
+    let gpu = gpu_view(view, &ViewInputs { frame: 1, size: SIZE, ..Default::default() });
+    let back = Mat4::from_cols_array_2d(&gpu.inv_view_proj);
+    let place = |(i, depth): (usize, &f32)| {
+        let at = glam::Vec2::new((i as u32 % SIZE[0]) as f32 + 0.5, (i as u32 / SIZE[0]) as f32 + 0.5);
+        let ndc = at / glam::Vec2::new(SIZE[0] as f32, SIZE[1] as f32) * glam::Vec2::new(2.0, -2.0) + glam::Vec2::new(-1.0, 1.0);
+        let far = back * glam::Vec4::new(ndc.x, ndc.y, *depth, 1.0);
+        (*depth > 0.0).then(|| far.xyz() / far.w + view.camera.position)
+    };
+    shot.depth.iter().enumerate().map(place).collect()
+}
+
+/// Every pixel against the sum over 300 steps along the line of sight, with the camera above the thick fog and inside of it.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn fog_transmittance_matches_the_integral() {
+    Rig::each(module_path!(), "fog_transmittance_matches_the_integral", |rig| {
+        let (density, height, falloff) = (0.04, 1.0, 0.35);
+        for eye in [Vec3::new(0.0, 6.0, 30.0), Vec3::new(0.0, 0.7, 30.0)] {
+            let environment = GpuEnvironment {
+                ambient: [1.0; 3],
+                fog_color: [1.0; 3],
+                fog_density: density,
+                fog_height: height,
+                fog_falloff: falloff,
+                ..Default::default()
+            };
+            let ground = (Vec3::new(-80.0, -1.0, -80.0), Vec3::new(80.0, 0.0, 80.0));
+            let tower = (Vec3::new(-6.0, 0.0, -4.0), Vec3::new(2.0, 14.0, 0.0));
+            let mut stage = black(&rig, looking(eye, Vec3::new(0.0, 4.0, 0.0)), &[ground, tower], environment);
+            let shot = stage.shoot(&rig);
+            let (mut worst, mut seen) = (0.0f32, 0);
+            for (found, place) in shot.hdr.iter().zip(places(&stage, &shot)) {
+                let Some(place) = place else { continue };
+                let steps = 300;
+                let depth: f32 = (0..steps)
+                    .map(|i| eye.lerp(place, (i as f32 + 0.5) / steps as f32).y)
+                    .map(|y| (-falloff * (y - height).max(0.0)).exp())
+                    .sum::<f32>()
+                    * density
+                    * eye.distance(place)
+                    / steps as f32;
+                worst = worst.max((found.x - (1.0 - (-depth).exp())).abs());
+                seen += 1;
+            }
+            println!("{:6} from {eye}: at most {worst:.4} off over {seen} pixels", rig.name);
+            assert!(seen > 20_000 && worst < 0.01, "{worst} over {seen} pixels");
+        }
+    });
+}
+
+/// A roof with a hole of 1 m in the middle, and the sun right above it.
+fn shaft(rig: &Rig) -> Stage {
+    let blocks = [
+        (Vec3::new(-8.0, -1.0, -8.0), Vec3::new(8.0, 0.0, 8.0)),
+        (Vec3::new(-8.0, 0.0, -8.0), Vec3::new(8.0, 3.2, -6.0)),
+        (Vec3::new(-8.0, 3.0, -8.0), Vec3::new(-0.5, 3.2, 8.0)),
+        (Vec3::new(0.5, 3.0, -8.0), Vec3::new(8.0, 3.2, 8.0)),
+        (Vec3::new(-0.6, 3.0, -8.0), Vec3::new(0.6, 3.2, -0.5)),
+        (Vec3::new(-0.6, 3.0, 0.5), Vec3::new(0.6, 3.2, 8.0)),
+    ];
+    let environment = GpuEnvironment {
+        sun_direction: [0.0, -1.0, 0.0],
+        sun_cos_radius: 0.265f32.to_radians().cos(),
+        sun_color: [SUN; 3],
+        flags: SUN_SHADOWS,
+        fog_color: [1.0; 3],
+        fog_density: 0.05,
+        fog_height: 100.0,
+        ..Default::default()
+    };
+    black(rig, looking(Vec3::new(0.0, 1.5, 5.0), Vec3::new(0.0, 1.5, 0.0)), &blocks, environment)
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn light_shaft_stops_at_a_shadow() {
+    Rig::each(module_path!(), "light_shaft_stops_at_a_shadow", |rig| {
+        let mut stage = shaft(&rig);
+        run(&rig, &mut stage, 60);
+        let shot = stage.shoot(&rig);
+        // The outer two look past the shaft at the wall behind it, under the roof all the way.
+        let mean = |x: u32| (80..100).map(|y| shot.hdr[(y * SIZE[0] + x) as usize].x).sum::<f32>() / 20.0;
+        let (lit, left, right) = (mean(SIZE[0] / 2), mean(110), mean(SIZE[0] - 110));
+        // One metre of light, seen from the side through 4.5 m of fog.
+        let expected = SUN / (4.0 * std::f32::consts::PI) * (1.0 - (-0.05f32).exp()) * (-0.05f32 * 4.5).exp();
+        println!("{:6} the shaft has {lit:.3}, {expected:.3} on paper, beside it {left:.4} and {right:.4}", rig.name);
+        assert!((lit / expected - 1.0).abs() < 0.15, "{lit} instead of {expected}");
+        assert!(left.max(right) < lit * 0.02, "{left} and {right} beside {lit}");
+    });
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn still_fog_does_not_flicker() {
+    Rig::each(module_path!(), "still_fog_does_not_flicker", |rig| {
+        let mut stage = shaft(&rig);
+        run(&rig, &mut stage, 60);
+        let mut last = stage.shoot(&rig).hdr;
+        let (mut worst, mut brightest) = (0.0f32, 0.0f32);
+        for _ in 0..120 {
+            let next = stage.shoot(&rig).hdr;
+            for (a, b) in last.iter().zip(&next) {
+                worst = worst.max((a.x - b.x).abs());
+                brightest = brightest.max(b.x);
+            }
+            last = next;
+        }
+        println!("{:6} from frame to frame at most {:.2} % of the brightest", rig.name, worst / brightest * 100.0);
+        assert!(worst < brightest * 0.02, "{worst} of {brightest}");
+    });
+}
+
+/// Noon outside, fog everywhere, and a room without a window.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn fog_in_a_closed_room_is_dark() {
+    Rig::each(module_path!(), "fog_in_a_closed_room_is_dark", |rig| {
+        let mut paper = noon();
+        paper.blocks = walls(Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5), 0.25);
+        paper.blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.3, 60.0), Vec3::splat(0.7)));
+        paper.volumes = vec![volume(Vec3::new(-3.5, -0.5, -3.0), Vec3::new(3.5, 3.5, 3.0))];
+        let mean = |eye: Vec3, at: Vec3| {
+            let mut stage = paper.stage(&rig, looking(eye, at));
+            let environment = &mut stage.world.environment;
+            (environment.fog_color, environment.fog_density, environment.fog_height) = ([1.0; 3], 0.05, 100.0);
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            // Until the probes were there the sky lit the room, and the fog keeps 5 % less of that in each frame.
+            run(&rig, &mut stage, 100);
+            let all = stage.shoot(&rig).hdr;
+            all.iter().map(|c| c.max_element()).fold(0.0, f32::max)
+        };
+        let inside = mean(Vec3::new(2.4, 1.7, 2.0), Vec3::new(-2.0, 0.6, -2.0));
+        let outside = mean(Vec3::new(12.0, 1.7, 2.0), Vec3::new(20.0, 1.7, 2.0));
+        println!("{:6} {inside:.2} inside at most, {outside:.1} outside", rig.name);
+        assert!(inside < outside * 0.005, "{inside} inside, {outside} outside");
+    });
+}
+
+#[test]
+fn the_places_in_a_froxel_cover_it() {
+    let mut all: Vec<_> = (0..16).map(super::jitter).collect();
+    assert!(all.iter().flatten().all(|v| (-0.5..=0.5).contains(v)));
+    all.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    all.dedup();
+    assert_eq!(all.len(), 16);
+    let sum = all.iter().fold([0.0f32; 3], |s, j| [s[0] + j[0], s[1] + j[1], s[2] + j[2]]);
+    assert!(sum.iter().all(|s| (s / 16.0).abs() < 0.06), "{sum:?}");
+}

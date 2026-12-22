@@ -1,7 +1,7 @@
 //! Draws pictures of a 3D project without and with light probes, and says how long their light took.
 //!
 //! `light_probes <project folder> <description> <volumes> <folder for the pictures> [light=day] [cameras=street,overview]
-//! [size=1600x900] [faces=96] [only=with]`
+//! [size=1600x900] [faces=96] [only=with] [fog=0.02]`
 //!
 //! The project and its description are those of `show_viewer`. The volumes are a list with `at`, `turn` around the y axis in
 //! degrees, `size`, `spacing`, `blend` and `priority`. Everything goes the way of a game: the scene has components, and the
