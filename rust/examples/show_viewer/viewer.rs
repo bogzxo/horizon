@@ -21,7 +21,7 @@ use horizon::ui::{
 };
 
 use crate::show::{Light, Model, Place, Show};
-use crate::walk::{Fill, Way};
+use crate::walk::{Fill, Room, Way};
 
 /// Metres a second, until the wheel changes it.
 const SPEED: f32 = 2.5;
@@ -34,6 +34,14 @@ const NUMBERS: f32 = 0.25;
 /// Pictures in a row at the start of the walk in which nothing is built or loaded, before it begins. The textures
 /// don't tell when they are there, and they come right after the meshes.
 const WAIT: u32 = 240;
+
+/// Pictures in a row before missing light counts as missing. Light that was kept on the disk is there sooner.
+const PATIENCE: u32 = 10;
+/// Milliseconds a picture between which the light probes get as much of it as they have. Slower ones give them less.
+const QUICK: f32 = 25.0;
+const SLOW: f32 = 33.0;
+/// Cube faces of light probes a picture, at first and at most.
+const FACES: [u32; 2] = [2, 24];
 
 type Library = Arc<Mutex<CookService>>;
 
@@ -122,6 +130,10 @@ struct Viewer {
     models: Vec<(EntityId, Option<String>, AssetPath)>,
     /// The triangles of the meshes that are ready.
     triangles: BTreeMap<AssetPath, u64>,
+    /// Pictures in a row in which something was missing for the light of the probes.
+    unlit: u32,
+    /// Cube faces that were drawn for them since then.
+    faces: u32,
     lamps: Vec<EntityId>,
     sun: Option<EntityId>,
     environment: Option<EntityId>,
@@ -329,6 +341,8 @@ impl Viewer {
             clock: Clock { since: Instant::now(), frames: 0 },
             walk: None,
             walked: vec![],
+            unlit: PATIENCE + 1,
+            faces: 0,
             lines: 0,
         }
     }
@@ -376,6 +390,11 @@ impl Viewer {
         let camera = place(world, "camera", Transform3D::default());
         world.add(camera, Camera3D { fov: self.lens.0, ..Default::default() });
         (self.sun, self.environment, self.camera) = (Some(sun), Some(environment), Some(camera));
+        if let Some(volume) = self.show.room.as_ref().and_then(Room::light_probes) {
+            let id = place(world, "light probes", Transform3D::at(volume.position));
+            let (size, spacing, blend) = (volume.half_extent * 2.0, volume.spacing, volume.blend);
+            world.add(id, LightProbeVolume3D { size, spacing, blend, priority: volume.priority });
+        }
         self.shine(world);
     }
 
@@ -413,7 +432,10 @@ impl Viewer {
         let light = &self.show.lights[self.light];
         let wanted = light.fill(self.show.room.as_ref(), self.fly.at);
         let ev = if self.walk.is_some() { 0.0 } else { self.lens.1 };
-        let wanted = surroundings(light, Fill { ev: wanted.ev + ev, ..wanted });
+        let probes = self.show.room.as_ref().is_some_and(|room| room.probes.is_some());
+        // Until they are drawn the sky lights the room as if it had no roof, and the EV of the room would show only white.
+        let ev = if probes && self.unlit > PATIENCE { f32::NAN } else { wanted.ev + ev };
+        let wanted = surroundings(light, Fill { ev, ..wanted }, probes);
         if let Some(environment) = self.environment.and_then(|id| world.get_mut::<WorldEnvironment3D>(id))
             && *environment != wanted
         {
@@ -445,7 +467,8 @@ impl Viewer {
         let stats = ctx.resources.get::<Stats3D>().cloned().unwrap_or_default();
         if walk.step == 0 {
             // A time counts only when nothing else is going on.
-            let quiet = self.cooking.is_empty() && stats.pages_missing == 0 && stats.pages_resident == walk.quiet.1;
+            let made = self.cooking.is_empty() && stats.light_probes_left == 0;
+            let quiet = made && stats.pages_missing == 0 && stats.pages_resident == walk.quiet.1;
             walk.quiet = (if quiet { walk.quiet.0 + 1 } else { 0 }, stats.pages_resident);
         } else {
             walk.times.push(walk.last.elapsed().as_secs_f32() * 1e3);
@@ -554,6 +577,11 @@ impl Viewer {
         if stats.pages_missing > 0 {
             lines.push(format!("Pages still being loaded {}", stats.pages_missing));
         }
+        if stats.light_probes_left > 0 {
+            // Each is drawn a few times, and the number of those that are left only falls in the last round.
+            let faces = grouped(self.faces.into());
+            lines.push(format!("Light probes still being drawn, {faces} pictures so far"));
+        }
         lines.push(format!("Frame {ms:.1} ms, {:.0} a second", 1e3 / ms));
         // Metal has no timestamps inside of a pass, and all its steps say 0.
         let gpu: f32 = stats.gpu_ms.iter().map(|step| step.1).sum();
@@ -586,15 +614,24 @@ fn turn(world: &mut World, id: EntityId, change: impl FnOnce(&mut Transform3D)) 
     }
 }
 
-fn surroundings(light: &Light, fill: Fill) -> WorldEnvironment3D {
+fn surroundings(light: &Light, mut fill: Fill, probes: bool) -> WorldEnvironment3D {
+    if probes {
+        // They know what the walls send back and how much of the sky reaches each place. All of them would be drawn again
+        // if this changed with the place of the eye, so only the EV does.
+        (fill.ambient, fill.sky) = (Vec3::ZERO, 1.0);
+    }
     let strongest = fill.ambient.max_element();
     let ambient = fill.ambient / strongest.max(1e-6);
     WorldEnvironment3D {
         ambient: Color::rgb(ambient.x, ambient.y, ambient.z).srgb(),
         // The file has what comes from each direction, and the component what arrives on a surface.
         ambient_intensity: strongest * std::f32::consts::PI,
-        // `ambient` stands in for the light that bounces.
-        gi: if fill.sky > 0.0 { Gi3D::Sky } else { Gi3D::Off },
+        // Without probes `ambient` stands in for the light that bounces.
+        gi: match probes {
+            true => Gi3D::Probes,
+            false if fill.sky > 0.0 => Gi3D::Sky,
+            false => Gi3D::Off,
+        },
         gi_intensity: fill.sky,
         white_temperature: light.white,
         tonemap: ToneMap3D::Agx,
@@ -633,6 +670,14 @@ impl Scene for Viewer {
             // After a long frame the camera shall not jump.
             self.fly.walk(ctx.input, dt.min(0.1));
         }
+        let (all, left, missing) = ctx.resources.get::<Stats3D>().map_or((0, 0, 0), |stats| {
+            self.faces += stats.light_probe_faces;
+            (stats.light_probes, stats.light_probes_left, stats.pages_missing)
+        });
+        // At the start all of it has to be there. Later pages come and go with every step.
+        let starting = self.unlit > PATIENCE && (all == 0 || missing > 0 || !self.cooking.is_empty());
+        (self.unlit, self.faces) =
+            if starting || left > 0 { (self.unlit.saturating_add(1), self.faces) } else { (0, 0) };
         self.surround(ctx.world);
         if let Some(id) = self.camera {
             let fly = self.fly;
@@ -645,6 +690,15 @@ impl Scene for Viewer {
             }
         }
         if let Some(ms) = self.clock.frame() {
+            if let Some(pipeline) = ctx.resources.get_mut::<Pipeline3D>() {
+                let faces = &mut pipeline.settings.light_probe_faces;
+                *faces = match ms {
+                    _ if left == 0 => FACES[0],
+                    SLOW.. => (*faces / 2).max(1),
+                    ..QUICK => (*faces + 1).min(FACES[1]),
+                    _ => *faces,
+                };
+            }
             let text = ctx.resources.get::<Stats3D>().cloned().map(|stats| self.report(ms, &stats));
             if let Some(label) = self.ui.get_mut::<Label>(self.numbers) {
                 label.set_text(text.unwrap_or_default());
