@@ -12,6 +12,7 @@ use super::*;
 use crate::Theme;
 use crate::editor_services::{CompletionItem, HoverInfo, TextRange};
 use horizon_text::TextEdit;
+use horizon_tooling::DiagnosticSeverity;
 
 /// A few words after the end of a line, in a pill, such as the value a variable came to while a
 /// debugger is paused (C# `UICodeHint`). Also the shape of the note on the caret's line.
@@ -92,6 +93,9 @@ pub(super) struct Hosting {
 
 const HINT_GAP: f32 = 6.0;
 const NOTE_INK: f32 = 0.55;
+const PROBLEM_INK: f32 = 0.9;
+/// A message with less room than this after a line isn't started.
+const LEAST_PROBLEM: f32 = 80.0;
 /// Most lines one highlight may cover, a count that was never meant is not walked.
 const MOST_HIGHLIGHTED: usize = 1 << 20;
 
@@ -722,6 +726,55 @@ impl CodeEditor {
             x += width + HINT_GAP;
         }
         x
+    }
+
+    /// What is wrong with a line, after its text and cut where the view ends. Returns whether it was
+    /// painted.
+    pub(super) fn paint_problem(
+        &self,
+        canvas: &mut Canvas,
+        font: &Font,
+        theme: &Theme,
+        line: usize,
+        x: f32,
+        right: f32,
+        y: f32,
+        row_h: f32,
+    ) -> bool {
+        if !self.problem_text {
+            return false;
+        }
+        let Some((severity, message)) = self.services.problem_of(line) else {
+            return false;
+        };
+        let text = message.lines().next().unwrap_or_default().trim_end();
+        let px = self.hint_px();
+        let x = x + 2.0 * HINT_GAP;
+        let room = right - x - HINT_GAP;
+        if text.is_empty() || room < LEAST_PROBLEM {
+            return false;
+        }
+        let ink = match severity {
+            DiagnosticSeverity::Error => theme.danger,
+            _ => theme.warning(),
+        }
+        .with_alpha(PROBLEM_INK);
+        let at = Vec2::new(x, y + (row_h - font.line_height(px)) * 0.5);
+        if font.measure(text, px).x <= room {
+            canvas.text(font, text, at, px, ink);
+            if line == self.doc.caret().line && text.len() == message.trim_end().len() {
+                self.services.told_in_line(line);
+            }
+        } else {
+            let more = "\u{2026}";
+            let kept = room - font.measure(more, px).x;
+            let cut = floor_boundary(text, font.index_at_x(text, kept, px));
+            let head = text[..cut].trim_end();
+            canvas.text(font, head, at, px, ink);
+            let end = Vec2::new(x + font.measure(head, px).x, at.y);
+            canvas.text(font, more, end, px, ink);
+        }
+        true
     }
 
     /// The note of the caret's line, when the caret is on it. Returns whether it was painted.

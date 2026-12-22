@@ -144,6 +144,8 @@ pub struct CodeEditor {
     pub line_numbers: bool,
     pub highlight: bool,
     pub check_syntax: bool,
+    /// Whether what is wrong with a line is written after its text. The line is tinted when it is not.
+    pub problem_text: bool,
     pub background: Option<Color>,
     syntax_error: RefCell<Option<(u64, Option<horizon_hidl::Error>)>>,
     doc: TextDocument,
@@ -453,6 +455,7 @@ impl CodeEditor {
             line_numbers: true,
             highlight: true,
             check_syntax: false,
+            problem_text: false,
             background: None,
             background_image: None,
             background_opacity: 0.16,
@@ -2971,6 +2974,9 @@ impl Widget for CodeEditor {
         };
 
         let error_line = self.syntax_error().map(|e| e.line);
+        let telling = self
+            .services
+            .starts_to_tell(self.doc.version(), self.doc.caret().line);
         ctx.canvas
             .fill_rect(bounds, self.background.unwrap_or(theme.background));
         if let Some(ref img) = self.background_image
@@ -3111,13 +3117,14 @@ impl Widget for CodeEditor {
                             && d.range.start.line <= line
                             && line <= d.range.end.line
                     });
-                if line == caret.line && !has_error_diag {
+                let told = self.problem_text && error_line != Some(line + 1);
+                if line == caret.line && (!has_error_diag || told) {
                     canvas.fill_rect(
                         Rect::new(origin_x, y, text_viewport.width, row_h),
                         theme.text.with_alpha(0.035),
                     );
                 }
-                if has_error_diag {
+                if has_error_diag && !told {
                     let tint = if theme.is_dark() { 0.17 } else { 0.13 };
                     let full_w = (text_viewport.right() - bounds.x).max(text_viewport.width);
                     canvas.fill_rect(
@@ -3621,7 +3628,13 @@ impl Widget for CodeEditor {
                             .last()
                             .filter(|hit| hit.rect.y == y)
                             .map_or(end_x, |hit| hit.rect.right() + 10.0);
-                        self.paint_line_note(c, font, theme, line, note_x, y, row_h);
+                        let right = text_viewport.right();
+                        let quiet = line == caret.line && (!telling || self.prediction.is_some());
+                        if quiet
+                            || !self.paint_problem(c, font, theme, line, note_x, right, y, row_h)
+                        {
+                            self.paint_line_note(c, font, theme, line, note_x, y, row_h);
+                        }
                     }
 
                     if let Some(range) = &vrow.ime {
