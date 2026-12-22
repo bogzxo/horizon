@@ -7,6 +7,8 @@ use horizon::render3d::nanite::gpu::*;
 use horizon::render3d::{Camera, GiMode, Projection3D, Settings3D, View3D};
 use serde::Deserialize;
 
+use crate::walk::{Fill, Room, Walk};
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Show {
@@ -15,6 +17,11 @@ pub struct Show {
     pub lamps: Vec<Lamp>,
     pub lights: Vec<Light>,
     pub cameras: Vec<Shot>,
+    /// Without one the light of the room is everywhere.
+    #[serde(default)]
+    pub room: Option<Room>,
+    #[serde(default)]
+    pub walk: Option<Walk>,
 }
 
 #[derive(Deserialize)]
@@ -50,6 +57,10 @@ fn one() -> f32 {
     1.0
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// The white of sRGB.
 fn daylight() -> f32 {
     6504.0
@@ -68,7 +79,7 @@ impl Place {
     }
 }
 
-/// A lamp that shines to all sides.
+/// A lamp that shines to all sides, or into a cone.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lamp {
@@ -78,6 +89,20 @@ pub struct Lamp {
     /// Of the glowing part, in metres.
     pub radius: f32,
     pub range: f32,
+    /// The middle of the cone. Without one there is none.
+    #[serde(default)]
+    pub towards: Option<Vec3>,
+    /// From the middle of the cone to its edge.
+    #[serde(default)]
+    pub angle: f32,
+    /// The colour of its glass in linear sRGB, instead of its `kelvin`.
+    #[serde(default)]
+    pub color: Option<Vec3>,
+    #[serde(default = "yes")]
+    pub shadows: bool,
+    /// The name of the light it is lit in. Without one it is lit in all of them.
+    #[serde(default)]
+    pub light: Option<String>,
 }
 
 /// The part of the light that changes with the hour.
@@ -108,6 +133,9 @@ pub struct Light {
     /// EV at ISO 100. Without one it is measured.
     #[serde(default)]
     pub ev: Option<f32>,
+    /// Outside the room, instead of `ambient`, `sky` and `ev`.
+    #[serde(default)]
+    pub outside: Option<Fill>,
 }
 
 #[derive(Deserialize)]
@@ -133,17 +161,30 @@ impl Show {
 
 impl Lamp {
     pub fn gpu(&self) -> GpuLight {
-        // A lumen spread over the whole sphere.
+        // A lumen spread over the whole sphere, and in a cone as bright as that. What a shade takes is lost.
         let candela = self.lumens / (4.0 * std::f32::consts::PI);
+        let color = self.color.map_or_else(|| warmth(self.kelvin), |c| c / luminance(c).max(1e-6));
+        let cone = self.towards.map(|towards| {
+            let outer = self.angle.clamp(1.0, 89.0);
+            (towards.normalize_or(Vec3::NEG_Y), outer.to_radians().cos(), (outer * 0.6).to_radians().cos())
+        });
+        let (direction, cos_outer, cos_inner) = cone.unwrap_or((Vec3::ZERO, 0.0, 0.0));
         GpuLight {
             position: self.at.into(),
             range: self.range,
-            color: (warmth(self.kelvin) * candela).into(),
-            kind: LIGHT_OMNI,
+            color: (color * candela).into(),
+            kind: if cone.is_some() { LIGHT_SPOT } else { LIGHT_OMNI },
+            direction: direction.into(),
+            cos_outer,
+            cos_inner,
             source_radius: self.radius,
             ..bytemuck::Zeroable::zeroed()
         }
     }
+}
+
+fn luminance(color: Vec3) -> f32 {
+    color.dot(Vec3::new(0.2126, 0.7152, 0.0722))
 }
 
 /// The colour of a glowing body in linear sRGB, with a luminance of 1. After Tanner Helland's fit, which is in
@@ -157,20 +198,29 @@ pub fn warmth(kelvin: f32) -> Vec3 {
         Vec3::new(329.698_73 * (t - 60.0).powf(-0.133_204_76), 288.122_17 * (t - 60.0).powf(-0.075_514_846), 255.0)
     };
     let linear = (color / 255.0).clamp(Vec3::ZERO, Vec3::ONE).powf(2.2);
-    linear / linear.dot(Vec3::new(0.2126, 0.7152, 0.0722))
+    linear / luminance(linear)
 }
 
 impl Light {
-    pub fn environment(&self) -> GpuEnvironment {
+    /// What surfaces get from everywhere when the eye is at a place, and the EV there. NaN stands for one to measure.
+    pub fn fill(&self, room: Option<&Room>, eye: Vec3) -> Fill {
+        let inside = Fill { ambient: self.ambient, sky: self.sky, ev: self.ev.unwrap_or(f32::NAN) };
+        match (room, self.outside) {
+            (Some(room), Some(outside)) => inside.towards(outside, room.outside(eye)),
+            _ => inside,
+        }
+    }
+
+    pub fn environment(&self, fill: Fill) -> GpuEnvironment {
         let [height, turn] = self.sun.map(|angle| angle.to_radians().sin_cos());
         GpuEnvironment {
             sun_direction: [-height.1 * turn.0, -height.0, -height.1 * turn.1],
             sun_cos_radius: 0.265f32.to_radians().cos(),
             sun_color: [self.sun_lux; 3],
             sky_intensity: 1.0,
-            ambient: self.ambient.into(),
-            gi_intensity: self.sky,
-            gi_mode: if self.sky > 0.0 { GiMode::Sky } else { GiMode::Off } as u32,
+            ambient: fill.ambient.into(),
+            gi_intensity: fill.sky,
+            gi_mode: if fill.sky > 0.0 { GiMode::Sky } else { GiMode::Off } as u32,
             flags: SKY_ATMOSPHERE | if self.sun_shadows { SUN_SHADOWS } else { 0 },
             tone_map: TONE_AGX,
             ..Default::default()
@@ -181,30 +231,29 @@ impl Light {
     pub fn balance(&self) -> Vec3 {
         warmth(daylight()) / warmth(self.white)
     }
+}
 
-    /// What turns cd/m² into the numbers a tone map takes, by the saturation based speed of ISO 12232.
-    pub fn exposure(&self, camera: &Shot) -> Option<f32> {
-        self.ev.map(|ev| 1.0 / (1.2 * (ev + camera.ev).exp2()))
-    }
+/// What turns cd/m² into the numbers a tone map takes, by the saturation based speed of ISO 12232.
+pub fn exposure(ev: f32) -> Option<f32> {
+    ev.is_finite().then(|| 1.0 / (1.2 * ev.exp2()))
 }
 
 impl Shot {
     pub fn view(&self, extent: [u32; 2]) -> View3D {
-        let d = self.to - self.from;
-        let rotation = Quat::from_rotation_y((-d.x).atan2(-d.z)) * Quat::from_rotation_x(d.y.atan2(d.x.hypot(d.z)));
-        let camera = Camera {
-            position: self.from,
-            rotation,
-            projection: Projection3D::Perspective { fov: self.fov },
-            near: 0.05,
-        };
-        let settings = Settings3D {
-            gi: GiMode::Sky,
-            geometry_heap_bytes: 512 << 20,
-            // Sixteen lamps shine to all sides, and each has six maps.
-            shadow_pool: [8192, 8192],
-            ..Settings3D::default()
-        };
-        View3D { extent, camera, previous: camera, cut: false, settings, ..View3D::default() }
+        view(self.from, self.to, self.fov, extent)
     }
+}
+
+pub fn view(from: Vec3, to: Vec3, fov: f32, extent: [u32; 2]) -> View3D {
+    let d = to - from;
+    let rotation = Quat::from_rotation_y((-d.x).atan2(-d.z)) * Quat::from_rotation_x(d.y.atan2(d.x.hypot(d.z)));
+    let camera = Camera { position: from, rotation, projection: Projection3D::Perspective { fov }, near: 0.05 };
+    let settings = Settings3D {
+        gi: GiMode::Sky,
+        geometry_heap_bytes: 512 << 20,
+        // Sixteen lamps shine to all sides, and each has six maps.
+        shadow_pool: [8192, 8192],
+        ..Settings3D::default()
+    };
+    View3D { extent, camera, previous: camera, cut: false, settings, ..View3D::default() }
 }

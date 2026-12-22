@@ -93,7 +93,7 @@ mod tests {
         }
         let whole = three_levels();
         let mut broken = whole.clone();
-        broken.pages[1].sha256[0] ^= 1;
+        broken.pages[1].digest[0] ^= 1;
         for (mesh, fault) in [(whole.clone(), None), (broken, Some(Fault::Damaged))] {
             let mut reader = Reader::default();
             let asset: Arc<dyn MeshAsset> = Arc::new(mesh);

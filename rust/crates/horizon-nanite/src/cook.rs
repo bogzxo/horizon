@@ -25,7 +25,6 @@ mod native {
     use bytemuck::Zeroable;
     use glam::Vec3;
     use horizon_mesh3d::TriMesh;
-    use sha2::{Digest, Sha256};
 
     use crate::bvh::{self, Item, enclose_boxes};
     use crate::cluster::{Face, Surface, morton, weld};
@@ -261,12 +260,12 @@ mod native {
             words.resize(PAGE_WORDS as usize, 0);
             let mut bytes = Vec::with_capacity(words.len() * 4);
             words.iter().for_each(|w| bytes.extend(w.to_le_bytes()));
-            let hash: [u8; 32] = Sha256::digest(&bytes).into();
-            (words, hash)
+            let digest: [u8; 32] = blake3::hash(&bytes).into();
+            (words, digest)
         })?;
         let mut data = Vec::with_capacity(pages.len() * PAGE_WORDS as usize);
-        for (page, (words, hash)) in pages.iter_mut().zip(written) {
-            page.sha256 = hash;
+        for (page, (words, digest)) in pages.iter_mut().zip(written) {
+            page.digest = digest;
             data.extend(words);
         }
         Ok(data)
@@ -615,7 +614,6 @@ mod tests {
     use glam::{DVec3, Vec2, Vec3};
     use horizon_core::threading::WorkScheduler;
     use horizon_mesh3d::{RasterClass, TriMesh};
-    use sha2::{Digest, Sha256};
 
     use super::shapes::{Random, Shape, broken, bumps, torus, twelve};
     use crate::gpu::{CLUSTER_MASKED, GpuClusterHeader, NONE};
@@ -1048,7 +1046,7 @@ mod tests {
         let mut bytes = vec![0; crate::gpu::PAGE_BYTES];
         for (i, page) in mesh.pages.iter().enumerate() {
             mesh.read_page(i as u32, &mut bytes).unwrap();
-            assert_eq!(Sha256::digest(&bytes)[..], page.sha256);
+            assert_eq!(*blake3::hash(&bytes).as_bytes(), page.digest);
         }
     }
 

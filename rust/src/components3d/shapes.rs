@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::mem::size_of_val;
 
-use sha2::{Digest, Sha256};
+use blake3::Hasher;
 
 use super::{AssetPath, BlockCollider3D, BlockCsg3D, Collider3D, ColliderShape3D, NaniteMesh3D, PrototypeBlock3D};
 use crate::blockout3d::csg::{BlockPart, BlockTree, CsgError, CsgOperation};
@@ -55,13 +55,14 @@ impl MeshShapes3D {
 /// Lets every `Collider3D` with `shape: mesh` or `convex` beside a `NaniteMesh3D` of `asset` collide, from the
 /// next tick on. Call it once a mesh is cooked, and again when it is cooked anew.
 pub fn provide_collision(world: &mut World, asset: &AssetPath, mesh: &CollisionMesh) {
-    let mut hash = Sha256::new_with_prefix(b"horizon collision mesh");
-    hash.update((mesh.positions.len() as u64).to_le_bytes());
+    let mut hash = Hasher::new();
+    hash.update(b"horizon collision mesh");
+    hash.update(&(mesh.positions.len() as u64).to_le_bytes());
     for number in mesh.positions.as_flattened() {
-        hash.update(number.to_le_bytes());
+        hash.update(&number.to_le_bytes());
     }
     for corner in mesh.indices.as_flattened() {
-        hash.update(corner.to_le_bytes());
+        hash.update(&corner.to_le_bytes());
     }
     let key = ShapeKey(hash.finalize().into());
     let data = ShapeData::Mesh { positions: mesh.positions.clone(), indices: mesh.indices.clone() };
@@ -191,7 +192,8 @@ fn recut(
         true
     });
     let tree = tree(world, entity, block, true);
-    let mut hash = Sha256::new_with_prefix(b"horizon cut block");
+    let mut hash = Hasher::new();
+    hash.update(b"horizon cut block");
     hash_tree(&tree, &mut hash);
     let key = ShapeKey(hash.finalize().into());
     if physics.shapes().get(key).is_some() {
@@ -206,15 +208,15 @@ fn recut(
     Some(Recut { id, cut: Cut { seen, key }, shape: Some(shape) })
 }
 
-fn hash_tree(tree: &BlockTree, hash: &mut Sha256) {
+fn hash_tree(tree: &BlockTree, hash: &mut Hasher) {
     // Every number in it is written with all the digits it needs, and the parts in brackets.
-    hash.update(format!("{:?}[", tree.spec));
+    hash.update(format!("{:?}[", tree.spec).as_bytes());
     for part in &tree.parts {
-        hash.update([part.operation as u8]);
-        part.transform.to_cols_array().iter().for_each(|number| hash.update(number.to_le_bytes()));
+        hash.update(&[part.operation as u8]);
+        part.transform.to_cols_array().iter().for_each(|number| _ = hash.update(&number.to_le_bytes()));
         hash_tree(&part.block, hash);
     }
-    hash.update("]");
+    hash.update(b"]");
 }
 
 enum Change {
@@ -398,7 +400,7 @@ fn block_key(block: &PrototypeBlock3D) -> ShapeKey {
     for (place, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
         *place = word.to_le_bytes();
     }
-    ShapeKey(Sha256::digest(bytes).into())
+    ShapeKey(blake3::hash(&bytes).into())
 }
 
 fn piece(piece: ColliderPiece) -> ShapePiece {

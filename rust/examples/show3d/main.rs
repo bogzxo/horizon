@@ -1,6 +1,6 @@
 //! Draws fixed views of a 3D project to PNG files and says what they cost.
 //!
-//! `show3d <project folder> <folder for the pictures> [vulkan] [show=show.json] [only=<camera or light>] [size=2560x1440] [samples=16]`
+//! `show3d <project folder> <folder for the pictures> [vulkan] [show=show.json] [only=<camera, light or light_camera>] [size=2560x1440] [samples=16]`
 //!
 //! With `cook` it fills the cache and needs no GPU. The project folder has a `show.json`, which [`scene::Show`] describes. Everything else goes the way of a game:
 //! models are cooked by `CookService` into the project's cache, their pages stream in, and every step of the
@@ -9,9 +9,14 @@
 //! Each camera gives a lit picture and one with a colour for each cluster. The lit one is the mean of `samples`
 //! frames that differ by a part of a pixel, which stands in for TAA, and as long as the renderer has no
 //! tone mapping the exposure and AgX happen here.
+//!
+//! With `walk` it goes the show's walk instead, in every light or in the one that `only` names. The walk is the same
+//! steps each time, so two runs can be compared: `walk_<light>_<backend>.csv` has the time and the triangles of each
+//! step. `every=100` also saves a picture of each hundredth step.
 
 mod scene;
 mod stage;
+mod walk;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -19,7 +24,7 @@ use std::time::Instant;
 use glam::Vec3;
 use horizon::graphics::ToneMap;
 
-use scene::Show;
+use scene::{Light, Show, exposure, view};
 use stage::Stage;
 
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
@@ -29,6 +34,8 @@ struct Options {
     pictures: PathBuf,
     vulkan: bool,
     cook: bool,
+    walk: bool,
+    every: Option<u32>,
     show: String,
     only: Option<String>,
     size: [u32; 2],
@@ -43,6 +50,8 @@ fn options() -> Outcome<Options> {
         pictures: folder()?,
         vulkan: false,
         cook: false,
+        walk: false,
+        every: None,
         show: "show.json".into(),
         only: None,
         size: [2560, 1440],
@@ -52,9 +61,11 @@ fn options() -> Outcome<Options> {
         match arg.split_once('=') {
             None if arg == "vulkan" => options.vulkan = true,
             None if arg == "cook" => options.cook = true,
+            None if arg == "walk" => options.walk = true,
             None if arg == "dx12" => options.vulkan = false,
             Some(("show", file)) => options.show = file.into(),
             Some(("only", name)) => options.only = Some(name.into()),
+            Some(("every", count)) => options.every = Some(count.parse::<u32>()?.max(1)),
             Some(("samples", count)) => options.samples = count.parse::<u32>()?.max(1),
             Some(("size", size)) => {
                 let (width, height) = size.split_once('x').ok_or("size=<width>x<height>")?;
@@ -82,13 +93,22 @@ fn main() -> Outcome<()> {
     }
     let mut stage = Stage::new(options.vulkan, &options.project, &show)?;
     println!("{}: ready after {:.1} s", stage.name, start.elapsed().as_secs_f32());
+    println!("{} triangles in all shapes, {} lamps", stage.shape_triangles(), show.lamps.len());
     let wanted = |name: &str| options.only.as_ref().is_none_or(|only| only == name);
+    if options.walk {
+        for light in show.lights.iter().filter(|light| wanted(&light.name)) {
+            walk(&mut stage, &show, light, &options)?;
+        }
+        println!("{}", stage.memory());
+        return Ok(());
+    }
     for light in &show.lights {
         for camera in &show.cameras {
-            if !(wanted(&light.name) || wanted(&camera.name)) {
+            let name = format!("{}_{}", light.name, camera.name);
+            if !(wanted(&light.name) || wanted(&camera.name) || wanted(&name)) {
                 continue;
             }
-            stage.look(camera.view(options.size), light);
+            let fill = stage.look(camera.view(options.size), light);
             println!(
                 "{} triangles in {} instances of {} meshes",
                 stage.source_triangles(),
@@ -96,9 +116,8 @@ fn main() -> Outcome<()> {
                 stage.world.meshes.len()
             );
             stage.settle()?;
-            let name = format!("{}_{}", light.name, camera.name);
             let ending = stage.name.to_lowercase();
-            let picture = lit(&mut stage, light.exposure(camera), light.balance(), options.samples)?;
+            let picture = lit(&mut stage, exposure(fill.ev + camera.ev), light.balance(), options.samples)?;
             save(&options.pictures.join(format!("{name}_{ending}.png")), options.size, &picture)?;
             let shot = stage.clusters()?;
             save(
@@ -106,14 +125,72 @@ fn main() -> Outcome<()> {
                 options.size,
                 &shot.picture,
             )?;
+            let drawn = shot.drawn;
             println!(
-                "{name}: {} clusters with {} triangles drawn, {} pages in memory",
-                shot.clusters, shot.triangles, shot.pages
+                "{name}: {} clusters with {} triangles drawn, {} pages in memory, overflow {}, {} lamps lit, {} shadow pages",
+                drawn.clusters,
+                drawn.triangles,
+                drawn.pages,
+                drawn.overflow,
+                stage.world.lights.len(),
+                stage.shadow_pages()?
             );
+            let [middle, slowest] = stage.still_ms()?;
+            println!("  {middle:.2} ms from the start of a frame to its end, {slowest:.2} the slowest of 60");
             println!("  {}", stage.times()?);
         }
     }
     println!("{}", stage.memory());
+    Ok(())
+}
+
+/// Goes the show's walk in one light.
+fn walk(stage: &mut Stage, show: &Show, light: &Light, options: &Options) -> Outcome<()> {
+    let walk = show.walk.as_ref().ok_or("the show has no walk")?;
+    let way = walk.way();
+    let eye = |step: u32| way.eye(step as f32 / walk.steps.max(1) as f32).ok_or("the walk goes nowhere");
+    let look = |step: u32| eye(step).map(|eye| view(eye.at, eye.to, walk.fov, options.size));
+    stage.look(look(0)?, light);
+    stage.settle()?;
+    let ending = stage.name.to_lowercase();
+    let mut lines = String::from("step,ms,clusters,triangles,pages,missing,overflow\n");
+    let mut times = vec![];
+    let mut most = stage::Drawn::default();
+    for step in 0..=walk.steps {
+        let (fill, ms) = stage.step(look(step)?, light)?;
+        let drawn = stage.drawn()?;
+        lines += &format!(
+            "{step},{ms:.3},{},{},{},{},{}\n",
+            drawn.clusters, drawn.triangles, drawn.pages, drawn.missing, drawn.overflow
+        );
+        times.push(ms);
+        most.clusters = most.clusters.max(drawn.clusters);
+        most.triangles = most.triangles.max(drawn.triangles);
+        most.missing = most.missing.max(drawn.missing);
+        most.overflow |= drawn.overflow;
+        if options.every.is_some_and(|every| step % every == 0) {
+            let picture = lit(stage, exposure(fill.ev), light.balance(), 1)?;
+            let name = format!("walk_{}_{step:04}_{ending}.png", light.name);
+            save(&options.pictures.join(name), options.size, &picture)?;
+        }
+    }
+    std::fs::write(options.pictures.join(format!("walk_{}_{ending}.csv", light.name)), lines)?;
+    times.sort_by(f64::total_cmp);
+    let at = |share: f64| times[((times.len() - 1) as f64 * share) as usize];
+    println!(
+        "walk_{}: {:.1} m in {} steps, {:.2} ms in the mean, {:.2} the middle, {:.2} for 95 of 100, {:.2} the slowest",
+        light.name,
+        way.length(),
+        walk.steps,
+        times.iter().sum::<f64>() / times.len() as f64,
+        at(0.5),
+        at(0.95),
+        at(1.0)
+    );
+    println!(
+        "  at most {} clusters with {} triangles, {} pages missing, overflow {}",
+        most.clusters, most.triangles, most.missing, most.overflow
+    );
     Ok(())
 }
 
