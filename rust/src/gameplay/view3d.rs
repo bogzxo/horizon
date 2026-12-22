@@ -90,6 +90,20 @@ impl View3D {
         })
     }
 
+    pub fn transform(&self) -> Handle<Object> {
+        self.transform
+    }
+
+    /// Whether scripts were last shown this pose.
+    pub fn shows(&self, local: Transform3D, world_position: Vec3) -> bool {
+        self.shown.is_some_and(|was| {
+            same_vec(was.local.position, local.position)
+                && same_quat(was.local.rotation, local.rotation)
+                && same_vec(was.local.scale, local.scale)
+                && same_vec(was.world_position, world_position)
+        })
+    }
+
     /// Shows a script where the entity is now. One that did not move costs a comparison.
     pub fn refresh(&mut self, heap: &mut Heap, local: Transform3D, world_position: Vec3) -> Result<(), Trap> {
         let was = self.shown;
