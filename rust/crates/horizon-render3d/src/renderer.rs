@@ -29,12 +29,6 @@ use crate::{
     Caps3D, DebugView, GpuLayers, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
 };
 
-/// Whether the TAA of slot 3C resolves the image. Until then a jittered image would only tremble, so the
-/// jitter stays off.
-const TAA_RESOLVES: bool = false;
-/// Whether nothing else draws the layer yet. Slot 3C's tone map replaces [`Painter`], and then both go.
-const PAINTS_CLUSTERS: bool = true;
-
 struct ViewState {
     resources: ViewResources,
     /// Of the last frame, in NDC.
@@ -128,7 +122,9 @@ impl Render3D {
             }
             let state = &mut self.views[view_index];
             let Choice { hardware, software, sw_max_px } = passes.raster.software.choose(&view.settings, size);
-            let jitter = if TAA_RESOLVES && view.settings.taa { jitter(state.age, size) } else { Vec2::ZERO };
+            // Only TAA makes a still image of the jitter, and what [`Painter`] draws doesn't go through it.
+            let resolved = view.settings.taa && view.debug == DebugView::Lit;
+            let jitter = if resolved { jitter(state.age, size) } else { Vec2::ZERO };
             let mut inputs = ViewInputs {
                 frame: self.frame,
                 instance_count: world.instances.len() as u32,
@@ -163,7 +159,7 @@ impl Render3D {
                 Some(timing) => timing.record(passes, &mut ctx),
                 None => frame::record(passes, &mut ctx),
             }
-            if PAINTS_CLUSTERS {
+            if view.debug != DebugView::Lit {
                 self.painter.get_or_insert_with(|| Painter::new(&self.gpu)).record(&mut ctx);
             }
             self.picks.record(&mut ctx);
@@ -869,12 +865,10 @@ impl PickSlot {
     }
 }
 
-/// Draws the layer straight from the G-buffer, so that a scene can be seen before lighting and the tone map
-/// exist: the colour of each material under the sun and the ambient light, or
-/// a colour of its own for every cluster in any [`DebugView`] but `Lit`.
+/// Draws a colour of its own for every cluster over the layer, in any [`DebugView`] but `Lit`, until slot 4D
+/// fills `debug.wgsl`.
 struct Painter {
-    lit: wgpu::RenderPipeline,
-    clusters: wgpu::RenderPipeline,
+    pipeline: wgpu::RenderPipeline,
     layouts: Vec<wgpu::BindGroupLayout>,
 }
 
@@ -889,8 +883,6 @@ const PAINT: PassDesc = PassDesc {
             pass::uniform::<GpuView>(0, F),
             pass::texture_uint(1, F),
             pass::uniform::<GpuEnvironment>(2, F),
-            pass::texture_load(3, F),
-            pass::texture_uint(4, F),
         ],
         &[pass::storage(0, F), pass::storage(1, F), pass::storage(2, F), pass::storage(3, F), pass::storage(4, F)],
     ],
@@ -900,9 +892,6 @@ const PAINT_WGSL: &str = "
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var visibility: texture_2d<u32>;
 @group(0) @binding(2) var<uniform> environment: GpuEnvironment;
-@group(0) @binding(3) var gb_color: texture_2d<f32>;
-@group(0) @binding(4) var gb_normal: texture_2d<u32>;
-override by_cluster: bool;
 
 @vertex
 fn vs_paint(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -921,24 +910,12 @@ fn under_the_sun(normal: vec3<f32>) -> f32 {
     return 0.25 + 0.12 * normal.y + 0.75 * sun;
 }
 
-fn from_octahedral(packed: u32) -> vec3<f32> {
-    let p = unpack2x16snorm(packed);
-    let z = 1.0 - abs(p.x) - abs(p.y);
-    let folded = (1.0 - abs(p.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
-    return normalize(vec3<f32>(select(folded, p, z >= 0.0), z));
-}
-
 @fragment
 fn fs_paint(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let seen = textureLoad(visibility, vec2<u32>(at.xy), 0).xy;
     var color = mix(vec3<f32>(0.30, 0.42, 0.58), vec3<f32>(0.08, 0.13, 0.24), at.y * view.viewport.w);
     if (environment.flags & 3u) == 2u { color = unpack4x8unorm(environment.flags >> 8u).rgb; }
-    if seen.x != 0u && !by_cluster {
-        let pixel = vec2<u32>(at.xy);
-        let root = textureLoad(gb_color, pixel, 0).rgb;
-        let normal = from_octahedral(textureLoad(gb_normal, pixel, 0).x);
-        color = root * root * under_the_sun(normal);
-    } else if seen.x != 0u {
+    if seen.x != 0u {
         let item = visible_clusters[seen.x - 1u];
         let data = cluster_data(item.cluster);
         let t = triangle(item.cluster, data, seen.y);
@@ -964,34 +941,28 @@ impl Painter {
             label: Some(PAINT.entry),
             source: wgpu::ShaderSource::Wgsl(PAINT.source().into()),
         });
-        let make = |by_cluster: f64| {
-            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(PAINT.entry),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some(PAINT.entry),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(PAINT.also[0]),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[("by_cluster", by_cluster)],
-                        ..Default::default()
-                    },
-                    targets: &[Some(LAYER_FORMAT.into())],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let (lit, clusters) = (make(0.0), make(1.0));
-        Self { lit, clusters, layouts }
+        let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(PAINT.entry),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some(PAINT.entry),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some(PAINT.also[0]),
+                compilation_options: Default::default(),
+                targets: &[Some(LAYER_FORMAT.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { pipeline, layouts }
     }
 
     fn record(&self, ctx: &mut FrameContext<'_>) {
@@ -1003,8 +974,6 @@ impl Painter {
                 entry(0, ctx.targets.uniform.as_entire_binding()),
                 entry(1, wgpu::BindingResource::TextureView(&ctx.targets.visibility.view)),
                 entry(2, ctx.scene.environment.as_entire_binding()),
-                entry(3, wgpu::BindingResource::TextureView(&ctx.targets.gb_color.view)),
-                entry(4, wgpu::BindingResource::TextureView(&ctx.targets.gb_normal.view)),
             ],
         });
         let geometry = ctx.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1022,7 +991,7 @@ impl Painter {
             })],
             ..Default::default()
         });
-        pass.set_pipeline(if ctx.view.debug == DebugView::Lit { &self.lit } else { &self.clusters });
+        pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &own, &[]);
         pass.set_bind_group(1, &geometry, &[]);
         pass.draw(0..3, 0..1);
