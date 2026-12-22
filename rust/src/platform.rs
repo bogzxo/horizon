@@ -1323,7 +1323,7 @@ pub(crate) fn apply_window_commands(
         window.set_minimized(minimized);
     }
     if std::mem::take(&mut c.toggle_maximized) {
-        window.set_maximized(!window.is_maximized());
+        window.set_maximized(!crate::desktop::bounds::is_maximized(window));
     }
     if let Some(maximized) = c.maximized.take() {
         window.set_maximized(maximized);
@@ -1504,6 +1504,41 @@ fn caption_action_in(
     }
 }
 
+/// Counts how often the event loop turns while nobody does anything and nothing is drawn. A program
+/// at rest should sleep, and one that doesn't shows nothing but a warm processor.
+#[derive(Default)]
+struct RestWatch {
+    since: Option<Instant>,
+    turns: u32,
+}
+impl RestWatch {
+    /// More turns than this in a second without a frame or input are no rest.
+    const MOST: u32 = 20;
+
+    /// Something happened that is worth a turn.
+    fn busy(&mut self) {
+        self.since = None;
+    }
+    /// The loop turned. Gives the turns of the last second if they were too many.
+    fn turn(&mut self, now: Instant) -> Option<u32> {
+        let Some(since) = self.since else {
+            *self = Self {
+                since: Some(now),
+                turns: 1,
+            };
+            return None;
+        };
+        self.turns += 1;
+        if now.saturating_duration_since(since) < Duration::from_secs(1) {
+            return None;
+        }
+        let turns = self.turns;
+        self.since = None;
+        // A second that only a few turns long apart have filled is one at rest.
+        (turns > Self::MOST).then_some(turns)
+    }
+}
+
 /// What the borders of a frameless window are, `None` where the window has a frame of the
 /// system's, which resizes it itself.
 fn frame_metrics(window: &Window) -> Option<crate::desktop::bounds::FrameMetrics> {
@@ -1514,7 +1549,7 @@ fn frame_metrics(window: &Window) -> Option<crate::desktop::bounds::FrameMetrics
     Some(crate::desktop::bounds::FrameMetrics {
         size: glam::Vec2::new(size.width as f32, size.height as f32),
         scale: window.scale_factor() as f32,
-        filled: window.is_maximized() || window.fullscreen().is_some(),
+        filled: crate::desktop::bounds::is_maximized(window) || window.fullscreen().is_some(),
         resizable: window.is_resizable(),
     })
 }
@@ -1560,7 +1595,7 @@ pub(crate) fn route_caption(window: &Window, engine: &mut GameEngine, event: &Wi
             let _ = window.drag_window();
         }
         CaptionAction::ToggleMaximize if window.is_resizable() => {
-            window.set_maximized(!window.is_maximized())
+            window.set_maximized(!crate::desktop::bounds::is_maximized(window))
         }
         CaptionAction::ToggleMaximize => {}
         CaptionAction::Resize(edges) => {
@@ -2101,6 +2136,8 @@ struct Host<S> {
     page_hidden: bool,
     /// The windows are off the screen for good, a close having been accepted.
     hidden_for_exit: bool,
+    /// Only with `HORIZON_LOG_LOOPS`.
+    rest: RestWatch,
 }
 impl GameEngine {
     /// Own the host event loop. On the web this installs the event callbacks
@@ -2157,6 +2194,7 @@ impl GameEngine {
             canvas_epoch: 0,
             page_hidden: false,
             hidden_for_exit: false,
+            rest: RestWatch::default(),
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -2411,6 +2449,7 @@ impl<S: Scene> Host<S> {
             .map_or(0., |t| now.duration_since(t).as_secs_f32());
         let slept = self.pacer.take_slept();
         let elapsed = frame_elapsed(self.pacer.mode(), slept, raw_elapsed);
+        self.rest.busy();
         let lap = Lap::start(&self.engine.loops);
         self.pacer.begin_frame();
         let diagnostics = Arc::clone(&self.engine.diagnostics);
@@ -2494,6 +2533,7 @@ impl<S: Scene> Host<S> {
         }
     }
     fn note_input(&mut self) {
+        self.rest.busy();
         self.pacer.note_input(Instant::now());
     }
     fn paste(&mut self) {
@@ -2809,6 +2849,13 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         self.pacer.request_frame();
     }
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        if self.engine.loops.is_some()
+            && let Some(turns) = self.rest.turn(Instant::now())
+        {
+            capture::log(&format!(
+                "[Engine] No rest, the event loop turned {turns} times in a second without a frame"
+            ));
+        }
         if !self.suspended
             && let Some(window) = &self.window
             && self.mobile.poll(window)
@@ -3718,6 +3765,33 @@ mod pacing_tests {
     }
 }
 
+#[cfg(test)]
+mod rest_tests {
+    use super::RestWatch;
+    use std::time::{Duration, Instant};
+
+    /// The turns of a loop that runs every `ms`, as they are told over three seconds.
+    fn told(ms: u64, mut busy: impl FnMut(u64) -> bool) -> Vec<u32> {
+        let (began, mut rest) = (Instant::now(), RestWatch::default());
+        let turn = |n| {
+            if busy(n) {
+                rest.busy();
+            }
+            rest.turn(began + Duration::from_millis(n * ms))
+        };
+        (0..3_000 / ms).filter_map(turn).collect()
+    }
+
+    #[test]
+    fn a_loop_that_turns_for_nothing_is_told_and_one_at_rest_or_at_work_is_not() {
+        let told_of = told(2, |_| false);
+        assert!(!told_of.is_empty() && told_of.iter().all(|turns| *turns > 400));
+        // A blinking caret and a look at the files now and then.
+        assert!(told(250, |_| false).is_empty());
+        // Every tenth turn draws a frame or takes a key.
+        assert!(told(2, |n| n % 10 == 0).is_empty());
+    }
+}
 #[cfg(test)]
 mod event_clock_tests {
     use super::{RunMode, event_clock, frame_elapsed};
