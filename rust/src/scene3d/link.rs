@@ -215,7 +215,7 @@ pub struct SceneRenderer3D {
     /// After how many of them the picture is what it will stay.
     settled: u32,
     /// How the views of the last frame were drawn.
-    looks: Vec<([u32; 2], Settings3D, DebugView)>,
+    looks: Vec<([u32; 2], Settings3D, DebugView, Option<[f32; 3]>)>,
     shine: Shine,
 }
 
@@ -329,7 +329,7 @@ impl SceneRenderer3D {
             || !frame.moved.is_empty()
             || !frame.views.iter().all(still)
             || self.shine.changes(frame);
-        let look = |view: &View3D| (view.extent, view.settings.clone(), view.debug);
+        let look = |view: &View3D| (view.extent, view.settings.clone(), view.debug, view.outline);
         let same = !switched && self.looks.iter().cloned().eq(frame.views.iter().map(look));
         if !same {
             self.looks.clear();

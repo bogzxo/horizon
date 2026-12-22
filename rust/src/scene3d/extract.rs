@@ -1,6 +1,7 @@
 //! One walk over the world a frame: the pose, mesh and materials of everything that is drawn, each in the
 //! instance slot it keeps while it lives.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use bytemuck::Zeroable;
@@ -13,6 +14,7 @@ use crate::components3d::{
     ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WorldEnvironment3D, block_tree,
 };
 use crate::core::Color;
+use crate::render3d::debug::MARKED;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::{
     Camera, DebugView, GiMode, GpuLayer, LightProbeVolume, MeshHandle, Pick3D, PickAnswer, PickTicket, ReflectionProbe,
@@ -48,6 +50,8 @@ pub struct ViewRequest3D {
     pub settings: Settings3D,
     pub debug: DebugView,
     pub freeze_culling: bool,
+    /// The colour of the line round what is [marked](Extractor3D::mark), in sRGB from 0 to 1.
+    pub outline: Option<[f32; 3]>,
 }
 
 impl Default for ViewRequest3D {
@@ -59,6 +63,7 @@ impl Default for ViewRequest3D {
             settings: Settings3D::default(),
             debug: DebugView::default(),
             freeze_culling: false,
+            outline: None,
         }
     }
 }
@@ -142,6 +147,7 @@ pub struct Extractor3D {
     camera: Option<EntityId>,
     walks: u32,
     cut: bool,
+    marked: HashSet<EntityId>,
 }
 
 impl Extractor3D {
@@ -184,6 +190,19 @@ impl Extractor3D {
     /// [`entity_at`](Self::entity_at) says which entity it is.
     pub fn picked(&self, ticket: PickTicket) -> PickAnswer {
         self.link.answer(ticket)
+    }
+
+    /// Chooses what [`ViewRequest3D::outline`] draws its line round, in place of what was chosen before. The children
+    /// of an entity are not part of it.
+    pub fn mark(&mut self, entities: impl IntoIterator<Item = EntityId>) {
+        let entities: HashSet<_> = entities.into_iter().collect();
+        for slot in self.slots.iter_mut().flatten() {
+            let owner = &slot.component.owner;
+            if entities.contains(owner) != self.marked.contains(owner) {
+                slot.made_for = None;
+            }
+        }
+        self.marked = entities;
     }
 
     /// What the renderer did for this world a few frames ago. It is kept from the first time
@@ -287,6 +306,7 @@ impl Extractor3D {
                     settings,
                     debug: request.debug,
                     freeze_culling: request.freeze_culling,
+                    outline: request.outline.filter(|_| !self.marked.is_empty()),
                 });
             }
             out.environment = environment;
@@ -613,6 +633,7 @@ impl Extractor3D {
             now.entity = slot.component.owner.index() as u32;
             now.tint = tint;
             now.flags = INSTANCE_VISIBLE | coarser;
+            now.user = if self.marked.contains(&slot.component.owner) { MARKED } else { 0 };
             if matrix.matrix3.determinant() < 0.0 {
                 now.flags |= INSTANCE_MIRRORED;
             }

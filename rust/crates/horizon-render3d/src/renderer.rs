@@ -18,6 +18,7 @@ use horizon_nanite::gpu::*;
 use wgpu::ShaderStages;
 
 use crate::budget::Budget;
+use crate::debug::Debug;
 use crate::frame::{self, FRAME, FrameContext, Passes, Step};
 use crate::pass::{self, PassDesc, PassKind};
 use crate::raster::software::Choice;
@@ -175,9 +176,10 @@ impl Render3D {
                 Some(timing) => timing.record(passes, &mut ctx),
                 None => frame::record(passes, &mut ctx),
             }
-            if view.debug != DebugView::Lit {
+            if view.debug != DebugView::Lit && !Debug::draws(view.debug) {
                 self.painter.get_or_insert_with(|| Painter::new(&self.gpu)).record(&mut ctx);
             }
+            passes.debug.outline(&mut ctx);
             self.picks.record(&mut ctx);
             layers.set(view.layer, targets.layer.view.clone());
             (state.jitter, state.age) = (jitter, state.age.saturating_add(1));

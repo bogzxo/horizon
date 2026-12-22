@@ -117,6 +117,9 @@ pub struct View3D {
     pub settings: Settings3D,
     pub debug: DebugView,
     pub freeze_culling: bool,
+    /// Draws a line of this colour, in sRGB from 0 to 1, round the instances with [`MARKED`](crate::debug::MARKED) in
+    /// their `user` word.
+    pub outline: Option<[f32; 3]>,
 }
 
 impl Default for View3D {
@@ -130,6 +133,7 @@ impl Default for View3D {
             settings: Settings3D::default(),
             debug: DebugView::Lit,
             freeze_culling: false,
+            outline: None,
         }
     }
 }
