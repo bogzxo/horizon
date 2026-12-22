@@ -11,6 +11,7 @@ use horizon_nanite::MAX_BVH_LEVELS;
 use horizon_nanite::gpu::{C_NODES_P1, C_NODES_P2, C_OCCLUDED_INSTANCES, GpuCullParams, GpuFrameArgs, GpuView};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess};
 
+use crate::at_once::at_once;
 use crate::HardwareRaster;
 use crate::capture::{both_sides, view_slots};
 use crate::frame::{ArgsStep, FrameContext, Occlusion};
@@ -229,7 +230,7 @@ impl Cull {
         let [cull, args, hzb] =
             [("cull.wgsl", INSTANCES), ("args.wgsl", MAKE_ARGS), ("hzb.wgsl", HZB_FIRST)].map(|(l, p)| module(l, p));
         let modules = [&cull, &cull, &cull, &args, &hzb, &hzb];
-        let stages = PASSES.iter().zip(modules).map(|(pass, module)| Stage::new(gpu, pass, module)).collect();
+        let stages = at_once(PASSES.len(), |at| Stage::new(gpu, &PASSES[at], modules[at]));
 
         let stride = gpu.device.limits().min_uniform_buffer_offset_alignment.max(ARGS_BYTES as u32);
         let steps: Vec<[u32; 4]> = (0..STEPS * 2).map(|i| [i % STEPS, i / STEPS, 0, 0]).collect();

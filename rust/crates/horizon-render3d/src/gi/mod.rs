@@ -188,6 +188,14 @@ impl Gi {
         Self { lookup: None, sampler: None, field: None, generations: 0, work: None, store: None, meshes: vec![], views: vec![] }
     }
 
+    /// The pipelines, ahead of the first frame. Those that draw the probes only for a world that has some.
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
+        if is_wanted(world) {
+            self.lookup.get_or_insert_with(|| Stage::new(gpu, &PASSES[LOOKUP]));
+            self.work.get_or_insert_with(|| Work::new(gpu));
+        }
+    }
+
     /// All light probes, those that are still to be drawn, and the faces that were drawn ahead of this frame.
     pub fn counts(&self) -> [u32; 3] {
         self.work.as_ref().map_or([0; 3], Work::counts)

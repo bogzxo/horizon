@@ -449,6 +449,11 @@ impl Shadow {
     #[cfg(not(test))]
     fn mark(&self, _: &mut wgpu::CommandEncoder, _: u32) {}
 
+    /// The pipelines and the atlas, ahead of the first frame with something that casts a shadow.
+    pub fn make(&mut self, gpu: &Gpu, scene: &mut SceneResources, texels: [u32; 2]) {
+        self.kit.get_or_insert_with(|| Kit::new(gpu, scene, atlas_pages(gpu, texels)));
+    }
+
     /// For tools that count: `state`, `slots` and `masks` of store.wgsl, and how many views moved boxes were tested in.
     #[doc(hidden)]
     pub fn counters(&self) -> Option<([&wgpu::Buffer; 3], u32)> {

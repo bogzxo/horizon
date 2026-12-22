@@ -113,6 +113,21 @@ impl Over {
     }
 }
 
+/// How the line is put over the picture. The shader says how much of it is on a pixel, and the constant what colour
+/// it has.
+const OVER: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Constant,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
+
 #[derive(Default)]
 pub struct Debug {
     outline: Option<Over>,
@@ -122,6 +137,12 @@ pub struct Debug {
 impl Debug {
     pub fn new(_gpu: &Gpu) -> Self {
         Self::default()
+    }
+
+    /// The pipelines, ahead of the first frame.
+    pub fn make(&mut self, gpu: &Gpu) {
+        self.wire.get_or_insert_with(|| Over::new(gpu, &PASSES[WIRE], None));
+        self.outline.get_or_insert_with(|| Over::new(gpu, &PASSES[OUTLINE], Some(OVER)));
     }
 
     /// Whether [`record`](Self::record) draws this view, so that nothing else has to.
@@ -139,13 +160,6 @@ impl Debug {
     /// The line round what is marked, over whatever the view shows.
     pub fn outline(&mut self, ctx: &mut FrameContext<'_>) {
         let Some(color) = ctx.view.outline else { return };
-        // The shader says how much of the line is on a pixel, and the constant what colour it has.
-        let part = |src_factor| wgpu::BlendComponent {
-            src_factor,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let blend = wgpu::BlendState { color: part(wgpu::BlendFactor::Constant), alpha: part(wgpu::BlendFactor::One) };
-        self.outline.get_or_insert_with(|| Over::new(ctx.gpu, &PASSES[OUTLINE], Some(blend))).draw(ctx, color);
+        self.outline.get_or_insert_with(|| Over::new(ctx.gpu, &PASSES[OUTLINE], Some(OVER))).draw(ctx, color);
     }
 }
