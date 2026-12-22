@@ -1,8 +1,9 @@
 // atmosphere.wgsl: the tables of the sky (plan section 7.5, after Hillaire 2020). Lengths are kilometres and heights
 // are above the ground, a sphere of radius EARTH whose top is at y = 0. Put it after common.wgsl and light.wgsl.
 //
-// Everything is worked out for a sun of 1 lux above the atmosphere. `sun_color` is what arrives on the ground
-// when the sun stands overhead, and `outer()` is what that takes above the atmosphere.
+// Everything is worked out for a sun of 1 lux above the atmosphere. `sun_color` has the lux that arrive on the ground when the
+// sun stands overhead. White is the colour of the real sun, which the air makes warmer. `outer()` is what that takes above the
+// atmosphere.
 struct SkyInputs {                    // 48 bytes
     to_sun: vec3<f32>, altitude: f32,
     sun_color: vec3<f32>, intensity: f32,
@@ -69,8 +70,11 @@ fn sun_through(height: f32, mu: f32) -> vec3<f32> {
     if risen == 0.0 { return vec3<f32>(0.0); }
     return textureSampleLevel(transmittance_map, linear, transmittance_place(Ray(height, max(mu, horizon))), 0.0).rgb * risen;
 }
+/// The sun above the air, a glowing body of 5772 K (IAU 2015, resolution B3), in linear sRGB with a luminance of 1.
+const SUNLIGHT = vec3<f32>(1.111, 0.976, 0.910);
 fn outer() -> vec3<f32> {
-    return inputs.sun_color / textureSampleLevel(transmittance_map, linear, transmittance_place(Ray(0.0, 1.0)), 0.0).rgb;
+    let down = textureSampleLevel(transmittance_map, linear, transmittance_place(Ray(0.0, 1.0)), 0.0).rgb;
+    return inputs.sun_color * SUNLIGHT / dot(SUNLIGHT * down, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
 @compute @workgroup_size(8, 8)
