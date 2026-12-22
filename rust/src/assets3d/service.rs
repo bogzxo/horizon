@@ -61,7 +61,11 @@ impl CookService {
     ///
     /// Also starts to remove cached files that no request has used for 30 days.
     pub fn new(root: impl Into<PathBuf>, work: Arc<WorkScheduler>) -> Self {
-        let kitchen = Arc::new(Kitchen::new(root.into()));
+        Self::with_kitchen(Kitchen::new(root.into()), work)
+    }
+
+    pub(super) fn with_kitchen(kitchen: Kitchen, work: Arc<WorkScheduler>) -> Self {
+        let kitchen = Arc::new(kitchen);
         let cleaned = kitchen.clone();
         let clean = move |context: WorkContext| {
             let removed = cleaned.clean();

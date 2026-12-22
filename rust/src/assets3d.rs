@@ -1,9 +1,10 @@
 //! Models, block meshes and textures of a 3D scene: found by path, cooked in the background and cached.
 //!
 //! [`CookService`] turns models and blocks into cluster meshes and pictures into textures. Everything it makes
-//! lies in [`CACHE_DIRECTORY`] under a name made from what went into it, so nothing old is ever used by mistake
-//! and the folder can be deleted at any time. [`TextureSet`] gives the textures their places in the renderer's
-//! arrays.
+//! lies in a cache that all projects of the user share, under a name made from what went into it. So nothing old is
+//! ever used by mistake, a copy of a project cooks nothing again, and the folder can be deleted at any time. What
+//! lies in a project's own [`CACHE_DIRECTORY`] is used as well. [`TextureSet`] gives the textures their places in the
+//! renderer's arrays.
 //!
 //! Cooking needs a disk and native libraries. In the browser every request ends as [`CookFailure::NotBuilt`].
 
@@ -37,8 +38,13 @@ pub use service::{CookService, CookStats};
 pub use texture::{HAS_BC7, TextureFile, TextureKind, TextureSource};
 pub use texture_set::TextureSet;
 
-/// Where a project keeps its cooked meshes, relative to its root.
+/// Where a project can have cooked files of its own, relative to its root.
 pub const CACHE_DIRECTORY: &str = ".hex/cache/nanite";
+
+/// The environment variable with the folder of the shared cache, in place of `Horizon/nanite` in the user's folder
+/// for caches. Empty means that there is none, and cooked files go into the project. Set it while you change the
+/// cooker, or every project gets what a half-finished cooker made until `BUILDER_VERSION` goes up.
+pub const SHARED_CACHE: &str = "HORIZON_COOK_CACHE";
 
 /// A path as a document writes it: relative to the project, with `/` between its parts. Empty for none.
 /// Cheap to clone.
