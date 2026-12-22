@@ -2,7 +2,7 @@
 //!
 //! The blocks lie next to the cooked PNG with the same name, all levels behind each other, the largest first.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use intel_tex_2::{RgbaSurface, bc7};
 
@@ -41,14 +41,26 @@ pub fn load(texture: &TextureFile) -> Result<CookedTexture, CookFailure> {
         return Ok(CookedTexture { format: TextureFormat3D::Bc7, size: texture.size, mips: mips.collect() });
     }
     let made = encode(&texture.load()?);
-    let written = save(&file, &Live::default(), |out| {
-        made.mips.iter().try_for_each(|mip| out.write_all(mip)).map_err(|e| file_failure(&file, e))
+    keep(&file, &made, &Live::default());
+    Ok(made)
+}
+
+/// Makes the blocks while the levels are still in memory, so that nobody has to read the PNG for them. `png` is
+/// where that is.
+pub fn make(png: &Path, texture: &CookedTexture, live: &Live) {
+    keep(&png.with_extension("bc7"), &encode(texture), live);
+}
+
+fn keep(file: &Path, made: &CookedTexture, live: &Live) {
+    let written = save(file, live, |out| {
+        made.mips.iter().try_for_each(|mip| out.write_all(mip)).map_err(|e| file_failure(file, e))
     });
-    if let Err(failure) = written {
-        // The texture is good all the same. The next start has to make it again.
+    if let Err(failure) = written
+        && !live.is_cancelled()
+    {
+        // The texture is good all the same. Whoever loads it has to make it again.
         crate::core::log_warning!("A texture in BC7 could not be kept: {failure}");
     }
-    Ok(made)
 }
 
 /// `texture` has to be `Rgba8`.

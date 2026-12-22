@@ -71,6 +71,16 @@ impl TextureFile {
     }
 }
 
+/// Makes what a graphics card reads of a texture that was just cooked to `file`. Without [`HAS_BC7`] that is the
+/// texture itself.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn prepare(file: &std::path::Path, texture: &CookedTexture, live: &super::service::Live) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    super::bc7::make(file, texture, live);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = (file, texture, live);
+}
+
 #[cfg(target_arch = "wasm32")]
 impl TextureFile {
     /// Reads all mips. Slow, so call it on a worker.

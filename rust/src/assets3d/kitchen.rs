@@ -16,6 +16,7 @@ use super::texture::{self, TextureFile, TextureKind, TextureSource};
 use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, MeshSource, SHARED_CACHE};
 use crate::blockout3d::shape;
 use crate::desktop::PlatformPaths;
+use crate::render3d::api::{CookedTexture, TextureFormat3D};
 use crate::render3d::nanite::mesh3d::TriMesh;
 use crate::render3d::nanite::mesh3d::import::{
     self, FolderFiles, ImportError, ImportFiles, ImportedImage, ImportedMaterial, ModelOutline, OpenModel,
@@ -577,6 +578,7 @@ impl Kitchen {
         } else {
             let mips = texture::mips(image, size, kind, &|| live.check())?;
             save(&file, live, |out| texture::write(size, &mips, out).map_err(|e| file_failure(&file, e)))?;
+            texture::prepare(&file, &CookedTexture { format: TextureFormat3D::Rgba8, size, mips }, live);
             count(&self.counts.textures);
         }
         Ok(RecordedTexture { id, name: image.name.clone(), size, linear: kind != TextureKind::Color })
