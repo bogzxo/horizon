@@ -167,19 +167,19 @@ impl Tools {
 struct Groups {
     /// The generations of the scene, the view and the sky, and those of the probes.
     made_for: ([u64; 3], Option<[u64; 3]>),
-    /// By the history that is written.
+    /// By the volume that the light goes to.
     light: [wgpu::BindGroup; 2],
     sum: [wgpu::BindGroup; 2],
     probes: Option<wgpu::BindGroup>,
     lamps: wgpu::BindGroup,
     shadows: wgpu::BindGroup,
-    draw: wgpu::BindGroup,
+    draw: [wgpu::BindGroup; 2],
 }
 
 struct ViewState {
     inputs: wgpu::Buffer,
-    kept: [wgpu::TextureView; 2],
-    sum: wgpu::TextureView,
+    /// One gets the light of this frame. The other has that of the frame before, and once that was read it gets the sum.
+    volumes: [wgpu::TextureView; 2],
     groups: Option<Groups>,
     /// The last frame with fog, its froxels and its camera.
     last: Option<(u32, GpuFroxelView, Vec3)>,
@@ -206,8 +206,7 @@ impl ViewState {
         };
         Self {
             inputs: uniform_buffer(gpu, "fog view", size_of::<GpuFogView>() as u64),
-            kept: [volume("light in the fog 0"), volume("light in the fog 1")],
-            sum: volume("fog"),
+            volumes: [volume("fog 0"), volume("fog 1")],
             groups: None,
             last: None,
             length: 0,
@@ -228,22 +227,25 @@ impl ViewState {
                 (3, self.inputs.as_entire_binding()),
                 (4, scene.sky.light.as_entire_binding()),
                 (5, Sampler(&scene.sky.sampler)),
-                (6, TextureView(&self.kept[1 - to])),
-                (7, TextureView(&self.kept[to])),
+                (6, TextureView(&self.volumes[1 - to])),
+                (7, TextureView(&self.volumes[to])),
             ]);
             bind(gpu, "light in the fog", &tools.layouts[LIGHT][0], &all)
         });
-        let sum = [0, 1].map(|from: usize| {
+        let sum = [0, 1].map(|to: usize| {
             let mut all = base.to_vec();
-            all.extend([(6, TextureView(&self.kept[from])), (7, TextureView(&self.sum))]);
+            all.extend([(6, TextureView(&self.volumes[to])), (7, TextureView(&self.volumes[1 - to]))]);
             bind(gpu, "sum of the fog", &tools.layouts[SUM][0], &all)
         });
-        let mut all = base.to_vec();
-        all.extend([
-            (5, Sampler(&scene.sky.sampler)),
-            (6, TextureView(&self.sum)),
-            (8, TextureView(&ctx.targets.depth.view)),
-        ]);
+        let draw = [0, 1].map(|to: usize| {
+            let mut all = base.to_vec();
+            all.extend([
+                (5, Sampler(&scene.sky.sampler)),
+                (6, TextureView(&self.volumes[1 - to])),
+                (8, TextureView(&ctx.targets.depth.view)),
+            ]);
+            bind(gpu, "fog", &tools.layouts[DRAW][0], &all)
+        });
         let lamps = [(0, scene.lights.as_entire_binding()), (1, scene.light_masks.as_entire_binding())];
         Groups {
             made_for,
@@ -256,7 +258,7 @@ impl ViewState {
                 layout: &tools.layouts[LIGHT][3],
                 entries: &sample_entries(scene),
             }),
-            draw: bind(gpu, "fog", &tools.layouts[DRAW][0], &all),
+            draw,
         }
     }
 }
@@ -297,8 +299,9 @@ impl Fog {
         }
         let tools = self.tools.get_or_insert_with(|| Tools::new(ctx.gpu, &ctx.scene.sky.sampler));
         let state = slot.get_or_insert_with(|| ViewState::new(ctx.gpu));
-        if ctx.targets.fog != state.sum {
-            ctx.targets.fog = state.sum.clone();
+        let [even, odd] = &state.volumes;
+        if ctx.targets.fog != [odd.clone(), even.clone()] {
+            ctx.targets.fog = [odd.clone(), even.clone()];
             ctx.targets.changed();
         }
         let generations = [ctx.scene.generation(), ctx.targets.generation(), ctx.scene.sky.generation()];
@@ -342,7 +345,7 @@ impl Fog {
         drop(pass);
         let mut pass = begin_over_hdr(ctx.encoder, ctx.targets, "fog");
         pass.set_pipeline(&tools.draw);
-        pass.set_bind_group(0, &groups.draw, &[]);
+        pass.set_bind_group(0, &groups.draw[to], &[]);
         pass.draw(0..3, 0..1);
     }
 }

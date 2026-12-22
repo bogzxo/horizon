@@ -257,10 +257,16 @@ pub struct ViewResources {
     pub indirect: wgpu::TextureView,
     /// Reflected light in rgb, and in alpha how much of it is known. The sky fills the rest (4B).
     pub reflections: wgpu::TextureView,
-    /// Volume of scattered light in rgb and opacity in alpha (4C).
-    pub fog: wgpu::TextureView,
+    /// Volume of scattered light in rgb and opacity in alpha (4C). Even frames have the first of them and odd ones the other,
+    /// and in between each holds the light that the next frame goes on from.
+    pub fog: [wgpu::TextureView; 2],
     /// This is a face of a cube, which shows the backs of surfaces too.
     pub capture: bool,
+}
+
+fn no_fog(gpu: &Gpu) -> [wgpu::TextureView; 2] {
+    let texel = single_texel(gpu, "fog", wgpu::TextureFormat::Rgba16Float, wgpu::TextureDimension::D3);
+    [texel.clone(), texel]
 }
 
 impl ViewResources {
@@ -287,7 +293,7 @@ impl ViewResources {
             occlusion: input("occlusion", flat),
             indirect: input("indirect light", flat),
             reflections: input("reflections", flat),
-            fog: input("fog", wgpu::TextureDimension::D3),
+            fog: no_fog(gpu),
             capture: false,
         }
     }
@@ -300,7 +306,7 @@ impl ViewResources {
     }
     /// The fog is one neutral texel again.
     pub(crate) fn no_fog(&mut self, gpu: &Gpu) {
-        self.fog = single_texel(gpu, "fog", wgpu::TextureFormat::Rgba16Float, wgpu::TextureDimension::D3);
+        self.fog = no_fog(gpu);
         self.changed();
     }
 }
