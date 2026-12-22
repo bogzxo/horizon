@@ -139,8 +139,8 @@ impl Kitchen {
     pub fn new(project: &Path, show: &Show) -> Outcome<Self> {
         let work = WorkScheduler::new(6);
         let mut service = CookService::new(project, work.clone());
-        // Rooms have small things in them. Nobody walks on this copy, so the collision may be coarse.
-        let options = CookOptions { collision_error: 0.05, ..CookOptions::default() };
+        // The same as in the viewer, so that both find what the other has cooked.
+        let options = CookOptions::default();
         let mut wanted = vec![];
         for (model, Model { file, parts, .. }) in show.models.iter().enumerate() {
             let file = AssetPath::new(file);
