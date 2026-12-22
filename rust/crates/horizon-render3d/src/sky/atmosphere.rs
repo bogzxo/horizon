@@ -7,6 +7,7 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAc
 
 use super::{SKY_LIGHT, TABLE_FORMAT, bind, filtering, texture_smooth};
 use crate::Projection3D;
+use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
 use crate::resources::{Gpu, uniform_buffer};
@@ -369,12 +370,19 @@ impl Atmosphere {
         }
 
         let tables = self.tables.get_or_insert_with(|| Tables::new(ctx.gpu, &self.plain));
-        tables.views.resize_with(ctx.world.views.len().max(ctx.view_index + 1), || None);
+        tables.views.resize_with(view_slots(ctx), || None);
         if tables.views[ctx.view_index].as_ref().is_none_or(|v| v.generation != ctx.targets.generation()) {
             tables.views[ctx.view_index] = Some(tables.view_groups(ctx));
         }
         let Some(view) = &tables.views[ctx.view_index] else { return };
-        let inputs = SkyInputs::new(&environment, ctx.view.camera.position.y);
+        let mut inputs = SkyInputs::new(&environment, ctx.view.camera.position.y);
+        // The faces of a cube take the sky as the last view had it, or both would make it anew in every frame.
+        if let Held::Atmosphere(held) = self.held
+            && ctx.targets.capture
+            && held == (SkyInputs { altitude: held.altitude, ..inputs })
+        {
+            inputs = held;
+        }
         ctx.gpu.queue.write_buffer(&view.inputs, 0, bytemuck::bytes_of(&inputs));
 
         let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sky"), timestamp_writes: None });
@@ -399,7 +407,7 @@ impl Atmosphere {
             }
         }
         // An orthographic view has no eye that the air could lie before.
-        if matches!(ctx.view.camera.projection, Projection3D::Perspective { .. }) {
+        if matches!(ctx.view.camera.projection, Projection3D::Perspective { .. }) && !ctx.targets.capture {
             run(AIR, 0, groups([AIR_SIZE; 2]));
         }
         drop(pass);

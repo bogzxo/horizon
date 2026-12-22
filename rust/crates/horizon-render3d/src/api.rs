@@ -28,6 +28,7 @@ pub struct RenderWorld3D {
     /// Positions are in world space here. The renderer makes them relative to each view's camera.
     pub lights: Vec<GpuLight>,
     pub probes: Vec<ReflectionProbe>,
+    pub light_probes: Vec<LightProbeVolume>,
     pub environment: GpuEnvironment,
     /// New since the last epoch.
     pub meshes: Vec<(MeshHandle, Arc<dyn MeshAsset>)>,
@@ -49,6 +50,7 @@ impl RenderWorld3D {
         self.materials.clear();
         self.lights.clear();
         self.probes.clear();
+        self.light_probes.clear();
         self.meshes.clear();
         self.textures.clear();
         self.environment = GpuEnvironment::default();
@@ -148,7 +150,24 @@ pub struct ReflectionProbe {
     pub always: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// A box with a grid of light probes (plan section 7.3). Inside it, indirect light comes from the probes and not from the
+/// sky. It should reach a little past the walls of the rooms in it, because it fades at its edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightProbeVolume {
+    /// Stays the same while the volume lives.
+    pub entity: u32,
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub half_extent: Vec3,
+    /// Metres from one probe to the next. The grid takes the nearest distance that fits the box.
+    pub spacing: f32,
+    /// Metres over which it fades at the box's edge.
+    pub blend: f32,
+    /// The higher one wins where boxes overlap.
+    pub priority: i32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GiMode {
     Off,
     Sky,
@@ -195,6 +214,8 @@ pub struct Settings3D {
     /// How much greener than daylight or a lamp that light is, from -1 to 1, as fluorescent tubes are. Above 0 makes the
     /// image more magenta.
     pub white_tint: f32,
+    /// How many cube faces of light probes may be drawn a frame, six for a probe. 0 leaves all probes as they are.
+    pub light_probe_faces: u32,
 }
 
 impl Default for Settings3D {
@@ -219,6 +240,7 @@ impl Default for Settings3D {
             exposure_ev100: 15.0,
             white_temperature: 6500.0,
             white_tint: 0.0,
+            light_probe_faces: 6,
         }
     }
 }
@@ -309,6 +331,11 @@ pub struct Stats3D {
     pub software: SoftwareRaster,
     /// Milliseconds a step, by [`frame::Step::name`](crate::frame::Step::name). Empty without timestamps.
     pub gpu_ms: Vec<(&'static str, f32)>,
+    pub light_probes: u32,
+    /// How many of them are still to be drawn. 0 too while nothing can be drawn, because there are four views.
+    pub light_probes_left: u32,
+    /// Cube faces that were drawn for them ahead of the last frame.
+    pub light_probe_faces: u32,
 }
 
 impl Default for Stats3D {
@@ -325,6 +352,9 @@ impl Default for Stats3D {
             hardware: HardwareRaster::VertexPulling,
             software: SoftwareRaster::Off,
             gpu_ms: vec![],
+            light_probes: 0,
+            light_probes_left: 0,
+            light_probe_faces: 0,
         }
     }
 }
