@@ -9,7 +9,7 @@ use super::extract::{Extractor3D, ViewRequest3D};
 use super::link::{FakeRenderer, WorldFrame3D};
 use super::materials::block_material;
 use super::meshes::Meshes3D;
-use super::{GAME_LAYER, Pipeline3D};
+use super::{GAME_LAYER, Pipeline3D, StartWithRenderer3D};
 use crate::assets3d::{AssetPath, Keep, MeshSource};
 use crate::components3d::*;
 use crate::core::Color;
@@ -691,4 +691,24 @@ fn a_scene_without_a_3d_camera_draws_as_it_always_did() {
     let frame = engine.tick(1.0 / 60.0);
     assert!(frame.world3d.is_none());
     assert_eq!(batches(&frame.canvas), ["batch"]);
+}
+
+#[test]
+fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one() {
+    let mut engine = engine_with(Hall { in_3d: true });
+    engine.resources.insert(StartWithRenderer3D::default());
+    for _ in 0..3 {
+        // It is held at its first moment, and there is a picture to load for.
+        assert!(engine.tick(1.0 / 60.0).world3d.is_some());
+        assert_eq!(engine.total_time, 0.0);
+    }
+    assert!(!engine.scenes.paused);
+    engine.tick(StartWithRenderer3D::LONGEST);
+    assert!(engine.total_time > 0.0);
+    assert!(!engine.resources.contains::<StartWithRenderer3D>());
+
+    let mut flat = engine_with(Hall { in_3d: false });
+    flat.resources.insert(StartWithRenderer3D::default());
+    flat.tick(1.0 / 60.0);
+    assert!(flat.total_time > 0.0);
 }

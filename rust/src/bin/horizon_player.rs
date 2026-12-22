@@ -965,6 +965,10 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         use horizon::{assets3d::CookService, core::threading::WorkScheduler, scene3d::Meshes3D};
         engine.resources.insert(Meshes3D::new(CookService::new(models, WorkScheduler::new(4))));
     }
+    #[cfg(feature = "nanite")]
+    if options.headless_ticks.is_none() {
+        engine.resources.insert(horizon::scene3d::StartWithRenderer3D::default());
+    }
     #[cfg(feature = "audio")]
     if options.headless_ticks.is_none() {
         use horizon::sound::{AudioConfig, GameEngineAudioExt};
