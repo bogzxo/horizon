@@ -259,7 +259,7 @@ impl Passes {
             SoftwareRaster(pass) => self.raster.software.record(ctx, pass),
             MergeSoftware(pass) => self.raster.merge.record(ctx, pass, &self.raster.software),
             Hzb(pass) => self.cull.hzb(ctx, pass),
-            ShadowPages => self.shadow.record(ctx),
+            ShadowPages => self.shadow.record(ctx, self.stream.loaded()),
             LightMasks => self.light.masks(ctx),
             Classify => self.material.classify(ctx),
             Shade => self.material.shade(ctx),

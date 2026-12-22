@@ -144,6 +144,9 @@ pub struct Rig {
     levels: u32,
     /// Every page of geometry is in memory when this is `None`, and otherwise those it says yes to.
     page_base: Vec<u32>,
+    records: Vec<GpuMesh>,
+    /// How many meshes came to be drawn after the start.
+    arrived: u32,
     generations: u64,
     /// Work beside the shadow pages while they are measured. With so little to do the GPU would lower its clock,
     /// which it doesn't in a game.
@@ -168,7 +171,8 @@ impl Rig {
             instances: (world.instances.len() as u32).max(1) + 8,
             meshes: meshes.len() as u32,
             headers: total(|m| m.clusters.len()),
-            bvh_nodes: total(|m| m.bvh.len()),
+            // The last one is for meshes that aren't there.
+            bvh_nodes: total(|m| m.bvh.len()) + 1,
             heap_pages: total(|m| m.pages.len()),
             virtual_pages: total(|m| m.pages.len()),
             instance_materials: 8,
@@ -189,6 +193,7 @@ impl Rig {
             page_base.push(pages);
             pages += mesh.pages.len() as u32;
         }
+        nodes.push(GpuBvhNode { children: [GpuBvhChild { child: NONE, ..Zeroable::zeroed() }; 8] });
         let write = |buffer, bytes: &[u8]| gpu.queue.write_buffer(buffer, 0, bytes);
         write(&scene.headers, bytemuck::cast_slice(&clusters));
         write(&scene.bvh_nodes, bytemuck::cast_slice(&nodes));
@@ -208,6 +213,8 @@ impl Rig {
             jitter: false,
             levels: meshes.iter().map(|m| bvh_levels(&m.bvh)).max().unwrap_or(1),
             page_base,
+            records,
+            arrived: 0,
             generations: 0,
             busy: None,
             gpu,
@@ -219,6 +226,22 @@ impl Rig {
         let base = self.page_base[mesh];
         let slots: Vec<_> = (0..pages).map(|p| if resident(p) { base + p } else { NONE }).collect();
         self.gpu.queue.write_buffer(&self.scene.page_table, u64::from(base) * 4, bytemuck::cast_slice(&slots));
+    }
+
+    /// Leaves a mesh out, as one is whose first pages are still on their way.
+    pub fn take_mesh(&self, mesh: usize) {
+        self.write_record(mesh, GpuMesh { bvh_base: self.scene.capacity.bvh_nodes - 1, ..Zeroable::zeroed() });
+    }
+
+    /// The mesh is there from the next frame on. The world says nothing about it.
+    pub fn give_mesh(&mut self, mesh: usize) {
+        self.write_record(mesh, self.records[mesh]);
+        self.arrived += 1;
+    }
+
+    fn write_record(&self, mesh: usize, record: GpuMesh) {
+        let at = (mesh * size_of::<GpuMesh>()) as u64;
+        self.gpu.queue.write_buffer(&self.scene.meshes, at, bytemuck::bytes_of(&record));
     }
 
     /// Forgets every shadow, as if the game had just started.
@@ -277,7 +300,7 @@ impl Rig {
                     Step::HardwareRaster(pass) => self.raster.record(&mut ctx, pass),
                     Step::SoftwareRaster(_) | Step::MergeSoftware(_) => {}
                     Step::ShadowPages => {
-                        self.shadow.record(&mut ctx);
+                        self.shadow.record(&mut ctx, self.arrived);
                         break;
                     }
                     other => panic!("{other:?} comes after the shadow pages"),

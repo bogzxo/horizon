@@ -177,6 +177,32 @@ fn a_still_picture_records_no_passes() {
     });
 }
 
+/// A mesh comes to be drawn frames after the world named it. What has it throws its shadow from then on, though nothing
+/// moved, and the passes stop again.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_mesh_that_arrives_throws_its_shadow() {
+    each("a_mesh_that_arrives_throws_its_shadow", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.take_mesh(BALL as usize);
+        let frames = frames_to_rest(&mut rig, 60);
+        assert!(frames < 60, "{name}: no rest without the balls");
+        let without = rig.pages();
+        rig.give_mesh(BALL as usize);
+        let clock = rig.shadow.clock;
+        rig.draw();
+        assert_eq!(rig.shadow.clock, clock + 1, "{name}: the balls went unnoticed");
+        let drawn = rig.drawn();
+        let frames = frames_to_rest(&mut rig, 60);
+        println!("{name}: {drawn} of {} pages drawn for the balls, at rest {frames} frames later", without.len());
+        assert!(drawn > 0 && frames < 60, "{name}: {drawn} pages, {frames} frames");
+        assert!(without != rig.pages(), "{name}: the balls throw no shadow");
+        same_as_drawn_from_nothing(&mut rig, "after the balls arrived");
+    });
+}
+
 /// More things move than the list of boxes has room for. Their groups stand in for them, so pages far from all of them
 /// stay as they are.
 #[test]
