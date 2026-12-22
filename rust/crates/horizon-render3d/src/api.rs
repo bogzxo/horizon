@@ -182,8 +182,19 @@ pub struct Settings3D {
     pub bloom: bool,
     pub bloom_intensity: f32,
     pub bloom_threshold: f32,
-    /// Off keeps the exposure at the environment's `exposure_bias`.
+    /// Measures how bright the image is and gets used to it. Off takes `exposure_ev100`. The environment's
+    /// `exposure_bias` comes on top of both, in stops, and above 0 it makes the image brighter.
     pub auto_exposure: bool,
+    /// The exposure without `auto_exposure`, as a camera at ISO 100 has it: what a light meter shows for a scene with a
+    /// mean luminance of 0.125 * 2^EV cd/m², which then comes out as middle grey, the same as with `auto_exposure`. 15 is
+    /// for full sun, 12 for an overcast day, 5 to 8 for a lit room, and 1 more makes the image half as bright.
+    pub exposure_ev100: f32,
+    /// The light that looks white, in kelvin: 3000 for a room under warm lamps. 6500 leaves colours as they are. Lower
+    /// makes the image colder.
+    pub white_temperature: f32,
+    /// How much greener than daylight or a lamp that light is, from -1 to 1, as fluorescent tubes are. Above 0 makes the
+    /// image more magenta.
+    pub white_tint: f32,
 }
 
 impl Default for Settings3D {
@@ -205,6 +216,9 @@ impl Default for Settings3D {
             bloom_intensity: 0.25,
             bloom_threshold: 1.0,
             auto_exposure: true,
+            exposure_ev100: 15.0,
+            white_temperature: 6500.0,
+            white_tint: 0.0,
         }
     }
 }

@@ -176,16 +176,20 @@ fn surface_of(h: Hit) -> Surface {
 fn surface_at(visible: vec2<u32>, pixel: vec2<u32>) -> Surface { return surface_of(hit_at(visible, ndc_of(pixel))); }
 
 /// How far something came since the last frame, in shares of the screen with y down: it was at `uv - motion`.
-/// `before` is its place then, relative to the camera then, and in homogeneous coordinates.
-fn motion_from(before: vec4<f32>, ndc: vec2<f32>) -> vec2<f32> {
+/// `now` and `before` are its places relative to the camera of each frame, in homogeneous coordinates.
+fn motion_from(before: vec4<f32>, now: vec4<f32>) -> vec2<f32> {
     let clip = view.prev_view_proj * before;
     // Behind the last camera: it comes from off the screen.
     if clip.w <= 0.0 { return vec2<f32>(2.0); }
-    // Jitter comes off both ends, so a still camera over a still world has no motion.
-    let motion = ((ndc - view.jitter.xy) - (clip.xy / clip.w - view.jitter.zw)) * vec2<f32>(0.5, -0.5);
+    // Both ends go the same way and the jitter comes off, so what stands still under a still camera has no motion. The
+    // middle of the pixel in place of `now` would leave the rounding of the whole way back to the surface.
+    let here = view.view_proj * now;
+    let motion = ((here.xy / here.w - view.jitter.xy) - (clip.xy / clip.w - view.jitter.zw)) * vec2<f32>(0.5, -0.5);
     return clamp(motion, vec2<f32>(-2.0), vec2<f32>(2.0));
 }
-fn motion_of(h: Hit, ndc: vec2<f32>) -> vec2<f32> {
-    let before = to_world(instances[h.instance].prev_world, h.local * h.lambda.value) - view.prev_camera_pos;
-    return motion_from(vec4<f32>(before, 1.0), ndc);
+fn motion_of(h: Hit) -> vec2<f32> {
+    let local = h.local * h.lambda.value;
+    let before = to_world(instances[h.instance].prev_world, local) - view.prev_camera_pos;
+    let now = to_world(instances[h.instance].world, local) - view.camera_pos;
+    return motion_from(vec4<f32>(before, 1.0), vec4<f32>(now, 1.0));
 }

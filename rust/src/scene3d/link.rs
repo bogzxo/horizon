@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::core::threading::WorkScheduler;
+use crate::core::Stopwatch;
 use crate::graphics::GraphicsDevice;
+use crate::render3d::nanite::gpu::{GpuEnvironment, GpuLight, GpuMaterial};
 use crate::render3d::{Caps3D, DebugView, GpuLayers, PageJobs, Render3D, RenderWorld3D, Settings3D, View3D};
 
 /// What the renderer tells the extraction.
@@ -125,10 +127,44 @@ pub struct SceneRenderer3D {
     receiver: Receiver,
     /// Page reads that are under way.
     reads: Arc<AtomicUsize>,
-    /// Frames in a row in which nothing changed.
+    /// Frames in a row in which nothing changed, and when that began.
     quiet: u32,
+    since: Stopwatch,
+    /// After how many of them the picture is what it will stay.
+    settled: u32,
     /// How the views of the last frame were drawn.
     looks: Vec<([u32; 2], Settings3D, DebugView)>,
+    shine: Shine,
+}
+
+/// What the last frame's picture was made of beside its shapes, of which the world says itself what is new.
+#[derive(Default)]
+struct Shine {
+    lights: Vec<GpuLight>,
+    materials: Vec<GpuMaterial>,
+    /// Which of them the instances wear.
+    worn: Vec<u32>,
+    environment: GpuEnvironment,
+}
+
+impl Shine {
+    /// Whether `world` has another one, which it then keeps. Allocates only when there is more than ever before.
+    fn changes(&mut self, world: &RenderWorld3D) -> bool {
+        fn differ<T: bytemuck::Pod>(old: &mut Vec<T>, new: &[T]) -> bool {
+            let differ = bytemuck::cast_slice::<T, u8>(old) != bytemuck::cast_slice::<T, u8>(new);
+            if differ {
+                old.clear();
+                old.extend_from_slice(new);
+            }
+            differ
+        }
+        let environment = bytemuck::bytes_of(&self.environment) != bytemuck::bytes_of(&world.environment);
+        self.environment = world.environment;
+        differ(&mut self.lights, &world.lights)
+            | differ(&mut self.materials, &world.materials)
+            | differ(&mut self.worn, &world.instance_materials)
+            | environment
+    }
 }
 
 /// Counts the reads while they run on the workers.
@@ -157,8 +193,13 @@ impl PageJobs for Counted {
     }
 }
 
-/// Frames without a change after which the picture is what it will stay.
+/// Frames without a change after which every page has arrived.
 const QUIET: u32 = 8;
+/// And after which the antialiasing has the 40 frames it takes the mean of.
+const SMOOTH: u32 = QUIET + 40;
+/// Seconds after which it is over in any case. The exposure is then within a hundredth of where it goes: it gets
+/// used to the dark at a rate of 1 a second.
+const LONGEST: f32 = 5.0;
 
 impl SceneRenderer3D {
     /// Reads of the page streamer go through `jobs`.
@@ -166,7 +207,17 @@ impl SceneRenderer3D {
         let reads = Arc::new(AtomicUsize::new(0));
         let render = Render3D::new(device, caps, Arc::new(Counted { jobs, running: reads.clone() }));
         let receiver = Receiver::new(caps.bc);
-        Self { render, layers: GpuLayers::default(), receiver, reads, quiet: 0, looks: vec![] }
+        Self {
+            render,
+            layers: GpuLayers::default(),
+            receiver,
+            reads,
+            quiet: 0,
+            since: Stopwatch::start(),
+            settled: QUIET,
+            looks: vec![],
+            shine: Shine::default(),
+        }
     }
 
     /// With everything the device was made with, and two workers of its own.
@@ -196,25 +247,39 @@ impl SceneRenderer3D {
         let still = |view: &View3D| !view.cut && view.camera == view.previous;
         let changed = !frame.meshes.is_empty()
             || !frame.textures.is_empty()
-            || !frame.moved.is_empty() || !frame.views.iter().all(still);
+            || !frame.moved.is_empty()
+            || !frame.views.iter().all(still)
+            || self.shine.changes(frame);
         let look = |view: &View3D| (view.extent, view.settings.clone(), view.debug);
         let same = self.looks.iter().cloned().eq(frame.views.iter().map(look));
         if !same {
             self.looks.clear();
             self.looks.extend(frame.views.iter().map(look));
         }
-        self.quiet = if changed || !same || self.reads.load(Ordering::Acquire) > 0 { 0 } else { (self.quiet + 1).min(QUIET) };
+        if changed || !same || self.reads.load(Ordering::Acquire) > 0 {
+            (self.quiet, self.since) = (0, Stopwatch::start());
+        } else {
+            self.quiet = self.quiet.saturating_add(1);
+        }
+        let needs = |view: &View3D| match (view.debug, view.settings.auto_exposure, view.settings.taa) {
+            // Nothing says when the exposure has arrived, so it gets all the time there is.
+            (DebugView::Lit, true, _) => u32::MAX,
+            (DebugView::Lit, false, true) => SMOOTH,
+            _ => QUIET,
+        };
+        self.settled = frame.views.iter().map(needs).max().unwrap_or(QUIET);
     }
 
     /// Whether the picture may still change although the scene doesn't: pages arrive a few frames after they
-    /// were asked for, and what the shaders ask for is known a few frames after that.
+    /// were asked for, and what the shaders ask for is known a few frames after that. Then the antialiasing
+    /// needs some frames to become smooth, and the exposure some seconds to get used to the light.
     pub fn wants_frame(&self) -> bool {
-        self.quiet < QUIET
+        self.quiet < QUIET || self.quiet < self.settled && self.since.elapsed() < LONGEST
     }
 
     /// Tells it about a frame without a 3D scene, after which there is nothing to wait for.
     pub fn rest(&mut self) {
-        self.quiet = QUIET;
+        (self.quiet, self.settled) = (QUIET, QUIET);
     }
 
     pub fn layers(&self) -> &GpuLayers {

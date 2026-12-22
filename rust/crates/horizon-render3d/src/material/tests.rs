@@ -1234,6 +1234,7 @@ fn time(rig: &mut Rig, loaded: &mut Loaded, view: &View3D, runs: usize) -> [f64;
             continue;
         }
         let ticks: Vec<_> = bytes.as_chunks::<8>().0.iter().map(|b| u64::from_le_bytes(*b)).collect();
+        crate::raster::hardware::rig::assert_measured(&ticks);
         for step in 0..3 {
             let took = ticks[step + 1].saturating_sub(ticks[step]) as f64;
             times[step].push(took * f64::from(rig.gpu.queue.get_timestamp_period()) / 1e6);

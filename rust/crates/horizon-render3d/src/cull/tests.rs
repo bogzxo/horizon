@@ -997,6 +997,7 @@ fn culling_time_of_524288_clusters() {
     let marks = steps.len() as u32 + 1;
     for device in devices(features) {
         if !device.gpu.device.features().contains(features) {
+            assert!(!cfg!(target_os = "macos"), "NOT POSSIBLE ON METAL: no timestamps inside an encoder");
             println!("{}: no timestamps between passes", device.name);
             continue;
         }

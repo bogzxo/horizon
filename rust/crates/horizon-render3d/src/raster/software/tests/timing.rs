@@ -100,6 +100,7 @@ impl Bench {
                 encoder.resolve_query_set(&queries, 0..MARKS, &answer, 0);
                 self.rig.device.submit(encoder);
                 let ticks: Vec<u64> = self.rig.gpu.read(&answer, 0, MARKS.into());
+                crate::raster::hardware::rig::assert_measured(&ticks);
                 if !warm {
                     continue;
                 }
@@ -251,6 +252,7 @@ fn time_of_an_empty_bin_and_of_a_clear() {
                 encoder.resolve_query_set(&queries, 0..2, &answer, 0);
                 bench.rig.device.submit(encoder);
                 let ticks: Vec<u64> = bench.rig.gpu.read(&answer, 0, 2);
+                crate::raster::hardware::rig::assert_measured(&ticks);
                 ticks[1].saturating_sub(ticks[0]) as f64 * f64::from(bench.rig.gpu.queue.get_timestamp_period()) / 1e6
             });
             println!("{} {extent:?}: clearing the pixels would take {:.3} ms", bench.rig.name, median(clears.collect()));

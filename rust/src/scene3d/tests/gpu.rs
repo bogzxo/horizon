@@ -1,5 +1,8 @@
 //! The whole way from a scene to the picture in a window, on DX12 and on Vulkan, each in a process of its
 //! own. Run with `HORIZON_GPU_TEST=1 cargo test -p horizon --features nanite --lib scene3d -- --ignored`.
+//! On macOS it runs on Metal, as the program `tests/scene3d_window.rs`, because an event loop is allowed on
+//! the main thread only: `HORIZON_GPU_TEST=1 cargo test -p horizon --features window-test --test
+//! scene3d_window -- --ignored`.
 //! With `HORIZON_SCENE3D_PICTURES` set to a folder the pictures are kept there.
 
 use std::path::PathBuf;
@@ -11,16 +14,19 @@ use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
+#[cfg(windows)]
 use winit::platform::windows::EventLoopBuilderExtWindows;
 use winit::window::{Window, WindowId};
 
 use super::*;
+use crate::blockout3d::shape::canonical_spec;
 use crate::core::Rect;
 use crate::render3d::PickAnswer;
-use crate::render3d::nanite::NaniteMesh;
+use crate::render3d::nanite::{CookOptions, NaniteMesh, SerialJobs, cook};
 use crate::{Capture, Presenter, RunError};
 
 const SIZE: [u32; 2] = [1280, 720];
+#[cfg(windows)]
 const BACKEND: &str = "HORIZON_SCENE3D_TEST_BACKEND";
 /// Where the 2D rectangle lies over the scene.
 const LABEL: Rect = Rect { x: 40.0, y: 40.0, width: 160.0, height: 48.0 };
@@ -62,6 +68,12 @@ fn boulder() -> NaniteMesh {
     cook(&mesh, &CookOptions::default(), &SerialJobs).unwrap()
 }
 
+/// For pictures that are compared: nothing in them depends on the frames before but the noise of the shadows, which
+/// goes by the number of the frame.
+fn plain() -> Settings3D {
+    Settings3D { taa: false, auto_exposure: false, ..Default::default() }
+}
+
 /// Blocks of every kind on a floor, a stone in the middle, and a label in 2D.
 struct Gallery;
 
@@ -75,6 +87,8 @@ impl Scene for Gallery {
         world.entity_mut(sun).unwrap().transform3d_mut().unwrap().rotation =
             Quat::from_rotation_y(0.7) * Quat::from_rotation_x(-0.9);
         world.add(sun, DirectionalLight3D::default());
+        let sky = place(world, Vec3::ZERO);
+        world.add(sky, WorldEnvironment3D::default());
         let mut block = |shape, at: Vec3, size: Vec3, material: &str| {
             let id = place(world, at);
             world.add(id, PrototypeBlock3D { shape, size, material: material.into(), ..Default::default() });
@@ -118,6 +132,7 @@ impl Show {
         let mut shelf = Shelf::default();
         shelf.files.insert(0, ready(Arc::new(boulder())));
         engine.resources.insert(Meshes3D::shared(Arc::new(Mutex::new(shelf))));
+        engine.resources.insert(Pipeline3D { settings: plain(), ..Default::default() });
         engine.start(Gallery);
 
         let mut presenter = self.presenter(&window);
@@ -125,7 +140,8 @@ impl Show {
         let first = settle(&mut engine, &mut presenter);
         self.keep(&first, "lit");
         self.check(&first);
-        self.compare(&mut engine, &mut presenter, &first);
+        self.compare(&mut engine, &mut presenter);
+        self.finished(&mut engine, &mut presenter);
         self.pick(&mut engine, &mut presenter);
         self.time(&mut engine, &mut presenter);
 
@@ -135,6 +151,7 @@ impl Show {
         let lost = presenter.present(engine.tick(0.0));
         assert!(matches!(lost, Err(RunError::DeviceLost(_))), "{lost:?}");
         drop(presenter);
+        engine.resources.insert(Pipeline3D { settings: plain(), ..Default::default() });
         let mut presenter = self.presenter(&window);
         let second = settle(&mut engine, &mut presenter);
         let differ = differences(&first, &second);
@@ -204,10 +221,11 @@ impl Show {
         assert!(u32::from(floor[2]) * 2 < u32::from(floor[0]) * 3, "the floor is nearly grey: {floor:?}");
     }
 
-    /// Every way to draw shows the same things, and none of them has holes in it.
-    fn compare(&self, engine: &mut GameEngine, presenter: &mut Presenter, first: &Capture) {
+    /// Every way to draw shows the same things, and none of them has holes in it. For this the sun throws no shadows,
+    /// and the rest of the light is white, so that colours are those of the materials also where the sun isn't.
+    fn compare(&self, engine: &mut GameEngine, presenter: &mut Presenter) {
         use crate::render3d::{HardwareRaster::*, SoftwareRaster};
-        let stock = Settings3D::default();
+        let stock = plain();
         let ways = [
             ("stock", stock.clone()),
             ("mesh", Settings3D { software_raster: Some(SoftwareRaster::Off), ..stock.clone() }),
@@ -219,6 +237,13 @@ impl Show {
             ("finest", Settings3D { threshold_px: 0.01, ..stock.clone() }),
             ("coarse", Settings3D { threshold_px: 16.0, ..stock }),
         ];
+        let world = engine.scenes.world_mut().unwrap();
+        let sun = world.query::<DirectionalLight3D>().next().unwrap().0;
+        let sky = world.query::<WorldEnvironment3D>().next().unwrap().0;
+        world.get_mut::<DirectionalLight3D>(sun).unwrap().cast_shadows = false;
+        *world.get_mut::<WorldEnvironment3D>(sky).unwrap() =
+            WorldEnvironment3D { gi: Gi3D::Off, ambient: Color::WHITE, ..Default::default() };
+        let first = settle(engine, presenter);
         let mut holes = vec![];
         for (name, settings) in ways {
             engine.resources.insert(Pipeline3D { settings, ..Default::default() });
@@ -231,13 +256,50 @@ impl Show {
             let inside = (0..720).flat_map(|y| (0..1280).map(move |x| (x, y)));
             let inside = inside.filter(|(x, y)| (*x as f32 - 641.0).hypot(*y as f32 - 344.0) < 58.0);
             let open = inside.filter(open).count();
-            let differ = differences(first, &picture);
+            let differ = differences(&first, &picture);
             println!("{name}: {open} pixels of the stone are open, {differ} differ from the first picture");
             holes.push(open);
         }
-        engine.resources.insert(Pipeline3D::default());
-        settle(engine, presenter);
+        let world = engine.scenes.world_mut().unwrap();
+        world.get_mut::<DirectionalLight3D>(sun).unwrap().cast_shadows = true;
+        *world.get_mut::<WorldEnvironment3D>(sky).unwrap() = WorldEnvironment3D::default();
         assert!(holes.iter().all(|open| *open == 0), "{holes:?}");
+    }
+
+    /// With everything a scene gets by itself the picture shows the same things. It comes to rest, and then
+    /// a program that only draws when something happens draws nothing more. At night a lamp lights the floor.
+    fn finished(&self, engine: &mut GameEngine, presenter: &mut Presenter) {
+        engine.resources.insert(Pipeline3D::default());
+        let picture = settle(engine, presenter);
+        self.keep(&picture, "finished");
+        self.check(&picture);
+        // Another light is something new, so it all starts again.
+        let sun = engine.scenes.world().unwrap().query::<DirectionalLight3D>().next().unwrap().0;
+        engine.scenes.world_mut().unwrap().get_mut::<DirectionalLight3D>(sun).unwrap().illuminance *= 0.5;
+        let (seconds, frames) = idle(engine, presenter);
+        println!("nothing more to draw {seconds:.1} s and {frames} frames after the sun changed");
+        assert!(seconds > 4.0 && frames > 48, "it must get used to the light first");
+
+        let world = engine.scenes.world_mut().unwrap();
+        let day = std::mem::take(&mut world.get_mut::<DirectionalLight3D>(sun).unwrap().illuminance) * 2.0;
+        let lamp = place(world, Vec3::new(-3.5, 3.5, 4.0));
+        let color = Color::rgb(1.0, 0.72, 0.42);
+        world.add(lamp, OmniLight3D { color, intensity: 300.0, range: 40.0, cast_shadows: true, ..Default::default() });
+        let sky = world.query::<WorldEnvironment3D>().next().unwrap().0;
+        *world.get_mut::<WorldEnvironment3D>(sky).unwrap() =
+            WorldEnvironment3D { exposure: Exposure3D::Manual, exposure_ev100: 1.5, ..Default::default() };
+        let picture = settle(engine, presenter);
+        self.keep(&picture, "lamp");
+        let [near, shade] = [[544, 375], [734, 375]].map(|[x, y]: [usize; 2]| {
+            let at = (y * SIZE[0] as usize + x) * 4;
+            [0, 1, 2].map(|i| u32::from(picture.rgba[at + i]))
+        });
+        println!("the floor by the lamp is {near:?}, and {shade:?} behind the stone");
+        assert!(near[0] > near[2] && near[0] > 4 * shade[0], "the lamp is warm and the stone casts a shadow");
+        let world = engine.scenes.world_mut().unwrap();
+        world.destroy(lamp);
+        *world.get_mut::<WorldEnvironment3D>(sky).unwrap() = WorldEnvironment3D::default();
+        world.get_mut::<DirectionalLight3D>(sun).unwrap().illuminance = day;
     }
 
     fn pick(&self, engine: &mut GameEngine, presenter: &mut Presenter) {
@@ -290,6 +352,20 @@ impl Show {
     }
 }
 
+/// Draws for as long as the engine asks for it, and says for how many seconds and frames that was.
+fn idle(engine: &mut GameEngine, presenter: &mut Presenter) -> (f32, u32) {
+    let (started, mut frames) = (Instant::now(), 0);
+    loop {
+        engine.tick(0.0);
+        engine.scenes.commands.next_frame = None;
+        frames += u32::from(presenter.present_engine(engine, &mut vec![]).unwrap());
+        if engine.scenes.commands.next_frame.is_none() {
+            return (started.elapsed().as_secs_f32(), frames);
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "it never comes to rest");
+    }
+}
+
 /// How many pixels of two pictures differ. Names them if they are few.
 fn differences(a: &Capture, b: &Capture) -> usize {
     let pixels = a.rgba.chunks(4).zip(b.rgba.chunks(4)).enumerate().filter(|(_, (a, b))| a != b);
@@ -302,12 +378,16 @@ fn differences(a: &Capture, b: &Capture) -> usize {
     differ
 }
 
-/// Draws until the scene has all it asked for, and gives back the last frame.
+/// Frames that are drawn at least, which is more than the scene needs.
+const FRAMES: u32 = 100;
+
+/// Draws until the scene has all it asked for, and gives back the last frame. On a new presenter that is always
+/// the one with the same number.
 fn settle(engine: &mut GameEngine, presenter: &mut Presenter) -> Capture {
     let deadline = Instant::now() + Duration::from_secs(60);
     let (mut frames, mut still, mut resident) = (0, 0, 0);
     // What the shaders ask for is known a few frames later, and it comes a few frames after that.
-    while still < 30 {
+    while still < 30 || frames < FRAMES {
         assert!(Instant::now() < deadline, "the scene never came to rest");
         let shown = presenter.present(engine.tick(1.0 / 60.0)).unwrap();
         frames += u32::from(shown);
@@ -336,6 +416,16 @@ impl ApplicationHandler for Show {
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
 }
 
+/// Called on the main thread by `tests/scene3d_window.rs`.
+#[cfg(target_os = "macos")]
+pub fn run() {
+    let pictures = std::env::var_os("HORIZON_SCENE3D_PICTURES").map(PathBuf::from);
+    let mut show = Show { backend: "metal".into(), pictures, done: false };
+    EventLoop::new().unwrap().run_app(&mut show).unwrap();
+    assert!(show.done);
+}
+
+#[cfg(windows)]
 #[test]
 #[ignore = "needs a GPU and a desktop"]
 fn a_scene_is_drawn_in_a_window_and_again_on_a_new_device() {

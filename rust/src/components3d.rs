@@ -326,6 +326,8 @@ pub struct WorldEnvironment3D {
     pub fog_anisotropy: f32,
     pub fog_color: Color,
     pub exposure: Exposure3D,
+    /// Of a manual exposure, as a camera has it at ISO 100: 15 for full sun, 12 for an overcast day, 5 to 8 for a lit room.
+    pub exposure_ev100: f32,
     /// In stops.
     pub exposure_bias: f32,
     /// The colour of light that looks white, in kelvin.
@@ -355,6 +357,7 @@ impl Default for WorldEnvironment3D {
             fog_anisotropy: 0.3,
             fog_color: Color::WHITE,
             exposure: Exposure3D::Auto,
+            exposure_ev100: 15.0,
             exposure_bias: 0.0,
             white_temperature: 6500.0,
             white_tint: 0.0,

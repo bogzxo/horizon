@@ -203,9 +203,9 @@ fn cs_motion(@builtin(global_invocation_id) id: vec3<u32>) {
     if visible.x == 0u {
         // Infinitely far away in a perspective view, where w is 0 and only the camera's turn counts.
         let far = view.inv_view_proj * vec4<f32>(ndc, 0.0, 1.0);
-        moved = motion_from(vec4<f32>(far.xyz + far.w * (view.camera_pos - view.prev_camera_pos), far.w), ndc);
+        moved = motion_from(vec4<f32>(far.xyz + far.w * (view.camera_pos - view.prev_camera_pos), far.w), far);
     } else {
-        moved = motion_of(hit_at(visible, ndc), ndc);
+        moved = motion_of(hit_at(visible, ndc));
     }
     textureStore(motion, pixel, vec4<u32>(pack2x16float(moved), 0u, 0u, 0u));
 }
