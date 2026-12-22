@@ -10,7 +10,7 @@ fn mix_in(hash: u32, value: u32, by: u32) -> u32 {
 fn caster(index: u32) -> Caster {
     let nothing = Caster(vec3<f32>(0.0), 0u, vec3<f32>(0.0), 0u);
     if index >= shadows.instance_count { return nothing; }
-    let flags = instances[index].flags & (INSTANCE_VISIBLE | INSTANCE_FORCE_MASKED | INSTANCE_NO_SHADOW);
+    let flags = instances[index].flags & (INSTANCE_VISIBLE | INSTANCE_FORCE_MASKED | INSTANCE_NO_HOLES | INSTANCE_NO_SHADOW);
     let mesh = instances[index].mesh;
     if (flags & (INSTANCE_VISIBLE | INSTANCE_NO_SHADOW)) != INSTANCE_VISIBLE { return nothing; }
     if mesh >= arrayLength(&meshes) || meshes[mesh].cluster_count == 0u { return nothing; }

@@ -921,6 +921,24 @@ fn maps_cut_holes_into_shadows() {
             assert!(dark > 40, "{name}, {light}: {dark}");
             assert_eq!(wrong, 0, "{name}, {light}");
         }
+        // Said to have no holes, the curtains are drawn as opaque things are, and the change of the flag is enough for
+        // their pages. The camera still sees the holes, so it may want other pages.
+        let cut = rig.pages();
+        let mut change = |set: fn(&mut u32)| {
+            rig.world.instances[1..].iter_mut().for_each(|curtain| set(&mut curtain.flags));
+            rig.world.moved.push(1..3);
+            rig.draw();
+            rig.pages()
+        };
+        let mut without = change(|flags| *flags |= INSTANCE_NO_HOLES);
+        let mut opaque = change(|flags| *flags &= !(INSTANCE_NO_HOLES | INSTANCE_FORCE_MASKED));
+        let had = |pages: &[Page], number: u32| pages.iter().any(|page| page.number == number);
+        opaque.retain(|page| had(&without, page.number));
+        without.retain(|page| had(&opaque, page.number));
+        let changed = without.iter().filter(|a| cut.iter().any(|b| a.number == b.number && a.texels != b.texels)).count();
+        println!("{name}: {} pages in both, {changed} of them other than with holes", without.len());
+        assert!(changed > 3, "{name}: {changed}");
+        assert!(same_but_for_rounding(&without, &opaque), "{name}: without holes");
     });
 }
 
