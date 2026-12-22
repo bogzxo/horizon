@@ -15,6 +15,7 @@
 pub use horizon_nanite as nanite;
 
 pub mod api;
+mod budget;
 pub mod capture;
 pub mod cull;
 pub mod debug;

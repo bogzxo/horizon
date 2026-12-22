@@ -15,10 +15,16 @@ pub fn reference_cut(
     mesh: &NaniteMesh,
     camera: Vec3,
     near: f32,
-    lod_scale: f32,
+    [lod_scale, falloff]: [f32; 2],
     resident: &dyn Fn(u32) -> bool,
 ) -> Vec<u32> {
-    mesh.cut(camera, near, lod_scale, resident)
+    mesh.cut_with(camera, near, lod_scale, falloff, resident)
+}
+
+/// What decides over the detail of an instance, in its own space: the scale of its errors, and 1 over the distance
+/// from which on more error is allowed.
+pub fn detail_of(uniform: &GpuView, instance: &GpuInstance) -> [f32; 2] {
+    [uniform.lod_scale / instance_coarser(instance.flags), uniform.detail[0] * instance.max_scale]
 }
 
 /// Repeatable numbers.

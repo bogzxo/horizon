@@ -182,6 +182,12 @@ pub enum GiMode {
 pub struct Settings3D {
     /// How far, in pixels, a drawn LOD may be from the finest one.
     pub threshold_px: f32,
+    /// The triangles to draw at most, 0 for no such target. While there are more, the pixel error grows, and it goes
+    /// back to `threshold_px` when there is room. It follows the picture within about a second.
+    pub triangle_budget: u32,
+    /// Metres from which on the pixel error grows with the distance: twice as far away it is twice as large. 0 for the
+    /// same error everywhere.
+    pub detail_distance: f32,
     pub render_scale: f32,
     /// Texels of the shadow atlas.
     pub shadow_pool: [u32; 2],
@@ -222,6 +228,8 @@ impl Default for Settings3D {
     fn default() -> Self {
         Self {
             threshold_px: 1.0,
+            triangle_budget: 0,
+            detail_distance: 0.0,
             render_scale: 1.0,
             shadow_pool: [4096, 4096],
             gi: GiMode::Probes,
@@ -323,6 +331,9 @@ pub struct Stats3D {
     pub clusters_hardware: u32,
     pub clusters_software: u32,
     pub triangles: u32,
+    /// The pixel error that was drawn with, which a budget or full lists can make larger than the settings say. The
+    /// largest of all views, up to `Settings3D::detail_distance`.
+    pub error_px: f32,
     pub pages_resident: u32,
     pub pages_missing: u32,
     /// The bits of the `C_OVERFLOW` counter: 1 nodes, 2 clusters, 4 visible clusters.
@@ -346,6 +357,7 @@ impl Default for Stats3D {
             clusters_hardware: 0,
             clusters_software: 0,
             triangles: 0,
+            error_px: 0.0,
             pages_resident: 0,
             pages_missing: 0,
             overflow: 0,
