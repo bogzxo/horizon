@@ -51,7 +51,7 @@ pub use self::gutter::{ExecutionMarkerKind, InlineLineValue, LineHeat};
 pub use self::hosting::{FoldingRange, InlineHint, LineHighlight, RangeHighlight};
 pub use self::overlays::{CodeLensItem, WhitespaceMode};
 use self::overlays::{
-    LensHitRect, compute_bracket_pair, compute_bracket_scope, compute_fold_ranges,
+    LensHitRect, compute_bracket_pair, compute_bracket_scope,
     merged_line_spans, minimap_rect, minimap_rect_for_content, paint_bracket_match,
     paint_indent_guides, paint_lenses_for_line, paint_minimap, paint_rulers, paint_span_modifiers,
     paint_todo_highlights, paint_whitespace, rebuild_minimap_bars, sync_semantic_index,
@@ -64,6 +64,12 @@ const FOLD_TEXT_GAP: f32 = 6.0;
 const LARGE_FILE_LINES: usize = 1_500;
 const INITIAL_HIGHLIGHT_WINDOW: usize = 280;
 const HIGHLIGHT_LOOKAHEAD: usize = 200;
+/// What a frame spends on the lines of a long file nobody looks at yet, in steps of so many lines.
+#[cfg(not(target_arch = "wasm32"))]
+const READ_ON_TIME: std::time::Duration = std::time::Duration::from_millis(3);
+const READ_ON_LINES: usize = 50;
+/// How many seconds after the last scrolled or edited frame the reading goes on.
+const READ_ON_REST: f32 = 0.1;
 
 /// The columns a wrapped row of a line shows, and the part of the preedit text in it.
 type WrapSlice = (usize, usize, Option<Range<usize>>);
@@ -90,6 +96,8 @@ struct EditorCache {
     tab_size: usize,
     width_key: Option<(usize, u32, usize, u64)>,
     widths: Vec<f32>,
+    /// How wide every character of plain text is, when they are all equally wide.
+    cell: Option<f32>,
     wrap_ime: Option<(TextPosition, String)>,
     wrap_inlays: u64,
     max_width_version: u64,
@@ -99,6 +107,7 @@ struct EditorCache {
     folds_native_rev: u64,
     folds_language: Option<Language>,
     syntax_folds: Vec<FoldRange>,
+    fold_lines: Vec<overlays::FoldLine>,
     fold_max_end: Vec<usize>,
 
     semantic_index: SemanticIndex,
@@ -177,6 +186,9 @@ pub struct CodeEditor {
     revealed: Option<(TextPosition, Vec2, Vec2)>,
     scroll_dirty: bool,
     previous_scroll: Vec2,
+    /// Where the last frame stood in which version of the text, and the seconds since either changed.
+    rested_at: Option<(Vec2, u64)>,
+    rested: f32,
     match_pulse: Option<MatchPulse>,
     blink: f32,
     caret_visible: bool,
@@ -242,6 +254,8 @@ struct Syntax {
     truncated_lines: Vec<usize>,
     /// The version of the document that was read.
     version: u64,
+    /// The lines read since somebody last took them, whether or not they came out different.
+    fresh: RefCell<Range<usize>>,
 }
 
 impl Syntax {
@@ -254,9 +268,79 @@ impl Syntax {
             },
             truncated_lines: Vec::new(),
             version,
+            fresh: RefCell::new(0..usize::MAX),
         }
     }
+    fn mark_fresh(&mut self, lines: Range<usize>) {
+        let fresh = self.fresh.get_mut();
+        *fresh = if fresh.is_empty() {
+            lines
+        } else {
+            fresh.start.min(lines.start)..fresh.end.max(lines.end)
+        };
+    }
+    fn mark_all_fresh(&mut self) {
+        *self.fresh.get_mut() = 0..usize::MAX;
+    }
+    /// Reads on until `end`, for a file whose text wasn't read all at once.
+    fn read_through(&mut self, doc: &TextDocument, end: usize) {
+        let Some(tm) = self.textmate.as_mut() else {
+            return;
+        };
+        let before = tm.lexed_line_count();
+        let read = tm.ensure_through(doc.lines(), end);
+        let after = tm.lexed_line_count();
+        // More read than was added means it began at the top again.
+        if before + read == after {
+            self.mark_fresh(before..after);
+        } else {
+            self.mark_all_fresh();
+        }
+    }
+    /// How far the grammar has read, everything when there is none.
+    fn lines_read(&self) -> usize {
+        self.textmate
+            .as_ref()
+            .map_or(usize::MAX, TextMateHighlighter::lexed_line_count)
+    }
+    /// Reads on for a part of a frame, so the rest of a long file never holds one up. Returns
+    /// whether there is more.
+    fn read_on(&mut self, doc: &TextDocument) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let began = std::time::Instant::now();
+        loop {
+            self.read_through(doc, self.lines_read() + READ_ON_LINES);
+            if self.lines_read() >= doc.line_count() {
+                return false;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if began.elapsed() < READ_ON_TIME {
+                continue;
+            }
+            return true;
+        }
+    }
+    fn read_edit(&mut self, doc: &TextDocument, edit: SyntaxTextEdit) {
+        let Some(tm) = self.textmate.as_mut() else {
+            return;
+        };
+        let before = tm.lexed_line_count();
+        let read = tm.read_edit_fast(doc.lines(), doc.version(), edit);
+        let after = tm.lexed_line_count();
+        if before + edit.new_end_line != after + edit.old_end_line {
+            self.mark_all_fresh();
+            return;
+        }
+        // What was marked before the edit may have moved with it.
+        let moved = edit.new_end_line.abs_diff(edit.old_end_line);
+        let fresh = self.fresh.get_mut();
+        if !fresh.is_empty() {
+            *fresh = fresh.start.saturating_sub(moved)..fresh.end.saturating_add(moved);
+        }
+        self.mark_fresh(edit.start_line..edit.start_line + read);
+    }
     fn read_all(&mut self, highlighter: &Highlighter, doc: &TextDocument) {
+        self.mark_all_fresh();
         if let Some(tm) = self.textmate.as_mut() {
             let lines = doc.lines();
             let window = if lines.len() > LARGE_FILE_LINES {
@@ -343,6 +427,8 @@ impl CodeEditor {
             ),
             scroll_dirty: false,
             previous_scroll: Vec2::ZERO,
+            rested_at: None,
+            rested: f32::INFINITY,
             match_pulse: None,
             blink: 0.0,
             caret_visible: true,
@@ -588,10 +674,13 @@ impl CodeEditor {
     pub fn syntax_spans(&mut self, line: usize) -> &[SyntaxSpan] {
         self.ensure_highlight();
         self.syntax();
-        if let Some(tm) = self.syntax.get_mut().and_then(|syntax| syntax.textmate.as_mut())
-            && line >= tm.lexed_line_count()
+        if let Some(syntax) = self.syntax.get_mut()
+            && syntax
+                .textmate
+                .as_ref()
+                .is_some_and(|tm| line >= tm.lexed_line_count())
         {
-            tm.ensure_through(self.doc.lines(), line + HIGHLIGHT_LOOKAHEAD);
+            syntax.read_through(&self.doc, line + HIGHLIGHT_LOOKAHEAD);
         }
         self.line_spans(line)
     }
@@ -600,10 +689,10 @@ impl CodeEditor {
     pub fn ensure_highlight_through(&mut self, end_line: usize) {
         self.syntax();
         if let Some(syntax) = self.syntax.get_mut()
-            && let Some(tm) = syntax.textmate.as_mut()
+            && let Some(tm) = syntax.textmate.as_ref()
             && end_line >= tm.lexed_line_count()
         {
-            tm.ensure_through(self.doc.lines(), end_line + HIGHLIGHT_LOOKAHEAD);
+            syntax.read_through(&self.doc, end_line + HIGHLIGHT_LOOKAHEAD);
             syntax.sync_truncated();
         }
     }
@@ -968,6 +1057,7 @@ impl CodeEditor {
     fn replace_grammar(&mut self, textmate: Option<TextMateHighlighter>) {
         if let Some(syntax) = self.syntax.get_mut() {
             syntax.textmate = textmate;
+            syntax.mark_all_fresh();
         } else {
             let _ = self.syntax.set(Syntax::new(textmate, self.doc.version()));
         }
@@ -1212,6 +1302,7 @@ impl CodeEditor {
         self.refresh_selection(false);
         if let Some(syntax) = self.syntax.get_mut() {
             if self.plain_text {
+                syntax.mark_all_fresh();
                 syntax.lexed.lines.clear();
                 syntax.lexed.states.clear();
                 syntax.truncated_lines.clear();
@@ -1250,9 +1341,8 @@ impl CodeEditor {
         };
         if let Some(tm) = syntax.textmate.as_mut() {
             if let Some(edit) = self.doc.last_edit() {
-                tm.read_edit_fast(
-                    self.doc.lines(),
-                    ver,
+                syntax.read_edit(
+                    &self.doc,
                     SyntaxTextEdit {
                         start_line: edit.start_line,
                         old_end_line: edit.old_end_line,
@@ -1267,6 +1357,7 @@ impl CodeEditor {
                     lines.len()
                 };
                 tm.read_window(lines, ver, window);
+                syntax.mark_all_fresh();
             }
             syntax.sync_truncated();
             syntax.version = ver;
@@ -1282,6 +1373,7 @@ impl CodeEditor {
                 &syntax.lexed,
                 syn,
             );
+            syntax.mark_all_fresh();
             syntax.version = ver;
             self.doc.clear_dirty();
         } else {
@@ -1434,9 +1526,9 @@ impl CodeEditor {
                 return;
             }
         }
-        let ranges = compute_fold_ranges(&self.doc, |l| self.line_spans(l), self.language);
-        let ranges = self.merge_native_folds(ranges);
         let mut cache = self.cache.borrow_mut();
+        let ranges = self.read_folds(&mut cache);
+        let ranges = self.merge_native_folds(ranges);
         cache.folds_version = ver;
         cache.folds_native_rev = self.hosting.native_rev;
         cache.folds_language = Some(self.language);
@@ -1453,6 +1545,47 @@ impl CodeEditor {
         cache.fold_max_end.resize(ranges.len(), 0);
         index(&ranges, &mut cache.fold_max_end);
         cache.syntax_folds = ranges;
+    }
+
+    /// The folds of the text. After an edit only the lines it touched are looked at again, and
+    /// those the highlighter had to read again because of it.
+    fn read_folds(&self, cache: &mut EditorCache) -> Vec<FoldRange> {
+        let count = self.doc.line_count();
+        let fresh = std::mem::replace(&mut *self.syntax().fresh.borrow_mut(), 0..0);
+        let known = cache.fold_lines.len();
+        let kept = cache.folds_language == Some(self.language);
+        let touched = if kept && cache.folds_version == self.doc.version() && known == count {
+            Some(0..0)
+        } else if kept
+            && cache.folds_version.wrapping_add(1) == self.doc.version()
+            && let Some(edit) = self.doc.recent_edit()
+            && edit.old_end_line < known
+            && edit.new_end_line < count
+            && known + edit.new_end_line == count + edit.old_end_line
+        {
+            let lines = edit.start_line..edit.new_end_line + 1;
+            cache.fold_lines.splice(
+                edit.start_line..=edit.old_end_line,
+                std::iter::repeat_n(overlays::FoldLine::default(), lines.len()),
+            );
+            Some(lines)
+        } else {
+            None
+        };
+        let (touched, fresh) = match touched {
+            Some(touched) => (touched, fresh.start.min(count)..fresh.end.min(count)),
+            None => {
+                cache.fold_lines.clear();
+                cache.fold_lines.resize(count, overlays::FoldLine::default());
+                (0..count, 0..0)
+            }
+        };
+        let syntax = self.syntax();
+        for line in touched.chain(fresh) {
+            cache.fold_lines[line] =
+                overlays::FoldLine::read(self.doc.line_at(line), syntax.line(line));
+        }
+        overlays::fold_ranges_of(&self.doc, &cache.fold_lines, self.language)
     }
 
     fn reconcile_folds(&mut self) {
@@ -2179,16 +2312,19 @@ impl CodeEditor {
             cache.widths.resize(count, 0.);
         }
         let opts = self.text_options(None);
+        if cache.width_key != Some(key) {
+            cache.cell = shaped::monospace_cell(&font, self.font_px, &opts);
+        }
+        let cell = cache.cell;
+        let services = self.services();
         for line in affected {
             let text = self.doc.line_at(line);
-            cache.widths[line] = font.layout_shared(text, self.font_px, &opts).size.x
-                + self.services().inlays_width_between(
-                    &font,
-                    self.font_px,
-                    line,
-                    0,
-                    text.len() + 1,
-                );
+            // Nearly every line of code. Shaping all lines of a long file takes seconds.
+            let shaped = cell
+                .and_then(|cell| Some(shaped::cells_of(text, self.tab_size)? as f32 * cell))
+                .unwrap_or_else(|| font.layout_shared(text, self.font_px, &opts).size.x);
+            cache.widths[line] = shaped
+                + services.inlays_width_between(&font, self.font_px, line, 0, text.len() + 1);
         }
         cache.width_key = Some(key);
         cache.max_width_version = ver;
@@ -3743,20 +3879,26 @@ impl Widget for CodeEditor {
         }
         // Incrementally finish TextMate lexing on large files so the full minimap stays colored.
         self.syntax();
+        // Frames that scroll or follow an edit are left alone, what they show is read when they are drawn.
+        let place = (self.scroll.get(), self.doc.version());
+        self.rested = if self.rested_at.replace(place).is_none_or(|at| at == place) {
+            self.rested + dt
+        } else {
+            0.0
+        };
         if let Some(syntax) = self.syntax.get_mut()
-            && let Some(tm) = syntax.textmate.as_mut()
+            && syntax.lines_read() < self.doc.line_count()
         {
-            let total = self.doc.line_count();
-            let lexed = tm.lexed_line_count();
-            if lexed < total {
-                let target = (lexed + 1500).min(total);
-                tm.ensure_through(self.doc.lines(), target);
-                let more = tm.lexed_line_count() < total;
+            let more = if self.rested >= READ_ON_REST {
+                let more = syntax.read_on(&self.doc);
                 syntax.sync_truncated();
                 ctx.redraw();
-                if more {
-                    ctx.request_smooth();
-                }
+                more
+            } else {
+                true
+            };
+            if more {
+                ctx.request_smooth();
             }
         }
         self.refresh_prediction();
@@ -4929,6 +5071,39 @@ mod tests {
         assert_eq!(ed.document().text(), "first\nsecond");
     }
     #[test]
+    fn a_long_file_is_read_on_once_nothing_scrolls_or_changes() {
+        let mut editor = CodeEditor::new("");
+        editor.set_text("let value = 1;\n".repeat(20_000));
+        editor.syntax_spans(0);
+        let frame = |editor: &mut CodeEditor| {
+            let mut ctx = mk_ctx();
+            editor.tick(&mut ctx, 1.0 / 60.0);
+            let read = editor.syntax.get_mut().as_ref().expect("read").lines_read();
+            (read, ctx.smooth_requested())
+        };
+        let mut last = frame(&mut editor).0;
+        for step in 1..20 {
+            if step % 2 == 0 {
+                editor.insert_text("x");
+            } else {
+                editor.set_scroll_pixels(step as f32);
+            }
+            let (read, more) = frame(&mut editor);
+            assert_eq!(read, last, "frame {step} had something else to do");
+            assert!(more, "and the rest still comes");
+        }
+        for _ in 0..8 {
+            last = frame(&mut editor).0.max(last);
+        }
+        for _ in 0..20_000 {
+            if !frame(&mut editor).1 {
+                break;
+            }
+        }
+        let read = frame(&mut editor).0;
+        assert!(read > last && read >= 20_000, "{read} lines were read");
+    }
+    #[test]
     fn wheel_notch_travels_three_rows_and_pixels_move_one_to_one() {
         let mut editor = CodeEditor::new("row\n".repeat(140));
         let mut ctx = mk_ctx();
@@ -5144,6 +5319,58 @@ mod tests {
             enabled: true,
         };
         ed.paint(&mut paint);
+    }
+
+    /// Folds follow an edit through what is known of each line. They have to be what reading the
+    /// whole text again gives, whatever an edit does to the lines after it.
+    #[test]
+    fn folds_after_any_edit_are_those_of_the_whole_text() {
+        let block = "fn a() {\n    if b { c(\"{\"); }\n    // {\n    // }\n    /* { */ d();\n}\n\n";
+        let mut ed = CodeEditor::new(block.repeat(400));
+        let mut seed = 7_u64;
+        let mut random = |below: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as usize % below
+        };
+        let pieces = [
+            "{", "}", "x", "\n", "/*", "*/", "\"", "// ", "}\n}\n{", "\n\n\n", "{ }", "r#\"",
+        ];
+        let mut most = 0;
+        for step in 0..400 {
+            let line = random(ed.doc.line_count());
+            let at = TextPosition::new(line, random(ed.doc.line_at(line).len() + 1));
+            match random(8) {
+                0 => ed.document_mut().undo(),
+                1 => ed.document_mut().redo(),
+                2 => {
+                    let to = TextPosition::new((line + random(4)).min(ed.doc.line_count() - 1), 0);
+                    ed.document_mut().set_caret(at, to);
+                    ed.insert_text(pieces[random(pieces.len())]);
+                }
+                3 => ed.ensure_highlight_through(line),
+                _ => {
+                    ed.document_mut().set_caret(at, at);
+                    ed.insert_text(pieces[random(pieces.len())]);
+                }
+            }
+            ed.ensure_highlight();
+            // Now and then several edits come between two looks.
+            if random(5) == 0 {
+                continue;
+            }
+            ed.ensure_syntax_folds();
+            let lines: Vec<_> = (0..ed.doc.line_count())
+                .map(|line| overlays::FoldLine::read(ed.doc.line_at(line), ed.line_spans(line)))
+                .collect();
+            let whole = overlays::fold_ranges_of(&ed.doc, &lines, ed.language);
+            let cache = ed.cache.borrow();
+            // Lines read ahead without an edit count from the next edit on.
+            if ed.syntax().fresh.borrow().is_empty() {
+                assert_eq!(cache.syntax_folds, whole, "after step {step}");
+                most = most.max(whole.len());
+            }
+        }
+        assert!(most > 100, "{most}");
     }
 
     #[test]

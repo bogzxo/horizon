@@ -14,7 +14,8 @@ use meshopt::{PositionDataAdapter, RadiusDataAdapter};
 
 use crate::cluster::{self, Face, Surface, adapter, edge_keys};
 use crate::gpu::NONE;
-use crate::simplify::{Coarse, Locks, Sample, Source, channels, simplify};
+use crate::leaves::{self, Mean, Moved};
+use crate::simplify::{CHANNELS, Coarse, Locks, Sample, Source, channels, drop_shells, simplify};
 use crate::{CookError, Jobs, ROOT_ERROR, group};
 
 /// A group is stuck when it keeps more than this share of its triangles.
@@ -136,7 +137,9 @@ struct Reduced {
     coarse: Coarse,
 }
 
-pub(crate) fn build(surface: &Arc<Surface>, faces: &[Face], jobs: &dyn Jobs) -> Result<Dag, CookError> {
+/// The surface comes back with the vertices that coarser levels needed besides those of the source.
+pub(crate) fn build(surface: Surface, faces: &[Face], jobs: &dyn Jobs) -> Result<(Arc<Surface>, Dag), CookError> {
+    let surface = Arc::new(surface);
     enum Start {
         Source(Option<Box<Source>>),
         Clusters(Vec<Vec<Face>>),
@@ -165,7 +168,8 @@ pub(crate) fn build(surface: &Arc<Surface>, faces: &[Face], jobs: &dyn Jobs) -> 
         let own = clusters.iter().skip(job * CLUSTERS_PER_JOB).take(CLUSTERS_PER_JOB);
         own.map(|faces| (make(&shared, faces.clone()), middles(&shared, faces))).collect::<Vec<_>>()
     })?;
-    let input = Input { surface: surface.clone(), source: Arc::from(source), channels: Arc::new(channels(surface)) };
+    let channels = Arc::new(channels(&surface));
+    let mut input = Input { surface, source: Arc::from(source), channels };
     let mut dag = Dag { nodes: vec![], groups: vec![], roots: vec![] };
     for ((made, middles), samples) in leaves.into_iter().flatten().zip(&mut samples) {
         samples.extend(middles);
@@ -177,7 +181,7 @@ pub(crate) fn build(surface: &Arc<Surface>, faces: &[Face], jobs: &dyn Jobs) -> 
     let mut edges = vec![];
     let mut round = 0;
     while pool.len() > 1 {
-        pool = dag.reduce(&input, &mut edges, &pool, round, jobs)?;
+        pool = dag.reduce(&mut input, &mut edges, &pool, round, jobs)?;
         round += 1;
     }
     dag.roots.extend(pool);
@@ -186,7 +190,7 @@ pub(crate) fn build(surface: &Arc<Surface>, faces: &[Face], jobs: &dyn Jobs) -> 
         let node = &mut dag.nodes[*root as usize];
         (node.parent_sphere, node.parent_error) = (node.lod_sphere, ROOT_ERROR);
     }
-    Ok(dag)
+    Ok((input.surface, dag))
 }
 
 impl Dag {
@@ -220,15 +224,15 @@ impl Dag {
     /// One round. Returns the clusters of the next one.
     fn reduce(
         &mut self,
-        input: &Input,
+        input: &mut Input,
         edges: &mut Vec<Arc<Vec<u64>>>,
         pool: &[u32],
         round: u32,
         jobs: &dyn Jobs,
     ) -> Result<Vec<u32>, CookError> {
-        let surface = &input.surface;
+        let surface = input.surface.clone();
         let clusters: Vec<&[Face]> = pool.iter().map(|n| &self.nodes[*n as usize].faces[..]).collect();
-        let groups = group::group(surface, &clusters);
+        let groups = group::group(&surface, &clusters);
         let groups: Vec<Vec<u32>> =
             groups.into_iter().map(|g| g.into_iter().map(|c| pool[c as usize]).collect()).collect();
         // One cluster by itself would only become an emptier one. It waits for others to join.
@@ -240,21 +244,30 @@ impl Dag {
         new.sort_unstable();
         new.dedup();
         edges.push(Arc::new(new));
-        let users = self.users(surface, &groups);
-        let locks = Locks::new(surface, &users, edges.clone());
-        let (surface, channels) = (surface.clone(), input.channels.clone());
+        let users = self.users(&surface, &groups);
+        let locks = Locks::new(&surface, &users, edges.clone());
         let step = surface.step;
         let attributes = 1.0 / (1u32 << (round / HALVE_WEIGHTS).min(30)) as f32;
-        let reduced = collect(jobs, work.len(), move |i| {
-            let (faces, samples) = work[i].as_ref()?;
-            reduce_group(&surface, &channels, faces, samples, &locks, attributes)
-        })?;
-        let measured = measure(&input.source, reduced, jobs)?;
+        let has_leaves = |faces: &[Face]| surface.leaves.is_some() && faces.iter().any(|f| surface.is_leaf(f));
+        let leafy: Vec<bool> = work.iter().map(|w| w.as_ref().is_some_and(|(faces, _)| has_leaves(faces))).collect();
+        drop(surface);
+        let work = Arc::new(Round { work, locks, attributes });
+
+        let halved = (0..groups.len()).map(|g| (g, Way::Half));
+        let thinned = leafy.iter().enumerate().filter(|(_, leafy)| **leafy).map(|(g, _)| (g, Way::Thin));
+        let ways: Vec<(usize, Way)> = halved.chain(thinned).collect();
+        let mut measured: Vec<Option<Measured>> = groups.iter().map(|_| None).collect();
+        for ((group, _), new) in ways.iter().zip(input.reduce(&work, &ways, jobs)?) {
+            let best = &mut measured[*group];
+            if new.as_ref().is_some_and(|new| best.as_ref().is_none_or(|old| new.is_better(old))) {
+                *best = new;
+            }
+        }
 
         let moved = measured.iter().any(Option::is_some);
         let mut next = vec![];
         for (children, measured) in groups.into_iter().zip(measured) {
-            let Some(Measured { parents, farthest, samples }) = measured else {
+            let Some(Measured { parents, farthest, samples, .. }) = measured else {
                 let alone = children.len() == 1;
                 for child in children {
                     let node = &mut self.nodes[child as usize];
@@ -319,20 +332,105 @@ impl Dag {
     }
 }
 
-/// What stays the same over all rounds.
+/// How the triangles of a group become fewer.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    /// The simplifier takes half.
+    Half,
+    /// Whole leaves go, and nothing else.
+    Thin,
+}
+
+/// What stays the same over one round. The work is by group, and `None` for one that waits.
+struct Round {
+    work: Vec<Option<(Vec<Face>, Vec<Sample>)>>,
+    locks: Locks,
+    attributes: f32,
+}
+
+/// What stays the same over all rounds, but for the vertices that are added to the surface.
 struct Input {
     surface: Arc<Surface>,
     source: Arc<Source>,
     channels: Arc<Vec<f32>>,
 }
 
+impl Input {
+    /// Reduces the groups in the given ways and measures what they became.
+    fn reduce(
+        &mut self,
+        round: &Arc<Round>,
+        ways: &[(usize, Way)],
+        jobs: &dyn Jobs,
+    ) -> Result<Vec<Option<Measured>>, CookError> {
+        let (surface, channels) = (self.surface.clone(), self.channels.clone());
+        let (own, work) = (round.clone(), ways.to_vec());
+        // From here on the numbers are those of the lists that the jobs return.
+        let known = surface.vertices.len() as u32;
+        let mut fewer = collect(jobs, ways.len(), move |i| fewer(&surface, &channels, &own, work[i]))?;
+        for (faces, moved) in fewer.iter_mut().flatten().filter(|(_, moved)| !moved.is_empty()) {
+            let more = self.surface.vertices.len() as u32 - known;
+            faces.as_flattened_mut().iter_mut().filter(|v| **v >= known).for_each(|v| *v += more);
+            Arc::make_mut(&mut self.surface).append(moved);
+            let channels = Arc::make_mut(&mut self.channels);
+            for from in moved.iter().map(|m| m.from as usize * CHANNELS) {
+                channels.extend_from_within(from..from + CHANNELS);
+            }
+            moved.clear();
+        }
+        let (surface, own, work) = (self.surface.clone(), round.clone(), ways.to_vec());
+        let reduced = collect(jobs, ways.len(), move |i| {
+            let ((left, _), (before, samples)) = (fewer[i].as_ref()?, own.work[work[i].0].as_ref()?);
+            let clusters = cluster::split(&surface, left);
+            let coarse = Coarse::new(&surface, before, samples, &clusters)?;
+            Some(Reduced { parents: clusters.into_iter().map(|faces| make(&surface, faces)).collect(), coarse })
+        })?;
+        measure(&self.source, reduced, jobs)
+    }
+}
+
+/// The faces that are left of a group, and the vertices they need that the surface doesn't have yet.
+fn fewer(
+    surface: &Surface,
+    channels: &[f32],
+    round: &Round,
+    (group, way): (usize, Way),
+) -> Option<(Vec<Face>, Vec<Moved>)> {
+    let (faces, _) = round.work[group].as_ref()?;
+    let target = faces.len() / 2;
+    let left = match way {
+        Way::Thin => faces.clone(),
+        Way::Half => simplify(surface, channels, faces, &round.locks, target, round.attributes)?,
+    };
+    let (left, moved) = if surface.leaves.is_some() && faces.iter().any(|f| surface.is_leaf(f)) {
+        leaves::thin(surface, faces, left, &round.locks, target)
+    } else {
+        (drop_shells(surface, left, &round.locks, target), vec![])
+    };
+    let stuck = left.is_empty() || left.len() as f64 > faces.len() as f64 * STUCK;
+    (!stuck).then_some((left, moved))
+}
+
 /// What a group became.
 struct Measured {
     parents: Vec<Made>,
-    /// How far apart they and the source are, in grid steps and in both directions.
+    /// How far apart they and the source are, in grid steps and in both directions. For leaves it is the
+    /// mean and for everything else the farthest place.
     farthest: f64,
+    leaves: [Mean; 2],
     /// By parent.
     samples: Vec<Vec<Sample>>,
+}
+
+impl Measured {
+    /// Fewer triangles can be worth a larger error.
+    fn is_better(&self, other: &Self) -> bool {
+        let cost = |m: &Self| {
+            let triangles = m.parents.iter().map(|p| p.faces.len()).sum::<usize>() as f64;
+            m.farthest.max(1.0) * triangles * triangles
+        };
+        cost(self) < cost(other)
+    }
 }
 
 /// Measures what the groups became against the source.
@@ -352,42 +450,44 @@ fn measure(
             let split = (0..count).step_by(SAMPLES_PER_JOB).map(|s| s..count.min(s + SAMPLES_PER_JOB));
             parts.extend(std::iter::once(0..0).chain(split).map(|part| (shapes.len(), part)));
             shapes.push((group, coarse));
-            Measured { farthest: 0.0, samples: vec![vec![]; parents.len()], parents }
+            let samples = vec![vec![]; parents.len()];
+            Measured { farthest: 0.0, leaves: [Mean::default(); 2], samples, parents }
         }));
     }
     let source = source.clone();
     let results = collect(jobs, parts.len(), move |i| {
         let (shape, part) = &parts[i];
         let (group, coarse) = &shapes[*shape];
+        let mut leaves = [Mean::default(); 2];
         if part.is_empty() {
-            return (*group, source.farthest(&coarse.triangles), vec![]);
+            leaves[0] = source.mean(&coarse.leaves);
+            return (*group, source.farthest(&coarse.triangles), leaves, vec![]);
         }
-        let (away, next): (Vec<f64>, Vec<_>) = coarse.samples[part.clone()].iter().map(|s| coarse.follow(s)).unzip();
-        (*group, away.into_iter().fold(0.0, f64::max), next.into_iter().flatten().collect())
+        let (mut farthest, mut next) = (0.0f64, vec![]);
+        for sample in &coarse.samples[part.clone()] {
+            let (away, onto) = coarse.follow(sample);
+            if coarse.is_leaf(sample) {
+                leaves[1].add(away, 1.0)
+            } else {
+                farthest = farthest.max(away)
+            }
+            next.extend(onto);
+        }
+        (*group, farthest, leaves, next)
     })?;
-    for (group, farthest, samples) in results {
-        let Some(measured) = &mut measured[group] else { continue };
+    for (group, farthest, leaves, samples) in results {
+        let Some(measured) = &mut measured[group] else {
+            continue;
+        };
         measured.farthest = measured.farthest.max(farthest);
+        measured.leaves.iter_mut().zip(leaves).for_each(|(all, part)| all.join(part));
         samples.into_iter().for_each(|(parent, sample)| measured.samples[parent as usize].push(sample));
     }
-    Ok(measured)
-}
-
-fn reduce_group(
-    surface: &Surface,
-    channels: &[f32],
-    faces: &[Face],
-    samples: &[Sample],
-    locks: &Locks,
-    attributes: f32,
-) -> Option<Reduced> {
-    let left = simplify(surface, channels, faces, locks, faces.len() / 2, attributes)?;
-    if left.is_empty() || left.len() as f64 > faces.len() as f64 * STUCK {
-        return None;
+    for measured in measured.iter_mut().flatten() {
+        let leaves = measured.leaves.into_iter().map(Mean::get).fold(0.0, f64::max);
+        measured.farthest = measured.farthest.max(leaves);
     }
-    let clusters = cluster::split(surface, &left);
-    let coarse = Coarse::new(surface, faces, samples, &clusters)?;
-    Some(Reduced { parents: clusters.into_iter().map(|faces| make(surface, faces)).collect(), coarse })
+    Ok(measured)
 }
 
 /// From metres back to grid steps, for ordering only.

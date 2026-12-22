@@ -138,6 +138,11 @@ pub fn register(registry: &mut Registry) {
         ))
         .register(environment())
         .register(probe())
+        .register(fields!(component::<LightProbeVolume3D>("Rendering", "LightProbeVolume3D", "Lighting");
+            vec3: size;
+            float: spacing, blend;
+            int: priority;
+        ))
         .register(camera())
         .register(rigid_body())
         .register(fields!(component::<CharacterBody3D>("Physics", "CharacterBody3D", "Physics");

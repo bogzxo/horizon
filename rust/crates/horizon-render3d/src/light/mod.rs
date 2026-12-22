@@ -11,6 +11,7 @@ use glam::{Mat4, Vec2};
 use horizon_nanite::gpu::{GpuEnvironment, GpuFroxelView, GpuLight, GpuView, SUN_SHADOWS};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
+use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
 use crate::resources::{FROXELS, Gpu, MAX_LIGHTS, SceneResources, Target, storage_buffer, uniform_buffer};
@@ -120,7 +121,9 @@ pub const PASSES: &[PassDesc] = &[
 struct LightingInputs {
     /// `GI_*`
     gi: u32,
-    pad: [u32; 3],
+    /// 1 for a face of a cube.
+    capture: u32,
+    pad: [u32; 2],
 }
 
 /// The froxel grid of a view with `lights` lights.
@@ -367,7 +370,7 @@ impl Light {
         if self.scene.as_ref().is_none_or(|s| s.made_for != ctx.scene.generation()) {
             self.scene = Some(self.scene_groups(ctx.gpu, ctx.scene));
         }
-        self.views.resize_with(ctx.world.views.len().max(ctx.view_index + 1), || None);
+        self.views.resize_with(view_slots(ctx), || None);
         let made_for = [ctx.scene.generation(), ctx.targets.generation()];
         if self.views[ctx.view_index].as_ref().is_none_or(|v| v.made_for != made_for) {
             self.views[ctx.view_index] = Some(self.view_group(ctx));
@@ -389,7 +392,7 @@ impl Light {
         let queue = &ctx.gpu.queue;
         queue.write_buffer(&view.froxel, 0, bytemuck::bytes_of(&froxel));
         let gi = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32);
-        queue.write_buffer(&view.inputs, 0, bytemuck::bytes_of(&LightingInputs { gi, pad: [0; 3] }));
+        queue.write_buffer(&view.inputs, 0, bytemuck::bytes_of(&LightingInputs { gi, capture: ctx.targets.capture.into(), pad: [0; 2] }));
         let size = size_of::<GpuFroxelView>() as u64;
         ctx.encoder.copy_buffer_to_buffer(&view.froxel, 0, &ctx.scene.froxel_view, 0, size);
         let mut pass =

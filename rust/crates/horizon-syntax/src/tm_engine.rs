@@ -19,6 +19,7 @@
 //! (which `vscode-textmate` never reads) is ignored.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -1063,7 +1064,7 @@ impl Engine {
                     last_end: 0,
                 },
                 steps: LINE_STEPS,
-                cache: HashMap::new(),
+                cache: Found::for_line(self.slots.len()),
             };
             if run
                 .tokenize_string(&text, is_first, 0, &mut stack, true, true)
@@ -1209,6 +1210,43 @@ struct CacheEntry {
     result: Option<Arc<Match>>,
 }
 
+/// What each pattern of the grammar found in the line being read, by its slot. The list goes from
+/// line to line, since making one for each costs more than most lines take to read.
+#[derive(Default)]
+struct Found {
+    entries: Vec<Option<CacheEntry>>,
+    used: Vec<u32>,
+}
+
+thread_local! {
+    static FOUND: Cell<Found> = Cell::default();
+}
+
+impl Found {
+    fn for_line(slots: usize) -> Self {
+        let mut found = FOUND.take();
+        if found.entries.len() < slots {
+            found.entries.resize_with(slots, || None);
+        }
+        found
+    }
+    fn keep(&mut self, slot: u32, entry: CacheEntry) {
+        if self.entries[slot as usize].replace(entry).is_none() {
+            self.used.push(slot);
+        }
+    }
+}
+
+impl Drop for Run<'_, '_> {
+    fn drop(&mut self) {
+        let mut found = std::mem::take(&mut self.cache);
+        for slot in found.used.drain(..) {
+            found.entries[slot as usize] = None;
+        }
+        let _ = FOUND.try_with(|cell| cell.set(found));
+    }
+}
+
 enum EndRef<'a> {
     Static(u32),
     Dynamic(&'a str),
@@ -1218,7 +1256,7 @@ struct Run<'e, 'a> {
     eng: &'e Engine,
     sink: Sink<'a>,
     steps: u64,
-    cache: HashMap<u32, CacheEntry>,
+    cache: Found,
 }
 
 impl Run<'_, '_> {
@@ -1235,7 +1273,7 @@ impl Run<'_, '_> {
         let use_cache = cacheable && !re.uses_g();
         if use_cache
             && let Some(k) = key
-            && let Some(e) = self.cache.get(&k)
+            && let Some(e) = &self.cache.entries[k as usize]
             && e.allow_a == allow_a
             && from >= e.from
             && e.result.as_ref().is_none_or(|m| m.start >= from)
@@ -1253,7 +1291,7 @@ impl Run<'_, '_> {
         self.steps -= before - budget;
         let found = r?.map(Arc::new);
         if use_cache && let Some(k) = key {
-            self.cache.insert(
+            self.cache.keep(
                 k,
                 CacheEntry {
                     from,

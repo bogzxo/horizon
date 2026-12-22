@@ -1,5 +1,5 @@
 // nanite_common.wgsl: prepended to every module below. Mirrors horizon-nanite/src/gpu.rs field for field.
-struct GpuView {                      // 368 bytes, uniform
+struct GpuView {                      // 384 bytes, uniform
     view_proj: mat4x4<f32>,           // camera-relative world -> clip, jittered, infinite reverse-Z
     inv_view_proj: mat4x4<f32>,
     prev_view_proj: mat4x4<f32>,      // last frame's, relative to last frame's camera, with its jitter
@@ -11,6 +11,7 @@ struct GpuView {                      // 368 bytes, uniform
     jitter: vec4<f32>,                // this frame's xy, last frame's xy, in NDC
     hzb_size: vec2<u32>, hzb_mips: u32, flags: u32,
     frame: u32, instance_count: u32, page_capacity: u32, sw_max_px: f32,
+    detail: vec4<f32>,                // 1 / distance from which the allowed error grows, 1 where INSTANCE_COARSER counts
 }
 struct GpuInstance {                  // 128 bytes
     world: mat3x4<f32>,               // three ROWS of the affine matrix; p' = vec4(p, 1) * world
@@ -45,7 +46,7 @@ const NONE = 0xffffffffu;
 const VIEW_ORTHO = 1u; const VIEW_HZB_VALID = 2u; const VIEW_NO_OCCLUSION = 4u;
 const INSTANCE_VISIBLE = 1u; const INSTANCE_MIRRORED = 2u;
 const INSTANCE_NO_CONE = 4u; const INSTANCE_FORCE_MASKED = 8u;
-const INSTANCE_NO_SHADOW = 16u;
+const INSTANCE_NO_SHADOW = 16u; const INSTANCE_COARSER_SHIFT = 24u;
 const PAGE_WORDS = 32768u;            // 128 KiB
 const MAX_TRIANGLES = 124u;
 const QUEUE_CAP = 262144u; const CLUSTER_CAP = 1048576u;

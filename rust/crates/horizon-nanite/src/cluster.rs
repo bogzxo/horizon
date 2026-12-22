@@ -11,7 +11,7 @@ use meshopt::{SimplifyVertex, VertexDataAdapter};
 
 use crate::gpu::{MAX_TRIANGLES, MAX_VERTICES};
 use crate::payload::{GRID_MAX, from_octahedral, octahedral};
-use crate::{CookError, CookOptions, MIN_GRID_STEP};
+use crate::{CookError, CookOptions, MIN_GRID_STEP, leaves};
 
 /// Positions further out than this, in metres, leave no room between real errors and
 /// [`ROOT_ERROR`](crate::ROOT_ERROR).
@@ -45,6 +45,7 @@ impl Vertex {
 
 /// What all levels of a mesh share. Simplifying only picks other entries of these tables, so no vertex
 /// of any level is off the grid.
+#[derive(Clone)]
 pub(crate) struct Surface {
     pub origin: Vec3,
     pub step: f32,
@@ -60,9 +61,13 @@ pub(crate) struct Surface {
     /// The vertices have colours of their own.
     pub colors: bool,
     /// By welded vertex: the part of the mesh it belongs to that hangs together.
-    shells: Vec<u32>,
+    pub shells: Vec<u32>,
     /// By shell: the diagonal of the box around it, in grid steps.
     pub shell_sizes: Vec<f64>,
+    /// By shell: whether it is a leaf. `None` if there are none.
+    pub leaves: Option<Vec<bool>>,
+    /// The two corners of the box around the source, in grid steps. No level leaves it.
+    pub room: [DVec3; 2],
 }
 
 /// A view of places for meshoptimizer.
@@ -268,9 +273,28 @@ pub(crate) fn weld(mesh: &TriMesh, options: &CookOptions) -> Result<(Surface, Ve
     let masked = mesh.slots.iter().map(|s| s.raster == RasterClass::Masked).collect();
     let colors = mesh.colors.is_some();
     let (shells, shell_sizes) = (vec![], vec![]);
-    let mut surface = Surface { origin, step, vertices, places, welded, seams, masked, colors, shells, shell_sizes };
+    let mut surface = Surface {
+        origin,
+        step,
+        vertices,
+        places,
+        welded,
+        seams,
+        masked,
+        colors,
+        shells,
+        shell_sizes,
+        leaves: None,
+        room: [DVec3::ZERO; 2],
+    };
     let faces = without_loose_slivers(&surface, indices.as_chunks::<3>().0.to_vec());
     find_shells(&mut surface, &faces);
+    surface.leaves = leaves::find(&surface, &faces);
+    surface.room = faces
+        .iter()
+        .flatten()
+        .map(|v| surface.at(*v))
+        .fold([DVec3::MAX, DVec3::MIN], |[lo, hi], p| [lo.min(p), hi.max(p)]);
     if faces.iter().all(|f| surface.cross(f) == DVec3::ZERO) {
         return Err(CookError::Empty);
     }

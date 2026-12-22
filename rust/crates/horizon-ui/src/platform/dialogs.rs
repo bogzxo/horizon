@@ -437,6 +437,25 @@ impl Drop for ScopedDialogs {
     }
 }
 
+std::thread_local! {
+    /// What one thread answers with instead of the registered provider.
+    static THREAD_DIALOGS: std::cell::RefCell<Option<Arc<dyn PlatformDialogProvider>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// RAII guard restoring the thread's own provider when dropped, see
+/// [`PlatformDialogs::use_on_this_thread`].
+pub struct ThreadDialogs {
+    previous: Option<Arc<dyn PlatformDialogProvider>>,
+}
+
+impl Drop for ThreadDialogs {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        THREAD_DIALOGS.with(|own| *own.borrow_mut() = previous);
+    }
+}
+
 /// Global opt-in registry for native OS file dialogs and confirmation alerts (mirrors C# `PlatformDialogs`).
 ///
 /// Unregistered (`is_supported() == false`) until a host explicitly registers a provider; performs
@@ -473,12 +492,23 @@ impl PlatformDialogs {
         }
     }
 
+    /// Answers this thread's questions with `provider` and leaves every other thread's alone,
+    /// for tests that run side by side.
+    #[must_use]
+    pub fn use_on_this_thread(provider: Arc<dyn PlatformDialogProvider>) -> ThreadDialogs {
+        ThreadDialogs {
+            previous: THREAD_DIALOGS.with(|own| own.borrow_mut().replace(provider)),
+        }
+    }
+
     #[must_use]
     pub fn active_provider() -> Option<Arc<dyn PlatformDialogProvider>> {
-        DIALOG_REGISTRY
-            .lock()
-            .expect("dialog registry poisoned")
-            .clone()
+        THREAD_DIALOGS.with(|own| own.borrow().clone()).or_else(|| {
+            DIALOG_REGISTRY
+                .lock()
+                .expect("dialog registry poisoned")
+                .clone()
+        })
     }
 
     #[must_use]

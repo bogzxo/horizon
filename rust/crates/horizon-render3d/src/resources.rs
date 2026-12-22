@@ -253,12 +253,14 @@ pub struct ViewResources {
     ///
     /// Bent normal in rgb and occlusion in alpha, 0 for open (3C).
     pub occlusion: wgpu::TextureView,
-    /// Indirect diffuse light arriving at a pixel (4A).
+    /// Lux of indirect light arriving at a pixel, and in alpha the share of the sky in what is around it (4G).
     pub indirect: wgpu::TextureView,
     /// Reflected light in rgb, and in alpha how much of it is known. The sky fills the rest (4B).
     pub reflections: wgpu::TextureView,
     /// Volume of scattered light in rgb and opacity in alpha (4C).
     pub fog: wgpu::TextureView,
+    /// This is a face of a cube, which shows the backs of surfaces too.
+    pub capture: bool,
 }
 
 impl ViewResources {
@@ -286,6 +288,7 @@ impl ViewResources {
             indirect: input("indirect light", flat),
             reflections: input("reflections", flat),
             fog: input("fog", wgpu::TextureDimension::D3),
+            capture: false,
         }
     }
 
