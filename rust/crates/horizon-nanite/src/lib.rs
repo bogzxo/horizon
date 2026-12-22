@@ -40,7 +40,7 @@ use gpu::{BVH_LEAF, GpuBvhNode, GpuClusterHeader, GpuMesh, HMeshHeader, HMeshPag
 /// Part of the cache key of a cooked mesh. Raise it whenever the same input cooks to other bytes.
 pub const BUILDER_VERSION: u32 = 1;
 pub const HMESH_MAGIC: [u8; 8] = *b"HZMESH01";
-pub const HMESH_VERSION: u32 = 1;
+pub const HMESH_VERSION: u32 = 2;
 /// `parent_error` of a root cluster. Finite, so that it can be multiplied without making a NaN.
 pub const ROOT_ERROR: f32 = 1.0e30;
 /// The finest grid a mesh may have, 2⁻¹⁴ m.

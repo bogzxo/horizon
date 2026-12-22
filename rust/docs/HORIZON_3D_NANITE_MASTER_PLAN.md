@@ -366,7 +366,7 @@ pub struct HMeshPage {
     pub offset: u64, pub bytes: u32, pub first_cluster: u32, pub cluster_count: u32,
     /// Range in the page-dependency list: pages that hold this page's parent clusters.
     pub first_parent: u32, pub parent_count: u32, pub lod_level: u32,
-    pub sha256: [u8; 32],
+    pub digest: [u8; 32],
 }
 
 macro_rules! layout { ($($t:ty = $size:literal),* $(,)?) => { $(const _: () = assert!(size_of::<$t>() == $size);)* } }
@@ -607,7 +607,7 @@ Depth is limited to 10 levels and the builder must rebalance to stay within it. 
 
 Page 0 holds the roots and is always loaded. Because pages go from coarse to fine, the first few hundred kilobytes of any mesh already draw a complete, watertight version of it.
 
-**Cache.** The cooker writes `.hex/cache/nanite/<sha256>.hmesh`, keyed by source bytes, options and `BUILDER_VERSION`. The same input always gives the same bytes, whatever the worker count: jobs may run in any order, but results are joined by index.
+**Cache.** The cooker writes `.hex/cache/nanite/<blake3>.hmesh`, keyed by source bytes, options and `BUILDER_VERSION`. The same input always gives the same bytes, whatever the worker count: jobs may run in any order, but results are joined by index.
 
 ### 4.7 Streaming
 
