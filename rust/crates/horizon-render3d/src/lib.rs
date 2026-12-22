@@ -23,6 +23,7 @@ pub mod fog;
 pub mod frame;
 pub mod gi;
 pub mod glass;
+pub mod grass;
 pub mod light;
 pub mod material;
 pub mod pass;

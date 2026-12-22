@@ -9,6 +9,7 @@ use horizon_core::threading::WorkScheduler;
 use horizon_nanite::MeshAsset;
 use horizon_nanite::gpu::{GpuEnvironment, GpuInstance, GpuLight, GpuMaterial};
 
+use crate::grass::GrassField;
 use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
 
 /// Written by the simulation, read by the renderer. `Send + Sync`, no `Rc`, no references into the world.
@@ -29,6 +30,7 @@ pub struct RenderWorld3D {
     pub lights: Vec<GpuLight>,
     pub probes: Vec<ReflectionProbe>,
     pub light_probes: Vec<LightProbeVolume>,
+    pub grass: Vec<GrassField>,
     pub environment: GpuEnvironment,
     /// New since the last epoch.
     pub meshes: Vec<(MeshHandle, Arc<dyn MeshAsset>)>,
@@ -51,6 +53,7 @@ impl RenderWorld3D {
         self.lights.clear();
         self.probes.clear();
         self.light_probes.clear();
+        self.grass.clear();
         self.meshes.clear();
         self.textures.clear();
         self.environment = GpuEnvironment::default();

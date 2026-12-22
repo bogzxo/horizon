@@ -12,6 +12,7 @@ use horizon::core::threading::WorkScheduler;
 use horizon::graphics::GraphicsDevice;
 use horizon::render3d::frame::{FRAME, FrameContext, Passes, Step};
 use horizon::render3d::glass::instance_flags;
+use horizon::render3d::grass::GrassField;
 use horizon::render3d::nanite::CookOptions;
 use horizon::render3d::nanite::gpu::*;
 use horizon::render3d::nanite::mesh3d::import::ImportedMaterial;
@@ -226,6 +227,18 @@ impl Stage {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
+        }
+        for land in &show.grass {
+            let words = std::fs::read(project.join(&land.file)).map_err(|e| format!("{}: {e}", land.file))?;
+            world.grass.push(GrassField {
+                origin: land.origin,
+                spacing: land.spacing,
+                size: land.size,
+                samples: words.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes(*word)).collect(),
+                low: land.low,
+                range: land.range,
+                ..GrassField::default()
+            });
         }
         let mut only_in = vec![];
         for (number, Part { cooked: mesh, places: inside, model, .. }) in parts.iter().enumerate() {
