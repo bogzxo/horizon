@@ -446,7 +446,7 @@ fn bricks_cover_what_the_leaves_cover() {
         mesh.triangle_slots.extend([0, 0]);
     }
     let cooked = horizon_nanite::cook(&mesh, &Default::default(), &horizon_nanite::SerialJobs).unwrap();
-    let cooked = horizon_nanite::brick::far(&mesh, cooked).unwrap();
+    let cooked = horizon_nanite::brick::far(&mesh, cooked, &|_, _| true).unwrap();
     let leaves: Vec<u32> = (0u32..).zip(&cooked.clusters).filter(|(_, c)| c.self_error <= 0.0).map(|(i, _)| i).collect();
     let mut cells: Vec<f32> = (cooked.clusters.iter())
         .filter(|c| c.layout_bits & CLUSTER_BRICKS != 0 && c.self_error < 0.1)
