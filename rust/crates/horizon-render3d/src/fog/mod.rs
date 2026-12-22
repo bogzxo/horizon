@@ -20,6 +20,9 @@ use crate::shaders::{COMMON, FOG, GI, SHADOW, TYPES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, begin_over_hdr, bind, filtering, over_hdr, texture_smooth};
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+
 const C: ShaderStages = ShaderStages::COMPUTE;
 const F: ShaderStages = ShaderStages::FRAGMENT;
 const DEEP: TextureViewDimension = TextureViewDimension::D3;
@@ -314,7 +317,8 @@ impl Fog {
         let inputs = GpuFogView {
             before: before.view,
             moved: (camera - from).into(),
-            fresh: (1.0 / (state.length + 1) as f32).max(FRESH),
+            // Nothing is kept of the first frame. The sun has no shadows in it yet, and shone through every roof for seconds.
+            fresh: (1.0 / state.length.max(1) as f32).max(FRESH),
             jitter: jitter(ctx.frame),
             gi: ctx.environment().gi_mode.min(ctx.view.settings.gi as u32),
             tan_before: before.tan_half,
