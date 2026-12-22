@@ -106,6 +106,7 @@ impl Render3D {
         self.uploads.lights(&self.gpu, world);
         self.picks.ask(&self.gpu, world);
         crate::gi::draw_probes(passes, &self.gpu, scene, world, self.frame);
+        [self.stats.light_probes, self.stats.light_probes_left, self.stats.light_probe_faces] = passes.gi.counts();
         if let Some(timing) = &mut self.timing {
             timing.begin(&self.gpu, world.views.len());
         }
@@ -180,6 +181,7 @@ impl Render3D {
     pub fn forget_scene(&mut self) {
         let Some((scene, passes)) = &mut self.scene else { return };
         passes.stream = crate::stream::Stream::new(&self.gpu);
+        passes.gi.forget();
         // A mesh without a record draws nothing, and a page that isn't in the table isn't read. What reports
         // of older frames say about pages goes with the old stream.
         let write = |buffer: &wgpu::Buffer, bytes: &[u8]| self.gpu.queue.write_buffer(buffer, 0, bytes);

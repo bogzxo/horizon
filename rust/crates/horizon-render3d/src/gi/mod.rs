@@ -181,6 +181,16 @@ impl Gi {
         Self { lookup: None, sampler: None, field: None, generations: 0, work: None, views: vec![] }
     }
 
+    /// All light probes, those that are still to be drawn, and the faces that were drawn ahead of this frame.
+    pub fn counts(&self) -> [u32; 3] {
+        self.work.as_ref().map_or([0; 3], Work::counts)
+    }
+
+    /// The next world is another one.
+    pub fn forget(&mut self) {
+        (self.field, self.work) = (None, None);
+    }
+
     /// Light probes that have to be drawn at least once more.
     pub fn probes_left(&self) -> usize {
         self.work.as_ref().map_or(0, Work::left)

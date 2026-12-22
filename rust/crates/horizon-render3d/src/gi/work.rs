@@ -136,6 +136,10 @@ pub struct Work {
     /// Counts up through the probes.
     next: u32,
     seen: Seen,
+    /// Faces drawn ahead of this frame.
+    faces: u32,
+    /// There are too many views to draw any.
+    rests: bool,
 }
 
 /// Draws the next faces of the light probes, `Settings3D::light_probe_faces` of them, and more until every probe has light
@@ -165,11 +169,17 @@ impl Work {
             current: None,
             next: 0,
             seen: Seen::default(),
+            faces: 0,
+            rests: false,
         }
     }
 
     pub fn left(&self) -> usize {
         self.probes.iter().filter(|probe| probe.left > 0).count()
+    }
+
+    pub fn counts(&self) -> [u32; 3] {
+        [self.probes.len() as u32, if self.rests { 0 } else { self.left() as u32 }, self.faces]
     }
 
     fn draw(&mut self, passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, frame: u32) {
@@ -183,8 +193,9 @@ impl Work {
 
         let faces = world.views.iter().map(|view| view.settings.light_probe_faces).max().unwrap_or(0);
         let faces = if starting { faces * 4 } else { faces };
+        (self.faces, self.rests) = (0, world.views.len() >= SUN_CAMERAS);
         // A mesh that isn't there yet would let the sky in.
-        if passes.stream.is_waiting() || world.views.len() >= SUN_CAMERAS {
+        if passes.stream.is_waiting() || self.rests {
             return;
         }
         let Some(copy) = self.free_copy(gpu) else { return };
@@ -192,6 +203,7 @@ impl Work {
             let Some((index, face)) = self.current.take().or_else(|| Some((self.choose()?, 0))) else { break };
             self.face(passes, gpu, scene, world, frame, (index, face), copy);
             self.current = (face + 1 < FACES).then_some((index, face + 1));
+            self.faces += 1;
         }
         self.send(gpu, copy);
     }
@@ -372,7 +384,8 @@ impl Work {
     fn look_for_changes(&mut self, passes: &Passes, world: &RenderWorld3D) {
         let meshes = passes.stream.loaded();
         let seen = &mut self.seen;
-        let changed = seen.environment != world.environment
+        let environment = light_of(&world.environment);
+        let changed = seen.environment != environment
             || seen.lights != world.lights
             || seen.meshes != meshes
             || !world.moved.is_empty();
@@ -380,7 +393,7 @@ impl Work {
             return;
         }
         let other_place = seen.meshes != meshes || !world.moved.is_empty();
-        (seen.environment, seen.meshes) = (world.environment, meshes);
+        (seen.environment, seen.meshes) = (environment, meshes);
         seen.lights.clone_from(&world.lights);
         for probe in &mut self.probes {
             if other_place {
@@ -407,6 +420,13 @@ impl Work {
         }
         starting
     }
+}
+
+/// The part of the surroundings that probes see. Fog and what is done with the finished picture is none of it.
+fn light_of(all: &GpuEnvironment) -> GpuEnvironment {
+    let GpuEnvironment { sun_direction, sun_cos_radius, sun_color, sky_intensity, ambient, gi_intensity, flags, .. } = *all;
+    let default = GpuEnvironment::default();
+    GpuEnvironment { sun_direction, sun_cos_radius, sun_color, sky_intensity, ambient, gi_intensity, flags, ..default }
 }
 
 /// A step that comes by every number below `count` once, and never stays near the last one.
@@ -446,6 +466,14 @@ mod tests {
         assert_eq!(judge(&around(0.0, 9.0, 0.05), Vec3::ZERO, 1.0, true), Verdict::Moves(Vec3::Y * 0.15));
         assert_eq!(judge(&around(0.0, 9.0, 0.05), Vec3::ZERO, 1.0, false), Verdict::Stays);
         assert_eq!(judge(&around(0.0, 9.0, 0.01), Vec3::ZERO, 1.0, false), Verdict::Off);
+    }
+
+    #[test]
+    fn a_darker_picture_is_no_reason_to_draw_probes_again() {
+        let world = GpuEnvironment { sky_intensity: 2.0, ..Default::default() };
+        let looks = GpuEnvironment { exposure_bias: 1.0, tone_map: 2, fog_density: 0.1, ..world };
+        assert_eq!(light_of(&looks), light_of(&world));
+        assert_ne!(light_of(&GpuEnvironment { sky_intensity: 1.0, ..world }), light_of(&world));
     }
 
     #[test]
