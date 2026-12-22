@@ -48,6 +48,10 @@ pub enum RunError {
     StockPlayer(String),
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+mod early;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+pub use early::prepare_graphics;
 mod gpu_probe;
 #[cfg(all(target_os = "macos", feature = "tools"))]
 mod stock_player;
@@ -436,6 +440,14 @@ impl Presenter {
         enabled: bool,
         wake: Option<Box<dyn Fn() + Send + Sync>>,
     ) -> Result<Self, RunError> {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+        if let Some((instance, gpu)) = early::take() {
+            let surface = instance.create_surface(window.clone())?;
+            // Made without knowing the window, so it can be a card that doesn't reach its screen.
+            if gpu.adapter.is_surface_supported(&surface) {
+                return Self::on_device(instance, surface, gpu, window, vsync, enabled, wake);
+            }
+        }
         let instance = Self::device_instance();
         StartupTrace::mark("graphics backends found");
         let surface = instance.create_surface(window.clone())?;
@@ -458,14 +470,36 @@ impl Presenter {
         enabled: bool,
         wake: Option<Box<dyn Fn() + Send + Sync>>,
     ) -> Result<Self, RunError> {
+        let gpu = Self::device(&instance, Some(&surface)).await?;
+        StartupTrace::mark("graphics device made");
+        Self::on_device(instance, surface, gpu, window, vsync, enabled, wake)
+    }
+
+    /// The device for the scenes of a program.
+    async fn device(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<GraphicsDevice, GraphicsError> {
         // A menu can enable adaptive scaling after device creation. Negotiate
         // the optional feature now, but allocate no markers until needed.
         #[cfg(not(feature = "nanite"))]
-        let gpu = GraphicsDevice::request_with_timestamps(&instance, Some(&surface), true).await?;
+        return GraphicsDevice::request_with_timestamps(instance, surface, true).await;
         // The same holds for a scene in 3D. Timestamps are among what this asks for.
         #[cfg(feature = "nanite")]
-        let (gpu, _) = GraphicsDevice::request_3d(&instance, Some(&surface)).await?;
-        StartupTrace::mark("graphics device made");
+        GraphicsDevice::request_3d(instance, surface)
+            .await
+            .map(|(gpu, _)| gpu)
+    }
+
+    fn on_device(
+        instance: wgpu::Instance,
+        surface: wgpu::Surface<'static>,
+        gpu: GraphicsDevice,
+        window: Arc<Window>,
+        vsync: bool,
+        enabled: bool,
+        wake: Option<Box<dyn Fn() + Send + Sync>>,
+    ) -> Result<Self, RunError> {
         let lost = Arc::new(Mutex::new(None));
         let report = Arc::downgrade(&lost);
         gpu.device.set_device_lost_callback(move |reason, message| {
@@ -2228,6 +2262,8 @@ impl GameEngine {
     pub fn run<S: Scene>(mut self, scene: S) -> Result<(), RunError> {
         StartupTrace::begin();
         StartupTrace::mark("window host");
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+        prepare_graphics();
         event_clock();
         let mut builder = EventLoop::<HostEvent>::with_user_event();
         crate::mobile::prepare_event_loop(&mut builder)?;

@@ -94,6 +94,13 @@ impl GraphicsDevice {
         self.canvas
             .get_or_init(|| crate::renderer::CanvasShared::new(&self.device))
     }
+    /// Compiles what a canvas on a target of this format needs for its first frame: the shader and the pipeline
+    /// that blends. For a thread beside the start of a program. A frame that needs the pipeline meanwhile waits
+    /// for it and doesn't compile it again.
+    pub fn warm_canvas(&self, format: wgpu::TextureFormat) {
+        self.canvas_shared()
+            .pipeline(&self.device, format, false, crate::BlendMode::Alpha);
+    }
     /// How many canvas pipelines the device has compiled so far, for measuring a start.
     #[doc(hidden)]
     pub fn canvas_pipeline_count(&self) -> usize {
