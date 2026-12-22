@@ -808,6 +808,20 @@ impl CodeEditor {
         ranges
     }
 
+    /// Puts the caret at the partner of the bracket it touches, on the same side of it. `false`
+    /// where it touches none.
+    pub fn go_to_bracket(&mut self) -> bool {
+        let Some((here, there)) = compute_bracket_pair(&self.doc, |line| self.line_spans(line))
+        else {
+            return false;
+        };
+        let behind = usize::from(self.doc.caret().column > here.column);
+        self.doc
+            .move_to(TextPosition::new(there.line, there.column + behind), false);
+        self.reveal_caret();
+        true
+    }
+
     /// Whether a line starts a range that folds (the chevron in the gutter is there for it).
     pub fn can_fold(&self, line: usize) -> bool {
         if line >= self.doc.line_count() {
@@ -909,6 +923,25 @@ mod tests {
         assert!(ranked(&items, "xyz").is_empty());
         // Nothing typed yet, so what was taken lately and then the host's order.
         assert_eq!(ranked(&items, ""), [4, 0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn the_caret_goes_to_the_other_bracket_and_back_on_the_same_side() {
+        let mut editor = CodeEditor::new("fn a() {\n    b(1);\n}\n");
+        let at = |line, column| TextPosition::new(line, column);
+        // In front of the opening one, then behind it.
+        editor.document_mut().move_to(at(0, 7), false);
+        assert!(editor.go_to_bracket());
+        assert_eq!(editor.document().caret(), at(2, 0));
+        assert!(editor.go_to_bracket());
+        assert_eq!(editor.document().caret(), at(0, 7));
+        editor.document_mut().move_to(at(0, 8), false);
+        assert!(editor.go_to_bracket());
+        assert_eq!(editor.document().caret(), at(2, 1));
+        // None touched, nothing moves.
+        editor.document_mut().move_to(at(0, 1), false);
+        assert!(!editor.go_to_bracket());
+        assert_eq!(editor.document().caret(), at(0, 1));
     }
 
     #[test]
