@@ -799,3 +799,49 @@ fn a_part_is_one_mesh_with_only_what_it_needs() {
     assert!(import_part("a.glb", &bytes, &files, "Seat (3)").is_err());
     assert!(import_part("a.obj", b"v 0 0 0", &files, "Seat").is_err());
 }
+
+#[test]
+fn the_parts_of_an_open_model_are_the_same_and_read_it_once() {
+    let (json, blob) = furnished();
+    let files = Files::with(&[("wood.png", &png(2, 2, [9, 0, 0, 255])), ("cloth.png", &png(2, 2, [0, 9, 0, 255]))]);
+    let bytes = glb(&json, &blob);
+    let names = super::outline("a.glb", &bytes).unwrap().parts;
+    let open = OpenModel::open("a.glb", &bytes, &files).unwrap();
+    assert!(files.asked.borrow().is_empty(), "no picture is read before somebody needs it");
+    let count = json["materials"].as_array().unwrap().len();
+    let materials: Vec<_> = (0..count).map(|number| open.material(number, &files).unwrap()).collect();
+    let asked = files.asked.borrow().len();
+    for name in &names {
+        let used = open.materials_of(name).unwrap();
+        let packed: Vec<_> = used.iter().map(|number| (*number, &materials[*number])).collect();
+        let part = open.part(name, &packed).unwrap();
+        assert_eq!(files.asked.borrow().len(), asked, "a part reads nothing more");
+        let alone = import_part(
+            "a.glb",
+            &bytes,
+            &Files::with(&[("wood.png", &png(2, 2, [9, 0, 0, 255])), ("cloth.png", &png(2, 2, [0, 9, 0, 255]))]),
+            name,
+        )
+        .unwrap();
+        assert_eq!((&part.warnings, part.nodes.len(), part.meshes.len()), (&alone.warnings, 1, 1));
+        let [a, b] = [&part, &alone].map(|model| &model.meshes[0]);
+        assert_eq!(
+            (&a.name, &a.slot_materials, format!("{:?}", a.mesh)),
+            (&b.name, &b.slot_materials, format!("{:?}", b.mesh))
+        );
+        for number in used {
+            let picture = |material: &ImportedMaterial, images: &[ImportedImage]| {
+                [material.base_color_map, material.normal_map, material.orm_map, material.emissive_map]
+                    .map(|map| map.map(|map| images[map].clone()))
+            };
+            let packed = &materials[number];
+            assert_eq!(
+                picture(&part.materials[number], &packed.images),
+                picture(&alone.materials[number], &alone.images)
+            );
+            assert_eq!(part.materials[number].name, alone.materials[number].name);
+        }
+    }
+    assert!(open.materials_of("Lamp").is_err() && open.part("Lamp", &[]).is_err());
+    assert!(OpenModel::open("a.obj", b"v 0 0 0", &files).is_err());
+}
