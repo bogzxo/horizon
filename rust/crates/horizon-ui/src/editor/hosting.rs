@@ -945,6 +945,21 @@ mod tests {
     }
 
     #[test]
+    fn a_block_that_is_over_does_not_stay_at_the_top() {
+        // outer 0..=9 with one 1..=3 and two 5..=8 in it.
+        let text = "outer {\n  one {\n    a\n  }\n\n  two {\n    b\n    c\n  }\n}\n";
+        let editor = CodeEditor::new(text);
+        let at_the_top = |first: usize| editor.sticky_above(first..11);
+        assert!(at_the_top(0).is_empty());
+        // Two headers would cover the rows 2 and 3, and what is below them is no longer in the first block.
+        assert_eq!(at_the_top(2), [0]);
+        assert_eq!(at_the_top(3), [0]);
+        assert_eq!(at_the_top(5), [0, 5]);
+        assert_eq!(at_the_top(7), [0]);
+        assert!(at_the_top(9).is_empty());
+    }
+
+    #[test]
     fn hints_are_one_line() {
         assert_eq!(one_line("a\r\nb\nc".to_owned()), "a b c");
         assert_eq!(one_line("plain".to_owned()), "plain");

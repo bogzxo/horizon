@@ -1531,6 +1531,20 @@ impl CodeEditor {
         (end > line).then_some((line, end))
     }
 
+    /// The headers that stay at the top while the rows from `rows` are shown. They cover rows themselves,
+    /// so the line that counts is the first one below them, not the one they hide.
+    fn sticky_above(&self, mut rows: impl Iterator<Item = usize>) -> Vec<usize> {
+        let mut covered = 0;
+        while let Some(line) = rows.next() {
+            let headers = self.sticky_lines(line);
+            if headers.len() <= covered {
+                return headers;
+            }
+            covered += 1;
+        }
+        Vec::new()
+    }
+
     pub fn sticky_lines(&self, first: usize) -> Vec<usize> {
         if !self.sticky_scroll || first == 0 {
             return Vec::new();
@@ -2305,6 +2319,21 @@ impl CodeEditor {
         }
     }
 
+    /// Brings the caret into view after a jump, in the middle when it was out of sight, so that what is
+    /// around it can be read too.
+    pub(super) fn show_place(&mut self, bounds: Rect, font: &Font) {
+        self.sync_inlays();
+        self.reveal_caret_if_folded();
+        let before = self.scroll.get().y;
+        self.ensure_caret_visible(bounds, font);
+        if self.scroll.get().y != before {
+            let row_h = self.effective_line_height(font);
+            let top = self.visual_row_of_pos(bounds, font, self.doc.caret()) as f32 * row_h;
+            let max = self.max_scroll(bounds, font).y;
+            self.scroll.get_mut().y = (top + row_h * 0.5 - bounds.height * 0.5).clamp(0., max);
+        }
+    }
+
     fn ensure_caret_visible(&mut self, bounds: Rect, font: &Font) {
         self.sync_inlays();
         self.reveal_caret_if_folded();
@@ -2318,7 +2347,7 @@ impl CodeEditor {
         if top < self.scroll.get().y + reserve {
             self.scroll.get_mut().y = (top - reserve).max(0.);
         }
-        let view_h = bounds.height.max(row_h);
+        let view_h = (bounds.height - self.level_bar_height(bounds, font)).max(row_h);
         if bottom > self.scroll.get().y + view_h {
             self.scroll.get_mut().y = bottom - view_h;
         }
@@ -2551,7 +2580,7 @@ impl CodeEditor {
                         .find_from(self.find.query.text(), self.find.options(), origin, true)
                     {
                         self.found_selection();
-                        self.ensure_caret_visible(bounds, font);
+                        self.show_place(bounds, font);
                     }
                     self.find.error = self.doc.find_error().map(|s| s.to_owned());
                 } else {
@@ -2560,15 +2589,15 @@ impl CodeEditor {
             }
             FindAction::Find(fwd) => {
                 self.perform_find(fwd);
-                self.ensure_caret_visible(bounds, font);
+                self.show_place(bounds, font);
             }
             FindAction::ReplaceOne => {
                 self.perform_replace();
-                self.ensure_caret_visible(bounds, font);
+                self.show_place(bounds, font);
             }
             FindAction::ReplaceAll => {
                 self.perform_replace_all();
-                self.ensure_caret_visible(bounds, font);
+                self.show_place(bounds, font);
             }
             FindAction::Close => self.close_find(),
         }
@@ -3743,8 +3772,9 @@ impl Widget for CodeEditor {
             }
         });
 
-        if let Some(first) = vrows.get((scroll.y / row_h).floor() as usize - first_row) {
-            let headers = self.sticky_lines(first.line);
+        let top_rows = (scroll.y / row_h).floor() as usize - first_row;
+        if let Some(rows) = vrows.get(top_rows..) {
+            let headers = self.sticky_above(rows.iter().map(|row| row.line));
             ctx.canvas.clipped(bounds, |c| {
                 for (i, line) in headers.into_iter().enumerate() {
                     let y = bounds.y + i as f32 * row_h;
@@ -3753,13 +3783,13 @@ impl Widget for CodeEditor {
                         theme.surface,
                     );
                     if self.line_numbers {
-                        c.text(
-                            font,
-                            &(line + 1).to_string(),
-                            Vec2::new(bounds.x + self.gutter_pad, y + text_y_off),
-                            self.font_px,
-                            theme.muted,
-                        );
+                        // Below the numbers of the other lines.
+                        let digits = Digits::of(line + 1);
+                        let gpx = self.gutter_px();
+                        let gy = y + ((row_h - font.line_height(gpx)) * 0.5).max(1.0);
+                        let right = bounds.x + lanes.number_right;
+                        let left = right - font.measure(digits.as_str(), gpx).x;
+                        c.text(font, digits.as_str(), Vec2::new(left, gy), gpx, theme.muted);
                     }
                     c.clipped(text_viewport, |c| {
                         c.text_with(
@@ -4388,12 +4418,11 @@ impl Widget for CodeEditor {
                             bounds,
                             font,
                             (self.scroll.get().y / h) as usize,
-                            1,
+                            5,
                         );
-                        if let Some(first) = visible.first()
-                            && let Some(&line) = self
-                                .sticky_lines(first.line)
-                                .get(((p.position.y - bounds.y) / h) as usize)
+                        if let Some(&line) = self
+                            .sticky_above(visible.iter().map(|row| row.line))
+                            .get(((p.position.y - bounds.y) / h) as usize)
                         {
                             let text = self.doc.line_at(line);
                             self.doc.move_to(
