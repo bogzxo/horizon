@@ -259,6 +259,8 @@ struct CompView {
     /// For each field of the heap object, in its order, the shadow property it stands for.
     /// Checked against the object as it is read, and made again when the two do not line up.
     fields: Rc<Vec<(Text, Option<usize>)>>,
+    /// How many fields the host gave the heap object. What comes after them a script added.
+    own: usize,
     /// Up to where `shadow` says what the heap object holds.
     seen: Seen,
     /// Of a `CharacterBody3D`, where it stood when its view was last refreshed.
@@ -1491,12 +1493,7 @@ impl GameplayHost {
 
     /// Prints what is wrong, once.
     fn say(&mut self, problem: String) {
-        // A game that goes wrong in ever new ways can't fill the memory with it.
-        if self.said.len() < 1000 && !self.said.contains(&problem) {
-            self.output.push_str(&problem);
-            self.output.push('\n');
-            self.said.insert(problem);
-        }
+        say(&mut self.output, &mut self.said, problem);
     }
 
     /// What the scripts printed since the last call. Only the newest 64 KiB are kept until then.
@@ -1779,6 +1776,7 @@ impl GameplayHost {
             ty.names(name, |names| mirror(heap, handle, names, value))?;
         }
         heap.set_field(view_handle, field, Value::Object(handle))?;
+        let own = heap.object(handle)?.iter().len();
         if let Some(view) = self.state.views.get_mut(&id) {
             view.comps.push(CompView {
                 field: field.to_owned(),
@@ -1786,6 +1784,7 @@ impl GameplayHost {
                 handle,
                 shadow: props,
                 fields: Rc::default(),
+                own,
                 seen: Seen::default(),
                 #[cfg(feature = "nanite")]
                 character: None,
@@ -2183,7 +2182,10 @@ impl GameplayHost {
                 continue;
             }
             let Ok(fields) = heap.object(comp.handle) else { continue };
-            comp.line_up(fields);
+            comp.line_up(fields, &mut |part, name| {
+                let problem = format!("'{part}' has no '{name}' that a script can set. Setting it does nothing.");
+                say(&mut self.output, &mut self.said, problem);
+            });
             let before = comp_writes.len();
             for ((_, property), (_, value)) in comp.fields.iter().zip(fields.iter()) {
                 let Some(property) = *property else { continue };
@@ -3801,6 +3803,16 @@ enum At {
     Space(Vec3),
 }
 
+/// Prints what is wrong, unless it was `said` before.
+fn say(output: &mut String, said: &mut HashSet<String>, problem: String) {
+    // A game that goes wrong in ever new ways can't fill the memory with it.
+    if said.len() < 1000 && !said.contains(&problem) {
+        output.push_str(&problem);
+        output.push('\n');
+        said.insert(problem);
+    }
+}
+
 /// The component behind `me.body`.
 const BODY: &str = "Horizon.Physics.CharacterControllerComponent2D";
 
@@ -3865,8 +3877,9 @@ impl CompView {
         true
     }
 
-    /// Makes `self.fields` match the heap object again if it does not.
-    fn line_up(&mut self, object: &Fields) {
+    /// Makes `self.fields` match the heap object again if it does not. `stranger` gets the name of the part and
+    /// each name that scripts added to it and that stands for nothing.
+    fn line_up(&mut self, object: &Fields, stranger: &mut dyn FnMut(&str, &str)) {
         let same = |((a, _), (b, _)): (&(Text, Option<usize>), (&Text, &Value))| a.shares_storage(b) || a == b;
         if self.fields.len() == object.iter().len() && self.fields.iter().zip(object.iter()).all(same) {
             return;
@@ -3875,8 +3888,11 @@ impl CompView {
             let stands_for = |k: &str| self.ty.names(k, |names| names.answers_to(field));
             self.shadow.iter().position(|(k, _)| stands_for(k))
         };
-        let fields = object.iter().map(|(name, _)| (name.clone(), property(name.as_str())));
-        self.fields = Rc::new(fields.collect());
+        let fields: Vec<_> = object.iter().map(|(name, _)| (name.clone(), property(name.as_str()))).collect();
+        for (name, _) in fields.iter().skip(self.own).filter(|(_, property)| property.is_none()) {
+            stranger(&self.field, name.as_str());
+        }
+        self.fields = Rc::new(fields);
     }
 }
 

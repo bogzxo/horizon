@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeMap, fmt::Write as _, fs, io, path::Path, sync::Arc};
 
-use hidl_compiler::gameplay::schema::{self, Component, D3, Member, MemberKind};
+use hidl_compiler::gameplay::schema::{self, Component, D2, D3, Member, MemberKind};
 use horizon::{
     assets2d::{Assets2D, PropertyKind, Registry, SceneAssets, SceneSpec, SpawnReport},
     components3d::{Camera3D, RigidBody3D, WorldEnvironment3D},
@@ -272,6 +272,65 @@ fn host_binds_every_schema_entry() {
 fn registered() -> Vec<String> {
     let components = Registry::standard().components().into_iter();
     components.map(|c| c.short_name).filter(|name| name.ends_with("3D")).collect()
+}
+
+/// `hidl check` says that a component of a 2D game has no such member when the table has none. So the table has
+/// everything a script can read or write there, and nothing else.
+#[test]
+fn the_table_of_the_2d_components_is_what_scripts_find() {
+    let registry = Registry::standard();
+    let mut body = String::new();
+    let mut scene = String::from("scene 2d\nentity Probe { Probe probe {} }\n");
+    // Every entity has a transform. It is no part of it that a script finds.
+    for component in D2.components.iter().filter(|c| c.name != "Transform2D") {
+        let name = component.name;
+        for property in registry.properties(name).unwrap() {
+            let snake: String = (property.name.char_indices())
+                .flat_map(|(at, c)| (at > 0 && c.is_uppercase()).then_some('_').into_iter().chain(c.to_lowercase()))
+                .collect();
+            assert!(component.members.iter().any(|m| m.name == snake), "{name}.{snake} is not in the table");
+        }
+        // A map is the only one that needs a file.
+        let given = if name == "Tilemap2D" { "asset_path: \"maps/small.tmx\"" } else { "" };
+        let _ = writeln!(scene, "entity Has{name} {{ {name} part {{ {given} }} }}");
+        for member in component.members.iter().filter(|m| m.kind != MemberKind::Event) {
+            // What can only be read is there once a document has set it. An old name can only be set.
+            if member.writable || member.kind == MemberKind::Method {
+                let _ = writeln!(body, "seen = scene.Has{name}.part.{};", member.name);
+            }
+            for old in member.aliases {
+                let _ = writeln!(body, "scene.Has{name}.part.{old} = scene.Has{name}.part.{};", member.name);
+            }
+        }
+    }
+    let map = r#"<map version="1.0" orientation="orthogonal" width="1" height="1" tilewidth="8" tileheight="8"></map>"#;
+    let script = format!(
+        "behaviour Probe {{ var ran: int = 0; on fixed_tick(dt) {{ var seen: dynamic = null;\n{body} this.ran += 1; }} }}"
+    );
+    let files = [("scripts/Probe.hor", script.as_str()), ("scenes/Main.scene.hor", &scene), ("maps/small.tmx", map)];
+    let mut game = boot(&Files::new(&files), "scenes/Main.scene.hor", on_the_vm);
+    game.step();
+    assert_eq!((game.number("ran"), game.host.take_output().as_str()), (1.0, ""));
+}
+
+/// The compiler refuses this. It can't know what `query` finds, though, so the game says it as well, once.
+#[test]
+fn a_member_that_is_not_there_is_reported_when_a_script_sets_it() {
+    let script = "behaviour Probe { on fixed_tick(dt) {
+        for (sign in world.query(\"crate\")) { sign.look.order = 3; sign.look.sorting_order = 4; }
+    } }";
+    let scene = "scene 2d
+        entity Probe { Probe probe {} }
+        entity A { tag: crate Sprite2D look {} }
+        entity B { tag: crate Sprite2D look {} }";
+    let files = Files::new(&[("scripts/Probe.hor", script), ("scenes/Main.scene.hor", scene)]);
+    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
+    for _ in 0..3 {
+        game.step();
+    }
+    assert_eq!(game.host.take_output(), "'look' has no 'order' that a script can set. Setting it does nothing.\n");
+    let sprite = game.host.registry().read_component(&game.world, game.entity("B"), "Sprite2D").unwrap();
+    assert!(sprite.contains(&("OrderInLayer".into(), Value::Number(4.0))), "{sprite:?}");
 }
 
 fn load(registry: &Registry, text: &str) -> (World, SpawnReport) {
