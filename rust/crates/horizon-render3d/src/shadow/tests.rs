@@ -186,8 +186,11 @@ fn ten_thousand_movers_leave_far_pages_alone() {
         let mut world = yard([1280, 720], [8192, 8192]);
         world.lights = lamps();
         let first = world.instances.len();
+        // Not quite in rows. Where the edges of a row all meet the middles of texels, rounding decides each of them, and
+        // that differs with the place a page has in the atlas.
+        let mut random = Random(7);
         for i in 0..10_000 {
-            let [x, y, z] = [i % 25, i / 25 % 16, i / 400].map(|v| v as f32 * 0.3);
+            let [x, y, z] = [i % 25, i / 25 % 16, i / 400].map(|v| v as f32 * 0.3 + random.between(0.0, 0.1));
             let place = Vec3::new(18.0 + x, 0.2 + y, -26.0 + z);
             world.instances.push(instance(BOX, place, Quat::IDENTITY, Vec3::splat(0.1)));
         }
