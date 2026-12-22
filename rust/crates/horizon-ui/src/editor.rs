@@ -64,6 +64,10 @@ const FOLD_TEXT_GAP: f32 = 6.0;
 const LARGE_FILE_LINES: usize = 1_500;
 const INITIAL_HIGHLIGHT_WINDOW: usize = 280;
 const HIGHLIGHT_LOOKAHEAD: usize = 200;
+/// What a frame spends on the lines of a long file nobody looks at yet, in steps of so many lines.
+#[cfg(not(target_arch = "wasm32"))]
+const READ_ON_TIME: std::time::Duration = std::time::Duration::from_millis(3);
+const READ_ON_LINES: usize = 50;
 
 /// The columns a wrapped row of a line shows, and the part of the preedit text in it.
 type WrapSlice = (usize, usize, Option<Range<usize>>);
@@ -286,6 +290,29 @@ impl Syntax {
             self.mark_fresh(before..after);
         } else {
             self.mark_all_fresh();
+        }
+    }
+    /// How far the grammar has read, everything when there is none.
+    fn lines_read(&self) -> usize {
+        self.textmate
+            .as_ref()
+            .map_or(usize::MAX, TextMateHighlighter::lexed_line_count)
+    }
+    /// Reads on for a part of a frame, so the rest of a long file never holds one up. Returns
+    /// whether there is more.
+    fn read_on(&mut self, doc: &TextDocument) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let began = std::time::Instant::now();
+        loop {
+            self.read_through(doc, self.lines_read() + READ_ON_LINES);
+            if self.lines_read() >= doc.line_count() {
+                return false;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if began.elapsed() < READ_ON_TIME {
+                continue;
+            }
+            return true;
         }
     }
     fn read_edit(&mut self, doc: &TextDocument, edit: SyntaxTextEdit) {
@@ -3846,22 +3873,13 @@ impl Widget for CodeEditor {
         // Incrementally finish TextMate lexing on large files so the full minimap stays colored.
         self.syntax();
         if let Some(syntax) = self.syntax.get_mut()
-            && let Some(tm) = syntax.textmate.as_ref()
+            && syntax.lines_read() < self.doc.line_count()
         {
-            let total = self.doc.line_count();
-            let lexed = tm.lexed_line_count();
-            if lexed < total {
-                let target = (lexed + 1500).min(total);
-                syntax.read_through(&self.doc, target);
-                let more = syntax
-                    .textmate
-                    .as_ref()
-                    .is_some_and(|tm| tm.lexed_line_count() < total);
-                syntax.sync_truncated();
-                ctx.redraw();
-                if more {
-                    ctx.request_smooth();
-                }
+            let more = syntax.read_on(&self.doc);
+            syntax.sync_truncated();
+            ctx.redraw();
+            if more {
+                ctx.request_smooth();
             }
         }
         self.refresh_prediction();
