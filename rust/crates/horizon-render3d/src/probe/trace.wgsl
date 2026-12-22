@@ -37,6 +37,9 @@ fn trace(start: vec3<f32>, way: vec3<f32>) -> Found {
     // A ray towards the camera ends in front of it.
     if b.w < 0.0 { reach = min(reach, (a.w - view.near * 1.5) / -b.w); }
     if a.w <= 0.0 || reach <= 0.0 { return nothing; }
+    let along = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
+    let back = dot(way, normalize(select(-start, along, (view.flags & VIEW_ORTHO) != 0u)));
+    if back >= 0.8 { return nothing; }
     let e = a + b * reach;
     let size = view.viewport.xy;
     let origin = vec3<f32>((a.xy / a.w * vec2<f32>(0.5, -0.5) + 0.5) * size, a.z / a.w);
@@ -81,7 +84,8 @@ fn trace(start: vec3<f32>, way: vec3<f32>) -> Found {
             let hit = view.inv_view_proj * vec4<f32>((at / size - 0.5) * vec2<f32>(2.0, -2.0), max(there, 1.0e-9), 1.0);
             // Beside the edge of the screen it fades out, so that nothing pops in.
             let border = min(at, size - at) / size;
-            let share = smoothstep(0.0, 0.05, min(border.x, border.y));
+            // So does what comes back towards the eye: the screen shows the other side of the things on that way.
+            let share = smoothstep(0.0, 0.1, min(border.x, border.y)) * (1.0 - smoothstep(0.3, 0.8, back));
             return Found(at, length(hit.xyz / hit.w - start), share);
         }
         t = out + 0.01 / longest;
