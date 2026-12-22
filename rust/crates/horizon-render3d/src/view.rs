@@ -239,8 +239,7 @@ mod tests {
 
     #[test]
     fn instance_rows_transform_a_point() {
-        let (position, rotation, scale) =
-            (Vec3::new(1.0, 2.0, 3.0), Quat::from_rotation_z(0.5), Vec3::new(1.0, -4.0, 2.0));
+        let (position, rotation, scale) = (Vec3::new(1.0, 2.0, 3.0), Quat::from_rotation_z(0.5), Vec3::new(1.0, -4.0, 2.0));
         let (rows, largest) = instance_rows(position, rotation, scale);
         let p = Vec3::new(0.3, 0.6, -0.9);
         let world = rows.map(|row| Vec4::from(row).dot(p.extend(1.0)));

@@ -26,7 +26,9 @@ use crate::resources::{
 };
 use crate::shaders::{COMMON, GEOMETRY, TYPES};
 use crate::view::{self, ViewInputs};
-use crate::{Caps3D, DebugView, GpuLayers, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D};
+use crate::{
+    Caps3D, DebugView, GpuLayers, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
+};
 
 struct ViewState {
     resources: ViewResources,
@@ -538,8 +540,7 @@ impl Timing {
     }
 
     fn record(&mut self, passes: &mut Passes, ctx: &mut FrameContext<'_>) {
-        let (Some((queries, _)), true) = (&self.queries, self.recording.is_some() && ctx.view_index < self.views)
-        else {
+        let (Some((queries, _)), true) = (&self.queries, self.recording.is_some() && ctx.view_index < self.views) else {
             return frame::record(passes, ctx);
         };
         let first = ctx.view_index * Self::MARKS;
@@ -712,7 +713,8 @@ fn cs_pick() {
 ";
 
 fn geometry_entries(scene: &SceneResources) -> [wgpu::BindGroupEntry<'_>; 5] {
-    let buffers = [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, &scene.visible_clusters];
+    let buffers =
+        [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, &scene.visible_clusters];
     let mut at = 0;
     buffers.map(|buffer| {
         at += 1;
@@ -788,9 +790,8 @@ impl Picks {
                 continue;
             };
             let size = view::render_size(view);
-            let rendered = |axis: usize| {
-                (u64::from(slot.pixel[axis]) * u64::from(size[axis]) / u64::from(view.extent[axis])) as u32
-            };
+            let rendered =
+                |axis: usize| (u64::from(slot.pixel[axis]) * u64::from(size[axis]) / u64::from(view.extent[axis])) as u32;
             let ask = GpuPickAsk { pixel: [rendered(0), rendered(1)], slot: at as u32, unused: [0; 61] };
             gpu.queue.write_buffer(&pipeline.asks, (at * size_of::<GpuPickAsk>()) as u64, bytemuck::bytes_of(&ask));
             slot.late.get_or_insert_with(|| Late::new(gpu, "pick read-back", size_of::<GpuPick>() as u64));
@@ -880,7 +881,11 @@ const PAINT: PassDesc = PassDesc {
     max_storage: 5,
     shader: &[COMMON, TYPES, GEOMETRY, PAINT_WGSL],
     groups: &[
-        &[pass::uniform::<GpuView>(0, F), pass::texture_uint(1, F), pass::uniform::<GpuEnvironment>(2, F)],
+        &[
+            pass::uniform::<GpuView>(0, F),
+            pass::texture_uint(1, F),
+            pass::uniform::<GpuEnvironment>(2, F),
+        ],
         &[pass::storage(0, F), pass::storage(1, F), pass::storage(2, F), pass::storage(3, F), pass::storage(4, F)],
     ],
 };
@@ -1115,13 +1120,8 @@ mod tests {
                 world.instances = (0..instances).map(|i| instance_at(i, 0.0)).collect();
                 let down = glam::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
                 let camera = Camera { position: Vec3::Y * 8.0, rotation: down, ..Default::default() };
-                world.views = vec![View3D {
-                    layer: GpuLayer(0),
-                    extent: [320, 200],
-                    camera,
-                    previous: camera,
-                    ..Default::default()
-                }];
+                world.views =
+                    vec![View3D { layer: GpuLayer(0), extent: [320, 200], camera, previous: camera, ..Default::default() }];
                 Self { device, render, layers: GpuLayers::default(), world }
             }
 
