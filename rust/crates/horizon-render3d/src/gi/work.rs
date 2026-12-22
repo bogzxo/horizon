@@ -8,6 +8,7 @@ use glam::Vec3;
 use horizon_core::log_warning;
 use horizon_nanite::gpu::{GpuEnvironment, GpuLight};
 
+use super::ease::ease;
 use super::grid::{Grid, rows};
 use super::keep::{self, Saving};
 use super::{Field, GATHER_PASS, LIGHT, PASSES, PLACE, SIGHT, Stage, is_wanted};
@@ -149,6 +150,8 @@ pub struct Work {
     saved: Option<[u64; 2]>,
     /// The light is another one than that of the file.
     new: bool,
+    /// The light in the scene changed, and there may be a file for what it is now.
+    look: bool,
     saving: Option<Saving>,
 }
 
@@ -168,6 +171,7 @@ pub fn draw_probes(passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, w
     }
     let mut work = passes.gi.work.take().unwrap_or_else(|| Work::new(gpu));
     work.draw(passes, gpu, scene, world, frame);
+    ease(&mut passes.gi, gpu);
     passes.gi.work = Some(work);
 }
 
@@ -191,6 +195,7 @@ impl Work {
             calm: 0,
             saved: None,
             new: false,
+            look: false,
             saving: None,
         }
     }
@@ -233,6 +238,10 @@ impl Work {
             self.faces += 1;
             self.new = true;
         }
+        let at_once = starting || !passes.gi.eases;
+        if let Some(field) = passes.gi.field.as_mut().filter(|_| self.faces > 0) {
+            field.behind.new_light(at_once);
+        }
         self.send(gpu, copy);
     }
 
@@ -269,6 +278,8 @@ impl Work {
         // Answers of before would move probes that are somewhere else now.
         self.copies.iter_mut().for_each(|copy| copy.probes.clear());
         self.current = None;
+        // Nobody has seen anything of a volume that isn't there yet.
+        field.behind.new_light(!passes.gi.eases || field.grids.iter().all(|grid| grid.share <= 0.0));
         field.grids.iter_mut().for_each(|grid| grid.share = 1.0);
         (self.saved, self.new) = (Some(stood), false);
         true
@@ -453,6 +464,10 @@ impl Work {
             || seen.meshes != meshes
             || !world.moved.is_empty();
         if !changed {
+            // Only once the light rests, or a sun that moves would ask for a file in every frame.
+            if std::mem::take(&mut self.look) {
+                self.load(passes, gpu, world);
+            }
             return;
         }
         let other_light = seen.environment != environment || seen.lights != world.lights;
@@ -460,9 +475,10 @@ impl Work {
         (seen.environment, seen.meshes) = (environment, meshes);
         seen.lights.clone_from(&world.lights);
         // While a scene is loaded everything in it is new. When all of it is there it is compared with the file.
-        if !other_light && self.saved.is_some() || other_light && self.load(passes, gpu, world) {
+        if !other_light && self.saved.is_some() {
             return;
         }
+        self.look |= other_light;
         self.saved = None;
         for probe in &mut self.probes {
             if other_place {

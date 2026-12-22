@@ -36,7 +36,7 @@ fn layouts_match_wgsl() {
 }
 
 #[derive(Clone, Copy)]
-struct Block {
+pub struct Block {
     center: Vec3,
     half: Vec3,
     turn: Quat,
@@ -46,13 +46,13 @@ struct Block {
 
 const WHITE: Vec3 = Vec3::splat(0.7);
 
-fn block(low: Vec3, high: Vec3, color: Vec3) -> Block {
+pub fn block(low: Vec3, high: Vec3, color: Vec3) -> Block {
     Block { center: (low + high) * 0.5, half: (high - low) * 0.5, turn: Quat::IDENTITY, color, glow: Vec3::ZERO }
 }
 
 /// Floor, ceiling, and the walls at -x, +x, -z and +z around a room with these inner corners. They share the corners: where
 /// blocks only touch, single pixels see through between them.
-fn walls(low: Vec3, high: Vec3, thick: f32) -> Vec<Block> {
+pub fn walls(low: Vec3, high: Vec3, thick: f32) -> Vec<Block> {
     let t = thick;
     let b = |l: [f32; 3], h: [f32; 3]| block(l.into(), h.into(), WHITE);
     let ([x, y, z], [u, v, w]) = (low.to_array(), high.to_array());
@@ -76,13 +76,13 @@ fn pierced(wall: Block, [x, y]: [f32; 2], [u, v]: [f32; 2]) -> Vec<Block> {
 
 /// The scene as it is on paper.
 #[derive(Default)]
-struct Paper {
-    blocks: Vec<Block>,
+pub struct Paper {
+    pub blocks: Vec<Block>,
     lamps: Vec<(Vec3, Vec3)>,
     /// The way to the sun, and its lux.
     sun: Option<(Vec3, Vec3)>,
     sky: Vec3,
-    volumes: Vec<LightProbeVolume>,
+    pub volumes: Vec<LightProbeVolume>,
 }
 
 impl Paper {
@@ -142,7 +142,7 @@ impl Paper {
         sum * PI / paths as f32
     }
 
-    fn stage(&self, rig: &Rig, camera: Camera) -> Stage {
+    pub fn stage(&self, rig: &Rig, camera: Camera) -> Stage {
         self.stage_of(rig, camera, [320, 180])
     }
     fn stage_of(&self, rig: &Rig, camera: Camera, extent: [u32; 2]) -> Stage {
@@ -193,7 +193,7 @@ impl Paper {
 }
 
 /// Probes in a box, a metre apart.
-fn volume(low: Vec3, high: Vec3) -> LightProbeVolume {
+pub fn volume(low: Vec3, high: Vec3) -> LightProbeVolume {
     LightProbeVolume {
         entity: 1,
         position: (low + high) * 0.5,
@@ -209,7 +209,7 @@ fn painted(color: Vec3, glow: Vec3) -> GpuMaterial {
     GpuMaterial { base_color: color.extend(1.0).into(), emissive: glow.into(), metallic: 0.0, roughness: 1.0, ..Default::default() }
 }
 
-fn run(rig: &Rig, stage: &mut Stage, frames: usize) {
+pub fn run(rig: &Rig, stage: &mut Stage, frames: usize) {
     for _ in 0..frames {
         let encoder = stage.record(rig, FRAME, |_, _| ());
         rig.device.submit(encoder);
@@ -218,7 +218,7 @@ fn run(rig: &Rig, stage: &mut Stage, frames: usize) {
 }
 
 /// Draws frames until no probe has anything left to do and the volume is there.
-fn bake(rig: &Rig, stage: &mut Stage) {
+pub fn bake(rig: &Rig, stage: &mut Stage) {
     let start = std::time::Instant::now();
     let before = stage.frame;
     for _ in 0..5_000 {
@@ -292,7 +292,7 @@ fn compare(paper: &Paper, rig: &Rig, stage: &Stage, name: &str, paths: usize) ->
 }
 
 const NOON: f32 = 90_000.0;
-fn noon() -> Paper {
+pub fn noon() -> Paper {
     let to_sun = -Vec3::from(sun_from(50.0, 30.0));
     Paper { sun: Some((to_sun, Vec3::splat(NOON))), sky: Vec3::splat(5_000.0), ..Default::default() }
 }
@@ -422,6 +422,44 @@ fn opened_door_lights_the_room() {
         println!("{:6} 60 frames after it shut: {dark:.2} lux", rig.name);
         assert!(dark < last * 0.05, "{dark} of {last}");
         assert!(error < 0.25, "{error}");
+    });
+}
+
+/// A lamp goes to three times its strength, and no pixel gets there in steps that show.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn other_light_comes_in_without_steps() {
+    Rig::each(module_path!(), "other_light_comes_in_without_steps", |rig| {
+        let (mut paper, camera) = cornell();
+        // A metre apart, or the test takes minutes.
+        paper.volumes = vec![volume(Vec3::new(-2.75, 0.0, -2.75), Vec3::new(2.75, 5.5, 2.75))];
+        let mut stage = paper.stage_of(&rig, camera, [160, 160]);
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        stage.passes.gi.eases = true;
+        // A few probes a frame, as in a large scene.
+        stage.world.views[0].settings.light_probe_faces = 24;
+        let first = lux(&rig, &stage, "lamp_before");
+        paper.lamps.iter_mut().for_each(|(_, candela)| *candela *= 3.0);
+        paper.light(&mut stage);
+        let (mut last, mut largest, mut frames) = (first.clone(), 0.0f32, 0);
+        while frames < 20 || stage.passes.gi.probes_left() > 0 {
+            run(&rig, &mut stage, 1);
+            let now = lux(&rig, &stage, "lamp_between");
+            let steps = now.iter().zip(&last).zip(&first).map(|((now, last), first)| {
+                (now.dot(LUMA) - last.dot(LUMA)).abs() / first.dot(LUMA).max(1.0)
+            });
+            largest = steps.fold(largest, f32::max);
+            (last, frames) = (now, frames + 1);
+            assert!(frames < 2000, "{} probes are left", stage.passes.gi.probes_left());
+        }
+        let mean = |lux: &[Vec3]| lux.iter().map(|l| l.dot(LUMA)).sum::<f32>();
+        let grown = mean(&last) / mean(&first);
+        println!("{:6} {grown:.3} times the light after {frames} frames, at most {:.1} % of the old light in one", rig.name, largest * 100.0);
+        assert!((grown - 3.0).abs() < 0.1, "{grown}");
+        // The eye adds up the light of about 100 ms, and what changes within that is a jump to it. At 60 frames a second those
+        // are 6 frames. A tenth of the way in one frame at most spreads the change over 10 or more, and the way is 200 % long.
+        assert!(largest < 0.2, "{largest}");
     });
 }
 
