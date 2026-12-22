@@ -112,17 +112,26 @@ impl PlatformDialogProvider for NativeDialogs {
             || matches!(result, MessageDialogResult::Custom(label) if label == confirm)
     }
 
-    // The plain Yes/No/Cancel set, because custom labels need a Common Controls 6 manifest.
+    // Where the application has no Common Controls 6 manifest the system shows its own
+    // Yes, No and Cancel, which answer the same question.
     fn ask_save_changes(&self, title: &str, message: &str) -> SaveChoice {
+        const SAVE: &str = "Save";
+        const DISCARD: &str = "Don't Save";
         let result = MessageDialog::new()
             .set_title(title)
             .set_description(message)
             .set_level(MessageLevel::Warning)
-            .set_buttons(MessageButtons::YesNoCancel)
+            .set_buttons(MessageButtons::YesNoCancelCustom(
+                SAVE.to_owned(),
+                DISCARD.to_owned(),
+                "Cancel".to_owned(),
+            ))
             .show();
         match result {
             MessageDialogResult::Yes => SaveChoice::Save,
             MessageDialogResult::No => SaveChoice::Discard,
+            MessageDialogResult::Custom(label) if label == SAVE => SaveChoice::Save,
+            MessageDialogResult::Custom(label) if label == DISCARD => SaveChoice::Discard,
             _ => SaveChoice::Cancel,
         }
     }
