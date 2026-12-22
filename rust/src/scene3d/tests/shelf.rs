@@ -3,11 +3,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use glam::Vec3;
+use glam::{Affine3A, Vec3};
 
-use crate::assets3d::{CookTicket, Keep, MeshSource};
+use crate::assets3d::{AssetPath, CookTicket, Keep, MeshSource};
 use crate::blockout3d::BlockKey;
 use crate::blockout3d::shape::canonical_spec;
+use crate::render3d::nanite::mesh3d::import::{ImportedNode, ModelOutline};
 use crate::render3d::nanite::{CookOptions, MeshAsset, SerialJobs, cook, fixtures};
 use crate::scene::{EntityId, Spatial, Transform3D, World};
 use crate::scene3d::meshes::{MeshLibrary3D, MeshState3D, ReadyMesh3D};
@@ -24,6 +25,8 @@ pub(super) struct Shelf {
     /// What tickets had before their last replacement, while `slow` is on.
     pub(super) before: HashMap<u64, ReadyMesh3D>,
     pub(super) replaced: Vec<Keep>,
+    /// Every model is a trunk with seven twigs, a metre apart along X.
+    pub(super) tree: bool,
 }
 
 pub(super) fn ready(mesh: Arc<dyn MeshAsset>) -> ReadyMesh3D {
@@ -77,6 +80,18 @@ impl MeshLibrary3D for Shelf {
     }
     fn is_replacing(&self, _: CookTicket) -> bool {
         self.slow
+    }
+    fn outline(&self, _: &AssetPath) -> Option<ModelOutline> {
+        let node = |i: usize| ImportedNode {
+            name: String::new(),
+            parent: (i > 0).then_some(i - 1),
+            transform: Affine3A::from_translation(if i > 0 { Vec3::X } else { Vec3::ZERO }),
+            mesh: Some(usize::from(i > 0)),
+        };
+        self.tree.then(|| ModelOutline {
+            nodes: (0..8).map(node).collect(),
+            parts: vec!["Trunk".into(), "Twig".into()],
+        })
     }
     fn version(&self) -> u64 {
         self.edition

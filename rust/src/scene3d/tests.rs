@@ -692,3 +692,38 @@ fn a_scene_without_a_3d_camera_draws_as_it_always_did() {
     assert!(frame.world3d.is_none());
     assert_eq!(batches(&frame.canvas), ["batch"]);
 }
+
+/// A tree of one trunk and seven equal twigs has nine places in the list: its own, which is for far away, and one for
+/// each part. They come with their meshes and go with the entity.
+#[test]
+fn a_tree_is_drawn_in_parts_near_by() {
+    let mut stage = Stage::new();
+    stage.shelf.lock().unwrap().tree = true;
+    stage.extractor.share_parts(true);
+    let id = stage.mesh(Vec3::X * 3.0);
+    // What the twigs grow on asks for their meshes in one frame and has them in the next.
+    stage.frame();
+    let frame = stage.frame();
+    let shown = |frame: &WorldFrame3D, kind: u32| -> Vec<(usize, GpuInstance)> {
+        let of = |i: &GpuInstance| i.flags & INSTANCE_VISIBLE != 0 && i.flags & (INSTANCE_WHOLE | INSTANCE_PART) == kind;
+        frame.instances.iter().copied().enumerate().filter(|(_, i)| of(i)).collect()
+    };
+    let (whole, parts) = (shown(&frame, INSTANCE_WHOLE), shown(&frame, INSTANCE_PART));
+    assert_eq!((whole.len(), parts.len()), (1, 8));
+    assert!(parts.iter().all(|(_, part)| part.user as usize == whole[0].0 && part.entity == whole[0].1.entity));
+    let mut places: Vec<f32> = parts.iter().map(|(_, part)| x_of(part.world)).collect();
+    places.sort_by(f32::total_cmp);
+    assert_eq!(places, [3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]);
+    let hit = |at: usize| Pick3D { entity: id.index() as u32, instance: at as u32, position: Vec3::ZERO, normal: Vec3::Y };
+    assert_eq!(stage.extractor.entity_at(&hit(parts[5].0)), Some(id));
+    drop(frame);
+
+    stage.move_to(id, Vec3::X * 13.0);
+    let frame = stage.frame();
+    assert!(shown(&frame, INSTANCE_PART).iter().all(|(_, part)| x_of(part.world) >= 13.0));
+    drop(frame);
+
+    stage.world.destroy(id);
+    let frame = stage.frame();
+    assert!(frame.instances.iter().all(|i| i.flags & INSTANCE_VISIBLE == 0));
+}

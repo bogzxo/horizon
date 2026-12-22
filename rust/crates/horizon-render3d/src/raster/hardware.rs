@@ -456,6 +456,15 @@ pub(crate) mod rig {
             scene
         }
 
+        /// The clusters and pages of a cooked mesh, none of them shown yet.
+        pub fn of(mesh: &horizon_nanite::NaniteMesh) -> Self {
+            Self {
+                headers: mesh.clusters.clone(),
+                pages: (0..mesh.pages.len()).map(|page| mesh.page_words(page as u32).to_vec()).collect(),
+                ..Self::new(&[])
+            }
+        }
+
         /// Virtual pages lie in the heap in reverse order.
         fn slot(&self, page: usize) -> u32 {
             (self.pages.len() - 1 - page) as u32

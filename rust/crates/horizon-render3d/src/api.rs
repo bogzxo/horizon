@@ -267,6 +267,8 @@ impl Settings3D {
     pub fn low() -> Self {
         Self {
             threshold_px: 2.0,
+            triangle_budget: 1_000_000,
+            detail_distance: 60.0,
             render_scale: 0.67,
             shadow_pool: [2048, 2048],
             gi: GiMode::Sky,
@@ -277,10 +279,18 @@ impl Settings3D {
         }
     }
 
+    /// The defaults with limits for large scenes. The defaults themselves have none, because pictures and probes that
+    /// are drawn once build on them.
+    pub fn balanced() -> Self {
+        Self { triangle_budget: 3_000_000, detail_distance: 120.0, ..Self::default() }
+    }
+
     /// The geometry heap is cut to what the device can bind.
     pub fn high() -> Self {
         Self {
             threshold_px: 0.7,
+            triangle_budget: 6_000_000,
+            detail_distance: 250.0,
             shadow_pool: [8192, 4096],
             gi: GiMode::RadianceCache,
             glass_layers: 4,

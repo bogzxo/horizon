@@ -424,6 +424,76 @@ fn software_equals_hardware_except_at_edges() {
     });
 }
 
+/// A bush of loose leaves whose far levels are bricks, from the distance where a cell is as large as a pixel. It has to
+/// cover about as much as its leaves do, whatever way it is turned, and stretched or mirrored too.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn bricks_cover_what_the_leaves_cover() {
+    use horizon_nanite::mesh3d::{MaterialSlot, RasterClass, TriMesh};
+    let mut random = Random(12);
+    let slots = vec![MaterialSlot { name: "Leaves".into(), raster: RasterClass::Masked }];
+    let mut mesh = TriMesh { slots, ..TriMesh::default() };
+    for _ in 0..12_000 {
+        let turn = random.rotation();
+        let middle = random.rotation() * Vec3::X * random.between(0.5, 1.0);
+        let first = mesh.positions.len() as u32;
+        for (u, v) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            mesh.positions.push(middle + turn * Vec3::new(u * 0.03, v * 0.02, 0.0));
+            mesh.normals.push(turn * Vec3::Z);
+            mesh.uvs.push(glam::Vec2::new(u, v) * 0.5 + 0.5);
+        }
+        mesh.indices.extend([[first, first + 1, first + 2], [first, first + 2, first + 3]]);
+        mesh.triangle_slots.extend([0, 0]);
+    }
+    let cooked = horizon_nanite::cook(&mesh, &Default::default(), &horizon_nanite::SerialJobs).unwrap();
+    let cooked = horizon_nanite::brick::far(&mesh, cooked).unwrap();
+    let leaves: Vec<u32> = (0u32..).zip(&cooked.clusters).filter(|(_, c)| c.self_error <= 0.0).map(|(i, _)| i).collect();
+    let mut cells: Vec<f32> = (cooked.clusters.iter())
+        .filter(|c| c.layout_bits & CLUSTER_BRICKS != 0 && c.self_error < 0.1)
+        .map(|c| c.self_error)
+        .collect();
+    cells.dedup();
+    assert!(!cells.is_empty(), "the bush has bricks");
+    Bench::each("bricks_cover_what_the_leaves_cover", |mut bench| {
+        let turned = |x, y| Quat::from_rotation_y(x) * Quat::from_rotation_x(y);
+        let places = [
+            (Quat::IDENTITY, Vec3::ONE),
+            (turned(0.8, 0.6), Vec3::ONE),
+            (turned(2.0, -0.4), Vec3::new(-1.0, 1.0, 1.0)),
+            (turned(0.3, 1.2), Vec3::new(1.0, 1.4, 0.8)),
+        ];
+        for (cell, (rotation, scale)) in cells.iter().flat_map(|cell| places.map(|place| (*cell, place))) {
+            let view = View3D { extent: [640, 360], ..Default::default() };
+            let away = cell * uniform_of(&view).view_proj[1][1] * 180.0;
+            let mut scene = Scene::of(&cooked);
+            let bush = scene.place(Vec3::NEG_Z * away, rotation, scale);
+            let mut whole = Scene::of(&cooked);
+            whole.instances.clone_from(&scene.instances);
+            leaves.iter().for_each(|cluster| _ = whole.show(BIN_MASKED, bush, *cluster));
+            whole.first[BIN_MASKED as usize] = leaves.len() as u32;
+            let mut loaded = bench.load(&Lists::hardware(whole), HardwareRaster::VertexPulling);
+            let expected = bench.draw(&mut loaded, &view, SoftwareRaster::Off);
+            let bricks = (0u32..).zip(&cooked.clusters).filter(|(_, c)| c.self_error == cell);
+            bricks.for_each(|(cluster, _)| _ = scene.show(BIN_OPAQUE, bush, cluster));
+            let lists = Lists::hardware(scene).pick(|_, _| true);
+            let mut loaded = bench.load(&lists, HardwareRaster::VertexPulling);
+            for tier in bench.tiers() {
+                let image = bench.draw(&mut loaded, &view, tier);
+                let share = image.covered() as f32 / expected.covered() as f32;
+                println!(
+                    "{} {tier:?}, cells of {cell} m at {away:.0} m: {} clusters for {}, {} px for {}, {share:.2}",
+                    bench.rig.name,
+                    lists.software.len(),
+                    leaves.len(),
+                    image.covered(),
+                    expected.covered(),
+                );
+                assert!((0.7..1.5).contains(&share), "{share}");
+            }
+        }
+    });
+}
+
 /// A wavy ground in clusters that share their borders. Every pixel sees it, and neighbours are in different
 /// bins.
 fn ground(random: &mut Random, across: usize, tilt: f32) -> Scene {

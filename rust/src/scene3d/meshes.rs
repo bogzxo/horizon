@@ -9,7 +9,7 @@ use crate::assets3d::{
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::{BlockKey, BlockSpec};
 use crate::core::threading::WorkScheduler;
-use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
+use crate::render3d::nanite::mesh3d::import::{ImportedMaterial, ModelOutline};
 use crate::render3d::nanite::{CookOptions, MeshAsset};
 use crate::render3d::{LightStore, MeshHandle};
 use crate::scene::{ComponentId, World};
@@ -60,6 +60,10 @@ pub trait MeshLibrary3D: Send {
         None
     }
     fn texture_state(&self, _ticket: CookTicket) -> Option<CookState<TextureFile>> {
+        None
+    }
+    /// The nodes of a model and the names of its meshes, for models that are drawn in parts. Read at once.
+    fn outline(&self, _model: &AssetPath) -> Option<ModelOutline> {
         None
     }
     /// Gives the colliders of a world the shapes of the meshes they stand beside. Called before every tick.
@@ -119,6 +123,10 @@ impl MeshLibrary3D for CookService {
 
     fn texture_state(&self, ticket: CookTicket) -> Option<CookState<TextureFile>> {
         CookService::texture_state(self, ticket)
+    }
+
+    fn outline(&self, model: &AssetPath) -> Option<ModelOutline> {
+        CookService::outline(self, model).ok()
     }
 
     fn provide_collisions(&mut self, world: &mut World) {
@@ -362,6 +370,11 @@ impl MeshTable {
                 entry.poll(&mut *library, epoch);
             }
         }
+    }
+
+    /// See [`MeshLibrary3D::outline`].
+    pub fn outline(&self, model: &AssetPath) -> Option<ModelOutline> {
+        self.library.as_ref()?.lock().outline(model)
     }
 
     /// Whether an instance waits for its mesh.
