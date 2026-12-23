@@ -21,7 +21,8 @@ struct Fill { face: u32, side: u32, roughness: f32, texels: f32, lamps: u32 }   
 const BODY = 0.35;
 
 /// The most light that a surface may send. Every surface gets a lamp's own light from the lamp, with a highlight, so the shade
-/// or bulb around it must not shine out of the picture a second time. A lamp's body is what lies close to it and faces away.
+/// or bulb around it must not shine out of the picture a second time. A lamp's body is what lies close to it and faces away, and
+/// the inside of a shade, which is closer still than a wall behind the lamp.
 fn most_of(pixel: vec2<u32>, z: f32) -> vec3<f32> {
     var most = vec3<f32>(60000.0);
     if fill.lamps == 0u { return most; }
@@ -33,8 +34,8 @@ fn most_of(pixel: vec2<u32>, z: f32) -> vec3<f32> {
     n -= vec3<f32>(select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0)) * max(-n.z, 0.0), 0.0);
     for (var i = 0u; i < fill.lamps; i++) {
         let to_light = lights[i].position - p;
-        let reach = max(BODY, 2.0 * lights[i].source_radius);
-        if dot(to_light, to_light) > reach * reach || dot(n, to_light) > 0.0 || all(lights[i].color <= vec3<f32>(0.0)) { continue; }
+        let reach = max(2.0 * lights[i].source_radius, select(0.0, BODY, dot(n, to_light) <= 0.0));
+        if dot(to_light, to_light) > reach * reach || all(lights[i].color <= vec3<f32>(0.0)) { continue; }
         // About as bright as a white wall a metre away from the lamp.
         most = min(most, max(lights[i].color, vec3<f32>(0.0)) / 3.14159265);
     }

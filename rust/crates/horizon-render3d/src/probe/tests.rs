@@ -48,6 +48,42 @@ fn a_floor_mirrors_what_stands_on_it() {
     });
 }
 
+/// From a roughness of 0.2 on four pixels share a ray. The picture there is hardly another than just before it, also at the
+/// edges of what stands on the floor.
+#[test]
+#[ignore = "needs a GPU"]
+fn rough_floors_share_their_rays() {
+    Rig::each(module_path!(), "rough_floors_share_their_rays", |rig| {
+        let camera = looking(Vec3::new(0.0, 1.5, 6.0), Vec3::new(0.0, 0.5, 0.0));
+        let settings = Settings3D { gtao: false, bloom: false, taa: false, ..Default::default() };
+        let mut stage = Stage::new(&rig, View3D { extent: SIZE, camera, previous: camera, cut: false, settings, ..Default::default() });
+        stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], ..Zeroable::zeroed() };
+        let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+        let floor = GpuMaterial { base_color: [1.0; 4], metallic: 1.0, roughness: 0.19, ..Default::default() };
+        let unlit = GpuMaterial { base_color: [0.8, 0.8, 0.8, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+        stage.place(cube, Vec3::new(0.0, -0.1, 0.0), Quat::IDENTITY, Vec3::new(20.0, 0.2, 12.0), floor);
+        for x in -4..5 {
+            stage.place(cube, Vec3::new(x as f32 * 0.6, 0.5, 0.0), Quat::from_rotation_y(0.4), Vec3::new(0.2, 1.0, 0.2), unlit);
+        }
+        stage.settle(&rig);
+        let mut seen = |roughness: f32| {
+            stage.world.materials[0].roughness = roughness;
+            stage.shoot(&rig);
+            crate::light::tests::texels(&rig, &stage.targets.reflections)
+        };
+        // Two steps between roughnesses, of which only the second one also shares.
+        let [before, alone, shared] = [0.18, 0.19, 0.21].map(&mut seen);
+        let off = |a: &[Vec3], b: &[Vec3]| {
+            let mut all: Vec<_> = a.iter().zip(b).filter(|(a, b)| a.x + b.x > 0.0).map(|(a, b)| (a.x - b.x).abs()).collect();
+            all.sort_by(f32::total_cmp);
+            (all.len(), all.iter().sum::<f32>() / all.len() as f32, all[all.len() * 99 / 100])
+        };
+        let (own, both) = (off(&before, &alone), off(&alone, &shared));
+        println!("{}: {} pixels mirror something, off by {:.4} and {:.4} for 99 of 100, alone {:.4} and {:.4}", rig.name, both.0, both.1, both.2, own.1, own.2);
+        assert!(both.0 > 10_000 && both.1 < 0.02 && both.2 < 0.15);
+    });
+}
+
 /// Without reflections the image is that of the sky alone, and no memory is held for them.
 #[test]
 #[ignore = "needs a GPU"]
