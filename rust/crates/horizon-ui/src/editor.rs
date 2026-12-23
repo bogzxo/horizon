@@ -22,6 +22,7 @@ mod modal;
 mod prediction;
 mod reading;
 mod shaped;
+mod twin;
 pub use caret::{CaretStyle, FastCaret};
 pub(crate) use inlays::InlaySource;
 pub use modal::{ModalDialect, ModalMode};
@@ -56,7 +57,7 @@ pub use self::hosting::{FoldingRange, InlineHint, LineHighlight, RangeHighlight}
 pub use self::overlays::{CodeLensItem, WhitespaceMode};
 use self::overlays::{
     LensHitRect, compute_bracket_pair, compute_bracket_scope,
-    merged_line_spans, minimap_rect, minimap_rect_for_content, paint_bracket_match,
+    follow_edits, merged_line_spans, minimap_rect, minimap_rect_for_content, paint_bracket_match,
     paint_indent_guides, paint_lenses_for_line, paint_minimap, paint_rulers, paint_span_modifiers,
     paint_todo_highlights, paint_whitespace, rebuild_minimap_bars, sync_semantic_index,
     MinimapBar, MinimapCacheKey,
@@ -66,10 +67,13 @@ use self::overlays::{
 const FOLD_TEXT_GAP: f32 = 6.0;
 /// Above this line count, initial open lexes only the visible viewport plus lookahead.
 const LARGE_FILE_LINES: usize = 1_500;
-const INITIAL_HIGHLIGHT_WINDOW: usize = 280;
+/// A screen of them. The rest is read behind the frames.
+const INITIAL_HIGHLIGHT_WINDOW: usize = 100;
 const HIGHLIGHT_LOOKAHEAD: usize = 200;
 /// How many lines are read between two looks at the clock.
 const READ_ON_LINES: usize = 50;
+/// How many lines a frame looks for folds in, and measures the width of.
+const LINES_A_FRAME: usize = 16_384;
 /// How many seconds after the last scrolled or edited frame the reading goes on.
 const READ_ON_REST: f32 = 0.1;
 
@@ -104,12 +108,17 @@ struct EditorCache {
     wrap_inlays: u64,
     max_width_version: u64,
     max_line_px: f32,
+    /// How many lines `max_line_px` is the longest of. A long file is measured over several frames.
+    widths_read: usize,
+    lines_read_before: (usize, usize),
 
     folds_version: u64,
     folds_native_rev: u64,
     folds_language: Option<Language>,
     syntax_folds: Vec<FoldRange>,
     fold_lines: Vec<overlays::FoldLine>,
+    /// How many of `fold_lines` were read. Frames read those of a long file piece by piece.
+    folds_read: usize,
     fold_max_end: Vec<usize>,
 
     semantic_index: SemanticIndex,
@@ -138,6 +147,14 @@ struct EditorCache {
 }
 
 /// The range the wheel zooms the text of an editor within.
+/// A place in the text and how far it is from the top of the view, as long as nothing else scrolls.
+#[derive(Clone, Copy)]
+struct KeptPlace {
+    at: TextPosition,
+    from_top: f32,
+    scroll: Vec2,
+}
+
 const MIN_ZOOM_FONT: f32 = 8.0;
 const MAX_ZOOM_FONT: f32 = 48.0;
 
@@ -193,7 +210,9 @@ pub struct CodeEditor {
     /// The caret, scroll and view size a jump left, so a view resized right after it keeps the caret in view.
     revealed: Option<(TextPosition, Vec2, Vec2)>,
     scroll_dirty: bool,
-    previous_scroll: Vec2,
+    previous_scroll: std::cell::Cell<Vec2>,
+    /// What the next paint puts back to its place in the view, after the size of the text changed.
+    kept_place: std::cell::Cell<Option<KeptPlace>>,
     /// Where the last frame stood in which version of the text, and the seconds since either changed.
     rested_at: Option<(Vec2, u64)>,
     rested: f32,
@@ -214,6 +233,8 @@ pub struct CodeEditor {
     find: FindState,
     pub sticky_scroll: bool,
     folded: Vec<(usize, usize)>,
+    /// The state of the editor whose text this one shows, see `follow`.
+    followed: Option<twin::Followed>,
     external_folds_dirty: bool,
     snippet: Option<crate::snippets::SnippetSession>,
     services: crate::editor_services::EditorServices,
@@ -476,7 +497,8 @@ impl CodeEditor {
                 crate::motion::ScrollEase::CODE_EDITOR_OMEGA,
             ),
             scroll_dirty: false,
-            previous_scroll: Vec2::ZERO,
+            previous_scroll: Default::default(),
+            kept_place: Default::default(),
             rested_at: None,
             rested: f32::INFINITY,
             match_pulse: None,
@@ -493,6 +515,7 @@ impl CodeEditor {
             find: FindState::default(),
             sticky_scroll: true,
             folded: Vec::new(),
+            followed: None,
             external_folds_dirty: false,
             snippet: None,
             services,
@@ -563,8 +586,56 @@ impl CodeEditor {
     pub fn font_size(&self) -> f32 {
         self.font_px
     }
+    /// The caret stays where it is in the view, or the text at the top when the caret isn't there.
     pub fn set_font_size(&mut self, px: f32) {
-        self.font_px = px.max(1.0);
+        let px = px.max(1.0);
+        if px == self.font_px {
+            return;
+        }
+        let kept = self.kept_place.get();
+        if kept.is_none_or(|kept| kept.scroll != self.scroll.get())
+            && let Some((bounds, font)) = self.painted()
+        {
+            self.kept_place.set(Some(self.place_to_keep(bounds, &font)));
+        }
+        let y = self.scroll.get().y;
+        self.scroll_ease_y.set_offset(y, y);
+        self.font_px = px;
+    }
+
+    fn place_to_keep(&self, bounds: Rect, font: &Font) -> KeptPlace {
+        let (row, scroll) = (self.effective_line_height(font), self.scroll.get());
+        let from_top =
+            |at: TextPosition| self.visual_row_of_pos(bounds, font, at) as f32 * row - scroll.y;
+        let caret = self.doc.caret();
+        let y = from_top(caret);
+        let seen = y > -row && y < bounds.height && !self.is_line_folded_hidden(caret.line);
+        let (at, from_top) = if seen {
+            (caret, y)
+        } else {
+            let top = self.hit_position(bounds, font, Vec2::new(bounds.x, bounds.y));
+            (top.0, from_top(top.0))
+        };
+        KeptPlace {
+            at,
+            from_top,
+            scroll,
+        }
+    }
+
+    /// After the size changed, a row at the lower edge is shown whole.
+    fn put_place_back(&self, bounds: Rect, font: &Font) {
+        let kept = self.kept_place.take();
+        let Some(kept) = kept.filter(|kept| kept.scroll == self.scroll.get()) else {
+            return;
+        };
+        let row = self.effective_line_height(font);
+        let y = self.visual_row_of_pos(bounds, font, kept.at) as f32 * row;
+        let from_top = kept.from_top.min(bounds.height - row);
+        let max = self.max_scroll(bounds, font);
+        let next = Vec2::new(self.scroll.get().x, y - from_top).clamp(Vec2::ZERO, max);
+        self.scroll.set(next);
+        self.previous_scroll.set(next);
     }
 
     /// The size the wheel last zoomed the text to, once, for a host to keep and give to its
@@ -611,7 +682,7 @@ impl CodeEditor {
         self.scroll.set(next);
         self.scroll_ease_y.set_offset(next.y, max.y);
         // The old place was for the old size: nothing moves between the two.
-        self.previous_scroll = next;
+        self.previous_scroll.set(next);
         self.update_ime_area(ctx, bounds, font);
         ctx.redraw();
     }
@@ -664,7 +735,8 @@ impl CodeEditor {
         self.services.set_inlays(Vec::new());
         self.doc.set_text(text.into());
         self.scroll.set(Vec2::ZERO);
-        self.previous_scroll = Vec2::ZERO;
+        self.previous_scroll.set(Vec2::ZERO);
+        self.kept_place.set(None);
         self.match_pulse = None;
         self.folded.clear();
         self.composition_text.clear();
@@ -808,6 +880,10 @@ impl CodeEditor {
     pub fn is_find_focused(&self) -> bool {
         self.find.open && self.find.focused
     }
+    /// Takes the keyboard out of the find bar and leaves the bar open.
+    pub fn focus_text(&mut self) {
+        self.find.focused = false;
+    }
     pub fn close_find(&mut self) {
         self.find.open = false;
         self.find.focused = false;
@@ -910,7 +986,7 @@ impl CodeEditor {
         }
         if self.scroll_pixels() != y {
             if !self.scroll_dirty {
-                self.previous_scroll = self.scroll.get();
+                self.previous_scroll.set(self.scroll.get());
             }
             self.scroll.get_mut().y = y;
             self.scroll_dirty = true;
@@ -1602,10 +1678,16 @@ impl CodeEditor {
         headers
     }
     fn ensure_syntax_folds(&self) {
+        self.read_syntax_folds(usize::MAX);
+    }
+
+    /// Brings the folds up to date, in a text not looked at before only `most` lines further.
+    fn read_syntax_folds(&self, most: usize) {
         let ver = self.doc.version();
         {
             let cache = self.cache.borrow();
             if cache.folds_version == ver
+                && cache.folds_read >= self.doc.line_count()
                 && cache.folds_language == Some(self.language)
                 && cache.folds_native_rev == self.hosting.native_rev
             {
@@ -1613,7 +1695,7 @@ impl CodeEditor {
             }
         }
         let mut cache = self.cache.borrow_mut();
-        let ranges = self.read_folds(&mut cache);
+        let ranges = self.read_folds(&mut cache, most);
         let ranges = self.merge_native_folds(ranges);
         cache.folds_version = ver;
         cache.folds_native_rev = self.hosting.native_rev;
@@ -1635,7 +1717,7 @@ impl CodeEditor {
 
     /// The folds of the text. After an edit only the lines it touched are looked at again, and
     /// those the highlighter had to read again because of it.
-    fn read_folds(&self, cache: &mut EditorCache) -> Vec<FoldRange> {
+    fn read_folds(&self, cache: &mut EditorCache, most: usize) -> Vec<FoldRange> {
         let count = self.doc.line_count();
         let fresh = std::mem::take(&mut *self.syntax().fresh.borrow_mut());
         let known = cache.fold_lines.len();
@@ -1654,6 +1736,11 @@ impl CodeEditor {
                 edit.start_line..=edit.old_end_line,
                 std::iter::repeat_n(overlays::FoldLine::default(), lines.len()),
             );
+            if edit.start_line < cache.folds_read {
+                cache.folds_read = (cache.folds_read + lines.end)
+                    .saturating_sub(edit.old_end_line + 1)
+                    .max(lines.end);
+            }
             Some(lines)
         } else {
             None
@@ -1663,12 +1750,15 @@ impl CodeEditor {
             None => {
                 cache.fold_lines.clear();
                 cache.fold_lines.resize(count, overlays::FoldLine::default());
-                (0..count, Default::default())
+                cache.folds_read = 0;
+                (0..0, Default::default())
             }
         };
+        let unread = cache.folds_read..cache.folds_read.saturating_add(most).min(count);
+        cache.folds_read = unread.end;
         let syntax = self.syntax();
         let fresh = fresh.map(|lines| lines.start.min(count)..lines.end.min(count));
-        for line in touched.chain(fresh.into_iter().flatten()) {
+        for line in touched.chain(fresh.into_iter().flatten()).chain(unread) {
             cache.fold_lines[line] =
                 overlays::FoldLine::read(self.doc.line_at(line), syntax.line(line));
         }
@@ -2399,11 +2489,13 @@ impl CodeEditor {
         );
         let mut cache = self.cache.borrow_mut();
         let count = self.doc.line_count();
-        if cache.width_key == Some(key) && cache.max_width_version == ver {
+        let unchanged = cache.width_key == Some(key) && cache.max_width_version == ver;
+        if unchanged && cache.widths_read >= count {
             return cache.max_line_px;
         }
-        let mut affected = 0..count;
-        if cache.width_key == Some(key)
+        let mut affected = 0..0;
+        if unchanged {
+        } else if cache.width_key == Some(key)
             && cache.max_width_version.wrapping_add(1) == ver
             && let Some(edit) = self.doc.recent_edit()
             && edit.old_end_line < cache.widths.len()
@@ -2415,16 +2507,25 @@ impl CodeEditor {
                 edit.start_line..=edit.old_end_line,
                 std::iter::repeat_n(0., affected.len()),
             );
+            if edit.start_line < cache.widths_read {
+                cache.widths_read = (cache.widths_read + affected.end)
+                    .saturating_sub(edit.old_end_line + 1)
+                    .max(affected.end);
+            }
         } else {
+            cache.widths.clear();
             cache.widths.resize(count, 0.);
+            cache.widths_read = 0;
         }
+        let unread = cache.widths_read..(cache.widths_read + LINES_A_FRAME).min(count);
+        cache.widths_read = unread.end;
         let opts = self.text_options(None);
         if cache.width_key != Some(key) {
             cache.cell = shaped::monospace_cell(&font, self.font_px, &opts);
         }
         let cell = cache.cell;
         let services = self.services();
-        for line in affected {
+        for line in affected.chain(unread) {
             let text = self.doc.line_at(line);
             // Nearly every line of code. Shaping all lines of a long file takes seconds.
             let shaped = cell
@@ -2447,6 +2548,10 @@ impl CodeEditor {
             return Vec2::new(0.0, max_y);
         }
         let mut max_w = self.cached_max_line_px(font);
+        if self.cache.borrow().widths_read < self.doc.line_count() {
+            // Longer lines may come, so what is scrolled to the side stays there.
+            max_w = max_w.max(self.scroll.get().x + self.text_area_width(bounds, font));
+        }
         if !self.composition_text.is_empty() {
             let font = self.editor_font(font);
             let text = self.doc.line_at(self.doc.caret().line);
@@ -2472,7 +2577,7 @@ impl CodeEditor {
     }
 
     fn ensure_paint_caches(&self) {
-        self.ensure_syntax_folds();
+        self.read_syntax_folds(LINES_A_FRAME);
         let mut cache = self.cache.borrow_mut();
         let doc_ver = self.doc.version();
         let caret = self.doc.caret();
@@ -2482,14 +2587,25 @@ impl CodeEditor {
             let EditorCache {
                 semantic_index,
                 rich_semantic_spans,
+                semantic_version,
+                semantic_doc_version,
                 ..
             } = &mut *cache;
-            sync_semantic_index(
-                semantic_index,
-                rich_semantic_spans,
-                &self.doc,
-                &self.services,
-            );
+            if *semantic_version == self.services.semantic_tokens_version() {
+                follow_edits(
+                    semantic_index,
+                    rich_semantic_spans,
+                    &self.doc,
+                    *semantic_doc_version,
+                );
+            } else {
+                sync_semantic_index(
+                    semantic_index,
+                    rich_semantic_spans,
+                    &self.doc,
+                    &self.services,
+                );
+            }
             cache.semantic_version = self.services.semantic_tokens_version();
             cache.semantic_doc_version = doc_ver;
         }
@@ -2871,7 +2987,7 @@ impl Widget for CodeEditor {
         if self.annotation_cursor(point) || self.swatch_cursor(point) {
             return Some(Cursor::Pointer);
         }
-        if let Some((_, font)) = self.cache.borrow().painted_view.clone()
+        if let Some((_, font)) = self.painted()
             && self.gutter_cursor(bounds, &font, point)
         {
             return Some(Cursor::Pointer);
@@ -2923,7 +3039,7 @@ impl Widget for CodeEditor {
     }
 
     fn interpolating(&self) -> bool {
-        !self.dragging && !self.minimap_dragging && self.previous_scroll != self.scroll.get()
+        !self.dragging && !self.minimap_dragging && self.previous_scroll.get() != self.scroll.get()
     }
 
     fn paint_between(&self, ctx: &mut Paint<'_>, fraction: f32) {
@@ -2939,6 +3055,7 @@ impl Widget for CodeEditor {
         self.cache.borrow_mut().painted_versions =
             Some((self.doc.version(), self.services.semantic_tokens_version()));
         self.cache.borrow_mut().painted_view = Some((bounds, font.clone()));
+        self.put_place_back(bounds, font);
         let max = self.max_scroll(bounds, font);
         if let Some(fraction) = self.take_pending_scroll_fraction() {
             let mut at = self.scroll.get();
@@ -2952,7 +3069,7 @@ impl Widget for CodeEditor {
         let target = self.scroll.get();
         let mut scroll = target;
         let scale = ctx.scale.max(0.001);
-        let pixels = (target - self.previous_scroll.clamp(Vec2::ZERO, max)) * scale;
+        let pixels = (target - self.previous_scroll.get().clamp(Vec2::ZERO, max)) * scale;
         if fraction < 1.
             && self.interpolating()
             && !ctx.pressed
@@ -3938,11 +4055,11 @@ impl Widget for CodeEditor {
         }
         let font = self.code_font.borrow().as_ref()?.1.clone();
         let list = self.completion_bounds(bounds, viewport, &font)?;
-        Some(
-            self.services
-                .suggest_bounds()
-                .map_or(list, |shown| list.union(shown)),
-        )
+        let shown = [
+            self.services.suggest_bounds(),
+            self.services.signature_room(bounds, list),
+        ];
+        Some(shown.into_iter().flatten().fold(list, Rect::union))
     }
 
     fn paint_overlay(&self, ctx: &mut Paint<'_>) {
@@ -3978,7 +4095,7 @@ impl Widget for CodeEditor {
         }
         self.tick_match_pulse(ctx, dt);
         if !self.scroll_dirty {
-            self.previous_scroll = self.scroll.get();
+            self.previous_scroll.set(self.scroll.get());
         }
         if std::mem::take(&mut self.scroll_dirty) {
             if ctx.bounds.height > 0. {
@@ -4021,6 +4138,15 @@ impl Widget for CodeEditor {
             if more {
                 ctx.request_smooth();
             }
+        }
+        // Drawing reads the folds and widths of a long text piece by piece. As long as it gets on it goes on.
+        let (count, cache) = (self.doc.line_count(), self.cache.get_mut());
+        let read = (cache.folds_read, cache.widths_read);
+        let part = |read: usize| read > 0 && read < count;
+        if std::mem::replace(&mut cache.lines_read_before, read) != read
+            && (part(read.0) || part(read.1))
+        {
+            ctx.redraw();
         }
         self.refresh_prediction();
         self.narrow_completions();
@@ -5174,6 +5300,20 @@ mod tests {
             modifiers: Modifiers::default(),
             mouse: Vec2::ZERO,
         }
+    }
+
+    #[test]
+    fn the_strip_of_marks_has_a_cursor_with_wrapped_lines() {
+        let mut ed = CodeEditor::new("one\ntwo\nthree");
+        ed.set_word_wrap(true);
+        ed.cache.get_mut().painted_view = Some((bounds(), Font::mono()));
+        ed.on_gutter_pressed = Some(Box::new(|_| {}));
+        assert_eq!(
+            ed.cursor(bounds(), Vec2::new(3.0, 5.0)),
+            Some(Cursor::Pointer)
+        );
+        // A room is as high as the wrapped lines leave it.
+        assert!(ed.open_room_space(1, 60.0));
     }
 
     #[test]

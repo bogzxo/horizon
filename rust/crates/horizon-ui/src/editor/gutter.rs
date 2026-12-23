@@ -279,6 +279,31 @@ impl Gutter {
         }
     }
 
+    /// Whether the marks that belong to the text are those of another gutter.
+    pub(super) fn same_marks(&self, other: &Self) -> bool {
+        self.marks == other.marks
+            && self.changes == other.changes
+            && self.exec_marker == other.exec_marker
+            && self.heat == other.heat
+            && self.worker_heat == other.worker_heat
+            && self.line_values == other.line_values
+    }
+
+    pub(super) fn take_marks_of(&mut self, other: &Self) {
+        self.marks.clone_from(&other.marks);
+        self.changes.clone_from(&other.changes);
+        self.changed.clone_from(&other.changed);
+        self.deleted.clone_from(&other.deleted);
+        self.exec_marker = other.exec_marker;
+        self.heat.clone_from(&other.heat);
+        self.heat_max = other.heat_max;
+        self.worker_heat.clone_from(&other.worker_heat);
+        self.worker_heat_max = other.worker_heat_max;
+        self.heat_labels.clone_from(&other.heat_labels);
+        self.line_values.clone_from(&other.line_values);
+        self.redraw = true;
+    }
+
     pub(super) fn take_redraw(&mut self) -> bool {
         std::mem::take(&mut self.redraw)
     }
@@ -312,7 +337,8 @@ impl CodeEditor {
 
     /// A diff's two columns of numbers: every line's in the old version and in the new one,
     /// counted from 1 and 0 where the line is not in one of them (a line taken out has no new
-    /// number). `None` for the one column of the lines' own numbers.
+    /// number). Without old ones there is one column, for lines that come from elsewhere. `None` for
+    /// the one column of the lines' own numbers.
     pub fn set_diff_line_numbers(&mut self, numbers: Option<(Vec<u32>, Vec<u32>)>) {
         let g = &mut self.gutter;
         g.diff_biggest = numbers.as_ref().map_or(0, |(old, new)| {
@@ -498,7 +524,7 @@ impl CodeEditor {
             || !self.gutter.line_values.is_empty();
         let telemetry_width = if debug { TELEMETRY_W } else { 0.0 };
         let digits = self.number_digits();
-        let digits = if self.diff_columns().is_some() {
+        let digits = if self.diff_columns().is_some_and(|(old, _)| !old.is_empty()) {
             digits * 2 + 1
         } else {
             digits

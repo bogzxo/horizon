@@ -490,6 +490,16 @@ impl EditorServices {
     pub fn diagnostics(&self) -> &[DiagnosticDecoration] {
         &self.diagnostics
     }
+    pub(crate) fn same_diagnostics(&self, other: &Self) -> bool {
+        let same = |(a, b): (&DiagnosticDecoration, &DiagnosticDecoration)| {
+            a.range == b.range && a.severity == b.severity && a.message == b.message
+        };
+        self.diagnostics.len() == other.diagnostics.len()
+            && self.diagnostics.iter().zip(&other.diagnostics).all(same)
+    }
+    pub(crate) fn take_diagnostics_of(&mut self, other: &Self) {
+        self.diagnostics.clone_from(&other.diagnostics);
+    }
     pub fn clear_diagnostics(&mut self) {
         self.diagnostics.clear();
     }
@@ -545,7 +555,7 @@ impl EditorServices {
         self.completion_additional_edits.clear();
         self.completion_lsp_additional_edits.clear();
         self.popup = if self.completions.is_empty() {
-            PopupKind::None
+            self.under_the_list()
         } else {
             PopupKind::Completion
         };
@@ -600,7 +610,16 @@ impl EditorServices {
         self.completion_additional_edits.clear();
         self.completion_lsp_additional_edits.clear();
         if self.popup == PopupKind::Completion {
-            self.popup = PopupKind::None;
+            self.popup = self.under_the_list();
+        }
+    }
+
+    /// What is up when the list goes: the parameters of the call stay beside it all along.
+    fn under_the_list(&self) -> PopupKind {
+        if self.signature_help.is_some() {
+            PopupKind::Signature
+        } else {
+            PopupKind::None
         }
     }
 
@@ -611,7 +630,9 @@ impl EditorServices {
             .unwrap_or_default();
         self.signature_help = sig;
         if self.signature_help.is_some() {
-            self.popup = PopupKind::Signature;
+            if self.popup != PopupKind::Completion {
+                self.popup = PopupKind::Signature;
+            }
         } else if self.popup == PopupKind::Signature {
             self.popup = PopupKind::None;
         }
@@ -1469,9 +1490,13 @@ impl EditorServices {
         };
         let container = popup_container(ctx.viewport, layout);
         match self.popup {
-            PopupKind::Completion => self.paint_suggest(ctx, anchor, layout.line_height, container),
+            PopupKind::Completion => {
+                let list = self.list_rect(ctx.font, anchor, layout.line_height, container);
+                self.paint_signature(ctx, doc, layout, anchor, container, Some(list));
+                self.paint_suggest(ctx, anchor, layout.line_height, container);
+            }
             PopupKind::Signature => {
-                self.paint_signature(ctx, anchor, layout.line_height, container)
+                self.paint_signature(ctx, doc, layout, anchor, container, None);
             }
             PopupKind::Hover => {
                 let top = layout.bounds.y;

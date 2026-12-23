@@ -112,24 +112,12 @@ impl Row {
             glyphs: std::mem::take(&mut *glyphs),
             ..TextLayout::default()
         };
-        let mut style = (theme.text, false);
+        let mut style = theme.text;
         let at = Vec2::new(self.origin, top);
         // Glyphs are made at the size of the display's pixels, not stretched up to them.
         let density = canvas.text_density();
-        let draw_run = |canvas: &mut Canvas, run: &TextLayout, (color, italic)| {
-            if italic {
-                // Slant about the baseline, keeping the shaping positions and advances.
-                let transform = glam::Affine2::from_cols(
-                    Vec2::X,
-                    Vec2::new(-0.18, 1.0),
-                    Vec2::new(0.18 * (top + px), 0.0),
-                );
-                canvas.transformed(transform, |canvas| {
-                    canvas.draw_text(font, run, at, px, density, color)
-                });
-            } else {
-                canvas.draw_text(font, run, at, px, density, color);
-            }
+        let draw_run = |canvas: &mut Canvas, run: &TextLayout, color| {
+            canvas.draw_text(font, run, at, px, density, color);
         };
         for mut glyph in self.layout.glyphs.iter().copied() {
             let col = self.start + glyph.cluster;
@@ -156,14 +144,15 @@ impl Row {
                 continue;
             }
             let i = spans.partition_point(|s| s.end() <= col);
-            let next =
-                spans
-                    .get(i)
-                    .filter(|s| s.start <= col)
-                    .map_or((theme.text, false), |span| {
-                        let end = rich.partition_point(|(source, _)| source.start <= col);
-                        let styled = end.checked_sub(1).and_then(|i| rich.get(i)).and_then(
-                            |(source, kind)| {
+            let next = spans
+                .get(i)
+                .filter(|s| s.start <= col)
+                .map_or(theme.text, |span| {
+                    let end = rich.partition_point(|(source, _)| source.start <= col);
+                    let styled =
+                        end.checked_sub(1)
+                            .and_then(|i| rich.get(i))
+                            .and_then(|(source, kind)| {
                                 let unit = *kind == crate::editor_services::SemanticTokenKind::Unit
                                     && span.kind == horizon_syntax::SyntaxKind::Number
                                     && span.start == source.start
@@ -172,10 +161,9 @@ impl Row {
                                     && col < source.start + source.length)
                                     .then(|| super::overlays::rich_semantic_ink(*kind, ink))
                                     .flatten()
-                            },
-                        );
-                        styled.unwrap_or_else(|| (ink.color(span.kind), false))
-                    });
+                            });
+                    styled.unwrap_or_else(|| ink.color(span.kind))
+                });
             if style != next {
                 if !run.glyphs.is_empty() {
                     draw_run(canvas, &run, style);
