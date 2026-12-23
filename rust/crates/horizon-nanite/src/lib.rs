@@ -283,6 +283,17 @@ pub trait MeshAsset: PageSource {
     fn bvh(&self) -> &[GpuBvhNode];
     fn pages(&self) -> &[HMeshPage];
     fn page_parents(&self) -> &[u32];
+    /// The coarsest level, if all of it lies in one page. It is in memory, so this never waits.
+    fn coarsest(&self) -> Option<Coarsest<'_>>;
+}
+
+/// The coarsest level of a mesh, cut out of the page it lies in. It is small next to a page, and the picture can't do
+/// without it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Coarsest<'a> {
+    /// Words of the page in front of it.
+    pub start: u32,
+    pub words: &'a [u32],
 }
 
 impl PageSource for NaniteMesh {
@@ -312,5 +323,9 @@ impl MeshAsset for NaniteMesh {
     }
     fn page_parents(&self) -> &[u32] {
         &self.page_parents
+    }
+    fn coarsest(&self) -> Option<Coarsest<'_>> {
+        let (page, span) = page::coarsest_span(&self.clusters)?;
+        Some(Coarsest { start: span.start as u32, words: self.page_words(page).get(span)? })
     }
 }

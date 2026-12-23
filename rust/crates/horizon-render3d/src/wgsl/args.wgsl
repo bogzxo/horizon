@@ -16,9 +16,12 @@ struct ArgsParams { step: u32, mesh_shaders: u32, pad1: u32, pad2: u32 }
 fn groups(count: u32, cap: u32, size: u32) -> DispatchArgs {
     return DispatchArgs((min(count, cap) + size - 1u) / size, 1u, 1u, 0u);
 }
+/// How many clusters of a bin come from place `first` of its list on. Culling counts only what has a place in the lists,
+/// but nothing here may rely on that: what is drawn past the end of a list belongs to another bin or to nobody.
+fn listed(bin: u32, first: u32) -> u32 { return min(counters[C_RASTER + bin], VISIBLE_CAP) - min(first, VISIBLE_CAP); }
 /// Tier 1 reads the first three words as the task grid of `draw_mesh_tasks_indirect`, 32 clusters a group.
 fn draw(bin: u32, first: u32) -> DrawArgs {
-    let count = counters[C_RASTER + bin] - first;
+    let count = listed(bin, first);
     if args_params.mesh_shaders == 1u { return DrawArgs((count + 31u) / 32u, 1u, 1u, 0u); }
     return DrawArgs(MAX_TRIANGLES * 3u, count, 0u, 0u);
 }
@@ -34,7 +37,7 @@ fn cs_make_args() {
         case 1u: {
             frame_args.draws[0] = draw(BIN_OPAQUE, 0u);
             frame_args.draws[1] = draw(BIN_MASKED, 0u);
-            frame_args.software = rows(counters[C_RASTER + BIN_SOFTWARE]);
+            frame_args.software = rows(listed(BIN_SOFTWARE, 0u));
             for (var bin = 0u; bin < 3u; bin++) { counters[C_RASTER_P1 + bin] = counters[C_RASTER + bin]; }
             frame_args.occluded_instances = groups(counters[C_OCCLUDED_INSTANCES], QUEUE_CAP, 64u);
         }
@@ -43,7 +46,7 @@ fn cs_make_args() {
         default: {
             frame_args.draws[2] = draw(BIN_OPAQUE, counters[C_RASTER_P1 + BIN_OPAQUE]);
             frame_args.draws[3] = draw(BIN_MASKED, counters[C_RASTER_P1 + BIN_MASKED]);
-            frame_args.software = rows(counters[C_RASTER + BIN_SOFTWARE] - counters[C_RASTER_P1 + BIN_SOFTWARE]);
+            frame_args.software = rows(listed(BIN_SOFTWARE, counters[C_RASTER_P1 + BIN_SOFTWARE]));
         }
     }
 }

@@ -2,28 +2,28 @@ use std::io;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use horizon_nanite::fixtures::three_levels;
+use horizon_nanite::fixtures::{roots_on_two_pages, three_levels};
 use horizon_nanite::payload::ClusterReader;
 use horizon_nanite::{NaniteMesh, PageSource};
 
 use super::*;
 use crate::InlineJobs;
 
-/// The fixture on a disk that has trouble with some of its pages.
+/// A mesh on a disk that has trouble with some of its pages.
 struct Troubled {
     mesh: NaniteMesh,
     damaged: Vec<u32>,
     missing: Mutex<Vec<u32>>,
-    reads: [AtomicU32; 4],
+    reads: Vec<AtomicU32>,
 }
 
 impl Troubled {
-    fn new(damaged: &[u32], missing: &[u32]) -> Arc<Self> {
-        let reads = Default::default();
-        Arc::new(Self { mesh: three_levels(), damaged: damaged.into(), missing: Mutex::new(missing.into()), reads })
+    fn new(mesh: NaniteMesh, damaged: &[u32], missing: &[u32]) -> Arc<Self> {
+        let reads = mesh.pages.iter().map(|_| AtomicU32::new(0)).collect();
+        Arc::new(Self { mesh, damaged: damaged.into(), missing: Mutex::new(missing.into()), reads })
     }
-    fn reads(&self) -> [u32; 4] {
-        [0, 1, 2, 3].map(|page: usize| self.reads[page].load(Ordering::Relaxed))
+    fn reads(&self) -> Vec<u32> {
+        self.reads.iter().map(|reads| reads.load(Ordering::Relaxed)).collect()
     }
 }
 
@@ -57,11 +57,17 @@ impl MeshAsset for Troubled {
     fn page_parents(&self) -> &[u32] {
         &self.mesh.page_parents
     }
+    fn coarsest(&self) -> Option<horizon_nanite::Coarsest<'_>> {
+        self.mesh.coarsest()
+    }
 }
 
-/// Clusters the shader draws when every group wants to be refined, and only what is resident can be.
+/// Clusters the shader draws when every group wants to be refined, and only what is resident can be. A coarsest level
+/// that shares a page is always there.
 fn finest_cut(mesh: &NaniteMesh, resident: impl Fn(u32) -> bool) -> Vec<u32> {
-    let drawn = |c: &GpuClusterHeader| resident(c.page) && !(c.child_page != NONE && resident(c.child_page));
+    let is_shared = mesh.coarsest().is_some();
+    let is_here = |c: &GpuClusterHeader| is_shared && is_root(c) || resident(c.page);
+    let drawn = |c: &GpuClusterHeader| is_here(c) && !(c.child_page != NONE && resident(c.child_page));
     (0..).zip(&mesh.clusters).filter(|(_, c)| drawn(c)).map(|(id, _)| id).collect()
 }
 
@@ -83,11 +89,13 @@ fn covered(mesh: &NaniteMesh, clusters: &[u32]) -> i64 {
 fn stream(asset: &Arc<Troubled>, residency: &mut Residency<Block>, frames: Range<u32>) -> Vec<u32> {
     let whole = covered(&asset.mesh, &[0, 1]);
     let shared: Arc<dyn MeshAsset> = asset.clone();
+    let pages = asset.mesh.pages.len() as u32;
+    let roots = roots_of(&asset.mesh);
     let mut reader = Reader::default();
     let mut arrivals = vec![];
     for frame in frames {
         let mut room = residency.room(frame);
-        for page in 0..4 {
+        for page in 0..pages {
             residency.request(page, frame, &mut room, |read| reader.start(&InlineJobs, &shared, read));
         }
         reader.arrived(&mut arrivals);
@@ -95,37 +103,54 @@ fn stream(asset: &Arc<Troubled>, residency: &mut Residency<Block>, frames: Range
             residency.finish(a.page, a.ticket, a.block, a.fault, frame);
         }
         residency.upload(frame, UPLOADS, |_| {});
-        if residency.is_resident(0) {
+        if roots.iter().all(|page| residency.is_resident(*page)) {
             let cut = finest_cut(&asset.mesh, |page| residency.is_resident(page));
             assert_eq!(covered(&asset.mesh, &cut), whole, "a hole in frame {frame}");
         }
     }
-    (0..4).filter(|page| residency.is_resident(*page)).collect()
+    (0..pages).filter(|page| residency.is_resident(*page)).collect()
 }
 
-fn residency_of(asset: &Troubled) -> Residency<Block> {
-    let mut residency = Residency::new(8);
-    residency.register(0, 0, asset.pages(), asset.page_parents(), &[0]);
+fn roots_of(mesh: &NaniteMesh) -> Vec<u32> {
+    if mesh.coarsest().is_some() { vec![] } else { root_pages(mesh) }
+}
+
+fn residency_of(asset: &Troubled, slots: u32) -> Residency<Block> {
+    let mut residency = Residency::new(slots);
+    residency.register(0, 0, asset.pages(), asset.page_parents(), &roots_of(&asset.mesh));
     residency
 }
 
 #[test]
 fn corrupt_page_keeps_the_coarse_level() {
-    let asset = Troubled::new(&[1], &[]);
-    let mut residency = residency_of(&asset);
+    let asset = Troubled::new(three_levels(), &[1], &[]);
+    let mut residency = residency_of(&asset, 8);
     assert_eq!(stream(&asset, &mut residency, 1..2_000), [0]);
     assert_eq!(asset.reads()[..2], [1, 1], "a damaged page is read once and never again");
     assert!(residency.is_broken(1) && !residency.is_broken(0));
 
     // Damage in one fine page leaves the rest as fine as it can be.
-    let asset = Troubled::new(&[3], &[]);
-    assert_eq!(stream(&asset, &mut residency_of(&asset), 1..100), [0, 1, 2]);
+    let asset = Troubled::new(three_levels(), &[3], &[]);
+    assert_eq!(stream(&asset, &mut residency_of(&asset, 8), 1..100), [0, 1, 2]);
+
+    // The page the coarsest level was cut out of is one like any other.
+    let asset = Troubled::new(three_levels(), &[0], &[]);
+    assert_eq!(stream(&asset, &mut residency_of(&asset, 8), 1..100), [0; 0]);
+}
+
+#[test]
+fn a_coarsest_level_on_two_pages_stays_and_leaves_no_holes() {
+    let asset = Troubled::new(roots_on_two_pages(), &[], &[]);
+    assert_eq!(stream(&asset, &mut residency_of(&asset, 8), 1..100), [0, 1, 2, 3, 4]);
+    // Two of three slots are taken for good, and the last one changes hands or doesn't.
+    let mut residency = residency_of(&asset, 3);
+    assert_eq!(stream(&asset, &mut residency, 1..2_000)[..2], [0, 1]);
 }
 
 #[test]
 fn a_disk_that_comes_back_brings_the_detail_back() {
-    let asset = Troubled::new(&[], &[1, 2, 3]);
-    let mut residency = residency_of(&asset);
+    let asset = Troubled::new(three_levels(), &[], &[1, 2, 3]);
+    let mut residency = residency_of(&asset, 8);
     assert_eq!(stream(&asset, &mut residency, 1..1_000), [0]);
     assert!(asset.reads()[1] < 12, "it is not asked every frame: {:?}", asset.reads());
     asset.missing.lock().unwrap().clear();
@@ -162,7 +187,7 @@ mod on_the_gpu {
             Self {
                 scene: SceneResources::new(&gpu, capacity),
                 targets: ViewResources::new(&gpu, [16, 16], 1),
-                stream: Stream::new(&gpu),
+                stream: Stream { reserve: 0, ..Stream::new(&gpu) },
                 world,
                 gpu,
                 frame: 0,
@@ -230,18 +255,35 @@ mod on_the_gpu {
             bytemuck::pod_collect_to_vec(&copy.get_mapped_range(..).unwrap())
         }
 
+        /// How many are resident, and how many missing.
+        fn pages(&self) -> [u32; 2] {
+            let stats = self.stream.stats();
+            [stats.pages_resident, stats.pages_missing]
+        }
+
         fn record(&self, handle: u32) -> GpuMesh {
             self.read(&self.scene.meshes, handle, 1)[0]
         }
 
-        /// The slots of a mesh's pages, after checking that each holds the page's words.
-        fn slots(&self, first_page: u32, mesh: &NaniteMesh) -> Vec<u32> {
-            let slots: Vec<u32> = self.read(&self.scene.page_table, first_page, mesh.pages.len());
-            for (page, slot) in (0..).zip(&slots).filter(|(_, slot)| **slot != NONE) {
-                let words: Vec<u32> = self.read(&self.scene.geometry_heap, slot * PAGE_WORDS, PAGE_WORDS as usize);
-                assert!(words == mesh.page_words(page), "page {page} in slot {slot}");
+        /// Whether each of a mesh's pages is in the heap, after checking that what is there are the page's words.
+        fn present(&self, first_page: u32, mesh: &NaniteMesh) -> Vec<bool> {
+            let starts: Vec<u32> = self.read(&self.scene.page_table, first_page, mesh.pages.len());
+            for (page, start) in (0..).zip(&starts).filter(|(_, start)| **start != NONE) {
+                let words: Vec<u32> = self.read(&self.scene.geometry_heap, *start, PAGE_WORDS as usize);
+                assert!(words == mesh.page_words(page), "page {page} at word {start}");
             }
-            slots
+            starts.iter().map(|start| *start != NONE).collect()
+        }
+
+        /// Where a mesh's coarsest level starts in the heap, after the same check. Its number is the one behind the
+        /// mesh's pages.
+        fn coarsest(&self, first_page: u32, mesh: &NaniteMesh) -> u32 {
+            let start = self.read::<u32>(&self.scene.page_table, first_page + mesh.pages.len() as u32, 1)[0];
+            assert_ne!(start, NONE);
+            let expected = mesh.coarsest().unwrap().words;
+            let words: Vec<u32> = self.read(&self.scene.geometry_heap, start, expected.len());
+            assert!(words == expected, "the coarsest level at word {start}");
+            start
         }
     }
 
@@ -254,24 +296,26 @@ mod on_the_gpu {
         for handle in [5, 6] {
             bench.world.meshes.push((MeshHandle(handle), Arc::new(mesh.clone())));
         }
+        // Both are drawn from the first frame on, without a read, and from one page.
         bench.frame(&[]);
-        assert_eq!((bench.stream.bvh_levels(), bench.record(5)), (2, GpuMesh::zeroed()));
-        bench.frame(&[]);
-        let present =
-            |bench: &Bench, first| bench.slots(first, &mesh).iter().map(|slot| *slot != NONE).collect::<Vec<_>>();
-        assert_eq!(present(&bench, 0), [true, false, false, false]);
+        assert_eq!(bench.stream.bvh_levels(), 2);
+        assert_eq!(bench.present(0, &mesh), [false; 4]);
+        let (a, b) = (bench.coarsest(0, &mesh), bench.coarsest(5, &mesh));
+        assert!(a != b && a / PAGE_WORDS == b / PAGE_WORDS, "they start at words {a} and {b}");
+        assert_eq!(bench.pages(), [1, 0]);
         assert_eq!((bench.record(5).bvh_base, bench.record(5).cluster_base), (1, 0));
         assert_eq!((bench.record(6).bvh_base, bench.record(6).cluster_base), (3, 14));
         let headers: Vec<GpuClusterHeader> = bench.read(&bench.scene.headers, 14, 14);
-        assert_eq!((headers[0].page, headers[0].child_page, headers[6].child_page), (4, 5, NONE));
+        assert_eq!((headers[0].page, headers[0].child_page), (9, 6));
+        assert_eq!((headers[2].page, headers[2].child_page, headers[6].child_page), (6, 7, NONE));
 
-        // Page 3 of the second mesh. Page 1, which it depends on, comes along.
+        // Page 3 of the second mesh. Page 1, which it depends on, comes along, and so does page 0 for that one.
         for _ in 0..4 {
-            bench.frame(&[7]);
+            bench.frame(&[8]);
         }
-        assert_eq!(present(&bench, 4), [true, true, false, true]);
-        assert_eq!(present(&bench, 0), [true, false, false, false]);
-        assert_eq!(bench.stream.stats(), StreamStats { pages_resident: 4, pages_missing: 0 });
+        assert_eq!(bench.present(5, &mesh), [true, true, false, true]);
+        assert_eq!(bench.present(0, &mesh), [false; 4]);
+        assert_eq!(bench.pages(), [4, 0]);
         assert_eq!(bench.stream.counters(0).unwrap()[C_REQUESTS as usize], 1);
         let error = pollster::block_on(scope.pop());
         assert!(error.is_none(), "{error:?}");
@@ -281,32 +325,81 @@ mod on_the_gpu {
     #[ignore = "needs a GPU"]
     fn a_mesh_is_replaced_only_when_the_new_one_is_complete() {
         // Small buffers, so they have to grow, and a heap that has to make room.
-        let mut bench = Bench::new(|c| (c.headers, c.bvh_nodes, c.heap_pages) = (16, 2, 4));
+        let mut bench = Bench::new(|c| (c.headers, c.bvh_nodes, c.heap_pages) = (16, 2, 5));
         let mesh = three_levels();
         bench.world.meshes.push((MeshHandle(0), Arc::new(mesh.clone())));
         for _ in 0..5 {
             bench.frame(&[2, 3]);
         }
-        assert!(bench.slots(0, &mesh).iter().all(|slot| *slot != NONE));
+        assert_eq!(bench.present(0, &mesh), [true; 4]);
         let old = bench.record(0);
 
-        bench.world.meshes.push((MeshHandle(0), Troubled::new(&[0], &[])));
-        for _ in 0..5 {
-            bench.frame(&[]);
+        // The coarsest level of one names a vertex that isn't there, and half of the other's can't be read.
+        let mut damaged = mesh.clone();
+        let end = mesh.coarsest().unwrap().words.len();
+        damaged.page_data[end - 1] = u32::MAX;
+        let half = Troubled::new(roots_on_two_pages(), &[1], &[]);
+        for mesh in [Arc::new(damaged) as Arc<dyn MeshAsset>, half] {
+            bench.world.meshes.push((MeshHandle(0), mesh));
+            for _ in 0..5 {
+                bench.frame(&[]);
+            }
+            assert_eq!(bench.record(0), old, "a damaged mesh replaces nothing");
         }
-        assert_eq!(bench.record(0), old, "a damaged mesh replaces nothing");
         assert!(bench.scene.capacity.headers >= 28 && bench.scene.generation() > 0);
         let headers: Vec<GpuClusterHeader> = bench.read(&bench.scene.headers, 0, 14);
-        assert_eq!(headers, mesh.clusters, "growing keeps what was there");
+        let mut expected = mesh.clusters.clone();
+        expected[..2].iter_mut().for_each(|root| root.page = 4);
+        assert_eq!(headers, expected, "growing keeps what was there");
 
         bench.world.meshes.push((MeshHandle(0), Arc::new(mesh.clone())));
         for _ in 0..5 {
             bench.frame(&[]);
         }
         assert_ne!(bench.record(0).cluster_base, old.cluster_base);
-        assert_eq!(bench.slots(0, &mesh), [NONE; 4], "the old one is gone");
-        assert_ne!(bench.slots(4, &mesh)[0], NONE);
+        assert_eq!(bench.read::<u32>(&bench.scene.page_table, 0, 5), [NONE; 5], "the old one is gone");
+        bench.coarsest(5, &mesh);
         assert_eq!(bench.stream.stats().pages_resident, 1);
+    }
+
+    /// With a page for each coarsest level only three of these meshes would ever be drawn.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn many_meshes_are_drawn_from_a_heap_of_few_pages() {
+        let mut bench = Bench::new(|c| c.heap_pages = 3);
+        let (small, large) = (three_levels(), roots_on_two_pages());
+        bench.world.meshes.push((MeshHandle(0), Arc::new(large.clone())));
+        bench
+            .world
+            .meshes
+            .extend((1..40).map(|handle| (MeshHandle(handle), Arc::new(small.clone()) as Arc<dyn MeshAsset>)));
+        // Everybody asks for the finest pages of the first small mesh all the time, and there is no room for them.
+        for _ in 0..20 {
+            bench.frame(&[5 + 2, 5 + 3]);
+        }
+        for handle in 0..40 {
+            assert_ne!(bench.record(handle).bvh_base, 0, "mesh {handle} is not drawn");
+        }
+        assert_eq!(bench.present(0, &large), [true, true, false, false, false]);
+        for mesh in 0..39 {
+            bench.coarsest(5 + mesh * 5, &small);
+        }
+        assert_eq!(bench.pages(), [3, 2]);
+    }
+
+    /// The preset allows a single page, which would leave one of the two out.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_coarsest_levels_have_room_whatever_the_preset_allows() {
+        let mut bench = Bench::new(|c| c.heap_pages = 1);
+        bench.world.meshes.push((MeshHandle(0), Arc::new(roots_on_two_pages())));
+        bench.world.meshes.push((MeshHandle(1), Arc::new(three_levels())));
+        for _ in 0..5 {
+            bench.frame(&[2]);
+        }
+        assert!([0, 1].iter().all(|handle| bench.record(*handle).bvh_base != 0));
+        assert_eq!((bench.scene.most_heap_pages, bench.stream.stats().pages_free), (3, 0));
+        assert_eq!(bench.pages(), [3, 1]);
     }
 
     #[test]
@@ -321,6 +414,7 @@ mod on_the_gpu {
         }
         // Rounded up to a whole step, but not past the end.
         assert_eq!(bench.scene.capacity.heap_pages, 100);
-        assert!(bench.slots(0, &mesh).iter().all(|slot| *slot != NONE), "growing loses no page");
+        assert_eq!(bench.present(0, &mesh), [true; 4], "growing loses no page");
+        bench.coarsest(0, &mesh);
     }
 }

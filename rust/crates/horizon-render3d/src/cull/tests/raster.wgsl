@@ -25,7 +25,7 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u32) -
     var corner = vertex % 3u;
     if (instances[item.instance].flags & INSTANCE_MIRRORED) != 0u && corner != 0u { corner = 3u - corner; }
 
-    let data = page_slots[c.page] * PAGE_WORDS + c.data_offset;
+    let data = page_slots[c.page] + c.data_offset;
     let vertices = c.counts & 255u;
     let word = geometry_heap[data + 8u + vertices * (2u + (c.layout_bits & 255u)) + t];
     let v = (word >> (6u * corner)) & 63u;

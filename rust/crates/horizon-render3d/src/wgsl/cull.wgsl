@@ -16,7 +16,7 @@ struct GpuDispatchArgs { x: atomic<u32>, y: u32, z: u32, pad: u32 }
 @group(1) @binding(1) var<storage, read> meshes: array<GpuMesh>;
 @group(1) @binding(2) var<storage, read> bvh_nodes: array<GpuBvhNode>;
 @group(1) @binding(3) var<storage, read> headers: array<GpuClusterHeader>;
-@group(1) @binding(4) var<storage, read_write> page_table: array<atomic<u32>>;  // slots, then stamps
+@group(1) @binding(4) var<storage, read_write> page_table: array<atomic<u32>>;  // where pages start, then stamps
 @group(2) @binding(0) var<storage, read_write> work_queue: array<GpuWorkItem>;  // four regions
 @group(2) @binding(1) var<storage, read_write> cluster_queue: array<GpuWorkItem>;  // one region a pass
 @group(2) @binding(2) var<storage, read_write> counters: array<atomic<u32>, 64>;

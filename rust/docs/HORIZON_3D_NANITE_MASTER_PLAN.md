@@ -622,10 +622,12 @@ sequenceDiagram
     R->>W: read page n into a pooled 128 KiB block
     W->>W: read the range, check its SHA-256
     W-->>R: filled block
-    R->>GPU: write_buffer(heap), then page_table[n] = slot
+    R->>GPU: write_buffer(heap), then page_table[n] = first word of the slot
     Note over GPU: next frame the group refines
 ```
 
+- **The coarsest level of a mesh is always in the heap, and most meshes share a page for it.** It takes 0.8 KB in half of the Bistro's meshes and 11 KB at most, so a page for each of the 780 would be 97.5 MB of which 0.7 are used. The level is cut out of its page, which `MeshAsset::coarsest` does, and gets a virtual page of its own behind those of the mesh. The page it was cut out of is loaded only when something finer is wanted. If the level is spread over several pages, those stay in the heap as they are.
+- The page table says at which word of the heap a page starts, because a coarsest level may start anywhere in a slot.
 - At most 32 pages (4 MiB) are uploaded a frame.
 - The page table is written after the page in the same queue order, so a shader never sees a slot before its data.
 - Eviction takes the page with the oldest stamp that has no resident dependants. Before a slot is reused, the table entry is cleared and one frame passes.
@@ -1039,7 +1041,7 @@ const PREFIX_WORDS = 8u;   // grid_origin.xyz, grid_step, uv_min.xy, uv_extent.x
 struct Triangle { vertices: vec3<u32>, material_slot: u32 }
 
 fn cluster_data(cluster: u32) -> u32 {
-    return page_slots[headers[cluster].page] * PAGE_WORDS + headers[cluster].data_offset;
+    return page_slots[headers[cluster].page] + headers[cluster].data_offset;
 }
 fn vertex_count(cluster: u32) -> u32 { return headers[cluster].counts & 255u; }
 fn triangle_count(cluster: u32) -> u32 { return (headers[cluster].counts >> 8u) & 255u; }

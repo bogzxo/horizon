@@ -1,6 +1,7 @@
 // geometry.wgsl: cluster decoding, shared by raster, software raster, shadow and resolve modules (plan
 // section 5.5). Reads what horizon-nanite/src/payload.rs writes. `geometry_heap` is made of page slots of
-// 128 KiB, and a cluster's vertices and triangles lie in one of them.
+// 128 KiB, and a cluster's vertices and triangles lie in one of them. `page_slots` has the word at which each page
+// starts, or NONE. The coarsest level of a mesh counts as a page and may start in the middle of a slot.
 @group(1) @binding(0) var<storage, read> instances: array<GpuInstance>;
 @group(1) @binding(1) var<storage, read> headers: array<GpuClusterHeader>;
 @group(1) @binding(2) var<storage, read> page_slots: array<u32>;
@@ -11,7 +12,7 @@ const PREFIX_WORDS = 8u;   // grid_origin.xyz, grid_step, uv_min.xy, uv_extent.x
 struct Triangle { vertices: vec3<u32>, material_slot: u32 }
 
 fn cluster_data(cluster: u32) -> u32 {
-    return page_slots[headers[cluster].page] * PAGE_WORDS + headers[cluster].data_offset;
+    return page_slots[headers[cluster].page] + headers[cluster].data_offset;
 }
 fn vertex_count(cluster: u32) -> u32 { return headers[cluster].counts & 255u; }
 fn triangle_count(cluster: u32) -> u32 { return (headers[cluster].counts >> 8u) & 255u; }

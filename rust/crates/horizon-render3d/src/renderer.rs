@@ -21,7 +21,6 @@ use wgpu::ShaderStages;
 use crate::budget::Budget;
 use crate::debug::Debug;
 use crate::forecast::Forecast;
-use crate::wind::Table;
 use crate::frame::{self, FRAME, FrameContext, Passes, Step};
 use crate::pass::{self, PassDesc, PassKind};
 use crate::raster::software::Choice;
@@ -30,6 +29,7 @@ use crate::resources::{
 };
 use crate::shaders::{COMMON, GEOMETRY, TYPES};
 use crate::view::{self, ViewInputs};
+use crate::wind::Table;
 use crate::{
     Caps3D, DebugView, GpuLayers, LightStore, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
 };
@@ -62,6 +62,8 @@ pub struct Render3D {
     scene: Option<(SceneResources, Passes)>,
     uploads: Uploads,
     views: Vec<ViewState>,
+    /// Of views whose first frame comes now, with their numbers.
+    firsts: Vec<(usize, Budget)>,
     generations: u64,
     frame: u32,
     pressure: Pressure,
@@ -85,6 +87,7 @@ impl Render3D {
             scene: None,
             uploads: Uploads::default(),
             views: vec![],
+            firsts: vec![],
             generations: 0,
             frame: 0,
             pressure: Pressure::default(),
@@ -148,24 +151,34 @@ impl Render3D {
         let stream = passes.stream.stats();
         let counters = (0..world.views.len()).filter_map(|view| passes.stream.counters(view));
         read_counters(&mut self.stats, counters.clone());
-        let full = stream.pages_missing > 0 && stream.pages_resident >= scene.most_heap_pages;
-        self.pressure.update(counters.map(fullest).fold(0.0, f32::max), full);
+        self.pressure.update(counters.map(fullest).fold(0.0, f32::max));
+        self.pressure.update_heap(stream.pages_missing, stream.pages_free, scene.most_heap_pages);
         let hold = stream.pages_missing > 0 || self.pressure.coarser() > 1.0;
         for (number, (state, view)) in self.views.iter_mut().zip(&world.views).enumerate() {
             let triangles = passes.stream.counters(number).map_or(0, |counters| counters[C_TRIANGLES as usize]);
-            state.budget.update(triangles, view.settings.triangle_budget, hold);
+            state.budget.update(triangles, view.settings.triangle_budget, hold, self.pressure.coarser());
         }
         (self.stats.pages_resident, self.stats.pages_missing) = (stream.pages_resident, stream.pages_missing);
 
         self.forecast.learn(world);
+        self.firsts.clear();
         for (number, view) in world.views.iter().enumerate() {
-            let known = self.views.get(number);
-            if known.is_none() || Forecast::is_sudden(view) {
-                let mut now = view.clone();
-                now.settings.threshold_px *= known.map_or(1.0, |state| state.budget.coarser);
-                let coarser = self.forecast.coarser(world, &now, view::render_size(view), Pressure::MOST);
-                self.pressure.expect(coarser, view.cut && world.views.len() == 1);
+            let is_first = self.views.len() <= number;
+            if !is_first && !Forecast::is_sudden(view) {
+                continue;
             }
+            if is_first {
+                self.firsts.push((number, Budget::default()));
+            }
+            let known = self.views.get_mut(number).map(|state| &mut state.budget);
+            let Some(budget) = known.or_else(|| self.firsts.last_mut().map(|(_, budget)| budget)) else { continue };
+            self.forecast.look(world, view, view::render_size(view));
+            if view.settings.triangle_budget > 0 {
+                budget.expect(self.forecast.triangles(), view.settings.triangle_budget, view.cut || is_first);
+            }
+            // What the lists need beyond what the budget already does for them.
+            let coarser = (self.forecast.lists(Pressure::MOST) / budget.coarser).max(1.0);
+            self.pressure.expect(coarser, view.cut && world.views.len() == 1);
         }
     }
 
@@ -203,7 +216,9 @@ impl Render3D {
             if self.views.get(view_index).is_none_or(|v| v.resources.size != size) {
                 self.generations += 1 << 32;
                 let resources = ViewResources::new(&self.gpu, size, self.generations);
-                let mut made = ViewState { resources, jitter: Vec2::ZERO, age: 0, budget: Budget::default() };
+                let first = self.firsts.iter().position(|(number, _)| *number == view_index);
+                let budget = first.map(|at| self.firsts.swap_remove(at).1).unwrap_or_default();
+                let mut made = ViewState { resources, jitter: Vec2::ZERO, age: 0, budget };
                 if view_index < self.views.len() {
                     std::mem::swap(&mut made.budget, &mut self.views[view_index].budget);
                     self.views[view_index] = made;
@@ -284,7 +299,12 @@ impl Render3D {
     /// what the last frame left, and leaves the scene undrawn. So it takes next to no time, also while the GPU has
     /// turned its clock down because nothing moved. `false` when only a whole frame will do, which is so with
     /// several views, as they share the list of what is visible.
-    pub fn touch_up(&mut self, encoder: &mut wgpu::CommandEncoder, world: &RenderWorld3D, layers: &mut GpuLayers) -> bool {
+    pub fn touch_up(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        world: &RenderWorld3D,
+        layers: &mut GpuLayers,
+    ) -> bool {
         let (Some((scene, passes)), [view], [state]) = (&mut self.scene, &world.views[..], &mut self.views[..]) else {
             return false;
         };
@@ -439,6 +459,9 @@ impl Pressure {
     /// A camera that turns quickly asks for pages that then replace others. Only a heap that stays short
     /// after this many frames is too small.
     const STARVED: u32 = 30;
+    /// The part of the heap that may be free without anything getting finer. Where the error comes to rest it lies
+    /// between none and this, so a still picture asks for nothing.
+    const SPARE: f32 = 0.2;
     /// More would leave nothing but the roots.
     const MOST: f32 = 64.0;
     /// Frames from a picture to its counts.
@@ -457,13 +480,24 @@ impl Pressure {
         }
     }
 
-    fn update(&mut self, fullest: f32, heap_is_short: bool) {
-        self.starved = if heap_is_short { self.starved + 1 } else { 0 };
+    /// `missing` pages were asked for and aren't there, and `free` of the `most` that the heap can have are not in use.
+    fn update_heap(&mut self, missing: u32, free: u32, most: u32) {
+        let is_short = missing > 0 && free == 0;
+        self.starved = if is_short { self.starved + 1 } else { 0 };
+        let most = most.max(1) as f32;
+        let spare = free as f32 / most - Self::SPARE;
+        // An answer comes some frames late, and a page counts as in use for some more, so each step is a small part of
+        // the way.
         if self.starved >= Self::STARVED {
-            self.heap = (self.heap * 1.01).min(2.0);
-        } else if !heap_is_short {
-            self.heap = (self.heap / 1.005).max(1.0);
+            self.heap *= (1.0 + missing as f32 / most).powf(0.05).max(1.002);
+        } else if spare > 0.0 {
+            self.heap /= 1.002 + 0.02 * spare;
         }
+        self.heap = self.heap.clamp(1.0, Self::MOST);
+    }
+
+    /// `fullest` is how full the fullest list was.
+    fn update(&mut self, fullest: f32) {
         if self.old > 0 {
             self.old -= 1;
             self.before = fullest;
@@ -1218,35 +1252,72 @@ mod tests {
     }
 
     #[test]
-    fn a_full_list_or_heap_makes_everything_coarser_and_then_it_recovers() {
+    fn a_full_list_makes_everything_coarser_and_then_it_recovers() {
         let mut pressure = Pressure::default();
-        pressure.update(0.7, false);
+        pressure.update(0.7);
         assert_eq!(pressure.coarser(), 1.0);
         for _ in 0..4 {
-            pressure.update(1.0, false);
+            pressure.update(1.0);
         }
         let full = pressure.coarser();
         assert!((1.5..2.0).contains(&full), "{full}");
         // Between the two marks it stays, so it doesn't swing.
-        pressure.update(0.7, false);
+        pressure.update(0.7);
         assert_eq!(pressure.coarser(), full);
         for _ in 0..40 {
-            pressure.update(1.5, false);
+            pressure.update(1.5);
         }
         assert_eq!(pressure.coarser(), Pressure::MOST);
         for _ in 0..200 {
-            pressure.update(0.1, false);
+            pressure.update(0.1);
         }
         assert_eq!(pressure.coarser(), 1.0);
-        // A turn of the camera is short of pages for a moment, a heap that is too small always.
-        for _ in 0..Pressure::STARVED - 1 {
-            pressure.update(0.1, true);
-        }
+    }
+
+    #[test]
+    fn a_turn_of_the_camera_is_short_of_pages_for_a_moment_and_changes_nothing() {
+        let mut pressure = Pressure::default();
+        (1..Pressure::STARVED).for_each(|_| pressure.update_heap(500, 0, 1_000));
+        // Pages are missing because they are still being read, and there is room for them.
+        (0..1_000).for_each(|_| pressure.update_heap(500, 100, 1_000));
         assert_eq!(pressure.coarser(), 1.0);
-        for _ in 0..100 {
-            pressure.update(0.1, true);
+    }
+
+    /// A view that would like `full` times the pages the heap can hold. With twice the error it wants a part of them
+    /// that goes down by `power`. What was in use stays in use for some frames, and answers come late.
+    #[test]
+    fn a_heap_that_is_too_small_comes_to_rest_with_nothing_missing() {
+        const MOST: f32 = 1_000.0;
+        for power in [0.5f32, 1.0, 2.0] {
+            for full in [1.08f32, 1.5, 3.0, 7.0] {
+                let mut pressure = Pressure::default();
+                let mut used = std::collections::VecDeque::from([0.0f32; 11]);
+                let (mut there, mut late, mut errors, mut missing) = (0.0f32, [0u32; 3], vec![], vec![]);
+                for _ in 0..3_000 {
+                    let wanted = full * MOST * pressure.coarser().powf(-power);
+                    let free = MOST - used.iter().copied().fold(0.0, f32::max);
+                    // At most 32 pages come in a frame. What nobody wants makes room for them.
+                    there = if wanted > there { there + (wanted - there).min(free).min(32.0) } else { wanted };
+                    used.pop_front();
+                    used.push_back(there);
+                    late = [late[1], late[2], (wanted - there).round() as u32];
+                    let free = MOST - used.iter().copied().fold(0.0, f32::max);
+                    pressure.update_heap(late[0], free as u32, MOST as u32);
+                    errors.push(pressure.coarser());
+                    missing.push(late[2]);
+                }
+                let what = format!("{full} times the heap, power {power}");
+                let there = missing.iter().rposition(|m| *m > 0).unwrap() + 1;
+                println!("{what}: nothing missing after {there} frames, error {:.2} times", errors[2_999]);
+                assert!(there < 300, "{what}: pages are missing until frame {there}");
+                assert!(errors[2_000..].iter().all(|e| *e == errors[2_999]), "{what}: the error still moves");
+                let ideal = full.powf(1.0 / power);
+                assert!(errors[2_999] < ideal * 1.1, "{what}: {} is much coarser than {ideal}", errors[2_999]);
+                // Then there is room again, as after a turn to a wall.
+                (0..1_500).for_each(|_| pressure.update_heap(0, 900, 1_000));
+                assert_eq!(pressure.coarser(), 1.0, "{what}");
+            }
         }
-        assert_eq!(pressure.coarser(), 2.0);
     }
 
     /// Counts come three frames late, and a list grows by up to the square of how much finer it gets.
@@ -1258,7 +1329,7 @@ mod tests {
                 let mut late = [0.0; 3];
                 let drawn: Vec<f32> = (0..2000)
                     .map(|_| {
-                        pressure.update(late[0], false);
+                        pressure.update(late[0]);
                         let now = full * pressure.coarser().powf(-power);
                         late = [late[1], late[2], now];
                         now
@@ -1285,7 +1356,7 @@ mod tests {
             let mut pressure = Pressure::default();
             let mut late = [0.3; 3];
             for frame in 0..600 {
-                pressure.update(late[0], false);
+                pressure.update(late[0]);
                 let now = (0.3 * growth.powi(frame)).min(4.0) / pressure.coarser();
                 assert!(now <= 1.0, "frame {frame} with {growth}: {now}");
                 late = [late[1], late[2], now];
@@ -1296,9 +1367,9 @@ mod tests {
     #[test]
     fn after_a_cut_the_forecast_counts_until_the_picture_is_known() {
         let mut pressure = Pressure::default();
-        (0..4).for_each(|_| pressure.update(1.0, false));
+        (0..4).for_each(|_| pressure.update(1.0));
         pressure.expect(3.0, true);
-        (0..Pressure::LATE).for_each(|_| pressure.update(0.1, false));
+        (0..Pressure::LATE).for_each(|_| pressure.update(0.1));
         assert_eq!(pressure.coarser(), 3.0);
         pressure.expect(1.5, false);
         assert_eq!(pressure.coarser(), 3.0, "a turn makes nothing finer");

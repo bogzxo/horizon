@@ -1,9 +1,13 @@
 //! Which meshes and pages are in GPU memory (plan section 4.7).
 //!
 //! A mesh is registered as soon as the world names it: its headers and hierarchy go into the shared
-//! buffers, and its coarsest level is read. Its `GpuMesh` record is written only when that level is in the
-//! heap, and from then on the level stays. So a mesh appears whole or not at all, and a slow disk makes it
-//! coarser than it should be, but never leaves a hole.
+//! buffers. Its `GpuMesh` record is written only when its coarsest level is in the heap, and from then on
+//! the level stays. So a mesh appears whole or not at all, and a slow disk makes it coarser than it should
+//! be, but never leaves a hole.
+//!
+//! That level is a kilobyte for most meshes, so many of them share a page of the heap, see [`shared`]. The
+//! page of the file it was cut out of is one like any other then, and is read when something finer is
+//! wanted. Only a level that is spread over several pages keeps those in the heap as they are.
 //!
 //! Every frame the shaders say which pages they would have liked. [`residency`] decides, [`reader`] reads
 //! on the workers, and [`Stream::upload`] writes a page and then its table entry, in the order the queue
@@ -15,9 +19,9 @@ use std::sync::Arc;
 
 use bytemuck::Zeroable;
 use horizon_core::log_warning;
-use horizon_nanite::format::check_tables;
+use horizon_nanite::format::{check_tables, coarsest_is_sound};
 use horizon_nanite::gpu::*;
-use horizon_nanite::page::root_pages;
+use horizon_nanite::page::{is_root, root_pages};
 use horizon_nanite::{MeshAsset, bvh_levels, gpu_mesh};
 
 use crate::frame::FrameContext;
@@ -29,17 +33,22 @@ mod ranges;
 mod readback;
 mod reader;
 mod residency;
+mod shared;
 
 use ranges::RangePool;
 use readback::ReadBack;
 use reader::{Arrival, Block, Reader};
 use residency::{Change, Fault, Residency};
+use shared::{Place, SharedPages};
 
 /// Streaming records copies only.
 pub const PASSES: &[PassDesc] = &[];
 
 /// The geometry heap grows by a multiple of these pages, 8 MiB.
 const HEAP_STEP: u32 = 64;
+
+/// Pages the heap has for detail at least, 16 MiB, however little the preset allows and however many meshes there are.
+const RESERVE: u32 = 128;
 
 /// Pages that go to the GPU in one frame, 4 MiB.
 const UPLOADS: usize = 32;
@@ -50,6 +59,9 @@ pub struct StreamStats {
     pub pages_resident: u32,
     /// Pages the last frame that reported asked for and that aren't there yet.
     pub pages_missing: u32,
+    /// Slots for pages beyond those in use and on their way: empty ones, those with pages nobody has looked at for some
+    /// frames, and those the heap may still grow by.
+    pub pages_free: u32,
 }
 
 struct Mesh {
@@ -57,10 +69,34 @@ struct Mesh {
     asset: Arc<dyn MeshAsset>,
     headers: Range<u32>,
     nodes: Range<u32>,
+    /// Virtual numbers of its pages. A coarsest level that shares a page has the number behind the last one.
     pages: Range<u32>,
-    /// Virtual numbers of the pages that have to be there before it is drawn.
-    roots: Vec<u32>,
+    coarsest: Coarsest,
     levels: u32,
+}
+
+/// What has to be in the heap before a mesh is drawn, and stays there as long as the mesh.
+enum Coarsest {
+    /// So many words of a page that other meshes use too, and where they are once they have a place.
+    Shared { words: u32, place: Option<Place> },
+    /// These virtual pages.
+    Pages(Vec<u32>),
+}
+
+impl Coarsest {
+    fn pages(&self) -> &[u32] {
+        if let Self::Pages(pages) = self { pages } else { &[] }
+    }
+    fn words(&self) -> u64 {
+        match self {
+            Self::Shared { words, .. } => (*words).into(),
+            Self::Pages(pages) => pages.len() as u64 * u64::from(PAGE_WORDS),
+        }
+    }
+    /// Words that still need a place in a shared page.
+    fn waiting(&self) -> u32 {
+        if let Self::Shared { words, place: None } = self { *words } else { 0 }
+    }
 }
 
 /// The meshes that share a handle: the one that is drawn, and one that replaces it when it is ready.
@@ -78,7 +114,14 @@ pub struct Stream {
     headers: RangePool,
     nodes: RangePool,
     pages: RangePool,
-    pinned: usize,
+    /// Coarsest levels of many meshes.
+    shared: SharedPages,
+    /// Words of the heap that the coarsest levels of all meshes take.
+    pinned: u64,
+    /// Pages of the heap that the preset allows.
+    preset: u32,
+    /// [`RESERVE`], and less in tests of a heap that is too small.
+    pub(crate) reserve: u32,
     /// Made with the first frame, when the size of the heap is known.
     residency: Option<Residency<Block>>,
     reader: Reader,
@@ -105,7 +148,10 @@ impl Stream {
             headers: RangePool::default(),
             nodes: RangePool::default(),
             pages: RangePool::default(),
+            shared: SharedPages::default(),
             pinned: 0,
+            preset: 0,
+            reserve: RESERVE,
             residency: None,
             reader: Reader::default(),
             readback: ReadBack::default(),
@@ -125,6 +171,7 @@ impl Stream {
     pub fn prepare(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, jobs: &Arc<dyn PageJobs>) {
         if self.residency.is_none() {
             self.residency = Some(Residency::new(scene.capacity.heap_pages));
+            self.preset = scene.most_heap_pages;
             // An instance whose mesh has no record yet has a record of zeros, which leads to node 0. That
             // node is nobody's and has no children.
             self.nodes.take(1, 1);
@@ -138,6 +185,11 @@ impl Stream {
         self.read_reports(gpu);
         self.make_room(gpu, scene);
         self.ask(jobs);
+        self.stats.pages_free = scene.most_heap_pages - scene.capacity.heap_pages;
+        // Counting takes a moment, and as long as the heap can grow nobody has to know.
+        if let Some(residency) = self.residency.as_mut().filter(|_| self.stats.pages_free == 0) {
+            self.stats.pages_free = residency.room(self.frame) as u32;
+        }
     }
 
     /// Makes the geometry heap larger, by a quarter at least, when what is in use and what is asked for doesn't fit.
@@ -148,8 +200,12 @@ impl Stream {
             return;
         }
         // Coarsest levels that aren't there yet count too, because they all have to come.
-        let absent = self.pending.iter().filter_map(|id| self.meshes[*id as usize].as_ref());
-        let absent = absent.flat_map(|mesh| &mesh.roots).filter(|page| !residency.is_resident(**page)).count();
+        let (mut absent, mut waiting) = (0, 0);
+        for mesh in self.pending.iter().filter_map(|id| self.meshes[*id as usize].as_ref()) {
+            absent += mesh.coarsest.pages().iter().filter(|page| !residency.is_resident(**page)).count();
+            waiting += mesh.coarsest.waiting() as usize;
+        }
+        absent += waiting.div_ceil(PAGE_WORDS as usize);
         let needed = residency.needed(self.frame) + absent + residency::MAX_READS;
         if needed <= now as usize {
             return;
@@ -178,6 +234,10 @@ impl Stream {
         if let Err(error) = check_tables(&**asset) {
             return refuse(&error.to_string());
         }
+        let coarsest = asset.coarsest();
+        if coarsest.is_some_and(|coarsest| !coarsest_is_sound(&**asset, coarsest)) {
+            return refuse("its coarsest level is damaged");
+        }
         let [clusters, nodes, pages] = counts.map(|count| u32::try_from(count).unwrap_or(u32::MAX));
         let limits = gpu.device.limits();
         let binding = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
@@ -189,18 +249,27 @@ impl Stream {
             self.headers.give_back(headers);
             return refuse("the hierarchies of all meshes do not fit into one buffer");
         };
-        let Some(pages) = self.pages.take(pages, scene.capacity.virtual_pages) else {
+        let own = u32::from(coarsest.is_some());
+        let Some(numbers) = self.pages.take(pages.saturating_add(own), scene.capacity.virtual_pages) else {
             self.headers.give_back(headers);
             self.nodes.give_back(nodes);
             return refuse("all meshes together have too many pages");
         };
 
+        let pages = numbers.start..numbers.end - own;
+
         let rebase = |page: u32| if page == NONE { NONE } else { pages.start + page };
-        let rebased: Vec<GpuClusterHeader> = asset
+        let mut rebased: Vec<GpuClusterHeader> = asset
             .clusters()
             .iter()
             .map(|c| GpuClusterHeader { page: rebase(c.page), child_page: rebase(c.child_page), ..*c })
             .collect();
+        if let Some(coarsest) = coarsest {
+            for root in rebased.iter_mut().filter(|c| is_root(c)) {
+                root.page = pages.end;
+                root.data_offset -= coarsest.start;
+            }
+        }
         if grow(
             gpu,
             &mut scene.headers,
@@ -225,21 +294,29 @@ impl Stream {
         if id == self.meshes.len() {
             self.meshes.push(None);
         }
-        let mut roots = root_pages(&**asset);
+        let mut roots = if coarsest.is_some() { vec![] } else { root_pages(&**asset) };
         if let Some(residency) = &mut self.residency {
             residency.register(id as u32, pages.start, asset.pages(), asset.page_parents(), &roots);
         }
-        self.pinned += roots.len();
-        if self.pinned > scene.most_heap_pages as usize {
+        roots.iter_mut().for_each(|page| *page += pages.start);
+        let coarsest = match coarsest {
+            Some(coarsest) => Coarsest::Shared { words: coarsest.words.len() as u32, place: None },
+            None => Coarsest::Pages(roots),
+        };
+        self.pinned += coarsest.words();
+        // What has to stay always has room, and some detail beside it.
+        let needed = self.pinned.div_ceil(u64::from(PAGE_WORDS));
+        let most = (binding / PAGE_BYTES as u64).min(needed + u64::from(self.reserve)) as u32;
+        scene.most_heap_pages = self.preset.max(most).max(scene.capacity.heap_pages);
+        if needed > u64::from(scene.most_heap_pages) {
             log_warning!(
                 "The geometry heap has {} pages, and the coarsest levels of all meshes need {}. Some will not be drawn.",
                 scene.most_heap_pages,
-                self.pinned
+                needed
             );
         }
-        roots.iter_mut().for_each(|page| *page += pages.start);
         let levels = bvh_levels(asset.bvh());
-        self.meshes[id] = Some(Mesh { handle, asset: asset.clone(), headers, nodes, pages, roots, levels });
+        self.meshes[id] = Some(Mesh { handle, asset: asset.clone(), headers, nodes, pages, coarsest, levels });
         // Counts from now on, though the mesh isn't drawn yet: the frame that first draws it is told the
         // number of levels before its pages arrive.
         self.levels = self.levels.max(levels);
@@ -252,14 +329,22 @@ impl Stream {
 
     fn unregister(&mut self, gpu: &Gpu, scene: &SceneResources, id: u32) {
         let Some(mesh) = self.meshes[id as usize].take() else { return };
-        self.pinned -= mesh.roots.len();
+        self.pinned -= mesh.coarsest.words();
         let reader = &mut self.reader;
         if let Some(residency) = &mut self.residency {
             residency.unregister(mesh.pages.clone(), self.frame, |change| apply(gpu, scene, reader, change));
         }
+        let mut numbers = mesh.pages;
+        if let Coarsest::Shared { place, .. } = mesh.coarsest {
+            write_items(gpu, &scene.page_table, numbers.end, &[NONE]);
+            numbers.end += 1;
+            if let Some(place) = place {
+                self.shared.give_back(place, self.frame);
+            }
+        }
         self.headers.give_back(mesh.headers);
         self.nodes.give_back(mesh.nodes);
-        self.pages.give_back(mesh.pages);
+        self.pages.give_back(numbers);
         self.levels = self.meshes.iter().flatten().map(|m| m.levels).max().unwrap_or(0);
     }
 
@@ -278,7 +363,8 @@ impl Stream {
                     Fault::Unreadable => "cannot be read for now",
                     Fault::Damaged => "is damaged",
                 };
-                let effect = if mesh.roots.contains(&page) { "is not drawn" } else { "stays at a coarser level" };
+                let effect =
+                    if mesh.coarsest.pages().contains(&page) { "is not drawn" } else { "stays at a coarser level" };
                 let local = page - mesh.pages.start;
                 log_warning!("Page {local} of mesh {} {what}. The mesh {effect}.", mesh.handle);
             }
@@ -321,12 +407,31 @@ impl Stream {
             }
         };
         for mesh in self.pending.iter().filter_map(|id| meshes[*id as usize].as_ref()) {
-            for page in &mesh.roots {
+            for page in mesh.coarsest.pages() {
                 residency.request(*page, self.frame, &mut room, &mut read);
             }
         }
         for [page, _] in &self.requests {
             residency.request(*page, self.frame, &mut room, &mut read);
+        }
+    }
+
+    /// Puts coarsest levels that share pages into the heap, and after them their entries in the page table.
+    fn place(&mut self, gpu: &Gpu, scene: &SceneResources) {
+        let Self { residency: Some(residency), meshes, pending, shared, reader, frame, .. } = self else { return };
+        shared.cool(*frame, |slot| residency.release(slot, *frame));
+        for id in &*pending {
+            let Some(Mesh { asset, pages, coarsest: Coarsest::Shared { words, place: place @ None }, .. }) =
+                &mut meshes[*id as usize]
+            else {
+                continue;
+            };
+            let found = shared.take(*words, || residency.claim(*frame, |change| apply(gpu, scene, reader, change)));
+            if let (Some(found), Some(coarsest)) = (found, asset.coarsest()) {
+                write_items(gpu, &scene.geometry_heap, found.address(), coarsest.words);
+                write_items(gpu, &scene.page_table, pages.end, &[found.address()]);
+                *place = Some(found);
+            }
         }
     }
 
@@ -337,15 +442,17 @@ impl Stream {
         if ctx.view_index != 0 {
             return;
         }
+        // First, so that no page takes the slot that was cleared for them.
+        self.place(ctx.gpu, ctx.scene);
         let Some(residency) = &mut self.residency else { return };
         let (reader, scene) = (&mut self.reader, &*ctx.scene);
         residency.upload(ctx.frame, UPLOADS, |change| apply(ctx.gpu, scene, reader, change));
-        self.stats.pages_resident = residency.resident_pages();
+        self.stats.pages_resident = residency.resident_pages() + self.shared.count();
 
         let mut at = 0;
         while let Some(id) = self.pending.get(at).copied() {
             let (Some(mesh), Some(residency)) = (&self.meshes[id as usize], &self.residency) else { break };
-            if mesh.roots.iter().any(|page| residency.is_broken(*page)) {
+            if mesh.coarsest.pages().iter().any(|page| residency.is_broken(*page)) {
                 // It never will be complete. What it replaces stays.
                 let handle = mesh.handle;
                 self.pending.swap_remove(at);
@@ -353,7 +460,8 @@ impl Stream {
                 self.entries.entry(handle).or_default().next = None;
                 continue;
             }
-            if !mesh.roots.iter().all(|page| residency.is_resident(*page)) {
+            let has_all = mesh.coarsest.pages().iter().all(|page| residency.is_resident(*page));
+            if !has_all || mesh.coarsest.waiting() > 0 {
                 at += 1;
                 continue;
             }
@@ -421,7 +529,7 @@ fn apply(gpu: &Gpu, scene: &SceneResources, reader: &mut Reader, change: Change<
         Change::Clear { page } => write_items(gpu, &scene.page_table, page, &[NONE]),
         Change::Fill { page, slot, block } => {
             gpu.queue.write_buffer(&scene.geometry_heap, u64::from(slot) * PAGE_BYTES as u64, &block);
-            write_items(gpu, &scene.page_table, page, &[slot]);
+            write_items(gpu, &scene.page_table, page, &[slot * PAGE_WORDS]);
             reader.recycle(block);
         }
         Change::Drop { block } => reader.recycle(block),

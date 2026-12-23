@@ -106,6 +106,8 @@ pub struct Residency<B> {
     free: Vec<u32>,
     /// Slots whose table entry was cleared in that frame. They are free from the next one on.
     cooling: VecDeque<(u32, u32)>,
+    /// Slots that hold no page of a mesh, see [`claim`](Self::claim).
+    claimed: usize,
     arrived: Vec<(u32, B)>,
     spare: Vec<(u32, B)>,
     reads: usize,
@@ -123,6 +125,7 @@ impl<B> Residency<B> {
             slots: vec![None; slots as usize],
             free: (0..slots).rev().collect(),
             cooling: VecDeque::with_capacity(slots as usize),
+            claimed: 0,
             arrived: Vec::with_capacity(MAX_READS),
             spare: Vec::with_capacity(MAX_READS),
             reads: 0,
@@ -143,12 +146,11 @@ impl<B> Residency<B> {
     }
 
     /// Slots that a scene of this kind needs: those of pages that have to stay or were in use within [`KEPT_FRAMES`],
-    /// and those that pages on their way will get.
+    /// those that were claimed, and those that pages on their way will get.
     pub fn needed(&self, frame: u32) -> usize {
-        let used = |page: &&u32| {
-            self.page(**page).is_some_and(|p| p.pinned || p.stamp.saturating_add(KEPT_FRAMES) >= frame)
-        };
-        self.slots.iter().flatten().filter(used).count() + self.reads
+        let used =
+            |page: &&u32| self.page(**page).is_some_and(|p| p.pinned || p.stamp.saturating_add(KEPT_FRAMES) >= frame);
+        self.slots.iter().flatten().filter(used).count() + self.claimed + self.reads
     }
 
     pub fn resident_pages(&self) -> u32 {
@@ -225,6 +227,35 @@ impl<B> Residency<B> {
                 self.vacate(slot, frame);
                 change(Change::Clear { page });
             }
+        }
+    }
+
+    /// A slot for something else than a page of a mesh, which keeps it until it is [released](Self::release). If none
+    /// is free, one is cleared, and the next frame can have it.
+    pub fn claim(&mut self, frame: u32, mut change: impl FnMut(Change<B>)) -> Option<u32> {
+        self.cool(frame);
+        let slot = self.free.pop();
+        self.claimed += usize::from(slot.is_some());
+        if slot.is_none()
+            && self.cooling.is_empty()
+            && let Some(victim) = self.oldest(frame, true)
+        {
+            self.evict(victim, frame);
+            change(Change::Clear { page: victim });
+        }
+        slot
+    }
+
+    pub fn release(&mut self, slot: u32, frame: u32) {
+        self.claimed -= 1;
+        self.cooling.push_back((slot, frame));
+    }
+
+    /// Slots that were cleared before `frame` are free.
+    fn cool(&mut self, frame: u32) {
+        while let Some((slot, _)) = self.cooling.front().copied().filter(|(_, cleared)| *cleared < frame) {
+            self.cooling.pop_front();
+            self.free.push(slot);
         }
     }
 
@@ -370,10 +401,7 @@ impl<B> Residency<B> {
     /// Puts what has arrived into free slots, at most `limit` pages, and clears slots for the rest. Call it
     /// once a frame.
     pub fn upload(&mut self, frame: u32, limit: usize, mut change: impl FnMut(Change<B>)) {
-        while let Some((slot, _)) = self.cooling.front().copied().filter(|(_, cleared)| *cleared < frame) {
-            self.cooling.pop_front();
-            self.free.push(slot);
-        }
+        self.cool(frame);
         let mut waiting = std::mem::replace(&mut self.arrived, std::mem::take(&mut self.spare));
         waiting.sort_unstable_by_key(|(page, _)| (!self.page(*page).is_some_and(|p| p.pinned), *page));
         let (mut filled, mut without_slot) = (0, 0);
@@ -530,6 +558,7 @@ mod tests {
             }
             let pages = gpu.table.len() as u32;
             let mut reading: Vec<Read> = vec![];
+            let mut claimed: Vec<u32> = vec![];
             let mut frame = 1;
             for _ in 0..30 {
                 frame += 1 + random.below(2) * random.below(12);
@@ -549,9 +578,23 @@ mod tests {
                     faults += u32::from(fault.is_some());
                     residency.finish(read.page, read.ticket, read.page, fault, frame);
                 }
+                // Somebody else takes a slot now and then, and gives it back later.
+                if claimed.len() < 2 && random.below(8) == 0 {
+                    let slot = residency.claim(frame, |change| gpu.apply(frame, change));
+                    assert!(slot.is_none_or(|slot| !gpu.table.contains(&slot) && !claimed.contains(&slot)));
+                    claimed.extend(slot);
+                } else if random.below(8) == 0
+                    && let Some(slot) = claimed.pop()
+                {
+                    residency.release(slot, frame);
+                    gpu.cleared[slot as usize] = frame;
+                }
                 residency.upload(frame, 1 + random.below(4) as usize, |change| {
                     match change {
-                        Change::Fill { .. } => fills += 1,
+                        Change::Fill { slot, .. } => {
+                            assert!(!claimed.contains(&slot), "slot {slot} belongs to somebody else");
+                            fills += 1;
+                        }
                         Change::Clear { .. } => clears += 1,
                         Change::Drop { .. } => {}
                     }
@@ -567,6 +610,7 @@ mod tests {
                 for read in reading.drain(..) {
                     assert!(residency.finish(read.page, read.ticket, read.page, None, frame).0.is_some());
                 }
+                claimed.drain(..).for_each(|slot| residency.release(slot, frame));
                 residency.upload(frame + 1, 1, |_| panic!("nothing is left to do"));
                 assert_eq!((residency.reads, residency.resident, residency.free.len()), (0, 0, slots as usize));
             }
@@ -623,6 +667,33 @@ mod tests {
         load(&mut residency, 3, 500);
         assert_eq!(upload(&mut residency, 500), []);
         assert_eq!(upload(&mut residency, 900), [Change::Drop { block: 3 }]);
+    }
+
+    #[test]
+    fn a_claimed_slot_is_nobody_elses_until_it_is_released() {
+        let (pages, parents) = records(&[&[], &[], &[]]);
+        let mut residency = Residency::new(2);
+        residency.register(0, 0, &pages, &parents, &[]);
+        load(&mut residency, 0, 1);
+        load(&mut residency, 1, 1);
+        assert_eq!(upload(&mut residency, 1).len(), 2);
+        // Page 1 is in use, and what claims the slot can't do without it, so the other one goes and not at once.
+        residency.stamp(1, 30);
+        let mut changes = vec![];
+        assert_eq!(residency.claim(30, |change| changes.push(change)), None);
+        assert_eq!(residency.claim(30, |change| changes.push(change)), None);
+        assert_eq!(changes, [Change::Clear { page: 0 }], "one is enough");
+        assert_eq!(residency.claim(31, |_| panic!("a slot is free")), Some(0));
+        assert_eq!((residency.needed(31), residency.room(31)), (2, 0));
+
+        // The rest gets along with the other slot.
+        load(&mut residency, 2, 60);
+        assert_eq!(upload(&mut residency, 60), [Change::Clear { page: 1 }]);
+        assert_eq!(upload(&mut residency, 61), [Change::Fill { page: 2, slot: 1, block: 2 }]);
+        residency.release(0, 61);
+        load(&mut residency, 1, 61);
+        assert_eq!(upload(&mut residency, 61), [], "the frame that released it can still draw from it");
+        assert_eq!(upload(&mut residency, 62), [Change::Fill { page: 1, slot: 0, block: 1 }]);
     }
 
     #[test]
