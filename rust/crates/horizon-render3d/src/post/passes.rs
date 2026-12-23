@@ -15,6 +15,8 @@ const STATE: &str = include_str!("state.wgsl");
 
 pub(super) const CLOSED_FORMAT: TextureFormat = TextureFormat::Rgba8Snorm;
 pub(super) const DISTANCE_FORMAT: TextureFormat = TextureFormat::R32Float;
+/// `Kept` in gtao.wgsl.
+pub(super) const KEPT_FORMAT: TextureFormat = TextureFormat::Rg32Uint;
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 const F: ShaderStages = ShaderStages::FRAGMENT;
@@ -53,7 +55,7 @@ pub const PASSES: &[PassDesc] = &[
     compute(
         "cs_gtao",
         6,
-        &[COMMON, GTAO],
+        &[COMMON, STATE, GTAO],
         &[&[
             uniform::<GtaoInputs>(0, C),
             uniform::<GpuView>(9, C),
@@ -67,28 +69,30 @@ pub const PASSES: &[PassDesc] = &[
     compute(
         "cs_gtao_smooth",
         6,
-        &[COMMON, GTAO],
+        &[COMMON, STATE, GTAO],
         &[&[
             uniform::<GtaoInputs>(0, C),
             uniform::<GpuView>(9, C),
             texture_uint(2, C),
             texture_load(6, C),
             texture_load(7, C),
-            written(8, CLOSED_FORMAT),
+            texture_uint(10, C),
+            written(11, KEPT_FORMAT),
+            texture_uint(12, C),
         ]],
     ),
     compute(
         "cs_gtao_spread",
         6,
-        &[COMMON, GTAO],
+        &[COMMON, STATE, GTAO],
         &[&[
             uniform::<GtaoInputs>(0, C),
             uniform::<GpuView>(9, C),
             texture_depth(1, C),
             texture_uint(2, C),
-            texture_load(6, C),
             texture_load(7, C),
             written(8, CLOSED_FORMAT),
+            texture_uint(10, C),
         ]],
     ),
     compute(
@@ -142,7 +146,8 @@ pub(super) struct GtaoInputs {
     pub pixels: f32,
     pub far: f32,
     pub most: f32,
-    pub _pad: [f32; 2],
+    pub keep: u32,
+    pub _pad: u32,
 }
 
 /// `PostInputs` in state.wgsl.

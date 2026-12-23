@@ -51,14 +51,17 @@ struct Images {
 struct Occlusion {
     raw: Target,
     distance: Target,
-    smooth: Target,
+    /// What the frames before have found, and this one.
+    kept: [Target; 2],
     whole: Target,
 }
 
 /// Bind groups, which live as long as the images and everything outside of this folder that they name.
 struct Groups {
     made_for: [u64; 2],
-    occlusion: Vec<wgpu::BindGroup>,
+    occlusion: Option<wgpu::BindGroup>,
+    /// The two passes after it, by the image of [`Occlusion::kept`] that is written.
+    smooth: Vec<[wgpu::BindGroup; 2]>,
     /// By the history that is written.
     resolve: Vec<wgpu::BindGroup>,
     /// By where the image is. The history's are missing without TAA.
@@ -84,6 +87,9 @@ struct View {
     /// The frame that wrote the newest history, and which one that is.
     resolved: Option<u32>,
     newest: usize,
+    /// The same for the occlusion.
+    closed: Option<u32>,
+    newest_closed: usize,
     /// The last frame in which the exposure was measured.
     measured: Option<u32>,
     /// By the clock of [`Post`].
@@ -104,6 +110,8 @@ impl View {
             frame: None,
             resolved: None,
             newest: 0,
+            closed: None,
+            newest_closed: 0,
             measured: None,
             seconds: 0.0,
             camera: None,
@@ -201,7 +209,7 @@ impl Post {
         let view = &mut self.views[ctx.view_index];
         if view.images.as_ref().is_none_or(|i| i.size != ctx.targets.size || i.settings != switches) {
             view.images = Some(Images::new(ctx.gpu, ctx.targets.size, switches));
-            (view.groups, view.resolved) = (None, None);
+            (view.groups, view.resolved, view.closed) = (None, None, None);
         }
         // The neutral texel comes back when GTAO goes off, as the lighting knows no switch for it.
         let closed = view.images.as_ref().and_then(|i| i.occlusion.as_ref()).map_or(&self.black.view, |o| &o.whole.view);
@@ -257,10 +265,10 @@ impl Post {
         let histories = images.history.as_ref().map(|h| [&h[0].view, &h[1].view]);
         let picture = |at: usize| if at == HDR { Some(&targets.hdr.view) } else { histories.map(|h| h[at]) };
 
-        let occlusion = images.occlusion.as_ref().map_or(vec![], |o| {
-            let given = view.occlusion_inputs.as_entire_binding();
-            let uniform = targets.uniform.as_entire_binding();
-            let (depth, normal) = (Texture(&targets.depth.view), Texture(&targets.gb_normal.view));
+        let given = view.occlusion_inputs.as_entire_binding();
+        let uniform = targets.uniform.as_entire_binding();
+        let (depth, normal) = (Texture(&targets.depth.view), Texture(&targets.gb_normal.view));
+        let occlusion = images.occlusion.as_ref().map(|o| {
             let first = [
                 (0, given.clone()),
                 (1, depth.clone()),
@@ -270,24 +278,32 @@ impl Post {
                 (5, Texture(&o.distance.view)),
                 (9, uniform.clone()),
             ];
-            let smooth = [
-                (0, given.clone()),
-                (2, normal.clone()),
-                (6, Texture(&o.raw.view)),
-                (7, Texture(&o.distance.view)),
-                (8, Texture(&o.smooth.view)),
-                (9, uniform.clone()),
-            ];
-            let spread = [
-                (0, given),
-                (1, depth),
-                (2, normal),
-                (6, Texture(&o.smooth.view)),
-                (7, Texture(&o.distance.view)),
-                (8, Texture(&o.whole.view)),
-                (9, uniform),
-            ];
-            vec![make(OCCLUSION, &first), make(OCCLUSION_SMOOTH, &smooth), make(OCCLUSION_SPREAD, &spread)]
+            make(OCCLUSION, &first)
+        });
+        let smooth = images.occlusion.as_ref().map_or(vec![], |o| {
+            let one = |written: usize| {
+                let smooth = [
+                    (0, given.clone()),
+                    (2, normal.clone()),
+                    (6, Texture(&o.raw.view)),
+                    (7, Texture(&o.distance.view)),
+                    (9, uniform.clone()),
+                    (10, Texture(&o.kept[1 - written].view)),
+                    (11, Texture(&o.kept[written].view)),
+                    (12, Texture(&targets.motion.view)),
+                ];
+                let spread = [
+                    (0, given.clone()),
+                    (1, depth.clone()),
+                    (2, normal.clone()),
+                    (7, Texture(&o.distance.view)),
+                    (8, Texture(&o.whole.view)),
+                    (9, uniform.clone()),
+                    (10, Texture(&o.kept[written].view)),
+                ];
+                [make(OCCLUSION_SMOOTH, &smooth), make(OCCLUSION_SPREAD, &spread)]
+            };
+            vec![one(0), one(1)]
         });
         let resolve = |histories: [&wgpu::TextureView; 2]| {
             let one = |written: usize| {
@@ -344,6 +360,7 @@ impl Post {
         Groups {
             made_for,
             occlusion,
+            smooth,
             resolve: histories.map_or(vec![], resolve),
             bloom_first: places.map(|at| Some(level(BLOOM_FIRST, picture(at)?, images.down.first()?))),
             count: places.map(|at| Some(count(picture(at)?))),
@@ -369,14 +386,22 @@ impl Post {
     pub fn gtao(&mut self, ctx: &mut FrameContext<'_>) {
         self.prepare(ctx);
         let Some((view, images, groups)) = self.ready(ctx) else { return };
-        let (Some(occlusion), [first, smooth, spread]) = (&images.occlusion, &groups.occlusion[..]) else { return };
-        let inputs = occlusion_inputs(ctx, OCCLUSION_RADIUS);
+        let written = 1 - view.newest_closed;
+        let (Some(occlusion), Some(first)) = (&images.occlusion, &groups.occlusion) else { return };
+        let [smooth, spread] = &groups.smooth[written];
+        // Without TAA there is no jitter that a mean could even out, and a picture is made of its own frame alone.
+        let goes_on = view.goes_on && view.closed.is_some_and(|f| ctx.frame.wrapping_sub(f) == 1);
+        let keep = (goes_on && ctx.view.settings.taa).into();
+        let inputs = GtaoInputs { keep, ..occlusion_inputs(ctx, OCCLUSION_RADIUS) };
         ctx.gpu.queue.write_buffer(&view.occlusion_inputs, 0, bytemuck::bytes_of(&inputs));
         let mut pass = begin(ctx.encoder, "GTAO");
         let half = [occlusion.raw.texture.width(), occlusion.raw.texture.height()];
         self.run(&mut pass, OCCLUSION, first, half);
         self.run(&mut pass, OCCLUSION_SMOOTH, smooth, half);
         self.run(&mut pass, OCCLUSION_SPREAD, spread, half);
+        drop(pass);
+        let view = &mut self.views[ctx.view_index];
+        (view.newest_closed, view.closed) = (written, Some(ctx.frame));
     }
 
     pub fn taa(&mut self, ctx: &mut FrameContext<'_>) {
@@ -480,7 +505,7 @@ impl Images {
         let occlusion = gtao.then(|| Occlusion {
             raw: target("GTAO", half, CLOSED_FORMAT),
             distance: target("GTAO distance", half, DISTANCE_FORMAT),
-            smooth: target("GTAO smoothed", half, CLOSED_FORMAT),
+            kept: [(); 2].map(|_| target("GTAO over the frames", half, KEPT_FORMAT)),
             whole: target("occlusion", size, CLOSED_FORMAT),
         });
         let history = taa.then(|| [(); 2].map(|_| target("TAA history", size, HDR_FORMAT)));
@@ -546,7 +571,8 @@ fn occlusion_inputs(ctx: &FrameContext<'_>, radius: f32) -> GtaoInputs {
         pixels: height * 0.25 / tall,
         far: ORTHO_FAR,
         most: height * 0.5 * OCCLUSION_REACH,
-        _pad: [0.0; 2],
+        keep: 0,
+        _pad: 0,
     }
 }
 

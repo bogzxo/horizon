@@ -3,11 +3,14 @@
 // for Accurate Indirect Occlusion", and the bent normal is that of XeGTAO.
 //
 //   cs_gtao         every second pixel each way: two slices with six steps to each side
-//   cs_gtao_smooth  averages the 4 x 4 pattern of the slices out, along the surface only
+//   cs_gtao_smooth  averages the 4 x 4 pattern of the slices out, along the surface only, and then over the frames
 //   cs_gtao_spread  back to every pixel, from the texels that lie on the pixel's own surface
 //
 // The images hold in rgb the open way less the normal, in world space, and in alpha the share that is closed. So zero is
-// a surface that nothing stands over. Put it after common.wgsl.
+// a surface that nothing stands over. Put it after common.wgsl and state.wgsl.
+//
+// The jitter turns whole patches darker at once, where an edge that closes them off falls into another texel of the depth
+// levels. TAA follows that, because all pixels around change alike, so the mean over the frames is taken here.
 struct GtaoInputs {
     to_view: mat4x4<f32>,             // camera-relative world -> view, looking down -Z
     scale: vec2<f32>,                 // view space for one unit of NDC, 1 m away
@@ -15,6 +18,7 @@ struct GtaoInputs {
     pixels: f32,                      // half-size pixels a metre covers, 1 m away
     far: f32,                         // of an orthographic view
     most: f32,                        // half-size pixels a slice may reach
+    keep: u32,                        // the last frame goes on in this one
 }
 @group(0) @binding(0) var<uniform> inputs: GtaoInputs;
 @group(0) @binding(9) var<uniform> view: GpuView;
@@ -26,6 +30,9 @@ struct GtaoInputs {
 @group(0) @binding(6) var closed_map: texture_2d<f32>;
 @group(0) @binding(7) var distance_map: texture_2d<f32>;
 @group(0) @binding(8) var closed_out: texture_storage_2d<rgba8snorm, write>;
+@group(0) @binding(10) var kept_map: texture_2d<u32>;
+@group(0) @binding(11) var kept_out: texture_storage_2d<rg32uint, write>;
+@group(0) @binding(12) var motion: texture_2d<u32>;
 
 const PI = 3.14159265;
 const SLICES = 2u;
@@ -163,6 +170,100 @@ fn on_plane(plane: Plane, pixel: vec2<u32>, distance: f32, faces: vec3<f32>) -> 
     return clamp(2.0 - abs(off) * plane.pixels, 0.0, 1.0) * clamp(3.0 * dot(plane.faces, faces) - 1.5, 0.0, 1.0);
 }
 
+/// What a half-size texel holds over the frames: the open way and the closed share, its distance, how many frames are in
+/// it, and how far a frame has been off the mean of late.
+struct Kept { closed: vec4<f32>, distance: f32, count: f32, swing: f32 }
+/// Frames that count for what stands still, and under a camera that moves. The jitter repeats after eight.
+const STILL_FRAMES = 31.0;
+const MOVING_FRAMES = 12.0;
+/// The share of a change that is taken for a real one even where nothing ever swung.
+const CALM = 0.06;
+
+/// In 62 bits. `chance`, 0 to 1, rounds up or down, or a long mean would never get to where it is going.
+fn pack_kept(k: Kept, chance: f32) -> vec2<u32> {
+    let way = vec3<u32>(clamp(k.closed.xyz * 0.5 + 0.5, vec3<f32>(0.0), vec3<f32>(1.0)) * 1022.0 + chance);
+    let share = u32(clamp(k.closed.w, 0.0, 1.0) * 2046.0 + chance);
+    let far = select(0u, u32(clamp((log2(max(k.distance, 1.0e-6)) + 7.0) * 85.0, 1.0, 2047.0)), k.distance > 0.0);
+    let swing = u32(clamp(k.swing, 0.0, 1.0) * 30.0 + chance);
+    return vec2<u32>(share | (way.x << 11u) | (way.y << 21u), way.z | (far << 10u) | (u32(k.count) << 21u) | (swing << 26u));
+}
+fn closed_of(bits: vec2<u32>) -> vec4<f32> {
+    let way = vec3<u32>(bits.x >> 11u, bits.x >> 21u, bits.y) & vec3<u32>(1023u);
+    return vec4<f32>((vec3<f32>(way) - 511.0) / 511.0, f32(bits.x & 2047u) / 2046.0);
+}
+fn unpack_kept(bits: vec2<u32>) -> Kept {
+    let far = (bits.y >> 10u) & 2047u;
+    return Kept(closed_of(bits), select(0.0, exp2((f32(far) + 0.5) / 85.0 - 7.0), far != 0u), f32((bits.y >> 21u) & 31u), f32((bits.y >> 26u) & 31u) / 30.0);
+}
+
+/// What was known a frame ago of the surface that a pixel shows now. `steep` is how much the distance changes from one
+/// texel to the next.
+fn kept_before(pixel: vec2<u32>, distance: f32, moved: vec2<f32>, steep: f32) -> Kept {
+    var found = Kept(vec4<f32>(0.0), 0.0, 0.0, 0.0);
+    let size = vec2<i32>(textureDimensions(kept_map));
+    let uv = (vec2<f32>(pixel) + 0.5) * view.viewport.zw;
+    // How far away it was from the last camera.
+    let here = place(uv, distance) * mat3x3<f32>(inputs.to_view[0].xyz, inputs.to_view[1].xyz, inputs.to_view[2].xyz);
+    let clip = view.prev_view_proj * vec4<f32>(here + view.camera_pos - view.prev_camera_pos, 1.0);
+    let was = select(clip.w, inputs.far - clip.z * (inputs.far - view.near), is_ortho());
+    let at = ((uv - moved) * view.viewport.xy - 0.5) * 0.5;
+    let corner = floor(at);
+    let f = at - corner;
+    var total = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let step = vec2<f32>(f32(i & 1u), f32(i >> 1u));
+        let texel = vec2<i32>(corner + step);
+        if any(texel < vec2<i32>(0)) || any(texel >= size) { continue; }
+        let one = unpack_kept(textureLoad(kept_map, texel, 0).xy);
+        if one.distance <= 0.0 || abs(one.distance - was) > 0.03 * was + 2.0 * steep { continue; }
+        let sides = mix(1.0 - f, f, step);
+        let weight = sides.x * sides.y;
+        found.closed += one.closed * weight;
+        found.count += one.count * weight;
+        found.swing += one.swing * weight;
+        total += weight;
+    }
+    if total < 0.05 { return Kept(vec4<f32>(0.0), 0.0, 0.0, 0.0); }
+    found.closed /= total;
+    found.count /= total;
+    found.swing /= total;
+    return found;
+}
+
+/// Mixes a frame into the mean of the ones before it.
+///
+/// The jitter shows an edge in some of its eight frames and not in others, and a thing that comes by or goes away changes
+/// the same texels. What the jitter does comes back, so it stays within what the texel has swung by of late. What goes
+/// beyond that is real, and the mean starts anew.
+fn over_frames(now: vec4<f32>, texel: vec2<u32>, distance: f32, steep: f32) -> vec2<u32> {
+    let chance = random(vec3<u32>(texel, view.frame));
+    if inputs.keep == 0u { return pack_kept(Kept(now, distance, 1.0, 0.0), chance); }
+    let pixel = texel * 2u;
+    let moved = unpack2x16float(textureLoad(motion, pixel, 0).x);
+    let still = length(moved * view.viewport.xy) < 1.0 / 512.0;
+    var old: Kept;
+    if still {
+        // Also where the jitter shows one surface and then the one behind it: what belongs to neither alone stands still.
+        let bits = textureLoad(kept_map, texel, 0).xy;
+        // The sky has no use for it, but the leaf that is there in the next frame does.
+        if distance <= 0.0 { return bits; }
+        old = unpack_kept(bits);
+    } else {
+        if distance <= 0.0 { return vec2<u32>(0u); }
+        old = kept_before(pixel, distance, moved, steep);
+    }
+    var count = min(old.count, select(MOVING_FRAMES, STILL_FRAMES, still) - 1.0);
+    var swing = 0.0;
+    if count >= 1.0 {
+        let off = abs(now - old.closed);
+        swing = max(off.w, 0.5 * max(off.x, max(off.y, off.z)));
+        if swing > CALM + 1.75 * old.swing { count = 0.0; }
+    } else {
+        count = 0.0;
+    }
+    return pack_kept(Kept(mix(old.closed, now, 1.0 / (count + 1.0)), distance, count + 1.0, max(swing, old.swing * 0.97)), chance);
+}
+
 const REACH = 2u;
 const ROW = 12u;
 /// As the image holds it, with 8 bits a channel.
@@ -195,7 +296,7 @@ fn cs_gtao_smooth(
     @builtin(local_invocation_id) local: vec3<u32>,
     @builtin(local_invocation_index) index: u32,
 ) {
-    let texels = vec2<i32>(textureDimensions(closed_out));
+    let texels = vec2<i32>(textureDimensions(kept_out));
     let corner = vec2<i32>(group.xy * 8u) - i32(REACH);
     let at = group.xy * 8u + local.xy;
     let inside = all(at < vec2<u32>(texels));
@@ -211,9 +312,10 @@ fn cs_gtao_smooth(
     }
     workgroupBarrier();
     if index == 0u { closes = atomicLoad(&some) != 0u; }
+    let middle = (local.y + REACH) * ROW + local.x + REACH;
     // Most of an outdoor view is open, and there is nothing to average.
     if !workgroupUniformLoad(&closes) {
-        if inside { textureStore(closed_out, at, vec4<f32>(0.0)); }
+        if inside { textureStore(kept_out, at, vec4<u32>(over_frames(vec4<f32>(0.0), at, near_distance[middle], steep_at(middle)), 0u, 0u)); }
         return;
     }
     for (var i = index; i < 96u; i += 64u) {
@@ -234,7 +336,6 @@ fn cs_gtao_smooth(
     }
     workgroupBarrier();
     if !inside { return; }
-    let middle = (local.y + REACH) * ROW + local.x + REACH;
     var sum = vec4<f32>(0.0);
     var total = 0.0;
     if near_distance[middle] > 0.0 {
@@ -245,7 +346,13 @@ fn cs_gtao_smooth(
             total += weight;
         }
     }
-    textureStore(closed_out, at, sum / max(total, 1.0e-3));
+    textureStore(kept_out, at, vec4<u32>(over_frames(sum / max(total, 1.0e-3), at, near_distance[middle], steep_at(middle)), 0u, 0u));
+}
+/// How much the distance changes from a texel to the next, on the sides where the surface goes on.
+fn steep_at(i: u32) -> f32 {
+    let d = near_distance[i];
+    let across = min(abs(near_distance[i - 1u] - d), abs(near_distance[i + 1u] - d));
+    return across + min(abs(near_distance[i - ROW] - d), abs(near_distance[i + ROW] - d));
 }
 
 /// Each invocation writes the four pixels around one texel and the three after it.
@@ -253,12 +360,12 @@ fn cs_gtao_smooth(
 fn cs_gtao_spread(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = textureDimensions(closed_out);
     if any(id.xy * 2u >= size) { return; }
-    let last = textureDimensions(closed_map) - 1u;
+    let last = textureDimensions(kept_map) - 1u;
     var closed: array<vec4<f32>, 4>;
     var surface: array<vec4<f32>, 4>;
     var some = vec4<f32>(0.0);
     for (var i = 0u; i < 4u; i++) {
-        closed[i] = textureLoad(closed_map, min(id.xy + vec2<u32>(i & 1u, i >> 1u), last), 0);
+        closed[i] = closed_of(textureLoad(kept_map, min(id.xy + vec2<u32>(i & 1u, i >> 1u), last), 0).xy);
         some = max(some, abs(closed[i]));
     }
     // Most of an outdoor view is open.

@@ -785,7 +785,7 @@ fn occlusion(rig: &Rig, stage: &Stage) -> Vec<[f32; 4]> {
     read(rig, texture, 1).into_iter().map(|w| w.to_le_bytes().map(|b| (f32::from(b as i8) / 127.0).max(-1.0))).collect()
 }
 
-/// The mean of the eight frames that TAA averages, against every pixel of the depth image along 32 slices.
+/// What is left after four rounds of the jitter, against every pixel of the depth image along 32 slices.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn gtao_matches_dense_reference() {
@@ -798,13 +798,11 @@ fn gtao_matches_dense_reference() {
         light_up(&mut stage, SCENES[0]);
         stage.settle(&rig);
         let shot = stage.shoot(&rig);
-        let mut found = vec![[0.0f32; 4]; shot.depth.len()];
-        for frame in 0..8 {
-            film(&rig, &mut stage, camera, Vec2::ZERO, frame == 0);
-            for (sum, one) in found.iter_mut().zip(occlusion(&rig, &stage)) {
-                (0..4).for_each(|axis| sum[axis] += one[axis] / 8.0);
-            }
+        stage.world.views[0].settings.taa = true;
+        for frame in 0..32 {
+            film(&rig, &mut stage, camera, jitter(frame), frame == 0);
         }
+        let found = occlusion(&rig, &stage);
         let radius = f64::from(OCCLUSION_RADIUS);
         let dense = Dense { shot: &shot, camera, radius, most: f64::from(size[1] as f32 * OCCLUSION_REACH) };
         let (mut errors, mut angles, mut signed, mut open) = (vec![], vec![], 0.0, 0);
