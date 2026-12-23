@@ -143,16 +143,14 @@ horizon-render3d = { workspace = true, optional = true }
 horizon-physics3d = { workspace = true, optional = true }
 horizon-blockout3d = { workspace = true, optional = true }
 
-# Loads and makes NativeAOT images of scripts, see src/gameplay/native.rs.
-[target.'cfg(target_arch = "x86_64")'.dependencies]
-hidl-aot = { workspace = true, optional = true }
-
-# Compiles the scripts of a game that is being worked on, while they run. Phones do not allow it.
+# Loads and makes NativeAOT images of scripts, see src/gameplay/native.rs, and compiles the scripts of a
+# game that is being worked on, while they run. Phones do not allow it.
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
+hidl-aot = { workspace = true, optional = true }
 hidl-native = { workspace = true, optional = true }
 
 # The tests run the character controller on the JIT too.
-[target.'cfg(target_arch = "x86_64")'.dev-dependencies]
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dev-dependencies]
 hidl-native = { workspace = true }
 
 # The title bar of a window whose content runs under it. Both are there already through winit's neighbours.

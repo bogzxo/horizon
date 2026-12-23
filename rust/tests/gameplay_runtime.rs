@@ -552,7 +552,7 @@ fn cooked_hpak_boots_without_loose_files() {
 
 /// A pack of the scaffold project with a script whose helpers compile to machine code, and with
 /// the NativeAOT image of its scripts when `image` is set.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 fn native_pack(dir: &Path, image: bool) -> PathBuf {
     let root = dir.join("project");
     write_game2d_project(&root);
@@ -628,7 +628,7 @@ behaviour Orbit(seed: int = 11) for prefabs.player {
 }
 
 /// Boots a pack, on its NativeAOT image when there is one and `native` is set.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 fn boot_pack(path: &Path, native: bool) -> (GameplayHost, World) {
     let pack = Pack::open(path).unwrap();
     let project = ScriptProject::scan(&pack);
@@ -651,7 +651,7 @@ fn boot_pack(path: &Path, native: bool) -> (GameplayHost, World) {
 }
 
 /// Fails with what is around the first byte that differs.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 fn assert_same_state(tick: u32, native: &[u8], vm: &[u8]) {
     if native == vm {
         return;
@@ -664,7 +664,7 @@ fn assert_same_state(tick: u32, native: &[u8], vm: &[u8]) {
     panic!("tick {tick} differs at byte {at}:\nnative {:?}\n    vm {:?}", around(native), around(vm));
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 #[test]
 fn an_hpak_with_a_native_image_runs_as_on_the_vm() {
     let dir = temp_dir("native");
@@ -709,7 +709,7 @@ fn an_hpak_with_a_native_image_runs_as_on_the_vm() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 #[test]
 fn the_player_runs_the_native_image_of_a_pack_unless_told_not_to() {
     let dir = temp_dir("native-player");
@@ -745,7 +745,7 @@ fn the_player_runs_the_native_image_of_a_pack_unless_told_not_to() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_native_image_that_cannot_be_used_leaves_the_game_on_the_vm() {
     let sources = vec![ScriptSource::new(
@@ -807,7 +807,7 @@ behaviour Counter() for prefabs.Unit {
 
 /// An image carries its program as MIR text, which names types by the numbers of functions. The
 /// methods of the behaviour here take every number up to 64 in turn: `f32` and `f64` are floats.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_native_image_is_read_back_however_many_functions_come_before() {
     for before in 0..64 {
@@ -826,7 +826,7 @@ fn a_native_image_is_read_back_however_many_functions_come_before() {
 
 /// A `thread` function starts a task from an image as it does on the VM, also when it is called
 /// through a value: one that the image forgot is a thread function would run there and then.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_thread_function_starts_a_task_from_an_image_by_name_and_by_value() {
     for (name, start) in [("count_to", ""), ("count", "let count: dynamic = count_to;")] {

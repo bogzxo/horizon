@@ -849,7 +849,7 @@ fn the_course_is_the_same_compiled_in_development() {
 }
 
 /// The controller is all machine code, and gives bit for bit what the VM gives.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 #[test]
 fn the_character_controller_plays_the_same_on_every_tier() {
     use horizon::gameplay::build_native_image_for;
@@ -886,7 +886,7 @@ fn the_character_controller_plays_the_same_on_every_tier() {
 }
 
 /// An image of an engine with another ABI is made again, and the game runs on machine code all the same.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 #[test]
 fn an_image_of_another_abi_is_made_again() {
     let files = Files::course();
@@ -1127,7 +1127,7 @@ fn the_cost_of_a_controller_tick() {
     };
 
     let mut games = vec![("VM", boot(&files, COURSE, on_the_vm)), ("DEV", boot(&files, COURSE, developed))];
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     {
         let build = horizon::gameplay::build_native_image_for(&files.project()).unwrap();
         let from_image =
