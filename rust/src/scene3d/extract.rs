@@ -747,11 +747,11 @@ impl Extractor3D {
                     if let Some(from) = slot.overrides.iter().rfind(named) {
                         textured(from, metres, &mut self.textures, &mut slot.textures)
                     } else if let Some(block) = block(name) {
-                        block
+                        block.into()
                     } else if let Some(from) = own {
                         imported(from, &ready.textures, metres, &mut self.textures, &mut slot.textures)
                     } else {
-                        GpuMaterial::default()
+                        GpuMaterial::default().into()
                     }
                 }));
                 slot.materials = Some(run);
