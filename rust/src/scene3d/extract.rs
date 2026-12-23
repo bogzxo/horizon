@@ -1033,7 +1033,8 @@ mod look_tests {
             assert_eq!(settings, Settings3D { sw_max_px: Some(3.0), occlusion_culling: false, ..quality });
         };
         same(of(Quality3D::Auto, Some(Quality3D::Performance)), Settings3D::low());
-        same(of(Quality3D::Quality, Some(Quality3D::Performance)), Settings3D::high());
+        let high = Settings3D { geometry_heap_bytes: 512 << 20, ..Settings3D::high() };
+        same(of(Quality3D::Quality, Some(Quality3D::Performance)), high);
         same(of(Quality3D::Balanced, None), Settings3D::balanced());
 
         let look = WorldEnvironment3D {

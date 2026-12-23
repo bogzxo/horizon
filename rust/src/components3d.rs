@@ -334,6 +334,10 @@ pub enum Quality3D {
 }
 
 impl Quality3D {
+    /// Bytes on the card for meshes at most. All of it is taken at once, also for a scene of ten blocks, and what
+    /// doesn't fit is streamed. The renderer's highest settings ask for 2 GB, which is all a whole scene should need.
+    const MESH_ROOM: u64 = 512 << 20;
+
     /// `None` for [`Auto`](Self::Auto).
     pub fn settings(self) -> Option<Settings3D> {
         Some(match self {
@@ -361,7 +365,7 @@ impl Quality3D {
             gi: own.gi,
             glass_layers: own.glass_layers,
             reflections: own.reflections && settings.reflections,
-            geometry_heap_bytes: own.geometry_heap_bytes,
+            geometry_heap_bytes: own.geometry_heap_bytes.min(Self::MESH_ROOM),
             ..settings.clone()
         };
     }
