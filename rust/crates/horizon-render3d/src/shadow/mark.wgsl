@@ -80,7 +80,7 @@ fn cs_mark(
             if lit && (round == 0u || level == shadows.spare_level) {
                 let seen_in = select(level, SPARE, round == 1u);
                 let around = pages_around(sun_texel(sun_clip(seen_in, position)), SUN_PAGES);
-                key = seen_in << 20u | around.x << 15u | around.y << 10u | around.z << 5u | around.w;
+                key = (seen_in << 20u) | (around.x << 15u) | (around.y << 10u) | (around.z << 5u) | around.w;
             }
             workgroupBarrier();
             keys[local] = key;
