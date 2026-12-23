@@ -96,6 +96,7 @@ fn pane_direct(p: Point, least: f32) -> vec3<f32> {
     }
     let words = (froxel.light_count + 31u) / 32u;
     if words == 0u { return sum; }
+    let clear = all(p.lit.diffuse <= vec3<f32>(0.0));
     let first = froxel_of(p.position) * 32u;
     for (var word = 0u; word < words; word++) {
         var bits = light_masks[first + word];
@@ -107,12 +108,46 @@ fn pane_direct(p: Point, least: f32) -> vec3<f32> {
             if part <= 0.0 { continue; }
             let distance = max(length(to_light), 1.0e-6);
             let spread = min(lights[i].source_radius / distance, 1.0);
+            // Clear glass shows a lamp only near the way it mirrors, and most lamps are far from it. This is more than the
+            // facets there can ever send, twice over for what rounding does.
+            if clear {
+                let h = p.to_eye * distance + to_light;
+                let n_h = dot(p.lit.normal, h);
+                let a = min(p.lit.alpha + spread * 0.5, 1.0);
+                let q = max(1.0 - n_h * n_h / dot(h, h) * (1.0 - a * a), a * a);
+                let most = p.lit.boost.x * part * a * a / (2.0 * PI * p.lit.n_v * q * q);
+                if max(lights[i].color.r, max(lights[i].color.g, lights[i].color.b)) * most <= least { continue; }
+            }
             let light = answer(p.lit, to_light / distance, spread) * lights[i].color * part;
             if max(light.r, max(light.g, light.b)) <= least { continue; }
             sum += light * select(0.0, 1.0, local_lit(i, p.position, p.lit.normal));
         }
     }
     return sum;
+}
+
+/// What the probes know of a pixel, from the half-size texels around it that lie on the same glass.
+fn known_around(pixel: vec2<u32>, layer: u32) -> vec4<f32> {
+    let here = textureLoad(glass_depth, pixel, layer, 0);
+    let last = textureDimensions(glass_around) - 1u;
+    let at = (vec2<f32>(pixel) + 0.5) * 0.5 - 0.5;
+    let corner = vec2<i32>(floor(at));
+    let f = at - floor(at);
+    var sum = vec4<f32>(0.0);
+    var total = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let step = vec2<i32>(i & 1, i >> 1u);
+        let texel = min(vec2<u32>(max(corner + step, vec2<i32>(0))), last);
+        let there = textureLoad(glass_depth, texel * 2u, layer, 0);
+        let sides = mix(1.0 - f, f, vec2<f32>(step));
+        let weight = sides.x * sides.y * clamp(2.0 - 40.0 * abs(there / here - 1.0), 0.0, 1.0);
+        if weight <= 0.0 { continue; }
+        sum += textureLoad(glass_around, texel, layer, 0) * weight;
+        total += weight;
+    }
+    // Its own texel is of some glass, if not of this one.
+    if total < 0.05 { return textureLoad(glass_around, pixel / 2u, layer, 0); }
+    return sum / total;
 }
 
 /// The light that comes from everywhere else. Like `ambient`, without what is known only of the opaque surface behind.
@@ -126,7 +161,7 @@ fn around(p: Point, pixel: vec2<u32>, layer: u32) -> vec3<f32> {
         let sky = textureSampleLevel(sky_map, smooth_sampler, sky_map_place(way), sky_map_level(sky_map, p.roughness)).rgb;
         mirrored = sky + environment.ambient;
         if textureDimensions(glass_around).x > 1u {
-            let found = textureLoad(glass_around, pixel, layer, 0);
+            let found = known_around(pixel, layer);
             arriving = found.rgb * environment.gi_intensity;
             mirrored = sky * found.a + found.rgb / PI * (1.0 - found.a);
         }

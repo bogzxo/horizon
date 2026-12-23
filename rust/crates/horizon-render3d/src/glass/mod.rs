@@ -420,7 +420,7 @@ impl Kit {
 
         // One texel stands for no probes.
         let probes = targets.probes.is_some();
-        let [around_size, around_layers] = if probes { [size, [layers, 1]] } else { [[1; 2], [1; 2]] };
+        let [around_size, around_layers] = if probes { [size.map(|v| v.div_ceil(2)), [layers, 1]] } else { [[1; 2], [1; 2]] };
         let around_image = make_texture(gpu, "around the glass", around_size, around_layers, HDR_FORMAT, U::STORAGE_BINDING);
         let around = (0..if probes { layers } else { 0 }).map(|layer| {
             let (data, image) = (part(&data, layer, 0), part(&around_image, layer, 0));
