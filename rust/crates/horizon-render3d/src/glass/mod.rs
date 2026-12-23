@@ -22,7 +22,7 @@ use crate::material::textures::map_bindings;
 use crate::pass::*;
 use crate::probe::{LOOKUP, TRACE};
 use crate::resources::*;
-use crate::shaders::{COMMON, GEOMETRY, GI, GLASS, LIGHTING, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES, WIND};
+use crate::shaders::{COMMON, FOG_LOOK, GEOMETRY, GI, GLASS, LIGHTING, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES, WIND};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::linear_sampler;
 use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, bind, filtering, texture_smooth};
@@ -151,7 +151,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 5,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, BRDF, SKY_LIGHT, LIGHTING, TRACE, LOOKUP, TILES, ON_TILES, GLASS],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, BRDF, SKY_LIGHT, LIGHTING, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, GLASS],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -167,6 +167,7 @@ pub const PASSES: &[PassDesc] = &[
                 texture(21, C, wgpu::TextureSampleType::Float { filterable: false }, ARRAY),
                 texture_load(22, C),
                 written(23, HDR_FORMAT),
+                texture_smooth(24, C, TextureViewDimension::D3),
                 storage(10, C),
                 crate::probe::bindings()[0],
                 crate::probe::bindings()[1],
@@ -224,7 +225,9 @@ struct ViewState {
     around: Vec<wgpu::BindGroup>,
     /// By level of `behind`, from 1 on, with its size in workgroups.
     blurs: Vec<(wgpu::BindGroup, [u32; 2])>,
-    over: [wgpu::BindGroup; 4],
+    /// By `frame & 1`, as the fog is in another volume each frame.
+    over: [wgpu::BindGroup; 2],
+    over_rest: [wgpu::BindGroup; 3],
     args: wgpu::BindGroup,
     list: wgpu::BindGroup,
     draw_geometry: wgpu::BindGroup,
@@ -444,7 +447,7 @@ impl Kit {
         let all_around = whole(&around_image);
         let whole_behind = behind.create_view(&Default::default());
         let [boxes, box_images] = crate::probe::entries(&targets.boxes);
-        let over = [
+        let over = [0, 1].map(|frame: usize| {
             group(
                 OVER_STAGE,
                 0,
@@ -462,11 +465,14 @@ impl Kit {
                     (21, TextureView(&all_around)),
                     (22, TextureView(&targets.nearest)),
                     (23, TextureView(&targets.hdr.view)),
+                    (24, TextureView(&targets.fog[frame])),
                     (10, tiles[0].as_entire_binding()),
-                    boxes,
-                    box_images,
+                    boxes.clone(),
+                    box_images.clone(),
                 ],
-            ),
+            )
+        });
+        let over_rest = [
             group(
                 OVER_STAGE,
                 1,
@@ -502,6 +508,7 @@ impl Kit {
             around: around.collect(),
             blurs: blurs.collect(),
             over,
+            over_rest,
             args: buffers(ARGS_STAGE, 0, &[&scene.counters, &self.list_args, &self.draw_args]),
             list: group(LIST_STAGE, 0, &list.map(|(at, buffer)| (at, buffer.as_entire_binding()))),
             draw_geometry: buffers(DRAW_STAGE, 1, &geometry),
@@ -648,7 +655,8 @@ impl Glass {
         }
         compute(encoder, &|pass| {
             pipeline(pass, OVER_STAGE);
-            for (number, group) in (0..).zip(&state.over) {
+            pass.set_bind_group(0, &state.over[(ctx.frame & 1) as usize], &[]);
+            for (number, group) in (1..).zip(&state.over_rest) {
                 pass.set_bind_group(number, group, &[]);
             }
             pass.dispatch_workgroups_indirect(&state.tiles[0], 0);

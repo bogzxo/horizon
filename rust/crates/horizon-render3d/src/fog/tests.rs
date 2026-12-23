@@ -1,5 +1,5 @@
-//! The rules of fog: what it hides, where the sun reaches it, near and far, that it stands still, and that a
-//! closed room is dark.
+//! The rules of fog: what it hides, where the sun reaches it, near and far, that it stands still, that it lies in front of
+//! glass, and that a closed room is dark.
 
 use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
 use horizon_nanite::gpu::*;
@@ -152,6 +152,61 @@ fn haze_behind_the_volume_has_its_own_light() {
         let expected = SUN / (4.0 * std::f32::consts::PI) * (left(edge) - left(wall));
         println!("{:6} the haze has {is:.2}, {expected:.2} on paper", rig.name);
         assert!((is / expected - 1.0).abs() < 0.08, "{is} instead of {expected}");
+    });
+}
+
+/// A black pane 40 m away, and a clear one. The fog in front of the first is all there is to see but for its mirror image of
+/// the grey sky, and the second changes nothing about the fog.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn fog_lies_in_front_of_glass() {
+    Rig::each(module_path!(), "fog_lies_in_front_of_glass", |rig| {
+        let density = 0.03f32;
+        let environment = GpuEnvironment {
+            sun_direction: [0.0, -1.0, 0.0],
+            ambient: [1.0; 3],
+            fog_color: [1.0; 3],
+            fog_density: density,
+            fog_height: 10_000.0,
+            ..Default::default()
+        };
+        let wall = (Vec3::new(-90.0, -90.0, -81.0), Vec3::new(90.0, 90.0, -80.0));
+        let mut stage = black(&rig, looking(Vec3::ZERO, Vec3::new(0.0, 0.0, -10.0)), &[wall], environment);
+        stage.world.views[0].settings.glass_layers = 2;
+        let cube = stage.cook(&primitives::cuboid(Vec3::splat(2.0)));
+        for (x, opacity) in [(-12.0, 1.0), (12.0, 0.0)] {
+            let tint = 1.0 - opacity;
+            let glass = GpuMaterial {
+                base_color: [tint, tint, tint, 1.0],
+                shader_class: CLASS_GLASS,
+                opacity,
+                roughness: 0.0,
+                ior: 1.5,
+                ..Default::default()
+            };
+            stage.place(cube, Vec3::new(x, 0.0, -40.0), Quat::IDENTITY, Vec3::new(8.0, 12.0, 0.01), glass);
+            stage.world.instances.last_mut().unwrap().flags |= crate::glass::instance_flags([&glass]);
+        }
+        stage.settle(&rig);
+        run(&rig, &mut stage, 40);
+        let shot = stage.shoot(&rig);
+        // Both sides of a pane reflect 4 % of a sky of 1 straight on.
+        let mirrored = 2.0 * 0.04 / 1.04;
+        let fog = |metres: f32| 1.0 - (-density * metres).exp();
+        // The panes stand halfway to the wall.
+        let places = places(&stage, &shot);
+        let look = |x: f32| {
+            let away = |i: &usize| places[*i].map_or(f32::MAX, |p| p.distance(Vec3::new(2.0 * x, 0.0, -80.0)));
+            let i = (0..places.len()).min_by(|a, b| away(a).total_cmp(&away(b))).unwrap();
+            (shot.hdr[i].x, places[i].unwrap().length())
+        };
+        let ((black, far), (clear, _)) = (look(-12.0), look(12.0));
+        let front = fog(far * 0.5);
+        let expected = front + (1.0 - front) * mirrored;
+        let seen = fog(far) * (1.0 - mirrored) + front * mirrored + (1.0 - front) * mirrored;
+        println!("{:6} black {black:.3}, {expected:.3} on paper, clear {clear:.3}, {seen:.3} on paper", rig.name);
+        assert!((black - expected).abs() < 0.02, "{black} instead of {expected}");
+        assert!((clear - seen).abs() < 0.02, "{clear} instead of {seen}");
     });
 }
 
