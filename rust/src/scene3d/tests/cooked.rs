@@ -178,6 +178,68 @@ fn textures_are_drawn_once_the_renderer_has_them_and_survive_a_lost_device() {
 }
 
 #[test]
+fn a_texture_in_another_size_moves_nothing() {
+    let project = Project::new();
+    let rgba = [200, 10, 10, 255].repeat(2048 * 2048);
+    crate::Capture { width: 2048, height: 2048, rgba }.save_png(project.0.join("paint.png")).unwrap();
+    let mut stage = Stage::new();
+    stage.extractor.set_library(Some(&project.library()));
+    let floor = stage.mesh(Vec3::ZERO);
+    stage.world.get_mut::<NaniteMesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
+    stage.move_to(stage.camera, Vec3::Z * 1000.0);
+    let mut renderer = FakeRenderer::default();
+    // Where the material is, how large its picture is, and whether the frame counts something as moved.
+    let look = |stage: &mut Stage, renderer: &mut FakeRenderer| {
+        let frame = stage.frame();
+        renderer.draw(&frame);
+        let base = frame.instances[0].material_base;
+        let size = frame.instance_materials.get(base as usize).map_or(0, |at| {
+            let map = frame.materials[*at as usize].base_color_map as u16;
+            renderer.textures.get(&map).map_or(0, |texture| texture.size)
+        });
+        (base, size, !frame.moved.is_empty())
+    };
+    until("the first size", || look(&mut stage, &mut renderer).1 == 512 && !stage.extractor.is_loading());
+    let (base, _, moved) = look(&mut stage, &mut renderer);
+    assert!(!moved, "it has come to rest");
+    let mut away = 1000.0;
+    for wanted in [1024, 2048] {
+        until("the next size", || {
+            // Nearer until it is worth more texels, and then no further.
+            if !stage.extractor.is_sharpening() && away > 6.0 {
+                away *= 0.9;
+                stage.move_to(stage.camera, Vec3::Z * away);
+            }
+            let (at, size, moved) = look(&mut stage, &mut renderer);
+            assert!(!moved && at == base, "{size} at {away} m moves the floor to {at} from {base}");
+            assert!(size <= wanted);
+            size == wanted
+        });
+    }
+
+    // What really changes still counts.
+    stage.move_to(floor, Vec3::X);
+    assert_eq!((look(&mut stage, &mut renderer).2, stage.frame().moved.is_empty()), (true, false));
+    until("rest", || !look(&mut stage, &mut renderer).2);
+    let paint = |red: f32, map: &str| Material3D {
+        base_color: glam::Vec4::new(red, 1.0, 1.0, 1.0),
+        base_color_map: AssetPath::new(map),
+        ..Default::default()
+    };
+    stage.world.add(floor, paint(1.0, "paint.png"));
+    assert!(look(&mut stage, &mut renderer).2, "another material");
+    until("rest", || !look(&mut stage, &mut renderer).2);
+    stage.world.get_mut::<Material3D>(floor).unwrap().base_color.x = 0.5;
+    assert!(look(&mut stage, &mut renderer).2, "another colour");
+    until("rest", || !look(&mut stage, &mut renderer).2);
+    stage.world.get_mut::<Material3D>(floor).unwrap().base_color_map = AssetPath::new("other.png");
+    until("another picture", || {
+        let (_, size, moved) = look(&mut stage, &mut renderer);
+        size == 512 && moved
+    });
+}
+
+#[test]
 fn textures_come_in_the_format_that_the_device_reads() {
     use crate::render3d::TextureFormat3D::{self, Bc7, Rgba8};
     let project = Project::new();

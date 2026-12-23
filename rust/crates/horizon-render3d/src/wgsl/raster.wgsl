@@ -28,7 +28,7 @@ fn pull(vertex: u32, instance: u32) -> Drawn {
     if (instances[item.instance].flags & INSTANCE_MIRRORED) != 0u { corner = (3u - corner) % 3u; }
     let data = cluster_data(item.cluster);
     let which = triangle(item.cluster, data, index).vertices[corner];
-    let world = to_world(instances[item.instance].world, position(data, which)) - view.camera_pos;
+    let world = to_world(instances[item.instance].world, bent(item.cluster, data, which, item.instance, false)) - view.camera_pos;
     return Drawn(view.view_proj * vec4<f32>(world, 1.0), visible, index, which);
 }
 
@@ -66,7 +66,7 @@ const CLASS_GLASS = 4u;
 /// Glass is cut out here and in the shadows, and drawn by the modules in src/glass/.
 /// `place` is one in `instance_materials`. The derivatives are those of `uv`.
 fn is_cut_out(place: u32, front: bool, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> bool {
-    let material = instance_materials[place];
+    let material = min(instance_materials[min(place, arrayLength(&instance_materials) - 1u)], arrayLength(&materials) - 1u);
     if (materials[material].shader_class & 15u) == CLASS_GLASS { return true; }
     if !front && !BOTH_SIDES && (materials[material].flags & MATERIAL_TWO_SIDED) == 0u { return true; }
     let cutoff = materials[material].alpha_cutoff;

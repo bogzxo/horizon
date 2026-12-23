@@ -146,6 +146,7 @@ pub fn register(registry: &mut Registry) {
         .register(grass())
         .register(camera())
         .register(rigid_body())
+        .register(joint())
         .register(fields!(component::<CharacterBody3D>("Physics", "CharacterBody3D", "Physics");
             float: slope_limit, step_height, snap_distance, skin, push_force;
             bool: inherit_platform;
@@ -183,7 +184,10 @@ fn block() -> ComponentType<PrototypeBlock3D> {
     let block = fields!(block; bool: collide; float: thickness, angle, radius;)
         .uint("steps", |c| c.steps.into(), |c, v| c.steps = count(v))
         .uint("sides", |c| c.sides.into(), |c, v| c.sides = count(v))
-        .vec4("opening", |c| c.opening.to_array(), |c, v| c.opening = v.into());
+        .vec4("opening", |c| c.opening.to_array(), |c, v| c.opening = v.into())
+        .vec4("opening_back", |c| c.opening_back.to_array(), |c, v| c.opening_back = v.into())
+        .vec4("opening_left", |c| c.opening_left.to_array(), |c, v| c.opening_left = v.into())
+        .vec4("opening_right", |c| c.opening_right.to_array(), |c, v| c.opening_right = v.into());
     choice!(block, csg: BlockCsg3D { "none" = None, "subtract" = Subtract, "union" = Union })
 }
 
@@ -219,13 +223,16 @@ fn environment() -> ComponentType<WorldEnvironment3D> {
         "off" = Off, "sky" = Sky, "probes" = Probes, "radiance_cache" = RadianceCache,
     });
     let world = choice!(world, exposure: Exposure3D { "auto" = Auto, "manual" = Manual });
+    let world = choice!(world, quality: Quality3D {
+        "auto" = Auto, "performance" = Performance, "balanced" = Balanced, "quality" = Quality, "cinematic" = Cinematic,
+    });
     let world = choice!(world, tonemap: ToneMap3D { "none" = None, "aces" = Aces, "agx" = Agx });
     fields!(world;
         color: sky_color, ambient, fog_color;
         float: sky_intensity, ambient_intensity, gi_intensity, fog_density, fog_height, fog_falloff, fog_anisotropy,
             exposure_ev100, exposure_bias, white_temperature, white_tint, bloom_intensity, bloom_threshold,
-            detail_error, detail_distance;
-        bool: bloom;
+            detail_error, detail_distance, wind_strength, wind_direction;
+                bool: bloom, ambient_occlusion, antialiasing, reflections;
     )
     .uint("triangle_budget", |c| c.triangle_budget, |c, v| c.triangle_budget = v)
 }
@@ -251,6 +258,18 @@ fn rigid_body() -> ComponentType<RigidBody3D> {
         float: mass, friction, restitution, linear_damping, angular_damping, gravity_scale;
         vec3: velocity, angular_velocity;
         bool: lock_rotation, continuous;
+    )
+}
+
+fn joint() -> ComponentType<Joint3D> {
+    let joint = choice!(component::<Joint3D>("Physics", "Joint3D", "Physics"), kind: JointKind3D {
+        "hinge" = Hinge, "ball" = Ball, "slider" = Slider, "fixed" = Fixed,
+    });
+    let joint = texts!(joint; Text: to = str::to_owned);
+    fields!(joint;
+        vec3: anchor, axis;
+        bool: limited, collide;
+        float: min, max, motor_speed, motor_force, spring, damping;
     )
 }
 

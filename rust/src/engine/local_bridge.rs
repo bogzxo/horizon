@@ -5,6 +5,7 @@ use crate::bridge::{
 };
 
 mod authoring;
+pub use authoring::AddedToScene;
 
 type Reload = Box<dyn FnMut(&mut GameEngine, &str) -> Result<usize, String>>;
 type TimeTravelHandler =
@@ -58,6 +59,15 @@ impl LocalBridge {
         self.authoring = Some(authoring::Authoring::default());
         self
     }
+    /// Lets an editor's new entities and components be made with the registry of the game, which knows its scripts and
+    /// the names of its layers. `lend` calls what it gets with it.
+    #[cfg(feature = "assets")]
+    pub fn with_registry(mut self, lend: impl Fn(&mut dyn FnMut(&crate::assets2d::Registry)) + 'static) -> Self {
+        if let Some(authoring) = &mut self.authoring {
+            authoring.of_the_game = Some(Box::new(lend));
+        }
+        self
+    }
     pub fn with_reload(
         mut self,
         handler: impl FnMut(&mut GameEngine, &str) -> Result<usize, String> + 'static,
@@ -99,6 +109,8 @@ impl LocalBridge {
         let Some(debugger) = &mut self.debugger else {
             return Ok(());
         };
+        // A browser has no debugger link.
+        #[cfg(not(target_arch = "wasm32"))]
         for packet in debugger(engine, message) {
             self.link.send(&bridge::debug::message(packet))?;
         }
@@ -112,6 +124,7 @@ impl LocalBridge {
             let Some(msg) = self.link.try_read_message()? else {
                 return Ok(());
             };
+            #[cfg(not(target_arch = "wasm32"))]
             if let Some(packet) = bridge::debug::packet(&msg) {
                 self.debug(engine, Some(packet))?;
                 continue;
@@ -220,7 +233,8 @@ impl LocalBridge {
                 },
             },
             message @ (Msg::SetEditorCamera { .. } | Msg::PickAt { .. } | Msg::PickRect { .. }
-                | Msg::SetTransform2D { .. } | Msg::SetComponent { .. } | Msg::SpawnEntity { .. } | Msg::DestroyEntity { .. }
+                | Msg::SetTransform2D { .. } | Msg::SetComponent { .. } | Msg::RemoveComponent { .. }
+                | Msg::AddToScene { .. } | Msg::RemoveFromScene { .. } | Msg::SpawnEntity { .. } | Msg::DestroyEntity { .. }
                 | Msg::ReparentEntity { .. } | Msg::GetRuntimeChanges) => {
                 return self.authoring.as_mut().and_then(|authoring| authoring.handle(engine, message));
             }
@@ -398,7 +412,7 @@ mod tests {
             fields: fields.into(),
         };
         for command in [
-            set(&["Room", "Torch"], "glow", "radius: 90\nz_height: 12"),
+            set(&["Room", "Torch"], "glow", "radius: 90\nheight: 12"),
             set(&["Room", "Torch"], "Transform2D", "at: (3, 4)\nrotation: 0.5"),
             set(&["Room"], "RenderPipeline2D", "preset: \"pathtraced\"\ngi_rays: 16"),
         ] {

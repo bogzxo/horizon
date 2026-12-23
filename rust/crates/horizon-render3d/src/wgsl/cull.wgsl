@@ -54,29 +54,61 @@ fn error_scale(instance: u32) -> f32 {
     return instances[instance].max_scale * view.lod_scale / coarser;
 }
 
+/// One over the distance from which on the error of an instance grows, 0 for never.
+fn falloff(instance: u32) -> f32 {
+    let leaves = (instances[instance].flags & INSTANCE_LEAVES) != 0u && (view.flags & VIEW_COARSER_LEAVES) == 0u;
+    return select(view.detail.x, 0.0, leaves);
+}
+
+/// A product that stays one of its own. A compiler may turn `a * b + c` into one operation that rounds once, and it
+/// decides that anew at every place. That there are only two passes is something nobody but the uniform knows.
+fn exact(product: vec4<f32>) -> vec4<f32> {
+    return bitcast<vec4<f32>>(bitcast<vec4<u32>>(product) ^ vec4<u32>(params.pass_index >> 1u));
+}
+/// The distance between the camera and the middle of a sphere.
+fn camera_distance(sphere: vec4<f32>, world: mat3x4<f32>) -> f32 {
+    let p = vec4<f32>(sphere.xyz, 1.0);
+    let x = exact(world[0] * p);
+    let y = exact(world[1] * p);
+    let z = exact(world[2] * p);
+    let away = ((vec3<f32>(x.x, y.x, z.x) + vec3<f32>(x.y, y.y, z.y)) + vec3<f32>(x.z, y.z, z.z)) + vec3<f32>(x.w, y.w, z.w)
+        - view.camera_pos;
+    let squares = exact(vec4<f32>(away * away, 0.0));
+    return sqrt((squares.x + squares.y) + squares.z);
+}
+
 /// The LOD predicate for two groups at once: the one a cluster was simplified into and the one it came
 /// from. A group's children ask in the first place and its parents in the second, with the same bits.
-/// Both answers come out of one expression, so that a compiler has no reason to round them differently.
+/// Both have to get the same answer, or the group is drawn twice or leaves a hole, so nothing here is left to the
+/// rounding of a compiler.
 fn refine(into: vec4<f32>, origin: vec4<f32>, errors: vec2<f32>, world: mat3x4<f32>, scale: f32,
-          error_scale: f32) -> vec2<bool> {
-    let distance = vec2<f32>(length(to_world(world, into.xyz) - view.camera_pos),
-                             length(to_world(world, origin.xyz) - view.camera_pos));
-    let nearest = max(distance - vec2<f32>(into.w, origin.w) * scale, vec2<f32>(view.near));
+          error_scale: f32, falloff: f32) -> vec2<bool> {
+    let distance = vec2<f32>(camera_distance(into, world), camera_distance(origin, world));
+    let radii_and_errors = exact(vec4<f32>(vec2<f32>(into.w, origin.w) * scale, errors * error_scale));
+    let nearest = max(distance - radii_and_errors.xy, vec2<f32>(view.near));
     // It must never fall as the distance grows, or a parent could be refined after its children.
-    let grown = nearest * max(nearest * view.detail.x, vec2<f32>(1.0));
+    let grown = nearest * max(nearest * falloff, vec2<f32>(1.0));
     let limit = select(grown, vec2<f32>(1.0), (view.flags & VIEW_ORTHO) != 0u);
-    return errors * error_scale > limit;
+    return radii_and_errors.zw > limit;
 }
 
 /// Whether anything below a node may be refined. True whenever refine() is for a group inside, in spite of
 /// rounding: a group the traversal misses while its parents step aside would be a hole.
-fn may_refine(sphere: vec4<f32>, error: f32, world: mat3x4<f32>, scale: f32, error_scale: f32) -> bool {
+fn may_refine(sphere: vec4<f32>, error: f32, world: mat3x4<f32>, scale: f32, error_scale: f32,
+              falloff: f32) -> bool {
     let projected = error * error_scale * (1.0 + 4.0 * ROUNDING);
     if (view.flags & VIEW_ORTHO) != 0u { return projected > 1.0; }
     let ball = world_box(world, view.camera_pos, sphere.xyz, vec3<f32>(sphere.w));
     let slack = (length(ball.center) + length(ball.extent) + length(view.camera_pos)) * 4.0 * ROUNDING;
     let nearest = max(length(ball.center) - sphere.w * scale - slack, view.near);
-    return projected > nearest * max(nearest * view.detail.x, 1.0);
+    return projected > nearest * max(nearest * falloff, 1.0);
+}
+
+/// By how much the wind can carry the vertices of an instance off, in the space of its mesh. `bits` are those of the mesh
+/// or of one of its clusters.
+fn sway_room(instance: u32, bits: u32) -> f32 {
+    if (instances[instance].flags & INSTANCE_SWAYS) == 0u || (bits & CLUSTER_SWAYS) == 0u { return 0.0; }
+    return exp2(f32((bits >> ROOM_SHIFT) & 31u) - 16.0) * 1.001 * max(view.detail.z, view.detail.w);
 }
 
 fn in_frustum(box: WorldBox) -> bool {
@@ -172,11 +204,14 @@ fn steps_aside(instance: u32) -> bool {
     let kind = instances[instance].flags & (INSTANCE_PART | INSTANCE_WHOLE);
     if kind == 0u { return false; }
     let whole = select(instance, instances[instance].user, kind == INSTANCE_PART);
+    // A part whose whole isn't there stands for itself.
+    if whole >= view.instance_count { return false; }
     let mesh = instances[whole].mesh;
+    if mesh >= arrayLength(&meshes) { return false; }
     let sphere = vec4<f32>(meshes[mesh].bounds_center, meshes[mesh].bounds_radius);
     let error = bitcast<f32>(instances[whole].user);
     let near_by = refine(sphere, sphere, vec2<f32>(error), instances[whole].world, instances[whole].max_scale,
-        error_scale(whole)).x;
+        error_scale(whole), falloff(whole)).x;
     return near_by == (kind == INSTANCE_WHOLE);
 }
 
@@ -190,7 +225,7 @@ fn judge_instance(instance: u32) -> u32 {
     if mesh >= arrayLength(&meshes) || meshes[mesh].cluster_count == 0u { return DROP; }
     if steps_aside(instance) { return DROP; }
     let center = meshes[mesh].bounds_center;
-    let extent = meshes[mesh].half_extent;
+    let extent = meshes[mesh].half_extent + sway_room(instance, meshes[mesh].flags);
     let box = world_box(instances[instance].world, view.camera_pos, center, extent);
     if !in_frustum(box) { return DROP; }
     if !is_occluded(instance, center, extent, box) { return SEEN; }
@@ -238,57 +273,79 @@ const NODES_NOW = 0u; const NODES_LATER = 1u; const CLUSTERS_NOW = 2u;
 fn judge_child(node: GpuBvhChild, instance: u32) -> u32 {
     if node.child == NONE { return DROP; }
     let world = instances[instance].world;
-    if !may_refine(node.lod_sphere, node.max_parent_error, world, instances[instance].max_scale, error_scale(instance)) {
+    if !may_refine(node.lod_sphere, node.max_parent_error, world, instances[instance].max_scale, error_scale(instance),
+                   falloff(instance)) {
         return DROP;
     }
-    let box = world_box(world, view.camera_pos, node.center, node.half_extent);
+    let extent = node.half_extent + sway_room(instance, meshes[instances[instance].mesh].flags);
+    let box = world_box(world, view.camera_pos, node.center, extent);
     if !in_frustum(box) { return DROP; }
-    let hidden = is_occluded(instance, node.center, node.half_extent, box);
+    let hidden = is_occluded(instance, node.center, extent, box);
     if hidden && params.pass_index == 1u { return DROP; }
     if (node.child >> 31u) == 0u { return select(NODES_NOW, NODES_LATER, hidden); }
     return CLUSTERS_NOW + select(params.pass_index, 1u, hidden);
 }
 
-@compute @workgroup_size(64)          // 8 nodes a workgroup, one invocation a child
-fn cs_node_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-    if local == 0u { asked.count = min(atomicLoad(&counters[params.src_count]), QUEUE_CAP); }
-    known = workgroupUniformLoad(&asked);
-    let slot = id.x >> 3u;
-    var kind = DROP;
-    var instance = 0u;
-    var child = 0u;
+struct Child { kind: u32, instance: u32, child: u32, count: u32 }
+/// Judges one of the eight children of a node.
+fn look_at(item: GpuWorkItem, number: u32) -> Child {
+    let mesh = instances[item.instance].mesh;
+    let node = bvh_nodes[meshes[mesh].bvh_base + item.index].children[number];
+    let kind = judge_child(node, item.instance);
+    if kind == DROP || kind < CLUSTERS_NOW { return Child(kind, item.instance, node.child, 1u); }
     // A leaf holds bits 0..26 first cluster of the group, bits 26..31 cluster count - 1.
-    var count = 1u;
-    if slot < known.count {
-        let item = enter(work_queue[params.src_region * QUEUE_CAP + slot]);
-        let mesh = instances[item.instance].mesh;
-        let node = bvh_nodes[meshes[mesh].bvh_base + item.index].children[id.x & 7u];
-        instance = item.instance;
-        child = node.child;
-        kind = judge_child(node, instance);
-        if kind != DROP && kind >= CLUSTERS_NOW {
-            count = ((node.child >> 26u) & 31u) + 1u;
-            child = meshes[mesh].cluster_base + (node.child & 0x3ffffffu);
-        }
-    }
+    return Child(kind, item.instance, meshes[mesh].cluster_base + (node.child & 0x3ffffffu), ((node.child >> 26u) & 31u) + 1u);
+}
+/// Puts what every invocation of a workgroup has found into the lists.
+fn hand_out(found: Child, local: u32) {
     var place = 0u;
-    if kind != DROP { place = atomicAdd(&wanted[kind], count); }
+    if found.kind != DROP { place = atomicAdd(&wanted[found.kind], found.count); }
     workgroupBarrier();
     if local == 0u {
         take_nodes(NODES_NOW, params.dst_count);
         take(NODES_LATER, C_NODES_P2);
         take(CLUSTERS_NOW, C_CLUSTERS);
         take(CLUSTERS_NOW + 1u, C_CLUSTERS + 1u);
+        for (var kind = 0u; kind < 4u; kind++) { atomicStore(&wanted[kind], 0u); }
     }
     workgroupBarrier();
-    if kind == DROP { return; }
-    let first = places[kind] + place;
-    if kind == NODES_NOW {
-        put_node(params.dst_count & 1u, first, GpuWorkItem(instance, child));
-    } else if kind == NODES_LATER {
-        put_node(REGION_SEEDS, first, GpuWorkItem(instance, child));
+    if found.kind == DROP { return; }
+    let first = places[found.kind] + place;
+    if found.kind == NODES_NOW {
+        put_node(params.dst_count & 1u, first, GpuWorkItem(found.instance, found.child));
+    } else if found.kind == NODES_LATER {
+        put_node(REGION_SEEDS, first, GpuWorkItem(found.instance, found.child));
     } else {
-        for (var i = 0u; i < count; i++) { put_cluster(kind - CLUSTERS_NOW, first + i, GpuWorkItem(instance, child + i)); }
+        for (var i = 0u; i < found.count; i++) {
+            put_cluster(found.kind - CLUSTERS_NOW, first + i, GpuWorkItem(found.instance, found.child + i));
+        }
+    }
+}
+
+/// The nodes a workgroup has found under its own, which it goes on with by itself. So a dispatch does two levels of the
+/// tree, and half of the dispatches are left, most of which have hardly anything to do.
+var<workgroup> below: array<GpuWorkItem, 64>;
+var<workgroup> below_count: atomic<u32>;
+
+@compute @workgroup_size(64)          // 8 nodes a workgroup, one invocation a child
+fn cs_node_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    if local == 0u { asked.count = min(atomicLoad(&counters[params.src_count]), QUEUE_CAP); }
+    known = workgroupUniformLoad(&asked);
+    let slot = id.x >> 3u;
+    var found = Child(DROP, 0u, 0u, 0u);
+    if slot < known.count { found = look_at(enter(work_queue[params.src_region * QUEUE_CAP + slot]), id.x & 7u); }
+    if found.kind == NODES_NOW {
+        below[atomicAdd(&below_count, 1u)] = leave(GpuWorkItem(found.instance, found.child));
+        found.kind = DROP;
+    }
+    hand_out(found, local);
+    if local == 0u { asked.count = atomicLoad(&below_count); }
+    let count = workgroupUniformLoad(&asked).count;
+    for (var first = 0u; first < count; first += 8u) {
+        let at = first + (local >> 3u);
+        var next = Child(DROP, 0u, 0u, 0u);
+        if at < count { next = look_at(enter(below[at]), local & 7u); }
+        hand_out(next, local);
     }
 }
 
@@ -350,7 +407,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
 
     // The cut: my parent group is refined, and the group I came from is not.
     let refined = refine(c.parent_sphere, c.lod_sphere, vec2<f32>(c.parent_error, c.self_error), world, scale,
-                         error_scale(instance));
+                         error_scale(instance), falloff(instance));
     if !refined.x || !is_resident(c.page) { return DROP; }
     if c.child_page != NONE && refined.y {
         if is_resident(c.child_page) { use_page(c.child_page); return DROP; }
@@ -362,10 +419,11 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
     use_page(c.page);
 
     let flags = instances[instance].flags;
-    let box = world_box(world, view.camera_pos, c.cull_center, c.half_extent);
+    let room = sway_room(instance, c.layout_bits);
+    let box = world_box(world, view.camera_pos, c.cull_center, c.half_extent + room);
     if !in_frustum(box) { return DROP; }
     let masked = ((c.layout_bits >> 8u) & 1u) != 0u || (flags & INSTANCE_FORCE_MASKED) != 0u;
-    if !masked && !BOTH_SIDES && (flags & INSTANCE_NO_CONE) == 0u && (view.flags & VIEW_ORTHO) == 0u && faces_away(c, world, scale) { return DROP; }
+    if !masked && !BOTH_SIDES && (flags & INSTANCE_NO_CONE) == 0u && room == 0.0 && (view.flags & VIEW_ORTHO) == 0u && faces_away(c, world, scale) { return DROP; }
 
     let screen = project_box(box, view.view_proj);
     var bin = select(BIN_OPAQUE, BIN_MASKED, masked);

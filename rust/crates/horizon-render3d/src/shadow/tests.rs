@@ -16,13 +16,15 @@ use self::rig::*;
 use self::room::{near_joints, room};
 use self::yard::*;
 use super::{BOX_CAP, PAGE_TEXELS, S_BOXES};
-use crate::material::textures::{MapArrays, map_handle};
 use crate::light::tests::Stage;
-use crate::{CookedTexture, GiMode, TextureFormat3D};
+use crate::material::textures::{MapArrays, MapKind, map_handle};
+use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D};
 
 const POOL: [u32; 2] = [4096, 4096];
 /// As in store.wgsl.
 const SLOT_ROUGH: u32 = 2;
+const S_SETTLED: usize = 640;
+const S_USED: usize = 6;
 
 fn lamps() -> Vec<GpuLight> {
     vec![
@@ -70,7 +72,10 @@ fn check_receivers(rig: &Rig, light: Option<u32>, margin: impl Fn(Vec3) -> f32, 
             }
         }
     }
-    println!("{}, {what}: {count} points, {dark} in shadow, wrong with one read {}, with the filter {}", rig.name, wrong[0], wrong[1]);
+    println!(
+        "{}, {what}: {count} points, {dark} in shadow, wrong with one read {}, with the filter {}",
+        rig.name, wrong[0], wrong[1]
+    );
     assert!(dark >= 100 && count > dark, "{what}: only {dark} of {count} points in shadow");
     assert_eq!(wrong, [0, 0], "{}, {what}", rig.name);
 }
@@ -203,6 +208,77 @@ fn a_mesh_that_arrives_throws_its_shadow() {
     });
 }
 
+/// The limit on work spreads the pages over many frames, and meshes arrive at another moment in each start. Whoever waits
+/// until no page is waiting any more gets the same shadows every time.
+#[test]
+#[ignore = "needs a GPU"]
+fn two_starts_end_with_the_same_shadows() {
+    each("two_starts_end_with_the_same_shadows", |name, gpu| {
+        let start = |arrives: u32| {
+            let mut world = yard([1280, 720], POOL);
+            world.lights = lamps();
+            let view = &mut world.views[0];
+            (view.cut, view.settings.shadow_work_limit) = (false, 150);
+            let mut rig = Rig::new(name, gpu.clone(), &meshes(), world);
+            rig.jitter = true;
+            rig.take_mesh(BALL as usize);
+            for frame in 0.. {
+                if frame == arrives {
+                    rig.give_mesh(BALL as usize);
+                }
+                rig.draw();
+                // This also waits for the answer about the frame.
+                let drawn = rig.drawn();
+                let waiting = rig.shadow.is_waiting();
+                assert!(waiting || drawn == 0, "{name}: {drawn} pages were drawn in frame {frame}");
+                if !waiting && frame > arrives {
+                    println!("{name}: the balls came in frame {arrives}, and all was drawn {} frames later", frame - arrives);
+                    assert!(frame - arrives > 12, "{name}: the limit made nothing wait");
+                    break;
+                }
+                assert!(frame < 300, "{name}: still waiting");
+            }
+            // The pixels take turns for four frames.
+            rig.jitter = false;
+            (0..5).for_each(|_| rig.draw());
+            rig
+        };
+        let (early, mut late) = (start(1), start(40));
+        assert!(same_but_for_rounding(&early.pages(), &late.pages()), "{name}: the two differ");
+        same_as_drawn_from_nothing(&mut late, "after waiting");
+    });
+}
+
+/// What arrives while a scene opens or after a cut has its shadows ten frames later, whatever the limit on work says. What
+/// arrives later goes by the limit.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_opening_scene_has_its_shadows_soon() {
+    each("an_opening_scene_has_its_shadows_soon", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        (world.views[0].cut, world.views[0].settings.shadow_work_limit) = (false, 60);
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        // The balls arrive some frames after the start. The answer is the last frame after that in which a page was drawn.
+        let arrive = |rig: &mut Rig, frames: u32| {
+            rig.take_mesh(BALL as usize);
+            rig.start_again();
+            (0..frames).for_each(|_| rig.draw());
+            rig.give_mesh(BALL as usize);
+            let mut drawn = |frame: u32| {
+                rig.draw();
+                (rig.drawn() > 0).then_some(frame)
+            };
+            (1..=200).filter_map(&mut drawn).last().unwrap_or(0)
+        };
+        let opening = arrive(&mut rig, 4);
+        same_as_drawn_from_nothing(&mut rig, "after opening");
+        let later = arrive(&mut rig, 40);
+        println!("{name}: {opening} frames while it opens, {later} later on");
+        assert!(opening <= super::OPENS_IN && later > 2 * super::OPENS_IN, "{name}: {opening}, {later}");
+    });
+}
+
 /// More things move than the list of boxes has room for. Their groups stand in for them, so pages far from all of them
 /// stay as they are.
 #[test]
@@ -274,6 +350,147 @@ fn a_page_over_the_limit_shows_its_old_shadow() {
     });
 }
 
+/// The work of a frame stays near its limit when everything moves, no page that is wanted is hidden for it, and at the
+/// end all are right.
+#[test]
+#[ignore = "needs a GPU"]
+fn work_over_the_limit_waits() {
+    each("work_over_the_limit_waits", |name, gpu| {
+        const LIMIT: u32 = 150;
+        let start = || Rig::new(name, gpu.clone(), &meshes(), yard([1280, 720], POOL));
+        let (mut rig, mut other) = (start(), start());
+        rig.world.views[0].cut = false;
+        rig.world.views[0].settings.shadow_work_limit = LIMIT;
+        rig.draw();
+        let all = rig.pairs();
+        let movers: Vec<_> = (1..63).collect();
+        let mut most = 0;
+        for _ in 0..10 {
+            shift(&mut rig, &movers, Vec3::new(0.02, 0.0, 0.01));
+            rig.draw();
+            // `pages` fails when one that is wanted is hidden.
+            rig.pages();
+            most = most.max(rig.pairs());
+        }
+        let mut turns = 1;
+        while rig.drawn() > 0 {
+            rig.draw();
+            most = most.max(rig.pairs());
+            turns += 1;
+            assert!(turns < 200, "{name}: turn {turns}");
+        }
+        println!("{name}: {all} pairs for all, at most {most} in a frame, {turns} frames until all pages were right");
+        assert!(all > 4 * LIMIT && most < 2 * LIMIT, "{name}: {all}, {most}");
+        same_as_beside(&rig, &mut other, "after waiting");
+    });
+}
+
+/// So many heavy pages wait that they fit neither limit by far. Every frame still draws about as much as the limits allow,
+/// and not only the few pages that come early in both.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_crowd_that_waits_uses_the_whole_limit() {
+    each("a_crowd_that_waits_uses_the_whole_limit", |name, gpu| {
+        const LIMIT: u32 = 3_000;
+        let mut world = yard([1280, 720], [8192, 8192]);
+        world.lights = lamps();
+        let first = world.instances.len();
+        let mut random = Random(7);
+        // Spread over the yard, so that every page has some of them.
+        for _ in 0..4_000 {
+            let place = Vec3::new(random.between(-14.0, 14.0), random.between(0.2, 5.0), random.between(-16.0, 9.0));
+            world.instances.push(instance(BOX, place, random.rotation(), Vec3::splat(0.15)));
+        }
+        world.views[0].cut = false;
+        let settings = &mut world.views[0].settings;
+        (settings.shadow_page_limit, settings.shadow_work_limit) = (64, LIMIT);
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        let (wanted, all) = (rig.pages().len(), rig.pairs());
+        let movers: Vec<_> = (first as u32..first as u32 + 4_000).collect();
+        let (mut fewest, mut pairs) = (u32::MAX, 0);
+        const FRAMES: u32 = 40;
+        for frame in 0..FRAMES + 10 {
+            shift(&mut rig, &movers, Vec3::new(0.01, 0.0, 0.01));
+            rig.draw();
+            // The first frames know little of what a page costs.
+            if frame >= 10 {
+                fewest = fewest.min(rig.drawn());
+                pairs += rig.pairs();
+            }
+        }
+        let pairs = pairs / FRAMES;
+        println!("{name}: {wanted} pages with {all} pairs, {pairs} of {LIMIT} pairs a frame, at least {fewest} pages");
+        assert!(wanted > 200 && all > 10 * LIMIT, "{name}: too little to do, {wanted} pages, {all} pairs");
+        assert!(fewest > 0 && pairs > LIMIT / 3 && pairs < 2 * LIMIT, "{name}: {pairs} pairs a frame, {fewest} pages");
+    });
+}
+
+/// Draws a sun that jumps to and fro in every frame, and then until every page is there. Says how many pages were hidden
+/// at most, and how many frames the last ones took. `hidden` fails when nothing answers for one.
+fn jump_and_wait(rig: &mut Rig, mut look: impl FnMut(&Rig, usize)) -> (usize, usize) {
+    let mut most = 0;
+    for frame in 0..40 {
+        let turn = Quat::from_rotation_z(if frame % 2 == 1 { 0.0 } else { 0.1 });
+        rig.world.environment.sun_direction = (turn * SUN.normalize()).to_array();
+        rig.draw();
+        most = most.max(rig.hidden());
+        look(rig, frame);
+    }
+    let mut frames = 0;
+    while rig.hidden() > 0 {
+        rig.draw();
+        frames += 1;
+        assert!(frames < 100, "{}: {} pages are still hidden", rig.name, rig.hidden());
+    }
+    (most, frames)
+}
+
+/// When the sun jumps, all its pages are wrong at once. With a limit some are hidden until it is their turn, and a
+/// coarser one answers for each of them.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_jumping_sun_leaves_no_holes() {
+    each("a_jumping_sun_leaves_no_holes", |name, gpu| {
+        for by_work in [false, true] {
+            let mut rig = Rig::new(name, gpu.clone(), &meshes(), yard([1280, 720], POOL));
+            rig.draw();
+            let view = &mut rig.world.views[0];
+            view.cut = false;
+            view.settings.shadow_page_limit = 0;
+            view.settings.shadow_work_limit = 0;
+            let limit = if by_work { rig.pairs() / 3 } else { rig.drawn() / 3 };
+            let settings = &mut rig.world.views[0].settings;
+            *(if by_work { &mut settings.shadow_work_limit } else { &mut settings.shadow_page_limit }) = limit;
+            let (most, frames) = jump_and_wait(&mut rig, |rig, frame| {
+                if frame % 10 >= 8 {
+                    let level_at = rig.levels_that_answer();
+                    let coarsest = std::cell::Cell::new(0);
+                    let margin = |at: Vec3| {
+                        let first = (sun_texel(&rig.world, at) * 128.0 / 0.25).log2().round() as usize;
+                        let level = level_at(at, first);
+                        coarsest.set(level.max(coarsest.get()));
+                        let texel = 0.25 / 128.0 * (level as f32).exp2();
+                        // Coarse levels may show the last sun, up to four texels off for something 10 m high. Here all is
+                        // lower than 7 m, and the finer levels of this jump are hidden before they are that far off.
+                        texel * if level < 7 { 4.0 } else { 4.0 + 4.0 * 0.7 }
+                    };
+                    check_receivers(rig, None, margin, 2_000, &format!("jump {frame}"));
+                    println!("{name}: level {} was the coarsest that answered", coarsest.get());
+                }
+            });
+            println!("{name}: limit {limit}, at most {most} pages hidden, all there {frames} frames after the last jump");
+            assert!(most > 0, "{name}: the limit made nothing wait");
+            assert!(frames <= 10, "{name}: {frames} frames");
+            // The coarse levels follow one after the other.
+            (0..60).for_each(|_| rig.draw());
+            assert_eq!((rig.drawn(), rig.hidden()), (0, 0), "{name}");
+            let texel = |at: Vec3| sun_texel(&rig.world, at) * 5.0;
+            check_receivers(&rig, None, texel, 2_000, "sun after its jumps");
+        }
+    });
+}
+
 #[test]
 #[ignore = "writes a picture into HORIZON_PICTURES"]
 fn picture_of_the_yard() {
@@ -292,9 +509,8 @@ fn picture_of_the_yard() {
 /// corners of the box, or with `loose` from those of the upright box around it, which is what the GPU knows. `margin` is in texels. Of a view the box reaches behind, it is every page if `loose`, else none.
 fn pages_of_box(rig: &Rig, instance: &GpuInstance, margin: f32, loose: bool) -> Vec<u32> {
     let out = Rig::world_of(&instance.world);
-    let corners = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| {
-        out.transform_point3(Vec3::new((i & 1) as f32 - 0.5, (i >> 1 & 1) as f32 - 0.5, (i >> 2) as f32 - 0.5))
-    });
+    let corners = [0, 1, 2, 3, 4, 5, 6, 7]
+        .map(|i| out.transform_point3(Vec3::new((i & 1) as f32 - 0.5, (i >> 1 & 1) as f32 - 0.5, (i >> 2) as f32 - 0.5)));
     let [lo, hi] = [corners.into_iter().reduce(Vec3::min).unwrap(), corners.into_iter().reduce(Vec3::max).unwrap()];
     let around = [0, 1, 2, 3, 4, 5, 6, 7]
         .map(|i| Vec3::from_array([0, 1, 2].map(|axis| if i >> axis & 1 == 0 { lo[axis] } else { hi[axis] })));
@@ -372,10 +588,7 @@ fn moved_box_dirties_only_its_pages() {
             assert!(drawn.iter().all(|p| may.contains(p) || !wanted.contains(p)), "{name}: a page it doesn't touch");
             let now: Vec<_> = rig.pages().iter().map(|p| p.number).collect();
             let must: Vec<_> = [before, after].iter().flat_map(|i| pages_of_box(&rig, i, 0.0, false)).collect();
-            assert!(
-                must.iter().all(|p| drawn.contains(p) || !now.contains(p)),
-                "{name}: a page it touches was not drawn again"
-            );
+            assert!(must.iter().all(|p| drawn.contains(p) || !now.contains(p)), "{name}: a page it touches was not drawn again");
             println!("{name}: box {number} by {way}: {} of {} pages drawn", drawn.len(), now.len());
             assert!(!drawn.is_empty() && drawn.len() < now.len() / 3, "{name}: {} of {}", drawn.len(), now.len());
         }
@@ -396,6 +609,156 @@ fn moved_box_dirties_only_its_pages() {
         rig.world.moved = vec![12..13, 62..64];
         rig.draw();
         same_as_drawn_from_nothing(&mut rig, "hidden, without a shadow, and new");
+    });
+}
+
+/// Moves some instances and names them.
+fn shift(rig: &mut Rig, numbers: &[u32], way: Vec3) {
+    for number in numbers {
+        let world = &mut rig.world.instances[*number as usize].world;
+        (0..3).for_each(|row| world[row][3] += way[row]);
+        rig.world.moved.push(*number..number + 1);
+    }
+}
+
+/// A frame after which the passes don't stop, because a lamp without shadows flickers.
+fn draw_awake(rig: &mut Rig) {
+    rig.world.lights.last_mut().unwrap().range += 0.01;
+    rig.draw();
+}
+
+/// The same world in a renderer that has just started.
+fn same_as_beside(rig: &Rig, other: &mut Rig, what: &str) {
+    other.world.instances.clone_from(&rig.world.instances);
+    other.start_again();
+    other.draw();
+    assert!(same_but_for_rounding(&rig.pages(), &other.pages()), "{}, {what}", rig.name);
+}
+
+/// While things move, a page is what is still in it and the movers over that, and it is the page that would be drawn
+/// whole. Then they stop, belong to what is still after a while, and move again.
+#[test]
+#[ignore = "needs a GPU"]
+fn movers_are_drawn_over_what_is_still() {
+    each("movers_are_drawn_over_what_is_still", |name, gpu| {
+        let start = || {
+            let mut world = RenderWorld3D { lights: lamps(), ..yard([1280, 720], POOL) };
+            world.lights.push(GpuLight { shadow: 0, ..lamps()[0] });
+            Rig::new(name, gpu.clone(), &meshes(), world)
+        };
+        let (mut rig, mut other) = (start(), start());
+        (0..2).for_each(|_| rig.draw());
+        // A ball, a box, and a pole.
+        let movers = [3, 13, 61];
+        let mut first = 0;
+        for step in 0..12 {
+            shift(&mut rig, &movers, Vec3::new(0.03, 0.01, -0.02));
+            rig.draw();
+            let (ways, pairs) = (rig.ways(), rig.pairs());
+            println!("{name}: step {step}, pages drawn whole, over, built and filled {ways:?}, {pairs} pairs");
+            assert_eq!(ways[0], 0, "{name}: there is room for all");
+            if step == 0 {
+                first = pairs;
+                assert_eq!(ways[1], 0, "{name}: nothing is kept yet");
+            } else {
+                assert!(ways[1] > ways[2] + ways[3] && pairs * 2 < first, "{name}: {ways:?}, {pairs} of {first} pairs");
+            }
+            if [0, 1, 11].contains(&step) {
+                same_as_beside(&rig, &mut other, &format!("step {step}"));
+            }
+        }
+        for frame in 0..60 {
+            draw_awake(&mut rig);
+            assert_eq!(rig.drawn(), 0, "{name}: frame {frame} of rest");
+        }
+        same_as_beside(&rig, &mut other, "at rest");
+        // The others are in what is still now.
+        for step in 0..3 {
+            shift(&mut rig, &movers[..1], Vec3::new(0.0, 0.05, 0.05));
+            rig.draw();
+            let ways = rig.ways();
+            println!("{name}: step {step} after the rest, {ways:?}");
+            assert!(ways[1] == 0 || step > 0, "{name}: {ways:?}");
+            same_as_beside(&rig, &mut other, &format!("step {step} after the rest"));
+        }
+        // One leaves in the middle of its way, one changes what is still under the others.
+        shift(&mut rig, &movers, Vec3::new(0.02, 0.0, 0.0));
+        rig.draw();
+        rig.world.instances[13].flags &= !INSTANCE_VISIBLE;
+        shift(&mut rig, &[3, 13, 61], Vec3::new(0.02, 0.0, 0.0));
+        rig.draw();
+        same_as_beside(&rig, &mut other, "one hidden while it moved");
+        rig.world.instances[13].flags |= INSTANCE_VISIBLE;
+        shift(&mut rig, &[3, 13], Vec3::new(0.02, 0.0, 0.0));
+        rig.draw();
+        shift(&mut rig, &[3], Vec3::new(0.02, 0.0, 0.0));
+        rig.draw();
+        same_as_beside(&rig, &mut other, "and there again");
+    });
+}
+
+/// That a hundred things come to rest in one frame costs nothing in that frame, and the next one that moves takes the
+/// others for still.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_hundred_movers_come_to_rest_at_once() {
+    each("a_hundred_movers_come_to_rest_at_once", |name, gpu| {
+        let start = || {
+            let mut world = yard([1280, 720], POOL);
+            world.lights = vec![GpuLight { shadow: 0, ..lamps()[0] }];
+            let mut random = Random(11);
+            world.instances.extend((0..100).map(|_| {
+                let place = Vec3::new(random.between(-9.0, 9.0), random.between(0.3, 3.0), random.between(-12.0, 6.0));
+                instance(BOX, place, random.rotation(), Vec3::splat(0.3))
+            }));
+            Rig::new(name, gpu.clone(), &meshes(), world)
+        };
+        let (mut rig, mut other) = (start(), start());
+        let first = rig.world.instances.len() as u32 - 100;
+        rig.draw();
+        let movers: Vec<_> = (first..first + 100).collect();
+        for _ in 0..3 {
+            shift(&mut rig, &movers, Vec3::new(0.02, 0.0, 0.01));
+            rig.draw();
+        }
+        same_as_beside(&rig, &mut other, "a hundred movers");
+        let mut settled = 0;
+        for frame in 0..60 {
+            draw_awake(&mut rig);
+            assert_eq!(rig.drawn(), 0, "{name}: frame {frame} of rest");
+            settled = settled.max(rig.state()[S_SETTLED]);
+        }
+        assert_eq!(settled, 100, "{name}: all in the same frame");
+        for step in 0..2 {
+            shift(&mut rig, &movers[..1], Vec3::new(0.02, 0.0, 0.01));
+            rig.draw();
+            println!("{name}: step {step} of one of them, {:?}, {} pairs", rig.ways(), rig.pairs());
+            same_as_beside(&rig, &mut other, &format!("step {step} of one of them"));
+        }
+    });
+}
+
+/// With an atlas that is far too small, there is no room under the movers for all pages either.
+#[test]
+#[ignore = "needs a GPU"]
+fn movers_in_a_full_pool() {
+    each("movers_in_a_full_pool", |name, gpu| {
+        let mut rig = Rig::new(name, gpu, &meshes(), yard([1280, 720], [1024, 512]));
+        (0..3).for_each(|_| rig.draw());
+        let movers: Vec<_> = (1..60).collect();
+        let mut ways = [0; 4];
+        for step in 0..70 {
+            if step < 10 {
+                shift(&mut rig, &movers, Vec3::new(0.01, 0.0, 0.01));
+            }
+            rig.draw();
+            ways = std::array::from_fn(|i| ways[i] + rig.ways()[i]);
+            if [0, 5, 9, 69].contains(&step) {
+                check_receivers(&rig, None, |_| 0.125 * 4.0, 3_000, &format!("sun in a full atlas, step {step}"));
+            }
+        }
+        println!("{name}: whole, over, built and filled {ways:?}");
+        assert!(ways[0] > 0 && ways[1] > 0, "{name}: {ways:?}");
     });
 }
 
@@ -439,6 +802,64 @@ fn full_pool_degrades_without_holes() {
         assert!(rig.drawn() > 150, "{name}");
         let texel = |at: Vec3| sun_texel(&rig.world, at) * 5.0;
         check_receivers(&rig, None, texel, 2_000, "sun with room again");
+    });
+}
+
+/// The pages of the sun that a frame wanted and that are there.
+fn sun_pages(rig: &Rig) -> Vec<u32> {
+    let mut pages: Vec<u32> = rig.pages().iter().map(|page| page.number).filter(|page| *page < super::CAMERA_PAGES).collect();
+    pages.sort_unstable();
+    pages
+}
+
+/// Lamps have filled the atlas when the sun comes out. All of its pages have a place in that frame, because lamps can be
+/// asked for coarser ones and the sun can't.
+#[test]
+#[ignore = "needs a GPU"]
+fn lamps_make_room_for_the_sun() {
+    each("lamps_make_room_for_the_sun", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        let sun = sun_pages(&rig);
+        // As many as the sun wants, and a few for what lamps have to have.
+        let rows = sun.len() as u32 / 8 + 3;
+        rig.world.views[0].settings.shadow_pool = [1024, rows * PAGE_TEXELS];
+        rig.world.environment.flags &= !SUN_SHADOWS;
+        (0..4).for_each(|_| rig.draw());
+        let lamps = rig.pages().len();
+        rig.world.environment.flags |= SUN_SHADOWS;
+        rig.draw();
+        let now = sun_pages(&rig);
+        println!("{name}: {} of {} pages of the sun, {lamps} of lamps before, {} places", now.len(), sun.len(), rows * 8);
+        assert!(lamps as u32 * 10 > rows * 8 * 9, "{name}: the atlas is not full");
+        assert_eq!(now, sun, "{name}");
+    });
+}
+
+/// The jitter wants other pages in each frame. In an atlas with room for those of any one frame and not for those of all of
+/// them, lamps get coarser until all fit. Pages that take turns would be drawn again for ever.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_atlas_that_is_almost_large_enough_comes_to_rest() {
+    each("an_atlas_that_is_almost_large_enough_comes_to_rest", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.jitter = true;
+        assert!(frames_to_rest(&mut rig, 60) < 60, "{name}: no rest with room for all");
+        let wanted = rig.state()[S_USED];
+        let sun = sun_pages(&rig).len();
+        for tenths in [8, 9, 10, 11, 12, 13] {
+            rig.world.views[0].settings.shadow_pool = [1024, (wanted * tenths / 80).max(1) * PAGE_TEXELS];
+            let frames = frames_to_rest(&mut rig, 400);
+            println!(
+                "{name}: {wanted} pages wanted, {} of them for the sun, {tenths} tenths of the room, at rest after {frames}",
+                sun
+            );
+            assert!(frames < 400, "{name}: no rest with {tenths} tenths of the room");
+        }
     });
 }
 
@@ -530,7 +951,8 @@ fn edges_slide_when_the_sun_moves_slowly() {
             for number in watch.look(&rig) {
                 let point = &watch.points[number];
                 flips += 1;
-                let reach = 2.5 * sun_texel(&rig.world, point.position);
+                // The levels may also be a tenth of the sun's width ahead or behind.
+                let reach = 2.5 * sun_texel(&rig.world, point.position) + 0.02;
                 jumps += u32::from(scene.light_at(point, sun(step) * -1000.0, reach).is_some());
             }
         }
@@ -551,10 +973,36 @@ fn edges_slide_when_the_sun_moves_slowly() {
         assert_eq!(jumps, 0, "{name}");
         assert!(to_and_fro * 10 < flips, "{name}: {to_and_fro} points flicker");
         // It stops, and the levels settle.
-        (0..12).for_each(|_| rig.draw());
+        (0..60).for_each(|_| rig.draw());
         assert_eq!(rig.drawn(), 0, "{name}");
         let texel = |at: Vec3| sun_texel(&rig.world, at) * 5.0;
         check_receivers(&rig, None, texel, 2_000, "sun after its way");
+    });
+}
+
+/// A day in 20 minutes. The work is spread over the frames, no level is ever missing, and shadows are where they belong
+/// all the time.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_moving_sun_draws_a_little_in_each_frame() {
+    each("a_moving_sun_draws_a_little_in_each_frame", |name, gpu| {
+        let mut rig = Rig::new(name, gpu, &meshes(), yard([1280, 720], POOL));
+        let sun = |step: u32| Quat::from_rotation_z(step as f32 * 0.005f32.to_radians()) * SUN.normalize();
+        rig.draw();
+        let all = rig.drawn();
+        let (mut most, mut sum) = (0, 0);
+        for step in 1..=240 {
+            rig.world.environment.sun_direction = sun(step).to_array();
+            rig.draw();
+            (most, sum) = (most.max(rig.drawn()), sum + rig.drawn());
+            if step % 30 == 7 {
+                // The highest things are 6 m high, and a level may be 0.053 degrees off.
+                let texel = |at: Vec3| sun_texel(&rig.world, at) * 5.0 + 0.02;
+                check_receivers(&rig, None, texel, 2_000, &format!("sun on its way, step {step}"));
+            }
+        }
+        println!("{name}: {all} pages for all, {:.1} a frame, at most {most}", sum as f32 / 240.0);
+        assert!(most * 3 < all && sum > 0, "{name}: at most {most} of {all}");
     });
 }
 
@@ -627,6 +1075,108 @@ fn pages_wait_for_geometry() {
     });
 }
 
+/// The passes rest for a long time, and meanwhile a camera asks for geometry that never comes. When a shadow needs the same
+/// geometry after that, it asks for it in its first frame, and the passes rest again once it is there.
+#[test]
+#[ignore = "needs a GPU"]
+fn geometry_is_asked_for_after_a_rest() {
+    each("geometry_is_asked_for_after_a_rest", |name, gpu| {
+        let mut meshes = meshes();
+        meshes[BALL as usize] = cook(&primitives::sphere(1.0, 300));
+        let pages = meshes[BALL as usize].pages.len() as u32;
+        let mut world = yard([1280, 720], POOL);
+        world.instances.truncate(1);
+        // Above the picture, so that only its shadow is seen, close to the camera where the shadow wants fine geometry.
+        world.instances.push(instance(BALL, Vec3::new(1.0, 0.0, 8.0) - SUN * 16.0, Quat::IDENTITY, Vec3::splat(4.0)));
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        assert!(frames_to_rest(&mut rig, 60) < 60, "{name}: no rest at the start");
+        for _ in 0..200 {
+            rig.draw();
+            // The answers about the frames have to come in, or nothing rests.
+            rig.state();
+        }
+        let behind = rig.frame - rig.shadow.clock;
+        assert!(behind > 150, "{name}: the passes have rested for {behind} frames only");
+        rig.stamp(BALL as usize, pages);
+        let mut there: Vec<bool> = (0..pages).map(|page| page == 0).collect();
+        rig.stream(BALL as usize, pages, |page| page == 0);
+        // Its shadow is drawn again.
+        shift(&mut rig, &[1], Vec3::new(0.01, 0.0, 0.0));
+        rig.draw();
+        let came = rig.bring(BALL as usize, &meshes[BALL as usize], &mut there);
+        println!("{name}: {behind} frames behind, {came} of {pages} pages asked for in the first frame");
+        assert!(came > 0, "{name}: nobody asked for the geometry");
+        rests_once_all_is_there(&mut rig, &meshes[BALL as usize], &mut there);
+        rig.world.moved.push(0..1);
+        rig.draw();
+        same_as_drawn_from_nothing(&mut rig, "after the geometry came");
+    });
+}
+
+/// Draws until the passes rest, while all the geometry of the ball that is asked for comes after a frame. Pages that wait
+/// are looked at again every 16 frames, so this takes some rounds.
+fn rests_once_all_is_there(rig: &mut Rig, ball: &horizon_nanite::NaniteMesh, there: &mut [bool]) {
+    let name = rig.name;
+    let mut last = 0;
+    for frame in 0..400 {
+        let clock = rig.shadow.clock;
+        rig.draw();
+        if rig.bring(BALL as usize, ball, there) > 0 {
+            last = frame;
+        }
+        rig.state();
+        if rig.shadow.clock == clock {
+            println!("{name}: the last geometry came in frame {last}, at rest in frame {frame}");
+            return;
+        }
+        assert!(frame < last + 60, "{name}: everything asked for is there since frame {last}, and shadows still wait");
+    }
+    panic!("{name}: geometry was asked for again and again");
+}
+
+/// The error of a cluster can lie so close to its limit that the order of two multiplications decides on which side. The
+/// finer geometry is either asked for or not waited for.
+#[test]
+#[ignore = "needs a GPU"]
+fn nothing_waits_for_geometry_nobody_asks_for() {
+    each("nothing_waits_for_geometry_nobody_asks_for", |name, gpu| {
+        let mut meshes = meshes();
+        meshes[BALL as usize] = cook(&primitives::sphere(1.0, 300));
+        let ball = &meshes[BALL as usize];
+        let mut world = yard([1280, 720], POOL);
+        world.instances.truncate(1);
+        world.views[0] = looking(Vec3::new(0.0, 16.0, 0.3), Vec3::ZERO, [1280, 720], POOL);
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        rig.draw();
+        // From straight above, the whole floor is about as far away and wants one level of the sun or two.
+        let finest = rig.pages().iter().map(|page| page.number / super::LEVEL_PAGES).min().expect("no pages");
+        let lod_scale = rig.shadow.scratch.page_views[finest as usize].lod_scale;
+        // Sizes with which the two orders disagree.
+        let mut sizes: Vec<f32> = vec![];
+        for error in ball.clusters.iter().filter(|c| c.child_page != NONE && c.child_page != 0).map(|c| c.self_error) {
+            let middle = 1.0 / (error * lod_scale);
+            if !(0.3..5.0).contains(&middle) || sizes.iter().any(|size| (size / middle - 1.0).abs() < 1e-3) {
+                continue;
+            }
+            let near = (-8..=8).map(|step| f32::from_bits((middle.to_bits() as i32 + step) as u32));
+            sizes.extend(near.filter(|size| (error * size * lod_scale > 1.0) != (error * (size * lod_scale) > 1.0)).take(1));
+        }
+        sizes.truncate(8);
+        let errors = ball.clusters.iter().filter(|c| c.child_page != NONE && c.child_page != 0).map(|c| c.self_error);
+        println!("{name}: errors up to {}", errors.fold(0.0, f32::max));
+        println!("{name}: level {finest} with {lod_scale} texels a metre, balls of {sizes:?}");
+        assert!(sizes.len() > 1, "{name}: no size is on the limit");
+        // Behind the camera, on the way of the light, so that only their shadows are in the picture.
+        for (number, size) in sizes.iter().enumerate() {
+            let shadow = Vec3::new((number % 4) as f32 * 5.0 - 7.5, 0.0, (number / 4) as f32 * 6.0 - 3.0);
+            rig.world.instances.push(instance(BALL, shadow - SUN * 80.0, Quat::IDENTITY, Vec3::splat(*size)));
+        }
+        let mut there: Vec<bool> = (0..ball.pages.len()).map(|page| page == 0).collect();
+        rig.stream(BALL as usize, there.len() as u32, |page| page == 0);
+        rests_once_all_is_there(&mut rig, ball, &mut there);
+    });
+}
+
 /// Clusters in the masked bin give the same pages as opaque ones when nothing is cut out, whether they are drawn
 /// whole or cut to the page. A material that is cut away everywhere throws no shadow, and one that faces away
 /// from the light only when it is two-sided.
@@ -667,14 +1217,23 @@ fn too_many_instances_are_refused() {
     super::check_instance_count(super::MAX_INSTANCES + 1);
 }
 
-/// Pages with the same numbers whose depths are the same but for rounding, which another place in the atlas or
+/// Whether `kept` has all pages of `right`, and they hold the same. It may have a few more, because what a pixel wanted
+/// stays wanted for some frames.
+///
+/// The same means depths that are the same but for rounding, which another place in the atlas or
 /// another pipeline changes. Positions are rounded to 1/256 of a texel, so on a face the light sees from the side
 /// the depth may be off by a part of what it changes by from texel to texel. For a texel on an edge rounding may
 /// decide between two surfaces, which one in 100,000 may do.
-fn same_but_for_rounding(a: &[Page], b: &[Page]) -> bool {
+fn same_but_for_rounding(kept: &[Page], right: &[Page]) -> bool {
     let side = PAGE_TEXELS as usize;
     let mut other = 0;
-    for (a, b) in a.iter().zip(b) {
+    let mut missing = 0;
+    for b in right {
+        let Some(a) = kept.iter().find(|page| page.number == b.number) else {
+            println!("    page {} is missing", b.number);
+            missing += 1;
+            continue;
+        };
         let mut off_here = vec![];
         for (i, (x, y)) in a.texels.iter().zip(&b.texels).enumerate() {
             let off = (x - y).abs() - x.max(*y) * 1e-4;
@@ -695,9 +1254,9 @@ fn same_but_for_rounding(a: &[Page], b: &[Page]) -> bool {
             println!("    page {} has {} other texels (column, row, both depths), {some:?}", a.number, off_here.len());
         }
     }
-    let texels = a.len() * side * side;
-    println!("    {other} of {texels} texels are not the same");
-    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.number == b.number) && other * 100_000 <= texels
+    let (texels, more) = (right.len() * side * side, (kept.len() + missing) - right.len());
+    println!("    {other} of {texels} texels are not the same, {more} pages more than {}", right.len());
+    missing == 0 && more * 10 <= right.len() && other * 100_000 <= texels
 }
 
 /// Metres a texel of the map covers at a point. `light` is a local light's number, or `NONE` for the sun.
@@ -754,7 +1313,13 @@ fn a_room_has_no_leaks_and_no_gaps() {
                 println!(
                     "{name}, {what}: {} dark and {} lit points {texels} texels ({:.1} mm at most) from an edge, leaks {} and \
                      {} filtered, false shadows {} and {} filtered",
-                    counts[0], counts[1], widest * texels * 1000.0, wrong[0][0], wrong[1][0], wrong[0][1], wrong[1][1]
+                    counts[0],
+                    counts[1],
+                    widest * texels * 1000.0,
+                    wrong[0][0],
+                    wrong[1][0],
+                    wrong[0][1],
+                    wrong[1][1]
                 );
                 if texels == 4.0 {
                     println!("    {example:?}");
@@ -913,7 +1478,7 @@ fn maps_cut_holes_into_shadows() {
             truth.instances.push(instance(BOX, Vec3::new(x, 0.5, 0.0), Quat::from_rotation_y(0.3), edge));
         }
         let mut rig = Rig::new(name, gpu, &meshes(), world);
-        let handle = map_handle(512, false, 3);
+        let handle = map_handle(512, MapKind::Color, 3);
         let level = |level: u32| {
             let side = 512u32 >> level;
             (0..side * side).flat_map(|i| [255, 255, 255, if i / side < side.div_ceil(2) { 255 } else { 0 }]).collect()
@@ -1055,6 +1620,12 @@ fn time_of_shadow_pages() {
         let some = tenth(&mut rig);
         measure(&mut rig, "sun, a tenth moves", some);
         measure(&mut rig, "sun, the sun jumps", Change::Sun);
+        // All of that was without a limit, as after a cut. This is what a player gets.
+        rig.world.views[0].cut = false;
+        let (most, frames) = jump_and_wait(&mut rig, |_, _| {});
+        println!("{name}: with the usual limits at most {most} pages hidden, all there {frames} frames after the last jump");
+        assert!(frames <= 10, "{name}: {frames} frames");
+        rig.world.views[0].cut = true;
         for i in 0..8 {
             let at = Vec3::new((i % 4) as f32 * 9.0 - 13.0, 4.0, 20.0 - (i / 4) as f32 * 12.0);
             rig.world.lights.push(omni(at, 12.0, Vec3::ONE));

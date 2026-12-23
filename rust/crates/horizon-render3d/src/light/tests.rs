@@ -17,6 +17,7 @@ use crate::raster::hardware::rig::{Random, Rig};
 use crate::shaders::compose;
 use crate::resources::{Capacity, ViewResources, storage_buffer};
 use crate::view::{ViewInputs, gpu_view, instance_rows};
+use crate::wind::Wind;
 use crate::{Camera, GiMode, InlineJobs, MeshHandle, PageJobs, RenderWorld3D, Settings3D, SoftwareRaster};
 
 pub const NOON_LUX: f32 = 90_000.0;
@@ -32,6 +33,7 @@ pub struct Stage {
     pub frame: u32,
     /// Of the next frame and of the one before it, in NDC.
     pub jitter: [Vec2; 2],
+    wind_before: Wind,
 }
 
 impl Stage {
@@ -45,6 +47,7 @@ impl Stage {
             jobs: Arc::new(InlineJobs),
             frame: 0,
             jitter: [Vec2::ZERO; 2],
+            wind_before: Wind::default(),
         }
     }
 
@@ -106,8 +109,13 @@ impl Stage {
         write(&self.scene.materials, bytemuck::cast_slice(&world.materials));
         write(&self.scene.environment, bytemuck::bytes_of(&world.environment));
         crate::gi::draw_probes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
+        crate::probe::draw_boxes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
         write(&self.scene.lights, bytemuck::cast_slice(&lights));
-        write(&self.targets.uniform, bytemuck::bytes_of(&gpu_view(view, &inputs)));
+        let mut uniform = gpu_view(view, &inputs);
+        (uniform.wind, uniform.detail[2]) = (world.wind.table(), world.wind.reach());
+        (uniform.wind_before, uniform.detail[3]) = (self.wind_before.table(), self.wind_before.reach());
+        self.wind_before = world.wind;
+        write(&self.targets.uniform, bytemuck::bytes_of(&uniform));
 
         let mut encoder = rig.device.encoder("lighting test");
         around(0, &mut encoder);
@@ -204,9 +212,9 @@ pub fn sun_from(elevation: f32, turn: f32) -> [f32; 3] {
     let ((s, c), (t, u)) = (elevation.to_radians().sin_cos(), turn.to_radians().sin_cos());
     [-c * t, -s, -c * u]
 }
-/// Without GTAO, as the references here know no occlusion.
+/// Without GTAO and reflections, as the references here know neither occlusion nor what a surface mirrors of the picture.
 pub fn gi_view(extent: [u32; 2], camera: Camera, gi: GiMode) -> View3D {
-    let settings = Settings3D { gi, gtao: false, ..Default::default() };
+    let settings = Settings3D { gi, gtao: false, reflections: false, ..Default::default() };
     View3D { extent, camera, previous: camera, cut: false, settings, ..Default::default() }
 }
 
@@ -841,6 +849,40 @@ fn deferred_image_matches_cpu_reference() {
                 let changed = without.hdr.iter().zip(&shot.hdr).filter(|(a, b)| (**b - **a).max_element() > 1.0).count();
                 assert!(changed > 1_000, "light {light} changes {changed} px");
             }
+        }
+    });
+}
+
+/// Whatever a filter does from frame to frame, TAA hides it, and everybody who plays without TAA sees it.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_still_picture_without_taa_stays_as_it_is() {
+    Rig::each(module_path!(), "a_still_picture_without_taa_stays_as_it_is", |rig| {
+        let eye = looking(Vec3::new(1.0, 2.4, 6.5), Vec3::new(0.0, 1.0, -2.0));
+        let mut stage = Stage::new(&rig, gi_view([640, 360], eye, GiMode::Off));
+        stage.world.views[0].settings.taa = false;
+        set_scene(&mut stage);
+        stage.world.lights = three_lights(400.0);
+        stage.world.lights.iter_mut().for_each(|light| light.shadow = LIGHT_CASTS_SHADOWS);
+        stage.world.environment = GpuEnvironment {
+            sun_direction: sun_from(35.0, 60.0),
+            sun_cos_radius: 0.265f32.to_radians().cos(),
+            sun_color: [100.0, 90.0, 70.0],
+            ambient: [2.0, 3.0, 5.0],
+            flags: SUN_SHADOWS,
+            ..Default::default()
+        };
+        stage.settle(&rig);
+        // Until every page of the shadows is drawn.
+        for _ in 0..40 {
+            stage.shoot(&rig);
+        }
+        let first = stage.shoot(&rig).hdr;
+        for frame in 1..=8 {
+            let now = stage.shoot(&rig).hdr;
+            let swings = now.iter().zip(&first).filter(|(a, b)| (**a - **b).abs().max_element() > 0.01 * b.max_element()).count();
+            println!("{} after {frame} frames {swings} of {} px are others", rig.name, now.len());
+            assert_eq!(swings, 0);
         }
     });
 }

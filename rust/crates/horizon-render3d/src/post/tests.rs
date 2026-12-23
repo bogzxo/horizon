@@ -138,7 +138,7 @@ fn before_and_after_pictures() {
     Rig::each(module_path!(), "before_and_after_pictures", |rig| {
         let size = [1920, 1080];
         let mut stage = Stage::new(&rig, gi_view(size, picture_camera(), GiMode::Sky));
-        stage.passes.post.pace = Some(1.0 / 60.0);
+        stage.world.views[0].seconds = Some(1.0 / 60.0);
         set_scene(&mut stage);
         for scene in SCENES {
             light_up(&mut stage, scene);
@@ -209,6 +209,8 @@ fn taa_converges_to_supersampled_reference() {
     Rig::each(module_path!(), "taa_converges_to_supersampled_reference", |rig| {
         let camera = picture_camera();
         let mut stage = Stage::new(&rig, gi_view([640, 360], camera, GiMode::Sky));
+        // They come from the last frame. The reference cuts before each of its frames and so would mirror nothing.
+        stage.world.views[0].settings.reflections = false;
         set_scene(&mut stage);
         for (scene, exposure) in SCENES.into_iter().zip([0.18 / 4100.0, 0.18 / 677.0]) {
             light_up(&mut stage, scene);
@@ -252,6 +254,38 @@ fn taa_converges_to_supersampled_reference() {
     });
 }
 
+/// The mean light of an image and what the eye gets used to in it, in stops, worked out as `exposure.wgsl` says: the mean, or
+/// three stops below the brightest that counts where that would burn out.
+fn metered(image: &[Vec3], [width, height]: [usize; 2]) -> [f32; 2] {
+    const LOWEST: f32 = -8.0;
+    const A_BIN: f32 = 24.0 / 63.0;
+    let every = stride(height as u32) as usize;
+    let mut bins = [0u32; 64];
+    for pixel in (every / 2..height).step_by(every).flat_map(|y| (every / 2..width).step_by(every).map(move |x| y * width + x)) {
+        let light = luma(image[pixel]);
+        if light > LOWEST.exp2() {
+            let at = ((light.log2() - LOWEST) / A_BIN).clamp(0.0, 63.0);
+            let bin = (at as usize).min(62);
+            let upper = ((at - bin as f32) * 16.0 + 0.5) as u32;
+            bins[bin] += 16 - upper;
+            bins[bin + 1] += upper;
+        }
+    }
+    let total = bins.iter().sum::<u32>() as f32;
+    let (mut before, mut sum, mut weights, mut brightest) = (0.0f32, 0.0, 0.0, LOWEST);
+    for (i, count) in bins.into_iter().enumerate() {
+        let stops = LOWEST + i as f32 * A_BIN;
+        let weight = ((before + count as f32).min(0.95 * total) - before.max(0.05 * total)).max(0.0);
+        sum += weight * stops;
+        weights += weight;
+        if weight > 0.0 {
+            brightest = stops;
+        }
+        before += count as f32;
+    }
+    [sum / weights, (sum / weights).max(brightest - 3.0)]
+}
+
 /// After a cut the image is the new frame and nothing else, bit for bit, and what follows is what a view that had never
 /// seen the old place shows. The exposure starts anew too.
 #[test]
@@ -265,7 +299,12 @@ fn camera_cut_leaves_no_ghost() {
         light_up(&mut stage, SCENES[1]);
         stage.world.views[0].camera = here;
         stage.settle(&rig);
-        stage.passes.post.pace = Some(1.0 / 60.0);
+        stage.world.views[0].seconds = Some(1.0 / 60.0);
+        // The jitter asks for pages of the shadows that the settled view never needed. They stay from then on, and this is
+        // about what the passes behind the lighting keep.
+        for frame in 0..16 {
+            film(&rig, &mut stage, here, jitter(frame), frame == 0);
+        }
 
         let mut runs = [vec![], vec![]];
         for (run, images) in runs.iter_mut().enumerate() {
@@ -286,14 +325,24 @@ fn camera_cut_leaves_no_ghost() {
                     let plain = halves(&read(&rig, &stage.targets.hdr.texture, 2));
                     assert!(image == plain, "{} run {run}: the frame after a cut is mixed with something", rig.name);
                     let state = counted(&rig, &stage);
-                    assert_eq!(state.mean, state.measured, "the exposure is that of the new place");
+                    let [measured, right] = metered(&image, [960, 540]);
+                    assert!(
+                        (state.measured - measured).abs() < 1e-3 && (state.mean - right).abs() < 1e-3,
+                        "{} run {run}: the exposure is that of the new place, {measured} and {right} stops, not {} and {}",
+                        rig.name, state.measured, state.mean
+                    );
                 }
                 images.push((image, counted(&rig, &stage).exposure, layer(&rig, &stage)));
             }
         }
         for (frame, (fresh, after)) in runs[0].iter().zip(&runs[1]).enumerate() {
             let most = difference(&fresh.2, &after.2)[2];
-            assert!(fresh.0 == after.0 && fresh.1 == after.1 && most == 0.0, "{} frame {frame} after the cut: {most}", rig.name);
+            let others = fresh.0.iter().zip(&after.0).filter(|(a, b)| a != b).count();
+            assert!(
+                others == 0 && fresh.1 == after.1 && most == 0.0,
+                "{} frame {frame} after the cut: {others} pixels differ, the picture by {most}",
+                rig.name
+            );
         }
         println!("{}: 12 frames after a cut are those of a new view, bit for bit", rig.name);
     });
@@ -338,7 +387,7 @@ fn exposure_is_frame_rate_independent() {
                 stage.world.views[0].cut = true;
                 flood(&rig, &mut stage, from, 1);
                 stage.world.views[0].cut = false;
-                stage.passes.post.pace = Some(1.0 / frames as f32);
+                stage.world.views[0].seconds = Some(1.0 / frames as f32);
                 // One second.
                 flood(&rig, &mut stage, to, frames);
                 let state = counted(&rig, &stage);
@@ -626,6 +675,103 @@ fn bloom_matches_cpu_reference() {
     });
 }
 
+/// Things that vanish and a camera that jumps, both without a word about it: `cut` stays off and nothing has a motion.
+/// After the jitter has gone round twice nothing of what was there may be seen.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_jump_without_a_cut_leaves_no_ghost() {
+    Rig::each(module_path!(), "a_jump_without_a_cut_leaves_no_ghost", |rig| {
+        let there = picture_camera();
+        let here = Camera { ..looking(Vec3::new(-4.0, 1.2, 2.0), Vec3::new(2.4, 0.8, -1.0)) };
+        for vanish in [false, true] {
+            let mut stage = Stage::new(&rig, gi_view([960, 540], there, GiMode::Sky));
+            // Only what this remembers tells something that has vanished from a wire.
+            stage.world.views[0].settings.taa_memory = true;
+            stage.world.views[0].settings.reflections = false;
+            set_scene(&mut stage);
+            light_up(&mut stage, SCENES[0]);
+            expose(&mut stage, 0.18 / 4100.0);
+            stage.settle(&rig);
+            for frame in 0..40 {
+                film(&rig, &mut stage, there, jitter(frame), frame == 0);
+            }
+            let after = if vanish { there } else { here };
+            if vanish {
+                // The floor stays.
+                stage.world.instances.truncate(1);
+                stage.world.epoch += 1;
+            }
+            stage.world.views[0].camera = after;
+            let mut left = vec![];
+            for frame in 0..40 {
+                film(&rig, &mut stage, after, jitter(frame), false);
+                if [0, 7, 15, 39].contains(&frame) {
+                    left.push(layer(&rig, &stage));
+                }
+            }
+            // A mean over 40 frames depends a little on where in the jitter it began. That much is no ghost.
+            let [clean, other] = [0, 3].map(|from| {
+                for frame in 0..40 {
+                    film(&rig, &mut stage, after, jitter(frame + from), frame == 0);
+                }
+                layer(&rig, &stage)
+            });
+            left.push(other);
+            let [shares, much] = [4.0, 16.0].map(|steps| {
+                let off = |image: &Vec<Vec3>| image.iter().zip(&clean).filter(|(a, b)| (**a - **b).abs().max_element() > steps / 255.0).count();
+                left.iter().map(|image| off(image) as f32 * 100.0 / clean.len() as f32).collect::<Vec<_>>()
+            });
+            println!("{} vanish {vanish}: after 1, 8, 16 and 40 frames, and in two clean pictures, {shares:.3?} % are off by more than 4 of 255, {much:.3?} % by more than 16", rig.name);
+            // What is as close to the ground as its own pixels are to each other can't be told from it, and fades with the mean.
+            assert!(much[2] < 0.01 && much[3] < 0.01 && shares[3] < 0.1, "a ghost");
+        }
+    });
+}
+
+/// Lamps that are narrower than a pixel, so that only some places of the jitter show them. Their pixels jump for ever, and
+/// must not lose their history over it. A mean over forty frames still leaves some of them a swing of 8 of 255 or more, one
+/// in six when this was written. The aim is none.
+#[test]
+#[ignore = "needs a GPU"]
+fn lamps_smaller_than_a_pixel_hold_still() {
+    Rig::each(module_path!(), "lamps_smaller_than_a_pixel_hold_still", |rig| {
+        const SIZE: [u32; 2] = [640, 360];
+        let camera = looking(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO);
+        let mut stage = Stage::new(&rig, gi_view(SIZE, camera, GiMode::Off));
+        stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], tone_map: TONE_AGX, ..Default::default() };
+        let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+        let glows = |light: f32| GpuMaterial { base_color: [0.0, 0.0, 0.0, 1.0], emissive: [light; 3], ..Default::default() };
+        stage.place(cube, Vec3::new(0.0, 0.0, -0.5), Quat::IDENTITY, Vec3::new(30.0, 20.0, 0.1), glows(0.05));
+        // About 1/30 m is a pixel. They are a quarter of one to a whole one wide, each somewhere else in its pixel.
+        for i in 0..240 {
+            let (column, row) = ((i % 20) as f32, (i / 20) as f32);
+            let place = Vec3::new(column * 0.713 - 6.8, row * 0.517 - 2.8, 0.0);
+            let wide = (0.25 + 0.75 * (i % 7) as f32 / 6.0) / 30.0;
+            stage.place(cube, place, Quat::IDENTITY, Vec3::new(wide, wide * 3.0, 0.02), glows(if i % 2 == 0 { 2.0 } else { 60.0 }));
+        }
+        expose(&mut stage, 0.4);
+        stage.world.views[0].settings.bloom = false;
+        stage.settle(&rig);
+        for memory in [false, true] {
+            stage.world.views[0].settings.taa_memory = memory;
+            for frame in 0..192 {
+                film(&rig, &mut stage, camera, jitter(frame), frame == 0);
+            }
+            let mut ends = vec![(f32::MAX, 0.0f32); (SIZE[0] * SIZE[1]) as usize];
+            for frame in 192..216 {
+                film(&rig, &mut stage, camera, jitter(frame), false);
+                for (ends, now) in ends.iter_mut().zip(layer(&rig, &stage)) {
+                    *ends = (ends.0.min(now.y), ends.1.max(now.y));
+                }
+            }
+            let lit = ends.iter().filter(|(_, most)| *most > 0.4).count();
+            let swing = |steps: f32| ends.iter().filter(|(least, most)| most - least >= steps / 255.0).count();
+            println!("{} memory {memory}: {lit} pixels show a lamp, {} swing by 4 of 255 or more, {} by 8, {} by 32", rig.name, swing(4.0), swing(8.0), swing(32.0));
+            assert!(lit > 200 && swing(8.0) * 5 < lit && swing(32.0) == 0, "they flicker");
+        }
+    });
+}
+
 /// The horizons of GTAO the slow way, in 64 bits: every pixel of the depth image along 32 slices, each at its own place.
 struct Dense<'a> {
     shot: &'a Shot,
@@ -722,7 +868,7 @@ fn occlusion(rig: &Rig, stage: &Stage) -> Vec<[f32; 4]> {
     read(rig, texture, 1).into_iter().map(|w| w.to_le_bytes().map(|b| (f32::from(b as i8) / 127.0).max(-1.0))).collect()
 }
 
-/// The mean of the eight frames that TAA averages, against every pixel of the depth image along 32 slices.
+/// What is left after four rounds of the jitter, against every pixel of the depth image along 32 slices.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn gtao_matches_dense_reference() {
@@ -735,13 +881,11 @@ fn gtao_matches_dense_reference() {
         light_up(&mut stage, SCENES[0]);
         stage.settle(&rig);
         let shot = stage.shoot(&rig);
-        let mut found = vec![[0.0f32; 4]; shot.depth.len()];
-        for frame in 0..8 {
-            film(&rig, &mut stage, camera, Vec2::ZERO, frame == 0);
-            for (sum, one) in found.iter_mut().zip(occlusion(&rig, &stage)) {
-                (0..4).for_each(|axis| sum[axis] += one[axis] / 8.0);
-            }
+        stage.world.views[0].settings.taa = true;
+        for frame in 0..32 {
+            film(&rig, &mut stage, camera, jitter(frame), frame == 0);
         }
+        let found = occlusion(&rig, &stage);
         let radius = f64::from(OCCLUSION_RADIUS);
         let dense = Dense { shot: &shot, camera, radius, most: f64::from(size[1] as f32 * OCCLUSION_REACH) };
         let (mut errors, mut angles, mut signed, mut open) = (vec![], vec![], 0.0, 0);
@@ -778,6 +922,61 @@ fn gtao_matches_dense_reference() {
         assert!(errors.len() > 3000 && open > 500 && angles.len() > 200);
         assert!(part(&errors, 0.5) < 0.02 && part(&errors, 0.95) < 0.1 && mean.abs() < 0.02);
         assert!(part(&angles, 0.5) < 5.0 && part(&angles, 0.95) < 20.0);
+    });
+}
+
+/// The occlusion of a still picture doesn't follow the jitter. Without a mean over the frames whole patches beside edges
+/// change at once.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn gtao_holds_still_under_the_jitter() {
+    Rig::each(module_path!(), "gtao_holds_still_under_the_jitter", |rig| {
+        let camera = picture_camera();
+        let mut stage = Stage::new(&rig, gi_view([960, 540], camera, GiMode::Sky));
+        (stage.world.views[0].settings.gtao, stage.world.views[0].settings.taa) = (true, true);
+        set_scene(&mut stage);
+        light_up(&mut stage, SCENES[0]);
+        stage.settle(&rig);
+        let mut left_out = 0.0;
+        let swing = [false, true].map(|over_frames| {
+            let mut seen: Vec<[f32; 2]> = vec![];
+            // Depth, and the two numbers of the normal.
+            let mut surface: Vec<[[f32; 2]; 3]> = vec![];
+            for frame in 0..80 {
+                film(&rig, &mut stage, camera, jitter(frame), frame == 0 || !over_frames);
+                if frame < 64 {
+                    continue;
+                }
+                let found = occlusion(&rig, &stage);
+                seen.resize(found.len(), [1.0, 0.0]);
+                seen.iter_mut().zip(found).for_each(|(s, [.., share])| *s = [s[0].min(share), s[1].max(share)]);
+                let t = &stage.targets;
+                let images = [(&t.depth.texture, wgpu::TextureAspect::DepthOnly, 1), (&t.gb_normal.texture, wgpu::TextureAspect::All, 1)];
+                let images = rig.read(rig.device.encoder("read back"), &images);
+                surface.resize(seen.len(), [[f32::MAX, f32::MIN]; 3]);
+                for (surface, (depth, normal)) in surface.iter_mut().zip(images[0].iter().zip(&images[1])) {
+                    let part = |shift: u32| f32::from((normal >> shift) as u16 as i16) / 32767.0;
+                    for (range, now) in surface.iter_mut().zip([f32::from_bits(*depth), part(0), part(16)]) {
+                        *range = [range[0].min(now), range[1].max(now)];
+                    }
+                }
+            }
+            // A pixel on an edge shows one surface in some frames and another in others, and each has a share of its own.
+            let one = |[depth, x, y]: &[[f32; 2]; 3]| depth[0] >= depth[1] * 0.98 && x[1] - x[0] < 0.1 && y[1] - y[0] < 0.1;
+            let mut swing: Vec<f32> = seen.iter().zip(&surface).filter(|(_, at)| one(at)).map(|(s, _)| s[1] - s[0]).collect();
+            left_out = 1.0 - swing.len() as f32 / seen.len() as f32;
+            swing.sort_by(f32::total_cmp);
+            [0.99, 0.999].map(|part| swing[(swing.len() as f64 * part) as usize])
+        });
+        let [alone, mean] = swing;
+        println!(
+            "{}: the closed share swings by {alone:.3?} for 99 and 99.9 % of the pixels, over the frames by {mean:.3?}. {:.2} % show more than one surface",
+            rig.name,
+            left_out * 100.0
+        );
+        assert!(left_out < 0.1);
+        assert!(alone[1] > 0.1, "nothing to even out");
+        assert!(mean[0] < 0.02 && mean[0] < 0.3 * alone[0] && mean[1] < 0.6 * alone[1]);
     });
 }
 

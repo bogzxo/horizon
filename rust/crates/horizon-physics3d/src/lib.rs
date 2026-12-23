@@ -19,6 +19,7 @@ mod components;
 mod contacts;
 mod convert;
 mod ground;
+mod joints;
 mod near;
 pub mod pose;
 mod query;
@@ -37,6 +38,7 @@ use horizon_mesh3d as _;
 pub use components::{
     BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, RigidBody3D, SpringArm3D,
 };
+pub use joints::{Joint3D, JointKind3D};
 pub use scene::{Problem3D, place};
 pub use shapes::{ShapeData, ShapeKey, ShapePiece, ShapeRegistry};
 

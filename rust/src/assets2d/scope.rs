@@ -137,6 +137,12 @@ impl SceneAssets {
         self.owner.assets.scene_spec(path, self.scope_ref())
     }
 
+    /// A scene out of `text`, with its prefabs looked for as from the scene at `path`.
+    #[cfg(feature = "tools")]
+    pub(crate) fn scene_from_text(&self, path: &str, text: &str) -> Result<SceneSpec, AssetError> {
+        self.owner.assets.scene_from_text(path, text)
+    }
+
     /// See [`Assets2D::layout`].
     pub fn layout(&self, path: &str) -> Result<Arc<horizon_ui::layout_script::LayoutDocument>, String> {
         self.owner.assets.layout(path, self.scope_ref())

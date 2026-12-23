@@ -454,6 +454,28 @@ mod play {
         }
 
         #[test]
+        fn what_comes_out_of_the_mixer_on_the_way_past_a_sound() {
+            let horn = AudioSource3D { min_distance: 1.0, max_distance: 20.0, looping: true, autoplay: true, ..Default::default() };
+            let mut stage = Stage::new(horn);
+            let mut last = [0.0; 2];
+            println!("metres to the right, left, right");
+            for x in [-20.0, -15.0, -10.0, -5.0, -1.0, 0.0, 1.0, 5.0, 10.0, 15.0, 20.0] {
+                stage.put(x);
+                // The mixer goes to a new volume over a moment.
+                stage.frame();
+                let [left, right] = stage.frame();
+                println!("{x:>6} {left:.3} {right:.3}");
+                match x {
+                    _ if x <= -20.0 || x >= 20.0 => assert_eq!([left, right], [0.0; 2]),
+                    _ if x < 0.0 => assert!(left > right && left > last[0], "{x} m: {left} {right}"),
+                    _ if x > 1.0 => assert!(right > left && right < last[1], "{x} m: {left} {right}"),
+                    _ => {}
+                }
+                last = [left, right];
+            }
+        }
+
+        #[test]
         fn a_loop_starts_with_the_scene_and_takes_no_voice_when_it_is_far() {
             let source = AudioSource3D { autoplay: true, looping: true, ..Default::default() };
             let mut stage = Stage::new(source);

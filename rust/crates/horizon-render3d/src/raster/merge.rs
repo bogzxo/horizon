@@ -1,6 +1,7 @@
 //! Brings the pixels of the compute rasteriser into the visibility buffer, with the depth test on (plan
 //! section 5.5).
 
+use horizon_graphics::own_shader;
 use horizon_nanite::gpu::{GpuRasterParams, GpuView};
 use wgpu::{BindGroupLayoutEntry, ShaderStages, StorageTextureAccess, TextureFormat};
 
@@ -66,10 +67,8 @@ impl Variant {
     fn new(gpu: &Gpu, desc: &PassDesc) -> Self {
         let mut layouts = desc.bind_group_layouts(&gpu.device);
         let layout = desc.pipeline_layout(&gpu.device, &layouts);
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("software merge"),
-            source: wgpu::ShaderSource::Wgsl(desc.source().into()),
-        });
+        let source = wgpu::ShaderSource::Wgsl(desc.source().into());
+        let module = own_shader(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some("software merge"), source });
         let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("software merge"),
             layout: Some(&layout),

@@ -1521,9 +1521,19 @@ impl Registry {
 
     /// How many components of `type_name` are on `id`.
     pub fn count_components(&self, world: &World, id: EntityId, type_name: &str) -> usize {
-        let (Ok(index), Some(entity)) = (self.component_index(type_name), world.entity(id)) else { return 0 };
-        let is_one = |cid: &ComponentId| self.components[index].unchanged(world, id, *cid, &[]).is_some();
-        entity.component_ids().filter(is_one).count()
+        self.components_of(world, id, type_name).count()
+    }
+
+    /// The components of `type_name` on `id`, in the order the document has them.
+    pub(crate) fn components_of(
+        &self,
+        world: &World,
+        id: EntityId,
+        type_name: &str,
+    ) -> impl Iterator<Item = ComponentId> {
+        let component = self.component_index(type_name).ok().map(|index| &self.components[index]);
+        let all = world.entity(id).into_iter().flat_map(|entity| entity.component_ids());
+        all.filter(move |cid| component.is_some_and(|c| c.unchanged(world, id, *cid, &[]).is_some()))
     }
 
     /// The current value of one property of the first component of `type_name` on `id`.

@@ -569,9 +569,12 @@ fn materials_and_textures_are_read() {
         {"pbrMetallicRoughness": {"baseColorTexture": {"index": 0, "extensions": {
             "KHR_texture_transform": {"offset": [0.5, 0], "rotation": 1.5707964, "scale": [2, 2]}}}}},
         {"pbrMetallicRoughness": {"baseColorTexture": {"index": 1}}},
+        {"name": "Wine", "pbrMetallicRoughness": {"baseColorFactor": [1, 0.5, 1, 1]},
+         "extensions": {"KHR_materials_transmission": {"transmissionFactor": 1}, "KHR_materials_volume": {
+            "thicknessFactor": 0.02, "attenuationDistance": 0.01, "attenuationColor": [0.5, 1, 0]}}},
     ]);
     let primitive = json["meshes"][0]["primitives"][0].clone();
-    let primitives: Vec<_> = [2, 0, 1, 0, 3]
+    let primitives: Vec<_> = [2, 0, 1, 0, 3, 4]
         .iter()
         .map(|m| {
             let mut primitive = primitive.clone();
@@ -596,11 +599,14 @@ fn materials_and_textures_are_read() {
         (3, 2, &[10, 20, 30, 40][..])
     );
     let glass = &model.materials[1];
-    assert_eq!((glass.opacity, glass.unlit, glass.name.as_str()), (0.25, true, "Glass"));
+    assert_eq!((glass.opacity, glass.filled, glass.unlit, glass.name.as_str()), (0.25, 0.0, true, "Glass"));
+    // Twice as thick as the way on which half of the red is lost.
+    let wine = &model.materials[4];
+    assert_eq!((wine.opacity, wine.filled, wine.base_color), (0.0, 1.0, Vec4::new(0.25, 0.5, 0.0, 1.0)));
 
     let mesh = &model.meshes[0];
-    assert_eq!(mesh.slot_materials, [Some(2), Some(0), Some(1), Some(3)]);
-    assert_eq!(mesh.mesh.triangle_slots, [0, 0, 1, 1, 2, 2, 1, 1, 3, 3]);
+    assert_eq!(mesh.slot_materials, [Some(2), Some(0), Some(1), Some(3), Some(4)]);
+    assert_eq!(mesh.mesh.triangle_slots, [0, 0, 1, 1, 2, 2, 1, 1, 3, 3, 4, 4]);
     assert_eq!(
         mesh.mesh.slots.iter().map(|s| s.raster).collect::<Vec<_>>()[..2],
         [RasterClass::Opaque, RasterClass::Masked]

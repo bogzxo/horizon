@@ -88,8 +88,9 @@ fn seen_around(pixel: vec2<u32>, middle: f32) -> Seen {
         textureLoad(depth, at + vec2<i32>(0, 1), 0) - middle, middle - textureLoad(depth, at - vec2<i32>(0, 1), 0));
     let slope = select(sides.yw, sides.xz, abs(sides.xz) < abs(sides.yw));
     let off = 0.003 * middle + 0.5 * (abs(slope.x) + abs(slope.y));
-    // The middle of an even number of pixels is on one side or the other.
-    let first = select(vec2<i32>(-1), vec2<i32>(-2), (vec2<u32>(view.frame, view.frame >> 1u) & vec2<u32>(1u)) != vec2<u32>(0u));
+    // The middle of an even number of pixels is half a pixel off, and it stays there. If it changed sides from frame to frame,
+    // the edges of shadows would swing wherever no TAA takes the mean.
+    let first = vec2<i32>(-1);
     for (var i = 0; i < 4; i++) {
         let corner = first + vec2<i32>(i & 1, i >> 1u) * 2;
         let place = vec2<f32>(at + corner + 1) * view.viewport.zw;
@@ -184,6 +185,7 @@ fn ambient(p: Point, place: vec2<f32>) -> vec3<f32> {
         // Without probes nothing knows the light that streets and walls send back, and the ambient stands for it.
         var unknown = environment.ambient;
         if inputs.gi >= GI_PROBES && textureDimensions(indirect_map).x > 1u {
+            // They know it, and where no volume is it's in what they give.
             unknown = vec3<f32>(0.0);
             // Of the pixel's own size, so this is the pixel. Alpha is how much of what is around it is sky.
             let found = textureSampleLevel(indirect_map, linear, place, 0.0);

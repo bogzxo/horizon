@@ -16,10 +16,26 @@
 //!
 //! With `still=64` it draws as many frames of each camera as a window would, and says how much the picture changes
 //! although nothing moves. `<light>_<camera>_swing.png` shows where. Each `region=plates:900,400,300,200` gets numbers of
-//! its own, and with `film` its frames are saved too. `without=taa,jitter,software,occlusion,noise,shadows,bloom,gtao,reflections`
+//! its own, and with `film` its frames are saved too. `without=taa,memory,jitter,software,occlusion,noise,shadows,bloom,gtao,reflections`
 //! leaves parts of the renderer out.
+//!
+//! With `moving=16` the camera walks past and turns, and as many frames are held against the best ones of the same moments,
+//! see [`moving`]. That takes ten times as many frames.
+//!
+//! With `while=sun`, `while=things` or `while=both` it goes on drawing while they move, and each 30 frames it says how far
+//! the picture is from the one of the same moment at rest, see [`shifting`]. `pace=0.005` is how many degrees the sun goes in
+//! a frame.
+//!
+//! With `walk` as well as `while=` it goes the walk while they move, and with `while=nothing` in the same way without that. It
+//! says how long the frames and their passes take, see [`busy`]. The same things move in the same way at each start.
+//!
+//! With `times=200` it draws as many frames of each camera as a window would, and says how long they and their steps take:
+//! the middle one, and the one that only 1 % are slower than. It saves no pictures.
 
+mod busy;
+mod moving;
 mod scene;
+mod shifting;
 mod stage;
 mod still;
 mod walk;
@@ -48,6 +64,11 @@ struct Options {
     size: [u32; 2],
     samples: u32,
     still: Option<u32>,
+    moving: Option<u32>,
+    shifting: Option<String>,
+    /// Degrees that the sun goes in a frame.
+    pace: f32,
+    times: Option<usize>,
     regions: Vec<Region>,
     film: bool,
     parts: Parts,
@@ -68,6 +89,10 @@ fn options() -> Outcome<Options> {
         size: [2560, 1440],
         samples: 16,
         still: None,
+        moving: None,
+        shifting: None,
+        pace: 0.005,
+        times: None,
         regions: vec![],
         film: false,
         parts: Parts::default(),
@@ -83,6 +108,10 @@ fn options() -> Outcome<Options> {
             Some(("only", name)) => options.only = Some(name.into()),
             Some(("every", count)) => options.every = Some(count.parse::<u32>()?.max(1)),
             Some(("still", count)) => options.still = Some(count.parse::<u32>()?.max(2)),
+            Some(("moving", count)) => options.moving = Some(count.parse::<u32>()?.max(2)),
+            Some(("while", what @ ("sun" | "things" | "both" | "nothing"))) => options.shifting = Some(what.into()),
+            Some(("pace", degrees)) => options.pace = degrees.parse()?,
+            Some(("times", count)) => options.times = Some(count.parse::<usize>()?.max(2)),
             Some(("region", region)) => options.regions.push(Region::read(region)?),
             Some(("without", parts)) => options.parts = Parts::without(parts)?,
             Some(("samples", count)) => options.samples = count.parse::<u32>()?.max(1),
@@ -92,6 +121,9 @@ fn options() -> Outcome<Options> {
             }
             _ => return Err(format!("what is {arg}?").into()),
         }
+    }
+    if options.shifting.as_ref().is_some_and(|what| what == "nothing") && !options.walk {
+        return Err("while=nothing goes with walk only".into());
     }
     Ok(options)
 }
@@ -116,7 +148,10 @@ fn main() -> Outcome<()> {
     let wanted = |name: &str| options.only.as_ref().is_none_or(|only| only == name);
     if options.walk {
         for light in show.lights.iter().filter(|light| wanted(&light.name)) {
-            walk(&mut stage, &show, light, &options)?;
+            match &options.shifting {
+                Some(what) => busy::busy(&mut stage, &show, light, &options, what)?,
+                None => walk(&mut stage, &show, light, &options)?,
+            }
         }
         println!("{}", stage.memory());
         return Ok(());
@@ -129,6 +164,18 @@ fn main() -> Outcome<()> {
             }
             if let Some(frames) = options.still {
                 still::still(&mut stage, &name, camera, light, &options, frames)?;
+                continue;
+            }
+            if let Some(frames) = options.moving {
+                moving::moving(&mut stage, &name, camera, light, &options, frames)?;
+                continue;
+            }
+            if let Some(what) = &options.shifting {
+                shifting::shifting(&mut stage, &name, camera, light, &options, what)?;
+                continue;
+            }
+            if let Some(frames) = options.times {
+                times(&mut stage, &name, camera, light, &options, frames)?;
                 continue;
             }
             let mut view = camera.view(options.size);
@@ -170,6 +217,30 @@ fn main() -> Outcome<()> {
     Ok(())
 }
 
+/// How long the frames of a still camera take, and each of their steps.
+fn times(stage: &mut Stage, name: &str, shot: &scene::Shot, light: &Light, options: &Options, frames: usize) -> Outcome<()> {
+    stage.look(still::view_of(stage, shot, light, options), light);
+    stage.settle()?;
+    stage.like_a_window(Some(options.parts));
+    let (whole, steps) = stage.frames_and_steps(frames)?;
+    stage.like_a_window(None);
+    let show = |name: &str, mut times: Vec<f64>| {
+        times.sort_by(f64::total_cmp);
+        let at = |share: usize| times.get(times.len().saturating_sub(1) * share / 100).copied().unwrap_or(f64::NAN);
+        println!("time {name}: {:.3} {:.3}", at(50), at(99));
+    };
+    println!("{name}: {frames} frames, the middle one and the one that 1 % are slower than, in ms");
+    show("whole frame", whole);
+    let count = steps.iter().map(|(_, times)| times.len()).max().unwrap_or(0);
+    let every = steps.iter().filter(|(_, times)| times.len() == count);
+    let sum = |frame: usize| every.clone().map(|(_, times)| f64::from(times[frame])).sum();
+    show("all steps on the GPU", (0..count).map(sum).collect());
+    for (step, times) in steps {
+        show(step, times.into_iter().map(f64::from).collect());
+    }
+    Ok(())
+}
+
 /// Goes the show's walk in one light.
 fn walk(stage: &mut Stage, show: &Show, light: &Light, options: &Options) -> Outcome<()> {
     let walk = show.walk.as_ref().ok_or("the show has no walk")?;
@@ -179,14 +250,18 @@ fn walk(stage: &mut Stage, show: &Show, light: &Light, options: &Options) -> Out
     stage.look(look(0)?, light);
     stage.settle()?;
     let ending = stage.name.to_lowercase();
-    let mut lines = String::from("step,ms,clusters,triangles,pages,missing,overflow\n");
+    let mut lines = String::from("step,ms,clusters,triangles,pages,missing,overflow,probes_left,probe_faces\n");
     let mut times = vec![];
     let mut most = stage::Drawn::default();
+    // Light probes are drawn again when what they saw has changed, and nothing changes on a walk.
+    let (mut marked, mut faces) = (0, 0);
     for step in 0..=walk.steps {
         let (fill, ms) = stage.step(look(step)?, light)?;
         let drawn = stage.drawn()?;
+        let [_, probes_left, probe_faces] = stage.light_probes();
+        (marked, faces) = (marked + u32::from(probes_left > 0), faces + probe_faces);
         lines += &format!(
-            "{step},{ms:.3},{},{},{},{},{}\n",
+            "{step},{ms:.3},{},{},{},{},{},{probes_left},{probe_faces}\n",
             drawn.clusters, drawn.triangles, drawn.pages, drawn.missing, drawn.overflow
         );
         times.push(ms);
@@ -217,6 +292,7 @@ fn walk(stage: &mut Stage, show: &Show, light: &Light, options: &Options) -> Out
         "  at most {} clusters with {} triangles, {} pages missing, overflow {}",
         most.clusters, most.triangles, most.missing, most.overflow
     );
+    println!("  light probes were marked in {marked} steps, {faces} faces of them were drawn");
     Ok(())
 }
 

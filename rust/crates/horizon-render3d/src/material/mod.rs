@@ -11,12 +11,12 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAc
 
 use self::textures::{MapArrays, MapError, map_bindings};
 use crate::at_once::at_once;
-use crate::CookedTexture;
+use crate::{CookedTexture, TEXTURE_ARRAYS};
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
 use crate::resources::*;
-use crate::shaders::{CLASSIFY, COMMON, GEOMETRY, PROTOTYPE, RESOLVE, SHADE, TYPES};
+use crate::shaders::{CLASSIFY, COMMON, GEOMETRY, PROTOTYPE, RESOLVE, SHADE, TYPES, WIND};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -52,7 +52,7 @@ const fn shade_pass(entry: &'static str) -> PassDesc {
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 8,
-        shader: &[COMMON, TYPES, GEOMETRY, RESOLVE, PROTOTYPE, SHADE],
+        shader: &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, PROTOTYPE, SHADE],
         groups: SHADE_GROUPS,
     }
 }
@@ -77,8 +77,8 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 5,
-        shader: &[COMMON, TYPES, GEOMETRY, RESOLVE, PROTOTYPE, SHADE],
-        groups: &[&[uniform::<GpuView>(0, C), texture_uint(1, C), written(6, MOTION_FORMAT)], GEOMETRY_GROUP],
+        shader: &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, PROTOTYPE, SHADE],
+        groups: &[&[uniform::<GpuView>(0, C), texture_uint(1, C), written(6, MOTION_FORMAT), texture_depth(9, C)], GEOMETRY_GROUP],
     },
 ];
 
@@ -275,6 +275,16 @@ impl Material {
         errors
     }
 
+    /// Takes in `RenderWorld3D::texture_layers`, before [`upload`](Self::upload).
+    pub fn expect(&mut self, layers: [u16; TEXTURE_ARRAYS]) {
+        self.arrays.expect(layers);
+    }
+
+    /// Layers of each texture array now, in the order of [`map_handle`](textures::map_handle)'s classes.
+    pub fn map_layers(&self) -> [u32; TEXTURE_ARRAYS] {
+        self.arrays.layers()
+    }
+
     /// The rig of the tests draws many scenes with the same maps.
     #[cfg(test)]
     pub(crate) fn maps(&self) -> &textures::Maps {
@@ -319,7 +329,7 @@ impl Material {
                 0,
                 &[uniform.clone(), visibility.clone(), color, normal, params, hdr],
             ),
-            motion: self.stages[MOTION_PASS].bind(gpu, 0, &[uniform, visibility, motion]),
+            motion: self.stages[MOTION_PASS].bind(gpu, 0, &[uniform, visibility, motion, (9, BindingResource::TextureView(&targets.depth.view))]),
         }
     }
 

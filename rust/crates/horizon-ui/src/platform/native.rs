@@ -112,6 +112,15 @@ impl PlatformDialogProvider for NativeDialogs {
             || matches!(result, MessageDialogResult::Custom(label) if label == confirm)
     }
 
+    fn show_error(&self, title: &str, message: &str) {
+        MessageDialog::new()
+            .set_title(title)
+            .set_description(message)
+            .set_level(MessageLevel::Error)
+            .set_buttons(MessageButtons::Ok)
+            .show();
+    }
+
     // Where the application has no Common Controls 6 manifest the system shows its own
     // Yes, No and Cancel, which answer the same question.
     fn ask_save_changes(&self, title: &str, message: &str) -> SaveChoice {

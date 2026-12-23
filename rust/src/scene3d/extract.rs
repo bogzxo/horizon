@@ -1,6 +1,7 @@
-//! One walk over the world a frame: the pose, mesh and materials of everything that is drawn, each in the
-//! instance slot it keeps while it lives.
+//! One walk over what has changed in the world a frame, see [`visits`]: the pose, mesh and materials of everything that
+//! is drawn, each in the instance slot it keeps while it lives.
 
+use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -10,26 +11,31 @@ use glam::{Affine3, Vec3};
 use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
-    AudioListener3D, AudioSource3D, Camera3D, DirectionalLight3D, Exposure3D, Grass3D, GrassField3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D,
+    AudioListener3D, AudioSource3D, BlockCsg3D, Camera3D, DirectionalLight3D, Exposure3D, Grass3D, GrassField3D,
+    LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WorldEnvironment3D, behind_the_pivot, block_tree,
 };
 use crate::core::Color;
 use crate::render3d::debug::MARKED;
 use crate::render3d::nanite::gpu::*;
+use crate::render3d::wind::{Wind, phase};
 use crate::render3d::{
     Camera, DebugView, GiMode, GpuLayer, LightProbeVolume, LightStore, MeshHandle, Pick3D, PickAnswer, PickTicket,
-    ReflectionProbe, Settings3D, Stats3D, View3D,
+    Projection3D, ReflectionProbe, Settings3D, Stats3D, View3D,
 };
-use crate::scene::{Component, ComponentId, Entity, EntityId, World};
+use crate::scene::{Component, ComponentId, Entity, EntityId, SeenChanges, World};
 
-use super::cuts::{Role, is_as_it_was, role};
+use super::cuts::{Role, first, is_as_it_was, role};
 use super::link::{Link, WorldFrame3D};
 use super::materials::{MaterialTable, RunId, block_material, imported, textured};
 use super::meshes::{MeshTable, Meshes3D};
 use super::ring::Ring;
-use super::textures::{TextureTable, TextureUse};
+use super::textures::{TextureTable, Used};
+use super::uses::{UseTable, UsesId};
+use visits::{Passed, Visits, is_listed, put};
 
 mod plants;
+mod visits;
 
 /// More ranges than this are joined, because every range is an upload of its own.
 const MOST_RANGES: usize = 256;
@@ -37,9 +43,21 @@ const MOST_RANGES: usize = 256;
 /// A cut block that has stood still for so many frames is no longer being dragged, and its mesh is worth keeping.
 const CALM: u32 = 30;
 
+/// Frames in which all instances have said once how large they are seen. The eye sees nothing of it if a texture comes a few
+/// frames later, and there are many thousands of them.
+const LOOKS: usize = 4;
+
 /// Metres by which a volume of light probes is larger than its box at least. Lying exactly at its edge, walls would be half
 /// inside and half outside.
 const REACH: f32 = 0.05;
+
+/// How fine meshes are drawn, see the fields of [`Settings3D`] with the same names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Detail3D {
+    pub threshold_px: f32,
+    pub triangle_budget: u32,
+    pub detail_distance: f32,
+}
 
 /// How a view is drawn, and from where.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,7 +67,12 @@ pub struct ViewRequest3D {
     pub extent: [u32; 2],
     /// `None` takes the scene's active [`Camera3D`]. Without one the view is left out.
     pub camera: Option<Camera>,
+    /// The scene's own quality goes before it.
     pub settings: Settings3D,
+    /// What a script asked for, which goes before the scene's quality. `Auto` leaves it to the scene.
+    pub quality: Quality3D,
+    /// Goes before all of them, for whoever tries it out in an editor.
+    pub detail: Option<Detail3D>,
     pub debug: DebugView,
     pub freeze_culling: bool,
     /// The colour of the line round what is [marked](Extractor3D::mark), in sRGB from 0 to 1.
@@ -63,6 +86,8 @@ impl Default for ViewRequest3D {
             extent: [1280, 720],
             camera: None,
             settings: Settings3D::default(),
+            quality: Quality3D::Auto,
+            detail: None,
             debug: DebugView::default(),
             freeze_culling: false,
             outline: None,
@@ -102,10 +127,12 @@ struct Slot {
     overrides: Vec<Material3D>,
     materials: Option<RunId>,
     /// What the materials took from the texture table, and its version then.
-    textures: Vec<TextureUse>,
+    textures: Option<UsesId>,
     texture_version: u32,
     /// Of [`MaterialTable::raster_flags`].
     raster: u32,
+    /// Its mesh has weights for the wind.
+    sways: bool,
     /// `INSTANCE_GLASS` for one with glass.
     glass: bool,
     /// From the shape: `GpuInstance::tint`, what its size is multiplied by to get `max_scale`, and how much coarser it
@@ -116,6 +143,27 @@ struct Slot {
     made_for: Option<(Affine3, bool)>,
     /// Its shared parts. Never there unless [`Extractor3D::share_parts`] is on.
     plant: Option<Box<plants::Plant>>,
+}
+
+/// What the instance in a place has from others, side by side because a frame in which something new has arrived looks
+/// through all of them.
+#[derive(Clone, Copy, Default)]
+struct Has {
+    /// With its version.
+    mesh: Option<(MeshHandle, u32)>,
+    textures: Option<UsesId>,
+    plant: bool,
+}
+
+/// How an instance and its textures are seen. Side by side for the same reason.
+#[derive(Clone, Copy)]
+struct Sight {
+    /// The corners of its box in the world.
+    low: Vec3,
+    high: Vec3,
+    /// How much its textures are stretched.
+    scale: f32,
+    textures: UsesId,
 }
 
 #[derive(Clone, Copy)]
@@ -142,6 +190,22 @@ pub struct Extractor3D {
     /// As the last extracted frame has them. A place is stable while its component lives.
     instances: Vec<GpuInstance>,
     slots: Vec<Option<Slot>>,
+    /// By place, as `slots` are.
+    has: Vec<Has>,
+    /// By place. `None` for one that shows no texture.
+    sights: Vec<Option<Sight>>,
+    /// Places whose sight is another one in this frame.
+    seen_anew: Vec<u32>,
+    /// How many of [`LOOKS`] are done, and up to which place.
+    looks: (usize, usize),
+    uses: UseTable,
+    /// What a material took, on its way to `uses`.
+    used: Vec<Used>,
+    /// Versions of the meshes and textures that everybody knows of.
+    known: (u32, u32),
+    visits: Visits,
+    /// Places whose component is gone.
+    gone: Vec<u32>,
     free: Vec<u32>,
     /// The first slot of each entity, by its index.
     heads: Vec<u32>,
@@ -158,6 +222,8 @@ pub struct Extractor3D {
     light: Option<Arc<dyn LightStore>>,
     views: Vec<LastView>,
     camera: Option<EntityId>,
+    /// Slots of the world with a [`Camera3D`], and of when that is.
+    cameras: (SeenChanges, Vec<u32>),
     walks: u32,
     cut: bool,
     marked: HashSet<EntityId>,
@@ -168,6 +234,8 @@ pub struct Extractor3D {
     /// By model, with the version of the mesh it belongs to.
     outlines: HashMap<AssetPath, (u32, Arc<plants::Outline>)>,
     made_parts: Vec<GpuInstance>,
+    /// See [`set_time`](Self::set_time).
+    time: f64,
 }
 
 impl Extractor3D {
@@ -175,17 +243,35 @@ impl Extractor3D {
     pub fn set_library(&mut self, library: Option<&Meshes3D>) {
         if self.meshes.set_library(library) {
             self.textures.set_library(library);
+            self.uses = UseTable::default();
+            self.sights.fill(None);
             self.light = library.and_then(Meshes3D::light);
             for slot in self.slots.iter_mut().flatten() {
-                slot.textures.clear();
+                slot.textures = None;
                 slot.version = 0;
+                if let Some(plant) = &mut slot.plant {
+                    plant.forget_textures();
+                }
             }
+            self.visits.all = true;
         }
+    }
+
+    /// The seconds the world of the next frame has run. The wind goes by them, so it stops in a pause and any moment can be
+    /// drawn again.
+    pub fn set_time(&mut self, seconds: f64) {
+        self.time = seconds;
     }
 
     /// Whether something isn't drawn yet as it should be, because a mesh or texture isn't ready.
     pub fn is_loading(&self) -> bool {
         self.meshes.is_loading() || self.textures.is_loading()
+    }
+
+    /// Whether a texture is still on its way, also one that only gets the size it is seen with. A picture that is
+    /// compared with others waits for this and for [`is_loading`](Self::is_loading).
+    pub fn is_sharpening(&self) -> bool {
+        self.textures.is_busy()
     }
 
     /// The next frame has nothing to do with the last one: a snapshot was restored, the time jumped, or the
@@ -228,11 +314,15 @@ impl Extractor3D {
     /// of an entity are not part of it.
     pub fn mark(&mut self, entities: impl IntoIterator<Item = EntityId>) {
         let entities: HashSet<_> = entities.into_iter().collect();
-        for slot in self.slots.iter_mut().flatten() {
-            let owner = &slot.component.owner;
-            if entities.contains(owner) != self.marked.contains(owner) {
-                slot.made_for = None;
+        for id in entities.symmetric_difference(&self.marked) {
+            let mut at = self.heads.get(id.index()).copied().unwrap_or(NONE);
+            while let Some(Some(slot)) = self.slots.get_mut(at as usize) {
+                if slot.component.owner == *id {
+                    slot.made_for = None;
+                }
+                at = slot.next;
             }
+            self.visits.next_time(*id);
         }
         self.marked = entities;
     }
@@ -257,8 +347,35 @@ impl Extractor3D {
         {
             return self.camera;
         }
-        self.camera = world.iter().find(|(id, entity)| active(*id, entity)).map(|(id, _)| id);
+        // Every layer of a game asks in every frame, also one that is flat.
+        let (seen, cameras) = &mut self.cameras;
+        let has = |entity: &Entity| entity.component_infos().any(|info| info.type_id == TypeId::of::<Camera3D>());
+        match world.changes_since(seen) {
+            Some(changes) => {
+                changes
+                    .for_each(|slot| put(cameras, slot, world.entity_in(slot).is_some_and(|(_, entity)| has(entity))));
+            }
+            None => {
+                cameras.clear();
+                cameras.extend(world.iter().filter(|(_, entity)| has(entity)).map(|(id, _)| id.index() as u32));
+            }
+        }
+        let found =
+            cameras.iter().filter_map(|slot| world.entity_in(*slot as usize)).find(|(id, entity)| active(*id, entity));
+        self.camera = found.map(|(id, _)| id);
         self.camera
+    }
+
+    /// How many entities the last frame had to look at. In a world where little moves it is far smaller than the world.
+    pub fn visited(&self) -> usize {
+        self.visits.count
+    }
+
+    /// Lets the next frame look at the whole world, as the first one does. It looks the same, or something is wrong with
+    /// what a frame leaves out.
+    #[cfg(test)]
+    pub(super) fn look_at_everything(&mut self) {
+        self.visits.all = true;
     }
 
     /// The fields of grass that the last frame found, for [`Grass3D::grow`].
@@ -310,19 +427,58 @@ impl Extractor3D {
         self.sounds.clear();
         self.listener = None;
         self.meshes.update(self.ring.epoch() + 1);
+        if let Some(budget) = views.iter().map(|view| view.settings.texture_budget_bytes).max() {
+            self.textures.set_budget(budget);
+        }
         // Read once: what is sent has to fit what the renderer is told the frame needs.
         let taken = self.link.taken();
         self.textures.update(taken, self.ring.epoch() + 1, self.link.bc7());
         let mut environment = GpuEnvironment::default();
         let mut look = None;
-        let walk = Walk { world, alpha: interpolation, fresh: cut, drawn };
-        for (id, entity) in world.iter() {
-            self.entity(&walk, id, entity, &mut environment, &mut look);
+        let changes = world.changes_since(&mut self.visits.seen);
+        let changes = changes.filter(|_| !std::mem::take(&mut self.visits.all));
+        self.visits.all = false;
+        let walk = Walk { world, alpha: interpolation, fresh: cut, drawn, all: changes.is_none() };
+        self.visits.start(walk.all);
+        let known = std::mem::replace(&mut self.known, (self.meshes.version, self.textures.version));
+        match changes {
+            None => {
+                for (id, entity) in world.iter() {
+                    self.visit(&walk, id, entity);
+                }
+                let gone = |slot: &Option<Slot>| slot.as_ref().is_some_and(|slot| slot.seen != self.walks);
+                self.gone.clear();
+                self.gone.extend((0..).zip(&self.slots).filter(|(_, slot)| gone(slot)).map(|(at, _)| at));
+            }
+            Some(changes) => {
+                for slot in changes {
+                    match world.entity_in(slot) {
+                        Some((id, _)) => self.visits.now(id),
+                        None => {
+                            self.visits.leave(slot);
+                            self.find_the_gone(slot);
+                        }
+                    }
+                }
+                self.visit_users_of_what_is_new(known);
+                while let Some(id) = self.visits.next() {
+                    if let Some(entity) = world.entity(id) {
+                        self.visit(&walk, id, entity);
+                    }
+                }
+            }
         }
         self.remove_the_gone();
+        let listed = std::mem::take(&mut self.visits.listed);
+        for (id, entity) in listed.iter().filter_map(|slot| world.entity_in(*slot as usize)) {
+            self.list(&walk, id, entity, &mut environment, &mut look);
+        }
+        self.visits.listed = listed;
         environment.probe_count = self.probes.len() as u32;
 
         let own = self.own_camera(world, interpolation);
+
+        self.look_at_textures(views, own.map(|(_, camera)| camera));
 
         let moved = self.ring.advance();
         for gap in [0, 8, 64, u32::MAX] {
@@ -342,6 +498,7 @@ impl Extractor3D {
             }
             self.meshes.send(taken, &mut out.meshes);
             self.textures.send(&mut out.textures);
+            out.texture_layers = self.textures.layers();
             for request in views {
                 let (from, camera) = match (request.camera, own) {
                     (Some(camera), _) => (None, camera),
@@ -360,10 +517,7 @@ impl Extractor3D {
                     Some(view) => *view = now,
                     None => self.views.push(now),
                 }
-                let mut settings = request.settings.clone();
-                if let Some(look) = look {
-                    apply_look(look, &mut settings);
-                }
+                let mut settings = settings_of(request, look);
                 if loading {
                     // What a light probe sees now would be wrong as soon as the next wall is there.
                     settings.light_probe_faces = 0;
@@ -374,6 +528,7 @@ impl Extractor3D {
                     camera,
                     previous,
                     cut: last.is_none(),
+                    seconds: None,
                     settings,
                     debug: request.debug,
                     freeze_culling: request.freeze_culling,
@@ -381,6 +536,7 @@ impl Extractor3D {
                 });
             }
             out.environment = environment;
+            out.wind = look.map(|look| wind_of(look, self.time)).unwrap_or_default();
         });
         self.views.truncate(world.views.len());
         WorldFrame3D { world, since: taken, link: self.link.clone(), light: self.light.clone() }
@@ -402,34 +558,80 @@ impl Extractor3D {
                 return None;
             }
             at = slot.next;
-            let ready = slot.mesh.and_then(|mesh| self.meshes.get(mesh).1);
-            let (Some(ready), Some((matrix, true))) = (ready, slot.made_for) else { continue };
-            let header = ready.mesh.header();
-            let (low, high) = (Vec3::from(header.bounds_min) * slot.scale, Vec3::from(header.bounds_max) * slot.scale);
-            let centre = matrix.transform_point3((low + high) * 0.5);
-            let half = (high - low).abs() * 0.5;
-            let half = matrix.matrix3.x_axis.abs() * half.x
-                + matrix.matrix3.y_axis.abs() * half.y
-                + matrix.matrix3.z_axis.abs() * half.z;
-            let (low, high) = (centre - half, centre + half);
+            let Some((low, high)) = box_of(slot, &self.meshes) else { continue };
             sum = Some(sum.map_or((low, high), |sum| (sum.0.min(low), sum.1.max(high))));
         }
         sum
     }
 
-    fn entity<'w>(
-        &mut self,
-        walk: &Walk<'w>,
-        id: EntityId,
-        entity: &'w Entity,
-        environment: &mut GpuEnvironment,
-        look: &mut Option<&'w WorldEnvironment3D>,
-    ) {
+    /// Tells every texture how many texels it needs for the pictures of these views. What is hidden or behind the camera
+    /// counts too, so that nothing has to come when the camera turns.
+    fn look_at_textures(&mut self, views: &[ViewRequest3D], own: Option<Camera>) {
+        if views.is_empty() {
+            self.looks = (0, 0);
+            self.uses.look_away();
+            self.seen_anew.clear();
+            return;
+        }
+        let (look, start) = self.looks;
+        let end = self.sights.len() * (look + 1) / LOOKS;
+        for request in views {
+            let Some(camera) = request.camera.or(own) else { continue };
+            let height = request.extent[1] as f32 * request.settings.render_scale;
+            // Pixels that a metre has, which in perspective is one that is a metre away.
+            let (pixels, near) = match camera.projection {
+                Projection3D::Perspective { fov } => (height * 0.5 / (fov.to_radians() * 0.5).tan(), Some(camera.near)),
+                Projection3D::Orthographic { height: metres } => (height / metres, None),
+            };
+            // One that is new may be in a part that was looked at already, and what nobody has seen is made small.
+            let anew = self.seen_anew.iter().filter_map(|at| self.sights[*at as usize].as_ref());
+            for sight in self.sights[start.min(end)..end].iter().flatten().chain(anew) {
+                let away = near.map_or(1.0, |near| {
+                    camera.position.clamp(sight.low, sight.high).distance(camera.position).max(near)
+                });
+                self.uses.see(sight.textures, sight.scale * pixels / away);
+            }
+        }
+        self.seen_anew.clear();
+        self.looks = (look + 1, end);
+        if self.looks.0 == LOOKS {
+            self.looks = (0, 0);
+            self.uses.tell(&mut self.textures);
+            self.textures.settle();
+        }
+    }
+
+    /// Lets this frame visit everybody whose mesh or textures are other ones than in the last. `known` are the versions
+    /// it had.
+    fn visit_users_of_what_is_new(&mut self, known: (u32, u32)) {
+        if known == self.known {
+            return;
+        }
+        self.uses.compare(&self.textures, known.1);
+        for (at, has) in self.has.iter().enumerate() {
+            let is_new = has.mesh.is_some_and(|(mesh, version)| self.meshes.get(mesh).0 != version)
+                || has.textures.is_some_and(|set| self.uses.is_new(set));
+            if !is_new && !has.plant {
+                continue;
+            }
+            if let Some(slot) = &self.slots[at]
+                && (is_new || slot.plant.as_ref().is_some_and(|plant| plant.is_behind(&self.meshes, &self.uses)))
+            {
+                self.visits.now(slot.component.owner);
+            }
+        }
+    }
+
+    /// Brings everything that is drawn of an entity up to date.
+    fn visit(&mut self, walk: &Walk<'_>, id: EntityId, entity: &Entity) {
+        if !self.visits.is_first(id.index(), self.walks) {
+            return;
+        }
         // Found once an entity, and only if it has something to show.
         let mut place = None;
         let mut place = || *place.get_or_insert_with(|| (is_shown(walk.world, id), walk.matrix(id)));
+        let (mut drawn, mut listed) = (false, false);
         for info in entity.component_infos() {
-            use std::any::TypeId;
             let kind = info.type_id;
             if kind == TypeId::of::<NaniteMesh3D>() {
                 let (Some(mesh), (shown, Some(matrix))) = (walk.world.component::<NaniteMesh3D>(info.id), place())
@@ -440,6 +642,7 @@ impl Extractor3D {
                     Shape::Mesh(mesh.clone())
                 });
                 self.instance(walk, entity, at, matrix, shown && info.enabled && mesh.visible);
+                drawn = true;
             } else if kind == TypeId::of::<PrototypeBlock3D>() {
                 let (Some(block), (shown, Some(matrix))) = (walk.world.component::<PrototypeBlock3D>(info.id), place())
                 else {
@@ -456,7 +659,68 @@ impl Extractor3D {
                     Role::Part => continue,
                 };
                 self.instance(walk, entity, at, matrix, shown && info.enabled);
-            } else if !info.enabled {
+                drawn = true;
+            } else {
+                listed |= is_listed(kind);
+            }
+        }
+        put(&mut self.visits.listed, id.index(), listed);
+        if !walk.all {
+            self.find_the_gone(id.index());
+        }
+
+        let is_group = !entity.children().is_empty();
+        let passed = is_group.then(|| {
+            let (shown, matrix) = place();
+            Passed { matrix, shown, block: first(walk.world, entity).is_some() }
+        });
+        if self.visits.pass_on(id.index(), passed) && !walk.all {
+            entity.children().iter().for_each(|child| self.visits.now(*child));
+        }
+        if !walk.all
+            && let Some(parent) = entity.parent()
+            && self.is_in_block_of(walk.world, entity, parent)
+        {
+            self.visits.now(parent);
+        }
+        if (drawn || is_group) && walk.world.is_between_poses(id) {
+            self.visits.next_time(id);
+        }
+    }
+
+    /// Whether the mesh of a parent, or of one above it, may have to do with this child, or had in the last frame.
+    fn is_in_block_of(&self, world: &World, entity: &Entity, parent: EntityId) -> bool {
+        let Some((_, block)) = world.entity(parent).and_then(|entity| first(world, entity)) else { return false };
+        let acts = |block: &PrototypeBlock3D| block.csg != BlockCsg3D::None;
+        let is_cut = || {
+            let mut at = self.heads.get(parent.index()).copied().unwrap_or(NONE);
+            while let Some(Some(slot)) = self.slots.get(at as usize) {
+                if matches!(slot.shape, Shape::Cut(_)) {
+                    return true;
+                }
+                at = slot.next;
+            }
+            false
+        };
+        acts(block) || first(world, entity).is_some_and(|(_, block)| acts(block)) || is_cut()
+    }
+
+    /// Lists what an entity has of lights, sounds and the like. That is done anew in every frame, in the order of the
+    /// world, because the first of some of them counts.
+    fn list<'w>(
+        &mut self,
+        walk: &Walk<'w>,
+        id: EntityId,
+        entity: &'w Entity,
+        environment: &mut GpuEnvironment,
+        look: &mut Option<&'w WorldEnvironment3D>,
+    ) {
+        // Found once an entity, and only if it has something to show.
+        let mut place = None;
+        let mut place = || *place.get_or_insert_with(|| (is_shown(walk.world, id), walk.matrix(id)));
+        for info in entity.component_infos() {
+            let kind = info.type_id;
+            if !info.enabled {
                 continue;
             } else if kind == TypeId::of::<OmniLight3D>() {
                 let (Some(light), (true, Some(matrix))) = (walk.world.component::<OmniLight3D>(info.id), place())
@@ -587,13 +851,19 @@ impl Extractor3D {
             Shape::Cut(Box::new(Cut { tree: tree(), calm: 0 }))
         });
         let Some(Slot { shape: Shape::Cut(cut), mesh: Some(mesh), .. }) = &mut self.slots[at] else { return at };
+        let mut waits = false;
         if !is_as_it_was(world, entity, block, &cut.tree) {
             let tree = tree();
             if self.meshes.recut(*mesh, &tree, Keep::Passing) {
                 **cut = Cut { tree, calm: CALM };
+            } else {
+                waits = true;
             }
         } else if cut.calm > 1 || (cut.calm == 1 && self.meshes.recut(*mesh, &cut.tree, Keep::Final)) {
             cut.calm -= 1;
+        }
+        if waits || cut.calm > 0 {
+            self.visits.next_time(id);
         }
         at
     }
@@ -639,9 +909,10 @@ impl Extractor3D {
             scale,
             overrides: vec![],
             materials: None,
-            textures: vec![],
+            textures: None,
             texture_version: 0,
             raster: 0,
+            sways: false,
             glass: false,
             plant: None,
         };
@@ -656,6 +927,8 @@ impl Extractor3D {
         let at = self.free.pop().map_or(self.slots.len(), |at| at as usize);
         if at == self.slots.len() {
             self.slots.push(None);
+            self.has.push(Has::default());
+            self.sights.push(None);
             self.instances.push(GpuInstance::zeroed());
             self.dirty.resize(self.instances.len().div_ceil(64), 0);
         }
@@ -670,17 +943,21 @@ impl Extractor3D {
         slot.seen = self.walks;
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
         let same = slot.overrides.iter().eq(entity.components::<Material3D>());
-        let retouched = slot.texture_version != self.textures.version && !slot.textures.is_empty();
+        let since = std::mem::replace(&mut slot.texture_version, self.textures.version);
+        let retouched = since != self.textures.version
+            && slot.textures.is_some_and(|set| self.uses.changed_since(set, &self.textures, since));
         if slot.version != version || !same || retouched {
-            (slot.version, slot.texture_version) = (version, self.textures.version);
+            slot.version = version;
             slot.made_for = None;
             // Given back when the new materials have theirs, so that a texture in both stays where it is.
-            let old_textures = std::mem::take(&mut slot.textures);
+            let old_textures = slot.textures.take();
             if !same {
                 slot.overrides.clear();
                 slot.overrides.extend(entity.components::<Material3D>().cloned());
                 if let Some(plant) = &mut slot.plant {
+                    // It has chosen its materials for this frame already.
                     plant.repaint();
+                    self.visits.next_time(slot.component.owner);
                 }
             }
             let old = slot.materials.take();
@@ -693,35 +970,42 @@ impl Extractor3D {
                 let count = (ready.mesh.header().material_slot_count as usize).max(1);
                 let run = self.materials.acquire((0..count).map(|i| {
                     let name = ready.slots.get(i).map_or("", String::as_str);
+                    let metres = ready.texture_metres.get(i).copied().unwrap_or(f32::INFINITY);
                     let named = |m: &&Material3D| if m.slot.is_empty() { i == 0 } else { m.slot == name };
                     let own = ready.materials.get(i).and_then(Option::as_ref);
                     if let Some(from) = slot.overrides.iter().rfind(named) {
-                        textured(from, &mut self.textures, &mut slot.textures)
+                        textured(from, metres, &mut self.textures, &mut self.used)
                     } else if let Some(block) = block(name) {
-                        block
+                        block.into()
                     } else if let Some(from) = own {
-                        imported(from, &ready.textures, &mut self.textures, &mut slot.textures)
+                        imported(from, &ready.textures, metres, &mut self.textures, &mut self.used)
                     } else {
-                        GpuMaterial::default()
+                        GpuMaterial::default().into()
                     }
                 }));
                 slot.materials = Some(run);
+                slot.textures = self.uses.acquire(&mut self.used, &mut self.textures);
                 let cooked = |slot: usize| {
                     let from = ready.materials.get(slot).and_then(Option::as_ref);
                     from.is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0)
                 };
                 slot.raster = self.materials.raster_flags(run, cooked);
                 slot.glass = self.materials.has_glass(run);
+                slot.sways = ready.mesh.header().flags & CLUSTER_SWAYS != 0;
             }
             if let Some(old) = old {
                 self.materials.release(old);
             }
-            old_textures.into_iter().for_each(|texture| self.textures.release(texture));
+            if let Some(set) = old_textures {
+                self.uses.release(set, &mut self.textures);
+            }
         }
+        let mesh = slot.mesh.map(|mesh| (mesh, version));
+        self.has[at] = Has { mesh, textures: slot.textures, plant: slot.plant.is_some() };
 
         let old = &self.instances[at];
         // Most things stand still, and what stood still in the last frame too has nothing to upload.
-        let settled = old.world == old.prev_world && old.max_scale == old.prev_max_scale;
+        let settled = is_settled(old);
         if slot.made_for.replace((matrix, shown)) == Some((matrix, shown)) && settled {
             return;
         }
@@ -757,12 +1041,26 @@ impl Extractor3D {
             // What was on the screen last, not where the last tick had it. An instance that wasn't on it, or
             // that had another mesh, has not moved.
             let was = old.flags & INSTANCE_VISIBLE != 0 && old.mesh == now.mesh && !walk.fresh;
+            if slot.sways && !slot.glass {
+                // It keeps its phase when it moves, or it would jump to another moment of its swaying.
+                let phase = if was { old.flags >> INSTANCE_PHASE_SHIFT & 63 } else { phase(t.into()) };
+                now.flags |= INSTANCE_SWAYS | phase << INSTANCE_PHASE_SHIFT | turn(&matrix) << INSTANCE_TURN_SHIFT;
+            }
             (now.prev_world, now.prev_max_scale) = match (was, walk.drawn) {
                 (false, _) => (now.world, now.max_scale),
                 (true, true) => (old.world, old.max_scale),
                 (true, false) => (old.prev_world, old.prev_max_scale),
             };
         }
+        if !is_settled(&now) {
+            // The next frame has to say that it hasn't moved since this one.
+            self.visits.next_time(slot.component.owner);
+        }
+        let sight = sight_of(slot, &self.meshes);
+        if sight.is_some() {
+            self.seen_anew.push(at as u32);
+        }
+        self.sights[at] = sight;
         self.place_parts(at, &mut now);
         self.write(at, now);
     }
@@ -776,11 +1074,24 @@ impl Extractor3D {
         }
     }
 
-    /// Slots the walk didn't come by belong to components that are gone. Others get them from the next
-    /// frame on, so that nobody inherits a pose.
+    /// Places of a slot of the world that the walk didn't come by belong to components that are gone.
+    fn find_the_gone(&mut self, slot: usize) {
+        let mut at = self.heads.get(slot).copied().unwrap_or(NONE);
+        while let Some(Some(slot)) = self.slots.get(at as usize) {
+            if slot.seen != self.walks {
+                self.gone.push(at);
+            }
+            at = slot.next;
+        }
+    }
+
+    /// Others get the places from the next frame on, so that nobody inherits a pose, and what the gone had is given back
+    /// after everybody has taken theirs, so that a mesh that goes from one to the other stays.
     fn remove_the_gone(&mut self) {
-        for at in 0..self.slots.len() {
-            let Some(slot) = self.slots[at].take_if(|slot| slot.seen != self.walks) else { continue };
+        while let Some(at) = self.gone.pop() {
+            let at = at as usize;
+            let Some(slot) = self.slots[at].take() else { continue };
+            (self.has[at], self.sights[at]) = (Has::default(), None);
             let index = slot.component.owner.index();
             if self.heads[index] == at as u32 {
                 self.heads[index] = slot.next;
@@ -800,7 +1111,9 @@ impl Extractor3D {
             if let Some(run) = slot.materials {
                 self.materials.release(run);
             }
-            slot.textures.into_iter().for_each(|texture| self.textures.release(texture));
+            if let Some(set) = slot.textures {
+                self.uses.release(set, &mut self.textures);
+            }
             if let Some(plant) = slot.plant {
                 self.uproot(*plant);
             }
@@ -810,6 +1123,32 @@ impl Extractor3D {
     }
 }
 
+/// Whether it stood still in the last frame too.
+fn is_settled(instance: &GpuInstance) -> bool {
+    instance.world == instance.prev_world && instance.max_scale == instance.prev_max_scale
+}
+
+fn sight_of(slot: &Slot, meshes: &MeshTable) -> Option<Sight> {
+    let textures = slot.textures?;
+    let ((low, high), (matrix, _)) = (box_of(slot, meshes)?, slot.made_for?);
+    let scale = (matrix.matrix3 * glam::Mat3::from_diagonal(slot.scale)).to_cols_array_2d();
+    let scale = scale.map(|axis| Vec3::from(axis).length_squared()).into_iter().fold(0.0, f32::max).sqrt();
+    Some(Sight { low, high, scale, textures })
+}
+
+/// The lowest and highest corner of what a slot shows, in the world. `None` while it shows nothing.
+fn box_of(slot: &Slot, meshes: &MeshTable) -> Option<(Vec3, Vec3)> {
+    let (matrix, true) = slot.made_for? else { return None };
+    let header = meshes.get(slot.mesh?).1?.mesh.header();
+    let (low, high) = (Vec3::from(header.bounds_min) * slot.scale, Vec3::from(header.bounds_max) * slot.scale);
+    let centre = matrix.transform_point3((low + high) * 0.5);
+    let half = (high - low).abs() * 0.5;
+    let half = matrix.matrix3.x_axis.abs() * half.x
+        + matrix.matrix3.y_axis.abs() * half.y
+        + matrix.matrix3.z_axis.abs() * half.z;
+    Some((centre - half, centre + half))
+}
+
 struct Walk<'w> {
     world: &'w World,
     alpha: f32,
@@ -817,6 +1156,8 @@ struct Walk<'w> {
     fresh: bool,
     /// The last extracted frame is, or will be, on the screen.
     drawn: bool,
+    /// It comes by every entity.
+    all: bool,
 }
 
 impl Walk<'_> {
@@ -914,6 +1255,17 @@ fn tint_of(color: Color) -> u32 {
     }
 }
 
+fn wind_of(from: &WorldEnvironment3D, time: f64) -> Wind {
+    let direction = glam::Vec2::from_angle(from.wind_direction.to_radians());
+    Wind { direction, strength: from.wind_strength, time }
+}
+
+/// Where the x axis of an instance points to on the ground, in 64ths of a turn.
+fn turn(matrix: &Affine3) -> u32 {
+    let axis = matrix.matrix3.x_axis;
+    (axis.z.atan2(axis.x) / std::f32::consts::TAU * 64.0).round() as i32 as u32 & 63
+}
+
 fn sky_flags(from: &WorldEnvironment3D) -> u32 {
     match from.sky {
         Sky3D::None => SKY_NONE,
@@ -949,12 +1301,31 @@ fn environment_of(from: &WorldEnvironment3D) -> GpuEnvironment {
     }
 }
 
+/// The one place that says how a view is drawn, for the running game, the published one and an editor alike: what the
+/// host has, the scene's quality or that of a script instead of it, then the scene's look.
+fn settings_of(request: &ViewRequest3D, look: Option<&WorldEnvironment3D>) -> Settings3D {
+    let mut settings = request.settings.clone();
+    let scene = look.map_or(Quality3D::Auto, |look| look.quality);
+    let quality = if request.quality == Quality3D::Auto { scene } else { request.quality };
+    quality.apply(&mut settings);
+    if let Some(look) = look {
+        apply_look(look, &mut settings);
+    }
+    if let Some(Detail3D { threshold_px, triangle_budget, detail_distance }) = request.detail {
+        settings = Settings3D { threshold_px, triangle_budget, detail_distance, ..settings };
+    }
+    settings
+}
+
 /// What the scene decides although it is a setting of the view. A switch that is off in the settings stays
 /// off.
 fn apply_look(look: &WorldEnvironment3D, settings: &mut Settings3D) {
     settings.bloom &= look.bloom;
     settings.bloom_intensity = look.bloom_intensity;
     settings.bloom_threshold = look.bloom_threshold;
+    settings.gtao &= look.ambient_occlusion;
+    settings.taa &= look.antialiasing;
+    settings.reflections &= look.reflections;
     settings.auto_exposure &= look.exposure == Exposure3D::Auto;
     settings.exposure_ev100 = look.exposure_ev100;
     settings.white_temperature = look.white_temperature;
@@ -986,5 +1357,37 @@ mod look_tests {
         assert_eq!(after(WorldEnvironment3D::default(), of(0.5, 700, 30.0)), (0.5, 700, 30.0));
         assert_eq!(after(look.clone(), of(1.0, 0, 0.0)), (2.0, 500, 40.0));
         assert_eq!(after(look, of(4.0, 300, 20.0)), (4.0, 300, 20.0));
+    }
+
+    #[test]
+    fn a_script_goes_before_the_scene_and_the_scene_before_the_host() {
+        let host = Settings3D { sw_max_px: Some(3.0), occlusion_culling: false, ..Default::default() };
+        let of = |script, scene: Option<Quality3D>| {
+            let request = ViewRequest3D { settings: host.clone(), quality: script, ..Default::default() };
+            settings_of(&request, scene.map(|quality| WorldEnvironment3D { quality, ..Default::default() }).as_ref())
+        };
+        assert_eq!(of(Quality3D::Auto, None), host);
+        assert_eq!(of(Quality3D::Auto, Some(Quality3D::Auto)), host);
+        let same = |settings: Settings3D, quality: Settings3D| {
+            // How the card draws stays the host's.
+            assert_eq!(settings, Settings3D { sw_max_px: Some(3.0), occlusion_culling: false, ..quality });
+        };
+        same(of(Quality3D::Auto, Some(Quality3D::Performance)), Settings3D::low());
+        let high = Settings3D { geometry_heap_bytes: 512 << 20, ..Settings3D::high() };
+        same(of(Quality3D::Quality, Some(Quality3D::Performance)), high);
+        same(of(Quality3D::Balanced, None), Settings3D::balanced());
+
+        let look = WorldEnvironment3D {
+            quality: Quality3D::Quality,
+            ambient_occlusion: false,
+            antialiasing: false,
+            reflections: false,
+            ..Default::default()
+        };
+        let detail = Some(Detail3D { threshold_px: 5.0, triangle_budget: 7, detail_distance: 9.0 });
+        let settings = settings_of(&ViewRequest3D { detail, ..Default::default() }, Some(&look));
+        assert!(!settings.gtao && !settings.taa && !settings.reflections);
+        assert_eq!((settings.threshold_px, settings.triangle_budget, settings.detail_distance), (5.0, 7, 9.0));
+        assert_eq!(settings.shadow_pool, Settings3D::high().shadow_pool);
     }
 }

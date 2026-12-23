@@ -6,7 +6,7 @@
 //! The project and its description are those of `show_viewer`. The volumes are a list with `at`, `turn` around the y axis in
 //! degrees, `size`, `spacing`, `blend` and `priority`. Everything goes the way of a game: the scene has components, and the
 //! engine's own extraction and renderer draw it. Without probes the light that bounces is the show's `ambient`, and with
-//! them there is no `ambient` at all.
+//! them that stands for it only where no volume is.
 
 #[cfg(feature = "nanite")]
 #[path = "../show_viewer/show.rs"]

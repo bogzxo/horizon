@@ -7,7 +7,7 @@
 //!          HMeshPage[], and right behind it the u32[] of page parents
 //!          collision    u32 positions, u32 triangles, 2 × 0, f32x3[], u32x3[]
 //!          sdf          u32x3 size, f32 voxel, f32x3 origin, f32 range, i8[]
-//!          strings      a slot: u32 raster class, u32 length, UTF-8 padded to 4 bytes
+//!          strings      a slot: u32 raster class, f32 metres of a texture, u32 length, UTF-8 padded to 4 bytes
 //!                       the source: u32 length, UTF-8 padded to 4 bytes
 //!          BLAKE3 of every byte before it
 //! 4096-aligned          pages, 128 KiB each
@@ -25,13 +25,15 @@ use std::ops::Range;
 use bytemuck::{AnyBitPattern, NoUninit, Pod, Zeroable};
 
 use crate::gpu::{
-    BVH_LEAF, GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage, MAX_TRIANGLES, MAX_VERTICES, NONE, PAGE_BYTES,
+    BVH_LEAF, CLUSTER_BRICKS, GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage, MAX_TRIANGLES, MAX_VERTICES, NONE,
+    PAGE_BYTES,
 };
+use crate::gpu::{CLUSTER_COLORS, CLUSTER_SWAYS};
 use crate::mesh3d::RasterClass;
-use crate::payload::{ClusterReader, cluster_words};
+use crate::payload::{BRICK_TRIANGLES, ClusterReader, brick_cluster_words, cluster_words, vertex_layout};
 use crate::{
-    CollisionMesh, CookedSlot, HMESH_MAGIC, HMESH_VERSION, HMeshError, MAX_BVH_LEVELS, NaniteMesh, ROOT_ERROR,
-    SdfVolume,
+    CollisionMesh, CookedSlot, HMESH_MAGIC, HMESH_VERSION, HMeshError, MAX_BVH_LEVELS, MeshAsset, NaniteMesh,
+    ROOT_ERROR, SdfVolume,
 };
 
 pub(crate) const HEADER_BYTES: usize = size_of::<HMeshHeader>();
@@ -102,7 +104,7 @@ pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<(
 
     header.strings_offset = start_section(&mut file);
     for slot in &mesh.slots {
-        push(&mut file, &[u32::from(slot.raster == RasterClass::Masked)]);
+        push(&mut file, &[u32::from(slot.raster == RasterClass::Masked), slot.texture_metres.to_bits()]);
         push_text(&mut file, &slot.name);
     }
     push_text(&mut file, &mesh.source);
@@ -151,6 +153,27 @@ pub(crate) fn read(bytes: &[u8]) -> Result<NaniteMesh, HMeshError> {
             .map_err(|what| damaged("pages", format!("cluster {id} {what}")))?;
     }
     Ok(mesh)
+}
+
+/// Whether the tables of a mesh lead only to places that are there. The renderer asks this of every mesh it takes,
+/// also of those that never were in a file, because its shaders look nothing up twice.
+pub fn check_tables(asset: &dyn MeshAsset) -> Result<(), HMeshError> {
+    check(asset.header(), asset.clusters(), asset.bvh(), asset.pages(), asset.page_parents())
+}
+
+/// Whether a page's 128 KiB are the ones that were cooked, and its triangles use only what their clusters have.
+/// The tables have to be checked already.
+pub fn page_is_sound(asset: &dyn MeshAsset, page: u32, bytes: &[u8]) -> bool {
+    let Some(record) = asset.pages().get(page as usize).filter(|_| bytes.len() == PAGE_BYTES) else { return false };
+    if !hash_matches(record, bytes) {
+        return false;
+    }
+    let words: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes(*word)).collect();
+    let own = record.first_cluster as usize..record.first_cluster as usize + record.cluster_count as usize;
+    asset.clusters()[own].iter().all(|cluster| {
+        let words = words.get(cluster.data_offset as usize..).unwrap_or_default();
+        check_payload(words, cluster, asset.header().material_slot_count).is_ok()
+    })
 }
 
 /// Whether a page's 128 KiB are the ones that were cooked.
@@ -222,7 +245,11 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
             1 => RasterClass::Masked,
             other => return Err(damaged("names", format!("no raster class {other}"))),
         };
-        slots.push(CookedSlot { name: from.text("names")?, raster });
+        let texture_metres = f32::from_bits(from.word("names")?);
+        if !(0.0..f32::INFINITY).contains(&texture_metres) {
+            return Err(damaged("names", format!("a texture covers {texture_metres} m")));
+        }
+        slots.push(CookedSlot { name: from.text("names")?, raster, texture_metres });
     }
     let source = from.text("names")?;
 
@@ -338,13 +365,21 @@ fn check_clusters(clusters: &[GpuClusterHeader], pages: &[HMeshPage], page_paren
             }
             let [vertices, triangles, ..] = c.counts;
             let attributes = c.layout_bits & 255;
+            let known = vertex_layout(c.layout_bits & CLUSTER_COLORS != 0, c.layout_bits & CLUSTER_SWAYS != 0);
             if u32::from(vertices) > MAX_VERTICES
                 || u32::from(triangles) > MAX_TRIANGLES
-                || !(2..=3).contains(&attributes)
+                || c.layout_bits & (255 | CLUSTER_COLORS | CLUSTER_SWAYS) != known
             {
                 return wrong("has a layout this version does not know");
             }
-            let words = cluster_words(vertices.into(), triangles.into(), attributes == 3) as u64;
+            let bricks = usize::from(vertices) / 4;
+            let words = if c.layout_bits & CLUSTER_BRICKS == 0 {
+                cluster_words(vertices.into(), triangles.into(), attributes)
+            } else if usize::from(vertices) == bricks * 4 && usize::from(triangles) == bricks * BRICK_TRIANGLES {
+                brick_cluster_words(bricks, attributes)
+            } else {
+                return wrong("has bricks that are not whole");
+            } as u64;
             if (u64::from(c.data_offset) + words) * 4 > u64::from(page.bytes) {
                 return wrong("runs past the end of its page");
             }
@@ -611,9 +646,48 @@ pub(crate) mod tests {
         let mut old = bytes.clone();
         old[8..12].copy_from_slice(&1u32.to_le_bytes());
         let refused = NaniteMesh::read(&old).unwrap_err();
-        assert_eq!(refused.to_string(), "the file has version 1, this build reads version 2");
+        assert_eq!(refused.to_string(), "the file has version 1, this build reads version 3");
         assert!(matches!(changed(200), Err(HMeshError::Damaged { section: "tables", .. })));
         assert!(matches!(changed(bytes.len() - 5), Err(HMeshError::PageHash { page: 3 })));
+    }
+
+    /// The shaders look up what a page says without asking again. So a page whose hash is right, but whose triangles
+    /// name what isn't there, may not reach them.
+    #[test]
+    fn a_page_that_names_what_is_not_there_is_not_sound() {
+        let whole = three_levels();
+        let bytes_of = |mesh: &NaniteMesh| mesh.page_words(0).iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        assert!(page_is_sound(&whole, 0, &bytes_of(&whole)));
+        assert!(!page_is_sound(&whole, 99, &bytes_of(&whole)));
+        assert!(!page_is_sound(&whole, 0, &bytes_of(&whole)[4..]));
+        let first = whole.clusters.iter().find(|c| c.page == 0).unwrap();
+        let [vertices, triangles, ..] = first.counts.map(usize::from);
+        let last_triangle = first.data_offset as usize + cluster_words(vertices, triangles, first.layout_bits & 255) - 1;
+        for wrong in [vertices as u32, whole.header.material_slot_count << 18] {
+            let mut mesh = whole.clone();
+            mesh.page_data[last_triangle] = wrong;
+            let bytes = bytes_of(&mesh);
+            assert!(!page_is_sound(&mesh, 0, &bytes), "the hash is another one");
+            mesh.pages[0].digest = *blake3::hash(&bytes).as_bytes();
+            assert!(!page_is_sound(&mesh, 0, &bytes), "{wrong:#x}");
+        }
+    }
+
+    #[test]
+    fn the_tables_of_a_mesh_in_memory_are_checked_too() {
+        let whole = three_levels();
+        assert!(check_tables(&whole).is_ok());
+        let refused = |change: fn(&mut NaniteMesh)| {
+            let mut mesh = whole.clone();
+            change(&mut mesh);
+            assert!(check_tables(&mesh).is_err());
+        };
+        refused(|m| m.clusters[0].counts[0] = 65);
+        refused(|m| m.clusters[0].page = 9);
+        refused(|m| m.clusters[0].data_offset = PAGE_BYTES as u32 / 4 - 1);
+        refused(|m| m.bvh[0].children[0].child = 77);
+        // Its counts are not those of whole bricks.
+        refused(|m| (m.clusters[0].layout_bits, m.clusters[0].counts) = (2 | CLUSTER_BRICKS, [5, 6, 0, 0]));
     }
 
     #[test]
@@ -690,8 +764,7 @@ pub(crate) mod tests {
         let whole = file();
         let mesh = NaniteMesh::read(&whole).unwrap();
         let header = mesh.clusters[0];
-        let last =
-            header.data_offset as usize + cluster_words(header.counts[0].into(), header.counts[1].into(), false) - 1;
+        let last = header.data_offset as usize + cluster_words(header.counts[0].into(), header.counts[1].into(), 2) - 1;
         for word in [63, 200 << 18] {
             let mut broken = mesh.clone();
             broken.page_data[last] = word;

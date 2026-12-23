@@ -43,6 +43,9 @@ fn both_parsers_accept_the_documents_of_the_samples_and_of_the_plan() {
     // The plan's own examples, which HIDL's checker is tested with.
     documents(&root.join("../../hidl/rust/crates/hidl-cli/tests/fixtures/world3d"), &mut found);
     assert_eq!(found.len(), 2);
+    documents(&root.join("tests"), &mut found);
+    // HIDL's parser doesn't know the `namespace` line yet, which only the converter from the old format writes.
+    found.retain(|(_, source)| !source.lines().any(|line| line.starts_with("namespace ")));
     // Not on every machine.
     for samples in [root.join("../../hex/samples"), r"D:\Dev\rust\hex\samples".into()] {
         documents(&samples, &mut found);
@@ -77,6 +80,9 @@ fn both_parsers_agree_about_a_header_and_about_broken_documents() {
         "prefab 3d\nentity A {",
         "prefab 3d\nentity {}",
         "prefab 3d\nentity A { at: }",
+        "prefab 3d\nentity A { at: (0, 1, 0) B b { shape: box } }",
+        "prefab 3d\nentity A { tag: x B b { shape: box } }",
+        "prefab 3d\nentity A { tag: x entity C {} }",
         "prefab 3d\nentity A { B b { shape: box size } }",
         "prefab 3d\nentity A { B b { shape: box 3 } }",
         "prefab 3d\nentity A { B b { size: (1, 2 } }",

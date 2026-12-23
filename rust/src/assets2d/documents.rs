@@ -6,6 +6,8 @@
 
 use std::borrow::Cow;
 
+use std::{collections::HashMap, hash::{BuildHasher, RandomState}};
+
 use glam::{Vec2, Vec3};
 use horizon_core::Origin;
 use horizon_hidl::Value;
@@ -479,10 +481,26 @@ impl SceneSpec {
                 done.push(component.type_name);
             }
         }
+        let mut level = Level::new(parent);
         for entity in &self.entities {
-            spawn(world, parent, entity, registry, &mut ctx, true, &mut report);
+            spawn(world, parent, entity, registry, &mut ctx, Some(&mut level), &mut report);
         }
         report
+    }
+
+    /// Makes every entity of the scene anew under `parent`, also those that share a name with one that is there.
+    pub(crate) fn add_under(
+        &self,
+        world: &mut World,
+        parent: Option<EntityId>,
+        registry: &Registry,
+        assets: Option<&SceneAssets>,
+    ) -> (Vec<EntityId>, SpawnReport) {
+        let mut report = SpawnReport::default();
+        let mut ctx = SpawnContext::new(assets);
+        let mut add = |entity| spawn(world, parent, entity, registry, &mut ctx, None, &mut report);
+        let made = self.entities.iter().map(&mut add).collect();
+        (made, report)
     }
 }
 
@@ -558,7 +576,7 @@ impl PrefabSpec {
         }
         let mut report = SpawnReport::default();
         let mut ctx = SpawnContext::new(assets);
-        let id = spawn(world, parent, &root, registry, &mut ctx, false, &mut report);
+        let id = spawn(world, parent, &root, registry, &mut ctx, None, &mut report);
         (id, report)
     }
 }
@@ -604,16 +622,60 @@ fn existing(world: &World, parent: Option<EntityId>, name: &str) -> Option<Entit
         .find(|id| world.entity(*id).is_some_and(|e| e.name == name))
 }
 
+/// The entities at one level of the world by the hash of their names, for a scene that puts thousands side by side.
+struct Level {
+    parent: Option<EntityId>,
+    names: HashMap<u64, EntityId>,
+    /// How many of the level are in `names`. New ones come at its end.
+    seen: usize,
+    hasher: RandomState,
+}
+
+impl Level {
+    /// Up to here looking at each name is quicker.
+    const FEW: usize = 16;
+
+    fn new(parent: Option<EntityId>) -> Self {
+        Self { parent, names: HashMap::new(), seen: 0, hasher: RandomState::new() }
+    }
+
+    /// The first entity with this name, as `existing` finds it.
+    fn find(&mut self, world: &World, name: &str) -> Option<EntityId> {
+        let level = match self.parent {
+            Some(parent) => world.children_of(parent)?,
+            None => world.roots(),
+        };
+        if name.is_empty() || level.len() <= Self::FEW {
+            return existing(world, self.parent, name);
+        }
+        if level.len() < self.seen {
+            self.names.clear();
+            self.seen = 0;
+        }
+        for id in &level[self.seen..] {
+            if let Some(entity) = world.entity(*id) {
+                self.names.entry(self.hasher.hash_one(entity.name.as_str())).or_insert(*id);
+            }
+        }
+        self.seen = level.len();
+        let id = *self.names.get(&self.hasher.hash_one(name))?;
+        // Another name with the same hash, or an entity that is gone.
+        if world.entity(id).is_some_and(|entity| entity.name == name) { Some(id) } else { existing(world, self.parent, name) }
+    }
+}
+
+/// With `level` an entity of the same name there is updated, without it a new one is made in any case.
 fn spawn(
     world: &mut World,
     parent: Option<EntityId>,
     spec: &EntitySpec,
     registry: &Registry,
     ctx: &mut SpawnContext<'_>,
-    merge: bool,
+    level: Option<&mut Level>,
     report: &mut SpawnReport,
 ) -> EntityId {
-    let found = merge.then(|| existing(world, parent, &spec.name)).flatten();
+    let merge = level.is_some();
+    let found = level.and_then(|level| level.find(world, &spec.name));
     let created = found.is_none();
     let id = match found {
         Some(id) => {
@@ -725,8 +787,40 @@ fn spawn(
             super::names::record(world, id, registry, component);
         }
     }
+    let mut level = merge.then(|| Level::new(Some(id)));
     for child in &spec.children {
-        spawn(world, Some(id), child, registry, ctx, merge, report);
+        spawn(world, Some(id), child, registry, ctx, level.as_mut(), report);
     }
     id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scene_with_many_side_by_side_updates_them_by_name() {
+        let registry = Registry::standard();
+        let scene = |at: u32| {
+            let line = |i| format!("entity E{i} {{ at: ({at}, 0), entity Part {{ at: ({i}, 0) }} }}\n");
+            SceneSpec::parse(&format!("scene 2d\n{}", (0..50).map(line).collect::<String>())).unwrap()
+        };
+        let mut world = World::new();
+        // One that was there before, and a second of the same name, which nothing touches.
+        let first = world.spawn("E40");
+        let second = world.spawn("E40");
+        let report = scene(1).apply(&mut world, &registry);
+        assert_eq!((report.spawned, report.merged), (99, 1));
+        assert_eq!(world.roots().len(), 51);
+        let report = scene(2).apply(&mut world, &registry);
+        assert_eq!((report.spawned, report.merged), (0, 100));
+        let place = |id| world.entity(id).unwrap().transform().position.x;
+        assert_eq!((place(first), place(second)), (2.0, 0.0));
+        assert_eq!(world.children_of(first).map(<[_]>::len), Some(1));
+        // An entity that went away is made again, and the others are still found.
+        world.destroy(first);
+        world.destroy(second);
+        let report = scene(3).apply(&mut world, &registry);
+        assert_eq!((report.spawned, report.merged), (2, 98));
+    }
 }

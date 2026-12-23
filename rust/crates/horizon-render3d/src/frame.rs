@@ -1,6 +1,7 @@
 //! The order of one view (plan section 2.1). Frozen: a slot fills the methods called here and never
 //! changes the order.
 
+use horizon_core::diagnostics::SlowRender;
 use horizon_nanite::gpu::GpuEnvironment;
 
 use crate::at_once::join;
@@ -35,7 +36,7 @@ pub enum Step {
     /// Clears the counters and copies the argument templates.
     ResetArguments,
     InstanceCull(Occlusion),
-    /// As many dispatches as the deepest mesh has levels.
+    /// A dispatch for every two levels of the deepest mesh.
     NodeCull(Occlusion),
     MakeArgs(ArgsStep),
     ClusterCull(Occlusion),
@@ -234,7 +235,8 @@ impl Passes {
 
     /// Makes now what the passes would else make when they are first used, see
     /// [`Render3D::make`](crate::Render3D::make). Every pass that puts something off like that has a line here.
-    pub fn make(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, view: &View3D) {
+    pub fn make(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, view: &View3D, all: bool) {
+        let sampler = scene.sky.sampler.clone();
         let choice = self.raster.software.choose(&view.settings, crate::view::render_size(view));
         let raster = &mut self.raster;
         let one = || {
@@ -243,11 +245,19 @@ impl Passes {
         };
         let two = || join(|| self.light.make(gpu), || self.debug.make(gpu));
         let three = || join(|| self.shadow.make(gpu, scene, view.settings.shadow_pool), || self.gi.make(gpu, world));
-        join(one, || join(two, three));
+        let four = || join(|| self.glass.make(gpu, world, all), || self.probe.make(gpu, view, all));
+        let five = || join(|| self.fog.make(gpu, &sampler, world, all), || self.grass.make(gpu, world, all));
+        join(one, || join(two, || join(three, || join(four, five))));
+    }
+
+    /// Whether a part of the picture is missing because its pipelines are still being made.
+    pub fn is_making(&self) -> bool {
+        self.glass.is_making() || self.probe.is_making() || self.fog.is_making() || self.grass.is_making()
     }
 
     /// One step. Tests can record any part of the frame with it.
     pub fn step(&mut self, step: Step, ctx: &mut FrameContext<'_>) {
+        let _slow = SlowRender::scope(step.name(), "record");
         match step {
             StreamUpload => self.stream.upload(ctx),
             ResetArguments => self.cull.reset(ctx),
@@ -259,7 +269,7 @@ impl Passes {
             SoftwareRaster(pass) => self.raster.software.record(ctx, pass),
             MergeSoftware(pass) => self.raster.merge.record(ctx, pass, &self.raster.software),
             Hzb(pass) => self.cull.hzb(ctx, pass),
-            ShadowPages => self.shadow.record(ctx, self.stream.loaded()),
+            ShadowPages => self.shadow.record(ctx, self.stream.loaded(), self.stream.stats().pages_missing),
             LightMasks => self.light.masks(ctx),
             Classify => self.material.classify(ctx),
             Shade => self.material.shade(ctx),
@@ -282,9 +292,14 @@ impl Passes {
     }
 }
 
-/// Records a whole view.
-pub fn record(passes: &mut Passes, ctx: &mut FrameContext<'_>) {
+/// Records a whole view, and calls `before` ahead of each step.
+pub fn record(
+    passes: &mut Passes,
+    ctx: &mut FrameContext<'_>,
+    before: &mut dyn FnMut(Step, &mut FrameContext<'_>),
+) {
     for step in FRAME {
+        before(*step, ctx);
         ctx.encoder.push_debug_group(step.name());
         passes.step(*step, ctx);
         ctx.encoder.pop_debug_group();

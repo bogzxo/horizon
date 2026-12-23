@@ -1192,6 +1192,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fast_image_resize"
+version = "6.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f056f6b866ac980e0ebf973c6579170fa03285cb79d448435bd4d8fa2a74b511"
+dependencies = [
+ "bytemuck",
+ "cfg-if",
+ "document-features",
+ "num-traits",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1769,6 +1782,7 @@ dependencies = [
  "bcdec_rs",
  "blake3",
  "bytemuck",
+ "fast_image_resize",
  "flate2",
  "glam 0.34.3",
  "hidl-aot",
@@ -1812,11 +1826,13 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "twox-hash",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
  "wgpu",
+ "win32console",
  "windows 0.62.2",
  "winit",
 ]
@@ -2000,6 +2016,7 @@ dependencies = [
  "horizon-mesh3d",
  "meshopt",
  "parry3d",
+ "rustc-hash 2.1.5",
  "serde",
  "thiserror 2.0.21",
  "wide",
@@ -5061,6 +5078,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbd369bff78f02972ae98b7c4f78e737b626266f55d779fb1e40e91babb72a09"
 dependencies = [
  "bytemuck",
+]
+
+[[package]]
+name = "win32console"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e69bbdf01990d3e8b9f5a7c4667feda30c63be20aa2f8e66b2f4efb6c06f673"
+dependencies = [
+ "winapi",
 ]
 
 [[package]]

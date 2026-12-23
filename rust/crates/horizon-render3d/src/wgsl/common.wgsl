@@ -1,5 +1,5 @@
 // nanite_common.wgsl: prepended to every module below. Mirrors horizon-nanite/src/gpu.rs field for field.
-struct GpuView {                      // 384 bytes, uniform
+struct GpuView {                      // 2432 bytes, uniform
     view_proj: mat4x4<f32>,           // camera-relative world -> clip, jittered, infinite reverse-Z
     inv_view_proj: mat4x4<f32>,
     prev_view_proj: mat4x4<f32>,      // last frame's, relative to last frame's camera, with its jitter
@@ -11,7 +11,8 @@ struct GpuView {                      // 384 bytes, uniform
     jitter: vec4<f32>,                // this frame's xy, last frame's xy, in NDC
     hzb_size: vec2<u32>, hzb_mips: u32, flags: u32,
     frame: u32, instance_count: u32, page_capacity: u32, sw_max_px: f32,
-    detail: vec4<f32>,                // 1 / distance from which the allowed error grows, 1 where INSTANCE_COARSER counts
+    detail: vec4<f32>,                // 1 / distance from which the allowed error grows, 1 where INSTANCE_COARSER counts, strength of the wind now and before
+    wind: array<vec4<i32>, 64>, wind_before: array<vec4<i32>, 64>,   // see wind.wgsl
 }
 struct GpuInstance {                  // 128 bytes
     world: mat3x4<f32>,               // three ROWS of the affine matrix; p' = vec4(p, 1) * world
@@ -43,11 +44,14 @@ struct GpuWorkItem { instance: u32, index: u32 }               // 8 bytes: of a 
 struct GpuVisibleCluster { instance: u32, cluster: u32 }       // 8 bytes
 
 const NONE = 0xffffffffu;
-const VIEW_ORTHO = 1u; const VIEW_HZB_VALID = 2u; const VIEW_NO_OCCLUSION = 4u;
+const VIEW_ORTHO = 1u; const VIEW_HZB_VALID = 2u; const VIEW_NO_OCCLUSION = 4u; const VIEW_COARSER_LEAVES = 8u;
 const INSTANCE_VISIBLE = 1u; const INSTANCE_MIRRORED = 2u;
 const INSTANCE_NO_CONE = 4u; const INSTANCE_FORCE_MASKED = 8u;
 const INSTANCE_NO_SHADOW = 16u; const INSTANCE_NO_HOLES = 32u; const INSTANCE_COARSER_SHIFT = 24u;
 const INSTANCE_PART = 64u; const INSTANCE_WHOLE = 128u; const INSTANCE_GLASS = 256u;
+const INSTANCE_LEAVES = 4194304u; const INSTANCE_SWAYS = 512u;
+const INSTANCE_PHASE_SHIFT = 10u; const INSTANCE_TURN_SHIFT = 16u;
+const CLUSTER_SWAYS = 1024u; const SWAY_SHIFT = 16u; const ROOM_SHIFT = 21u;            // of layout_bits and of the flags of a mesh
 const CLUSTER_MASKED = 256u; const CLUSTER_BRICKS = 512u;      // of layout_bits
 const PAGE_WORDS = 32768u;            // 128 KiB
 const MAX_TRIANGLES = 124u;

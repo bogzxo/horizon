@@ -14,6 +14,9 @@ mod dxc;
 #[cfg(not(target_arch = "wasm32"))]
 mod experimental;
 mod gpu_layer;
+mod trusted;
+#[doc(hidden)]
+pub use trusted::own_shader;
 pub use caps3d::{Caps3D, HardwareRaster, SoftwareRaster};
 pub use gpu_layer::{GpuLayer, GpuLayers};
 mod devicons;

@@ -1,53 +1,141 @@
-//! Which texture is in which layer of the renderer's eight arrays.
+//! Which texture is in which layer of the renderer's twelve arrays, and how large it is there.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use super::service::locked;
 use super::texture::SIZES;
-use super::{CookFailure, CookId, TextureFile};
+use super::{CookFailure, CookId, TextureFile, TextureKind};
 use crate::core::threading::{WorkItem, WorkScheduler};
-use crate::render3d::api::CookedTexture;
+use crate::render3d::api::{CookedTexture, TEXTURE_ARRAYS};
+use crate::render3d::material::textures::grown;
 
-/// Bits of a handle, from the top: it is one at all, linear or sRGB, the size, the layer. 0 is no texture.
+/// Bits of a handle, from the top: it is one at all, the kind, the size, the layer. 0 is no texture.
 const PRESENT: u16 = 1 << 15;
-const LAYER_BITS: u32 = 12;
+const LAYER_BITS: u32 = 11;
 /// Textures in memory on their way to the GPU: this many whatever they take, and more while all of them together
-/// stay below [`BYTES_AT_ONCE`]. In BC7 one of 2048 pixels takes 6 MB with its mips, and in plain numbers one of 4096
-/// takes 87 MB.
+/// stay below [`BYTES_AT_ONCE`]. In blocks one of 2048 pixels takes 6 MB with its mips, and in plain numbers one of
+/// 4096 takes 87 MB.
 const AT_ONCE: usize = 2;
 const MOST_AT_ONCE: usize = 8;
 const BYTES_AT_ONCE: u64 = 64 << 20;
+/// What goes to the renderer in one frame. The first texture goes whatever it takes.
+const BYTES_A_FRAME: u64 = 16 << 20;
+/// A texture that is seen smaller now keeps its size for this long, so that turning around loads nothing again.
+const PATIENCE: Duration = Duration::from_secs(2);
+/// A texture gets this many times the texels it is seen with, so that the next size is there before anybody could tell.
+const EARLY: f32 = 1.1;
+/// Changes of size that are on their way at once. The others wait, and those that are needed most go first.
+const CHANGES: usize = 16;
 
 type Loaded = Arc<Mutex<Option<Result<CookedTexture, CookFailure>>>>;
 
+/// One layer of one array.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Place(u16);
+
+impl Place {
+    fn new(array: usize, layer: u16) -> Self {
+        Self(PRESENT | (array as u16) << LAYER_BITS | layer)
+    }
+    fn array(self) -> usize {
+        usize::from((self.0 & !PRESENT) >> LAYER_BITS)
+    }
+    fn layer(self) -> u16 {
+        self.0 & ((1 << LAYER_BITS) - 1)
+    }
+    /// Which of [`SIZES`].
+    fn size(self) -> usize {
+        self.array() % SIZES.len()
+    }
+}
+
 struct Entry {
     file: TextureFile,
-    handle: u16,
+    /// Which of [`SIZES`] the file has.
+    most: usize,
     users: u32,
-    ready: bool,
+    /// Where the renderer has it.
+    place: Option<Place>,
+    /// Where it is going to be.
+    coming: Option<Place>,
     failure: Option<CookFailure>,
+    /// Texels each way that were asked for since the last [`TextureSet::settle`].
+    seen: f32,
+    /// When it last needed the size it has.
+    needed: Instant,
+    /// The [`TextureSet::version`] since which it has its handle.
+    version: u32,
 }
 
 struct Loading {
     id: CookId,
+    size: usize,
     item: Arc<WorkItem>,
     result: Loaded,
     bytes: u64,
 }
 
 /// What a texture takes with all of its mips.
-fn bytes(size: u32, bc7: bool) -> u64 {
-    u64::from(size).pow(2) * if bc7 { 4 } else { 16 } / 3
+fn bytes(size: u32, blocks: bool) -> u64 {
+    u64::from(size).pow(2) * if blocks { 4 } else { 16 } / 3
+}
+
+/// The array for a size, which is one of [`SIZES`].
+fn array_of(kind: TextureKind, size: usize) -> usize {
+    let kind = match kind {
+        TextureKind::Color => 0,
+        TextureKind::Data => 1,
+        TextureKind::Normal => 2,
+    };
+    kind * SIZES.len() + size
 }
 
 /// Layers of one array.
 #[derive(Default)]
 struct Layers {
-    /// Layers below this have been used.
+    /// How many the renderer has, or will have with the next world.
+    room: u32,
+    /// Layers from here on are free.
     end: u16,
-    free: Vec<u16>,
+    /// Those below `end` that are free too. The lowest is taken first, so that the array can get shorter.
+    free: BTreeSet<u16>,
+}
+
+impl Layers {
+    fn take(&mut self, most: u32) -> Option<u16> {
+        self.free.pop_first().or_else(|| {
+            (u32::from(self.end) < most).then(|| {
+                self.end += 1;
+                self.end - 1
+            })
+        })
+    }
+
+    fn give_back(&mut self, layer: u16) {
+        self.free.insert(layer);
+        while self.end > 0 && self.free.remove(&(self.end - 1)) {
+            self.end -= 1;
+        }
+    }
+
+    /// How many layers there have to be. An array gets shorter when it is still so with a quarter more in it, because
+    /// each time all of it is copied.
+    fn wanted(&self, size: usize, most: u32) -> u32 {
+        let end = u32::from(self.end);
+        let less = |used: u32| if used == 0 { 0 } else { grown(size, 0, used + used / 4 + 1, most) };
+        if end > self.room { grown(size, self.room, end, most) } else { self.room.min(less(end)) }
+    }
+
+    /// Whether the array could be shorter if this layer were one of the free ones further down.
+    fn is_loose(&self, layer: u16, size: usize, most: u32) -> bool {
+        let used = self.end - self.free.len() as u16;
+        layer >= used && Self { room: self.room, end: used, free: BTreeSet::new() }.wanted(size, most) < self.room
+    }
 }
 
 /// Gives textures their handles, and loads them in the background.
@@ -55,18 +143,23 @@ struct Layers {
 /// [`acquire`](Self::acquire) a texture for each material that uses it and [`release`](Self::release) it for each
 /// that no longer does. Call [`collect`](Self::collect) once for every world that goes to the renderer, and write
 /// [`handle`](Self::handle) into the materials of that same world.
+///
+/// Every texture is there in full, unless there is a [`budget`](Self::set_budget). Then each starts small and gets as
+/// large as somebody [`sees`](Self::see) it.
 pub struct TextureSet {
     work: Arc<WorkScheduler>,
     most_layers: u32,
     entries: HashMap<CookId, Entry>,
-    /// Four sizes in sRGB, then the same four in linear numbers.
-    arrays: [Layers; 8],
+    /// Four sizes of colours, then the same four of plain numbers and of normals.
+    arrays: [Layers; TEXTURE_ARRAYS],
     waiting: VecDeque<CookId>,
     loading: Vec<Loading>,
     /// Freed layers, and the frame in which they were.
-    freed: VecDeque<(u64, u16)>,
+    freed: VecDeque<(u64, Place)>,
     frame: u64,
+    version: u32,
     bc7: bool,
+    budget: Option<u64>,
 }
 
 impl TextureSet {
@@ -81,16 +174,30 @@ impl TextureSet {
             loading: vec![],
             freed: VecDeque::new(),
             frame: 0,
+            version: 0,
             bc7: false,
+            budget: None,
         }
     }
 
-    /// Loads all textures in BC7, a quarter of the memory. For a device that can read it, and before the first
-    /// texture: one array has one format.
+    /// Lets the [`version`](Self::version) count on from that of another set.
+    pub fn with_version(mut self, version: u32) -> Self {
+        self.version = version;
+        self
+    }
+
+    /// Loads all textures in BC7 and normal maps in BC5, a quarter of the memory. For a device that can read it, and
+    /// before the first texture: one array has one format.
     pub fn with_bc7(mut self, on: bool) -> Self {
         assert!(self.entries.is_empty(), "the format is chosen before the first texture");
         self.bc7 = on;
         self
+    }
+
+    /// How many bytes the arrays may take on the card. With a budget somebody has to say with [`see`](Self::see) how
+    /// large the textures are seen, and [`settle`](Self::settle) after that.
+    pub fn set_budget(&mut self, bytes: Option<u64>) {
+        self.budget = bytes;
     }
 
     /// Adds a user of the texture. The first one reserves a layer and starts to load it. When a material changes,
@@ -100,8 +207,23 @@ impl TextureSet {
             entry.users += 1;
             return Ok(());
         }
-        let handle = self.reserve(texture)?;
-        let entry = Entry { file: texture.clone(), handle, users: 1, ready: false, failure: None };
+        let no_room = |layers| CookFailure::NoRoom { texture: texture.name.to_string(), size: texture.size, layers };
+        let most = SIZES.iter().position(|size| *size == texture.size).ok_or_else(|| no_room(0))?;
+        // Where sizes change anyway, another one is better than nothing.
+        let mut sizes = if self.budget.is_some() { 0..=most } else { most..=most };
+        let place = sizes.find_map(|size| self.reserve(texture.kind, size));
+        let place = place.ok_or_else(|| no_room(self.most_layers))?;
+        let entry = Entry {
+            file: texture.clone(),
+            most,
+            users: 1,
+            place: None,
+            coming: Some(place),
+            failure: None,
+            seen: 0.0,
+            needed: Instant::now(),
+            version: self.version,
+        };
         self.entries.insert(texture.id, entry);
         self.waiting.push_back(texture.id);
         self.load_next();
@@ -114,7 +236,8 @@ impl TextureSet {
         let Some(entry) = self.entries.get_mut(&id) else { return };
         entry.users -= 1;
         if entry.users == 0 {
-            self.freed.push_back((self.frame, entry.handle));
+            let places = [entry.place, entry.coming];
+            self.freed.extend(places.into_iter().flatten().map(|place| (self.frame, place)));
             self.entries.remove(&id);
             self.waiting.retain(|waiting| *waiting != id);
         }
@@ -122,7 +245,23 @@ impl TextureSet {
 
     /// What a material holds. 0, which is no texture, until the texture went to the renderer.
     pub fn handle(&self, id: CookId) -> u16 {
-        self.entries.get(&id).filter(|entry| entry.ready).map_or(0, |entry| entry.handle)
+        self.entries.get(&id).and_then(|entry| entry.place).map_or(0, |place| place.0)
+    }
+
+    /// Whether [`handle`](Self::handle) says something else since `version` was the [`version`](Self::version).
+    pub fn changed_since(&self, id: CookId, version: u32) -> bool {
+        self.entries.get(&id).is_some_and(|entry| entry.version.wrapping_sub(version) as i32 > 0)
+    }
+
+    /// Goes up when a handle changes.
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
+    /// A new [`version`](Self::version), for something else that changes with the handles.
+    pub fn next_version(&mut self) -> u32 {
+        self.version = self.version.wrapping_add(1);
+        self.version
     }
 
     /// Why a texture stays 0.
@@ -130,8 +269,19 @@ impl TextureSet {
         self.entries.get(&id)?.failure.as_ref()
     }
 
-    /// Whether some textures are still on their way.
+    /// Layers that each array has to have, for
+    /// [`RenderWorld3D::texture_layers`](crate::render3d::api::RenderWorld3D::texture_layers).
+    pub fn layers(&self) -> [u16; TEXTURE_ARRAYS] {
+        self.arrays.each_ref().map(|array| array.room as u16)
+    }
+
+    /// Whether some textures aren't there at all yet.
     pub fn is_loading(&self) -> bool {
+        self.entries.values().any(|entry| entry.place.is_none() && entry.coming.is_some())
+    }
+
+    /// Whether some textures are still on their way, also those that only change their size.
+    pub fn is_busy(&self) -> bool {
         !self.waiting.is_empty() || !self.loading.is_empty()
     }
 
@@ -140,13 +290,16 @@ impl TextureSet {
     /// changed, so that materials have to be written again.
     pub fn collect(&mut self, into: &mut Vec<(u16, Arc<CookedTexture>)>) -> bool {
         self.frame += 1;
-        while let Some((_, handle)) = self.freed.pop_front_if(|(frame, _)| *frame + 2 <= self.frame) {
-            let layer = handle & ((1 << LAYER_BITS) - 1);
-            self.arrays[usize::from((handle & !PRESENT) >> LAYER_BITS)].free.push(layer);
+        while let Some((_, place)) = self.freed.pop_front_if(|(frame, _)| *frame + 2 <= self.frame) {
+            self.arrays[place.array()].give_back(place.layer());
         }
-        let mut changed = false;
-        let entries = &mut self.entries;
-        self.loading.retain(|Loading { id, item, result, .. }| {
+        let version = self.version.wrapping_add(1);
+        let (mut changed, mut sent) = (false, 0);
+        let (entries, freed, frame) = (&mut self.entries, &mut self.freed, self.frame);
+        self.loading.retain(|Loading { id, size, item, result, bytes }| {
+            if sent > 0 && sent + bytes > BYTES_A_FRAME {
+                return true;
+            }
             // In this order: a job that has ended has left its result, unless it panicked.
             let ended = !item.is_active();
             let result = match locked(result).take() {
@@ -155,60 +308,163 @@ impl TextureSet {
                 None => return true,
             };
             // It may have been released, or released and loaded twice.
-            if let Some(entry) = entries.get_mut(id).filter(|entry| !entry.ready) {
-                match result {
-                    Ok(texture) => {
-                        into.push((entry.handle, Arc::new(texture)));
-                        (entry.ready, entry.failure, changed) = (true, None, true);
-                    }
-                    Err(failure) => entry.failure = Some(failure),
+            let Some(entry) = entries.get_mut(id) else { return false };
+            let Some(place) = entry.coming.take_if(|place| place.size() == *size) else { return false };
+            match result {
+                Ok(texture) => {
+                    sent += bytes;
+                    into.push((place.0, Arc::new(texture)));
+                    freed.extend(entry.place.replace(place).map(|old| (frame, old)));
+                    (entry.failure, entry.version, changed) = (None, version, true);
+                }
+                Err(failure) => {
+                    freed.push_back((frame, place));
+                    entry.failure = Some(failure);
                 }
             }
             false
         });
+        if changed {
+            self.version = version;
+        }
         self.load_next();
+        for (number, array) in self.arrays.iter_mut().enumerate() {
+            array.room = array.wanted(number % SIZES.len(), self.most_layers);
+        }
         changed
     }
 
     /// Loads everything again, for a renderer that lost its textures together with its device. Handles are 0 in
     /// the meantime and the same as before after that.
     pub fn reload(&mut self) {
-        self.waiting.clear();
-        for (id, entry) in &mut self.entries {
-            (entry.ready, entry.failure) = (false, None);
-            self.waiting.push_back(*id);
+        self.version = self.version.wrapping_add(1);
+        let ids: Vec<_> = self.entries.keys().copied().collect();
+        for id in ids {
+            let Some(entry) = self.entries.get_mut(&id) else { continue };
+            (entry.failure, entry.version) = (None, self.version);
+            match (entry.place.take(), entry.coming) {
+                // What is on its way arrives all the same.
+                (old, Some(_)) => self.freed.extend(old.map(|place| (self.frame, place))),
+                (Some(place), None) => {
+                    entry.coming = Some(place);
+                    self.waiting.push_back(id);
+                }
+                (None, None) => {
+                    let (kind, most) = (entry.file.kind, entry.most);
+                    let size = if self.budget.is_some() { 0 } else { most };
+                    let place = self.reserve(kind, size);
+                    if let (Some(entry), Some(_)) = (self.entries.get_mut(&id), place) {
+                        entry.coming = place;
+                        self.waiting.push_back(id);
+                    }
+                }
+            }
         }
         self.load_next();
     }
 
-    fn reserve(&mut self, texture: &TextureFile) -> Result<u16, CookFailure> {
-        let size = SIZES.iter().position(|size| *size == texture.size);
-        let no_room = || CookFailure::NoRoom {
-            texture: texture.name.to_string(),
-            size: texture.size,
-            layers: if size.is_some() { self.most_layers } else { 0 },
+    /// Somebody sees the texture, and there it has room for this many texels each way. Say it for every place, and
+    /// the largest counts. Then call [`settle`](Self::settle).
+    pub fn see(&mut self, id: CookId, texels: f32) {
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.seen = entry.seen.max(texels);
+        }
+    }
+
+    /// After everything that is seen was named: changes sizes to what they have to be, as far as the budget goes.
+    pub fn settle(&mut self) {
+        let Some(budget) = self.budget else { return };
+        let now = Instant::now();
+        let fits = |seen: f32, most: usize| {
+            let size = SIZES[..most].iter().position(|size| *size as f32 >= seen * EARLY);
+            size.unwrap_or(most)
         };
-        let class = size.ok_or_else(no_room)? + SIZES.len() * usize::from(texture.linear);
-        let layers = &mut self.arrays[class];
-        let layer = match layers.free.pop() {
-            Some(layer) => layer,
-            None if u32::from(layers.end) < self.most_layers => {
-                layers.end += 1;
-                layers.end - 1
+        // With too little room all textures lose the same share of their sharpness.
+        let mut coarser = 1.0f32;
+        while coarser < 64.0 {
+            let mut layers = [0; TEXTURE_ARRAYS];
+            for entry in self.entries.values() {
+                layers[array_of(entry.file.kind, fits(entry.seen / coarser, entry.most))] += 1;
             }
-            None => return Err(no_room()),
-        };
-        Ok(PRESENT | (class as u16) << LAYER_BITS | layer)
+            if self.cost(|array| {
+                if layers[array] == 0 { 0 } else { grown(array % SIZES.len(), 0, layers[array], self.most_layers) }
+            }) <= budget
+            {
+                break;
+            }
+            coarser *= std::f32::consts::SQRT_2;
+        }
+
+        let full = self.taken() > budget;
+        let mut changes = vec![];
+        let mut on_the_way = 0;
+        for (id, entry) in &mut self.entries {
+            let wanted = fits(std::mem::take(&mut entry.seen) / coarser, entry.most);
+            on_the_way += usize::from(entry.coming.is_some());
+            let Some(place) = entry.place else { continue };
+            if wanted >= place.size() {
+                entry.needed = now;
+            }
+            if entry.coming.is_some() || entry.failure.is_some() {
+                continue;
+            }
+            if wanted > place.size() {
+                changes.push((SIZES[wanted] / SIZES[place.size()], *id, wanted));
+            } else if wanted < place.size() && (full || now.duration_since(entry.needed) > PATIENCE) {
+                // Down first, because that makes room.
+                changes.push((u32::MAX, *id, wanted));
+            } else if self.arrays[place.array()].is_loose(place.layer(), place.size(), self.most_layers) {
+                changes.push((0, *id, place.size()));
+            }
+        }
+        changes.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        for (_, id, size) in changes.into_iter().take(CHANGES.saturating_sub(on_the_way)) {
+            let Some((kind, old)) =
+                self.entries.get(&id).and_then(|entry| Some((entry.file.kind, entry.place?.size())))
+            else {
+                continue;
+            };
+            // Where there is no room for the size it needs it gets one in between.
+            let sizes = if size > old { old + 1..=size } else { size..=size };
+            let place = sizes.rev().find_map(|size| {
+                let place = self.reserve(kind, size)?;
+                if size > old && self.taken() > budget {
+                    self.arrays[place.array()].give_back(place.layer());
+                    return None;
+                }
+                Some(place)
+            });
+            if let (Some(entry), Some(_)) = (self.entries.get_mut(&id), place) {
+                entry.coming = place;
+                self.waiting.push_back(id);
+            }
+        }
+        self.load_next();
+    }
+
+    /// What the arrays take on the card.
+    pub fn taken(&self) -> u64 {
+        self.cost(|array| self.arrays[array].wanted(array % SIZES.len(), self.most_layers))
+    }
+
+    fn cost(&self, layers: impl Fn(usize) -> u32) -> u64 {
+        (0..TEXTURE_ARRAYS).map(|array| u64::from(layers(array)) * bytes(SIZES[array % SIZES.len()], self.bc7)).sum()
+    }
+
+    fn reserve(&mut self, kind: TextureKind, size: usize) -> Option<Place> {
+        let array = array_of(kind, size);
+        self.arrays[array].take(self.most_layers).map(|layer| Place::new(array, layer))
     }
 
     fn load_next(&mut self) {
         static LOADS: AtomicU64 = AtomicU64::new(0);
         while let Some(id) = self.waiting.front().copied() {
-            let Some(entry) = self.entries.get(&id) else {
+            let Some((entry, place)) = self.entries.get(&id).and_then(|entry| Some((entry, entry.coming?))) else {
                 self.waiting.pop_front();
                 continue;
             };
-            let bytes = bytes(entry.file.size, self.bc7);
+            let size = place.size();
+            let bytes = bytes(SIZES[size], self.bc7);
             let coming: u64 = self.loading.iter().map(|loading| loading.bytes).sum();
             let room = self.loading.len() < MOST_AT_ONCE && coming + bytes <= BYTES_AT_ONCE;
             if self.loading.len() >= AT_ONCE && !room {
@@ -220,12 +476,12 @@ impl TextureSet {
             let title = format!("Loading {}", file.name);
             let bc7 = self.bc7;
             let load = move |_| {
-                *locked(&into) = Some(if bc7 { file.load_bc7() } else { file.load() });
+                *locked(&into) = Some(if bc7 { file.load_bc7_from(SIZES[size]) } else { file.load_from(SIZES[size]) });
                 Ok(())
             };
             let key = format!("texture-{}", LOADS.fetch_add(1, Ordering::Relaxed));
             let item = self.work.start(key, title, load, None, false);
-            self.loading.push(Loading { id, item, result, bytes });
+            self.loading.push(Loading { id, size, item, result, bytes });
         }
     }
 }

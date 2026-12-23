@@ -3,7 +3,7 @@ use horizon_scene::{Component, Context, EntityId, Resources};
 use serde::{Deserialize, Serialize};
 
 use crate::solver::Source;
-use crate::{ALL_LAYERS, Physics3D, ShapeKey, place};
+use crate::{ALL_LAYERS, Joint3D, Physics3D, ShapeKey, place};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BodyKind3D {
@@ -173,4 +173,4 @@ macro_rules! physical {
         })*
     };
 }
-physical!(RigidBody3D, CharacterBody3D, SpringArm3D, Collider3D { Collider }, BlockCollider3D { Block });
+physical!(Joint3D, RigidBody3D, CharacterBody3D, SpringArm3D, Collider3D { Collider }, BlockCollider3D { Block });

@@ -18,6 +18,9 @@ const KEEP_FRAMES: u32 = 8;
 /// Frames after which a page that is still waiting for a slot is no longer wanted.
 const WAIT_FRAMES: u32 = 120;
 
+/// Frames after which nobody is expected to look at a page again, so that the heap doesn't grow to keep it.
+const KEPT_FRAMES: u32 = 600;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Absent,
@@ -110,6 +113,7 @@ pub struct Residency<B> {
     marks: u64,
     missing: Vec<u32>,
     resident: u32,
+    came: u64,
 }
 
 impl<B> Residency<B> {
@@ -126,7 +130,25 @@ impl<B> Residency<B> {
             marks: 0,
             missing: vec![],
             resident: 0,
+            came: 0,
         }
+    }
+
+    /// Adds empty slots behind the others, up to `slots` in all.
+    pub fn grow(&mut self, slots: u32) {
+        let old = self.slots.len() as u32;
+        self.slots.resize(slots.max(old) as usize, None);
+        // The last one is taken first.
+        self.free.splice(0..0, (old..slots).rev());
+    }
+
+    /// Slots that a scene of this kind needs: those of pages that have to stay or were in use within [`KEPT_FRAMES`],
+    /// and those that pages on their way will get.
+    pub fn needed(&self, frame: u32) -> usize {
+        let used = |page: &&u32| {
+            self.page(**page).is_some_and(|p| p.pinned || p.stamp.saturating_add(KEPT_FRAMES) >= frame)
+        };
+        self.slots.iter().flatten().filter(used).count() + self.reads
     }
 
     pub fn resident_pages(&self) -> u32 {
@@ -141,6 +163,15 @@ impl<B> Residency<B> {
     }
     fn state(&self, page: u32) -> State {
         self.page(page).map_or(State::Absent, |p| p.state)
+    }
+
+    pub fn is_reading(&self) -> bool {
+        self.reads > 0
+    }
+
+    /// Pages that ever became resident.
+    pub fn came(&self) -> u64 {
+        self.came
     }
 
     pub fn is_resident(&self, page: u32) -> bool {
@@ -378,6 +409,7 @@ impl<B> Residency<B> {
             self.slots[slot as usize] = Some(page);
             self.reads -= 1;
             self.resident += 1;
+            self.came += 1;
             filled += 1;
             if let Some(entry) = self.page_mut(page) {
                 entry.state = State::Resident { slot };

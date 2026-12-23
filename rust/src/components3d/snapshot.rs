@@ -35,6 +35,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "camera-3d": Camera3D,
         "spring-arm-3d": SpringArm3D,
         "rigid-body-3d": RigidBody3D,
+        "joint-3d": Joint3D,
         "character-body-3d": CharacterBody3D,
         "collider-3d": Collider3D,
         "block-collider-3d": BlockCollider3D,

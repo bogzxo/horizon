@@ -33,18 +33,20 @@ pub mod page;
 pub mod parts;
 pub mod payload;
 pub mod reference;
+mod same;
 pub mod sdf;
 pub mod simplify;
 pub mod skin;
+mod wind;
 
 pub use jobs::{Jobs, SerialJobs};
 
 use gpu::{BVH_LEAF, GpuBvhNode, GpuClusterHeader, GpuMesh, HMeshHeader, HMeshPage, NONE, PAGE_BYTES, PAGE_WORDS};
 
 /// Part of the cache key of a cooked mesh. Raise it whenever the same input cooks to other bytes.
-pub const BUILDER_VERSION: u32 = 3;
+pub const BUILDER_VERSION: u32 = 5;
 pub const HMESH_MAGIC: [u8; 8] = *b"HZMESH01";
-pub const HMESH_VERSION: u32 = 2;
+pub const HMESH_VERSION: u32 = 3;
 /// `parent_error` of a root cluster. Finite, so that it can be multiplied without making a NaN.
 pub const ROOT_ERROR: f32 = 1.0e30;
 /// The finest grid a mesh may have, 2⁻¹⁴ m.
@@ -59,11 +61,24 @@ pub struct CookOptions {
     /// Voxels along the longest side of the distance field, 16 to 64. 0 leaves it out.
     pub sdf_resolution: u8,
     pub min_grid_step: f32,
+    /// The wind moves it. Its Y axis has to point up from the ground.
+    pub plant: Option<PlantKind>,
+}
+
+/// What a plant bends like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PlantKind {
+    /// Blades that bend from the ground up.
+    Grass,
+    /// Branches from the ground on.
+    Bush,
+    /// A trunk that hardly moves, with branches.
+    Tree,
 }
 
 impl Default for CookOptions {
     fn default() -> Self {
-        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP }
+        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP, plant: None }
     }
 }
 
@@ -122,10 +137,13 @@ pub struct SdfVolume {
 }
 
 /// A slot of the source mesh, as the cooked mesh remembers it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CookedSlot {
     pub name: String,
     pub raster: RasterClass,
+    /// Metres that a texture covers with one repeat, where it is stretched most. A twentieth of the surface may be
+    /// stretched more. 0 without UVs.
+    pub texture_metres: f32,
 }
 
 /// A whole cooked mesh in memory. Pages go from the coarsest LOD to the finest, and page 0 holds the roots.
@@ -234,8 +252,15 @@ pub fn gpu_mesh(header: &HMeshHeader, cluster_base: u32, bvh_base: u32) -> GpuMe
         cluster_base,
         cluster_count: header.cluster_count,
         material_slots: header.material_slot_count,
-        flags: 0,
+        flags: header.flags & (gpu::CLUSTER_SWAYS | 31 << gpu::SWAY_SHIFT | 31 << gpu::ROOM_SHIFT),
     }
+}
+
+/// The bits of `layout_bits` for a cluster that sways. A vertex with full weights moves by 2 to the power of `steps` steps
+/// on the grid in the strongest wind, and `grid_step` is the size of one.
+pub fn sway_bits(steps: u32, grid_step: f32) -> u32 {
+    let room = (grid_step.log2() + steps.min(31) as f32).ceil() as i32 + 16;
+    gpu::CLUSTER_SWAYS | steps.min(31) << gpu::SWAY_SHIFT | (room.clamp(0, 31) as u32) << gpu::ROOM_SHIFT
 }
 
 /// Where a mesh's pages come from: memory, a file, a range of a pack, or HTTP ranges on the web.
@@ -243,6 +268,12 @@ pub fn gpu_mesh(header: &HMeshHeader, cluster_base: u32, bvh_base: u32) -> GpuMe
 pub trait PageSource: Send + Sync {
     /// Fills `into`, which is [`PAGE_BYTES`] long. The caller checks the hash.
     fn read_page(&self, page: u32, into: &mut [u8]) -> io::Result<()>;
+
+    /// The page couldn't be read, or its hash was wrong. Gets it from somewhere else if there is a way, which can take as
+    /// long as cooking the mesh. Returns whether `into` has the right one now.
+    fn mend_page(&self, _page: u32, _into: &mut [u8]) -> bool {
+        false
+    }
 }
 
 /// A mesh the renderer can take: its tables, which stay in memory, and a way to its pages.

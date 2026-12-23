@@ -205,7 +205,13 @@ mod on_the_gpu {
             self.stream.read_back(&mut ctx);
             self.gpu.queue.submit([encoder.finish()]);
             // Only the test waits, so that the next frame has this one's report.
-            self.gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            self.wait();
+        }
+
+        /// Not for ever, because a GPU that hangs would keep the test from failing.
+        fn wait(&self) {
+            let timeout = Some(std::time::Duration::from_secs(60));
+            self.gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout }).expect("the GPU answers");
         }
 
         fn read<T: bytemuck::Pod>(&self, buffer: &wgpu::Buffer, first: u32, count: usize) -> Vec<T> {
@@ -220,7 +226,7 @@ mod on_the_gpu {
             encoder.copy_buffer_to_buffer(buffer, u64::from(first) * size_of::<T>() as u64, &copy, 0, bytes);
             self.gpu.queue.submit([encoder.finish()]);
             copy.map_async(wgpu::MapMode::Read, .., Result::unwrap);
-            self.gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            self.wait();
             bytemuck::pod_collect_to_vec(&copy.get_mapped_range(..).unwrap())
         }
 
@@ -301,5 +307,20 @@ mod on_the_gpu {
         assert_eq!(bench.slots(0, &mesh), [NONE; 4], "the old one is gone");
         assert_ne!(bench.slots(4, &mesh)[0], NONE);
         assert_eq!(bench.stream.stats().pages_resident, 1);
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_heap_grows_and_keeps_its_pages() {
+        let mut bench = Bench::new(|c| c.heap_pages = 1);
+        bench.scene.most_heap_pages = 100;
+        let mesh = three_levels();
+        bench.world.meshes.push((MeshHandle(0), Arc::new(mesh.clone())));
+        for _ in 0..5 {
+            bench.frame(&[2, 3]);
+        }
+        // Rounded up to a whole step, but not past the end.
+        assert_eq!(bench.scene.capacity.heap_pages, 100);
+        assert!(bench.slots(0, &mesh).iter().all(|slot| *slot != NONE), "growing loses no page");
     }
 }

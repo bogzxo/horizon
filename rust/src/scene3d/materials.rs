@@ -3,23 +3,59 @@
 //! Equal materials share a place in the material list, and instances whose slots look the same share a run
 //! of `instance_materials`. A place that is given back may be used again in the same frame: the lists and the
 //! instances that point into them are uploaded together.
+//!
+//! A material keeps its place while its textures come in other sizes: the entry is written again where it is. So
+//! an instance only counts as changed, for shadows and light, when it really looks like something else.
 
 use std::collections::HashMap;
 
 use bytemuck::cast;
 
-use crate::assets3d::TextureFile;
 use crate::assets3d::TextureKind::{Color as Colors, Data, Normal};
+use crate::assets3d::{CookId, TextureFile};
 use crate::components3d::Material3D;
 use crate::core::Color;
 use crate::render3d::material::PrototypePreset;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
 
-use super::textures::{TextureTable, TextureUse};
+use super::textures::{TextureTable, TextureUse, Used};
 
 /// The bytes of a [`GpuMaterial`], which unlike its floats can be a key.
 type Bytes = [u32; 32];
+
+/// What a place is found by: a material without the handles of its maps, and which pictures those are.
+type Key = (Bytes, [Option<CookId>; 4]);
+
+/// A material as the renderer gets it, and the pictures behind its maps. One that the renderer doesn't have yet
+/// counts as none, because its arrival is a change that everybody sees.
+#[derive(Clone, Copy)]
+pub(super) struct Dressed {
+    material: GpuMaterial,
+    pictures: [Option<CookId>; 4],
+}
+
+impl From<GpuMaterial> for Dressed {
+    fn from(material: GpuMaterial) -> Self {
+        Self { material, pictures: [None; 4] }
+    }
+}
+
+impl Dressed {
+    fn key(&self) -> Key {
+        let mut bare = self.material;
+        for (map, picture) in
+            [&mut bare.base_color_map, &mut bare.normal_map, &mut bare.orm_map, &mut bare.emissive_map]
+                .into_iter()
+                .zip(&self.pictures)
+        {
+            if picture.is_some() {
+                *map = 0;
+            }
+        }
+        (cast(bare), self.pictures)
+    }
+}
 
 struct Run {
     materials: Box<[u32]>,
@@ -33,7 +69,9 @@ pub(super) struct MaterialTable {
     /// Goes up when one of the two lists changes.
     pub version: u64,
     users: Vec<u32>,
-    places: HashMap<Bytes, u32>,
+    /// What each place is found by.
+    keys: Vec<Key>,
+    places: HashMap<Key, u32>,
     free_places: Vec<u32>,
     runs: Vec<Run>,
     by_materials: HashMap<Box<[u32]>, u32>,
@@ -50,6 +88,7 @@ impl Default for MaterialTable {
             instance_materials: vec![],
             version: 1,
             users: vec![],
+            keys: vec![],
             places: HashMap::new(),
             free_places: vec![],
             runs: vec![],
@@ -66,11 +105,11 @@ impl Default for MaterialTable {
 pub(super) struct RunId(u32);
 
 impl MaterialTable {
-    pub fn acquire(&mut self, materials: impl Iterator<Item = GpuMaterial>) -> RunId {
+    pub fn acquire(&mut self, materials: impl Iterator<Item = impl Into<Dressed>>) -> RunId {
         let mut wanted = std::mem::take(&mut self.scratch);
         wanted.clear();
         for material in materials {
-            let place = self.place(material);
+            let place = self.place(material.into());
             wanted.push(place);
         }
         let id = match self.by_materials.get(&wanted[..]) {
@@ -109,7 +148,7 @@ impl MaterialTable {
         self.runs[id as usize].start
     }
 
-    /// Which rasteriser an instance with this run needs, as bits of `GpuInstance::flags`. `cooked` says of a slot
+    /// Which rasteriser an instance with this run needs and whether it has leaves, as bits of `GpuInstance::flags`. `cooked` says of a slot
     /// whether its clusters were cooked for the one for alpha-tested and two-sided materials.
     pub fn raster_flags(&self, RunId(id): RunId, cooked: impl Fn(usize) -> bool) -> u32 {
         let materials =
@@ -120,6 +159,9 @@ impl MaterialTable {
         let solid = masked.peek().is_some() && masked.all(|(_, m)| two_sided(m) && m.alpha_cutoff <= 0.0);
         let mut flags = if force { INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED } else { 0 };
         flags |= if solid { INSTANCE_NO_HOLES } else { 0 };
+        // Until a mesh says itself that it is a plant: what is two-sided without holes was cooked as leaves.
+        let leaves = solid || materials().any(|(_, m)| m.shader_class == CLASS_FOLIAGE);
+        flags |= if leaves { INSTANCE_LEAVES } else { 0 };
         flags
     }
 
@@ -152,21 +194,29 @@ impl MaterialTable {
         id
     }
 
-    fn place(&mut self, material: GpuMaterial) -> u32 {
-        let key: Bytes = cast(material);
+    fn place(&mut self, dressed: Dressed) -> u32 {
+        let (key, material) = (dressed.key(), dressed.material);
         if let Some(place) = self.places.get(&key) {
             self.users[*place as usize] += 1;
+            let here = &mut self.materials[*place as usize];
+            if *here != material {
+                // A picture has another size and so another handle.
+                *here = material;
+                self.version += 1;
+            }
             return *place;
         }
         self.version += 1;
         let place = match self.free_places.pop() {
             Some(place) => {
                 self.materials[place as usize] = material;
+                self.keys[place as usize] = key;
                 self.users[place as usize] = 1;
                 place
             }
             None => {
                 self.materials.push(material);
+                self.keys.push(key);
                 self.users.push(1);
                 self.materials.len() as u32 - 1
             }
@@ -179,46 +229,53 @@ impl MaterialTable {
         let users = &mut self.users[place as usize];
         *users -= 1;
         if *users == 0 {
-            self.places.remove(&cast::<_, Bytes>(self.materials[place as usize]));
+            self.places.remove(&self.keys[place as usize]);
             self.free_places.push(place);
         }
     }
 }
 
-/// Gives a material its maps: base colour, normal, ORM and emission. `uses` gets each one it took.
+/// Gives a material its maps: base colour, normal, ORM and emission. `uses` gets each one it took. `metres` is what one
+/// repeat covers at a scale of 1.
 fn with_maps(
     mut to: GpuMaterial,
     maps: [Option<TextureUse>; 4],
+    metres: f32,
     textures: &TextureTable,
-    uses: &mut Vec<TextureUse>,
-) -> GpuMaterial {
-    uses.extend(maps.iter().flatten());
+    uses: &mut Vec<Used>,
+) -> Dressed {
+    let repeats = to.uv_scale[0].abs().min(to.uv_scale[1].abs()).max(1e-3);
+    // From three sides it lies in metres of the world.
+    let metres = if to.flags & MATERIAL_TRIPLANAR != 0 { 1.0 } else { metres } / repeats;
+    uses.extend(maps.iter().flatten().map(|texture| Used { texture: *texture, metres }));
     let [base_color, normal, orm, emissive] = maps.map(|map| map.map_or(0, |map| textures.handle(map)));
     (to.base_color_map, to.normal_map, to.orm_map, to.emissive_map) = (base_color, normal, orm, emissive);
-    to
+    Dressed { material: to, pictures: maps.map(|map| textures.shown(map?)) }
 }
 
 /// A component's material and its textures.
-pub(super) fn textured(from: &Material3D, textures: &mut TextureTable, uses: &mut Vec<TextureUse>) -> GpuMaterial {
+pub(super) fn textured(from: &Material3D, metres: f32, textures: &mut TextureTable, uses: &mut Vec<Used>) -> Dressed {
     let maps = [
         textures.named(&from.base_color_map, Colors),
         textures.named(&from.normal_map, Normal),
         textures.named(&from.orm_map, Data),
         textures.named(&from.emissive_map, Colors),
     ];
-    with_maps(material(from), maps, textures, uses)
+    with_maps(material(from), maps, metres, textures, uses)
 }
 
 /// The material a model came with and its textures. Its colours are linear already.
 pub(super) fn imported(
     from: &ImportedMaterial,
     files: &[TextureFile],
+    metres: f32,
     textures: &mut TextureTable,
-    uses: &mut Vec<TextureUse>,
-) -> GpuMaterial {
+    uses: &mut Vec<Used>,
+) -> Dressed {
     let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
     let maps = maps.map(|map| textures.file(files.get(map?)?));
     let translucency = if is_leaf(from) { LEAF } else { 0.0 };
+    let class = class(from.unlit, from.opacity, from.clearcoat, translucency);
     let to = GpuMaterial {
         base_color: from.base_color.into(),
         emissive: (from.emissive * from.emissive_strength).into(),
@@ -230,14 +287,15 @@ pub(super) fn imported(
         clearcoat: from.clearcoat,
         clearcoat_roughness: from.clearcoat_roughness,
         uv_scale: from.uv_scale.into(),
-        shader_class: class(from.unlit, from.opacity, from.clearcoat, translucency),
+        shader_class: class,
         flags: if from.two_sided { MATERIAL_TWO_SIDED } else { 0 },
         opacity: from.opacity,
         ior: from.ior,
-        reserved: [translucency, 0.0, 0.0, 0.0],
+        // Glass has something else there.
+        reserved: [if class == CLASS_GLASS { from.filled } else { translucency }, 0.0, 0.0, 0.0],
         ..Default::default()
     };
-    with_maps(to, maps, textures, uses)
+    with_maps(to, maps, metres, textures, uses)
 }
 
 /// How much light comes through the leaves of a model, whose file can't say it.
@@ -332,6 +390,33 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_in_another_size_is_written_where_the_material_was() {
+        let mut table = MaterialTable::default();
+        let with = |handle: u32, picture: u8, red: f32| Dressed {
+            material: GpuMaterial { base_color_map: handle, ..colored(red) },
+            pictures: [(picture > 0).then_some(CookId([picture; 32])), None, None, None],
+        };
+        let bare = table.acquire([with(0, 0, 0.5)].into_iter());
+        let mut run = table.acquire([with(1, 1, 0.5)].into_iter());
+        assert_ne!(table.base(run), table.base(bare), "the picture's arrival is a change");
+        for handle in [2, 3, 4] {
+            let version = table.version;
+            let next = table.acquire([with(handle, 1, 0.5)].into_iter());
+            table.release(run);
+            assert_eq!(next, run);
+            assert!(table.version > version, "the renderer copies it");
+            run = next;
+            let entry = table.instance_materials[table.base(run) as usize] as usize;
+            assert_eq!(table.materials[entry], with(handle, 1, 0.5).material);
+        }
+        let others = [with(4, 2, 0.5), with(4, 1, 0.6)].map(|other| table.acquire([other].into_iter()));
+        assert!(others.iter().all(|other| table.base(*other) != table.base(run)), "another picture, another colour");
+        assert_ne!(table.base(others[0]), table.base(others[1]));
+        others.into_iter().chain([run, bare]).for_each(|run| table.release(run));
+        assert!(table.places.is_empty() && table.by_materials.is_empty());
+    }
+
+    #[test]
     fn a_material_keeps_what_its_component_says() {
         let gpu = material(&Material3D { emissive: glam::Vec3::ONE, emissive_strength: 3.0, ..Default::default() });
         assert_eq!((gpu.emissive, gpu.shader_class, gpu.roughness), ([3.0; 3], CLASS_STANDARD, 0.6));
@@ -350,13 +435,16 @@ mod tests {
         let both = table.acquire([material(&Material3D { two_sided: true, ..Default::default() })].into_iter());
         let force = INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED;
         let flags = |run| [false, true].map(|cooked| table.raster_flags(run, |_| cooked));
+        let solid = INSTANCE_NO_HOLES | INSTANCE_LEAVES;
         assert_eq!(flags(plain), [0, 0]);
         assert_eq!(flags(leaf), [force, 0]);
-        assert_eq!(flags(both), [force | INSTANCE_NO_HOLES, INSTANCE_NO_HOLES]);
+        assert_eq!(flags(both), [force | solid, solid]);
         // A trunk stays out of it when the mesh was cooked with the leaves known.
         let tree = [Material3D::default(), Material3D { two_sided: true, ..Default::default() }];
         let tree = table.acquire(tree.iter().map(material).collect::<Vec<_>>().into_iter());
-        assert_eq!(table.raster_flags(tree, |slot| slot == 1), INSTANCE_NO_HOLES);
+        assert_eq!(table.raster_flags(tree, |slot| slot == 1), solid);
         assert_eq!(table.raster_flags(tree, |_| false), force);
+        let ivy = table.acquire([material(&Material3D { translucency: 0.5, ..Default::default() })].into_iter());
+        assert_eq!(table.raster_flags(ivy, |_| true), INSTANCE_LEAVES);
     }
 }

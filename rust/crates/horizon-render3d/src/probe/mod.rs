@@ -1,16 +1,23 @@
 //! Screen-space reflections (plan section 7.4). Rays go over the depth image, see `trace.wgsl`, and find their light in the
-//! picture of the frame before. What they don't find comes from the light probes and the sky, which lighting mixes in.
+//! picture of the frame before. What they don't find comes from the boxes with a picture of their own, see [`boxes`], and
+//! then from the light probes and the sky, which lighting mixes in.
 //!
 //! Glass follows rays of its own in the same pyramid of depths, over the picture of its own frame.
 
+mod boxes;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
+
+pub(crate) use self::boxes::{LOOKUP, bindings, entries};
+pub use self::boxes::{Shown, draw_boxes};
 
 use horizon_nanite::gpu::GpuView;
 use wgpu::{BindingResource, ShaderStages, StorageTextureAccess, TextureUsages, TextureViewDimension};
 
+use crate::api::View3D;
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
+use crate::late::Late;
 use crate::pass::*;
 use crate::resources::{Gpu, HDR_FORMAT, HZB_FORMAT, Target};
 use crate::shaders::{COMMON, REFLECT};
@@ -37,7 +44,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 0,
-        shader: &[COMMON, TRACE, REFLECT],
+        shader: &[COMMON, TRACE, LOOKUP, REFLECT],
         groups: &[&[texture_depth(1, C), storage_texture(3, C, StorageTextureAccess::WriteOnly, HZB_FORMAT)]],
     },
     PassDesc {
@@ -45,7 +52,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 0,
-        shader: &[COMMON, TRACE, REFLECT],
+        shader: &[COMMON, TRACE, LOOKUP, REFLECT],
         groups: &[&[texture_load(2, C), storage_texture(3, C, StorageTextureAccess::WriteOnly, HZB_FORMAT)]],
     },
     crate::glass::BLUR,
@@ -54,7 +61,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 0,
-        shader: &[COMMON, TRACE, REFLECT],
+        shader: &[COMMON, TRACE, LOOKUP, REFLECT],
         groups: &[&[
             uniform::<GpuView>(0, C),
             texture_depth(1, C),
@@ -66,8 +73,14 @@ pub const PASSES: &[PassDesc] = &[
             texture_smooth(8, C, FLAT),
             filtering(9, C),
             storage_texture(10, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
+            texture_smooth(11, C, FLAT),
+            bindings()[0],
+            bindings()[1],
         ]],
     },
+    boxes::PASSES[0],
+    boxes::PASSES[1],
+    boxes::PASSES[2],
 ];
 
 struct Stage {
@@ -79,6 +92,8 @@ struct Stage {
 struct Kit {
     stages: Vec<Stage>,
     sampler: wgpu::Sampler,
+    /// Stands for the last picture where there is none.
+    black: wgpu::TextureView,
 }
 
 /// The pyramid, with a group and a size for each level.
@@ -105,11 +120,14 @@ struct ViewState {
     near: Option<Near>,
     mirrored: Option<Mirrored>,
     lasts: Vec<Last>,
+    /// With rays over the screen, and not only with boxes.
+    rays: bool,
 }
 
 #[derive(Default)]
 pub struct Probe {
-    kit: Option<Kit>,
+    boxes: boxes::Boxes,
+    kit: Late<Kit>,
     views: Vec<ViewState>,
 }
 
@@ -132,7 +150,8 @@ impl Kit {
             let [layout] = layouts.try_into().expect("each pass has one group");
             Stage { layout, pipeline }
         };
-        Self { stages: PASSES.iter().map(stage).collect(), sampler: linear_sampler(gpu) }
+        let black = Target::new(gpu, "no last picture", [1; 2], 1, HDR_FORMAT, TextureUsages::empty()).view;
+        Self { stages: PASSES[..=REFLECTED].iter().map(stage).collect(), sampler: linear_sampler(gpu), black }
     }
 
     fn group(&self, gpu: &Gpu, stage: usize, entries: &[(u32, BindingResource<'_>)]) -> wgpu::BindGroup {
@@ -159,12 +178,14 @@ impl Kit {
         use BindingResource::{Sampler, TextureView};
         let texture = &mirrored.smaller.texture;
         let views: Vec<_> = (0..texture.mip_level_count()).map(|mip| level(texture, mip)).collect();
-        let blurs = views.iter().enumerate().map(|(mip, view)| {
+        let has_any = *last != self.black;
+        let blurs = views.iter().enumerate().filter(|_| has_any).map(|(mip, view)| {
             let larger = if mip == 0 { last } else { &views[mip - 1] };
             let entries = [(0, TextureView(larger)), (1, TextureView(view)), (2, Sampler(&self.sampler))];
             (self.group(ctx.gpu, BLUR, &entries), [texture.width(), texture.height()].map(|v| (v >> mip).max(1)))
         });
         let targets = &*ctx.targets;
+        let [boxes, images] = entries(&targets.boxes);
         let entries = [
             (0, targets.uniform.as_entire_binding()),
             (1, TextureView(&targets.depth.view)),
@@ -176,6 +197,9 @@ impl Kit {
             (8, TextureView(&mirrored.smaller.view)),
             (9, Sampler(&self.sampler)),
             (10, TextureView(&mirrored.target.view)),
+            (11, TextureView(&targets.occlusion)),
+            boxes,
+            images,
         ];
         Last { view: last.clone(), blurs: blurs.collect(), reflect: self.group(ctx.gpu, REFLECTED, &entries) }
     }
@@ -196,11 +220,36 @@ impl Probe {
         Self::default()
     }
 
+    /// The pipelines, ahead of the first frame, if it has reflections or `always`.
+    pub fn make(&mut self, gpu: &Gpu, view: &View3D, always: bool) {
+        self.kit.prepare(always || view.settings.reflections, || Kit::new(gpu));
+    }
+
+    #[cfg(test)]
+    pub fn is_made(&self) -> bool {
+        self.kit.is_made()
+    }
+
+    pub fn is_making(&self) -> bool {
+        self.kit.is_making()
+    }
+
+    /// Reflection probes that wait for a picture.
+    pub fn left(&self) -> u32 {
+        self.boxes.left()
+    }
+
     /// Leaves `ViewResources::reflections`, and `ViewResources::nearest` for the glass.
     pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
         self.views.resize_with(view_slots(ctx), ViewState::default);
         let state = &mut self.views[ctx.view_index];
-        if !ctx.view.settings.reflections || ctx.targets.capture {
+        if !ctx.targets.capture && !self.boxes.fits(&ctx.targets.boxes) {
+            ctx.targets.boxes = self.boxes.shown(ctx.gpu);
+            ctx.targets.changed();
+        }
+        let boxes = if ctx.targets.capture { 0 } else { self.boxes.show(ctx.gpu, &ctx.targets.boxes, ctx.view.camera.position) };
+        let rays = ctx.view.settings.reflections;
+        if !rays && boxes == 0 || ctx.targets.capture {
             // Lighting and glass take a single texel for no reflections.
             if state.near.take().is_some() {
                 *state = ViewState::default();
@@ -210,10 +259,10 @@ impl Probe {
             }
             return;
         }
-        let kit = self.kit.get_or_insert_with(|| Kit::new(ctx.gpu));
+        let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
         // What this makes itself changes the generation too, so it is looked at first and noted last.
-        if state.near.as_ref().is_none_or(|near| near.made_for != ctx.targets.generation()) {
-            *state = ViewState::default();
+        if state.rays != rays || state.near.as_ref().is_none_or(|near| near.made_for != ctx.targets.generation()) {
+            *state = ViewState { rays, ..Default::default() };
             let mut near = kit.near(ctx, 0);
             let size = ctx.targets.size;
             let half = size.map(|v| v.div_ceil(2));
@@ -222,7 +271,9 @@ impl Probe {
                 target: Target::new(ctx.gpu, "reflections", size, 1, HDR_FORMAT, TextureUsages::STORAGE_BINDING | TextureUsages::RENDER_ATTACHMENT),
                 smaller: Target::new(ctx.gpu, "last picture, smaller", half, levels, HDR_FORMAT, TextureUsages::STORAGE_BINDING),
             };
-            ctx.targets.nearest = near.view.clone();
+            // Glass follows rays of its own wherever this has more than a texel.
+            let none = || Target::new(ctx.gpu, "no nearest depths", [1; 2], 1, HZB_FORMAT, TextureUsages::empty()).view;
+            ctx.targets.nearest = if rays { near.view.clone() } else { none() };
             ctx.targets.reflections = mirrored.target.view.clone();
             ctx.targets.changed();
             near.made_for = ctx.targets.generation();
@@ -231,8 +282,8 @@ impl Probe {
         let (Some(near), Some(mirrored)) = (&state.near, &state.mirrored) else { return };
 
         // The picture of another place, or of long ago, would be mirrored where it never was.
-        let last = ctx.targets.last.as_ref().filter(|(frame, _)| ctx.frame.wrapping_sub(*frame) == 1 && !ctx.view.cut);
-        let last = last.map(|(_, view)| view.clone());
+        let last = ctx.targets.last.as_ref().filter(|(frame, _)| rays && ctx.frame.wrapping_sub(*frame) == 1 && !ctx.view.cut);
+        let last = last.map(|(_, view)| view.clone()).or_else(|| (boxes > 0).then(|| kit.black.clone()));
         if let Some(view) = &last
             && !state.lasts.iter().any(|l| l.view == *view)
         {
@@ -255,7 +306,7 @@ impl Probe {
         }
         let mut pass =
             ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("reflections"), timestamp_writes: None });
-        for (mip, (group, size)) in near.levels.iter().enumerate() {
+        for (mip, (group, size)) in near.levels.iter().enumerate().filter(|_| rays) {
             kit.run(&mut pass, if mip == 0 { FIRST } else { NEXT }, group, *size);
         }
         if let Some(last) = last {

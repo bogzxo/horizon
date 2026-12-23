@@ -15,6 +15,7 @@ fn cs_shadow_instances(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_i
         instance = (pair & ((1u << GROUP_SHIFT) - 1u)) * GROUP + local;
         if instance < shadows.instance_count && (instances[instance].flags & (INSTANCE_VISIBLE | INSTANCE_NO_SHADOW)) == INSTANCE_VISIBLE {
             look_through(pair >> GROUP_SHIFT);
+            mover = select(0u, MOVER, moves[instance] != 0u);
             if judge_instance(instance) == SEEN { place = atomicAdd(&wanted[SEEN], 1u); }
         }
     }

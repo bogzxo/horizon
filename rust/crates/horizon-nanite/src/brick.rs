@@ -22,16 +22,12 @@ use crate::cluster::morton;
 use crate::dag::enclose;
 use crate::format::parents_of;
 use crate::gpu::{CLUSTER_BRICKS, GpuBvhChild, GpuClusterHeader, HMeshPage, NONE, PAGE_WORDS, bvh_leaf};
-use crate::payload::{GRID_MAX, PayloadTriangle, PayloadVertex, attribute_words, write_cluster};
+pub use crate::payload::BRICK_TRIANGLES;
+use crate::payload::{GRID_MAX, PayloadTriangle, PayloadVertex, brick_cluster_words, vertex_layout, write_cluster};
 use crate::{CookError, NaniteMesh, ROOT_ERROR};
 
 /// Bricks of a cluster. Each takes 4 of its 64 vertices.
 pub const BRICKS: usize = 16;
-/// Triangles that stand for one brick: X, Y and Z, each facing up its axis and then down.
-pub const BRICK_TRIANGLES: usize = 6;
-/// Words behind the triangles: where the lattice starts and the size of a cell, and then for each brick.
-const LATTICE_WORDS: usize = 4;
-const BRICK_WORDS: usize = 3;
 /// Clusters that share a leaf of the hierarchy.
 const SET: usize = 8;
 /// A level of bricks has to take fewer clusters than this share of those of the triangles it replaces.
@@ -341,13 +337,13 @@ fn make(cooked: &NaniteMesh, cell: f32, bricks: &[Brick], colors: bool) -> Made 
         }
     }
     let mut words = vec![];
-    write_cluster(header.grid_origin, step, &vertices, &triangles, colors, &mut words);
+    write_cluster(header.grid_origin, step, &vertices, &triangles, colors, &[], &mut words);
     words.extend(lo.extend(cell).to_array().map(f32::to_bits));
     for brick in bricks {
         let at = brick.at.as_uvec3();
         words.extend([brick.cells as u32, (brick.cells >> 32) as u32, at.x | at.y << 11 | at.z << 22]);
     }
-    debug_assert_eq!(words.len(), cluster_words(bricks.len(), colors));
+    debug_assert_eq!(words.len(), brick_cluster_words(bricks.len(), vertex_layout(colors, false) & 255));
 
     // The cells of the border reach out of the mesh by less than a pixel, which no test has to know.
     let boxes = bricks.iter().map(|brick| {
@@ -363,16 +359,12 @@ fn make(cooked: &NaniteMesh, cell: f32, bricks: &[Brick], colors: bool) -> Made 
             // Seen from every side.
             cone: [0, 0, 0, 127],
             counts: [vertices.len() as u8, triangles.len() as u8, 0, 0],
-            layout_bits: attribute_words(colors) | CLUSTER_BRICKS,
+            layout_bits: vertex_layout(colors, false) | CLUSTER_BRICKS,
             child_page: NONE,
             ..Zeroable::zeroed()
         },
         words,
     }
-}
-
-fn cluster_words(bricks: usize, colors: bool) -> usize {
-    crate::payload::cluster_words(bricks * 4, bricks * BRICK_TRIANGLES, colors) + LATTICE_WORDS + bricks * BRICK_WORDS
 }
 
 /// Gives every cluster the page of the finer cluster next to it to ask for, and every one of those pages somebody who

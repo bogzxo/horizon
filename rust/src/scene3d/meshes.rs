@@ -20,6 +20,8 @@ pub struct ReadyMesh3D {
     pub mesh: Arc<dyn MeshAsset>,
     /// Names of the material slots.
     pub slots: Arc<[String]>,
+    /// By slot: metres that a texture covers with one repeat.
+    pub texture_metres: Arc<[f32]>,
     /// What each slot looks like unless a `Material3D` replaces it. A slot without one is plain white.
     pub materials: Arc<[Option<ImportedMaterial>]>,
     /// What the maps of `materials` count in.
@@ -89,6 +91,7 @@ impl MeshLibrary3D for CookService {
                 MeshState3D::Ready(ReadyMesh3D {
                     mesh: cooked.mesh,
                     slots: cooked.slots,
+                    texture_metres: cooked.texture_metres,
                     materials: cooked.materials,
                     textures: cooked.textures,
                 })
@@ -169,6 +172,10 @@ impl Meshes3D {
 /// Handles go up to here, which is `Capacity::meshes`.
 const MOST: usize = 16_384;
 
+/// How much of what has become ready one frame takes in, counted as in [`Entry::work`]. A second start finds all of a
+/// street cooked, and taking it in at once is a pause everybody sees.
+const MOST_NEW: usize = 512;
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
     File(AssetPath),
@@ -194,8 +201,14 @@ struct Entry {
 }
 
 impl Entry {
-    /// Asks for the mesh and takes it in if it is there.
-    fn poll(&mut self, library: &mut (dyn MeshLibrary3D + 'static), epoch: u64) {
+    /// What it costs to draw a mesh for the first time: the instances are written, and the renderer gets its tables.
+    fn work(&self) -> usize {
+        let clusters = self.ready.as_ref().map_or(0, |ready| ready.mesh.clusters().len());
+        4 + self.users as usize + clusters / 32
+    }
+
+    /// Asks for the mesh and takes it in if it is there. Returns whether `ready` is another one.
+    fn poll(&mut self, library: &mut (dyn MeshLibrary3D + 'static), epoch: u64) -> bool {
         let ticket = *self.ticket.get_or_insert_with(|| library.request(self.source.clone()));
         match library.state(ticket) {
             MeshState3D::Ready(ready) => {
@@ -213,6 +226,7 @@ impl Entry {
                     self.version += 1;
                     self.ready = Some(ready);
                 }
+                return !same;
             }
             // What is drawn stays until there is something better.
             MeshState3D::Waiting => {}
@@ -225,6 +239,7 @@ impl Entry {
                 }
             }
         }
+        false
     }
 }
 
@@ -237,6 +252,8 @@ pub(super) struct MeshTable {
     seen: Option<u64>,
     /// Of the frame being made.
     epoch: u64,
+    /// Goes up when a mesh that somebody may have already is another one.
+    pub version: u32,
 }
 
 impl MeshTable {
@@ -333,7 +350,8 @@ impl MeshTable {
     fn poll_first(&mut self, at: usize) {
         let entry = &mut self.entries[at];
         if let (None, Some(library)) = (entry.ticket, &self.library) {
-            entry.poll(&mut *library.lock(), self.epoch);
+            let changed = entry.poll(&mut *library.lock(), self.epoch);
+            self.version = self.version.wrapping_add(u32::from(changed));
         }
     }
 
@@ -356,18 +374,29 @@ impl MeshTable {
         (entry.version, entry.ready.as_ref())
     }
 
-    /// Takes in what has become ready since the last frame. `epoch` is that of the frame being made.
+    /// Takes in what has become ready since the last frame, or at least a part of it. `epoch` is that of the frame being
+    /// made.
     pub fn update(&mut self, epoch: u64) {
         self.epoch = epoch;
         let Some(library) = &self.library else { return };
         let mut library = library.lock();
         let version = library.version();
         let changed = self.seen.replace(version) != Some(version);
+        let mut left = MOST_NEW;
         for entry in self.entries.iter_mut().filter(|entry| entry.users > 0) {
             let replaced = entry.replacing && entry.ticket.is_none_or(|ticket| !library.is_replacing(ticket));
             entry.replacing &= !replaced;
-            if changed || replaced || (entry.ready.is_none() && !entry.failed) {
-                entry.poll(&mut *library, epoch);
+            let is_new = entry.ready.is_none();
+            // The next frame asks again for whatever has no mesh. One that failed is asked only after a change.
+            if is_new && !entry.failed && left == 0 {
+                continue;
+            }
+            if changed || replaced || (is_new && !entry.failed) {
+                let changed = entry.poll(&mut *library, epoch);
+                self.version = self.version.wrapping_add(u32::from(changed));
+                if changed && is_new {
+                    left = left.saturating_sub(entry.work());
+                }
             }
         }
     }

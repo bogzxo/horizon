@@ -12,10 +12,12 @@ pub use crate::assets3d::AssetPath;
 use crate::blockout3d::{BlockShape, BlockSpec, RoomOpening, RoomSide};
 use crate::core::Color;
 pub use crate::physics3d::{
-    BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, RigidBody3D, SpringArm3D,
+    BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, Joint3D, JointKind3D, RigidBody3D,
+    SpringArm3D,
 };
 pub use crate::render3d::{GiMode, Projection3D};
 use crate::physics3d::{Physics3D, place};
+use crate::render3d::Settings3D;
 use crate::scene::{Component, Context, EntityId, World};
 
 mod grass;
@@ -92,6 +94,10 @@ pub struct PrototypeBlock3D {
     /// x, y, width and height of a hole, from the middle of the wall's bottom edge. A room has it in its
     /// front wall, unless it has no width or height.
     pub opening: Vec4,
+    /// The same for the other walls of a room, seen from outside. Without a width there is none.
+    pub opening_back: Vec4,
+    pub opening_left: Vec4,
+    pub opening_right: Vec4,
     /// How far curved stairs turn.
     pub angle: f32,
     /// Inner radius of curved stairs.
@@ -110,6 +116,9 @@ impl Default for PrototypeBlock3D {
             sides: 32,
             thickness: 0.3,
             opening: Vec4::new(0.0, 0.0, 1.0, 2.0),
+            opening_back: Vec4::ZERO,
+            opening_left: Vec4::ZERO,
+            opening_right: Vec4::ZERO,
             angle: 90.0,
             radius: 1.0,
             csg: BlockCsg3D::None,
@@ -120,6 +129,12 @@ impl Default for PrototypeBlock3D {
 impl PrototypeBlock3D {
     /// The block its mesh, collider and distance function are made from.
     pub fn spec(&self) -> BlockSpec {
+        let walls = [
+            (RoomSide::Front, self.opening),
+            (RoomSide::Back, self.opening_back),
+            (RoomSide::Left, self.opening_left),
+            (RoomSide::Right, self.opening_right),
+        ];
         let Self { steps, sides, thickness, opening, angle, radius, .. } = *self;
         let shape = match self.shape {
             BlockKind3D::Box => BlockShape::Box,
@@ -134,9 +149,10 @@ impl PrototypeBlock3D {
             BlockKind3D::WindowWall => BlockShape::WindowWall { opening },
             BlockKind3D::HollowRoom => BlockShape::HollowRoom {
                 thickness,
-                openings: (opening.z > 0.0 && opening.w > 0.0)
-                    .then_some(RoomOpening { side: RoomSide::Front, opening })
+                openings: walls
                     .into_iter()
+                    .filter(|(_, opening)| opening.z > 0.0 && opening.w > 0.0)
+                    .map(|(side, opening)| RoomOpening { side, opening })
                     .collect(),
             },
             BlockKind3D::Corridor => BlockShape::Corridor { thickness },
@@ -304,6 +320,60 @@ pub enum Exposure3D {
     Manual,
 }
 
+/// How much of the graphics card a scene is meant to use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Quality3D {
+    /// Whoever draws the scene decides.
+    #[default]
+    Auto,
+    Performance,
+    Balanced,
+    Quality,
+    /// For pictures that may take their time: `Quality` at the finest detail there is.
+    Cinematic,
+}
+
+impl Quality3D {
+    /// Bytes on the card for meshes at most. All of it is taken at once, also for a scene of ten blocks, and what
+    /// doesn't fit is streamed. The renderer's highest settings ask for 2 GB, which is all a whole scene should need.
+    const MESH_ROOM: u64 = 512 << 20;
+
+    /// `None` for [`Auto`](Self::Auto).
+    pub fn settings(self) -> Option<Settings3D> {
+        Some(match self {
+            Self::Auto => return None,
+            Self::Performance => Settings3D::low(),
+            Self::Balanced => Settings3D::balanced(),
+            Self::Quality => Settings3D::high(),
+            Self::Cinematic => {
+                Settings3D { threshold_px: 0.5, triangle_budget: 0, detail_distance: 0.0, ..Settings3D::high() }
+            }
+        })
+    }
+
+    /// Puts what the quality is about into `settings`. How the card draws, what is looked at and what an exposure is
+    /// stay as they are. The room for meshes on the card is only read when a renderer is made.
+    pub(crate) fn apply(self, settings: &mut Settings3D) {
+        let Some(own) = self.settings() else { return };
+        *settings = Settings3D {
+            threshold_px: own.threshold_px,
+            triangle_budget: own.triangle_budget,
+            detail_distance: own.detail_distance,
+            render_scale: own.render_scale,
+            shadow_pool: own.shadow_pool,
+            shadow_page_limit: own.shadow_page_limit,
+            gi: own.gi,
+            glass_layers: own.glass_layers,
+            reflections: own.reflections && settings.reflections,
+            geometry_heap_bytes: own.geometry_heap_bytes.min(Self::MESH_ROOM),
+            coarser_leaves: own.coarser_leaves,
+            shadow_work_limit: own.shadow_work_limit,
+            texture_budget_bytes: own.texture_budget_bytes,
+            ..settings.clone()
+        };
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ToneMap3D {
     None,
@@ -352,6 +422,27 @@ pub struct WorldEnvironment3D {
     /// Metres from which on meshes get coarser with the distance. 0 leaves it to the renderer's settings.
     #[serde(default)]
     pub detail_distance: f32,
+    /// How strong the wind is that plants sway in, from 0 for none to 1 for a storm.
+    #[serde(default)]
+    pub wind_strength: f32,
+    /// Where it blows to, in degrees around the y axis. 0 is along x, 90 along z.
+    #[serde(default)]
+    pub wind_direction: f32,
+    /// A script's `pipeline3d.set_preset` goes before it.
+    #[serde(default)]
+    pub quality: Quality3D,
+    /// Darkens corners and gaps where little light gets.
+    #[serde(default = "on")]
+    pub ambient_occlusion: bool,
+    #[serde(default = "on")]
+    pub antialiasing: bool,
+    /// Smooth surfaces mirror what the screen shows. Without it only probes and the sky.
+    #[serde(default = "on")]
+    pub reflections: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 impl Default for WorldEnvironment3D {
@@ -382,6 +473,12 @@ impl Default for WorldEnvironment3D {
             detail_error: 0.0,
             triangle_budget: 0,
             detail_distance: 0.0,
+            wind_strength: 0.0,
+            wind_direction: 0.0,
+            quality: Quality3D::Auto,
+            ambient_occlusion: true,
+            antialiasing: true,
+            reflections: true,
         }
     }
 }

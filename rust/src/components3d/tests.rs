@@ -40,6 +40,9 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             sides: 48,
             thickness: 0.15,
             opening: Vec4::new(0.5, 0.1, 1.2, 2.1),
+            opening_back: Vec4::new(0.0, 1.0, 1.5, 1.0),
+            opening_left: Vec4::new(0.25, 0.0, 1.0, 2.0),
+            opening_right: Vec4::new(-0.25, 0.5, 0.75, 1.5),
             angle: 180.0,
             radius: 0.7,
             csg: BlockCsg3D::Union,
@@ -102,8 +105,14 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             bloom_intensity: 0.3,
             bloom_threshold: 1.2,
             detail_error: 1.5,
+            quality: Quality3D::Balanced,
+            ambient_occlusion: false,
+            antialiasing: false,
+            reflections: false,
             triangle_budget: 2_000_000,
             detail_distance: 60.0,
+            wind_strength: 0.4,
+            wind_direction: 30.0,
         },
         ReflectionProbe3D {
             size: Vec3::new(24.0, 4.0, 16.0),
@@ -120,7 +129,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             density: 0.5,
             blades: 200.0,
             blade_height: 0.5,
-            blade_width: 0.01,
+            blade_width: 0.013,
             full: 6.0,
             reach: 60.0,
             root: Color { r: 0.25, g: 0.5, b: 0.0, a: 1.0 },
@@ -141,6 +150,20 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             gravity_scale: 0.5,
             lock_rotation: true,
             continuous: true,
+        },
+        Joint3D {
+            kind: JointKind3D::Slider,
+            to: "Frame".into(),
+            anchor: Vec3::new(0.5, 0.0, 0.25),
+            axis: Vec3::X,
+            limited: true,
+            min: -1.0,
+            max: 2.0,
+            motor_speed: 3.0,
+            motor_force: 40.0,
+            spring: 5.0,
+            damping: 6.0,
+            collide: true,
         },
         CharacterBody3D {
             slope_limit: 40.0,
@@ -195,7 +218,7 @@ fn state(world: &World) -> Vec<(String, String)> {
     for (_id, entity) in world.iter() {
         add!(_id, entity; NaniteMesh3D, PrototypeBlock3D, Material3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             WorldEnvironment3D, ReflectionProbe3D, LightProbeVolume3D, GrassField3D, Camera3D, SpringArm3D, RigidBody3D,
-            CharacterBody3D, Collider3D,
+            Joint3D, CharacterBody3D, Collider3D,
             BlockCollider3D, AudioSource3D, AudioListener3D);
     }
     out
@@ -883,6 +906,11 @@ fn a_room_has_a_door_only_where_its_opening_has_an_area() {
     assert_eq!(openings(&block), 1);
     block.opening.z = 0.0;
     assert_eq!(openings(&block), 0);
+    // The other walls have theirs, and another door is another collider.
+    let before = super::shapes::block_key(&block);
+    (block.opening_back, block.opening_right) = (Vec4::new(0.0, 0.0, 1.0, 2.0), Vec4::new(0.0, 1.0, 1.0, 0.5));
+    assert_eq!(openings(&block), 2);
+    assert_ne!(super::shapes::block_key(&block), before);
 }
 
 #[test]

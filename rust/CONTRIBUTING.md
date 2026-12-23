@@ -10,7 +10,16 @@ The C# engine (`Horizon/`) and Horizon.UI (`Horizon.UI/`) in the parent director
 - `Insets { left, top, right, bottom }` with `Insets::all(v)` and `Insets::symmetric(h, v)`.
 - `Color { r, g, b, a }` stores normalized straight-alpha `f32` channels: `Color::rgba`, `rgb8`, `rgba8`, `to_rgba8()`, `from_hex`, plus `WHITE`, `BLACK`, `TRANSPARENT`.
 - Rendering uses WebGPU with WGSL, the 0 to 1 depth range and no native-only extensions.
-- `unsafe_code` is forbidden workspace-wide.
+- `unsafe_code` is forbidden, except in modules made for it.
+
+## Unsafe code
+
+A safe way or an established crate with the same speed comes first. Where `unsafe` saves time that can be measured, it is allowed:
+
+- The commit names the time before and after, on a quiet machine.
+- A `SAFETY` comment above each one says what must be true, why it is true here and what checks it.
+- It stands in a small module of its own behind a safe function. That crate changes `unsafe_code` from `forbid` to `deny`, and a test names the modules that allow it, like `unsafe_is_only_where_it_is_allowed` in `horizon-graphics`.
+- Debug builds check the condition where they can, and a test covers the edges.
 
 ## Keep it portable
 

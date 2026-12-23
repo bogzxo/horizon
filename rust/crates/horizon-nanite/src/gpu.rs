@@ -13,8 +13,10 @@ pub struct GpuView {
     pub hzb_size: [u32; 2], pub hzb_mips: u32, pub flags: u32,
     pub frame: u32, pub instance_count: u32, pub page_capacity: u32, pub sw_max_px: f32,
     /// Beyond the distance 1 / x the allowed error grows with the distance. 0 for the same error everywhere. y is 1
-    /// where `instance_coarser` counts. The rest is free.
+    /// where `instance_coarser` counts. z and w say how strong the wind of `wind` and of `wind_before` can get, 0 for none.
     pub detail: [f32; 4],
+    /// The wind of this frame and of the last one, as `horizon-render3d` makes and `wind.wgsl` reads it.
+    pub wind: [[i32; 4]; 64], pub wind_before: [[i32; 4]; 64],
 }
 #[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct GpuInstance {
@@ -113,7 +115,9 @@ pub struct GpuEnvironment {
 /// The first 144 bytes of a `.hmesh`. Little-endian.
 #[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct HMeshHeader {
-    pub magic: [u8; 8], pub version: u32, pub flags: u32,
+    pub magic: [u8; 8], pub version: u32,
+    /// [`CLUSTER_SWAYS`] if a cluster has it, with the bits of the cluster that sways the farthest.
+    pub flags: u32,
     pub grid_origin: [f32; 3], pub grid_step: f32,
     pub bounds_min: [f32; 3], pub cluster_count: u32,
     pub bounds_max: [f32; 3], pub bvh_node_count: u32,
@@ -132,11 +136,21 @@ pub struct HMeshPage {
 
 macro_rules! layout { ($($t:ty = $size:literal),* $(,)?) => { $(const _: () = assert!(size_of::<$t>() == $size);)* } }
 layout! {
-    GpuView = 384, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
+    GpuView = 2432, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
     GpuWorkItem = 8, GpuVisibleCluster = 8, GpuCullParams = 16, GpuRasterParams = 16, GpuFrameArgs = 128,
     GpuMaterial = 128, GpuLight = 64, GpuFroxelView = 96, GpuShadowView = 96, GpuEnvironment = 96,
     HMeshHeader = 144, HMeshPage = 64,
 }
+
+/// Bits of `GpuClusterHeader::layout_bits`: the last attribute word of a vertex says how it sways. From
+/// [`SWAY_SHIFT`] on five bits hold how far a full weight can move it, as a power of two of steps on the grid.
+/// From [`ROOM_SHIFT`] on five more say how many metres that is at most, as a power of two after 16 is taken away.
+/// `GpuMesh::flags` has the same bits. [`sway_bits`](crate::sway_bits) makes them.
+pub const CLUSTER_SWAYS: u32 = 1024;
+pub const SWAY_SHIFT: u32 = 16;
+pub const ROOM_SHIFT: u32 = 21;
+/// Bit 11 of `GpuClusterHeader::layout_bits`: the third attribute word of a vertex is its colour.
+pub const CLUSTER_COLORS: u32 = 1 << 11;
 
 /// No page, no cluster, no child.
 pub const NONE: u32 = u32::MAX;
@@ -145,6 +159,8 @@ pub const NONE: u32 = u32::MAX;
 pub const VIEW_ORTHO: u32 = 1;
 pub const VIEW_HZB_VALID: u32 = 2;
 pub const VIEW_NO_OCCLUSION: u32 = 4;
+/// The distance makes instances with [`INSTANCE_LEAVES`] coarser too.
+pub const VIEW_COARSER_LEAVES: u32 = 8;
 
 /// `GpuInstance::flags`.
 pub const INSTANCE_VISIBLE: u32 = 1;
@@ -163,6 +179,13 @@ pub const INSTANCE_GLASS: u32 = 256;
 pub const INSTANCE_PART: u32 = 64;
 /// A plant that also has parts. `user` holds the bits of the error down to which it is drawn instead of them.
 pub const INSTANCE_WHOLE: u32 = 128;
+/// It sways if its mesh has weights for that. The next twelve bits are its phase and its turn, see `wind.rs` of
+/// `horizon-render3d`.
+pub const INSTANCE_SWAYS: u32 = 512;
+pub const INSTANCE_PHASE_SHIFT: u32 = 10;
+pub const INSTANCE_TURN_SHIFT: u32 = 16;
+/// It has leaves, whose error doesn't grow with the distance.
+pub const INSTANCE_LEAVES: u32 = 1 << 22;
 /// From this bit on, [`instance_coarser`].
 pub const INSTANCE_COARSER_SHIFT: u32 = 24;
 

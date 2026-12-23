@@ -316,3 +316,41 @@ fn what_passes_a_pane_leaves_nothing_on_it() {
         assert!(failed.is_empty(), "{}: {failed:#?}", rig.name);
     });
 }
+
+/// A ball full of a red liquid: in its middle the light that passes has the tint, and further out it has gone a shorter way
+/// and keeps more of its colours. The same ball as a pane is dyed the same everywhere.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_filled_ball_is_darkest_in_its_middle() {
+    Rig::each(module_path!(), "a_filled_ball_is_darkest_in_its_middle", |rig| {
+        const IOR: f32 = 1.13;
+        const RADIUS: f32 = 0.5;
+        let (wall, tint) = (Vec3::new(0.8, 0.7, 0.6), Vec3::new(0.5, 0.05, 0.02));
+        let crate::Projection3D::Perspective { fov } = View3D::default().camera.projection else { unreachable!() };
+        let slope = (fov.to_radians() * 0.5).tan();
+        // The places on the screen where the line of sight passes the centre at these parts of the radius.
+        let places = [0.0f32, 0.5, 0.8].map(|part| ((part * RADIUS / 4.0).asin().tan() / slope, part));
+        let shots = [1.0, 0.0].map(|filled| {
+            let (mut stage, cube) = stage(&rig, 2);
+            put(&mut stage, cube, [-9.0, -9.0, -3.2], [9.0, 9.0, -3.0], unlit(wall.into()));
+            let liquid = GpuMaterial { ior: IOR, reserved: [filled, 0.0, 0.0, 0.0], ..glass(tint.into(), 0.0) };
+            let ball = stage.cook(&primitives::sphere(RADIUS, 128));
+            stage.place(ball, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, liquid);
+            stage.world.instances.last_mut().unwrap().flags |= instance_flags([&liquid]);
+            stage.settle(&rig);
+            let shot = stage.shoot(&rig);
+            places.map(|(y, _)| at(&shot, 0.0, y))
+        });
+        for (is, (_, part)) in shots[0].into_iter().zip(places) {
+            // How much of the longest way light goes, by Snell's law, and what the front reflects by Fresnel's.
+            let (outside, inside) = ((1.0 - part * part).sqrt(), (1.0 - (part / IOR).powi(2)).sqrt());
+            let reflected = [(outside, IOR * inside), (IOR * outside, inside)].map(|(a, b)| ((a - b) / (a + b)).powi(2));
+            let reflected = (reflected[0] + reflected[1]) * 0.5;
+            let want = wall * tint.powf(inside) * (1.0 - reflected) + reflected;
+            println!("{}, {part} of the radius: {is:.4}, expected {want:.4}", rig.name);
+            assert!((is - want).abs().max_element() < 0.02, "{}: {is} at {part} of the radius, expected {want}", rig.name);
+        }
+        let [middle, _, out] = shots[1];
+        assert!((middle - out).abs().max_element() < 0.03, "{}: a pane has no way through it, {:?}", rig.name, shots[1]);
+    });
+}

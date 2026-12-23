@@ -19,6 +19,7 @@ thiserror = "2"
 meshopt = "=0.7.0"
 # Eight numbers at once.
 wide = "=1.8.0"
+rustc-hash = "2"
 
 # The tests check the cooker's search against it. The release that rapier3d brings.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

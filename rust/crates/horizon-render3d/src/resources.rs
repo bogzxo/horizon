@@ -94,6 +94,8 @@ fn args_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
 pub struct SceneResources {
     generation: u64,
     pub capacity: Capacity,
+    /// How many page slots the geometry heap may grow to. `capacity.heap_pages` is what it has.
+    pub most_heap_pages: u32,
     /// Filled from `RenderWorld3D` (2A).
     pub instances: wgpu::Buffer,
     pub instance_materials: wgpu::Buffer,
@@ -140,12 +142,22 @@ pub struct SceneResources {
 }
 
 impl SceneResources {
+    /// Pages the geometry heap of a renderer starts with, 32 MiB.
+    pub const FIRST_HEAP: u32 = 256;
+
+    /// With a small geometry heap, which the streaming makes larger when the scene needs it.
+    pub fn growing(gpu: &Gpu, capacity: Capacity) -> Self {
+        let first = Capacity { heap_pages: capacity.heap_pages.min(Self::FIRST_HEAP), ..capacity };
+        Self { most_heap_pages: capacity.heap_pages, ..Self::new(gpu, first) }
+    }
+
     pub fn new(gpu: &Gpu, capacity: Capacity) -> Self {
         let sized = |label: &str, count: u32, size: usize| storage_buffer(gpu, label, u64::from(count) * size as u64);
         let item = size_of::<GpuWorkItem>();
         let this = Self {
             generation: 0,
             capacity,
+            most_heap_pages: capacity.heap_pages,
             instances: sized("instances", capacity.instances, size_of::<GpuInstance>()),
             instance_materials: sized("instance materials", capacity.instance_materials, 4),
             materials: sized("materials", capacity.materials, size_of::<GpuMaterial>()),
@@ -264,6 +276,8 @@ pub struct ViewResources {
     pub reflections: wgpu::TextureView,
     /// The nearest depth below each texel, with the layout of the HZB, for rays over the screen. One texel without reflections.
     pub nearest: wgpu::TextureView,
+    /// The reflection probes, for every pass with `probe::LOOKUP`.
+    pub boxes: crate::probe::Shown,
     /// The light of the last frame that was finished before the tone map, and which frame that was.
     pub last: Option<(u32, wgpu::TextureView)>,
     /// Volume of scattered light in rgb and opacity in alpha (4C). Even frames have the first of them and odd ones the other,
@@ -305,6 +319,7 @@ impl ViewResources {
             probes: None,
             reflections: input("reflections", flat),
             nearest: single_texel(gpu, "no nearest depths", HZB_FORMAT, flat),
+            boxes: crate::probe::Shown::new(gpu),
             last: None,
             fog: no_fog(gpu),
             capture: false,

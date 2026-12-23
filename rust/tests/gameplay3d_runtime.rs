@@ -1181,6 +1181,64 @@ fn an_image_of_another_abi_is_made_again() {
     assert_eq!(image, build.image);
 }
 
+/// The capsule alone is what a character is to rays, triggers and whatever falls on it. A part of its body that has a
+/// shape for hits is found by rays that ask for it, and is in nobody's way.
+#[test]
+fn a_character_is_its_capsule_and_parts_can_have_shapes_for_hits() {
+    let mut files = Files::course();
+    let mut change = |path: &str, from: &str, to: &str| {
+        let text = String::from_utf8(files.0[path].clone()).unwrap();
+        assert!(text.contains(from), "{path} has no {from:?}");
+        files.0.insert(path.into(), text.replacen(from, to, 1).into_bytes());
+    };
+    change("project.hor", "camera_blockers]", "camera_blockers, hits]");
+    // Larger than a head, so that the ball would lie on it if it could.
+    let head = "entity Head {\n      Collider3D hit { shape: sphere, radius: 1, layer: hits, mask: [] },\n";
+    change("prefabs/character_controller_3d.prefab.hor", "entity Head {\n", head);
+    let script = r#"namespace SolsticeCitadel;
+behaviour Probe {
+    var seen: text = "";
+    var log: text = "";
+    var depth: float = 0.0;
+    func look(x: float, layer: dynamic) {
+        let hit = physics3d.raycast(vec3(x, 1.12, -4.0), vec3(0.0, 0.0, 1.0), 9.0, layer);
+        this.seen = this.seen + (hit == null ? "nothing" : hit.entity.name) + " ";
+        if (hit != null) this.depth = hit.distance;
+    }
+    on fixed_tick(dt) {
+        this.seen = "";
+        this.look(0.0, "hits");
+        this.look(0.0, "world");
+        // At the middle of an arm, which sticks out of the capsule by a hand.
+        this.look(0.36, ["world", "actors"]);
+        this.look(0.3, ["world", "actors"]);
+        this.look(0.0, "actors");
+    }
+    func on_contact(contact: dynamic) { this.log = this.log + (contact.began ? "+" : "-") + contact.entity.name + " "; }
+}"#;
+    files.0.insert("scripts/Probe.hor".into(), script.into());
+    let scene = "scene 3d
+entity Floor { at: (0, -0.5, 0), PrototypeBlock3D block { size: (40, 1, 40) } }
+entity Front : prefabs.character_controller_3d { }
+entity Behind : prefabs.character_controller_3d { at: (0, 0, 2) }
+entity Ball { at: (0.7, 5, 0), RigidBody3D body {}, Collider3D hull { shape: sphere, radius: 0.2 } }
+entity Probe { at: (0, 1, -0.6), Probe probe {}, Collider3D zone { sensor: true, size: (0.8, 0.5, 1) } }
+";
+    files.0.insert("scenes/Hits.scene.hor".into(), scene.into());
+    let mut game = boot(&files, "scenes/Hits.scene.hor", on_the_vm);
+    for _ in 0..90 {
+        game.step();
+    }
+    assert_eq!(game.text("seen"), "Head nothing nothing Front Front ");
+    assert!((game.number("depth") - 3.65).abs() < 0.01, "the capsule's front: {}", game.number("depth"));
+    assert_eq!(game.text("log"), "+Front ");
+    assert!((game.at("Ball").y - 0.2).abs() < 0.02, "the ball lies on the floor: {}", game.at("Ball"));
+    // The one behind stands in the middle of the front one's camera arm, and doesn't shorten it.
+    let physics = game.world.resources.get::<Physics3D>().unwrap();
+    let arms: Vec<_> = game.world.iter().filter_map(|(id, _)| physics.arm_length(id)).collect();
+    assert_eq!(arms, [4.0, 4.0]);
+}
+
 /// The player plays a 3D project folder, and the same again after a rewind.
 #[test]
 fn the_player_runs_a_3d_project() {

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use glam::{Affine3A, EulerRot, Quat, Vec2, Vec3};
 use horizon::render3d::nanite::gpu::*;
-use horizon::render3d::{Camera, GiMode, Projection3D, Settings3D, View3D};
+use horizon::render3d::{Camera, GiMode, Projection3D, ReflectionProbe, Settings3D, View3D};
 use serde::Deserialize;
 
 use crate::walk::{Fill, Room, Walk};
@@ -24,6 +24,37 @@ pub struct Show {
     pub walk: Option<Walk>,
     #[serde(default)]
     pub grass: Vec<Land>,
+    /// Where it blows to along x and z, and how strong it is, from 0 to 1.
+    #[serde(default)]
+    pub wind: [f32; 3],
+    /// With a picture of their own for what mirrors in them.
+    #[serde(default)]
+    pub boxes: Vec<Mirrored>,
+}
+
+/// A box with a reflection probe in its middle.
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Mirrored {
+    pub at: Vec3,
+    pub half: Vec3,
+    /// Degrees around the vertical.
+    #[serde(default)]
+    pub turn: f32,
+    pub blend: f32,
+}
+
+impl Mirrored {
+    pub fn probe(&self, entity: u32) -> ReflectionProbe {
+        ReflectionProbe {
+            entity,
+            position: self.at,
+            rotation: Quat::from_rotation_y(self.turn.to_radians()),
+            half_extent: self.half,
+            blend: self.blend,
+            priority: 0,
+            always: false,
+        }
+    }
 }
 
 /// Land with grass on it.
@@ -265,20 +296,26 @@ pub fn view(from: Vec3, to: Vec3, fov: f32, extent: [u32; 2]) -> View3D {
     let d = to - from;
     let rotation = Quat::from_rotation_y((-d.x).atan2(-d.z)) * Quat::from_rotation_x(d.y.atan2(d.x.hypot(d.z)));
     let camera = Camera { position: from, rotation, projection: Projection3D::Perspective { fov }, near: 0.05 };
-    let settings = Settings3D {
-        geometry_heap_bytes: 512 << 20,
-        // Sixteen lamps shine to all sides, and each has six maps.
-        shadow_pool: [8192, 8192],
-        ..Settings3D::default()
-    };
-    // Only what a preset says about geometry, for comparing the presets with one another.
-    let preset = match std::env::var("HORIZON_PRESET").as_deref() {
+    // A preset counts as a whole, with its budget and its memory, as a game gets it.
+    let mut settings = match std::env::var("HORIZON_PRESET").as_deref() {
         Ok("low") => Settings3D::low(),
         Ok("balanced") => Settings3D::balanced(),
         Ok("high") => Settings3D::high(),
-        _ => Settings3D::default(),
+        // Without one everything stays as sharp as asked for, for comparing shapes with one another.
+        _ => Settings3D {
+            geometry_heap_bytes: 512 << 20,
+            // Sixteen lamps shine to all sides, and each has six maps.
+            shadow_pool: [8192, 8192],
+            ..Settings3D::default()
+        },
     };
-    let settings =
-        Settings3D { threshold_px: preset.threshold_px, detail_distance: preset.detail_distance, ..settings };
-    View3D { extent, camera, previous: camera, cut: false, settings, ..View3D::default() }
+    // POOL=4096x4096 compares shadow atlases with one another.
+    if let Some(pool) = std::env::var("POOL").ok().and_then(|pool| {
+        let (width, height) = pool.split_once('x')?;
+        Some([width.parse().ok()?, height.parse().ok()?])
+    }) {
+        settings.shadow_pool = pool;
+    }
+    let seconds = Some(1.0 / 60.0);
+    View3D { extent, camera, previous: camera, cut: false, seconds, settings, ..View3D::default() }
 }

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec2;
+use horizon_core::diagnostics::SlowRender;
 use horizon_core::log_warning;
 use horizon_graphics::GraphicsDevice;
 use horizon_nanite::gpu::*;
@@ -19,6 +20,8 @@ use wgpu::ShaderStages;
 
 use crate::budget::Budget;
 use crate::debug::Debug;
+use crate::forecast::Forecast;
+use crate::wind::Table;
 use crate::frame::{self, FRAME, FrameContext, Passes, Step};
 use crate::pass::{self, PassDesc, PassKind};
 use crate::raster::software::Choice;
@@ -40,6 +43,18 @@ struct ViewState {
     budget: Budget,
 }
 
+/// What a tool that compares pictures keeps the same from frame to frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HeldStill {
+    /// Of every view, in NDC, in place of the one the antialiasing needs.
+    pub jitter: Option<Vec2>,
+    /// The number of the frame that all noise is made from.
+    pub noise: Option<u32>,
+}
+
+/// Called before each step of a view.
+pub type BeforeStep = Box<dyn FnMut(Step, &mut wgpu::CommandEncoder, &SceneResources) + Send>;
+
 pub struct Render3D {
     gpu: Gpu,
     jobs: Arc<dyn PageJobs>,
@@ -50,11 +65,16 @@ pub struct Render3D {
     generations: u64,
     frame: u32,
     pressure: Pressure,
+    forecast: Forecast,
     picks: Picks,
     timing: Option<Timing>,
     painter: Option<Painter>,
     light: Option<Arc<dyn LightStore>>,
     stats: Stats3D,
+    /// Of the last frame, with its reach.
+    wind: Option<(Table, f32)>,
+    held: HeldStill,
+    before: Option<BeforeStep>,
 }
 
 impl Render3D {
@@ -68,29 +88,35 @@ impl Render3D {
             generations: 0,
             frame: 0,
             pressure: Pressure::default(),
+            forecast: Forecast::default(),
             picks: Picks::default(),
             timing: None,
             painter: None,
             light: None,
             stats: Stats3D::default(),
+            wind: None,
+            held: HeldStill::default(),
+            before: None,
         }
     }
 
     /// Makes every pipeline and buffer that would else be made when something is first drawn, for a world like this
     /// one. It takes seconds, so call it on a thread of its own while the window goes on. What a pass makes on
-    /// first use belongs in [`Passes::make`].
-    pub fn make(&mut self, world: &RenderWorld3D) {
+    /// first use belongs in [`Passes::make`]. With `all`, glass, fog, reflections and grass are ready too when this world
+    /// has none, for an editor, where any scene may come next. Without it they are made on a thread when a later world
+    /// needs them, and are missing from its picture until then.
+    pub fn make(&mut self, world: &RenderWorld3D, all: bool) {
         let Some(view) = world.views.first() else { return };
         let gpu = &self.gpu;
         let (scene, passes) = self.scene.get_or_insert_with(|| {
-            (SceneResources::new(gpu, Capacity::new(&view.settings, &gpu.caps)), Passes::new(gpu))
+            (SceneResources::growing(gpu, Capacity::new(&view.settings, &gpu.caps)), Passes::new(gpu))
         });
         let (painter, picks) = (&mut self.painter, &mut self.picks.pipeline);
         let own = || {
             painter.get_or_insert_with(|| Painter::new(gpu));
             picks.get_or_insert_with(|| PickPipeline::new(gpu));
         };
-        crate::at_once::join(own, || passes.make(gpu, scene, world, view));
+        crate::at_once::join(own, || passes.make(gpu, scene, world, view, all));
     }
 
     /// Takes in new meshes and what moved. Call it once a frame, before [`encode`](Self::encode). A world
@@ -99,13 +125,20 @@ impl Render3D {
         let Some(first) = world.views.first() else { return };
         let gpu = &self.gpu;
         let (scene, passes) = self.scene.get_or_insert_with(|| {
-            (SceneResources::new(gpu, Capacity::new(&first.settings, &gpu.caps)), Passes::new(gpu))
+            (SceneResources::growing(gpu, Capacity::new(&first.settings, &gpu.caps)), Passes::new(gpu))
         });
+        let slow = SlowRender::scope("3D meshes", "take in");
         passes.stream.prepare(gpu, scene, world, &self.jobs);
+        passes.material.expect(world.texture_layers);
+        drop(slow);
+        let slow = SlowRender::scope("3D textures", "take in");
         for error in passes.material.upload(gpu, scene, &world.textures) {
             log_warning!("A texture is left out: {error}.");
         }
+        drop(slow);
+        let slow = SlowRender::scope("3D instances", "take in");
         self.uploads.world(gpu, scene, world);
+        drop(slow);
         self.picks.receive();
         if let Some(timing) = &mut self.timing {
             timing.receive(&gpu.queue, &mut self.stats.gpu_ms);
@@ -115,14 +148,30 @@ impl Render3D {
         let stream = passes.stream.stats();
         let counters = (0..world.views.len()).filter_map(|view| passes.stream.counters(view));
         read_counters(&mut self.stats, counters.clone());
-        let full = stream.pages_missing > 0 && stream.pages_resident >= scene.capacity.heap_pages;
+        let full = stream.pages_missing > 0 && stream.pages_resident >= scene.most_heap_pages;
         self.pressure.update(counters.map(fullest).fold(0.0, f32::max), full);
-        let hold = stream.pages_missing > 0 || self.pressure.coarser > 1.0;
+        let hold = stream.pages_missing > 0 || self.pressure.coarser() > 1.0;
         for (number, (state, view)) in self.views.iter_mut().zip(&world.views).enumerate() {
             let triangles = passes.stream.counters(number).map_or(0, |counters| counters[C_TRIANGLES as usize]);
             state.budget.update(triangles, view.settings.triangle_budget, hold);
         }
         (self.stats.pages_resident, self.stats.pages_missing) = (stream.pages_resident, stream.pages_missing);
+
+        self.forecast.learn(world);
+        for (number, view) in world.views.iter().enumerate() {
+            let known = self.views.get(number);
+            if known.is_none() || Forecast::is_sudden(view) {
+                let mut now = view.clone();
+                now.settings.threshold_px *= known.map_or(1.0, |state| state.budget.coarser);
+                let coarser = self.forecast.coarser(world, &now, view::render_size(view), Pressure::MOST);
+                self.pressure.expect(coarser, view.cut && world.views.len() == 1);
+            }
+        }
+    }
+
+    /// Whether a part of the picture is missing because its pipelines are still being made. See [`make`](Self::make).
+    pub fn is_making(&self) -> bool {
+        self.scene.as_ref().is_some_and(|(_, passes)| passes.is_making())
     }
 
     /// Where the finished light of light probes is kept, so that the scene has it at once the next time.
@@ -139,11 +188,15 @@ impl Render3D {
         self.picks.ask(&self.gpu, world);
         passes.gi.keep_in(self.light.as_ref(), &self.jobs);
         crate::gi::draw_probes(passes, &self.gpu, scene, world, self.frame);
+        crate::probe::draw_boxes(passes, &self.gpu, scene, world, self.frame);
         [self.stats.light_probes, self.stats.light_probes_left, self.stats.light_probe_faces] = passes.gi.counts();
+        self.stats.light_probes_left += passes.probe.left();
         if let Some(timing) = &mut self.timing {
             timing.begin(&self.gpu, world.views.len());
         }
         let mut error_px: f32 = 0.0;
+        let wind = (world.wind.table(), world.wind.reach());
+        let wind_before = self.wind.replace(wind).unwrap_or(wind);
         for (view_index, view) in world.views.iter().enumerate() {
             let size = view::render_size(view);
             if self.views.get(view_index).is_none_or(|v| v.resources.size != size) {
@@ -161,13 +214,14 @@ impl Render3D {
             // Every step sees the error that is really drawn. The shadows need it to know how far a surface can lie
             // from where they have it.
             let mut coarser = view.clone();
-            coarser.settings.threshold_px *= self.pressure.coarser * state.budget.coarser;
+            coarser.settings.threshold_px *= self.pressure.coarser() * state.budget.coarser;
             let view = &coarser;
             error_px = view.settings.threshold_px.max(error_px);
             let Choice { hardware, software, sw_max_px } = passes.raster.software.choose(&view.settings, size);
             let jitter = if view::is_jittered(view) { view::jitter(state.age, size) } else { Vec2::ZERO };
+            let jitter = self.held.jitter.unwrap_or(jitter);
             let mut inputs = ViewInputs {
-                frame: self.frame,
+                frame: self.held.noise.unwrap_or(self.frame),
                 instance_count: world.instances.len() as u32,
                 page_capacity: scene.capacity.virtual_pages,
                 size,
@@ -177,7 +231,10 @@ impl Render3D {
                 sw_max_px,
             };
             inputs.instance_count = inputs.instance_count.min(scene.capacity.instances);
-            let uniform = view::gpu_view(view, &inputs);
+            let mut uniform = view::gpu_view(view, &inputs);
+            // After a cut nothing has moved.
+            let before = if view.cut || state.age == 0 { wind } else { wind_before };
+            ((uniform.wind, uniform.detail[2]), (uniform.wind_before, uniform.detail[3])) = (wind, before);
             let targets = &mut state.resources;
             self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
             self.uploads.lights_of(encoder, scene, view_index);
@@ -195,9 +252,14 @@ impl Render3D {
                 hardware,
                 software,
             };
+            let mut before = |step: Step, ctx: &mut FrameContext<'_>| {
+                if let Some(before) = &mut self.before {
+                    before(step, ctx.encoder, ctx.scene);
+                }
+            };
             match &mut self.timing {
-                Some(timing) => timing.record(passes, &mut ctx),
-                None => frame::record(passes, &mut ctx),
+                Some(timing) => timing.record(passes, &mut ctx, &mut before),
+                None => frame::record(passes, &mut ctx, &mut before),
             }
             if view.debug != DebugView::Lit && !Debug::draws(view.debug) {
                 self.painter.get_or_insert_with(|| Painter::new(&self.gpu)).record(&mut ctx);
@@ -212,6 +274,7 @@ impl Render3D {
             timing.end(encoder);
         }
         self.picks.end(encoder);
+        self.stats.shadows_waiting = passes.shadow.is_waiting();
         self.stats.instances = world.instances.len() as u32;
         self.stats.error_px = error_px;
     }
@@ -272,11 +335,32 @@ impl Render3D {
         self.uploads.epoch = 0;
         self.views.clear();
         self.pressure = Pressure::default();
+        self.forecast.forget();
     }
 
     /// Two or three frames old. Never waits for the GPU.
     pub fn stats(&self) -> &Stats3D {
         &self.stats
+    }
+
+    /// For a tool that compares pictures. A game never calls it.
+    pub fn hold_still(&mut self, held: HeldStill) {
+        self.held = held;
+    }
+
+    /// Calls something before each step from now on, for a tool that keeps what a later step overwrites.
+    pub fn before_steps(&mut self, before: Option<BeforeStep>) {
+        self.before = before;
+    }
+
+    /// The buffers all views share, for tools that measure or check a frame. `None` before the first one.
+    pub fn scene(&self) -> Option<&SceneResources> {
+        self.scene.as_ref().map(|(scene, _)| scene)
+    }
+
+    /// The textures of a view of the last frame, for the same tools.
+    pub fn targets(&self, view: usize) -> Option<&ViewResources> {
+        self.views.get(view).map(|view| &view.resources)
     }
 
     /// Fills [`Stats3D::gpu_ms`] from now on, or stops it. Every step then ends before the next one starts,
@@ -330,16 +414,23 @@ fn fullest(counters: &[u32; COUNTER_WORDS as usize]) -> f32 {
     if counters[C_OVERFLOW as usize] != 0 { lists.max(1.0) } else { lists }
 }
 
-/// Makes everything coarser, by up to twice the error, while a list or the page heap is about to overflow.
+/// Makes everything coarser while a list or the page heap is about to overflow.
 struct Pressure {
-    coarser: f32,
+    /// So that the lists have room.
+    lists: f32,
+    /// So that the page heap has.
+    heap: f32,
     /// Frames in a row in which pages were missing and the heap had no room.
     starved: u32,
+    /// Frames whose counts still are of something else than what is shown.
+    old: u32,
+    /// How full the fullest list was the last time.
+    before: f32,
 }
 
 impl Default for Pressure {
     fn default() -> Self {
-        Self { coarser: 1.0, starved: 0 }
+        Self { lists: 1.0, heap: 1.0, starved: 0, old: 0, before: 0.0 }
     }
 }
 
@@ -347,19 +438,50 @@ impl Pressure {
     /// A camera that turns quickly asks for pages that then replace others. Only a heap that stays short
     /// after this many frames is too small.
     const STARVED: u32 = 30;
+    /// More would leave nothing but the roots.
+    const MOST: f32 = 64.0;
+    /// Frames from a picture to its counts.
+    const LATE: u32 = 4;
+
+    fn coarser(&self) -> f32 {
+        self.lists.max(self.heap)
+    }
+
+    /// Something else is in view from the next frame on, and with this error it fits. After a cut nothing of the old
+    /// error matters any more.
+    fn expect(&mut self, coarser: f32, cut: bool) {
+        if cut || coarser > self.lists {
+            self.lists = coarser;
+            self.old = Self::LATE;
+        }
+    }
 
     fn update(&mut self, fullest: f32, heap_is_short: bool) {
         self.starved = if heap_is_short { self.starved + 1 } else { 0 };
-        let heap = self.starved >= Self::STARVED;
-        if fullest > 0.8 {
-            // Three frames to the most there is.
-            self.coarser = (self.coarser * 1.26).min(2.0);
-        } else if heap {
-            self.coarser = (self.coarser * 1.01).min(2.0);
-        } else if fullest < 0.6 && !heap_is_short {
-            // Slower than it rises, or it would swing.
-            self.coarser = (self.coarser / 1.005).max(1.0);
+        if self.starved >= Self::STARVED {
+            self.heap = (self.heap * 1.01).min(2.0);
+        } else if !heap_is_short {
+            self.heap = (self.heap / 1.005).max(1.0);
         }
+        if self.old > 0 {
+            self.old -= 1;
+            self.before = fullest;
+            return;
+        }
+        // The counts are some frames old. What will be in the lists now if they went on growing as they did?
+        let growth = if self.before > 0.0 { (fullest / self.before).clamp(1.0, 1.5) } else { 1.0 };
+        let now = fullest * growth.powi(Self::LATE as i32);
+        self.before = fullest;
+        self.lists = match fullest {
+            // Fast enough for a list that is full to have room when the first answer is there.
+            _ if now > 0.8 => self.lists * (now / 0.7).powf(0.4).min(1.26),
+            // Slower than it rises, or it would swing. Four frames in which nothing is known don't fill a list.
+            _ if fullest < 0.15 => self.lists / 1.26,
+            _ if fullest < 0.3 => self.lists / 1.05,
+            _ if fullest < 0.6 => self.lists / 1.005,
+            _ => self.lists,
+        }
+        .clamp(1.0, Self::MOST);
     }
 }
 
@@ -604,9 +726,15 @@ impl Timing {
         }
     }
 
-    fn record(&mut self, passes: &mut Passes, ctx: &mut FrameContext<'_>) {
-        let (Some((queries, _)), true) = (&self.queries, self.recording.is_some() && ctx.view_index < self.views) else {
-            return frame::record(passes, ctx);
+    fn record(
+        &mut self,
+        passes: &mut Passes,
+        ctx: &mut FrameContext<'_>,
+        before: &mut dyn FnMut(Step, &mut FrameContext<'_>),
+    ) {
+        let (Some((queries, _)), true) = (&self.queries, self.recording.is_some() && ctx.view_index < self.views)
+        else {
+            return frame::record(passes, ctx, before);
         };
         let first = ctx.view_index * Self::MARKS;
         let mark = |encoder: &mut wgpu::CommandEncoder, at: usize| {
@@ -621,6 +749,7 @@ impl Timing {
         };
         mark(ctx.encoder, 0);
         for (at, step) in FRAME.iter().enumerate() {
+            before(*step, ctx);
             ctx.encoder.push_debug_group(step.name());
             passes.step(*step, ctx);
             ctx.encoder.pop_debug_group();
@@ -778,8 +907,7 @@ fn cs_pick() {
 ";
 
 fn geometry_entries(scene: &SceneResources) -> [wgpu::BindGroupEntry<'_>; 5] {
-    let buffers =
-        [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, &scene.visible_clusters];
+    let buffers = [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, &scene.visible_clusters];
     let mut at = 0;
     buffers.map(|buffer| {
         at += 1;
@@ -855,8 +983,9 @@ impl Picks {
                 continue;
             };
             let size = view::render_size(view);
-            let rendered =
-                |axis: usize| (u64::from(slot.pixel[axis]) * u64::from(size[axis]) / u64::from(view.extent[axis])) as u32;
+            let rendered = |axis: usize| {
+                (u64::from(slot.pixel[axis]) * u64::from(size[axis]) / u64::from(view.extent[axis])) as u32
+            };
             let ask = GpuPickAsk { pixel: [rendered(0), rendered(1)], slot: at as u32, unused: [0; 61] };
             gpu.queue.write_buffer(&pipeline.asks, (at * size_of::<GpuPickAsk>()) as u64, bytemuck::bytes_of(&ask));
             slot.late.get_or_insert_with(|| Late::new(gpu, "pick read-back", size_of::<GpuPick>() as u64));
@@ -946,11 +1075,7 @@ const PAINT: PassDesc = PassDesc {
     max_storage: 5,
     shader: &[COMMON, TYPES, GEOMETRY, PAINT_WGSL],
     groups: &[
-        &[
-            pass::uniform::<GpuView>(0, F),
-            pass::texture_uint(1, F),
-            pass::uniform::<GpuEnvironment>(2, F),
-        ],
+        &[pass::uniform::<GpuView>(0, F), pass::texture_uint(1, F), pass::uniform::<GpuEnvironment>(2, F)],
         &[pass::storage(0, F), pass::storage(1, F), pass::storage(2, F), pass::storage(3, F), pass::storage(4, F)],
     ],
 };
@@ -1095,27 +1220,89 @@ mod tests {
     fn a_full_list_or_heap_makes_everything_coarser_and_then_it_recovers() {
         let mut pressure = Pressure::default();
         pressure.update(0.7, false);
-        assert_eq!(pressure.coarser, 1.0);
+        assert_eq!(pressure.coarser(), 1.0);
         for _ in 0..4 {
             pressure.update(1.0, false);
         }
-        assert_eq!(pressure.coarser, 2.0);
+        let full = pressure.coarser();
+        assert!((1.5..2.0).contains(&full), "{full}");
         // Between the two marks it stays, so it doesn't swing.
         pressure.update(0.7, false);
-        assert_eq!(pressure.coarser, 2.0);
+        assert_eq!(pressure.coarser(), full);
+        for _ in 0..40 {
+            pressure.update(1.5, false);
+        }
+        assert_eq!(pressure.coarser(), Pressure::MOST);
         for _ in 0..200 {
             pressure.update(0.1, false);
         }
-        assert_eq!(pressure.coarser, 1.0);
+        assert_eq!(pressure.coarser(), 1.0);
         // A turn of the camera is short of pages for a moment, a heap that is too small always.
         for _ in 0..Pressure::STARVED - 1 {
             pressure.update(0.1, true);
         }
-        assert_eq!(pressure.coarser, 1.0);
+        assert_eq!(pressure.coarser(), 1.0);
         for _ in 0..100 {
             pressure.update(0.1, true);
         }
-        assert_eq!(pressure.coarser, 2.0);
+        assert_eq!(pressure.coarser(), 2.0);
+    }
+
+    /// Counts come three frames late, and a list grows by up to the square of how much finer it gets.
+    #[test]
+    fn lists_come_to_rest_below_their_end() {
+        for power in [0.5f32, 1.0, 1.5, 2.0] {
+            for full in [0.5f32, 0.9, 1.2, 3.0, 20.0] {
+                let mut pressure = Pressure::default();
+                let mut late = [0.0; 3];
+                let drawn: Vec<f32> = (0..2000)
+                    .map(|_| {
+                        pressure.update(late[0], false);
+                        let now = full * pressure.coarser().powf(-power);
+                        late = [late[1], late[2], now];
+                        now
+                    })
+                    .collect();
+                // More than the largest error can help against.
+                if full * Pressure::MOST.powf(-power) > 0.7 {
+                    continue;
+                }
+                let over = drawn.iter().rposition(|full| *full > 1.0).map_or(0, |at| at + 1);
+                let most = full.ln().max(0.0) / power / 0.14 + 5.0;
+                assert!(over as f32 <= most, "{over} frames with {full} and power {power}");
+                if full > 1.0 {
+                    assert!((0.55..0.85).contains(&drawn[1999]), "{} with {full} and power {power}", drawn[1999]);
+                }
+            }
+        }
+    }
+
+    /// A camera that comes near more and more, so that ever more is in the lists.
+    #[test]
+    fn lists_that_fill_up_steadily_never_get_full() {
+        for growth in [1.03f32, 1.06, 1.1] {
+            let mut pressure = Pressure::default();
+            let mut late = [0.3; 3];
+            for frame in 0..600 {
+                pressure.update(late[0], false);
+                let now = (0.3 * growth.powi(frame)).min(4.0) / pressure.coarser();
+                assert!(now <= 1.0, "frame {frame} with {growth}: {now}");
+                late = [late[1], late[2], now];
+            }
+        }
+    }
+
+    #[test]
+    fn after_a_cut_the_forecast_counts_until_the_picture_is_known() {
+        let mut pressure = Pressure::default();
+        (0..4).for_each(|_| pressure.update(1.0, false));
+        pressure.expect(3.0, true);
+        (0..Pressure::LATE).for_each(|_| pressure.update(0.1, false));
+        assert_eq!(pressure.coarser(), 3.0);
+        pressure.expect(1.5, false);
+        assert_eq!(pressure.coarser(), 3.0, "a turn makes nothing finer");
+        pressure.expect(1.0, true);
+        assert_eq!(pressure.coarser(), 1.0);
     }
 
     #[test]
@@ -1185,8 +1372,13 @@ mod tests {
                 world.instances = (0..instances).map(|i| instance_at(i, 0.0)).collect();
                 let down = glam::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
                 let camera = Camera { position: Vec3::Y * 8.0, rotation: down, ..Default::default() };
-                world.views =
-                    vec![View3D { layer: GpuLayer(0), extent: [320, 200], camera, previous: camera, ..Default::default() }];
+                world.views = vec![View3D {
+                    layer: GpuLayer(0),
+                    extent: [320, 200],
+                    camera,
+                    previous: camera,
+                    ..Default::default()
+                }];
                 Self { device, render, layers: GpuLayers::default(), world }
             }
 
@@ -1288,6 +1480,51 @@ mod tests {
             (rig.world.epoch, rig.world.moved) = (5, vec![more - 1..more]);
             rig.draw();
             assert_eq!(rig.instances(), rig.world.instances);
+        }
+
+        /// What isn't made here is made on the window's thread when a scene first needs it, and the window stands still.
+        #[test]
+        #[ignore = "needs a GPU"]
+        fn everything_can_be_made_before_a_scene_needs_it() {
+            let mut rig = Rig::new(1);
+            rig.world.views[0].settings.reflections = false;
+            rig.world.environment.fog_density = 0.0;
+            let made = |rig: &Rig| {
+                let passes = &rig.render.scene.as_ref().unwrap().1;
+                [passes.glass.is_made(), passes.probe.is_made(), passes.fog.is_made(), passes.grass.is_made()]
+            };
+            rig.render.make(&rig.world, false);
+            assert_eq!(made(&rig), [false; 4], "a game doesn't wait for what it hasn't got");
+            rig.world.environment.fog_density = 0.1;
+            rig.render.make(&rig.world, false);
+            assert_eq!(made(&rig), [false, false, true, false]);
+            rig.render.make(&rig.world, true);
+            assert_eq!(made(&rig), [true; 4]);
+        }
+
+        /// The published street stood still for a second when its first window pane arrived.
+        #[test]
+        #[ignore = "needs a GPU"]
+        fn glass_that_comes_later_does_not_hold_up_the_frame() {
+            let mut rig = Rig::new(1);
+            rig.world.views[0].settings.reflections = false;
+            rig.render.make(&rig.world, false);
+            rig.draw();
+            assert!(!rig.render.is_making());
+            rig.world.environment.fog_density = 0.1;
+            rig.world.epoch += 1;
+            rig.draw();
+            let fog = |rig: &Rig| rig.render.scene.as_ref().unwrap().1.fog.is_made();
+            assert_eq!((rig.render.is_making(), fog(&rig)), (true, false));
+            for _ in 0..1000 {
+                if fog(&rig) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                rig.world.epoch += 1;
+                rig.draw();
+            }
+            assert_eq!((rig.render.is_making(), fog(&rig)), (false, true));
         }
 
         #[test]

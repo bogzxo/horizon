@@ -1,3 +1,7 @@
+#[cfg(windows)]
+#[path = "horizon_player/output.rs"]
+mod output;
+
 use std::{
     cell::{Cell, RefCell},
     env,
@@ -145,13 +149,24 @@ fn options() -> Result<Option<Options>, String> {
     }))
 }
 
-/// Extracts `entry_scene: "..."` from a `project.hor` manifest if present.
+/// The cooked models of a 3D game stay in the file until they are unpacked.
 #[cfg(feature = "scripting")]
+fn open_pack(path: &std::path::Path) -> std::io::Result<Pack> {
+    #[cfg(feature = "nanite")]
+    let stays = |name: &str| name.starts_with(horizon::assets3d::CACHE_DIRECTORY);
+    #[cfg(not(feature = "nanite"))]
+    let stays = |_: &str| false;
+    Pack::open_leaving(path, stays)
+}
+
 /// Where the meshes and maps of a pack with 3D scenes are cooked from: a folder in the user's cache that gets the
 /// models the pack holds. Its name says what is in them, so a new version of the game has another one, and a
 /// second start finds everything cooked. Nothing for a pack without 3D.
 #[cfg(all(feature = "nanite", feature = "scripting"))]
 fn unpack_models(pack: &Pack, games: &std::path::Path) -> std::io::Result<Option<PathBuf>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use horizon::assets3d::{CACHE_DIRECTORY, PACKED_INDEX};
     const KINDS: [&str; 11] = ["glb", "gltf", "bin", "obj", "mtl", "hmesh", "png", "jpg", "jpeg", "webp", "hlight"];
     let starts_3d = |path: &String| {
         let text = String::from_utf8_lossy(pack.get(path).unwrap_or_default());
@@ -162,28 +177,66 @@ fn unpack_models(pack: &Pack, games: &std::path::Path) -> std::io::Result<Option
     if !files.iter().any(|path| path.ends_with(".hor") && starts_3d(path)) {
         return Ok(None);
     }
-    files.retain(|path| path.rsplit_once('.').is_some_and(|(_, kind)| KINDS.contains(&&*kind.to_ascii_lowercase())));
+    let is_cooked = |path: &str| path.starts_with(CACHE_DIRECTORY);
+    let is_model = |path: &str| path.rsplit_once('.').is_some_and(|(_, kind)| KINDS.contains(&&*kind.to_ascii_lowercase()));
+    files.retain(|path| is_cooked(path) || is_model(path));
     let mut name = blake3::Hasher::new();
+    let mut index = None;
     for path in &files {
-        let bytes = pack.get(path).unwrap_or_default();
+        // A cooked file is called by what is in it, and reading gigabytes at every start takes seconds.
+        let named = is_cooked(path) && !path.ends_with(PACKED_INDEX);
+        let bytes = if named { Vec::new() } else { pack.read(path)? };
         name.update(&(path.len() as u64).to_le_bytes()).update(path.as_bytes());
-        name.update(&(bytes.len() as u64).to_le_bytes()).update(bytes);
+        name.update(&(bytes.len() as u64).to_le_bytes()).update(&bytes);
+        if path.ends_with(PACKED_INDEX) {
+            index = Some((path, bytes));
+        }
     }
     let folder = games.join(&*name.finalize().to_hex());
     let whole = folder.join(".whole");
     if !whole.exists() {
-        for path in &files {
-            let file = folder.join(path);
-            std::fs::create_dir_all(file.parent().unwrap_or(&folder))?;
-            std::fs::write(file, pack.get(path).unwrap_or_default())?;
-        }
+        // Checking what is read is the most work, so several files are done at once.
+        let (next, workers) = (AtomicUsize::new(0), std::thread::available_parallelism().map_or(4, |n| n.get().min(8)));
+        let unpack = || {
+            while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let file = folder.join(path);
+                std::fs::create_dir_all(file.parent().unwrap_or(&folder))?;
+                pack.unpack(path, &file)?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        std::thread::scope(|scope| {
+            let running: Vec<_> = (0..workers).map(|_| scope.spawn(unpack)).collect();
+            running.into_iter().try_for_each(|thread| thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+        })?;
         // Written last, so that a start that was cut short is made again.
         std::fs::create_dir_all(&folder)?;
         std::fs::write(whole, "")?;
     }
+    // The other cooked files say themselves when they are damaged. Without this one nobody would know of them.
+    if let Some((path, bytes)) = index
+        && std::fs::read(folder.join(path)).ok().as_ref() != Some(&bytes)
+    {
+        std::fs::write(folder.join(path), bytes)?;
+    }
     Ok(Some(folder))
 }
 
+/// Writes one of the files again that [`unpack_models`] has put into `folder`. Whoever still reads the old one can.
+#[cfg(all(feature = "nanite", feature = "scripting"))]
+fn unpack_again(pack: &std::path::Path, folder: &std::path::Path, file: &std::path::Path) -> bool {
+    let Ok(name) = file.strip_prefix(folder) else { return false };
+    let name = name.to_string_lossy().replace('\\', "/");
+    let new = file.with_extension("tmp");
+    let done = open_pack(pack).and_then(|pack| pack.unpack(&name, &new)).and_then(|()| std::fs::rename(&new, file));
+    if done.is_err() {
+        _ = std::fs::remove_file(&new);
+    }
+    done.is_ok()
+}
+
+/// Extracts `entry_scene: "..."` from a `project.hor` manifest if present.
+#[cfg(feature = "scripting")]
 fn entry_scene_from_manifest(files: &dyn ProjectFiles) -> Option<String> {
     let bytes = files.read("project.hor").ok()?;
     let text = String::from_utf8(bytes).ok()?;
@@ -266,6 +319,13 @@ fn script_value(value: &bridge::json::Value) -> Value {
     }
 }
 
+/// The names that lead to an entity of the scene, also to one that an editor has put there while the game ran.
+#[cfg(feature = "scripting")]
+fn scene_path<'a>(host: &'a GameplayHost, world: &'a World, id: EntityId) -> Option<&'a str> {
+    let added = || world.resources.get::<horizon::AddedToScene>()?.0.get(&id).map(String::as_str);
+    host.scene_path(id).or_else(added)
+}
+
 /// The entity `args.entity` names: its id, or its name or scene path.
 #[cfg(feature = "scripting")]
 fn entity_argument(
@@ -281,7 +341,7 @@ fn entity_argument(
             world
                 .iter()
                 .map(|(e, _)| e)
-                .find(|&e| host.scene_path(e) == Some(name))
+                .find(|&e| scene_path(host, world, e) == Some(name))
                 .or_else(|| world.find(name))
         }
     };
@@ -383,7 +443,7 @@ fn pick_at(
         Some(bridge::json::json!({
             "entityId": wire_id(id),
             "entityName": name,
-            "scenePath": host.scene_path(id),
+            "scenePath": scene_path(host, world, id),
             "prefab": host.declared_prefab(id),
             "lastPoseWriter": writer,
         }))
@@ -414,7 +474,7 @@ fn handle_time_travel(
                         "entityId": wire_id(id),
                         "name": entity.name,
                         "parentId": entity.parent().map(wire_id),
-                        "scenePath": host.scene_path(id),
+                        "scenePath": scene_path(host, world, id),
                     })
                 })
                 .collect();
@@ -667,6 +727,11 @@ impl Player {
                 self.has_mouse = on;
                 ctx.commands.grab_pointer(on);
             }
+            let look = host.pipeline3d();
+            let resources = &mut ctx.world.resources;
+            if resources.get::<horizon::gameplay::Pipeline3D>().copied().unwrap_or_default() != look {
+                resources.insert(look);
+            }
             let sounds = host.take_sounds();
             if !sounds.is_empty() {
                 let requests = ctx.world.resources.get_or_default::<horizon::sound3d::SoundRequests3D>();
@@ -895,7 +960,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         Option<String>,
         Option<Vec<u8>>,
     ) = if let Some(pack_path) = &options.pack {
-        let pack = Pack::open(pack_path)?;
+        let pack = open_pack(pack_path)?;
         let path = options
             .scene
             .clone()
@@ -1043,7 +1108,17 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     #[cfg(feature = "nanite")]
     if let Some(models) = &models {
         use horizon::{assets3d::CookService, core::threading::WorkScheduler, scene3d::Meshes3D};
-        engine.resources.insert(Meshes3D::new(CookService::new(models, WorkScheduler::new(4))));
+        let work = WorkScheduler::new(4);
+        #[cfg(feature = "scripting")]
+        let service = if let Some(pack) = options.pack.clone() {
+            let folder = models.clone();
+            CookService::of_game(models, work, move |file| unpack_again(&pack, &folder, file))
+        } else {
+            CookService::new(models, work)
+        };
+        #[cfg(not(feature = "scripting"))]
+        let service = CookService::new(models, work);
+        engine.resources.insert(Meshes3D::new(service));
     }
     #[cfg(feature = "nanite")]
     if options.headless_ticks.is_none() {
@@ -1056,6 +1131,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     }
     if let Some(endpoint) = &options.bridge {
         let mut link = bridge::spawn_io_pump(bridge::connect_endpoint(endpoint)?)?;
+        end_with_the_editor(link.clone());
         let hello = link.send(&BridgeMessage::Hello(HelloMessage {
             protocol_version: bridge::PROTOCOL_VERSION,
             pid: std::process::id() as i32,
@@ -1073,6 +1149,8 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         let local = LocalBridge::new(link).with_authoring();
         #[cfg(feature = "scripting")]
         let local = if let Some(host_rc) = gameplay.clone() {
+            let lent = host_rc.clone();
+            let local = local.with_registry(move |work| work(lent.borrow().registry()));
             let (scripts, root) = (host_rc.clone(), options.project.clone());
             let root = root.and_then(|root| Some(root.canonicalize().ok()?.to_str()?.trim_start_matches(r"\\?\").to_owned()));
             let mut began = None;
@@ -1157,12 +1235,24 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     })
 }
 
+/// The game of an editor that crashed or was ended has nobody who could stop it. A thread looks, because
+/// the game may be paused, wait for a debugger or hang in a script. A debugger that leaves keeps the link.
+fn end_with_the_editor(link: bridge::MemoryLink) {
+    std::thread::spawn(move || {
+        while !link.is_closed() {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::process::exit(0);
+    });
+}
+
 /// Writes the NativeAOT image of a game's scripts.
 #[cfg(feature = "scripting")]
 fn emit_hni(options: &Options, output: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     let started = std::time::Instant::now();
     let project = match (&options.pack, &options.project) {
-        (Some(pack), _) => ScriptProject::scan(&Pack::open(pack)?),
+        (Some(pack), _) => ScriptProject::scan(&open_pack(pack)?),
         (None, Some(project)) => ScriptProject::scan(&DirFiles(project.canonicalize()?)),
         (None, None) => return Err("missing --project or --pack".into()),
     };
@@ -1265,20 +1355,115 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// A published game that somebody started by hand. Nobody reads there what it prints: its console closes with it, or
+/// there is none. A test, a script and Hex read what it prints and get no window.
+fn started_by_hand(options: &Options, log: bool) -> bool {
+    use std::io::IsTerminal;
+    if options.pack.is_none() || options.bridge.is_some() || options.headless_ticks.is_some() {
+        return false;
+    }
+    opened_from_desktop(log) || std::io::stderr().is_terminal()
+}
+
+/// Nothing of what the program prints can be seen anywhere.
+fn opened_from_desktop(log: bool) -> bool {
+    // What the Finder opens belongs to launchd.
+    #[cfg(target_os = "macos")]
+    if std::os::unix::process::parent_id() == 1 {
+        return true;
+    }
+    log
+}
+
+/// Tells in a window of the system why the game ended.
+fn tell(title: &str, why: &str, log: Option<&std::path::Path>) {
+    use horizon::ui::platform::PlatformDialogs;
+    PlatformDialogs::register_native();
+    PlatformDialogs::show_error(title, &for_the_player(why, log));
+}
+
+/// The reason, what helps against it, and where to read more.
+fn for_the_player(why: &str, log: Option<&std::path::Path>) -> String {
+    let mut said = why.to_owned();
+    if let Some(first) = said.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    #[cfg(feature = "scripting")]
+    if why.starts_with(Pack::DAMAGED) {
+        said += ".\n\nCopy or download the whole game again.";
+    }
+    if let Some(log) = log {
+        said += &format!("\n\nWhat the game printed is in {}", log.display());
+    }
+    said
+}
+
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    let log = output::open();
+    #[cfg(not(windows))]
+    let log: Option<PathBuf> = None;
+    let log = log.as_deref();
+    let mut by_hand = false;
     let result = match options() {
-        Ok(Some(options)) => run(options),
+        Ok(Some(options)) => {
+            by_hand = started_by_hand(&options, log.is_some());
+            // The fault itself was printed when it happened.
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(options))) {
+                Ok(result) => result,
+                Err(fault) => {
+                    if by_hand {
+                        tell("The game had to stop", "Something in the game went wrong.", log);
+                    }
+                    std::panic::resume_unwind(fault);
+                }
+            }
+        }
         Ok(None) => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
-        Err(error) => Err(format!("{error}\n{USAGE}").into()),
+        Err(error) => {
+            // Only the program was copied and not the file beside it. Who opened it can't do anything with the usage.
+            #[cfg(feature = "scripting")]
+            if env::args_os().len() == 1 && opened_from_desktop(log.is_some()) {
+                tell("The game can't run", &format!("{} (game.hpak is missing)", Pack::DAMAGED), log);
+            }
+            Err(format!("{error}\n{USAGE}").into())
+        }
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            if log.is_some() {
+                println!("horizon-player: ended");
+            }
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("horizon-player: {error}");
+            if by_hand {
+                tell("The game can't run", &error.to_string(), log);
+            }
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(all(test, feature = "scripting"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_says_what_helps_against_a_damaged_game() {
+        let why = Pack::from_bytes(b"hello").unwrap_err().to_string();
+        let said = for_the_player(&why, Some("Dash.log".as_ref()));
+        let paragraphs: Vec<_> = said.split("\n\n").collect();
+        assert_eq!(paragraphs, [
+            "The game's files are damaged or incomplete (truncated index).",
+            "Copy or download the whole game again.",
+            "What the game printed is in Dash.log",
+        ]);
+        // Another fault doesn't get better with a new copy.
+        assert_eq!(for_the_player("no graphics card was found", None), "No graphics card was found");
     }
 }

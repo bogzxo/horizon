@@ -2,6 +2,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3};
+use horizon_nanite::format::parents_of;
 use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::TriMesh;
 use horizon_nanite::{NaniteMesh, bvh_levels, gpu_mesh};
@@ -16,8 +17,7 @@ use crate::shaders::{COMMON, SHADOW, TYPES};
 use crate::view::{self, ViewInputs, instance_rows};
 use crate::{Caps3D, HardwareRaster, Settings3D, SoftwareRaster};
 
-pub const BACKENDS: &[&str] =
-    if cfg!(target_os = "macos") { &["Metal"] } else { &["Vulkan", "DX12 with FXC", "DX12 with DXC"] };
+pub const BACKENDS: &[&str] = if cfg!(target_os = "macos") { &["Metal"] } else { &["Vulkan", "DX12 with FXC", "DX12 with DXC"] };
 const ONLY: &str = "HORIZON_GPU_TEST_ONLY";
 
 /// Runs a test on every backend, each in a process of its own. `HORIZON_GPU_TEST_ONLY` picks one by its name.
@@ -28,7 +28,8 @@ pub fn each(test: &str, run: impl FnOnce(&'static str, Gpu)) {
         let name = BACKENDS.iter().find(|b| **b == only).unwrap_or_else(|| panic!("there is no {only:?}"));
         return run(name, device(name));
     }
-    let backends = BACKENDS.iter().filter(|b| cfg!(windows) || **b == "Vulkan" || **b == "Metal").filter(|b| has_dxc || !b.ends_with("DXC"));
+    let backends =
+        BACKENDS.iter().filter(|b| cfg!(windows) || **b == "Vulkan" || **b == "Metal").filter(|b| has_dxc || !b.ends_with("DXC"));
     let mut failed = vec![];
     for backend in backends {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -57,8 +58,7 @@ pub fn device(name: &str) -> Gpu {
         description.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::DynamicDxc { dxc_path };
     }
     let instance = wgpu::Instance::new(description);
-    let options =
-        wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() };
+    let options = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() };
     let adapter = pollster::block_on(instance.request_adapter(&options)).expect(name);
     let info = adapter.get_info();
     // The limits of core WebGPU, and timestamps for the test that measures.
@@ -128,6 +128,11 @@ pub struct Page {
     pub number: u32,
     pub texels: Vec<f32>,
 }
+
+/// As in store.wgsl.
+const O_DRAWN: u64 = 8192;
+const S_PAIRS: usize = 284;
+const S_UNDER_PAIRS: usize = 644;
 
 pub struct Rig {
     pub name: &'static str,
@@ -228,6 +233,35 @@ impl Rig {
         self.gpu.queue.write_buffer(&self.scene.page_table, u64::from(base) * 4, bytemuck::cast_slice(&slots));
     }
 
+    /// Pages of geometry that the last camera and its shadows asked for.
+    pub fn asked(&self) -> Vec<u32> {
+        let count: Vec<u32> = read(&self.gpu, &self.scene.counters, C_REQUESTS.into(), 1);
+        let asked: Vec<[u32; 2]> = read(&self.gpu, &self.scene.requests, 0, count[0].clamp(1, REQUEST_CAP).into());
+        asked.iter().take(count[0] as usize).map(|[page, _]| *page).collect()
+    }
+
+    /// Puts the pages of a mesh that the last frame asked for into memory, and before them those they depend on. `there` says
+    /// which ones are. Returns how many came.
+    pub fn bring(&self, mesh: usize, cooked: &NaniteMesh, there: &mut [bool]) -> usize {
+        let base = self.page_base[mesh];
+        let before = there.iter().filter(|t| **t).count();
+        let mut next: Vec<u32> = self.asked().into_iter().filter_map(|page| page.checked_sub(base)).collect();
+        while let Some(page) = next.pop() {
+            if there.get(page as usize) == Some(&false) {
+                there[page as usize] = true;
+                next.extend(&cooked.page_parents[parents_of(&cooked.pages[page as usize])]);
+            }
+        }
+        self.stream(mesh, there.len() as u32, |page| there[page as usize]);
+        there.iter().filter(|t| **t).count() - before
+    }
+
+    /// Stamps every page of a mesh with the last frame, as a camera does that has asked for all of them in it.
+    pub fn stamp(&self, mesh: usize, pages: u32) {
+        let at = u64::from(self.scene.capacity.virtual_pages + self.page_base[mesh]) * 4;
+        self.gpu.queue.write_buffer(&self.scene.page_table, at, bytemuck::cast_slice(&vec![self.frame; pages as usize]));
+    }
+
     /// Leaves a mesh out, as one is whose first pages are still on their way.
     pub fn take_mesh(&self, mesh: usize) {
         self.write_record(mesh, GpuMesh { bvh_base: self.scene.capacity.bvh_nodes - 1, ..Zeroable::zeroed() });
@@ -300,7 +334,7 @@ impl Rig {
                     Step::HardwareRaster(pass) => self.raster.record(&mut ctx, pass),
                     Step::SoftwareRaster(_) | Step::MergeSoftware(_) => {}
                     Step::ShadowPages => {
-                        self.shadow.record(&mut ctx, self.arrived);
+                        self.shadow.record(&mut ctx, self.arrived, 0);
                         break;
                     }
                     other => panic!("{other:?} comes after the shadow pages"),
@@ -328,6 +362,18 @@ impl Rig {
         let state = self.state();
         assert_eq!(state[1], 0, "{}: a list was full", self.name);
         state[3]
+    }
+    /// How the last camera drew its pages: whole, over what is still, with that drawn first, and with that copied first.
+    pub fn ways(&self) -> [u32; 4] {
+        let entries: Vec<u32> = read(&self.gpu, &self.pool().orders, O_DRAWN, u64::from(self.drawn()).max(1));
+        let mut ways = [0; 4];
+        entries.iter().take(self.drawn() as usize).for_each(|entry| ways[(entry >> 12) as usize] += 1);
+        ways
+    }
+    /// Pairs of a cluster and a page that the last camera drew.
+    pub fn pairs(&self) -> u32 {
+        let state = self.state();
+        [S_PAIRS, S_UNDER_PAIRS].iter().map(|at| state[*at..at + 4].iter().sum::<u32>()).sum()
     }
     /// Takes the time of this many frames from now on, with one camera.
     pub fn measure(&mut self, frames: u32) {
@@ -364,8 +410,7 @@ impl Rig {
     pub fn times(&self) -> Vec<[f32; 4]> {
         let (set, count) = self.shadow.times.as_ref().unwrap();
         let usage = wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC;
-        let desc =
-            wgpu::BufferDescriptor { label: Some("times"), size: u64::from(*count) * 8, usage, mapped_at_creation: false };
+        let desc = wgpu::BufferDescriptor { label: Some("times"), size: u64::from(*count) * 8, usage, mapped_at_creation: false };
         let output = self.gpu.device.create_buffer(&desc);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         encoder.resolve_query_set(set, 0..*count, &output, 0);
@@ -375,6 +420,16 @@ impl Rig {
         let between = |m: &[u64], a: usize, b: usize| m[b].saturating_sub(m[a]) as f32 * period;
         marks.chunks(MARKS as usize).map(|m| [between(m, 0, 3), between(m, 0, 1), between(m, 1, 2), between(m, 2, 3)]).collect()
     }
+    /// The number a page has when every level of the sun is in its own table. Levels change tables when the sun moves.
+    fn by_level(&self, page: u32) -> u32 {
+        let (camera, table) = (page / CAMERA_PAGES, page % CAMERA_PAGES / LEVEL_PAGES);
+        let Some(clip) = self.shadow.cameras.get(camera as usize).filter(|_| page < LOCAL_PAGES).map(|c| &c.clip) else {
+            return page;
+        };
+        let level = (0..SUN_VIEWS).find(|level| clip.view(*level).table == table as usize).unwrap();
+        camera * CAMERA_PAGES + level as u32 * LEVEL_PAGES + page % LEVEL_PAGES
+    }
+
     /// The virtual pages the last camera has drawn.
     pub fn drawn_pages(&self) -> Vec<u32> {
         let words: Vec<u32> = read(&self.gpu, &self.pool().masks, M_DRAWN, MASK_WORDS.into());
@@ -382,7 +437,72 @@ impl Rig {
             let bits = *bits;
             (0..32).filter(move |b| bits >> b & 1 == 1).map(move |b| word as u32 * 32 + b)
         };
-        words.iter().enumerate().flat_map(bits).collect()
+        words.iter().enumerate().flat_map(bits).map(|page| self.by_level(page)).collect()
+    }
+
+    /// Whether a page belongs to the spare table of the sun, and that has frames left before anybody reads it.
+    fn is_unread(&self, page: u32) -> bool {
+        page < LOCAL_PAGES
+            && self.by_level(page) % CAMERA_PAGES / LEVEL_PAGES == SPARE as u32
+            && self.shadow.cameras[(page / CAMERA_PAGES) as usize].clip.turn().is_some_and(|(_, left)| left > 1)
+    }
+
+    /// How many pages of the sun the last camera wanted and could not read in the last frame. Every one of them has a
+    /// coarser page that answers wherever it is asked, or this fails.
+    pub fn hidden(&self) -> usize {
+        let pool = self.pool();
+        let slots: Vec<[u32; 4]> = read(&self.gpu, &pool.slots, 0, pool.slot_count().into());
+        let table: Vec<u32> = read(&self.gpu, &self.scene.shadow_table, 0, VIRTUAL_PAGES.into());
+        let camera = self.world.views.len() as u32 - 1;
+        let clip = &self.shadow.cameras[camera as usize].clip;
+        let mut hidden = 0;
+        for [page, used, ..] in slots {
+            if page == 0 || used != self.shadow.clock || (page - 1) / CAMERA_PAGES != camera || page > LOCAL_PAGES {
+                continue;
+            }
+            if table[page as usize - 1] != 0 || self.is_unread(page - 1) {
+                continue;
+            }
+            hidden += 1;
+            let level = (self.by_level(page - 1) % CAMERA_PAGES / LEVEL_PAGES) as usize;
+            let (wrap, side) = (clip.view(level).wrap, PAGES as u32);
+            let place = (page - 1) % LEVEL_PAGES;
+            let at = [(place % side).wrapping_sub(wrap[0]) % side, (place / side).wrapping_sub(wrap[1]) % side];
+            let answers = answers(clip, &table[(camera * CAMERA_PAGES) as usize..], level, at.map(|v| v as i32));
+            assert!(answers, "{}: nothing answers for page {at:?} of level {level}", self.name);
+        }
+        hidden
+    }
+
+    /// Says which level of the sun answers around a point the last camera sees, the coarsest of those the filter reads.
+    /// `first` is the level a pixel there asks for. Fails when none answers.
+    pub fn levels_that_answer(&self) -> impl Fn(Vec3, usize) -> usize {
+        let table: Vec<u32> = read(&self.gpu, &self.scene.shadow_table, 0, VIRTUAL_PAGES.into());
+        let camera = self.world.views.len() - 1;
+        let clip = self.shadow.cameras[camera].clip.clone();
+        let table = table[camera * CAMERA_PAGES as usize..][..CAMERA_PAGES as usize].to_vec();
+        move |position, first| {
+            let level_at = |position: Vec3| {
+                let answers = |level: &usize| {
+                    let view = clip.view(*level);
+                    let at = view.view_proj * (position.as_dvec3() - view.origin).as_vec3().extend(1.0);
+                    let page = [at.x, -at.y].map(|v| ((v * 0.5 + 0.5) * PAGES as f32).floor());
+                    if page.iter().any(|v| *v < 0.0 || *v >= PAGES as f32) {
+                        return false;
+                    }
+                    let [x, y] = [0, 1].map(|side| (page[side] as u32 + view.wrap[side]) % PAGES as u32);
+                    table[view.table * LEVEL_PAGES as usize + (y * PAGES as u32 + x) as usize] != 0
+                };
+                (first..LEVELS).find(answers).unwrap_or_else(|| panic!("no level answers at {position}"))
+            };
+            // The point is moved off its surface by one and a half texels, and the filter is as wide.
+            let reach = 3.0 * clip.view(level_at(position)).texel as f32;
+            [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, -Vec3::X, -Vec3::Z]
+                .map(|way| level_at(position + way * reach))
+                .into_iter()
+                .max()
+                .unwrap()
+        }
     }
 
     /// What the atlas holds for every page that was wanted in the last frame.
@@ -409,13 +529,17 @@ impl Rig {
             if page == 0 || used != self.shadow.clock {
                 continue;
             }
+            // A level that is being drawn for the next sun may lack pages until its last frame, and nobody reads it before.
+            if table[page as usize - 1] == 0 && self.is_unread(page - 1) {
+                continue;
+            }
             assert_eq!(table[page as usize - 1], slot as u32 + 1, "{}: page {} is wanted and hidden", self.name, page - 1);
             let corner = [slot as u32 % pool.size[0], slot as u32 / pool.size[0]].map(|v| (v * PAGE_TEXELS) as usize);
             let rows = (0..PAGE_TEXELS as usize).flat_map(|y| {
                 let at = (corner[1] + y) * texture.width() as usize + corner[0];
                 atlas[at..at + PAGE_TEXELS as usize].iter().copied()
             });
-            pages.push(Page { number: page - 1, texels: rows.collect() });
+            pages.push(Page { number: self.by_level(page - 1), texels: rows.collect() });
         }
         pages.sort_unstable_by_key(|p| p.number);
         pages
@@ -450,8 +574,7 @@ impl Rig {
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries });
             pass.set_bind_group(number as u32, &group, &[]);
         }
-        let nothing =
-            device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layouts[2], entries: &[] });
+        let nothing = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layouts[2], entries: &[] });
         pass.set_bind_group(2, &nothing, &[]);
         pass.set_bind_group(3, &self.sampled(&layouts[3]), &[]);
         pass.dispatch_workgroups(size[0], size[1], 1);
@@ -513,4 +636,23 @@ pub fn looking(from: Vec3, to: Vec3, extent: [u32; 2], shadow_pool: [u32; 2]) ->
     let camera = Camera { position: from, rotation, ..Default::default() };
     let settings = Settings3D { shadow_pool, ..Default::default() };
     View3D { extent, camera, previous: camera, settings, ..Default::default() }
+}
+
+/// Whether a page of the sun or coarser ones are there for all of it. It goes up the levels as `cs_above` does.
+fn answers(clip: &SunClip, table: &[u32], level: usize, at: [i32; 2]) -> bool {
+    let view = clip.view(level);
+    let [x, y] = [0, 1].map(|side| (at[side] as u32 + view.wrap[side]) % PAGES as u32);
+    if table[view.table * LEVEL_PAGES as usize + (y * PAGES as u32 + x) as usize] != 0 {
+        return true;
+    }
+    if level + 1 == LEVELS {
+        return false;
+    }
+    let reach = i32::from(view.turned);
+    let above = [0, 1].map(|side| (at[side] + view.inside[side] - reach) >> 1..=(at[side] + view.inside[side] + reach) >> 1);
+    let inside = 0..PAGES;
+    let [columns, rows] = above;
+    rows.filter(|row| inside.contains(row)).all(|row| {
+        columns.clone().filter(|column| inside.contains(column)).all(|column| answers(clip, table, level + 1, [column, row]))
+    })
 }

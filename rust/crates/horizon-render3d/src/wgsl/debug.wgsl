@@ -54,9 +54,9 @@ fn fs_wire(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let data = cluster_data(item.cluster);
     let t = triangle(item.cluster, data, seen.y);
     let i = instances[item.instance];
-    let a = to_world(i.world, position(data, t.vertices.x)) - view.camera_pos;
-    let b = to_world(i.world, position(data, t.vertices.y)) - view.camera_pos;
-    let c = to_world(i.world, position(data, t.vertices.z)) - view.camera_pos;
+    let a = to_world(i.world, bent(item.cluster, data, t.vertices.x, item.instance, false)) - view.camera_pos;
+    let b = to_world(i.world, bent(item.cluster, data, t.vertices.y, item.instance, false)) - view.camera_pos;
+    let c = to_world(i.world, bent(item.cluster, data, t.vertices.z, item.instance, false)) - view.camera_pos;
     let normal = normalize(cross(b - a, c - a));
     let shade = vec3<f32>(0.24, 0.26, 0.30) * (0.7 + 0.3 * abs(dot(normal, normalize(vec3<f32>(0.4, 0.8, 0.45)))));
     let clip = array<vec4<f32>, 3>(

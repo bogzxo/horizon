@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use horizon_core::log_warning;
-use horizon_nanite::gpu::{GpuEnvironment, GpuLight};
+use horizon_nanite::gpu::{C_REQUESTS, GpuEnvironment, GpuLight};
 
 use super::ease::ease;
 use super::grid::{Grid, rows};
@@ -34,6 +34,16 @@ const ANSWERS: usize = 64;
 const FADE: f32 = 30.0;
 /// Frames without a new mesh before probes are drawn. While a scene loads, each new mesh would have all of them drawn again.
 const CALM: u32 = 8;
+/// Metres from its place in the grid where a probe begins to look for one. Walls and floors are at round places as grids are,
+/// and exactly on a surface rounding would decide on which side of it a probe stands.
+const BESIDE: Vec3 = Vec3::new(0.0031, 0.0047, 0.0023);
+/// Pages a face may ask for. If it misses more it asks again.
+const PAGES: u64 = 128;
+/// Bytes of how many pages a face misses, and which.
+const ASKED: u64 = 8 + PAGES * 8;
+/// Times a probe looks around at most while pages are missing. The show's room takes four. Where a camera moves pages may come
+/// all the time, and a volume must not wait for that.
+const PATIENCE: u8 = 12;
 
 /// `Gather` in gather.wgsl.
 #[repr(C)]
@@ -95,20 +105,49 @@ fn judge(around: &Around, moved: Vec3, spacing: f32, moves_left: bool) -> Verdic
     if around.front < NEAR * 2.0 { Verdict::Off } else { Verdict::Stays }
 }
 
+/// What is known of a probe since it was drawn.
+#[derive(Clone, Copy, Debug)]
+struct Answer {
+    around: Around,
+    /// Some of what it saw was coarser than it should be, because pages were missing.
+    coarse: bool,
+}
+
+/// First each probe looks for a place, for which nobody needs any light. Then it is drawn where it stands.
 #[derive(Clone, Copy, Debug)]
 struct Probe {
     /// The volume it belongs to.
     grid: u16,
+    /// It has no place yet, or what stands around it isn't what it was.
+    looks: bool,
+    /// Times it looked while pages were missing.
+    waited: u8,
     /// Times it will be drawn again.
     left: u8,
     moves: u8,
     counts: bool,
-    /// It has been drawn, and nobody knows yet whether it can stay.
+    /// It has been drawn in this round.
     asked: bool,
-    moved: Vec3,
+    answer: Option<Answer>,
+    /// It has been drawn with light since the volume is there.
+    lit: bool,
+    /// How far it is from its place in the grid. What the GPU shows stays where it was until it is drawn here with light.
+    at: Vec3,
     /// What it had around it the last time, and how far that was from the time before.
     light: f32,
     change: f32,
+}
+
+impl Probe {
+    /// Looks for its place from the beginning, whatever it knew. So the place depends on nothing but what stands around it.
+    fn look(&mut self) {
+        (self.looks, self.waited, self.moves, self.at) = (true, 0, MOVES, BESIDE);
+        (self.left, self.asked, self.answer) = (ROUNDS, false, None);
+    }
+    /// Whether it is drawn in a round in which probes look for places, or in one for light.
+    fn is_next(&self, looking: bool) -> bool {
+        if looking { self.looks } else { self.left > 0 }
+    }
 }
 
 /// Whether the light around a probe is still on its way when the brightest one has `most`.
@@ -143,6 +182,8 @@ pub struct Work {
     stages: [Stage; 3],
     gather: wgpu::Buffer,
     answers: wgpu::Buffer,
+    /// The pages that each face of the current probe misses, and those of all probes that `answers` is about.
+    asked: [wgpu::Buffer; 2],
     copies: Vec<Copy>,
     probes: Vec<Probe>,
     made_for: Vec<LightProbeVolume>,
@@ -152,6 +193,11 @@ pub struct Work {
     current: Option<(u32, u32)>,
     /// Counts up through the probes.
     next: u32,
+    /// This round is for places. All probes of a round are drawn before any of them moves or counts, so when their answers
+    /// come makes no difference.
+    looking: bool,
+    /// Pages that had come when the last round ended.
+    came: u64,
     /// Rounds that were added because light still changed.
     added: u32,
     seen: Seen,
@@ -198,12 +244,16 @@ impl Work {
             stages: [LIGHT, SIGHT, PLACE].map(|at| Stage::new(gpu, &PASSES[at])),
             gather: uniform_buffer(gpu, "gather", size_of::<GpuGather>() as u64),
             answers: storage_buffer(gpu, "answers of the probes", (ANSWERS * size_of::<Around>()) as u64),
+            asked: [("pages for a probe", 1), ("pages for probes", ANSWERS as u64)]
+                .map(|(label, probes)| storage_buffer(gpu, label, probes * u64::from(FACES) * ASKED)),
             copies: vec![],
             probes: vec![],
             made_for: vec![],
             groups: None,
             current: None,
             next: 0,
+            looking: true,
+            came: 0,
             added: 0,
             seen: Seen::default(),
             faces: 0,
@@ -217,7 +267,7 @@ impl Work {
     }
 
     pub fn left(&self) -> usize {
-        self.probes.iter().filter(|probe| probe.left > 0).count()
+        self.probes.iter().filter(|probe| probe.looks || probe.left > 0).count()
     }
 
     pub fn counts(&self) -> [u32; 3] {
@@ -230,7 +280,9 @@ impl Work {
             self.start(passes, gpu, world);
         }
         self.receive(gpu, passes);
-        self.go_on();
+        if self.current.is_none() && self.probes.iter().all(|probe| if probe.asked { probe.answer.is_some() } else { !probe.is_next(self.looking) }) {
+            self.end_round(gpu, passes);
+        }
         self.look_for_changes(passes, gpu, world);
         let starting = self.fade(passes);
 
@@ -244,7 +296,7 @@ impl Work {
         if let Some(stood) = self.saved.take()
             && keep::content(world, &passes.gi.meshes) != stood
         {
-            self.probes.iter_mut().for_each(|probe| (probe.left, probe.moves) = (ROUNDS, MOVES));
+            self.look_again();
         }
         self.save(passes, gpu, world);
         let Some(copy) = self.free_copy(gpu) else { return };
@@ -271,17 +323,36 @@ impl Work {
         self.made_for.clone_from(&world.light_probes);
         self.probes.clear();
         for (number, grid) in (0u16..).zip(&grids) {
-            let probe = Probe { grid: number, left: ROUNDS, moves: MOVES, counts: false, asked: false, moved: Vec3::ZERO, light: 0.0, change: 0.0 };
+            let probe = Probe {
+                grid: number,
+                looks: true,
+                waited: 0,
+                left: ROUNDS,
+                moves: MOVES,
+                counts: false,
+                asked: false,
+                answer: None,
+                lit: false,
+                at: BESIDE,
+                light: 0.0,
+                change: 0.0,
+            };
             self.probes.extend(std::iter::repeat_n(probe, grid.len() as usize));
         }
-        // Answers about the old ones mean nothing.
-        self.copies.iter_mut().for_each(|copy| copy.probes.clear());
-        (self.current, self.next, self.added) = (None, 0, 0);
+        self.look_again();
         passes.gi.generations += 1;
         passes.gi.field = Some(Field::new(gpu, passes.gi.generations, grids));
         self.seen.environment = light_of(&world.environment);
         self.seen.lights.clone_from(&world.lights);
         self.load(passes, gpu, world);
+    }
+
+    /// All probes look for their places again. Until they have found them the light stays as it is.
+    fn look_again(&mut self) {
+        self.probes.iter_mut().for_each(Probe::look);
+        // Answers about where they stood before mean nothing.
+        self.copies.iter_mut().for_each(|copy| copy.probes.clear());
+        (self.current, self.next, self.added, self.looking) = (None, 0, 0, true);
     }
 
     /// Takes the light of these volumes from its file, if there is one for what shines now.
@@ -290,12 +361,13 @@ impl Work {
         let name = keep::name(&world.light_probes, &light_of(&world.environment), &world.lights);
         let Some((places, stood)) = store.load(&name).and_then(|file| keep::load(gpu, field, &file)) else { return false };
         for (probe, place) in self.probes.iter_mut().zip(places) {
-            (probe.left, probe.asked, probe.counts, probe.moved) = (0, false, place.w > 0.0, place.truncate());
+            (probe.looks, probe.left, probe.asked, probe.answer) = (false, 0, false, None);
+            (probe.counts, probe.lit, probe.at) = (place.w > 0.0, true, place.truncate());
             probe.change = 0.0;
         }
         // Answers of before would move probes that are somewhere else now.
         self.copies.iter_mut().for_each(|copy| copy.probes.clear());
-        self.current = None;
+        (self.current, self.next) = (None, 0);
         // Nobody has seen anything of a volume that isn't there yet.
         field.behind.new_light(!passes.gi.eases || field.grids.iter().all(|grid| grid.share <= 0.0));
         field.grids.iter_mut().for_each(|grid| grid.share = 1.0);
@@ -310,7 +382,7 @@ impl Work {
             if saving.finish(store, jobs) {
                 self.saving = None;
             }
-        } else if self.new && self.probes.iter().all(|probe| probe.left == 0 && !probe.asked) {
+        } else if self.new && self.probes.iter().all(|probe| !probe.looks && probe.left == 0 && !probe.asked) {
             self.new = false;
             let name = keep::name(&world.light_probes, &light_of(&world.environment), &world.lights);
             self.saving = Some(Saving::start(gpu, field, name, keep::content(world, &passes.gi.meshes)));
@@ -326,7 +398,7 @@ impl Work {
             let index = grid.beside(self.next);
             self.next = (self.next + 1) % count;
             let probe = &self.probes[index as usize];
-            if probe.left > 0 && !probe.asked {
+            if probe.is_next(self.looking) && !probe.asked {
                 return Some(index);
             }
         }
@@ -347,21 +419,24 @@ impl Work {
         let Some(field) = &passes.gi.field else { return };
         let probe = &mut self.probes[index as usize];
         let grid = &field.grids[probe.grid as usize];
-        let place = grid.home(index) + probe.moved;
+        let lit = !self.looking;
+        let place = grid.home(index) + probe.at;
         let last = face + 1 == FACES;
+        let copy = &mut self.copies[copy];
+        let slot = copy.probes.len() as u32;
         if last {
             let gather = GpuGather {
                 to_world: rows(&grid.to_world()),
-                moved: probe.moved.into(),
+                moved: probe.at.into(),
                 first: grid.first,
                 counts: grid.counts,
                 index,
                 cell: grid.cell(index),
-                slot: self.copies[copy].probes.len() as u32,
+                slot,
             };
             gpu.queue.write_buffer(&self.gather, 0, bytemuck::bytes_of(&gather));
             probe.asked = true;
-            self.copies[copy].probes.push(index);
+            copy.probes.push(index);
         }
         if self.groups.as_ref().is_none_or(|(made_for, _)| *made_for != field.generation) {
             let own = [
@@ -375,19 +450,28 @@ impl Work {
             });
             self.groups = Some((field.generation, groups));
         }
-        let (stages, groups) = (&self.stages, &self.groups);
+        let (at, places) = (probe.at, field.places.clone());
+        let (stages, groups, [asked, all_asked]) = (&self.stages, &self.groups, &self.asked);
         let mut studio = Studio { gpu, scene, passes, world, frame };
-        self.capture.draw(&mut studio, place, face, |encoder, _| {
+        self.capture.draw(&mut studio, place, face, lit, |encoder, scene, _| {
+            let to = u64::from(face) * ASKED;
+            encoder.copy_buffer_to_buffer(&scene.counters, u64::from(C_REQUESTS) * 4, asked, to, 4);
+            encoder.copy_buffer_to_buffer(&scene.requests, 0, asked, to + 8, PAGES * 8);
             let (true, Some((_, groups))) = (last, groups) else { return };
+            encoder.copy_buffer_to_buffer(asked, 0, all_asked, u64::from(slot) * asked.size(), asked.size());
             let mut pass =
                 encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light probe"), timestamp_writes: None });
-            // The bits take an invocation for each word of 8 cells.
-            for (at, workgroups) in [1, 16, 1].into_iter().enumerate() {
+            // The bits take an invocation for each word of 8 cells. Without light only the place is asked for.
+            for (at, workgroups) in [1, 16, 1].into_iter().enumerate().skip(if lit { 0 } else { 2 }) {
                 pass.set_pipeline(&stages[at].pipeline);
                 pass.set_bind_group(0, &groups[at], &[]);
                 pass.dispatch_workgroups(workgroups, 1, 1);
             }
         });
+        // It goes with the next submission, which is the first that sees the new light.
+        if lit && last {
+            gpu.queue.write_buffer(&places, u64::from(index) * 16, bytemuck::bytes_of(&at.extend(1.0)));
+        }
     }
 
     /// The place of a copy that nobody waits for. With all of them under way there are no probes in this frame.
@@ -398,7 +482,7 @@ impl Work {
                 self.copies.push(Copy {
                     buffer: gpu.device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("answers on their way back"),
-                        size: self.answers.size(),
+                        size: self.answers.size() + self.asked[1].size(),
                         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     }),
@@ -417,6 +501,7 @@ impl Work {
         }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(&self.answers, 0, &copy.buffer, 0, self.answers.size());
+        encoder.copy_buffer_to_buffer(&self.asked[1], 0, &copy.buffer, self.answers.size(), self.asked[1].size());
         gpu.queue.submit([encoder.finish()]);
         copy.state.store(MAPPING, Ordering::Release);
         let state = copy.state.clone();
@@ -425,10 +510,9 @@ impl Work {
         });
     }
 
-    /// Moves probes out of walls, and lets those count that can stay.
-    fn receive(&mut self, gpu: &Gpu, passes: &Passes) {
+    /// Takes in what is known of the probes that were drawn, and asks for the pages that they missed.
+    fn receive(&mut self, gpu: &Gpu, passes: &mut Passes) {
         let _ = gpu.device.poll(wgpu::PollType::Poll);
-        let Some(field) = &passes.gi.field else { return };
         for copy in &mut self.copies {
             let state = copy.state.load(Ordering::Acquire);
             if state == FREE || state == MAPPING {
@@ -436,31 +520,18 @@ impl Work {
             }
             if state == READY {
                 if let Ok(bytes) = copy.buffer.get_mapped_range(..) {
-                    let answers: &[Around] = bytemuck::cast_slice(&bytes);
-                    for (index, around) in copy.probes.iter().zip(answers) {
-                        let probe = &mut self.probes[*index as usize];
-                        probe.asked = false;
-                        let spacing = field.grids[probe.grid as usize].step.min_element();
-                        let counts = match judge(around, probe.moved, spacing, probe.moves > 0) {
-                            Verdict::Stays => {
-                                probe.left = probe.left.saturating_sub(1);
-                                (probe.light, probe.change) = (around.light, (around.light - probe.light).abs());
-                                true
-                            }
-                            Verdict::Moves(to) => {
-                                (probe.moved, probe.moves) = (to, probe.moves - 1);
-                                false
-                            }
-                            Verdict::Off => {
-                                probe.left = 0;
-                                false
-                            }
-                        };
-                        if counts || probe.counts {
-                            let word = probe.moved.extend(if counts { 1.0 } else { 0.0 });
-                            gpu.queue.write_buffer(&field.places, u64::from(*index) * 16, bytemuck::bytes_of(&word));
+                    let (answers, asked) = bytes.split_at(self.answers.size() as usize);
+                    let answers: &[Around] = bytemuck::cast_slice(answers);
+                    let asked: &[[u32; 2]] = bytemuck::cast_slice(asked);
+                    let of_probe = asked.chunks_exact(asked.len() / ANSWERS);
+                    for ((index, around), asked) in copy.probes.iter().zip(answers).zip(of_probe) {
+                        let mut coarse = false;
+                        for face in asked.chunks_exact(asked.len() / FACES as usize) {
+                            let count = face[0][0].min(PAGES as u32) as usize;
+                            coarse |= count > 0;
+                            passes.stream.want(&face[1..][..count]);
                         }
-                        probe.counts = counts;
+                        self.probes[*index as usize].answer = Some(Answer { around: *around, coarse });
                     }
                 }
                 copy.buffer.unmap();
@@ -472,10 +543,53 @@ impl Work {
         }
     }
 
+    /// Moves probes out of walls, and lets those count that can stay. All of a round at once and in their order, so that every
+    /// start of a scene goes the same way.
+    fn end_round(&mut self, gpu: &Gpu, passes: &Passes) {
+        let Some(field) = &passes.gi.field else { return };
+        let looking = self.looking;
+        let came = passes.stream.came();
+        let moving = passes.stream.is_reading() || came != self.came;
+        self.came = came;
+        // Of all that miss a page in a frame only the first one asks for it. The others see something coarse as well and don't
+        // know. So the first places of probes are only found in a round in which nobody missed anything. Later, when a door
+        // opens, that would take too long.
+        let missed = moving || self.probes.iter().any(|probe| probe.answer.is_some_and(|answer| answer.coarse));
+        for (index, probe) in (0u64..).zip(&mut self.probes) {
+            let Some(Answer { around, coarse }) = probe.answer.take() else { continue };
+            probe.asked = false;
+            if looking && (coarse || missed && !probe.lit) && probe.waited < PATIENCE {
+                probe.waited += 1;
+                continue;
+            }
+            let spacing = field.grids[probe.grid as usize].step.min_element();
+            let verdict = judge(&around, probe.at, spacing, probe.moves > 0);
+            match verdict {
+                Verdict::Stays if looking => (probe.looks, probe.counts) = (false, true),
+                Verdict::Stays => {
+                    (probe.left, probe.lit) = (probe.left.saturating_sub(1), true);
+                    (probe.light, probe.change) = (around.light, (around.light - probe.light).abs());
+                }
+                Verdict::Moves(to) => {
+                    (probe.at, probe.moves, probe.looks) = (to, probe.moves - 1, true);
+                    (probe.waited, probe.left) = (0, ROUNDS);
+                }
+                Verdict::Off => (probe.looks, probe.left) = (false, 0),
+            }
+            // While it looks around, its light is still the one from where it stood.
+            if probe.counts && (verdict == Verdict::Off || !looking && verdict != Verdict::Stays) {
+                probe.counts = false;
+                gpu.queue.write_buffer(&field.places, index * 16, bytemuck::bytes_of(&probe.at.extend(0.0)));
+            }
+        }
+        (self.next, self.looking) = (0, self.probes.iter().any(|probe| probe.looks));
+        self.go_on();
+    }
+
     /// Another round for the probes whose light still changes, once all have had theirs. In a white room that has just been
     /// shut a tenth of the light is left after four bounces.
     fn go_on(&mut self) {
-        if self.added >= MORE_ROUNDS || self.probes.iter().any(|probe| probe.left > 0 || probe.asked) {
+        if self.added >= MORE_ROUNDS || self.probes.iter().any(|probe| probe.looks || probe.left > 0) {
             return;
         }
         let most = self.probes.iter().filter(|probe| probe.counts).map(|probe| probe.light).fold(0.0, f32::max);
@@ -497,7 +611,7 @@ impl Work {
         let changed = seen.environment != environment
             || seen.lights != world.lights
             || seen.meshes != meshes
-            || !world.moved.is_empty();
+            || (!world.moved.is_empty() && !world.only_marks);
         if !changed {
             // Only once the light rests, or a sun that moves would ask for a file in every frame.
             if std::mem::take(&mut self.look) {
@@ -506,7 +620,8 @@ impl Work {
             return;
         }
         let other_light = seen.environment != environment || seen.lights != world.lights;
-        let other_place = seen.meshes != meshes || !world.moved.is_empty();
+        let new_meshes = seen.meshes != meshes;
+        let other_place = !world.moved.is_empty() && !world.only_marks;
         (seen.environment, seen.meshes) = (environment, meshes);
         seen.lights.clone_from(&world.lights);
         // While a scene is loaded everything in it is new. When all of it is there it is compared with the file.
@@ -516,9 +631,16 @@ impl Work {
         self.added = 0;
         self.look |= other_light;
         self.saved = None;
+        if new_meshes {
+            return self.look_again();
+        }
         for probe in &mut self.probes {
-            if other_place {
+            // One that is looking goes on with it, or it would never be done while something moves in every frame.
+            if other_place && !probe.looks {
                 probe.moves = MOVES;
+                if !probe.counts {
+                    probe.at = BESIDE;
+                }
             }
             if probe.counts || other_place {
                 probe.left = ROUNDS;
@@ -533,7 +655,7 @@ impl Work {
         for (number, grid) in field.grids.iter_mut().enumerate() {
             let own = &self.probes[grid.first as usize..][..grid.len() as usize];
             debug_assert!(own.iter().all(|p| p.grid as usize == number));
-            if grid.share > 0.0 || own.iter().all(|p| !p.asked && (p.left < ROUNDS || p.counts)) {
+            if grid.share > 0.0 || own.iter().all(|p| !p.looks && (p.lit || !p.counts)) {
                 grid.share = (grid.share + 1.0 / FADE).min(1.0);
             } else {
                 starting = true;
@@ -544,7 +666,7 @@ impl Work {
 }
 
 /// The part of the surroundings that probes see. Fog and what is done with the finished picture is none of it.
-fn light_of(all: &GpuEnvironment) -> GpuEnvironment {
+pub fn light_of(all: &GpuEnvironment) -> GpuEnvironment {
     let GpuEnvironment { sun_direction, sun_cos_radius, sun_color, sky_intensity, ambient, gi_intensity, flags, .. } = *all;
     let default = GpuEnvironment::default();
     GpuEnvironment { sun_direction, sun_cos_radius, sun_color, sky_intensity, ambient, gi_intensity, flags, ..default }
