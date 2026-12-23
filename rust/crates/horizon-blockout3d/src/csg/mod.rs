@@ -38,7 +38,7 @@ pub struct CsgOperand {
 }
 
 /// A block together with the blocks that act on it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BlockTree {
     pub spec: BlockSpec,
     /// Name of the material slot its faces get, also the ones it leaves where it is cut out of another block.
@@ -47,7 +47,7 @@ pub struct BlockTree {
     pub parts: Vec<BlockPart>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BlockPart {
     /// For messages.
     pub name: String,
@@ -79,6 +79,22 @@ impl BlockTree {
     /// A block that nothing acts on.
     pub fn new(spec: BlockSpec, slot: impl Into<String>) -> Self {
         Self { spec, slot: slot.into(), parts: vec![] }
+    }
+
+    /// Whether it makes the same mesh to a tenth of a millimetre. Another processor may work out the last digit of where a
+    /// part is in another way.
+    pub fn is_like(&self, other: &Self) -> bool {
+        let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
+        let same_part = |(a, b): (&BlockPart, &BlockPart)| {
+            a.operation == b.operation
+                && near(&a.transform.to_cols_array(), &b.transform.to_cols_array())
+                && a.block.is_like(&b.block)
+        };
+        self.slot == other.slot
+            && self.spec.shape == other.spec.shape
+            && near(&self.spec.size.to_array(), &other.spec.size.to_array())
+            && self.parts.len() == other.parts.len()
+            && self.parts.iter().zip(&other.parts).all(same_part)
     }
 
     /// One closed mesh in the block's own space and real size.

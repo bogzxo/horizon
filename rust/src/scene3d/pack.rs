@@ -148,8 +148,8 @@ pub fn cook_game(
                 let name = cooked.file.file_name().unwrap_or_default().to_string_lossy();
                 game.files.insert(format!("{CACHE_DIRECTORY}/{name}"), cooked.file.clone());
                 cooked.textures.iter().for_each(&mut keep);
+                index.add_mesh(&source, plant, &cooked);
                 if let MeshSource::File(path) = &source {
-                    index.add_mesh(path, plant, &cooked);
                     if path.split().1.is_none()
                         && let Ok(outline) = service.outline(path)
                     {
@@ -274,6 +274,10 @@ mod tests {
     const SCENE: &str = r#"scene 3d
 entity Hall {
   entity Floor { PrototypeBlock3D block { shape: box, size: (9, 1, 9) } },
+  entity Wall {
+    PrototypeBlock3D block { shape: box, size: (4, 3, 0.2) },
+    entity Door { at: (0.5, -0.5, 0), PrototypeBlock3D block { size: (1, 2, 1), csg: subtract } }
+  },
   entity Chair {
     enabled: false,
     NaniteMesh3D mesh { asset: "models/chair.obj" },
@@ -352,8 +356,15 @@ entity Hall {
         let mut floor = Wanted::default();
         let text = &documents[..];
         floor.blocks.extend(read_documents(project.path(), text, &mut vec![]).blocks);
-        let floor = service.request(floor.blocks.remove(0), CookOptions::default());
-        assert!(wait(|| service.state(floor), &mut || true).unwrap().is_ok());
+        assert_eq!(floor.blocks.len(), 2);
+        for mut block in floor.blocks {
+            if let MeshSource::Cut(wall) = &mut block {
+                // As another processor may work it out. It is another mesh, and only the list knows that it is as good.
+                wall.parts[0].transform.translation.x += 5e-5;
+            }
+            let block = service.request(block, CookOptions::default());
+            assert!(wait(|| service.state(block), &mut || true).unwrap().is_ok());
+        }
         let stats = service.stats();
         assert_eq!((stats.imported, stats.meshes_cooked, stats.textures_cooked), (0, 0, 0), "nothing was cooked again");
     }
