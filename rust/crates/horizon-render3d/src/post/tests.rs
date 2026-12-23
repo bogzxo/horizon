@@ -731,7 +731,8 @@ fn a_jump_without_a_cut_leaves_no_ghost() {
 
 /// Lamps that are narrower than a pixel, so that only some places of the jitter show them. Their pixels jump for ever, and
 /// must not lose their history over it. A mean over forty frames still leaves some of them a swing of 8 of 255 or more, one
-/// in six when this was written. The aim is none.
+/// in six when this was written. The aim is none. It looks at what the antialiasing leaves through AgX without contrast, as
+/// that was the curve then. The display has more of it now, which makes one in four of them.
 #[test]
 #[ignore = "needs a GPU"]
 fn lamps_smaller_than_a_pixel_hold_still() {
@@ -761,8 +762,11 @@ fn lamps_smaller_than_a_pixel_hold_still() {
             let mut ends = vec![(f32::MAX, 0.0f32); (SIZE[0] * SIZE[1]) as usize];
             for frame in 192..216 {
                 film(&rig, &mut stage, camera, jitter(frame), false);
-                for (ends, now) in ends.iter_mut().zip(layer(&rig, &stage)) {
-                    *ends = (ends.0.min(now.y), ends.1.max(now.y));
+                for (ends, light) in ends.iter_mut().zip(resolved(&rig, &stage)) {
+                    // Everything here is grey. The curve puts it 1.2 times as far from middle grey, so this undoes that.
+                    let plain = 0.18 * (light.y * 0.4 / 0.18).max(1e-6).powf(1.0 / 1.2);
+                    let now = shown(Vec3::splat(plain), 1.0).y;
+                    *ends = (ends.0.min(now), ends.1.max(now));
                 }
             }
             let lit = ends.iter().filter(|(_, most)| *most > 0.4).count();
