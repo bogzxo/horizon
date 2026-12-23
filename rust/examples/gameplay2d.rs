@@ -18,7 +18,7 @@
 //! * the **tile map** (`Assets/examples/dungeon/dungeon.tmx` of the C# test assets) is loaded, animated and drawn by
 //!   `TileMap`, which also makes its collidable layers solid (`build_colliders`), says what blocks light
 //!   (`apply_shadow_casters_to_lighting`) and where things are (`dispatch_objects`);
-//! * the **scene** is a `.scene.hor` in the C# format ([`dungeon.scene.hor`](gameplay2d/dungeon.scene.hor)), parsed by
+//! * the **scene** is a `.scene.hor` ([`dungeon.scene.hor`](gameplay2d/dungeon.scene.hor)), parsed by
 //!   `Assets2D::scene_spec` and spawned by `SceneSpec::apply` through a `Registry` of the example's types;
 //! * **colliders** and **physics**: one `PhysicsWorld2D` with no gravity, stepped by `PhysicsStep2D`, with static
 //!   braziers and gate, dynamic crates (they get going when somebody leans on them, `bodies_push`) and slimes, and

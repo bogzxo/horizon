@@ -1605,7 +1605,7 @@ fn scripts_change_the_render_pipeline_and_the_surface_of_a_sprite() {
     let root = temp_dir("pipeline");
     let (mut host, mut world) = pipeline_project(
         &root,
-        r#"entity Look2D { RenderPipeline2D settings { exposure: 1.2, preset: "pathtraced", gi_rays: 16 } }"#,
+        r#"entity Look2D { RenderPipeline2D settings { exposure: 1.2, preset: pathtraced, gi_rays: 16 } }"#,
         LOOK,
     );
     let hero = hero(&world);
@@ -1778,4 +1778,57 @@ fn the_cost_of_a_reload() {
             ms(boot), ms(native), ms(steady), middle(0), middle(1), middle(2), middle(3)
         );
     }
+}
+
+/// Changes the animator beside it, but only in one of its steps.
+struct Hurry {
+    steps: u32,
+}
+
+impl horizon::scene::Component for Hurry {
+    fn fixed_update(&mut self, ctx: &mut horizon::scene::Context<'_>, _dt: f32) {
+        self.steps += 1;
+        if self.steps == 6 {
+            let id = ctx.entity;
+            ctx.commands.defer(move |world| {
+                world.get_mut::<horizon::components2d::SpriteAnimator>(id).unwrap().speed = 3.0;
+            });
+        }
+    }
+}
+
+/// The host only reads again what the world says has changed. A change from outside and one that another component
+/// makes in its own step are both there for the script in the next tick, and stay.
+#[test]
+fn a_script_sees_what_others_do_to_a_component() {
+    let script = ScriptSource::new(
+        "scripts/Watcher.hor",
+        "behaviour Watcher for prefabs.Unit {
+    expects { animator: SpriteAnimatorComponent }
+    var seen: f64 = 0.0;
+    on fixed_tick(dt) { this.seen = me.animator.speed; }
+}",
+    );
+    let mut host = GameplayHost::new(vec![script], None, Vec::new()).unwrap();
+    let mut world = World::new();
+    let id = world.spawn("Unit");
+    world.add(id, horizon::components2d::SpriteAnimator::new()).unwrap();
+    world.add(id, Hurry { steps: 0 }).unwrap();
+    let mut names = horizon::assets2d::ComponentNames::default();
+    names.entries.push(("animator".into(), horizon::assets2d::SPRITE_ANIMATOR.into()));
+    world.add(id, names).unwrap();
+    world.add(id, horizon::gameplay::ScriptBinding::new("Watcher", Vec::new())).unwrap();
+    world.initialize_all();
+    let mut seen = Vec::new();
+    for tick in 1..=9 {
+        if tick == 3 {
+            world.get_mut::<horizon::components2d::SpriteAnimator>(id).unwrap().speed = 2.0;
+        }
+        host.step(&mut world, DT, &TickInput::default()).unwrap();
+        match host.script_field(id, "watcher", "seen") {
+            Some(horizon::hidl::Value::Number(speed)) => seen.push(speed),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(seen, [1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0]);
 }

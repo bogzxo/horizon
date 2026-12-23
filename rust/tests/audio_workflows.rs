@@ -106,15 +106,14 @@ fn place(engine: &mut GameEngine, entity: &str, at: Vec2) {
 
 /// A listener under a rig (the camera), a source a few hundred pixels off, both authored as source text.
 const STAGE: &str = r#"
-let scene = {
-  name: "stage",
-  entities: [
-    { name: "rig", transform_2d: { pos: (0, 0) },
-      children: [ { name: "ear", type: "Horizon.Audio.AudioListener2D" } ] },
-    { name: "bell", type: "Horizon.Audio.AudioSource2D", transform_2d: { pos: (300, 0) },
-      properties: { Audio: "sounds/hit_light_0.ogg", Loop: true, MinDistance: 0, MaxDistance: 600, PanSpread: 300 } }
-  ]
-};
+scene 2d
+entity rig { entity ear { AudioListener2D listener {} } }
+entity bell {
+    at: (300, 0),
+    AudioSource2D sound {
+        audio: "sounds/hit_light_0.ogg", loop: true, min_distance: 0, max_distance: 600, pan_spread: 300,
+    },
+}
 "#;
 
 #[test]
@@ -241,10 +240,10 @@ fn a_scene_made_from_source_plays_its_bundled_clip_where_the_parented_listener_i
 fn a_looping_source_outlives_its_clip_and_a_one_shot_ends_with_it() {
     let hit = clip(HIT);
     let one_shot = r#"
-let scene = { name: "s", entities: [
-  { name: "ear", type: "Horizon.Audio.AudioListener2D" },
-  { name: "once", type: "Horizon.Audio.AudioSource2D", properties: { Audio: "sounds/hit_light_0.ogg", Spatialize: false } },
-  { name: "again", type: "Horizon.Audio.AudioSource2D", properties: { Audio: "sounds/step_0.ogg", Loop: true, Spatialize: false } } ] };
+scene 2d
+entity ear { AudioListener2D listener {} }
+entity once { AudioSource2D sound { audio: "sounds/hit_light_0.ogg", spatialize: false } }
+entity again { AudioSource2D sound { audio: "sounds/step_0.ogg", loop: true, spatialize: false } }
 "#;
     let mut engine = engine(&[("s.hor", one_shot)]);
     load(&mut engine, "s.hor", false);
@@ -398,7 +397,7 @@ fn leaving_a_scene_stops_its_sounds_and_loading_it_again_starts_over_with_one_vo
         ("stage.hor", STAGE),
         (
             "quiet.hor",
-            r#"let scene = { name: "quiet", entities: [ { name: "room", type: "Camera" } ] };"#,
+            r#"scene 2d entity room { Camera2D camera {} }"#,
         ),
     ]);
     load(&mut engine, "stage.hor", false);

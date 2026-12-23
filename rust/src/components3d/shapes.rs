@@ -6,7 +6,8 @@
 //! A block with `csg` is a part of the block it is a child of. It has no collider of its own, and the block it
 //! acts on collides with what is left.
 
-use std::collections::{BTreeMap, HashMap};
+use std::any::TypeId;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::size_of_val;
 
 use blake3::Hasher;
@@ -16,7 +17,7 @@ use crate::blockout3d::csg::{BlockPart, BlockTree, CsgError, CsgOperation};
 use crate::blockout3d::{self, ColliderPiece};
 use crate::physics3d::{Physics3D, ShapeData, ShapeKey, ShapePiece};
 use crate::render3d::nanite::CollisionMesh;
-use crate::scene::{Component, ComponentId, Context, Entity, EntityId, Transform3D, World};
+use crate::scene::{Component, ComponentId, ComponentInfo, Context, Entity, EntityId, Transform3D, World};
 
 /// Which shape each model collides with. A world keeps it when it goes back to a snapshot.
 #[derive(Default)]
@@ -84,7 +85,13 @@ pub(super) fn attach(ctx: &mut Context<'_>) {
 
 /// The first component of its type that is switched on.
 fn first<'a, T: Component>(world: &'a World, entity: &Entity) -> Option<&'a T> {
-    entity.component_infos().filter(|c| c.enabled).find_map(|c| world.component(c.id))
+    let info = entity.component_infos().find(|c| c.enabled && is::<T>(c))?;
+    world.component(info.id)
+}
+
+/// Reading its type is much cheaper than looking the component up.
+fn is<T: Component>(info: &ComponentInfo) -> bool {
+    info.type_id == TypeId::of::<T>()
 }
 
 /// The block that `entity` is, if it is one of its own and not a part of another one.
@@ -239,15 +246,20 @@ pub(super) fn update(world: &mut World) {
     let mut missing = Vec::new();
     let mut recuts = Vec::new();
     for (id, entity) in world.iter() {
+        let matters =
+            |c: ComponentInfo| is::<PrototypeBlock3D>(&c) || is::<BlockCollider3D>(&c) || is::<Collider3D>(&c);
+        if known.cuts.is_empty() && !entity.component_infos().any(matters) {
+            continue;
+        }
         let block = first::<PrototypeBlock3D>(world, entity);
         let whole = block.and_then(|_| whole_block(world, entity));
         let mut own = None;
         let mut shaped = false;
         for info in entity.component_infos() {
-            if let Some(collider) = world.component::<BlockCollider3D>(info.id) {
-                own = Some((info.id, collider.geometry));
+            if is::<BlockCollider3D>(&info) {
+                own = world.component::<BlockCollider3D>(info.id).map(|collider| (info.id, collider.geometry));
             }
-            shaped |= world.component::<Collider3D>(info.id).is_some_and(takes_shape);
+            shaped |= is::<Collider3D>(&info) && world.component::<Collider3D>(info.id).is_some_and(takes_shape);
         }
         // A hole is nothing to walk into, and a part is walked into with the block it belongs to.
         let solid = whole.filter(|block| block.collide && block.csg != BlockCsg3D::Subtract);
@@ -374,18 +386,31 @@ fn apply(world: &mut World, changes: Vec<Change>, missing: Vec<(EntityId, ShapeK
 
 /// Dragging the size of a block makes a new shape at every step, and only the last one is of use.
 fn forget_unused(world: &mut World, old: &[ShapeKey]) {
-    for key in old {
-        // A cooked mesh stays for the colliders that are still to come.
-        let cooked = world.resources.get::<MeshShapes3D>().is_some_and(|s| s.meshes.values().any(|mesh| mesh == key));
-        let used = cooked
-            || world.iter().any(|(_, entity)| {
-                entity.component_infos().any(|info| {
-                    world.component::<BlockCollider3D>(info.id).is_some_and(|c| c.geometry == *key)
-                        || world.component::<Collider3D>(info.id).is_some_and(|c| c.geometry == Some(*key))
-                })
-            });
-        if !used && let Some(physics) = world.resources.get_mut::<Physics3D>() {
-            physics.shapes_mut().remove(*key);
+    if old.is_empty() {
+        return;
+    }
+    let mut unused: HashSet<ShapeKey> = old.iter().copied().collect();
+    // A cooked mesh stays for the colliders that are still to come.
+    if let Some(shapes) = world.resources.get::<MeshShapes3D>() {
+        unused.retain(|key| !shapes.meshes.values().any(|mesh| mesh == key));
+    }
+    for (_, entity) in world.iter() {
+        for info in entity.component_infos() {
+            let used = if is::<BlockCollider3D>(&info) {
+                world.component::<BlockCollider3D>(info.id).map(|c| c.geometry)
+            } else if is::<Collider3D>(&info) {
+                world.component::<Collider3D>(info.id).and_then(|c| c.geometry)
+            } else {
+                None
+            };
+            if let Some(key) = used {
+                unused.remove(&key);
+            }
+        }
+    }
+    if let Some(physics) = world.resources.get_mut::<Physics3D>() {
+        for key in unused {
+            physics.shapes_mut().remove(key);
         }
     }
 }

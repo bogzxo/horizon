@@ -30,6 +30,30 @@ struct Wanted<'a> {
     arm: Option<&'a SpringArm3D>,
 }
 
+/// A [`Source`] as the world has it.
+#[derive(Clone, Copy)]
+enum Asked<'a> {
+    Collider(&'a Collider3D),
+    Block(&'a BlockCollider3D),
+}
+
+impl Asked<'_> {
+    fn is(self, known: &Source) -> bool {
+        match (self, known) {
+            (Self::Collider(a), Source::Collider(b)) => a == b,
+            (Self::Block(a), Source::Block(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    fn source(self) -> Source {
+        match self {
+            Self::Collider(c) => Source::Collider(c.clone()),
+            Self::Block(b) => Source::Block(b.clone()),
+        }
+    }
+}
+
 /// The first component of its type that is switched on.
 pub(crate) fn active<'a, T: Component>(world: &'a World, entity: &Entity) -> Option<&'a T> {
     let info = entity.component_infos().find(|c| c.enabled && c.type_id == TypeId::of::<T>())?;
@@ -209,11 +233,10 @@ impl State {
 
         let mut slot = 0;
         for info in entity.component_infos().filter(|c| c.enabled) {
-            let block = |b: &BlockCollider3D| Source::Block(b.clone());
             let source = if info.type_id == TypeId::of::<Collider3D>() {
-                world.component::<Collider3D>(info.id).map(|c| Source::Collider(c.clone()))
+                world.component(info.id).map(Asked::Collider)
             } else if info.type_id == TypeId::of::<BlockCollider3D>() {
-                world.component::<BlockCollider3D>(info.id).map(block)
+                world.component(info.id).map(Asked::Block)
             } else {
                 None
             };
@@ -234,8 +257,10 @@ impl State {
         if wanted.arm.is_none() {
             record.arm = None;
         }
+        let fresh = record.arm.is_none();
         self.records.insert(id, record);
-        if let Some(arm) = wanted.arm {
+        // The others get theirs once everything is where it belongs.
+        if let Some(arm) = wanted.arm.filter(|_| fresh) {
             self.set_arm(id, arm);
         }
     }
@@ -300,19 +325,19 @@ impl State {
         id: EntityId,
         record: &mut Record,
         slot: usize,
-        source: Source,
+        asked: Asked<'_>,
         scaled: bool,
         moved: bool,
         shapes: &ShapeRegistry,
     ) {
         let old = record.colliders.get(slot);
-        let on = !matches!(&source, Source::Collider(c) if !c.enabled);
-        let same = !scaled && old.is_some_and(|old| old.source == source && old.handle.is_some() == on);
+        let on = !matches!(asked, Asked::Collider(c) if !c.enabled);
+        let same = !scaled && old.is_some_and(|old| asked.is(&old.source) && old.handle.is_some() == on);
         if same {
             let handle = old.and_then(|old| old.handle);
             // A collider of a body goes along with it. A static one is moved by itself.
             if let (true, Kind::Static, Some(handle)) = (moved, record.kind, handle) {
-                let at = record.place.pose() * local(&source, record.place.scale);
+                let at = record.place.pose() * local(&asked.source(), record.place.scale);
                 self.note_ground(handle, record.carried);
                 if let Some(collider) = self.sim.colliders.get_mut(handle) {
                     collider.set_position(at);
@@ -322,7 +347,7 @@ impl State {
             }
             return;
         }
-        let handle = old.and_then(|old| old.handle);
+        let (source, handle) = (asked.source(), old.and_then(|old| old.handle));
         let shape =
             if on { self.shape(&source, record.place.scale, record.kind, record.carried, shapes) } else { None };
         let mut next = ColliderRecord { source, handle: None, built: None };

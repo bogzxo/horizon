@@ -4,10 +4,15 @@
 //! bridge message. The game also sends some that nobody asked for, as when a
 //! script stops at a breakpoint. For the tool that has a debugger's client for
 //! streams already, [`over`] makes streams of the link.
+//!
+//! One debugger can leave a game and the next one come while the last words of
+//! the first are still on their way. So each has a number, which is in the field
+//! `session` of its messages and of the game's messages to it.
 use crate::protocol::BridgeMessage;
 use crate::session::MemoryLink;
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 pub const MESSAGE_TYPE: &str = "debug_adapter";
@@ -30,6 +35,8 @@ pub fn packet(message: &BridgeMessage) -> Option<&Value> {
 /// Streams for a debugger's client. What the client writes goes to the game over
 /// `link`, and whoever reads the link gives [`Inbox::push`] what the game sent.
 pub fn over(link: MemoryLink) -> (Inbox, Input, Output) {
+    static SESSIONS: AtomicU64 = AtomicU64::new(1);
+    let session = SESSIONS.fetch_add(1, Ordering::Relaxed);
     let (sender, receiver) = channel();
     let input = Input {
         receiver,
@@ -38,21 +45,32 @@ pub fn over(link: MemoryLink) -> (Inbox, Input, Output) {
     };
     let output = Output {
         link,
+        session,
         bytes: Vec::new(),
     };
-    (Inbox(sender), input, output)
+    (Inbox { sender, session }, input, output)
 }
 
 /// Takes the game's messages to the client. The client's stream ends when it is
 /// dropped, as it should be when the game ends.
 #[derive(Debug)]
-pub struct Inbox(Sender<Vec<u8>>);
+pub struct Inbox {
+    sender: Sender<Vec<u8>>,
+    session: u64,
+}
 impl Inbox {
-    /// False when the client is gone.
+    /// False when the client is gone. What the game tells another debugger is
+    /// left out.
     pub fn push(&self, packet: &Value) -> bool {
+        if packet["session"]
+            .as_u64()
+            .is_some_and(|to| to != self.session)
+        {
+            return true;
+        }
         let body = packet.to_string();
         let framed = format!("Content-Length: {}\r\n\r\n{body}", body.len());
-        self.0.send(framed.into_bytes()).is_ok()
+        self.sender.send(framed.into_bytes()).is_ok()
     }
 }
 
@@ -85,6 +103,7 @@ impl Read for Input {
 #[derive(Debug)]
 pub struct Output {
     link: MemoryLink,
+    session: u64,
     bytes: Vec<u8>,
 }
 impl Output {
@@ -117,7 +136,10 @@ impl Output {
 impl Write for Output {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.bytes.extend_from_slice(bytes);
-        while let Some(packet) = self.next()? {
+        while let Some(mut packet) = self.next()? {
+            if let Some(fields) = packet.as_object_mut() {
+                fields.insert("session".into(), self.session.into());
+            }
             self.link
                 .send(&message(packet))
                 .map_err(|e| io::Error::new(io::ErrorKind::BrokenPipe, e.to_string()))?;
@@ -150,7 +172,9 @@ mod tests {
         }
         for sent in [first, second] {
             let got = game.try_read_message().unwrap().unwrap();
-            assert_eq!(packet(&got), Some(&sent));
+            let mut got = packet(&got).unwrap().clone();
+            assert!(got.as_object_mut().unwrap().remove("session").is_some());
+            assert_eq!(got, sent);
         }
         assert!(game.try_read_message().unwrap().is_none());
 
@@ -162,6 +186,31 @@ mod tests {
         let body = text.split_once("\r\n\r\n").unwrap().1;
         assert_eq!(serde_json::from_str::<Value>(body).unwrap(), stopped);
         assert!(packet(&BridgeMessage::Ping { id: None }).is_none());
+    }
+
+    #[test]
+    fn a_debugger_hears_nothing_that_is_for_the_one_before() {
+        let (editor, mut game) = MemoryLink::pair();
+        let mut clients = [over(editor.clone()), over(editor)];
+        let mut numbers = Vec::new();
+        for (_, _, output) in &mut clients {
+            output.write_all(b"Content-Length: 2\r\n\r\n{}").unwrap();
+            let sent = game.try_read_message().unwrap().unwrap();
+            numbers.push(packet(&sent).unwrap()["session"].clone());
+        }
+        assert_ne!(numbers[0], numbers[1]);
+        let [_, (inbox, mut input, _)] = clients;
+        for (seq, to) in [&numbers[0], &numbers[1], &Value::Null]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(inbox.push(&json!({"seq":seq,"event":"terminated","session":to})));
+        }
+        drop(inbox);
+        let mut text = String::new();
+        input.read_to_string(&mut text).unwrap();
+        let heard = [0, 1, 2].map(|seq| text.contains(&format!("\"seq\":{seq}")));
+        assert_eq!(heard, [false, true, true]);
     }
 
     #[test]

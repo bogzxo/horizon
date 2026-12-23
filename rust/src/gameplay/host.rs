@@ -17,11 +17,14 @@ use std::{
 };
 
 use glam::{Vec2, Vec3};
+use hidl_compiler::bytecode::CompileError;
 use hidl_compiler::{
     Module, Profile, Program,
     gameplay::{Behaviour, Lifecycle, WorldSchema, schema},
     mir::{FnId, Global},
+    types::TypingMode,
 };
+use hidl_runtime::vm::reload::Error as Refused;
 use hidl_runtime::{
     Fields, Handle, Heap, Object, Text, Trap, Value, Vm,
     vm::{Limits, LineCount},
@@ -45,7 +48,7 @@ use super::{
 #[cfg(feature = "nanite")]
 use crate::physics3d::{CharacterState3D, Contact3D, ContactPhase3D, Physics3D};
 use crate::assets2d::{
-    ComponentNames, PrefabOverrides, PropertyKind, Registry, SceneAssets, project_layers, standard_snapshot_codecs,
+    ComponentNames, PrefabOverrides, PropertyKind, RawFields, Registry, SceneAssets, project_layers, standard_snapshot_codecs,
 };
 
 mod hud;
@@ -412,6 +415,9 @@ pub(crate) struct State {
     suspended: Vec<(Handle<hidl_runtime::Coroutine>, u32)>,
     views: Views,
     order: Vec<EntityId>,
+    /// Those of `order` that have a body for scripts to steer.
+    #[cfg(feature = "gameplay")]
+    bodies: Vec<EntityId>,
     scene_names: Vec<String>,
     tags: Vec<String>,
 }
@@ -506,6 +512,7 @@ pub struct GameplayHost {
     /// Entities the scene had before the first tick, with their names from the root.
     scene_paths: HashMap<EntityId, String>,
     is_3d: bool,
+    rules: Rules,
     /// Why the image was made again, and the new one.
     rebuilt: Option<(String, Vec<u8>)>,
     /// What went wrong and was printed, so that it isn't printed in every tick.
@@ -537,49 +544,22 @@ struct Space {
     contacts: Vec<Contact3D>,
 }
 
-fn script_namespace(text: &str) -> Option<String> {
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("//") {
-            continue;
+/// Where the header of a script ends, which is what stands before the first `using`, `import` or declaration, and
+/// whether it says a namespace.
+fn header(text: &str) -> (usize, bool) {
+    let (mut end, mut offset, mut named) = (0, 0, false);
+    for line in text.split_inclusive('\n') {
+        let words = line.trim();
+        let word = words.split([' ', ';']).next().unwrap_or_default();
+        if ["version", "layout", "loose", "namespace"].contains(&word) {
+            end = offset + line.find(';').map_or(line.trim_end().len(), |semi| semi + 1);
+            named |= word == "namespace";
+        } else if !words.is_empty() && !words.starts_with("//") {
+            break;
         }
-        return trimmed
-            .strip_prefix("namespace ")
-            .and_then(|rest| rest.split(';').next())
-            .map(|ns| ns.trim().to_owned())
-            .filter(|ns| !ns.is_empty());
+        offset += line.len();
     }
-    None
-}
-
-fn exported_funcs(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut depth = 0i32;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if depth == 0 && !trimmed.starts_with("//") {
-            let rest = trimmed
-                .strip_prefix("thread func ")
-                .or_else(|| trimmed.strip_prefix("func "));
-            if let Some(rest) = rest {
-                let name: String = rest
-                    .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_')
-                    .collect();
-                if !name.is_empty() && name != "main" {
-                    out.push(name);
-                }
-            }
-        }
-        for ch in trimmed.chars() {
-            match ch {
-                '{' => depth += 1,
-                '}' => depth = (depth - 1).max(0),
-                _ => {}
-            }
-        }
-    }
-    out
+    (end, named)
 }
 
 /// Whether a script means the host's `name`, which is `pipeline` or `pipeline3d`: it names one that it does not
@@ -681,33 +661,6 @@ fn fill_presets(heap: &mut Heap, table: Handle<hidl_runtime::Map>) -> Result<(),
     Ok(())
 }
 
-fn relative_module_path(from: &str, to: &str) -> String {
-    let from_parts: Vec<&str> = from.split('/').collect();
-    let to_parts: Vec<&str> = to.split('/').collect();
-    let from_dir = &from_parts[..from_parts.len().saturating_sub(1)];
-    let to_dir = &to_parts[..to_parts.len().saturating_sub(1)];
-    let mut common = 0;
-    while common < from_dir.len() && common < to_dir.len() && from_dir[common] == to_dir[common] {
-        common += 1;
-    }
-    let mut rel = String::new();
-    for _ in common..from_dir.len() {
-        rel.push_str("../");
-    }
-    if rel.is_empty() {
-        rel.push_str("./");
-    }
-    rel.push_str(&to_parts[common..].join("/"));
-    rel
-}
-
-/// A source file as it is compiled: the import of the prelude (plus sibling functions from the
-/// same namespace when referenced) on its first line (so no line moves), and a `__make_X` factory
-/// for each `component X` behind its last line.
-fn transform(source: &ScriptSource) -> String {
-    transform_with_imports(source, "", false)
-}
-
 /// `await 30fr`, `await 500ms` and `await 2s` as `await wait(..)`, on the same lines. The compiler makes a
 /// plain yield of a duration literal, which the VM does not suspend on. Comments and text are left alone.
 fn wait_on_durations(text: &str) -> std::borrow::Cow<'_, str> {
@@ -770,45 +723,56 @@ fn wait_on_durations(text: &str) -> std::borrow::Cow<'_, str> {
     out.into()
 }
 
-fn transform_with_imports(source: &ScriptSource, extra_imports: &str, is_3d: bool) -> String {
-    let mut text = String::with_capacity(source.text.len() + extra_imports.len() + 256);
+/// What the scripts of a project have in common, as [`transform_sources`] and [`compile_texts`] need it.
+#[derive(Clone, Default)]
+pub(super) struct Rules {
+    pub is_3d: bool,
+    /// The namespace of a script that names none. `None` without a `project.hor`, and then such a script is on
+    /// its own.
+    namespace: Option<String>,
+    typing: TypingMode,
+}
+
+impl Rules {
+    pub fn of(project: &ScriptProject) -> Self {
+        let manifest = Module { path: "project.hor", source: &project.manifest };
+        let manifest = hidl_compiler::packages::parse_manifest(manifest).ok();
+        Self {
+            is_3d: project.is_3d,
+            typing: manifest.as_ref().and_then(|m| m.typing).unwrap_or(TypingMode::Loose),
+            namespace: manifest.map(|m| m.namespace),
+        }
+    }
+}
+
+/// A source file as it is compiled: its namespace, if it has none, and the import of the prelude on its first
+/// line (so no line moves), and a `__make_X` factory for each `component X` behind its last line.
+fn transform(source: &ScriptSource, rules: &Rules) -> String {
+    let is_3d = rules.is_3d;
+    let mut text = String::with_capacity(source.text.len() + 256);
+    let (cut, named) = header(&source.text);
+    let namespace = match &rules.namespace {
+        Some(namespace) if !named => format!("namespace {namespace}; "),
+        _ => String::new(),
+    };
     // An import names a module relative to the importing file's folder.
     let up = "../".repeat(source.path.matches('/').count());
     let prelude_import = if !source.text.contains(&format!("from \"{up}horizon.hor\"")) {
         let pipeline = if names_pipeline(&source.text, "pipeline") { ", pipeline" } else { "" };
         let pipeline3d =
             if is_3d && names_pipeline(&source.text, "pipeline3d") { ", pipeline3d" } else { "" };
-        format!("import {{ spawn, destroy{pipeline}{pipeline3d} }} from \"{up}horizon.hor\"; {extra_imports}")
+        format!("{namespace}import {{ spawn, destroy{pipeline}{pipeline3d} }} from \"{up}horizon.hor\"; ")
     } else {
-        extra_imports.to_owned()
+        namespace
     };
     if !prelude_import.is_empty() {
-        // Keep `namespace Foo;` first when present, inserting the import on the same line so no
-        // source line numbers shift.
-        let mut inserted = false;
-        let mut offset = 0usize;
-        for line in source.text.split_inclusive('\n') {
-            let trimmed = line.trim_start();
-            if trimmed.is_empty() || trimmed.starts_with("//") {
-                offset += line.len();
-                continue;
-            }
-            if trimmed.starts_with("namespace ")
-                && let Some(semi) = line.find(';')
-            {
-                let cut = offset + semi + 1;
-                text.push_str(&source.text[..cut]);
-                text.push(' ');
-                text.push_str(&prelude_import);
-                text.push_str(&source.text[cut..]);
-                inserted = true;
-            }
-            break;
+        // Behind what a file may begin with, on the same line, so that no line moves.
+        text.push_str(&source.text[..cut]);
+        if cut > 0 {
+            text.push(' ');
         }
-        if !inserted {
-            text.push_str(&prelude_import);
-            text.push_str(&source.text);
-        }
+        text.push_str(&prelude_import);
+        text.push_str(&source.text[cut..]);
     } else {
         text.push_str(&source.text);
     }
@@ -851,101 +815,61 @@ fn transform_with_imports(source: &ScriptSource, extra_imports: &str, is_3d: boo
     text
 }
 
-fn line_of(text: &str, offset: usize) -> usize {
-    1 + text[..offset.min(text.len())].matches('\n').count()
+/// Lets scenes and prefabs name what the scripts declare.
+fn register_scripts(registry: &mut Registry, catalog: &Catalog, program: &Program) {
+    let enums = program.enums();
+    let takes_names = |ty: &Option<String>| {
+        let ty = ty.as_deref().unwrap_or_default().trim().trim_end_matches('?');
+        matches!(ty, "tag" | "layer" | "layers") || enums.iter().any(|e| e.name == ty)
+    };
+    let behaviours = catalog.behaviours.iter().map(|behaviour| {
+        let fields = &behaviour.def.parameters;
+        let all = fields.iter().map(|field| field.name.clone()).collect();
+        let named = fields.iter().filter(|field| takes_names(&field.ty)).map(|field| field.name.clone());
+        (behaviour.name.as_str(), RawFields { all: Some(all), named: named.collect() })
+    });
+    // What a component has from its base isn't listed here.
+    let components = catalog.components.iter().map(|component| {
+        let named = component.fields.iter().filter(|(_, ty)| takes_names(ty)).map(|(name, _)| name.clone());
+        (component.name.as_str(), RawFields { all: None, named: named.collect() })
+    });
+    register_script_types(registry, behaviours.chain(components));
 }
 
-pub(super) fn transform_sources(sources: &[ScriptSource], is_3d: bool) -> Vec<(String, String)> {
-    let meta: Vec<(Option<String>, Vec<String>)> = sources
-        .iter()
-        .map(|s| (script_namespace(&s.text), exported_funcs(&s.text)))
-        .collect();
-    let mut out = Vec::with_capacity(sources.len() + 1);
-    out.push((PRELUDE_PATH.to_owned(), prelude(is_3d).to_owned()));
-    for (idx, source) in sources.iter().enumerate() {
-        let mut extra = String::new();
-        if let Some(ns) = &meta[idx].0 {
-            let own = &meta[idx].1;
-            for (other_idx, other) in sources.iter().enumerate() {
-                if other_idx == idx || meta[other_idx].0.as_ref() != Some(ns) {
-                    continue;
-                }
-                let needed: Vec<&str> = meta[other_idx]
-                    .1
-                    .iter()
-                    .filter(|name| !own.contains(name) && source.text.contains(name.as_str()))
-                    .map(String::as_str)
-                    .collect();
-                if !needed.is_empty() {
-                    let rel = relative_module_path(&source.path, &other.path);
-                    extra.push_str(&format!(
-                        "import {{ {} }} from \"{rel}\"; ",
-                        needed.join(", ")
-                    ));
-                }
-            }
-        }
-        out.push((source.path.clone(), transform_with_imports(source, &extra, is_3d)));
-    }
-    out
+pub(super) fn transform_sources(sources: &[ScriptSource], rules: &Rules) -> Vec<(String, String)> {
+    let prelude = (PRELUDE_PATH.to_owned(), prelude(rules.is_3d).to_owned());
+    let scripts = sources.iter().map(|source| (source.path.clone(), transform(source, rules)));
+    std::iter::once(prelude).chain(scripts).collect()
 }
 
-fn compile(sources: &[ScriptSource], is_3d: bool) -> Result<Program, GameplayError> {
-    compile_texts(&transform_sources(sources, is_3d), Profile::Dev, is_3d)
+fn compile(sources: &[ScriptSource], rules: &Rules) -> Result<Program, GameplayError> {
+    compile_texts(&transform_sources(sources, rules), Profile::Dev, rules)
 }
 
 /// Compiles what [`transform_sources`] made.
 pub(super) fn compile_texts(
     texts: &[(String, String)],
     profile: Profile,
-    is_3d: bool,
+    rules: &Rules,
 ) -> Result<Program, GameplayError> {
     let modules: Vec<Module<'_>> = texts
         .iter()
         .map(|(path, source)| Module { path, source })
         .collect();
-    let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(is_3d));
+    let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(rules.is_3d));
     if !resolution.errors.is_empty() {
-        return Err(GameplayError::Compile(
-            resolution
-                .errors
-                .iter()
-                .map(|e| {
-                    let (path, text) = &texts[e.site.file];
-                    format!(
-                        "{path}:{}: {} {}",
-                        line_of(text, e.site.span.start),
-                        e.code,
-                        e.message
-                    )
-                })
-                .collect(),
-        ));
+        let errors = CompileError::Type(resolution.errors.clone());
+        return Err(GameplayError::Compile(errors.lines(&resolution)));
     }
-    hidl_compiler::bytecode::compile_gameplay(&resolution, profile, &WorldSchema::default())
-        .map_err(|error| {
-            let describe = |diagnostics: &[hidl_compiler::Diagnostic]| {
-                diagnostics
-                    .iter()
-                    .map(|e| {
-                        let (path, text) = &texts[e.site.file];
-                        format!(
-                            "{path}:{}: {} {}",
-                            line_of(text, e.site.span.start),
-                            e.code,
-                            e.message
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            };
-            match error {
-                hidl_compiler::bytecode::CompileError::Type(d)
-                | hidl_compiler::bytecode::CompileError::Shape(d) => {
-                    GameplayError::Compile(describe(&d))
-                }
-                other => GameplayError::Compile(vec![format!("{other:?}")]),
-            }
-        })
+    hidl_compiler::bytecode::compile_gameplay_with(&resolution, profile, &WorldSchema::default(), rules.typing)
+        .map_err(|error| GameplayError::Compile(error.lines(&resolution)))
+}
+
+/// The variables of the prelude. Its file is not always the first, as they are in the order of their names.
+pub(super) fn prelude_globals(program: &Program) -> BTreeMap<String, Global> {
+    let of_prelude = program.mir().files.values().position(|file| file.path == PRELUDE_PATH);
+    let names = program.global_names().iter().filter(|(_, (file, _))| Some(*file) == of_prelude);
+    names.map(|(id, (_, name))| (name.clone(), *id)).collect()
 }
 
 pub(super) fn catalog_of(program: &Program) -> Catalog {
@@ -1005,14 +929,9 @@ impl GameplayHost {
         project: ScriptProject,
         assets: Option<SceneAssets>,
     ) -> Result<Self, GameplayError> {
-        let program = compile(&project.scripts, project.is_3d)?;
+        let program = compile(&project.scripts, &Rules::of(&project))?;
         let catalog = catalog_of(&program);
-        let globals = program
-            .global_names()
-            .iter()
-            .filter(|(_, (file, _))| *file == 0)
-            .map(|(id, (_, name))| (name.clone(), *id))
-            .collect();
+        let globals = prelude_globals(&program);
         let vm = Vm::load(program)?;
         let mut host = Self::boot(project, assets, vm, catalog, &globals, ScriptTier::Vm)?;
         native::compile_meanwhile(&mut host.vm);
@@ -1097,7 +1016,8 @@ impl GameplayHost {
         globals: &BTreeMap<String, Global>,
         tier: ScriptTier,
     ) -> Result<Self, GameplayError> {
-        let ScriptProject { scripts: sources, prefabs, is_3d, layers, tags, actions } = project;
+        let rules = Rules::of(&project);
+        let ScriptProject { scripts: sources, prefabs, is_3d, layers, tags, actions, .. } = project;
         if is_3d && cfg!(not(feature = "nanite")) {
             return Err(GameplayError::Script("a 3D project needs an engine with its `nanite` feature".into()));
         }
@@ -1108,14 +1028,7 @@ impl GameplayHost {
             // `new` isn't told the names, but the project's own files have them.
             registry.set_layers(project_layers(&manifest));
         }
-        register_script_types(
-            &mut registry,
-            catalog
-                .behaviours
-                .iter()
-                .map(|b| b.name.as_str())
-                .chain(catalog.components.iter().map(|c| c.name.as_str())),
-        );
+        register_scripts(&mut registry, &catalog, vm.program());
         vm.heap_mut().seed_random(1);
         install_math_effects(&mut vm);
         install_standard_library(&mut vm)?;
@@ -1131,7 +1044,10 @@ impl GameplayHost {
         }
         vm.initialize()?;
         if let Some(fault) = vm.fault() {
-            return Err(GameplayError::Script(format!("module initializer: {:?}", fault.reason)));
+            return Err(GameplayError::Script(format!(
+                "a variable of a script can not be made: {}",
+                hidl_debug::describe_reason(&fault.reason)
+            )));
         }
         let names = [("layers", &layers[..]), ("tags", &tags[..]), ("actions", &actions[..])];
         let globals = Self::globals(&mut vm, globals, &prefabs, names, is_3d)?;
@@ -1165,6 +1081,7 @@ impl GameplayHost {
             script_time: Duration::ZERO,
             scene_paths: HashMap::new(),
             is_3d,
+            rules,
             rebuilt: None,
             said: HashSet::new(),
             touched: Touched::default(),
@@ -1580,7 +1497,7 @@ impl GameplayHost {
                     .map(|file| file.path.clone())
                     .unwrap_or_default(),
                 f.line,
-                format!("{} {:?}", f.reason.code(), f.reason),
+                format!("{} {}", f.reason.code(), hidl_debug::describe_reason(&f.reason)),
             ),
             None => (String::new(), 0, "script trapped".into()),
         };
@@ -1683,6 +1600,7 @@ impl GameplayHost {
             self.build_component_views(world, id)?;
         }
         self.state.order = order;
+        self.note_bodies();
         self.touched.forget();
         self.other_entities = true;
         #[cfg(feature = "nanite")]
@@ -1798,6 +1716,7 @@ impl GameplayHost {
         heap.set_field(view_handle, field, Value::Object(handle))?;
         let own = heap.object(handle)?.iter().len();
         self.touched.forget();
+        let body = ty.is_body;
         if let Some(view) = self.state.views.get_mut(&id) {
             view.comps.push(CompView {
                 field: field.to_owned(),
@@ -1812,7 +1731,21 @@ impl GameplayHost {
                 character: None,
             });
         }
+        if body {
+            self.note_bodies();
+        }
         Ok(())
+    }
+
+    /// Nearly no entity has a body, and each step asks for them twice.
+    fn note_bodies(&mut self) {
+        #[cfg(feature = "gameplay")]
+        {
+            let State { bodies, order, views, .. } = &mut self.state;
+            let has = |id: &&EntityId| views.get(id).is_some_and(|view| view.comps.iter().any(|c| c.ty.is_body));
+            bodies.clear();
+            bodies.extend(order.iter().filter(has));
+        }
     }
 
     /// What is known of the registered component type `type_name`.
@@ -2518,9 +2451,12 @@ impl GameplayHost {
     #[cfg(feature = "gameplay")]
     fn drive_bodies(&mut self, world: &mut World) {
         use horizon_physics2d::{CharacterControllerComponent2D, PhysicsWorld2D};
+        if self.state.bodies.is_empty() {
+            return;
+        }
         let (state, vm) = (&self.state, &self.vm);
         world.with_resource::<PhysicsWorld2D, _>(|world, physics| {
-            for &id in &state.order {
+            for &id in &state.bodies {
                 let Some(comp) = state.views.get(&id).and_then(|v| v.comps.iter().find(|c| c.ty.is_body)) else { continue };
                 if !world.contains(id) || !world.hierarchy_enabled(id) {
                     continue;
@@ -2558,9 +2494,12 @@ impl GameplayHost {
     #[cfg(feature = "gameplay")]
     fn read_bodies(&mut self, world: &mut World) {
         use horizon_physics2d::{CharacterControllerComponent2D, PhysicsWorld2D};
+        if self.state.bodies.is_empty() {
+            return;
+        }
         let (state, vm) = (&mut self.state, &mut self.vm);
         world.with_resource::<PhysicsWorld2D, _>(|world, physics| {
-            for &id in &state.order {
+            for &id in &state.bodies {
                 let Some(view) = state.views.get_mut(&id) else { continue };
                 let Some(body) = view.comps.iter().find(|c| c.ty.is_body).map(|c| c.handle) else { continue };
                 if !world.contains(id) || !world.hierarchy_enabled(id) {
@@ -2772,7 +2711,7 @@ impl GameplayHost {
                 .parameters
                 .iter()
                 .map(|parameter| {
-                    let given = authored.iter().find(|(k, _)| k.eq_ignore_ascii_case(&parameter.name));
+                    let given = authored.iter().find(|(k, _)| *k == parameter.name);
                     match (parameter.ty.as_deref(), given) {
                         (Some(ty), Some((_, value))) => self.enum_case(ty, value),
                         _ => Ok(None),
@@ -2784,9 +2723,7 @@ impl GameplayHost {
             let mut params = Vec::new();
             let mut supplied = Vec::new();
             for (parameter, case) in behaviour.parameters.iter().zip(cases) {
-                let given = authored
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(&parameter.name));
+                let given = authored.iter().find(|(k, _)| *k == parameter.name);
                 match given {
                     Some(_) if let Some(case) = case => {
                         let value = heap.alloc_object().map_err(|t| fail(t.to_string()))?;
@@ -2866,7 +2803,7 @@ impl GameplayHost {
             for (name, value) in authored {
                 let ty = field_types
                     .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .find(|(k, _)| k == name)
                     .and_then(|(_, ty)| ty.as_deref());
                 let converted =
                     to_vm(heap, value, ty).map_err(|t| fail(format!("{name}: {t}")))?;
@@ -3651,10 +3588,16 @@ impl GameplayHost {
                 binding.inbox.replace(hits.clone());
             }
         }
+        let program = self.vm.shared_program().clone();
         self.vm.restore(&entry.vm)?;
         self.state = entry.state.clone();
         self.touched.forget();
         self.look_again()?;
+        // The scripts may have been others then. `sources` stay what was saved last, as the next save is on
+        // top of that.
+        if !Arc::ptr_eq(&program, self.vm.shared_program()) {
+            self.take_program();
+        }
         self.refresh_hooks();
         self.fault = None;
         #[cfg(feature = "nanite")]
@@ -3696,7 +3639,16 @@ impl GameplayHost {
             self.space.uses_pipeline = self.is_3d && names("pipeline3d");
         }
         self.sources = sources;
+        self.take_program();
+    }
+
+    /// Looks up what the program that runs now declares.
+    fn take_program(&mut self) {
         self.catalog = catalog_of(self.vm.program());
+        register_scripts(&mut self.registry, &self.catalog, self.vm.program());
+        let globals = prelude_globals(self.vm.program());
+        self.globals.spawn_queue = globals["spawn_queue"];
+        self.globals.destroy_queue = globals["destroy_queue"];
     }
 
     /// Replaces what has been printed and not taken yet.
@@ -3811,31 +3763,40 @@ impl GameplayHost {
         }
         self.reloadable()?;
         if self.is_stopped() {
-            self.reload_later(edits)?;
+            self.reload_later(edits);
             return Ok(ReloadReport::default());
         }
         let mut sources = self.sources.clone();
         for edit in edits {
             match sources.iter_mut().find(|s| s.path == edit.path) {
                 Some(existing) => existing.text.clone_from(&edit.text),
-                None => return Err(GameplayError::Reload(format!("{} is not a loaded script", edit.path))),
+                None => sources.push(edit.clone()),
             }
         }
-        // Detached copies of what each behaviour holds, for `on reload(old)`.
-        let mut olds: Vec<(usize, Value, Vec<(String, Value)>)> = Vec::new();
+        let prelude_and_users = transform_sources(&sources, &self.rules);
+        let modules: Vec<Module<'_>> =
+            prelude_and_users.iter().map(|(path, source)| Module { path, source }).collect();
+        let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(self.is_3d));
+        if !resolution.errors.is_empty() {
+            return Err(GameplayError::Compile(CompileError::Type(resolution.errors.clone()).lines(&resolution)));
+        }
+        let refused = |e: Refused| match e {
+            Refused::Compile(e) => GameplayError::Compile(e.lines(&resolution)),
+            e => GameplayError::Reload(hidl_debug::describe_reload_error(&e)),
+        };
+        let prepared = self.vm.prepare_changes(&resolution).map_err(refused)?;
+        // Detached copies of what the behaviours with an `on reload(old)` hold.
+        let mut olds: Vec<(usize, Value)> = Vec::new();
         for (index, instance) in self.state.instances.iter().enumerate() {
-            if instance.kind != Kind::Behaviour {
+            let Value::Object(object) = instance.object else { continue };
+            let mut behaviours = prepared.program().gameplay().behaviours.iter();
+            let of = behaviours.find(|b| b.name == instance.type_name);
+            if of.is_none_or(|b| b.hooks[Lifecycle::Reload as usize].is_none()) {
                 continue;
             }
-            let Value::Object(object) = instance.object else { continue };
             let heap = self.vm.heap();
-            let fields = heap.object(object)?;
-            let raw_fields: Vec<(String, Value)> = fields
-                .iter()
-                .filter(|(k, _)| !k.as_str().starts_with('$'))
-                .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
-                .collect();
-            let copy: Vec<(String, Doc)> = fields
+            let copy: Vec<(String, Doc)> = heap
+                .object(object)?
                 .iter()
                 .filter(|(k, _)| !k.as_str().starts_with('$'))
                 .filter_map(|(k, v)| {
@@ -3845,122 +3806,121 @@ impl GameplayHost {
                 .collect();
             let value = to_vm(self.vm.heap_mut(), &Doc::Object(copy), None)?;
             self.vm.heap_mut().set_field(self.globals.anchor, &format!("o{}", instance.id), value.clone())?;
-            olds.push((index, value, raw_fields));
+            olds.push((index, value));
         }
-        let mut report = ReloadReport::default();
-        let prelude_and_users = transform_sources(&sources, self.is_3d);
-        for edit in edits {
-            let modules: Vec<Module<'_>> = prelude_and_users
-                .iter()
-                .map(|(path, source)| Module { path, source })
-                .collect();
-            let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(self.is_3d));
-            if !resolution.errors.is_empty() {
-                return Err(GameplayError::Compile(
-                    resolution
-                        .errors
-                        .iter()
-                        .map(|e| {
-                            let (path, text) = &prelude_and_users[e.site.file];
-                            format!("{path}:{}: {} {}", line_of(text, e.site.span.start), e.code, e.message)
-                        })
-                        .collect(),
-                ));
+        let before = self.vm.shared_program().clone();
+        let applied = match self.vm.apply_reload(prepared) {
+            Ok(applied) => applied,
+            Err(e) => {
+                self.forget_olds();
+                return Err(refused(e));
             }
-            let prepared = self
-                .vm
-                .prepare_reload(&edit.path, &resolution)
-                .map_err(|e| GameplayError::Reload(format!("{e:?}")))?;
-            let applied = self
-                .vm
-                .apply_reload(prepared)
-                .map_err(|e| GameplayError::Reload(format!("{e}")))?;
-            install_math_effects(&mut self.vm);
-            self.stops.relink(&mut self.vm, None);
-            report.migrated += applied.migrated;
-            report.retained += applied.retained;
-        }
+        };
+        install_math_effects(&mut self.vm);
+        self.stops.relink(&mut self.vm, None);
+        let nothing = Catalog { behaviours: Vec::new(), components: Vec::new() };
+        let catalog = std::mem::replace(&mut self.catalog, nothing);
         self.take_sources(sources);
-        report.behaviours = self.catalog.behaviours.len();
         self.refresh_hooks();
-        // Refresh behaviour instances whose new definition added `on reload(old)` (or new hooks),
-        // migrating existing field values by name (preserving exact VM types), then run
-        // `on reload(old)` on every live behaviour that defines one.
-        for (index, old, raw_fields) in olds {
-            let instance = self.state.instances[index].clone();
-            if !instance.has(Lifecycle::Reload) {
-                continue;
+        for index in 0..self.state.instances.len() {
+            if let Err(fault) = self.catch_up(world, index, &before, &catalog) {
+                self.vm.forget_fault();
+                self.output.push_str(&format!("what is new in a script can not be made: {fault}\n"));
             }
-            let needs_refresh = match instance.object {
-                Value::Object(obj) => self
-                    .vm
-                    .heap()
-                    .object(obj)
-                    .ok()
-                    .and_then(|fields| fields.get("$hidl.lifecycle"))
-                    .and_then(|v| match v {
-                        Value::List(table) => self
-                            .vm
-                            .heap()
-                            .list(*table)
-                            .ok()
-                            .and_then(|items| items.get(Lifecycle::Reload as usize))
-                            .map(|slot| matches!(slot, Value::Null)),
-                        _ => None,
-                    })
-                    .unwrap_or(false),
-                _ => false,
-            };
-            if needs_refresh {
-                let rebuilt = self
-                    .build_instance(
-                        world,
-                        instance.entity,
-                        instance.id,
-                        &instance.type_name,
-                        &instance.field,
-                        &instance.authored,
-                    )
-                    .map_err(|f| GameplayError::Script(f.to_string()))?;
-                if let Value::Object(new_obj) = rebuilt.object.clone() {
-                    let new_keys: Vec<String> = self
-                        .vm
-                        .heap()
-                        .object(new_obj)?
-                        .iter()
-                        .map(|(k, _)| k.as_str().to_owned())
-                        .collect();
-                    for (k, v) in raw_fields {
-                        if new_keys.iter().any(|nk| nk == &k) {
-                            let _ = self.vm.heap_mut().set_field(new_obj, &k, v);
-                        }
-                    }
-                    let view_handle = self.state.views[&instance.entity].handle;
-                    let anchor = self.globals.anchor;
-                    let _ = self
-                        .vm
-                        .heap_mut()
-                        .set_field(view_handle, &instance.field, rebuilt.object.clone());
-                    let _ = self.vm.heap_mut().set_field(
-                        anchor,
-                        &format!("i{}", instance.id),
-                        rebuilt.object.clone(),
-                    );
-                }
-                self.state.instances[index].object = rebuilt.object;
-                self.state.instances[index].nodes = rebuilt.nodes;
-            }
+        }
+        let mut report = ReloadReport {
+            migrated: applied.migrated,
+            retained: applied.retained,
+            behaviours: self.catalog.behaviours.len(),
+            ..ReloadReport::default()
+        };
+        for (index, old) in olds {
             let ran = self.quietly(|host| host.call_hook(index, Lifecycle::Reload, &[old]));
             ran.map_err(|halt| GameplayError::Script(halt.to_string()))?;
             report.reload_hooks += 1;
         }
+        self.forget_olds();
+        self.touched.forget();
+        self.vm.finish_tick()?;
+        Ok(report)
+    }
+
+    fn forget_olds(&mut self) {
         for instance in &self.state.instances {
             let _ = self.vm.heap_mut().remove_field(self.globals.anchor, &format!("o{}", instance.id));
         }
-        self.touched.forget();
-        self.vm.finish_tick()?;
-        let _ = world;
-        Ok(report)
+    }
+
+    /// Gives an instance what a reload added to its behaviour or component. A new one is made for that, as
+    /// only its constructor knows what a field starts with. The instance stays the same object, because other
+    /// scripts and the routines that wait have it.
+    fn catch_up(
+        &mut self,
+        world: &World,
+        index: usize,
+        before: &Program,
+        catalog: &Catalog,
+    ) -> Result<(), ScriptFault> {
+        let instance = self.state.instances[index].clone();
+        let Value::Object(object) = instance.object else { return Ok(()) };
+        let name = &instance.type_name;
+        let declared = |catalog: &Catalog| {
+            let mut components = catalog.components.iter();
+            components.find(|c| c.name == *name).map_or(vec![], |c| c.fields.clone())
+        };
+        let (had, has) = (declared(catalog), declared(&self.catalog));
+        let outgrown = match instance.kind {
+            Kind::Component => had != has,
+            Kind::Behaviour => {
+                let now = self.catalog.behaviours.iter().find(|b| b.name == *name);
+                now.is_some_and(|b| self.vm.outgrown(before, name, b.def.constructor))
+            }
+        };
+        if instance.kind == Kind::Behaviour {
+            let dropped = self.vm.drop_fields(before, name, object);
+            self.trap(dropped, "construct", Some(&instance))?;
+        }
+        if !outgrown {
+            return Ok(());
+        }
+        let given = &instance.authored;
+        let made = self.build_instance(world, instance.entity, instance.id, name, &instance.field, given);
+        // It came with an own `nodes`, and the instance keeps the one it has.
+        if let Some(nodes) = instance.nodes {
+            let kept = Value::Object(nodes);
+            let _ = self.vm.heap_mut().set_field(self.globals.anchor, &format!("n{}", instance.id), kept);
+        }
+        let Value::Object(fresh) = made?.object else { return Ok(()) };
+        let done = match instance.kind {
+            Kind::Behaviour => self.vm.catch_up(before, object, fresh),
+            Kind::Component => self.catch_up_component(object, fresh, &had, &has),
+        };
+        self.trap(done, "construct", Some(&instance))
+    }
+
+    fn catch_up_component(
+        &mut self,
+        object: Handle<Object>,
+        fresh: Handle<Object>,
+        had: &[(String, Option<String>)],
+        has: &[(String, Option<String>)],
+    ) -> Result<(), Trap> {
+        let heap = self.vm.heap_mut();
+        for (name, _) in had.iter().filter(|(old, _)| !has.iter().any(|(now, _)| now == old)) {
+            heap.remove_field(object, name)?;
+        }
+        for field in has.iter().filter(|field| !had.contains(field)) {
+            let Some(new) = heap.object(fresh)?.get(&field.0).cloned() else { continue };
+            let value = match (heap.object(object)?.get(&field.0), new) {
+                (Some(Value::Int(n)), Value::F32(_)) => Value::F32(*n as f32),
+                (Some(Value::Int(n)), Value::F64(_)) => Value::F64(*n as f64),
+                (Some(Value::F32(n)), Value::F64(_)) => Value::F64(f64::from(*n)),
+                (Some(Value::F64(n)), Value::F32(_)) => Value::F32(*n as f32),
+                (_, new) => new,
+            };
+            heap.set_field(object, &field.0, value)?;
+        }
+        Ok(())
     }
 }
 

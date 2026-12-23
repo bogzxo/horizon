@@ -33,15 +33,14 @@ fn engine_with_scene() -> (GameEngine, Sound) {
     let mut files = MemorySource::new();
     files.insert(HIT, bundled(HIT)).unwrap();
     let source = r#"
-let scene = {
-  name: "stage",
-  entities: [
-    { name: "rig", transform_2d: { pos: (0, 0) },
-      children: [ { name: "ear", type: "Horizon.Audio.AudioListener2D" } ] },
-    { name: "bell", type: "Horizon.Audio.AudioSource2D", transform_2d: { pos: (300, 0) },
-      properties: { Audio: "sounds/hit_light_0.ogg", Loop: true, MinDistance: 0, MaxDistance: 600, PanSpread: 300 } }
-  ]
-};
+scene 2d
+entity rig { entity ear { AudioListener2D listener {} } }
+entity bell {
+    at: (300, 0),
+    AudioSource2D sound {
+        audio: "sounds/hit_light_0.ogg", loop: true, min_distance: 0, max_distance: 600, pan_spread: 300,
+    },
+}
 "#;
     files
         .insert("stage.hor", source.as_bytes().to_vec())
@@ -49,7 +48,7 @@ let scene = {
     files
         .insert(
             "quiet.hor",
-            br#"let scene = { name: "quiet", entities: [ { name: "room", type: "Camera" } ] };"#
+            br#"scene 2d entity room { Camera2D camera {} }"#
                 .to_vec(),
         )
         .unwrap();

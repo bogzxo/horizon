@@ -13,7 +13,7 @@ use std::{
     sync::Arc,
 };
 
-use hidl_compiler::gameplay::schema;
+use hidl_compiler::{gameplay::schema, packages::files};
 use horizon_content::{ContentSource, MemorySource};
 use sha2::{Digest, Sha256};
 
@@ -44,12 +44,13 @@ impl ProjectFiles for DirFiles {
             paths.sort();
             for path in paths {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                if name.starts_with('.')
-                    || matches!(name.as_ref(), "target" | "build" | "publish" | "dist")
-                {
+                if name.starts_with('.') {
                     continue;
                 }
                 if path.is_dir() {
+                    if files::is_left_out(&name) {
+                        continue;
+                    }
                     walk(root, &path, out);
                 } else if let Ok(relative) = path.strip_prefix(root) {
                     out.push(relative.to_string_lossy().replace('\\', "/"));
@@ -299,40 +300,17 @@ pub struct ScriptProject {
     pub layers: Vec<String>,
     pub tags: Vec<String>,
     pub actions: Vec<String>,
+    /// The text of `project.hor`.
+    pub manifest: String,
 }
 
 impl ScriptProject {
-    /// Finds the gameplay scripts (every `.hor` that is not inside a hidden/build folder,
-    /// nor a scene, prefab, layout, manifest, or `settings.hor`; when a `scripts/` folder exists
-    /// only the files in it) and the prefabs.
+    /// Finds the gameplay scripts, which are the [files](files::scripts) `hidl check` looks at as well, and the
+    /// prefabs.
     pub fn scan(files: &dyn ProjectFiles) -> Self {
         let names = files.list();
-        let is_ignored_dir = |path: &str| {
-            path.split('/').any(|part| {
-                part.starts_with('.')
-                    || matches!(part, "target" | "build" | "publish" | "dist")
-            })
-        };
-        let is_non_script = |name: &str| {
-            let file = name.rsplit('/').next().unwrap_or(name);
-            matches!(
-                file,
-                "project.hor" | "project.lock.hor" | "settings.hor"
-            ) || name.ends_with(".scene.hor")
-                || name.ends_with(".prefab.hor")
-                || name.ends_with(".layout.hor")
-        };
-        let candidates: Vec<&String> = names
-            .iter()
-            .filter(|n| n.ends_with(".hor") && !is_ignored_dir(n) && !is_non_script(n))
-            .collect();
-        let scoped: Vec<&String> = candidates
-            .iter()
-            .copied()
-            .filter(|n| n.starts_with("scripts/"))
-            .collect();
-        let chosen = if scoped.is_empty() { candidates } else { scoped };
-        let scripts = chosen
+        let left_out = |path: &str| path.split('/').any(files::is_left_out);
+        let scripts = files::scripts(names.iter().map(String::as_str))
             .into_iter()
             .filter_map(|name| {
                 let text = String::from_utf8(files.read(name).ok()?).ok()?;
@@ -343,7 +321,7 @@ impl ScriptProject {
                     .find(|l| !l.is_empty() && !l.starts_with("//"))
                     .unwrap_or("");
                 (!(first.starts_with("scene ") || first == "scene" || first.starts_with("prefab")))
-                    .then(|| ScriptSource::new(name.clone(), text))
+                    .then(|| ScriptSource::new(name, text))
             })
             .collect();
         let mut prefabs: Vec<(String, String)> = Vec::new();
@@ -359,7 +337,7 @@ impl ScriptProject {
         }
         let read = |name: &str| String::from_utf8(files.read(name).ok()?).ok();
         let is_document = |name: &&String| name.ends_with(".scene.hor") || name.ends_with(".prefab.hor");
-        let documents = names.iter().filter(|name| !is_ignored_dir(name)).filter(is_document);
+        let documents = names.iter().filter(|name| !left_out(name)).filter(is_document);
         let is_3d = documents.filter_map(|name| read(name)).any(|text| schema::is_3d_document(&text));
         let manifest = read("project.hor").unwrap_or_default();
         Self {
@@ -369,6 +347,7 @@ impl ScriptProject {
             layers: project_layers(&manifest),
             tags: manifest_list(&manifest, "tags"),
             actions: parse_manifest_actions(&manifest),
+            manifest,
         }
     }
 }

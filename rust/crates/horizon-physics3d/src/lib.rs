@@ -23,6 +23,7 @@ mod joints;
 mod near;
 pub mod pose;
 mod query;
+mod round;
 mod scene;
 mod shapes;
 mod snapshot;

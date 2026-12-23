@@ -34,9 +34,16 @@ struct Node {
     edits: Vec<Edit>,
 }
 
+/// Where a change of something inside an entity stands, and what is wrong with its value if it is one of the known names.
+#[derive(Clone, Debug)]
+struct Written {
+    place: String,
+    quoted: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 enum Edit {
-    Field(String, Value),
+    Field(String, Value, Written),
     Component {
         kind: String,
         name: String,
@@ -60,6 +67,34 @@ pub(super) fn kind(text: &str) -> Option<DocumentKind> {
         "prefab" => Some(DocumentKind::Prefab),
         _ => None,
     }
+}
+
+#[cfg(feature = "scripting")]
+use hidl_compiler::world::{EngineFields, quoted_name};
+
+/// Without scripts there is no table of what documents can say, so nothing is refused that the registry reads.
+#[cfg(not(feature = "scripting"))]
+#[derive(Clone, Copy)]
+struct EngineFields;
+
+#[cfg(not(feature = "scripting"))]
+impl EngineFields {
+    fn of_component(_: bool, _: &str) -> Result<Option<Self>, String> {
+        Ok(None)
+    }
+
+    fn of_entity(_: bool) -> Self {
+        Self
+    }
+
+    fn takes_names(&self, _: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
+#[cfg(not(feature = "scripting"))]
+fn quoted_name(_: &str) -> Option<String> {
+    None
 }
 
 fn format_source(source: &str) -> String {
@@ -150,12 +185,13 @@ struct Parser<'a> {
     tokens: Vec<SyntaxToken>,
     at: usize,
     budget: usize,
+    in_3d: bool,
 }
 
 impl<'a> Parser<'a> {
     fn new(source: &'a str) -> Self {
         let tokens = lex_lenient(source).into_iter().filter(|t| t.kind != TokenKind::Comment);
-        Self { source, tokens: tokens.collect(), at: 0, budget: MAX_ENTITIES }
+        Self { source, tokens: tokens.collect(), at: 0, budget: MAX_ENTITIES, in_3d: false }
     }
 
     fn token(&self) -> &SyntaxToken {
@@ -168,7 +204,29 @@ impl<'a> Parser<'a> {
     }
 
     fn error(&self, message: impl std::fmt::Display) -> String {
-        format!("{}:{}: {message}", self.token().line, self.token().column)
+        format!("{}: {message}", self.place(self.at))
+    }
+
+    fn place(&self, at: usize) -> String {
+        format!("{}:{}", self.tokens[at].line, self.tokens[at].column)
+    }
+
+    /// The first known name in quotes from `start` to here, and what is wrong with it.
+    fn quoted(&self, start: usize) -> Option<(usize, String)> {
+        let mut texts = (start..self.at).filter(|&at| self.tokens[at].kind == TokenKind::TextLiteral);
+        texts.find_map(|at| Some((at, quoted_name(&self.tokens[at].text)?)))
+    }
+
+    /// The value of a field, which has no quotes if it is one of the known names.
+    fn value_of(&mut self, field: &str, of: Option<EngineFields>, depth: usize) -> Result<Value, String> {
+        let (name, start) = (self.at.saturating_sub(2), self.at);
+        let named = of.map_or(Ok(false), |of| of.takes_names(field));
+        let named = named.map_err(|error| format!("{}: {error}", self.place(name)))?;
+        let value = self.value(depth)?;
+        match named.then(|| self.quoted(start)).flatten() {
+            Some((at, error)) => Err(format!("{}: {error}", self.place(at))),
+            None => Ok(value),
+        }
     }
 
     fn take(&mut self, raw: &str) -> bool {
@@ -231,7 +289,7 @@ impl<'a> Parser<'a> {
         Ok(path)
     }
 
-    fn fields(&mut self, depth: usize) -> Result<Fields, String> {
+    fn fields(&mut self, depth: usize, of: Option<EngineFields>) -> Result<Fields, String> {
         self.expect("{")?;
         let mut fields = Fields::new();
         let mut done = self.take("}");
@@ -241,7 +299,8 @@ impl<'a> Parser<'a> {
                 return Err(self.error(format!("duplicate field '{name}'")));
             }
             self.expect(":")?;
-            fields.push((name, self.value(depth + 1)?));
+            let value = self.value_of(&name, of, depth + 1)?;
+            fields.push((name, value));
             done = self.ends_entry("}")?;
         }
         Ok(fields)
@@ -252,7 +311,7 @@ impl<'a> Parser<'a> {
             return Err(self.error("value nesting limit reached"));
         }
         if self.raw() == "{" {
-            return Ok(Value::Object(self.fields(depth)?));
+            return Ok(Value::Object(self.fields(depth, None)?));
         }
         if self.take("[") {
             let mut values = Vec::new();
@@ -374,10 +433,17 @@ impl<'a> Parser<'a> {
             } else if self.take("remove") {
                 edits.push(Edit::Remove(self.path()?));
             } else {
+                let start = self.at;
                 let field = self.path()?;
                 if self.take(":") {
-                    edits.push(Edit::Field(field, self.value(0)?));
+                    let (inside, value_at) = (field.contains('.'), self.at);
+                    let of = (!inside).then(|| EngineFields::of_entity(self.in_3d));
+                    let value = self.value_of(&field, of, 0)?;
+                    let quoted = if inside { self.quoted(value_at).map(|(_, error)| error) } else { None };
+                    edits.push(Edit::Field(field, value, Written { place: self.place(start), quoted }));
                 } else {
+                    let of = EngineFields::of_component(self.in_3d, &field);
+                    let of = of.map_err(|error| format!("{}: {error}", self.place(start)))?;
                     let name = self.name()?;
                     if !instances.insert(name.clone()) {
                         return Err(self.error(format!("duplicate component instance '{name}'")));
@@ -385,7 +451,7 @@ impl<'a> Parser<'a> {
                     edits.push(Edit::Component {
                         kind: field,
                         name,
-                        fields: self.fields(0)?,
+                        fields: self.fields(0, of)?,
                     });
                 }
             }
@@ -418,10 +484,13 @@ impl DocumentV2 {
         let kind = if parser.take("scene") {
             DocumentKind::Scene
         } else {
-            parser.expect("prefab")?;
+            if !parser.take("prefab") {
+                return Err(parser.error("a document starts with 'scene 2d', 'scene 3d', 'prefab 2d' or 'prefab 3d'"));
+            }
             DocumentKind::Prefab
         };
         let in_3d = parser.take("3");
+        parser.in_3d = in_3d;
         if !(in_3d || parser.take("2")) || !parser.take("d") {
             let word = if kind == DocumentKind::Scene { "scene" } else { "prefab" };
             return Err(parser.error(format!("expected '{word} 2d' or '{word} 3d'")));
@@ -435,7 +504,7 @@ impl DocumentV2 {
             String::new()
         };
         let settings = if parser.take("settings") {
-            parser.fields(0)?
+            parser.fields(0, None)?
         } else {
             Fields::new()
         };
@@ -588,21 +657,24 @@ impl Resolved {
         self.children.iter_mut().find(|child| child.name == name)
     }
 
-    fn set(&mut self, path: &[&str], value: Value) -> Result<(), String> {
+    fn set(&mut self, path: &[&str], value: Value, quoted: Option<&str>, in_3d: bool) -> Result<(), String> {
+        let refused = |of: Option<EngineFields>, name: &str| {
+            let named = of.map_or(Ok(false), |of| of.takes_names(name))?;
+            quoted.filter(|_| named).map_or(Ok(()), |error| Err(error.to_owned()))
+        };
         if let [key] = path {
-            if matches!(*key, "position" | "pos") {
-                return Err(format!("'{key}' of '{}' is called 'at'", self.name));
-            }
+            refused(Some(EngineFields::of_entity(in_3d)), key)?;
             return put_path(&mut self.fields, &[*key], value);
         }
         if let Some(child) = self.child_mut(path[0]) {
-            return child.set(&path[1..], value);
+            return child.set(&path[1..], value, quoted, in_3d);
         }
-        if let Some((_, _, fields)) = self
+        if let Some((_, kind, fields)) = self
             .components
             .iter_mut()
             .find(|(name, _, _)| name == path[0])
         {
+            refused(EngineFields::of_component(in_3d, kind)?, path[1])?;
             return put_path(fields, &path[1..], value);
         }
         Err(format!("unknown override target '{}'", path.join(".")))
@@ -658,7 +730,7 @@ impl Resolved {
         }
         let mut components = Vec::new();
         for (instance, kind, fields) in self.components {
-            if kind.eq_ignore_ascii_case(own_pose) || kind.strip_prefix("Horizon.Engine.") == Some(own_pose) {
+            if kind.strip_prefix("Horizon.Engine.").unwrap_or(&kind) == own_pose {
                 for (key, value) in fields {
                     let key = if key == "at" { "pos".into() } else { key };
                     put(&mut transform, key, value);
@@ -740,8 +812,10 @@ where
         result.name.clone_from(&node.name);
         for edit in &node.edits {
             match edit {
-                Edit::Field(key, value) => {
-                    result.set(&key.split('.').collect::<Vec<_>>(), value.clone())?
+                Edit::Field(key, value, Written { place, quoted }) => {
+                    let path = key.split('.').collect::<Vec<_>>();
+                    let set = result.set(&path, value.clone(), quoted.as_deref(), self.in_3d);
+                    set.map_err(|error| format!("{place}: {error}"))?
                 }
                 Edit::Remove(key) => result.remove(&key.split('.').collect::<Vec<_>>())?,
                 Edit::Component { kind, name, fields } => {
@@ -998,6 +1072,48 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "scripting")]
+    fn names_are_written_as_the_check_wants_them() {
+        let prefab = |body: &str| format!("prefab 2d entity Base {{ {body} }}");
+        let base = prefab("tag: hero, Sprite2D look { blend_mode: additive }, entity Arm {}");
+        for (body, says) in [
+            ("tag: hero, layer: 2, Sprite2D look { asset: \"a.png\", blend_mode: additive, sorting_layer: 3 }", ""),
+            ("Horizon.Engine.Sprite2D look { tint: 0 }, Mine own { Speed: 1, kind: \"fast\" }", ""),
+            ("tag: \"two words\", Text2D words { text: \"center\" }", ""),
+            ("tag: \"hero\"", "1:28: One of the known names is written without quotes, `hero`."),
+            ("Tag: hero", "1:23: 'Tag' is called 'tag'"),
+            ("sprite2d look {}", "1:23: 'sprite2d' is called 'Sprite2D'"),
+            ("Sprite2D look { BlendMode: additive }", "'BlendMode' is called 'blend_mode'"),
+            ("Sprite2D look { color: 0 }", "'color' is called 'tint'"),
+            ("Sprite2D look { blend_mode: \"additive\" }", "without quotes, `additive`"),
+            ("RigidBody2D body { mask: [1, \"hero\"] }", "without quotes, `hero`"),
+            ("look.blend_mode: multiply, Arm.tag: hero", ""),
+            ("look.blend_mode: \"multiply\"", "1:24: One of the known names"),
+            ("look.BlendMode: multiply", "1:24: 'BlendMode' is called"),
+            ("Arm.tag: \"hero\"", "1:24: One of the known names"),
+            ("Arm.position: (1, 1)", "1:24: 'position' is called 'at'"),
+        ] {
+            let document = if body.contains("Arm.") || body.starts_with("look.") {
+                format!("scene 2d entity a: b {{ {body} }}")
+            } else {
+                format!("scene 2d entity abc {{ {body} }}")
+            };
+            let load = |_: &str, _: &str| Ok(("b".into(), DocumentV2::parse(&base)?));
+            match DocumentV2::parse(&document).and_then(|document| document.scene("a", load)) {
+                Ok(_) => assert_eq!(says, "", "{body}"),
+                Err(error) => assert!(!says.is_empty() && error.contains(says), "{body}: {error}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_form_of_the_old_engine_is_refused() {
+        for old in ["let scene = { name: \"a\", entities: [] };", "#define scene\nlet prefab = {};", ""] {
+            assert!(DocumentV2::parse(old).unwrap_err().contains("a document starts with 'scene 2d'"), "{old}");
+        }
+    }
+
+    #[test]
     fn an_entry_ends_with_a_comma() {
         for (body, says) in [
             ("at: (0, 0) size: (1, 1)", "1:31: expected ',' before 'size'"),
@@ -1005,6 +1121,7 @@ mod tests {
             ("Sprite2D a { visible: true tint: 0 }", "before 'tint'"),
             ("entity b {} entity c {}", "before 'entity'"),
             ("at: vec(0, 0)", "without 'vec'"),
+            ("position: (0, 0)", "1:21: 'position' is called 'at'"),
             ("tag: hero", ""),
             ("tag: hero, Sprite2D a { visible: true, }, entity b {},", ""),
         ] {

@@ -38,7 +38,7 @@ behaviour Faller(weight: int = 3) {
 "#;
 const FLAT: &str = r#"scene 2d
 settings { gravity: (0, -980), tick_rate: 60 }
-entity Stone { at: (0, 60), Faller faller {}, RigidBody2D body { Kind: "dynamic" }, Collider2D box { Size: (16, 16) } }
+entity Stone { at: (0, 60), Faller faller {}, RigidBody2D body { kind: dynamic }, Collider2D box { size: (16, 16) } }
 "#;
 const SPACE: &str = r#"scene 3d
 settings { tick_rate: 60 }
@@ -70,6 +70,8 @@ fn printed(mut child: Child) -> Vec<String> {
 
 struct Editor {
     link: MemoryLink,
+    /// The debugger that speaks, of those that follow each other on the link.
+    session: u64,
     seq: u64,
     root: PathBuf,
     said: Vec<Json>,
@@ -95,11 +97,15 @@ impl Editor {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
-    fn ask(&mut self, command: &str, arguments: Json) -> Json {
+    fn send(&mut self, command: &str, arguments: Json) -> u64 {
         self.seq += 1;
-        let seq = self.seq;
-        let message = json!({"type":"request","seq":seq,"command":command,"arguments":arguments});
+        let (seq, session) = (self.seq, self.session);
+        let message = json!({"type":"request","seq":seq,"command":command,"arguments":arguments,"session":session});
         self.link.send(&bridge::debug::message(message)).unwrap();
+        seq
+    }
+    fn ask(&mut self, command: &str, arguments: Json) -> Json {
+        let seq = self.send(command, arguments);
         let answer = self.wait(command, |editor| {
             editor.said.iter().find(|m| m["type"] == "response" && m["request_seq"] == seq).cloned()
         });
@@ -151,7 +157,7 @@ fn debugged(root: &Path) -> (Child, Editor) {
     let connection = BridgeConnection::from_halves(stream.try_clone().unwrap(), stream)
         .with_closer(move || end.shutdown(Shutdown::Both).unwrap_or_default());
     let link = bridge::spawn_io_pump(connection).unwrap();
-    (child, Editor { link, seq: 0, root: root.to_owned(), said: vec![], other: vec![] })
+    (child, Editor { link, session: 1, seq: 0, root: root.to_owned(), said: vec![], other: vec![] })
 }
 
 #[test]
@@ -206,6 +212,49 @@ fn a_stopped_player_answers_and_goes_on_where_it_was() {
         assert_eq!(is[..was.len()], was[..], "{name}");
         let _ = fs::remove_dir_all(root);
     }
+}
+
+/// Taken off and put on again at once, over and over, while the game runs and while it stands still.
+#[test]
+fn a_debugger_that_comes_back_at_once_keeps_its_breakpoints() {
+    let root = project("again", FLAT);
+    let (mut child, mut editor) = debugged(&root);
+    let mut out = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
+    let source = json!({"path": root.canonicalize().unwrap().join("scripts/Faller.hor")});
+    let line = |text: &str| 1 + SCRIPT.lines().position(|l| l.contains(text)).unwrap() as u64;
+    let lines = [line("this.ticks += 1;"), line("{total} {me.at.y}")];
+    for round in 1..60u64 {
+        editor.session = round;
+        let line = lines[round as usize % 2];
+        editor.send("initialize", json!({}));
+        if round % 3 == 0 {
+            // The last word of the one before, too late.
+            editor.session = round - 1;
+            editor.send("disconnect", json!({}));
+            editor.session = round;
+        }
+        editor.send("attach", json!({}));
+        editor.send("setBreakpoints", json!({"source":source,"breakpoints":[{"line":line}]}));
+        editor.send("configurationDone", json!({}));
+        let stop = editor.wait("stop", |editor| {
+            let mine = |m: &&Json| m["event"] == "stopped" && m["session"] == round;
+            editor.said.iter().find(mine).cloned()
+        });
+        assert_eq!(stop["body"]["hidl"]["line"], line);
+        if round % 4 < 2 {
+            editor.send("setBreakpoints", json!({"source":source,"breakpoints":[]}));
+            editor.send("continue", json!({"threadId":1}));
+        }
+        if round % 3 != 2 {
+            editor.send("disconnect", json!({}));
+        }
+        editor.said.clear();
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    reader.join().unwrap().unwrap();
+    let _ = fs::remove_dir_all(root);
 }
 
 fn first_line(child: &mut Child) -> String {

@@ -82,7 +82,7 @@ pub use preload::{LoadProgress, Preload};
 pub use props::{PropertyInfo, PropertyKind};
 pub(crate) use registry::Remembered;
 pub use registry::{
-    ComponentInfo, ComponentType, EntityTypeInfo, Factory, Props, Registry, ResolveError,
+    ComponentInfo, ComponentType, EntityTypeInfo, Factory, Props, RawFields, Registry, ResolveError,
     SpawnContext,
 };
 pub use scope::SceneAssets;
