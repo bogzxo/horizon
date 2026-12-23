@@ -138,7 +138,7 @@ foreach ($ex in $examplesToBuild) {
     if (-not $WithDefaultFeatures -and [string]::IsNullOrWhiteSpace($effectiveFeatures)) {
         $entry = $matrix | Where-Object { $_.example -eq $ex }
         if ($entry) { $effectiveFeatures = $entry.features.Replace('+', ',') }
-        elseif ($ex -eq 'web3d') { $effectiveFeatures = "nanite" }
+        elseif ($ex -eq 'web3d') { $effectiveFeatures = "nanite,scripting" }
         else { $effectiveFeatures = "gameplay,assets,tools,audio,editor,effects" }
     }
 
