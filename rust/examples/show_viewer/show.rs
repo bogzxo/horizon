@@ -124,6 +124,9 @@ pub struct Light {
     pub sun_shadows: bool,
     #[serde(default)]
     pub lamp_shadows: bool,
+    /// Density of the fog, a part a metre, the height in metres up to which it is that dense, and how fast it thins out above.
+    #[serde(default)]
+    pub fog: [f32; 3],
     /// The colour of light, in kelvin, that looks white.
     #[serde(default = "daylight")]
     pub white: f32,
