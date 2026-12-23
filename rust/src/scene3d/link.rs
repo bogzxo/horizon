@@ -222,8 +222,9 @@ pub struct SceneRenderer3D {
     since: Stopwatch,
     /// After how many of them the picture is what it will stay.
     settled: u32,
-    /// How the views of the last frame were drawn.
-    looks: Vec<([u32; 2], Settings3D, DebugView, Option<[f32; 3]>)>,
+    /// How the views of the last frame were drawn, and the line round what is marked in them.
+    looks: Vec<([u32; 2], Settings3D, DebugView)>,
+    lines: Vec<Option<[f32; 3]>>,
     shine: Shine,
 }
 
@@ -306,6 +307,7 @@ impl SceneRenderer3D {
             since: Stopwatch::start(),
             settled: QUIET,
             looks: vec![],
+            lines: vec![],
             shine: Shine::default(),
         }
     }
@@ -383,14 +385,22 @@ impl SceneRenderer3D {
         let still = |view: &View3D| !view.cut && view.camera == view.previous;
         let changed = !frame.meshes.is_empty()
             || !frame.textures.is_empty()
-            || !frame.moved.is_empty()
+            || !frame.moved.is_empty() && !frame.only_marks
+            // One that never got here may have brought anything.
+            || frame.epoch > frame.link.drawn() + 1
             || !frame.views.iter().all(still)
             || self.shine.changes(frame);
-        let look = |view: &View3D| (view.extent, view.settings.clone(), view.debug, view.outline);
+        let look = |view: &View3D| (view.extent, view.settings.clone(), view.debug);
         let same = !switched && self.looks.iter().cloned().eq(frame.views.iter().map(look));
         if !same {
             self.looks.clear();
             self.looks.extend(frame.views.iter().map(look));
+        }
+        let lines = frame.views.iter().map(|view| view.outline);
+        let other_line = !frame.moved.is_empty() || !self.lines.iter().copied().eq(lines.clone());
+        if other_line {
+            self.lines.clear();
+            self.lines.extend(lines);
         }
         let probes = self.render.stats().light_probes_left > 0;
         if changed || !same || probes || self.reads.load(Ordering::Acquire) > 0 {
@@ -406,7 +416,12 @@ impl SceneRenderer3D {
         };
         self.settled = frame.views.iter().map(needs).max().unwrap_or(QUIET);
         // The layers still have this picture.
-        let rests = frame.link.rests.load(Ordering::Acquire) && !self.wants_frame();
+        let mut rests = frame.link.rests.load(Ordering::Acquire) && !self.is_unsettled();
+        if rests && (other_line || frame.link.talk().is_waiting()) {
+            self.render.receive_picks();
+            self.pass_on_picks(&frame.link);
+            rests = self.render.touch_up(encoder, frame, &mut self.layers);
+        }
         if !rests {
             self.layers.clear();
             self.render.prepare(frame);
@@ -439,7 +454,11 @@ impl SceneRenderer3D {
     /// needs some frames to become smooth, and the exposure some seconds to get used to the light.
     pub fn wants_frame(&self) -> bool {
         let picking = || self.receiver.link.as_ref().is_some_and(|link| link.talk().is_waiting());
-        self.quiet < QUIET || self.quiet < self.settled && self.since.elapsed() < LONGEST || picking()
+        self.is_unsettled() || picking()
+    }
+
+    fn is_unsettled(&self) -> bool {
+        self.quiet < QUIET || self.quiet < self.settled && self.since.elapsed() < LONGEST
     }
 
     /// Tells it about a frame without a 3D scene, after which there is nothing to wait for.

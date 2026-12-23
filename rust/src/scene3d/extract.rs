@@ -171,6 +171,8 @@ pub struct Extractor3D {
     walks: u32,
     cut: bool,
     marked: HashSet<EntityId>,
+    /// Whether an instance of this frame has more that is new than its mark.
+    differs: bool,
     /// See [`share_parts`](Self::share_parts).
     shares: bool,
     /// By model, with the version of the mesh it belongs to.
@@ -276,6 +278,7 @@ impl Extractor3D {
         let drawn = self.ring.is_held() || self.link.drawn() >= self.ring.epoch();
         let cut = std::mem::take(&mut self.cut) || self.ring.epoch() == 0;
         self.walks = self.walks.wrapping_add(1);
+        self.differs = false;
         self.dirty.clear();
         self.dirty.resize(self.instances.len().div_ceil(64), 0);
         self.lights.clear();
@@ -312,6 +315,7 @@ impl Extractor3D {
         }
         let loading = self.is_loading();
         let world = self.ring.fill(&self.instances, &self.materials, |out| {
+            out.only_marks = !self.differs;
             out.lights.extend_from_slice(&self.lights);
             out.probes.extend_from_slice(&self.probes);
             out.light_probes.extend_from_slice(&self.light_probes);
@@ -728,6 +732,7 @@ impl Extractor3D {
     fn write(&mut self, at: usize, now: GpuInstance) {
         let old = &mut self.instances[at];
         if bytemuck::bytes_of(old) != bytemuck::bytes_of(&now) {
+            self.differs |= GpuInstance { user: now.user, ..*old } != now;
             *old = now;
             self.dirty[at / 64] |= 1 << (at % 64);
         }

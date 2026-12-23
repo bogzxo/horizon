@@ -7,7 +7,7 @@ use horizon_nanite::gpu::GpuView;
 
 use crate::frame::FrameContext;
 use crate::pass::{self, PassDesc, PassKind};
-use crate::resources::{Gpu, LAYER_FORMAT};
+use crate::resources::{Gpu, LAYER_FORMAT, Target};
 use crate::shaders::{COMMON, DEBUG, GEOMETRY, TYPES};
 use crate::DebugView;
 
@@ -76,7 +76,7 @@ impl Over {
         Self { layouts, pipeline }
     }
 
-    fn draw(&self, ctx: &mut FrameContext<'_>, color: [f32; 3]) {
+    fn draw(&self, ctx: &mut FrameContext<'_>, onto: &wgpu::TextureView, color: [f32; 3]) {
         let (label, scene) = (Some("over the picture"), &*ctx.scene);
         let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
         let buffers =
@@ -97,7 +97,7 @@ impl Over {
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label,
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &ctx.targets.layer.view,
+                view: onto,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
@@ -153,13 +153,23 @@ impl Debug {
     /// Does nothing for a picture as the game has it.
     pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
         if Self::draws(ctx.view.debug) {
-            self.wire.get_or_insert_with(|| Over::new(ctx.gpu, &PASSES[WIRE], None)).draw(ctx, [0.0; 3]);
+            let layer = ctx.targets.layer.view.clone();
+            self.wire.get_or_insert_with(|| Over::new(ctx.gpu, &PASSES[WIRE], None)).draw(ctx, &layer, [0.0; 3]);
         }
     }
 
-    /// The line round what is marked, over whatever the view shows.
-    pub fn outline(&mut self, ctx: &mut FrameContext<'_>) {
-        let Some(color) = ctx.view.outline else { return };
-        self.outline.get_or_insert_with(|| Over::new(ctx.gpu, &PASSES[OUTLINE], Some(OVER))).draw(ctx, color);
+    /// The finished picture, with the line round what is marked over whatever the view shows. The picture without it
+    /// stays as it is.
+    pub fn outline(&mut self, ctx: &mut FrameContext<'_>) -> wgpu::TextureView {
+        let layer = &ctx.targets.layer;
+        let Some(color) = ctx.view.outline else { return layer.view.clone() };
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST;
+        let make = || Target::new(ctx.gpu, "3D layer with a line", ctx.targets.size, 1, LAYER_FORMAT, usage);
+        let lined = ctx.targets.lined.get_or_insert_with(make);
+        let whole = layer.texture.size();
+        ctx.encoder.copy_texture_to_texture(layer.texture.as_image_copy(), lined.texture.as_image_copy(), whole);
+        let lined = lined.view.clone();
+        self.outline.get_or_insert_with(|| Over::new(ctx.gpu, &PASSES[OUTLINE], Some(OVER))).draw(ctx, &lined, color);
+        lined
     }
 }
