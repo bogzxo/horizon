@@ -96,6 +96,9 @@ fn any_detail(random: &mut Random, instances: &mut [GpuInstance]) -> Settings3D 
         if random.below(2) == 0 {
             instance.flags |= coarser_flags(random.float(0.0, 4.0).exp2());
         }
+        if random.below(4) == 0 {
+            instance.flags |= INSTANCE_LEAVES;
+        }
     }
     let detail_distance = if random.below(3) == 0 { 0.0 } else { random.float(-1.0, 8.0).exp2() };
     Settings3D { threshold_px: random.float(-2.0, 3.0).exp2(), detail_distance, ..Default::default() }

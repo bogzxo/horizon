@@ -19,7 +19,7 @@ pub struct Part {
     pub mesh: u32,
     /// Where its materials start.
     pub material_base: u32,
-    /// Those of `INSTANCE_NO_CONE`, `INSTANCE_FORCE_MASKED` and `INSTANCE_NO_HOLES` that its materials need.
+    /// Those of `INSTANCE_NO_CONE`, `INSTANCE_FORCE_MASKED`, `INSTANCE_NO_HOLES` and `INSTANCE_LEAVES` that its materials need.
     pub flags: u32,
     /// Inside the plant.
     pub place: Affine3A,
@@ -51,7 +51,8 @@ pub fn place(whole: &mut GpuInstance, at: u32, error: f32, parts: &[Part], out: 
         | INSTANCE_MIRRORED
         | crate::gpu::INSTANCE_NO_CONE
         | crate::gpu::INSTANCE_FORCE_MASKED
-        | crate::gpu::INSTANCE_NO_HOLES);
+        | crate::gpu::INSTANCE_NO_HOLES
+        | crate::gpu::INSTANCE_LEAVES);
     let (now, before) = (affine(&whole.world), affine(&whole.prev_world));
     out.extend(parts.iter().map(|part| {
         let (place, before) = (now * part.place, before * part.place);

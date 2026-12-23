@@ -163,6 +163,8 @@ pub const INSTANCE_GLASS: u32 = 256;
 pub const INSTANCE_PART: u32 = 64;
 /// A plant that also has parts. `user` holds the bits of the error down to which it is drawn instead of them.
 pub const INSTANCE_WHOLE: u32 = 128;
+/// It has leaves, whose error doesn't grow with the distance.
+pub const INSTANCE_LEAVES: u32 = 1 << 22;
 /// From this bit on, [`instance_coarser`].
 pub const INSTANCE_COARSER_SHIFT: u32 = 24;
 

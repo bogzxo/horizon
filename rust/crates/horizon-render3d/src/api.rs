@@ -193,7 +193,8 @@ pub struct Settings3D {
     /// back to `threshold_px` when there is room. It follows the picture within about a second.
     pub triangle_budget: u32,
     /// Metres from which on the pixel error grows with the distance: twice as far away it is twice as large. 0 for the
-    /// same error everywhere.
+    /// same error everywhere. Leaves don't follow it, because a plant loses them long before its error can be seen, but
+    /// `triangle_budget` makes them coarser like everything else.
     pub detail_distance: f32,
     pub render_scale: f32,
     /// Texels of the shadow atlas.

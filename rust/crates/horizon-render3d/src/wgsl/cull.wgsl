@@ -54,6 +54,11 @@ fn error_scale(instance: u32) -> f32 {
     return instances[instance].max_scale * view.lod_scale / coarser;
 }
 
+/// One over the distance from which on the error of an instance grows, 0 for never.
+fn falloff(instance: u32) -> f32 {
+    return select(view.detail.x, 0.0, (instances[instance].flags & INSTANCE_LEAVES) != 0u);
+}
+
 /// A product that stays one of its own. A compiler may turn `a * b + c` into one operation that rounds once, and it
 /// decides that anew at every place. That there are only two passes is something nobody but the uniform knows.
 fn exact(product: vec4<f32>) -> vec4<f32> {
@@ -76,25 +81,26 @@ fn camera_distance(sphere: vec4<f32>, world: mat3x4<f32>) -> f32 {
 /// Both have to get the same answer, or the group is drawn twice or leaves a hole, so nothing here is left to the
 /// rounding of a compiler.
 fn refine(into: vec4<f32>, origin: vec4<f32>, errors: vec2<f32>, world: mat3x4<f32>, scale: f32,
-          error_scale: f32) -> vec2<bool> {
+          error_scale: f32, falloff: f32) -> vec2<bool> {
     let distance = vec2<f32>(camera_distance(into, world), camera_distance(origin, world));
     let radii_and_errors = exact(vec4<f32>(vec2<f32>(into.w, origin.w) * scale, errors * error_scale));
     let nearest = max(distance - radii_and_errors.xy, vec2<f32>(view.near));
     // It must never fall as the distance grows, or a parent could be refined after its children.
-    let grown = nearest * max(nearest * view.detail.x, vec2<f32>(1.0));
+    let grown = nearest * max(nearest * falloff, vec2<f32>(1.0));
     let limit = select(grown, vec2<f32>(1.0), (view.flags & VIEW_ORTHO) != 0u);
     return radii_and_errors.zw > limit;
 }
 
 /// Whether anything below a node may be refined. True whenever refine() is for a group inside, in spite of
 /// rounding: a group the traversal misses while its parents step aside would be a hole.
-fn may_refine(sphere: vec4<f32>, error: f32, world: mat3x4<f32>, scale: f32, error_scale: f32) -> bool {
+fn may_refine(sphere: vec4<f32>, error: f32, world: mat3x4<f32>, scale: f32, error_scale: f32,
+              falloff: f32) -> bool {
     let projected = error * error_scale * (1.0 + 4.0 * ROUNDING);
     if (view.flags & VIEW_ORTHO) != 0u { return projected > 1.0; }
     let ball = world_box(world, view.camera_pos, sphere.xyz, vec3<f32>(sphere.w));
     let slack = (length(ball.center) + length(ball.extent) + length(view.camera_pos)) * 4.0 * ROUNDING;
     let nearest = max(length(ball.center) - sphere.w * scale - slack, view.near);
-    return projected > nearest * max(nearest * view.detail.x, 1.0);
+    return projected > nearest * max(nearest * falloff, 1.0);
 }
 
 fn in_frustum(box: WorldBox) -> bool {
@@ -194,7 +200,7 @@ fn steps_aside(instance: u32) -> bool {
     let sphere = vec4<f32>(meshes[mesh].bounds_center, meshes[mesh].bounds_radius);
     let error = bitcast<f32>(instances[whole].user);
     let near_by = refine(sphere, sphere, vec2<f32>(error), instances[whole].world, instances[whole].max_scale,
-        error_scale(whole)).x;
+        error_scale(whole), falloff(whole)).x;
     return near_by == (kind == INSTANCE_WHOLE);
 }
 
@@ -256,7 +262,8 @@ const NODES_NOW = 0u; const NODES_LATER = 1u; const CLUSTERS_NOW = 2u;
 fn judge_child(node: GpuBvhChild, instance: u32) -> u32 {
     if node.child == NONE { return DROP; }
     let world = instances[instance].world;
-    if !may_refine(node.lod_sphere, node.max_parent_error, world, instances[instance].max_scale, error_scale(instance)) {
+    if !may_refine(node.lod_sphere, node.max_parent_error, world, instances[instance].max_scale, error_scale(instance),
+                   falloff(instance)) {
         return DROP;
     }
     let box = world_box(world, view.camera_pos, node.center, node.half_extent);
@@ -368,7 +375,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
 
     // The cut: my parent group is refined, and the group I came from is not.
     let refined = refine(c.parent_sphere, c.lod_sphere, vec2<f32>(c.parent_error, c.self_error), world, scale,
-                         error_scale(instance));
+                         error_scale(instance), falloff(instance));
     if !refined.x || !is_resident(c.page) { return DROP; }
     if c.child_page != NONE && refined.y {
         if is_resident(c.child_page) { use_page(c.child_page); return DROP; }
