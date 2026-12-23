@@ -103,6 +103,13 @@ fn may_refine(sphere: vec4<f32>, error: f32, world: mat3x4<f32>, scale: f32, err
     return projected > nearest * max(nearest * falloff, 1.0);
 }
 
+/// By how much the wind can carry the vertices of an instance off, in the space of its mesh. `bits` are those of the mesh
+/// or of one of its clusters.
+fn sway_room(instance: u32, bits: u32) -> f32 {
+    if (instances[instance].flags & INSTANCE_SWAYS) == 0u || (bits & CLUSTER_SWAYS) == 0u { return 0.0; }
+    return exp2(f32((bits >> ROOM_SHIFT) & 31u) - 16.0) * 1.001 * max(view.detail.z, view.detail.w);
+}
+
 fn in_frustum(box: WorldBox) -> bool {
     for (var i = 0u; i < 5u; i++) {
         let plane = view.planes[i];
@@ -214,7 +221,7 @@ fn judge_instance(instance: u32) -> u32 {
     if mesh >= arrayLength(&meshes) || meshes[mesh].cluster_count == 0u { return DROP; }
     if steps_aside(instance) { return DROP; }
     let center = meshes[mesh].bounds_center;
-    let extent = meshes[mesh].half_extent;
+    let extent = meshes[mesh].half_extent + sway_room(instance, meshes[mesh].flags);
     let box = world_box(instances[instance].world, view.camera_pos, center, extent);
     if !in_frustum(box) { return DROP; }
     if !is_occluded(instance, center, extent, box) { return SEEN; }
@@ -266,9 +273,10 @@ fn judge_child(node: GpuBvhChild, instance: u32) -> u32 {
                    falloff(instance)) {
         return DROP;
     }
-    let box = world_box(world, view.camera_pos, node.center, node.half_extent);
+    let extent = node.half_extent + sway_room(instance, meshes[instances[instance].mesh].flags);
+    let box = world_box(world, view.camera_pos, node.center, extent);
     if !in_frustum(box) { return DROP; }
-    let hidden = is_occluded(instance, node.center, node.half_extent, box);
+    let hidden = is_occluded(instance, node.center, extent, box);
     if hidden && params.pass_index == 1u { return DROP; }
     if (node.child >> 31u) == 0u { return select(NODES_NOW, NODES_LATER, hidden); }
     return CLUSTERS_NOW + select(params.pass_index, 1u, hidden);
@@ -407,10 +415,11 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
     use_page(c.page);
 
     let flags = instances[instance].flags;
-    let box = world_box(world, view.camera_pos, c.cull_center, c.half_extent);
+    let room = sway_room(instance, c.layout_bits);
+    let box = world_box(world, view.camera_pos, c.cull_center, c.half_extent + room);
     if !in_frustum(box) { return DROP; }
     let masked = ((c.layout_bits >> 8u) & 1u) != 0u || (flags & INSTANCE_FORCE_MASKED) != 0u;
-    if !masked && !BOTH_SIDES && (flags & INSTANCE_NO_CONE) == 0u && (view.flags & VIEW_ORTHO) == 0u && faces_away(c, world, scale) { return DROP; }
+    if !masked && !BOTH_SIDES && (flags & INSTANCE_NO_CONE) == 0u && room == 0.0 && (view.flags & VIEW_ORTHO) == 0u && faces_away(c, world, scale) { return DROP; }
 
     let screen = project_box(box, view.view_proj);
     var bin = select(BIN_OPAQUE, BIN_MASKED, masked);

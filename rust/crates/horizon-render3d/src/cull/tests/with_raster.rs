@@ -191,3 +191,35 @@ fn culling_that_leaves_nothing_draws_nothing() {
         }
     });
 }
+
+/// Things that sway by up to half their size are drawn like those that nothing has culled, though their clusters leave
+/// the boxes they were cooked with.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_sways_is_culled_where_it_is() {
+    RasterRig::each(module_path!(), "what_sways_is_culled_where_it_is", |raster| {
+        let mut meshes = room_meshes();
+        let ball = meshes[BALL as usize].clone();
+        meshes[BALL as usize] = in_the_wind(ball, 11);
+        let mut rig = with_real_raster(&raster, meshes, rooms(1_500));
+        rig.adjust = Some(|view| crate::wind::tests::blow(view, f64::from(view.frame) * 0.05));
+        for (i, instance) in (0u32..).zip(&mut rig.world.instances) {
+            if instance.mesh == BALL {
+                instance.flags |= crate::wind::tests::swaying(i * 5, i * 3);
+            }
+        }
+        let mut second = 0;
+        for frame in 0..24 {
+            rig.hardware = PATHS[frame % 2];
+            let along = frame as f32 / 23.0;
+            let position = Vec3::new(-3.5, 1.7, -3.0).lerp(Vec3::new(2.5, 1.5, -1.8), along);
+            let mut shot = view(facing(position, Vec3::new(5.0, 1.2, -4.0 + 6.0 * along)));
+            shot.extent = [960, 540];
+            let drawn = check(&mut rig, shot, &format!("frame {frame}"));
+            rig.end_frame();
+            second += drawn.second.iter().sum::<u32>();
+        }
+        println!("{}: 24 frames, {second} clusters in the second pass", rig.name);
+        assert!(second > 100, "{second}");
+    });
+}

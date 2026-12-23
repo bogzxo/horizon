@@ -465,6 +465,19 @@ pub(crate) mod rig {
             }
         }
 
+        /// Gives every cluster weights for the wind and lets every instance sway.
+        pub fn sway(&mut self, power: u32) {
+            for header in &mut self.headers {
+                let page = &mut self.pages[header.page as usize];
+                let made = crate::wind::tests::with_weights(&page[header.data_offset as usize..], header, power);
+                page.truncate(header.data_offset as usize);
+                page.extend(made);
+            }
+            for (i, instance) in (0u32..).zip(&mut self.instances) {
+                instance.flags |= crate::wind::tests::swaying(i * 5, i * 3);
+            }
+        }
+
         /// Virtual pages lie in the heap in reverse order.
         fn slot(&self, page: usize) -> u32 {
             (self.pages.len() - 1 - page) as u32

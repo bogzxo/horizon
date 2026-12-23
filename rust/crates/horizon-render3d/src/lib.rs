@@ -41,6 +41,7 @@ pub mod shadow;
 pub mod sky;
 pub mod stream;
 pub mod view;
+pub mod wind;
 
 pub use api::*;
 pub use renderer::{BeforeStep, HeldStill, Render3D};

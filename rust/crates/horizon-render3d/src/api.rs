@@ -10,6 +10,7 @@ use horizon_nanite::MeshAsset;
 use horizon_nanite::gpu::{GpuEnvironment, GpuInstance, GpuLight, GpuMaterial};
 
 use crate::grass::GrassField;
+use crate::wind::Wind;
 use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
 
 /// Written by the simulation, read by the renderer. `Send + Sync`, no `Rc`, no references into the world.
@@ -32,6 +33,8 @@ pub struct RenderWorld3D {
     pub light_probes: Vec<LightProbeVolume>,
     pub grass: Vec<GrassField>,
     pub environment: GpuEnvironment,
+    /// What plants sway in.
+    pub wind: Wind,
     /// New since the last epoch.
     pub meshes: Vec<(MeshHandle, Arc<dyn MeshAsset>)>,
     /// New or changed since the last epoch. The number is the handle of section 6.3, so it names the array and
@@ -57,6 +60,7 @@ impl RenderWorld3D {
         self.meshes.clear();
         self.textures.clear();
         self.environment = GpuEnvironment::default();
+        self.wind = Wind::default();
     }
 }
 

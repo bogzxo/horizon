@@ -8,7 +8,7 @@ use horizon_nanite::gpu::GpuView;
 use crate::frame::FrameContext;
 use crate::pass::{self, PassDesc, PassKind};
 use crate::resources::{Gpu, LAYER_FORMAT};
-use crate::shaders::{COMMON, DEBUG, GEOMETRY, TYPES};
+use crate::shaders::{COMMON, DEBUG, GEOMETRY, TYPES, WIND};
 use crate::DebugView;
 
 /// In `GpuInstance::user`, for what [`View3D::outline`](crate::View3D::outline) draws its line round.
@@ -27,7 +27,7 @@ const fn over(fragment: &'static [&'static str]) -> PassDesc {
         also: fragment,
         kind: PassKind::Draw,
         max_storage: 5,
-        shader: &[COMMON, TYPES, GEOMETRY, DEBUG],
+        shader: &[COMMON, TYPES, GEOMETRY, WIND, DEBUG],
         groups: GROUPS,
     }
 }

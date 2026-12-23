@@ -17,13 +17,13 @@ use wgpu::{BindGroupLayoutEntry, ShaderStages};
 use crate::frame::FrameContext;
 use crate::pass::*;
 use crate::resources::*;
-use crate::shaders::{COMMON, GEOMETRY, RESOLVE, TYPES};
+use crate::shaders::{COMMON, GEOMETRY, RESOLVE, TYPES, WIND};
 use crate::sky::bind;
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 const V: ShaderStages = ShaderStages::VERTEX;
 const VF: ShaderStages = ShaderStages::VERTEX_FRAGMENT;
-const SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, RESOLVE, include_str!("grass.wgsl")];
+const SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, include_str!("grass.wgsl")];
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {

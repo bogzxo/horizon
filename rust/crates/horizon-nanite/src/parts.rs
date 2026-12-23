@@ -52,7 +52,9 @@ pub fn place(whole: &mut GpuInstance, at: u32, error: f32, parts: &[Part], out: 
         | crate::gpu::INSTANCE_NO_CONE
         | crate::gpu::INSTANCE_FORCE_MASKED
         | crate::gpu::INSTANCE_NO_HOLES
-        | crate::gpu::INSTANCE_LEAVES);
+        | crate::gpu::INSTANCE_LEAVES
+        // Its parts have no weights of their own yet.
+        | crate::gpu::INSTANCE_SWAYS);
     let (now, before) = (affine(&whole.world), affine(&whole.prev_world));
     out.extend(parts.iter().map(|part| {
         let (place, before) = (now * part.place, before * part.place);

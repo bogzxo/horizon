@@ -280,6 +280,23 @@ pub fn panel() -> NaniteMesh {
     one_level(&clusters, 8, 8, false)
 }
 
+/// The same mesh with weights for the wind, every cluster in a page of its own. A full weight and the strongest wind move
+/// a vertex by `power` as a power of two of steps on the grid.
+pub fn in_the_wind(mut mesh: NaniteMesh, power: u32) -> NaniteMesh {
+    let mut words = vec![];
+    for (page, cluster) in mesh.clusters.iter_mut().enumerate() {
+        let from = &mesh.page_data[cluster.page as usize * PAGE_WORDS as usize + cluster.data_offset as usize..];
+        words.extend(crate::wind::tests::with_weights(from, cluster, power));
+        (cluster.page, cluster.data_offset) = (page as u32, 0);
+        words.resize((page + 1) * PAGE_WORDS as usize, 0);
+    }
+    mesh.header.flags = horizon_nanite::sway_bits(power, mesh.header.grid_step);
+    mesh.header.page_count = mesh.clusters.len() as u32;
+    mesh.pages = vec![bytemuck::Zeroable::zeroed(); mesh.clusters.len()];
+    mesh.page_data = words;
+    mesh
+}
+
 pub fn instance(mesh: u32, position: Vec3, rotation: Quat, scale: Vec3) -> GpuInstance {
     let (world, max_scale) = instance_rows(position, rotation, scale);
     let mirrored = if scale.x * scale.y * scale.z < 0.0 { INSTANCE_MIRRORED } else { 0 };

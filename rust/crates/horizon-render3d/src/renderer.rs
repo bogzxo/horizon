@@ -20,6 +20,7 @@ use wgpu::ShaderStages;
 use crate::budget::Budget;
 use crate::debug::Debug;
 use crate::forecast::Forecast;
+use crate::wind::Table;
 use crate::frame::{self, FRAME, FrameContext, Passes, Step};
 use crate::pass::{self, PassDesc, PassKind};
 use crate::raster::software::Choice;
@@ -69,6 +70,8 @@ pub struct Render3D {
     painter: Option<Painter>,
     light: Option<Arc<dyn LightStore>>,
     stats: Stats3D,
+    /// Of the last frame, with its reach.
+    wind: Option<(Table, f32)>,
     held: HeldStill,
     before: Option<BeforeStep>,
 }
@@ -90,6 +93,7 @@ impl Render3D {
             painter: None,
             light: None,
             stats: Stats3D::default(),
+            wind: None,
             held: HeldStill::default(),
             before: None,
         }
@@ -174,6 +178,8 @@ impl Render3D {
             timing.begin(&self.gpu, world.views.len());
         }
         let mut error_px: f32 = 0.0;
+        let wind = (world.wind.table(), world.wind.reach());
+        let wind_before = self.wind.replace(wind).unwrap_or(wind);
         for (view_index, view) in world.views.iter().enumerate() {
             let size = view::render_size(view);
             if self.views.get(view_index).is_none_or(|v| v.resources.size != size) {
@@ -210,7 +216,10 @@ impl Render3D {
                 sw_max_px,
             };
             inputs.instance_count = inputs.instance_count.min(scene.capacity.instances);
-            let uniform = view::gpu_view(view, &inputs);
+            let mut uniform = view::gpu_view(view, &inputs);
+            // After a cut nothing has moved.
+            let before = if view.cut || state.age == 0 { wind } else { wind_before };
+            ((uniform.wind, uniform.detail[2]), (uniform.wind_before, uniform.detail[3])) = (wind, before);
             let targets = &mut state.resources;
             self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
             self.uploads.lights_of(encoder, scene, view_index);
