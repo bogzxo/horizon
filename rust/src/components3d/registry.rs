@@ -119,6 +119,8 @@ fn color4(v: Vec4) -> Color {
 pub fn register(registry: &mut Registry) {
     registry
         .register(nanite_mesh())
+        .register(animator())
+        .register(attachment())
         .register(block())
         .register(material())
         .register(fields!(component::<DirectionalLight3D>("Rendering", "DirectionalLight3D", "Lighting");
@@ -171,6 +173,16 @@ fn nanite_mesh() -> ComponentType<NaniteMesh3D> {
     let mesh = texts!(mesh; Asset: asset = AssetPath::new);
     let mesh = choice!(mesh, wind: WindKind3D { "none" = None, "grass" = Grass, "bush" = Bush, "tree" = Tree });
     fields!(mesh; bool: cast_shadows, visible; float: lod_bias, sway; color: tint;)
+}
+
+fn attachment() -> ComponentType<BoneAttachment3D> {
+    texts!(component::<BoneAttachment3D>("Rendering", "BoneAttachment3D", "Rendering"); Text: bone = str::to_owned)
+}
+
+fn animator() -> ComponentType<Animator3D> {
+    let animator = component::<Animator3D>("Rendering", "Animator3D", "Rendering");
+    let animator = texts!(animator; Text: clip = str::to_owned).bool("loop", |c| c.looping, |c, v| c.looping = v);
+    fields!(animator; float: speed; bool: playing;)
 }
 
 fn block() -> ComponentType<PrototypeBlock3D> {

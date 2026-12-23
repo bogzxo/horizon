@@ -1,0 +1,317 @@
+//! Bones and clips of a model that moves, and the poses they give.
+//!
+//! Every node of the model is a joint, whether a skin names it or not, so a stiff part that hangs on a moving node is
+//! the same as a skin with one bone. A [`Bone`] is a joint together with the way from the mesh to it. Vertices name
+//! bones, and a vertex goes to the mean of the places its bones would put it.
+
+use glam::{Affine3A, Quat, Vec3};
+use serde::{Deserialize, Serialize};
+
+/// A vertex names its bones with 8 bits.
+pub const MAX_BONES: usize = 256;
+
+/// The bones a vertex goes with and how much, which adds up to 255. One without weight counts for nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Influence {
+    pub bones: [u8; 4],
+    pub weights: [u8; 4],
+}
+
+impl Influence {
+    /// Goes with one bone only.
+    pub fn stiff(bone: u8) -> Self {
+        Self { bones: [bone, 0, 0, 0], weights: [255, 0, 0, 0] }
+    }
+
+    /// The four that count most, with weights that add up to exactly 255. The same bones with the same weights give the
+    /// same bytes, whatever their order. `None` if nothing counts.
+    pub fn of(weights: impl IntoIterator<Item = (u8, f32)>) -> Option<Self> {
+        let mut sums: Vec<(u8, f32)> = vec![];
+        for (bone, weight) in weights.into_iter().filter(|(_, weight)| weight.is_finite() && *weight > 0.0) {
+            match sums.iter_mut().find(|(known, _)| *known == bone) {
+                Some((_, sum)) => *sum += weight,
+                None => sums.push((bone, weight)),
+            }
+        }
+        sums.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        sums.truncate(4);
+        let whole: f32 = sums.iter().map(|(_, weight)| weight).sum();
+        if sums.is_empty() || !whole.is_finite() {
+            return None;
+        }
+        let mut found = Self::default();
+        for (place, (bone, weight)) in sums.iter().enumerate() {
+            (found.bones[place], found.weights[place]) = (*bone, (weight / whole * 255.0).round() as u8);
+        }
+        // What rounding gave or took goes to the largest, which has at least a quarter.
+        let rest = found.weights[1..].iter().map(|weight| u32::from(*weight)).sum::<u32>();
+        found.weights[0] = 255u32.saturating_sub(rest) as u8;
+        for place in 0..4 {
+            if found.weights[place] == 0 {
+                found.bones[place] = 0;
+            }
+        }
+        Some(found)
+    }
+}
+
+/// Where a joint is, seen from its parent.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Placement {
+    pub translation: Vec3,
+    pub rotation: Quat,
+    pub scale: Vec3,
+}
+
+impl Placement {
+    pub const IDENTITY: Self = Self { translation: Vec3::ZERO, rotation: Quat::IDENTITY, scale: Vec3::ONE };
+
+    pub fn of(place: &Affine3A) -> Self {
+        let (scale, rotation, translation) = place.to_scale_rotation_translation();
+        // What is scaled to nothing has no turn.
+        let rotation = if rotation.is_finite() { rotation.normalize() } else { Quat::IDENTITY };
+        Self { translation, rotation, scale }
+    }
+
+    pub fn matrix(&self) -> Affine3A {
+        Affine3A::from_scale_rotation_translation(self.scale, self.rotation, self.translation)
+    }
+
+    /// On the way to another, by the shorter turn.
+    pub fn toward(&self, other: &Self, share: f32) -> Self {
+        Self {
+            translation: self.translation.lerp(other.translation, share),
+            rotation: self.rotation.slerp(other.rotation, share),
+            scale: self.scale.lerp(other.scale, share),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Joint {
+    pub name: String,
+    /// Always one before it.
+    pub parent: Option<u32>,
+    pub rest: Placement,
+}
+
+/// A joint as vertices see it. A skin and a stiff part can hang on the same joint in different ways.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Bone {
+    pub joint: u32,
+    /// From the space of the mesh to that of the joint.
+    pub bind: Affine3A,
+    /// The box round the vertices that go with it, in the space of the mesh.
+    pub low: Vec3,
+    pub high: Vec3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Between {
+    /// The key before counts until the next one comes.
+    Step,
+    /// Straight, and for turns along the shorter way.
+    Linear,
+    /// Each key has three values: the slope it is reached with, itself, and the slope it is left with.
+    Cubic,
+}
+
+/// Values at rising times. Before the first and after the last key it stands still.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Keys<T> {
+    pub between: Between,
+    pub times: Vec<f32>,
+    pub values: Vec<T>,
+}
+
+impl<T: Copy> Keys<T> {
+    /// Whether there is a value for every time, and the times are numbers that rise.
+    pub fn is_whole(&self) -> bool {
+        let each = if self.between == Between::Cubic { 3 } else { 1 };
+        !self.times.is_empty()
+            && self.values.len() == self.times.len() * each
+            && self.times.iter().all(|time| time.is_finite())
+            && self.times.is_sorted_by(|a, b| a < b)
+    }
+
+    fn at(&self, time: f32, linear: impl Fn(T, T, f32) -> T, cubic: impl Fn([T; 4], [f32; 4]) -> T) -> Option<T> {
+        let middle = |key: usize| match self.between {
+            Between::Cubic => self.values.get(key * 3 + 1),
+            _ => self.values.get(key),
+        };
+        let next = self.times.partition_point(|key| *key <= time);
+        let (Some(before), true) = (next.checked_sub(1), next < self.times.len()) else {
+            return middle(next.min(self.times.len().saturating_sub(1))).copied();
+        };
+        let length = self.times[next] - self.times[before];
+        let share = (time - self.times[before]) / length;
+        let (a, b) = (*middle(before)?, *middle(next)?);
+        Some(match self.between {
+            Between::Step => a,
+            Between::Linear => linear(a, b, share),
+            Between::Cubic => {
+                let (leaving, reaching) = (*self.values.get(before * 3 + 2)?, *self.values.get(next * 3)?);
+                let (s, s2, s3) = (share, share * share, share * share * share);
+                let shares =
+                    [2.0 * s3 - 3.0 * s2 + 1.0, (s3 - 2.0 * s2 + s) * length, 3.0 * s2 - 2.0 * s3, (s3 - s2) * length];
+                cubic([a, leaving, b, reaching], shares)
+            }
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Track {
+    Translation(Keys<Vec3>),
+    Rotation(Keys<Quat>),
+    Scale(Keys<Vec3>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Clip {
+    pub name: String,
+    pub seconds: f32,
+    /// Each with the joint it moves.
+    pub tracks: Vec<(u32, Track)>,
+}
+
+/// The joints of a model, what its vertices go with, and how it can move.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Rig {
+    /// Parents come before their children.
+    pub joints: Vec<Joint>,
+    /// At most [`MAX_BONES`].
+    pub bones: Vec<Bone>,
+    pub clips: Vec<Clip>,
+}
+
+/// Where every joint is, seen from its parent.
+pub type Pose = Vec<Placement>;
+
+impl Rig {
+    /// Whether all numbers lead somewhere. A rig from a file has to pass before it is used.
+    pub fn is_sound(&self) -> bool {
+        let joints = self.joints.len();
+        let whole = |track: &Track| match track {
+            Track::Translation(keys) | Track::Scale(keys) => {
+                keys.is_whole() && keys.values.iter().all(|value| value.is_finite())
+            }
+            Track::Rotation(keys) => keys.is_whole() && keys.values.iter().all(|value| value.is_finite()),
+        };
+        self.bones.len() <= MAX_BONES
+            && self.joints.iter().enumerate().all(|(at, j)| j.parent.is_none_or(|parent| (parent as usize) < at))
+            && self.bones.iter().all(|bone| (bone.joint as usize) < joints && bone.bind.is_finite())
+            && self.clips.iter().all(|clip| {
+                clip.seconds.is_finite()
+                    && clip.tracks.iter().all(|(joint, track)| (*joint as usize) < joints && whole(track))
+            })
+    }
+
+    pub fn clip(&self, name: &str) -> Option<&Clip> {
+        self.clips.iter().find(|clip| clip.name == name)
+    }
+
+    pub fn rest(&self) -> Pose {
+        self.joints.iter().map(|joint| joint.rest).collect()
+    }
+
+    /// The pose of a clip at a time, which stays inside the clip. Joints it doesn't move are at rest.
+    pub fn sample(&self, clip: &Clip, time: f32, into: &mut Pose) {
+        into.clear();
+        into.extend(self.joints.iter().map(|joint| joint.rest));
+        let straight = |a: Vec3, b: Vec3, share: f32| a.lerp(b, share);
+        let curved = |v: [Vec3; 4], s: [f32; 4]| v[0] * s[0] + v[1] * s[1] + v[2] * s[2] + v[3] * s[3];
+        for (joint, track) in &clip.tracks {
+            let Some(place) = into.get_mut(*joint as usize) else { continue };
+            match track {
+                Track::Translation(keys) => {
+                    place.translation = keys.at(time, straight, curved).unwrap_or(place.translation);
+                }
+                Track::Scale(keys) => place.scale = keys.at(time, straight, curved).unwrap_or(place.scale),
+                Track::Rotation(keys) => {
+                    let curved = |v: [Quat; 4], s: [f32; 4]| v[0] * s[0] + v[1] * s[1] + v[2] * s[2] + v[3] * s[3];
+                    let turned = keys.at(time, |a, b, share| a.normalize().slerp(b.normalize(), share), curved);
+                    place.rotation = turned
+                        .and_then(|q| (q.length_squared() > 1e-12).then(|| q.normalize()))
+                        .unwrap_or(place.rotation);
+                }
+            }
+        }
+    }
+
+    /// Where each joint is in the space of the model.
+    pub fn joints_of(&self, pose: &Pose) -> Vec<Affine3A> {
+        let mut places: Vec<Affine3A> = Vec::with_capacity(self.joints.len());
+        for (joint, place) in self.joints.iter().zip(pose) {
+            let parent = joint.parent.and_then(|parent| places.get(parent as usize)).copied();
+            places.push(parent.unwrap_or(Affine3A::IDENTITY) * place.matrix());
+        }
+        places
+    }
+
+    /// What each bone does to the vertices of the mesh.
+    pub fn bones_of(&self, joints: &[Affine3A]) -> Vec<Affine3A> {
+        let place = |bone: &Bone| joints.get(bone.joint as usize).copied().unwrap_or(Affine3A::IDENTITY) * bone.bind;
+        self.bones.iter().map(place).collect()
+    }
+
+    /// A box that holds every vertex of the mesh. A vertex lies between the places its bones would put it, and each of
+    /// those is in the moved box of that bone.
+    pub fn bounds_of(&self, bones: &[Affine3A]) -> (Vec3, Vec3) {
+        let mut all = (Vec3::MAX, Vec3::MIN);
+        for (bone, place) in self.bones.iter().zip(bones).filter(|(bone, _)| bone.low.cmple(bone.high).all()) {
+            let (middle, half) = ((bone.low + bone.high) * 0.5, (bone.high - bone.low) * 0.5);
+            let m = place.matrix3;
+            let middle = place.transform_point3(middle);
+            let half = Vec3::from(m.x_axis.abs() * half.x + m.y_axis.abs() * half.y + m.z_axis.abs() * half.z);
+            all = (all.0.min(middle - half), all.1.max(middle + half));
+        }
+        if all.0.cmple(all.1).all() { all } else { (Vec3::ZERO, Vec3::ZERO) }
+    }
+}
+
+/// Mixes a pose into another: 0 leaves it, 1 takes its place.
+pub fn mix(into: &mut Pose, other: &Pose, share: f32) {
+    into.iter_mut().zip(other).for_each(|(into, other)| *into = into.toward(other, share));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weights_add_up_and_the_smallest_go() {
+        let mixed = Influence::of([(7, 0.1), (2, 0.4), (9, 0.05), (4, 0.3), (1, 0.15)]).unwrap();
+        assert_eq!(mixed.bones, [2, 4, 1, 7]);
+        assert_eq!(mixed.weights.iter().map(|w| u32::from(*w)).sum::<u32>(), 255);
+        assert_eq!(Influence::of([(3, 0.5), (3, 0.5)]), Some(Influence::stiff(3)));
+        assert_eq!(Influence::of([(1, 0.5), (2, 0.5)]), Influence::of([(2, 0.5), (1, 0.5)]));
+        assert_eq!(Influence::of([(1, 0.0), (2, f32::NAN)]), None);
+        // Three that round up by a half each.
+        let thirds = Influence::of([(0, 1.0), (1, 1.0), (2, 1.0)]).unwrap();
+        assert_eq!(thirds.weights, [85, 85, 85, 0]);
+    }
+
+    #[test]
+    fn keys_hold_at_their_ends_and_meet_in_between() {
+        let keys = |between, values: &[f32]| Keys {
+            between,
+            times: vec![1.0, 3.0],
+            values: values.iter().map(|v| Vec3::splat(*v)).collect(),
+        };
+        let at = |keys: &Keys<Vec3>, time| {
+            let curved = |v: [Vec3; 4], s: [f32; 4]| v[0] * s[0] + v[1] * s[1] + v[2] * s[2] + v[3] * s[3];
+            keys.at(time, |a, b, s| a.lerp(b, s), curved).unwrap().x
+        };
+        let linear = keys(Between::Linear, &[2.0, 6.0]);
+        assert_eq!([0.0, 1.0, 2.0, 3.0, 9.0].map(|time| at(&linear, time)), [2.0, 2.0, 4.0, 6.0, 6.0]);
+        let step = keys(Between::Step, &[2.0, 6.0]);
+        assert_eq!([0.0, 2.9, 3.0].map(|time| at(&step, time)), [2.0, 2.0, 6.0]);
+        // A curve with the slope of the straight line is that line.
+        let cubic = keys(Between::Cubic, &[0.0, 2.0, 2.0, 2.0, 6.0, 0.0]);
+        for time in [1.0, 1.5, 2.0, 2.7, 3.0] {
+            assert!((at(&cubic, time) - (2.0 + (time - 1.0) * 2.0)).abs() < 1e-5, "{time}");
+        }
+        assert!(!Keys { times: vec![1.0, 1.0], ..linear }.is_whole());
+    }
+}

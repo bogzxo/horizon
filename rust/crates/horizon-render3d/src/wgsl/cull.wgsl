@@ -111,6 +111,28 @@ fn sway_room(instance: u32, bits: u32) -> f32 {
     return exp2(f32((bits >> ROOM_SHIFT) & 31u) - 16.0) * 1.001 * max(view.detail.z, view.detail.w);
 }
 
+/// Where the triangles of something may be: its box in the space of the mesh, with room for the wind. A pose can carry them
+/// anywhere, so everything an instance with one has is judged by the box of the whole.
+struct Room { center: vec3<f32>, extent: vec3<f32> }
+fn room_of(instance: u32, center: vec3<f32>, extent: vec3<f32>, bits: u32) -> Room {
+    let pose = instances[instance].pose;
+    if pose != 0u { return Room(instances[pose].world[0].xyz, instances[pose].world[1].xyz); }
+    return Room(center, extent + sway_room(instance, bits));
+}
+/// The sphere whose distance tells how fine a group has to be. With a pose it is the one round the whole for all of them,
+/// which then agree without knowing where their bones are.
+fn sphere_of(instance: u32, sphere: vec4<f32>) -> vec4<f32> {
+    let pose = instances[instance].pose;
+    if pose != 0u { return instances[pose].world[0]; }
+    return sphere;
+}
+/// The most by which the bones stretch an error.
+fn stretch_of(instance: u32) -> f32 {
+    let pose = instances[instance].pose;
+    if pose != 0u { return instances[pose].world[1].w; }
+    return 1.0;
+}
+
 fn in_frustum(box: WorldBox) -> bool {
     for (var i = 0u; i < 5u; i++) {
         let plane = view.planes[i];
@@ -150,7 +172,10 @@ fn steady(box: ScreenBox, jitter: vec2<f32>) -> ScreenBox {
 /// Pass 0 asks where a box WAS against last frame's HZB. A wrong "yes" only sends it to pass 1.
 fn was_occluded(instance: u32, center: vec3<f32>, extent: vec3<f32>) -> bool {
     if (view.flags & VIEW_HZB_VALID) == 0u { return false; }
-    let box = world_box(instances[instance].prev_world, view.prev_camera_pos, center, extent);
+    var was = Room(center, extent);
+    let pose = instances[instance].pose;
+    if pose != 0u { was = Room(instances[pose].prev_world[0].xyz, instances[pose].prev_world[1].xyz); }
+    let box = world_box(instances[instance].prev_world, view.prev_camera_pos, was.center, was.extent);
     return occluded(steady(project_box(box, view.prev_view_proj), view.jitter.zw));
 }
 
@@ -224,11 +249,10 @@ fn judge_instance(instance: u32) -> u32 {
     // A mesh that isn't registered yet has an empty record, whose nodes would be those of another mesh.
     if mesh >= arrayLength(&meshes) || meshes[mesh].cluster_count == 0u { return DROP; }
     if steps_aside(instance) { return DROP; }
-    let center = meshes[mesh].bounds_center;
-    let extent = meshes[mesh].half_extent + sway_room(instance, meshes[mesh].flags);
-    let box = world_box(instances[instance].world, view.camera_pos, center, extent);
+    let room = room_of(instance, meshes[mesh].bounds_center, meshes[mesh].half_extent, meshes[mesh].flags);
+    let box = world_box(instances[instance].world, view.camera_pos, room.center, room.extent);
     if !in_frustum(box) { return DROP; }
-    if !is_occluded(instance, center, extent, box) { return SEEN; }
+    if !is_occluded(instance, room.center, room.extent, box) { return SEEN; }
     return select(DROP, LATER, params.pass_index == 0u);
 }
 
@@ -273,14 +297,14 @@ const NODES_NOW = 0u; const NODES_LATER = 1u; const CLUSTERS_NOW = 2u;
 fn judge_child(node: GpuBvhChild, instance: u32) -> u32 {
     if node.child == NONE { return DROP; }
     let world = instances[instance].world;
-    if !may_refine(node.lod_sphere, node.max_parent_error, world, instances[instance].max_scale, error_scale(instance),
-                   falloff(instance)) {
+    if !may_refine(sphere_of(instance, node.lod_sphere), node.max_parent_error * stretch_of(instance), world,
+                   instances[instance].max_scale, error_scale(instance), falloff(instance)) {
         return DROP;
     }
-    let extent = node.half_extent + sway_room(instance, meshes[instances[instance].mesh].flags);
-    let box = world_box(world, view.camera_pos, node.center, extent);
+    let room = room_of(instance, node.center, node.half_extent, meshes[instances[instance].mesh].flags);
+    let box = world_box(world, view.camera_pos, room.center, room.extent);
     if !in_frustum(box) { return DROP; }
-    let hidden = is_occluded(instance, node.center, extent, box);
+    let hidden = is_occluded(instance, room.center, room.extent, box);
     if hidden && params.pass_index == 1u { return DROP; }
     if (node.child >> 31u) == 0u { return select(NODES_NOW, NODES_LATER, hidden); }
     return CLUSTERS_NOW + select(params.pass_index, 1u, hidden);
@@ -406,8 +430,8 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
     let scale = instances[instance].max_scale;
 
     // The cut: my parent group is refined, and the group I came from is not.
-    let refined = refine(c.parent_sphere, c.lod_sphere, vec2<f32>(c.parent_error, c.self_error), world, scale,
-                         error_scale(instance), falloff(instance));
+    let refined = refine(sphere_of(instance, c.parent_sphere), sphere_of(instance, c.lod_sphere),
+                         vec2<f32>(c.parent_error, c.self_error) * stretch_of(instance), world, scale, error_scale(instance), falloff(instance));
     if !refined.x || !is_resident(c.page) { return DROP; }
     if c.child_page != NONE && refined.y {
         if is_resident(c.child_page) { use_page(c.child_page); return DROP; }
@@ -419,11 +443,12 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
     use_page(c.page);
 
     let flags = instances[instance].flags;
-    let room = sway_room(instance, c.layout_bits);
-    let box = world_box(world, view.camera_pos, c.cull_center, c.half_extent + room);
+    let room = room_of(instance, c.cull_center, c.half_extent, c.layout_bits);
+    let is_stiff = instances[instance].pose == 0u && all(room.extent == c.half_extent);
+    let box = world_box(world, view.camera_pos, room.center, room.extent);
     if !in_frustum(box) { return DROP; }
     let masked = ((c.layout_bits >> 8u) & 1u) != 0u || (flags & INSTANCE_FORCE_MASKED) != 0u;
-    if !masked && !BOTH_SIDES && (flags & INSTANCE_NO_CONE) == 0u && room == 0.0 && (view.flags & VIEW_ORTHO) == 0u && faces_away(c, world, scale) { return DROP; }
+    if !masked && !BOTH_SIDES && (flags & INSTANCE_NO_CONE) == 0u && is_stiff && (view.flags & VIEW_ORTHO) == 0u && faces_away(c, world, scale) { return DROP; }
 
     let screen = project_box(box, view.view_proj);
     var bin = select(BIN_OPAQUE, BIN_MASKED, masked);

@@ -38,8 +38,9 @@ fn sway_steps(word: u32, flags: u32, sway: u32, before: bool) -> vec3<i32> {
     return (moved + vec3<i32>(1 << (less - 1u))) >> vec3<u32>(less);
 }
 
-/// Where a vertex is in this frame, or where it was in the last one, in the space of its mesh.
+/// Where the wind or its bones have a vertex in this frame, or had it in the last one, in the space of its mesh.
 fn bent(cluster: u32, data: u32, vertex: u32, instance: u32, before: bool) -> vec3<f32> {
+    if is_posed(cluster, instance) { return posed(cluster, data, vertex, instance, before); }
     let place = grid_place(data, vertex);
     if !sways(cluster, instance) { return on_grid(data, vec3<f32>(place)); }
     let bits = headers[cluster].layout_bits;

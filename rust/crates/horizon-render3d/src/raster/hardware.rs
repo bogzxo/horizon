@@ -501,7 +501,7 @@ pub(crate) mod rig {
                 prev_world: world,
                 flags: INSTANCE_VISIBLE | mirrored,
                 max_scale,
-                prev_max_scale: max_scale,
+                pose: 0,
                 ..Zeroable::zeroed()
             });
             self.instances.len() as u32 - 1

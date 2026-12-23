@@ -47,6 +47,22 @@ class AudioView3D { public:
         this._sound = false;
     }
 }
+class AnimatorView3D { public:
+    var clip: dynamic = "";
+    var playing: dynamic = true;
+    var time: dynamic = 0.0 as f32;
+    var _asked: dynamic = null;
+    func play(clip: text, fade: dynamic) {
+        this.clip = clip;
+        this.playing = true;
+        this.time = 0.0 as f32;
+        this._asked = new { clip: clip, fade: fade };
+    }
+    func stop() {
+        this.playing = false;
+    }
+}
+func make_animator_view3d(): AnimatorView3D => AnimatorView3D();
 func make_character_view3d(): CharacterView3D => CharacterView3D();
 func make_rigid_view3d(): RigidView3D => RigidView3D();
 func make_audio_view3d(): AudioView3D => AudioView3D();

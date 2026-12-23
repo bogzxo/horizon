@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use bytemuck::Zeroable;
+
 use super::*;
 use crate::render3d::nanite::MeshAsset;
 use crate::scene::{SnapshotCodecs, Spatial, Transform3D, WorldSnapshot};
@@ -31,6 +33,8 @@ struct Side {
     /// Every mesh that was ever sent, by its handle.
     meshes: BTreeMap<u32, Arc<dyn MeshAsset>>,
     held: Option<WorldFrame3D>,
+    /// Of the frame before.
+    instances: Vec<GpuInstance>,
 }
 
 impl Side {
@@ -39,7 +43,8 @@ impl Side {
         let mut extractor = Extractor3D::default();
         extractor.set_library(Some(&Meshes3D::shared(shelf.clone())));
         extractor.share_parts(true);
-        Self { extractor, shelf, renderer: FakeRenderer::default(), meshes: BTreeMap::new(), held: None }
+        let renderer = FakeRenderer::default();
+        Self { extractor, shelf, renderer, meshes: BTreeMap::new(), held: None, instances: vec![] }
     }
 
     /// Everything that can be seen of a frame, without the places that things have in lists. By entity, so that a
@@ -47,6 +52,11 @@ impl Side {
     fn look(&mut self, world: &World, frame: &WorldFrame3D) -> BTreeMap<String, Vec<String>> {
         self.meshes.extend(frame.meshes.iter().map(|(handle, mesh)| (handle.0, mesh.clone())));
         let mut seen: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        // Not compared with the other side, where the same thing may have moved to another place in a list.
+        let before = self.instances.iter().copied().chain(std::iter::repeat(GpuInstance::zeroed()));
+        let is_marked = |(now, old): (&GpuInstance, GpuInstance)| GpuInstance { user: now.user, ..old } == *now;
+        assert!(!frame.only_marks || frame.instances.iter().zip(before).all(is_marked));
+        self.instances.clone_from(&frame.instances);
         for instance in frame.instances.iter().filter(|i| i.flags & INSTANCE_VISIBLE != 0) {
             let header = self.meshes[&instance.mesh].header();
             let first = instance.material_base as usize;
@@ -54,17 +64,23 @@ impl Side {
             let materials: Vec<_> = runs.iter().map(|at| frame.materials[*at as usize]).collect();
             // A part says there which place the whole has.
             let user = if instance.flags & INSTANCE_PART != 0 { 0 } else { instance.user };
-            let pose = (instance.world, instance.prev_world, instance.max_scale, instance.prev_max_scale);
+            let pose = (instance.world, instance.prev_world, instance.max_scale);
             let look =
                 (instance.flags, instance.tint, user, header.bounds_min, header.bounds_max, header.cluster_count);
+            let run = instance.pose as usize;
+            let run = if run == 0 { 0..0 } else { run..run + 2 + frame.instances[run].user as usize };
+            let bones: Vec<_> = frame.instances[run].iter().map(|bone| (bone.world, bone.prev_world)).collect();
             seen.entry(format!("entity {}", instance.entity))
                 .or_default()
-                .push(format!("{pose:?} {look:?} {materials:?}"));
+                .push(format!("{pose:?} {look:?} {materials:?} {bones:?}"));
         }
         seen.values_mut().for_each(|parts| parts.sort_unstable());
         let views: Vec<_> = frame.views.iter().map(|view| (view.camera, view.previous, view.cut)).collect();
         let bounds: Vec<_> = world.iter().map(|(id, _)| self.extractor.bounds(id)).collect();
         let shelf = self.shelf.lock().unwrap();
+        // In whichever order the walk came by them.
+        let mut cut: Vec<_> = shelf.replaced.iter().map(|keep| format!("{keep:?}")).collect();
+        cut.sort_unstable();
         for (name, what) in [
             ("lights", format!("{:?}", frame.lights)),
             ("probes", format!("{:?} {:?}", frame.probes, frame.light_probes)),
@@ -72,9 +88,8 @@ impl Side {
             ("views", format!("{views:?} {:?}", self.extractor.active_camera(world))),
             ("grass", format!("{:?}", self.extractor.grass())),
             ("bounds", format!("{bounds:?}")),
-            ("only marks", format!("{}", frame.only_marks)),
             ("meshes that somebody holds", format!("{}", shelf.tickets.iter().flatten().count())),
-            ("blocks that were cut again", format!("{:?}", shelf.replaced)),
+            ("blocks that were cut again", format!("{cut:?}")),
         ] {
             seen.insert(name.into(), vec![what]);
         }
@@ -159,7 +174,7 @@ impl Twins {
         let parts: Vec<_> = self.world.entity(id).unwrap().component_ids().collect();
         let part = parts.get(random.below(parts.len().max(1))).copied();
         let world = &mut self.world;
-        match random.below(24) {
+        match random.below(27) {
             0..=4 => {
                 if let Some(pose) = world.entity_mut(id).unwrap().transform3d_mut() {
                     match random.below(4) {
@@ -219,6 +234,17 @@ impl Twins {
                     old.active ^= true;
                 }
             }
+            23 => drop(world.add(id, Animator3D::new(["reach", "swim"][random.below(2)]))),
+            24 => {
+                if let Some(old) = world.get_mut::<Animator3D>(id) {
+                    match random.below(4) {
+                        0 => old.stop(),
+                        1 => old.play("reach", random.below(3) as f32 * 0.1),
+                        2 => old.set_time(random.below(4) as f32),
+                        _ => old.looping ^= true,
+                    }
+                }
+            }
             _ => self.equip(id, random),
         }
     }
@@ -236,7 +262,9 @@ impl Twins {
                 2 => {
                     shelf.edition += 1;
                     let edition = shelf.edition;
-                    shelf.files.insert(edition, ready(Arc::new(fixtures::three_levels())));
+                    let mut mesh = fixtures::three_levels();
+                    mesh.rig = Some(some.len()).filter(|bones| *bones > 0).map(|bones| Arc::new(bones::rig(bones)));
+                    shelf.files.insert(edition, ready(Arc::new(mesh)));
                 }
                 _ => {}
             }
@@ -299,6 +327,7 @@ fn a_frame_leaves_nothing_out_that_has_changed() {
             }
             // A game has several frames for a tick, and an editor has no ticks.
             if step % 1_000 < 700 && random.once_in(2) {
+                twins.world.fixed_update(0.1);
                 twins.world.capture_transforms();
             }
             let alpha = [0.0, 0.25, 0.5, 1.0][random.below(4)];

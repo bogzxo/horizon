@@ -1,16 +1,73 @@
-//! One triangle mesh out of all nodes of a model.
+//! One triangle mesh out of all nodes of a model, and the bones it moves with.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use glam::{Affine3A, Mat3A, Vec3};
 
 use crate::render3d::nanite::mesh3d::TriMesh;
-use crate::render3d::nanite::mesh3d::import::ImportedModel;
+use crate::render3d::nanite::mesh3d::import::{ImportedMesh, ImportedModel, ImportedNode};
+use crate::render3d::nanite::mesh3d::rig::{Bone, Influence, Joint, MAX_BONES, Placement, Rig};
 
 /// A few nodes can repeat a mesh often enough to fill the memory. 50 million triangles take about 6 GB to cook.
 const MOST_TRIANGLES: usize = 50_000_000;
 
-/// The mesh, and the material of each of its slots. Nodes that use one material share its slot.
+/// The bones of a model, collected node by node.
+struct Bones<'a> {
+    model: &'a ImportedModel,
+    /// Of the nodes at rest, in the space of the model.
+    places: &'a [Affine3A],
+    all: Vec<Bone>,
+}
+
+impl Bones<'_> {
+    /// Where a mesh lies at rest, and the bone for each number its influences have. A vertex of a skin lies at its place
+    /// seen from the bone that most of the mesh goes with, and the others are bound to that.
+    fn of(&mut self, at: usize, node: &ImportedNode, mesh: &ImportedMesh) -> (Affine3A, Vec<u8>) {
+        let influences = &mesh.mesh.influences;
+        let skin = node.skin.and_then(|skin| self.model.skins.get(skin));
+        let mut used = vec![0u64; MAX_BONES];
+        for (bone, weight) in influences.iter().flat_map(|i| i.bones.into_iter().zip(i.weights)) {
+            used[usize::from(bone)] += u64::from(weight);
+        }
+        let joints = skin.map(|skin| &skin.joints[..]).unwrap_or_default();
+        let most = (0..joints.len().min(MAX_BONES)).max_by_key(|joint| (used[*joint], std::cmp::Reverse(*joint)));
+        let Some((most, bind)) = most.filter(|most| used[*most] > 0).map(|most| joints[most]) else {
+            let place = self.places[at];
+            return (place, vec![self.add(at, place.inverse())]);
+        };
+        let place = self.places[most] * bind;
+        let back = place.inverse();
+        let mut numbers = vec![0; joints.len().min(MAX_BONES)];
+        for (number, (joint, bind)) in numbers.iter_mut().zip(joints).enumerate().filter(|(n, _)| used[*n] > 0).map(|n| n.1) {
+            *number = self.add(*joint, *bind * back);
+        }
+        (place, numbers)
+    }
+
+    /// Past the last number there is, the model has too many bones and doesn't move, see [`flatten`].
+    fn add(&mut self, joint: usize, bind: Affine3A) -> u8 {
+        let same = |bone: &Bone| bone.joint as usize == joint && bone.bind.abs_diff_eq(bind, 0.0);
+        let at = self.all.iter().position(same).unwrap_or_else(|| {
+            self.all.push(Bone { joint: joint as u32, bind, low: Vec3::ONE, high: Vec3::ZERO });
+            self.all.len() - 1
+        });
+        at.min(MAX_BONES - 1) as u8
+    }
+
+    fn rig(self) -> Rig {
+        let joint = |node: &ImportedNode| Joint {
+            name: node.name.clone(),
+            parent: node.parent.map(|parent| parent as u32),
+            rest: Placement::of(&node.transform),
+        };
+        let joints = self.model.nodes.iter().map(joint).collect();
+        Rig { joints, bones: self.all, clips: self.model.clips.clone() }
+    }
+}
+
+/// The mesh, and the material of each of its slots. Nodes that use one material share its slot. A model with clips or skins
+/// comes in its rest pose with the bones that move it, unless it has more than [`MAX_BONES`].
 pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), String> {
     let mut places: Vec<Affine3A> = Vec::with_capacity(model.nodes.len());
     for node in &model.nodes {
@@ -18,8 +75,8 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
         places.push(parent * node.transform);
     }
     let placed = || {
-        let nodes = model.nodes.iter().zip(&places);
-        nodes.filter_map(|(node, place)| Some((node, place, model.meshes.get(node.mesh?)?)))
+        let nodes = model.nodes.iter().enumerate();
+        nodes.filter_map(|(at, node)| Some((at, node, model.meshes.get(node.mesh?)?)))
     };
     let total = |count: fn(&TriMesh) -> usize| {
         placed().try_fold(0usize, |sum, (_, _, mesh)| sum.checked_add(count(&mesh.mesh))).unwrap_or(usize::MAX)
@@ -37,11 +94,19 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
         indices: Vec::with_capacity(triangles),
         triangle_slots: Vec::with_capacity(triangles),
         slots: vec![],
+        ..TriMesh::default()
     };
+    let moves = !model.clips.is_empty() || model.nodes.iter().any(|node| node.skin.is_some());
+    let mut bones = moves.then(|| Bones { model, places: &places, all: vec![] });
     let mut materials: Vec<Option<usize>> = vec![];
     let mut slot_of: HashMap<Option<usize>, u8> = HashMap::new();
-    for (node, place, imported) in placed() {
+    for (at, node, imported) in placed() {
         let mesh = &imported.mesh;
+        // What is scaled to nothing at rest can't be turned back into itself, so it stays away in every pose.
+        let (place, numbers) = match &mut bones {
+            Some(bones) if node.skin.is_some() || places[at].matrix3.determinant() != 0.0 => bones.of(at, node, imported),
+            _ => (places[at], vec![]),
+        };
         if !place.is_finite() {
             return Err(format!("the place of the node {} is not a number", node.name));
         }
@@ -70,6 +135,14 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
         all.positions.extend(mesh.positions.iter().map(|p| place.transform_point3(*p)));
         all.normals.extend(mesh.normals.iter().map(|n| (normals * *n).try_normalize().unwrap_or(Vec3::Y)));
         all.uvs.extend(&mesh.uvs);
+        if bones.is_some() {
+            let known = |bone: u8| numbers.get(usize::from(bone)).copied().unwrap_or(0);
+            match numbers.len() {
+                // Something stiff, or a skin of one joint.
+                1 => all.influences.resize(all.positions.len(), Influence::stiff(numbers[0])),
+                _ => all.influences.extend(mesh.influences.iter().map(|i| Influence { bones: i.bones.map(known), ..*i })),
+            }
+        }
         if let Some(colors) = &mut all.colors {
             match &mesh.colors {
                 Some(own) => colors.extend(own),
@@ -89,6 +162,16 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
     }
     if !all.positions.iter().all(|p| p.is_finite()) {
         return Err("its nodes are scaled out of all bounds".into());
+    }
+    match bones {
+        Some(bones) if bones.all.len() <= MAX_BONES && !all.indices.is_empty() => {
+            let rig = bones.rig();
+            if !rig.is_sound() {
+                return Err("its bones or clips have numbers that are not finite".into());
+            }
+            all.rig = Some(Arc::new(rig));
+        }
+        _ => all.influences.clear(),
     }
     Ok((all, materials))
 }

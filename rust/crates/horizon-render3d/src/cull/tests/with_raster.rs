@@ -1,5 +1,10 @@
 //! The real culling, with the lists and arguments it makes on the GPU, in front of the real raster.
 
+use bytemuck::Zeroable;
+use glam::Affine3A;
+use horizon_nanite::mesh3d::rig::{Bone, Influence, Joint, Placement, Rig as Skeleton};
+use horizon_nanite::mesh3d::{TriMesh, primitives};
+
 use super::*;
 use crate::raster::hardware::rig::{PATHS, Rig as RasterRig, Scene as Lists};
 use crate::raster::hardware::{Hardware, draw_offset};
@@ -233,5 +238,148 @@ fn what_sways_is_culled_where_it_is() {
         }
         println!("{}: 24 frames, {second} clusters in the second pass", rig.name);
         assert!(second > 100, "{second}");
+    });
+}
+
+/// A column 4 m high with four bones in a row, which lie half a metre from its ends and a metre apart.
+fn column() -> TriMesh {
+    let mut mesh = primitives::sphere(1.0, 96);
+    mesh.positions.iter_mut().for_each(|p| p.y *= 2.0);
+    horizon_nanite::mesh3d::weld::fill_normals(&mut mesh);
+    let influence = |p: &Vec3| {
+        let along = (p.y + 1.5).clamp(0.0, 3.0);
+        let bone = along.floor().min(2.0);
+        Influence::of([(bone as u8, 1.0 - (along - bone)), (bone as u8 + 1, along - bone)]).unwrap()
+    };
+    mesh.influences = mesh.positions.iter().map(influence).collect();
+    let at = |bone: u32| Vec3::Y * if bone == 0 { -1.5 } else { 1.0 };
+    let joint = |bone: u32| Joint {
+        name: format!("{bone}"),
+        parent: bone.checked_sub(1),
+        rest: Placement { translation: at(bone), ..Placement::IDENTITY },
+    };
+    let bone = |bone: u32| Bone {
+        joint: bone,
+        bind: Affine3A::from_translation(Vec3::Y * (1.5 - bone as f32)),
+        low: Vec3::ZERO,
+        high: Vec3::ZERO,
+    };
+    mesh.rig = Some(Arc::new(Skeleton { joints: (0..4).map(joint).collect(), bones: (0..4).map(bone).collect(), clips: vec![] }));
+    mesh
+}
+
+/// What the bones do to the column when each is turned by so much against the one below it.
+fn bent(rig: &Skeleton, turn: Quat, scale: f32) -> Vec<Affine3A> {
+    let mut pose = rig.rest();
+    pose.iter_mut().for_each(|joint| joint.rotation = turn);
+    pose[2].scale = Vec3::splat(scale);
+    rig.bones_of(&rig.joints_of(&pose))
+}
+
+/// The record of the box and those of the bones, as an instance names them.
+fn records(rig: &Skeleton, bones: &[Affine3A], number: u32) -> Vec<GpuInstance> {
+    let (low, high) = rig.bounds_of(bones);
+    let (middle, half) = ((low + high) * 0.5, (high - low) * 0.5 + 1e-3);
+    let stretch = bones.iter().map(|b| Vec3::from(b.matrix3.x_axis).length()).fold(0.0, f32::max);
+    let head = GpuInstance {
+        world: [middle.extend(half.length()).into(), half.extend(stretch).into(), [0.0; 4]],
+        entity: number,
+        user: bones.len() as u32 - 1,
+        ..Zeroable::zeroed()
+    };
+    let bone = |bone: &Affine3A| {
+        let (m, t) = (bone.matrix3.transpose(), bone.translation);
+        let world = [m.x_axis.extend(t.x), m.y_axis.extend(t.y), m.z_axis.extend(t.z)].map(Into::into);
+        GpuInstance { world, ..Zeroable::zeroed() }
+    };
+    std::iter::once(head).chain(bones.iter().map(bone)).collect()
+}
+
+/// Things that bend out of the boxes they were cooked with are drawn like those that nothing has culled, while they stand
+/// beside and behind others that hide them.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_is_posed_is_culled_where_it_is() {
+    RasterRig::each(module_path!(), "what_is_posed_is_culled_where_it_is", |raster| {
+        let mut meshes = room_meshes();
+        let posed = horizon_nanite::cook(&column(), &Default::default(), &horizon_nanite::SerialJobs).unwrap();
+        let bones = posed.rig.clone().unwrap();
+        meshes[BALL as usize] = posed;
+        let mut instances = rooms(1_500);
+        let mut starts = vec![];
+        for at in 0..instances.len() {
+            if instances[at].mesh == BALL {
+                starts.push((instances.len(), at as f32));
+                instances[at].pose = instances.len() as u32;
+                instances.extend(records(&bones, &bent(&bones, Quat::IDENTITY, 1.0), 0));
+            }
+        }
+        assert!(starts.len() > 20);
+        let mut rig = with_real_raster(&raster, meshes, instances);
+        let mut second = 0;
+        for frame in 0..24u32 {
+            rig.hardware = PATHS[frame as usize % 2];
+            for (start, own) in &starts {
+                let angle = (own + frame as f32 * 0.2).sin();
+                let bones = records(&bones, &bent(&bones, Quat::from_rotation_z(angle), 1.0 + angle * 0.3), frame);
+                for (place, new) in rig.world.instances[*start..].iter_mut().zip(bones) {
+                    *place = GpuInstance { prev_world: place.prev_world, ..new };
+                }
+            }
+            let along = frame as f32 / 23.0;
+            let position = Vec3::new(-3.5, 1.7, -3.0).lerp(Vec3::new(2.5, 1.5, -1.8), along);
+            let mut shot = view(facing(position, Vec3::new(5.0, 1.2, -4.0 + 6.0 * along)));
+            shot.extent = [960, 540];
+            let drawn = check(&mut rig, shot, &format!("frame {frame}"));
+            rig.end_frame();
+            second += drawn.second.iter().sum::<u32>();
+        }
+        println!("{}: 24 frames, {second} clusters in the second pass", rig.name);
+        assert!(second > 100, "{second}");
+    });
+}
+
+/// The card puts every vertex where the rig says: the column bent by its bones looks like one that was made bent.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_pose_looks_like_a_mesh_made_in_it() {
+    RasterRig::each(module_path!(), "a_pose_looks_like_a_mesh_made_in_it", |raster| {
+        let still = column();
+        let rig = still.rig.clone().unwrap();
+        let places = bent(&rig, Quat::from_rotation_z(0.35) * Quat::from_rotation_y(0.2), 1.2);
+        let mut made = TriMesh { influences: vec![], rig: None, ..still.clone() };
+        for (point, influence) in made.positions.iter_mut().zip(&still.influences) {
+            let parts = influence.bones.iter().zip(influence.weights);
+            *point = parts.map(|(b, w)| places[*b as usize].transform_point3(*point) * (f32::from(w) / 255.0)).sum();
+        }
+        let cook = |mesh| horizon_nanite::cook(mesh, &Default::default(), &horizon_nanite::SerialJobs).unwrap();
+        let meshes = vec![cook(&still), cook(&made)];
+        let bones = meshes[0].rig.clone().unwrap();
+        let mut first = instance(0, Vec3::new(0.0, 0.0, -7.0), Quat::from_rotation_y(0.4), Vec3::ONE);
+        first.pose = 1;
+        let mut instances = vec![first];
+        instances.extend(records(&bones, &places, 1));
+        let mut rig = with_real_raster(&raster, meshes, instances);
+        for path in PATHS {
+            rig.hardware = path;
+            // All of the finest triangles, which are the same in both.
+            let mut look = |mesh: u32, pose: u32| {
+                (rig.world.instances[0].mesh, rig.world.instances[0].pose) = (mesh, pose);
+                let mut shot = View3D { extent: [1280, 720], cut: true, ..view(camera(Vec3::ZERO, 0.0, 0.0)) };
+                shot.settings.threshold_px = 1e-6;
+                rig.draw(0, shot);
+                rig.image(0)
+            };
+            let (posed, made) = (look(0, 1), look(1, 0));
+            // Reversed depth: near / distance. The grids of the two meshes round by a fraction of a millimetre.
+            let far = |a: f32, b: f32| (a > 0.0) != (b > 0.0) || (a - b).abs() > a.max(b) * 5e-4;
+            let depths = posed.depth.iter().zip(&made.depth).map(|(a, b)| (f32::from_bits(*a), f32::from_bits(*b)));
+            let wrong = depths.filter(|(a, b)| far(*a, *b)).count();
+            let covered = made.depth.iter().filter(|depth| **depth != 0).count();
+            println!("{} {path:?}: {wrong} of {covered} px differ", rig.name);
+            assert!(covered > 50_000);
+            // Pixels at the edges may fall to either side.
+            assert!(wrong < covered / 200, "{} {path:?}: {wrong} px", rig.name);
+        }
     });
 }

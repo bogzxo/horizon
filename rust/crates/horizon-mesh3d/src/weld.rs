@@ -124,6 +124,9 @@ fn fill(mesh: &mut TriMesh, crease_cosine: f32) {
                         if let Some(colors) = &mut mesh.colors {
                             colors.push(colors[vertex as usize]);
                         }
+                        if let Some(own) = mesh.influences.get(vertex as usize).copied() {
+                            mesh.influences.push(own);
+                        }
                     }
                     mesh.indices[triangle][corner] = copy;
                 }
