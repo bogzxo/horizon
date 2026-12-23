@@ -76,7 +76,7 @@ pub struct Pack {
 }
 
 fn invalid(what: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("the game's files are damaged or incomplete ({what})"))
+    io::Error::new(io::ErrorKind::InvalidData, format!("{} ({what})", Pack::DAMAGED))
 }
 
 pub(super) fn safe_name(name: &str) -> bool {
@@ -150,6 +150,9 @@ fn read_index(mut input: impl Read, size: u64) -> io::Result<Vec<(String, Entry)
 }
 
 impl Pack {
+    /// What the message about a pack that can't be used starts with.
+    pub const DAMAGED: &str = "the game's files are damaged or incomplete";
+
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         Self::open_leaving(path, |_| false)
     }

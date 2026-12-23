@@ -1316,26 +1316,40 @@ fn started_by_hand(options: &Options, log: bool) -> bool {
     if options.pack.is_none() || options.bridge.is_some() || options.headless_ticks.is_some() {
         return false;
     }
+    opened_from_desktop(log) || std::io::stderr().is_terminal()
+}
+
+/// Nothing of what the program prints can be seen anywhere.
+fn opened_from_desktop(log: bool) -> bool {
     // What the Finder opens belongs to launchd.
     #[cfg(target_os = "macos")]
     if std::os::unix::process::parent_id() == 1 {
         return true;
     }
-    log || std::io::stderr().is_terminal()
+    log
 }
 
 /// Tells in a window of the system why the game ended.
 fn tell(title: &str, why: &str, log: Option<&std::path::Path>) {
     use horizon::ui::platform::PlatformDialogs;
+    PlatformDialogs::register_native();
+    PlatformDialogs::show_error(title, &for_the_player(why, log));
+}
+
+/// The reason, what helps against it, and where to read more.
+fn for_the_player(why: &str, log: Option<&std::path::Path>) -> String {
     let mut said = why.to_owned();
     if let Some(first) = said.get_mut(..1) {
         first.make_ascii_uppercase();
     }
+    #[cfg(feature = "scripting")]
+    if why.starts_with(Pack::DAMAGED) {
+        said += ".\n\nCopy or download the whole game again.";
+    }
     if let Some(log) = log {
         said += &format!("\n\nWhat the game printed is in {}", log.display());
     }
-    PlatformDialogs::register_native();
-    PlatformDialogs::show_error(title, &said);
+    said
 }
 
 fn main() -> ExitCode {
@@ -1363,7 +1377,14 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
-        Err(error) => Err(format!("{error}\n{USAGE}").into()),
+        Err(error) => {
+            // Only the program was copied and not the file beside it. Who opened it can't do anything with the usage.
+            #[cfg(feature = "scripting")]
+            if env::args_os().len() == 1 && opened_from_desktop(log.is_some()) {
+                tell("The game can't run", &format!("{} (game.hpak is missing)", Pack::DAMAGED), log);
+            }
+            Err(format!("{error}\n{USAGE}").into())
+        }
     };
     match result {
         Ok(()) => {
@@ -1379,5 +1400,24 @@ fn main() -> ExitCode {
             }
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(all(test, feature = "scripting"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_says_what_helps_against_a_damaged_game() {
+        let why = Pack::from_bytes(b"hello").unwrap_err().to_string();
+        let said = for_the_player(&why, Some("Dash.log".as_ref()));
+        let paragraphs: Vec<_> = said.split("\n\n").collect();
+        assert_eq!(paragraphs, [
+            "The game's files are damaged or incomplete (truncated index).",
+            "Copy or download the whole game again.",
+            "What the game printed is in Dash.log",
+        ]);
+        // Another fault doesn't get better with a new copy.
+        assert_eq!(for_the_player("no graphics card was found", None), "No graphics card was found");
     }
 }
