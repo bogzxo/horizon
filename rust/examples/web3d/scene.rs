@@ -1,5 +1,8 @@
 //! A scene of a project, loaded and drawn the way a finished game does it. In a browser its meshes and textures come over the
 //! network, from the folder that `web3d pack` makes.
+//!
+//! With the feature `scripting` a project's scripts run too, with physics, and the scene stands still after [`TICKS`]. A page
+//! and the PC take the same steps, so [`report`](Shown::report) has to say the same on both.
 
 use std::sync::Arc;
 
@@ -22,6 +25,12 @@ pub const COOKED: &str = "cooked";
 const LATEST: u32 = 2_000;
 /// Frames without anything on its way.
 const QUIET: u32 = 64;
+/// Steps of a sixtieth of a second that a scene with scripts goes on for.
+#[cfg(feature = "scripting")]
+const TICKS: u64 = 300;
+/// Of them in one frame. A page on a software adapter draws about one frame a second.
+#[cfg(feature = "scripting")]
+const AT_ONCE: u32 = 6;
 
 pub struct SceneStage {
     gpu: GraphicsDevice,
@@ -32,6 +41,116 @@ pub struct SceneStage {
     work: Arc<WorkScheduler>,
     frame: u32,
     quiet: u32,
+    #[cfg(feature = "scripting")]
+    game: Option<play::Game>,
+}
+
+#[cfg(feature = "scripting")]
+pub mod play {
+    use std::io;
+    use std::sync::Arc;
+
+    use horizon::assets2d::{SceneAssets, SceneSpec};
+    use horizon::content::{ContentSource, ReadAll};
+    use horizon::gameplay::{
+        GameplayHost, ProjectFiles, ScriptProject, TickInput, set_scene_gravity,
+    };
+    use horizon::scene::World;
+
+    use super::{Failure, TICKS};
+
+    struct Files(Arc<dyn ContentSource>);
+
+    impl ProjectFiles for Files {
+        fn list(&self) -> Vec<String> {
+            let names = self.0.enumerate_files("", "*.hor", true);
+            // A disk of Windows says it with the other stroke.
+            let mut names: Vec<_> = names.iter().map(|name| name.replace('\\', "/")).collect();
+            names.sort();
+            names
+        }
+        fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+            self.0.read_bytes(path)
+        }
+    }
+
+    pub struct Game(GameplayHost);
+
+    impl Game {
+        /// Nothing for a project without scripts.
+        pub fn new(
+            files: Arc<dyn ContentSource>,
+            assets: &SceneAssets,
+        ) -> Result<Option<Self>, Failure> {
+            let project = ScriptProject::scan(&Files(files));
+            if project.scripts.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(Self(GameplayHost::for_project(
+                project,
+                Some(assets.clone()),
+            )?)))
+        }
+
+        pub fn fill(&self, world: &mut World, spec: &SceneSpec, assets: &SceneAssets) {
+            world.resources.insert(assets.clone());
+            let report = spec.apply_with(world, self.0.registry(), Some(assets));
+            if !report.is_clean() {
+                say(&format!("{report:?}"));
+            }
+            set_scene_gravity(world, spec);
+            world.initialize_all();
+        }
+
+        pub fn step(&mut self, world: &mut World) {
+            if self.0.fault().is_none() && !self.is_over() {
+                if let Err(fault) = self.0.step(world, 1.0 / 60.0, &TickInput::default()) {
+                    say(&format!("a script failed: {fault}"));
+                }
+            }
+        }
+
+        pub fn is_over(&self) -> bool {
+            self.0.tick() >= TICKS || self.0.fault().is_some()
+        }
+
+        /// Where everything is that has a name, in a hundredth of a millimetre.
+        pub fn report(&self, world: &World) -> String {
+            let mut places: Vec<_> = world
+                .iter()
+                .filter_map(|(id, _)| {
+                    let at = world.world_matrix(id)?.translation;
+                    Some(format!("{} {at:.5}", self.0.scene_path(id)?))
+                })
+                .collect();
+            places.sort();
+            format!("tick {}, {}", self.0.tick(), places.join(", "))
+        }
+    }
+
+    /// All steps of a scene without a picture, to lay beside what a page reports.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn steps(files: Arc<dyn ContentSource>, scene: &str) -> Result<String, Failure> {
+        use horizon::assets2d::Assets2D;
+        use horizon::content::ContentStore;
+        let assets = Assets2D::new(Arc::new(ContentStore::new(files.clone())));
+        let scope = SceneAssets::new(&assets, scene);
+        let mut world = World::new();
+        let mut game = Game::new(files, &scope)?.ok_or("the project has no scripts")?;
+        let spec = scope.scene_spec(scene)?;
+        game.fill(&mut world, &spec, &scope);
+        while !game.is_over() {
+            game.step(&mut world);
+        }
+        Ok(game.report(&world))
+    }
+
+    fn say(what: &str) {
+        #[cfg(target_arch = "wasm32")]
+        web_sys::console::error_1(&what.into());
+        #[cfg(not(target_arch = "wasm32"))]
+        eprintln!("{what}");
+    }
 }
 
 impl SceneStage {
@@ -42,12 +161,19 @@ impl SceneStage {
         scene: &str,
         meshes: CookService,
     ) -> Result<Self, Failure> {
-        let assets = Assets2D::new(Arc::new(ContentStore::new(documents)));
+        let assets = Assets2D::new(Arc::new(ContentStore::new(documents.clone())));
         let scope = SceneAssets::new(&assets, scene);
         let mut world = World::new();
-        scope
-            .scene_spec(scene)?
-            .apply_with(&mut world, &Registry::standard(), Some(&scope));
+        let spec = scope.scene_spec(scene)?;
+        #[cfg(feature = "scripting")]
+        let game = play::Game::new(documents, &scope)?;
+        #[cfg(feature = "scripting")]
+        if let Some(game) = &game {
+            game.fill(&mut world, &spec, &scope);
+        }
+        if world.iter().next().is_none() {
+            spec.apply_with(&mut world, &Registry::standard(), Some(&scope));
+        }
         let work = meshes.work().clone();
         let mut extractor = Extractor3D::default();
         extractor.set_library(Some(&Meshes3D::new(meshes)));
@@ -60,6 +186,8 @@ impl SceneStage {
             work,
             frame: 0,
             quiet: 0,
+            #[cfg(feature = "scripting")]
+            game,
         })
     }
 }
@@ -73,6 +201,10 @@ impl Shown for SceneStage {
     fn draw(&mut self, onto: &wgpu::TextureView, extent: [u32; 2], _turn: f32) {
         // A game's engine does this before each frame. In a browser nothing runs beside the page.
         self.work.pump();
+        #[cfg(feature = "scripting")]
+        if let Some(game) = &mut self.game {
+            (0..AT_ONCE).for_each(|_| game.step(&mut self.world));
+        }
         let view = ViewRequest3D {
             extent,
             ..Default::default()
@@ -86,7 +218,12 @@ impl Shown for SceneStage {
         }
         self.gpu.submit(encoder);
         self.frame += 1;
-        let coming = self.extractor.is_loading()
+        #[cfg(feature = "scripting")]
+        let moves = self.game.as_ref().is_some_and(|game| !game.is_over());
+        #[cfg(not(feature = "scripting"))]
+        let moves = false;
+        let coming = moves
+            || self.extractor.is_loading()
             || self.extractor.is_sharpening()
             || self.renderer.render().stats().pages_missing > 0
             || self.renderer.wants_frame();
@@ -98,8 +235,13 @@ impl Shown for SceneStage {
     }
 
     fn report(&self) -> String {
+        #[cfg(feature = "scripting")]
+        let game = self.game.as_ref().map(|game| game.report(&self.world));
+        #[cfg(not(feature = "scripting"))]
+        let game = None::<String>;
         format!(
-            "frame {}, loading {}, sharpening {}, another frame {}, {:?}",
+            "{} frame {}, loading {}, sharpening {}, another frame {}, {:?}",
+            game.unwrap_or_default(),
             self.frame,
             self.extractor.is_loading(),
             self.extractor.is_sharpening(),
@@ -151,11 +293,49 @@ entity Ball {
 entity Step { at: (1.9, 0.25, 0.6), PrototypeBlock3D block { shape: box, size: (1.6, 0.5, 1.2) } }
 "#;
 
+    /// Six crates and a ball that fall into a yard, where a beam turns that a script moves. It also pushes the ball.
+    const YARD: &str = r#"scene 3d
+
+entity World {
+    WorldEnvironment3D environment { sky: atmosphere, gi: sky, exposure: manual, exposure_ev100: 14 },
+}
+entity Sun {
+    rotation: (-38, 32, 0),
+    DirectionalLight3D light { illuminance: 90000 },
+}
+entity Eye {
+    at: (0, 4, 9),
+    rotation: (-20, 0, 0),
+    Camera3D camera { fov: 55 },
+}
+entity Floor { at: (0, -0.5, 0), PrototypeBlock3D block { shape: box, size: (14, 1, 14) } }
+entity Beam { at: (0, 0.4, 0), Beam beam {}, PrototypeBlock3D block { size: (5, 0.4, 0.4), material: "orange" } }
+entity Ball { at: (2.5, 3, 1), RigidBody3D body { mass: 2 }, Collider3D hull { shape: sphere, radius: 0.5 }, PrototypeBlock3D block { shape: sphere, size: (1, 1, 1), material: "orange" } }
+entity A { at: (-2, 2, 0.1), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
+entity B { at: (-1.9, 3.2, 0), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
+entity C { at: (-2.1, 4.4, 0.2), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
+entity D { at: (1.8, 2, -1.5), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
+entity E { at: (1.9, 3.2, -1.4), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
+entity F { at: (1.7, 4.4, -1.6), RigidBody3D body {}, PrototypeBlock3D block { size: (0.8, 0.8, 0.8) } }
+"#;
+    const BEAM: &str = r#"behaviour Beam {
+    var ticks: int = 0;
+    on fixed_tick(dt) {
+        this.ticks += 1;
+        me.transform.rotation = vec3(0.0, this.ticks * 1.5, 0.0);
+        if (this.ticks == 90) scene.Ball.body.push(vec3(-6.0, 6.0, -2.0));
+    }
+}
+"#;
+
     /// Writes a small project to try this with.
     pub fn make(project: &Path) -> Result<(), Failure> {
         fs::create_dir_all(project.join("scenes"))?;
         fs::create_dir_all(project.join("models"))?;
         fs::write(project.join("scenes/Hall.scene.hor"), HALL)?;
+        fs::create_dir_all(project.join("scripts"))?;
+        fs::write(project.join("scenes/Yard.scene.hor"), YARD)?;
+        fs::write(project.join("scripts/Beam.hor"), BEAM)?;
         let ball = primitives::sphere(1.0, 400);
         let mut text = String::new();
         use std::fmt::Write;
@@ -204,6 +384,7 @@ entity Step { at: (1.9, 0.25, 0.6), PrototypeBlock3D block { shape: box, size: (
     /// Cooks what the scenes and prefabs of a project show, and puts it into `folder` with them.
     pub fn pack(project: &Path, folder: &Path) -> Result<(), Failure> {
         let mut documents = vec![];
+        let mut scripts = vec![];
         let mut folders = vec![project.to_owned()];
         while let Some(from) = folders.pop() {
             for entry in fs::read_dir(from)? {
@@ -215,12 +396,13 @@ entity Step { at: (1.9, 0.25, 0.6), PrototypeBlock3D block { shape: box, size: (
                     .into_owned();
                 if path.is_dir() && !name.starts_with('.') {
                     folders.push(path);
-                } else if name.ends_with(".scene.hor") || name.ends_with(".prefab.hor") {
+                } else if name.ends_with(".hor") {
                     let place = path
                         .strip_prefix(project)?
                         .to_string_lossy()
                         .replace('\\', "/");
-                    documents.push(place);
+                    let shows = name.ends_with(".scene.hor") || name.ends_with(".prefab.hor");
+                    if shows { &mut documents } else { &mut scripts }.push(place);
                 }
             }
         }
@@ -238,6 +420,7 @@ entity Step { at: (1.9, 0.25, 0.6), PrototypeBlock3D block { shape: box, size: (
             fs::copy(file, cooked.join(name(place)))?;
         }
         fs::write(cooked.join(name(&game.index.0)), &game.index.1)?;
+        documents.append(&mut scripts);
         for document in &documents {
             let to = folder.join(document);
             fs::create_dir_all(to.parent().ok_or("no folder")?)?;

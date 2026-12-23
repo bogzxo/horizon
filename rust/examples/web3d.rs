@@ -9,7 +9,8 @@
 //!
 //! `?scene=scenes/Hall.scene.hor` shows a scene of a project instead, see [`scene`]. On the PC `web3d make <project>` writes
 //! a small one, `web3d pack <project> <folder>` cooks it for the page, whose folder is `game` beside the meshes, and
-//! `web3d scene <project> <scene> <picture.png>` draws it.
+//! `web3d scene <project> <scene> <picture.png>` draws it. With the feature `scripting`, `web3d steps <project> <scene>` runs
+//! its scripts and physics without a picture and says where everything is afterwards, as the page does in `data-settled`.
 
 use std::sync::Arc;
 
@@ -490,6 +491,12 @@ fn main() -> Result<(), Failure> {
         }
         ["make", project] => scene::native::make(project.as_ref()),
         ["pack", project, folder] => scene::native::pack(project.as_ref(), folder.as_ref()),
+        #[cfg(feature = "scripting")]
+        ["steps", project, name] => {
+            let files = Arc::new(horizon::content::DiskSource::with_root(project));
+            println!("{}", scene::play::steps(files, name)?);
+            Ok(())
+        }
         ["scene", project, name, picture] => {
             pollster::block_on(native::scene(project, name, picture.as_ref()))
         }
