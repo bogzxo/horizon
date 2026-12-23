@@ -1,3 +1,7 @@
+#[cfg(windows)]
+#[path = "horizon_player/output.rs"]
+mod output;
+
 use std::{
     cell::{Cell, RefCell},
     env,
@@ -1300,9 +1304,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// A published game that somebody started with a double click. Its console closes with it, or there is none, so
-/// nobody could read there why it ended. A test, a script and Hex read what it prints and get no window.
-fn started_by_hand(options: &Options) -> bool {
+/// A published game that somebody started by hand. Nobody reads there what it prints: its console closes with it, or
+/// there is none. A test, a script and Hex read what it prints and get no window.
+fn started_by_hand(options: &Options, log: bool) -> bool {
     use std::io::IsTerminal;
     if options.pack.is_none() || options.bridge.is_some() || options.headless_ticks.is_some() {
         return false;
@@ -1312,15 +1316,43 @@ fn started_by_hand(options: &Options) -> bool {
     if std::os::unix::process::parent_id() == 1 {
         return true;
     }
-    std::io::stderr().is_terminal()
+    log || std::io::stderr().is_terminal()
+}
+
+/// Tells in a window of the system why the game ended.
+fn tell(title: &str, why: &str, log: Option<&std::path::Path>) {
+    use horizon::ui::platform::PlatformDialogs;
+    let mut said = why.to_owned();
+    if let Some(first) = said.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    if let Some(log) = log {
+        said += &format!("\n\nWhat the game printed is in {}", log.display());
+    }
+    PlatformDialogs::register_native();
+    PlatformDialogs::show_error(title, &said);
 }
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    let log = output::open();
+    #[cfg(not(windows))]
+    let log: Option<PathBuf> = None;
+    let log = log.as_deref();
     let mut by_hand = false;
     let result = match options() {
         Ok(Some(options)) => {
-            by_hand = started_by_hand(&options);
-            run(options)
+            by_hand = started_by_hand(&options, log.is_some());
+            // The fault itself was printed when it happened.
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(options))) {
+                Ok(result) => result,
+                Err(fault) => {
+                    if by_hand {
+                        tell("The game had to stop", "Something in the game went wrong.", log);
+                    }
+                    std::panic::resume_unwind(fault);
+                }
+            }
         }
         Ok(None) => {
             println!("{USAGE}");
@@ -1329,16 +1361,16 @@ fn main() -> ExitCode {
         Err(error) => Err(format!("{error}\n{USAGE}").into()),
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            if log.is_some() {
+                println!("horizon-player: ended");
+            }
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("horizon-player: {error}");
             if by_hand {
-                horizon::ui::platform::PlatformDialogs::register_native();
-                let mut said = error.to_string();
-                if let Some(first) = said.get_mut(..1) {
-                    first.make_ascii_uppercase();
-                }
-                horizon::ui::platform::PlatformDialogs::show_error("The game can't run", &said);
+                tell("The game can't run", &error.to_string(), log);
             }
             ExitCode::FAILURE
         }
