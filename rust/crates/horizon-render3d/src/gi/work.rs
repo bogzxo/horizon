@@ -41,8 +41,9 @@ const BESIDE: Vec3 = Vec3::new(0.0031, 0.0047, 0.0023);
 const PAGES: u64 = 128;
 /// Bytes of how many pages a face misses, and which.
 const ASKED: u64 = 8 + PAGES * 8;
-/// Times a probe looks around at least while pages are missing, and at most as long as some are on their way.
-const PATIENCE: [u8; 2] = [3, 100];
+/// Times a probe looks around at most while pages are missing. The show's room takes four. Where a camera moves pages may come
+/// all the time, and a volume must not wait for that.
+const PATIENCE: u8 = 12;
 
 /// `Gather` in gather.wgsl.
 #[repr(C)]
@@ -195,6 +196,8 @@ pub struct Work {
     /// This round is for places. All probes of a round are drawn before any of them moves or counts, so when their answers
     /// come makes no difference.
     looking: bool,
+    /// Pages that had come when the last round ended.
+    came: u64,
     /// Rounds that were added because light still changed.
     added: u32,
     seen: Seen,
@@ -250,6 +253,7 @@ impl Work {
             current: None,
             next: 0,
             looking: true,
+            came: 0,
             added: 0,
             seen: Seen::default(),
             faces: 0,
@@ -544,11 +548,17 @@ impl Work {
     fn end_round(&mut self, gpu: &Gpu, passes: &Passes) {
         let Some(field) = &passes.gi.field else { return };
         let looking = self.looking;
+        let came = passes.stream.came();
+        let moving = passes.stream.is_reading() || came != self.came;
+        self.came = came;
+        // Of all that miss a page in a frame only the first one asks for it. The others see something coarse as well and don't
+        // know. So the first places of probes are only found in a round in which nobody missed anything. Later, when a door
+        // opens, that would take too long.
+        let missed = moving || self.probes.iter().any(|probe| probe.answer.is_some_and(|answer| answer.coarse));
         for (index, probe) in (0u64..).zip(&mut self.probes) {
             let Some(Answer { around, coarse }) = probe.answer.take() else { continue };
             probe.asked = false;
-            let [least, most] = PATIENCE;
-            if looking && coarse && (probe.waited < least || passes.stream.is_reading() && probe.waited < most) {
+            if looking && (coarse || missed && !probe.lit) && probe.waited < PATIENCE {
                 probe.waited += 1;
                 continue;
             }

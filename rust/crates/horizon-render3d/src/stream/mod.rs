@@ -356,6 +356,11 @@ impl Stream {
         !self.wanted.is_empty() || self.residency.as_ref().is_some_and(Residency::is_reading)
     }
 
+    /// Pages that ever came. If it is the same as before, nothing looks finer than it did.
+    pub fn came(&self) -> u64 {
+        self.residency.as_ref().map_or(0, Residency::came)
+    }
+
     /// Levels of the deepest hierarchy that is registered.
     pub fn bvh_levels(&self) -> u32 {
         self.levels
