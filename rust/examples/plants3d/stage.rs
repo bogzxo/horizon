@@ -1,26 +1,25 @@
-//! The renderer's frame, step by step, the way show3d drives it, so that the buffers behind the counts can be
-//! read. Unlike show3d it gives the renderer a mesh only once, as a game does, so that a still scene draws no
-//! shadow pages again.
+//! A scene drawn as a game draws it: entities in a world, the extractor and the engine's renderer. Nothing of the
+//! frame is done here, so what this measures is what a game gets. After each frame it waits for the GPU and reads
+//! the counters behind it.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bytemuck::Pod;
-use glam::{Affine3A, Mat4, Quat, Vec2, Vec3};
-use horizon::assets3d::{CookService, CookState, CookTicket, CookedMesh, MeshSource, TextureSet};
+use glam::{Affine3A, Quat, Vec2, Vec3};
+use horizon::assets3d::{CookService, CookState, CookTicket, MeshSource};
+use horizon::components3d::*;
+use horizon::core::Color;
 use horizon::core::threading::WorkScheduler;
 use horizon::graphics::GraphicsDevice;
-use horizon::render3d::frame::{FRAME, FrameContext, Passes};
+use horizon::render3d::frame::FRAME;
 use horizon::render3d::nanite::CookOptions;
 use horizon::render3d::nanite::gpu::*;
-use horizon::render3d::nanite::mesh3d::import::ImportedMaterial;
-use horizon::render3d::resources::{Capacity, Gpu, MAX_LIGHTS, SceneResources, ViewResources};
-use horizon::render3d::view::{ViewInputs, gpu_view};
-use horizon::render3d::{
-    Camera, GiMode, InlineJobs, MeshHandle, PageJobs, Projection3D, RenderWorld3D, Settings3D, View3D,
-};
+use horizon::render3d::resources::MAX_LIGHTS;
+use horizon::render3d::{Camera, GpuLayer, HeldStill, Projection3D, Settings3D};
+use horizon::scene::{EntityId, Spatial, Transform3D, World as Entities};
+use horizon::scene3d::{Extractor3D, Meshes3D, SceneRenderer3D, ViewRequest3D};
 
 use crate::Outcome;
 use crate::world::World;
@@ -29,6 +28,13 @@ pub struct Options {
     pub vulkan: bool,
     pub size: [u32; 2],
     pub probes: bool,
+    /// `low`, `balanced` or `high`, with all it says. Without one the settings are the defaults with room for a large
+    /// scene, and no budget.
+    pub preset: Option<String>,
+    /// Draws the parts of a model near by instead of the whole.
+    pub parts: bool,
+    /// `Settings3D::sw_max_px`.
+    pub software: Option<f32>,
 }
 
 /// What one frame of the path gave.
@@ -42,48 +48,71 @@ pub struct Frame {
     pub overflow: u32,
     /// The fullest node list, cluster list and visible list, as shares of their room.
     pub full: [f32; 3],
+    /// The pixel error it was drawn with, which a budget and full lists raise.
+    pub error_px: f32,
     pub pages_resident: u32,
     pub pages_missing: u32,
     pub shadow_resident: usize,
     /// Pages with a place in the shadow table that had none in the frame before. A page that is drawn again
     /// in place is not seen, so this is a lower bound of the pages drawn.
     pub shadow_new: usize,
-    /// Milliseconds of each step of `FRAME`, if timestamps were asked for and the backend has them.
+    /// Milliseconds of the processor for the walk over the world and for recording the frame.
+    pub cpu_ms: [f64; 2],
+    /// Milliseconds of each step of `FRAME`, if the backend has timestamps. Of a frame shortly before this one.
     pub ms: Option<Vec<f64>>,
-}
-
-struct Timing {
-    queries: wgpu::QuerySet,
-    answer: wgpu::Buffer,
 }
 
 pub struct Stage {
     pub backend: String,
     pub device_name: String,
+    pub settings_name: String,
     pub source_triangles: u64,
     pub shape_triangles: u64,
-    pub texture_bytes: usize,
-    world: RenderWorld3D,
     device: GraphicsDevice,
-    gpu: Gpu,
-    scene: SceneResources,
-    targets: ViewResources,
-    passes: Passes,
-    jobs: Arc<dyn PageJobs>,
-    timing: Option<Timing>,
+    renderer: SceneRenderer3D,
+    extractor: Extractor3D,
+    entities: Entities,
+    /// Of each item of the scene.
+    items: Vec<EntityId>,
+    surroundings: EntityId,
     settings: Settings3D,
+    /// Before [`finer`](Self::finer).
+    threshold_px: f32,
+    probes: bool,
     size: [u32; 2],
-    frame: u32,
-    /// Frames since the camera jumped.
-    age: u32,
-    jitter: Vec2,
+    camera: Camera,
+    frames: u32,
     table: Vec<u32>,
 }
 
-fn finished(service: &CookService, name: &str, ticket: CookTicket) -> Outcome<CookedMesh> {
+fn spawn(entities: &mut Entities, name: &str, transform: Transform3D) -> EntityId {
+    let id = entities.spawn(name);
+    entities.set_spatial(id, Spatial::D3(transform));
+    id
+}
+
+/// Turns -Z to a direction.
+fn towards(way: Vec3) -> Quat {
+    Quat::from_rotation_y((-way.x).atan2(-way.z)) * Quat::from_rotation_x(way.y.atan2(way.x.hypot(way.z)))
+}
+
+fn transform(place: Affine3A) -> Transform3D {
+    let (scale, rotation, position) = place.to_scale_rotation_translation();
+    Transform3D { position, rotation, scale }
+}
+
+/// A colour with its brightest channel at 1, and that channel.
+fn parted(color: Vec3) -> (Color, f32) {
+    let strongest = color.max_element();
+    let color = color / strongest.max(1e-6);
+    (Color::rgb(color.x, color.y, color.z).srgb(), strongest)
+}
+
+/// Triangles of a mesh before it was cooked, once it is.
+fn cooked(service: &CookService, name: &str, ticket: CookTicket) -> Outcome<u64> {
     loop {
         match service.state(ticket) {
-            Some(CookState::Ready(mesh)) => return Ok(mesh),
+            Some(CookState::Ready(mesh)) => return Ok(mesh.mesh.header().source_triangles),
             Some(CookState::Failed(failure)) => return Err(format!("{name}: {failure}").into()),
             Some(_) => std::thread::sleep(Duration::from_millis(10)),
             None => return Err(format!("{name} got lost").into()),
@@ -91,65 +120,22 @@ fn finished(service: &CookService, name: &str, ticket: CookTicket) -> Outcome<Co
     }
 }
 
-fn material(from: &ImportedMaterial, map: impl Fn(Option<usize>) -> u32) -> GpuMaterial {
-    GpuMaterial {
-        base_color: from.base_color.into(),
-        emissive: (from.emissive * from.emissive_strength).into(),
-        alpha_cutoff: from.alpha_cutout,
-        metallic: from.metallic,
-        roughness: from.roughness,
-        normal_scale: from.normal_strength,
-        occlusion: from.occlusion,
-        clearcoat: from.clearcoat,
-        clearcoat_roughness: from.clearcoat_roughness,
-        uv_scale: from.uv_scale.into(),
-        base_color_map: map(from.base_color_map),
-        normal_map: map(from.normal_map),
-        orm_map: map(from.orm_map),
-        emissive_map: map(from.emissive_map),
-        shader_class: match from {
-            _ if from.unlit => CLASS_UNLIT,
-            _ if from.opacity < 1.0 => CLASS_GLASS,
-            _ if from.clearcoat > 0.0 => CLASS_CLEARCOAT,
-            _ => CLASS_STANDARD,
-        },
-        flags: if from.two_sided { MATERIAL_TWO_SIDED } else { 0 },
-        opacity: from.opacity,
-        ior: from.ior,
-        ..GpuMaterial::default()
-    }
-}
-
-/// The rows of a transform as an instance has them, and its largest scale.
-fn rows(place: Affine3A) -> ([[f32; 4]; 3], f32) {
-    let m = Mat4::from(place);
-    let axes = [place.matrix3.x_axis, place.matrix3.y_axis, place.matrix3.z_axis];
-    ([0, 1, 2].map(|row| m.row(row).into()), axes.iter().fold(0.0, |most, axis| axis.length().max(most)))
-}
-
-/// The cooked meshes of every source of a world.
-fn cook(world: &World) -> Outcome<(Arc<WorkScheduler>, Vec<CookedMesh>)> {
-    // Few threads: cooking the trees takes much memory, and others work on the same machine.
-    let work = WorkScheduler::new(3);
-    let mut services: HashMap<PathBuf, CookService> = HashMap::new();
-    // Nobody walks on these copies and the renderer's sky light has no use for distance fields.
-    let options = CookOptions { collision_error: 0.1, sdf_resolution: 0, ..CookOptions::default() };
-    let mut wanted = vec![];
-    for source in &world.sources {
-        let service = services
-            .entry(source.root.clone())
-            .or_insert_with(|| CookService::new(&source.root, work.clone()));
-        wanted.push((&source.root, source.file.as_str(), service.request(MeshSource::File(source.file.clone()), options.clone())));
-    }
-    let meshes = wanted
-        .into_iter()
-        .map(|(root, name, ticket)| finished(&services[root], name, ticket))
-        .collect::<Outcome<Vec<_>>>()?;
-    Ok((work, meshes))
+fn settings(options: &Options) -> Outcome<(String, Settings3D)> {
+    let Some(name) = &options.preset else {
+        let roomy = Settings3D { geometry_heap_bytes: 512 << 20, shadow_pool: [8192, 8192], ..Settings3D::default() };
+        return Ok(("the defaults with a heap of 512 MB and 8192x8192 shadow texels".into(), roomy));
+    };
+    let settings = match name.as_str() {
+        "low" => Settings3D::low(),
+        "balanced" => Settings3D::balanced(),
+        "high" => Settings3D::high(),
+        _ => return Err(format!("there is no preset {name}").into()),
+    };
+    Ok((format!("the preset {name}"), settings))
 }
 
 impl Stage {
-    pub fn new(options: &Options, scene_of: &World) -> Outcome<Self> {
+    pub fn new(options: &Options, scene: &World) -> Outcome<Self> {
         let instance = if options.vulkan {
             let mut description = wgpu::InstanceDescriptor::new_without_display_handle();
             description.backends = wgpu::Backends::VULKAN;
@@ -157,316 +143,202 @@ impl Stage {
         } else {
             GraphicsDevice::instance_3d()
         };
-        let (device, caps) = pollster::block_on(GraphicsDevice::request_3d(&instance, None))?;
+        let (device, _) = pollster::block_on(GraphicsDevice::request_3d(&instance, None))?;
         let info = device.adapter.get_info();
-        let gpu = Gpu { device: device.device.clone(), queue: device.queue.clone(), caps };
 
-        let (work, meshes) = cook(scene_of)?;
-        let mut set = TextureSet::new(work, device.device.limits().max_texture_array_layers).with_bc7(caps.bc);
-        let mut world = RenderWorld3D::default();
-        for (number, mesh) in meshes.iter().enumerate() {
-            for texture in mesh.textures.iter() {
-                set.acquire(texture)?;
-            }
-            world.meshes.push((MeshHandle(number as u32), mesh.mesh.clone()));
+        let root: &Path = &scene.sources.first().ok_or("the scene has no meshes")?.root;
+        if scene.sources.iter().any(|source| source.root != root) {
+            return Err("a scene can have only one folder".into());
         }
+        // Few threads: cooking the trees takes much memory, and others work on the same machine.
+        let mut service = CookService::new(root, WorkScheduler::new(3));
+        let mut wanted = vec![];
+        for source in &scene.sources {
+            // The same request as the engine's own, so nothing is cooked twice.
+            let ticket = service.request(MeshSource::File(source.file.clone()), CookOptions::default());
+            wanted.push((source.file.as_str(), ticket));
+        }
+        let triangles =
+            wanted.into_iter().map(|(name, ticket)| cooked(&service, name, ticket)).collect::<Outcome<Vec<u64>>>()?;
 
-        let settings = Settings3D {
-            gi: if options.probes { GiMode::Probes } else { GiMode::Sky },
-            geometry_heap_bytes: 512 << 20,
-            shadow_pool: if scene_of.lamps.is_empty() { [4096, 4096] } else { [8192, 8192] },
-            auto_exposure: false,
-            white_temperature: scene_of.light.white,
-            ..Settings3D::default()
-        };
-        // Only what a preset says about geometry, for comparing the presets with one another.
-        let preset = match std::env::var("HORIZON_PRESET").as_deref() {
-            Ok("low") => Settings3D::low(),
-            Ok("balanced") => Settings3D::balanced(),
-            Ok("high") => Settings3D::high(),
-            _ => Settings3D::default(),
-        };
-        let settings =
-            Settings3D { threshold_px: preset.threshold_px, detail_distance: preset.detail_distance, ..settings };
-        let mut capacity = Capacity::new(&settings, &caps);
-        capacity.instances = capacity.instances.max(scene_of.items.len() as u32);
-        let mut scene = SceneResources::new(&gpu, capacity);
-        let mut passes = Passes::new(&gpu);
-        let mut texture_bytes = 0;
-        loop {
-            let loading = set.is_loading();
-            let mut textures = vec![];
-            set.collect(&mut textures);
-            texture_bytes += textures.iter().flat_map(|(_, t)| &t.mips).map(Vec::len).sum::<usize>();
-            if let Some(error) = passes.material.upload(&gpu, &mut scene, &textures).into_iter().next() {
-                return Err(error.into());
-            }
-            gpu.queue.submit([]);
-            gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
-            if !loading {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
+        let mut entities = Entities::new();
+        let mut items = Vec::with_capacity(scene.items.len());
+        for item in &scene.items {
+            let asset = scene.sources[item.source].file.clone();
+            let id = spawn(&mut entities, "item", transform(item.place));
+            entities.add(id, NaniteMesh3D { asset, cast_shadows: item.casts_shadow, ..Default::default() });
+            items.push(id);
         }
-        for texture in meshes.iter().flat_map(|mesh| mesh.textures.iter()) {
-            if let Some(failure) = set.failure(texture.id) {
-                return Err(failure.to_string().into());
+        for lamp in &scene.lamps {
+            let (color, intensity) = parted(lamp.color.into());
+            let (range, source_radius, cast_shadows) = (lamp.range, lamp.source_radius, lamp.shadow != 0);
+            let at = Transform3D::at(lamp.position.into());
+            if lamp.kind == LIGHT_SPOT {
+                let id = spawn(&mut entities, "lamp", Transform3D { rotation: towards(lamp.direction.into()), ..at });
+                let [inner_angle, outer_angle] = [lamp.cos_inner, lamp.cos_outer].map(|cos| cos.acos().to_degrees());
+                let light =
+                    SpotLight3D { color, intensity, range, source_radius, inner_angle, outer_angle, cast_shadows };
+                entities.add(id, light);
+            } else {
+                let id = spawn(&mut entities, "lamp", at);
+                entities.add(id, OmniLight3D { color, intensity, range, source_radius, cast_shadows });
             }
         }
+        let light = &scene.light;
+        let [(up, flat), (aside, ahead)] = light.sun.map(|angle| angle.to_radians().sin_cos());
+        let rotation = towards(-Vec3::new(flat * aside, up, flat * ahead));
+        let sun = spawn(&mut entities, "sun", Transform3D { rotation, ..Default::default() });
+        let shining =
+            DirectionalLight3D { illuminance: light.sun_lux, cast_shadows: light.sun_shadows, ..Default::default() };
+        entities.add(sun, shining);
+        let surroundings = spawn(&mut entities, "surroundings", Transform3D::default());
+        entities.add(surroundings, WorldEnvironment3D::default());
 
-        // One run of materials for each mesh, which all its instances share.
-        let mut bases = vec![];
-        for mesh in &meshes {
-            bases.push(world.instance_materials.len() as u32);
-            for slot in mesh.materials.iter() {
-                let map = |map: Option<usize>| {
-                    let texture = map.and_then(|map| mesh.textures.get(map));
-                    texture.map_or(0, |texture| u32::from(set.handle(texture.id)))
-                };
-                world.instance_materials.push(world.materials.len() as u32);
-                world.materials.push(slot.as_ref().map_or_else(GpuMaterial::default, |slot| material(slot, map)));
-            }
+        let mut extractor = Extractor3D::default();
+        extractor.set_library(Some(&Meshes3D::shared(Arc::new(Mutex::new(service)))));
+        extractor.share_parts(options.parts);
+        let mut renderer = SceneRenderer3D::on(&device);
+        renderer.render_mut().time_steps(true);
+        let (mut settings_name, mut settings) = settings(options)?;
+        if options.software.is_some() {
+            settings.sw_max_px = options.software;
+            settings_name += &format!(", compute raster up to {} px", options.software.unwrap_or(0.0));
         }
-        if world.materials.len() > capacity.materials as usize {
-            return Err(format!("{} materials, room for {}", world.materials.len(), capacity.materials).into());
-        }
-        let triangles = |mesh: &CookedMesh| mesh.mesh.header().source_triangles;
-        let shape_triangles = meshes.iter().map(triangles).sum();
-        let source_triangles = scene_of.items.iter().map(|item| triangles(&meshes[item.source])).sum();
-        for item in &scene_of.items {
-            let (rows, max_scale) = rows(item.place);
-            world.instances.push(GpuInstance {
-                world: rows,
-                prev_world: rows,
-                mesh: item.source as u32,
-                material_base: bases[item.source],
-                flags: INSTANCE_VISIBLE | if item.casts_shadow { 0 } else { INSTANCE_NO_SHADOW },
-                max_scale,
-                prev_max_scale: max_scale,
-                ..bytemuck::Zeroable::zeroed()
-            });
-        }
-        world.lights = scene_of.lamps.clone();
-        world.epoch = 1;
-        let write = |buffer: &wgpu::Buffer, bytes: &[u8]| gpu.queue.write_buffer(buffer, 0, bytes);
-        write(&scene.instances, bytemuck::cast_slice(&world.instances));
-        write(&scene.instance_materials, bytemuck::cast_slice(&world.instance_materials));
-        write(&scene.materials, bytemuck::cast_slice(&world.materials));
-
-        let timing = gpu.caps.timestamps.then(|| {
-            let count = FRAME.len() as u32 + 1;
-            let description = wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count };
-            Timing {
-                queries: gpu.device.create_query_set(&description),
-                answer: gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("timestamps"),
-                    size: u64::from(count) * 8,
-                    usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-                    mapped_at_creation: false,
-                }),
-            }
-        });
         Ok(Self {
             backend: format!("{:?}", info.backend),
             device_name: info.name.clone(),
-            source_triangles,
-            shape_triangles,
-            texture_bytes,
-            targets: ViewResources::new(&gpu, options.size, 1 << 32),
-            jobs: Arc::new(InlineJobs),
-            timing,
-            settings,
-            size: options.size,
-            frame: 0,
-            age: 0,
-            jitter: Vec2::ZERO,
-            table: vec![],
-            world,
+            settings_name,
+            source_triangles: scene.items.iter().map(|item| triangles[item.source]).sum(),
+            shape_triangles: triangles.iter().sum(),
             device,
-            gpu,
-            scene,
-            passes,
+            renderer,
+            extractor,
+            entities,
+            items,
+            surroundings,
+            threshold_px: settings.threshold_px,
+            settings,
+            probes: options.probes,
+            size: options.size,
+            camera: Camera::default(),
+            frames: 0,
+            table: vec![],
         })
     }
 
-    fn view(&self, from: Vec3, to: Vec3, fov: f32, ev: f32) -> View3D {
-        let d = to - from;
-        let rotation =
-            Quat::from_rotation_y((-d.x).atan2(-d.z)) * Quat::from_rotation_x(d.y.atan2(d.x.hypot(d.z)));
-        let camera = Camera { position: from, rotation, projection: Projection3D::Perspective { fov }, near: 0.05 };
-        let settings = Settings3D { exposure_ev100: ev, ..self.settings };
-        View3D { extent: self.size, camera, previous: camera, cut: false, settings, ..View3D::default() }
-    }
-
-    fn surround(&mut self, scene: &World, from: Vec3) -> f32 {
-        let fill = scene.fill(from);
-        let light = &scene.light;
-        let [height, turn] = light.sun.map(|angle| angle.to_radians().sin_cos());
-        self.world.environment = GpuEnvironment {
-            sun_direction: [-height.1 * turn.0, -height.0, -height.1 * turn.1],
-            sun_cos_radius: 0.265f32.to_radians().cos(),
-            sun_color: [light.sun_lux; 3],
-            sky_intensity: 1.0,
-            ambient: fill.ambient.into(),
-            gi_intensity: fill.sky,
-            gi_mode: self.settings.gi as u32,
-            flags: SKY_ATMOSPHERE | if light.sun_shadows { SUN_SHADOWS } else { 0 },
-            tone_map: TONE_AGX,
-            ..Default::default()
-        };
-        fill.ev
-    }
-
-    /// Moves the ball to where it is at a time.
-    fn roll(&mut self, scene: &World, time: f32) {
-        let Some((at, place)) = scene.ball_at(time) else { return };
-        let (rows, _) = rows(place);
-        let instance = &mut self.world.instances[at];
-        let moved = instance.world != rows;
-        let still = instance.prev_world == instance.world;
-        if !moved && still {
-            return;
-        }
-        instance.prev_world = instance.world;
-        instance.world = rows;
-        let offset = (at * size_of::<GpuInstance>()) as u64;
-        self.gpu.queue.write_buffer(&self.scene.instances, offset, bytemuck::bytes_of(instance));
-        self.world.epoch += 1;
-        self.world.moved = vec![at as u32..at as u32 + 1];
-    }
-
-    /// Sets the camera to a time of the path as a cut: history starts anew and every shadow page is drawn again.
-    pub fn jump(&mut self, scene: &World, time: f32) {
-        self.targets = ViewResources::new(&self.gpu, self.size, u64::from(self.frame + 2) << 32);
-        self.age = 0;
+    /// Sets the camera, its light and the ball to a time of the path.
+    fn go(&mut self, scene: &World, time: f32) {
         let (from, to) = scene.eye(time);
-        let ev = self.surround(scene, from);
-        self.world.views = vec![self.view(from, to, scene.fov, ev)];
-        self.roll(scene, time);
-        self.roll(scene, time);
-        self.world.epoch += 2;
-        self.world.moved.clear();
+        let projection = Projection3D::Perspective { fov: scene.fov };
+        self.camera = Camera { position: from, rotation: towards(to - from), projection, near: 0.05 };
+        let fill = scene.fill(from);
+        let (ambient, strongest) = parted(fill.ambient);
+        if let Some(mut environment) = self.entities.get_mut::<WorldEnvironment3D>(self.surroundings) {
+            *environment = WorldEnvironment3D {
+                ambient,
+                // The scene has what comes from each direction, and the component what arrives on a surface.
+                ambient_intensity: strongest * std::f32::consts::PI,
+                gi: if self.probes { Gi3D::Probes } else { Gi3D::Sky },
+                gi_intensity: fill.sky,
+                white_temperature: scene.light.white,
+                tonemap: ToneMap3D::Agx,
+                exposure: Exposure3D::Manual,
+                exposure_ev100: fill.ev,
+                ..Default::default()
+            };
+        }
+        let Some((at, place)) = scene.ball_at(time) else { return };
+        if let Some(mut ball) = self.entities.entity_mut(self.items[at])
+            && let Some(there) = ball.transform3d_mut()
+        {
+            *there = transform(place);
+        }
+    }
+
+    /// Sets the camera to a time of the path as a cut.
+    pub fn jump(&mut self, scene: &World, time: f32) {
+        self.go(scene, time);
+        self.extractor.cut();
         self.table.clear();
     }
 
-    /// Records and submits one frame, and waits for it.
-    fn draw(&mut self, timed: bool) -> Outcome<Option<Vec<f64>>> {
-        let gpu = &self.gpu;
-        self.passes.stream.prepare(gpu, &mut self.scene, &self.world, &self.jobs);
-        // A mesh is given once. Given again it would count as new, and every shadow page would be drawn again.
-        self.world.meshes.clear();
-        self.frame += 1;
-        let world = &self.world;
-        let view = &world.views[0];
-        let near_camera =
-            |l: &GpuLight| GpuLight { position: (Vec3::from(l.position) - view.camera.position).into(), ..*l };
-        let lights: Vec<_> = world.lights.iter().take(MAX_LIGHTS as usize).map(near_camera).collect();
-        let choice = self.passes.raster.software.choose(&view.settings, self.size);
-        let jitter = jitter(self.age, self.size);
-        let inputs = ViewInputs {
-            frame: self.frame,
-            instance_count: world.instances.len() as u32,
-            page_capacity: self.scene.capacity.virtual_pages,
-            size: self.size,
-            jitter,
-            previous_jitter: if self.age == 0 { jitter } else { self.jitter },
-            hzb_valid: self.age > 0,
-            sw_max_px: choice.sw_max_px,
-        };
-        let write = |buffer: &wgpu::Buffer, bytes: &[u8]| gpu.queue.write_buffer(buffer, 0, bytes);
-        if !lights.is_empty() {
-            write(&self.scene.lights, bytemuck::cast_slice(&lights));
-        }
-        write(&self.scene.environment, bytemuck::bytes_of(&world.environment));
-        write(&self.targets.uniform, bytemuck::bytes_of(&gpu_view(view, &inputs)));
-        let mut encoder = self.device.encoder("plants");
-        let timing = self.timing.as_ref().filter(|_| timed);
-        // A compute pass with nothing in it writes the time at which the work before it is done. Metal writes
-        // nothing for it.
-        let mark = |encoder: &mut wgpu::CommandEncoder, at: usize| {
-            if let Some(timing) = timing {
-                encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: None,
-                    timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
-                        query_set: &timing.queries,
-                        beginning_of_pass_write_index: Some(at as u32),
-                        end_of_pass_write_index: None,
-                    }),
-                });
-            }
-        };
-        mark(&mut encoder, 0);
-        for (number, step) in FRAME.iter().enumerate() {
-            let mut ctx = FrameContext {
-                gpu,
-                encoder: &mut encoder,
-                scene: &mut self.scene,
-                targets: &mut self.targets,
-                world,
-                view,
-                view_index: 0,
-                frame: self.frame,
-                bvh_levels: self.passes.stream.bvh_levels(),
-                hardware: choice.hardware,
-                software: choice.software,
-            };
-            self.passes.step(*step, &mut ctx);
-            mark(&mut encoder, number + 1);
-        }
-        if let Some(timing) = timing {
-            encoder.resolve_query_set(&timing.queries, 0..FRAME.len() as u32 + 1, &timing.answer, 0);
-        }
-        self.device.submit(encoder);
-        self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
-        self.jitter = jitter;
-        self.age += 1;
-        self.world.moved.clear();
-        let Some(timing) = timing else { return Ok(None) };
-        let ticks: Vec<u64> = self.buffer(&timing.answer, 0, timing.answer.size())?;
-        if ticks.iter().all(|tick| *tick == ticks[0]) {
-            return Ok(None);
-        }
-        let period = f64::from(self.gpu.queue.get_timestamp_period()) / 1e6;
-        Ok(Some(ticks.windows(2).map(|pair| pair[1].saturating_sub(pair[0]) as f64 * period).collect()))
+    /// Leaves out all that changes from frame to frame while nothing moves, so that pictures can be compared.
+    pub fn hold_still(&mut self) {
+        self.renderer.render_mut().hold_still(HeldStill { jitter: Some(Vec2::ZERO), noise: Some(0) });
+        self.settings.taa = false;
     }
 
-    /// Draws frames of a still camera until no page is missing and the history has filled. It ends on a
-    /// multiple of 64, so that whatever a pass does by the number of its frame is the same every time.
+    /// Makes the allowed error so many times smaller than the settings say.
+    pub fn finer(&mut self, times: f32) {
+        self.settings.threshold_px = self.threshold_px / times;
+    }
+
+    /// Draws one frame and waits for it. Milliseconds of the processor for the walk and the recording.
+    fn draw(&mut self) -> Outcome<[f64; 2]> {
+        let start = Instant::now();
+        let view = ViewRequest3D {
+            extent: self.size,
+            camera: Some(self.camera),
+            settings: self.settings.clone(),
+            ..Default::default()
+        };
+        let frame = self.extractor.extract(&self.entities, 1.0, &[view]);
+        let walked = start.elapsed();
+        let mut encoder = self.device.encoder("plants");
+        self.renderer.draw(&mut encoder, &frame);
+        let recorded = start.elapsed();
+        self.device.submit(encoder);
+        self.device.device.poll(wgpu::PollType::wait_indefinitely())?;
+        self.frames += 1;
+        Ok([walked, recorded - walked].map(|time| time.as_secs_f64() * 1e3))
+    }
+
+    /// Draws frames of a still camera until everything is loaded, the history has filled and the budget has found its
+    /// error. It ends on a multiple of 64, so that whatever a pass does by the number of its frame is the same every
+    /// time.
     pub fn settle(&mut self) -> Outcome<()> {
-        let mut quiet = 0;
-        for _ in 0..600 {
-            self.draw(false)?;
-            quiet = if self.passes.stream.stats().pages_missing == 0 { quiet + 1 } else { 0 };
-            if self.age >= 32 && quiet > 8 && self.frame % 64 == 0 {
-                return Ok(());
+        let (mut quiet, mut error) = (0, 0.0);
+        for number in 0.. {
+            self.draw()?;
+            let loading = self.extractor.is_loading();
+            let stats = self.renderer.render().stats();
+            // The budget follows the triangles for good, by less and less.
+            let steady = (stats.error_px / error - 1.0f32).abs() < 0.01;
+            error = stats.error_px;
+            let done = !loading && stats.pages_missing == 0 && stats.light_probes_left == 0 && steady;
+            quiet = if done { quiet + 1 } else { 0 };
+            if quiet >= 48 && self.frames.is_multiple_of(64) {
+                break;
+            }
+            if loading {
+                std::thread::sleep(Duration::from_millis(5));
+            } else if number >= 2000 {
+                println!("  not settled after {number} frames: {stats:?}");
+                break;
             }
         }
-        println!("  pages are still missing after 600 frames: {:?}", self.passes.stream.stats());
         Ok(())
     }
 
     /// The next frame of the path, with what it gave.
     pub fn step(&mut self, scene: &World, time: f32) -> Outcome<Frame> {
-        let previous = self.world.views[0].camera;
-        let (from, to) = scene.eye(time);
-        let ev = self.surround(scene, from);
-        let view = self.view(from, to, scene.fov, ev);
-        self.world.views = vec![View3D { previous, ..view }];
-        self.roll(scene, time);
-        let ms = self.draw(true)?;
-        let counters: Vec<u32> = self.buffer(&self.scene.counters, 0, u64::from(COUNTER_WORDS) * 4)?;
+        self.go(scene, time);
+        let cpu_ms = self.draw()?;
+        let (counters, table) = {
+            let scene = self.renderer.render().scene().ok_or("nothing was drawn")?;
+            let counters: Vec<u32> = self.buffer(&scene.counters, 0, u64::from(COUNTER_WORDS) * 4)?;
+            // Behind the pages come the first views of the lights.
+            let pages = (scene.shadow_table.size() / 4).saturating_sub(u64::from(MAX_LIGHTS));
+            let table: Vec<u32> = self.buffer(&scene.shadow_table, 0, pages * 4)?;
+            (counters, table)
+        };
         let at = |slot: u32| counters[slot as usize];
         let share = |slot: u32, room: u32| at(slot) as f32 / room as f32;
         let nodes = (C_NODES_P1..C_OCCLUDED_INSTANCES).map(|level| share(level, QUEUE_CAP)).fold(0.0, f32::max);
         let clusters = share(C_CLUSTERS, CLUSTER_CAP).max(share(C_CLUSTERS + 1, CLUSTER_CAP));
-        let table: Vec<u32> = self.buffer(&self.scene.shadow_table, 0, self.scene.shadow_table.size())?;
-        // Behind the pages come the first views of the lights.
-        let table = table[..table.len().saturating_sub(MAX_LIGHTS as usize)].to_vec();
-        let new = if self.table.is_empty() {
-            0
-        } else {
-            table.iter().zip(&self.table).filter(|(now, before)| **now != 0 && **before == 0).count()
-        };
+        let new = table.iter().zip(&self.table).filter(|(now, before)| **now != 0 && **before == 0).count();
+        let stats = self.renderer.render().stats();
+        let ms: Vec<f64> = stats.gpu_ms.iter().map(|(_, ms)| f64::from(*ms)).collect();
         let frame = Frame {
             triangles: at(C_TRIANGLES),
             clusters_tested: at(C_CLUSTERS) + at(C_CLUSTERS + 1),
@@ -474,57 +346,54 @@ impl Stage {
             clusters_software: at(C_RASTER + BIN_SOFTWARE),
             overflow: at(C_OVERFLOW),
             full: [nodes, clusters, share(C_VISIBLE, VISIBLE_CAP)],
-            pages_resident: self.passes.stream.stats().pages_resident,
-            pages_missing: self.passes.stream.stats().pages_missing,
+            error_px: stats.error_px,
+            pages_resident: stats.pages_resident,
+            pages_missing: stats.pages_missing,
             shadow_resident: table.iter().filter(|slot| **slot != 0).count(),
             shadow_new: new,
-            ms,
+            cpu_ms,
+            ms: (ms.len() == FRAME.len()).then_some(ms),
         };
         self.table = table;
         Ok(frame)
     }
 
-    /// The finished picture of the last frame, as RGBA bytes.
-    pub fn picture(&mut self) -> Outcome<Vec<u8>> {
-        let texture = &self.targets.layer.texture;
-        let (width, height) = (texture.width(), texture.height());
+    /// The finished picture of the last frame, as RGBA bytes, and its size, which a preset can make smaller.
+    pub fn picture(&mut self) -> Outcome<([u32; 2], Vec<u8>)> {
+        let layer = self.renderer.layers().get(GpuLayer::default()).ok_or("nothing was drawn")?.texture().clone();
+        let (width, height) = (layer.width(), layer.height());
         let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let staging = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let staging = self.device.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("read back"),
             size: u64::from(row) * u64::from(height),
             usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let mut encoder = self.device.encoder("read back");
-        encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
-            },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        );
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
+        let to = wgpu::TexelCopyBufferInfo { buffer: &staging, layout };
+        encoder.copy_texture_to_buffer(layer.as_image_copy(), to, layer.size());
         self.device.submit(encoder);
         let bytes: Vec<u8> = self.buffer(&staging, 0, staging.size())?;
         // The layer has 10 bits a colour.
-        let pixels = bytes.chunks_exact(row as usize).flat_map(|r| r[..width as usize * 4].chunks_exact(4));
-        Ok(pixels
-            .flat_map(|p| {
-                let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
-                let byte = |shift: u32| (((v >> shift & 1023) * 255 + 511) / 1023) as u8;
-                [byte(0), byte(10), byte(20), 255]
-            })
-            .collect())
+        let pixels = bytes.chunks_exact(row as usize).flat_map(|r| r[..width as usize * 4].as_chunks::<4>().0);
+        let rgba = |pixel: &[u8; 4]| {
+            let word = u32::from_le_bytes(*pixel);
+            let byte = |shift: u32| (((word >> shift & 1023) * 255 + 511) / 1023) as u8;
+            [byte(0), byte(10), byte(20), 255]
+        };
+        Ok(([width, height], pixels.flat_map(rgba).collect()))
     }
 
     /// Lines about memory. What a backend does not tell is said to be not measured.
     pub fn memory(&self) -> Vec<String> {
         const MB: f64 = 1e6;
-        let resident = f64::from(self.passes.stream.stats().pages_resident) * PAGE_BYTES as f64;
-        let heap = f64::from(self.scene.capacity.heap_pages) * PAGE_BYTES as f64;
-        let instances = self.world.instances.len() * size_of::<GpuInstance>();
+        let resident = f64::from(self.renderer.render().stats().pages_resident) * PAGE_BYTES as f64;
+        let heap = self.renderer.render().scene().map_or(0, |scene| scene.capacity.heap_pages);
+        let heap = f64::from(heap) * PAGE_BYTES as f64;
+        let instances = self.items.len() * size_of::<GpuInstance>();
         let atlas = self.settings.shadow_pool;
-        let allocator = self.gpu.device.generate_allocator_report().map_or("not measured".into(), |report| {
+        let allocator = self.device.device.generate_allocator_report().map_or("not measured".into(), |report| {
             format!(
                 "{:.0} MB in use of {:.0} MB taken",
                 report.total_allocated_bytes as f64 / MB,
@@ -534,7 +403,6 @@ impl Stage {
         vec![
             format!("GPU memory by the allocator: {allocator}"),
             format!("geometry pages: {:.0} MB of a heap of {:.0} MB", resident / MB, heap / MB),
-            format!("textures: {:.0} MB", self.texture_bytes as f64 / MB),
             format!("instances: {:.1} MB", instances as f64 / MB),
             format!("shadow atlas: {}x{} texels", atlas[0], atlas[1]),
         ]
@@ -544,19 +412,4 @@ impl Stage {
         let bytes = pollster::block_on(self.device.read_buffer(buffer, from, bytes))?;
         Ok(bytemuck::pod_collect_to_vec(&bytes))
     }
-}
-
-/// Eight points of the Halton sequence with bases 2 and 3, up to half a pixel each way, in NDC.
-fn jitter(frame: u32, [width, height]: [u32; 2]) -> Vec2 {
-    let radical = |mut i: u32, base: u32| {
-        let (mut value, mut digit) = (0.0, 1.0);
-        while i > 0 {
-            digit /= base as f32;
-            value += digit * (i % base) as f32;
-            i /= base;
-        }
-        value
-    };
-    let point = frame % 8 + 1;
-    (Vec2::new(radical(point, 2), radical(point, 3)) - 0.5) * 2.0 / Vec2::new(width as f32, height as f32)
 }

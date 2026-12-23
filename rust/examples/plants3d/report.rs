@@ -82,6 +82,7 @@ pub fn write(stage: &Stage, scene: &World, size: [u32; 2], wind: bool, frames: &
     // Writing to a `String` cannot fail.
     let _ = writeln!(out, "plants3d, scene {}", scene.name);
     let _ = writeln!(out, "{} on {}, {}x{}", stage.device_name, stage.backend, size[0], size[1]);
+    let _ = writeln!(out, "settings: {}", stage.settings_name);
     let _ = writeln!(out, "camera path of 20 s in {} frames", frames.len());
     let _ = writeln!(out, "wind: {} (does nothing: there is no wind yet)", if wind { "on" } else { "off" });
     let _ = writeln!(out, "\nPlaced:");
@@ -100,13 +101,29 @@ pub fn write(stage: &Stage, scene: &World, size: [u32; 2], wind: bool, frames: &
         }
     }
 
+    let whole = spread(frames.iter().filter_map(|frame| frame.ms.as_ref()).map(|ms| ms.iter().sum::<f64>()));
+    let whole = whole.filter(|(_, most)| *most > 0.0);
+    let whole =
+        whole.map_or("not measured".into(), |(median, most)| format!("median {median:.3} ms, most {most:.3} ms"));
+    let _ = writeln!(out, "  All steps: {whole}");
+    for (at, what) in ["the walk over the world", "recording the frame"].iter().enumerate() {
+        let (median, most) = spread(frames.iter().map(|frame| frame.cpu_ms[at])).unwrap_or_default();
+        let _ = writeln!(out, "  Processor, {what}: median {median:.3} ms, most {most:.3} ms");
+    }
+
     let _ = writeln!(out, "\nOver the frames of the path:");
+    let (median, most) = spread(frames.iter().map(|frame| frame.error_px)).unwrap_or_default();
+    let _ = writeln!(out, "  pixel error drawn with: median {median:.2}, most {most:.2}");
     let _ = writeln!(out, "  triangles drawn: {}", count(|f| f.triangles.into()));
     let _ = writeln!(out, "  clusters tested: {}", count(|f| f.clusters_tested.into()));
     let _ = writeln!(out, "  clusters drawn: {}", count(|f| f.clusters_drawn.into()));
     let _ = writeln!(out, "  of those by the software raster: {}", count(|f| f.clusters_software.into()));
     let _ = writeln!(out, "  shadow pages drawn: not measured (the renderer does not give the number)");
-    let _ = writeln!(out, "  shadow pages new in the table, a lower bound of those drawn: {}", count(|f| f.shadow_new as u64));
+    let _ = writeln!(
+        out,
+        "  shadow pages new in the table, a lower bound of those drawn: {}",
+        count(|f| f.shadow_new as u64)
+    );
     let _ = writeln!(out, "  shadow pages resident: {}", count(|f| f.shadow_resident as u64));
     let _ = writeln!(out, "  geometry pages resident: {}", count(|f| f.pages_resident.into()));
     let _ = writeln!(out, "  geometry pages missing: {}", count(|f| f.pages_missing.into()));

@@ -41,6 +41,18 @@ struct ViewState {
     budget: Budget,
 }
 
+/// What a tool that compares pictures keeps the same from frame to frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HeldStill {
+    /// Of every view, in NDC, in place of the one the antialiasing needs.
+    pub jitter: Option<Vec2>,
+    /// The number of the frame that all noise is made from.
+    pub noise: Option<u32>,
+}
+
+/// Called before each step of a view.
+pub type BeforeStep = Box<dyn FnMut(Step, &mut wgpu::CommandEncoder, &SceneResources) + Send>;
+
 pub struct Render3D {
     gpu: Gpu,
     jobs: Arc<dyn PageJobs>,
@@ -57,6 +69,8 @@ pub struct Render3D {
     painter: Option<Painter>,
     light: Option<Arc<dyn LightStore>>,
     stats: Stats3D,
+    held: HeldStill,
+    before: Option<BeforeStep>,
 }
 
 impl Render3D {
@@ -76,6 +90,8 @@ impl Render3D {
             painter: None,
             light: None,
             stats: Stats3D::default(),
+            held: HeldStill::default(),
+            before: None,
         }
     }
 
@@ -182,8 +198,9 @@ impl Render3D {
             // Only TAA makes a still image of the jitter, and what [`Painter`] draws doesn't go through it.
             let resolved = view.settings.taa && view.debug == DebugView::Lit;
             let jitter = if resolved { view::jitter(state.age, size) } else { Vec2::ZERO };
+            let jitter = self.held.jitter.unwrap_or(jitter);
             let mut inputs = ViewInputs {
-                frame: self.frame,
+                frame: self.held.noise.unwrap_or(self.frame),
                 instance_count: world.instances.len() as u32,
                 page_capacity: scene.capacity.virtual_pages,
                 size,
@@ -211,9 +228,14 @@ impl Render3D {
                 hardware,
                 software,
             };
+            let mut before = |step: Step, ctx: &mut FrameContext<'_>| {
+                if let Some(before) = &mut self.before {
+                    before(step, ctx.encoder, ctx.scene);
+                }
+            };
             match &mut self.timing {
-                Some(timing) => timing.record(passes, &mut ctx),
-                None => frame::record(passes, &mut ctx),
+                Some(timing) => timing.record(passes, &mut ctx, &mut before),
+                None => frame::record(passes, &mut ctx, &mut before),
             }
             if view.debug != DebugView::Lit && !Debug::draws(view.debug) {
                 self.painter.get_or_insert_with(|| Painter::new(&self.gpu)).record(&mut ctx);
@@ -254,6 +276,26 @@ impl Render3D {
     /// Two or three frames old. Never waits for the GPU.
     pub fn stats(&self) -> &Stats3D {
         &self.stats
+    }
+
+    /// For a tool that compares pictures. A game never calls it.
+    pub fn hold_still(&mut self, held: HeldStill) {
+        self.held = held;
+    }
+
+    /// Calls something before each step from now on, for a tool that keeps what a later step overwrites.
+    pub fn before_steps(&mut self, before: Option<BeforeStep>) {
+        self.before = before;
+    }
+
+    /// The buffers all views share, for tools that measure or check a frame. `None` before the first one.
+    pub fn scene(&self) -> Option<&SceneResources> {
+        self.scene.as_ref().map(|(scene, _)| scene)
+    }
+
+    /// The textures of a view of the last frame, for the same tools.
+    pub fn targets(&self, view: usize) -> Option<&ViewResources> {
+        self.views.get(view).map(|view| &view.resources)
     }
 
     /// Fills [`Stats3D::gpu_ms`] from now on, or stops it. Every step then ends before the next one starts,
@@ -619,9 +661,15 @@ impl Timing {
         }
     }
 
-    fn record(&mut self, passes: &mut Passes, ctx: &mut FrameContext<'_>) {
-        let (Some((queries, _)), true) = (&self.queries, self.recording.is_some() && ctx.view_index < self.views) else {
-            return frame::record(passes, ctx);
+    fn record(
+        &mut self,
+        passes: &mut Passes,
+        ctx: &mut FrameContext<'_>,
+        before: &mut dyn FnMut(Step, &mut FrameContext<'_>),
+    ) {
+        let (Some((queries, _)), true) = (&self.queries, self.recording.is_some() && ctx.view_index < self.views)
+        else {
+            return frame::record(passes, ctx, before);
         };
         let first = ctx.view_index * Self::MARKS;
         let mark = |encoder: &mut wgpu::CommandEncoder, at: usize| {
@@ -636,6 +684,7 @@ impl Timing {
         };
         mark(ctx.encoder, 0);
         for (at, step) in FRAME.iter().enumerate() {
+            before(*step, ctx);
             ctx.encoder.push_debug_group(step.name());
             passes.step(*step, ctx);
             ctx.encoder.pop_debug_group();

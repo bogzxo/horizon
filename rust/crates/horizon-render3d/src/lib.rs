@@ -43,5 +43,5 @@ pub mod stream;
 pub mod view;
 
 pub use api::*;
-pub use renderer::Render3D;
+pub use renderer::{BeforeStep, HeldStill, Render3D};
 pub use seam::{Caps3D, GpuLayer, GpuLayers, HardwareRaster, SoftwareRaster};
