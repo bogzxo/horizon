@@ -203,6 +203,9 @@ fn look(light: &Light, fill: Fill, probes: bool) -> WorldEnvironment3D {
     }
 }
 
+/// How long light probes may draw, or shadows be missing, without getting any further.
+const PATIENCE: Duration = Duration::from_secs(30);
+
 impl Studio {
     fn frame(&mut self) -> Outcome<()> {
         let view = ViewRequest3D {
@@ -224,6 +227,10 @@ impl Studio {
         let start = Instant::now();
         let (mut loaded, mut said, mut faces, mut frames) = (None, Instant::now(), 0u64, 0);
         let mut quiet = 0;
+        // Since when nothing but shadows is missing.
+        let mut dim = Instant::now();
+        // The fewest steps that were left, and since when.
+        let mut fewest = (u32::MAX, Instant::now());
         while quiet < 60 {
             self.frame()?;
             let stats = self.renderer.render().stats().clone();
@@ -233,18 +240,33 @@ impl Studio {
             if !loading && loaded.is_none() {
                 loaded = Some(start.elapsed());
             }
+            if stats.light_probe_steps < fewest.0 || loading || stats.light_probes_left == 0 {
+                fewest = (stats.light_probe_steps, Instant::now());
+            } else if fewest.1.elapsed() > PATIENCE {
+                return Err(format!(
+                    "the light probes don't get on: {} of {} left, and {} steps for {} s; {faces} faces were drawn",
+                    stats.light_probes_left, stats.light_probes, stats.light_probe_steps, PATIENCE.as_secs()
+                )
+                .into());
+            }
             let busy = loading || stats.light_probes_left > 0;
-            quiet = if busy { 0 } else { quiet + 1 };
+            if busy || !stats.shadows_waiting {
+                dim = Instant::now();
+            } else if dim.elapsed() > PATIENCE {
+                return Err(format!("shadows are still missing after {} s", PATIENCE.as_secs()).into());
+            }
+            quiet = if busy || stats.shadows_waiting { 0 } else { quiet + 1 };
             if self.extractor.is_loading() {
                 std::thread::sleep(Duration::from_millis(5));
             }
             if said.elapsed() > Duration::from_secs(20) {
                 said = Instant::now();
                 println!(
-                    "  {:.0} s: {} of {} probes left, {faces} faces, {} pages missing, loading {}",
+                    "  {:.0} s: {} of {} probes left, {} steps, {faces} faces, {} pages missing, loading {}",
                     start.elapsed().as_secs_f32(),
                     stats.light_probes_left,
                     stats.light_probes,
+                    stats.light_probe_steps,
                     stats.pages_missing,
                     self.extractor.is_loading()
                 );
