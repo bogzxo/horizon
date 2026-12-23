@@ -133,7 +133,7 @@ impl State {
     /// Makes, changes and lets go of the joints. Every body of the world is up to date by now.
     pub(crate) fn sync_joints(&mut self, world: &World, ids: &mut Vec<EntityId>) {
         ids.clear();
-        ids.extend(self.records.iter().filter(|(_, r)| r.joint.is_some()).map(|(id, _)| *id));
+        ids.extend(self.lively().filter(|(_, r)| r.joint.is_some()).map(|(id, _)| id));
         ids.append(&mut self.joined);
         ids.sort_unstable();
         ids.dedup();

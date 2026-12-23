@@ -296,6 +296,11 @@ impl GameplayHost {
     pub(super) fn concluded(&mut self, ran: Result<(), Halt>) -> Result<(), ScriptFault> {
         match ran {
             Ok(()) | Err(Halt::Stopped) => Ok(()),
+            Err(Halt::Fault(fault)) if self.goes_on => {
+                self.give_up_tick();
+                self.leave_out(&fault);
+                Ok(())
+            }
             Err(Halt::Fault(fault)) => {
                 self.fault = Some(fault.clone());
                 self.give_up_tick();

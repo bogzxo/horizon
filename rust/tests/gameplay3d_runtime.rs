@@ -9,7 +9,7 @@ use horizon::{
     assets2d::{Assets2D, PropertyKind, Registry, SceneAssets, SceneSpec, SpawnReport},
     components2d::SceneLight2D,
     assets3d::AssetPath,
-    components3d::{Animator3D, Camera3D, RigidBody3D, WorldEnvironment3D, provide_rig},
+    components3d::{Animator3D, Camera3D, Collider3D, RigidBody3D, WorldEnvironment3D, provide_rig},
     content::{ContentStore, MemorySource},
     gameplay::{GameplayHost, Preset3D, ProjectFiles, ScriptProject, ScriptSource, ScriptTier, TickInput, set_scene_gravity},
     glam::Vec3,
@@ -469,7 +469,7 @@ fn queries_take_layers_by_name_and_leave_the_asker_out() {
         let from = me.transform.at;
         let below = physics3d.raycast(from, vec3(0.0, -1.0, 0.0), 9.0);
         if (below != null) { this.down = below.entity.name; this.pushed = below.distance; }
-        let past = physics3d.raycast(from, vec3(0.0, 1.0, 0.0), 9.0, "world");
+        let past = physics3d.raycast(from, distance: 9.0, layer: "world", direction: vec3(0.0, 1.0, 0.0));
         let above = physics3d.sweep_sphere(from, vec3(0.0, 1.0, 0.0), 9.0, 0.2, layers.camera_blockers);
         this.up = (past == null ? "nothing " : "something ") + above.entity.name;
         let side = physics3d.sweep_capsule(from, vec3(1.0, 0.0, 0.0), 9.0, 0.2, 1.0, ["actors", "camera_blockers"]);
@@ -1068,11 +1068,18 @@ impl Busy {
         if (t % 13 == 6) this.kept[0] = t as f32;
         // Written, and as it was before.
         if (t % 6 == 2) { let at = scene.Still.at; scene.Still.at = vec3(9.0, 9.0, 9.0); scene.Still.at = at; }
+        // A list that is part of a component, changed in place.
+        if (t % 10 == 3) scene.Still.hull.layer.push(t % 20 + 2);
+        if (t % 10 == 8) scene.Still.hull.layer = [1];
+        this.seen += $"{scene.Still.hull.layer}";
         if (t % 8 == 3) spawn(prefabs.shot, at: scene.Top.world_position);
     }
 }"#;
     /// The same in 2D.
     const FLAT: &[(&str, &str)] = &[
+        ("scene.Still.hull.layer.push(t % 20 + 2)", "scene.Still.at = (3.0, 3.0)"),
+        ("scene.Still.hull.layer = [1]", "scene.Still.at = (3.0, 2.0)"),
+        ("scene.Still.hull.layer", "scene.Still.at"),
         ("vec3(this.step, 0.0, 0.0)", "(this.step, 0.0)"),
         ("transform.rotation = vec3(0.0, t as f32, 0.0)", "rotation = t as f32"),
         ("rotation.y", "rotation"),
@@ -1169,7 +1176,11 @@ impl Busy {
                 }
                 game.step();
                 let at = if self.in_space { game.at("Tower") } else { game.world.world_position(tower).unwrap().extend(0.0) };
-                (at, game.state())
+                let layers = game.world.get::<Collider3D>(game.entity("Still")).map_or(0, |hull| hull.layer);
+                if self.in_space && tick % 10 == 3 {
+                    assert_eq!(layers, 1 | 1 << (tick % 20 + 1), "tick {tick}: what a script puts into a list arrives");
+                }
+                (at, format!("{layers} {}", game.state()))
             })
             .collect()
     }
@@ -1218,6 +1229,168 @@ fn copying_what_changed_is_the_same_as_copying_everything() {
             world = game.world;
         }
     }
+}
+
+/// The same with a scene that is changed at random between the ticks, and scripts that write into any part of it.
+#[test]
+fn copying_what_changed_misses_nothing_in_a_random_run() {
+    const SCRIPT: &str = r#"behaviour Probe {
+    var random: int = 1;
+    var seen: text = "";
+    func below(end: int): int { this.random = (this.random * 1103 + 12345) % 65536; return this.random / 8 % end; }
+    on fixed_tick(dt) {
+        this.seen = "";
+        var things = world.query(thing);
+        for (other in things) {
+            this.seen += $"{other.name},{other.world_position},{other.rotation},{other.scale},{other.enabled},{other.hull.layer},{other.hull.size};";
+        }
+        this.seen += $"{try nodes.T1.world_position else 0},{try nodes.T2.New.name else 0},{try me.T1.id else 0};";
+        for (other in things) this.seen += $"{try other.T1.id else 0},{try other.New.world_position else 0},{other.hull.layer};";
+        // The list is the script's to change, and the next one is whole again.
+        if (this.below(5) == 0) things.pop();
+        if (things.len() == 0) return;
+        for (i in 0..3) {
+            let it = things[this.below(things.len())];
+            this.change(it, this.below(12), this.below(5));
+        }
+    }
+    func change(it, what: int, n: int) {
+        if (what == 0) it.at = it.at + vec3(n as f32, 0.0, 0.0);
+        if (what == 1) it.enabled = !it.enabled;
+        if (what == 2) it.hull.layer.push(n + 2);
+        if (what == 3) it.hull.layer = [n + 1];
+        if (what == 4) it.hull.size = vec3(1.0, n as f32 + 1.0, 1.0);
+        if (what == 5) it.scale = vec3(1.0, 1.0, n as f32 + 1.0);
+        if (what == 6) it.world_position = vec3(n as f32, 1.0, 1.0);
+        if (what == 7) it.rotation = vec3(0.0, n as f32 * 10.0, 0.0);
+        if (what == 8) spawn(prefabs.thing, at: it.world_position);
+        if (what == 9 && n < 3) destroy(it);
+    }
+}"#;
+    let things: String = (0..12)
+        .map(|i| {
+            format!("entity T{i} {{ tag: thing, at: ({i}, 0, 0), Collider3D hull {{}}, entity U{i} {{ tag: thing, Collider3D hull {{}} }} }}\n")
+        })
+        .collect();
+    let mut files = Files::scene(SCRIPT, &format!("entity Probe {{ Probe probe {{}} }}\n{things}"));
+    let thing = "prefab 3d\nentity New { tag: thing, Collider3D hull {} }";
+    files.0.insert("prefabs/thing.prefab.hor".into(), thing.into());
+    let mut runs = [true, false].map(|everything| {
+        let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
+        game.host.look_at_everything(everything);
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        // xorshift64*
+        let mut below = move |end: usize| {
+            seed ^= seed >> 12;
+            seed ^= seed << 25;
+            seed ^= seed >> 27;
+            (seed.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % end
+        };
+        let mut kept = None;
+        let mut seen = Vec::new();
+        for tick in 0..if cfg!(debug_assertions) { 600 } else { 2_000 } {
+            for _ in 0..below(3) {
+                let probe = game.entity("Probe");
+                let world = &mut game.world;
+                let alive: Vec<_> = world.iter().map(|(id, _)| id).filter(|id| *id != probe).collect();
+                if alive.len() < 4 {
+                    break;
+                }
+                let [id, other] = [(); 2].map(|_| alive[below(alive.len())]);
+                let n = below(5);
+                match below(10) {
+                    0 | 1 => {
+                        let pose = world.entity_mut(id).unwrap().transform3d_mut().unwrap();
+                        (pose.position.y, pose.scale.x) = (n as f32, 1.0 + (n % 2) as f32);
+                    }
+                    2 => drop(world.set_parent(id, [None, Some(probe), Some(other)][n.min(2)])),
+                    3 => drop(world.set_entity_enabled(id, n > 1)),
+                    // Without anybody being told.
+                    4 => world.entity_mut(id).unwrap().enabled ^= true,
+                    5 => world.entity_mut(id).unwrap().tag = ["thing", ""][n % 2].into(),
+                    6 => {
+                        if let Some(hull) = world.get_mut::<Collider3D>(id) {
+                            (hull.layer, hull.size.x) = (1 << n, 1.0 + n as f32);
+                        }
+                    }
+                    8 => world.entity_mut(id).unwrap().name = ["T1", "T2", "New", "", "hull"][n].into(),
+                    7 if alive.len() > 20 => drop(world.destroy(id)),
+                    _ => {}
+                }
+            }
+            match (below(40), kept.take()) {
+                (0, None) => kept = Some(game.world.snapshot(game.host.codecs()).unwrap()),
+                (0 | 1, Some(kept)) => game.world.restore(&kept, game.host.codecs()).unwrap(),
+                (_, before) => kept = before,
+            }
+            game.step();
+            if below(3) == 0 {
+                game.host.frame_tick(&mut game.world, DT).unwrap();
+            }
+            let hulls: Vec<_> = game.world.iter().map(|(id, _)| game.world.get::<Collider3D>(id).cloned()).collect();
+            seen.push(format!("tick {tick}: {} {hulls:?}", game.text("seen")));
+        }
+        assert_eq!(game.host.take_output(), "");
+        seen
+    });
+    let [thorough, quick] = &mut runs;
+    assert!(thorough.iter().any(|seen| seen.contains("New")));
+    for (thorough, quick) in thorough.iter().zip(quick) {
+        assert_eq!(thorough, quick);
+    }
+}
+
+/// `me.Left.Hat` is the way down to an entity, `nodes.Hat` finds a name that is there once. Both cost what a field
+/// costs, and both follow a game that renames, moves, makes and destroys.
+#[test]
+fn a_script_finds_what_is_below_its_entity_by_name_and_by_its_way() {
+    const SCRIPT: &str = r#"behaviour Probe {
+    var seen: text = "";
+    var ask: bool = false;
+    on ready { this.look(); }
+    on fixed_tick(dt) { this.look(); if (this.ask) this.seen = nodes.Hat.name; }
+    func look() {
+        let left = try me.Left.Hat.at.x else 0;
+        let right = try nodes.Right.Hat.at.x else 0;
+        let alone = try nodes.Hat.at.x else 0;
+        let part = try nodes.Right.eye.fov else 0;
+        let scenes = try scene.Probe.Left.Hat.at.x else 0;
+        this.seen = $"{left} {right} {alone} {part} {scenes}";
+    }
+}"#;
+    let mut game = Game::new(
+        SCRIPT,
+        "entity Probe { Probe probe {},
+            entity Left { entity Hat { at: (1, 0, 0) } },
+            entity Right { Camera3D eye { fov: 40 }, entity Hat { at: (2, 0, 0) }, entity eye { at: (3, 0, 0) } } }",
+    );
+    game.step();
+    assert_eq!(game.text("seen"), "1 2 0 40 1", "a name that is there twice is none, and a component wins");
+    let [left, right, probe] = ["Left", "Right", "Probe"].map(|name| game.entity(name));
+    let hats = [left, right].map(|hand| game.world.children_of(hand).unwrap()[0]);
+
+    game.world.entity_mut(hats[0]).unwrap().name = "Cap".into();
+    game.step();
+    assert_eq!(game.text("seen"), "0 2 2 40 0", "after a new name");
+    game.world.entity_mut(hats[0]).unwrap().name = "Hat".into();
+    game.world.set_parent(hats[1], Some(left)).unwrap();
+    game.step();
+    assert_eq!(game.text("seen"), "0 0 0 40 0", "two in one place");
+    game.world.destroy(hats[0]);
+    game.step();
+    assert_eq!(game.text("seen"), "2 0 2 40 2", "after one of them is gone");
+    game.world.set_parent(left, None).unwrap();
+    game.step();
+    assert_eq!(game.text("seen"), "0 0 0 40 0", "after it left with its hand");
+
+    // What a script gets that asks for one of several.
+    game.world.set_parent(left, Some(probe)).unwrap();
+    let hat = game.world.spawn("Hat");
+    game.world.set_parent(hat, Some(right)).unwrap();
+    game.host.set_script_field(probe, "probe", "ask", &Value::Bool(true)).unwrap();
+    let fault = game.host.fixed_tick(&mut game.world, DT, &TickInput::default()).unwrap_err();
+    let why = "2 entities below this one are called 'Hat'. Write `me.Left.Hat` or `me.Right.Hat`";
+    assert!(fault.message.contains(why), "{}", fault.message);
 }
 
 /// The host does not look at a component again that says so, see `Component::stays_as_it_is`. Every one there is gets

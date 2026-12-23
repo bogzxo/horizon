@@ -31,6 +31,10 @@ pub trait ProjectFiles {
     /// Every file, sorted.
     fn list(&self) -> Vec<String>;
     fn read(&self, path: &str) -> io::Result<Vec<u8>>;
+    /// Whether this is a game as it is given away, for which `profile.debug` is false.
+    fn is_published(&self) -> bool {
+        false
+    }
 }
 
 /// A project folder on disk.
@@ -255,6 +259,10 @@ impl Pack {
 }
 
 impl ProjectFiles for Pack {
+    fn is_published(&self) -> bool {
+        true
+    }
+
     fn list(&self) -> Vec<String> {
         let names = self.entries.keys().chain(self.left.keys()).filter(|name| !name.starts_with(META));
         let mut names: Vec<_> = names.cloned().collect();
@@ -302,6 +310,8 @@ pub struct ScriptProject {
     pub actions: Vec<String>,
     /// The text of `project.hor`.
     pub manifest: String,
+    /// Whether it is played as it is given away.
+    pub published: bool,
 }
 
 impl ScriptProject {
@@ -348,6 +358,7 @@ impl ScriptProject {
             tags: manifest_list(&manifest, "tags"),
             actions: parse_manifest_actions(&manifest),
             manifest,
+            published: files.is_published(),
         }
     }
 }
