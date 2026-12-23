@@ -20,12 +20,14 @@ struct Bench {
 impl Bench {
     /// An editor with the caret at `|`, and the list up.
     fn new(text: &str, items: Vec<CompletionItem>) -> Self {
-        let caret = text.find('|').expect("a caret");
+        let before = text.split('|').next().expect("a caret");
+        let line = before.matches('\n').count();
+        let column = before.len() - before.rfind('\n').map_or(0, |at| at + 1);
         let mut editor = CodeEditor::new(&text.replacen('|', "", 1));
         editor.set_minimap(false);
         editor
             .document_mut()
-            .move_to(TextPosition::new(0, caret), false);
+            .move_to(TextPosition::new(line, column), false);
         let mut ui = Ui::new();
         let id = ui.add(editor);
         let mut bench = Self {
@@ -75,6 +77,14 @@ impl Bench {
         let editor = self.ui.get::<CodeEditor>(self.id).expect("the editor");
         let list = editor.completion_bounds(bounds, SCREEN, &self.ui.font);
         list.expect("the list is up")
+    }
+
+    /// Under the caret's line, where the list hangs from.
+    fn caret(&mut self) -> Vec2 {
+        let bounds = self.ui.bounds(self.id).expect("on screen");
+        let editor = self.ui.get::<CodeEditor>(self.id).expect("the editor");
+        let at = editor.caret_screen_pos(bounds, &self.ui.font);
+        at.expect("the caret is on screen")
     }
 
     fn text(&mut self) -> String {
@@ -215,4 +225,28 @@ fn the_parameters_of_a_call_stay_beside_the_list_and_after_it() {
     assert!(bench.editor().services().visible_popup());
     bench.key(Key::Escape);
     assert!(!bench.editor().services().visible_popup());
+}
+
+#[test]
+fn near_the_bottom_the_list_gets_shorter_before_it_goes_over_the_line() {
+    let many: Vec<_> = (0..20).map(|n| format!("name{n}")).collect();
+    let many: Vec<_> = many.iter().map(String::as_str).collect();
+    let mut last = f32::INFINITY;
+    let (mut shorter, mut over) = (0, 0);
+    for above in 10..28 {
+        let mut bench = Bench::new(&format!("{}na|", "\n".repeat(above)), items(&many));
+        let caret = bench.caret();
+        let list = bench.list();
+        assert!(list.y >= 0.0 && list.bottom() <= SCREEN.bottom());
+        if list.y >= caret.y - 1.0 {
+            assert_eq!(over, 0, "it stays over the line from there on");
+            assert!(list.height <= last);
+            shorter += usize::from(list.height < last);
+            last = list.height;
+        } else {
+            assert!(list.height > last, "over the line it has its full height");
+            over += 1;
+        }
+    }
+    assert!(shorter > 2 && over > 0, "{shorter} shorter, {over} over");
 }

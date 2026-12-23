@@ -96,7 +96,9 @@ impl EditorServices {
             // A line this long is shown wrapped or far to the side, where nothing is worth its measuring.
             Some(bracket) if caret.column < 2_000 => {
                 let place = |column| self.x_with_inlays(font, at, caret.line, line, column, 0, 0.0);
-                x - (place(caret.column) - place(bracket))
+                // With the list up `x` is where the word begins that it completes.
+                let from = self.completion_start(doc).unwrap_or(caret).column;
+                x - (place(from) - place(bracket))
             }
             _ => x,
         }
