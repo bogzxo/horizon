@@ -410,6 +410,40 @@ impl Rig {
         words.iter().enumerate().flat_map(bits).map(|page| self.by_level(page)).collect()
     }
 
+    /// Whether a page belongs to the spare table of the sun, and that has frames left before anybody reads it.
+    fn is_unread(&self, page: u32) -> bool {
+        page < LOCAL_PAGES
+            && self.by_level(page) % CAMERA_PAGES / LEVEL_PAGES == SPARE as u32
+            && self.shadow.cameras[(page / CAMERA_PAGES) as usize].clip.turn().is_some_and(|(_, left)| left > 1)
+    }
+
+    /// How many pages of the sun the last camera wanted and could not read in the last frame. Every one of them has a
+    /// coarser page that answers wherever it is asked, or this fails.
+    pub fn hidden(&self) -> usize {
+        let pool = self.pool();
+        let slots: Vec<[u32; 4]> = read(&self.gpu, &pool.slots, 0, pool.slot_count().into());
+        let table: Vec<u32> = read(&self.gpu, &self.scene.shadow_table, 0, VIRTUAL_PAGES.into());
+        let camera = self.world.views.len() as u32 - 1;
+        let clip = &self.shadow.cameras[camera as usize].clip;
+        let mut hidden = 0;
+        for [page, used, ..] in slots {
+            if page == 0 || used != self.shadow.clock || (page - 1) / CAMERA_PAGES != camera || page > LOCAL_PAGES {
+                continue;
+            }
+            if table[page as usize - 1] != 0 || self.is_unread(page - 1) {
+                continue;
+            }
+            hidden += 1;
+            let level = (self.by_level(page - 1) % CAMERA_PAGES / LEVEL_PAGES) as usize;
+            let (wrap, side) = (clip.view(level).wrap, PAGES as u32);
+            let place = (page - 1) % LEVEL_PAGES;
+            let at = [(place % side).wrapping_sub(wrap[0]) % side, (place / side).wrapping_sub(wrap[1]) % side];
+            let answers = answers(clip, &table[(camera * CAMERA_PAGES) as usize..], level, at.map(|v| v as i32));
+            assert!(answers, "{}: nothing answers for page {at:?} of level {level}", self.name);
+        }
+        hidden
+    }
+
     /// What the atlas holds for every page that was wanted in the last frame.
     pub fn pages(&self) -> Vec<Page> {
         let pool = self.pool();
@@ -432,6 +466,10 @@ impl Rig {
         let mut pages = vec![];
         for (slot, [page, used, ..]) in slots.into_iter().enumerate() {
             if page == 0 || used != self.shadow.clock {
+                continue;
+            }
+            // A level that is being drawn for the next sun may lack pages until its last frame, and nobody reads it before.
+            if table[page as usize - 1] == 0 && self.is_unread(page - 1) {
                 continue;
             }
             assert_eq!(table[page as usize - 1], slot as u32 + 1, "{}: page {} is wanted and hidden", self.name, page - 1);
@@ -537,4 +575,23 @@ pub fn looking(from: Vec3, to: Vec3, extent: [u32; 2], shadow_pool: [u32; 2]) ->
     let camera = Camera { position: from, rotation, ..Default::default() };
     let settings = Settings3D { shadow_pool, ..Default::default() };
     View3D { extent, camera, previous: camera, settings, ..Default::default() }
+}
+
+/// Whether a page of the sun or coarser ones are there for all of it. It goes up the levels as `cs_above` does.
+fn answers(clip: &SunClip, table: &[u32], level: usize, at: [i32; 2]) -> bool {
+    let view = clip.view(level);
+    let [x, y] = [0, 1].map(|side| (at[side] as u32 + view.wrap[side]) % PAGES as u32);
+    if table[view.table * LEVEL_PAGES as usize + (y * PAGES as u32 + x) as usize] != 0 {
+        return true;
+    }
+    if level + 1 == LEVELS {
+        return false;
+    }
+    let reach = i32::from(view.turned);
+    let above = [0, 1].map(|side| (at[side] + view.inside[side] - reach) >> 1..=(at[side] + view.inside[side] + reach) >> 1);
+    let inside = 0..PAGES;
+    let [columns, rows] = above;
+    rows.filter(|row| inside.contains(row)).all(|row| {
+        columns.clone().filter(|column| inside.contains(column)).all(|column| answers(clip, table, level + 1, [column, row]))
+    })
 }
