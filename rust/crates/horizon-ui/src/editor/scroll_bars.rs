@@ -85,6 +85,12 @@ impl CodeEditor {
         Some(Bar::new(track, true, bounds.height, max.y))
     }
 
+    /// How much of the height the bar at the bottom takes from the text.
+    pub(super) fn level_bar_height(&self, bounds: Rect, font: &Font) -> f32 {
+        let wide = !self.word_wrap && self.max_scroll(bounds, font).x > 0.0;
+        if wide { REACH } else { 0.0 }
+    }
+
     fn level_bar(&self, bounds: Rect, font: &Font, max: Vec2) -> Option<Bar> {
         if max.x <= 0.0 || self.word_wrap {
             return None;

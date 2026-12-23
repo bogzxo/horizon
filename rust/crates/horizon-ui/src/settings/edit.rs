@@ -3,6 +3,8 @@ use glam::Vec2;
 use horizon_graphics::Font;
 use horizon_input::{Key, Modifiers};
 
+use crate::commands::CaretReach;
+
 fn byte_at(text: &str, chars: usize) -> usize {
     text.char_indices()
         .nth(chars)
@@ -92,35 +94,38 @@ impl LineEdit {
         self.caret += typed.chars().count();
         true
     }
-    pub fn backspace(&mut self, word: bool) -> bool {
+    /// Where a key that moves or deletes to the left (or right) gets from the caret.
+    fn reached(&self, reach: CaretReach, right: bool) -> usize {
+        match (reach, right) {
+            (CaretReach::One, false) => self.caret.saturating_sub(1),
+            (CaretReach::One, true) => (self.caret + 1).min(self.len()),
+            (CaretReach::Word, false) => self.word_left(),
+            (CaretReach::Word, true) => self.word_right(),
+            (_, false) => 0,
+            (_, true) => self.len(),
+        }
+    }
+    pub fn backspace(&mut self, reach: CaretReach) -> bool {
         if self.delete_selection() {
             return true;
         }
         if self.caret == 0 {
             return false;
         }
-        let to = if word {
-            self.word_left()
-        } else {
-            self.caret - 1
-        };
+        let to = self.reached(reach, false);
         let (a, b) = (byte_at(&self.text, to), byte_at(&self.text, self.caret));
         self.text.replace_range(a..b, "");
         self.caret = to;
         true
     }
-    pub fn delete(&mut self, word: bool) -> bool {
+    pub fn delete(&mut self, reach: CaretReach) -> bool {
         if self.delete_selection() {
             return true;
         }
         if self.caret >= self.len() {
             return false;
         }
-        let to = if word {
-            self.word_right()
-        } else {
-            self.caret + 1
-        };
+        let to = self.reached(reach, true);
         let (a, b) = (byte_at(&self.text, self.caret), byte_at(&self.text, to));
         self.text.replace_range(a..b, "");
         true
@@ -161,7 +166,7 @@ impl LineEdit {
     /// A key that edits the line or moves in it, true when it was one. Copy, cut and paste are the caller's, it has
     /// the clipboard.
     pub fn key(&mut self, key: Key, mods: Modifiers) -> bool {
-        let word = mods.primary();
+        let reach = CaretReach::of(key, mods);
         match key {
             Key::Left => {
                 match self.selection() {
@@ -170,12 +175,7 @@ impl LineEdit {
                         self.anchor = None;
                     }
                     _ => {
-                        let to = if word {
-                            self.word_left()
-                        } else {
-                            self.caret.saturating_sub(1)
-                        };
-                        self.move_to(to, mods.shift);
+                        self.move_to(self.reached(reach, false), mods.shift);
                     }
                 }
                 true
@@ -187,12 +187,7 @@ impl LineEdit {
                         self.anchor = None;
                     }
                     _ => {
-                        let to = if word {
-                            self.word_right()
-                        } else {
-                            self.caret + 1
-                        };
-                        self.move_to(to, mods.shift);
+                        self.move_to(self.reached(reach, true), mods.shift);
                     }
                 }
                 true
@@ -206,14 +201,14 @@ impl LineEdit {
                 true
             }
             Key::Backspace => {
-                self.backspace(word);
+                self.backspace(reach);
                 true
             }
             Key::Delete => {
-                self.delete(word);
+                self.delete(reach);
                 true
             }
-            Key::A if word => {
+            Key::A if mods.primary() => {
                 self.select_all();
                 true
             }
