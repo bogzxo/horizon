@@ -143,6 +143,10 @@ impl<B> Residency<B> {
         self.page(page).map_or(State::Absent, |p| p.state)
     }
 
+    pub fn is_reading(&self) -> bool {
+        self.reads > 0
+    }
+
     pub fn is_resident(&self, page: u32) -> bool {
         matches!(self.state(page), State::Resident { .. })
     }

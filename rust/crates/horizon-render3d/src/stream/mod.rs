@@ -81,6 +81,8 @@ pub struct Stream {
     readback: ReadBack,
     arrivals: Vec<Arrival>,
     requests: Vec<[u32; 2]>,
+    /// What [`want`](Self::want) was given since.
+    wanted: Vec<[u32; 2]>,
     counters: Vec<[u32; COUNTER_WORDS as usize]>,
     stats: StreamStats,
     levels: u32,
@@ -105,6 +107,7 @@ impl Stream {
             readback: ReadBack::default(),
             arrivals: vec![],
             requests: vec![],
+            wanted: vec![],
             counters: vec![],
             stats: StreamStats::default(),
             levels: 0,
@@ -271,6 +274,7 @@ impl Stream {
             stats.pages_missing =
                 report.requests[..asked].iter().filter(|[page, _]| !residency.is_resident(*page)).count() as u32;
         });
+        requests.append(&mut self.wanted);
         // The largest error first. All errors are positive, so their bits are in the same order.
         requests.sort_unstable_by_key(|[page, error]| (std::cmp::Reverse(*error), *page));
     }
@@ -340,6 +344,16 @@ impl Stream {
     /// Copies the requests, stamps and counters to buffers that are mapped later.
     pub fn read_back(&mut self, ctx: &mut FrameContext<'_>) {
         self.readback.record(ctx, self.pages.end());
+    }
+
+    /// Asks for pages that something else than a view of this world misses, with the bits of their errors.
+    pub fn want(&mut self, pages: &[[u32; 2]]) {
+        self.wanted.extend_from_slice(pages);
+    }
+
+    /// Whether any page is on its way.
+    pub fn is_reading(&self) -> bool {
+        !self.wanted.is_empty() || self.residency.as_ref().is_some_and(Residency::is_reading)
     }
 
     /// Levels of the deepest hierarchy that is registered.
