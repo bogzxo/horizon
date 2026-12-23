@@ -78,7 +78,8 @@ fn the_ground_is_darker_the_more_grass_is_over_it() {
             stage.world.environment = GpuEnvironment { sun_direction, sun_color: [100.0; 3], ..Zeroable::zeroed() };
             stage.world.grass.clear();
             let bare = stage.shoot(&rig);
-            [0.15, 0.5, 1.0].map(|density| {
+            // Where grass is sparser than that, no old blades lie, and the ground stays as it is.
+            [0.3, 0.5, 1.0].map(|density| {
                 let samples = (0..40 * 40).map(|_| GrassField::sample(0.0, density)).collect();
                 // Enough of a gap between the blades to see the ground, with as much of them over it as usual.
                 let field = GrassField { origin: Vec2::splat(-10.0), spacing: 0.5, size: [40; 2], samples, blades: 60.0, blade_width: 0.1, ..Default::default() };

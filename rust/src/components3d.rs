@@ -519,9 +519,9 @@ pub struct WorldEnvironment3D {
     pub tonemap: ToneMap3D,
     /// Bright spots shine over their edges.
     pub bloom: bool,
-    /// How strong that glow is.
+    /// How much of the light over `bloom_threshold` lies around what glows. Most of that is close by.
     pub bloom_intensity: f32,
-    /// How bright something has to be to glow, where 1 is white on the screen.
+    /// In whites, after the exposure.
     pub bloom_threshold: f32,
     /// How far, in pixels, the drawn meshes may be from the finest ones. 0 leaves it to the renderer's settings.
     #[serde(default)]
@@ -579,7 +579,7 @@ impl Default for WorldEnvironment3D {
             white_tint: 0.0,
             tonemap: ToneMap3D::Aces,
             bloom: true,
-            bloom_intensity: 0.25,
+            bloom_intensity: 0.3,
             bloom_threshold: 1.0,
             detail_error: 0.0,
             triangle_budget: 0,
