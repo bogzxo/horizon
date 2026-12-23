@@ -16,13 +16,14 @@ use self::rig::*;
 use self::room::{near_joints, room};
 use self::yard::*;
 use super::{BOX_CAP, PAGE_TEXELS, S_BOXES};
-use crate::material::textures::{MapArrays, map_handle};
 use crate::light::tests::Stage;
-use crate::{CookedTexture, GiMode, TextureFormat3D};
+use crate::material::textures::{MapArrays, map_handle};
+use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D};
 
 const POOL: [u32; 2] = [4096, 4096];
 /// As in store.wgsl.
 const SLOT_ROUGH: u32 = 2;
+const S_SETTLED: usize = 640;
 
 fn lamps() -> Vec<GpuLight> {
     vec![
@@ -70,7 +71,10 @@ fn check_receivers(rig: &Rig, light: Option<u32>, margin: impl Fn(Vec3) -> f32, 
             }
         }
     }
-    println!("{}, {what}: {count} points, {dark} in shadow, wrong with one read {}, with the filter {}", rig.name, wrong[0], wrong[1]);
+    println!(
+        "{}, {what}: {count} points, {dark} in shadow, wrong with one read {}, with the filter {}",
+        rig.name, wrong[0], wrong[1]
+    );
     assert!(dark >= 100 && count > dark, "{what}: only {dark} of {count} points in shadow");
     assert_eq!(wrong, [0, 0], "{}, {what}", rig.name);
 }
@@ -292,9 +296,8 @@ fn picture_of_the_yard() {
 /// corners of the box, or with `loose` from those of the upright box around it, which is what the GPU knows. `margin` is in texels. Of a view the box reaches behind, it is every page if `loose`, else none.
 fn pages_of_box(rig: &Rig, instance: &GpuInstance, margin: f32, loose: bool) -> Vec<u32> {
     let out = Rig::world_of(&instance.world);
-    let corners = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| {
-        out.transform_point3(Vec3::new((i & 1) as f32 - 0.5, (i >> 1 & 1) as f32 - 0.5, (i >> 2) as f32 - 0.5))
-    });
+    let corners = [0, 1, 2, 3, 4, 5, 6, 7]
+        .map(|i| out.transform_point3(Vec3::new((i & 1) as f32 - 0.5, (i >> 1 & 1) as f32 - 0.5, (i >> 2) as f32 - 0.5)));
     let [lo, hi] = [corners.into_iter().reduce(Vec3::min).unwrap(), corners.into_iter().reduce(Vec3::max).unwrap()];
     let around = [0, 1, 2, 3, 4, 5, 6, 7]
         .map(|i| Vec3::from_array([0, 1, 2].map(|axis| if i >> axis & 1 == 0 { lo[axis] } else { hi[axis] })));
@@ -372,10 +375,7 @@ fn moved_box_dirties_only_its_pages() {
             assert!(drawn.iter().all(|p| may.contains(p) || !wanted.contains(p)), "{name}: a page it doesn't touch");
             let now: Vec<_> = rig.pages().iter().map(|p| p.number).collect();
             let must: Vec<_> = [before, after].iter().flat_map(|i| pages_of_box(&rig, i, 0.0, false)).collect();
-            assert!(
-                must.iter().all(|p| drawn.contains(p) || !now.contains(p)),
-                "{name}: a page it touches was not drawn again"
-            );
+            assert!(must.iter().all(|p| drawn.contains(p) || !now.contains(p)), "{name}: a page it touches was not drawn again");
             println!("{name}: box {number} by {way}: {} of {} pages drawn", drawn.len(), now.len());
             assert!(!drawn.is_empty() && drawn.len() < now.len() / 3, "{name}: {} of {}", drawn.len(), now.len());
         }
@@ -396,6 +396,156 @@ fn moved_box_dirties_only_its_pages() {
         rig.world.moved = vec![12..13, 62..64];
         rig.draw();
         same_as_drawn_from_nothing(&mut rig, "hidden, without a shadow, and new");
+    });
+}
+
+/// Moves some instances and names them.
+fn shift(rig: &mut Rig, numbers: &[u32], way: Vec3) {
+    for number in numbers {
+        let world = &mut rig.world.instances[*number as usize].world;
+        (0..3).for_each(|row| world[row][3] += way[row]);
+        rig.world.moved.push(*number..number + 1);
+    }
+}
+
+/// A frame after which the passes don't stop, because a lamp without shadows flickers.
+fn draw_awake(rig: &mut Rig) {
+    rig.world.lights.last_mut().unwrap().range += 0.01;
+    rig.draw();
+}
+
+/// The same world in a renderer that has just started.
+fn same_as_beside(rig: &Rig, other: &mut Rig, what: &str) {
+    other.world.instances.clone_from(&rig.world.instances);
+    other.start_again();
+    other.draw();
+    assert!(same_but_for_rounding(&rig.pages(), &other.pages()), "{}, {what}", rig.name);
+}
+
+/// While things move, a page is what is still in it and the movers over that, and it is the page that would be drawn
+/// whole. Then they stop, belong to what is still after a while, and move again.
+#[test]
+#[ignore = "needs a GPU"]
+fn movers_are_drawn_over_what_is_still() {
+    each("movers_are_drawn_over_what_is_still", |name, gpu| {
+        let start = || {
+            let mut world = RenderWorld3D { lights: lamps(), ..yard([1280, 720], POOL) };
+            world.lights.push(GpuLight { shadow: 0, ..lamps()[0] });
+            Rig::new(name, gpu.clone(), &meshes(), world)
+        };
+        let (mut rig, mut other) = (start(), start());
+        (0..2).for_each(|_| rig.draw());
+        // A ball, a box, and a pole.
+        let movers = [3, 13, 61];
+        let mut first = 0;
+        for step in 0..12 {
+            shift(&mut rig, &movers, Vec3::new(0.03, 0.01, -0.02));
+            rig.draw();
+            let (ways, pairs) = (rig.ways(), rig.pairs());
+            println!("{name}: step {step}, pages drawn whole, over, built and filled {ways:?}, {pairs} pairs");
+            assert_eq!(ways[0], 0, "{name}: there is room for all");
+            if step == 0 {
+                first = pairs;
+                assert_eq!(ways[1], 0, "{name}: nothing is kept yet");
+            } else {
+                assert!(ways[1] > ways[2] + ways[3] && pairs * 2 < first, "{name}: {ways:?}, {pairs} of {first} pairs");
+            }
+            if [0, 1, 11].contains(&step) {
+                same_as_beside(&rig, &mut other, &format!("step {step}"));
+            }
+        }
+        for frame in 0..60 {
+            draw_awake(&mut rig);
+            assert_eq!(rig.drawn(), 0, "{name}: frame {frame} of rest");
+        }
+        same_as_beside(&rig, &mut other, "at rest");
+        // The others are in what is still now.
+        for step in 0..3 {
+            shift(&mut rig, &movers[..1], Vec3::new(0.0, 0.05, 0.05));
+            rig.draw();
+            let ways = rig.ways();
+            println!("{name}: step {step} after the rest, {ways:?}");
+            assert!(ways[1] == 0 || step > 0, "{name}: {ways:?}");
+            same_as_beside(&rig, &mut other, &format!("step {step} after the rest"));
+        }
+        // One leaves in the middle of its way, one changes what is still under the others.
+        shift(&mut rig, &movers, Vec3::new(0.02, 0.0, 0.0));
+        rig.draw();
+        rig.world.instances[13].flags &= !INSTANCE_VISIBLE;
+        shift(&mut rig, &[3, 13, 61], Vec3::new(0.02, 0.0, 0.0));
+        rig.draw();
+        same_as_beside(&rig, &mut other, "one hidden while it moved");
+        rig.world.instances[13].flags |= INSTANCE_VISIBLE;
+        shift(&mut rig, &[3, 13], Vec3::new(0.02, 0.0, 0.0));
+        rig.draw();
+        shift(&mut rig, &[3], Vec3::new(0.02, 0.0, 0.0));
+        rig.draw();
+        same_as_beside(&rig, &mut other, "and there again");
+    });
+}
+
+/// That a hundred things come to rest in one frame costs nothing in that frame, and the next one that moves takes the
+/// others for still.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_hundred_movers_come_to_rest_at_once() {
+    each("a_hundred_movers_come_to_rest_at_once", |name, gpu| {
+        let start = || {
+            let mut world = yard([1280, 720], POOL);
+            world.lights = vec![GpuLight { shadow: 0, ..lamps()[0] }];
+            let mut random = Random(11);
+            world.instances.extend((0..100).map(|_| {
+                let place = Vec3::new(random.between(-9.0, 9.0), random.between(0.3, 3.0), random.between(-12.0, 6.0));
+                instance(BOX, place, random.rotation(), Vec3::splat(0.3))
+            }));
+            Rig::new(name, gpu.clone(), &meshes(), world)
+        };
+        let (mut rig, mut other) = (start(), start());
+        let first = rig.world.instances.len() as u32 - 100;
+        rig.draw();
+        let movers: Vec<_> = (first..first + 100).collect();
+        for _ in 0..3 {
+            shift(&mut rig, &movers, Vec3::new(0.02, 0.0, 0.01));
+            rig.draw();
+        }
+        same_as_beside(&rig, &mut other, "a hundred movers");
+        let mut settled = 0;
+        for frame in 0..60 {
+            draw_awake(&mut rig);
+            assert_eq!(rig.drawn(), 0, "{name}: frame {frame} of rest");
+            settled = settled.max(rig.state()[S_SETTLED]);
+        }
+        assert_eq!(settled, 100, "{name}: all in the same frame");
+        for step in 0..2 {
+            shift(&mut rig, &movers[..1], Vec3::new(0.02, 0.0, 0.01));
+            rig.draw();
+            println!("{name}: step {step} of one of them, {:?}, {} pairs", rig.ways(), rig.pairs());
+            same_as_beside(&rig, &mut other, &format!("step {step} of one of them"));
+        }
+    });
+}
+
+/// With an atlas that is far too small, there is no room under the movers for all pages either.
+#[test]
+#[ignore = "needs a GPU"]
+fn movers_in_a_full_pool() {
+    each("movers_in_a_full_pool", |name, gpu| {
+        let mut rig = Rig::new(name, gpu, &meshes(), yard([1280, 720], [1024, 512]));
+        (0..3).for_each(|_| rig.draw());
+        let movers: Vec<_> = (1..60).collect();
+        let mut ways = [0; 4];
+        for step in 0..70 {
+            if step < 10 {
+                shift(&mut rig, &movers, Vec3::new(0.01, 0.0, 0.01));
+            }
+            rig.draw();
+            ways = std::array::from_fn(|i| ways[i] + rig.ways()[i]);
+            if [0, 5, 9, 69].contains(&step) {
+                check_receivers(&rig, None, |_| 0.125 * 4.0, 3_000, &format!("sun in a full atlas, step {step}"));
+            }
+        }
+        println!("{name}: whole, over, built and filled {ways:?}");
+        assert!(ways[0] > 0 && ways[1] > 0, "{name}: {ways:?}");
     });
 }
 
@@ -667,14 +817,23 @@ fn too_many_instances_are_refused() {
     super::check_instance_count(super::MAX_INSTANCES + 1);
 }
 
-/// Pages with the same numbers whose depths are the same but for rounding, which another place in the atlas or
+/// Whether `kept` has all pages of `right`, and they hold the same. It may have a few more, because what a pixel wanted
+/// stays wanted for some frames.
+///
+/// The same means depths that are the same but for rounding, which another place in the atlas or
 /// another pipeline changes. Positions are rounded to 1/256 of a texel, so on a face the light sees from the side
 /// the depth may be off by a part of what it changes by from texel to texel. For a texel on an edge rounding may
 /// decide between two surfaces, which one in 100,000 may do.
-fn same_but_for_rounding(a: &[Page], b: &[Page]) -> bool {
+fn same_but_for_rounding(kept: &[Page], right: &[Page]) -> bool {
     let side = PAGE_TEXELS as usize;
     let mut other = 0;
-    for (a, b) in a.iter().zip(b) {
+    let mut missing = 0;
+    for b in right {
+        let Some(a) = kept.iter().find(|page| page.number == b.number) else {
+            println!("    page {} is missing", b.number);
+            missing += 1;
+            continue;
+        };
         let mut off_here = vec![];
         for (i, (x, y)) in a.texels.iter().zip(&b.texels).enumerate() {
             let off = (x - y).abs() - x.max(*y) * 1e-4;
@@ -695,9 +854,9 @@ fn same_but_for_rounding(a: &[Page], b: &[Page]) -> bool {
             println!("    page {} has {} other texels (column, row, both depths), {some:?}", a.number, off_here.len());
         }
     }
-    let texels = a.len() * side * side;
-    println!("    {other} of {texels} texels are not the same");
-    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.number == b.number) && other * 100_000 <= texels
+    let (texels, more) = (right.len() * side * side, (kept.len() + missing) - right.len());
+    println!("    {other} of {texels} texels are not the same, {more} pages more than {}", right.len());
+    missing == 0 && more * 10 <= right.len() && other * 100_000 <= texels
 }
 
 /// Metres a texel of the map covers at a point. `light` is a local light's number, or `NONE` for the sun.
@@ -754,7 +913,13 @@ fn a_room_has_no_leaks_and_no_gaps() {
                 println!(
                     "{name}, {what}: {} dark and {} lit points {texels} texels ({:.1} mm at most) from an edge, leaks {} and \
                      {} filtered, false shadows {} and {} filtered",
-                    counts[0], counts[1], widest * texels * 1000.0, wrong[0][0], wrong[1][0], wrong[0][1], wrong[1][1]
+                    counts[0],
+                    counts[1],
+                    widest * texels * 1000.0,
+                    wrong[0][0],
+                    wrong[1][0],
+                    wrong[0][1],
+                    wrong[1][1]
                 );
                 if texels == 4.0 {
                     println!("    {example:?}");
