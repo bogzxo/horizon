@@ -112,6 +112,21 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             priority: -3,
         },
         LightProbeVolume3D { size: Vec3::new(24.0, 4.0, 16.0), spacing: 0.5, blend: 0.75, priority: 2 },
+        GrassField3D {
+            size: Vec3::new(30.0, 5.0, 20.0),
+            spacing: 0.25,
+            slope_limit: 25.0,
+            layer: 0b101,
+            density: 0.5,
+            blades: 200.0,
+            blade_height: 0.5,
+            blade_width: 0.01,
+            full: 6.0,
+            reach: 60.0,
+            root: Color { r: 0.25, g: 0.5, b: 0.0, a: 1.0 },
+            tip: Color { r: 0.5, g: 1.0, b: 0.25, a: 1.0 },
+            painted: "Y2BgYAAA".into(),
+        },
         Camera3D { fov: 55.0, near: 0.1, active: false, projection: CameraProjection3D::Orthographic, height: 12.0 },
         SpringArm3D { length: 3.5, radius: 0.25, layer: 0b1010, return_speed: 6.0, late_look: false },
         RigidBody3D {
@@ -155,6 +170,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             volume: 0.8,
             pitch: 1.1,
             looping: true,
+            autoplay: true,
             spatialize: false,
             min_distance: 2.0,
             max_distance: 24.0,
@@ -178,7 +194,8 @@ fn state(world: &World) -> Vec<(String, String)> {
     }
     for (_id, entity) in world.iter() {
         add!(_id, entity; NaniteMesh3D, PrototypeBlock3D, Material3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
-            WorldEnvironment3D, ReflectionProbe3D, LightProbeVolume3D, Camera3D, SpringArm3D, RigidBody3D, CharacterBody3D, Collider3D,
+            WorldEnvironment3D, ReflectionProbe3D, LightProbeVolume3D, GrassField3D, Camera3D, SpringArm3D, RigidBody3D,
+            CharacterBody3D, Collider3D,
             BlockCollider3D, AudioSource3D, AudioListener3D);
     }
     out

@@ -1751,9 +1751,11 @@ version = "0.1.0"
 dependencies = [
  "allocation-counter",
  "arboard",
+ "base64 0.22.1",
  "bcdec_rs",
  "blake3",
  "bytemuck",
+ "flate2",
  "glam 0.34.3",
  "hidl-aot",
  "hidl-compiler",

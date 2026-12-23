@@ -1,0 +1,493 @@
+//! Sounds that have a place in a 3D scene. In every frame distance, side and cone become the volume and the balance of
+//! a voice of the mixer.
+//!
+//! An engine does this by itself for the scene it draws in 3D. It is heard from the first active
+//! [`AudioListener3D`](crate::components3d::AudioListener3D), and without one from the camera.
+
+use crate::scene::EntityId;
+
+#[cfg(feature = "audio")]
+pub(crate) use play::Sounds3D;
+
+/// What should start or stop, for the engine to carry out with the next frame. Among the resources of a
+/// [`World`](crate::scene::World).
+#[derive(Debug, Default)]
+pub struct SoundRequests3D {
+    asked: Vec<(EntityId, bool)>,
+}
+
+impl SoundRequests3D {
+    /// More are of no use, and nobody takes them from a world that isn't drawn.
+    const MOST: usize = 256;
+
+    /// Starts the [`AudioSource3D`](crate::components3d::AudioSource3D) of an entity, from the beginning if it plays
+    /// already.
+    pub fn play(&mut self, entity: EntityId) {
+        self.ask(entity, true);
+    }
+
+    pub fn stop(&mut self, entity: EntityId) {
+        self.ask(entity, false);
+    }
+
+    fn ask(&mut self, entity: EntityId, play: bool) {
+        if self.asked.len() == Self::MOST {
+            self.asked.remove(0);
+        }
+        self.asked.push((entity, play));
+    }
+}
+
+#[cfg(feature = "audio")]
+mod play {
+    use std::collections::HashMap;
+    use std::sync::{Arc, OnceLock};
+
+    use glam::{Affine3, Vec2, Vec3};
+    use horizon_audio::{
+        AudioBus, AudioMixer, AudioRolloffMode, PlayOptions, Sound, SoundHandle, compute_spatial,
+    };
+
+    use super::SoundRequests3D;
+    use crate::assets2d::SceneAssets;
+    use crate::assets3d::AssetPath;
+    use crate::components3d::{AudioBus3D, AudioRolloff3D, AudioSource3D};
+    use crate::content::ContentStore;
+    use crate::render3d::PageJobs;
+    use crate::scene::{ComponentId, World};
+
+    /// How much of a sound that is right beside the head is left out of the ear on the other side.
+    const SIDE: f32 = 0.8;
+    /// Nearer than this many metres a sound moves to the middle, or it would jump from ear to ear on the way through
+    /// the head.
+    const HEAD: f32 = 0.5;
+    /// The part of a cone's half angle over which it goes down to nothing.
+    const RIM: f32 = 0.25;
+    /// Seconds over which a sound ends whose entity is gone or switched off. At once would click.
+    const LET_GO: f32 = 0.05;
+
+    /// The volume and the balance of a source at `place`, as somebody at `ears` hears it.
+    fn heard(source: &AudioSource3D, place: &Affine3, ears: &Affine3) -> (f32, f32) {
+        if !source.spatialize {
+            return (source.volume, 0.0);
+        }
+        let to = Vec3::from(place.translation - ears.translation);
+        let away = to.length();
+        let rolloff = match source.rolloff {
+            AudioRolloff3D::Linear => AudioRolloffMode::Linear,
+            AudioRolloff3D::Logarithmic => AudioRolloffMode::Logarithmic,
+        };
+        let (near, far) = (source.min_distance, source.max_distance);
+        let (volume, _) = compute_spatial(Vec2::X * away, Vec2::ZERO, source.volume, near, far, 0.0, rolloff, true);
+        let direction = to.normalize_or_zero();
+        let right = Vec3::from(ears.matrix3.x_axis).normalize_or(Vec3::X);
+        let side = direction.dot(right) * SIDE * (away / HEAD).min(1.0);
+        let half = source.cone_angle.clamp(0.0, 360.0) * 0.5;
+        let cone = if half >= 180.0 || away < 1e-3 {
+            1.0
+        } else {
+            let ahead = Vec3::from(-place.matrix3.z_axis).normalize_or(Vec3::NEG_Z);
+            let angle = ahead.dot(-direction).clamp(-1.0, 1.0).acos().to_degrees();
+            ((half - angle) / (half * RIM).max(0.01)).clamp(0.0, 1.0)
+        };
+        (volume * cone, side)
+    }
+
+    /// Where the files of a scene are read from.
+    #[derive(Clone)]
+    enum Files {
+        Scene(SceneAssets),
+        Store(Arc<ContentStore>),
+        Global,
+    }
+
+    impl Files {
+        fn of(world: &World) -> Self {
+            if let Some(assets) = world.resources.get::<SceneAssets>() {
+                return Self::Scene(assets.clone());
+            }
+            world.resources.get::<Arc<ContentStore>>().map_or(Self::Global, |store| Self::Store(store.clone()))
+        }
+
+        fn load(&self, path: &str) -> Option<Sound> {
+            let store = match self {
+                Self::Scene(assets) => assets.assets().store(),
+                Self::Store(store) => store,
+                Self::Global => ContentStore::global(),
+            };
+            let loaded = Sound::load_from_store(store, path);
+            loaded.map_err(|error| crate::core::log_warning!("{path} can't be played: {error}")).ok()
+        }
+    }
+
+    /// Read and decoded on a thread of its own, because a minute of music takes many frames. `None` in it for a file
+    /// that can't be played.
+    type Clip = Arc<OnceLock<Option<Sound>>>;
+
+    /// A sound that was started and is not over.
+    struct Voice {
+        sound: Sound,
+        /// Nothing while it is out of earshot, so that a hundred torches don't take the voices of the mixer. It goes on
+        /// all the same.
+        handle: Option<SoundHandle>,
+        /// How far it was in seconds, and when that was, for the time without a handle.
+        at: f64,
+        when: f64,
+        /// What the mixer was told last.
+        told: (f32, f32, f32, bool),
+    }
+
+    /// Belongs to one component.
+    struct Source {
+        path: AssetPath,
+        clip: Clip,
+        /// It should start, and does as soon as its clip is there.
+        wanted: bool,
+        voice: Option<Voice>,
+        /// The frame that last came by.
+        seen: u32,
+    }
+
+    impl Source {
+        fn stop(&mut self, mixer: &AudioMixer, seconds: f32) {
+            self.wanted = false;
+            if let Some(handle) = self.voice.take().and_then(|voice| voice.handle) {
+                mixer.stop(handle, seconds);
+            }
+        }
+    }
+
+    /// The sounds of one scene.
+    #[derive(Default)]
+    pub(crate) struct Sounds3D {
+        sources: HashMap<ComponentId, Source>,
+        clips: HashMap<AssetPath, Clip>,
+        jobs: Option<Arc<dyn PageJobs>>,
+        mixer: Option<Arc<AudioMixer>>,
+        frames: u32,
+    }
+
+    impl Drop for Sounds3D {
+        fn drop(&mut self) {
+            if let Some(mixer) = &self.mixer {
+                self.sources.values_mut().for_each(|source| source.stop(mixer, LET_GO));
+            }
+        }
+    }
+
+    impl Sounds3D {
+        /// `places` has every source that is switched on, with its pose in this frame. `now` is in seconds.
+        pub fn update(
+            &mut self,
+            world: &mut World,
+            places: &[(ComponentId, Affine3)],
+            ears: Affine3,
+            mixer: &Arc<AudioMixer>,
+            now: f64,
+        ) {
+            if places.is_empty() && self.sources.is_empty() {
+                return;
+            }
+            if self.mixer.is_none() {
+                self.mixer = Some(mixer.clone());
+            }
+            self.frames = self.frames.wrapping_add(1);
+            for (id, _) in places {
+                self.meet(world, *id, mixer);
+            }
+            let frames = self.frames;
+            self.sources.retain(|id, source| {
+                if source.seen != frames {
+                    // A loop that is only switched off goes on when it is switched on again.
+                    let loops = source.wanted || source.voice.as_ref().is_some_and(|voice| voice.told.3);
+                    source.stop(mixer, LET_GO);
+                    source.wanted = loops;
+                }
+                source.seen == frames || world.component::<AudioSource3D>(*id).is_some()
+            });
+            if let Some(requests) = world.resources.get_mut::<SoundRequests3D>() {
+                for (entity, play) in requests.asked.drain(..) {
+                    let Some((id, _)) = places.iter().find(|(id, _)| id.owner == entity) else { continue };
+                    let Some(source) = self.sources.get_mut(id) else { continue };
+                    source.stop(mixer, 0.0);
+                    source.wanted = play;
+                }
+            }
+            for (id, place) in places {
+                let (Some(from), Some(source)) = (world.component::<AudioSource3D>(*id), self.sources.get_mut(id)) else {
+                    continue;
+                };
+                let (volume, side) = heard(from, place, &ears);
+                if source.wanted
+                    && let Some(sound) = source.clip.get()
+                {
+                    source.wanted = false;
+                    source.voice = sound.clone().map(|sound| Voice::new(sound, now));
+                }
+                if let Some(voice) = &mut source.voice
+                    && !voice.go_on(mixer, from, (volume, side), now)
+                {
+                    source.voice = None;
+                }
+            }
+        }
+
+        /// Makes sure that a source is known, and that its clip is on its way.
+        fn meet(&mut self, world: &World, id: ComponentId, mixer: &AudioMixer) {
+            let Some(from) = world.component::<AudioSource3D>(id) else { return };
+            if let Some(source) = self.sources.get_mut(&id)
+                && source.path == from.clip
+            {
+                source.seen = self.frames;
+                return;
+            }
+            let clip = self.clip(world, &from.clip);
+            let source = self.sources.entry(id).or_insert_with(|| Source {
+                path: from.clip.clone(),
+                clip: clip.clone(),
+                wanted: from.autoplay,
+                voice: None,
+                seen: 0,
+            });
+            source.seen = self.frames;
+            if source.path != from.clip {
+                // Somebody chose another file while it played.
+                let plays = source.wanted || source.voice.is_some();
+                source.stop(mixer, LET_GO);
+                (source.path, source.clip, source.wanted) = (from.clip.clone(), clip, plays);
+            }
+        }
+
+        fn clip(&mut self, world: &World, path: &AssetPath) -> Clip {
+            if let Some(clip) = self.clips.get(path) {
+                return clip.clone();
+            }
+            let clip = Clip::default();
+            self.clips.insert(path.clone(), clip.clone());
+            if path.as_str().is_empty() {
+                let _ = clip.set(None);
+                return clip;
+            }
+            let jobs = self.jobs.get_or_insert_with(|| {
+                #[cfg(target_arch = "wasm32")]
+                return Arc::new(crate::render3d::InlineJobs);
+                #[cfg(not(target_arch = "wasm32"))]
+                Arc::new(crate::core::threading::WorkScheduler::new(1))
+            });
+            let (files, path, into) = (Files::of(world), path.clone(), clip.clone());
+            jobs.start(Box::new(move || {
+                let _ = into.set(files.load(path.as_str()));
+            }));
+            clip
+        }
+
+        #[cfg(test)]
+        fn give(&mut self, path: &str, sound: Sound) {
+            self.clips.insert(AssetPath::new(path), Arc::new(OnceLock::from(Some(sound))));
+        }
+    }
+
+    impl Voice {
+        fn new(sound: Sound, now: f64) -> Self {
+            Self { sound, handle: None, at: 0.0, when: now, told: (0.0, 0.0, 1.0, false) }
+        }
+
+        /// Tells the mixer what is new. Whether it isn't over yet.
+        fn go_on(&mut self, mixer: &AudioMixer, from: &AudioSource3D, (volume, side): (f32, f32), now: f64) -> bool {
+            let (audible, pitch, looping) = (volume > 0.0, from.pitch, from.looping);
+            if let Some(handle) = self.handle {
+                let Some(at) = mixer.position(handle) else { return false };
+                if !audible {
+                    mixer.stop(handle, 0.0);
+                    (self.handle, self.at, self.when) = (None, at, now);
+                    self.told.3 = looping;
+                    return true;
+                }
+                let told = std::mem::replace(&mut self.told, (volume, side, pitch, looping));
+                if told.0 != volume {
+                    mixer.set_volume(handle, volume);
+                }
+                if told.1 != side {
+                    mixer.set_pan(handle, side);
+                }
+                if told.2 != pitch {
+                    mixer.set_pitch(handle, pitch);
+                }
+                if told.3 != looping {
+                    mixer.set_loop(handle, looping);
+                }
+                return true;
+            }
+            let length = f64::from(self.sound.duration());
+            let mut at = self.at + (now - self.when) * f64::from(pitch.max(0.0));
+            if at >= length {
+                if !looping || length <= 0.0 {
+                    return false;
+                }
+                at %= length;
+            }
+            (self.at, self.when) = (at, now);
+            self.told = (volume, side, pitch, looping);
+            if audible {
+                let bus = match from.bus {
+                    AudioBus3D::Music => AudioBus::Music,
+                    AudioBus3D::Effects => AudioBus::Effects,
+                    AudioBus3D::Interface => AudioBus::Interface,
+                };
+                let fade_in = if at == 0.0 { from.fade_in } else { 0.0 };
+                let start_seconds = at as f32;
+                let options = PlayOptions { bus, volume, pitch, pan: side, looping, fade_in, start_seconds };
+                self.handle = Some(mixer.play_with(Some(&self.sound), options));
+            }
+            true
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::components3d::{AudioListener3D, Camera3D};
+        use crate::physics3d::SpringArm3D;
+        use crate::scene::{EntityId, Transform3D};
+        use crate::scene3d::{Extractor3D, ViewRequest3D};
+
+        const RATE: u32 = 48_000;
+
+        fn at(x: f32, y: f32, z: f32) -> Affine3 {
+            Affine3::from_translation(Vec3::new(x, y, z))
+        }
+
+        #[test]
+        fn distance_side_and_cone_are_heard() {
+            let source = AudioSource3D { min_distance: 2.0, max_distance: 12.0, ..Default::default() };
+            let ears = at(0.0, 0.0, 0.0);
+            let near = |a: (f32, f32), b: (f32, f32)| {
+                assert!((a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4, "{a:?} and not {b:?}");
+            };
+            near(heard(&source, &at(0.0, 0.0, -1.0), &ears), (1.0, 0.0));
+            near(heard(&source, &at(0.0, 0.0, -7.0), &ears), (0.5, 0.0));
+            near(heard(&source, &at(7.0, 0.0, 0.0), &ears), (0.5, SIDE));
+            near(heard(&source, &at(-7.0, 0.0, 0.0), &ears), (0.5, -SIDE));
+            near(heard(&source, &at(0.0, 12.0, 0.0), &ears), (0.0, 0.0));
+            // Whoever turns round has it on the other side.
+            let turned = Affine3::from_rotation_y(std::f32::consts::PI);
+            near(heard(&source, &at(7.0, 0.0, 0.0), &turned), (0.5, -SIDE));
+            // Right through the head.
+            near(heard(&source, &at(0.0, 0.0, 0.0), &ears), (1.0, 0.0));
+
+            // It looks along -Z, so away from somebody behind it.
+            let cone = AudioSource3D { cone_angle: 90.0, ..source.clone() };
+            near(heard(&cone, &at(0.0, 0.0, 1.0), &ears), (1.0, 0.0));
+            near(heard(&cone, &at(0.0, 0.0, -1.0), &ears), (0.0, 0.0));
+            let flat = AudioSource3D { spatialize: false, volume: 0.3, ..cone };
+            near(heard(&flat, &at(99.0, 0.0, 0.0), &ears), (0.3, 0.0));
+        }
+
+        /// A world with a camera on an arm of 4 m, and a horn of one second to the left of the player.
+        struct Stage {
+            world: World,
+            extractor: Extractor3D,
+            sounds: Sounds3D,
+            mixer: Arc<AudioMixer>,
+            horn: EntityId,
+            now: f64,
+        }
+
+        impl Stage {
+            fn new(horn: AudioSource3D) -> Self {
+                let mut world = World::new();
+                let place = |world: &mut World, at: Vec3| {
+                    let id = world.spawn("");
+                    let pose = Transform3D { position: at, ..Default::default() };
+                    world.set_spatial(id, crate::scene::Spatial::D3(pose));
+                    id
+                };
+                let player = place(&mut world, Vec3::ZERO);
+                world.add(player, SpringArm3D { length: 4.0, ..Default::default() });
+                let camera = place(&mut world, Vec3::ZERO);
+                world.set_parent(camera, Some(player));
+                world.add(camera, Camera3D::default());
+                let id = place(&mut world, Vec3::new(-3.0, 0.0, 4.0));
+                world.add(id, AudioSource3D { clip: AssetPath::new("horn.ogg"), ..horn });
+                let mut sounds = Sounds3D::default();
+                sounds.give("horn.ogg", Sound::from_levels(&vec![0.5; RATE as usize * 2], RATE, "horn").unwrap());
+                let mixer = Arc::new(AudioMixer::new(RATE));
+                Self { world, extractor: Extractor3D::default(), sounds, mixer, horn: id, now: 0.0 }
+            }
+
+            /// A frame of a tenth of a second, and what is heard left and right in its last moment.
+            fn frame(&mut self) -> [f32; 2] {
+                self.extractor.extract(&self.world, 1.0, &[ViewRequest3D::default()]);
+                let ears = self.extractor.ears(&self.world, 1.0).unwrap();
+                self.sounds.update(&mut self.world, self.extractor.sounds(), ears, &self.mixer, self.now);
+                self.now += 0.1;
+                let out = self.mixer.render_frames(RATE as usize / 10);
+                [out[out.len() - 2], out[out.len() - 1]]
+            }
+
+            fn ask(&mut self, play: bool) {
+                self.world.resources.get_or_default::<SoundRequests3D>().ask(self.horn, play);
+            }
+
+            fn put(&mut self, x: f32) {
+                let entity = self.world.entity_mut(self.horn).unwrap();
+                entity.transform3d_mut().unwrap().position.x = x;
+            }
+        }
+
+        #[test]
+        fn a_script_starts_and_stops_a_sound_with_a_place() {
+            let mut stage = Stage::new(AudioSource3D { min_distance: 4.0, ..Default::default() });
+            assert_eq!(stage.frame(), [0.0; 2]);
+            stage.ask(true);
+            // Heard from the end of the arm, so exactly from the left.
+            let [left, right] = stage.frame();
+            assert!((left - 0.5).abs() < 1e-3 && (right - 0.1).abs() < 1e-3, "{left} {right}");
+            stage.put(3.0);
+            let [left, right] = stage.frame();
+            assert!((left - 0.1).abs() < 1e-3 && (right - 0.5).abs() < 1e-3, "{left} {right}");
+            stage.ask(false);
+            assert_eq!(stage.frame(), [0.0; 2]);
+            stage.ask(true);
+            let heard = (0..20).take_while(|_| stage.frame() != [0.0; 2]).count();
+            assert!((9..=11).contains(&heard), "a second of sound was heard for {heard} tenths");
+        }
+
+        #[test]
+        fn a_loop_starts_with_the_scene_and_takes_no_voice_when_it_is_far() {
+            let source = AudioSource3D { autoplay: true, looping: true, ..Default::default() };
+            let mut stage = Stage::new(source);
+            assert!(stage.frame()[0] > 0.1);
+            stage.put(500.0);
+            assert_eq!(stage.frame(), [0.0; 2]);
+            assert_eq!(stage.mixer.playing(), 0);
+            for _ in 0..15 {
+                stage.frame();
+            }
+            stage.put(-3.0);
+            assert!(stage.frame()[0] > 0.1);
+            // It went on while nobody heard it: 1.8 seconds have passed, and the last tenth of them was heard.
+            let voice = stage.sounds.sources.values().next().unwrap().voice.as_ref().unwrap();
+            let at = stage.mixer.position(voice.handle.unwrap()).unwrap();
+            assert!((at - 0.8).abs() < 0.01, "{at}");
+
+            // Switched off it is silent, and goes on afterwards.
+            stage.world.set_entity_enabled(stage.horn, false);
+            stage.frame();
+            assert_eq!(stage.frame(), [0.0; 2]);
+            stage.world.set_entity_enabled(stage.horn, true);
+            assert!(stage.frame()[0] > 0.1);
+            stage.world.destroy(stage.horn);
+            stage.frame();
+            assert!(stage.sounds.sources.is_empty() && stage.mixer.playing() == 0);
+        }
+
+        #[test]
+        fn a_listener_of_its_own_comes_before_the_camera() {
+            let mut stage = Stage::new(AudioSource3D { autoplay: true, min_distance: 1.0, ..Default::default() });
+            stage.world.add(stage.horn, AudioListener3D::default());
+            let [left, right] = stage.frame();
+            assert!((left - 0.5).abs() < 1e-3 && (right - 0.5).abs() < 1e-3, "{left} {right}");
+        }
+    }
+}

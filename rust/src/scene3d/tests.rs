@@ -73,6 +73,25 @@ fn instance(frame: &WorldFrame3D, id: EntityId) -> (usize, GpuInstance) {
     (at, *instance)
 }
 
+/// So that the line round a selection doesn't need the whole scene to be drawn again.
+#[test]
+fn a_mark_is_told_apart_from_a_change() {
+    let mut stage = Stage::new();
+    let [one, other] = [Vec3::ZERO, Vec3::X].map(|at| stage.mesh(at));
+    for _ in 0..3 {
+        stage.frame();
+    }
+    let quiet = stage.frame();
+    assert!(quiet.moved.is_empty());
+    stage.extractor.mark([one]);
+    let marked = stage.frame();
+    assert!(!marked.moved.is_empty() && marked.only_marks);
+    stage.extractor.mark([other]);
+    stage.move_to(one, Vec3::Y);
+    let moved = stage.frame();
+    assert!(!moved.moved.is_empty() && !moved.only_marks);
+}
+
 /// 10,000 entities, a tenth of which move and all others stand still, over 100 frames.
 #[test]
 #[cfg_attr(not(feature = "allocation-counts"), ignore = "needs the feature allocation-counts")]
