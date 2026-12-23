@@ -112,6 +112,8 @@ pub struct Record {
     pub kind: Kind,
     /// From the parent up to the root.
     pub ancestors: Vec<EntityId>,
+    /// Whether one of them is moved by physics, and this one goes along.
+    pub carried: bool,
     pub place: Place,
     pub body: Option<RigidBodyHandle>,
     pub rigid: Option<RigidBody3D>,
@@ -143,6 +145,8 @@ pub struct State {
     pub ground: crate::ground::GroundLog,
     // From here on nothing outlives a step.
     pub ids: Vec<EntityId>,
+    /// Colliders that [`State::sync`] has moved. The queries learn from the step where they are now.
+    pub moved: Vec<ColliderHandle>,
     pub events: Collector,
     pub walk: crate::character::Scratch,
 }
@@ -154,6 +158,7 @@ impl State {
 
     pub fn step(&mut self, dt: f32, gravity: Vec3) {
         self.sim.params.dt = dt;
+        self.moved.clear();
         self.contacts.changes.clear();
         for (entity, impulse, at) in self.pushes.drain(..) {
             let Some(record) = self.records.get(&entity).filter(|r| r.kind == Kind::Dynamic) else { continue };
@@ -211,6 +216,13 @@ impl State {
         }
         self.ids = ids;
         self.contacts.finish();
+    }
+
+    /// Tells the queries what [`State::sync`] has moved, when no step follows that would.
+    pub fn settle(&mut self) {
+        for handle in self.moved.drain(..) {
+            self.sim.refresh(handle);
+        }
     }
 
     fn read_events(&mut self) {

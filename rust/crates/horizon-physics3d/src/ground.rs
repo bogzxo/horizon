@@ -37,8 +37,11 @@ impl Default for GroundLog {
 }
 
 impl State {
-    /// Call it before and after a change of the collider.
-    pub fn note_ground(&mut self, handle: ColliderHandle) {
+    /// Call it before and after a change of the collider. `carried` is that of its [`Record`](crate::solver::Record).
+    pub fn note_ground(&mut self, handle: ColliderHandle, carried: bool) {
+        if carried {
+            return;
+        }
         let Some(collider) = self.sim.colliders.get(handle) else { return };
         if collider.parent().is_some() || collider.is_sensor() {
             return;
@@ -69,13 +72,16 @@ impl Physics3D {
         (version >= log.since).then(|| after.map(|(_, low, high)| (*low, *high)))
     }
 
-    /// The first thing straight below that stands still: no body, no character and no sensor.
+    /// The first thing straight below that stands still: no body, no character, nothing that goes along with one,
+    /// such as its arms, and no sensor.
     pub fn ground_below(&self, from: Vec3, distance: f32, mask: u32) -> Option<Hit3D> {
         let state = self.state();
-        let test = |_: ColliderHandle, collider: &Collider| {
+        let test = |handle: ColliderHandle, collider: &Collider| {
+            let record = || state.records.get(&state.owner(handle)?);
             collider.parent().is_none()
                 && !collider.is_sensor()
                 && collider.collision_groups().memberships.bits() & mask != 0
+                && !record().is_some_and(|record| record.carried)
         };
         let queries = state.sim.queries(QueryFilter::default().predicate(&test));
         let ray = Ray::new(vector(from), vector(Vec3::NEG_Y));

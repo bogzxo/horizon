@@ -120,8 +120,9 @@ impl State {
         let mut colliders = std::mem::take(&mut record.colliders);
         // The component may have changed since the last sync, and then it is safe to make them all again.
         let known = colliders.iter().any(|c| c.source == *source);
+        let carried = record.carried;
         for collider in colliders.iter_mut().filter(|c| !known || c.source == *source) {
-            self.remove_collider(id, collider.handle.take());
+            self.remove_collider(id, collider.handle.take(), carried);
         }
         if let Some(record) = self.records.get_mut(&id) {
             record.colliders = colliders;
@@ -132,7 +133,7 @@ impl State {
         let Some(record) = self.records.remove(&id) else { return };
         self.uneven.remove(&id);
         for collider in &record.colliders {
-            self.remove_collider(id, collider.handle);
+            self.remove_collider(id, collider.handle, record.carried);
         }
         if let Some(walk) = &record.character {
             for other in &walk.touching {
@@ -146,9 +147,9 @@ impl State {
         }
     }
 
-    fn remove_collider(&mut self, id: EntityId, handle: Option<ColliderHandle>) {
+    fn remove_collider(&mut self, id: EntityId, handle: Option<ColliderHandle>, carried: bool) {
         let Some(handle) = handle else { return };
-        self.note_ground(handle);
+        self.note_ground(handle, carried);
         self.owners.remove(&handle.into_raw_parts());
         let sim = &mut self.sim;
         let sensor = sim.colliders.get(handle).is_some_and(|c| c.is_sensor());
@@ -203,7 +204,7 @@ impl State {
         }
         while record.colliders.len() > slot {
             let extra = record.colliders.pop().expect("there is one more");
-            self.remove_collider(id, extra.handle);
+            self.remove_collider(id, extra.handle, record.carried);
         }
         self.sync_mass(&mut record);
         if let (Some(component), hull) = (wanted.character, hull(&record)) {
@@ -232,6 +233,8 @@ impl State {
             next = world.parent_of(parent).flatten();
         }
         record.ancestors.truncate(depth);
+        let moves = |id: &EntityId| self.records.get(id).is_some_and(|r| r.kind != Kind::Static);
+        record.carried = record.ancestors.iter().any(moves);
     }
 
     fn sync_body(&mut self, record: &mut Record, wanted: &Wanted<'_>, moved: bool) {
@@ -281,12 +284,12 @@ impl State {
             // A collider of a body goes along with it. A static one is moved by itself.
             if let (true, Kind::Static, Some(handle)) = (moved, record.kind, handle) {
                 let at = record.place.pose() * local(&source, record.place.scale);
-                self.note_ground(handle);
+                self.note_ground(handle, record.carried);
                 if let Some(collider) = self.sim.colliders.get_mut(handle) {
                     collider.set_position(at);
                 }
-                self.note_ground(handle);
-                self.sim.refresh(handle);
+                self.note_ground(handle, record.carried);
+                self.moved.push(handle);
             }
             return;
         }
@@ -296,15 +299,15 @@ impl State {
         if let Some((shape, built)) = shape {
             next.built = built;
             if let Some(handle) = handle {
-                self.note_ground(handle);
+                self.note_ground(handle, record.carried);
             }
             next.handle = Some(self.put_collider(record, &next.source, handle, shape));
         } else {
-            self.remove_collider(id, handle);
+            self.remove_collider(id, handle, record.carried);
         }
         if let Some(handle) = next.handle {
             self.owners.insert(handle.into_raw_parts(), id);
-            self.note_ground(handle);
+            self.note_ground(handle, record.carried);
             self.sim.refresh(handle);
         }
         match record.colliders.get_mut(slot) {

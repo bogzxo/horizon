@@ -1124,7 +1124,7 @@ fn what_a_crowd_costs() {
             crowd.steer(tick);
             let Scene { world, physics, .. } = &mut crowd.scene;
             let mut marks = [std::time::Instant::now(); 4];
-            physics.sync(world);
+            physics.state.as_mut().unwrap().sync(world, &physics.shapes);
             marks[1] = std::time::Instant::now();
             physics.step(DT, GRAVITY);
             marks[2] = std::time::Instant::now();
@@ -1134,12 +1134,13 @@ fn what_a_crowd_costs() {
             times.push([part(0) + part(1) + part(2), part(0), part(1), part(2)]);
         }
         times.drain(..20);
+        let mean = times.iter().map(|t| t[0]).sum::<f64>() / times.len() as f64;
         let mut middle = |at: usize, part: usize| {
             times.sort_by(|a, b| a[at].total_cmp(&b[at]));
             times[times.len() * part / 100][at]
         };
         println!(
-            "{name:21}: {:7.1} us per tick, worst of a hundred {:7.1}, reading the world {:6.1}, step {:7.1}, writing {:5.1}",
+            "{name:21}: {:7.1} us per tick, mean {mean:7.1}, worst of a hundred {:7.1}, reading the world {:6.1}, step {:7.1}, writing {:5.1}",
             middle(0, 50), middle(0, 99), middle(1, 50), middle(2, 50), middle(3, 50)
         );
     }
@@ -1153,9 +1154,17 @@ fn the_paths_of_a_crowd() {
     let mut out = String::new();
     for (name, count, apart, mannequins) in [("crowded", 36, 1.0, true), ("apart", 16, 2.5, true), ("bare", 25, 0.8, false)] {
         let mut crowd = Crowd::new(count, apart, mannequins);
+        let mut in_game = Crowd::new(count, apart, mannequins);
         for tick in 0..600 {
             crowd.steer(tick);
+            in_game.steer(tick);
+            // One world is told where things are before the step, and one learns it from the step, as in a game.
             crowd.scene.step();
+            let Scene { world, physics, .. } = &mut in_game.scene;
+            physics.state.as_mut().unwrap().sync(world, &physics.shapes);
+            physics.step(DT, GRAVITY);
+            physics.write_back(world);
+            assert!(crowd.walkers.iter().all(|&id| crowd.scene.position(id) == in_game.scene.position(id)), "tick {tick}");
             for id in &crowd.walkers {
                 let (at, state) = (crowd.scene.position(*id), crowd.scene.state(*id));
                 let flags = [state.on_floor, state.on_wall, state.on_ceiling].map(u8::from);

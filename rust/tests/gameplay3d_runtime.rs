@@ -1540,6 +1540,12 @@ behaviour Guard {
                 game.world.capture_transforms();
                 let start = Instant::now();
                 game.host.end_tick(&mut game.world, DT).unwrap();
+                if std::env::var("WHERE").is_ok() && heroes == 100 && tick % 20 == 0 {
+                    let at: Vec<_> = (0..heroes).map(|i| game.at(&format!("Hero{i}"))).collect();
+                    let near = at.iter().map(|a| at.iter().filter(|b| (**b - *a).length() < 1.0).count() - 1).sum::<usize>();
+                    let high = at.iter().filter(|a| a.y > 0.5).count();
+                    println!("tick {tick} physics {:.0} first {:?} near {near} high {high}", physics.as_secs_f64() * 1e6, at[0]);
+                }
                 if tick > 60 {
                     times.push([scripts + start.elapsed(), physics].map(|time| time.as_secs_f64() * 1e6));
                 }
