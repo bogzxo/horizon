@@ -547,6 +547,20 @@ behaviour Counter(speed: f32 = 60.0) for prefabs.Unit {{
     let unit = world.find("Unit").unwrap();
     let score = host.script_field(unit, "counter", "score").unwrap();
     assert!(matches!(score, horizon::hidl::Value::Number(n) if n == 50.0), "{score:?}");
+
+    // Saving the script is enough. One with a mistake changes nothing.
+    let (mut host, mut world) = make_world(make_script(Some(20)));
+    while host.step(&mut world, DT, &TickInput::default()).is_ok() {}
+    let broken = ScriptSource::new("scripts/Counter.hor", "behaviour Counter( {");
+    assert!(host.reload_scripts(&mut world, &[broken]).is_err());
+    assert!(host.step(&mut world, DT, &TickInput::default()).is_err());
+    host.reload_scripts(&mut world, &[make_script(None)]).unwrap();
+    while host.tick() < 25 {
+        host.step(&mut world, DT, &TickInput::default()).unwrap();
+    }
+    let unit = world.find("Unit").unwrap();
+    let score = host.script_field(unit, "counter", "score").unwrap();
+    assert!(matches!(score, horizon::hidl::Value::Number(n) if n == 50.0), "{score:?}");
 }
 
 #[test]

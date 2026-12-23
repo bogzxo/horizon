@@ -3849,14 +3849,31 @@ impl GameplayHost {
     /// keeping every live instance and component record: fields are matched by name, new
     /// fields take their defaults, removed ones are dropped, and a behaviour's `on reload(old)`
     /// runs with a copy of what it held. The world is untouched.
+    ///
+    /// After a fault the game goes back to where the tick that failed began, and does it once more with the new
+    /// scripts. Without a history it goes on from where it is.
     pub fn reload_scripts(
         &mut self,
         world: &mut World,
         edits: &[ScriptSource],
     ) -> Result<ReloadReport, GameplayError> {
-        if self.fault.is_some() {
-            return Err(GameplayError::Reload("the VM is paused on a fault".into()));
+        let Some(fault) = self.fault.clone() else {
+            return self.swap_scripts(world, edits);
+        };
+        self.reloadable()?;
+        let before = fault.tick.saturating_sub(1);
+        if self.ring().get(before).is_some() {
+            self.rewind_to_tick(world, before)?;
         }
+        self.fault = None;
+        let done = self.swap_scripts(world, edits);
+        if done.is_err() {
+            self.fault = Some(fault);
+        }
+        done
+    }
+
+    fn swap_scripts(&mut self, world: &mut World, edits: &[ScriptSource]) -> Result<ReloadReport, GameplayError> {
         self.reloadable()?;
         if self.is_stopped() {
             self.reload_later(edits);
