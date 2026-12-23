@@ -1224,6 +1224,33 @@ fn geometry_is_asked_for_after_a_rest() {
     });
 }
 
+/// The line in the log names the pages that never came to rest.
+#[test]
+fn the_log_says_what_waits() {
+    let mut state = vec![0; 1024];
+    // One page drawn from rough geometry, by the word that holds a bit for each slot.
+    (state[3], state[5], state[8], state[292]) = (2, 4, 1 << 2, 1);
+    let slots = [[0; 4], [8, 70, 70 << 20, 1], [9, 70, 66 << 20, 0], [10, 69, 0, 1], [11, 70, 0, 0]];
+    let line = super::what_waits(&state, &slots, "lamps late");
+    for part in ["In frame 70 3 pages", "4 new ones", "4 of 5 places", "2 pages drawn, 1 waited, 1 came", "lamps late", ": 1 7 0x1 70, 2 8 0x0 66"] {
+        assert!(line.contains(part), "{part} is missing in: {line}");
+    }
+}
+
+/// Without an answer from the GPU nobody waits for ever, and what moves or loads begins the wait anew.
+#[test]
+fn nobody_waits_for_ever() {
+    use super::still::{LONGEST, Still};
+    let mut still = Still::default();
+    still.stir(5);
+    assert!(still.waits(5) && still.waits(4 + LONGEST) && !still.waits(5 + LONGEST));
+    still.loads(300);
+    assert!(still.waits(299 + LONGEST) && !still.waits(300 + LONGEST));
+    assert!(still.gives_up(300 + LONGEST) && !still.gives_up(299 + LONGEST) && !still.gives_up(301 + LONGEST));
+    still.stir(2_000);
+    assert!(still.waits(2_000) && !still.waits(2_000 + LONGEST));
+}
+
 /// Draws until the passes rest, while all the geometry of the ball that is asked for comes after a frame. Pages that wait
 /// are looked at again every 16 frames, so this takes some rounds.
 fn rests_once_all_is_there(rig: &mut Rig, ball: &horizon_nanite::NaniteMesh, there: &mut [bool]) {

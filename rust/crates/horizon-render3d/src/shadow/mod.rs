@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
+use horizon_core::log_warning;
 use horizon_nanite::MAX_BVH_LEVELS;
 use horizon_nanite::gpu::*;
 use wgpu::util::DownloadBuffer;
@@ -510,6 +511,36 @@ impl Recorder<'_, '_> {
     }
 }
 
+/// The line for the log when shadows never come to rest: `state` and `slots` of store.wgsl after the last frame.
+fn what_waits(state: &[u32], slots: &[[u32; 4]], known: &str) -> String {
+    let [budget, overflow, drawn, requests, unrest] = [0, 1, 3, 5, 292].map(|word: usize| state[word]);
+    let clock = slots.iter().map(|slot| slot[1]).max().unwrap_or(0);
+    let wanted = || slots.iter().enumerate().filter(|(_, slot)| slot[0] != 0 && slot[1] == clock);
+    let is_rough = |at: usize| state[8 + at / 32] >> (at % 32) & 1 != 0 || slots[at][3] & 2 != 0;
+    let stale = wanted().filter(|(_, slot)| slot[3] & 1 != 0).count();
+    let rough = wanted().filter(|(at, _)| is_rough(*at)).count();
+    let mut line = format!(
+        "The shadows did not come to rest in {} frames, so nobody waits for them any longer. In frame {clock} {} pages were \
+         wanted and {} new ones asked for, {} of {} places were taken, {} pages drawn, {stale} waited, {rough} came from rough \
+         geometry. Lamps {:.2} levels coarser, page budget {}, full lists {:#x}, unrest {}, {known}. Slot, page, state and the \
+         frame it was asked for, of the first that waited or were rough:",
+        still::LONGEST,
+        wanted().count(),
+        requests,
+        slots.iter().filter(|slot| slot[0] != 0).count(),
+        slots.len(),
+        drawn,
+        f32::from_bits(state[S_COARSER as usize]),
+        budget,
+        overflow,
+        unrest,
+    );
+    for (at, slot) in wanted().filter(|(at, slot)| slot[3] & 1 != 0 || is_rough(*at)).take(8) {
+        line += &format!(" {at} {} {:#x} {},", slot[0] - 1, slot[3], slot[2] >> 20);
+    }
+    line.trim_end_matches([',', ':']).into()
+}
+
 /// Metres a pixel covers at a distance of one metre, or anywhere in an orthographic view.
 fn pixel_size(camera: &Camera, height: u32) -> (f32, bool) {
     match camera.projection {
@@ -620,9 +651,10 @@ impl Shadow {
         Some(([&pool.state, &pool.slots, &pool.masks], self.scratch.shadows.view_count))
     }
 
-    /// Whether pages may still be waiting to be drawn. So it is while anything moves, and for some frames after that.
+    /// Whether pages may still be waiting to be drawn. So it is while anything moves, and for some frames after that, but
+    /// never for more than [`still::LONGEST`].
     pub fn is_waiting(&self) -> bool {
-        self.shown && !self.still.is_calm()
+        self.shown && self.still.waits(self.clock)
     }
 
     /// Leaves the atlas, the page table and the shadow views in `SceneResources`. `meshes` is what `Stream::loaded` says.
@@ -654,12 +686,18 @@ impl Shadow {
             // world named it.
             let arrived = std::mem::replace(&mut self.meshes, meshes) != meshes;
             self.loading = arrived || missing != 0;
+            if self.loading {
+                self.still.loads(self.clock + 1);
+            }
             self.resting = self.rests(ctx, everything || arrived);
             if !self.resting {
                 if let Some(kit) = self.kit.as_ref().filter(|_| self.locals.is_late()) {
                     self.follow.ask(ctx.gpu, &kit.pool.state, self.clock);
                 }
                 self.clock += 1;
+                if self.still.gives_up(self.clock) {
+                    self.say_what_waits(ctx, missing);
+                }
                 self.begin_frame(ctx, everything, arrived);
             }
             (self.epoch, self.frame, self.shown) = (ctx.world.epoch, Some(ctx.frame), true);
@@ -674,6 +712,43 @@ impl Shadow {
         if let Some((set, taken)) = &mut self.times {
             *taken = set.count().min(*taken + MARKS);
         }
+    }
+
+    /// Writes into the log what the last frame wanted and what was missing, for finding out why shadows never came to rest.
+    fn say_what_waits(&self, ctx: &FrameContext<'_>, missing: u32) {
+        let (Some(kit), gpu) = (&self.kit, ctx.gpu) else { return };
+        let (state, slots) = (&kit.pool.state, &kit.pool.slots);
+        let places = kit.pool.slot_count() as usize;
+        let settings = &ctx.view.settings;
+        let known = format!(
+            "{} views, {} pages of geometry missing, lamps {}, at most {} pages and {} work a frame",
+            self.scratch.shadows.view_count,
+            missing,
+            if self.locals.is_late() { "late" } else { "in place" },
+            settings.shadow_page_limit,
+            settings.shadow_work_limit
+        );
+        // Whichever arrives last writes the line.
+        let both = Arc::new(Mutex::new((vec![], vec![])));
+        let say = move |found: &(Vec<u32>, Vec<[u32; 4]>)| {
+            if !found.0.is_empty() && !found.1.is_empty() {
+                log_warning!("{}", what_waits(&found.0, &found.1, &known));
+            }
+        };
+        let (other, say_too) = (both.clone(), say.clone());
+        let words = state.slice(..(S_SHOWN + VIEW_WORDS as u64) * 4);
+        DownloadBuffer::read_buffer(&gpu.device, &gpu.queue, &words, move |bytes| {
+            if let (Ok(bytes), Ok(mut found)) = (bytes, both.lock()) {
+                found.0 = bytemuck::pod_collect_to_vec(&bytes);
+                say(&found);
+            }
+        });
+        DownloadBuffer::read_buffer(&gpu.device, &gpu.queue, &slots.slice(..places as u64 * 16), move |bytes| {
+            if let (Ok(bytes), Ok(mut found)) = (bytes, other.lock()) {
+                found.1 = bytemuck::pod_collect_to_vec(&bytes);
+                say_too(&found);
+            }
+        });
     }
 
     /// Whether the shadows of the last frame are right for all views of this one.
