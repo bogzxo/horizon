@@ -2027,10 +2027,10 @@ impl GameEngine {
         self.apply_interface_scale();
         let diagnostics = std::sync::Arc::clone(&self.diagnostics);
         let stages = &diagnostics.frames;
-        let elapsed = if elapsed.is_finite() {
-            elapsed.max(0.)
-        } else {
-            0.
+        let elapsed = match self.capture.options().frame_time {
+            Some(fixed) => fixed as f32,
+            None if elapsed.is_finite() => elapsed.max(0.),
+            None => 0.,
         };
         self.runtime += elapsed as f64;
         let dt = elapsed.min(self.config.max_delta.max(0.));
