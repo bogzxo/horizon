@@ -184,10 +184,15 @@ const SAME_PLACE = 0.01;
 /// Swings count up to here under a camera that moves. What just came into view beside an edge has the swing of that edge.
 const MOVING_SWING = 0.1;
 
-/// In 62 bits. `chance`, 0 to 1, rounds up or down, or a long mean would never get to where it is going.
-fn pack_kept(k: Kept, chance: f32) -> vec2<u32> {
-    let way = vec3<u32>(clamp(k.closed.xyz * 0.5 + 0.5, vec3<f32>(0.0), vec3<f32>(1.0)) * 1022.0 + chance);
-    let share = u32(clamp(k.closed.w, 0.0, 1.0) * 2046.0 + chance);
+/// A frame that is no further than this from the mean, a step and a half of what the bits hold, is where the mean is going.
+const THERE = vec4<f32>(1.5 / 511.0, 1.5 / 511.0, 1.5 / 511.0, 1.5 / 2046.0);
+
+/// In 62 bits. `chance`, 0 to 1, rounds up or down, or a long mean would never get to where it is going. Once it `is_there`
+/// the light is rounded to what is nearest, or a picture in which nothing moves would never come to rest.
+fn pack_kept(k: Kept, chance: f32, is_there: bool) -> vec2<u32> {
+    let up = select(chance, 0.5, is_there);
+    let way = vec3<u32>(clamp(k.closed.xyz * 0.5 + 0.5, vec3<f32>(0.0), vec3<f32>(1.0)) * 1022.0 + up);
+    let share = u32(clamp(k.closed.w, 0.0, 1.0) * 2046.0 + up);
     let far = select(0u, u32(clamp((log2(max(k.distance, 1.0e-6)) + 7.0) * 85.0, 1.0, 2047.0)), k.distance > 0.0);
     let swing = u32(clamp(k.swing, 0.0, 1.0) * 30.0 + chance);
     return vec2<u32>(share | (way.x << 11u) | (way.y << 21u), way.z | (far << 10u) | (u32(k.count) << 21u) | (swing << 26u));
@@ -247,7 +252,7 @@ fn kept_before(pixel: vec2<u32>, distance: f32, moved: vec2<f32>, steep: f32) ->
 /// light, so there it is smaller.
 fn over_frames(now: vec4<f32>, texel: vec2<u32>, distance: f32, steep: f32) -> vec2<u32> {
     let chance = random(vec3<u32>(texel, view.frame));
-    if inputs.keep == 0u { return pack_kept(Kept(now, distance, 1.0, 0.0), chance); }
+    if inputs.keep == 0u { return pack_kept(Kept(now, distance, 1.0, 0.0), chance, true); }
     let pixel = texel * 2u;
     let moved = unpack2x16float(textureLoad(motion, pixel, 0).x);
     let still = length(moved * view.viewport.xy) < 1.0 / 512.0;
@@ -264,11 +269,14 @@ fn over_frames(now: vec4<f32>, texel: vec2<u32>, distance: f32, steep: f32) -> v
     }
     var count = min(old.count, select(MOVING_FRAMES, STILL_FRAMES, still) - 1.0);
     var swing = 0.0;
+    // What begins anew has nothing to be the mean of either. Under a camera that moves it is always left to chance.
+    var is_there = still;
     if count >= 1.0 {
         let off = abs(now - old.closed);
+        is_there = still && all(off < THERE);
         swing = max(off.w, 0.5 * max(off.x, max(off.y, off.z)));
         if still {
-            if swing > CALM + 1.75 * old.swing { count = 0.0; }
+            if swing > CALM + 1.75 * old.swing { count = 0.0; is_there = true; }
         } else {
             let most = vec4<f32>(2.0, 2.0, 2.0, 1.0) * CALM * clamp(2.0 * (1.0 - now.w), 0.15, 1.0);
             old.closed = now + clamp(old.closed - now, -most, most);
@@ -277,7 +285,8 @@ fn over_frames(now: vec4<f32>, texel: vec2<u32>, distance: f32, steep: f32) -> v
     } else {
         count = 0.0;
     }
-    return pack_kept(Kept(mix(old.closed, now, 1.0 / (count + 1.0)), distance, count + 1.0, max(swing, old.swing * 0.97)), chance);
+    let mean = select(mix(old.closed, now, 1.0 / (count + 1.0)), now, is_there);
+    return pack_kept(Kept(mean, distance, count + 1.0, max(swing, old.swing * 0.97)), chance, is_there);
 }
 
 const REACH = 2u;

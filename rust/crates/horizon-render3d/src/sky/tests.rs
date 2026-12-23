@@ -141,6 +141,8 @@ fn a_change_of_sky_shows_in_its_own_frame() {
         ];
         let make = |rig: &Rig| {
             let mut stage = stage(rig, 2.0);
+            // Its memory goes on for a hundred frames after the last page has come, and has nothing to do with the sky.
+            stage.world.views[0].settings.gtao = false;
             let ball = stage.cook(&horizon_nanite::mesh3d::primitives::sphere(1.0, 24));
             stage.place(ball, Vec3::new(0.0, 3.2, -4.0), Quat::IDENTITY, Vec3::ONE, GpuMaterial::default());
             stage
