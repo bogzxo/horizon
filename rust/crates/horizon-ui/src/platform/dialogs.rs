@@ -212,6 +212,9 @@ pub trait PlatformDialogProvider: Send + Sync {
         false
     }
 
+    /// Says what went wrong and waits until it was read.
+    fn show_error(&self, _title: &str, _message: &str) {}
+
     /// Asks whether to save before closing. A provider with only two answers never discards.
     fn ask_save_changes(&self, title: &str, message: &str) -> SaveChoice {
         if self.confirm_alert(&ConfirmAlertRequest::new(title, message)) {
@@ -534,6 +537,13 @@ impl PlatformDialogs {
     #[must_use]
     pub fn confirm_alert(req: &ConfirmAlertRequest) -> bool {
         Self::active_provider().is_some_and(|p| p.confirm_alert(req))
+    }
+
+    /// Says what went wrong in a window of the system and waits until it was read. Nothing without a provider.
+    pub fn show_error(title: &str, message: &str) {
+        if let Some(provider) = Self::active_provider() {
+            provider.show_error(title, message);
+        }
     }
 
     #[must_use]
