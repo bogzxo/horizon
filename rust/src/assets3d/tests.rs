@@ -708,7 +708,7 @@ fn a_texture_layer_is_used_again_after_a_whole_frame() {
     set.acquire(&data).unwrap();
     assert_eq!(set.handle(color.id), 0);
     wait("loading", || {
-        set.collect(0, &mut sent);
+        set.collect(&mut sent);
         (!set.is_loading()).then_some(())
     });
     assert_eq!((set.handle(color.id), set.handle(data.id)), (0x8000, 0xC000));
@@ -725,12 +725,12 @@ fn a_texture_layer_is_used_again_after_a_whole_frame() {
     assert_eq!(set.handle(color.id), 0);
     // It may be drawn in this frame and is not touched in the next.
     assert!(set.acquire(&others[1]).is_err());
-    set.collect(0, &mut sent);
+    set.collect(&mut sent);
     assert!(set.acquire(&others[1]).is_err());
-    set.collect(0, &mut sent);
+    set.collect(&mut sent);
     set.acquire(&others[1]).unwrap();
     wait("loading", || {
-        set.collect(0, &mut sent);
+        set.collect(&mut sent);
         (!set.is_loading()).then_some(())
     });
     assert_eq!((set.handle(others[1].id), set.handle(others[0].id)), (0x8000, 0x8001));
@@ -738,7 +738,7 @@ fn a_texture_layer_is_used_again_after_a_whole_frame() {
     // Every size has its array, and a file that cannot be read leaves 0 and a reason.
     set.acquire(&big).unwrap();
     wait("loading", || {
-        set.collect(0, &mut sent);
+        set.collect(&mut sent);
         (!set.is_loading()).then_some(())
     });
     assert_eq!(set.handle(big.id), 0);
@@ -749,13 +749,13 @@ fn a_texture_layer_is_used_again_after_a_whole_frame() {
     set.reload();
     assert_eq!(set.handle(data.id), 0);
     wait("loading", || {
-        set.collect(0, &mut sent);
+        set.collect(&mut sent);
         (!set.is_loading()).then_some(())
     });
     let mut handles: Vec<_> = sent.iter().map(|(handle, _)| *handle).collect();
     handles.sort_unstable();
     assert_eq!(handles, [0x8000, 0x8001, 0xC000]);
-    assert!(!set.collect(0, &mut sent));
+    assert!(!set.collect(&mut sent));
 }
 
 /// The largest and the mean difference of a level in BC7 from what it was made of.
@@ -823,22 +823,10 @@ fn bc7_looks_like_the_picture_and_is_made_once() {
     set.acquire(&file).unwrap();
     let mut sent = vec![];
     wait("loading", || {
-        set.collect(0, &mut sent);
+        set.collect(&mut sent);
         (!set.is_loading()).then_some(())
     });
     assert_eq!((sent.len(), sent[0].1.format), (1, TextureFormat3D::Bc7));
-
-    // A renderer that still makes its pipelines takes nothing, and no more is loaded into memory for it.
-    let mut set = TextureSet::new(WorkScheduler::new(2), 256).with_bc7(true);
-    set.collect(1 << 30, &mut sent);
-    set.acquire(&file).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    assert!(!set.collect(1 << 30, &mut sent) && set.is_loading() && sent.len() == 1);
-    wait("loading", || {
-        set.collect(0, &mut sent);
-        (!set.is_loading()).then_some(())
-    });
-    assert_eq!(sent.len(), 2);
 }
 
 #[test]

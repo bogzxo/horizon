@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::assets3d::{AssetPath, CookId, CookState, CookTicket, TextureFile, TextureKind, TextureSet, TextureSource, in_memory};
+use crate::assets3d::{AssetPath, CookId, CookState, CookTicket, TextureFile, TextureKind, TextureSet, TextureSource};
 use crate::core::log_warning;
 use crate::render3d::CookedTexture;
 
@@ -142,8 +142,7 @@ impl TextureTable {
         }
 
         let Some(set) = &mut self.set else { return };
-        let held = self.sent.iter().map(|(.., texture)| in_memory(texture)).sum();
-        if set.collect(held, &mut self.scratch) {
+        if set.collect(&mut self.scratch) {
             self.version = self.version.wrapping_add(1);
         }
         self.sent.extend(self.scratch.drain(..).map(|(handle, texture)| (epoch, handle, texture)));
