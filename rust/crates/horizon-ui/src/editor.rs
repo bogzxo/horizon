@@ -820,6 +820,10 @@ impl CodeEditor {
     pub fn is_find_focused(&self) -> bool {
         self.find.open && self.find.focused
     }
+    /// Takes the keyboard out of the find bar and leaves the bar open.
+    pub fn focus_text(&mut self) {
+        self.find.focused = false;
+    }
     pub fn close_find(&mut self) {
         self.find.open = false;
         self.find.focused = false;
