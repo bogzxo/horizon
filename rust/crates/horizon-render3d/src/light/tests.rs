@@ -72,7 +72,7 @@ impl Stage {
             material_base: slot,
             flags: INSTANCE_VISIBLE,
             max_scale,
-            prev_max_scale: max_scale,
+            pose: 0,
             ..Zeroable::zeroed()
         });
     }

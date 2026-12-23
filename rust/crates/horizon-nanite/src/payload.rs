@@ -2,8 +2,11 @@
 //! reading half does the same arithmetic as `geometry.wgsl`, so a position decodes to the same bits.
 
 use glam::{Vec2, Vec3};
+use horizon_mesh3d::rig::Influence;
 
-use crate::gpu::{CLUSTER_BRICKS, CLUSTER_COLORS, CLUSTER_SWAYS, GpuClusterHeader, MAX_TRIANGLES, MAX_VERTICES};
+use crate::gpu::{
+    BONES_SHIFT, CLUSTER_BONES, CLUSTER_BRICKS, CLUSTER_COLORS, CLUSTER_SWAYS, GpuClusterHeader, MAX_TRIANGLES, MAX_VERTICES,
+};
 
 /// `grid_origin.xyz`, `grid_step`, `uv_min.xy`, `uv_extent.xy`.
 pub const PREFIX_WORDS: usize = 8;
@@ -100,7 +103,23 @@ pub const fn vertex_layout(colors: bool, sways: bool) -> u32 {
     2 + (color & 1) + (sway & 1) | (color | sway) & !1
 }
 
-/// Appends a cluster to `out`. `sways` has a word from [`sway_word`] for each vertex, or none at all.
+/// The same for a mesh with bones, of which there are 1 to 256.
+pub const fn bone_layout(colors: bool, bones: u32) -> u32 {
+    vertex_layout(colors, false) + 2 | CLUSTER_BONES | (bones - 1 & 255) << BONES_SHIFT
+}
+
+/// How many bones the vertices of a cluster or a mesh with these bits may name.
+pub const fn bones_of(layout_bits: u32) -> u32 {
+    if layout_bits & CLUSTER_BONES == 0 { 0 } else { (layout_bits >> BONES_SHIFT & 255) + 1 }
+}
+
+/// The two words that say which bones a vertex goes with.
+pub const fn bone_words(influence: Influence) -> [u32; 2] {
+    [u32::from_le_bytes(influence.bones), u32::from_le_bytes(influence.weights)]
+}
+
+/// Appends a cluster to `out`. `last` has the last words of each vertex: one from [`sway_word`], two from
+/// [`bone_words`], or none at all.
 ///
 /// # Panics
 ///
@@ -112,10 +131,11 @@ pub fn write_cluster(
     vertices: &[PayloadVertex],
     triangles: &[PayloadTriangle],
     colors: bool,
-    sways: &[u32],
+    last: &[u32],
     out: &mut Vec<u32>,
 ) {
-    assert!(sways.is_empty() || sways.len() == vertices.len());
+    assert!(last.is_empty() || last.len().is_multiple_of(vertices.len()));
+    let each = last.len() / vertices.len().max(1);
     assert!(vertices.len() <= MAX_VERTICES as usize && triangles.len() <= MAX_TRIANGLES as usize);
     let (uv_min, uv_max) = vertices.iter().fold((Vec2::MAX, Vec2::MIN), |(lo, hi), v| (lo.min(v.uv), hi.max(v.uv)));
     let (uv_min, uv_extent) = if vertices.is_empty() { (Vec2::ZERO, Vec2::ZERO) } else { (uv_min, uv_max - uv_min) };
@@ -134,7 +154,7 @@ pub fn write_cluster(
         if colors {
             out.push(u32::from_le_bytes(vertex.color));
         }
-        out.extend(sways.get(place));
+        out.extend(&last[place * each..(place + 1) * each]);
     }
     for triangle in triangles {
         let [a, b, c] = triangle.vertices.map(u32::from);
@@ -227,6 +247,10 @@ impl<'a> ClusterReader<'a> {
     /// See [`read_sway_word`].
     pub fn sway(&self, vertex: usize) -> Option<u32> {
         (self.layout & CLUSTER_SWAYS != 0).then(|| self.last_word(vertex))
+    }
+    pub fn influence(&self, vertex: usize) -> Option<Influence> {
+        let word = |from_last| self.attribute(vertex, self.attributes - from_last).to_le_bytes();
+        (self.layout & CLUSTER_BONES != 0).then(|| Influence { bones: word(2), weights: word(1) })
     }
     pub fn triangle(&self, triangle: usize) -> PayloadTriangle {
         let word = self.words[PREFIX_WORDS + self.vertices * (2 + self.attributes) + triangle];

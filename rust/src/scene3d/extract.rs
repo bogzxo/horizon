@@ -35,6 +35,7 @@ use super::textures::{TextureTable, Used};
 use super::uses::{UseTable, UsesId};
 use visits::{Passed, Visits, is_listed, put};
 
+mod bones;
 mod plants;
 mod visits;
 
@@ -142,6 +143,8 @@ struct Slot {
     /// The pose the instance was last made for and whether it was shown. `None` when something else about it
     /// has changed since.
     made_for: Option<(Affine3, bool)>,
+    /// Its bones, if it is animated.
+    run: Option<bones::Run>,
     /// Its shared parts. Never there unless [`Extractor3D::share_parts`] is on.
     plant: Option<Box<plants::Plant>>,
 }
@@ -208,6 +211,7 @@ pub struct Extractor3D {
     /// Places whose component is gone.
     gone: Vec<u32>,
     free: Vec<u32>,
+    bones: bones::Bones,
     /// The first slot of each entity, by its index.
     heads: Vec<u32>,
     /// One bit an instance that differs from the last frame's.
@@ -919,6 +923,7 @@ impl Extractor3D {
             raster: 0,
             sways: false,
             glass: false,
+            run: None,
             plant: None,
         };
         let at = self.vacant();
@@ -944,6 +949,7 @@ impl Extractor3D {
         if self.shares {
             self.grow(at);
         }
+        let posed = self.pose(walk, entity, at);
         let Some(slot) = &mut self.slots[at] else { return };
         slot.seen = self.walks;
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
@@ -1011,7 +1017,10 @@ impl Extractor3D {
         let old = &self.instances[at];
         // Most things stand still, and what stood still in the last frame too has nothing to upload.
         let settled = is_settled(old);
-        if slot.made_for.replace((matrix, shown)) == Some((matrix, shown)) && settled {
+        if slot.made_for.replace((matrix, shown)) == Some((matrix, shown)) && settled && !posed.changed {
+            if posed.moving {
+                self.visits.next_time(slot.component.owner);
+            }
             return;
         }
         let mut now = GpuInstance::zeroed();
@@ -1026,6 +1035,7 @@ impl Extractor3D {
             let t = matrix.translation;
             now.world = [rows.x_axis.extend(t.x), rows.y_axis.extend(t.y), rows.z_axis.extend(t.z)].map(Into::into);
             now.max_scale = largest_scale(&matrix) * finer;
+            now.pose = posed.start;
             now.mesh = mesh.0;
             now.material_base = self.materials.base(run);
             now.entity = slot.component.owner.index() as u32;
@@ -1051,13 +1061,13 @@ impl Extractor3D {
                 let phase = if was { old.flags >> INSTANCE_PHASE_SHIFT & 63 } else { phase(t.into()) };
                 now.flags |= INSTANCE_SWAYS | phase << INSTANCE_PHASE_SHIFT | turn(&matrix) << INSTANCE_TURN_SHIFT;
             }
-            (now.prev_world, now.prev_max_scale) = match (was, walk.drawn) {
-                (false, _) => (now.world, now.max_scale),
-                (true, true) => (old.world, old.max_scale),
-                (true, false) => (old.prev_world, old.prev_max_scale),
+            now.prev_world = match (was, walk.drawn) {
+                (false, _) => now.world,
+                (true, true) => old.world,
+                (true, false) => old.prev_world,
             };
         }
-        if !is_settled(&now) {
+        if !is_settled(&now) || posed.moving {
             // The next frame has to say that it hasn't moved since this one.
             self.visits.next_time(slot.component.owner);
         }
@@ -1068,6 +1078,10 @@ impl Extractor3D {
         self.sights[at] = sight;
         self.place_parts(at, &mut now);
         self.write(at, now);
+        if posed.changed {
+            // Whoever looks for what has moved looks at the instance and not at its bones.
+            self.dirty[at / 64] |= 1 << (at % 64);
+        }
     }
 
     fn write(&mut self, at: usize, now: GpuInstance) {
@@ -1122,6 +1136,9 @@ impl Extractor3D {
             if let Some(plant) = slot.plant {
                 self.uproot(*plant);
             }
+            if let Some(run) = slot.run {
+                self.drop_run(run);
+            }
             self.write(at, GpuInstance::zeroed());
             self.free.push(at as u32);
         }
@@ -1130,7 +1147,7 @@ impl Extractor3D {
 
 /// Whether it stood still in the last frame too.
 fn is_settled(instance: &GpuInstance) -> bool {
-    instance.world == instance.prev_world && instance.max_scale == instance.prev_max_scale
+    instance.world == instance.prev_world
 }
 
 fn sight_of(slot: &Slot, meshes: &MeshTable) -> Option<Sight> {
@@ -1145,7 +1162,10 @@ fn sight_of(slot: &Slot, meshes: &MeshTable) -> Option<Sight> {
 fn box_of(slot: &Slot, meshes: &MeshTable) -> Option<(Vec3, Vec3)> {
     let (matrix, true) = slot.made_for? else { return None };
     let header = meshes.get(slot.mesh?).1?.mesh.header();
-    let (low, high) = (Vec3::from(header.bounds_min) * slot.scale, Vec3::from(header.bounds_max) * slot.scale);
+    let (low, high) = match &slot.run {
+        Some(run) => run.room,
+        None => (Vec3::from(header.bounds_min) * slot.scale, Vec3::from(header.bounds_max) * slot.scale),
+    };
     let centre = matrix.transform_point3((low + high) * 0.5);
     let half = (high - low).abs() * 0.5;
     let half = matrix.matrix3.x_axis.abs() * half.x

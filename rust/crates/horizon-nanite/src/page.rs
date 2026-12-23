@@ -6,6 +6,8 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use horizon_mesh3d::rig::Rig;
+
 use crate::format::{self, HEADER_BYTES, Tables, page_is_sound};
 use crate::gpu::{GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage, PAGE_BYTES};
 use crate::payload::words_of;
@@ -224,6 +226,9 @@ impl MeshAsset for StreamedMesh {
     }
     fn page_parents(&self) -> &[u32] {
         &self.tables.page_parents
+    }
+    fn rig(&self) -> Option<&Arc<Rig>> {
+        self.tables.rig.as_ref()
     }
     fn coarsest(&self) -> Option<Coarsest<'_>> {
         self.coarsest.as_ref().map(|(start, words)| Coarsest { start: *start, words })

@@ -45,6 +45,68 @@ fn normal_of(cluster: u32, data: u32, vertex: u32) -> vec3<f32> {
     n.y += select(fold, -fold, n.y >= 0.0);
     return normalize(n);
 }
+// Bones. An instance with a pose names a place in `instances`: `world` there is the middle and the radius of the posed mesh,
+// then half its size and the most a bone stretches it, and `prev_world` the same of the last frame. `user` is the number of
+// its last bone. The bones follow, whose matrices go from the mesh at rest to the posed mesh. `flags` is 0 in all of these.
+/// The bones a vertex goes with, as places in `instances`, and how much, which adds up to 255.
+struct Influence { bones: vec4<u32>, weights: vec4<f32> }
+fn influence_of(cluster: u32, data: u32, vertex: u32, pose: u32) -> Influence {
+    // The last two words a vertex has.
+    let at = data + PREFIX_WORDS + vertex_count(cluster) * 2u + (vertex + 1u) * attribute_words(cluster) - 2u;
+    let bytes = vec4<u32>(0u, 8u, 16u, 24u);
+    let bones = (vec4<u32>(geometry_heap[at]) >> bytes) & vec4<u32>(255u);
+    // A mesh that has just come in place of another one may have more bones than the pose.
+    return Influence(min(bones, vec4<u32>(instances[pose].user)) + pose + 1u, vec4<f32>((vec4<u32>(geometry_heap[at + 1u]) >> bytes) & vec4<u32>(255u)));
+}
+fn is_posed(cluster: u32, instance: u32) -> bool {
+    return instances[instance].pose != 0u && (headers[cluster].layout_bits & CLUSTER_BONES) != 0u;
+}
+/// A sum of products that comes out the same in every shader. A compiler may turn `a * b + c` into one operation that rounds
+/// once, and it decides that anew at every place. That the flags of a bone are 0 is something it can't know.
+fn bone_sum(products: vec4<f32>, flags: u32) -> f32 {
+    let each = bitcast<vec4<f32>>(bitcast<vec4<u32>>(products) ^ vec4<u32>(flags));
+    return ((each.x + each.y) + each.z) + each.w;
+}
+/// Where one bone would put a point.
+fn on_bone(bone: u32, p: vec4<f32>, before: bool) -> vec3<f32> {
+    let flags = instances[bone].flags;
+    if before {
+        return vec3<f32>(bone_sum(p * instances[bone].prev_world[0], flags), bone_sum(p * instances[bone].prev_world[1], flags),
+            bone_sum(p * instances[bone].prev_world[2], flags));
+    }
+    return vec3<f32>(bone_sum(p * instances[bone].world[0], flags), bone_sum(p * instances[bone].world[1], flags),
+        bone_sum(p * instances[bone].world[2], flags));
+}
+/// Where the bones of an instance put a vertex, in the space of its mesh, now or in the last frame.
+fn posed(cluster: u32, data: u32, vertex: u32, instance: u32, before: bool) -> vec3<f32> {
+    let by = influence_of(cluster, data, vertex, instances[instance].pose);
+    let p = vec4<f32>(position(data, vertex), 1.0);
+    let places = transpose(mat4x3<f32>(on_bone(by.bones.x, p, before), on_bone(by.bones.y, p, before),
+        on_bone(by.bones.z, p, before), on_bone(by.bones.w, p, before)));
+    let shares = by.weights / 255.0;
+    let flags = instances[by.bones.x].flags;
+    return vec3<f32>(bone_sum(places[0] * shares, flags), bone_sum(places[1] * shares, flags), bone_sum(places[2] * shares, flags));
+}
+/// Where a vertex is without the wind, for whoever has no use for that.
+fn placed(cluster: u32, data: u32, vertex: u32, instance: u32) -> vec3<f32> {
+    if is_posed(cluster, instance) { return posed(cluster, data, vertex, instance, false); }
+    return position(data, vertex);
+}
+/// The normal of a vertex as the bones turn it, in the space of its mesh.
+fn posed_normal(cluster: u32, data: u32, vertex: u32, instance: u32) -> vec3<f32> {
+    let n = normal_of(cluster, data, vertex);
+    if !is_posed(cluster, instance) { return n; }
+    let by = influence_of(cluster, data, vertex, instances[instance].pose);
+    let m = instances[by.bones.x].world * by.weights.x + instances[by.bones.y].world * by.weights.y
+        + instances[by.bones.z].world * by.weights.z + instances[by.bones.w].world * by.weights.w;
+    let r0 = m[0].xyz / 255.0; let r1 = m[1].xyz / 255.0; let r2 = m[2].xyz / 255.0;
+    // Cofactors, as in resolve.wgsl.
+    let across = cross(r1, r2);
+    let turned = n * mat3x3<f32>(across, cross(r2, r0), cross(r0, r1));
+    let size = length(turned);
+    if size < 1e-12 { return n; }
+    return turned * (select(1.0, -1.0, dot(r0, across) < 0.0) / size);
+}
 fn uv_of(cluster: u32, data: u32, vertex: u32) -> vec2<f32> {
     let at = data + PREFIX_WORDS + vertex_count(cluster) * 2u + vertex * attribute_words(cluster) + 1u;
     let range = heap_vec4(data + 4u);

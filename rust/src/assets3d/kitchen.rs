@@ -24,6 +24,7 @@ use crate::render3d::nanite::mesh3d::import::{
     self, FolderFiles, ImportError, ImportFiles, ImportedImage, ImportedMaterial, ModelOutline, OpenModel,
     PackedMaterial,
 };
+use crate::render3d::nanite::mesh3d::rig::MAX_BONES;
 use crate::render3d::nanite::page::{ByteRange, FileRange, StreamedMesh};
 use crate::render3d::nanite::{self, CookOptions, HMeshError, MeshAsset};
 
@@ -558,7 +559,10 @@ impl Kitchen {
             files = reader.read.take();
         }
         let materials = slots.iter().map(|slot| slot.and_then(|slot| model.materials.get(slot).cloned())).collect();
-        let warnings = std::mem::take(&mut model.warnings);
+        let mut warnings = std::mem::take(&mut model.warnings);
+        if mesh.rig.is_none() && !model.clips.is_empty() {
+            warnings.push(format!("The model needs more than {MAX_BONES} bones. It stands still."));
+        }
         // The parts are not needed any more, and the cook wants the memory.
         drop(model);
         live.report(TEXTURES);
@@ -879,6 +883,14 @@ fn geometry_id(mesh: &TriMesh, source: &str, options: &CookOptions) -> CookId {
         .number(mesh.colors.is_some().into())
         .part(bytemuck::cast_slice(&mesh.indices))
         .part(&mesh.triangle_slots);
+    let key = match &mesh.rig {
+        // Meshes without bones keep the names they had.
+        None => key,
+        Some(rig) => {
+            let influences: Vec<u8> = mesh.influences.iter().flat_map(|i| [i.bones, i.weights].concat()).collect();
+            key.part(&influences).part(&serde_json::to_vec(rig.as_ref()).unwrap_or_default())
+        }
+    };
     let slots = mesh.slots.iter();
     slots.fold(key, |key, slot| key.part(slot.name.as_bytes()).number(slot.raster as u32)).finish()
 }

@@ -70,6 +70,7 @@ pub fn read(name: &str, bytes: &[u8], files: &dyn ImportFiles) -> Result<Importe
             parent: None,
             transform: Default::default(),
             mesh: Some(model.meshes.len()),
+            skin: None,
         });
         model.meshes.push(slots.finish(mesh, title, &model.materials));
     }

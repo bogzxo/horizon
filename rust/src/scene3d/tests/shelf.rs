@@ -87,6 +87,7 @@ impl MeshLibrary3D for Shelf {
             parent: i.checked_sub(1),
             transform: Affine3A::from_translation(if i > 0 { Vec3::X } else { Vec3::ZERO }),
             mesh: Some(usize::from(i > 0)),
+            skin: None,
         };
         self.tree.then(|| ModelOutline {
             nodes: (0..8).map(node).collect(),

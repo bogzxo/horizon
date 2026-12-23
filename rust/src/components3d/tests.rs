@@ -138,6 +138,12 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
         },
         Camera3D { fov: 55.0, near: 0.1, active: false, projection: CameraProjection3D::Orthographic, height: 12.0 },
         SpringArm3D { length: 3.5, radius: 0.25, layer: 0b1010, return_speed: 6.0, late_look: false },
+        {
+            let mut animator = Animator3D::new("walk");
+            (animator.speed, animator.looping, animator.playing) = (-1.5, false, false);
+            animator
+        },
+        BoneAttachment3D { bone: "Hand.L".into() },
         RigidBody3D {
             kind: BodyKind3D::Kinematic,
             mass: 25.0,
@@ -216,7 +222,7 @@ fn state(world: &World) -> Vec<(String, String)> {
         };
     }
     for (_id, entity) in world.iter() {
-        add!(_id, entity; NaniteMesh3D, PrototypeBlock3D, Material3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
+        add!(_id, entity; NaniteMesh3D, Animator3D, BoneAttachment3D, PrototypeBlock3D, Material3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             WorldEnvironment3D, ReflectionProbe3D, LightProbeVolume3D, GrassField3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D,
             BlockCollider3D, AudioSource3D, AudioListener3D);

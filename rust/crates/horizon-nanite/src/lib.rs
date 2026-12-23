@@ -12,9 +12,11 @@
 #![forbid(unsafe_code)]
 
 use std::io;
+use std::sync::Arc;
 
 use glam::Vec3;
 pub use horizon_mesh3d as mesh3d;
+use horizon_mesh3d::rig::Rig;
 use horizon_mesh3d::{MeshError, RasterClass, TriMesh};
 
 pub mod brick;
@@ -36,7 +38,6 @@ pub mod reference;
 mod same;
 pub mod sdf;
 pub mod simplify;
-pub mod skin;
 mod wind;
 
 pub use jobs::{Jobs, SerialJobs};
@@ -163,6 +164,8 @@ pub struct NaniteMesh {
     pub slots: Vec<CookedSlot>,
     /// File name of the source, for messages.
     pub source: String,
+    /// There if the vertices have bones.
+    pub rig: Option<Arc<Rig>>,
 }
 
 /// Turns a triangle mesh into clusters. The same input gives the same bytes, whatever `jobs` does.
@@ -252,7 +255,7 @@ pub fn gpu_mesh(header: &HMeshHeader, cluster_base: u32, bvh_base: u32) -> GpuMe
         cluster_base,
         cluster_count: header.cluster_count,
         material_slots: header.material_slot_count,
-        flags: header.flags & (gpu::CLUSTER_SWAYS | 31 << gpu::SWAY_SHIFT | 31 << gpu::ROOM_SHIFT),
+        flags: header.flags & (gpu::CLUSTER_SWAYS | gpu::CLUSTER_BONES | 31 << gpu::SWAY_SHIFT | 31 << gpu::ROOM_SHIFT),
     }
 }
 
@@ -283,6 +286,10 @@ pub trait MeshAsset: PageSource {
     fn bvh(&self) -> &[GpuBvhNode];
     fn pages(&self) -> &[HMeshPage];
     fn page_parents(&self) -> &[u32];
+    /// The bones and clips of a mesh whose vertices have some.
+    fn rig(&self) -> Option<&Arc<Rig>> {
+        None
+    }
     /// The coarsest level, if all of it lies in one page. It is in memory, so this never waits.
     fn coarsest(&self) -> Option<Coarsest<'_>>;
 }
@@ -323,6 +330,9 @@ impl MeshAsset for NaniteMesh {
     }
     fn page_parents(&self) -> &[u32] {
         &self.page_parents
+    }
+    fn rig(&self) -> Option<&Arc<Rig>> {
+        self.rig.as_ref()
     }
     fn coarsest(&self) -> Option<Coarsest<'_>> {
         let (page, span) = page::coarsest_span(&self.clusters)?;

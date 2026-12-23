@@ -15,10 +15,15 @@ fn is_rough(c: GpuClusterHeader, instance: u32, aim: u32) -> bool {
     let view = view_of_aim(aim);
     if c.child_page == NONE || page_slots[c.child_page] != NONE { return false; }
     if page_slots[shadows.page_capacity + c.child_page] != shadows.stamp { return false; }
-    let error = c.self_error * instances[instance].max_scale * lod_scale_of(aim) * ROUGHLY;
+    var sphere = c.lod_sphere;
+    var stretch = 1.0;
+    let pose = instances[instance].pose;
+    // As cull.wgsl has it.
+    if pose != 0u { sphere = instances[pose].world[0]; stretch = instances[pose].world[1].w; }
+    let error = c.self_error * stretch * instances[instance].max_scale * lod_scale_of(aim) * ROUGHLY;
     if page_views[view].kind == 0u { return error > 1.0; }
-    let away = length(to_world(instances[instance].world, c.lod_sphere.xyz) - page_views[view].origin);
-    return error > max(away - c.lod_sphere.w * instances[instance].max_scale, page_views[view].near);
+    let away = length(to_world(instances[instance].world, sphere.xyz) - page_views[view].origin);
+    return error > max(away - sphere.w * instances[instance].max_scale, page_views[view].near);
 }
 fn bin_of(foot: Footprint, place: vec2<u32>, masked: u32) -> u32 {
     let start = vec2<f32>(place * PAGE);
@@ -47,7 +52,11 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     // The finer shape that is missing may reach into a page this one doesn't touch, and that page has to wait too.
     let rough = is_rough(c, instance, aim);
     let more = select(0.0, c.self_error * instances[instance].max_scale, rough);
-    let foot = footprint(aim, to_world(world, c.cull_center), to_world_extent(world, c.half_extent) + more);
+    var center = c.cull_center;
+    var extent = c.half_extent;
+    let pose = instances[instance].pose;
+    if pose != 0u { center = instances[pose].world[0].xyz; extent = instances[pose].world[1].xyz; }
+    let foot = footprint(aim, to_world(world, center), to_world_extent(world, extent) + more);
     var found = all_of(aim);
     if !foot.beside { found = touched(aim, foot.lo, foot.hi); }
     if !found.any { return; }

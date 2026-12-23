@@ -12,12 +12,14 @@ use json::mesh::{Mode, Semantic};
 use json::validation::Checked;
 
 use super::files::{inside, percent_decoded};
+use super::gltf_motion::{self, Bones};
 use super::images::Images;
 use super::{
     ImageIndex, ImportError, ImportFiles, ImportedImage, ImportedMaterial, ImportedMesh, ImportedModel, ImportedNode,
     ModelOutline, Slots, name_or,
 };
 use crate::TriMesh;
+use crate::rig::{Influence, MAX_BONES};
 use crate::weld::{fill_flat_normals, fill_normals};
 
 /// Extensions a file may require. The others change what the mesh is, so without them it would be wrong.
@@ -35,7 +37,7 @@ const KNOWN_EXTENSIONS: [&str; 8] = [
 /// is there for small files that draw the same large list a million times.
 const FREE_TRIANGLES: u64 = 1 << 20;
 
-type Result<T, E = String> = std::result::Result<T, E>;
+pub(super) type Result<T, E = String> = std::result::Result<T, E>;
 
 fn parse(bytes: &[u8]) -> Result<(json::Root, Option<&[u8]>)> {
     let (text, blob) = split(bytes)?;
@@ -64,7 +66,7 @@ fn part_names(root: &json::Root) -> Vec<String> {
 pub fn outline(name: &str, bytes: &[u8]) -> Result<ModelOutline, ImportError> {
     let damaged = |message: String| ImportError::Damaged { name: name.into(), message };
     let (root, _) = parse(bytes).map_err(damaged)?;
-    Ok(ModelOutline { nodes: read_nodes(&root).map_err(damaged)?, parts: part_names(&root) })
+    Ok(ModelOutline { nodes: read_nodes(&root).map_err(damaged)?.0, parts: part_names(&root) })
 }
 
 /// The whole model, or one of its meshes and what that needs.
@@ -228,17 +230,23 @@ impl Package {
         }
         model.nodes = match part {
             Some(_) => {
+                if root.nodes.iter().any(|n| n.skin.is_some()) || !root.animations.is_empty() {
+                    model.warnings.push("Only the whole model moves. This part of it stands still.".into());
+                }
+                model.meshes.iter_mut().for_each(|mesh| mesh.mesh.influences.clear());
                 let name = model.meshes.first().map(|mesh| mesh.name.clone()).unwrap_or_default();
-                vec![ImportedNode { name, parent: None, transform: Affine3A::IDENTITY, mesh: Some(0) }]
+                vec![ImportedNode { name, parent: None, transform: Affine3A::IDENTITY, mesh: Some(0), skin: None }]
             }
-            None => read_nodes(root).map_err(|message| self.damaged(message))?,
+            None => {
+                let (nodes, order) = read_nodes(root).map_err(|message| self.damaged(message))?;
+                let places = order.iter().enumerate().map(|(place, node)| (*node, place)).collect();
+                model.skins = gltf_motion::read_skins(&file, &places).map_err(|message| self.damaged(message))?;
+                let clips = gltf_motion::read_clips(&file, &places).map_err(|message| self.damaged(message))?;
+                model.clips = clips.0;
+                model.warnings.extend(clips.1);
+                nodes
+            }
         };
-        if root.nodes.iter().any(|n| n.skin.is_some()) {
-            model.warnings.push("The model has a skin. It is imported in its rest pose.".into());
-        }
-        if !root.animations.is_empty() {
-            model.warnings.push("The model has animations, which are not imported.".into());
-        }
         Ok(())
     }
 }
@@ -345,16 +353,16 @@ fn data_uri(uri: &str) -> Option<Result<Vec<u8>>> {
 }
 
 /// The document with the bytes it talks about.
-struct File<'a> {
-    root: &'a json::Root,
+pub(super) struct File<'a> {
+    pub(super) root: &'a json::Root,
     buffers: &'a [Arc<[u8]>],
 }
 
-fn get<'a, T>(list: &'a [T], index: &Index<T>, kind: &str) -> Result<&'a T> {
+pub(super) fn get<'a, T>(list: &'a [T], index: &Index<T>, kind: &str) -> Result<&'a T> {
     list.get(index.value()).ok_or_else(|| format!("there is no {kind} {}", index.value()))
 }
 
-fn valid<T: Copy>(value: &Checked<T>, what: &str) -> Result<T> {
+pub(super) fn valid<T: Copy>(value: &Checked<T>, what: &str) -> Result<T> {
     match value {
         Checked::Valid(value) => Ok(*value),
         Checked::Invalid => Err(format!("an accessor has no valid {what}")),
@@ -418,8 +426,8 @@ impl<'a> Rows<'a> {
 }
 
 /// An accessor whose every element can be read without a check.
-struct Elements<'a> {
-    count: usize,
+pub(super) struct Elements<'a> {
+    pub(super) count: usize,
     width: usize,
     normalized: bool,
     /// `None` stands for zeros.
@@ -440,7 +448,7 @@ impl<'a> File<'a> {
             .ok_or_else(|| "a buffer view reaches past the end of its buffer".into())
     }
 
-    fn elements(&self, accessor: &Index<json::Accessor>, types: &[Type]) -> Result<Elements<'a>> {
+    pub(super) fn elements(&self, accessor: &Index<json::Accessor>, types: &[Type]) -> Result<Elements<'a>> {
         let accessor = get(&self.root.accessors, accessor, "accessor")?;
         let kind = valid(&accessor.type_, "type")?;
         if !types.contains(&kind) {
@@ -502,7 +510,7 @@ impl Elements<'_> {
         self.rows.as_ref().map(|rows| (rows, at))
     }
     /// Missing columns are 1, which is what the alpha of a colour has to be.
-    fn floats<const N: usize>(&self, at: usize) -> [f32; N] {
+    pub(super) fn floats<const N: usize>(&self, at: usize) -> [f32; N] {
         let row = self.row(at);
         std::array::from_fn(|column| match row {
             _ if column >= self.width => 1.0,
@@ -513,7 +521,15 @@ impl Elements<'_> {
     fn integer(&self, at: usize) -> u32 {
         self.row(at).map_or(0, |(rows, row)| rows.integer(row, 0))
     }
-    fn is_float(&self) -> bool {
+    /// Whole numbers in every column, and 0 in those that are missing.
+    pub(super) fn integers<const N: usize>(&self, at: usize) -> [u32; N] {
+        let row = self.row(at);
+        std::array::from_fn(|column| match row {
+            Some((rows, row)) if column < self.width => rows.integer(row, column),
+            _ => 0,
+        })
+    }
+    pub(super) fn is_float(&self) -> bool {
         self.rows.or(self.sparse.map(|s| s.2)).is_some_and(|r| r.component == ComponentType::F32)
     }
 }
@@ -767,6 +783,16 @@ fn read_mesh(
         let part = read_primitive(file, primitive, mode, transform, triangles)?;
         append(&mut whole, part, slot)?;
     }
+    if whole.influences.iter().any(|influence| influence.weights == [0; 4]) {
+        if whole.influences.iter().any(|influence| *influence == TOO_FAR) {
+            model.warnings.push(format!("{name} goes with more than {MAX_BONES} joints. It stands still."));
+            whole.influences.clear();
+        } else {
+            // A part without bones beside one with them.
+            let stiff = |influence: &mut Influence| if influence.weights == [0; 4] { *influence = Influence::stiff(0) };
+            whole.influences.iter_mut().for_each(stiff);
+        }
+    }
     for (found, what) in [
         (
             tangents,
@@ -781,6 +807,9 @@ fn read_mesh(
     }
     Ok(slots.finish(whole, name, &model.materials))
 }
+
+/// Stands for a vertex that names a joint past the last one it can.
+const TOO_FAR: Influence = Influence { bones: [255; 4], weights: [0; 4] };
 
 /// The corners of triangle `at`, as places in the list of indices.
 fn corners(mode: Mode, at: usize) -> [usize; 3] {
@@ -813,6 +842,7 @@ fn read_primitive(
             return Err(format!("its attributes have {} and {} elements", positions.count, other.count));
         }
     }
+    let bones = Bones::new(file, primitive, positions.count)?;
     let indices = primitive.indices.as_ref().map(|indices| file.elements(indices, &[Type::Scalar])).transpose()?;
     if indices.as_ref().is_some_and(Elements::is_float) {
         return Err("its indices are not whole numbers".into());
@@ -842,6 +872,9 @@ fn read_primitive(
                     .push(uvs.as_ref().map_or(Vec2::ZERO, |u| finite(transform.apply(u.floats::<2>(vertex).into()))));
                 if let (Some(into), Some(colors)) = (&mut mesh.colors, &colors) {
                     into.push(colors.floats::<4>(vertex).map(|v| (number(v, 0.0, 1.0, 1.0) * 255.0).round() as u8));
+                }
+                if let Some(bones) = &bones {
+                    mesh.influences.push(bones.at(vertex).unwrap_or(TOO_FAR));
                 }
                 mesh.positions.len() as u32 - 1
             });
@@ -877,6 +910,11 @@ fn append(whole: &mut TriMesh, part: TriMesh, slot: u8) -> Result<()> {
         colors.extend(part.colors.unwrap_or_else(|| vec![[255; 4]; part.positions.len()]));
         whole.colors = Some(colors);
     }
+    if !part.influences.is_empty() || !whole.influences.is_empty() {
+        whole.influences.resize(whole.positions.len(), Influence::default());
+        whole.influences.extend(part.influences);
+        whole.influences.resize(whole.positions.len() + part.positions.len(), Influence::default());
+    }
     whole.triangle_slots.resize(whole.triangle_slots.len() + part.indices.len(), slot);
     whole.indices.extend(part.indices.iter().map(|face| face.map(|v| v + first)));
     whole.positions.extend(part.positions);
@@ -885,8 +923,9 @@ fn append(whole: &mut TriMesh, part: TriMesh, slot: u8) -> Result<()> {
     Ok(())
 }
 
-/// The nodes of the scene, or of the whole file if it has no scene, with parents before their children.
-fn read_nodes(root: &json::Root) -> Result<Vec<ImportedNode>> {
+/// The nodes of the scene, or of the whole file if it has no scene, with parents before their children, and the number
+/// that each has in the file.
+fn read_nodes(root: &json::Root) -> Result<(Vec<ImportedNode>, Vec<usize>)> {
     let mut parents: Vec<Option<usize>> = vec![None; root.nodes.len()];
     for (index, node) in root.nodes.iter().enumerate() {
         for child in node.children.iter().flatten() {
@@ -925,7 +964,8 @@ fn read_nodes(root: &json::Root) -> Result<Vec<ImportedNode>> {
         chosen.retain(|node| !std::mem::replace(&mut seen[*node], true));
         order = below(&chosen);
     }
-    order
+    let numbers = order.iter().map(|(index, _)| *index).collect();
+    let nodes = order
         .into_iter()
         .map(|(index, parent)| {
             let node = &root.nodes[index];
@@ -933,9 +973,12 @@ fn read_nodes(root: &json::Root) -> Result<Vec<ImportedNode>> {
                 node.mesh.as_ref().map(|mesh| get(&root.meshes, mesh, "mesh").map(|_| mesh.value())).transpose()?;
             let transform =
                 local_transform(node).ok_or_else(|| format!("node {index} has a transform that is not finite"))?;
-            Ok(ImportedNode { name: name_or(node.name.as_deref(), "Node", index), parent, transform, mesh })
+            let skin =
+                node.skin.as_ref().map(|skin| get(&root.skins, skin, "skin").map(|_| skin.value())).transpose()?;
+            Ok(ImportedNode { name: name_or(node.name.as_deref(), "Node", index), parent, transform, mesh, skin })
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok((nodes, numbers))
 }
 
 fn local_transform(node: &json::Node) -> Option<Affine3A> {

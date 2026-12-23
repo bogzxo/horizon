@@ -20,6 +20,8 @@ use crate::physics3d::{Physics3D, place};
 use crate::render3d::Settings3D;
 use crate::scene::{Component, Context, EntityId, World};
 
+mod animator;
+mod attachment;
 mod grass;
 mod help;
 mod registry;
@@ -28,6 +30,8 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 
+pub use animator::{AnimationEnds3D, Animator3D, Rigs3D, provide_rig};
+pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
 pub use grass::{Grass3D, GrassField3D, GrassPaint};
 pub use help::field_help;
 pub(crate) use registry::register;

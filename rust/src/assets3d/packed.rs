@@ -135,6 +135,8 @@ impl PackedIndex {
             parent: node.parent,
             transform: Affine3A::from_cols_array(&node.transform),
             mesh: node.mesh,
+            // Only the mesh itself has to know.
+            skin: None,
         });
         Some(ModelOutline { nodes: nodes.collect(), parts: found.parts.clone() })
     }

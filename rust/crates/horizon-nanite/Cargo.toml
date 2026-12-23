@@ -11,6 +11,7 @@ glam.workspace = true
 bytemuck.workspace = true
 serde.workspace = true
 blake3 = "1.8"
+bincode = "1.3"
 thiserror = "2"
 
 # Only the cooker needs these, and meshopt is C++, which the browser build has no compiler for.
