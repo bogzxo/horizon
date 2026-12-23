@@ -265,17 +265,6 @@ pub enum BridgeMessage {
         restored_count: i32,
         error: Option<String>,
     },
-    SyntheticInput {
-        request_id: Option<i64>,
-        expires_at_unix_ms: i64,
-        events: Vec<InputEvent>,
-    },
-    SyntheticInputResult {
-        request_id: Option<i64>,
-        ok: bool,
-        consumed_count: i32,
-        error: Option<String>,
-    },
     SetEditorCamera {
         enabled: bool,
         position: [f32; 2],
@@ -779,27 +768,6 @@ impl BridgeMessage {
                 restored_count: get_i32(obj, "restoredCount").unwrap_or(0),
                 error: get_str(obj, "error").map(str::to_owned),
             },
-            "synthetic_input" => {
-                let mut events = Vec::new();
-                if let Some(arr) = obj.get("events").and_then(Value::as_array) {
-                    for item in arr {
-                        if let Some(ev) = InputEvent::from_json(item) {
-                            events.push(ev);
-                        }
-                    }
-                }
-                Self::SyntheticInput {
-                    request_id: get_i64(obj, "requestId"),
-                    expires_at_unix_ms: get_i64(obj, "expiresAtUnixMs").unwrap_or(0),
-                    events,
-                }
-            }
-            "synthetic_input_result" => Self::SyntheticInputResult {
-                request_id: get_i64(obj, "requestId"),
-                ok: get_bool(obj, "ok", false),
-                consumed_count: get_i32(obj, "consumedCount").unwrap_or(0),
-                error: get_str(obj, "error").map(str::to_owned),
-            },
             _ => Self::Other(value.clone()),
         })
     }
@@ -1069,41 +1037,6 @@ impl BridgeMessage {
                 }
                 o
             }
-            Self::SyntheticInput {
-                request_id,
-                expires_at_unix_ms,
-                events,
-            } => {
-                let mut o = serde_json::json!({
-                    "type":"synthetic_input",
-                    "expiresAtUnixMs": expires_at_unix_ms,
-                    "events": events.iter().map(InputEvent::to_json).collect::<Vec<_>>()
-                });
-                if let Some(id) = request_id {
-                    o.as_object_mut()
-                        .unwrap()
-                        .insert("requestId".into(), (*id).into());
-                }
-                o
-            }
-            Self::SyntheticInputResult {
-                request_id,
-                ok,
-                consumed_count,
-                error,
-            } => {
-                let mut o = serde_json::json!({"type":"synthetic_input_result","ok":ok,"consumedCount":consumed_count});
-                let obj = o.as_object_mut().unwrap();
-                if let Some(id) = request_id {
-                    obj.insert("requestId".into(), (*id).into());
-                }
-                if let Some(e) = error {
-                    obj.insert("error".into(), Value::String(e.clone()));
-                } else {
-                    obj.insert("error".into(), Value::Null);
-                }
-                o
-            }
             Self::Other(v) => v.clone(),
         }
     }
@@ -1147,8 +1080,6 @@ impl BridgeMessage {
             Self::StateSnapshot { .. } => "state_snapshot",
             Self::RestoreStateSnapshot { .. } => "restore_state_snapshot",
             Self::StateRestored { .. } => "state_restored",
-            Self::SyntheticInput { .. } => "synthetic_input",
-            Self::SyntheticInputResult { .. } => "synthetic_input_result",
             Self::Other(v) => v.get("type").and_then(Value::as_str).unwrap_or("unknown"),
         }
     }

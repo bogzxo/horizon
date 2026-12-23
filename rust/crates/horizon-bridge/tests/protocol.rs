@@ -206,12 +206,6 @@ fn every_typed_message_survives_to_json_and_back() {
             restored_count: 0,
             error: Some("no".into()),
         },
-        BridgeMessage::SyntheticInputResult {
-            request_id: Some(8),
-            ok: true,
-            consumed_count: 2,
-            error: None,
-        },
     ];
     for message in messages {
         let wire = message.to_json();
