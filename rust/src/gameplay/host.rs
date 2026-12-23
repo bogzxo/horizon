@@ -2653,27 +2653,6 @@ impl GameplayHost {
         self.trap(mutable, "construct", Some(instance))
     }
 
-    /// A new instance for `on reload`, whose constructor no debugger stops in.
-    fn build_instance(
-        &mut self,
-        world: &World,
-        entity: EntityId,
-        id: u32,
-        type_name: &str,
-        field: &str,
-        authored: &[(String, Doc)],
-    ) -> Result<Instance, ScriptFault> {
-        let (mut instance, constructor, given) =
-            self.prepare_instance(world, entity, id, type_name, field, authored)?;
-        let made = self.stops.aside(&mut self.vm).call(constructor, &given);
-        let made = match made {
-            Ok(made) if self.vm.fault().is_none() => made,
-            _ => return Err(self.fault_of("construct", Some(&instance))),
-        };
-        instance.object = self.made(&instance, made)?;
-        Ok(instance)
-    }
-
     /// An instance without its object, and the call that makes this one.
     fn prepare_instance(
         &mut self,
@@ -3122,7 +3101,22 @@ impl GameplayHost {
         let index = owner.and_then(|id| self.state.instance_index(id));
         let owner = index.map(|i| (self.state.instances[i].id, self.state.instances[i].entity));
         self.stops.resumes(&mut self.vm, handle);
-        self.enter("await", owner, run).map(drop)
+        let outdated = self.vm.is_outdated(handle);
+        let ran = self.enter("await", owner, run).map(drop);
+        // What it goes on with may have changed since, and that is not the fault of the game.
+        if let Err(Halt::Fault(fault)) = &ran
+            && outdated
+            && self.vm.fault().is_some_and(|fault| {
+                use hidl_runtime::vm::Reason as R;
+                matches!(fault.reason, R::Field { .. } | R::Boundary { .. } | R::Member(_) | R::FunctionRemoved)
+            })
+        {
+            let ended = format!("a routine that waited while its script was changed has ended: {fault}\n");
+            self.output.push_str(&ended);
+            self.vm.forget_fault();
+            return Ok(());
+        }
+        ran
     }
 
     /// Resumes every `await wait(..)` / `await next_tick` whose time has come, in the order
@@ -3822,6 +3816,11 @@ impl GameplayHost {
         let catalog = std::mem::replace(&mut self.catalog, nothing);
         self.take_sources(sources);
         self.refresh_hooks();
+        for missed in self.stops.aside(&mut self.vm).catch_up_all(&before)? {
+            let said = hidl_debug::describe_missed(self.vm.program(), &missed);
+            self.output.push_str(&said);
+            self.output.push('\n');
+        }
         for index in 0..self.state.instances.len() {
             if let Err(fault) = self.catch_up(world, index, &before, &catalog) {
                 self.vm.forget_fault();
@@ -3851,9 +3850,8 @@ impl GameplayHost {
         }
     }
 
-    /// Gives an instance what a reload added to its behaviour or component. A new one is made for that, as
-    /// only its constructor knows what a field starts with. The instance stays the same object, because other
-    /// scripts and the routines that wait have it.
+    /// Gives an instance what a reload added to its behaviour or component. What it has already is not made
+    /// again. The instance stays the same object, because other scripts and the routines that wait have it.
     fn catch_up(
         &mut self,
         world: &World,
@@ -3870,7 +3868,10 @@ impl GameplayHost {
         };
         let (had, has) = (declared(catalog), declared(&self.catalog));
         let outgrown = match instance.kind {
-            Kind::Component => had != has,
+            Kind::Component => {
+                let fields = self.vm.heap().object(object);
+                had != has || fields.is_ok_and(|fields| has.iter().any(|(name, _)| fields.get(name).is_none()))
+            }
             Kind::Behaviour => {
                 let now = self.catalog.behaviours.iter().find(|b| b.name == *name);
                 now.is_some_and(|b| self.vm.outgrown(before, name, b.def.constructor))
@@ -3883,19 +3884,58 @@ impl GameplayHost {
         if !outgrown {
             return Ok(());
         }
-        let given = &instance.authored;
-        let made = self.build_instance(world, instance.entity, instance.id, name, &instance.field, given);
+        let made = self.renewed(world, &instance, object, before, &had, &has);
         // It came with an own `nodes`, and the instance keeps the one it has.
         if let Some(nodes) = instance.nodes {
             let kept = Value::Object(nodes);
             let _ = self.vm.heap_mut().set_field(self.globals.anchor, &format!("n{}", instance.id), kept);
         }
-        let Value::Object(fresh) = made?.object else { return Ok(()) };
+        let Value::Object(fresh) = made? else { return Ok(()) };
         let done = match instance.kind {
             Kind::Behaviour => self.vm.catch_up(before, object, fresh),
             Kind::Component => self.catch_up_component(object, fresh, &had, &has),
         };
         self.trap(done, "construct", Some(&instance))
+    }
+
+    /// An object with all that the behaviour or component of `instance` has now. It has the values of
+    /// `object`, and only the rest is calculated.
+    fn renewed(
+        &mut self,
+        world: &World,
+        instance: &Instance,
+        object: Handle<Object>,
+        before: &Program,
+        had: &[(String, Option<String>)],
+        has: &[(String, Option<String>)],
+    ) -> Result<Value, ScriptFault> {
+        let (entity, id, name) = (instance.entity, instance.id, &instance.type_name);
+        let (_, mut make, mut given) =
+            self.prepare_instance(world, entity, id, name, &instance.field, &instance.authored)?;
+        let constructor = make;
+        let ready = match (instance.kind, given.first()) {
+            (Kind::Behaviour, _) => self.vm.renewal(before, object, make, &given).map(|renewal| {
+                if let Some(renewal) = renewal {
+                    (make, given) = renewal;
+                }
+            }),
+            (Kind::Component, Some(&Value::Object(input))) => {
+                let heap = self.vm.heap_mut();
+                has.iter().filter(|field| had.contains(field)).try_for_each(|(name, _)| {
+                    let held = heap.object(object)?.get(name).cloned();
+                    held.map_or(Ok(()), |held| heap.set_field(input, name, held))
+                })
+            }
+            _ => Ok(()),
+        };
+        self.trap(ready, "construct", Some(instance))?;
+        match self.stops.aside(&mut self.vm).call(make, &given) {
+            Ok(made) if self.vm.fault().is_none() => self.made(instance, made),
+            _ => {
+                self.vm.forget_fields(constructor);
+                Err(self.fault_of("construct", Some(instance)))
+            }
+        }
     }
 
     fn catch_up_component(
