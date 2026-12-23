@@ -164,7 +164,8 @@ pub(super) struct PostInputs {
     pub bloom_intensity: f32,
     pub curve: u32,
     pub ev100: f32,
-    pub pad: [u32; 2],
+    pub memory: u32,
+    pub pad: u32,
     /// The columns of the white balance.
     pub white: [[f32; 4]; 3],
 }

@@ -92,6 +92,7 @@ fn options() -> Outcome<Options> {
             Some(("moving", count)) => options.moving = Some(count.parse::<u32>()?.max(2)),
             Some(("region", region)) => options.regions.push(Region::read(region)?),
             Some(("without", parts)) => options.parts = Parts::without(parts)?,
+            Some(("with", parts)) => options.parts = options.parts.with(parts)?,
             Some(("samples", count)) => options.samples = count.parse::<u32>()?.max(1),
             Some(("size", size)) => {
                 let (width, height) = size.split_once('x').ok_or("size=<width>x<height>")?;

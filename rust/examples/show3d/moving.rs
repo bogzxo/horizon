@@ -126,8 +126,12 @@ pub fn moving(stage: &mut Stage, name: &str, shot: &Shot, light: &Light, options
             let picture: Vec<_> = worst.into_iter().map(color).collect();
             save(&options.pictures.join(format!("{name}_{motion}{kind}_flicker.png")), options.size, &picture)?;
         }
-        if let Some(picture) = taken.last() {
-            save(&options.pictures.join(format!("{name}_{motion}_last.png")), options.size, picture)?;
+        // The last moment as set, without antialiasing, and as good as it gets.
+        let best: Option<Picture> = best.last().map(|mean| mean.iter().map(|sum| sum.map(|v| (v / JITTER as u16) as u8)).map(|[r, g, b]| [r, g, b, 255]).collect());
+        for (kind, picture) in [("", taken.last()), ("_plain", plain.last()), ("_best", best.as_ref())] {
+            if let Some(picture) = picture {
+                save(&options.pictures.join(format!("{name}_{motion}{kind}_last.png")), options.size, picture)?;
+            }
         }
     }
     Ok(())

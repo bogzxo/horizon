@@ -648,6 +648,8 @@ fn a_jump_without_a_cut_leaves_no_ghost() {
         let here = Camera { ..looking(Vec3::new(-4.0, 1.2, 2.0), Vec3::new(2.4, 0.8, -1.0)) };
         for vanish in [false, true] {
             let mut stage = Stage::new(&rig, gi_view([960, 540], there, GiMode::Sky));
+            // Only what this remembers tells something that has vanished from a wire.
+            stage.world.views[0].settings.taa_memory = true;
             stage.world.views[0].settings.reflections = false;
             set_scene(&mut stage);
             light_up(&mut stage, SCENES[0]);
@@ -686,6 +688,46 @@ fn a_jump_without_a_cut_leaves_no_ghost() {
             // What is as close to the ground as its own pixels are to each other can't be told from it, and fades with the mean.
             assert!(much[2] < 0.01 && much[3] < 0.01 && shares[3] < 0.1, "a ghost");
         }
+    });
+}
+
+/// Lamps that are narrower than a pixel, so that only some places of the jitter show them. Their pixels jump for ever, and
+/// must neither lose their history over it nor flicker.
+#[test]
+#[ignore = "needs a GPU"]
+fn lamps_smaller_than_a_pixel_hold_still() {
+    Rig::each(module_path!(), "lamps_smaller_than_a_pixel_hold_still", |rig| {
+        const SIZE: [u32; 2] = [640, 360];
+        let camera = looking(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO);
+        let mut stage = Stage::new(&rig, gi_view(SIZE, camera, GiMode::Off));
+        stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], tone_map: TONE_AGX, ..Default::default() };
+        let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+        let glows = |light: f32| GpuMaterial { base_color: [0.0, 0.0, 0.0, 1.0], emissive: [light; 3], ..Default::default() };
+        stage.place(cube, Vec3::new(0.0, 0.0, -0.5), Quat::IDENTITY, Vec3::new(30.0, 20.0, 0.1), glows(0.05));
+        // About 1/30 m is a pixel. They are a quarter of one to a whole one wide, each somewhere else in its pixel.
+        for i in 0..240 {
+            let (column, row) = ((i % 20) as f32, (i / 20) as f32);
+            let place = Vec3::new(column * 0.713 - 6.8, row * 0.517 - 2.8, 0.0);
+            let wide = (0.25 + 0.75 * (i % 7) as f32 / 6.0) / 30.0;
+            stage.place(cube, place, Quat::IDENTITY, Vec3::new(wide, wide * 3.0, 0.02), glows(if i % 2 == 0 { 2.0 } else { 60.0 }));
+        }
+        expose(&mut stage, 0.4);
+        stage.world.views[0].settings.bloom = false;
+        stage.settle(&rig);
+        for frame in 0..192 {
+            film(&rig, &mut stage, camera, jitter(frame), frame == 0);
+        }
+        let mut ends = vec![(f32::MAX, 0.0f32); (SIZE[0] * SIZE[1]) as usize];
+        for frame in 192..216 {
+            film(&rig, &mut stage, camera, jitter(frame), false);
+            for (ends, now) in ends.iter_mut().zip(layer(&rig, &stage)) {
+                *ends = (ends.0.min(now.y), ends.1.max(now.y));
+            }
+        }
+        let lit = ends.iter().filter(|(_, most)| *most > 0.4).count();
+        let swing = |steps: f32| ends.iter().filter(|(least, most)| most - least >= steps / 255.0).count();
+        println!("{}: {lit} pixels show a lamp, {} swing by 4 of 255 or more, {} by 8, {} by 32", rig.name, swing(4.0), swing(8.0), swing(32.0));
+        assert!(lit > 200 && swing(8.0) * 50 < lit, "they flicker");
     });
 }
 

@@ -10,7 +10,8 @@ struct PostInputs {                   // 96 bytes, uniform
     bloom_intensity: f32,
     curve: u32,                       // for tone_map_linear
     ev100: f32,                       // where the exposure isn't automatic
-    pad0: u32, pad1: u32,
+    memory: u32,                      // whether TAA knows the jumps of each pixel for eight frames
+    pad: u32,
     white: mat3x3<f32>,               // the white balance, for light
 }
 /// The start of the buffer that cs_exposure_adapt leaves for the next frame.

@@ -174,7 +174,8 @@ fn cs_taa(
     // through of late tells that from something that has left, as long as it hardly moves. The jitter brings the wire back
     // within eight frames. What hasn't come back by then is forgotten, or it would stand there as a ghost.
     let calm = clamp(1.0 - speed, 0.0, 1.0);
-    let known = KNOWN * state.jump * calm;
+    // Without the memory it is the mean of the jumps, which a pixel seldom hit by a wire has little of.
+    let known = KNOWN * select(state.jump * state.jump, state.jump, inputs.memory != 0u) * calm;
     let half = SPREAD * sqrt(max(squares - mean * mean, vec3<f32>(0.0))) + known + 1.0e-5;
     let off = old - mean;
     let over = abs(off) / half;
@@ -211,14 +212,18 @@ fn cs_taa(
     let jump = min(abs(now - old), abs(now - mean)) * calm;
     let far = max(jump.x, max(jump.y, jump.z));
     state = State(floor(count + 1.5), state.jump, state.ago + 1u);
-    if far + 0.5 / 31.0 >= state.jump {
+    if inputs.memory == 0u {
+        state = State(state.frames, sqrt(mix(state.jump * state.jump, far, 1.0 / min(count + 1.0, 8.0))), 0u);
+    } else if far + 0.5 / 31.0 >= state.jump {
         state.jump = far;
         state.ago = 0u;
     } else if state.ago >= KNOWN_FRAMES {
-        // The jitter is where it was when the pixel jumped. If it hasn't done so again, something large has gone for good, and
-        // part of it may still be in the history: too close to the pixels around to be cut off, and a long mean would take
-        // seconds to lose it.
-        if far < SAME * state.jump && state.jump > LARGE { state.frames = min(state.frames, 1.0); }
+        // The jitter is where it was when the pixel jumped. If it no longer stands out from the pixels around it, something
+        // large has gone for good, and part of it may still be in the history: too close to those pixels to be cut off, and a
+        // long mean would take seconds to lose it. How far the pixel is from its history says less, because that moves towards
+        // a lamp which every other frame shows.
+        let out = abs(near[middle].xyz - mean) * calm;
+        if max(out.x, max(out.y, out.z)) < SAME * state.jump && state.jump > LARGE { state.frames = min(state.frames, 1.0); }
         state.jump = far;
         state.ago = 0u;
     }

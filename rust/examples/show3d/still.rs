@@ -44,6 +44,8 @@ impl Region {
 #[derive(Clone, Copy, Debug)]
 pub struct Parts {
     pub taa: bool,
+    /// See `Settings3D::taa_memory`.
+    pub memory: bool,
     pub jitter: bool,
     pub software: bool,
     pub occlusion: bool,
@@ -59,6 +61,7 @@ impl Default for Parts {
     fn default() -> Self {
         Self {
             taa: true,
+            memory: false,
             jitter: true,
             software: true,
             occlusion: true,
@@ -91,6 +94,17 @@ impl Parts {
             *part = false;
         }
         Ok(parts)
+    }
+
+    /// `with=memory`, for what is off by itself.
+    pub fn with(mut self, names: &str) -> Outcome<Self> {
+        for name in names.split(',') {
+            match name {
+                "memory" => self.memory = true,
+                _ => return Err(format!("there is no {name} to add").into()),
+            }
+        }
+        Ok(self)
     }
 }
 
@@ -152,6 +166,7 @@ pub fn view_of(stage: &Stage, shot: &Shot, light: &Light, options: &Options) -> 
     let ev = fill.ev + shot.ev;
     let settings = &mut view.settings;
     settings.taa = parts.taa;
+    settings.taa_memory = parts.memory;
     settings.occlusion_culling = parts.occlusion;
     settings.bloom = parts.bloom;
     settings.gtao = parts.gtao;

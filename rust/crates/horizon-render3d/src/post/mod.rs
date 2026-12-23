@@ -245,7 +245,8 @@ impl Post {
             bloom_intensity: if switches[2] { settings.bloom_intensity } else { 0.0 },
             curve: curve(environment.tone_map) as u32,
             ev100: settings.exposure_ev100,
-            pad: [0; 2],
+            memory: settings.taa_memory.into(),
+            pad: 0,
             white: white::balance(settings.white_temperature, settings.white_tint)
                 .to_cols_array_2d()
                 .map(|[r, g, b]| [r, g, b, 0.0]),
