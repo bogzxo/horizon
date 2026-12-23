@@ -93,9 +93,30 @@ impl TextureFile {
 
 #[cfg(target_arch = "wasm32")]
 impl TextureFile {
-    /// Reads all mips. Slow, so call it on a worker.
+    /// Nobody can wait for a file here, see [`fetch`](Self::fetch).
     pub fn load(&self) -> Result<CookedTexture, CookFailure> {
         Err(CookFailure::NotBuilt)
+    }
+
+    /// Brings the levels up to `largest` over the network, in blocks or, for a device that can't read those, without.
+    pub async fn fetch(&self, blocks: bool, largest: u32) -> Result<CookedTexture, CookFailure> {
+        use super::levels::{checksums, ending, levels_of, unpacked, whole_from};
+        let file = self.file.with_extension(ending(self.kind));
+        let size = self.size.min(largest);
+        let whole = whole_from(self.size) + checksums(self.size);
+        let wanted = whole_from(size) + checksums(self.size);
+        let failure = |why: &str| CookFailure::File { path: file.clone(), source: Arc::new(std::io::Error::other(why)) };
+        // Bytes that were damaged on their way are worth another try.
+        for _ in 0..2 {
+            let part = super::kitchen::fetch(&file, (whole - wanted) as u64, wanted).await?;
+            if part.whole != whole as u64 {
+                return Err(failure("it doesn't have all of its levels"));
+            }
+            if let Some(levels) = levels_of(&part.bytes, self.kind, self.size, size) {
+                return Ok(if blocks { levels } else { unpacked(&levels) });
+            }
+        }
+        Err(failure("it is damaged"))
     }
 }
 

@@ -364,7 +364,7 @@ impl SceneRenderer3D {
     /// With everything the device was made with, and two workers of its own.
     pub fn on(device: &GraphicsDevice) -> Self {
         let caps = Caps3D::offered(device.device.features(), &device.device.limits());
-        // There are no threads in the browser, where the pages are in memory anyway.
+        // There are no threads in a browser, where the pages come by themselves or are in memory.
         #[cfg(target_arch = "wasm32")]
         let jobs: Arc<dyn PageJobs> = Arc::new(crate::render3d::InlineJobs);
         #[cfg(not(target_arch = "wasm32"))]
@@ -458,7 +458,10 @@ impl SceneRenderer3D {
             self.lines.clear();
             self.lines.extend(lines);
         }
-        let unfinished = self.render.stats().light_probes_left > 0 || self.render.is_making();
+        let stats = self.render.stats();
+        // Pages on their way over the network aren't among the reads.
+        let coming = cfg!(target_arch = "wasm32") && stats.pages_missing > 0;
+        let unfinished = coming || stats.light_probes_left > 0 || self.render.is_making();
         if changed || !same || unfinished || self.reads.load(Ordering::Acquire) > 0 {
             (self.quiet, self.since) = (0, Stopwatch::start());
         } else {

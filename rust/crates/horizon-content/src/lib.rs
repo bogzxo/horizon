@@ -21,6 +21,8 @@ pub mod watch;
 pub use assets::{AssetCache, AssetHandle, AssetScope, AssetScopeGuard};
 pub use disk::DiskSource;
 pub use error::ContentError;
+#[cfg(target_arch = "wasm32")]
+pub use fetch::{Part, fetch_part};
 pub use fetch::{FetchLimits, FetchReport, FetchSource, ReplacedHook};
 pub use localization::{LocaleSnapshot, Localization};
 pub use memory::MemorySource;

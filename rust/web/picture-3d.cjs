@@ -1,6 +1,6 @@
 // Opens the example web3d in a headless browser, waits until its picture has settled and saves it.
 //
-//   node picture-3d.cjs <folder that build.ps1 made> <picture.png> [parts of the scene] [program of another browser]
+//   node picture-3d.cjs <folder that build.ps1 made> <picture.png> [parts of the scene, or a scene of the project in its folder `game`] [program of another browser]
 //
 // Needs playwright-core and takes Edge, with a profile of its own that is gone afterwards. It draws with a software
 // adapter, at half the size each way, unless HORIZON_ADAPTER=card. Anything the page calls an error makes it fail.
@@ -13,14 +13,33 @@ const [folder, picture, parts, program] = process.argv.slice(2);
 const root = path.resolve(folder);
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' };
 
+/// What the page has fetched, and how much of that in parts of files.
+const asked = { requests: 0, parts: 0, bytes: 0 };
 const server = http.createServer((request, response) => {
     const file = path.join(root, decodeURIComponent(new URL(request.url, 'http://localhost').pathname));
     if (!file.startsWith(root + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
         response.writeHead(404).end();
         return;
     }
-    response.writeHead(200, { 'Content-Type': types[path.extname(file)] ?? 'application/octet-stream' });
-    fs.createReadStream(file).pipe(response);
+    const type = { 'Content-Type': types[path.extname(file)] ?? 'application/octet-stream', 'Accept-Ranges': 'bytes' };
+    const { size } = fs.statSync(file);
+    const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range ?? '');
+    asked.requests += 1;
+    if (!range) {
+        asked.bytes += size;
+        response.writeHead(200, type);
+        fs.createReadStream(file).pipe(response);
+        return;
+    }
+    const [start, end] = [Number(range[1]), Math.min(Number(range[2]), size - 1)];
+    if (start > end) {
+        response.writeHead(416, { 'Content-Range': `bytes */${size}` }).end();
+        return;
+    }
+    asked.parts += 1;
+    asked.bytes += end + 1 - start;
+    response.writeHead(206, { ...type, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end + 1 - start });
+    fs.createReadStream(file, { start, end }).pipe(response);
 });
 
 (async () => {
@@ -48,7 +67,7 @@ const server = http.createServer((request, response) => {
         // What goes wrong is said at once, not after the long wait.
         while (!errors.length && !(await Promise.race([settled.then(() => true), new Promise(next => setTimeout(next, 500, false))])));
         const said = await page.evaluate(() => ({ ...document.getElementById('horizon-canvas')?.dataset }));
-        console.log(browser.version(), said);
+        console.log(browser.version(), said, asked);
         await page.screenshot({ path: picture });
     } finally {
         await browser.close();

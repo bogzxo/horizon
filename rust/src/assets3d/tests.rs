@@ -5,8 +5,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine3A, Quat, Vec2, Vec3};
 
-use super::cache::{Digests, Key, digest, save};
+use super::cache::{Digests, digest, save};
 use super::flatten::flatten;
+use super::key::Key;
 use super::kitchen::Kitchen;
 use super::light::LightCache;
 use super::service::Live;
@@ -1021,7 +1022,7 @@ fn blocks_look_like_the_picture_and_are_made_once() {
             assert!(mean < 12.0, "{name}, level {level}: {mean:.2} on average");
         }
         // The next start finds it. A file that was cut short is made again.
-        let kept = file.file.with_extension(super::cache::BC7);
+        let kept = file.file.with_extension(super::key::BC7);
         let bytes = std::fs::read(&kept).unwrap();
         assert!(bytes.starts_with(&made.mips.concat()));
         std::fs::remove_file(&file.file).unwrap();
@@ -1161,7 +1162,7 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     // The cooker makes the blocks of the small levels, and a larger one is made when it is wanted.
     let plain = near.load().unwrap();
     super::blocks::begin(&near, &plain.mips).unwrap();
-    let kept = near.file.with_extension(super::cache::BC7);
+    let kept = near.file.with_extension(super::key::BC7);
     // A checksum for each of the 12 levels is at the end.
     let length = || std::fs::metadata(&kept).unwrap().len() - 12 * 8;
     assert_eq!(length(), fresh.mips.concat().len() as u64);

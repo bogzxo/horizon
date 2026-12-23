@@ -6,6 +6,10 @@
 //!
 //! `?scene=glass,fog,grass` adds these to the scene, and `evening` puts out the sun and lights a lamp, with light probes
 //! and a box of reflections. On the PC the same words are the last argument.
+//!
+//! `?scene=scenes/Hall.scene.hor` shows a scene of a project instead, see [`scene`]. On the PC `web3d make <project>` writes
+//! a small one, `web3d pack <project> <folder>` cooks it for the page, whose folder is `game` beside the meshes, and
+//! `web3d scene <project> <scene> <picture.png>` draws it.
 
 use std::sync::Arc;
 
@@ -23,7 +27,20 @@ use horizon::render3d::{
 };
 use wgpu::util::TextureBlitter;
 
+#[path = "web3d/scene.rs"]
+mod scene;
+
 type Failure = Box<dyn std::error::Error>;
+
+/// What a page or a picture shows.
+trait Shown {
+    fn gpu(&self) -> &GraphicsDevice;
+    /// Draws the scene from `turn` radians round it.
+    fn draw(&mut self, onto: &wgpu::TextureView, extent: [u32; 2], turn: f32);
+    fn is_settled(&self) -> bool;
+    /// For whoever reads the log.
+    fn report(&self) -> String;
+}
 
 const MESHES: [&str; 4] = ["ground", "box", "ball", "pillar"];
 /// Frames until the history of antialiasing and the shadows have settled.
@@ -92,8 +109,13 @@ impl Stage {
             ev: if has(parts, "evening") { 4.5 } else { 14.0 },
         })
     }
+}
 
-    /// Draws the scene from `turn` radians round it.
+impl Shown for Stage {
+    fn gpu(&self) -> &GraphicsDevice {
+        &self.gpu
+    }
+
     fn draw(&mut self, onto: &wgpu::TextureView, extent: [u32; 2], turn: f32) {
         let camera = camera(turn);
         let previous = self.world.views.first().map_or(camera, |view| view.camera);
@@ -127,9 +149,11 @@ impl Stage {
         self.world.epoch += 1;
         self.frame += 1;
     }
-}
 
-impl Stage {
+    fn report(&self) -> String {
+        format!("frame {}, {:?}", self.frame, self.render.stats())
+    }
+
     fn is_settled(&self) -> bool {
         let stats = self.render.stats();
         let busy =
@@ -344,7 +368,10 @@ fn main() {
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
+    use super::scene::SceneStage;
     use super::*;
+    use horizon::assets3d::CookService;
+    use horizon::core::threading::WorkScheduler;
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_futures::JsFuture;
 
@@ -377,12 +404,26 @@ mod browser {
             .ok_or("no format")?;
         let files = FetchSource::new(canvas.get_attribute("data-assets").unwrap_or_default());
         let parts = canvas.get_attribute("data-scene").unwrap_or_default();
-        let mut stage = Stage::new(gpu, caps, format, &files, &parts).await?;
+        let mut stage: Box<dyn Shown> = if parts.ends_with(".scene.hor") {
+            let game = format!("{}/game", files.base().trim_end_matches('/'));
+            let documents = FetchSource::new(&*game);
+            let report = documents.fetch_manifest(scene::FILES).await?;
+            if let Some((path, why)) = report.failed.first() {
+                return Err(format!("{path}: {why}").into());
+            }
+            let cooked = format!("{game}/{}", scene::COOKED);
+            let meshes = CookService::of_page(cooked, WorkScheduler::new(1)).await?;
+            let documents = Arc::new(documents.source());
+            Box::new(SceneStage::new(gpu, format, documents, &parts, meshes)?)
+        } else {
+            Box::new(Stage::new(gpu, caps, format, &files, &parts).await?)
+        };
         let still = canvas.get_attribute("data-check").as_deref() == Some("still");
 
         let mut size = [0; 2];
         let mut turn = 0.0;
         let mut settled = false;
+        let mut frames = 0;
         loop {
             let ratio = window.device_pixel_ratio();
             let wanted = [canvas.client_width(), canvas.client_height()]
@@ -391,10 +432,10 @@ mod browser {
                 size = wanted;
                 (canvas.width(), canvas.height());
                 let config = surface
-                    .get_default_config(&stage.gpu.adapter, size[0], size[1])
+                    .get_default_config(&stage.gpu().adapter, size[0], size[1])
                     .ok_or("no surface")?;
                 surface.configure(
-                    &stage.gpu.device,
+                    &stage.gpu().device,
                     &wgpu::SurfaceConfiguration {
                         format,
                         view_formats: vec![],
@@ -406,14 +447,15 @@ mod browser {
                 wgpu::CurrentSurfaceTexture::Success(frame)
                 | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                     stage.draw(&frame.texture.create_view(&Default::default()), size, turn);
-                    stage.gpu.queue.present(frame);
+                    stage.gpu().queue.present(frame);
                 }
                 other => return Err(format!("no picture to draw into: {other:?}").into()),
             }
-            say("data-frame", stage.frame.to_string());
+            frames += 1;
+            say("data-frame", frames.to_string());
             if !settled && stage.is_settled() {
                 settled = true;
-                say("data-settled", format!("{:?}", stage.render.stats()));
+                say("data-settled", stage.report());
                 if still {
                     return Ok(());
                 }
@@ -443,13 +485,20 @@ fn main() -> Result<(), Failure> {
             let parts = parts.first().copied().unwrap_or_default();
             pollster::block_on(native::picture(folder, picture.as_ref(), parts))
         }
-        _ => Err("web3d meshes <folder>, or web3d picture <folder of meshes> <picture.png> [glass,fog,grass,evening]".into()),
+        ["make", project] => scene::native::make(project.as_ref()),
+        ["pack", project, folder] => scene::native::pack(project.as_ref(), folder.as_ref()),
+        ["scene", project, name, picture] => {
+            pollster::block_on(native::scene(project, name, picture.as_ref()))
+        }
+        _ => Err("web3d make <project>, web3d pack <project> <folder>, web3d scene <project> <scene> <picture.png>, web3d meshes <folder>, or web3d picture <folder of meshes> <picture.png> [glass,fog,grass,evening]".into()),
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
+    use super::scene::SceneStage;
     use super::*;
+    use horizon::graphics::RenderTarget;
     use horizon::render3d::nanite::mesh3d::primitives;
     use std::path::Path;
 
@@ -471,29 +520,49 @@ mod native {
         Ok(())
     }
 
+    const SIZE: [u32; 2] = [1280, 720];
+
+    /// With nothing that a browser lacks. `bc` is for textures in blocks, which browsers on a PC have.
+    async fn device(bc: bool) -> Result<(GraphicsDevice, Caps3D), Failure> {
+        let instance = GraphicsDevice::instance_3d();
+        let wanted = Caps3D {
+            bc,
+            ..Default::default()
+        };
+        Ok(GraphicsDevice::request_3d_with(&instance, None, wanted).await?)
+    }
+
     pub async fn picture(folder: &str, picture: &Path, parts: &str) -> Result<(), Failure> {
-        let extent @ [width, height] = [1280, 720];
-        let (gpu, caps) = GraphicsDevice::request_3d_with(
-            &GraphicsDevice::instance_3d(),
-            None,
-            Caps3D::default(),
-        )
-        .await?;
-        let target = gpu.target(width, height)?;
-        let mut stage =
-            Stage::new(gpu, caps, target.format(), &FetchSource::new(folder), parts).await?;
+        let (gpu, caps) = device(false).await?;
+        let target = gpu.target(SIZE[0], SIZE[1])?;
+        let files = FetchSource::new(folder);
+        let stage = Stage::new(gpu, caps, target.format(), &files, parts).await?;
+        save(stage, &target, picture).await
+    }
+
+    pub async fn scene(project: &str, name: &str, picture: &Path) -> Result<(), Failure> {
+        let (gpu, _) = device(true).await?;
+        let target = gpu.target(SIZE[0], SIZE[1])?;
+        let documents = Arc::new(horizon::content::DiskSource::with_root(project));
+        let work = horizon::core::threading::WorkScheduler::new(4);
+        let meshes = horizon::assets3d::CookService::new(project, work);
+        let stage = SceneStage::new(gpu, target.format(), documents, name, meshes)?;
+        save(stage, &target, picture).await
+    }
+
+    async fn save(
+        mut stage: impl Shown,
+        target: &RenderTarget,
+        picture: &Path,
+    ) -> Result<(), Failure> {
         while !stage.is_settled() {
-            stage.draw(target.view(), extent, 0.0);
-            stage.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+            stage.draw(target.view(), SIZE, 0.0);
+            let device = &stage.gpu().device;
+            device.poll(wgpu::PollType::wait_indefinitely())?;
         }
-        println!("{:?}", stage.render.stats());
-        image::save_buffer(
-            picture,
-            &target.read_rgba(&stage.gpu).await?,
-            width,
-            height,
-            image::ColorType::Rgba8,
-        )?;
+        println!("{}", stage.report());
+        let pixels = target.read_rgba(stage.gpu()).await?;
+        image::save_buffer(picture, &pixels, SIZE[0], SIZE[1], image::ColorType::Rgba8)?;
         Ok(())
     }
 }

@@ -9,11 +9,10 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use serde::{Deserialize, Serialize};
 
-use super::cache::{
-    self, BC5, BC7, Digests, Key, RECORD, digest, file_failure, mark_used, opened, remove_unused, sealed,
-};
+use super::cache::{self, Digests, RECORD, digest, file_failure, mark_used, opened, remove_unused, sealed};
 use super::flatten::flatten;
-use super::packed::{PackedIndex, PackedTexture};
+use super::key::{BC5, BC7, Key};
+use super::packed::{PackedIndex, PackedTexture, tell_of_wind};
 use super::service::{CookStats, Lanes, Live, locked};
 use super::texture::{self, TextureFile, TextureKind, TextureSource};
 use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, Mender, MeshSource, SHARED_CACHE};
@@ -44,6 +43,9 @@ fn count(counter: &AtomicUsize) {
 }
 
 type Bring = dyn Fn(&Path) -> bool + Send + Sync;
+
+/// What a job gives. In a browser it promises that.
+pub(super) type Answer<T> = Result<T, CookFailure>;
 
 /// The project's folder and the caches.
 pub(super) struct Kitchen {
@@ -374,17 +376,8 @@ impl Kitchen {
 
     /// A mesh the game has brought.
     fn packed_mesh(self: &Arc<Self>, source: &MeshSource, options: &CookOptions) -> Option<CookedMesh> {
-        let plant = options.plant;
-        let packed = self.packed.mesh(source, plant)?.clone();
-        if let MeshSource::File(path) = source
-            && packed.plant != plant
-        {
-            let wanted = plant.map_or("wind: none".into(), |plant| {
-                format!("wind: {} sway: {}", format!("{:?}", plant.kind).to_lowercase(), plant.sway())
-            });
-            let path = path.as_str();
-            crate::core::log_warning!("{path} moves as it was packed, because no scene has it with `{wanted}`.");
-        }
+        let packed = self.packed.mesh(source, options.plant)?.clone();
+        tell_of_wind(source, &packed, options.plant);
         let file = self.mesh_file(packed.mesh);
         let open = |file: PathBuf| Some((StreamedMesh::open(&file).ok()?, file));
         let (mesh, file) = open(file.clone()).or_else(|| open(self.mend(&file, || {})?))?;
@@ -834,18 +827,7 @@ impl Kitchen {
             let again = FileRange::open(&mender.mend(&at)?).ok()?;
             Some(Box::new(again) as Box<dyn ByteRange>)
         });
-        CookedMesh {
-            id,
-            file,
-            collision: Arc::new(mesh.collision().clone()),
-            sdf: Arc::new(mesh.sdf().clone()),
-            slots: mesh.slots().iter().map(|slot| slot.name.clone()).collect(),
-            texture_metres: mesh.slots().iter().map(|slot| slot.texture_metres).collect(),
-            mesh: Arc::new(mesh),
-            materials: materials.into(),
-            textures: textures.into(),
-            warnings: warnings.into(),
-        }
+        CookedMesh::new(id, file, mesh, materials, textures, warnings)
     }
 }
 
