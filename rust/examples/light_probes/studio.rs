@@ -212,7 +212,6 @@ fn look(light: &Light, fill: Fill, probes: bool) -> WorldEnvironment3D {
         exposure: if fill.ev.is_nan() { Exposure3D::Auto } else { Exposure3D::Manual },
         // As in show_viewer.
         exposure_ev100: if fill.ev.is_nan() { 15.0 } else { fill.ev + (1.2f32 * 0.18 / 0.125).log2() },
-        bloom_intensity: 0.05,
         ..Default::default()
     }
 }
