@@ -1,7 +1,7 @@
 // lighting.wgsl: deferred lighting (plan section 7.1). One triangle covers the view and adds to the emissive light that
 // is in the HDR image already, so nothing has to read and write that image at once. The depth test leaves out the sky.
 // Put it after common.wgsl, types.wgsl, shadow.wgsl, froxels.wgsl, brdf.wgsl and the sky's light.wgsl.
-struct LightingInputs { gi: u32, capture: u32, pad1: u32, pad2: u32 }   // capture is 1 for a face of a cube
+struct LightingInputs { gi: u32, capture: u32, pad1: u32, pad2: u32 }   // capture is 1 for a face of a cube, 2 for one of a light probe
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
 @group(0) @binding(2) var<uniform> froxel: GpuFroxelView;
@@ -217,11 +217,33 @@ fn ambient(p: Point, place: vec2<f32>) -> vec3<f32> {
     return base * (1.0 - p.lit.coat_reflected) + p.lit.coat_reflected * coat_mirrored;
 }
 
+/// Metres from the glowing part of a lamp within which another glowing surface is taken for its shade.
+const SHADE_REACH = 0.3;
+/// A light probe gets the light of a lamp from what it shines on. The glass or shade around the lamp glows because of that same
+/// light, so it only looks bright and lights nothing a second time. Where no lamp is lit a glowing surface is a light itself.
+fn is_shade_of_lamp(position: vec3<f32>) -> bool {
+    let words = (froxel.light_count + 31u) / 32u;
+    if words == 0u { return false; }
+    let first = froxel_of(position) * 32u;
+    for (var word = 0u; word < words; word++) {
+        var bits = light_masks[first + word];
+        while bits != 0u {
+            let i = word * 32u + firstTrailingBit(bits);
+            bits &= bits - 1u;
+            let near = distance(lights[i].position, position) < lights[i].source_radius + SHADE_REACH;
+            if near && any(lights[i].color > vec3<f32>(0.0)) { return true; }
+        }
+    }
+    return false;
+}
+
+/// Alpha is the part of the light in the HDR image that stays.
 @fragment
 fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(at.xy);
     let p = point_at(pixel);
-    if p.unlit { return vec4<f32>(0.0); }
+    let kept = select(1.0, 0.0, inputs.capture == 2u && is_shade_of_lamp(p.position));
+    if p.unlit { return vec4<f32>(0.0, 0.0, 0.0, kept); }
     let light = direct(p, shadow_noise(pixel, 0u), seen_around(pixel, textureLoad(depth, pixel, 0))) + ambient(p, at.xy * view.viewport.zw);
-    return vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), 0.0);
+    return vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), kept);
 }

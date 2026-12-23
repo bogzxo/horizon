@@ -611,6 +611,37 @@ fn a_street_matches_path_tracer() {
     });
 }
 
+/// A lamp's shade glows because of the lamp in it, so it lights the room no second time. Without a lamp a glowing surface is a
+/// light, and nobody has to say which of the two it is.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_lampshade_lights_a_room_once() {
+    Rig::each(module_path!(), "a_lampshade_lights_a_room_once", |rig| {
+        let mut found = vec![];
+        for (lamp, glow) in [(1.0, 0.0), (1.0, 3_000.0), (0.0, 3_000.0)] {
+            let room = walls(Vec3::new(-2.5, 0.0, -2.5), Vec3::new(2.5, 2.7, 2.5), 0.2);
+            let mut paper = Paper { blocks: room, ..Default::default() };
+            // A shade over the lamp, a hand's breadth away from it.
+            let shade = block(Vec3::new(-0.15, 2.1, -0.15), Vec3::new(0.15, 2.15, 0.15), Vec3::splat(0.5));
+            paper.blocks.push(Block { glow: Vec3::splat(glow), ..shade });
+            paper.lamps.push((Vec3::new(0.0, 2.0, 0.0), Vec3::new(120.0, 100.0, 60.0) * lamp));
+            paper.volumes = vec![volume(Vec3::new(-3.0, -0.5, -3.0), Vec3::new(3.0, 3.2, 3.0))];
+            let mut stage = paper.stage(&rig, looking(Vec3::new(2.0, 1.6, 2.1), Vec3::new(-1.5, 0.7, -1.8)));
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            let all = lux(&rig, &stage, &format!("shade_{lamp}_{glow}"));
+            found.push(all.iter().map(|l| l.dot(LUMA)).sum::<f32>() / all.len() as f32);
+        }
+        let [dark, glowing, alone] = found[..] else { unreachable!() };
+        println!(
+            "{:6} the lamp gives {dark:.2} lux, with a glowing shade {glowing:.2}, and the shade alone {alone:.2}",
+            rig.name
+        );
+        assert!((glowing / dark - 1.0).abs() < 0.02, "a shade adds {glowing} to {dark}");
+        assert!(alone > dark * 0.2, "without a lamp it has to be a light, but gives {alone}");
+    });
+}
+
 /// Every start of a game takes another number of frames for the same probes. They still stand in the same places and find the
 /// same light.
 #[test]
