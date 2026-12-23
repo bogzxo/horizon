@@ -7,7 +7,7 @@ mod game;
 
 #[cfg(target_arch = "wasm32")]
 mod page {
-    use std::cell::{OnceCell, RefCell};
+    use std::cell::OnceCell;
     use std::error::Error;
     use std::rc::Rc;
 
@@ -19,7 +19,7 @@ mod page {
     use horizon::scene3d::{Meshes3D, StartWithRenderer3D};
     use wasm_bindgen::prelude::*;
 
-    use super::game::{Files, Game};
+    use super::game::{Files, Game, Progress};
 
     const PACK: &str = "game.hpak";
     /// The canvas in `web/game.html`.
@@ -27,13 +27,24 @@ mod page {
     /// The largest pack a page takes. It is in memory whole while it is read.
     const MOST_BYTES: usize = 256 << 20;
 
-    type Ended = Rc<RefCell<Result<(), String>>>;
-    thread_local!(static ENDED: OnceCell<Ended> = const { OnceCell::new() });
+    thread_local!(static GAME: OnceCell<Progress> = const { OnceCell::new() });
 
-    /// Why the game had to stop, if it had to. The page asks now and then, or its last picture would just stand there.
+    /// Whether the game has ended, which the page asks now and then, or its last picture would just stand there. Nothing
+    /// while it goes on, an empty text when it ended by itself, and otherwise why it had to stop.
     #[wasm_bindgen]
-    pub fn trouble() -> Option<String> {
-        ENDED.with(|ended| ended.get()?.borrow().as_ref().err().cloned())
+    pub fn ended() -> Option<String> {
+        GAME.with(|game| {
+            let result = &game.get()?.result;
+            let why = result.borrow().as_ref().err().cloned();
+            // The scene of the game has the other half, and is gone when the engine has ended.
+            why.or_else(|| (Rc::strong_count(result) == 1).then(String::new))
+        })
+    }
+
+    /// Ends the game, for a page that goes on to something else.
+    #[wasm_bindgen]
+    pub fn leave() {
+        GAME.with(|game| _ = game.get().map(|game| game.leave.set(true)));
     }
 
     /// Loads the game and starts it. Fails with a sentence for the player.
@@ -66,7 +77,7 @@ mod page {
             engine.install_audio(AudioConfig::auto());
         }
         let (scene, progress) = game.begin(true);
-        ENDED.with(|ended| _ = ended.set(progress.result));
+        GAME.with(|game| _ = game.set(progress));
         Ok(engine.run(scene)?)
     }
 }

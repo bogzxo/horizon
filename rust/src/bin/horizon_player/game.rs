@@ -73,6 +73,8 @@ pub struct Progress {
     /// Why the scene could not be made.
     pub result: Rc<RefCell<Result<(), String>>>,
     pub ticks: Rc<Cell<u32>>,
+    /// Set by who wants the game to end. It ends with its next frame.
+    pub leave: Rc<Cell<bool>>,
 }
 
 impl Game {
@@ -133,7 +135,7 @@ impl Game {
     pub fn begin(self, hears: bool) -> (Scene2D<Player>, Progress) {
         #[cfg(not(feature = "scripting"))]
         let _ = hears;
-        let progress = Progress { result: Rc::new(RefCell::new(Ok(()))), ticks: Rc::new(Cell::new(0)) };
+        let progress = Progress { result: Rc::new(RefCell::new(Ok(()))), ticks: Rc::new(Cell::new(0)), leave: Rc::default() };
         let player = Player {
             title: self.title,
             assets: self.assets,
@@ -150,6 +152,7 @@ impl Game {
             #[cfg(feature = "scripting")]
             mid_tick: false,
             result: progress.result.clone(),
+            leave: progress.leave.clone(),
             fixed_ticks: progress.ticks.clone(),
         };
         (Scene2D::new(player, &self.config).with_render_extraction(), progress)
@@ -191,6 +194,7 @@ pub struct Player {
     #[cfg(feature = "scripting")]
     mid_tick: bool,
     result: Rc<RefCell<Result<(), String>>>,
+    leave: Rc<Cell<bool>>,
     fixed_ticks: Rc<Cell<u32>>,
 }
 
@@ -292,6 +296,9 @@ impl Scene2DApp for Player {
     }
 
     fn update(&mut self, ctx: &mut Scene2DContext<'_>, _dt: f32) {
+        if self.leave.get() {
+            ctx.commands.exit();
+        }
         #[cfg(feature = "scripting")]
         if let Some(binder) = &mut self.input_binder {
             binder.observe(ctx.input);

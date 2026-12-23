@@ -12,6 +12,10 @@
     #message { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; }
     #message p { margin: 0; max-width: 60ch; line-height: 1.5; }
     #detail { color: #adc0dc; }
+    #detail:empty { display: none; }
+    #again { padding: 10px 22px; border: 1px solid #3a4a66; border-radius: 6px; background: #1a2333; color: inherit; font: inherit; cursor: pointer; }
+    #again:hover { background: #243149; }
+    #again:focus-visible { outline: 2px solid #7fb2ff; outline-offset: 2px; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -20,6 +24,7 @@
   <main id="message" role="status">
     <p id="title">Loading…</p>
     <p id="detail"></p>
+    <button id="again" type="button" hidden>Play again</button>
   </main>
   <script type="module">
     const canvas = document.getElementById("horizon-canvas");
@@ -27,9 +32,13 @@
     const page = document.documentElement;
     page.dataset.game = "loading";
 
-    function stop(title, detail) {
-      if (page.dataset.game === "failed") return;
-      page.dataset.game = "failed";
+    const again = document.getElementById("again");
+    again.addEventListener("click", () => location.reload());
+
+    function stop(title, detail, state = "failed") {
+      if (page.dataset.game === "failed" || page.dataset.game === "ended") return;
+      page.dataset.game = state;
+      document.exitPointerLock?.();
       canvas.hidden = true;
       message.hidden = false;
       message.setAttribute("role", "alert");
@@ -90,10 +99,13 @@
       page.dataset.game = "running";
       play();
       const watch = setInterval(() => {
-        const trouble = page.dataset.game === "running" && game.trouble();
-        if (!trouble) return;
-        clearInterval(watch);
-        stop("The game had to stop.", trouble);
+        if (!running()) return clearInterval(watch);
+        const why = game.ended();
+        if (why === undefined) return;
+        if (why) stop("The game had to stop.", why);
+        else stop("The game is over.", "", "ended");
+        again.hidden = false;
+        again.focus();
       }, 500);
     }
     begin();
