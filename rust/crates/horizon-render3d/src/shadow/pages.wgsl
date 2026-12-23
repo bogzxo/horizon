@@ -366,12 +366,17 @@ var<workgroup> sooner: array<u32, 32>;
 @compute @workgroup_size(64)
 fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
     if local == 0u {
-        asked_for = Known(0u, frame_costs(), 0u);
         var sum = 0u;
         for (var i = 0u; i < RANKS; i++) {
             sooner[i] = sum;
             sum += atomicLoad(&state[S_RANK_WORK + i]);
         }
+        var most = frame_costs();
+        // An even part of what is left in each of the frames, unless the lists have just been full.
+        if shadows.finish_in != 0u && atomicLoad(&state[S_BUDGET]) >= shadows.page_limit {
+            most = max(most, min(sum / shadows.finish_in + 1u, HURRY_WORK));
+        }
+        asked_for = Known(0u, most, 0u);
     }
     let budget = workgroupUniformLoad(&asked_for).budget;
     if id.x >= shadows.slots { return; }

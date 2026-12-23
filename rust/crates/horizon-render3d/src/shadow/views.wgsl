@@ -35,7 +35,7 @@ struct Shadows {
     work_limit: u32, mark_step: u32, mark_at: vec2<u32>,       // which pixels say what pages they want
     spare_level: u32, spare_left: u32,                         // the level in the spare table, NO_LEVEL for none, and frames until it is used
     stamp: u32,                       // the renderer's number of this frame. `frame` stands still while the passes rest
-    pad: u32,
+    finish_in: u32,                   // frames until all pages have to be drawn, whatever the limits say, 0 for no hurry
     levels: array<SunLevel, 11>,      // of the spare one `inside` is where the window of the next finer level begins in it
     view_of_table: array<vec4<u32>, 3>,
     views: array<vec4<u32>, 67>,      // the views in use, `view_count` numbers

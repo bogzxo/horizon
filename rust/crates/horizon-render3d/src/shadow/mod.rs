@@ -102,6 +102,10 @@ const MOST_UNDER: u32 = 512;
 const MOVER_FRAMES: u32 = 48;
 /// When no more than this many instances are named as moved, those that are new count as movers at once.
 const NEW_MOVERS: u32 = 1024;
+/// A scene that opens and a cut have all of their shadows so many frames after the last geometry has come.
+const OPENS_IN: u32 = 10;
+/// They stop hurrying after so many frames, whatever still arrives, because somebody may be playing by then.
+const OPENS_FOR: u32 = 180;
 const BOX_CAP: u32 = 16_384;
 const PAIR_CAP: u32 = 524_288 + 3 * 131_072;
 /// Four lists behind the pairs.
@@ -192,7 +196,7 @@ struct Shadows {
     spare_level: u32,
     spare_left: u32,
     stamp: u32,
-    pad: u32,
+    finish_in: u32,
     levels: [SunLevel; SUN_VIEWS],
     view_of_table: [[u32; 4]; 3],
     views: [[u32; 4]; 67],
@@ -310,6 +314,9 @@ struct CameraState {
     clip: SunClip,
     /// The last frame it was recorded in.
     frame: u32,
+    /// Since the scene opened or the last cut: frames so far, and frames until all shadows have to be there. The second is 0
+    /// when that is over.
+    opens: [u32; 2],
     /// How far geometry may be off, a metre away.
     geometry: f32,
     page_views: wgpu::Buffer,
@@ -355,6 +362,8 @@ pub struct Shadow {
     /// What is new in this frame counts as a mover.
     new_moves: bool,
     still: Still,
+    /// Geometry is still coming.
+    loading: bool,
     /// The passes don't run in this frame.
     resting: bool,
     /// For tools that measure the passes: false runs them in every frame.
@@ -527,6 +536,7 @@ impl Shadow {
             stirred: None,
             new_moves: false,
             still: Still::default(),
+            loading: false,
             resting: false,
             may_rest: true,
             redraw: 0,
@@ -567,7 +577,8 @@ impl Shadow {
     }
 
     /// Leaves the atlas, the page table and the shadow views in `SceneResources`. `meshes` is what `Stream::loaded` says.
-    pub fn record(&mut self, ctx: &mut FrameContext<'_>, meshes: u32) {
+    /// `missing` are pages of geometry on their way.
+    pub fn record(&mut self, ctx: &mut FrameContext<'_>, meshes: u32, missing: u32) {
         let sun = wants_sun(ctx.world) && ctx.view_index < CAMERAS;
         let any = wants_sun(ctx.world) || ctx.world.lights.iter().any(|l| l.shadow != 0);
         if !any {
@@ -593,6 +604,7 @@ impl Shadow {
             // A mesh that comes to be drawn gives a shadow to instances that didn't move, and that is frames after the
             // world named it.
             let arrived = std::mem::replace(&mut self.meshes, meshes) != meshes;
+            self.loading = arrived || missing != 0;
             self.resting = self.rests(ctx, everything || arrived);
             if !self.resting {
                 self.clock += 1;
@@ -632,6 +644,7 @@ impl Shadow {
     /// Only what the sampler has to know of the camera can be new, and other views may have left theirs.
     fn rest(&mut self, ctx: &mut FrameContext<'_>) {
         let Some(state) = self.cameras.get_mut(ctx.view_index) else { return };
+        state.opens = [0; 2];
         let geometry = pixel_size(&ctx.view.camera, ctx.targets.size[1]).0 * ctx.view.settings.threshold_px;
         let changed = state.geometry != geometry;
         if changed {
@@ -703,6 +716,7 @@ impl Shadow {
             self.cameras.push(CameraState {
                 clip: SunClip::default(),
                 frame: 0,
+                opens: [0; 2],
                 geometry: 0.0,
                 page_views: uniform_buffer(gpu, "shadow page views", size_of::<[PageView; VIEWS]>() as u64),
                 shadows: uniform_buffer(gpu, "shadow uniforms", size_of::<Shadows>() as u64),
@@ -838,6 +852,14 @@ impl Shadow {
         let whole = forgotten || ctx.view.cut || ctx.targets.capture;
         let limit = |setting| if whole || setting == 0 { u32::MAX } else { setting };
         let settings = &ctx.view.settings;
+        let [so_far, left] = state.opens;
+        state.opens = match (whole, left) {
+            (true, _) => [0, OPENS_IN],
+            (_, 0) => [0; 2],
+            _ if so_far >= OPENS_FOR => [0; 2],
+            _ => [so_far + 1, if self.loading { OPENS_IN } else { left - 1 }],
+        };
+        shadows.finish_in = state.opens[1];
         shadows.page_limit = limit(settings.shadow_page_limit);
         shadows.work_limit = limit(settings.shadow_work_limit);
         // One pixel in 16, and in four frames each of those that are two apart.

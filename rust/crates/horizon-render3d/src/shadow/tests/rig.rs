@@ -334,7 +334,7 @@ impl Rig {
                     Step::HardwareRaster(pass) => self.raster.record(&mut ctx, pass),
                     Step::SoftwareRaster(_) | Step::MergeSoftware(_) => {}
                     Step::ShadowPages => {
-                        self.shadow.record(&mut ctx, self.arrived);
+                        self.shadow.record(&mut ctx, self.arrived, 0);
                         break;
                     }
                     other => panic!("{other:?} comes after the shadow pages"),

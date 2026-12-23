@@ -248,6 +248,36 @@ fn two_starts_end_with_the_same_shadows() {
     });
 }
 
+/// What arrives while a scene opens or after a cut has its shadows ten frames later, whatever the limit on work says. What
+/// arrives later goes by the limit.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_opening_scene_has_its_shadows_soon() {
+    each("an_opening_scene_has_its_shadows_soon", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        (world.views[0].cut, world.views[0].settings.shadow_work_limit) = (false, 60);
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        // The balls arrive some frames after the start. The answer is the last frame after that in which a page was drawn.
+        let arrive = |rig: &mut Rig, frames: u32| {
+            rig.take_mesh(BALL as usize);
+            rig.start_again();
+            (0..frames).for_each(|_| rig.draw());
+            rig.give_mesh(BALL as usize);
+            let mut drawn = |frame: u32| {
+                rig.draw();
+                (rig.drawn() > 0).then_some(frame)
+            };
+            (1..=200).filter_map(&mut drawn).last().unwrap_or(0)
+        };
+        let opening = arrive(&mut rig, 4);
+        same_as_drawn_from_nothing(&mut rig, "after opening");
+        let later = arrive(&mut rig, 40);
+        println!("{name}: {opening} frames while it opens, {later} later on");
+        assert!(opening <= super::OPENS_IN && later > 2 * super::OPENS_IN, "{name}: {opening}, {later}");
+    });
+}
+
 /// More things move than the list of boxes has room for. Their groups stand in for them, so pages far from all of them
 /// stay as they are.
 #[test]
