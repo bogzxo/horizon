@@ -800,3 +800,60 @@ fn a_long_text_is_looked_through_over_several_frames() {
     assert!(known(&ed).1 > width * 5.);
     assert!(ed.max_scroll(bounds, &font).x > 1_000.);
 }
+
+/// How far the caret's row is from the top of the view.
+fn caret_from_top(ed: &CodeEditor) -> f32 {
+    let font = ed.painted().expect("a painted editor").1;
+    let row = ed.visual_row_of_pos(view(), &font, ed.doc.caret());
+    row as f32 * ed.effective_line_height(&font) - ed.scroll_pixels()
+}
+
+#[test]
+fn another_size_of_the_text_leaves_the_caret_where_it_is() {
+    let line = "some words that go on for a while ".repeat(9);
+    for wrap in [false, true] {
+        let mut ed = CodeEditor::new(format!("{line}\n").repeat(300));
+        ed.set_word_wrap(wrap);
+        ed.document_mut()
+            .move_to(TextPosition::new(150, 200), false);
+        paint(&ed, view());
+        let font = ed.painted().expect("a painted editor").1;
+        let row = ed.visual_row_of_pos(view(), &font, ed.doc.caret()) as f32;
+        ed.set_scroll_pixels((row - 8.) * ed.effective_line_height(&font));
+        paint(&ed, view());
+        let (before, scroll) = (caret_from_top(&ed), ed.scroll_pixels());
+        for size in [15., 16., 24., 40., 9., 14.] {
+            ed.set_font_size(size);
+            paint(&ed, view());
+            assert!((caret_from_top(&ed) - before).abs() < 1., "{size}, {wrap}");
+            assert!(!ed.interpolating(), "nothing slides to the new size");
+        }
+        assert!((ed.scroll_pixels() - scroll).abs() < 1.);
+
+        // At the lower edge its row is still shown whole.
+        ed.set_scroll_pixels(ed.scroll_pixels() - (view().height - before - 25.));
+        ed.set_font_size(40.);
+        paint(&ed, view());
+        let row = ed.effective_line_height(&font);
+        assert!((caret_from_top(&ed) + row - view().height).abs() < 1.);
+
+        // A caret out of the view doesn't pull the text to itself.
+        ed.set_font_size(14.);
+        ed.set_scroll_pixels(1000.);
+        paint(&ed, view());
+        let top = ed.first_visible_line();
+        ed.set_font_size(30.);
+        paint(&ed, view());
+        assert_eq!(ed.first_visible_line(), top);
+
+        // Two sizes before a paint, and a jump between a size and its paint.
+        ed.set_font_size(20.);
+        ed.set_font_size(12.);
+        paint(&ed, view());
+        assert_eq!(ed.first_visible_line(), top);
+        ed.set_font_size(20.);
+        ed.set_scroll_pixels(3000.);
+        paint(&ed, view());
+        assert_eq!(ed.scroll_pixels(), 3000.);
+    }
+}
