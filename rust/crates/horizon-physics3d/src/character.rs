@@ -22,8 +22,9 @@ use rapier3d::dynamics::RigidBodySet;
 use rapier3d::geometry::{Collider, ColliderHandle, InteractionGroups, Ray};
 use rapier3d::math::{Pose, Vector};
 use rapier3d::na::ComplexField;
+use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::query::{DefaultQueryDispatcher, ShapeCastHit};
-use rapier3d::parry::shape::Capsule;
+use rapier3d::parry::shape::{Capsule, Shape};
 use rapier3d::pipeline::{QueryFilter, QueryPipeline};
 
 use crate::convert::{quat, vec3, vector};
@@ -88,6 +89,8 @@ impl Character {
 #[derive(Default)]
 pub struct Scratch {
     hits: Vec<CharacterCollision>,
+    /// The hits of the way that is tried a step higher.
+    raised: Vec<CharacterCollision>,
     touched: Vec<(EntityId, Vec3, Vec3)>,
     /// Shown to the controller in place of the real bodies.
     no_bodies: RigidBodySet,
@@ -113,6 +116,8 @@ impl State {
             && platform.is_none_or(|platform| self.owner(handle) != Some(platform))
     }
 
+    /// Where `motion` leads. Most of the time nothing is in the way, and one sweep says so. The controller searches
+    /// for contacts before and after its own, and is only asked when there is something to slide along.
     fn sweep(
         &self,
         walk: &Walk,
@@ -126,8 +131,47 @@ impl State {
         let filter = QueryFilter::default().groups(walk.groups).predicate(&test);
         let queries = QueryPipeline { bodies: &self.walk.no_bodies, ..self.sim.queries(filter) };
         let at = Pose::from_translation(vector(from));
+        // Shorter ones the controller doesn't take for a movement either.
+        let Some((way, length)) = Some(motion.length()).filter(|l| *l >= 1.0e-5).map(|l| (motion / l, l)) else {
+            return Vec3::ZERO;
+        };
+        if rapier(|| queries.cast_shape(&at, vector(way), &walk.core, cast_to(length, walk.skin))).is_none() {
+            return motion;
+        }
         let moved = rapier(|| walk.controller.move_shape(dt, &queries, &walk.core, &at, vector(motion), hits));
         vec3(moved.translation)
+    }
+
+    /// How to get out of whatever has moved into the character. The controller does the same when it is asked to move
+    /// by nothing, and then searches for contacts twice more.
+    fn way_out(&self, walk: &Walk, id: EntityId, from: Vec3) -> Vec3 {
+        let test = |handle: ColliderHandle, c: &Collider| self.blocks(id, None, handle, c);
+        let queries = self.sim.queries(QueryFilter::default().groups(walk.groups).predicate(&test));
+        // No more than a quarter of its height in one go.
+        let mut left = (walk.core.segment.length() + walk.core.radius * 2.0) * 0.25;
+        let mut way = Vec3::ZERO;
+        // Out of one thing may be into another.
+        for _ in 0..4 {
+            let mut inside = false;
+            let around = walk.core.compute_aabb(&Pose::from_translation(vector(from + way))).loosened(walk.skin);
+            for (_, collider) in queries.intersect_aabb_conservative(around) {
+                let at = Pose::from_translation(vector(from + way));
+                let between = at.inv_mul(collider.position());
+                let contact = rapier(|| queries.dispatcher.contact(&between, &walk.core, collider.shape(), 0.0));
+                let Some(contact) = contact.ok().flatten().filter(|contact| contact.dist < -1.0e-5) else { continue };
+                let push = (walk.skin - contact.dist).min(left);
+                if push <= 0.0 {
+                    return way;
+                }
+                way -= vec3(contact.normal1) * push;
+                left -= push;
+                inside = true;
+            }
+            if !inside {
+                break;
+            }
+        }
+        way
     }
 
     /// The first thing within `reach` below, and whether it holds the character.
@@ -178,7 +222,7 @@ impl State {
         let step = settings.step_height.max(0.0);
         let groups = collider.and_then(|h| self.sim.colliders.get(h)).map(|c| c.collision_groups());
         let snap = settings.snap_distance.max(0.0);
-        let mut walk = Walk {
+        let walk = Walk {
             // The full capsule touches things, and this smaller one stays a skin away from them.
             core: Capsule::new_y(height * 0.5 - radius, radius - skin),
             slim: Capsule::new_y(height * 0.5 - radius + slim, radius - skin - slim),
@@ -225,7 +269,7 @@ impl State {
             }
         }
         // Out of whatever has moved into the character.
-        at += self.sweep(&walk, (id, None), dt, at, Vec3::ZERO, |_| {});
+        at += self.way_out(&walk, id, at);
 
         let holds = was.filter(|_| !leaving);
         let motion = match holds {
@@ -235,11 +279,9 @@ impl State {
             }
             None => velocity * dt,
         };
-        walk.controller.snap_to_ground = holds.map(|_| CharacterLength::Absolute(snap));
         let mut hits = std::mem::take(&mut self.walk.hits);
         hits.clear();
-        let moved = self.sweep(&walk, (id, None), dt, at, motion, |hit| hits.push(hit));
-        walk.controller.snap_to_ground = None;
+        let mut moved = self.sweep(&walk, (id, None), dt, at, motion, |hit| hits.push(hit));
 
         // Down to the floor: as far as it snaps, or just the last bit of a fall.
         let start = at;
@@ -258,7 +300,9 @@ impl State {
         let enough = flat.length_squared();
         if holds.is_some() && step > 0.0 && moved.dot(flat) < enough * 0.95 {
             let up = self.sweep(&walk, (id, None), dt, start, Vec3::Y * step, |_| {});
-            let over = up + self.sweep(&walk, (id, None), dt, start + up, flat, |_| {});
+            let mut raised = std::mem::take(&mut self.walk.raised);
+            raised.clear();
+            let over = up + self.sweep(&walk, (id, None), dt, start + up, flat, |hit| raised.push(hit));
             if over.dot(flat) > moved.dot(flat) + enough * 0.05 {
                 let below = self.below(&walk, id, start + over, over.y + snap);
                 // A round capsule could slip over an edge that is higher than it was lifted.
@@ -266,9 +310,12 @@ impl State {
                 if let Some((fall, Some(found))) = below.filter(|b| b.1.is_some_and(|f| f.point.y <= highest)) {
                     at = start + over - Vec3::Y * fall;
                     floor = Some(found);
-                    hits.clear();
+                    // What it was lifted over isn't in its way. A wall that it slides along up there still is.
+                    std::mem::swap(&mut hits, &mut raised);
+                    moved = over;
                 }
             }
+            self.walk.raised = raised;
         }
 
         c.on_wall = false;
