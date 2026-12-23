@@ -29,7 +29,8 @@ pub struct Device {
 }
 
 /// The adapters every GPU test runs on: Vulkan, DX12 with FXC, and DX12 with DXC when `HORIZON_DXC` names a
-/// `dxcompiler.dll`. On macOS it is Metal alone. `HORIZON_GPU_TEST_ONLY` picks one of them by its name. They have the limits of core
+/// `dxcompiler.dll`. On macOS it is Metal alone. `HORIZON_GPU_TEST_ONLY` picks one of them by its name, and
+/// `HORIZON_RASTER_TEST_BACKEND`, which other tests know too, those of `Vulkan` or `DX12`. They have the limits of core
 /// WebGPU. `extra` features are taken where they exist.
 pub fn devices(extra: wgpu::Features) -> Vec<Device> {
     assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
@@ -43,6 +44,10 @@ pub fn devices(extra: wgpu::Features) -> Vec<Device> {
     };
     if let Ok(dxc_path) = std::env::var("HORIZON_DXC") {
         wanted.push(("DX12 with DXC", wgpu::Backends::DX12, wgpu::Dx12Compiler::DynamicDxc { dxc_path }));
+    }
+    if let Ok(backend) = std::env::var("HORIZON_RASTER_TEST_BACKEND") {
+        wanted.retain(|(name, ..)| name.starts_with(&backend));
+        assert!(!wanted.is_empty(), "there is no {backend:?}");
     }
     if let Ok(only) = std::env::var("HORIZON_GPU_TEST_ONLY") {
         wanted.retain(|(name, ..)| *name == only);
@@ -82,21 +87,67 @@ pub fn wait_for(device: &wgpu::Device) {
     done.unwrap_or_else(|e| panic!("the GPU has not done its work within {limit:?}: {e}"));
 }
 
+/// Something on the card that a test wants to see.
+pub enum Wanted<'a> {
+    /// So many bytes, from the first number on.
+    Buffer(&'a wgpu::Buffer, u64, u64),
+    /// One level, and the bytes of a texel.
+    Texture(&'a wgpu::Texture, u32, u32),
+}
+
 impl Gpu {
-    fn staging(&self, bytes: u64) -> wgpu::Buffer {
-        self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("read back"),
-            size: bytes,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        })
+    /// Reads all of them and waits once. Each wait may last as long as a frame of whoever else uses the card.
+    /// Textures come without the padding between their rows.
+    pub fn read_all(&self, wanted: &[Wanted]) -> Vec<Vec<u8>> {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let copies: Vec<_> = wanted.iter().map(|wanted| self.copy(&mut encoder, wanted)).collect();
+        self.queue.submit([encoder.finish()]);
+        for (staging, ..) in &copies {
+            staging.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        }
+        wait_for(&self.device);
+        let bytes = |(staging, row, padded): (wgpu::Buffer, usize, usize)| {
+            let view = staging.slice(..).get_mapped_range().unwrap();
+            view.chunks_exact(padded).flat_map(|padded| padded[..row].iter().copied()).collect()
+        };
+        copies.into_iter().map(bytes).collect()
     }
 
-    fn mapped<T: Pod>(&self, staging: &wgpu::Buffer) -> Vec<T> {
-        staging.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
-        wait_for(&self.device);
-        let view = staging.slice(..).get_mapped_range().unwrap();
-        bytemuck::pod_collect_to_vec(&view[..])
+    /// A copy the CPU can read, the bytes of its rows, and those with their padding.
+    fn copy(&self, encoder: &mut wgpu::CommandEncoder, wanted: &Wanted) -> (wgpu::Buffer, usize, usize) {
+        let staging = |bytes: u64| {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("read back"),
+                size: bytes,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        match *wanted {
+            Wanted::Buffer(buffer, first, bytes) => {
+                let staging = staging(bytes);
+                encoder.copy_buffer_to_buffer(buffer, first, &staging, 0, bytes);
+                (staging, bytes as usize, bytes as usize)
+            }
+            Wanted::Texture(texture, mip, texel) => {
+                let [width, height] = [texture.width(), texture.height()].map(|v| (v >> mip).max(1));
+                let row = (width * texel).next_multiple_of(256);
+                let staging = staging(u64::from(row * height));
+                encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo { mip_level: mip, ..texture.as_image_copy() },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &staging,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(row),
+                            rows_per_image: None,
+                        },
+                    },
+                    wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                );
+                (staging, (width * texel) as usize, row as usize)
+            }
+        }
     }
 
     /// `count` elements of a buffer, from element `first` on.
@@ -105,31 +156,12 @@ impl Gpu {
             return vec![];
         }
         let size = size_of::<T>() as u64;
-        let staging = self.staging(count * size);
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(buffer, first * size, &staging, 0, count * size);
-        self.queue.submit([encoder.finish()]);
-        self.mapped(&staging)
+        bytemuck::pod_collect_to_vec(&self.read_all(&[Wanted::Buffer(buffer, first * size, count * size)])[0])
     }
 
-    /// One level of a texture, without the padding between its rows.
+    /// One level of a texture.
     pub fn read_texture<T: Pod>(&self, texture: &wgpu::Texture, mip: u32) -> Vec<T> {
-        let [width, height] = [texture.width(), texture.height()].map(|v| (v >> mip).max(1));
-        let row = (width * size_of::<T>() as u32).next_multiple_of(256);
-        let staging = self.staging(u64::from(row * height));
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { mip_level: mip, ..texture.as_image_copy() },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
-            },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        );
-        self.queue.submit([encoder.finish()]);
-        let bytes: Vec<u8> = self.mapped(&staging);
-        let rows = bytes.chunks_exact(row as usize);
-        rows.flat_map(|r| bytemuck::pod_collect_to_vec::<u8, T>(&r[..width as usize * size_of::<T>()])).collect()
+        bytemuck::pod_collect_to_vec(&self.read_all(&[Wanted::Texture(texture, mip, size_of::<T>() as u32)])[0])
     }
 }
 
@@ -281,6 +313,9 @@ pub struct Rig {
     pub stream: Option<(Stream, Arc<dyn PageJobs>)>,
     /// With `stream` only: the page table of the last frame.
     pub slots: Vec<u32>,
+    /// With `stream` only: the view of the last frame with its counters and its image, which were read together with the
+    /// page table.
+    seen: Option<(usize, Vec<u32>, Image)>,
     views: HashMap<usize, Kept>,
     reference: Option<ViewResources>,
     reference_lists: [wgpu::Buffer; 3],
@@ -300,10 +335,22 @@ pub struct Rig {
 }
 
 /// Depth bits and ids.
+#[derive(Clone)]
 pub struct Image {
     pub size: [u32; 2],
     pub depth: Vec<u32>,
     pub ids: Vec<[u32; 2]>,
+}
+
+impl Image {
+    fn wanted(targets: &ViewResources) -> [Wanted<'_>; 2] {
+        [Wanted::Texture(&targets.depth.texture, 0, 4), Wanted::Texture(&targets.visibility.texture, 0, 8)]
+    }
+
+    fn read(size: [u32; 2], bytes: &[Vec<u8>]) -> Self {
+        let [depth, ids] = bytes else { panic!("depth and ids") };
+        Self { size, depth: bytemuck::pod_collect_to_vec(depth), ids: bytemuck::pod_collect_to_vec(ids) }
+    }
 }
 
 impl Rig {
@@ -355,6 +402,7 @@ impl Rig {
             real_software: None,
             stream: None,
             slots: vec![],
+            seen: None,
             reference_lists: [
                 list("reference clusters", u64::from(VISIBLE_CAP) * 8),
                 list("reference list", u64::from(VISIBLE_CAP) * 12),
@@ -393,10 +441,24 @@ impl Rig {
         rig
     }
 
-    /// Reads what the stream has put into the buffers, so that the reference draws the same pages.
-    fn follow_stream(&mut self) {
-        self.slots = self.gpu.read(&self.scene.page_table, 0, u64::from(self.scene.capacity.virtual_pages));
-        let records: Vec<GpuMesh> = self.gpu.read(&self.scene.meshes, 0, self.meshes.len() as u64);
+    /// Reads what the stream has put into the buffers, so that the reference draws the same pages, and with it all that
+    /// there is to see of the frame.
+    fn follow_stream(&mut self, index: usize) {
+        let targets = &self.views[&index].targets;
+        let [depth, ids] = Image::wanted(targets);
+        let pages = u64::from(self.scene.capacity.virtual_pages) * 4;
+        let meshes = (self.meshes.len() * size_of::<GpuMesh>()) as u64;
+        let read = self.gpu.read_all(&[
+            Wanted::Buffer(&self.scene.page_table, 0, pages),
+            Wanted::Buffer(&self.scene.meshes, 0, meshes),
+            Wanted::Buffer(&self.scene.counters, 0, u64::from(COUNTER_WORDS) * 4),
+            depth,
+            ids,
+        ]);
+        let image = Image::read(targets.size, &read[3..]);
+        self.slots = bytemuck::pod_collect_to_vec(&read[0]);
+        let records: Vec<GpuMesh> = bytemuck::pod_collect_to_vec(&read[1]);
+        self.seen = Some((index, bytemuck::pod_collect_to_vec(&read[2]), image));
         let mut slots = self.slots.iter();
         for (mesh, record) in self.meshes.iter_mut().zip(records) {
             mesh.gpu = record;
@@ -422,6 +484,7 @@ impl Rig {
     /// Culls and draws one view as a frame would, and leaves its image in the view's targets. The last
     /// camera and last transforms are filled in here. A new size starts without an HZB, as in `Render3D`.
     pub fn draw(&mut self, index: usize, mut view: View3D) -> GpuView {
+        self.seen = None;
         let size = view::render_size(&view);
         let kept = self.views.get(&index).is_some_and(|k| k.targets.size == size);
         if !kept {
@@ -527,7 +590,7 @@ impl Rig {
         }
         self.gpu.queue.submit([encoder.finish()]);
         if streams {
-            self.follow_stream();
+            self.follow_stream(index);
         }
         uniform
     }
@@ -544,15 +607,14 @@ impl Rig {
     }
 
     fn image_of(&self, targets: &ViewResources) -> Image {
-        Image {
-            size: targets.size,
-            depth: self.gpu.read_texture(&targets.depth.texture, 0),
-            ids: self.gpu.read_texture(&targets.visibility.texture, 0),
-        }
+        Image::read(targets.size, &self.gpu.read_all(&Image::wanted(targets)))
     }
 
     pub fn image(&self, index: usize) -> Image {
-        self.image_of(self.targets(index))
+        match &self.seen {
+            Some((view, _, image)) if *view == index => image.clone(),
+            _ => self.image_of(self.targets(index)),
+        }
     }
 
     /// The clusters the reference draws for one instance, by their global numbers.
@@ -612,6 +674,7 @@ impl Rig {
     /// Draws lists the CPU has filled with the renderer's own raster, both passes. They take the place of
     /// those culling has made, until the next frame.
     pub fn draw_lists(&mut self, uniform: &GpuView, lists: &Lists) -> Image {
+        self.seen = None;
         self.prepare_reference(uniform);
         let queue = &self.gpu.queue;
         let args = lists.frame_args(self.hardware);
@@ -671,6 +734,7 @@ impl Rig {
 
     /// The arguments that the shader makes in one step from these counters, after a first view was drawn.
     pub fn args_from(&mut self, counters: &[u32], step: ArgsStep) -> GpuFrameArgs {
+        self.seen = None;
         self.gpu.queue.write_buffer(&self.scene.counters, 0, bytemuck::cast_slice(counters));
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         let mut ctx = FrameContext {
@@ -692,6 +756,9 @@ impl Rig {
     }
 
     pub fn counters(&self) -> Vec<u32> {
+        if let Some((_, counters, _)) = &self.seen {
+            return counters.clone();
+        }
         self.gpu.read(&self.scene.counters, 0, u64::from(COUNTER_WORDS))
     }
 
