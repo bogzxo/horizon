@@ -2147,9 +2147,42 @@ impl ReportedErrors {
 struct NextDevice {
     tries: u32,
     at: Option<Instant>,
+    trial: LostDeviceTrial,
+}
+
+/// `HORIZON_LOSE_DEVICE=8x3` destroys the graphics device after eight seconds and lets the first three tries to get
+/// another fail, as while a driver restarts. For trying out any program, a game or Hex.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct LostDeviceTrial {
+    after: Option<f64>,
+    failing: u32,
+}
+
+impl LostDeviceTrial {
+    fn parse(text: &str) -> Option<Self> {
+        let (after, failing) = text.split_once('x').unwrap_or((text, "0"));
+        let after = after.parse().ok().filter(|after: &f64| *after >= 0.0)?;
+        Some(Self { after: Some(after), failing: failing.parse().ok()? })
+    }
+
+    /// Whether the device has to go now. That happens once.
+    fn is_due(&mut self, seconds: f64) -> bool {
+        self.after.take_if(|after| *after <= seconds).is_some()
+    }
 }
 
 impl NextDevice {
+    fn from_env() -> Self {
+        let trial = std::env::var("HORIZON_LOSE_DEVICE").ok().and_then(|text| LostDeviceTrial::parse(&text));
+        Self { trial: trial.unwrap_or_default(), ..Self::default() }
+    }
+
+    /// There is a device again. Returns how many tries came to nothing.
+    fn found(&mut self) -> u32 {
+        self.at = None;
+        std::mem::take(&mut self.tries)
+    }
+
     /// The first tries come soon, later ones every two seconds, for as long as the window is open.
     fn failed(&mut self, now: Instant) {
         let wait = Duration::from_millis(250) * 2u32.pow(self.tries.min(3));
@@ -2379,7 +2412,7 @@ impl GameEngine {
             scene: Some(scene),
             window: None,
             presenter: None,
-            next_device: NextDevice::default(),
+            next_device: NextDevice::from_env(),
             last: None,
             error: None,
             occluded: false,
@@ -2453,7 +2486,7 @@ impl<S: Scene> Host<S> {
         match result {
             Ok(mut presenter) => {
                 StartupTrace::mark("graphics ready");
-                let tries = std::mem::take(&mut self.next_device).tries;
+                let tries = self.next_device.found();
                 if tries > 0 {
                     crate::core::log_info!("The graphics device is back after {} tries.", tries + 1);
                 }
@@ -2601,6 +2634,11 @@ impl<S: Scene> Host<S> {
     fn recover(&mut self, events: &ActiveEventLoop) {
         self.presenter = None;
         self.last = None;
+        if self.next_device.trial.failing > 0 {
+            self.next_device.trial.failing -= 1;
+            self.ready(events, Err(RunError::DeviceLost("HORIZON_LOSE_DEVICE wants it so".into())));
+            return;
+        }
         if let Some(window) = self.window.clone() {
             self.create_presenter(events, window);
         }
@@ -2709,6 +2747,10 @@ impl<S: Scene> Host<S> {
         }
         self.drain_desktop_commands();
         let p = self.presenter.as_mut().unwrap();
+        if self.next_device.trial.is_due(event_clock()) {
+            crate::core::log_warning!("HORIZON_LOSE_DEVICE destroys the graphics device");
+            p.gpu.device.destroy();
+        }
         p.publish_color(&mut self.engine, &self.pacer);
         // A translucent backdrop clears to transparent, an opaque window to the scene's colour.
         self.engine.clear_override =
@@ -3511,6 +3553,19 @@ mod pacing_tests {
             assert!(!next.is_due(now - Duration::from_millis(1)));
             assert!(next.is_due(now) && !next.is_due(now), "one try each time");
         }
+        assert_eq!((next.found(), next.tries, next.at), (6, 0, None));
+        next.failed(now);
+        assert!(next.is_due(now + Duration::from_millis(250)), "the next loss begins from the start");
+    }
+
+    #[test]
+    fn a_device_can_be_lost_on_purpose() {
+        let trial = |after, failing| Some(LostDeviceTrial { after: Some(after), failing });
+        assert_eq!(LostDeviceTrial::parse("8"), trial(8.0, 0));
+        assert_eq!(LostDeviceTrial::parse("0.5x3"), trial(0.5, 3));
+        assert_eq!([LostDeviceTrial::parse("x3"), LostDeviceTrial::parse("-1"), LostDeviceTrial::parse("8x")], [None; 3]);
+        let mut trial = trial(8.0, 0).unwrap();
+        assert!(!trial.is_due(7.9) && trial.is_due(8.1) && !trial.is_due(9.0));
     }
 
     #[test]
