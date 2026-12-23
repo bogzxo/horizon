@@ -1086,8 +1086,8 @@ fn geometry_is_asked_for_after_a_rest() {
         let pages = meshes[BALL as usize].pages.len() as u32;
         let mut world = yard([1280, 720], POOL);
         world.instances.truncate(1);
-        // Far above the picture, so that only its shadow is seen, and large enough to want finer geometry there.
-        world.instances.push(instance(BALL, SUN * -60.0, Quat::IDENTITY, Vec3::splat(6.0)));
+        // Above the picture, so that only its shadow is seen, close to the camera where the shadow wants fine geometry.
+        world.instances.push(instance(BALL, Vec3::new(1.0, 0.0, 8.0) - SUN * 16.0, Quat::IDENTITY, Vec3::splat(4.0)));
         let mut rig = Rig::new(name, gpu, &meshes, world);
         assert!(frames_to_rest(&mut rig, 60) < 60, "{name}: no rest at the start");
         for _ in 0..200 {
@@ -1101,7 +1101,7 @@ fn geometry_is_asked_for_after_a_rest() {
         let mut there: Vec<bool> = (0..pages).map(|page| page == 0).collect();
         rig.stream(BALL as usize, pages, |page| page == 0);
         // Its shadow is drawn again.
-        rig.world.moved.push(1..2);
+        shift(&mut rig, &[1], Vec3::new(0.01, 0.0, 0.0));
         rig.draw();
         let came = rig.bring(BALL as usize, &meshes[BALL as usize], &mut there);
         println!("{name}: {behind} frames behind, {came} of {pages} pages asked for in the first frame");
