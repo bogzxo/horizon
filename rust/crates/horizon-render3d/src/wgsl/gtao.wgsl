@@ -178,6 +178,11 @@ const STILL_FRAMES = 31.0;
 const MOVING_FRAMES = 12.0;
 /// The share of a change that is taken for a real one even where nothing ever swung.
 const CALM = 0.06;
+/// How far beside its place, as a share of the distance, something may have been a frame ago and still be the same surface. The
+/// distance is kept to 0.4 %. With more than that the depth of a curtain's fold takes over the light of the fold before it.
+const SAME_PLACE = 0.01;
+/// Swings count up to here under a camera that moves. What just came into view beside an edge has the swing of that edge.
+const MOVING_SWING = 0.1;
 
 /// In 62 bits. `chance`, 0 to 1, rounds up or down, or a long mean would never get to where it is going.
 fn pack_kept(k: Kept, chance: f32) -> vec2<u32> {
@@ -215,7 +220,7 @@ fn kept_before(pixel: vec2<u32>, distance: f32, moved: vec2<f32>, steep: f32) ->
         let texel = vec2<i32>(corner + step);
         if any(texel < vec2<i32>(0)) || any(texel >= size) { continue; }
         let one = unpack_kept(textureLoad(kept_map, texel, 0).xy);
-        if one.distance <= 0.0 || abs(one.distance - was) > 0.03 * was + 2.0 * steep { continue; }
+        if one.distance <= 0.0 || abs(one.distance - was) > SAME_PLACE * was + 2.0 * steep { continue; }
         let sides = mix(1.0 - f, f, step);
         let weight = sides.x * sides.y;
         found.closed += one.closed * weight;
@@ -257,7 +262,7 @@ fn over_frames(now: vec4<f32>, texel: vec2<u32>, distance: f32, steep: f32) -> v
     if count >= 1.0 {
         let off = abs(now - old.closed);
         swing = max(off.w, 0.5 * max(off.x, max(off.y, off.z)));
-        if swing > CALM + 1.75 * old.swing { count = 0.0; }
+        if swing > CALM + 1.75 * select(min(old.swing, MOVING_SWING), old.swing, still) { count = 0.0; }
     } else {
         count = 0.0;
     }

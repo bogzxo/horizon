@@ -256,9 +256,8 @@ pub struct Settings3D {
     pub occlusion_culling: bool,
     pub gtao: bool,
     pub taa: bool,
-    /// TAA remembers for eight frames how far each pixel has jumped. Then what vanishes leaves no ghost, also when nobody
-    /// says `cut`. Without it a mean of the jumps is taken, and a faint ghost can stay for seconds. Off for now, because
-    /// bright lamps flicker with it.
+    /// TAA lets go of what was there when a pixel hasn't stood out from the ones around it for all eight places of the jitter.
+    /// Then what vanishes leaves no ghost, also when nobody says `cut`. Without it a faint one can stay for seconds.
     pub taa_memory: bool,
     pub bloom: bool,
     pub bloom_intensity: f32,
@@ -302,7 +301,7 @@ impl Default for Settings3D {
             occlusion_culling: true,
             gtao: true,
             taa: true,
-            taa_memory: false,
+            taa_memory: true,
             bloom: true,
             bloom_intensity: 0.25,
             bloom_threshold: 1.0,

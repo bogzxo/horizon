@@ -715,20 +715,23 @@ fn lamps_smaller_than_a_pixel_hold_still() {
         expose(&mut stage, 0.4);
         stage.world.views[0].settings.bloom = false;
         stage.settle(&rig);
-        for frame in 0..192 {
-            film(&rig, &mut stage, camera, jitter(frame), frame == 0);
-        }
-        let mut ends = vec![(f32::MAX, 0.0f32); (SIZE[0] * SIZE[1]) as usize];
-        for frame in 192..216 {
-            film(&rig, &mut stage, camera, jitter(frame), false);
-            for (ends, now) in ends.iter_mut().zip(layer(&rig, &stage)) {
-                *ends = (ends.0.min(now.y), ends.1.max(now.y));
+        for memory in [false, true] {
+            stage.world.views[0].settings.taa_memory = memory;
+            for frame in 0..192 {
+                film(&rig, &mut stage, camera, jitter(frame), frame == 0);
             }
+            let mut ends = vec![(f32::MAX, 0.0f32); (SIZE[0] * SIZE[1]) as usize];
+            for frame in 192..216 {
+                film(&rig, &mut stage, camera, jitter(frame), false);
+                for (ends, now) in ends.iter_mut().zip(layer(&rig, &stage)) {
+                    *ends = (ends.0.min(now.y), ends.1.max(now.y));
+                }
+            }
+            let lit = ends.iter().filter(|(_, most)| *most > 0.4).count();
+            let swing = |steps: f32| ends.iter().filter(|(least, most)| most - least >= steps / 255.0).count();
+            println!("{} memory {memory}: {lit} pixels show a lamp, {} swing by 4 of 255 or more, {} by 8, {} by 32", rig.name, swing(4.0), swing(8.0), swing(32.0));
+            assert!(lit > 200 && swing(8.0) * 5 < lit && swing(32.0) == 0, "they flicker");
         }
-        let lit = ends.iter().filter(|(_, most)| *most > 0.4).count();
-        let swing = |steps: f32| ends.iter().filter(|(least, most)| most - least >= steps / 255.0).count();
-        println!("{}: {lit} pixels show a lamp, {} swing by 4 of 255 or more, {} by 8, {} by 32", rig.name, swing(4.0), swing(8.0), swing(32.0));
-        assert!(lit > 200 && swing(8.0) * 5 < lit && swing(32.0) == 0, "they flicker");
     });
 }
 

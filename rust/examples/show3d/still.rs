@@ -61,7 +61,7 @@ impl Default for Parts {
     fn default() -> Self {
         Self {
             taa: true,
-            memory: false,
+            memory: true,
             jitter: true,
             software: true,
             occlusion: true,
@@ -81,6 +81,7 @@ impl Parts {
         for name in names.split(',') {
             let part = match name {
                 "taa" => &mut parts.taa,
+                "memory" => &mut parts.memory,
                 "jitter" => &mut parts.jitter,
                 "software" => &mut parts.software,
                 "occlusion" => &mut parts.occlusion,
@@ -94,17 +95,6 @@ impl Parts {
             *part = false;
         }
         Ok(parts)
-    }
-
-    /// `with=memory`, for what is off by itself.
-    pub fn with(mut self, names: &str) -> Outcome<Self> {
-        for name in names.split(',') {
-            match name {
-                "memory" => self.memory = true,
-                _ => return Err(format!("there is no {name} to add").into()),
-            }
-        }
-        Ok(self)
     }
 }
 
