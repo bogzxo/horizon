@@ -261,6 +261,7 @@ impl Render3D {
             timing.end(encoder);
         }
         self.picks.end(encoder);
+        self.stats.shadows_waiting = passes.shadow.is_waiting();
         self.stats.instances = world.instances.len() as u32;
         self.stats.error_px = error_px;
     }

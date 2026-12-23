@@ -560,6 +560,11 @@ impl Shadow {
         Some(([&pool.state, &pool.slots, &pool.masks], self.scratch.shadows.view_count))
     }
 
+    /// Whether pages may still be waiting to be drawn. So it is while anything moves, and for some frames after that.
+    pub fn is_waiting(&self) -> bool {
+        self.shown && !self.still.is_calm()
+    }
+
     /// Leaves the atlas, the page table and the shadow views in `SceneResources`. `meshes` is what `Stream::loaded` says.
     pub fn record(&mut self, ctx: &mut FrameContext<'_>, meshes: u32) {
         let sun = wants_sun(ctx.world) && ctx.view_index < CAMERAS;

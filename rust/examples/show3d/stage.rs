@@ -441,7 +441,7 @@ impl Stage {
         encoder
     }
 
-    /// Draws frames until no page is missing.
+    /// Draws frames until no page is missing and all shadows are drawn.
     pub fn settle(&mut self) -> Outcome<()> {
         let mut quiet = 0;
         // A window gives light probes little of each frame, and nobody watches here.
@@ -449,13 +449,14 @@ impl Stage {
         for _ in 0..1000 {
             self.frame_ms()?;
             let stats = self.stats();
-            quiet = if stats.pages_missing == 0 && stats.light_probes_left == 0 { quiet + 1 } else { 0 };
+            let done = stats.pages_missing == 0 && stats.light_probes_left == 0 && !stats.shadows_waiting;
+            quiet = if done { quiet + 1 } else { 0 };
             if self.still > 8 && quiet > 4 {
                 self.world.views[0].settings.light_probe_faces = faces;
                 return Ok(());
             }
         }
-        Err(format!("pages or light probes are still missing: {:?}", self.stats()).into())
+        Err(format!("pages, light probes or shadows are still missing: {:?}", self.stats()).into())
     }
 
     /// From now on frames are drawn as in a window, without the parts that are left out.

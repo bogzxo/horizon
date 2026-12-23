@@ -428,6 +428,9 @@ pub struct Stats3D {
     pub light_probes_left: u32,
     /// Cube faces that were drawn for them ahead of the last frame.
     pub light_probe_faces: u32,
+    /// Shadows may still get finer or appear, because they are drawn within `Settings3D::shadow_work_limit`. So it is while
+    /// anything moves too. Whoever compares pictures, or shows a level only when it is complete, waits for `false`.
+    pub shadows_waiting: bool,
 }
 
 impl Default for Stats3D {
@@ -448,6 +451,7 @@ impl Default for Stats3D {
             light_probes: 0,
             light_probes_left: 0,
             light_probe_faces: 0,
+            shadows_waiting: false,
         }
     }
 }

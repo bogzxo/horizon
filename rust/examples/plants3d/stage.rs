@@ -311,7 +311,8 @@ impl Stage {
             // The budget follows the triangles for good, by less and less.
             let steady = (stats.error_px / error - 1.0f32).abs() < 0.01;
             error = stats.error_px;
-            let done = !loading && stats.pages_missing == 0 && stats.light_probes_left == 0 && steady;
+            let complete = stats.pages_missing == 0 && stats.light_probes_left == 0 && !stats.shadows_waiting;
+            let done = !loading && complete && steady;
             quiet = if done { quiet + 1 } else { 0 };
             if quiet >= 48 && self.frames.is_multiple_of(64) {
                 break;

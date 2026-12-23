@@ -207,6 +207,47 @@ fn a_mesh_that_arrives_throws_its_shadow() {
     });
 }
 
+/// The limit on work spreads the pages over many frames, and meshes arrive at another moment in each start. Whoever waits
+/// until no page is waiting any more gets the same shadows every time.
+#[test]
+#[ignore = "needs a GPU"]
+fn two_starts_end_with_the_same_shadows() {
+    each("two_starts_end_with_the_same_shadows", |name, gpu| {
+        let start = |arrives: u32| {
+            let mut world = yard([1280, 720], POOL);
+            world.lights = lamps();
+            let view = &mut world.views[0];
+            (view.cut, view.settings.shadow_work_limit) = (false, 150);
+            let mut rig = Rig::new(name, gpu.clone(), &meshes(), world);
+            rig.jitter = true;
+            rig.take_mesh(BALL as usize);
+            for frame in 0.. {
+                if frame == arrives {
+                    rig.give_mesh(BALL as usize);
+                }
+                rig.draw();
+                // This also waits for the answer about the frame.
+                let drawn = rig.drawn();
+                let waiting = rig.shadow.is_waiting();
+                assert!(waiting || drawn == 0, "{name}: {drawn} pages were drawn in frame {frame}");
+                if !waiting && frame > arrives {
+                    println!("{name}: the balls came in frame {arrives}, and all was drawn {} frames later", frame - arrives);
+                    assert!(frame - arrives > 12, "{name}: the limit made nothing wait");
+                    break;
+                }
+                assert!(frame < 300, "{name}: still waiting");
+            }
+            // The pixels take turns for four frames.
+            rig.jitter = false;
+            (0..5).for_each(|_| rig.draw());
+            rig
+        };
+        let (early, mut late) = (start(1), start(40));
+        assert!(same_but_for_rounding(&early.pages(), &late.pages()), "{name}: the two differ");
+        same_as_drawn_from_nothing(&mut late, "after waiting");
+    });
+}
+
 /// More things move than the list of boxes has room for. Their groups stand in for them, so pages far from all of them
 /// stay as they are.
 #[test]
