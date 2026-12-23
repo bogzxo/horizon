@@ -35,7 +35,6 @@ const FIRST: usize = 0;
 const NEXT: usize = 1;
 const BLUR: usize = 2;
 const REFLECTED: usize = 3;
-const ROUGH: usize = 4;
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
@@ -75,26 +74,6 @@ pub const PASSES: &[PassDesc] = &[
             texture_smooth(11, C, FLAT),
             bindings()[0],
             bindings()[1],
-            texture_load(12, C),
-        ]],
-    },
-    PassDesc {
-        entry: "cs_reflect_rough",
-        also: &[],
-        kind: PassKind::Compute,
-        max_storage: 0,
-        shader: &[COMMON, TRACE, LOOKUP, REFLECT],
-        groups: &[&[
-            uniform::<GpuView>(0, C),
-            texture_depth(1, C),
-            texture_load(2, C),
-            texture_uint(4, C),
-            texture_load(5, C),
-            texture_uint(6, C),
-            texture_smooth(7, C, FLAT),
-            texture_smooth(8, C, FLAT),
-            filtering(9, C),
-            storage_texture(10, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
         ]],
     },
     boxes::PASSES[0],
@@ -125,15 +104,12 @@ struct Near {
 struct Mirrored {
     target: Target,
     smaller: Target,
-    /// What the rays found that four pixels share.
-    rough: Target,
 }
 
 /// What reads one picture of the last frame. TAA has two, which take turns.
 struct Last {
     view: wgpu::TextureView,
     blurs: Vec<(wgpu::BindGroup, [u32; 2])>,
-    rough: wgpu::BindGroup,
     reflect: wgpu::BindGroup,
 }
 
@@ -173,7 +149,7 @@ impl Kit {
             Stage { layout, pipeline }
         };
         let black = Target::new(gpu, "no last picture", [1; 2], 1, HDR_FORMAT, TextureUsages::empty()).view;
-        Self { stages: PASSES[..=ROUGH].iter().map(stage).collect(), sampler: linear_sampler(gpu), black }
+        Self { stages: PASSES[..=REFLECTED].iter().map(stage).collect(), sampler: linear_sampler(gpu), black }
     }
 
     fn group(&self, gpu: &Gpu, stage: usize, entries: &[(u32, BindingResource<'_>)]) -> wgpu::BindGroup {
@@ -222,12 +198,8 @@ impl Kit {
             (11, TextureView(&targets.occlusion)),
             boxes,
             images,
-            (12, TextureView(&mirrored.rough.view)),
         ];
-        let mut of_rough = entries[..9].to_vec();
-        of_rough.push((10, TextureView(&mirrored.rough.view)));
-        let rough = self.group(ctx.gpu, ROUGH, &of_rough);
-        Last { view: last.clone(), blurs: blurs.collect(), rough, reflect: self.group(ctx.gpu, REFLECTED, &entries) }
+        Last { view: last.clone(), blurs: blurs.collect(), reflect: self.group(ctx.gpu, REFLECTED, &entries) }
     }
 
     fn run(&self, pass: &mut wgpu::ComputePass<'_>, stage: usize, group: &wgpu::BindGroup, [width, height]: [u32; 2]) {
@@ -281,7 +253,6 @@ impl Probe {
             let levels = LEVELS.min(half[0].max(half[1]).ilog2() + 1);
             let mirrored = Mirrored {
                 target: Target::new(ctx.gpu, "reflections", size, 1, HDR_FORMAT, TextureUsages::STORAGE_BINDING | TextureUsages::RENDER_ATTACHMENT),
-                rough: Target::new(ctx.gpu, "reflections of rough surfaces", half, 1, HDR_FORMAT, TextureUsages::STORAGE_BINDING),
                 smaller: Target::new(ctx.gpu, "last picture, smaller", half, levels, HDR_FORMAT, TextureUsages::STORAGE_BINDING),
             };
             // Glass follows rays of its own wherever this has more than a texel.
@@ -325,10 +296,6 @@ impl Probe {
         if let Some(last) = last {
             for (group, size) in &last.blurs {
                 kit.run(&mut pass, BLUR, group, *size);
-            }
-            if !last.blurs.is_empty() {
-                let rough = &mirrored.rough.texture;
-                kit.run(&mut pass, ROUGH, &last.rough, [rough.width(), rough.height()]);
             }
             kit.run(&mut pass, REFLECTED, &last.reflect, ctx.targets.size);
         }
