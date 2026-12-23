@@ -36,6 +36,11 @@ use horizon::{
     scene2d::{EditorCamera2D, Pick, Pick2D},
 };
 
+/// Scenes, scripts and the interface make many small allocations, which Windows' own allocator is slow at.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--vm | --no-aot] [--wait-for-debugger] [--emit-hni FILE]\n  --vm, --no-aot  run the scripts on the bytecode VM, not from the game's NativeAOT image\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni";
 
 #[derive(Clone)]
