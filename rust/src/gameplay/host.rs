@@ -9,7 +9,7 @@
 //! a script owns lives in the VM heap, which is what makes a `(World, Vm)` pair checkpointable.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map::Entry},
     fmt,
     rc::Rc,
     sync::Arc,
@@ -27,7 +27,7 @@ use hidl_compiler::{
 };
 use hidl_runtime::vm::reload::Error as Refused;
 use hidl_runtime::{
-    Closure, Fields, Handle, Heap, Object, Text, Trap, Value, Vm,
+    Closure, Fields, Handle, Heap, List, Object, Text, Trap, Value, Vm,
     vm::{Limits, LineCount},
 };
 use horizon_hidl::Value as Doc;
@@ -60,7 +60,9 @@ pub use stops::Went;
 use stops::{Halt, Stops, Todo};
 mod touched;
 pub(super) use touched::Shelter;
-use touched::{Above, Touched};
+use touched::{Above, Changes, Touched};
+mod names;
+use names::Names;
 use crate::components2d::Hit2DEvent as Hit;
 use crate::layouts::SceneLayouts;
 
@@ -322,7 +324,6 @@ struct View {
     /// The pose of an entity in 3D. `shadow` has none then.
     spatial: Option<Box<View3D>>,
     comps: Vec<CompView>,
-    key: String,
     /// The tick and hook in which a script last moved or turned the entity, or set its body going.
     moved: Option<(u64, Lifecycle)>,
 }
@@ -341,7 +342,7 @@ impl View {
     /// Whether the host hears of the next change to anything it shows here.
     fn is_watched(&self, heap: &Heap) -> bool {
         self.objects().into_iter().flatten().all(|object| heap.is_watched(object))
-            && self.comps.iter().all(|comp| heap.is_watched(comp.handle))
+            && self.comps.iter().all(|comp| comp.is_watched(heap))
     }
 
     fn note(&mut self, heap: &mut Heap) {
@@ -395,11 +396,11 @@ impl Views {
     }
 
     /// Takes out the views of entities that are gone.
-    fn take_gone(&mut self, world: &World) -> Vec<View> {
+    fn take_gone(&mut self, world: &World) -> Vec<EntityId> {
         self.0
             .iter_mut()
             .filter(|slot| slot.as_ref().is_some_and(|(id, _)| !world.contains(*id)))
-            .filter_map(|slot| slot.take().map(|(_, view)| view))
+            .filter_map(|slot| slot.take().map(|(id, _)| id))
             .collect()
     }
 }
@@ -424,8 +425,6 @@ pub(crate) struct State {
     /// Those of `order` that have a body for scripts to steer.
     #[cfg(feature = "gameplay")]
     bodies: Vec<EntityId>,
-    scene_names: Vec<String>,
-    tags: Vec<String>,
 }
 
 impl State {
@@ -525,6 +524,8 @@ pub struct GameplayHost {
     said: HashSet<String>,
     touched: Touched,
     above: Above,
+    changes: Changes,
+    names: Names,
     /// See [`Self::look_at_everything`].
     everything: bool,
     /// Whether entities came or went since the layouts were last shown.
@@ -1121,6 +1122,8 @@ impl GameplayHost {
             said: HashSet::new(),
             touched: Touched::default(),
             above: Above::default(),
+            changes: Changes::default(),
+            names: Names::default(),
             everything: false,
             other_entities: true,
             stops: Stops::default(),
@@ -1534,7 +1537,7 @@ impl GameplayHost {
                     .map(|file| file.path.clone())
                     .unwrap_or_default(),
                 f.line,
-                format!("{} {}", f.reason.code(), hidl_debug::describe_reason(&f.reason)),
+                format!("{} {}{}", f.reason.code(), hidl_debug::describe_reason(&f.reason), self.several(&f.reason, instance)),
             ),
             None => (String::new(), 0, "script trapped".into()),
         };
@@ -1547,6 +1550,16 @@ impl GameplayHost {
             line,
             message,
         }
+    }
+
+    /// What to add when a script asked for a name that several entities below its own have.
+    fn several(&self, reason: &hidl_runtime::vm::Reason, instance: Option<&Instance>) -> String {
+        let (hidl_runtime::vm::Reason::Member(name), Some(instance)) = (reason, instance) else { return String::new() };
+        let ways = self.names.ways(instance.entity, name);
+        if ways.len() < 2 {
+            return String::new();
+        }
+        format!(". {}", hidl_compiler::gameplay::several(name, &ways))
     }
 
     /// Checks the VM after a script entry: a fault, or a suspension to remember for `owner`.
@@ -1583,28 +1596,48 @@ impl GameplayHost {
     // ---- views ------------------------------------------------------------------------------
 
     fn sync_structure(&mut self, world: &World) -> Result<(), ScriptFault> {
+        let population = world.population();
+        if self.changes.population == population {
+            return Ok(());
+        }
         if world.iter().map(|(id, _)| id).eq(self.state.order.iter().copied()) {
+            self.changes.population = population;
             return Ok(());
         }
         let order: Vec<EntityId> = world.iter().map(|(id, _)| id).collect();
         let result = self.rebuild_structure(world, order);
-        self.trap(result, "sync structure", None)
+        self.trap(result, "sync structure", None)?;
+        self.changes.population = population;
+        Ok(())
     }
 
     fn rebuild_structure(&mut self, world: &World, order: Vec<EntityId>) -> Result<(), Trap> {
         let anchor = self.globals.anchor;
-        for view in self.state.views.take_gone(world) {
-            self.vm.heap_mut().remove_field(anchor, &view.key)?;
+        let heap = self.vm.heap_mut();
+        // What keeps the views alive, by the index of the entity. A field for each would have to be looked for.
+        let alive = match heap.object(anchor)?.get("views") {
+            Some(Value::List(list)) => *list,
+            _ => {
+                let list = heap.alloc_list()?;
+                heap.set_field(anchor, "views", Value::List(list))?;
+                list
+            }
+        };
+        for id in self.state.views.take_gone(world) {
+            heap.list_set(alive, id.index(), Value::Null)?;
+            self.names.gone(id);
+        }
+        for _ in heap.list(alive)?.len()..=order.last().map_or(0, |last| last.index()) {
+            heap.push(alive, Value::Null)?;
         }
         for &id in &order {
             if self.state.views.get(&id).is_some() {
                 continue;
             }
-            let key = format!("v{}", entity_key(id));
             let heap = self.vm.heap_mut();
             let handle = heap.alloc_object()?;
             let pose = heap.alloc_object()?;
-            heap.set_field(anchor, &key, Value::Object(handle))?;
+            heap.list_set(alive, id.index(), Value::Object(handle))?;
             heap.set_field(handle, "id", Value::Int(entity_key(id) as i64))?;
             let name = world.entity(id).map(|e| e.name.clone()).unwrap_or_default();
             heap.set_field(handle, "name", Value::Text(name.as_str().into()))?;
@@ -1630,19 +1663,21 @@ impl GameplayHost {
                         ..Shadow::default()
                     },
                     comps: Vec::new(),
-                    key,
                     moved: None,
                 },
             );
             self.build_component_views(world, id)?;
+            if let Some(view) = self.state.views.get(&id) {
+                self.touched.adopt(id, view);
+            }
         }
         self.state.order = order;
         self.note_bodies();
-        self.touched.forget();
         self.other_entities = true;
         #[cfg(feature = "nanite")]
         self.note_entities();
-        self.rebuild_indexes(world)
+        let count = Value::Int(self.state.order.len() as i64);
+        self.vm.heap_mut().set_field(self.globals.world_view, "count", count)
     }
 
     /// Tells `physics3d` the views of the entities, which its answers name.
@@ -1752,7 +1787,6 @@ impl GameplayHost {
         }
         heap.set_field(view_handle, field, Value::Object(handle))?;
         let own = heap.object(handle)?.iter().len();
-        self.touched.forget();
         let body = ty.is_body;
         if let Some(view) = self.state.views.get_mut(&id) {
             view.comps.push(CompView {
@@ -1813,88 +1847,68 @@ impl GameplayHost {
         Some(ty)
     }
 
-    fn rebuild_indexes(&mut self, world: &World) -> Result<(), Trap> {
-        let anchor = self.globals.anchor;
+    /// Puts the entities that came, went or have another name or tag now where scripts look for them.
+    fn show_names(&mut self) -> Result<(), Trap> {
         let heap = self.vm.heap_mut();
-        // `scene`: every named entity, the first of a name winning.
-        let Some(Value::Object(scene)) = heap.object(anchor)?.get("scene").cloned() else {
+        let Some(Value::Object(scene)) = heap.object(self.globals.anchor)?.get("scene").cloned() else {
             return Err(Trap::ExpectedReference);
         };
-        for name in std::mem::take(&mut self.state.scene_names) {
-            heap.remove_field(scene, &name)?;
-        }
-        let mut names = Vec::new();
-        let mut seen = HashSet::new();
-        for &id in &self.state.order {
-            let Some(entity) = world.entity(id) else { continue };
-            if entity.name.is_empty() || !seen.insert(entity.name.as_str()) {
-                continue;
-            }
-            let handle = self.state.views[&id].handle;
-            heap.set_field(scene, &entity.name, Value::Object(handle))?;
-            names.push(entity.name.clone());
-        }
-        self.state.scene_names = names;
-        // `world.query(tag)`.
         let by_tag = match heap.object(self.globals.world_view)?.get("by_tag") {
             Some(Value::Map(h)) => *h,
             _ => return Err(Trap::OutOfBounds),
         };
-        for tag in std::mem::take(&mut self.state.tags) {
-            heap.map_remove(by_tag, &tag)?;
-        }
-        let mut groups: Vec<(String, Vec<Value>)> = Vec::new();
-        for &id in &self.state.order {
-            let Some(entity) = world.entity(id) else { continue };
-            if entity.tag.is_empty() {
-                continue;
+        let scripts = self.state.instances.iter().filter_map(|instance| match &instance.object {
+            Value::Object(object) => Some(object.to_bits()),
+            _ => None,
+        });
+        self.names.show(heap, &self.state.views, scene, by_tag, scripts)
+    }
+
+    /// Brings the `nodes` of those instances up to date below whose entity something came, went or was renamed.
+    fn show_nodes(&mut self, world: &World) -> Result<(), Trap> {
+        let owners = std::mem::take(&mut self.names.stale_owners);
+        if !owners.is_empty() {
+            for index in 0..self.state.instances.len() {
+                if owners.contains(&self.state.instances[index].entity) {
+                    self.rebuild_nodes(world, index)?;
+                }
             }
-            let handle = Value::Object(self.state.views[&id].handle);
-            match groups.iter_mut().find(|(tag, _)| *tag == entity.tag) {
-                Some((_, views)) => views.push(handle),
-                None => groups.push((entity.tag.clone(), vec![handle])),
-            }
-        }
-        for (tag, views) in groups {
-            let list = heap.list_from(views)?;
-            heap.map_insert(by_tag, &tag, Value::List(list))?;
-            self.state.tags.push(tag);
-        }
-        heap.set_field(
-            self.globals.world_view,
-            "count",
-            Value::Int(self.state.order.len() as i64),
-        )?;
-        // Each instance's `nodes`: the named descendants of its entity.
-        for index in 0..self.state.instances.len() {
-            self.rebuild_nodes(world, index)?;
         }
         Ok(())
     }
 
+    /// The entities below that of an instance by their names, as far as one name is one entity.
     fn rebuild_nodes(&mut self, world: &World, index: usize) -> Result<(), Trap> {
         let instance = &self.state.instances[index];
-        let owner = instance.entity;
         let Some(nodes) = instance.nodes else { return Ok(()) };
-        let heap = self.vm.heap_mut();
-        let existing: Vec<String> = heap
-            .object(nodes)?
-            .iter()
-            .map(|(k, _)| k.as_str().to_owned())
-            .collect();
-        for name in existing {
-            heap.remove_field(nodes, &name)?;
-        }
-        let mut queue: VecDeque<EntityId> =
-            world.children_of(owner).unwrap_or(&[]).iter().copied().collect();
+        let mut found: Vec<(&str, Option<Handle<Object>>)> = vec![];
+        let mut places: HashMap<&str, usize> = HashMap::new();
+        let mut queue: VecDeque<EntityId> = world.children_of(instance.entity).unwrap_or(&[]).iter().copied().collect();
         while let Some(id) = queue.pop_front() {
-            if let Some(entity) = world.entity(id) {
-                if let Some(view) = self.state.views.get(&id)
-                    && heap.object(nodes)?.get(&entity.name).is_none()
-                {
-                    heap.set_field(nodes, &entity.name, Value::Object(view.handle))?;
+            let Some(entity) = world.entity(id) else { continue };
+            queue.extend(entity.children());
+            if entity.name.is_empty() {
+                continue;
+            }
+            match places.entry(entity.name.as_str()) {
+                Entry::Occupied(place) => found[*place.get()].1 = None,
+                Entry::Vacant(place) => {
+                    place.insert(found.len());
+                    found.push((&entity.name, self.state.views.get(&id).map(|view| view.handle)));
                 }
-                queue.extend(world.children_of(id).unwrap_or(&[]).iter().copied());
+            }
+        }
+        let heap = self.vm.heap_mut();
+        let there: Vec<_> = heap.object(nodes)?.iter().map(|(name, _)| name.clone()).collect();
+        for name in there {
+            if places.get(name.as_str()).is_none_or(|&place| found[place].1.is_none()) {
+                heap.remove_field(nodes, name.as_str())?;
+            }
+        }
+        for (name, view) in found {
+            let Some(view) = view.map(Value::Object) else { continue };
+            if heap.object(nodes)?.get(name) != Some(&view) {
+                heap.set_field(nodes, name, view)?;
             }
         }
         Ok(())
@@ -1937,20 +1951,26 @@ impl GameplayHost {
     /// `at`, `rotation` and `scale` are the entity's own, relative to its parent, because
     /// that is what [`writeback`](Self::writeback) sets. `world_position` is the resolved one.
     fn refresh_views(&mut self, world: &World) -> Result<(), ScriptFault> {
-        let order = std::mem::take(&mut self.state.order);
-        let result = self.refresh_inner(world, &order);
-        self.state.order = order;
-        self.trap(result, "refresh views", None)
-    }
-
-    fn refresh_inner(&mut self, world: &World, order: &[EntityId]) -> Result<(), Trap> {
         if self.everything {
             self.forget_what_is_known();
         }
+        self.find_changed(world);
+        let changed = std::mem::take(&mut self.changes.ids);
+        let shown = self.refresh_inner(world, &changed).and_then(|()| self.show_names());
+        let result = shown.and_then(|()| self.show_nodes(world));
+        self.changes.ids = changed;
+        #[cfg(debug_assertions)]
+        if result.is_ok() {
+            self.nothing_is_stale(world);
+        }
+        self.trap(result, "refresh views", None)
+    }
+
+    fn refresh_inner(&mut self, world: &World, changed: &[EntityId]) -> Result<(), Trap> {
         let heap = self.vm.heap_mut();
-        self.above.begin();
-        for &id in order {
+        for &id in changed {
             let Some(entity) = world.entity(id) else { continue };
+            self.names.note(id, entity);
             let Some(view) = self.state.views.get_mut(&id) else { continue };
             let above = entity.parent().map(|parent| self.above.get(world, parent));
             let now = world.changed(id);
@@ -1972,8 +1992,10 @@ impl GameplayHost {
                 // Nothing to show.
             } else if let Some((local, world_position)) = local3d {
                 if spatial.is_none() {
-                    *spatial = Some(Box::new(View3D::new(heap, handle, pose)?));
-                    self.touched.forget();
+                    let new = View3D::new(heap, handle, pose)?;
+                    self.touched.own(id, new.transform().to_bits());
+                    self.touched.mark(id);
+                    *spatial = Some(Box::new(new));
                     // Nothing in 2D has changed, now or later.
                     let Shadow { position, world_position, rotation, scale, .. } = shadow;
                     (*position, *world_position, *rotation, *scale) = Default::default();
@@ -2023,12 +2045,15 @@ impl GameplayHost {
                     self.touched.mark(id);
                 }
             }
+            // Nobody tells when what the physics of a character or an arm says changes.
+            let mut restless = above.is_some_and(|above| above.arm);
             for comp in &mut view.comps {
                 #[cfg(feature = "nanite")]
                 if self.is_3d
                     && comp.ty.kind3d == Some(Kind3D::Character)
                     && let Some(physics) = world.resources.get::<Physics3D>()
                 {
+                    restless = true;
                     let now = physics.character(id).unwrap_or_default();
                     physics3d::show_character(heap, comp.handle, &mut comp.character, now)?;
                 }
@@ -2047,7 +2072,7 @@ impl GameplayHost {
                 let (ty, object) = (&comp.ty, comp.handle);
                 let (mut shown, mut known) = (Ok(()), None);
                 let mut show = |name: &str, value: &Doc| {
-                    known.get_or_insert_with(|| comp.seen.is_current(heap, object));
+                    known.get_or_insert_with(|| is_current(comp.seen, &comp.fields, heap, object));
                     let done = ty.names(name, |names| mirror(heap, object, names, value));
                     if shown.is_ok() {
                         shown = done;
@@ -2061,9 +2086,12 @@ impl GameplayHost {
                         if comp.seen.0.is_none() {
                             self.touched.mark(id);
                         }
+                        self.touched.own_lists(id, comp, heap);
                     }
                     continue;
                 }
+                // It says more than what is in the component.
+                restless = true;
                 if self.registry.component_unchanged(world, id, slot, &comp.shadow) != Some(false) {
                     continue;
                 }
@@ -2078,6 +2106,7 @@ impl GameplayHost {
                 }
                 comp.set_shadow(props);
             }
+            self.changes.set_restless(id, restless);
         }
         Ok(())
     }
@@ -2235,7 +2264,7 @@ impl GameplayHost {
         let mut comp_writes: Vec<(usize, usize, Doc)> = Vec::new();
         let heap = self.vm.heap_mut();
         for (index, comp) in view.comps.iter_mut().enumerate() {
-            if comp.seen.is_current(heap, comp.handle) {
+            if comp.is_current(heap) {
                 continue;
             }
             let Ok(fields) = heap.object(comp.handle) else { continue };
@@ -3701,6 +3730,8 @@ impl GameplayHost {
         self.vm.restore(&entry.vm)?;
         self.state = entry.state.clone();
         self.touched.forget();
+        self.changes = Changes::default();
+        self.names = Names::default();
         self.look_again()?;
         // The scripts may have been others then. `sources` stay what was saved last, as the next save is on
         // top of that.
@@ -4115,17 +4146,40 @@ impl CompView {
 
     /// Remembers that `shadow` is what the object holds.
     fn note(&mut self, heap: &mut Heap) {
-        // The value of a list changes without a write to the object.
-        let has_list = |fields: &Fields| {
-            let properties = self.fields.iter().zip(fields.iter()).filter(|((_, property), _)| property.is_some());
-            properties.into_iter().any(|(_, (_, value))| value.is_reference())
+        // What a value refers to changes without a write to the object. Lists tell of it, for what is in them.
+        let refers = |fields: &Fields| {
+            let mut properties = self.fields.iter().zip(fields.iter()).filter(|((_, property), _)| property.is_some());
+            properties.any(|(_, (_, value))| match value {
+                Value::List(list) => heap.list(*list).is_ok_and(|items| items.iter().any(Value::is_reference)),
+                value => value.is_reference(),
+            })
         };
         match heap.object(self.handle) {
-            Ok(fields) if self.fields.len() == fields.supplied() && !has_list(fields) => {
+            Ok(fields) if self.fields.len() == fields.supplied() && !refers(fields) => {
                 self.seen.note(heap, self.handle);
+                for slot in 0..self.fields.len() {
+                    if let Some(list) = list_in(&self.fields, heap, self.handle, slot) {
+                        let _ = heap.watch_list(list);
+                    }
+                }
             }
             _ => self.seen.forget(),
         }
+    }
+
+    /// Whether `shadow` is still what the object holds.
+    fn is_current(&self, heap: &mut Heap) -> bool {
+        is_current(self.seen, &self.fields, heap, self.handle)
+    }
+
+    /// Whether the host hears of the next change to it.
+    fn is_watched(&self, heap: &Heap) -> bool {
+        heap.is_watched(self.handle) && self.lists(heap).all(|list| heap.is_list_watched(list))
+    }
+
+    /// The lists among its properties.
+    fn lists(&self, heap: &Heap) -> impl Iterator<Item = Handle<List>> {
+        (0..self.fields.len()).filter_map(|slot| list_in(&self.fields, heap, self.handle, slot))
     }
 
     /// Shows what the component made of the properties a script has `written`, and what else is another value now.
@@ -4206,6 +4260,20 @@ pub(super) fn put(
     heap.set_field(object, name, value)?;
     *slot = heap.resolve_slot(object, name).unwrap_or_default();
     Ok(())
+}
+
+/// The list in field `slot` of a component's view, if the field stands for a property.
+fn list_in(fields: &[(Text, Option<usize>)], heap: &Heap, object: Handle<Object>, slot: usize) -> Option<Handle<List>> {
+    fields[slot].1?;
+    match heap.get_slot(object, slot) {
+        Some(Value::List(list)) => Some(*list),
+        _ => None,
+    }
+}
+
+fn is_current(seen: Seen, fields: &[(Text, Option<usize>)], heap: &mut Heap, object: Handle<Object>) -> bool {
+    let mut lists = (0..fields.len()).filter_map(|slot| list_in(fields, heap, object, slot));
+    lists.all(|list| heap.is_list_watched(list)) && seen.is_current(heap, object)
 }
 
 /// Writes a component property into its view.
@@ -4296,15 +4364,6 @@ fn doc_close(a: &Doc, b: &Doc) -> bool {
     }
 }
 
-/// The one NaN scripts see, whatever bits the operation gave.
-fn canonical_f32(n: f32) -> Value {
-    Value::F32(if n.is_nan() { f32::from_bits(0x7fc0_0000) } else { n })
-}
-
-fn canonical_f64(n: f64) -> Value {
-    Value::F64(if n.is_nan() { f64::from_bits(0x7ff8_0000_0000_0000) } else { n })
-}
-
 fn install_math_effects(vm: &mut Vm) {
     use super::convert::as_f64;
     let b = vm.bindings_mut();
@@ -4335,62 +4394,9 @@ fn install_math_effects(vm: &mut Vm) {
 }
 
 /// Installs `core`: the pure part of the standard library (`math.*`, `print`, `println` and the other
-/// modules that reach neither the clock nor the machine, so a replay gives the same bytes), and the
-/// `math` functions games use that it lacks.
+/// modules that reach neither the clock nor the machine, so a replay gives the same bytes).
 fn install_standard_library(vm: &mut Vm) -> Result<(), GameplayError> {
-    use hidl_runtime::bindings::{Error, Export};
-
-    use super::convert::as_f64;
-
-    /// The numbers of `args`, and whether they are all integers or all 32-bit at most.
-    fn numbers<const N: usize>(args: &[Value]) -> Result<([f64; N], bool, bool), Error> {
-        let mut out = [0.0; N];
-        for (i, slot) in out.iter_mut().enumerate() {
-            *slot = args.get(i).and_then(as_f64).ok_or(Error::Argument(i))?;
-        }
-        let ints = args.iter().all(|v| matches!(v, Value::Int(_)));
-        let narrow = args.iter().any(|v| matches!(v, Value::F32(_)));
-        Ok((out, ints, narrow))
-    }
-    fn number(value: f64, ints: bool, narrow: bool) -> Value {
-        if ints {
-            Value::Int(value as i64)
-        } else if narrow {
-            canonical_f32(value as f32)
-        } else {
-            canonical_f64(value)
-        }
-    }
-    const PAIR: &[(&str, &str)] = &[("a", "number"), ("b", "number")];
-    const EXTRA: &[Export] = &[
-        Export::allocating("core.math.min", PAIR, "number", |_, args| {
-            let ([a, b], ints, narrow) = numbers(args)?;
-            Ok(number(a.min(b), ints, narrow))
-        }),
-        Export::allocating("core.math.max", PAIR, "number", |_, args| {
-            let ([a, b], ints, narrow) = numbers(args)?;
-            Ok(number(a.max(b), ints, narrow))
-        }),
-        Export::allocating(
-            "core.math.clamp",
-            &[("x", "number"), ("lo", "number"), ("hi", "number")],
-            "number",
-            |_, args| {
-                let ([x, lo, hi], ints, narrow) = numbers(args)?;
-                Ok(number(x.clamp(lo.min(hi), lo.max(hi)), ints, narrow))
-            },
-        ),
-        Export::allocating(
-            "core.math.lerp",
-            &[("a", "number"), ("b", "number"), ("t", "number")],
-            "number",
-            |_, args| {
-                let ([a, b, t], _, narrow) = numbers(args)?;
-                Ok(number(a + (b - a) * t, false, narrow))
-            },
-        ),
-    ];
-    let exports: Vec<Export> = hidl_std::exports().chain(EXTRA.iter().copied()).collect();
+    let exports: Vec<_> = hidl_std::exports().collect();
     vm.install_core(&exports)
         .map_err(|error| GameplayError::Script(format!("standard library: {error:?}")))
 }

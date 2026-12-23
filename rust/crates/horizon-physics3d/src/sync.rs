@@ -1,16 +1,18 @@
 //! From the world's components to rapier's bodies and colliders.
 //!
-//! Entities are visited in the order of their ids, so equal worlds insert equal bodies in equal order,
-//! and rapier's handles come out the same.
+//! Entities are brought up to date in the order of their ids, so equal worlds insert equal bodies in equal order,
+//! and rapier's handles come out the same. Only those are looked at in which something has changed. The first sync
+//! after a snapshot looks at all of them, and must find the same.
 
-use glam::{Quat, Vec3};
-use horizon_scene::{Component, Entity, EntityId, World};
+use glam::{Affine3, Quat, Vec3};
+use horizon_scene::{Component, Entity, EntityId, SeenChanges, World};
 use rapier3d::dynamics::{CoefficientCombineRule, LockedAxes, RigidBody, RigidBodyBuilder, RigidBodyType};
 use rapier3d::geometry::{ActiveCollisionTypes, ColliderBuilder, ColliderHandle, Group, InteractionGroups};
 use rapier3d::math::Pose;
 use rapier3d::parry::shape::SharedShape;
 use rapier3d::pipeline::ActiveEvents;
 use std::any::TypeId;
+use std::collections::BTreeSet;
 
 use crate::character::Character;
 use crate::convert::{pose, vector};
@@ -46,6 +48,10 @@ impl Asked<'_> {
         }
     }
 
+    fn is_on(self) -> bool {
+        !matches!(self, Self::Collider(c) if !c.enabled)
+    }
+
     fn source(self) -> Source {
         match self {
             Self::Collider(c) => Source::Collider(c.clone()),
@@ -60,58 +66,174 @@ pub(crate) fn active<'a, T: Component>(world: &'a World, entity: &Entity) -> Opt
     world.component(info.id)
 }
 
+/// What `entity` asks of physics, and where it is. `None` if that is nothing.
+fn asks<'a>(world: &'a World, id: EntityId, entity: &'a Entity) -> Option<(Place, Wanted<'a>)> {
+    let physical = |t: TypeId| {
+        t == TypeId::of::<Collider3D>()
+            || t == TypeId::of::<BlockCollider3D>()
+            || t == TypeId::of::<RigidBody3D>()
+            || t == TypeId::of::<CharacterBody3D>()
+            || t == TypeId::of::<SpringArm3D>()
+    };
+    if !entity.component_infos().any(|c| c.enabled && physical(c.type_id)) || !world.hierarchy_enabled(id) {
+        return None;
+    }
+    let place = world_pose(world, id).map(Place::from)?;
+    let rigid = active::<RigidBody3D>(world, entity);
+    let character = active::<CharacterBody3D>(world, entity);
+    let kind = match (character, rigid.map(|r| r.kind)) {
+        (Some(_), _) => Kind::Character,
+        (None, Some(BodyKind3D::Dynamic)) => Kind::Dynamic,
+        (None, Some(BodyKind3D::Kinematic)) => Kind::Kinematic,
+        (None, None) => Kind::Static,
+    };
+    let rigid = if character.is_some() { None } else { rigid };
+    Some((place, Wanted { kind, rigid, character, arm: active::<SpringArm3D>(world, entity) }))
+}
+
+/// What the entities below one have from it, as the last sync saw it. While that stays as it is, they are where they
+/// were, and nobody has to look at them.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Passed {
+    id: Option<EntityId>,
+    parent: Option<EntityId>,
+    matrix: Option<Affine3>,
+    enabled: bool,
+    /// Whether physics moves it or something above it.
+    carries: bool,
+}
+
+/// How far a sync has read the changes of the world, and what it needs to know to look at nothing else.
+#[derive(Default)]
+pub struct Reading {
+    seen: SeenChanges,
+    /// By the slot of the entity.
+    passed: Vec<Passed>,
+    /// The sync that has looked at a slot last.
+    looked: Vec<u32>,
+    /// Slots to look at.
+    slots: Vec<usize>,
+    /// Slots to look at because of what is above them, and whether the entities above are other ones.
+    below: Vec<(usize, bool)>,
+    /// How many entities the last sync brought up to date.
+    #[cfg(test)]
+    pub visited: usize,
+}
+
 impl State {
+    /// Brings the bodies and colliders up to date with the world. It costs what has changed since the last time, what
+    /// physics moves itself, and what goes along with either.
     pub fn sync(&mut self, world: &World, shapes: &ShapeRegistry) {
         self.syncs = self.syncs.wrapping_add(1);
         self.joined.clear();
-        for (id, entity) in world.iter() {
-            let physical = |t: TypeId| {
-                t == TypeId::of::<Collider3D>()
-                    || t == TypeId::of::<BlockCollider3D>()
-                    || t == TypeId::of::<RigidBody3D>()
-                    || t == TypeId::of::<CharacterBody3D>()
-                    || t == TypeId::of::<SpringArm3D>()
-            };
-            if !entity.component_infos().any(|c| c.enabled && physical(c.type_id)) || !world.hierarchy_enabled(id) {
-                continue;
-            }
-            let Some(place) = world_pose(world, id).map(Place::from) else {
-                continue;
-            };
-            let rigid = active::<RigidBody3D>(world, entity);
-            let character = active::<CharacterBody3D>(world, entity);
-            let kind = match (character, rigid.map(|r| r.kind)) {
-                (Some(_), _) => Kind::Character,
-                (None, Some(BodyKind3D::Dynamic)) => Kind::Dynamic,
-                (None, Some(BodyKind3D::Kinematic)) => Kind::Kinematic,
-                (None, None) => Kind::Static,
-            };
-            if kind == Kind::Dynamic && active::<Joint3D>(world, entity).is_some() {
-                self.joined.push(id);
-            }
-            let rigid = if character.is_some() { None } else { rigid };
-            let wanted = Wanted { kind, rigid, character, arm: active::<SpringArm3D>(world, entity) };
-            self.sync_entity(world, id, entity, place, wanted, shapes);
+        let mut ids = std::mem::take(&mut self.ids);
+        ids.clear();
+        self.find_changed(world, &mut ids);
+        ids.sort_unstable();
+        ids.dedup();
+        #[cfg(test)]
+        {
+            self.reading.visited = ids.len();
         }
-
-        let mut gone = std::mem::take(&mut self.ids);
-        gone.clear();
-        gone.extend(self.records.iter().filter(|(_, r)| r.seen != self.syncs).map(|(id, _)| *id));
-        if !gone.is_empty() {
-            for id in gone.drain(..) {
-                self.remove(id);
+        for id in &ids {
+            let Some(entity) = world.entity(*id) else { continue };
+            let Some((place, wanted)) = asks(world, *id, entity) else { continue };
+            if wanted.kind == Kind::Dynamic && active::<Joint3D>(world, entity).is_some() {
+                self.joined.push(*id);
             }
+            self.sync_entity(world, *id, entity, place, wanted, shapes);
+        }
+        let mut any = false;
+        for id in &ids {
+            if self.records.get(id).is_some_and(|record| record.seen != self.syncs) {
+                self.remove(*id);
+                any = true;
+            }
+        }
+        if any {
             self.built.retain(|_, shape| std::sync::Arc::strong_count(&shape.0) > 1);
         }
         // An arm finds what carries it once every record is up to date.
-        gone.extend(self.records.iter().filter(|(_, r)| r.arm.is_some()).map(|(id, _)| *id));
-        for id in gone.drain(..) {
+        ids.clear();
+        ids.extend(self.lively().filter(|(_, r)| r.arm.is_some()).map(|(id, _)| id));
+        for id in ids.drain(..) {
             if let Some(arm) = world.entity(id).and_then(|entity| active::<SpringArm3D>(world, entity)) {
                 self.set_arm(id, arm);
             }
         }
-        self.sync_joints(world, &mut gone);
-        self.ids = gone;
+        self.sync_joints(world, &mut ids);
+        self.ids = ids;
+    }
+
+    /// Finds the entities that have to be brought up to date, and those that are gone. One may be in it twice.
+    fn find_changed(&mut self, world: &World, ids: &mut Vec<EntityId>) {
+        let mut slots = std::mem::take(&mut self.reading.slots);
+        slots.clear();
+        if let Some(changes) = world.changes_since(&mut self.reading.seen) {
+            slots.extend(changes);
+            // The world may not have taken what physics wrote into it, or only nearly.
+            slots.extend(self.lively.iter().chain(&self.unfinished).map(|id| id.index()));
+            for slot in slots.drain(..) {
+                if self.reading.looked.get(slot) != Some(&self.syncs) {
+                    self.look_at(world, slot, false, ids);
+                }
+            }
+        } else {
+            self.reading.passed.clear();
+            self.reading.looked.clear();
+            ids.extend(self.records.keys());
+            for root in world.roots() {
+                self.look_at(world, root.index(), true, ids);
+            }
+        }
+        self.reading.slots = slots;
+    }
+
+    /// Looks at what is in `slot`, and at what is below it if that is somewhere else now. `other` is whether it hangs
+    /// on other entities than before.
+    fn look_at(&mut self, world: &World, slot: usize, other: bool, ids: &mut Vec<EntityId>) {
+        let reading = &mut self.reading;
+        reading.below.push((slot, other));
+        while let Some((slot, other)) = reading.below.pop() {
+            if slot >= reading.passed.len() {
+                reading.passed.resize(slot + 1, Passed::default());
+                reading.looked.resize(slot + 1, self.syncs.wrapping_sub(1));
+            }
+            reading.looked[slot] = self.syncs;
+            let old = reading.passed[slot];
+            let Some((id, entity)) = world.entity_in(slot) else {
+                ids.extend(old.id);
+                reading.passed[slot] = Passed::default();
+                continue;
+            };
+            if old.id != Some(id) {
+                ids.extend(old.id);
+            }
+            ids.push(id);
+            let parent = entity.parent();
+            // If the parent has changed too, it is looked at in this sync, and then this one is once more.
+            let above = parent.and_then(|parent| reading.passed.get(parent.index()));
+            let above = above.filter(|above| above.id == parent && above.carries);
+            let moves = || asks(world, id, entity).is_some_and(|(_, wanted)| wanted.kind != Kind::Static);
+            let now = Passed {
+                id: Some(id),
+                parent,
+                matrix: world.world_matrix(id),
+                enabled: world.hierarchy_enabled(id),
+                carries: above.is_some() || moves(),
+            };
+            reading.passed[slot] = now;
+            let other = other || (old.id, old.parent) != (now.id, now.parent);
+            if other || old != now {
+                reading.below.extend(entity.children().iter().map(|child| (child.index(), other)));
+            }
+        }
+    }
+
+    /// Forgets what the last sync has seen, so that the next one looks at the whole world.
+    #[cfg(test)]
+    pub fn look_at_everything(&mut self) {
+        self.reading.seen = SeenChanges::default();
     }
 
     /// Says so when physics moves an entity below an unevenly scaled parent. Such a parent shears whatever is
@@ -159,13 +281,15 @@ impl State {
         if let Some(record) = self.records.get_mut(&id) {
             record.colliders = colliders;
         }
+        self.unfinished.insert(id);
     }
 
     fn remove(&mut self, id: EntityId) {
         let Some(mut record) = self.records.remove(&id) else {
             return;
         };
-        self.movers += u32::from(record.kind != Kind::Static);
+        self.lively.remove(&id);
+        self.unfinished.remove(&id);
         self.uneven.remove(&id);
         self.unheld.remove(&id);
         if let Some(held) = record.joint.take() {
@@ -212,9 +336,6 @@ impl State {
             self.remove(id);
         }
         let fresh = old.is_none();
-        if fresh && wanted.kind != Kind::Static {
-            self.movers += 1;
-        }
         let mut record = old.unwrap_or_else(|| Record { kind: wanted.kind, place, ..Default::default() });
         record.seen = self.syncs;
         self.sync_ancestors(world, id, &mut record);
@@ -258,6 +379,9 @@ impl State {
             record.arm = None;
         }
         let fresh = record.arm.is_none();
+        set(&mut self.lively, id, record.kind != Kind::Static || wanted.arm.is_some());
+        // A shape may still come.
+        set(&mut self.unfinished, id, record.colliders.iter().any(|c| c.handle.is_none() && c.source.is_on()));
         self.records.insert(id, record);
         // The others get theirs once everything is where it belongs.
         if let Some(arm) = wanted.arm.filter(|_| fresh) {
@@ -265,30 +389,26 @@ impl State {
         }
     }
 
-    fn sync_ancestors(&self, world: &World, id: EntityId, record: &mut Record) {
+    fn sync_ancestors(&mut self, world: &World, id: EntityId, record: &mut Record) {
         let mut next = world.parent_of(id).flatten();
         let mut depth = 0;
-        let mut same = true;
         while let Some(parent) = next {
             match record.ancestors.get_mut(depth) {
-                Some(old) if *old == parent => {}
-                Some(old) => (*old, same) = (parent, false),
-                None => {
-                    record.ancestors.push(parent);
-                    same = false;
-                }
+                Some(old) => *old = parent,
+                None => record.ancestors.push(parent),
             }
             depth += 1;
             next = world.parent_of(parent).flatten();
         }
-        same &= record.ancestors.len() == depth;
         record.ancestors.truncate(depth);
-        if same && record.asked == Some(self.movers) {
-            return;
+        let carried = record.ancestors.first().is_some_and(|parent| self.reading.passed[parent.index()].carries);
+        if record.carried != carried {
+            record.carried = carried;
+            // What stood still goes along with something now, or the other way round.
+            for handle in record.colliders.iter().filter_map(|c| c.handle) {
+                self.note_ground(handle, false);
+            }
         }
-        record.asked = Some(self.movers);
-        let moves = |id: &EntityId| self.records.get(id).is_some_and(|r| r.kind != Kind::Static);
-        record.carried = record.ancestors.iter().any(moves);
     }
 
     fn sync_body(&mut self, record: &mut Record, wanted: &Wanted<'_>, moved: bool) {
@@ -331,7 +451,7 @@ impl State {
         shapes: &ShapeRegistry,
     ) {
         let old = record.colliders.get(slot);
-        let on = !matches!(asked, Asked::Collider(c) if !c.enabled);
+        let on = asked.is_on();
         let same = !scaled && old.is_some_and(|old| asked.is(&old.source) && old.handle.is_some() == on);
         if same {
             let handle = old.and_then(|old| old.handle);
@@ -462,6 +582,14 @@ impl State {
             body.recompute_mass_properties_from_colliders(&self.sim.colliders);
             record.bare = bare;
         }
+    }
+}
+
+fn set(ids: &mut BTreeSet<EntityId>, id: EntityId, is_in: bool) {
+    if !is_in {
+        ids.remove(&id);
+    } else if !ids.contains(&id) {
+        ids.insert(id);
     }
 }
 

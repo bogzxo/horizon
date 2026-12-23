@@ -675,6 +675,86 @@ entity Block {
     }
 }
 
+/// Only what has changed is looked at for a new shape. After each of many random changes a look at everything finds
+/// nothing that is left.
+#[test]
+fn no_shape_is_forgotten_when_something_changes() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    // xorshift64*
+    let mut below = |end: usize| {
+        seed ^= seed >> 12;
+        seed ^= seed << 25;
+        seed ^= seed >> 27;
+        (seed.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % end
+    };
+    let mut world = World::new();
+    let mesh = |size: f32| CollisionMesh {
+        positions: vec![[0.0; 3], [size, 0.0, 0.0], [0.0, 0.0, size]],
+        indices: vec![[0, 1, 2]],
+    };
+    let assets = ["tree.glb", "rock.glb"].map(AssetPath::new);
+    provide_collision(&mut world, &assets[0], &mesh(1.0));
+    let mut worked = 0;
+    for step in 0..3_000 {
+        let alive: Vec<_> = world.iter().map(|(id, _)| id).collect();
+        let block = |random: usize| PrototypeBlock3D {
+            size: Vec3::new(4.0 / (1 + random / 9) as f32, 1.0 + (random / 27) as f32, 2.0),
+            csg: [BlockCsg3D::None, BlockCsg3D::Subtract, BlockCsg3D::Union][random % 3],
+            collide: !random.is_multiple_of(9),
+            ..Default::default()
+        };
+        if alive.len() < 25 {
+            let id = world.spawn("thing");
+            world.set_spatial(id, Spatial::D3(Transform3D::at(Vec3::X * below(3) as f32)));
+            if below(2) == 0 && !alive.is_empty() {
+                world.set_parent(id, Some(alive[below(alive.len())])).unwrap();
+            }
+            if below(4) > 0 {
+                world.add(id, block(below(81)));
+            } else {
+                world.add(id, NaniteMesh3D { asset: assets[below(2)].clone(), ..Default::default() });
+            }
+            if below(3) == 0 {
+                world.add(id, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
+            }
+        } else {
+            let [id, other] = [(); 2].map(|_| alive[below(alive.len())]);
+            let parts: Vec<_> = world.entity(id).unwrap().component_ids().collect();
+            let part = parts.get(below(parts.len().max(1))).copied();
+            match below(10) {
+                0 | 1 => drop(world.set_parent(id, Some(other).filter(|_| below(3) > 0))),
+                2 => drop(world.destroy(id)),
+                3 => {
+                    if let Some(part) = part {
+                        world.set_enabled(part, below(3) > 0);
+                    }
+                }
+                4 => drop(part.map(|part| world.remove(part))),
+                5 => {
+                    if let Some(pose) = world.entity_mut(id).unwrap().transform3d_mut() {
+                        pose.position.x = below(3) as f32;
+                    }
+                }
+                6 => provide_collision(&mut world, &assets[below(2)], &mesh(1.0 + below(3) as f32)),
+                7 if below(20) == 0 => {
+                    // As after a snapshot that somebody else has made.
+                    world.resources.insert(Physics3D::new());
+                }
+                _ => {
+                    let new = block(below(81));
+                    if let Some(old) = world.get_mut::<PrototypeBlock3D>(id) {
+                        *old = new;
+                    }
+                }
+            }
+        }
+        shapes::update(&mut world);
+        assert_eq!(shapes::left_to_do(&mut world), 0, "step {step}");
+        worked += world.iter().filter(|(id, _)| world.get::<BlockCollider3D>(*id).is_some()).count();
+    }
+    assert!(worked > 3_000, "{worked}");
+}
+
 #[test]
 fn a_cut_that_fails_keeps_the_last_collider_and_names_the_part() {
     let (mut world, _) = load(WALL);

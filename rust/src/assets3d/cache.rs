@@ -22,7 +22,9 @@ const SERVICE_VERSION: u32 = 3;
 /// number here. Programs of several versions share a cache. Each finds its own files there and leaves those of the others
 /// alone, which [`remove_unused`] takes away when nobody has used them for long. With one name for both forms each would
 /// take the files of the other for damaged and write them again.
-pub const RECORD: &str = "record 2";
+///
+/// The record of a model also gets another number when more is read from the same file, as with the bones since 3.
+pub const RECORD: &str = "record 3";
 pub const LIGHT: &str = "light 2";
 /// See [`RECORD`]. A texture in blocks lies beside its picture, with its number in the extension.
 pub const BC7: &str = "2.bc7";
