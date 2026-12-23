@@ -86,7 +86,7 @@ impl Render3D {
         let Some(view) = world.views.first() else { return };
         let gpu = &self.gpu;
         let (scene, passes) = self.scene.get_or_insert_with(|| {
-            (SceneResources::new(gpu, Capacity::new(&view.settings, &gpu.caps)), Passes::new(gpu))
+            (SceneResources::growing(gpu, Capacity::new(&view.settings, &gpu.caps)), Passes::new(gpu))
         });
         let (painter, picks) = (&mut self.painter, &mut self.picks.pipeline);
         let own = || {
@@ -102,7 +102,7 @@ impl Render3D {
         let Some(first) = world.views.first() else { return };
         let gpu = &self.gpu;
         let (scene, passes) = self.scene.get_or_insert_with(|| {
-            (SceneResources::new(gpu, Capacity::new(&first.settings, &gpu.caps)), Passes::new(gpu))
+            (SceneResources::growing(gpu, Capacity::new(&first.settings, &gpu.caps)), Passes::new(gpu))
         });
         passes.stream.prepare(gpu, scene, world, &self.jobs);
         for error in passes.material.upload(gpu, scene, &world.textures) {
@@ -118,7 +118,7 @@ impl Render3D {
         let stream = passes.stream.stats();
         let counters = (0..world.views.len()).filter_map(|view| passes.stream.counters(view));
         read_counters(&mut self.stats, counters.clone());
-        let full = stream.pages_missing > 0 && stream.pages_resident >= scene.capacity.heap_pages;
+        let full = stream.pages_missing > 0 && stream.pages_resident >= scene.most_heap_pages;
         self.pressure.update(counters.map(fullest).fold(0.0, f32::max), full);
         let hold = stream.pages_missing > 0 || self.pressure.coarser() > 1.0;
         for (number, (state, view)) in self.views.iter_mut().zip(&world.views).enumerate() {
