@@ -1705,6 +1705,7 @@ dependencies = [
  "hidl-runtime",
  "hidl-syntax",
  "serde_json",
+ "web-time",
 ]
 
 [[package]]
@@ -1731,6 +1732,7 @@ version = "0.1.0"
 dependencies = [
  "hidl-compiler",
  "libm",
+ "web-time",
 ]
 
 [[package]]
@@ -1752,6 +1754,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "toml",
+ "web-time",
  "zip",
 ]
 
