@@ -103,7 +103,6 @@ project {
     entry: Starter.main,
     typing: checked,
     entry_scene: "scenes/Main.scene.hor",
-    tick_rate: 60,
     layers: [ground, actors, pickups],
     tags: [player, pickup, hazard],
     actions: [move_x, jump, fire],
