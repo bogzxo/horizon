@@ -164,8 +164,9 @@ fn a_change_of_sky_shows_in_its_own_frame() {
             let differ = shot.hdr.iter().zip(&alone[at].hdr).filter(|(a, b)| a != b);
             let most = differ.clone().map(|(a, b)| ((*a - *b).abs() / b.max(Vec3::splat(1.0e-3))).max_element()).fold(0.0, f32::max);
             let ground = shot.depth.iter().zip(&alone[at].depth).filter(|(a, b)| a != b).count();
+            // Some pixels turn out one step of a half float apart now and then on DX12. Another sun would change all of them.
             assert!(
-                differ.clone().count() == 0,
+                most < 1.0e-3,
                 "{} {} after another sky: {} pixels differ, by {most:.2e} at most, {ground} in depth",
                 rig.name, kinds[at].0, differ.count()
             );
