@@ -28,6 +28,7 @@ pub mod glass;
 pub mod grass;
 pub mod light;
 pub mod material;
+pub mod memory;
 pub mod pass;
 pub mod post;
 pub mod probe;
