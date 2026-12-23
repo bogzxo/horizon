@@ -42,6 +42,19 @@ fn grass_grows_where_the_map_says() {
         let draws: Vec<u32> = stage.buffer(&rig, &stage.passes.grass.views[0][0].draws);
         println!("{}: bundles by detail {:?}", rig.name, [draws[1], draws[5], draws[9]]);
         assert!([1, 5, 9].iter().all(|i| draws[*i] > 0 && u64::from(draws[*i]) < ROOM));
+        // Painted shorter, and then down to nothing.
+        let full = stage.world.grass[0].samples.clone();
+        let rows = [0.5, 1.0].map(|by| {
+            stage.world.grass[0].samples = full.iter().map(|sample| GrassField::shorter(*sample, by)).collect();
+            let shot = stage.shoot(&rig);
+            if by == 1.0 {
+                assert!(shot.hdr == bare.hdr, "{}: grass without any height is there", rig.name);
+            }
+            (0..shot.hdr.len()).find(|i| shot.hdr[*i] != bare.hdr[*i]).unwrap_or(shot.hdr.len()) / SIZE[0] as usize
+        });
+        let first = (0..bare.hdr.len()).find(|i| shots[0].hdr[*i] != bare.hdr[*i]).unwrap() / SIZE[0] as usize;
+        println!("{}: the highest blade is in row {first}, and in {:?} when they are shorter", rig.name, rows);
+        assert!(first < rows[0] && rows[0] < rows[1]);
         stage.world.grass.clear();
         assert!(stage.shoot(&rig).hdr == bare.hdr, "{}: something of it stays", rig.name);
     });

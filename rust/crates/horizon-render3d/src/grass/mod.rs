@@ -70,7 +70,7 @@ pub struct GrassField {
     pub spacing: f32,
     /// Samples in a row, and rows.
     pub size: [u32; 2],
-    /// See [`GrassField::sample`]. A new `Arc` is uploaded, and the same one is not looked at again.
+    /// See [`GrassField::sample`] and [`GrassField::shorter`]. A new `Arc` is uploaded, and the same one is not looked at again.
     pub samples: Arc<[u32]>,
     /// The height of the lowest sample, and from there to the highest, in metres.
     pub low: f32,
@@ -112,6 +112,11 @@ impl GrassField {
     pub fn sample(height: f32, density: f32) -> u32 {
         let part = |v: f32, most: f32| (v.clamp(0.0, 1.0) * most + 0.5) as u32;
         part(height, 65535.0) | part(density, 255.0) << 16
+    }
+
+    /// The same place with shorter blades. `by` is the share that is taken off, so 0 leaves them as they are.
+    pub fn shorter(sample: u32, by: f32) -> u32 {
+        sample & 0x00ff_ffff | ((by.clamp(0.0, 1.0) * 255.0 + 0.5) as u32) << 24
     }
 
     /// Whether there is anything to draw. A field with too few samples has nothing.
@@ -174,6 +179,7 @@ struct Patch {
     made_for: u64,
     /// The samples that were uploaded, held so that no other ones can get their address.
     samples: Arc<[u32]>,
+    land: wgpu::Buffer,
     uniform: wgpu::Buffer,
     /// Arguments of the three draws.
     draws: wgpu::Buffer,
@@ -294,6 +300,7 @@ impl Kit {
         Patch {
             made_for: ctx.targets.generation(),
             samples: field.samples.clone(),
+            land: buffer.clone(),
             pick: bind(gpu, PASSES[0].entry, &self.layouts[0], &pick),
             draw: bind(gpu, PASSES[1].entry, &self.layouts[1], &draw),
             darken: bind(gpu, PASSES[2].entry, &self.layouts[2], &darken),
@@ -320,9 +327,15 @@ impl Grass {
         }
         let kit = self.kit.get_or_insert_with(|| Kit::new(ctx.gpu));
         for (at, field) in fields.iter().enumerate() {
-            let fits = |p: &Patch| p.made_for == ctx.targets.generation() && Arc::ptr_eq(&p.samples, &field.samples);
-            match patches.get(at) {
-                Some(patch) if fits(patch) => {}
+            let fits = |p: &Patch| p.made_for == ctx.targets.generation() && p.samples.len() == field.samples.len();
+            match patches.get_mut(at) {
+                Some(patch) if fits(patch) => {
+                    // Grass that is being painted is new many times a second.
+                    if !Arc::ptr_eq(&patch.samples, &field.samples) {
+                        ctx.gpu.queue.write_buffer(&patch.land, 0, bytemuck::cast_slice(&field.samples));
+                        patch.samples = field.samples.clone();
+                    }
+                }
                 Some(_) => patches[at] = kit.patch(ctx, field),
                 None => patches.push(kit.patch(ctx, field)),
             }
