@@ -2266,8 +2266,8 @@ impl GameEngine {
             return false;
         };
         let scene = &self.scenes.layers[i].scene3d;
-        let (drawn, whole) = (scene.was_drawn(), scene.is_whole());
-        let waits = self.resources.get_or_default::<StartWithRenderer3D>().waits(drawn, whole, elapsed);
+        let (drawn, loading, whole) = (scene.was_drawn(), scene.is_loading(), scene.is_whole());
+        let waits = self.resources.get_or_default::<StartWithRenderer3D>().waits(drawn, loading, whole, elapsed);
         if !waits {
             self.resources.remove::<StartWithRenderer3D>();
         }
