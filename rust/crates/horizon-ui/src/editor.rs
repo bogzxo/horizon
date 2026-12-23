@@ -3806,15 +3806,29 @@ impl Widget for CodeEditor {
                         let left = right - font.measure(digits.as_str(), gpx).x;
                         c.text(font, digits.as_str(), Vec2::new(left, gy), gpx, theme.muted);
                     }
+                    // In the colours it has in its place. More than this is on no screen.
+                    let text = self.doc.line_at(line);
+                    let end = text.floor_char_boundary(1000);
+                    let row = self.shaped_row(font, line, 0, end, None, origin_x - scroll.x);
+                    let cache = self.cache.borrow();
+                    let base = self.line_spans(line);
+                    merged_line_spans(base, &cache.semantic_index, line, text, &mut merged_spans);
+                    let rich = cache.rich_semantic_spans.get(&line);
+                    let key = (1 << 63) | ((line as u64) << 32);
                     c.clipped(text_viewport, |c| {
-                        c.text_with(
-                            font,
-                            self.doc.line_at(line),
-                            Vec2::new(origin_x - scroll.x, y + text_y_off),
-                            self.font_px,
-                            &opts,
-                            theme.text,
-                        );
+                        c.with_quad_key(key, |c| {
+                            row.draw(
+                                c,
+                                font,
+                                self.font_px,
+                                y + text_y_off,
+                                &merged_spans,
+                                rich.map_or(&[], Vec::as_slice),
+                                theme,
+                                &ink,
+                                text_viewport,
+                            );
+                        });
                     });
                 }
             });
