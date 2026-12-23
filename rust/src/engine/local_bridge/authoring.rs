@@ -18,7 +18,18 @@ pub(super) struct Authoring {
     baseline: BTreeMap<EntityId, Seen>,
     #[cfg(feature = "assets")]
     registry: Option<crate::assets2d::Registry>,
+    /// Lends the registry the game itself makes its entities with, which knows its scripts and the names of its layers.
+    #[cfg(feature = "assets")]
+    pub(super) of_the_game: Option<LendRegistry>,
 }
+
+#[cfg(feature = "assets")]
+pub(super) type LendRegistry = Box<dyn Fn(&mut dyn FnMut(&crate::assets2d::Registry))>;
+
+/// The entities an editor has put into the running scene, and the names that lead to each from the root down. The
+/// game knows only those its scene began with.
+#[derive(Default)]
+pub struct AddedToScene(pub BTreeMap<EntityId, String>);
 
 /// An entity as it was when the scene began.
 struct Seen {
@@ -42,7 +53,7 @@ fn resolve(world: &World, id: u64) -> Result<EntityId, String> {
         .ok_or_else(|| format!("unknown entity {id}"))
 }
 
-/// The entity that `names` leads to, from the root of the scene down.
+/// The entity that `names` leads to, from the root of the scene down. `Lamp#1` is the second of two with one name.
 #[cfg(feature = "assets")]
 fn at_path(world: &World, names: &[String]) -> Option<EntityId> {
     let mut found = None;
@@ -51,10 +62,68 @@ fn at_path(world: &World, names: &[String]) -> Option<EntityId> {
             Some(parent) => world.children_of(parent)?,
             None => world.roots(),
         };
-        let named = |id: &EntityId| world.entity(*id).is_some_and(|entity| entity.name == *name);
-        found = Some(level.iter().copied().find(named)?);
+        let named = |name: &str, nth: usize| {
+            let named = |id: &EntityId| world.entity(*id).is_some_and(|entity| entity.name == name);
+            level.iter().copied().filter(named).nth(nth)
+        };
+        let numbered = || {
+            let (name, nth) = name.rsplit_once('#')?;
+            named(name, nth.parse().ok()?)
+        };
+        found = Some(named(name, 0).or_else(numbered)?);
     }
     found
+}
+
+/// All that is in an entity, itself first.
+#[cfg(feature = "assets")]
+fn all_in(world: &World, id: EntityId) -> Vec<EntityId> {
+    let mut all = vec![id];
+    let mut at = 0;
+    while at < all.len() {
+        all.extend_from_slice(world.children_of(all[at]).unwrap_or_default());
+        at += 1;
+    }
+    all
+}
+
+/// The names that lead to an entity from the root of the scene down.
+#[cfg(feature = "assets")]
+fn path_of(world: &World, id: EntityId) -> String {
+    let above = std::iter::successors(Some(id), |id| world.parent_of(*id).flatten());
+    let mut names: Vec<_> = above.filter_map(|id| Some(world.entity(id)?.name.as_str())).collect();
+    names.reverse();
+    names.join("/")
+}
+
+/// Sets what a scene file says of an entity itself.
+#[cfg(feature = "assets")]
+fn set_entity(
+    registry: &crate::assets2d::Registry,
+    world: &mut World,
+    id: EntityId,
+    fields: &[(String, horizon_hidl::Value)],
+) -> Result<(), String> {
+    use horizon_hidl::Value as Hidl;
+    for (key, value) in fields {
+        match (key.as_str(), value) {
+            ("enabled" | "visible", Hidl::Bool(on)) => _ = world.set_entity_enabled(id, *on),
+            ("tag", Hidl::String(tag)) => world.entity_mut(id).ok_or("unknown entity")?.tag.clone_from(tag),
+            ("layer", layer) => {
+                let layer = match layer {
+                    Hidl::Number(number) => *number as i32,
+                    Hidl::String(name) => registry.layer_number(name)? as i32,
+                    _ => return Err("a layer is one of the project's names or a number".into()),
+                };
+                match world.get_mut::<crate::assets2d::EntityLayer>(id) {
+                    Some(kept) => kept.0 = layer,
+                    None => _ = world.add(id, crate::assets2d::EntityLayer(layer)),
+                }
+            }
+            _ => return Err(format!("an entity has no {key} that can be set to this")),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(feature = "assets")]
@@ -74,6 +143,9 @@ fn set_component(
 ) -> Result<(), String> {
     use crate::assets2d::{ComponentNames, SceneAssets, SpawnContext, SpawnReport};
     let fields = crate::assets2d::parse_fields(fields)?;
+    if component == "Entity" {
+        return set_entity(registry, world, id, &fields);
+    }
     if is_transform(component) {
         let mut pose = world.spatial(id).ok_or("unknown entity")?;
         // One that the bridge has just made is neither flat nor solid yet.
@@ -105,6 +177,12 @@ fn set_component(
         }
         None => registry.update_or_add_component(world, id, &mut ctx, &type_name, &fields, &mut report),
     }
+    said(&report)
+}
+
+/// What a report complains of, as an error.
+#[cfg(feature = "assets")]
+fn said(report: &crate::assets2d::SpawnReport) -> Result<(), String> {
     if report.is_clean() {
         return Ok(());
     }
@@ -157,19 +235,60 @@ fn solid_json(spatial: Spatial) -> Option<Value> {
 
 impl Authoring {
     fn see(&self, world: &World) -> BTreeMap<EntityId, Seen> {
-        let see = |(id, entity): (EntityId, &Entity)| {
-            let seen = Seen {
-                name: entity.name.clone(),
-                enabled: entity.enabled,
-                tag: entity.tag.clone(),
-                parent: entity.parent(),
-                spatial: entity.spatial(),
-                #[cfg(feature = "assets")]
-                components: self.registry.as_ref().map(|r| r.remember(world, id)).unwrap_or_default(),
-            };
-            (id, seen)
+        world.iter().map(|(id, entity)| (id, self.see_one(world, id, entity))).collect()
+    }
+
+    fn see_one(&self, _world: &World, _id: EntityId, entity: &Entity) -> Seen {
+        Seen {
+            name: entity.name.clone(),
+            enabled: entity.enabled,
+            tag: entity.tag.clone(),
+            parent: entity.parent(),
+            spatial: entity.spatial(),
+            #[cfg(feature = "assets")]
+            components: self.registry.as_ref().map(|r| r.remember(_world, _id)).unwrap_or_default(),
+        }
+    }
+
+    /// Does something with the registry the game makes its entities with, or the engine's own if it has lent none.
+    #[cfg(feature = "assets")]
+    fn with_registry<T>(&self, work: impl FnOnce(&crate::assets2d::Registry) -> T) -> Result<T, String> {
+        let (mut work, mut done) = (Some(work), None);
+        let mut run = |registry: &crate::assets2d::Registry| done = work.take().map(|work| work(registry));
+        match (&self.of_the_game, &self.registry) {
+            (Some(lend), _) => lend(&mut run),
+            (None, Some(registry)) => run(registry),
+            (None, None) => {}
+        }
+        done.ok_or_else(|| "no active scene".into())
+    }
+
+    /// Puts the entities of a small scene under the one `parent` leads to.
+    #[cfg(feature = "assets")]
+    fn add_to_scene(&mut self, world: &mut World, parent: &[String], path: &str, source: &str) -> Result<(), String> {
+        use crate::assets2d::{SceneAssets, SceneSpec};
+        let under = match parent {
+            [] => None,
+            names => Some(at_path(world, names).ok_or_else(|| format!("unknown entity {}", names.join("/")))?),
         };
-        world.iter().map(see).collect()
+        let assets = SceneAssets::of(world).cloned();
+        let spec = match &assets {
+            Some(assets) => assets.scene_from_text(path, source).map_err(|error| error.to_string())?,
+            None => SceneSpec::parse(source).map_err(|error| error.to_string())?,
+        };
+        let (made, report) =
+            self.with_registry(|registry| spec.add_under(world, under, registry, assets.as_ref()))?;
+        let made: Vec<_> = made.into_iter().flat_map(|id| all_in(world, id)).collect();
+        for id in made {
+            let path = path_of(world, id);
+            world.resources.get_or_default::<AddedToScene>().0.insert(id, path);
+            // It is what the scene says, so from here on only what the game makes of it is a change.
+            if let Some(entity) = world.entity(id) {
+                let seen = self.see_one(world, id, entity);
+                self.baseline.insert(id, seen);
+            }
+        }
+        said(&report)
     }
 
     /// What of an entity is another than it was, or all of it. `None` if nothing is.
@@ -327,10 +446,10 @@ impl Authoring {
                 component,
                 fields,
             } => {
-                let registry = self.registry.as_ref().ok_or("no active scene")?;
                 let id = at_path(world, &entity)
                     .ok_or_else(|| format!("unknown entity {}", entity.join("/")))?;
-                set_component(registry, world, id, &component, &fields)?;
+                self.with_registry(|registry| set_component(registry, world, id, &component, &fields))??;
+                let registry = self.registry.as_ref().ok_or("no active scene")?;
                 // It is what the scene says now, so from here on only what the game makes of it is a change.
                 if let Some(was) = self.baseline.get_mut(&id) {
                     if is_transform(&component) {
@@ -339,6 +458,40 @@ impl Authoring {
                     } else {
                         was.components = registry.remember(world, id);
                     }
+                    if component == "Entity"
+                        && let Some(entity) = world.entity(id)
+                    {
+                        (was.enabled, was.tag) = (entity.enabled, entity.tag.clone());
+                    }
+                }
+                None
+            }
+            #[cfg(feature = "assets")]
+            Msg::RemoveComponent { entity, component } => {
+                let id = at_path(world, &entity)
+                    .ok_or_else(|| format!("unknown entity {}", entity.join("/")))?;
+                let (kind, nth) = component.split_once('#').unwrap_or((&component, "0"));
+                let nth = nth.parse().map_err(|_| format!("{component} has a number that is none"))?;
+                let found = self.with_registry(|registry| registry.components_of(world, id, kind).nth(nth))?;
+                world.remove(found.ok_or_else(|| format!("{} has no {component}", entity.join("/")))?);
+                if let (Some(registry), Some(was)) = (&self.registry, self.baseline.get_mut(&id)) {
+                    was.components = registry.remember(world, id);
+                }
+                None
+            }
+            #[cfg(feature = "assets")]
+            Msg::AddToScene { parent, path, source } => {
+                self.add_to_scene(world, &parent, &path, &source)?;
+                None
+            }
+            #[cfg(feature = "assets")]
+            Msg::RemoveFromScene { entity } => {
+                // The game may have taken it away itself.
+                if let Some(id) = at_path(world, &entity) {
+                    for gone in all_in(world, id) {
+                        self.baseline.remove(&gone);
+                    }
+                    world.destroy(id);
                 }
                 None
             }

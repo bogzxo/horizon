@@ -19,7 +19,7 @@ use glam::{Affine2, Vec2};
 #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
 pub use local_bridge::EditorBridge;
 #[cfg(feature = "tools")]
-pub use local_bridge::LocalBridge;
+pub use local_bridge::{AddedToScene, LocalBridge};
 use std::{
     any::{Any, TypeId},
     collections::{HashMap, VecDeque},

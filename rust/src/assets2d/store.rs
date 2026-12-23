@@ -515,6 +515,13 @@ impl Assets2D {
         })
     }
 
+    /// A scene out of `text` that stands in no file, with its prefabs looked for as from the scene at `path`. For an
+    /// editor that puts something into a running game.
+    pub(crate) fn scene_from_text(&self, path: &str, text: &str) -> Result<SceneSpec, AssetError> {
+        let found = self.store().find(path);
+        self.expand_v2(&found, text, AssetKind::Scene, |document, path, load| document.scene(path, load)).0
+    }
+
     fn read_v2<T>(
         &self,
         found: &FoundContent,
@@ -526,6 +533,23 @@ impl Assets2D {
             &mut dyn FnMut(&str, &str) -> Result<(String, super::DocumentV2), String>,
         ) -> Result<T, String>,
     ) -> Result<T, AssetError> {
+        let (output, dependencies) = self.expand_v2(found, text, kind, expand);
+        self.depend(&found.path, &dependencies);
+        output
+    }
+
+    /// The document in `text`, and the files of the prefabs in it.
+    fn expand_v2<T>(
+        &self,
+        found: &FoundContent,
+        text: &str,
+        kind: AssetKind,
+        expand: impl FnOnce(
+            super::DocumentV2,
+            &str,
+            &mut dyn FnMut(&str, &str) -> Result<(String, super::DocumentV2), String>,
+        ) -> Result<T, String>,
+    ) -> (Result<T, AssetError>, Vec<String>) {
         let mut dependencies = Vec::new();
         let mut load = |owner: &str, name: &str| {
             let relative = if name.ends_with(".hor") {
@@ -555,8 +579,7 @@ impl Assets2D {
         let output = super::DocumentV2::parse(text)
             .and_then(|document| expand(document, &found.path, &mut load))
             .map_err(|error| AssetError::decode(&found.path, kind, error));
-        self.depend(&found.path, &dependencies);
-        output
+        (output, dependencies)
     }
 
     /// Runs a document script and takes its `name` global, tracking what it included.

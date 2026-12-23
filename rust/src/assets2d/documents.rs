@@ -473,6 +473,21 @@ impl SceneSpec {
         }
         report
     }
+
+    /// Makes every entity of the scene anew under `parent`, also those that share a name with one that is there.
+    pub(crate) fn add_under(
+        &self,
+        world: &mut World,
+        parent: Option<EntityId>,
+        registry: &Registry,
+        assets: Option<&SceneAssets>,
+    ) -> (Vec<EntityId>, SpawnReport) {
+        let mut report = SpawnReport::default();
+        let mut ctx = SpawnContext::new(assets);
+        let mut add = |entity| spawn(world, parent, entity, registry, &mut ctx, false, &mut report);
+        let made = self.entities.iter().map(&mut add).collect();
+        (made, report)
+    }
 }
 
 impl PrefabSpec {

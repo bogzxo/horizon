@@ -257,6 +257,13 @@ fn script_value(value: &bridge::json::Value) -> Value {
     }
 }
 
+/// The names that lead to an entity of the scene, also to one that an editor has put there while the game ran.
+#[cfg(feature = "scripting")]
+fn scene_path<'a>(host: &'a GameplayHost, world: &'a World, id: EntityId) -> Option<&'a str> {
+    let added = || world.resources.get::<horizon::AddedToScene>()?.0.get(&id).map(String::as_str);
+    host.scene_path(id).or_else(added)
+}
+
 /// The entity `args.entity` names: its id, or its name or scene path.
 #[cfg(feature = "scripting")]
 fn entity_argument(
@@ -272,7 +279,7 @@ fn entity_argument(
             world
                 .iter()
                 .map(|(e, _)| e)
-                .find(|&e| host.scene_path(e) == Some(name))
+                .find(|&e| scene_path(host, world, e) == Some(name))
                 .or_else(|| world.find(name))
         }
     };
@@ -374,7 +381,7 @@ fn pick_at(
         Some(bridge::json::json!({
             "entityId": wire_id(id),
             "entityName": name,
-            "scenePath": host.scene_path(id),
+            "scenePath": scene_path(host, world, id),
             "prefab": host.declared_prefab(id),
             "lastPoseWriter": writer,
         }))
@@ -405,7 +412,7 @@ fn handle_time_travel(
                         "entityId": wire_id(id),
                         "name": entity.name,
                         "parentId": entity.parent().map(wire_id),
-                        "scenePath": host.scene_path(id),
+                        "scenePath": scene_path(host, world, id),
                     })
                 })
                 .collect();
@@ -999,6 +1006,8 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         let local = LocalBridge::new(link).with_authoring();
         #[cfg(feature = "scripting")]
         let local = if let Some(host_rc) = gameplay.clone() {
+            let lent = host_rc.clone();
+            let local = local.with_registry(move |work| work(lent.borrow().registry()));
             local.with_time_travel(move |engine, op, args| {
                 let viewport = engine.viewport();
                 let world = engine.scenes.world_mut().ok_or("no active scene")?;

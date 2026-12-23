@@ -5,6 +5,7 @@ use crate::bridge::{
 };
 
 mod authoring;
+pub use authoring::AddedToScene;
 
 type Reload = Box<dyn FnMut(&mut GameEngine, &str) -> Result<usize, String>>;
 type TimeTravelHandler =
@@ -43,6 +44,15 @@ impl LocalBridge {
     /// Enables live world edits for a trusted local editor.
     pub fn with_authoring(mut self) -> Self {
         self.authoring = Some(authoring::Authoring::default());
+        self
+    }
+    /// Lets an editor's new entities and components be made with the registry of the game, which knows its scripts and
+    /// the names of its layers. `lend` calls what it gets with it.
+    #[cfg(feature = "assets")]
+    pub fn with_registry(mut self, lend: impl Fn(&mut dyn FnMut(&crate::assets2d::Registry)) + 'static) -> Self {
+        if let Some(authoring) = &mut self.authoring {
+            authoring.of_the_game = Some(Box::new(lend));
+        }
         self
     }
     pub fn with_reload(
@@ -186,7 +196,8 @@ impl LocalBridge {
                 },
             },
             message @ (Msg::SetEditorCamera { .. } | Msg::PickAt { .. } | Msg::PickRect { .. }
-                | Msg::SetTransform2D { .. } | Msg::SetComponent { .. } | Msg::SpawnEntity { .. } | Msg::DestroyEntity { .. }
+                | Msg::SetTransform2D { .. } | Msg::SetComponent { .. } | Msg::RemoveComponent { .. }
+                | Msg::AddToScene { .. } | Msg::RemoveFromScene { .. } | Msg::SpawnEntity { .. } | Msg::DestroyEntity { .. }
                 | Msg::ReparentEntity { .. } | Msg::GetRuntimeChanges) => {
                 return self.authoring.as_mut().and_then(|authoring| authoring.handle(engine, message));
             }

@@ -137,6 +137,12 @@ impl SceneAssets {
         self.owner.assets.scene_spec(path, self.scope_ref())
     }
 
+    /// A scene out of `text`, with its prefabs looked for as from the scene at `path`.
+    #[cfg(feature = "tools")]
+    pub(crate) fn scene_from_text(&self, path: &str, text: &str) -> Result<SceneSpec, AssetError> {
+        self.owner.assets.scene_from_text(path, text)
+    }
+
     pub fn prefab_spec(&self, path: &str) -> Result<Arc<PrefabSpec>, AssetError> {
         self.owner.assets.prefab_spec(path, self.scope_ref())
     }
