@@ -3071,6 +3071,9 @@ impl GameplayHost {
         }
         // This also lets tasks nobody awaits time out and finish.
         self.vm.deliver_completed_tasks(self.state.tick);
+        for failure in self.vm.unheard_failures(false) {
+            self.say(failure);
+        }
         self.resume_tasks()
     }
 
