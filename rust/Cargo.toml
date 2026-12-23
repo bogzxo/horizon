@@ -224,6 +224,10 @@ name = "show3d"
 path = "examples/show3d/main.rs"
 required-features = ["nanite"]
 
+[[example]]
+name = "web3d"
+required-features = ["nanite"]
+
 [[test]]
 name = "editor_tools_workflows"
 required-features = ["tools"]

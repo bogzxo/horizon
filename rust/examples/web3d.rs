@@ -1,0 +1,386 @@
+//! A small 3D scene on the renderer alone, the same in a browser and on the PC.
+//!
+//! `web/build.ps1 web3d` cooks the meshes, builds the page and puts both into one folder. On the PC
+//! `cargo run --features nanite --example web3d -- picture <folder of meshes> <picture.png>` draws what the page shows
+//! first, on a device with nothing that a browser lacks, so the two pictures can be laid side by side.
+
+use std::sync::Arc;
+
+use glam::{Quat, Vec3, vec3};
+use horizon::content::{FetchSource, ReadAll};
+use horizon::graphics::GraphicsDevice;
+use horizon::render3d::nanite::gpu::*;
+use horizon::render3d::nanite::page::{ByteRange, StreamedMesh};
+use horizon::render3d::view::instance_rows;
+use horizon::render3d::{
+    Camera, Caps3D, GiMode, GpuLayer, GpuLayers, InlineJobs, MeshHandle, Projection3D, Render3D,
+    RenderWorld3D, Settings3D, View3D,
+};
+use wgpu::util::TextureBlitter;
+
+type Failure = Box<dyn std::error::Error>;
+
+const MESHES: [&str; 4] = ["ground", "box", "ball", "pillar"];
+/// Frames until the history of antialiasing and the shadows have settled.
+const SETTLED: u32 = 64;
+
+/// A file that came whole.
+struct Whole(Vec<u8>);
+
+impl ByteRange for Whole {
+    fn size(&self) -> u64 {
+        self.0.len() as u64
+    }
+    fn read_at(&self, at: u64, into: &mut [u8]) -> std::io::Result<()> {
+        let from = usize::try_from(at)
+            .ok()
+            .and_then(|at| self.0.get(at..)?.get(..into.len()));
+        into.copy_from_slice(from.ok_or(std::io::ErrorKind::UnexpectedEof)?);
+        Ok(())
+    }
+}
+
+struct Stage {
+    gpu: GraphicsDevice,
+    render: Render3D,
+    layers: GpuLayers,
+    world: RenderWorld3D,
+    blitter: TextureBlitter,
+    frame: u32,
+}
+
+impl Stage {
+    async fn new(
+        gpu: GraphicsDevice,
+        caps: Caps3D,
+        onto: wgpu::TextureFormat,
+        files: &FetchSource,
+    ) -> Result<Self, Failure> {
+        let mut world = RenderWorld3D {
+            epoch: 1,
+            environment: environment(),
+            ..Default::default()
+        };
+        for (number, name) in MESHES.iter().enumerate() {
+            let path = format!("{name}.hmesh");
+            files.fetch(&path).await?;
+            let mesh = StreamedMesh::new(Box::new(Whole(files.source().read_bytes(&path)?)))?;
+            world
+                .meshes
+                .push((MeshHandle(number as u32), Arc::new(mesh)));
+        }
+        furnish(&mut world);
+        let render = Render3D::new(&gpu, caps, Arc::new(InlineJobs));
+        let blitter = TextureBlitter::new(&gpu.device, onto);
+        Ok(Self {
+            gpu,
+            render,
+            layers: GpuLayers::default(),
+            world,
+            blitter,
+            frame: 0,
+        })
+    }
+
+    /// Draws the scene from `turn` radians round it.
+    fn draw(&mut self, onto: &wgpu::TextureView, extent: [u32; 2], turn: f32) {
+        let camera = camera(turn);
+        let previous = self.world.views.first().map_or(camera, |view| view.camera);
+        let settings = Settings3D {
+            gi: GiMode::Sky,
+            auto_exposure: false,
+            exposure_ev100: 14.0,
+            ..Default::default()
+        };
+        let cut = self.frame == 0;
+        self.world.views = vec![View3D {
+            layer: GpuLayer(0),
+            extent,
+            camera,
+            previous,
+            cut,
+            seconds: Some(1.0 / 60.0),
+            settings,
+            ..Default::default()
+        }];
+        let mut encoder = self.gpu.encoder("web3d");
+        self.render.prepare(&self.world);
+        self.render
+            .encode(&mut encoder, &self.world, &mut self.layers);
+        if let Some(picture) = self.layers.get(GpuLayer(0)) {
+            self.blitter
+                .copy(&self.gpu.device, &mut encoder, picture, onto);
+        }
+        self.gpu.submit(encoder);
+        self.world.meshes.clear();
+        self.world.epoch += 1;
+        self.frame += 1;
+    }
+}
+
+fn environment() -> GpuEnvironment {
+    let sun = vec3(-0.55, -0.62, -0.56).normalize();
+    GpuEnvironment {
+        sun_direction: sun.into(),
+        sun_cos_radius: 0.265f32.to_radians().cos(),
+        sun_color: [90_000.0, 86_000.0, 78_000.0],
+        sky_intensity: 1.0,
+        gi_intensity: 1.0,
+        gi_mode: GiMode::Sky as u32,
+        flags: SKY_ATMOSPHERE | SUN_SHADOWS,
+        tone_map: TONE_AGX,
+        ..Default::default()
+    }
+}
+
+fn furnish(world: &mut RenderWorld3D) {
+    let mut place = |mesh: u32,
+                     position: Vec3,
+                     turn: f32,
+                     scale: Vec3,
+                     color: [f32; 3],
+                     metallic: f32,
+                     roughness: f32| {
+        let (rows, max_scale) = instance_rows(position, Quat::from_rotation_y(turn), scale);
+        let slot = world.materials.len() as u32;
+        let base_color = [color[0], color[1], color[2], 1.0];
+        world.materials.push(GpuMaterial {
+            base_color,
+            metallic,
+            roughness,
+            ..Default::default()
+        });
+        world.instance_materials.push(slot);
+        world.instances.push(GpuInstance {
+            world: rows,
+            prev_world: rows,
+            mesh,
+            material_base: slot,
+            flags: INSTANCE_VISIBLE,
+            entity: slot + 1,
+            max_scale,
+            prev_max_scale: max_scale,
+            ..bytemuck::Zeroable::zeroed()
+        });
+    };
+    place(0, Vec3::ZERO, 0.0, Vec3::ONE, [0.42, 0.44, 0.40], 0.0, 0.9);
+    place(
+        1,
+        vec3(-1.7, 0.6, -0.4),
+        0.5,
+        Vec3::splat(1.2),
+        [0.62, 0.20, 0.12],
+        0.0,
+        0.6,
+    );
+    place(
+        2,
+        vec3(0.2, 0.8, 0.0),
+        0.0,
+        Vec3::splat(0.8),
+        [0.95, 0.78, 0.45],
+        1.0,
+        0.22,
+    );
+    place(
+        2,
+        vec3(1.35, 0.4, 1.1),
+        0.0,
+        Vec3::splat(0.4),
+        [0.12, 0.30, 0.62],
+        0.0,
+        0.3,
+    );
+    for i in 0..7 {
+        let around = i as f32 * std::f32::consts::TAU / 7.0;
+        let at = vec3(around.cos() * 4.2, 1.5, around.sin() * 4.2);
+        place(
+            3,
+            at,
+            0.0,
+            vec3(0.45, 3.0, 0.45),
+            [0.75, 0.72, 0.66],
+            0.0,
+            0.75,
+        );
+    }
+}
+
+fn camera(turn: f32) -> Camera {
+    let (from, to) = (
+        Quat::from_rotation_y(turn) * vec3(1.6, 2.3, 7.4),
+        vec3(0.0, 0.8, 0.0),
+    );
+    let d = to - from;
+    let rotation = Quat::from_rotation_y((-d.x).atan2(-d.z))
+        * Quat::from_rotation_x(d.y.atan2(d.x.hypot(d.z)));
+    Camera {
+        position: from,
+        rotation,
+        projection: Projection3D::Perspective { fov: 45.0 },
+        near: 0.05,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    std::panic::set_hook(Box::new(|panic| {
+        web_sys::console::error_1(&panic.to_string().into())
+    }));
+    wasm_bindgen_futures::spawn_local(async {
+        if let Err(error) = browser::run().await {
+            web_sys::console::error_1(&format!("web3d failed: {error}").into());
+        }
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+mod browser {
+    use super::*;
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::JsFuture;
+
+    /// Holds still until the picture has settled, says so in `data-settled`, and then goes round the scene. With
+    /// `?check=still` it stops there.
+    pub async fn run() -> Result<(), Failure> {
+        let window = web_sys::window().ok_or("no window")?;
+        let canvas = window
+            .document()
+            .and_then(|d| d.get_element_by_id("horizon-canvas"))
+            .ok_or("no canvas")?;
+        let canvas: web_sys::HtmlCanvasElement = canvas.dyn_into().map_err(|_| "not a canvas")?;
+        let say = |key: &str, value: String| drop(canvas.set_attribute(key, &value));
+
+        let instance = GraphicsDevice::instance_3d();
+        let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))?;
+        let (gpu, caps) = GraphicsDevice::request_3d(&instance, Some(&surface)).await?;
+        gpu.device.on_uncaptured_error(Arc::new(|error| {
+            web_sys::console::error_1(&error.to_string().into())
+        }));
+        say("data-caps", format!("{caps:?}"));
+
+        let offered = surface.get_capabilities(&gpu.adapter);
+        // The picture is in sRGB already.
+        let format = offered
+            .formats
+            .iter()
+            .copied()
+            .find(|format| *format == format.remove_srgb_suffix())
+            .ok_or("no format")?;
+        let files = FetchSource::new(canvas.get_attribute("data-assets").unwrap_or_default());
+        let mut stage = Stage::new(gpu, caps, format, &files).await?;
+        let still = canvas.get_attribute("data-check").as_deref() == Some("still");
+
+        let mut size = [0; 2];
+        let mut turn = 0.0;
+        loop {
+            let ratio = window.device_pixel_ratio();
+            let wanted = [canvas.client_width(), canvas.client_height()]
+                .map(|side| ((f64::from(side) * ratio) as u32).max(1));
+            if wanted != size {
+                size = wanted;
+                (canvas.width(), canvas.height());
+                let config = surface
+                    .get_default_config(&stage.gpu.adapter, size[0], size[1])
+                    .ok_or("no surface")?;
+                surface.configure(
+                    &stage.gpu.device,
+                    &wgpu::SurfaceConfiguration {
+                        format,
+                        view_formats: vec![],
+                        ..config
+                    },
+                );
+            }
+            match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                    stage.draw(&frame.texture.create_view(&Default::default()), size, turn);
+                    stage.gpu.queue.present(frame);
+                }
+                other => return Err(format!("no picture to draw into: {other:?}").into()),
+            }
+            say("data-frame", stage.frame.to_string());
+            if stage.frame == SETTLED {
+                say("data-settled", format!("{:?}", stage.render.stats()));
+                if still {
+                    return Ok(());
+                }
+            }
+            if stage.frame > SETTLED {
+                turn += 0.003;
+            }
+            next_frame(&window).await.map_err(|_| "no next frame")?;
+        }
+    }
+
+    async fn next_frame(window: &web_sys::Window) -> Result<(), JsValue> {
+        let mut asked = Ok(0);
+        let next =
+            js_sys::Promise::new(&mut |done, _| asked = window.request_animation_frame(&done));
+        asked?;
+        JsFuture::from(next).await.map(drop)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() -> Result<(), Failure> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match &args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["meshes", folder] => native::cook(folder.as_ref()),
+        ["picture", folder, picture] => {
+            pollster::block_on(native::picture(folder, picture.as_ref()))
+        }
+        _ => Err("web3d meshes <folder>, or web3d picture <folder of meshes> <picture.png>".into()),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use super::*;
+    use horizon::render3d::nanite::mesh3d::primitives;
+    use std::path::Path;
+
+    pub fn cook(folder: &Path) -> Result<(), Failure> {
+        std::fs::create_dir_all(folder)?;
+        let jobs = horizon::core::threading::WorkScheduler::new(4);
+        for name in MESHES {
+            let mesh = match name {
+                "ground" => primitives::plane(24.0, 24),
+                "box" => primitives::cuboid(Vec3::ONE),
+                "ball" => primitives::sphere(1.0, 256),
+                _ => primitives::cylinder(0.5, 1.0, 96),
+            };
+            let cooked = horizon::render3d::nanite::cook(&mesh, &Default::default(), &jobs)?;
+            let mut bytes = vec![];
+            cooked.write(&mut bytes)?;
+            std::fs::write(folder.join(format!("{name}.hmesh")), bytes)?;
+        }
+        Ok(())
+    }
+
+    pub async fn picture(folder: &str, picture: &Path) -> Result<(), Failure> {
+        let extent @ [width, height] = [1280, 720];
+        let (gpu, caps) = GraphicsDevice::request_3d_with(
+            &GraphicsDevice::instance_3d(),
+            None,
+            Caps3D::default(),
+        )
+        .await?;
+        let target = gpu.target(width, height)?;
+        let mut stage = Stage::new(gpu, caps, target.format(), &FetchSource::new(folder)).await?;
+        for _ in 0..SETTLED {
+            stage.draw(target.view(), extent, 0.0);
+            stage.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+        }
+        println!("{:?}", stage.render.stats());
+        image::save_buffer(
+            picture,
+            &target.read_rgba(&stage.gpu).await?,
+            width,
+            height,
+            image::ColorType::Rgba8,
+        )?;
+        Ok(())
+    }
+}
