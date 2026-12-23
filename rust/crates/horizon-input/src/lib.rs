@@ -179,6 +179,18 @@ impl InputEvent {
     pub fn moved(position: Vec2) -> Self {
         Self::Pointer(Pointer::mouse(Phase::Move, position, MouseButton::Unknown))
     }
+
+    /// Whether it comes from the keyboard: a key, what it types or what is composed or pasted.
+    pub const fn is_typing(&self) -> bool {
+        matches!(
+            self,
+            Self::Key { .. }
+                | Self::Modifiers(_)
+                | Self::Text(_)
+                | Self::Composition { .. }
+                | Self::Paste(_)
+        )
+    }
 }
 /// Keyboard modifiers and mouse position at the time of the event, even when
 /// a later event changed them before the simulation read the queue.
@@ -455,6 +467,62 @@ impl InputState {
             mouse: self.mouse,
         });
     }
+    /// The same frame without what the keyboard did from the event `from` on, and what was left out. For
+    /// a host that lets a key take effect before it hands on the ones typed after it.
+    pub fn without_typing_from(&self, from: usize) -> (Self, Vec<Event>) {
+        let mut kept = self.clone();
+        let mut left = Vec::new();
+        let mut at = 0;
+        kept.events.retain(|event| {
+            at += 1;
+            let leaves = at > from && event.event.is_typing();
+            if leaves {
+                left.push(event.clone());
+            }
+            !leaves
+        });
+        if left.is_empty() {
+            return (kept, left);
+        }
+        // How the keys were before this frame, then what is left of what happened to them.
+        let of = |wanted: Key| {
+            move |event: &Event| match &event.event {
+                InputEvent::Key { key, down, repeat } if *key == wanted => Some((*down, *repeat)),
+                _ => None,
+            }
+        };
+        for event in &left {
+            let InputEvent::Key { key, .. } = &event.event else {
+                continue;
+            };
+            let Some(index) = key.index() else {
+                continue;
+            };
+            let first = self.events.iter().find_map(of(*key));
+            let mut state = ButtonState {
+                down: first != Some((true, false)),
+                ..ButtonState::default()
+            };
+            for (down, repeat) in kept.events.iter().filter_map(of(*key)) {
+                state.set(down, repeat);
+            }
+            kept.keys[index] = state;
+        }
+        kept.text.clear();
+        kept.composition = None;
+        for event in &kept.events {
+            match &event.event {
+                InputEvent::Text(text) => kept.text.push_str(text),
+                InputEvent::Composition { text, cursor } => {
+                    kept.composition = (!text.is_empty()).then(|| (text.clone(), cursor.clone()));
+                }
+                _ => {}
+            }
+        }
+        let last = kept.events.iter().rfind(|event| event.event.is_typing());
+        kept.modifiers = last.unwrap_or(&left[0]).modifiers;
+        (kept, left)
+    }
     pub fn end_frame(&mut self) {
         for b in self.keys.iter_mut().chain(&mut self.buttons) {
             b.end_frame()
@@ -517,6 +585,40 @@ impl InputState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_frame_can_be_split_between_two_keys() {
+        let mut input = InputState::default();
+        input.push(InputEvent::key(Key::B, true));
+        input.end_frame();
+        input.push(InputEvent::key(Key::B, false));
+        input.push(InputEvent::key(Key::A, true));
+        input.push(InputEvent::Text("a".into()));
+        input.push(InputEvent::moved(Vec2::new(3.0, 4.0)));
+        input.push(InputEvent::key(Key::A, false));
+        input.push(InputEvent::key(Key::B, true));
+        input.push(InputEvent::Text("b".into()));
+
+        let (first, rest) = input.without_typing_from(3);
+        assert_eq!((first.text.as_str(), first.events().len()), ("a", 4));
+        assert!(first.pressed(Key::A) && first.down(Key::A) && !first.released(Key::A));
+        assert!(first.released(Key::B) && !first.down(Key::B));
+        assert_eq!(first.mouse, Vec2::new(3.0, 4.0));
+
+        // What was left out gives the rest of the frame when it is pushed after it.
+        let mut second = first;
+        second.end_frame();
+        for event in rest {
+            second.push_at(event.time, event.event);
+        }
+        assert_eq!(second.text, "b");
+        assert!(second.released(Key::A) && !second.down(Key::A));
+        assert!(second.pressed(Key::B) && second.down(Key::B));
+
+        // Nothing typed is left out of a frame that ends there.
+        assert!(input.without_typing_from(7).1.is_empty());
+        // A key that was held before is held again when all of the frame is left out.
+        assert!(input.without_typing_from(0).0.down(Key::B));
+    }
     #[test]
     fn quick_tap_keeps_both_edges() {
         let mut i = InputState::default();
