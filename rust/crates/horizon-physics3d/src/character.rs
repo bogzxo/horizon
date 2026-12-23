@@ -35,6 +35,11 @@ use crate::{CharacterBody3D, CharacterState3D};
 const SLOPE_SLACK: f32 = 0.2;
 /// The lowest `normal.y` at which a capsule may still rest on an edge.
 const EDGE: f32 = 0.1;
+/// How often a sweep goes on along what it hit, the shortest way that counts as one, and how far it moves off each
+/// surface. As in rapier's controller.
+const ROUNDS: usize = 20;
+const SHORTEST: f32 = 1.0e-5;
+const NUDGE: f32 = 1.0e-4;
 /// How far above the floor a falling character lands.
 const LANDING: f32 = 0.005;
 /// Kilograms, for the exchange of momentum with what it runs into.
@@ -104,8 +109,32 @@ struct Walk {
     skin: f32,
     /// The cosine of the steepest floor.
     steepest: f32,
+    /// Its angle in radians.
+    limit: f32,
     controller: KinematicCharacterController,
     groups: InteractionGroups,
+}
+
+impl Walk {
+    /// What is left of the way after `hit`. A wall is followed but not climbed, and a floor isn't slid down.
+    fn along(&self, hit: &ShapeCastHit, wanted: Vector, left: Vector) -> Vector {
+        let (up, normal) = (Vector::Y, hit.normal1);
+        // Away from the surface, level along it, and up or down it. What goes into it is lost.
+        let split = |way: Vector| {
+            let off = way.dot(normal);
+            let along = way - off * normal;
+            let level = normal.cross(up).try_normalize().unwrap_or_default();
+            let level = along.dot(level) * level;
+            (if off < 0.0 { Vector::ZERO } else { off * normal }, level, along - level)
+        };
+        let rises = up * up.dot(wanted);
+        let (away, level, slope) = split(left);
+        let angle = up.angle_between(normal);
+        let climbs = up.dot(slope) > 0.0 && angle >= self.limit && up.dot(normal) >= 0.0 && up.dot(rises) <= 0.0;
+        let slips = up.dot(slope) < 0.0 && angle <= self.limit && up.dot(split(wanted - rises).2) >= 0.0;
+        let rest = if climbs || slips { level + away } else { away + level + slope };
+        rest + normal * NUDGE
+    }
 }
 
 impl State {
@@ -116,30 +145,46 @@ impl State {
             && platform.is_none_or(|platform| self.owner(handle) != Some(platform))
     }
 
-    /// Where `motion` leads. Most of the time nothing is in the way, and one sweep says so. The controller searches
-    /// for contacts before and after its own, and is only asked when there is something to slide along.
+    /// Where `motion` leads. This is what [`KinematicCharacterController::move_shape`] does without steps, snapping and
+    /// bodies, down to the last bit. The controller also searches for contacts around the capsule in every round, to
+    /// find out whether it stands on something. Nobody here asks that, and it took longer than the sweeps.
     fn sweep(
         &self,
         walk: &Walk,
         (id, platform): (EntityId, Option<EntityId>),
-        dt: f32,
         from: Vec3,
         motion: Vec3,
-        hits: impl FnMut(CharacterCollision),
+        mut hits: impl FnMut(CharacterCollision),
     ) -> Vec3 {
         let test = |handle: ColliderHandle, c: &Collider| self.blocks(id, platform, handle, c);
         let filter = QueryFilter::default().groups(walk.groups).predicate(&test);
         let queries = QueryPipeline { bodies: &self.walk.no_bodies, ..self.sim.queries(filter) };
-        let at = Pose::from_translation(vector(from));
-        // Shorter ones the controller doesn't take for a movement either.
-        let Some((way, length)) = Some(motion.length()).filter(|l| *l >= 1.0e-5).map(|l| (motion / l, l)) else {
-            return Vec3::ZERO;
-        };
-        if rapier(|| queries.cast_shape(&at, vector(way), &walk.core, cast_to(length, walk.skin))).is_none() {
-            return motion;
+        let (from, wanted) = (vector(from), vector(motion));
+        let (mut moved, mut left) = (Vector::ZERO, wanted);
+        for _ in 0..ROUNDS {
+            let length = left.length();
+            if length <= SHORTEST {
+                break;
+            }
+            let way = left / length;
+            let at = Pose::from_translation(moved + from);
+            let options = cast_to(length, walk.skin);
+            let Some((handle, hit)) = rapier(|| queries.cast_shape(&at, way, &walk.core, options)) else {
+                moved += left;
+                break;
+            };
+            moved += way * hit.time_of_impact;
+            left -= way * hit.time_of_impact;
+            hits(CharacterCollision {
+                handle,
+                character_pos: Pose::from_translation(moved + from),
+                translation_applied: moved,
+                translation_remaining: left,
+                hit,
+            });
+            left = walk.along(&hit, wanted, left);
         }
-        let moved = rapier(|| walk.controller.move_shape(dt, &queries, &walk.core, &at, vector(motion), hits));
-        vec3(moved.translation)
+        vec3(moved)
     }
 
     /// How to get out of whatever has moved into the character. The controller does the same when it is asked to move
@@ -229,6 +274,7 @@ impl State {
             skin,
             // Rapier's cosine, because the platform's own may differ in the last bit.
             steepest: ComplexField::cos(limit),
+            limit,
             controller: KinematicCharacterController {
                 up: Vector::Y,
                 offset: CharacterLength::Absolute(skin),
@@ -254,7 +300,7 @@ impl State {
             c.platform_velocity = motion / dt;
             if settings.inherit_platform {
                 if motion.length_squared() > 1e-14 {
-                    let moved = self.sweep(&walk, (id, Some(floor.entity)), dt, at, motion, |_| {});
+                    let moved = self.sweep(&walk, (id, Some(floor.entity)), at, motion, |_| {});
                     at += moved;
                     carried = moved.y;
                 }
@@ -281,7 +327,7 @@ impl State {
         };
         let mut hits = std::mem::take(&mut self.walk.hits);
         hits.clear();
-        let mut moved = self.sweep(&walk, (id, None), dt, at, motion, |hit| hits.push(hit));
+        let mut moved = self.sweep(&walk, (id, None), at, motion, |hit| hits.push(hit));
 
         // Down to the floor: as far as it snaps, or just the last bit of a fall.
         let start = at;
@@ -299,10 +345,10 @@ impl State {
         let flat = Vec3::new(motion.x, 0.0, motion.z);
         let enough = flat.length_squared();
         if holds.is_some() && step > 0.0 && moved.dot(flat) < enough * 0.95 {
-            let up = self.sweep(&walk, (id, None), dt, start, Vec3::Y * step, |_| {});
+            let up = self.sweep(&walk, (id, None), start, Vec3::Y * step, |_| {});
             let mut raised = std::mem::take(&mut self.walk.raised);
             raised.clear();
-            let over = up + self.sweep(&walk, (id, None), dt, start + up, flat, |hit| raised.push(hit));
+            let over = up + self.sweep(&walk, (id, None), start + up, flat, |hit| raised.push(hit));
             if over.dot(flat) > moved.dot(flat) + enough * 0.05 {
                 let below = self.below(&walk, id, start + over, over.y + snap);
                 // A round capsule could slip over an edge that is higher than it was lifted.
