@@ -57,7 +57,7 @@ pub use self::hosting::{FoldingRange, InlineHint, LineHighlight, RangeHighlight}
 pub use self::overlays::{CodeLensItem, WhitespaceMode};
 use self::overlays::{
     LensHitRect, compute_bracket_pair, compute_bracket_scope,
-    merged_line_spans, minimap_rect, minimap_rect_for_content, paint_bracket_match,
+    follow_edits, merged_line_spans, minimap_rect, minimap_rect_for_content, paint_bracket_match,
     paint_indent_guides, paint_lenses_for_line, paint_minimap, paint_rulers, paint_span_modifiers,
     paint_todo_highlights, paint_whitespace, rebuild_minimap_bars, sync_semantic_index,
     MinimapBar, MinimapCacheKey,
@@ -2523,14 +2523,25 @@ impl CodeEditor {
             let EditorCache {
                 semantic_index,
                 rich_semantic_spans,
+                semantic_version,
+                semantic_doc_version,
                 ..
             } = &mut *cache;
-            sync_semantic_index(
-                semantic_index,
-                rich_semantic_spans,
-                &self.doc,
-                &self.services,
-            );
+            if *semantic_version == self.services.semantic_tokens_version() {
+                follow_edits(
+                    semantic_index,
+                    rich_semantic_spans,
+                    &self.doc,
+                    *semantic_doc_version,
+                );
+            } else {
+                sync_semantic_index(
+                    semantic_index,
+                    rich_semantic_spans,
+                    &self.doc,
+                    &self.services,
+                );
+            }
             cache.semantic_version = self.services.semantic_tokens_version();
             cache.semantic_doc_version = doc_ver;
         }
