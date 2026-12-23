@@ -24,7 +24,8 @@ pub fn reference_cut(
 /// What decides over the detail of an instance, in its own space: the scale of its errors, and 1 over the distance
 /// from which on more error is allowed.
 pub fn detail_of(uniform: &GpuView, instance: &GpuInstance) -> [f32; 2] {
-    [uniform.lod_scale / instance_coarser(instance.flags), uniform.detail[0] * instance.max_scale]
+    let falloff = if instance.flags & INSTANCE_LEAVES != 0 { 0.0 } else { uniform.detail[0] };
+    [uniform.lod_scale / instance_coarser(instance.flags), falloff * instance.max_scale]
 }
 
 /// Repeatable numbers.
@@ -277,6 +278,23 @@ pub fn panel() -> NaniteMesh {
         })
         .collect();
     one_level(&clusters, 8, 8, false)
+}
+
+/// The same mesh with weights for the wind, every cluster in a page of its own. A full weight and the strongest wind move
+/// a vertex by `power` as a power of two of steps on the grid.
+pub fn in_the_wind(mut mesh: NaniteMesh, power: u32) -> NaniteMesh {
+    let mut words = vec![];
+    for (page, cluster) in mesh.clusters.iter_mut().enumerate() {
+        let from = &mesh.page_data[cluster.page as usize * PAGE_WORDS as usize + cluster.data_offset as usize..];
+        words.extend(crate::wind::tests::with_weights(from, cluster, power));
+        (cluster.page, cluster.data_offset) = (page as u32, 0);
+        words.resize((page + 1) * PAGE_WORDS as usize, 0);
+    }
+    mesh.header.flags = horizon_nanite::sway_bits(power, mesh.header.grid_step);
+    mesh.header.page_count = mesh.clusters.len() as u32;
+    mesh.pages = vec![bytemuck::Zeroable::zeroed(); mesh.clusters.len()];
+    mesh.page_data = words;
+    mesh
 }
 
 pub fn instance(mesh: u32, position: Vec3, rotation: Quat, scale: Vec3) -> GpuInstance {

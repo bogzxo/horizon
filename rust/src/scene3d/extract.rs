@@ -17,6 +17,7 @@ use crate::core::Color;
 use crate::physics3d::Physics3D;
 use crate::render3d::debug::MARKED;
 use crate::render3d::nanite::gpu::*;
+use crate::render3d::wind::{Wind, phase};
 use crate::render3d::{
     Camera, DebugView, GiMode, GpuLayer, LightProbeVolume, LightStore, MeshHandle, Pick3D, PickAnswer, PickTicket,
     Projection3D, ReflectionProbe, Settings3D, Stats3D, View3D,
@@ -121,6 +122,8 @@ struct Slot {
     texture_version: u32,
     /// Of [`MaterialTable::raster_flags`].
     raster: u32,
+    /// Its mesh has weights for the wind.
+    sways: bool,
     /// `INSTANCE_GLASS` for one with glass.
     glass: bool,
     /// From the shape: `GpuInstance::tint`, what its size is multiplied by to get `max_scale`, and how much coarser it
@@ -176,6 +179,8 @@ pub struct Extractor3D {
     /// By model, with the version of the mesh it belongs to.
     outlines: HashMap<AssetPath, (u32, Arc<plants::Outline>)>,
     made_parts: Vec<GpuInstance>,
+    /// See [`set_time`](Self::set_time).
+    time: f64,
 }
 
 impl Extractor3D {
@@ -189,6 +194,12 @@ impl Extractor3D {
                 slot.version = 0;
             }
         }
+    }
+
+    /// The seconds the world of the next frame has run. The wind goes by them, so it stops in a pause and any moment can be
+    /// drawn again.
+    pub fn set_time(&mut self, seconds: f64) {
+        self.time = seconds;
     }
 
     /// Whether something isn't drawn yet as it should be, because a mesh or texture isn't ready.
@@ -376,6 +387,7 @@ impl Extractor3D {
                 });
             }
             out.environment = environment;
+            out.wind = look.map(|look| wind_of(look, self.time)).unwrap_or_default();
         });
         self.views.truncate(world.views.len());
         WorldFrame3D { world, since: taken, link: self.link.clone(), light: self.light.clone() }
@@ -632,6 +644,7 @@ impl Extractor3D {
             textures: vec![],
             texture_version: 0,
             raster: 0,
+            sways: false,
             glass: false,
             plant: None,
         };
@@ -705,6 +718,7 @@ impl Extractor3D {
                 };
                 slot.raster = self.materials.raster_flags(run, cooked);
                 slot.glass = self.materials.has_glass(run);
+                slot.sways = ready.mesh.header().flags & CLUSTER_SWAYS != 0;
             }
             if let Some(old) = old {
                 self.materials.release(old);
@@ -750,6 +764,11 @@ impl Extractor3D {
             // What was on the screen last, not where the last tick had it. An instance that wasn't on it, or
             // that had another mesh, has not moved.
             let was = old.flags & INSTANCE_VISIBLE != 0 && old.mesh == now.mesh && !walk.fresh;
+            if slot.sways && !slot.glass {
+                // It keeps its phase when it moves, or it would jump to another moment of its swaying.
+                let phase = if was { old.flags >> INSTANCE_PHASE_SHIFT & 63 } else { phase(t.into()) };
+                now.flags |= INSTANCE_SWAYS | phase << INSTANCE_PHASE_SHIFT | turn(&matrix) << INSTANCE_TURN_SHIFT;
+            }
             (now.prev_world, now.prev_max_scale) = match (was, walk.drawn) {
                 (false, _) => (now.world, now.max_scale),
                 (true, true) => (old.world, old.max_scale),
@@ -917,6 +936,17 @@ fn tint_of(color: Color) -> u32 {
         0 => 1 << 24,
         tint => tint,
     }
+}
+
+fn wind_of(from: &WorldEnvironment3D, time: f64) -> Wind {
+    let direction = glam::Vec2::from_angle(from.wind_direction.to_radians());
+    Wind { direction, strength: from.wind_strength, time }
+}
+
+/// Where the x axis of an instance points to on the ground, in 64ths of a turn.
+fn turn(matrix: &Affine3) -> u32 {
+    let axis = matrix.matrix3.x_axis;
+    (axis.z.atan2(axis.x) / std::f32::consts::TAU * 64.0).round() as i32 as u32 & 63
 }
 
 fn sky_flags(from: &WorldEnvironment3D) -> u32 {

@@ -18,12 +18,30 @@ const TRIANGLES: usize = 32;
 const GROWTH: f64 = 2.0;
 
 /// By shell: whether it is a leaf. `None` if the mesh has none.
+///
+/// Each material decides for itself. The wood of a tree is often two-sided as well, but it is a few large pieces, and if
+/// those counted as leaves they would take on the area of the needles around them and grow into dark blades.
 pub(crate) fn find(surface: &Surface, faces: &[Face]) -> Option<Vec<bool>> {
-    let mut leaves = vec![false; surface.shell_sizes.len()];
     let masked = || faces.iter().filter(|f| surface.is_masked(f));
-    masked().for_each(|f| leaves[surface.shell(f) as usize] = true);
-    let pieces = leaves.iter().filter(|l| **l).count();
-    (pieces >= PIECES && masked().count() <= pieces * TRIANGLES).then_some(leaves)
+    let shells = surface.shell_sizes.len();
+    let leafy: Vec<bool> = (0..surface.masked.len() as u32)
+        .map(|slot| {
+            let mut has = vec![false; shells];
+            let mut count = 0;
+            for face in masked().filter(|f| surface.slot(f) == slot) {
+                has[surface.shell(face) as usize] = true;
+                count += 1;
+            }
+            let pieces = has.iter().filter(|has| **has).count();
+            pieces >= PIECES && count <= pieces * TRIANGLES
+        })
+        .collect();
+    let is_leafy = |f: &Face| leafy[surface.slot(f) as usize];
+    let mut leaves = vec![false; shells];
+    masked().filter(|f| is_leafy(f)).for_each(|f| leaves[surface.shell(f) as usize] = true);
+    // What hangs together with two-sided wood is wood.
+    masked().filter(|f| !is_leafy(f)).for_each(|f| leaves[surface.shell(f) as usize] = false);
+    leaves.contains(&true).then_some(leaves)
 }
 
 /// A vertex that is where no vertex of the source is.
@@ -37,6 +55,7 @@ pub(crate) struct Moved {
 /// All that a group has of one leaf.
 struct Piece {
     shell: u32,
+    slot: u32,
     faces: Vec<Face>,
     /// What it covers, and what it covered before together with those it stands for.
     area: f64,
@@ -59,7 +78,7 @@ pub(crate) fn thin(
     let mut pieces: HashMap<u32, (Piece, bool)> = HashMap::new();
     for face in before.iter().filter(|f| is_leaf(f)) {
         let shell = surface.shell(face);
-        let new = || (Piece { shell, faces: vec![], area: 0.0, wanted: 0.0, at: morton(surface.at(face[0])) }, false);
+        let new = || (Piece { shell, slot: surface.slot(face), faces: vec![], area: 0.0, wanted: 0.0, at: morton(surface.at(face[0])) }, false);
         let (piece, held) = pieces.entry(shell).or_insert_with(new);
         piece.wanted += area(face);
         *held |= surface.welded(face).iter().any(|v| locks.holds(*v));
@@ -76,11 +95,15 @@ pub(crate) fn thin(
         }
     }
     let mut pieces: Vec<Piece> = pieces.into_values().filter(|(_, held)| !held).map(|(piece, _)| piece).collect();
-    // Along this curve the next one is close by.
-    pieces.sort_by_key(|p| (p.at, p.shell));
+    // Along this curve the next one is close by. A flower does not stand for a leaf.
+    pieces.sort_by_key(|p| (p.slot, p.at, p.shell));
     while left > target && pieces.len() > 1 {
         // Every other one goes at most, and the order is mixed so that no side of the group gets thinner.
-        let mut pairs: Vec<usize> = (0..pieces.len() / 2).collect();
+        let mut pairs: Vec<usize> =
+            (0..pieces.len() / 2).filter(|p| pieces[p * 2].slot == pieces[p * 2 + 1].slot).collect();
+        if pairs.is_empty() {
+            break;
+        }
         pairs.sort_by_key(|p| mix(pieces[p * 2].shell));
         for pair in pairs.into_iter().map(|p| p * 2) {
             if left <= target {

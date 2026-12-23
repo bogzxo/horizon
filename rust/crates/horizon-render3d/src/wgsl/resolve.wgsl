@@ -82,6 +82,11 @@ struct Hit {
     world: mat3x3<f32>,               // camera-relative
     lambda: Lambda,
 }
+/// The corners of its triangle in the space of the mesh, bent by the wind of this frame or of the last one.
+fn hit_corners(h: Hit, before: bool) -> mat3x3<f32> {
+    return mat3x3<f32>(bent(h.cluster, h.data, h.vertices.x, h.instance, before),
+        bent(h.cluster, h.data, h.vertices.y, h.instance, before), bent(h.cluster, h.data, h.vertices.z, h.instance, before));
+}
 fn hit_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {
     var h: Hit;
     let item = visible_clusters[visible.x - 1u];
@@ -91,7 +96,7 @@ fn hit_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {
     let t = triangle(item.cluster, h.data, visible.y);
     h.vertices = t.vertices;
     h.material_slot = t.material_slot;
-    h.local = mat3x3<f32>(position(h.data, t.vertices.x), position(h.data, t.vertices.y), position(h.data, t.vertices.z));
+    h.local = hit_corners(h, false);
     let m = instances[item.instance].world;
     h.world = mat3x3<f32>(to_world(m, h.local[0]) - view.camera_pos, to_world(m, h.local[1]) - view.camera_pos,
         to_world(m, h.local[2]) - view.camera_pos);
@@ -167,13 +172,15 @@ fn surface_of(h: Hit) -> Surface {
     let across = cross(s.normal, s.tangent);
     s.bitangent = across * select(1.0, -1.0, dot(across, along_v) > 0.0);
 
-    // An instance without a tint has 0 there, and a cluster without colours two attribute words.
+    // An instance without a tint has 0 there. A cluster has two attribute words, one more for colours and a last one for
+    // the wind.
     let tint = instances[h.instance].tint;
     s.color = select(unpack4x8unorm(tint), vec4<f32>(1.0), tint == 0u);
-    if attribute_words(h.cluster) > 2u {
+    let words = attribute_words(h.cluster);
+    if words - ((headers[h.cluster].layout_bits / CLUSTER_SWAYS) & 1u) > 2u {
         let at = h.data + PREFIX_WORDS + vertex_count(h.cluster) * 2u + 2u;
-        s.color *= unpack4x8unorm(geometry_heap[at + v.x * 3u]) * l.value.x + unpack4x8unorm(geometry_heap[at + v.y * 3u]) * l.value.y
-            + unpack4x8unorm(geometry_heap[at + v.z * 3u]) * l.value.z;
+        s.color *= unpack4x8unorm(geometry_heap[at + v.x * words]) * l.value.x + unpack4x8unorm(geometry_heap[at + v.y * words]) * l.value.y
+            + unpack4x8unorm(geometry_heap[at + v.z * words]) * l.value.z;
     }
     s.material_slot = h.material_slot;
     s.instance = h.instance;
@@ -197,7 +204,9 @@ fn motion_from(before: vec4<f32>, now: vec4<f32>) -> vec2<f32> {
 }
 fn motion_of(h: Hit) -> vec2<f32> {
     let local = h.local * h.lambda.value;
-    let before = to_world(instances[h.instance].prev_world, local) - view.prev_camera_pos;
+    var local_before = local;
+    if sways(h.cluster, h.instance) { local_before = hit_corners(h, true) * h.lambda.value; }
+    let before = to_world(instances[h.instance].prev_world, local_before) - view.prev_camera_pos;
     let now = to_world(instances[h.instance].world, local) - view.camera_pos;
     return motion_from(vec4<f32>(before, 1.0), vec4<f32>(now, 1.0));
 }

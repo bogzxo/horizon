@@ -157,6 +157,10 @@ impl<'a> ClusterReader<'a> {
         let share = Vec2::new((word & 0xffff) as f32, (word >> 16) as f32) / 65_535.0;
         Vec2::new(self.float(4), self.float(5)) + share * Vec2::new(self.float(6), self.float(7))
     }
+    /// The last attribute word of a vertex, which is its wind word where the cluster has one.
+    pub fn last_word(&self, vertex: usize) -> u32 {
+        self.attribute(vertex, self.attributes - 1)
+    }
     pub fn color(&self, vertex: usize) -> Option<[u8; 4]> {
         (self.attributes >= 3).then(|| self.attribute(vertex, 2).to_le_bytes())
     }

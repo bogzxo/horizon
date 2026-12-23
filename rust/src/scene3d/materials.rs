@@ -109,7 +109,7 @@ impl MaterialTable {
         self.runs[id as usize].start
     }
 
-    /// Which rasteriser an instance with this run needs, as bits of `GpuInstance::flags`. `cooked` says of a slot
+    /// Which rasteriser an instance with this run needs and whether it has leaves, as bits of `GpuInstance::flags`. `cooked` says of a slot
     /// whether its clusters were cooked for the one for alpha-tested and two-sided materials.
     pub fn raster_flags(&self, RunId(id): RunId, cooked: impl Fn(usize) -> bool) -> u32 {
         let materials =
@@ -120,6 +120,9 @@ impl MaterialTable {
         let solid = masked.peek().is_some() && masked.all(|(_, m)| two_sided(m) && m.alpha_cutoff <= 0.0);
         let mut flags = if force { INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED } else { 0 };
         flags |= if solid { INSTANCE_NO_HOLES } else { 0 };
+        // Until a mesh says itself that it is a plant: what is two-sided without holes was cooked as leaves.
+        let leaves = solid || materials().any(|(_, m)| m.shader_class == CLASS_FOLIAGE);
+        flags |= if leaves { INSTANCE_LEAVES } else { 0 };
         flags
     }
 
@@ -361,13 +364,16 @@ mod tests {
         let both = table.acquire([material(&Material3D { two_sided: true, ..Default::default() })].into_iter());
         let force = INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED;
         let flags = |run| [false, true].map(|cooked| table.raster_flags(run, |_| cooked));
+        let solid = INSTANCE_NO_HOLES | INSTANCE_LEAVES;
         assert_eq!(flags(plain), [0, 0]);
         assert_eq!(flags(leaf), [force, 0]);
-        assert_eq!(flags(both), [force | INSTANCE_NO_HOLES, INSTANCE_NO_HOLES]);
+        assert_eq!(flags(both), [force | solid, solid]);
         // A trunk stays out of it when the mesh was cooked with the leaves known.
         let tree = [Material3D::default(), Material3D { two_sided: true, ..Default::default() }];
         let tree = table.acquire(tree.iter().map(material).collect::<Vec<_>>().into_iter());
-        assert_eq!(table.raster_flags(tree, |slot| slot == 1), INSTANCE_NO_HOLES);
+        assert_eq!(table.raster_flags(tree, |slot| slot == 1), solid);
         assert_eq!(table.raster_flags(tree, |_| false), force);
+        let ivy = table.acquire([material(&Material3D { translucency: 0.5, ..Default::default() })].into_iter());
+        assert_eq!(table.raster_flags(ivy, |_| true), INSTANCE_LEAVES);
     }
 }

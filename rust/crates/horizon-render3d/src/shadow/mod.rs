@@ -845,7 +845,8 @@ impl Shadow {
         run.indirect(passes::GROUPS_SEEN, None, 5);
         run.size(6);
         run.indirect(passes::INSTANCES, Some(MAX_BVH_LEVELS), 1);
-        for level in 0..ctx.bvh_levels.min(MAX_BVH_LEVELS) {
+        // Each dispatch does two levels.
+        for level in 0..ctx.bvh_levels.min(MAX_BVH_LEVELS).div_ceil(2) {
             let odd = level & 1 == 1;
             run.set(passes::NODES, if odd { PASSES.len() } else { passes::NODES }, Some(level));
             run.pass.dispatch_workgroups_indirect(&scene.node_args[usize::from(odd)], u64::from(C_NODES_P1 + level) * 16);

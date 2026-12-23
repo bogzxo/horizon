@@ -10,6 +10,7 @@ use horizon_nanite::MeshAsset;
 use horizon_nanite::gpu::{GpuEnvironment, GpuInstance, GpuLight, GpuMaterial};
 
 use crate::grass::GrassField;
+use crate::wind::Wind;
 use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
 
 /// Four sizes for each kind of map.
@@ -35,6 +36,8 @@ pub struct RenderWorld3D {
     pub light_probes: Vec<LightProbeVolume>,
     pub grass: Vec<GrassField>,
     pub environment: GpuEnvironment,
+    /// What plants sway in.
+    pub wind: Wind,
     /// New since the last epoch.
     pub meshes: Vec<(MeshHandle, Arc<dyn MeshAsset>)>,
     /// New or changed since the last epoch. The number is the handle of section 6.3, so it names the array and
@@ -64,6 +67,7 @@ impl RenderWorld3D {
         self.textures.clear();
         self.texture_layers = [0; TEXTURE_ARRAYS];
         self.environment = GpuEnvironment::default();
+        self.wind = Wind::default();
     }
 }
 
@@ -213,7 +217,8 @@ pub struct Settings3D {
     /// back to `threshold_px` when there is room. It follows the picture within about a second.
     pub triangle_budget: u32,
     /// Metres from which on the pixel error grows with the distance: twice as far away it is twice as large. 0 for the
-    /// same error everywhere.
+    /// same error everywhere. Leaves don't follow it, because a plant loses them long before its error can be seen, but
+    /// `triangle_budget` makes them coarser like everything else.
     pub detail_distance: f32,
     pub render_scale: f32,
     /// Texels of the shadow atlas.

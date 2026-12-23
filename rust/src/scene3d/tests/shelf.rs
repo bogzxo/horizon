@@ -84,7 +84,7 @@ impl MeshLibrary3D for Shelf {
     fn outline(&self, _: &AssetPath) -> Option<ModelOutline> {
         let node = |i: usize| ImportedNode {
             name: String::new(),
-            parent: (i > 0).then_some(i - 1),
+            parent: i.checked_sub(1),
             transform: Affine3A::from_translation(if i > 0 { Vec3::X } else { Vec3::ZERO }),
             mesh: Some(usize::from(i > 0)),
         };
