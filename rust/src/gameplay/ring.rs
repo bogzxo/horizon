@@ -140,7 +140,7 @@ impl GameplayHost {
         if self.paused || self.fault().is_some() {
             return Ok(false);
         }
-        self.step(world, dt, input).map(|()| true)
+        self.step(world, dt, input).map(|()| !self.is_stopped())
     }
 
     /// Steps exactly one tick forward: into recorded history when the world is rewound, else
@@ -151,6 +151,7 @@ impl GameplayHost {
         dt: f32,
         input: &TickInput,
     ) -> Result<(), GameplayError> {
+        self.between_ticks()?;
         let next = self.tick() + 1;
         if self.ring().get(next).is_some() {
             return self.rewind_to_tick(world, next);

@@ -1685,6 +1685,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hidl-debug"
+version = "0.1.0"
+dependencies = [
+ "hidl-compiler",
+ "hidl-runtime",
+ "hidl-syntax",
+ "serde_json",
+]
+
+[[package]]
 name = "hidl-native"
 version = "0.1.0"
 dependencies = [
@@ -1757,6 +1767,7 @@ dependencies = [
  "glam 0.34.3",
  "hidl-aot",
  "hidl-compiler",
+ "hidl-debug",
  "hidl-native",
  "hidl-runtime",
  "hidl-std",
