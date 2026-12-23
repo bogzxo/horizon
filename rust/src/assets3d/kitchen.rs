@@ -300,7 +300,7 @@ impl Kitchen {
         let PackedTexture { id, name, size, kind } = texture;
         // The picture itself needn't be there, only what is made from it.
         let own = |cache: &PathBuf| cache.join(format!("{id}.png"));
-        let there = |file: &PathBuf| file.exists() || file.with_extension("bc7").exists() || file.with_extension("bc5").exists();
+        let there = |file: &PathBuf| ["png", "bc7", "bc5"].iter().any(|kind| file.with_extension(kind).exists());
         let file = self.caches.iter().map(own).find(there).unwrap_or_else(|| self.texture_path(id));
         TextureFile { id, name: name.into(), file, size, kind }
     }
