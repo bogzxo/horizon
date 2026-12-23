@@ -312,7 +312,8 @@ impl CodeEditor {
 
     /// A diff's two columns of numbers: every line's in the old version and in the new one,
     /// counted from 1 and 0 where the line is not in one of them (a line taken out has no new
-    /// number). `None` for the one column of the lines' own numbers.
+    /// number). Without old ones there is one column, for lines that come from elsewhere. `None` for
+    /// the one column of the lines' own numbers.
     pub fn set_diff_line_numbers(&mut self, numbers: Option<(Vec<u32>, Vec<u32>)>) {
         let g = &mut self.gutter;
         g.diff_biggest = numbers.as_ref().map_or(0, |(old, new)| {
@@ -498,7 +499,7 @@ impl CodeEditor {
             || !self.gutter.line_values.is_empty();
         let telemetry_width = if debug { TELEMETRY_W } else { 0.0 };
         let digits = self.number_digits();
-        let digits = if self.diff_columns().is_some() {
+        let digits = if self.diff_columns().is_some_and(|(old, _)| !old.is_empty()) {
             digits * 2 + 1
         } else {
             digits
