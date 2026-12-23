@@ -8,13 +8,13 @@ use horizon::{
     EngineConfig, GameEngine,
     assets2d::{Assets2D, SceneAssets},
     content::{ContentStore, DiskSource},
-    core::Rect,
+    core::{Rect, Vec2},
     gameplay::{DirFiles, GameplayHost, ScriptProject, TickInput},
-    graphics::Canvas,
+    graphics::{Canvas, Color, GraphicsDevice, Renderer2D},
     input::InputState,
     layouts::SceneLayouts,
     scene::World,
-    scene2d::{Scene2D, Scene2DApp, Scene2DContext},
+    scene2d::{EditorCamera2D, Scene2D, Scene2DApp, Scene2DContext},
     ui::{
         Ui,
         layout_script::{LayoutDocument, LayoutView},
@@ -143,11 +143,15 @@ struct Player {
     project: Rc<Project>,
     host: Rc<RefCell<GameplayHost>>,
     paused: Rc<RefCell<bool>>,
+    edited: bool,
 }
 
 impl Scene2DApp for Player {
     fn init(&mut self, ctx: &mut Scene2DContext<'_>) {
         self.project.apply(&self.host.borrow(), ctx.world);
+        if self.edited {
+            ctx.world.resources.insert(EditorCamera2D { position: Vec2::ZERO, zoom: 1.0 });
+        }
     }
     fn fixed_update(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32) {
         if !*self.paused.borrow() {
@@ -172,10 +176,15 @@ struct Run {
 
 impl Run {
     fn new(name: &str, dimension: &str) -> Self {
+        Self::with(name, dimension, false, false)
+    }
+
+    /// `edited` as in the scene view of an editor, `paused` before the first tick.
+    fn with(name: &str, dimension: &str, edited: bool, paused: bool) -> Self {
         let project = Rc::new(Project::new(name, dimension, LAYOUT));
         let host = Rc::new(RefCell::new(project.boot().0));
-        let paused = Rc::<RefCell<bool>>::default();
-        let player = Player { project: project.clone(), host: host.clone(), paused: paused.clone() };
+        let paused = Rc::new(RefCell::new(paused));
+        let player = Player { project: project.clone(), host: host.clone(), paused: paused.clone(), edited };
         let config = EngineConfig::new("HUD", 1280, 720).application();
         let scene = Scene2D::new(player, &config);
         let mut engine = GameEngine::new(config);
@@ -185,6 +194,7 @@ impl Run {
 
     /// Runs until the scripts did `ticks` ticks, and gives what was drawn over the last frame.
     fn until(&mut self, ticks: u64) -> String {
+        self.paused.replace(false);
         while self.host.borrow().tick() < ticks {
             self.engine.tick(DT);
         }
@@ -193,10 +203,14 @@ impl Run {
 
     /// One more frame, in which no script runs.
     fn frame(&mut self) -> String {
+        recorded(&self.drawn())
+    }
+
+    fn drawn(&mut self) -> Canvas {
         let was = self.paused.replace(true);
-        let drawn = recorded(&self.engine.tick(DT).ui_canvas);
+        let canvas = self.engine.tick(DT).ui_canvas.clone();
         self.paused.replace(was);
-        drawn
+        canvas
     }
 }
 
@@ -215,8 +229,23 @@ fn recorded(canvas: &Canvas) -> String {
     drawn
 }
 
+/// The pixels of a canvas, on a GPU without a window. `None` on a machine without one.
+fn picture(canvas: &Canvas) -> Option<Vec<u8>> {
+    pollster::block_on(async {
+        let gpu = GraphicsDevice::headless().await.ok()?;
+        let target = gpu.target(1280, 720).unwrap();
+        let sky = Color { r: 0.3, g: 0.5, b: 0.8, a: 1.0 };
+        Renderer2D::offscreen(&gpu).render(&target, canvas, Some(sky)).unwrap();
+        Some(target.read_rgba(&gpu).await.unwrap())
+    })
+}
+
 /// A layout as an editor shows it, with the values of its `@preview`.
 fn previewed(layout: &str) -> String {
+    recorded(&preview(layout))
+}
+
+fn preview(layout: &str) -> Canvas {
     let document = LayoutDocument::parse(layout).unwrap();
     let tree = document.preview(&|_| Err(String::new())).unwrap();
     let mut ui = Ui::new();
@@ -226,7 +255,7 @@ fn previewed(layout: &str) -> String {
     let mut canvas = Canvas::new();
     canvas.set_pixel_scale(1.0);
     ui.draw(&mut canvas, 1.0);
-    recorded(&canvas)
+    canvas
 }
 
 #[test]
@@ -299,6 +328,22 @@ fn a_game_in_3d_shows_what_the_preview_shows() {
 }
 
 #[test]
+fn the_picture_of_a_game_is_the_picture_of_the_preview() {
+    let mut run = Run::new("picture", "2d");
+    run.until(5);
+    let (Some(game), Some(preview)) = (picture(&run.drawn()), picture(&preview(LAYOUT))) else { return };
+    if let Ok(folder) = std::env::var("HORIZON_PICTURES") {
+        for (name, pixels) in [("game", &game), ("preview", &preview)] {
+            let file = PathBuf::from(&folder).join(format!("layout-{name}.png"));
+            image::save_buffer(file, pixels, 1280, 720, image::ColorType::Rgba8).unwrap();
+        }
+    }
+    let other = |pixels: &[u8], than: &[u8]| pixels.chunks(4).zip(than.chunks(4)).filter(|(a, b)| a != b).count();
+    assert_eq!(other(&game, &preview), 0);
+    assert!(other(&game, &picture(&Canvas::new()).unwrap()) > 5000, "nothing can be seen");
+}
+
+#[test]
 fn an_edited_layout_is_shown_at_once() {
     let mut run = Run::new("edited", "2d");
     run.until(5);
@@ -309,4 +354,13 @@ fn an_edited_layout_is_shown_at_once() {
     let running = edited.replace("coins: 5", "coins: 6").replace("speed: 0.5", "speed: 0.6");
     assert_ne!(run.until(6), previewed(&running.replace("MONEY", "COINS")));
     assert_eq!(run.frame(), previewed(&running).as_str());
+}
+
+#[test]
+fn a_scene_that_is_not_played_shows_the_samples_only_in_the_editor() {
+    let mut waiting = Run::with("waiting", "2d", false, true);
+    assert!(waiting.frame().starts_with("0 quads"));
+    // It is there with the first tick, and with what the game says then.
+    assert!(!waiting.until(1).starts_with("0 quads"));
+    assert_eq!(Run::with("authored", "2d", true, true).frame(), previewed(LAYOUT));
 }

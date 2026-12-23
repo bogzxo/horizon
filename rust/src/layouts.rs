@@ -13,11 +13,17 @@ use horizon_ui::layout_script::{LayoutDocument, LayoutScope, LayoutTree, Reading
 
 use crate::assets2d::SceneAssets;
 use crate::components2d::CanvasLayer;
+use crate::scene2d::EditorCamera2D;
+
+/// So many frames a layout that reads the game waits for its scripts to run.
+const PATIENCE: u32 = 120;
 
 /// The layouts of the layers of a world, kept in its resources.
 #[derive(Default)]
 pub struct SceneLayouts {
     layers: Vec<Layer>,
+    /// The frames that went by without scripts.
+    waited: u32,
     /// Whether scripts run, so that somebody says what is in the game.
     played: bool,
     /// Whether there may be other layers than those known.
@@ -98,12 +104,19 @@ impl SceneLayouts {
             layouts.find(world);
             layouts.place(world);
             let played = layouts.played;
+            layouts.waited = if played { 0 } else { layouts.waited.saturating_add(1) };
+            let waits = played || layouts.waited < PATIENCE;
+            let edited = !played && world.resources.contains::<EditorCamera2D>();
             for layer in layouts.layers.iter_mut().filter(|layer| layer.visible) {
                 layer.played = played;
                 let changed = layer.load(assets);
+                if !changed && layer.tree.is_some() {
+                    continue;
+                }
                 let reads = layer.document.as_ref().is_some_and(|document| document.reads_the_game());
-                let waits = played && reads && layer.tree.is_none();
-                if (changed || layer.tree.is_none()) && !waits {
+                if reads && edited {
+                    layer.preview(assets);
+                } else if !reads || !waits || layer.tree.is_some() {
                     layer.evaluate(assets, None);
                 }
             }
@@ -192,12 +205,28 @@ impl Layer {
     /// Works the layout out with what the game says, or with what it said last.
     fn evaluate(&mut self, assets: &SceneAssets, game: Option<&dyn LayoutScope>) {
         let Some(document) = self.document.clone() else { return };
+        // Between two ticks it isn't the layout's fault that something wasn't asked for yet.
+        let tell = game.is_some() || !self.played;
+        let evaluated = document.evaluate(&self.scope(assets, game));
+        self.keep(evaluated, tell);
+    }
+
+    /// Works the layout out with the values of its `@preview`, for a scene that is edited and not played.
+    fn preview(&mut self, assets: &SceneAssets) {
+        let Some(document) = self.document.clone() else { return };
+        let evaluated = document.preview(&|path| self.scope(assets, None).file(path));
+        self.keep(evaluated, true);
+    }
+
+    fn scope<'a>(&'a self, assets: &'a SceneAssets, game: Option<&'a dyn LayoutScope>) -> Scope<'a> {
         let folder = self.path.rfind('/').map_or("", |end| &self.path[..=end]);
-        let scope = Scope { game, reads: &self.reads, files: &self.files, assets, folder };
-        match document.evaluate(&scope) {
+        Scope { game, reads: &self.reads, files: &self.files, assets, folder }
+    }
+
+    fn keep(&mut self, evaluated: Result<LayoutTree, String>, tell: bool) {
+        match evaluated {
             Ok(tree) => {
-                // Between two ticks it isn't the layout's fault that something wasn't asked for yet.
-                if game.is_some() || !self.played {
+                if tell {
                     tree.problems.iter().for_each(|problem| self.say(format!("{}:{problem}", self.path)));
                 }
                 if self.tree.as_ref().is_none_or(|was| was.root != tree.root) {
