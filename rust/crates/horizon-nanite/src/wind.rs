@@ -90,7 +90,8 @@ pub(crate) fn weigh(
     kind: PlantKind,
     jobs: &dyn Jobs,
 ) -> Result<(Surface, Vec<u32>, f64), CookError> {
-    let surface = &Arc::new(surface);
+    let owned = Arc::new(surface);
+    let surface = &owned;
     let welded: Vec<Face> = faces.iter().map(|f| surface.welded(f)).collect();
     let used = |leaf: bool| {
         let own = welded.iter().filter(|f| surface.is_leaf(f) == leaf);
@@ -140,7 +141,7 @@ pub(crate) fn weigh(
 
     let leaf = hang_leaves(surface, &welded, &trunk, &mut words, jobs)?;
     let words = surface.welded.iter().map(|v| sway_word(words[*v as usize])).collect();
-    Ok((Arc::try_unwrap(surface.clone()).unwrap_or_else(|shared| Surface::clone(&shared)), words, leaf))
+    Ok((Arc::try_unwrap(owned).unwrap_or_else(|shared| Surface::clone(&shared)), words, leaf))
 }
 
 /// The vertices of every piece for which `wanted` is true, each with its shell. Sorted by shell.
