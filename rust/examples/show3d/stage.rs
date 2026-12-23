@@ -373,10 +373,16 @@ impl Stage {
     /// Moves the camera by a step, as in a game, and draws. The answer has the milliseconds from the first call to
     /// the end of the work on the GPU.
     pub fn step(&mut self, view: View3D, light: &Light) -> Outcome<(Fill, f64)> {
+        let fill = self.go(view, light);
+        Ok((fill, self.frame_ms()?))
+    }
+
+    /// Where the next frame is seen from, a step from where the last one was.
+    pub fn go(&mut self, view: View3D, light: &Light) -> Fill {
         let previous = self.world.views[0].camera;
         let fill = self.surround(&view, light);
         self.world.views = vec![View3D { previous, ..view }];
-        Ok((fill, self.frame_ms()?))
+        fill
     }
 
     /// Draws a frame and waits for it. Milliseconds, with what the processor does for it.

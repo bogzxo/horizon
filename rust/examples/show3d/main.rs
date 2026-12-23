@@ -18,7 +18,11 @@
 //! although nothing moves. `<light>_<camera>_swing.png` shows where. Each `region=plates:900,400,300,200` gets numbers of
 //! its own, and with `film` its frames are saved too. `without=taa,jitter,software,occlusion,noise,shadows,bloom,gtao,reflections`
 //! leaves parts of the renderer out.
+//!
+//! With `moving=16` the camera walks past and turns, and as many frames are held against the best ones of the same moments,
+//! see [`moving`]. That takes ten times as many frames.
 
+mod moving;
 mod scene;
 mod stage;
 mod still;
@@ -48,6 +52,7 @@ struct Options {
     size: [u32; 2],
     samples: u32,
     still: Option<u32>,
+    moving: Option<u32>,
     regions: Vec<Region>,
     film: bool,
     parts: Parts,
@@ -68,6 +73,7 @@ fn options() -> Outcome<Options> {
         size: [2560, 1440],
         samples: 16,
         still: None,
+        moving: None,
         regions: vec![],
         film: false,
         parts: Parts::default(),
@@ -83,6 +89,7 @@ fn options() -> Outcome<Options> {
             Some(("only", name)) => options.only = Some(name.into()),
             Some(("every", count)) => options.every = Some(count.parse::<u32>()?.max(1)),
             Some(("still", count)) => options.still = Some(count.parse::<u32>()?.max(2)),
+            Some(("moving", count)) => options.moving = Some(count.parse::<u32>()?.max(2)),
             Some(("region", region)) => options.regions.push(Region::read(region)?),
             Some(("without", parts)) => options.parts = Parts::without(parts)?,
             Some(("samples", count)) => options.samples = count.parse::<u32>()?.max(1),
@@ -129,6 +136,10 @@ fn main() -> Outcome<()> {
             }
             if let Some(frames) = options.still {
                 still::still(&mut stage, &name, camera, light, &options, frames)?;
+                continue;
+            }
+            if let Some(frames) = options.moving {
+                moving::moving(&mut stage, &name, camera, light, &options, frames)?;
                 continue;
             }
             let mut view = camera.view(options.size);
