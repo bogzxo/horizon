@@ -11,8 +11,8 @@ use crate::scene::{Light, Shot};
 use crate::stage::{Bin, Stage};
 use crate::{Options, Outcome, save};
 
-/// Frames for the antialiasing to become smooth.
-const SETTLE: u32 = 32;
+/// Frames for the antialiasing to come to rest. It counts up to 40 of them, and what it began with has to fade.
+const SETTLE: u32 = 200;
 /// Steps of 255 from which on a change of one pixel is easy to see.
 const SEEN: u8 = 8;
 

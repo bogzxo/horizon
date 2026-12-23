@@ -435,8 +435,8 @@ impl Stage {
         };
         if let Some(parts) = self.window {
             self.previous_jitter = self.jitter;
-            let moves = parts.jitter && view.settings.taa;
-            self.jitter = if moves { jitter(self.still, view.extent) } else { Vec2::ZERO };
+            // Without the antialiasing the jitter goes on, which shows what the antialiasing has to even out.
+            self.jitter = if parts.jitter { jitter(self.still, view.extent) } else { Vec2::ZERO };
         } else {
             self.previous_jitter = self.jitter;
         }
