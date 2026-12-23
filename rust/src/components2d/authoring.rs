@@ -78,7 +78,11 @@ impl Component for Hitbox2D {
     }
 }
 
-impl Component for Hurtbox2D {}
+impl Component for Hurtbox2D {
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CanvasLayer {
@@ -97,7 +101,11 @@ impl Default for CanvasLayer {
     }
 }
 
-impl Component for CanvasLayer {}
+impl Component for CanvasLayer {
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Bounds {
@@ -229,7 +237,11 @@ fn resolve_hits(world: &mut World) {
 pub struct SceneLight2D(pub horizon_lighting::Light2D);
 
 #[cfg(feature = "effects")]
-impl Component for SceneLight2D {}
+impl Component for SceneLight2D {
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
 
 #[cfg(feature = "gameplay")]
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

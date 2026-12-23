@@ -503,3 +503,46 @@ fn euler_angles_are_pitch_yaw_roll() {
     let euler = pose_3d([0.0; 3], [-38.0, 132.0, 12.0], [1.0; 3]).euler();
     assert!(euler.abs_diff_eq(Vec3::new(-38.0, 132.0, 12.0), 1e-4), "{euler}");
 }
+
+#[test]
+fn a_world_says_which_entities_may_have_changed() {
+    struct Moves(bool);
+    impl Component for Moves {
+        fn stays_as_it_is(&self) -> bool {
+            !self.0
+        }
+        fn update(&mut self, ctx: &mut Context<'_>, _: f32) {
+            ctx.transform.position.x += f32::from(u8::from(self.0));
+        }
+    }
+    let mut world = World::new();
+    let [still, moving, child] = ["still", "moving", "child"].map(|name| world.spawn(name));
+    world.set_parent(child, Some(still)).unwrap();
+    let part = world.add(still, Moves(false)).unwrap();
+    world.add(moving, Moves(true)).unwrap();
+    world.update(0.1);
+    // Which of the three did it say changed while `act` ran?
+    let mut during = |act: &mut dyn FnMut(&mut World)| {
+        let before = [still, moving, child].map(|id| world.changed(id));
+        act(&mut world);
+        let after = [still, moving, child].map(|id| world.changed(id));
+        std::array::from_fn::<_, 3, _>(|at| before[at] != after[at])
+    };
+    assert_eq!(during(&mut |_| {}), [false; 3]);
+    assert_eq!(during(&mut |world| world.update(0.1)), [false, true, false]);
+    assert_eq!(during(&mut |world| world.entity_mut(child).unwrap().tag = "new".into()), [false, false, true]);
+    assert_eq!(during(&mut |world| world.get_mut::<Moves>(still).unwrap().0 = false), [true, false, false]);
+    assert_eq!(during(&mut |world| assert!(world.set_enabled(part, false))), [true, false, false]);
+    // What is below is off as well.
+    assert_eq!(during(&mut |world| assert!(world.set_entity_enabled(still, false))), [true, false, true]);
+    assert_eq!(during(&mut |world| assert!(world.remove(part))), [true, false, false]);
+    assert_eq!(during(&mut |world| assert!(world.destroy(moving))), [false, true, false]);
+    assert_eq!(world.changed(moving), None);
+
+    let codecs = SnapshotCodecs::default();
+    let kept = world.snapshot(&codecs).unwrap();
+    let before = world.changed(child);
+    world.restore(&kept, &codecs).unwrap();
+    assert_ne!(world.changed(child), before);
+    assert_eq!(world.snapshot(&codecs).unwrap().as_bytes(), kept.as_bytes());
+}
