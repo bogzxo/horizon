@@ -2197,6 +2197,8 @@ impl GameEngine {
         });
         #[cfg(feature = "nanite")]
         if waits {
+            // A scene that still lacks something is drawn already, and nobody should see it so.
+            frame.ui_canvas.fill_rect(frame.viewport, self.config.clear_color);
             let progress = crate::loading::ScreenProgress { fraction: 0.0, indeterminate: true };
             crate::loading::screen::draw_bar(&mut frame.ui_canvas, frame.viewport, progress, self.runtime);
             self.scenes.commands.request_redraw_after(Duration::from_millis(16));
@@ -2263,14 +2265,13 @@ impl GameEngine {
         let Some(i) = self.layer_in_3d() else {
             return false;
         };
-        let drawn = self.scenes.layers[i].scene3d.was_drawn();
-        let start = self.resources.get_or_default::<StartWithRenderer3D>();
-        start.held += elapsed;
-        if drawn || start.held > StartWithRenderer3D::LONGEST {
+        let scene = &self.scenes.layers[i].scene3d;
+        let (drawn, whole) = (scene.was_drawn(), scene.is_whole());
+        let waits = self.resources.get_or_default::<StartWithRenderer3D>().waits(drawn, whole, elapsed);
+        if !waits {
             self.resources.remove::<StartWithRenderer3D>();
-            return false;
         }
-        true
+        waits
     }
 
     #[cfg(feature = "nanite")]

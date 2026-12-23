@@ -818,6 +818,11 @@ fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one
     assert!(engine.total_time > 0.0);
     assert!(!engine.resources.contains::<StartWithRenderer3D>());
 
+    // With a picture it goes on once nothing is lacking in it, or after some seconds.
+    let mut start = StartWithRenderer3D::default();
+    assert!(start.waits(false, false, 30.0) && start.waits(true, false, 4.0) && start.waits(true, false, 4.0));
+    assert!(!start.clone().waits(true, true, 0.1) && !start.waits(true, false, 4.0));
+
     let mut flat = engine_with(Hall { in_3d: false });
     flat.resources.insert(StartWithRenderer3D::default());
     flat.tick(1.0 / 60.0);

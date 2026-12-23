@@ -42,19 +42,33 @@ pub const GAME_LAYER: GpuLayer = GpuLayer(0);
 
 /// Lets a program with a window start a 3D scene without standing still while the renderer is made, which can take
 /// seconds. Put it among `GameEngine::resources`: the engine then holds the game at its first moment and shows that
-/// it is loading, until the renderer has drawn the scene, and takes this away again.
+/// it is loading, until the renderer has drawn the scene with all its meshes and textures, and takes this away again.
 ///
 /// Not for an engine without a window, where nothing is ever drawn.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StartWithRenderer3D {
     /// For how many seconds the game was held so far.
     pub(crate) held: f32,
+    /// For how many of them there was a picture that lacked something.
+    unfinished: f32,
 }
 
 impl StartWithRenderer3D {
     /// After this many seconds the game goes on without a picture. A computer that can't draw 3D would otherwise
     /// never start it.
     pub(crate) const LONGEST: f32 = 60.0;
+    /// So long a picture that lacks something stays hidden. A scene that is larger than the memory of the card never
+    /// gets everything.
+    const LONGEST_UNFINISHED: f32 = 10.0;
+
+    /// Whether the game goes on waiting, `elapsed` seconds after it was asked the last time.
+    pub(crate) fn waits(&mut self, drawn: bool, whole: bool, elapsed: f32) -> bool {
+        self.held += elapsed;
+        if drawn {
+            self.unfinished += elapsed;
+        }
+        !(drawn && whole) && self.unfinished <= Self::LONGEST_UNFINISHED && self.held <= Self::LONGEST
+    }
 }
 
 /// How an engine draws its 3D scenes. Among `GameEngine::resources`, and the default without it.

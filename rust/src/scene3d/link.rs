@@ -6,7 +6,7 @@
 
 use std::fmt;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -28,6 +28,8 @@ pub(super) struct Link {
     taken: AtomicU64,
     /// The last epoch that was drawn.
     drawn: AtomicU64,
+    /// So many pictures in a row brought nothing new and lacked no geometry.
+    whole: AtomicU32,
     /// Whether the renderer's device reads BC7: 0 until one has drawn, then 1 for no and 2 for yes.
     bc7: AtomicU8,
     /// Whether a frame that would look like the last one is left undrawn.
@@ -123,6 +125,15 @@ impl Link {
     pub(super) fn drawn(&self) -> u64 {
         self.drawn.load(Ordering::Acquire)
     }
+    /// The renderer hears some frames later what a picture lacked.
+    const WHOLE: u32 = 8;
+    pub(super) fn is_whole(&self) -> bool {
+        self.whole.load(Ordering::Acquire) >= Self::WHOLE
+    }
+    fn drew(&self, lacks: bool) {
+        let before = self.whole.load(Ordering::Acquire);
+        self.whole.store(if lacks { 0 } else { before.saturating_add(1) }, Ordering::Release);
+    }
     /// `None` until there is a renderer.
     pub(super) fn bc7(&self) -> Option<bool> {
         self.bc7.load(Ordering::Acquire).checked_sub(1).map(|yes| yes != 0)
@@ -199,6 +210,7 @@ impl Receiver {
     fn leave(&mut self) {
         if let Some(link) = self.link.take() {
             link.taken.store(0, Ordering::Release);
+            link.whole.store(0, Ordering::Release);
             link.talk().give_up();
         }
         self.taken = 0;
@@ -486,6 +498,8 @@ impl SceneRenderer3D {
             self.render.encode(encoder, frame, &mut self.layers);
         }
         self.receiver.drew(frame);
+        let brings = !frame.meshes.is_empty() || !frame.textures.is_empty();
+        frame.link.drew(brings || self.render.stats().pages_missing > 0 || self.reads.load(Ordering::Acquire) > 0);
         if let Some(stats) = &mut frame.link.talk().stats {
             stats.clone_from(self.render.stats());
         }
@@ -583,6 +597,16 @@ impl FakeRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_is_whole_once_nothing_was_lacking_for_some_frames() {
+        let link = Link::default();
+        let mut draw = |lacks: &[bool]| {
+            lacks.iter().for_each(|lacks| link.drew(*lacks));
+            link.is_whole()
+        };
+        assert!(!draw(&[false; 7]) && draw(&[false]) && !draw(&[true]) && !draw(&[false; 7]) && draw(&[false; 9]));
+    }
 
     #[test]
     fn a_pick_is_answered_once() {

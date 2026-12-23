@@ -299,6 +299,12 @@ impl Extractor3D {
         self.link.drawn() > 0
     }
 
+    /// Whether the last picture had everything that belongs in it: every mesh and texture is there, and the geometry
+    /// that this view asks for has been read.
+    pub fn is_whole(&self) -> bool {
+        self.was_drawn() && self.link.is_whole() && !self.is_loading()
+    }
+
     /// Asks what is under a pixel of a view, counted in [`ViewRequest3D::extent`], for a caller who has no hold of
     /// the renderer. It is drawn with the next frame and answered a few frames later, see [`picked`](Self::picked).
     pub fn pick(&self, view: usize, pixel: [u32; 2]) -> PickTicket {
