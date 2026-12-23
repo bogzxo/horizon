@@ -229,6 +229,34 @@ pub struct SceneRenderer3D {
     lines: Vec<Option<[f32; 3]>>,
     shine: Shine,
     wind: Option<Wind>,
+    card: Option<CardLog>,
+}
+
+/// Logs what the graphics card holds for the program whenever it changes, with `HORIZON_LOG_MEMORY=1`. Windows
+/// counts it as private memory of the program too, so whoever looks for main memory has to take it off.
+struct CardLog {
+    device: wgpu::Device,
+    asked: Stopwatch,
+    held: u64,
+}
+
+impl CardLog {
+    fn on(device: &GraphicsDevice) -> Option<Self> {
+        let wanted = std::env::var("HORIZON_LOG_MEMORY").is_ok_and(|value| !value.is_empty() && value != "0");
+        wanted.then(|| Self { device: device.device.clone(), asked: Stopwatch::start(), held: 0 })
+    }
+
+    /// At most five times a second, because the answer lists every buffer and texture.
+    fn frame(&mut self) {
+        if self.held != 0 && self.asked.elapsed() < 0.2 {
+            return;
+        }
+        self.asked = Stopwatch::start();
+        let Some(report) = self.device.generate_allocator_report() else { return };
+        if std::mem::replace(&mut self.held, report.total_reserved_bytes) != report.total_reserved_bytes {
+            crate::core::log_info!("[Memory] the graphics card holds {} MiB.", report.total_reserved_bytes >> 20);
+        }
+    }
 }
 
 /// What the last frame's picture was made of beside its shapes, of which the world says itself what is new.
@@ -329,6 +357,7 @@ impl SceneRenderer3D {
             lines: vec![],
             shine: Shine::default(),
             wind: None,
+            card: CardLog::on(device),
         }
     }
 
@@ -362,7 +391,8 @@ impl SceneRenderer3D {
             let make = move || {
                 let mut made = Self::on(&device);
                 let started = Stopwatch::start();
-                // Only an editor's view rests, and there a scene with glass may be opened after one without.
+                // Only an editor's view rests, and there a scene with glass may be opened after one without. A game gets
+                // the pipelines of its glass on another thread when its first pane is there.
                 made.render.make(&frame, frame.link.rests.load(Ordering::Acquire));
                 let pipelines = started.elapsed();
                 // Some drivers go on compiling when something is first drawn.
@@ -396,6 +426,9 @@ impl SceneRenderer3D {
     /// Records every view of the frame. Submit `encoder` before the canvas that shows the
     /// [`layers`](Self::layers) is drawn.
     pub fn draw(&mut self, encoder: &mut wgpu::CommandEncoder, frame: &WorldFrame3D) {
+        if let Some(card) = &mut self.card {
+            card.frame();
+        }
         if frame.views.is_empty() {
             return self.rest();
         }
@@ -425,8 +458,8 @@ impl SceneRenderer3D {
             self.lines.clear();
             self.lines.extend(lines);
         }
-        let probes = self.render.stats().light_probes_left > 0;
-        if changed || !same || probes || self.reads.load(Ordering::Acquire) > 0 {
+        let unfinished = self.render.stats().light_probes_left > 0 || self.render.is_making();
+        if changed || !same || unfinished || self.reads.load(Ordering::Acquire) > 0 {
             (self.quiet, self.since) = (0, Stopwatch::start());
         } else {
             self.quiet = self.quiet.saturating_add(1);

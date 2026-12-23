@@ -163,6 +163,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["System_Power", "System_Diagnostics"] }
+# A published game has no console of its own. It takes the one it was started from, or a file.
+win32console = "0.1.5"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 allocation-counter = { version = "0.8.1", optional = true }

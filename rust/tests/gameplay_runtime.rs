@@ -745,6 +745,19 @@ fn the_player_runs_the_native_image_of_a_pack_unless_told_not_to() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Only somebody at a console gets a window with the message. Here it would stay open for good.
+#[test]
+fn a_damaged_pack_ends_the_player_with_a_message() {
+    let dir = temp_dir("damaged-pack");
+    let pack = dir.join("game.hpak");
+    fs::write(&pack, b"hello").unwrap();
+    let player = Command::new(env!("CARGO_BIN_EXE_horizon-player")).arg("--pack").arg(&pack).output().unwrap();
+    let said = String::from_utf8_lossy(&player.stderr).into_owned();
+    assert_eq!(player.status.code(), Some(1), "{said}");
+    assert!(said.contains("the game's files are damaged or incomplete"), "{said}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_native_image_that_cannot_be_used_leaves_the_game_on_the_vm() {

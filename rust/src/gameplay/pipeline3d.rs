@@ -8,7 +8,7 @@ use horizon_scene::{EntityId, World};
 
 use super::host::GameplayHost;
 use crate::{
-    components3d::WorldEnvironment3D,
+    components3d::{Quality3D, WorldEnvironment3D},
     render3d::{DebugView, Settings3D},
 };
 
@@ -37,20 +37,23 @@ impl Preset3D {
         Self::ALL.into_iter().find(|preset| preset.name() == name)
     }
 
-    /// `cinematic` is for pictures that may take their time: `quality` at the finest detail there is.
     pub fn settings(self) -> Settings3D {
-        match self {
-            Self::Performance => Settings3D::low(),
-            Self::Balanced => Settings3D::balanced(),
-            Self::Quality => Settings3D::high(),
-            Self::Cinematic => {
-                Settings3D { threshold_px: 0.5, triangle_budget: 0, detail_distance: 0.0, ..Settings3D::high() }
-            }
+        Quality3D::from(self).settings().unwrap_or_default()
+    }
+}
+
+impl From<Preset3D> for Quality3D {
+    fn from(preset: Preset3D) -> Self {
+        match preset {
+            Preset3D::Performance => Self::Performance,
+            Preset3D::Balanced => Self::Balanced,
+            Preset3D::Quality => Self::Quality,
+            Preset3D::Cinematic => Self::Cinematic,
         }
     }
 }
 
-/// What the scripts want of the renderer.
+/// What the scripts want of the renderer. An engine looks for it among the resources of the world it draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pipeline3D {
     pub debug_view: DebugView,

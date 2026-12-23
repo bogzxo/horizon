@@ -246,10 +246,10 @@ mod tests {
 
     const SCENE: &str = r#"scene 3d
 entity Hall {
-  entity Floor { PrototypeBlock3D block { shape: box size: (9, 1, 9) } }
+  entity Floor { PrototypeBlock3D block { shape: box, size: (9, 1, 9) } },
   entity Chair {
-    enabled: false
-    NaniteMesh3D mesh { asset: "models/chair.obj" }
+    enabled: false,
+    NaniteMesh3D mesh { asset: "models/chair.obj" },
     Material3D wood { base_color_map: "models/wood.png" }
   }
 }

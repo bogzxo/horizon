@@ -15,6 +15,7 @@ entity Character {
         radius: 0.35,
         height: 1.8,
         offset: (0, 0.9, 0),
+        layer: actors,
     },
     CharacterController3D controller {
         camera_mode: third_person,
@@ -22,6 +23,10 @@ entity Character {
         sprint_speed: 7.5,
         jump_height: 1.2,
     },
+    // Only the capsule `hull` collides: it decides where the character stands and what it bumps into, and rays for
+    // `actors` find the character by it. The parts below are only seen. To tell a hit on the head from one on the body,
+    // give the part a shape of its own on a layer of its own that the shots ask for, and nothing will bump into it:
+    //     Collider3D hit { shape: sphere, radius: 0.15, layer: hits, mask: [] },
     entity Mannequin {
         entity Torso {
             at: (0, 1.1, 0),
@@ -29,6 +34,7 @@ entity Character {
                 shape: capsule,
                 size: (0.44, 0.7, 0.28),
                 material: "putty",
+                collide: false,
             },
         },
         entity Head {
@@ -37,6 +43,7 @@ entity Character {
                 shape: sphere,
                 size: (0.26, 0.3, 0.26),
                 material: "putty",
+                collide: false,
             },
         },
         entity Visor {
@@ -45,6 +52,7 @@ entity Character {
                 shape: box,
                 size: (0.2, 0.07, 0.08),
                 material: "blue",
+                collide: false,
             },
         },
         entity ArmLeft {
@@ -53,6 +61,7 @@ entity Character {
                 shape: capsule,
                 size: (0.13, 0.66, 0.13),
                 material: "orange",
+                collide: false,
             },
         },
         entity ArmRight {
@@ -61,6 +70,7 @@ entity Character {
                 shape: capsule,
                 size: (0.13, 0.66, 0.13),
                 material: "orange",
+                collide: false,
             },
         },
         entity LegLeft {
@@ -69,6 +79,7 @@ entity Character {
                 shape: capsule,
                 size: (0.17, 0.84, 0.17),
                 material: "slate",
+                collide: false,
             },
         },
         entity LegRight {
@@ -77,6 +88,7 @@ entity Character {
                 shape: capsule,
                 size: (0.17, 0.84, 0.17),
                 material: "slate",
+                collide: false,
             },
         },
     },
