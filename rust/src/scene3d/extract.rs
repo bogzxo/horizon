@@ -10,11 +10,10 @@ use glam::{Affine3, Vec3};
 use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
-    Camera3D, DirectionalLight3D, Exposure3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D,
-    ReflectionProbe3D, Sky3D, SpotLight3D, SpringArm3D, ToneMap3D, WorldEnvironment3D, block_tree,
+    AudioListener3D, AudioSource3D, Camera3D, DirectionalLight3D, Exposure3D, Grass3D, GrassField3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D,
+    ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WorldEnvironment3D, behind_the_pivot, block_tree,
 };
 use crate::core::Color;
-use crate::physics3d::Physics3D;
 use crate::render3d::debug::MARKED;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::wind::{Wind, phase};
@@ -70,20 +69,6 @@ impl Default for ViewRequest3D {
             outline: None,
         }
     }
-}
-
-/// How far a camera right below a [`SpringArm3D`] stands behind it. Physics says how long the arm is, because
-/// something may be in the way. Without physics, as in an editor, it has its full length.
-fn behind_the_pivot(world: &World, camera: EntityId, interpolation: f32) -> Vec3 {
-    let behind = || {
-        let pivot = world.parent_of(camera).flatten()?;
-        let (_, arm) = component::<SpringArm3D>(world, world.entity(pivot)?)?;
-        let physics = world.resources.get::<Physics3D>();
-        let length = physics.and_then(|physics| physics.arm_length(pivot)).unwrap_or(arm.length.max(0.0));
-        let (_, rotation, _) = world.interpolated_matrix(pivot, interpolation)?.to_scale_rotation_translation();
-        Some(rotation.normalize() * Vec3::Z * length)
-    };
-    behind().unwrap_or(Vec3::ZERO)
 }
 
 /// What a slot was made from, to see when it changes.
@@ -168,12 +153,19 @@ pub struct Extractor3D {
     lights: Vec<GpuLight>,
     probes: Vec<ReflectionProbe>,
     light_probes: Vec<LightProbeVolume>,
+    /// The fields of grass that are switched on, and where they are.
+    grass: Vec<(ComponentId, Vec3)>,
+    /// The sources of sound that are switched on, and where they are. The first entity that listens, too.
+    sounds: Vec<(ComponentId, Affine3)>,
+    listener: Option<EntityId>,
     light: Option<Arc<dyn LightStore>>,
     views: Vec<LastView>,
     camera: Option<EntityId>,
     walks: u32,
     cut: bool,
     marked: HashSet<EntityId>,
+    /// Whether an instance of this frame has more that is new than its mark.
+    differs: bool,
     /// See [`share_parts`](Self::share_parts).
     shares: bool,
     /// By model, with the version of the mesh it belongs to.
@@ -286,6 +278,38 @@ impl Extractor3D {
         self.camera
     }
 
+    /// The fields of grass that the last frame found, for [`Grass3D::grow`].
+    pub fn grass(&self) -> &[(ComponentId, Vec3)] {
+        &self.grass
+    }
+
+    /// The camera that a [`ViewRequest3D`] without one of its own takes, where it really stands: at the end of its
+    /// [`SpringArm3D`] if it has one. An editor starts here to show a scene as the game does.
+    pub fn own_camera(&mut self, world: &World, interpolation: f32) -> Option<(EntityId, Camera)> {
+        let id = self.active_camera(world)?;
+        let (_, camera) = component::<Camera3D>(world, world.entity(id)?)?;
+        let (_, rotation, position) = world.interpolated_matrix(id, interpolation)?.to_scale_rotation_translation();
+        let position = position + behind_the_pivot(world, id, interpolation);
+        let projection = camera.projection();
+        Some((id, Camera { position, rotation: rotation.normalize(), projection, near: camera.near }))
+    }
+
+    /// Every [`AudioSource3D`] that is switched on, where the last frame had it.
+    #[cfg(feature = "audio")]
+    pub(crate) fn sounds(&self) -> &[(ComponentId, Affine3)] {
+        &self.sounds
+    }
+
+    /// Where the last frame is heard from: the first active [`AudioListener3D`], or else the camera. One below a
+    /// [`SpringArm3D`] is at its end, as the camera is.
+    #[cfg(feature = "audio")]
+    pub(crate) fn ears(&mut self, world: &World, interpolation: f32) -> Option<Affine3> {
+        let id = self.listener.or_else(|| self.active_camera(world))?;
+        let mut place = world.interpolated_matrix(id, interpolation)?;
+        place.translation += behind_the_pivot(world, id, interpolation);
+        Some(place)
+    }
+
     /// `interpolation` is `Frame::interpolation`: how far the frame is from the last tick to the next.
     pub fn extract(&mut self, world: &World, interpolation: f32, views: &[ViewRequest3D]) -> WorldFrame3D {
         // A frame that was made but never drawn leaves the poses of the one before it on the screen. One that
@@ -293,11 +317,15 @@ impl Extractor3D {
         let drawn = self.ring.is_held() || self.link.drawn() >= self.ring.epoch();
         let cut = std::mem::take(&mut self.cut) || self.ring.epoch() == 0;
         self.walks = self.walks.wrapping_add(1);
+        self.differs = false;
         self.dirty.clear();
         self.dirty.resize(self.instances.len().div_ceil(64), 0);
         self.lights.clear();
         self.probes.clear();
         self.light_probes.clear();
+        self.grass.clear();
+        self.sounds.clear();
+        self.listener = None;
         self.meshes.update(self.ring.epoch() + 1);
         if let Some(budget) = views.iter().map(|view| view.settings.texture_budget_bytes).max() {
             self.textures.set_budget(budget);
@@ -314,14 +342,7 @@ impl Extractor3D {
         self.remove_the_gone();
         environment.probe_count = self.probes.len() as u32;
 
-        let own = self.active_camera(world);
-        let own = own.and_then(|id| {
-            let (_, camera) = component::<Camera3D>(world, world.entity(id)?)?;
-            let (_, rotation, position) = world.interpolated_matrix(id, interpolation)?.to_scale_rotation_translation();
-            let position = position + behind_the_pivot(world, id, interpolation);
-            let projection = camera.projection();
-            Some((id, Camera { position, rotation: rotation.normalize(), projection, near: camera.near }))
-        });
+        let own = self.own_camera(world, interpolation);
 
         // The eye sees nothing of it if a texture comes a few frames later, and there are thousands of instances.
         if self.walks.is_multiple_of(4) && !views.is_empty() {
@@ -342,9 +363,13 @@ impl Extractor3D {
         }
         let loading = self.is_loading();
         let world = self.ring.fill(&self.instances, &self.materials, |out| {
+            out.only_marks = !self.differs;
             out.lights.extend_from_slice(&self.lights);
             out.probes.extend_from_slice(&self.probes);
             out.light_probes.extend_from_slice(&self.light_probes);
+            if let Some(grown) = world.resources.get::<Grass3D>() {
+                out.grass.extend(self.grass.iter().filter_map(|(field, _)| grown.of(field.owner)).cloned());
+            }
             self.meshes.send(taken, &mut out.meshes);
             self.textures.send(&mut out.textures);
             out.texture_layers = self.textures.layers();
@@ -558,6 +583,23 @@ impl Extractor3D {
                     blend,
                     priority: volume.priority,
                 });
+            } else if kind == TypeId::of::<GrassField3D>() && walk.world.hierarchy_enabled(id) {
+                // One for each entity, as it is kept by.
+                if let Some(matrix) = place().1
+                    && self.grass.last().is_none_or(|(last, _)| last.owner != id)
+                {
+                    self.grass.push((info.id, matrix.translation.into()));
+                }
+            } else if kind == TypeId::of::<AudioSource3D>() && walk.world.hierarchy_enabled(id) {
+                if let Some(matrix) = place().1 {
+                    self.sounds.push((info.id, matrix));
+                }
+            } else if kind == TypeId::of::<AudioListener3D>()
+                && self.listener.is_none()
+                && walk.world.component::<AudioListener3D>(info.id).is_some_and(|ears| ears.active)
+                && walk.world.hierarchy_enabled(id)
+            {
+                self.listener = Some(id);
             } else if kind == TypeId::of::<WorldEnvironment3D>()
                 && look.is_none()
                 && walk.world.hierarchy_enabled(id)
@@ -782,6 +824,7 @@ impl Extractor3D {
     fn write(&mut self, at: usize, now: GpuInstance) {
         let old = &mut self.instances[at];
         if bytemuck::bytes_of(old) != bytemuck::bytes_of(&now) {
+            self.differs |= GpuInstance { user: now.user, ..*old } != now;
             *old = now;
             self.dirty[at / 64] |= 1 << (at % 64);
         }

@@ -16,14 +16,16 @@ pub use crate::physics3d::{
 };
 pub use crate::render3d::{GiMode, Projection3D};
 use crate::physics3d::{Physics3D, place};
-use crate::scene::{Component, Context};
+use crate::scene::{Component, Context, EntityId, World};
 
+mod grass;
 mod registry;
 mod shapes;
 mod snapshot;
 #[cfg(test)]
 mod tests;
 
+pub use grass::{Grass3D, GrassField3D, GrassPaint};
 pub(crate) use registry::register;
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 pub use snapshot::register_snapshot_codecs;
@@ -496,6 +498,8 @@ pub struct AudioSource3D {
     pub volume: f32,
     pub pitch: f32,
     pub looping: bool,
+    /// Starts with the scene, and not only when a script says so.
+    pub autoplay: bool,
     pub spatialize: bool,
     /// Full volume up to here.
     pub min_distance: f32,
@@ -516,6 +520,7 @@ impl Default for AudioSource3D {
             volume: 1.0,
             pitch: 1.0,
             looping: false,
+            autoplay: false,
             spatialize: true,
             min_distance: 1.0,
             max_distance: 40.0,
@@ -537,6 +542,28 @@ impl Default for AudioListener3D {
     }
 }
 
+/// How far a camera or listener right below a [`SpringArm3D`] stands behind it, in the world. Physics says how long the
+/// arm is, because something may be in the way. Without physics, as in an editor, it has its full length.
+pub fn behind_the_pivot(world: &World, id: EntityId, interpolation: f32) -> Vec3 {
+    let behind = || {
+        let pivot = world.parent_of(id).flatten()?;
+        let entity = world.entity(pivot)?;
+        let kind = std::any::TypeId::of::<SpringArm3D>();
+        let arm = entity.component_infos().find(|info| info.enabled && info.type_id == kind)?;
+        let arm = world.component::<SpringArm3D>(arm.id)?;
+        let physics = world.resources.get::<Physics3D>();
+        let length = physics.and_then(|physics| physics.arm_length(pivot)).unwrap_or(arm.length.max(0.0));
+        let (_, rotation, _) = world.interpolated_matrix(pivot, interpolation)?.to_scale_rotation_translation();
+        Some(rotation.normalize() * Vec3::Z * length)
+    };
+    behind().unwrap_or(Vec3::ZERO)
+}
+
+/// Whether an entity is at the end of the arm it is right below, and not at its pivot.
+pub(crate) fn hangs_on_an_arm(world: &World, id: EntityId) -> bool {
+    world.get::<Camera3D>(id).is_some() || world.get::<AudioListener3D>(id).is_some()
+}
+
 /// Every one gives its entity a 3D pose if it has none.
 macro_rules! placed {
     ($($name:ident),*) => {
@@ -549,7 +576,7 @@ macro_rules! placed {
 }
 placed!(
     Material3D, DirectionalLight3D, OmniLight3D, SpotLight3D, WorldEnvironment3D, ReflectionProbe3D,
-    LightProbeVolume3D, Camera3D, AudioSource3D, AudioListener3D
+    LightProbeVolume3D, GrassField3D, Camera3D, AudioSource3D, AudioListener3D
 );
 
 impl Component for NaniteMesh3D {

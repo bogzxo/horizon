@@ -1272,7 +1272,7 @@ impl Tokens {
                 fill: t.elevated,
                 border,
             },
-            // C# `Overlay`: the raised colour at 0.96 (0.98 on light) with the strong edge, what a popup floats on.
+            // The raised colour with the strong edge, what a popup floats on. Nothing shines through it.
             SurfaceRole::Overlay => SurfaceRecipe {
                 fill: t.elevated.with_alpha(1.0),
                 border: t.hairline_strong(),

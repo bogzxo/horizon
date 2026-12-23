@@ -209,10 +209,11 @@ impl GameplayHost {
         let asked = (self.take_sounds(), self.take_mouse_capture());
         let recording = std::mem::replace(&mut self.recording, false);
 
-        let done = run(self, world);
-
-        self.recording = recording;
-        let restored = self.restore_after_preview(world, &saved, sources);
+        let (done, restored) = self.quietly(|host| {
+            let done = run(host, world);
+            host.recording = recording;
+            (done, host.restore_after_preview(world, &saved, sources))
+        });
         self.set_fault(fault);
         self.set_output(output);
         #[cfg(feature = "nanite")]
@@ -272,11 +273,13 @@ impl GameplayHost {
         let to_tick = self.tick();
         let before = self.trail_between(entity, from_tick, to_tick);
         self.rewind_to_tick(world, from_tick)?;
-        self.apply_change(world, entity, change)?;
-        self.ring_mut().truncate_after(from_tick);
         let mut after = Vec::with_capacity(inputs.len() + 1);
-        after.extend(pose_of(world, entity, from_tick));
-        let fault = self.run_inputs(world, dt, entity, &inputs, &mut after);
+        let fault = self.quietly(|host| {
+            host.apply_change(world, entity, change)?;
+            host.ring_mut().truncate_after(from_tick);
+            after.extend(pose_of(world, entity, from_tick));
+            Ok::<_, GameplayError>(host.run_inputs(world, dt, entity, &inputs, &mut after))
+        })?;
         let excess = after.len().saturating_sub(TRAIL_LIMIT);
         after.drain(..excess);
         Ok(Counterfactual {
