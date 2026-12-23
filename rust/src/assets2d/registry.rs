@@ -819,9 +819,19 @@ impl<T: Component> Registered for ComponentType<T> {
     }
 }
 
+/// What is known of the properties of a component that a factory adds.
+#[derive(Clone, Debug, Default)]
+pub struct RawFields {
+    /// All of them. `None` when only the factory knows, and nothing is reported.
+    pub all: Option<Vec<String>>,
+    /// Those whose value is one of a few names, which documents write without quotes.
+    pub named: Vec<String>,
+}
+
 /// A type registered by name with a factory that does the adding itself.
 struct RawComponent {
     name: String,
+    fields: RawFields,
     factory: Factory,
 }
 
@@ -842,6 +852,10 @@ impl Registered for RawComponent {
         true
     }
 
+    fn takes_names(&self, property: &str) -> bool {
+        self.fields.named.iter().any(|name| name == property)
+    }
+
     fn add(
         &self,
         world: &mut World,
@@ -852,6 +866,10 @@ impl Registered for RawComponent {
         _: bool,
         report: &mut SpawnReport,
     ) {
+        let unknown = |name: &&String| self.fields.all.as_ref().is_some_and(|all| !all.contains(name));
+        for name in authored.iter().map(|(name, _)| name).filter(unknown) {
+            report.unknown_properties.push(format!("{entity}: {}.{name}", self.name));
+        }
         if let Err(message) = (self.factory)(world, id, authored) {
             report
                 .failures
@@ -1043,10 +1061,17 @@ impl Registry {
         type_name: impl Into<String>,
         factory: impl Fn(&mut World, EntityId, &Props) -> Result<(), String> + 'static,
     ) -> &mut Self {
-        self.insert(Box::new(RawComponent {
-            name: type_name.into(),
-            factory: Box::new(factory),
-        }))
+        self.component_with_fields(type_name, RawFields::default(), factory)
+    }
+
+    /// [`component`](Self::component) with what is known of its properties.
+    pub fn component_with_fields(
+        &mut self,
+        type_name: impl Into<String>,
+        fields: RawFields,
+        factory: impl Fn(&mut World, EntityId, &Props) -> Result<(), String> + 'static,
+    ) -> &mut Self {
+        self.insert(Box::new(RawComponent { name: type_name.into(), fields, factory: Box::new(factory) }))
     }
 
     /// An entity `type` (a preset such as `Sprite`): runs on each entity of that type, with the
@@ -1362,6 +1387,7 @@ impl Registry {
                     name: String::new(),
                     type_name: name.to_owned(),
                     properties,
+                    quoted: Vec::new(),
                 }),
                 None => skipped += 1,
             }

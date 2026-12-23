@@ -4,6 +4,8 @@
 //! type of a component means is decided by a [`Registry`] of factories the game fills in; a name
 //! nothing is registered for is reported, not guessed at.
 
+use std::borrow::Cow;
+
 use glam::{Vec2, Vec3};
 use horizon_core::Origin;
 use horizon_hidl::Value;
@@ -174,6 +176,31 @@ pub struct ComponentSpec {
     pub name: String,
     pub type_name: String,
     pub properties: Vec<(String, Value)>,
+    /// Fields of a type the engine doesn't know whose value is a name in quotes, with what is wrong if it is one of
+    /// the known names. Only the scripts can say whether it is.
+    pub quoted: Vec<(String, String)>,
+}
+
+impl ComponentSpec {
+    /// Its properties without the names in quotes that have to stand without them. Those are reported.
+    fn plain_properties(&self, entity: &str, registry: &Registry, report: &mut SpawnReport) -> Cow<'_, [(String, Value)]> {
+        let is_wrong = |field: &str| {
+            let quoted = self.quoted.iter().find(|(name, _)| name == field);
+            quoted.filter(|_| registry.takes_names(&self.type_name, field))
+        };
+        if !self.quoted.iter().any(|(field, _)| is_wrong(field).is_some()) {
+            return Cow::Borrowed(&self.properties);
+        }
+        let mut kept = self.properties.clone();
+        kept.retain(|(field, _)| {
+            let wrong = is_wrong(field);
+            if let Some((_, message)) = wrong {
+                report.failures.push((entity.to_owned(), format!("{}.{field}", self.type_name), message.clone()));
+            }
+            wrong.is_none()
+        });
+        Cow::Owned(kept)
+    }
 }
 
 /// One entity of a document and everything under it.
@@ -361,6 +388,10 @@ impl EntitySpec {
                     name: text(component, "name"),
                     type_name: text(component, "type"),
                     properties: properties(component, "properties"),
+                    quoted: properties(component, "quoted")
+                        .into_iter()
+                        .filter_map(|(field, message)| Some((field, message.as_str()?.to_owned())))
+                        .collect(),
                 });
             }
         }
@@ -678,14 +709,8 @@ fn spawn(
             if Some(index) == body {
                 continue;
             }
-            registry.add_component(
-                world,
-                id,
-                ctx,
-                &component.type_name,
-                &component.properties,
-                report,
-            );
+            let properties = component.plain_properties(&spec.name, registry, report);
+            registry.add_component(world, id, ctx, &component.type_name, &properties, report);
             super::names::record(world, id, registry, component);
         }
     } else {
@@ -695,14 +720,8 @@ fn spawn(
             registry.update_entity(world, id, ctx, &spec.type_name, entity_properties, report);
         }
         for component in &spec.components {
-            registry.update_or_add_component(
-                world,
-                id,
-                ctx,
-                &component.type_name,
-                &component.properties,
-                report,
-            );
+            let properties = component.plain_properties(&spec.name, registry, report);
+            registry.update_or_add_component(world, id, ctx, &component.type_name, &properties, report);
             super::names::record(world, id, registry, component);
         }
     }

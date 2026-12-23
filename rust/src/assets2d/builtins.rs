@@ -983,10 +983,10 @@ mod tests {
 
     #[test]
     #[cfg(feature = "gameplay")]
-    fn physics_preset_retains_fixture_and_full_mask() {
+    fn a_body_keeps_its_fixture_and_the_full_mask() {
         use horizon_physics2d::RigidBody2D;
         let spec = SceneSpec::parse(
-            r#"scene 2d entity box { type: PhysicsBody2D }"#,
+            r#"scene 2d entity box { RigidBody2D body { fixtures: [{ shape: rectangle, size: (1, 1) }] } }"#,
         )
         .unwrap();
         let registry = Registry::standard();
