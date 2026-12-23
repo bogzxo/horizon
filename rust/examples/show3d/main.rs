@@ -26,9 +26,13 @@
 //! the picture is from the one of the same moment at rest, see [`shifting`]. `pace=0.005` is how many degrees the sun goes in
 //! a frame.
 //!
+//! With `walk` as well as `while=` it goes the walk while they move, and with `while=nothing` in the same way without that. It
+//! says how long the frames and their passes take, see [`busy`]. The same things move in the same way at each start.
+//!
 //! With `times=200` it draws as many frames of each camera as a window would, and says how long they and their steps take:
 //! the middle one, and the one that only 1 % are slower than. It saves no pictures.
 
+mod busy;
 mod moving;
 mod scene;
 mod shifting;
@@ -105,7 +109,7 @@ fn options() -> Outcome<Options> {
             Some(("every", count)) => options.every = Some(count.parse::<u32>()?.max(1)),
             Some(("still", count)) => options.still = Some(count.parse::<u32>()?.max(2)),
             Some(("moving", count)) => options.moving = Some(count.parse::<u32>()?.max(2)),
-            Some(("while", what @ ("sun" | "things" | "both"))) => options.shifting = Some(what.into()),
+            Some(("while", what @ ("sun" | "things" | "both" | "nothing"))) => options.shifting = Some(what.into()),
             Some(("pace", degrees)) => options.pace = degrees.parse()?,
             Some(("times", count)) => options.times = Some(count.parse::<usize>()?.max(2)),
             Some(("region", region)) => options.regions.push(Region::read(region)?),
@@ -117,6 +121,9 @@ fn options() -> Outcome<Options> {
             }
             _ => return Err(format!("what is {arg}?").into()),
         }
+    }
+    if options.shifting.as_ref().is_some_and(|what| what == "nothing") && !options.walk {
+        return Err("while=nothing goes with walk only".into());
     }
     Ok(options)
 }
@@ -141,7 +148,10 @@ fn main() -> Outcome<()> {
     let wanted = |name: &str| options.only.as_ref().is_none_or(|only| only == name);
     if options.walk {
         for light in show.lights.iter().filter(|light| wanted(&light.name)) {
-            walk(&mut stage, &show, light, &options)?;
+            match &options.shifting {
+                Some(what) => busy::busy(&mut stage, &show, light, &options, what)?,
+                None => walk(&mut stage, &show, light, &options)?,
+            }
         }
         println!("{}", stage.memory());
         return Ok(());
