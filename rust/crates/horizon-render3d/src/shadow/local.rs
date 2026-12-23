@@ -1,5 +1,7 @@
 //! Which local lights have shadow views, and what these look at: one for a narrow spot, six for everything else.
-//! A light keeps its views while it stays the same, so what was drawn for it stays right.
+//! A light keeps its views while it stays the same, so what was drawn for it stays right. One that moves gets a second set
+//! where it is now, which fills up over some frames while the first is still on show, and then takes its place. So its
+//! shadow follows it some frames late instead of being gone for as long as it moves.
 
 use std::f32::consts::FRAC_PI_2;
 
@@ -20,6 +22,13 @@ const LIGHT_SPOT: u32 = 1;
 const WIDEST_SPOT: f32 = 80.0 / 180.0 * std::f32::consts::PI;
 /// Texels a drawn cluster may be off.
 const LOD_TEXELS: f32 = 1.0;
+/// Frames after which the next views of a light take over, though something may still be missing in them.
+const LONGEST: u32 = 30;
+/// Frames a light that has moved waits for room for its next views. Then the ones it has are drawn anew, and its shadow is
+/// gone until they are there.
+const LONGEST_WAIT: u32 = 120;
+/// Views that only lights that move get, enough for two cubes at a time.
+const FOR_MOVING: usize = 12;
 
 /// What a light's views depend on.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -41,6 +50,22 @@ pub struct Held {
     shape: Shape,
 }
 
+impl Held {
+    pub fn position(&self) -> Vec3 {
+        self.shape.position
+    }
+}
+
+/// When the next views of a light may take over.
+pub struct Progress<'a> {
+    /// The number of this frame.
+    pub clock: u32,
+    /// All that is wanted is drawn in this frame, so nothing has to wait.
+    pub at_once: bool,
+    /// Whether nothing was missing in these views in some frame since the one with this number.
+    pub done: &'a dyn Fn(&Held, u32) -> bool,
+}
+
 /// One view, for the shaders.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LocalView {
@@ -57,6 +82,14 @@ pub struct LocalView {
 
 pub struct LocalViews {
     held: Vec<Held>,
+    /// Those that are being filled for a light that has moved, and the frame they are from. 0 of them for a light without.
+    next: Vec<(Held, u32)>,
+    /// Since when a light that has moved waits for its next views.
+    waits: Vec<Option<u32>>,
+    /// Those that wait, sorted.
+    turns: Vec<(u32, u32)>,
+    /// How many views are on show.
+    used: usize,
     /// The light each view belongs to, plus 1.
     owner: [u32; LOCAL_VIEWS],
     /// How large each light looks, and its number.
@@ -90,16 +123,108 @@ fn shape_of(light: &GpuLight) -> Option<Shape> {
 
 impl LocalViews {
     pub fn new() -> Self {
-        Self { held: vec![Held::default(); MAX_LIGHTS as usize], owner: [0; LOCAL_VIEWS], order: Vec::with_capacity(MAX_LIGHTS as usize) }
+        let most = MAX_LIGHTS as usize;
+        Self {
+            held: vec![Held::default(); most],
+            next: vec![Default::default(); most],
+            waits: vec![None; most],
+            turns: Vec::with_capacity(most),
+            used: 0,
+            owner: [0; LOCAL_VIEWS],
+            order: Vec::with_capacity(most),
+        }
     }
 
     pub fn held(&self) -> &[Held] {
         &self.held
     }
 
-    fn give_back(&mut self, light: usize) {
-        let held = std::mem::take(&mut self.held[light]);
+    /// Those on show, and with `true` those that are being filled, with the numbers of their lights.
+    pub fn all(&self) -> impl Iterator<Item = (usize, &Held, bool)> {
+        let held = self.held.iter().enumerate().map(|(light, held)| (light, held, false));
+        let next = self.next.iter().enumerate().map(|(light, (held, _))| (light, held, true));
+        held.chain(next).filter(|(_, held, _)| held.count != 0)
+    }
+
+    /// Whether some light still has its shadow from where it was.
+    pub fn is_late(&self) -> bool {
+        self.next.iter().any(|(next, _)| next.count != 0) || self.waits.iter().any(Option::is_some)
+    }
+
+    fn free(&mut self, held: Held) {
         self.owner[held.first as usize..][..held.count as usize].fill(0);
+    }
+
+    fn give_back(&mut self, light: usize) {
+        let (held, (next, _)) = (std::mem::take(&mut self.held[light]), std::mem::take(&mut self.next[light]));
+        self.used -= held.count as usize;
+        self.waits[light] = None;
+        self.free(held);
+        self.free(next);
+    }
+
+    /// A light with views is elsewhere or has another shape than the one they were made for, or it was so before.
+    fn follow(&mut self, light: usize, shape: Shape, progress: &Progress<'_>, changed: &mut impl FnMut(usize)) {
+        let (next, since) = self.next[light];
+        if next.count != 0 {
+            if progress.at_once {
+                self.free(next);
+            } else if progress.clock.wrapping_sub(since) >= LONGEST || (progress.done)(&next, since) {
+                self.free(self.held[light]);
+                self.held[light] = next;
+            } else {
+                return;
+            }
+            self.next[light] = Default::default();
+        }
+        if self.held[light].shape == shape {
+            self.waits[light] = None;
+        } else if progress.at_once {
+            self.draw_anew(light, shape, changed);
+        } else {
+            self.waits[light].get_or_insert(progress.clock);
+        }
+    }
+
+    fn draw_anew(&mut self, light: usize, shape: Shape, changed: &mut impl FnMut(usize)) {
+        self.waits[light] = None;
+        let held = &mut self.held[light];
+        held.shape = shape;
+        (held.first..held.first + held.count).for_each(|view| changed(view as usize));
+    }
+
+    /// Gives lights that have moved their next views, first those that have waited longest.
+    fn begin_next(&mut self, lights: &[GpuLight], clock: u32, changed: &mut impl FnMut(usize)) {
+        self.turns.clear();
+        let waits = self.waits.iter().enumerate();
+        self.turns.extend(waits.filter_map(|(light, since)| since.map(|since| (since, light as u32))));
+        self.turns.sort_unstable();
+        for at in 0..self.turns.len() {
+            let (since, light) = (self.turns[at].0, self.turns[at].1 as usize);
+            let Some(shape) = lights.get(light).and_then(shape_of) else { continue };
+            let count = self.held[light].count;
+            if let Some(first) = self.room(count as usize) {
+                self.owner[first..first + count as usize].fill(light as u32 + 1);
+                self.next[light] = (Held { first: first as u32, count, shape }, clock);
+                self.waits[light] = None;
+                (first..first + count as usize).for_each(&mut *changed);
+            } else if clock.wrapping_sub(since) >= LONGEST_WAIT {
+                self.draw_anew(light, shape, changed);
+            }
+        }
+    }
+
+    /// Room for the first views of a light. Some views are left for lights that move.
+    fn first_room(&mut self, count: usize) -> Option<usize> {
+        if self.used + count > LOCAL_VIEWS - FOR_MOVING {
+            return None;
+        }
+        self.room(count).or_else(|| {
+            let moving = self.next.iter().position(|(next, _)| next.count as usize >= count)?;
+            let (next, _) = std::mem::take(&mut self.next[moving]);
+            self.free(next);
+            self.room(count)
+        })
     }
 
     /// Cubes fill the views from the front in steps of six, and spots from the end.
@@ -110,7 +235,13 @@ impl LocalViews {
 
     /// Takes in the lights of a frame. `pixel` gives the size of a pixel at a point in the view that is nearest
     /// to it, in metres. `changed` is called for every view that has to be drawn again.
-    pub fn update(&mut self, lights: &[GpuLight], pixel: impl Fn(Vec3, f32) -> f32, mut changed: impl FnMut(usize)) {
+    pub fn update(
+        &mut self,
+        lights: &[GpuLight],
+        progress: &Progress<'_>,
+        pixel: impl Fn(Vec3, f32) -> f32,
+        mut changed: impl FnMut(usize),
+    ) {
         self.order.clear();
         for number in 0..self.held.len() {
             let shape = lights.get(number).and_then(shape_of);
@@ -124,11 +255,12 @@ impl LocalViews {
                 self.give_back(number);
             }
             let pixel = pixel(shape.position, shape.range).max(1e-6);
-            let held = &mut self.held[number];
-            if held.count == count && held.shape != shape {
-                (held.first..held.first + count).for_each(|view| changed(view as usize));
+            if self.held[number].count == count {
+                self.follow(number, shape, progress, &mut changed);
+            } else {
+                self.held[number].shape = shape;
             }
-            held.shape = shape;
+            let held = &self.held[number];
             // Those that have views keep them against lights that are only a little larger.
             self.order.push((shape.range / pixel * if held.count != 0 { 1.5 } else { 1.0 }, number as u32));
         }
@@ -140,17 +272,18 @@ impl LocalViews {
                 continue;
             }
             let count = if self.held[light].shape.direction == Vec3::ZERO { 6 } else { 1 };
-            let mut room = self.room(count);
+            let mut room = self.first_room(count);
             if room.is_none() {
                 // The least important light whose views are enough makes room, if there is one.
                 let less = self.order[at + 1..].iter().rev().map(|(_, light)| *light as usize);
                 if let Some(less) = less.into_iter().find(|l| self.held[*l].count as usize >= count) {
                     self.give_back(less);
-                    room = self.room(count);
+                    room = self.first_room(count);
                 }
             }
             let Some(first) = room else { continue };
             self.owner[first..first + count].fill(light as u32 + 1);
+            self.used += count;
             (self.held[light].first, self.held[light].count) = (first as u32, count as u32);
             (first..first + count).for_each(&mut changed);
         }
@@ -158,6 +291,7 @@ impl LocalViews {
         for at in SHADOW_LIGHTS..self.order.len() {
             self.give_back(self.order[at].1 as usize);
         }
+        self.begin_next(lights, progress.clock, &mut changed);
     }
 
     pub fn view(&self, held: &Held, face: u32) -> LocalView {
@@ -198,7 +332,8 @@ mod tests {
     }
     fn changed(views: &mut LocalViews, lights: &[GpuLight], pixel: f32) -> Vec<usize> {
         let mut out = vec![];
-        views.update(lights, |_, _| pixel, |view| out.push(view));
+        let progress = Progress { clock: 0, at_once: true, done: &|_, _| false };
+        views.update(lights, &progress, |_, _| pixel, |view| out.push(view));
         out.sort_unstable();
         out
     }
@@ -220,6 +355,67 @@ mod tests {
         lights[0].shadow = 0;
         assert_eq!(changed(&mut views, &lights, 0.01), [0usize; 0]);
         assert_eq!(views.held()[0], Held::default());
+    }
+
+    /// The shadow on show stays where it was until the next one is there, and the last place is always reached.
+    #[test]
+    fn the_views_of_a_light_that_moves_follow_it() {
+        let mut views = LocalViews::new();
+        let mut light = omni(Vec3::ZERO, 5.0);
+        changed(&mut views, &[light], 0.01);
+        let step = |views: &mut LocalViews, light: GpuLight, clock: u32, done: bool| {
+            let mut out = vec![];
+            let progress = Progress { clock, at_once: false, done: &|_, _| done };
+            views.update(&[light], &progress, |_, _| 0.01, |view| out.push(view));
+            (out, views.held()[0].first, views.held()[0].position().x, views.is_late())
+        };
+        light.position[0] = 1.0;
+        assert_eq!(step(&mut views, light, 1, false), ((6..12).collect(), 0, 0.0, true));
+        light.position[0] = 2.0;
+        assert_eq!(step(&mut views, light, 2, false), (vec![], 0, 0.0, true));
+        // The next views take over, and the first ones fill up for where the light is by now.
+        assert_eq!(step(&mut views, light, 3, true), ((0..6).collect(), 6, 1.0, true));
+        assert_eq!(step(&mut views, light, 3 + LONGEST - 1, false), (vec![], 6, 1.0, true));
+        assert_eq!(step(&mut views, light, 3 + LONGEST, false), (vec![], 0, 2.0, false));
+        assert_eq!(views.owner.iter().filter(|owner| **owner != 0).count(), 6);
+        light.shadow = 0;
+        light.position[0] = 3.0;
+        step(&mut views, light, 40, false);
+        assert!(views.owner.iter().all(|owner| *owner == 0));
+    }
+
+    /// With all views taken, lights that move follow in turns, two at a time, and no shadow is hidden for that.
+    #[test]
+    fn many_lights_that_move_take_turns() {
+        let mut views = LocalViews::new();
+        let mut lights: Vec<_> = (0..42).map(|i| omni(Vec3::X * i as f32, 5.0)).collect();
+        changed(&mut views, &lights, 0.01);
+        assert_eq!(views.held().iter().filter(|held| held.count != 0).count(), 40);
+        let mut step = |views: &mut LocalViews, clock: u32, by: f32| {
+            lights.iter_mut().for_each(|light| light.position[1] += by);
+            // Views are filled in three frames.
+            let progress = Progress { clock, at_once: false, done: &|_, since| clock - since >= 3 };
+            let shown: Vec<_> = views.held().iter().filter(|held| held.count != 0).map(|held| held.first).collect();
+            let mut out = vec![];
+            views.update(&lights, &progress, |_, _| 0.01, |view| out.push(view as u32));
+            let hides = |held: &Held| held.count != 0 && shown.contains(&held.first) && out.contains(&held.first);
+            assert!(!views.held().iter().any(hides), "a shadow is hidden in frame {clock}");
+            (out.len(), views.held()[..40].iter().map(|held| held.position().y).fold(f32::MAX, f32::min))
+        };
+        for clock in 1..=200 {
+            let (changed, last) = step(&mut views, clock, 0.01);
+            assert!(changed <= 12);
+            // Twenty turns of three frames, and those before.
+            assert!(clock as f32 * 0.01 - last < 1.3, "one is still at {last} in frame {clock}");
+        }
+        let mut clock = 200;
+        while views.is_late() {
+            clock += 1;
+            step(&mut views, clock, 0.0);
+            assert!(clock < 400);
+        }
+        assert!(views.held()[..40].iter().all(|held| (held.position().y - 2.0).abs() < 1e-3));
+        assert_eq!(views.owner.iter().filter(|owner| **owner != 0).count(), 240);
     }
 
     /// Every direction is seen by one face, the way `cube_face` in `shadow.wgsl` picks it, and fronts stay fronts.
@@ -258,13 +454,14 @@ mod tests {
         let mut lights: Vec<_> = (0..60).map(|i| omni(Vec3::X * i as f32, 1.0 + i as f32)).collect();
         changed(&mut views, &lights, 0.01);
         let have = |views: &LocalViews| (0..70).filter(|i| views.held()[*i].count != 0).collect::<Vec<_>>();
-        assert_eq!(have(&views), (18..60).collect::<Vec<_>>());
+        // Room for two is left for those that move.
+        assert_eq!(have(&views), (20..60).collect::<Vec<_>>());
         // One that is a little larger than the smallest has to wait, and one that is far larger does not.
-        lights.push(omni(Vec3::ZERO, 20.0));
+        lights.push(omni(Vec3::ZERO, 22.0));
         assert_eq!(changed(&mut views, &lights, 0.01), [0usize; 0]);
         lights[60].range = 100.0;
         assert_eq!(changed(&mut views, &lights, 0.01).len(), 6);
-        assert_eq!(have(&views), (19..61).collect::<Vec<_>>());
+        assert_eq!(have(&views), (21..61).collect::<Vec<_>>());
         // The four views left over are for spots.
         lights.extend((0..4).map(|_| spot(Vec3::ZERO, Vec3::X, 20.0)));
         assert_eq!(changed(&mut views, &lights, 0.01), [252, 253, 254, 255]);

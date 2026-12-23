@@ -63,6 +63,7 @@ const S_UNDER_FREE = 652u; const S_UNDER_TAKEN = 653u;       // places under the
 const S_UNDER_SHORT = 654u;           // not 0 when there were too few
 const S_KIND_WORK = 656u; const S_KIND_PAGES = 672u;         // + kind, of what is still in pages known by now
 const S_RANK_WORK = 688u; const S_RANK_WORK_NEXT = 720u;     // + rank
+const S_LATE = 752u;                  // a bit for each view of a lamp with a page that has nothing to show and has to wait, once a frame
 /// Two words for each slot: the work of what is still + 1, 0 when it isn't known, and that of the movers.
 const S_WORK = 1024u;
 /// Work is counted in pairs of a cluster and a page. A page costs this many by itself, and a pair that reaches far more.

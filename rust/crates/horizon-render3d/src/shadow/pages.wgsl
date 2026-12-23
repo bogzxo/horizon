@@ -404,6 +404,7 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     }
     if late {
         if (slot.state >> 16u) < 255u { slots[id.x].state = slot.state + 65536u; }
+        if view >= SUN_VIEWS && pages[page] == 0u { atomicOr(&state[S_LATE + (view - SUN_VIEWS) / 32u], 1u << ((view - SUN_VIEWS) % 32u)); }
         return;
     }
     let how = way_to_draw(slot, page);
