@@ -179,14 +179,18 @@ fn walk(stage: &mut Stage, show: &Show, light: &Light, options: &Options) -> Out
     stage.look(look(0)?, light);
     stage.settle()?;
     let ending = stage.name.to_lowercase();
-    let mut lines = String::from("step,ms,clusters,triangles,pages,missing,overflow\n");
+    let mut lines = String::from("step,ms,clusters,triangles,pages,missing,overflow,probes_left,probe_faces\n");
     let mut times = vec![];
     let mut most = stage::Drawn::default();
+    // Light probes are drawn again when what they saw has changed, and nothing changes on a walk.
+    let (mut marked, mut faces) = (0, 0);
     for step in 0..=walk.steps {
         let (fill, ms) = stage.step(look(step)?, light)?;
         let drawn = stage.drawn()?;
+        let [_, probes_left, probe_faces] = stage.light_probes();
+        (marked, faces) = (marked + u32::from(probes_left > 0), faces + probe_faces);
         lines += &format!(
-            "{step},{ms:.3},{},{},{},{},{}\n",
+            "{step},{ms:.3},{},{},{},{},{},{probes_left},{probe_faces}\n",
             drawn.clusters, drawn.triangles, drawn.pages, drawn.missing, drawn.overflow
         );
         times.push(ms);
@@ -217,6 +221,7 @@ fn walk(stage: &mut Stage, show: &Show, light: &Light, options: &Options) -> Out
         "  at most {} clusters with {} triangles, {} pages missing, overflow {}",
         most.clusters, most.triangles, most.missing, most.overflow
     );
+    println!("  light probes were marked in {marked} steps, {faces} faces of them were drawn");
     Ok(())
 }
 
