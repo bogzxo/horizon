@@ -464,6 +464,35 @@ fn pages_by_lamp(rig: &Rig) -> Vec<Page> {
     pages
 }
 
+/// Spots that shine up into the air light nothing that is seen. So the lamp below them has the same pages as without them, and
+/// none of its fine ones go to them, however strong they are.
+#[test]
+#[ignore = "needs a GPU"]
+fn spots_that_shine_elsewhere_take_no_pages() {
+    each("spots_that_shine_elsewhere_take_no_pages", |name, gpu| {
+        let pages = |spots: i32| {
+            let mut world = yard([1280, 720], POOL);
+            world.environment.flags &= !SUN_SHADOWS;
+            world.lights = vec![lamps()[0]];
+            let up = |i: i32| {
+                let at = Vec3::new(i as f32 * 2.0 - 7.0, 8.0, 3.0);
+                spot(at, at + Vec3::Y, 30.0, 30.0, Vec3::splat(100.0))
+            };
+            world.lights.extend((0..spots).map(up));
+            let mut rig = Rig::new(name, gpu.clone(), &meshes(), world);
+            (0..12).for_each(|_| rig.draw());
+            let mut pages: Vec<_> = pages_by_lamp(&rig).iter().map(|page| page.number).collect();
+            pages.sort_unstable();
+            pages
+        };
+        let alone = pages(0);
+        let finest = alone.iter().filter(|page| *page % LOCAL_STRIDE < 64).count();
+        println!("{name}: {} pages, {finest} of them fine", alone.len());
+        assert!(finest > 10, "{name}: {finest}");
+        assert_eq!(pages(8), alone, "{name}");
+    });
+}
+
 /// Two lamps glide, once with room for all of their pages in a frame and once with an eighth of it. Their shadows are those
 /// of where they were some frames ago, whole in every frame, and once they stop those of where they are.
 #[test]
