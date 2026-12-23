@@ -446,7 +446,7 @@ impl GameplayHost {
             files.map(|file| Module { path: &file.path, source: &file.text }).collect();
         let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(self.is_3d));
         let prepared = self.vm.prepare_symbols(&resolution, symbols);
-        let prepared = prepared.map_err(|e| GameplayError::Reload(format!("{e:?}")))?;
+        let prepared = prepared.map_err(|e| GameplayError::Reload(hidl_debug::describe_reload_error(&e)))?;
         let applied = self.vm.apply_reload(prepared);
         applied.map_err(|e| GameplayError::Reload(e.to_string()))?;
         install_math_effects(&mut self.vm);
@@ -469,15 +469,11 @@ impl GameplayHost {
     }
 
     /// Keeps scripts that were saved while one was stopped for the end of its tick.
-    pub(super) fn reload_later(&mut self, edits: &[ScriptSource]) -> Result<(), GameplayError> {
+    pub(super) fn reload_later(&mut self, edits: &[ScriptSource]) {
         for edit in edits {
-            if !self.sources.iter().any(|s| s.path == edit.path) {
-                return Err(GameplayError::Reload(format!("{} is not a loaded script", edit.path)));
-            }
             self.stops.edits.retain(|s| s.path != edit.path);
             self.stops.edits.push(edit.clone());
         }
-        Ok(())
     }
 
     /// Before a tick: what the editor asked for while a script was stopped.

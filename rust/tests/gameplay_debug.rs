@@ -363,6 +363,42 @@ fn a_rewind_to_before_the_debugger_came_keeps_it() {
     same(5, &game.state(), &states[4]);
 }
 
+/// Its name comes before all others, so every file and variable of the scripts gets another number.
+#[test]
+fn a_new_script_leaves_the_breakpoints_and_the_history_alone() {
+    for in_space in [false, true] {
+        let mut game = Game::new(in_space);
+        game.attach();
+        game.breakpoints(&[game.line("this.seen +=")]);
+        game.step();
+        let there = ("breakpoint".into(), game.line("this.seen +="));
+        assert_eq!(game.stop(), there);
+        while game.host.is_stopped() {
+            game.ask("continue", json!({"threadId":1}));
+            game.host.go_on(&mut game.world).unwrap();
+        }
+        let first = game.host.tick();
+        let new = ScriptSource::new("a/First.hor", "var most: int = 3;\nvar least: int = 1;\nbehaviour First() { }\n");
+        game.host.reload_scripts(&mut game.world, &[new]).unwrap();
+        for back in [false, true] {
+            if back {
+                game.host.rewind_to_tick(&mut game.world, first).unwrap();
+            }
+            game.said.clear();
+            game.step();
+            assert!(game.host.is_stopped(), "back: {back}");
+            assert_eq!(game.stop(), there);
+            assert_eq!(game.value("this.stride + total * 0"), "2");
+            game.breakpoints(&[]);
+            game.ask("continue", json!({"threadId":1}));
+            for _ in 0..12 {
+                game.step();
+            }
+            game.breakpoints(&[game.line("this.seen +=")]);
+        }
+    }
+}
+
 #[test]
 fn a_fault_shows_where_it_is_and_then_ends_the_scripts() {
     let mut game = Game::new(false);

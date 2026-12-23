@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use super::host::{
     BehaviourDef, Catalog, ComponentDef, GameplayError, PRELUDE_PATH, ScriptSource, catalog_of,
-    compile_texts, prelude, transform_sources,
+    compile_texts, prelude, prelude_globals, transform_sources,
 };
 use super::project::{META, ProjectFiles, ScriptProject, safe_name};
 
@@ -179,12 +179,7 @@ impl Declarations {
                     fields: c.fields,
                 })
                 .collect(),
-            globals: program
-                .global_names()
-                .iter()
-                .filter(|(_, (file, _))| *file == 0)
-                .map(|(id, (_, name))| (name.clone(), id.0))
-                .collect(),
+            globals: prelude_globals(program).into_iter().map(|(name, id)| (name, id.0)).collect(),
         }
     }
 

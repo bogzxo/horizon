@@ -17,11 +17,13 @@ use std::{
 };
 
 use glam::{Vec2, Vec3};
+use hidl_compiler::bytecode::CompileError;
 use hidl_compiler::{
     Module, Profile, Program,
     gameplay::{Behaviour, Lifecycle, WorldSchema, schema},
     mir::{FnId, Global},
 };
+use hidl_runtime::vm::reload::Error as Refused;
 use hidl_runtime::{
     Fields, Handle, Heap, Object, Text, Trap, Value, Vm,
     vm::{Limits, LineCount},
@@ -854,8 +856,25 @@ fn transform_with_imports(source: &ScriptSource, extra_imports: &str, is_3d: boo
     text
 }
 
-fn line_of(text: &str, offset: usize) -> usize {
-    1 + text[..offset.min(text.len())].matches('\n').count()
+/// Lets scenes and prefabs name what the scripts declare.
+fn register_scripts(registry: &mut Registry, catalog: &Catalog, program: &Program) {
+    let enums = program.enums();
+    let takes_names = |ty: &Option<String>| {
+        let ty = ty.as_deref().unwrap_or_default().trim().trim_end_matches('?');
+        matches!(ty, "tag" | "layer" | "layers") || enums.iter().any(|e| e.name == ty)
+    };
+    let behaviours = catalog.behaviours.iter().map(|behaviour| {
+        let fields = &behaviour.def.parameters;
+        let all = fields.iter().map(|field| field.name.clone()).collect();
+        let named = fields.iter().filter(|field| takes_names(&field.ty)).map(|field| field.name.clone());
+        (behaviour.name.as_str(), RawFields { all: Some(all), named: named.collect() })
+    });
+    // What a component has from its base isn't listed here.
+    let components = catalog.components.iter().map(|component| {
+        let named = component.fields.iter().filter(|(_, ty)| takes_names(ty)).map(|(name, _)| name.clone());
+        (component.name.as_str(), RawFields { all: None, named: named.collect() })
+    });
+    register_script_types(registry, behaviours.chain(components));
 }
 
 pub(super) fn transform_sources(sources: &[ScriptSource], is_3d: bool) -> Vec<(String, String)> {
@@ -909,46 +928,18 @@ pub(super) fn compile_texts(
         .collect();
     let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(is_3d));
     if !resolution.errors.is_empty() {
-        return Err(GameplayError::Compile(
-            resolution
-                .errors
-                .iter()
-                .map(|e| {
-                    let (path, text) = &texts[e.site.file];
-                    format!(
-                        "{path}:{}: {} {}",
-                        line_of(text, e.site.span.start),
-                        e.code,
-                        e.message
-                    )
-                })
-                .collect(),
-        ));
+        let errors = CompileError::Type(resolution.errors.clone());
+        return Err(GameplayError::Compile(errors.lines(&resolution)));
     }
     hidl_compiler::bytecode::compile_gameplay(&resolution, profile, &WorldSchema::default())
-        .map_err(|error| {
-            let describe = |diagnostics: &[hidl_compiler::Diagnostic]| {
-                diagnostics
-                    .iter()
-                    .map(|e| {
-                        let (path, text) = &texts[e.site.file];
-                        format!(
-                            "{path}:{}: {} {}",
-                            line_of(text, e.site.span.start),
-                            e.code,
-                            e.message
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            };
-            match error {
-                hidl_compiler::bytecode::CompileError::Type(d)
-                | hidl_compiler::bytecode::CompileError::Shape(d) => {
-                    GameplayError::Compile(describe(&d))
-                }
-                other => GameplayError::Compile(vec![format!("{other:?}")]),
-            }
-        })
+        .map_err(|error| GameplayError::Compile(error.lines(&resolution)))
+}
+
+/// The variables of the prelude. Its file is not always the first, as they are in the order of their names.
+pub(super) fn prelude_globals(program: &Program) -> BTreeMap<String, Global> {
+    let of_prelude = program.mir().files.values().position(|file| file.path == PRELUDE_PATH);
+    let names = program.global_names().iter().filter(|(_, (file, _))| Some(*file) == of_prelude);
+    names.map(|(id, (_, name))| (name.clone(), *id)).collect()
 }
 
 pub(super) fn catalog_of(program: &Program) -> Catalog {
@@ -1010,12 +1001,7 @@ impl GameplayHost {
     ) -> Result<Self, GameplayError> {
         let program = compile(&project.scripts, project.is_3d)?;
         let catalog = catalog_of(&program);
-        let globals = program
-            .global_names()
-            .iter()
-            .filter(|(_, (file, _))| *file == 0)
-            .map(|(id, (_, name))| (name.clone(), *id))
-            .collect();
+        let globals = prelude_globals(&program);
         let vm = Vm::load(program)?;
         let mut host = Self::boot(project, assets, vm, catalog, &globals, ScriptTier::Vm)?;
         native::compile_meanwhile(&mut host.vm);
@@ -1111,23 +1097,7 @@ impl GameplayHost {
             // `new` isn't told the names, but the project's own files have them.
             registry.set_layers(project_layers(&manifest));
         }
-        let enums = vm.program().enums();
-        let takes_names = |ty: &Option<String>| {
-            let ty = ty.as_deref().unwrap_or_default().trim().trim_end_matches('?');
-            matches!(ty, "tag" | "layer" | "layers") || enums.iter().any(|e| e.name == ty)
-        };
-        let behaviours = catalog.behaviours.iter().map(|behaviour| {
-            let fields = &behaviour.def.parameters;
-            let all = fields.iter().map(|field| field.name.clone()).collect();
-            let named = fields.iter().filter(|field| takes_names(&field.ty)).map(|field| field.name.clone());
-            (behaviour.name.as_str(), RawFields { all: Some(all), named: named.collect() })
-        });
-        // What a component has from its base isn't listed here.
-        let components = catalog.components.iter().map(|component| {
-            let named = component.fields.iter().filter(|(_, ty)| takes_names(ty)).map(|(name, _)| name.clone());
-            (component.name.as_str(), RawFields { all: None, named: named.collect() })
-        });
-        register_script_types(&mut registry, behaviours.chain(components));
+        register_scripts(&mut registry, &catalog, vm.program());
         vm.heap_mut().seed_random(1);
         install_math_effects(&mut vm);
         install_standard_library(&mut vm)?;
@@ -1143,7 +1113,10 @@ impl GameplayHost {
         }
         vm.initialize()?;
         if let Some(fault) = vm.fault() {
-            return Err(GameplayError::Script(format!("module initializer: {:?}", fault.reason)));
+            return Err(GameplayError::Script(format!(
+                "a variable of a script can not be made: {}",
+                hidl_debug::describe_reason(&fault.reason)
+            )));
         }
         let names = [("layers", &layers[..]), ("tags", &tags[..]), ("actions", &actions[..])];
         let globals = Self::globals(&mut vm, globals, &prefabs, names, is_3d)?;
@@ -1592,7 +1565,7 @@ impl GameplayHost {
                     .map(|file| file.path.clone())
                     .unwrap_or_default(),
                 f.line,
-                format!("{} {:?}", f.reason.code(), f.reason),
+                format!("{} {}", f.reason.code(), hidl_debug::describe_reason(&f.reason)),
             ),
             None => (String::new(), 0, "script trapped".into()),
         };
@@ -3683,10 +3656,16 @@ impl GameplayHost {
                 binding.inbox.replace(hits.clone());
             }
         }
+        let program = self.vm.shared_program().clone();
         self.vm.restore(&entry.vm)?;
         self.state = entry.state.clone();
         self.touched.forget();
         self.look_again()?;
+        // The scripts may have been others then. `sources` stay what was saved last, as the next save is on
+        // top of that.
+        if !Arc::ptr_eq(&program, self.vm.shared_program()) {
+            self.take_program();
+        }
         self.refresh_hooks();
         self.fault = None;
         #[cfg(feature = "nanite")]
@@ -3728,7 +3707,16 @@ impl GameplayHost {
             self.space.uses_pipeline = self.is_3d && names("pipeline3d");
         }
         self.sources = sources;
+        self.take_program();
+    }
+
+    /// Looks up what the program that runs now declares.
+    fn take_program(&mut self) {
         self.catalog = catalog_of(self.vm.program());
+        register_scripts(&mut self.registry, &self.catalog, self.vm.program());
+        let globals = prelude_globals(self.vm.program());
+        self.globals.spawn_queue = globals["spawn_queue"];
+        self.globals.destroy_queue = globals["destroy_queue"];
     }
 
     /// Replaces what has been printed and not taken yet.
@@ -3843,31 +3831,40 @@ impl GameplayHost {
         }
         self.reloadable()?;
         if self.is_stopped() {
-            self.reload_later(edits)?;
+            self.reload_later(edits);
             return Ok(ReloadReport::default());
         }
         let mut sources = self.sources.clone();
         for edit in edits {
             match sources.iter_mut().find(|s| s.path == edit.path) {
                 Some(existing) => existing.text.clone_from(&edit.text),
-                None => return Err(GameplayError::Reload(format!("{} is not a loaded script", edit.path))),
+                None => sources.push(edit.clone()),
             }
         }
-        // Detached copies of what each behaviour holds, for `on reload(old)`.
-        let mut olds: Vec<(usize, Value, Vec<(String, Value)>)> = Vec::new();
+        let prelude_and_users = transform_sources(&sources, self.is_3d);
+        let modules: Vec<Module<'_>> =
+            prelude_and_users.iter().map(|(path, source)| Module { path, source }).collect();
+        let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(self.is_3d));
+        if !resolution.errors.is_empty() {
+            return Err(GameplayError::Compile(CompileError::Type(resolution.errors.clone()).lines(&resolution)));
+        }
+        let refused = |e: Refused| match e {
+            Refused::Compile(e) => GameplayError::Compile(e.lines(&resolution)),
+            e => GameplayError::Reload(hidl_debug::describe_reload_error(&e)),
+        };
+        let prepared = self.vm.prepare_changes(&resolution).map_err(refused)?;
+        // Detached copies of what the behaviours with an `on reload(old)` hold.
+        let mut olds: Vec<(usize, Value)> = Vec::new();
         for (index, instance) in self.state.instances.iter().enumerate() {
-            if instance.kind != Kind::Behaviour {
+            let Value::Object(object) = instance.object else { continue };
+            let mut behaviours = prepared.program().gameplay().behaviours.iter();
+            let of = behaviours.find(|b| b.name == instance.type_name);
+            if of.is_none_or(|b| b.hooks[Lifecycle::Reload as usize].is_none()) {
                 continue;
             }
-            let Value::Object(object) = instance.object else { continue };
             let heap = self.vm.heap();
-            let fields = heap.object(object)?;
-            let raw_fields: Vec<(String, Value)> = fields
-                .iter()
-                .filter(|(k, _)| !k.as_str().starts_with('$'))
-                .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
-                .collect();
-            let copy: Vec<(String, Doc)> = fields
+            let copy: Vec<(String, Doc)> = heap
+                .object(object)?
                 .iter()
                 .filter(|(k, _)| !k.as_str().starts_with('$'))
                 .filter_map(|(k, v)| {
@@ -3877,122 +3874,121 @@ impl GameplayHost {
                 .collect();
             let value = to_vm(self.vm.heap_mut(), &Doc::Object(copy), None)?;
             self.vm.heap_mut().set_field(self.globals.anchor, &format!("o{}", instance.id), value.clone())?;
-            olds.push((index, value, raw_fields));
+            olds.push((index, value));
         }
-        let mut report = ReloadReport::default();
-        let prelude_and_users = transform_sources(&sources, self.is_3d);
-        for edit in edits {
-            let modules: Vec<Module<'_>> = prelude_and_users
-                .iter()
-                .map(|(path, source)| Module { path, source })
-                .collect();
-            let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(self.is_3d));
-            if !resolution.errors.is_empty() {
-                return Err(GameplayError::Compile(
-                    resolution
-                        .errors
-                        .iter()
-                        .map(|e| {
-                            let (path, text) = &prelude_and_users[e.site.file];
-                            format!("{path}:{}: {} {}", line_of(text, e.site.span.start), e.code, e.message)
-                        })
-                        .collect(),
-                ));
+        let before = self.vm.shared_program().clone();
+        let applied = match self.vm.apply_reload(prepared) {
+            Ok(applied) => applied,
+            Err(e) => {
+                self.forget_olds();
+                return Err(refused(e));
             }
-            let prepared = self
-                .vm
-                .prepare_reload(&edit.path, &resolution)
-                .map_err(|e| GameplayError::Reload(format!("{e:?}")))?;
-            let applied = self
-                .vm
-                .apply_reload(prepared)
-                .map_err(|e| GameplayError::Reload(format!("{e}")))?;
-            install_math_effects(&mut self.vm);
-            self.stops.relink(&mut self.vm, None);
-            report.migrated += applied.migrated;
-            report.retained += applied.retained;
-        }
+        };
+        install_math_effects(&mut self.vm);
+        self.stops.relink(&mut self.vm, None);
+        let nothing = Catalog { behaviours: Vec::new(), components: Vec::new() };
+        let catalog = std::mem::replace(&mut self.catalog, nothing);
         self.take_sources(sources);
-        report.behaviours = self.catalog.behaviours.len();
         self.refresh_hooks();
-        // Refresh behaviour instances whose new definition added `on reload(old)` (or new hooks),
-        // migrating existing field values by name (preserving exact VM types), then run
-        // `on reload(old)` on every live behaviour that defines one.
-        for (index, old, raw_fields) in olds {
-            let instance = self.state.instances[index].clone();
-            if !instance.has(Lifecycle::Reload) {
-                continue;
+        for index in 0..self.state.instances.len() {
+            if let Err(fault) = self.catch_up(world, index, &before, &catalog) {
+                self.vm.forget_fault();
+                self.output.push_str(&format!("what is new in a script can not be made: {fault}\n"));
             }
-            let needs_refresh = match instance.object {
-                Value::Object(obj) => self
-                    .vm
-                    .heap()
-                    .object(obj)
-                    .ok()
-                    .and_then(|fields| fields.get("$hidl.lifecycle"))
-                    .and_then(|v| match v {
-                        Value::List(table) => self
-                            .vm
-                            .heap()
-                            .list(*table)
-                            .ok()
-                            .and_then(|items| items.get(Lifecycle::Reload as usize))
-                            .map(|slot| matches!(slot, Value::Null)),
-                        _ => None,
-                    })
-                    .unwrap_or(false),
-                _ => false,
-            };
-            if needs_refresh {
-                let rebuilt = self
-                    .build_instance(
-                        world,
-                        instance.entity,
-                        instance.id,
-                        &instance.type_name,
-                        &instance.field,
-                        &instance.authored,
-                    )
-                    .map_err(|f| GameplayError::Script(f.to_string()))?;
-                if let Value::Object(new_obj) = rebuilt.object.clone() {
-                    let new_keys: Vec<String> = self
-                        .vm
-                        .heap()
-                        .object(new_obj)?
-                        .iter()
-                        .map(|(k, _)| k.as_str().to_owned())
-                        .collect();
-                    for (k, v) in raw_fields {
-                        if new_keys.iter().any(|nk| nk == &k) {
-                            let _ = self.vm.heap_mut().set_field(new_obj, &k, v);
-                        }
-                    }
-                    let view_handle = self.state.views[&instance.entity].handle;
-                    let anchor = self.globals.anchor;
-                    let _ = self
-                        .vm
-                        .heap_mut()
-                        .set_field(view_handle, &instance.field, rebuilt.object.clone());
-                    let _ = self.vm.heap_mut().set_field(
-                        anchor,
-                        &format!("i{}", instance.id),
-                        rebuilt.object.clone(),
-                    );
-                }
-                self.state.instances[index].object = rebuilt.object;
-                self.state.instances[index].nodes = rebuilt.nodes;
-            }
+        }
+        let mut report = ReloadReport {
+            migrated: applied.migrated,
+            retained: applied.retained,
+            behaviours: self.catalog.behaviours.len(),
+            ..ReloadReport::default()
+        };
+        for (index, old) in olds {
             let ran = self.quietly(|host| host.call_hook(index, Lifecycle::Reload, &[old]));
             ran.map_err(|halt| GameplayError::Script(halt.to_string()))?;
             report.reload_hooks += 1;
         }
+        self.forget_olds();
+        self.touched.forget();
+        self.vm.finish_tick()?;
+        Ok(report)
+    }
+
+    fn forget_olds(&mut self) {
         for instance in &self.state.instances {
             let _ = self.vm.heap_mut().remove_field(self.globals.anchor, &format!("o{}", instance.id));
         }
-        self.touched.forget();
-        self.vm.finish_tick()?;
-        let _ = world;
-        Ok(report)
+    }
+
+    /// Gives an instance what a reload added to its behaviour or component. A new one is made for that, as
+    /// only its constructor knows what a field starts with. The instance stays the same object, because other
+    /// scripts and the routines that wait have it.
+    fn catch_up(
+        &mut self,
+        world: &World,
+        index: usize,
+        before: &Program,
+        catalog: &Catalog,
+    ) -> Result<(), ScriptFault> {
+        let instance = self.state.instances[index].clone();
+        let Value::Object(object) = instance.object else { return Ok(()) };
+        let name = &instance.type_name;
+        let declared = |catalog: &Catalog| {
+            let mut components = catalog.components.iter();
+            components.find(|c| c.name == *name).map_or(vec![], |c| c.fields.clone())
+        };
+        let (had, has) = (declared(catalog), declared(&self.catalog));
+        let outgrown = match instance.kind {
+            Kind::Component => had != has,
+            Kind::Behaviour => {
+                let now = self.catalog.behaviours.iter().find(|b| b.name == *name);
+                now.is_some_and(|b| self.vm.outgrown(before, name, b.def.constructor))
+            }
+        };
+        if instance.kind == Kind::Behaviour {
+            let dropped = self.vm.drop_fields(before, name, object);
+            self.trap(dropped, "construct", Some(&instance))?;
+        }
+        if !outgrown {
+            return Ok(());
+        }
+        let given = &instance.authored;
+        let made = self.build_instance(world, instance.entity, instance.id, name, &instance.field, given);
+        // It came with an own `nodes`, and the instance keeps the one it has.
+        if let Some(nodes) = instance.nodes {
+            let kept = Value::Object(nodes);
+            let _ = self.vm.heap_mut().set_field(self.globals.anchor, &format!("n{}", instance.id), kept);
+        }
+        let Value::Object(fresh) = made?.object else { return Ok(()) };
+        let done = match instance.kind {
+            Kind::Behaviour => self.vm.catch_up(before, object, fresh),
+            Kind::Component => self.catch_up_component(object, fresh, &had, &has),
+        };
+        self.trap(done, "construct", Some(&instance))
+    }
+
+    fn catch_up_component(
+        &mut self,
+        object: Handle<Object>,
+        fresh: Handle<Object>,
+        had: &[(String, Option<String>)],
+        has: &[(String, Option<String>)],
+    ) -> Result<(), Trap> {
+        let heap = self.vm.heap_mut();
+        for (name, _) in had.iter().filter(|(old, _)| !has.iter().any(|(now, _)| now == old)) {
+            heap.remove_field(object, name)?;
+        }
+        for field in has.iter().filter(|field| !had.contains(field)) {
+            let Some(new) = heap.object(fresh)?.get(&field.0).cloned() else { continue };
+            let value = match (heap.object(object)?.get(&field.0), new) {
+                (Some(Value::Int(n)), Value::F32(_)) => Value::F32(*n as f32),
+                (Some(Value::Int(n)), Value::F64(_)) => Value::F64(*n as f64),
+                (Some(Value::F32(n)), Value::F64(_)) => Value::F64(f64::from(*n)),
+                (Some(Value::F64(n)), Value::F32(_)) => Value::F32(*n as f32),
+                (_, new) => new,
+            };
+            heap.set_field(object, &field.0, value)?;
+        }
+        Ok(())
     }
 }
 
