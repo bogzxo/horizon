@@ -458,6 +458,10 @@ mod web {
         headers.set("Range", &range).map_err(describe)?;
         let with = web_sys::RequestInit::new();
         with.set_headers(&headers);
+        // Few requests run at once, so one that never ends would keep its place from the others. A slow line of 32 KB a
+        // second still gets everything.
+        let limit = 30_000 + u32::try_from(size / 32).unwrap_or(u32::MAX).min(600_000);
+        with.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(limit)));
         let request = web_sys::Request::new_with_str_and_init(url, &with).map_err(describe)?;
         let response = answer(&request).await?;
         if response.status() == 206 {
