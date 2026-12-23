@@ -183,6 +183,7 @@ pub enum GiMode {
     Sky,
     #[default]
     Probes,
+    /// Not there yet. It is drawn as `Probes`, and no preset asks for it.
     RadianceCache,
 }
 
@@ -301,7 +302,6 @@ impl Settings3D {
             detail_distance: 250.0,
             shadow_pool: [8192, 4096],
             shadow_page_limit: 512,
-            gi: GiMode::RadianceCache,
             glass_layers: 4,
             geometry_heap_bytes: 2 << 30,
             ..Self::default()
