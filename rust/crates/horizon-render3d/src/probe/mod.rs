@@ -74,6 +74,7 @@ pub const PASSES: &[PassDesc] = &[
             filtering(9, C),
             storage_texture(10, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
             texture_smooth(11, C, FLAT),
+            texture_load(12, C),
             bindings()[0],
             bindings()[1],
         ]],
@@ -99,12 +100,15 @@ struct Kit {
 /// The pyramid, with a group and a size for each level.
 struct Near {
     made_for: u64,
+    texture: wgpu::Texture,
     view: wgpu::TextureView,
     levels: Vec<(wgpu::BindGroup, [u32; 2])>,
 }
 
 struct Mirrored {
     target: Target,
+    /// The first level of the pyramid as it was in the last frame.
+    near: Target,
     smaller: Target,
 }
 
@@ -171,7 +175,7 @@ impl Kit {
             (group, size.map(|v| (v >> mip).max(1)))
         });
         let levels = levels.collect();
-        Near { made_for, view: target.view, levels }
+        Near { made_for, texture: target.texture, view: target.view, levels }
     }
 
     fn last(&self, ctx: &FrameContext<'_>, near: &Near, mirrored: &Mirrored, last: &wgpu::TextureView) -> Last {
@@ -198,6 +202,7 @@ impl Kit {
             (9, Sampler(&self.sampler)),
             (10, TextureView(&mirrored.target.view)),
             (11, TextureView(&targets.occlusion)),
+            (12, TextureView(&mirrored.near.view)),
             boxes,
             images,
         ];
@@ -267,7 +272,9 @@ impl Probe {
             let size = ctx.targets.size;
             let half = size.map(|v| v.div_ceil(2));
             let levels = LEVELS.min(half[0].max(half[1]).ilog2() + 1);
+            let near_size = if rays { size.map(|v| v.div_ceil(2)) } else { [1; 2] };
             let mirrored = Mirrored {
+                near: Target::new(ctx.gpu, "nearest depths of the last frame", near_size, 1, HZB_FORMAT, TextureUsages::COPY_DST),
                 target: Target::new(ctx.gpu, "reflections", size, 1, HDR_FORMAT, TextureUsages::STORAGE_BINDING | TextureUsages::RENDER_ATTACHMENT),
                 smaller: Target::new(ctx.gpu, "last picture, smaller", half, levels, HDR_FORMAT, TextureUsages::STORAGE_BINDING),
             };
@@ -314,6 +321,11 @@ impl Probe {
                 kit.run(&mut pass, BLUR, group, *size);
             }
             kit.run(&mut pass, REFLECTED, &last.reflect, ctx.targets.size);
+        }
+        drop(pass);
+        if rays {
+            let size = mirrored.near.texture.size();
+            ctx.encoder.copy_texture_to_texture(near.texture.as_image_copy(), mirrored.near.texture.as_image_copy(), size);
         }
     }
 }
