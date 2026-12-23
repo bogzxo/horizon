@@ -202,6 +202,131 @@ fn a_new_field_that_fails_is_told() {
     let said = game.host.take_output();
     println!("{said}");
     assert!(said.contains("Game.hor:7"), "{said}");
+    // It is 0 until then, so a hook that calculates with it goes on.
+    let uses = GAME
+        .replace(FIELD, "var late: int = 0; var extra: int = 5 / (speed - 7);")
+        .replace(COUNTS, "this.count += 1 + this.extra;");
+    game.save(&[("Game.hor", &uses)]).unwrap();
     game.steps(1);
-    assert_eq!(game.walker("count"), 4.0);
+    assert_eq!((game.walker("count"), game.walker("extra")), (4.0, 0.0));
+}
+
+/// How often a script made a value, and an object of a class that no scene knows.
+const COUNTED: &str = r#"var made: int = 0;
+func next(): int { made += 1; return made; }
+class Purse {
+    var gold: int = 5;
+}
+component Health {
+    max: int = 120,
+    current: int = 100
+}
+behaviour Walker(speed: int = 2) {
+    var count: int = next();
+    var purse: Purse = Purse();
+    var gold: int = 0;
+    var before: int = 0;
+    on fixed_tick(dt) {
+        this.count += 10;
+        this.speed += 1;
+        this.gold = this.purse.gold;
+        this.before = made;
+    }
+}
+"#;
+
+#[test]
+fn only_what_is_new_is_calculated() {
+    let mut game = Game::new(&[("Game.hor", COUNTED)]);
+    game.steps(3);
+    assert_eq!((game.walker("count"), game.walker("speed"), game.walker("before")), (31.0, 10.0, 1.0));
+    let text = COUNTED
+        .replace("var gold: int = 5;", "var gold: int = 5;\n    var silver: int = this.gold * 100 + next();")
+        .replace(
+            "var gold: int = 0;",
+            "var gold: int = 0;\n    var half: int = this.count - 1;\n    var given: int = speed;",
+        )
+        .replace("this.purse.gold;", "this.purse.silver;");
+    // One that goes at the same time changes nothing about it.
+    let text = text
+        .replace("Purse = Purse();", "Purse = Purse();\n    var more: int = next();")
+        .replace("    var gold: int = 0;\n", "");
+    let text = text.replace("this.gold = this.purse.silver;", "this.before = this.purse.silver;");
+    game.save(&[("Game.hor", &text)]).unwrap();
+    assert_eq!(game.host.take_output(), "");
+    // From what the hero has now, and not from what it started with.
+    assert_eq!((game.walker("half"), game.walker("given")), (30.0, 10.0));
+    game.steps(1);
+    assert_eq!((game.walker("count"), game.walker("before"), game.walker("more")), (41.0, 3.0, 3.0));
+    assert!(game.host.script_field(game.hero, "walker", "gold").is_none());
+}
+
+#[test]
+fn a_start_value_that_failed_is_made_when_it_is_corrected() {
+    let mut game = Game::new(&[("Game.hor", COUNTED)]);
+    game.steps(3);
+    let with = |value: &str| {
+        COUNTED.replace("var gold: int = 0;", &format!("var gold: int = 0;\n    var part: int = {value};"))
+    };
+    game.save(&[("Game.hor", &with("60 / (this.gold - 5)"))]).unwrap();
+    let said = game.host.take_output();
+    assert!(said.contains("Game.hor:14"), "{said}");
+    game.steps(1);
+    game.save(&[("Game.hor", &with("60 / (this.gold - 3)"))]).unwrap();
+    assert_eq!(game.host.take_output(), "");
+    assert_eq!((game.walker("part"), game.walker("count")), (30.0, 41.0));
+}
+
+#[test]
+fn a_field_that_changes_its_type_under_a_routine_leaves_the_game_running() {
+    let uses = [
+        ("bool", "false", "if this.late { println(\"yes\"); }", Value::Bool(false)),
+        ("text", "\"no\"", "let t: text = this.late;", Value::String("no".into())),
+        ("vec2", "vec2(1, 2)", "let x = this.late.x + 1;", Value::Vector(vec![1.0, 2.0])),
+    ];
+    for (ty, value, used, now) in uses {
+        let mut game = Game::new(&[("Game.hor", GAME)]);
+        game.steps(3);
+        // The routine still writes `count`, a number, when it goes on.
+        let field = format!("var early: int = 1; var late: {ty} = {value};");
+        let text = GAME.replace(FIELD, &field).replace("this.late = this.count;", "");
+        game.save(&[("Game.hor", &text.replace(COUNTS, &format!("this.count += 1; {used}")))]).unwrap();
+        game.steps(4);
+        let said = game.host.take_output();
+        assert!(said.contains("Game.hor:10") && said.contains(&format!("'late' of Walker is {ty}, not int")), "{said}");
+        assert_eq!(said.lines().count(), 1, "{said}");
+        assert_eq!(game.host.script_field(game.hero, "walker", "late"), Some(now));
+        assert_eq!(game.walker("count"), 7.0);
+    }
+}
+
+#[test]
+fn every_game_throws_its_dice_differently_and_a_rewound_one_the_same_way() {
+    let dice = |seed: &str| {
+        let mut game = Game::new(&[(
+            "Game.hor",
+            &GAME
+                .replace("this.late = this.count;", "")
+                .replace(COUNTS, "this.late = random.int(1, 1000000000);")
+                .replace("on ready {", &format!("on ready {{ {seed}")),
+        )]);
+        game.host.record_history(60);
+        game.steps(8);
+        game
+    };
+    let throws = |game: &mut Game| {
+        let one = |game: &mut Game| {
+            game.steps(1);
+            game.walker("late")
+        };
+        [(); 4].map(|()| one(game))
+    };
+    let mut game = dice("");
+    let there = game.host.tick();
+    let first = throws(&mut game);
+    game.host.rewind_to_tick(&mut game.world, there).unwrap();
+    assert_eq!(throws(&mut game), first, "after going back");
+    assert_ne!(throws(&mut dice("")), first, "in a new game");
+    let known = throws(&mut dice("random.seed(7);"));
+    assert_eq!(throws(&mut dice("random.seed(7);")), known, "with a seed of its own");
 }

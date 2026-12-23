@@ -103,7 +103,6 @@ project {
     entry: Starter.main,
     typing: checked,
     entry_scene: "scenes/Main.scene.hor",
-    tick_rate: 60,
     layers: [ground, actors, pickups],
     tags: [player, pickup, hazard],
     actions: [move_x, jump, fire],
@@ -956,6 +955,35 @@ behaviour Ticker() {
     assert!(read(&host, units[1], "task_first", "total").contains("45"));
     let count = read(&host, units[2], "ticker", "count");
     assert!(count.contains(&ticks.to_string()), "{count} after {ticks} ticks");
+}
+
+/// A task that fails is told with its line although nobody awaits it, and the game goes on.
+#[test]
+fn a_task_that_fails_unnoticed_is_printed_once() {
+    let script = ScriptSource::new(
+        "scripts/Mill.hor",
+        "thread func share(n: int): int {
+    return 10 / n;
+}
+behaviour Mill() {
+    on fixed_tick(dt) {
+        share(0);
+    }
+}
+",
+    );
+    let mut host = GameplayHost::new(vec![script], None, Vec::new()).unwrap();
+    let mut world = World::new();
+    let mill = world.spawn("Mill");
+    world.add(mill, horizon::gameplay::ScriptBinding::new("Mill", Vec::new())).unwrap();
+    world.initialize_all();
+    let mut printed = String::new();
+    for _ in 0..200 {
+        host.step(&mut world, DT, &TickInput::default()).unwrap();
+        printed += &host.take_output();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(printed, "Task 'share' failed at scripts/Mill.hor:2: Division by zero: 10 / 0\n");
 }
 
 /// The limit is one frame at 60 Hz, for the dev profile. An optimized build is several times as fast and would pass
