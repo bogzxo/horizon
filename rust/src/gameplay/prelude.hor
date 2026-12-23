@@ -34,7 +34,7 @@ class WorldView { public:
     func query(tag: text): dynamic => this.by_tag[tag] ?? [];
 }
 class BodyView { public:
-    var velocity = (0.0, 0.0);
+    var velocity: dynamic = vec2(0.0, 0.0);
     var _grounded: bool = false;
     var _walled: bool = false;
     func on_floor(): bool => this._grounded;
