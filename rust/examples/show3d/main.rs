@@ -38,6 +38,8 @@ mod scene;
 mod shifting;
 mod stage;
 mod still;
+#[allow(dead_code)]
+mod volumes;
 mod walk;
 
 use std::path::{Path, PathBuf};

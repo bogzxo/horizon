@@ -26,6 +26,7 @@ struct SunLevel {                     // 32 bytes
     turned: u32,                      // 1 when the next level was drawn for another direction of the sun
     pad0: u32, pad1: u32, pad2: u32,
 }
+/// `candela` is below 0 in the second entry of a lamp that has moved, for the views that follow it.
 struct MarkLight { position: vec3<f32>, range: f32, first: u32, count: u32, candela: f32, source_radius: f32 }
 struct Shadows {
     frame: u32, slots: u32, columns: u32, rows: u32,         // of the atlas, in pages

@@ -122,6 +122,15 @@ impl Pose3D {
         self.captured == 2 && self.previous != self.current
     }
 
+    /// Whether another capture would leave it as it is.
+    pub(crate) fn is_settled(&self) -> bool {
+        let bits = |pose: &Transform3D| {
+            let (position, rotation, scale) = (pose.position, pose.rotation, pose.scale);
+            (position.to_array().map(f32::to_bits), rotation.to_array().map(f32::to_bits), scale.to_array().map(f32::to_bits))
+        };
+        self.captured == 2 && bits(&self.previous) == bits(&self.current)
+    }
+
     /// The next capture starts afresh, with nothing to blend from.
     pub(crate) fn forget_captures(&mut self) {
         self.captured = 0;

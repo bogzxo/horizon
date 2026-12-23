@@ -1,5 +1,4 @@
-//! The engine's own 2D types in a [`Registry`], under the C# full names so `.scene.hor` files
-//! written for the C# engine load unchanged.
+//! The engine's own 2D types in a [`Registry`].
 //!
 //! | `type` | Rust | properties |
 //! |---|---|---|
@@ -10,10 +9,6 @@
 //! | `Horizon.Rendering.Text.Text2DComponent` | [`Text2D`] | `Text`, `FontPath`, `Scale`, `Size`, `Color`, `Alignment`, `SortingLayer`, `OrderInLayer`, `Offset` |
 //! | `Horizon.Rendering.NaniteMesh3D` and every other 3D component (feature `nanite`) | [`components3d`](crate::components3d) | the names of its fields |
 //! | `Horizon.Physics.PhysicsBodyComponent2D` | `RigidBody2D` (feature `gameplay`) | `SimulationType`, `Mass`, `Restitution`, `LinearDrag`, `GravityScale`, `MaxFallSpeed`, `StopsFlush`, `Friction`, `ContinuousCollision`, `PassesOneWay`, `CollisionGroup`, `CollisionLayer`, `CollisionMask` |
-//!
-//! Entity types: `Horizon.Engine.SceneNode2D` (also `Empty`, `Entity`), `Sprite`
-//! (`Horizon.Rendering.Spriting.Sprite`, also `Sprite2D`), `AnimatedSprite2D`, `Text2D`
-//! (`Text`), `PhysicsBody2D` (`RigidBody2D`).
 
 use glam::Vec2;
 use horizon_core::Insets;
@@ -40,8 +35,6 @@ pub const TEXT_2D: &str = "Horizon.Rendering.Text.Text2DComponent";
 pub const PARTICLE_EMITTER: &str = "Horizon.Rendering.Particles.ParticleEmitter";
 pub const PARTICLE_RENDERER: &str = "Horizon.Rendering.Particles.ParticleRenderer2D";
 pub const PHYSICS_BODY: &str = "Horizon.Physics.PhysicsBodyComponent2D";
-/// What a document's entity is when its Rust entity is just a name, transform and components.
-pub const SCENE_NODE: &str = "Horizon.Engine.SceneNode2D";
 
 /// The size, in the text's own units, one unit of C# `Text2DComponent.Scale` stands for.
 const TEXT_BASE_SIZE: f32 = 16.0;
@@ -161,10 +154,7 @@ pub fn register(registry: &mut Registry) {
         .register(sprite_animator())
         .register(text_2d())
         .register(camera_controller())
-        .register(tile_map())
-        .entity_preset("Horizon.Engine.Camera2D", &[CAMERA_CONTROLLER], None, &[])
-        .entity_preset("Camera", &[CAMERA_CONTROLLER], None, &[])
-        .entity_preset(TILE_MAP, &[TILE_MAP], None, &[]);
+        .register(tile_map());
     #[cfg(feature = "audio")]
     registry
         .register(audio_source())
@@ -173,63 +163,12 @@ pub fn register(registry: &mut Registry) {
                 horizon_audio::SceneAudioListener2D::new(Vec2::ZERO)
             })
             .category("Audio"),
-        )
-        .entity_preset(AUDIO_SOURCE, &[AUDIO_SOURCE], None, &[])
-        .entity_preset("Audio", &[AUDIO_SOURCE], None, &[])
-        .entity_preset(AUDIO_LISTENER, &[AUDIO_LISTENER], None, &[]);
+        );
     #[cfg(feature = "gameplay")]
     registry
         .register(physics_body())
         .register(particle_emitter(PARTICLE_EMITTER))
-        .register(particle_emitter(PARTICLE_RENDERER))
-        .entity_preset(PARTICLE_EMITTER, &[PARTICLE_EMITTER], None, &[])
-        .entity_preset(PARTICLE_RENDERER, &[PARTICLE_RENDERER], None, &[]);
-
-    let sprite = [SPRITE_RENDERER];
-    let sprite_size = Some(Vec2::new(64.0, 64.0));
-    registry
-        .entity_preset(SCENE_NODE, &[], None, &[])
-        .entity_preset("Empty", &[], None, &[])
-        .entity_preset("Entity", &[], None, &[])
-        .entity_preset(
-            "Horizon.Rendering.Spriting.Sprite",
-            &sprite,
-            sprite_size,
-            &[],
-        )
-        .entity_preset("Sprite2D", &sprite, sprite_size, &[])
-        .entity_preset(
-            "AnimatedSprite2D",
-            &[SPRITE_RENDERER, SPRITE_ANIMATOR],
-            sprite_size,
-            &[],
-        )
-        .entity_preset(
-            "Text2D",
-            &[TEXT_2D],
-            None,
-            &[("Text", Value::String("Text".to_owned()))],
-        )
-        .entity_preset(
-            "Text",
-            &[TEXT_2D],
-            None,
-            &[("Text", Value::String("Text".to_owned()))],
-        );
-    #[cfg(feature = "gameplay")]
-    registry
-        .entity_preset(
-            "PhysicsBody2D",
-            &[PHYSICS_BODY],
-            Some(Vec2::new(48.0, 48.0)),
-            &[("BoxSize", props::vec2_value(Vec2::splat(48.0)))],
-        )
-        .entity_preset(
-            "RigidBody2D",
-            &[PHYSICS_BODY],
-            Some(Vec2::new(48.0, 48.0)),
-            &[("BoxSize", props::vec2_value(Vec2::splat(48.0)))],
-        );
+        .register(particle_emitter(PARTICLE_RENDERER));
 }
 
 fn spawn_point() -> ComponentType<SpawnPoint2D> {

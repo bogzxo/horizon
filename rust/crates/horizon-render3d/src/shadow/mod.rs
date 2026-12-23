@@ -27,15 +27,17 @@ mod still;
 mod tests;
 
 use std::mem::offset_of;
+use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use horizon_nanite::MAX_BVH_LEVELS;
 use horizon_nanite::gpu::*;
+use wgpu::util::DownloadBuffer;
 use wgpu::{BindGroupEntry, BindGroupLayoutEntry, BindingResource, ShaderStages};
 
 use self::clip::{LEVELS, PAGE_TEXELS, PAGES, SPARE, SunClip};
-use self::local::{Held, LOCAL_VIEWS, LocalViews, SHADOW_LIGHTS};
+use self::local::{Held, LOCAL_VIEWS, LocalViews, Progress, SHADOW_LIGHTS};
 use self::passes::{Pipeline, Resources, Stage};
 use self::still::Still;
 use crate::capture::view_slots;
@@ -131,6 +133,9 @@ const S_UNDER: std::ops::Range<u64> = 640..652;
 /// Work by level and by rank.
 const S_WORK_SUMS: std::ops::Range<u64> = 656..752;
 const S_JOINED: u64 = 505;
+/// A bit for each view of a lamp with something missing.
+const S_LATE: u64 = 752;
+const LATE_WORDS: usize = LOCAL_VIEWS / 32;
 const ARGS: [&str; 6] = ["touch", "instances", "clusters", "expand", "triangles", "groups"];
 const A_CLEAR: u64 = ARGS.len() as u64;
 const A_DRAWS: u64 = A_CLEAR + 1;
@@ -350,6 +355,9 @@ pub struct Shadow {
     kit: Option<Kit>,
     cameras: Vec<CameraState>,
     locals: LocalViews,
+    late: Late,
+    /// The views of a lamp are new in this frame, and what they need has to be known at once.
+    follows: bool,
     scratch: Scratch,
     /// Views of local lights that have to be drawn again in this frame.
     stale: [u32; VIEWS.div_ceil(32)],
@@ -387,6 +395,35 @@ pub struct Shadow {
     #[cfg(test)]
     times: Option<(wgpu::QuerySet, u32)>,
 }
+/// What the GPU says of the views of lamps, some frames later.
+#[derive(Default)]
+struct Late {
+    /// The frame it is from, and a bit for each view with something missing.
+    answer: Arc<Mutex<(u32, [u32; LATE_WORDS])>>,
+}
+
+impl Late {
+    /// `clock` is the last recorded frame.
+    fn ask(&self, gpu: &Gpu, state: &wgpu::Buffer, clock: u32) {
+        let answer = self.answer.clone();
+        let words = state.slice(S_LATE * 4..(S_LATE + LATE_WORDS as u64) * 4);
+        DownloadBuffer::read_buffer(&gpu.device, &gpu.queue, &words, move |bytes| {
+            // Without an answer the lamp waits for the next one.
+            if let (Ok(bytes), Ok(mut answer)) = (bytes, answer.lock()) {
+                *answer = (clock, bytemuck::pod_read_unaligned(&bytes));
+            }
+        });
+    }
+
+    /// Whether these views had all that pixels want in a frame that is not older than `since`.
+    fn has_all(&self, held: &Held, since: u32) -> bool {
+        let Ok(answer) = self.answer.lock() else { return false };
+        let (clock, late) = &*answer;
+        *clock >= since
+            && (held.first..held.first + held.count).all(|view| late[view as usize / 32] >> (view % 32) & 1 == 0)
+    }
+}
+
 /// Before the first pass, then after finding the pages, after finding the clusters, and after drawing.
 #[cfg(test)]
 const MARKS: u32 = 4;
@@ -524,6 +561,8 @@ impl Shadow {
             kit: None,
             cameras: vec![],
             locals: LocalViews::new(),
+            late: Late::default(),
+            follows: false,
             scratch: Scratch {
                 page_views: Box::new([Zeroable::zeroed(); VIEWS]),
                 sampled: Box::new([Zeroable::zeroed(); VIEWS]),
@@ -607,6 +646,9 @@ impl Shadow {
             self.loading = arrived || missing != 0;
             self.resting = self.rests(ctx, everything || arrived);
             if !self.resting {
+                if let Some(kit) = self.kit.as_ref().filter(|_| self.locals.is_late()) {
+                    self.late.ask(ctx.gpu, &kit.pool.state, self.clock);
+                }
                 self.clock += 1;
                 self.begin_frame(ctx, everything, arrived);
             }
@@ -629,6 +671,7 @@ impl Shadow {
         let world = ctx.world;
         let same = self.still.same(world)
             && !everything
+            && !self.locals.is_late()
             && !ctx.targets.capture
             && self.cameras.iter().all(|camera| !wants_sun(world) || camera.clip.is_settled())
             && world.moved.is_empty()
@@ -675,11 +718,23 @@ impl Shadow {
         *stale = if everything { [u32::MAX; VIEWS.div_ceil(32)] } else { Default::default() };
         let views = if world.views.is_empty() { std::slice::from_ref(ctx.view) } else { &world.views };
         let lights = &world.lights[..world.lights.len().min(MAX_LIGHTS as usize)];
+        let (settings, late) = (&ctx.view.settings, &self.late);
+        let progress = Progress {
+            clock: self.clock,
+            at_once: everything
+                || views.iter().any(|view| view.cut)
+                || ctx.targets.capture
+                || (settings.shadow_page_limit, settings.shadow_work_limit) == (0, 0),
+            done: &|held, since| late.has_all(held, since),
+        };
+        let before = *stale;
         self.locals.update(
             lights,
+            &progress,
             |position, range| pixel_near(views, position, range),
             |view| stale[(SUN_VIEWS + view) / 32] |= 1 << ((SUN_VIEWS + view) % 32),
         );
+        self.follows = before != *stale;
         for (first, held) in self.scratch.first_views.iter_mut().zip(self.locals.held()) {
             *first = if held.count == 0 { 0 } else { SUN_VIEWS as u32 + held.first };
         }
@@ -790,7 +845,7 @@ impl Shadow {
         state.geometry = geometry;
 
         let mut lights = 0;
-        for (number, held) in self.locals.held().iter().enumerate().filter(|(_, held)| held.count != 0) {
+        for (number, held, is_next) in self.locals.all() {
             let Held { first: from, count, .. } = *held;
             for face in 0..count {
                 let view = self.locals.view(held, face);
@@ -824,11 +879,13 @@ impl Shadow {
             }
             let light = &ctx.world.lights[number];
             shadows.lights[lights] = MarkLight {
-                position: (Vec3::from(light.position) - camera.position).into(),
+                position: (held.position() - camera.position).into(),
                 range: light.range,
                 first: SUN_VIEWS as u32 + from,
                 count,
-                candela: Vec3::from(light.color).dot(Vec3::new(0.2126, 0.7152, 0.0722)),
+                // Below 0 for those that nobody sees yet.
+                candela: Vec3::from(light.color).dot(Vec3::new(0.2126, 0.7152, 0.0722))
+                    * if is_next { -1.0 } else { 1.0 },
                 source_radius: light.source_radius,
             };
             lights += 1;
@@ -864,7 +921,8 @@ impl Shadow {
         shadows.work_limit = limit(settings.shadow_work_limit);
         // One pixel in 16, and in four frames each of those that are two apart.
         let turn = [[0, 0], [2, 2], [2, 0], [0, 2]][self.clock as usize % 4];
-        (shadows.mark_step, shadows.mark_at) = if whole || self.thorough { (2, [0; 2]) } else { (4, turn) };
+        (shadows.mark_step, shadows.mark_at) =
+            if whole || self.thorough || self.follows { (2, [0; 2]) } else { (4, turn) };
         bytemuck::cast_slice_mut::<_, u32>(&mut shadows.stale)[..stale.len()].copy_from_slice(&stale);
         state.frame = self.clock;
         gpu.queue.write_buffer(&state.page_views, 0, bytemuck::bytes_of(&**page_views));
@@ -901,6 +959,7 @@ impl Shadow {
         if first {
             encoder.clear_buffer(&pool.state, S_BOXES * 4, Some(4));
             encoder.clear_buffer(&pool.state, S_JOINED * 4, Some(4));
+            encoder.clear_buffer(&pool.state, S_LATE * 4, Some(LATE_WORDS as u64 * 4));
         }
         encoder.clear_buffer(&pool.state, (S_BOXES + 1) * 4, Some((S_COARSER - S_BOXES - 1) * 4));
         encoder.copy_buffer_to_buffer(&pool.state, S_COARSER * 4, &scene.shadow_table, COARSER_AT * 4, 4);

@@ -622,10 +622,12 @@ sequenceDiagram
     R->>W: read page n into a pooled 128 KiB block
     W->>W: read the range, check its SHA-256
     W-->>R: filled block
-    R->>GPU: write_buffer(heap), then page_table[n] = slot
+    R->>GPU: write_buffer(heap), then page_table[n] = first word of the slot
     Note over GPU: next frame the group refines
 ```
 
+- **The coarsest level of a mesh is always in the heap, and most meshes share a page for it.** It takes 0.8 KB in half of the Bistro's meshes and 11 KB at most, so a page for each of the 780 would be 97.5 MB of which 0.7 are used. The level is cut out of its page, which `MeshAsset::coarsest` does, and gets a virtual page of its own behind those of the mesh. The page it was cut out of is loaded only when something finer is wanted. If the level is spread over several pages, those stay in the heap as they are.
+- The page table says at which word of the heap a page starts, because a coarsest level may start anywhere in a slot.
 - At most 32 pages (4 MiB) are uploaded a frame.
 - The page table is written after the page in the same queue order, so a shader never sees a slot before its data.
 - Eviction takes the page with the oldest stamp that has no resident dependants. Before a slot is reused, the table entry is cleared and one frame passes.
@@ -1039,7 +1041,7 @@ const PREFIX_WORDS = 8u;   // grid_origin.xyz, grid_step, uv_min.xy, uv_extent.x
 struct Triangle { vertices: vec3<u32>, material_slot: u32 }
 
 fn cluster_data(cluster: u32) -> u32 {
-    return page_slots[headers[cluster].page] * PAGE_WORDS + headers[cluster].data_offset;
+    return page_slots[headers[cluster].page] + headers[cluster].data_offset;
 }
 fn vertex_count(cluster: u32) -> u32 { return headers[cluster].counts & 255u; }
 fn triangle_count(cluster: u32) -> u32 { return (headers[cluster].counts >> 8u) & 255u; }
@@ -1386,8 +1388,10 @@ Time of the raster in the forest, preset high, on the RTX 3060 at 2560x1440, in 
 
 So the counters go, and the tests stay: without them there is little to win, and they keep a damaged mesh from reading what isn't its own. On the street, where the hardware draws most triangles, there is nothing to measure.
 
+The shaders of lighting, of the shadow bits and of the light probes come here too. In the restaurant with its 122 lamps, in the evening on DX12 at 2560x1440, lighting took 14.65 ms with the counters and 12.96 and 12.90 ms without, and the other passes stayed as they were. Another program was on the card in these runs.
+
 - Only shaders of the engine whose loops are known to end come here. Shaders written by users are made with `create_shader_module`. The test `every_loop_of_our_own_shaders_is_known_to_end` names the files that may call `own_shader` and every loop in their shaders, and fails for any other.
-- A loop is known to end when it counts up by a fixed step to a number that has a limit of its own, whatever is in the buffers. There are three kinds: over the pixels between two corners that are cut to the view, over a number of things that is a constant, and over the vertices or triangles of a cluster or the clusters of a leaf, whose counts have at most 8 bits.
+- A loop is known to end when it counts up by a fixed step to a number that has a limit of its own, whatever is in the buffers. There are five kinds: over the pixels between two corners that are cut to the view, over a number of things that is a constant, over the vertices or triangles of a cluster or the clusters of a leaf, whose counts have at most 8 bits, over the lights or volumes, whose number the renderer has cut to the room there is, and over the bits of a word. The last one takes a bit away in each round, and the test looks for that line.
 - `HORIZON_SHADER_CHECKS=all` turns the counters on again. Debug builds always have them. The GPU tests run once with it and once without: with it an endless loop shows as a wrong picture instead of a lost device.
 
 Meshes are checked besides, so that the tests in the shaders never have anything to do. `horizon_nanite::format::check_tables` looks at the tables of every mesh the renderer takes, from a file or not, and `page_is_sound` at every page that is read: its hash, and that its triangles name only vertices and materials that are there.

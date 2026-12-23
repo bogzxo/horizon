@@ -1102,6 +1102,18 @@ fn motion_leads_back_to_the_last_frame() {
             scene.instances[i].prev_world = before;
         }
         let mut loaded = rig.load(&scene);
+        // Two kilometres out a 32-bit place has steps of an eighth of a millimetre, so nothing may be counted from the origin.
+        let away = Vec3::new(1000.0, 50.0, -2000.0);
+        let mut far = Scene::crowd(60, 0.2..1.0, &mut Random(8));
+        everything_first(&mut far);
+        far.instances.clone_from(&scene.instances);
+        for instance in &mut far.instances {
+            for i in 0..3 {
+                instance.world[i][3] += away[i];
+                instance.prev_world[i][3] += away[i];
+            }
+        }
+        let mut far_away = rig.load(&far);
         // By up to a quarter of a metre.
         const POWER: u32 = 12;
         scene.sway(POWER);
@@ -1113,9 +1125,15 @@ fn motion_leads_back_to_the_last_frame() {
             ..still
         };
         let flat = |c: Camera| Camera { projection: Projection3D::Orthographic { height: 9.0 }, ..c };
-        for (label, camera, previous) in
-            [("still", still, still), ("moving", still, turned), ("orthographic", flat(still), flat(turned)), ("wind", still, turned)]
-        {
+        let out = |c: Camera| Camera { position: c.position + away, ..c };
+        for (label, camera, previous) in [
+            ("still", still, still),
+            ("moving", still, turned),
+            ("orthographic", flat(still), flat(turned)),
+            ("wind", still, turned),
+            ("still, far away", out(still), out(still)),
+            ("moving, far away", out(still), out(turned)),
+        ] {
             let view = View3D { extent: [800, 450], camera, previous, cut: false, ..Default::default() };
             let size = Vec2::new(800.0, 450.0);
             let inputs = crate::view::ViewInputs {
@@ -1129,7 +1147,11 @@ fn motion_leads_back_to_the_last_frame() {
             if windy {
                 crate::wind::tests::blow(&mut uniform, 4.0);
             }
-            let loaded = if windy { &mut in_the_wind } else { &mut loaded };
+            let (scene, loaded) = match label {
+                "wind" => (&scene, &mut in_the_wind),
+                _ if label.ends_with("away") => (&far, &mut far_away),
+                _ => (&scene, &mut loaded),
+            };
             let image = shade_with(&mut rig, loaded, &view, &uniform, HardwareRaster::MeshShaders);
             let matrix = |m: [[f32; 4]; 4]| DMat4::from_cols_array_2d(&m.map(|c| c.map(f64::from)));
             let (now, then) = (matrix(uniform.view_proj), matrix(uniform.prev_view_proj));
@@ -1180,7 +1202,7 @@ fn motion_leads_back_to_the_last_frame() {
                 let room = expected.abs() * size.as_dvec2() / 1024.0;
                 worst = worst.max((off - room).max_element());
                 let place = format!("{} {label}, pixel {pixel}: {}, not {expected}", rig.name, image.motion[pixel]);
-                if label == "still" && (id[0] == 0 || scene.visible[id[0] as usize - 1].instance % 2 == 0) {
+                if label.starts_with("still") && (id[0] == 0 || scene.visible[id[0] as usize - 1].instance % 2 == 0) {
                     assert!(image.motion[pixel].abs().max_element() < 2e-5, "{place}");
                 }
             }

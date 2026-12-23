@@ -15,7 +15,7 @@ use horizon_nanite::mesh3d::primitives;
 use self::rig::*;
 use self::room::{near_joints, room};
 use self::yard::*;
-use super::{BOX_CAP, PAGE_TEXELS, S_BOXES};
+use super::{BOX_CAP, Held, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES};
 use crate::light::tests::Stage;
 use crate::material::textures::{MapArrays, MapKind, map_handle};
 use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D};
@@ -351,78 +351,186 @@ fn a_page_over_the_limit_shows_its_old_shadow() {
 }
 
 /// The work of a frame stays near its limit when everything moves, no page that is wanted is hidden for it, and at the
-/// end all are right.
+/// end all are right. A scene that has just opened may go over it for ten frames, though none of them does more than twice an
+/// even part of all the work.
 #[test]
 #[ignore = "needs a GPU"]
 fn work_over_the_limit_waits() {
     each("work_over_the_limit_waits", |name, gpu| {
-        const LIMIT: u32 = 150;
-        let start = || Rig::new(name, gpu.clone(), &meshes(), yard([1280, 720], POOL));
-        let (mut rig, mut other) = (start(), start());
-        rig.world.views[0].cut = false;
-        rig.world.views[0].settings.shadow_work_limit = LIMIT;
-        rig.draw();
-        let all = rig.pairs();
-        let movers: Vec<_> = (1..63).collect();
-        let mut most = 0;
-        for _ in 0..10 {
-            shift(&mut rig, &movers, Vec3::new(0.02, 0.0, 0.01));
+        // The second one is less than an even part, so only there the hurry has something to do.
+        for limit in [150, 40] {
+            let start = || Rig::new(name, gpu.clone(), &meshes(), yard([1280, 720], POOL));
+            let (mut rig, mut other) = (start(), start());
+            rig.world.views[0].cut = false;
+            rig.world.views[0].settings.shadow_work_limit = limit;
             rig.draw();
-            // `pages` fails when one that is wanted is hidden.
-            rig.pages();
-            most = most.max(rig.pairs());
+            let all = rig.pairs();
+            let movers: Vec<_> = (1..63).collect();
+            let mut frames = vec![];
+            for _ in 0..2 * super::OPENS_IN {
+                shift(&mut rig, &movers, Vec3::new(0.02, 0.0, 0.01));
+                rig.draw();
+                // `pages` fails when one that is wanted is hidden.
+                rig.pages();
+                frames.push(rig.pairs());
+            }
+            let mut turns = 1;
+            while rig.drawn() > 0 {
+                rig.draw();
+                frames.push(rig.pairs());
+                turns += 1;
+                assert!(turns < 200, "{name}: turn {turns}");
+            }
+            println!("{name}: {all} pairs for all, limit {limit}, {turns} frames until all pages were right, pairs {frames:?}");
+            let (opening, later) = frames.split_at(super::OPENS_IN as usize);
+            let most = |frames: &[u32]| frames.iter().copied().max().unwrap_or(0);
+            let (opening, later) = (most(opening), most(later));
+            // The sums are guesses of what a page costs, so a frame gets some room.
+            assert!(all > 4 * limit && later < 2 * limit, "{name}: {later} of {limit} pairs in a frame, {all} for all");
+            let part = all / (super::OPENS_IN - 1);
+            assert!(
+                opening < 2 * limit.max(2 * part),
+                "{name}: {opening} pairs in a frame while it opens, {part} is an even part"
+            );
+            same_as_beside(&rig, &mut other, "after waiting");
         }
-        let mut turns = 1;
-        while rig.drawn() > 0 {
-            rig.draw();
-            most = most.max(rig.pairs());
-            turns += 1;
-            assert!(turns < 200, "{name}: turn {turns}");
-        }
-        println!("{name}: {all} pairs for all, at most {most} in a frame, {turns} frames until all pages were right");
-        assert!(all > 4 * LIMIT && most < 2 * LIMIT, "{name}: {all}, {most}");
-        same_as_beside(&rig, &mut other, "after waiting");
     });
 }
 
-/// So many heavy pages wait that they fit neither limit by far. Every frame still draws about as much as the limits allow,
-/// and not only the few pages that come early in both.
+/// Under many lamps far more pages wait than either limit lets through, and they lie all over the list of slots. Every frame
+/// still draws about as much as the limits allow, and not only the few pages that come early in both.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_crowd_that_waits_uses_the_whole_limit() {
     each("a_crowd_that_waits_uses_the_whole_limit", |name, gpu| {
-        const LIMIT: u32 = 3_000;
-        let mut world = yard([1280, 720], [8192, 8192]);
-        world.lights = lamps();
-        let first = world.instances.len();
+        /// So many pages of the usual weight fit into a frame's work, and more into its number of pages.
+        const FIT: u32 = 16;
+        const FRAMES: u32 = 40;
+        let mut world = yard([2560, 1440], [8192, 8192]);
         let mut random = Random(7);
+        world.lights = (0..24)
+            .map(|_| {
+                let place = Vec3::new(random.between(-10.0, 10.0), random.between(2.0, 5.0), random.between(-12.0, 6.0));
+                omni(place, 9.0, Vec3::splat(0.3))
+            })
+            .collect();
+        let first = world.instances.len() as u32;
         // Spread over the yard, so that every page has some of them.
-        for _ in 0..4_000 {
+        for _ in 0..1_000 {
             let place = Vec3::new(random.between(-14.0, 14.0), random.between(0.2, 5.0), random.between(-16.0, 9.0));
             world.instances.push(instance(BOX, place, random.rotation(), Vec3::splat(0.15)));
         }
-        world.views[0].cut = false;
         let settings = &mut world.views[0].settings;
-        (settings.shadow_page_limit, settings.shadow_work_limit) = (64, LIMIT);
+        (settings.shadow_page_limit, settings.shadow_work_limit) = (0, 0);
         let mut rig = Rig::new(name, gpu, &meshes(), world);
         rig.draw();
-        let (wanted, all) = (rig.pages().len(), rig.pairs());
-        let movers: Vec<_> = (first as u32..first as u32 + 4_000).collect();
-        let (mut fewest, mut pairs) = (u32::MAX, 0);
-        const FRAMES: u32 = 40;
-        for frame in 0..FRAMES + 10 {
+        let (wanted, all) = (rig.pages().len() as u32, rig.pairs());
+        let limit = all * FIT / wanted.max(1);
+        let view = &mut rig.world.views[0];
+        view.cut = false;
+        (view.settings.shadow_page_limit, view.settings.shadow_work_limit) = (128, limit);
+        let movers: Vec<_> = (first..first + 1_000).collect();
+        let (mut fewest, mut drawn) = (u32::MAX, 0);
+        for frame in 0..FRAMES + 20 {
             shift(&mut rig, &movers, Vec3::new(0.01, 0.0, 0.01));
             rig.draw();
-            // The first frames know little of what a page costs.
-            if frame >= 10 {
+            // The first frames hurry, and know little of what a page costs.
+            if frame >= 20 {
                 fewest = fewest.min(rig.drawn());
-                pairs += rig.pairs();
+                drawn += rig.drawn();
             }
         }
-        let pairs = pairs / FRAMES;
-        println!("{name}: {wanted} pages with {all} pairs, {pairs} of {LIMIT} pairs a frame, at least {fewest} pages");
-        assert!(wanted > 200 && all > 10 * LIMIT, "{name}: too little to do, {wanted} pages, {all} pairs");
-        assert!(fewest > 0 && pairs > LIMIT / 3 && pairs < 2 * LIMIT, "{name}: {pairs} pairs a frame, {fewest} pages");
+        let mean = drawn as f32 / FRAMES as f32;
+        println!("{name}: {wanted} pages with {all} pairs, {limit} pairs fit, {mean:.1} pages a frame, at least {fewest}");
+        assert!(wanted > 1_000, "{name}: only {wanted} pages wait");
+        assert!(fewest > 0 && mean > FIT as f32 / 2.0, "{name}: {mean:.1} pages a frame, at least {fewest}");
+    });
+}
+
+/// The pages of lamps, numbered by lamp and face. Which views a lamp has depends on how often it has moved, and those it
+/// had before keep their pages for a few frames.
+fn pages_by_lamp(rig: &Rig) -> Vec<Page> {
+    let mut pages = rig.pages();
+    pages.retain_mut(|page| {
+        let Some(at) = page.number.checked_sub(LOCAL_PAGES) else { return false };
+        let view = at / LOCAL_STRIDE;
+        let mut held = rig.shadow.locals.held().iter().enumerate();
+        let Some((lamp, held)) = held.find(|(_, held)| (held.first..held.first + held.count).contains(&view)) else {
+            return false;
+        };
+        page.number = (lamp as u32 * 6 + view - held.first) * LOCAL_STRIDE + at % LOCAL_STRIDE;
+        true
+    });
+    pages
+}
+
+/// Two lamps glide, once with room for all of their pages in a frame and once with an eighth of it. Their shadows are those
+/// of where they were some frames ago, whole in every frame, and once they stop those of where they are.
+#[test]
+#[ignore = "needs a GPU"]
+fn lamps_that_move_keep_their_shadows() {
+    each("lamps_that_move_keep_their_shadows", |name, gpu| {
+        const STEP: Vec3 = Vec3::new(0.02, 0.0, -0.01);
+        for part in [1, 8] {
+            let mut world = yard([1280, 720], POOL);
+            world.lights = lamps();
+            world.environment.flags &= !SUN_SHADOWS;
+            let mut rig = Rig::new(name, gpu.clone(), &meshes(), world);
+            rig.draw();
+            let all = rig.pairs();
+            // Costs are guesses, so with room for twice of it all of it fits.
+            let limit = if part == 1 { 2 * all } else { all / part };
+            let view = &mut rig.world.views[0];
+            view.cut = false;
+            view.settings.shadow_work_limit = limit;
+            // The hurry after the opening is over.
+            (0..2 * super::OPENS_IN).for_each(|_| rig.draw());
+            let (mut most, mut furthest) = (0, 0.0_f32);
+            let (mut firsts, mut turns) = ([0; 2], [vec![], vec![]]);
+            for frame in 0..60 {
+                for light in &mut rig.world.lights {
+                    light.position = (Vec3::from(light.position) + STEP).into();
+                }
+                rig.draw();
+                most = most.max(rig.pairs());
+                for light in 0..2 {
+                    let there = rig.world.lights[light].position;
+                    let Held { first, .. } = rig.shadow.locals.held()[light];
+                    let shown = rig.shadow.locals.held()[light].position();
+                    furthest = furthest.max(shown.distance(there.into()) / STEP.length());
+                    if std::mem::replace(&mut firsts[light], first) != first {
+                        turns[light].push(frame);
+                    }
+                    if frame % 6 == 5 {
+                        rig.world.lights[light].position = shown.into();
+                        let margin = |at: Vec3| at.distance(shown) * 2.0 / 256.0 * 4.0;
+                        let what = format!("light {light} in frame {frame}");
+                        check_receivers(&rig, Some(light as u32), margin, 1_000, &what);
+                        rig.world.lights[light].position = there;
+                    }
+                }
+            }
+            println!("{name}: {all} pairs for all, limit {limit}, at most {most}, at most {furthest:.1} frames behind");
+            println!("{name}: new shadows in frames {turns:?}");
+            assert!(most < 2 * limit, "{name}: {most} pairs in a frame");
+            // Drawing takes at most twice as long as with full frames, and the answer that all is there three frames. The
+            // shadow on show is from the turn before.
+            let turn = if part == 1 { 1 } else { 2 * part } + 3;
+            assert!(furthest > 0.0 && furthest <= 2.0 * turn as f32, "{name}: {furthest} frames behind");
+            let mut frames = 0;
+            while rig.shadow.locals.is_late() || rig.drawn() > 0 {
+                rig.draw();
+                frames += 1;
+                assert!(frames < 100, "{name}: the lamps don't come to rest");
+            }
+            println!("{name}: at rest {frames} frames after the last step");
+            let kept = pages_by_lamp(&rig);
+            rig.start_again();
+            rig.draw();
+            let right = pages_by_lamp(&rig);
+            assert_eq!(kept.len(), right.len(), "{name}: pages of the lamps at rest");
+            assert!(same_but_for_rounding(&kept, &right), "{name}, after the lamps have moved");
+        }
     });
 }
 

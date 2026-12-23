@@ -380,9 +380,13 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
             sum += atomicLoad(&state[S_RANK_WORK + i]);
         }
         var most = frame_costs();
-        // An even part of what is left in each of the frames, unless the lists have just been full.
+        // An even part of what is left in each of the frames, unless the lists have just been full. While things move, as much
+        // comes as is drawn, and the last frame would have to draw all of it. So no part is more than twice the first.
         if shadows.finish_in != 0u && atomicLoad(&state[S_BUDGET]) >= shadows.page_limit {
-            most = max(most, min(sum / shadows.finish_in + 1u, HURRY_WORK));
+            var part = sum / shadows.finish_in + 1u;
+            // Every group stores the same number, and none reads it in the frame that stores it.
+            if shadows.finish_in >= HURRY_BEGINS { atomicStore(&state[S_HURRY], part); } else { part = min(part, 2u * atomicLoad(&state[S_HURRY])); }
+            most = max(most, min(part, HURRY_WORK));
         }
         asked_for = Known(0u, most, 0u);
     }
@@ -400,6 +404,7 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     }
     if late {
         if (slot.state >> 16u) < 255u { slots[id.x].state = slot.state + 65536u; }
+        if view >= SUN_VIEWS && pages[page] == 0u { atomicOr(&state[S_LATE + (view - SUN_VIEWS) / 32u], 1u << ((view - SUN_VIEWS) % 32u)); }
         return;
     }
     let how = way_to_draw(slot, page);

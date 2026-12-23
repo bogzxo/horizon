@@ -221,8 +221,14 @@ pub fn run(rig: &Rig, stage: &mut Stage, frames: usize) {
 pub fn bake(rig: &Rig, stage: &mut Stage) {
     let start = std::time::Instant::now();
     let before = stage.frame;
+    let mut fewest = (u32::MAX, before);
     for _ in 0..5_000 {
         run(rig, stage, 1);
+        let [_, left, _, steps] = stage.passes.gi.counts();
+        if steps < fewest.0 || left == 0 {
+            fewest = (steps, stage.frame);
+        }
+        assert!(stage.frame - fewest.1 < 200, "{left} probes begin again and again, {steps} steps are left");
         if stage.passes.gi.probes_left() == 0 {
             run(rig, stage, 40);
             let probes = stage.passes.gi.field.as_ref().unwrap().light.texture.height() / TILE * COLUMNS;
@@ -543,6 +549,96 @@ fn sunlit_window_lights_a_room() {
         bake(&rig, &mut stage);
         let error = compare(&paper, &rig, &stage, "window", 1024);
         assert!(error < 0.2, "{error}");
+    });
+}
+
+/// A street of 12 m between two rows of houses 15 m high, with the sun across it. A part of the ground and one of the walls
+/// are lit, and the rest has only the sky between the roofs and what is sent back.
+fn street() -> (Paper, Camera) {
+    let to_sun = -Vec3::from(sun_from(52.0, 37.0));
+    let mut paper = Paper { sun: Some((to_sun, Vec3::splat(NOON))), sky: Vec3::splat(4_000.0), ..Default::default() };
+    let house = Vec3::new(0.55, 0.48, 0.38);
+    paper.blocks = vec![
+        block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, 0.0, 60.0), Vec3::splat(0.3)),
+        block(Vec3::new(-16.0, -0.5, -30.0), Vec3::new(-6.0, 15.0, 30.0), house),
+        block(Vec3::new(6.0, -0.5, -30.0), Vec3::new(16.0, 15.0, 30.0), house),
+    ];
+    // It fades inside of its box, and has to light the ground and the houses in full.
+    let along = volume(Vec3::new(-8.5, -2.5, -26.0), Vec3::new(8.5, 16.0, 26.0));
+    paper.volumes = vec![LightProbeVolume { spacing: 3.0, blend: 2.0, ..along }];
+    (paper, looking(Vec3::new(1.0, 1.7, 14.0), Vec3::new(-0.5, 4.0, -8.0)))
+}
+
+/// The shade of a street gets most of its light from the wall and the ground across, which the sun lights. Without that, or
+/// with probes too far apart to find it, it would be too dark and too blue.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_street_matches_path_tracer() {
+    Rig::each(module_path!(), "a_street_matches_path_tracer", |rig| {
+        let (paper, camera) = street();
+        let mut stage = paper.stage(&rig, camera);
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        let found = lux(&rig, &stage, "street");
+        let mut random = Random(5);
+        let mut places: std::collections::BTreeMap<&str, (f32, Vec3, Vec3)> = Default::default();
+        for pixel in (0..found.len()).step_by(97) {
+            let Some((_, n, _, p)) = paper.seen(&camera, stage.targets.size, pixel) else { continue };
+            let lit = paper.direct(p + n * 1.0e-3, n).x > 0.0;
+            let place = match (n.y > 0.5, lit) {
+                (true, true) => "ground in the sun",
+                (true, false) => "ground in the shade",
+                (false, true) => "wall in the sun",
+                (false, false) => "wall in the shade",
+            };
+            let (count, ours, expected) = places.entry(place).or_default();
+            *count += 1.0;
+            *ours += found[pixel];
+            *expected += paper.indirect(p, n, 512, &mut random);
+        }
+        for (place, (count, ours, expected)) in &places {
+            let lux = ours.dot(LUMA);
+            let [off, color] =
+                [lux / expected.dot(LUMA), ours.z / ours.x * expected.x / expected.z].map(|part| (part - 1.0) * 100.0);
+            println!(
+                "{:6} {place}: {:.0} lux at {count} points, {off:+.1} % off, blue over red {color:+.1} %",
+                rig.name,
+                lux / count
+            );
+            assert!(off.abs() < 10.0 && color.abs() < 5.0, "{place} is {off} % off and its colour {color} %");
+        }
+        assert_eq!(places.len(), 4);
+    });
+}
+
+/// A lamp's shade glows because of the lamp in it, so it lights the room no second time. Without a lamp a glowing surface is a
+/// light, and nobody has to say which of the two it is.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_lampshade_lights_a_room_once() {
+    Rig::each(module_path!(), "a_lampshade_lights_a_room_once", |rig| {
+        let mut found = vec![];
+        for (lamp, glow) in [(1.0, 0.0), (1.0, 3_000.0), (0.0, 3_000.0)] {
+            let room = walls(Vec3::new(-2.5, 0.0, -2.5), Vec3::new(2.5, 2.7, 2.5), 0.2);
+            let mut paper = Paper { blocks: room, ..Default::default() };
+            // A shade over the lamp, a hand's breadth away from it.
+            let shade = block(Vec3::new(-0.15, 2.1, -0.15), Vec3::new(0.15, 2.15, 0.15), Vec3::splat(0.5));
+            paper.blocks.push(Block { glow: Vec3::splat(glow), ..shade });
+            paper.lamps.push((Vec3::new(0.0, 2.0, 0.0), Vec3::new(120.0, 100.0, 60.0) * lamp));
+            paper.volumes = vec![volume(Vec3::new(-3.0, -0.5, -3.0), Vec3::new(3.0, 3.2, 3.0))];
+            let mut stage = paper.stage(&rig, looking(Vec3::new(2.0, 1.6, 2.1), Vec3::new(-1.5, 0.7, -1.8)));
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            let all = lux(&rig, &stage, &format!("shade_{lamp}_{glow}"));
+            found.push(all.iter().map(|l| l.dot(LUMA)).sum::<f32>() / all.len() as f32);
+        }
+        let [dark, glowing, alone] = found[..] else { unreachable!() };
+        println!(
+            "{:6} the lamp gives {dark:.2} lux, with a glowing shade {glowing:.2}, and the shade alone {alone:.2}",
+            rig.name
+        );
+        assert!((glowing / dark - 1.0).abs() < 0.02, "a shade adds {glowing} to {dark}");
+        assert!(alone > dark * 0.2, "without a lamp it has to be a light, but gives {alone}");
     });
 }
 

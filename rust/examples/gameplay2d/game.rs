@@ -343,9 +343,8 @@ impl Dungeon {
         let report = spec.apply(world, &registry(&self.textures));
         if !report.is_clean() {
             return Err(format!(
-                "{} could not be spawned: unknown types {:?} {:?}, failures {:?}",
+                "{} could not be spawned: unknown types {:?}, failures {:?}",
                 assets::SCENE,
-                report.unknown_entity_types,
                 report.unknown_components,
                 report.failures
             ));

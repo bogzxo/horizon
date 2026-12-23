@@ -2,12 +2,14 @@
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use crate::format::{self, HEADER_BYTES, Tables, page_is_sound};
 use crate::gpu::{GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage, PAGE_BYTES};
-use crate::{CollisionMesh, CookedSlot, HMeshError, MeshAsset, PageSource, ROOT_ERROR, SdfVolume};
+use crate::payload::words_of;
+use crate::{Coarsest, CollisionMesh, CookedSlot, HMeshError, MeshAsset, PageSource, ROOT_ERROR, SdfVolume};
 
 /// Bytes that can be read from any place, by several threads at once: a file, an entry of a pack, or HTTP
 /// ranges on the web.
@@ -56,16 +58,33 @@ impl ByteRange for FileRange {
     }
 }
 
-/// The pages the picture can't do without: page 0, and every other page with a cluster nothing coarser
-/// stands in for. They are loaded first and never thrown out.
+/// Nothing coarser stands in for this cluster.
+pub fn is_root(cluster: &GpuClusterHeader) -> bool {
+    cluster.parent_error >= ROOT_ERROR
+}
+
+/// The page that holds all of the coarsest level, and the words of it from its first cluster to the end of its last.
+/// `None` if the level is spread over several pages.
+pub(crate) fn coarsest_span(clusters: &[GpuClusterHeader]) -> Option<(u32, Range<usize>)> {
+    let mut roots = clusters.iter().filter(|cluster| is_root(cluster));
+    let span = |cluster: &GpuClusterHeader| {
+        let start = cluster.data_offset as usize;
+        start..start + words_of(cluster)
+    };
+    let first = roots.next()?;
+    let whole = roots.try_fold(span(first), |all, cluster| {
+        let own = span(cluster);
+        (cluster.page == first.page).then(|| all.start.min(own.start)..all.end.max(own.end))
+    })?;
+    Some((first.page, whole))
+}
+
+/// The pages the picture can't do without when [`MeshAsset::coarsest`] has nothing: page 0, and every other page with
+/// a cluster nothing coarser stands in for. They are loaded first and never thrown out.
 pub fn root_pages(asset: &dyn MeshAsset) -> Vec<u32> {
     let clusters = asset.clusters();
     let holds_a_root = |page: &HMeshPage| {
-        clusters
-            .iter()
-            .skip(page.first_cluster as usize)
-            .take(page.cluster_count as usize)
-            .any(|c| c.parent_error >= ROOT_ERROR)
+        clusters.iter().skip(page.first_cluster as usize).take(page.cluster_count as usize).any(is_root)
     };
     let mut wanted: Vec<bool> =
         asset.pages().iter().enumerate().map(|(i, page)| i == 0 || holds_a_root(page)).collect();
@@ -84,7 +103,9 @@ pub fn root_pages(asset: &dyn MeshAsset) -> Vec<u32> {
 /// is asked for. From then on a slow or missing disk costs detail and nothing else.
 pub struct StreamedMesh {
     tables: Tables,
-    /// [`root_pages`], in rising order.
+    /// The coarsest level and where it starts in its page, if it lies in one.
+    coarsest: Option<(u32, Box<[u32]>)>,
+    /// Otherwise [`root_pages`], in rising order.
     roots: Vec<(u32, Box<[u8]>)>,
     bytes: RwLock<Arc<dyn ByteRange>>,
     mender: Option<Box<Mend>>,
@@ -111,14 +132,17 @@ impl StreamedMesh {
         bytes.read_at(0, &mut head)?;
         let tables = format::read_tables(&head, size)?;
         let bytes = RwLock::new(Arc::from(bytes));
-        let mut mesh = Self { tables, roots: vec![], bytes, mender: None, mended: Mutex::new(false) };
-        for page in root_pages(&mesh) {
-            let mut block = vec![0; PAGE_BYTES].into_boxed_slice();
-            mesh.read_page(page, &mut block)?;
-            if !page_is_sound(&mesh, page, &block) {
-                return Err(HMeshError::PageHash { page });
+        let mut mesh = Self { tables, coarsest: None, roots: vec![], bytes, mender: None, mended: Mutex::new(false) };
+        if let Some((page, span)) = coarsest_span(&mesh.tables.clusters) {
+            let block = mesh.sound_page(page)?;
+            // The tables were checked, so all of it lies inside the page.
+            let words = block.as_chunks::<4>().0[span.clone()].iter().map(|word| u32::from_le_bytes(*word)).collect();
+            mesh.coarsest = Some((span.start as u32, words));
+        } else {
+            for page in root_pages(&mesh) {
+                let block = mesh.sound_page(page)?;
+                mesh.roots.push((page, block));
             }
-            mesh.roots.push((page, block));
         }
         Ok(mesh)
     }
@@ -131,6 +155,12 @@ impl StreamedMesh {
 
     fn bytes(&self) -> Arc<dyn ByteRange> {
         self.bytes.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn sound_page(&self, page: u32) -> Result<Box<[u8]>, HMeshError> {
+        let mut block = vec![0; PAGE_BYTES].into_boxed_slice();
+        self.read_page(page, &mut block)?;
+        if page_is_sound(self, page, &block) { Ok(block) } else { Err(HMeshError::PageHash { page }) }
     }
 
     pub fn collision(&self) -> &CollisionMesh {
@@ -195,6 +225,9 @@ impl MeshAsset for StreamedMesh {
     fn page_parents(&self) -> &[u32] {
         &self.tables.page_parents
     }
+    fn coarsest(&self) -> Option<Coarsest<'_>> {
+        self.coarsest.as_ref().map(|(start, words)| Coarsest { start: *start, words })
+    }
 }
 
 #[cfg(test)]
@@ -205,7 +238,8 @@ mod tests {
 
     use super::*;
     use crate::NaniteMesh;
-    use crate::fixtures::three_levels;
+    use crate::fixtures::{roots_on_two_pages, three_levels};
+    use crate::format::coarsest_is_sound;
     use crate::format::tests::file;
 
     struct Disk {
@@ -256,10 +290,49 @@ mod tests {
         let gone = Arc::new(AtomicBool::new(false));
         let mesh = StreamedMesh::new(Box::new(Disk { bytes: file(), gone: gone.clone() })).unwrap();
         gone.store(true, Ordering::Relaxed);
+        let coarsest = mesh.coarsest().unwrap();
+        assert!(coarsest_is_sound(&mesh, coarsest));
+        assert_eq!(Some(coarsest), three_levels().coarsest());
+        assert!(mesh.read_page(0, &mut vec![0; PAGE_BYTES]).is_err(), "only the level itself is kept, not its page");
+    }
+
+    #[test]
+    fn a_coarse_level_on_two_pages_outlives_the_disk_too() {
+        let gone = Arc::new(AtomicBool::new(false));
+        let whole = roots_on_two_pages();
+        let mut bytes = vec![];
+        whole.write(&mut bytes).unwrap();
+        let mesh = StreamedMesh::new(Box::new(Disk { bytes, gone: gone.clone() })).unwrap();
+        gone.store(true, Ordering::Relaxed);
+        assert_eq!((whole.coarsest(), mesh.coarsest()), (None, None));
         let mut block = vec![0; PAGE_BYTES];
-        mesh.read_page(0, &mut block).unwrap();
-        assert!(page_is_sound(&mesh, 0, &block));
-        assert!(mesh.read_page(1, &mut block).is_err());
+        for page in root_pages(&whole) {
+            mesh.read_page(page, &mut block).unwrap();
+            assert!(page_is_sound(&mesh, page, &block), "page {page}");
+        }
+        assert!(mesh.read_page(2, &mut block).is_err());
+    }
+
+    #[test]
+    fn the_coarse_level_is_cut_out_of_its_page() {
+        let mesh = three_levels();
+        let coarsest = mesh.coarsest().unwrap();
+        let words = |at: usize| words_of(&mesh.clusters[at]);
+        assert_eq!((coarsest.start, coarsest.words.len()), (0, words(0) + words(1)));
+        assert_eq!(coarsest.words, &mesh.page_words(0)[..words(0) + words(1)]);
+        assert!(coarsest_is_sound(&mesh, coarsest));
+        // Something else may lie in front of it.
+        let mut later = mesh.clone();
+        later.clusters[0].parent_error = 1.0;
+        let coarsest = later.coarsest().unwrap();
+        assert_eq!((coarsest.start as usize, coarsest.words.len()), (words(0), words(1)));
+        // A triangle that names a vertex or a material that isn't there, and a level that ends too early.
+        let mut wrong = mesh.clone();
+        wrong.page_data[words(0) - 1] = u32::MAX;
+        assert!(!coarsest_is_sound(&wrong, wrong.coarsest().unwrap()));
+        let coarsest = mesh.coarsest().unwrap();
+        let short = Coarsest { words: &coarsest.words[..coarsest.words.len() - 1], ..coarsest };
+        assert!(!coarsest_is_sound(&mesh, short));
     }
 
     #[test]

@@ -714,10 +714,23 @@ fn what_the_passes_cost() {
             }
         }
     }
+    /// Has something to do in every pass.
+    struct Busy(f32);
+    impl Component for Busy {
+        fn update(&mut self, _: &mut Context<'_>, dt: f32) {
+            self.0 += dt;
+        }
+        fn fixed_update(&mut self, ctx: &mut Context<'_>, dt: f32) {
+            Moves.fixed_update(ctx, dt);
+        }
+        fn draw(&self, ctx: &mut DrawContext<'_>) {
+            std::hint::black_box(ctx.transform);
+        }
+    }
     for (kind, spatial) in
         [("2D", Spatial::D2(Transform2D::default())), ("3D", Spatial::D3(Transform3D::default()))]
     {
-        for moving in [0, 1000, 100_000] {
+        for (moving, busy) in [(0, false), (1000, false), (100_000, false), (100_000, true)] {
             let mut world = World::new();
             let mut group = None;
             for i in 0..100_000 {
@@ -729,7 +742,9 @@ fn what_the_passes_cost() {
                     world.set_parent(id, group).unwrap();
                 }
                 world.add(id, Still).unwrap();
-                if i < moving {
+                if busy {
+                    world.add(id, Busy(0.0)).unwrap();
+                } else if i < moving {
                     world.add(id, Moves).unwrap();
                 }
             }
@@ -748,7 +763,7 @@ fn what_the_passes_cost() {
                     times.push(start.elapsed().as_secs_f64() * 1e3);
                 }
             }
-            print!("{kind}, {moving:6} of 100000 move:");
+            print!("{kind}, {moving:6} of 100000 move{}:", if busy { " and work" } else { "" });
             for ((name, _), mut times) in passes.iter().zip(times) {
                 times.sort_by(f64::total_cmp);
                 print!("  {name} {:.2} ms", times[times.len() / 2]);

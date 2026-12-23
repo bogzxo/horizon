@@ -48,6 +48,67 @@ fn a_floor_mirrors_what_stands_on_it() {
     });
 }
 
+/// A red post that stood in front of a green wall has gone to the other side. The last frame still shows it where the wall
+/// can be seen now, and the floor must not mirror red there. It mirrors the rest of the wall, and the post in its new place.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_mirror_forgets_what_has_gone_from_in_front_of_things() {
+    Rig::each(module_path!(), "a_mirror_forgets_what_has_gone_from_in_front_of_things", |rig| {
+        for taa in [false, true] {
+            let camera = looking(Vec3::new(0.0, 1.5, 6.0), Vec3::new(0.0, 0.5, 0.0));
+            let settings = Settings3D { gtao: false, bloom: false, taa, ..Default::default() };
+            let mut stage = Stage::new(&rig, View3D { extent: SIZE, camera, previous: camera, cut: false, settings, ..Default::default() });
+            stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], ..Zeroable::zeroed() };
+            let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+            let unlit = |r: f32, g: f32| GpuMaterial { base_color: [r, g, 0.0, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+            let mirror = GpuMaterial { base_color: [1.0; 4], metallic: 1.0, roughness: 0.0, ..Default::default() };
+            stage.place(cube, Vec3::new(0.0, -0.1, 0.0), Quat::IDENTITY, Vec3::new(20.0, 0.2, 12.0), mirror);
+            stage.place(cube, Vec3::new(0.0, 2.0, -3.0), Quat::IDENTITY, Vec3::new(20.0, 4.0, 0.2), unlit(0.0, 0.8));
+            let post = stage.world.instances.len();
+            stage.place(cube, Vec3::new(-1.0, 0.5, 0.0), Quat::IDENTITY, Vec3::new(0.5, 1.0, 0.5), unlit(0.8, 0.0));
+            stage.settle(&rig);
+            stage.shoot(&rig);
+            let instance = &mut stage.world.instances[post];
+            instance.prev_world = instance.world;
+            instance.world[0][3] += 2.0;
+            stage.world.moved.push(post as u32..post as u32 + 1);
+            stage.world.epoch += 1;
+            let shot = stage.shoot(&rig);
+
+            let matrix = crate::view::view_projection(&camera, 1.6, glam::Vec2::ZERO);
+            let project = |p: Vec3| {
+                let clip = matrix * (p - camera.position).extend(1.0);
+                let at = clip.truncate() / clip.w;
+                Vec3::new((at.x + 1.0) * 320.0, (1.0 - at.y) * 200.0, 0.0)
+            };
+            // Points of the wall that the post hid, by its front. What the floor mirrors of them lies as far below it.
+            let (mut red, mut hidden, mut green, mut open) = (0, 0, 0, 0);
+            for (x, y) in (0..200).flat_map(|x| (0..40).map(move |y| (-4.0 + 0.04 * x as f32, 0.1 + 0.05 * y as f32))) {
+                let there = Vec3::new(x, y, -2.9);
+                let through = camera.position + (there - camera.position) * ((6.0 - 0.25) / 8.9);
+                // How far the line of sight stays from the sides of the post, in front of which it stood and stands.
+                let beside = |post: f32| ((through.x - post).abs() - 0.25).max(through.y - 1.0);
+                let floor = project(Vec3::new(x, -y, -2.9));
+                let mirrored = camera.position + (Vec3::new(x, -y, -2.9) - camera.position) * ((6.0 - 0.25) / 8.9);
+                if floor.x < 0.0 || floor.x >= 640.0 || floor.y >= 400.0 || ((mirrored.x - 1.0).abs() < 0.6 && mirrored.y > -1.2) {
+                    continue;
+                }
+                let light = shot.hdr[floor.y as usize * 640 + floor.x as usize];
+                if beside(-1.0) < -0.05 {
+                    hidden += 1;
+                    red += u32::from(light.x > 0.05);
+                } else if beside(-1.0) > 0.3 && beside(1.0) > 0.3 {
+                    open += 1;
+                    green += u32::from(light.distance(Vec3::new(0.0, 0.8, 0.0)) < 0.05);
+                }
+            }
+            println!("{}, TAA {taa}: {red} of {hidden} places mirror the post that has gone, {green} of {open} the wall beside it", rig.name);
+            assert!(hidden > 50 && open > 500);
+            assert!(red == 0 && green as f32 > 0.95 * open as f32, "{}", rig.name);
+        }
+    });
+}
+
 /// Without reflections the image is that of the sky alone, and no memory is held for them.
 #[test]
 #[ignore = "needs a GPU"]

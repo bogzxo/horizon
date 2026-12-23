@@ -62,14 +62,11 @@ const DRAW: PassDesc = PassDesc {
 pub(crate) fn over_hdr(
     gpu: &Gpu,
     pass: &PassDesc,
+    module: &wgpu::ShaderModule,
     layouts: &[wgpu::BindGroupLayout],
     depth_compare: wgpu::CompareFunction,
     keep: wgpu::BlendFactor,
 ) -> wgpu::RenderPipeline {
-    let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(pass.entry),
-        source: wgpu::ShaderSource::Wgsl(pass.source().into()),
-    });
     let add = |dst_factor| wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::One,
         dst_factor,
@@ -79,7 +76,7 @@ pub(crate) fn over_hdr(
         label: Some(pass.entry),
         layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
         vertex: wgpu::VertexState {
-            module: &module,
+            module,
             entry_point: Some(pass.entry),
             compilation_options: Default::default(),
             buffers: &[],
@@ -94,7 +91,7 @@ pub(crate) fn over_hdr(
         }),
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
-            module: &module,
+            module,
             entry_point: Some(pass.also[0]),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
@@ -158,7 +155,8 @@ impl Sky {
     pub fn new(gpu: &Gpu) -> Self {
         let layouts = DRAW.bind_group_layouts(&gpu.device);
         let (nearer, lost) = (wgpu::CompareFunction::GreaterEqual, wgpu::BlendFactor::OneMinusSrcAlpha);
-        Self { pipeline: over_hdr(gpu, &DRAW, &layouts, nearer, lost), layouts, views: vec![], maps: None }
+        let module = gpu.device.create_shader_module(DRAW.module());
+        Self { pipeline: over_hdr(gpu, &DRAW, &module, &layouts, nearer, lost), layouts, views: vec![], maps: None }
     }
 
     pub fn record(&mut self, ctx: &mut FrameContext<'_>) {

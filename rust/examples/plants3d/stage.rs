@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytemuck::Pod;
-use glam::{Affine3A, Quat, Vec2, Vec3};
+use glam::{Affine3A, Quat, Vec3};
 use horizon::assets3d::{CookService, CookState, CookTicket, MeshSource};
 use horizon::components3d::*;
 use horizon::core::Color;
@@ -17,7 +17,7 @@ use horizon::render3d::frame::FRAME;
 use horizon::render3d::nanite::CookOptions;
 use horizon::render3d::nanite::gpu::*;
 use horizon::render3d::resources::MAX_LIGHTS;
-use horizon::render3d::{Camera, GpuLayer, HeldStill, Projection3D, Settings3D};
+use horizon::render3d::{Camera, GpuLayer, Projection3D, Settings3D};
 use horizon::scene::{EntityId, Spatial, Transform3D, World as Entities};
 use horizon::scene3d::{Extractor3D, Meshes3D, SceneRenderer3D, ViewRequest3D};
 
@@ -27,7 +27,7 @@ use crate::world::World;
 pub struct Options {
     pub vulkan: bool,
     pub size: [u32; 2],
-    pub probes: bool,
+    pub probes: Option<bool>,
     /// `low`, `balanced` or `high`, with all it says. Without one the settings are the defaults with room for a large
     /// scene, and no budget.
     pub preset: Option<String>,
@@ -196,6 +196,17 @@ impl Stage {
         entities.add(sun, shining);
         let surroundings = spawn(&mut entities, "surroundings", Transform3D::default());
         entities.add(surroundings, WorldEnvironment3D::default());
+        let probes = options.probes.unwrap_or(!scene.light_probes.is_empty());
+        for volume in scene.light_probes.iter().filter(|_| probes) {
+            let at = Transform3D { rotation: volume.rotation(), ..Transform3D::at(volume.at) };
+            let id = spawn(&mut entities, "light probes", at);
+            entities.add(id, volume.component());
+        }
+        for mirrored in &scene.boxes {
+            let at = Transform3D { rotation: mirrored.rotation(), ..Transform3D::at(mirrored.at) };
+            let id = spawn(&mut entities, "reflections", at);
+            entities.add(id, mirrored.component());
+        }
 
         let mut extractor = Extractor3D::default();
         extractor.set_library(Some(&Meshes3D::shared(Arc::new(Mutex::new(service)))));
@@ -221,7 +232,7 @@ impl Stage {
             surroundings,
             threshold_px: settings.threshold_px,
             settings,
-            probes: options.probes,
+            probes,
             wind: options.wind,
             size: options.size,
             camera: Camera::default(),
@@ -236,7 +247,11 @@ impl Stage {
         let (from, to) = scene.eye(time);
         let projection = Projection3D::Perspective { fov: scene.fov };
         self.camera = Camera { position: from, rotation: towards(to - from), projection, near: 0.05 };
-        let fill = scene.fill(from);
+        let mut fill = scene.fill(from);
+        if self.probes && !scene.light_probes.is_empty() {
+            // They know what walls send back and how much of the sky reaches each place.
+            (fill.ambient, fill.sky) = (Vec3::ZERO, 1.0);
+        }
         let (ambient, strongest) = parted(fill.ambient);
         if let Some(mut environment) = self.entities.get_mut::<WorldEnvironment3D>(self.surroundings) {
             *environment = WorldEnvironment3D {
@@ -266,12 +281,6 @@ impl Stage {
         self.go(scene, time);
         self.extractor.cut();
         self.table.clear();
-    }
-
-    /// Leaves out all that changes from frame to frame while nothing moves, so that pictures can be compared.
-    pub fn hold_still(&mut self) {
-        self.renderer.render_mut().hold_still(HeldStill { jitter: Some(Vec2::ZERO), noise: Some(0) });
-        self.settings.taa = false;
     }
 
     /// Makes the allowed error so many times smaller than the settings say.

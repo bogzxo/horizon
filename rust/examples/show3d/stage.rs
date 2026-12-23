@@ -37,6 +37,8 @@ pub struct Stage {
     /// At full strength, each with whether it may cast shadows and the light it belongs to.
     lamps: Vec<(GpuLight, bool, Option<String>)>,
     room: Option<Room>,
+    /// The show has a list of boxes with light probes.
+    probes: bool,
     /// For each instance, the light it belongs to.
     only_in: Vec<Option<String>>,
     frame: u32,
@@ -212,7 +214,8 @@ impl Stage {
         let mut set = TextureSet::new(work, device.device.limits().max_texture_array_layers).with_bc7(caps.bc);
         let mut world = RenderWorld3D::default();
         world.light_probes.extend(show.room.as_ref().and_then(Room::light_probes));
-        world.probes = show.boxes.iter().zip(1..).map(|(one, entity)| one.probe(entity)).collect();
+        world.light_probes.extend((2..).zip(&show.light_probes).map(|(entity, volume)| volume.drawn(entity)));
+        world.probes = show.boxes.iter().zip(1..).map(|(one, entity)| one.drawn(entity)).collect();
         for (number, Part { cooked: mesh, .. }) in parts.iter().enumerate() {
             for texture in mesh.textures.iter() {
                 set.acquire(texture)?;
@@ -291,6 +294,7 @@ impl Stage {
             },
             lamps: show.lamps.iter().map(|lamp| (lamp.gpu(), lamp.shadows, lamp.light.clone())).collect(),
             room: show.room.clone(),
+            probes: !show.light_probes.is_empty(),
             render: Render3D::new(&device, caps, Arc::new(InlineJobs)),
             layers: GpuLayers::default(),
             frame: 0,
@@ -351,7 +355,10 @@ impl Stage {
     }
 
     pub fn fill(&self, eye: Vec3, light: &Light) -> Fill {
-        light.fill(self.room.as_ref(), eye)
+        let fill = light.fill(self.room.as_ref(), eye);
+        // They know what walls send back and how much of the sky reaches each place. All of them would be drawn again if this
+        // changed with the place of the eye, so only the EV does.
+        if self.probes { Fill { ambient: Vec3::ZERO, sky: 1.0, ..fill } } else { fill }
     }
 
     fn surround(&mut self, view: &View3D, light: &Light) -> Fill {
@@ -529,6 +536,14 @@ impl Stage {
         let texels: Vec<u32> = self.read(encoder, &self.targets()?.layer.texture)?;
         let byte = |texel: u32, shift: u32| (((texel >> shift & 1023) * 255 + 511) / 1023) as u8;
         Ok(texels.iter().map(|t| [byte(*t, 0), byte(*t, 10), byte(*t, 20), 255]).collect())
+    }
+
+    /// How many pixels each pixel of the last frame has moved since the frame before.
+    pub fn motion(&self) -> Outcome<Vec<Vec2>> {
+        let targets = self.targets()?;
+        let size = Vec2::from(targets.size.map(|size| size as f32));
+        let texels: Vec<u32> = self.read(self.device.encoder("read back"), &targets.motion.texture)?;
+        Ok(texels.iter().map(|t| Vec2::new(half(t & 0xffff), half(t >> 16)) * size).collect())
     }
 
     /// The clusters of the last frame by instance and number, with what drew them.

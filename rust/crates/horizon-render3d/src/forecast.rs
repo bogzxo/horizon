@@ -3,16 +3,19 @@
 //!
 //! The answer is an upper bound. It counts everything in view, hidden or not, and each mesh as if all of it were as
 //! near as its nearest point. In a frame like that little is known to be hidden, so the bound isn't far off.
+//!
+//! The triangles are counted the same way, for the triangle budget. That is an estimate and not a bound.
 
 use glam::{Vec3, Vec4};
 use horizon_nanite::gpu::*;
 use horizon_nanite::{MAX_BVH_LEVELS, MeshAsset};
 
+use crate::budget::{Curve, STEPS};
 use crate::{Camera, Projection3D, RenderWorld3D, View3D, view};
 
 /// Errors in metres are sorted into bins, four to a doubling, from 2^-24 m on.
 const BINS: usize = 160;
-const PER_DOUBLING: f32 = 4.0;
+pub(crate) const PER_DOUBLING: f32 = 4.0;
 const FIRST: f32 = -24.0;
 
 /// The bin of an error. Everything in it is at least [`edge`] of it.
@@ -32,6 +35,8 @@ struct Cuts {
     /// Clusters that are looked at, and the most that are drawn of them.
     tested: Counts,
     drawn: Counts,
+    /// The triangles that are drawn.
+    triangles: Counts,
     /// Nodes of each level.
     nodes: Vec<Counts>,
     /// Round everything whose distance decides about its detail, from the middle of the mesh.
@@ -55,7 +60,7 @@ fn bins_below(error: f32) -> usize {
 impl Cuts {
     fn new(mesh: &dyn MeshAsset) -> Self {
         let middle = Vec3::from(gpu_mesh_center(mesh));
-        let mut cuts = Self { tested: [0; BINS], drawn: [0; BINS], nodes: vec![], reach: 0.0 };
+        let mut cuts = Self { tested: [0; BINS], drawn: [0; BINS], triangles: [0; BINS], nodes: vec![], reach: 0.0 };
         let mut grow = |sphere: [f32; 4]| {
             let sphere = Vec4::from(sphere);
             if sphere.is_finite() {
@@ -63,6 +68,7 @@ impl Cuts {
             }
         };
         let mut change = [0i32; BINS + 1];
+        let mut triangles = [0i64; BINS + 1];
         for cluster in mesh.clusters() {
             grow(cluster.lod_sphere);
             grow(cluster.parent_sphere);
@@ -73,6 +79,17 @@ impl Cuts {
             let end = bins_below(cluster.parent_error).max(first);
             change[first] += 1;
             change[end] -= 1;
+            // The one cut at the bin's edge, without what else may be drawn in it.
+            let (first, end) = (bins_below(cluster.self_error), bins_below(cluster.parent_error));
+            if first < end {
+                triangles[first] += i64::from(cluster.counts[1]);
+                triangles[end] -= i64::from(cluster.counts[1]);
+            }
+        }
+        let mut now = 0;
+        for (count, change) in cuts.triangles.iter_mut().zip(triangles) {
+            now += change;
+            *count = now as u32;
         }
         let mut now = 0;
         for (count, change) in cuts.drawn.iter_mut().zip(change) {
@@ -165,11 +182,31 @@ impl Forecast {
     }
 
     /// By how much the error of a view has to grow so that no list can overflow, up to `most`.
+    #[cfg(test)]
     pub fn coarser(&mut self, world: &RenderWorld3D, view: &View3D, size: [u32; 2], most: f32) -> f32 {
         self.look(world, view, size);
+        self.lists(most)
+    }
+
+    /// The same for the view of the last [`look`](Self::look).
+    pub fn lists(&self, most: f32) -> f32 {
         let steps = (most.log2() * PER_DOUBLING) as usize;
         let step = (0..steps).find(|step| self.bound(*step).share() <= Self::FULL).unwrap_or(steps);
         (step as f32 / PER_DOUBLING).exp2()
+    }
+
+    /// The triangles in the view of the last [`look`](Self::look), hidden ones too, for every step of its error.
+    pub fn triangles(&self) -> Curve {
+        let mut curve = [0u64; STEPS];
+        for (seen, mesh) in self.seen.chunks_exact(BINS).zip(&self.meshes) {
+            let Some((_, cuts)) = mesh else { continue };
+            for (at, count) in seen.iter().enumerate().filter(|(_, count)| **count > 0) {
+                for (step, sum) in curve.iter_mut().enumerate() {
+                    *sum += u64::from(*count) * u64::from(cuts.triangles[(at + step).min(BINS - 1)]);
+                }
+            }
+        }
+        Curve(curve.map(|count| count as f32))
     }
 
     /// The bound for a view as it is.
@@ -180,7 +217,7 @@ impl Forecast {
     }
 
     /// Sorts what is in view.
-    fn look(&mut self, world: &RenderWorld3D, view: &View3D, size: [u32; 2]) {
+    pub fn look(&mut self, world: &RenderWorld3D, view: &View3D, size: [u32; 2]) {
         self.seen.clear();
         self.seen.resize(self.meshes.len() * BINS, 0);
         let camera = &view.camera;
@@ -243,5 +280,42 @@ mod tests {
         }
         assert_eq!([bin(0.0), bin(f32::NAN), bin(f32::INFINITY)], [0, 0, BINS - 1]);
         assert_eq!([bins_below(0.0), bins_below(f32::INFINITY)], [0, BINS]);
+    }
+
+    /// The triangles of the cut through a mesh, counted cluster by cluster.
+    fn cut(mesh: &dyn MeshAsset, error: f32) -> u64 {
+        let drawn = |cluster: &&GpuClusterHeader| cluster.self_error <= error && error < cluster.parent_error;
+        mesh.clusters().iter().filter(drawn).map(|cluster| u64::from(cluster.counts[1])).sum()
+    }
+
+    #[test]
+    fn the_triangles_of_a_view_are_those_of_the_cuts_of_its_meshes() {
+        let mesh = std::sync::Arc::new(crate::cull::tests::shapes::cooked().swap_remove(0));
+        let mut world = RenderWorld3D { meshes: vec![(crate::MeshHandle(0), mesh.clone() as _)], ..Default::default() };
+        let mut forecast = Forecast::default();
+        forecast.learn(&world);
+        let view = View3D { extent: [1920, 1080], ..Default::default() };
+        let reach = forecast.meshes[0].as_ref().unwrap().1.reach;
+        let mut spread = 0;
+        for away in [10.0f32, 40.0, 160.0] {
+            let place = view.camera.position + view.camera.rotation * Vec3::NEG_Z * (away + reach);
+            let middle = Vec3::from(gpu_mesh_center(mesh.as_ref()));
+            let mut instance = crate::cull::tests::shapes::instance(0, place - middle, glam::Quat::IDENTITY, Vec3::ONE);
+            instance.flags |= INSTANCE_VISIBLE;
+            world.instances = vec![instance; 3];
+            forecast.look(&world, &view, view.extent);
+            let curve = forecast.triangles();
+            let nearest = away * 0.999;
+            let error = nearest / view::lod_scale(&view.camera, 1080, view.settings.threshold_px);
+            for (step, triangles) in curve.0.iter().enumerate() {
+                let coarser = (step as f32 / PER_DOUBLING).exp2();
+                // The bin's edge is finer by up to a step.
+                let (fine, coarse) =
+                    (cut(mesh.as_ref(), edge(bin(error * coarser))), cut(mesh.as_ref(), error * coarser));
+                assert_eq!(*triangles, 3.0 * fine as f32, "{away} m, step {step}, exact {coarse}");
+            }
+            spread += usize::from(curve.0[0] > curve.0[STEPS - 1]);
+        }
+        assert!(spread > 0, "no view got coarser");
     }
 }

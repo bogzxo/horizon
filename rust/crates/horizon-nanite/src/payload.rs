@@ -3,7 +3,7 @@
 
 use glam::{Vec2, Vec3};
 
-use crate::gpu::{CLUSTER_COLORS, CLUSTER_SWAYS, GpuClusterHeader, MAX_TRIANGLES, MAX_VERTICES};
+use crate::gpu::{CLUSTER_BRICKS, CLUSTER_COLORS, CLUSTER_SWAYS, GpuClusterHeader, MAX_TRIANGLES, MAX_VERTICES};
 
 /// `grid_origin.xyz`, `grid_step`, `uv_min.xy`, `uv_extent.xy`.
 pub const PREFIX_WORDS: usize = 8;
@@ -80,6 +80,17 @@ const BRICK_WORDS: usize = 3;
 /// Words a cluster of bricks takes, see `brick.rs`.
 pub(crate) const fn brick_cluster_words(bricks: usize, attributes: u32) -> usize {
     cluster_words(bricks * 4, bricks * BRICK_TRIANGLES, attributes) + LATTICE_WORDS + bricks * BRICK_WORDS
+}
+
+/// Words a cluster takes in its page, with bricks or without.
+pub const fn words_of(header: &GpuClusterHeader) -> usize {
+    let [vertices, triangles, ..] = header.counts;
+    let attributes = header.layout_bits & 255;
+    if header.layout_bits & CLUSTER_BRICKS == 0 {
+        cluster_words(vertices as usize, triangles as usize, attributes)
+    } else {
+        brick_cluster_words(vertices as usize / 4, attributes)
+    }
 }
 
 /// The part of `GpuClusterHeader::layout_bits` that says what a vertex has. Bits 0 to 7 are its attribute words.

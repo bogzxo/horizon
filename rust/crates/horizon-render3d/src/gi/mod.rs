@@ -15,6 +15,7 @@ mod work;
 use std::sync::Arc;
 
 use bytemuck::Zeroable;
+use horizon_graphics::own_shader;
 use horizon_nanite::gpu::GpuView;
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
@@ -123,10 +124,7 @@ struct Stage {
 impl Stage {
     fn new(gpu: &Gpu, pass: &PassDesc) -> Self {
         let layouts = pass.bind_group_layouts(&gpu.device);
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(pass.entry),
-            source: wgpu::ShaderSource::Wgsl(pass.source().into()),
-        });
+        let module = own_shader(&gpu.device, pass.module());
         let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(pass.entry),
             layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
@@ -235,9 +233,10 @@ impl Gi {
         }
     }
 
-    /// All light probes, those that are still to be drawn, and the faces that were drawn ahead of this frame.
-    pub fn counts(&self) -> [u32; 3] {
-        self.work.as_ref().map_or([0; 3], Work::counts)
+    /// All light probes, those that are still to be drawn, the faces that were drawn ahead of this frame, and how often probes
+    /// are still drawn at most.
+    pub fn counts(&self) -> [u32; 4] {
+        self.work.as_ref().map_or([0; 4], Work::counts)
     }
 
     /// The next world is another one.

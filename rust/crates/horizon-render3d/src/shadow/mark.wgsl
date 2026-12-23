@@ -55,7 +55,7 @@ fn taken_in(s: Strongest, value: f32) -> Strongest {
 fn sent(light: MarkLight, d2: f32) -> f32 {
     let share = d2 / (light.range * light.range);
     let window = max(1.0 - share * share, 0.0);
-    return light.candela * window * window / max(d2, max(light.source_radius * light.source_radius, 1e-4));
+    return abs(light.candela) * window * window / max(d2, max(light.source_radius * light.source_radius, 1e-4));
 }
 
 @compute @workgroup_size(8, 8)
@@ -125,6 +125,8 @@ fn cs_mark(
         while bits != 0u {
             let light = shadows.lights[word * 32u + firstTrailingBit(bits)];
             bits &= bits - 1u;
+            // It counts once, whether or not it has moved.
+            if light.candela < 0.0 { continue; }
             let from_light = position - light.position;
             let here = sent(light, dot(from_light, from_light));
             all_sent += here;

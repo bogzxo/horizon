@@ -32,6 +32,7 @@ pub enum JointKind3D {
 /// them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Joint3D {
+    /// What it leaves free: turning about the axis, turning any way, going along the axis, or nothing.
     pub kind: JointKind3D,
     /// The name of the entity it is held to. Without one it is the next body above in the scene, or else the world.
     pub to: String,
@@ -39,9 +40,11 @@ pub struct Joint3D {
     pub anchor: Vec3,
     /// What a hinge turns about and a slider goes along, seen from its own entity.
     pub axis: Vec3,
+    /// Whether `min` and `max` count.
     pub limited: bool,
-    /// Of a hinge in degrees, of a slider in metres, from where it stood at first.
+    /// One end of what is allowed: of a hinge in degrees, of a slider in metres, from where it stood at first.
     pub min: f32,
+    /// The other end of what is allowed, in the same measure.
     pub max: f32,
     /// What the motor of a hinge or slider goes for: degrees or metres a second.
     pub motor_speed: f32,

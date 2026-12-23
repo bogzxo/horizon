@@ -1,13 +1,14 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 
-use crate::file_browser::FileDialogRequest;
+use crate::dialogs::FileBrowseMode;
+use crate::file_browser::{FileDialogRequest, UIFileDialogOutcome};
 
 use super::appearance::{InjectableAppearance, PlatformAppearance};
 use super::dialogs::{
     ConfirmAlertRequest, DialogWakeCallback, PendingDialogSlot, PlatformDialogFilters,
-    PlatformDialogOutcome, PlatformDialogProvider, SaveChoice, execute_dialog_request,
+    PlatformDialogOutcome, PlatformDialogProvider, SaveChoice,
 };
 
 /// Native desktop file, folder, and alert dialog implementation backed by `rfd`.
@@ -23,8 +24,57 @@ impl NativeDialogs {
     }
 }
 
+/// The window the dialogs belong to. Windows keeps a dialog above its owner and lets nobody use the owner
+/// meanwhile. One without an owner can lie behind the application, which then looks as if it hung.
+#[cfg(windows)]
+mod owner {
+    use std::sync::{Arc, Mutex, Weak};
+
+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+
+    pub trait OwnerWindow: HasWindowHandle + HasDisplayHandle + Send + Sync {}
+    impl<W: HasWindowHandle + HasDisplayHandle + Send + Sync> OwnerWindow for W {}
+
+    static OWNER: Mutex<Option<Weak<dyn OwnerWindow>>> = Mutex::new(None);
+
+    pub fn set(window: Option<Weak<dyn OwnerWindow>>) {
+        *OWNER.lock().expect("dialog owner lock poisoned") = window;
+    }
+
+    pub fn get() -> Option<Arc<dyn OwnerWindow>> {
+        OWNER
+            .lock()
+            .expect("dialog owner lock poisoned")
+            .as_ref()?
+            .upgrade()
+    }
+}
+
+#[cfg(windows)]
+pub(super) use owner::{OwnerWindow, set as set_owner};
+
+/// A window gives its handle only to its own thread, so dialogs are built there also when another one shows them.
+fn owned_file_dialog() -> FileDialog {
+    let dialog = FileDialog::new();
+    #[cfg(windows)]
+    if let Some(owner) = owner::get() {
+        return dialog.set_parent(&*owner);
+    }
+    dialog
+}
+
+/// As [`owned_file_dialog`], for questions and messages.
+fn owned_message_dialog() -> MessageDialog {
+    let dialog = MessageDialog::new();
+    #[cfg(windows)]
+    if let Some(owner) = owner::get() {
+        return dialog.set_parent(&*owner);
+    }
+    dialog
+}
+
 fn build_file_dialog(req: &FileDialogRequest, is_save: bool) -> FileDialog {
-    let mut dialog = FileDialog::new();
+    let mut dialog = owned_file_dialog();
     if !req.title.is_empty() {
         dialog = dialog.set_title(&req.title);
     }
@@ -41,6 +91,94 @@ fn build_file_dialog(req: &FileDialogRequest, is_save: bool) -> FileDialog {
     dialog
 }
 
+fn build_folder_dialog(req: &FileDialogRequest) -> FileDialog {
+    let mut dialog = owned_file_dialog();
+    if !req.title.is_empty() {
+        dialog = dialog.set_title(&req.title);
+    }
+    if !req.directory.is_empty() {
+        dialog = dialog.set_directory(Path::new(&req.directory));
+    }
+    dialog
+}
+
+fn text_of(path: PathBuf) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// Shows a dialog that was built for `req`, on whatever thread this is.
+fn show_file_dialog(dialog: FileDialog, req: &FileDialogRequest) -> PlatformDialogOutcome {
+    let picked = match req.mode {
+        FileBrowseMode::Open if req.allow_multiple => {
+            let mut paths = dialog.pick_files().unwrap_or_default();
+            if paths.len() > 1 {
+                return PlatformDialogOutcome::File(UIFileDialogOutcome::PickedMany(
+                    paths.into_iter().map(text_of).collect(),
+                ));
+            }
+            paths.pop()
+        }
+        FileBrowseMode::Open => dialog.pick_file(),
+        FileBrowseMode::Save => dialog.save_file(),
+        FileBrowseMode::Folder => dialog.pick_folder(),
+    };
+    match picked {
+        Some(path) => PlatformDialogOutcome::File(UIFileDialogOutcome::Picked(text_of(path))),
+        None => PlatformDialogOutcome::Cancelled,
+    }
+}
+
+/// The question and the label that means yes.
+fn build_alert(req: &ConfirmAlertRequest) -> (MessageDialog, String) {
+    let level = if req.critical {
+        MessageLevel::Warning
+    } else {
+        MessageLevel::Info
+    };
+    let or = |label: &str, plain: &str| if label.is_empty() { plain } else { label }.to_owned();
+    let confirm = or(&req.confirm_label, "OK");
+    let dialog = owned_message_dialog()
+        .set_title(&req.title)
+        .set_description(&req.message)
+        .set_level(level)
+        .set_buttons(MessageButtons::OkCancelCustom(
+            confirm.clone(),
+            or(&req.cancel_label, "Cancel"),
+        ));
+    (dialog, confirm)
+}
+
+fn show_alert((dialog, confirm): (MessageDialog, String)) -> bool {
+    match dialog.show() {
+        MessageDialogResult::Ok | MessageDialogResult::Yes => true,
+        MessageDialogResult::Custom(label) => label == confirm,
+        _ => false,
+    }
+}
+
+fn build_error(title: &str, message: &str) -> MessageDialog {
+    owned_message_dialog()
+        .set_title(title)
+        .set_description(message)
+        .set_level(MessageLevel::Error)
+        .set_buttons(MessageButtons::Ok)
+}
+
+const SAVE: &str = "Save";
+const DISCARD: &str = "Don't Save";
+
+fn build_save_question(title: &str, message: &str) -> MessageDialog {
+    owned_message_dialog()
+        .set_title(title)
+        .set_description(message)
+        .set_level(MessageLevel::Warning)
+        .set_buttons(MessageButtons::YesNoCancelCustom(
+            SAVE.to_owned(),
+            DISCARD.to_owned(),
+            "Cancel".to_owned(),
+        ))
+}
+
 impl PlatformDialogProvider for NativeDialogs {
     fn is_supported(&self) -> bool {
         true
@@ -49,7 +187,7 @@ impl PlatformDialogProvider for NativeDialogs {
     fn open_file(&self, req: &FileDialogRequest) -> Option<String> {
         build_file_dialog(req, false)
             .pick_file()
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(text_of)
     }
 
     fn open_files(&self, req: &FileDialogRequest) -> Option<Vec<String>> {
@@ -60,83 +198,36 @@ impl PlatformDialogProvider for NativeDialogs {
             Some(
                 picked
                     .into_iter()
-                    .map(|p| p.to_string_lossy().into_owned())
+                    .map(text_of)
                     .collect(),
             )
         }
     }
 
     fn open_folder(&self, req: &FileDialogRequest) -> Option<String> {
-        let mut dialog = FileDialog::new();
-        if !req.title.is_empty() {
-            dialog = dialog.set_title(&req.title);
-        }
-        if !req.directory.is_empty() {
-            dialog = dialog.set_directory(Path::new(&req.directory));
-        }
-        dialog
+        build_folder_dialog(req)
             .pick_folder()
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(text_of)
     }
 
     fn save_file(&self, req: &FileDialogRequest) -> Option<String> {
         build_file_dialog(req, true)
             .save_file()
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(text_of)
     }
 
     fn confirm_alert(&self, req: &ConfirmAlertRequest) -> bool {
-        let level = if req.critical {
-            MessageLevel::Warning
-        } else {
-            MessageLevel::Info
-        };
-        let confirm = if req.confirm_label.is_empty() {
-            "OK".to_owned()
-        } else {
-            req.confirm_label.clone()
-        };
-        let cancel = if req.cancel_label.is_empty() {
-            "Cancel".to_owned()
-        } else {
-            req.cancel_label.clone()
-        };
-        let result = MessageDialog::new()
-            .set_title(&req.title)
-            .set_description(&req.message)
-            .set_level(level)
-            .set_buttons(MessageButtons::OkCancelCustom(confirm.clone(), cancel))
-            .show();
-
-        matches!(result, MessageDialogResult::Ok | MessageDialogResult::Yes)
-            || matches!(result, MessageDialogResult::Custom(label) if label == confirm)
+        show_alert(build_alert(req))
     }
 
     fn show_error(&self, title: &str, message: &str) {
-        MessageDialog::new()
-            .set_title(title)
-            .set_description(message)
-            .set_level(MessageLevel::Error)
-            .set_buttons(MessageButtons::Ok)
-            .show();
+        build_error(title, message).show();
     }
 
     // Where the application has no Common Controls 6 manifest the system shows its own
     // Yes, No and Cancel, which answer the same question.
     fn ask_save_changes(&self, title: &str, message: &str) -> SaveChoice {
-        const SAVE: &str = "Save";
-        const DISCARD: &str = "Don't Save";
-        let result = MessageDialog::new()
-            .set_title(title)
-            .set_description(message)
-            .set_level(MessageLevel::Warning)
-            .set_buttons(MessageButtons::YesNoCancelCustom(
-                SAVE.to_owned(),
-                DISCARD.to_owned(),
-                "Cancel".to_owned(),
-            ))
-            .show();
-        match result {
+        match build_save_question(title, message).show() {
             MessageDialogResult::Yes => SaveChoice::Save,
             MessageDialogResult::No => SaveChoice::Discard,
             MessageDialogResult::Custom(label) if label == SAVE => SaveChoice::Save,
@@ -152,15 +243,14 @@ impl PlatformDialogProvider for NativeDialogs {
     ) -> PendingDialogSlot {
         let slot = PendingDialogSlot::new();
         let worker_slot = slot.clone();
+        let dialog = if req.mode == FileBrowseMode::Folder {
+            build_folder_dialog(req)
+        } else {
+            build_file_dialog(req, req.mode == FileBrowseMode::Save)
+        };
         let req = req.clone();
         std::thread::spawn(move || {
-            let outcome = execute_dialog_request(&NativeDialogs, &req);
-            worker_slot.resolve(match outcome {
-                crate::file_browser::UIFileDialogOutcome::Cancelled => {
-                    PlatformDialogOutcome::Cancelled
-                }
-                other => PlatformDialogOutcome::File(other),
-            });
+            worker_slot.resolve(show_file_dialog(dialog, &req));
             if let Some(wake_fn) = wake {
                 wake_fn();
             }
@@ -175,10 +265,9 @@ impl PlatformDialogProvider for NativeDialogs {
     ) -> PendingDialogSlot {
         let slot = PendingDialogSlot::new();
         let worker_slot = slot.clone();
-        let req = req.clone();
+        let question = build_alert(req);
         std::thread::spawn(move || {
-            let confirmed = NativeDialogs.confirm_alert(&req);
-            worker_slot.resolve(PlatformDialogOutcome::Alert(confirmed));
+            worker_slot.resolve(PlatformDialogOutcome::Alert(show_alert(question)));
             if let Some(wake_fn) = wake {
                 wake_fn();
             }
@@ -195,5 +284,61 @@ pub fn sync_window_dark_mode(provider: &InjectableAppearance, is_dark: bool) -> 
         true
     } else {
         false
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use raw_window_handle::{
+        DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
+    };
+
+    use super::*;
+    use crate::platform::PlatformDialogs;
+
+    /// Counts who asks for its handle and has none to give.
+    #[derive(Default)]
+    struct Window(AtomicUsize);
+
+    impl HasWindowHandle for Window {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(HandleError::Unavailable)
+        }
+    }
+
+    impl HasDisplayHandle for Window {
+        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+            Err(HandleError::Unavailable)
+        }
+    }
+
+    #[test]
+    fn every_dialog_belongs_to_the_window_while_it_is_there() {
+        let window = Arc::new(Window::default());
+        let asked = || window.0.swap(0, Ordering::Relaxed);
+        PlatformDialogs::set_owner(Some(&window));
+
+        let req = FileDialogRequest::open("Open", "");
+        let _ = build_file_dialog(&req, false);
+        let _ = build_folder_dialog(&req);
+        assert_eq!(asked(), 2);
+        let _ = build_alert(&ConfirmAlertRequest::new("Delete", "Really?"));
+        let _ = build_save_question("Unsaved Changes", "Save?");
+        let _ = build_error("Hex", "It broke.");
+        assert_eq!(asked(), 3);
+
+        PlatformDialogs::set_owner(None::<&Arc<Window>>);
+        let _ = build_error("Hex", "No window is there yet.");
+        assert_eq!(asked(), 0);
+
+        // A window that is gone is no owner, and the registry doesn't keep it.
+        PlatformDialogs::set_owner(Some(&window));
+        assert_eq!((Arc::strong_count(&window), owner::get().is_some()), (1, true));
+        drop(window);
+        assert!(owner::get().is_none());
     }
 }

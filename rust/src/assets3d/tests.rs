@@ -5,9 +5,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine3A, Quat, Vec2, Vec3};
 
-use super::cache::{Digests, digest, save};
+use super::cache::{Digests, Key, digest, save};
 use super::flatten::flatten;
 use super::kitchen::Kitchen;
+use super::light::LightCache;
 use super::service::Live;
 use super::*;
 use crate::blockout3d::BlockShape;
@@ -15,6 +16,7 @@ use crate::blockout3d::csg::{BlockPart, CsgOperation};
 use crate::components3d::{Collider3D, ColliderShape3D, NaniteMesh3D};
 use crate::core::threading::WorkScheduler;
 use crate::physics3d::{Filter, Physics3D};
+use crate::render3d::LightStore;
 use crate::render3d::api::{CookedTexture, TextureFormat3D};
 use crate::render3d::nanite::format::hash_matches;
 use crate::render3d::nanite::gpu::PAGE_BYTES;
@@ -410,6 +412,56 @@ fn unused_files_leave_the_cache_after_a_month() {
     // It is simply cooked again.
     cook(&mut service, file("b.obj")).unwrap();
     assert_eq!(service.stats().meshes_cooked, 1);
+}
+
+/// Programs of several versions share a cache.
+#[test]
+fn files_in_another_form_are_left_alone() {
+    let project = Project::new();
+    let model = field(4, 0.1, "mtllib a.mtl\nusemtl m");
+    project.write("a.obj", &model);
+    project.write("a.mtl", "newmtl m\nmap_Kd a.png\n");
+    project.write("a.png", png(4, [1, 2, 3, 255]));
+    let cook = || {
+        let mut service = project.service();
+        wait("cleaning", || (service.work().active_count() == 0).then_some(()));
+        let mesh = cook(&mut service, file("a.obj")).unwrap();
+        mesh.textures.iter().for_each(|texture| drop(texture.load_bc7().unwrap()));
+        (service.stats(), mesh)
+    };
+    // The names they have without a number are those of the programs before the first number.
+    let source = digest(model.as_bytes());
+    let record = Key::new("record").cooker(&CookOptions::default()).part(b"a.obj").part(&source.0).finish();
+    let picture = cook().1.textures[0].file.clone();
+    let record = project.0.join(CACHE_DIRECTORY).join(format!("{record}.json"));
+    let light = project.0.join(CACHE_DIRECTORY).join(format!("{}.hlight", Key::new("light").part(b"noon").finish()));
+    let others = [record, light, picture.with_extension("bc7"), picture.with_extension("bc5")];
+    let of_others = || others.iter().all(|file| std::fs::read(file).is_ok_and(|bytes| bytes == b"another form"));
+    // The cache of the other version, and nothing else.
+    std::fs::remove_dir_all(project.0.join(CACHE_DIRECTORY)).unwrap();
+    std::fs::create_dir_all(project.0.join(CACHE_DIRECTORY)).unwrap();
+    others.iter().for_each(|file| std::fs::write(file, "another form").unwrap());
+
+    let cache = LightCache::new(&project.0);
+    assert_eq!(cache.load(b"noon"), None);
+    cache.save(b"noon", vec![1, 2, 3]);
+    let (first, _) = cook();
+    assert_eq!((first.hits, first.imported), (0, 1));
+    assert!(of_others());
+    // Each finds its own the next time.
+    let (second, _) = cook();
+    assert_eq!((second.hits, second.imported, second.meshes_cooked, second.textures_cooked), (1, 0, 0, 0));
+    assert_eq!(cache.load(b"noon"), Some(vec![1, 2, 3]));
+    assert!(of_others());
+
+    // When nobody uses the other version any more its files go, and ours stay.
+    let month = SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60);
+    for file in &others {
+        std::fs::OpenOptions::new().write(true).open(file).unwrap().set_modified(month).unwrap();
+    }
+    let (third, _) = cook();
+    assert_eq!((third.hits, third.imported), (1, 0));
+    assert!(others.iter().all(|file| !file.exists()));
 }
 
 #[test]
@@ -969,7 +1021,7 @@ fn blocks_look_like_the_picture_and_are_made_once() {
             assert!(mean < 12.0, "{name}, level {level}: {mean:.2} on average");
         }
         // The next start finds it. A file that was cut short is made again.
-        let kept = file.file.with_extension("bc7");
+        let kept = file.file.with_extension(super::cache::BC7);
         let bytes = std::fs::read(&kept).unwrap();
         assert!(bytes.starts_with(&made.mips.concat()));
         std::fs::remove_file(&file.file).unwrap();
@@ -1109,7 +1161,7 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     // The cooker makes the blocks of the small levels, and a larger one is made when it is wanted.
     let plain = near.load().unwrap();
     super::blocks::begin(&near, &plain.mips).unwrap();
-    let kept = near.file.with_extension("bc7");
+    let kept = near.file.with_extension(super::cache::BC7);
     // A checksum for each of the 12 levels is at the end.
     let length = || std::fs::metadata(&kept).unwrap().len() - 12 * 8;
     assert_eq!(length(), fresh.mips.concat().len() as u64);

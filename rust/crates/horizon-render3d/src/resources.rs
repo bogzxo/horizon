@@ -108,7 +108,7 @@ pub struct SceneResources {
     pub headers: wgpu::Buffer,
     pub bvh_nodes: wgpu::Buffer,
     pub geometry_heap: wgpu::Buffer,
-    /// Slot numbers of all virtual pages, `NONE` for one that isn't resident, then their stamps.
+    /// Where each virtual page starts in the heap, in words, or `NONE` if it isn't resident. Then their stamps.
     pub page_table: wgpu::Buffer,
     /// Work lists of culling (1D), read by both rasterisers.
     pub work_queue: wgpu::Buffer,
@@ -187,7 +187,7 @@ impl SceneResources {
         };
         let template = [[0u32, 1, 1, 0]; NODE_ARGS as usize];
         gpu.queue.write_buffer(&this.args_template, 0, bytemuck::cast_slice(&template));
-        // Zero would name slot 0, so no page is resident before it says so.
+        // Zero would name the start of the heap, so no page is resident before it says so.
         let absent = vec![NONE; capacity.virtual_pages as usize];
         gpu.queue.write_buffer(&this.page_table, 0, bytemuck::cast_slice(&absent));
         this

@@ -734,7 +734,7 @@ pub(crate) mod rig {
             write(&resources.instance_materials, 0, bytemuck::cast_slice(&scene.instance_materials));
             for (page, words) in scene.pages.iter().enumerate() {
                 let slot = scene.slot(page);
-                write(&resources.page_table, page as u64 * 4, bytemuck::bytes_of(&slot));
+                write(&resources.page_table, page as u64 * 4, bytemuck::bytes_of(&(slot * PAGE_WORDS)));
                 write(&resources.geometry_heap, u64::from(slot) * PAGE_BYTES as u64, bytemuck::cast_slice(words));
             }
             for (bin, list) in scene.lists.iter().enumerate() {

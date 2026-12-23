@@ -98,7 +98,6 @@ pub struct EngineBridge2D {
     reload: Option<ReloadHandler>,
     capture_state: Option<CaptureHandler>,
     restore_state: Option<RestoreHandler>,
-    clock: Option<Box<dyn Fn() -> i64 + Send>>,
     muted: bool,
     /// What the host and the tool agreed for the pictures, `None` until the tool answers.
     accepted: Option<bool>,
@@ -144,7 +143,6 @@ impl EngineBridge2D {
             reload: None,
             capture_state: None,
             restore_state: None,
-            clock: default_clock(),
             muted: false,
             accepted: None,
             shots: Arc::default(),
@@ -204,12 +202,6 @@ impl EngineBridge2D {
     ) {
         self.capture_state = Some(Box::new(capture));
         self.restore_state = Some(Box::new(restore));
-    }
-
-    /// The time in milliseconds since 1970 that a synthetic input request is measured
-    /// against. A browser has no clock this crate may use, give it one there.
-    pub fn set_clock(&mut self, now_unix_ms: impl Fn() -> i64 + Send + 'static) {
-        self.clock = Some(Box::new(now_unix_ms));
     }
 
     /// What the scene on screen is called to the tool.
@@ -497,19 +489,6 @@ impl EngineBridge2D {
                     error,
                 });
             }
-            BridgeMessage::SyntheticInput {
-                request_id,
-                expires_at_unix_ms,
-                events,
-            } => {
-                let (consumed, error) = self.synthetic(engine, expires_at_unix_ms, &events);
-                self.send_message(&BridgeMessage::SyntheticInputResult {
-                    request_id,
-                    ok: error.is_none(),
-                    consumed_count: consumed,
-                    error,
-                });
-            }
             BridgeMessage::Other(value) => self.debugger(&value, engine, inspector, activity),
             // The session took the focus, the size and the input, the rest is not for the game
             _ => {}
@@ -576,58 +555,6 @@ impl EngineBridge2D {
             restored += handler(engine, game)?;
         }
         Ok(restored)
-    }
-
-    fn synthetic(
-        &mut self,
-        engine: &mut GameEngine,
-        expires: i64,
-        events: &[horizon_bridge::InputEvent],
-    ) -> (i32, Option<String>) {
-        if engine.scenes.paused {
-            return (
-                0,
-                Some("Game is paused. Resume it before sending synthetic input.".to_owned()),
-            );
-        }
-        if events.is_empty() {
-            return (
-                0,
-                Some(
-                    "Invalid synthetic input request. Include events and an expiration time."
-                        .to_owned(),
-                ),
-            );
-        }
-        let Some(now) = self.clock.as_ref().map(|c| c()) else {
-            return (0, Some("The game has no clock to tell whether the request expired. Give it one with set_clock.".to_owned()));
-        };
-        if expires <= now {
-            return (
-                0,
-                Some(
-                    "The synthetic input request expired before the game could apply it."
-                        .to_owned(),
-                ),
-            );
-        }
-        let mut converted = Vec::with_capacity(events.len());
-        for (index, event) in events.iter().enumerate() {
-            match event.to_horizon() {
-                Some(event) => converted.push(event),
-                None => {
-                    return (
-                        0,
-                        Some(format!("Invalid synthetic input event at index {index}.")),
-                    );
-                }
-            }
-        }
-        let count = converted.len() as i32;
-        for event in converted {
-            engine.push_input(event.event);
-        }
-        (count, None)
     }
 
     /// The debugger messages, in the shapes of `SkylineBridgeService`.
@@ -893,21 +820,6 @@ fn process_id() -> i32 {
     #[cfg(target_arch = "wasm32")]
     {
         0
-    }
-}
-
-fn default_clock() -> Option<Box<dyn Fn() -> i64 + Send>> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        Some(Box::new(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as i64)
-        }))
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        None
     }
 }
 

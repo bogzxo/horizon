@@ -4,9 +4,10 @@ use std::path::Path;
 
 use glam::{Affine3A, EulerRot, Quat, Vec2, Vec3};
 use horizon::render3d::nanite::gpu::*;
-use horizon::render3d::{Camera, GiMode, Projection3D, ReflectionProbe, Settings3D, View3D};
+use horizon::render3d::{Camera, GiMode, Projection3D, Settings3D, View3D};
 use serde::Deserialize;
 
+use crate::volumes::{Mirrored, Volume};
 use crate::walk::{Fill, Room, Walk};
 
 #[derive(Deserialize)]
@@ -30,31 +31,9 @@ pub struct Show {
     /// With a picture of their own for what mirrors in them.
     #[serde(default)]
     pub boxes: Vec<Mirrored>,
-}
-
-/// A box with a reflection probe in its middle.
-#[derive(Clone, Copy, Debug, Deserialize)]
-pub struct Mirrored {
-    pub at: Vec3,
-    pub half: Vec3,
-    /// Degrees around the vertical.
+    /// Boxes of light probes. With them no light has an `ambient`.
     #[serde(default)]
-    pub turn: f32,
-    pub blend: f32,
-}
-
-impl Mirrored {
-    pub fn probe(&self, entity: u32) -> ReflectionProbe {
-        ReflectionProbe {
-            entity,
-            position: self.at,
-            rotation: Quat::from_rotation_y(self.turn.to_radians()),
-            half_extent: self.half,
-            blend: self.blend,
-            priority: 0,
-            always: false,
-        }
-    }
+    pub light_probes: Vec<Volume>,
 }
 
 /// Land with grass on it.

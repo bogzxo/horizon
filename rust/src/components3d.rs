@@ -21,6 +21,7 @@ use crate::render3d::Settings3D;
 use crate::scene::{Component, Context, EntityId, World};
 
 mod grass;
+mod help;
 mod registry;
 mod shapes;
 mod snapshot;
@@ -28,17 +29,22 @@ mod snapshot;
 mod tests;
 
 pub use grass::{Grass3D, GrassField3D, GrassPaint};
+pub use help::field_help;
 pub(crate) use registry::register;
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 pub use snapshot::register_snapshot_codecs;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NaniteMesh3D {
+    /// The model. `street.glb#Lamp` takes one part of a file.
     pub asset: AssetPath,
+    /// Whether it throws shadows.
     pub cast_shadows: bool,
+    /// Whether it is drawn. Its collider stays either way.
     pub visible: bool,
-    /// In powers of two: 1 allows twice the error, -1 half of it.
+    /// How coarse it may be drawn, in powers of two: 1 allows twice the error, -1 half of it.
     pub lod_bias: f32,
+    /// Multiplies the colour of all its materials.
     pub tint: Color,
 }
 
@@ -80,28 +86,34 @@ pub enum BlockCsg3D {
 /// shape and back loses nothing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PrototypeBlock3D {
+    /// What the block looks like. The other fields that a shape has no use for do nothing.
     pub shape: BlockKind3D,
+    /// Metres along x, y and z.
     pub size: Vec3,
-    /// Name of a prototype material.
+    /// Name of a prototype material, such as `orange` or `putty`.
     pub material: String,
+    /// Whether things bump into it.
     pub collide: bool,
-    /// Of stairs.
+    /// How many steps stairs have.
     pub steps: u16,
-    /// Of everything round.
+    /// How many sides everything round has.
     pub sides: u16,
-    /// Of the walls of an archway, room or corridor, and the height of a pillar's base and capital.
+    /// Metres. How thick the walls of an archway, room or corridor are, and how high a pillar's base and capital.
     pub thickness: f32,
     /// x, y, width and height of a hole, from the middle of the wall's bottom edge. A room has it in its
     /// front wall, unless it has no width or height.
     pub opening: Vec4,
-    /// The same for the other walls of a room, seen from outside. Without a width there is none.
+    /// The hole in the back wall of a room, seen from outside. Without a width there is none, as in the other walls.
     pub opening_back: Vec4,
+    /// The hole in the left wall of a room.
     pub opening_left: Vec4,
+    /// The hole in the right wall of a room.
     pub opening_right: Vec4,
-    /// How far curved stairs turn.
+    /// How far curved stairs turn, in degrees.
     pub angle: f32,
-    /// Inner radius of curved stairs.
+    /// Inner radius of curved stairs, in metres.
     pub radius: f32,
+    /// Cuts this block out of those it overlaps, or joins it with them.
     pub csg: BlockCsg3D,
 }
 
@@ -165,31 +177,49 @@ impl PrototypeBlock3D {
 /// Replaces a material of the mesh beside it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Material3D {
-    /// Name of the slot to replace. Empty for slot 0.
+    /// Name of the slot of the model that gets this material. Empty for the first one.
     pub slot: String,
+    /// Colour of the surface, multiplied with its map.
     pub base_color: Vec4,
+    /// 1 for metal, 0 for everything else.
     pub metallic: f32,
+    /// 0 mirrors, 1 is dull.
     pub roughness: f32,
+    /// Colour it glows in by itself.
     pub emissive: Vec3,
+    /// How bright it glows.
     pub emissive_strength: f32,
+    /// How deep the bumps of the normal map look. 0 for a flat surface.
     pub normal_strength: f32,
+    /// How much the map darkens gaps, from 0 to 1.
     pub occlusion: f32,
+    /// A clear layer on top, as on car paint, from 0 to 1.
     pub clearcoat: f32,
+    /// Roughness of that layer.
     pub clearcoat_roughness: f32,
+    /// Below 1 it is glass, and one sees through it.
     pub opacity: f32,
+    /// How strongly glass bends light: 1.5 for glass, 1.33 for water.
     pub ior: f32,
-    /// 0 for no alpha test.
+    /// Leaves out every spot that is less opaque than this. 0 for none.
     pub alpha_cutout: f32,
+    /// Draws the back of its triangles too, for leaves and cloth.
     pub two_sided: bool,
-    /// Of leaves, paper and cloth: how much of the light behind it comes through, up to 1. 0 for anything thick.
+    /// How much of the light behind leaves, paper or cloth comes through, up to 1. 0 for anything thick.
     pub translucency: f32,
+    /// Shows its colour as it is, without light and shadow.
     pub unlit: bool,
+    /// How often its maps repeat.
     pub uv_scale: Vec2,
+    /// Lays the maps on from three sides in metres, for meshes without texture coordinates.
     pub triplanar: bool,
+    /// Picture with the colour of the surface.
     pub base_color_map: AssetPath,
+    /// Picture with the bumps of the surface.
     pub normal_map: AssetPath,
-    /// Occlusion in red, roughness in green, metallic in blue.
+    /// Picture with occlusion in red, roughness in green and metallic in blue.
     pub orm_map: AssetPath,
+    /// Picture of what glows.
     pub emissive_map: AssetPath,
 }
 
@@ -225,11 +255,13 @@ impl Default for Material3D {
 /// Shines along the entity's -Z.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DirectionalLight3D {
+    /// Colour of the light.
     pub color: Color,
-    /// Lux.
+    /// Brightness in lux. The sun at noon has 90,000.
     pub illuminance: f32,
-    /// How large it looks in the sky, which softens its shadows.
+    /// Degrees. How large it looks in the sky, which softens its shadows.
     pub angular_size: f32,
+    /// Whether things throw shadows in it.
     pub cast_shadows: bool,
 }
 
@@ -239,13 +271,21 @@ impl Default for DirectionalLight3D {
     }
 }
 
+/// Shines in every direction.
+///
+/// Light probes take everything that glows within 30 cm of a lit lamp for its shade or its glass. It looks bright, but only the
+/// lamp lights the room. A screen or a sign that should light the room itself needs more distance from a lamp than that.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OmniLight3D {
+    /// Colour of the light.
     pub color: Color,
-    /// Candela.
+    /// Brightness in candela.
     pub intensity: f32,
+    /// Metres after which it has no effect.
     pub range: f32,
+    /// Metres. A larger lamp has softer shadows and larger highlights.
     pub source_radius: f32,
+    /// Whether things throw shadows in it. Every lamp with shadows costs time.
     pub cast_shadows: bool,
 }
 
@@ -256,17 +296,24 @@ impl Default for OmniLight3D {
 }
 
 /// Shines along the entity's -Z.
+///
+/// Light probes take everything that glows within 30 cm of a lit lamp for its shade or its glass. It looks bright, but only the
+/// lamp lights the room. A screen or a sign that should light the room itself needs more distance from a lamp than that.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SpotLight3D {
+    /// Colour of the light.
     pub color: Color,
-    /// Candela.
+    /// Brightness in candela.
     pub intensity: f32,
+    /// Metres after which it has no effect.
     pub range: f32,
+    /// Metres. A larger lamp has softer shadows and larger highlights.
     pub source_radius: f32,
+    /// Whether things throw shadows in it. Every lamp with shadows costs time.
     pub cast_shadows: bool,
-    /// From the axis to where the light starts to fall off.
+    /// Degrees from the axis to where the light starts to fall off.
     pub inner_angle: f32,
-    /// From the axis to where it ends.
+    /// Degrees from the axis to where the light ends.
     pub outer_angle: f32,
 }
 
@@ -384,34 +431,48 @@ pub enum ToneMap3D {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorldEnvironment3D {
+    /// A sky with air and sun, one colour, or nothing.
     pub sky: Sky3D,
+    /// The colour of a sky that has only one.
     pub sky_color: Color,
+    /// Makes the sky brighter or darker, and with it the light it gives.
     pub sky_intensity: f32,
     /// Light from everywhere, for a scene without bounced light.
     pub ambient: Color,
     /// In lux, what a surface gets of white `ambient`. The sun has 90,000.
     pub ambient_intensity: f32,
+    /// Light that comes back from surfaces: none, only from the sky, or from light probes.
     pub gi: Gi3D,
+    /// Makes that light stronger or weaker. 1 is what it is in nature.
     pub gi_intensity: f32,
-    /// 0 for no fog.
+    /// How thick the fog is. 0 for none.
     pub fog_density: f32,
+    /// Metres. Up to this height the fog has its full density.
     pub fog_height: f32,
+    /// How quickly the fog thins out above that height. 0 for the same everywhere.
     pub fog_falloff: f32,
-    /// From -1, back towards the light, to 1, straight on.
+    /// Where the fog sends light: from -1, back towards the lamp, to 1, straight on.
     pub fog_anisotropy: f32,
+    /// Colour of the fog itself. Lights shine in it with their own.
     pub fog_color: Color,
+    /// Gets used to the brightness by itself, or stays as `exposure_ev100` says.
     pub exposure: Exposure3D,
-    /// Of a manual exposure, as a camera has it at ISO 100: 15 for full sun, 12 for an overcast day, 5 to 8 for a lit room.
+    /// Brightness a manual exposure is set to, as a camera has it at ISO 100: 15 for full sun, 12 for an overcast day,
+    /// 5 to 8 for a lit room.
     pub exposure_ev100: f32,
-    /// In stops.
+    /// Makes the picture brighter above 0 and darker below, in stops.
     pub exposure_bias: f32,
     /// The colour of light that looks white, in kelvin.
     pub white_temperature: f32,
-    /// How much greener that light is, from -1 to 1. Above 0 makes the image more magenta.
+    /// How much greener the light that looks white is, from -1 to 1. Above 0 makes the image more magenta.
     pub white_tint: f32,
+    /// How bright light is brought into what a screen can show.
     pub tonemap: ToneMap3D,
+    /// Bright spots shine over their edges.
     pub bloom: bool,
+    /// How strong that glow is.
     pub bloom_intensity: f32,
+    /// How bright something has to be to glow, where 1 is white on the screen.
     pub bloom_threshold: f32,
     /// How far, in pixels, the drawn meshes may be from the finest ones. 0 leaves it to the renderer's settings.
     #[serde(default)]
@@ -428,13 +489,14 @@ pub struct WorldEnvironment3D {
     /// Where it blows to, in degrees around the y axis. 0 is along x, 90 along z.
     #[serde(default)]
     pub wind_direction: f32,
-    /// A script's `pipeline3d.set_preset` goes before it.
+    /// How much of the graphics card the scene is meant to use. A script's `pipeline3d.set_preset` goes before it.
     #[serde(default)]
     pub quality: Quality3D,
     /// Darkens corners and gaps where little light gets.
     #[serde(default = "on")]
     pub ambient_occlusion: bool,
     #[serde(default = "on")]
+    /// Smooths edges with the help of earlier frames.
     pub antialiasing: bool,
     /// Smooth surfaces mirror what the screen shows. Without it only probes and the sky.
     #[serde(default = "on")]
@@ -493,10 +555,11 @@ pub enum ProbeRefresh3D {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReflectionProbe3D {
-    /// Of its box, around the entity.
+    /// Metres. The box around the entity in which it counts.
     pub size: Vec3,
-    /// How far inside the box's edge it fades.
+    /// Metres from the box's edge inwards over which it fades.
     pub blend: f32,
+    /// When its picture is taken.
     pub refresh: ProbeRefresh3D,
     /// The higher one wins where boxes overlap.
     pub priority: i32,
@@ -512,11 +575,11 @@ impl Default for ReflectionProbe3D {
 /// everywhere in the box, so the sky no longer lights what is under a roof.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LightProbeVolume3D {
-    /// Of its box, around the entity. Everything in it gets its light, also the walls at its edge.
+    /// Metres. The box around the entity. Everything in it gets its light, also the walls at its edge.
     pub size: Vec3,
     /// Metres from one probe to the next.
     pub spacing: f32,
-    /// How far outside the box it fades.
+    /// Metres outside the box over which it fades.
     pub blend: f32,
     /// The higher one wins where boxes overlap.
     pub priority: i32,
@@ -538,12 +601,15 @@ pub enum CameraProjection3D {
 /// Looks along the entity's -Z.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Camera3D {
-    /// Vertical, for a perspective camera.
+    /// Vertical angle of view of a perspective camera, in degrees.
     pub fov: f32,
+    /// Metres. Nothing closer than this is drawn.
     pub near: f32,
+    /// Whether the game shows what it sees.
     pub active: bool,
+    /// Things get smaller with distance, or keep their size.
     pub projection: CameraProjection3D,
-    /// From the bottom of the view to its top, for an orthographic camera.
+    /// Metres from the bottom of the view to its top, for an orthographic camera.
     pub height: f32,
 }
 
@@ -582,18 +648,25 @@ pub enum AudioRolloff3D {
 /// it load without the `audio` feature too.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AudioSource3D {
+    /// The sound file.
     pub clip: AssetPath,
+    /// The bus of the mixer it goes to.
     pub bus: AudioBus3D,
+    /// 1 plays it as loud as the file is.
     pub volume: f32,
+    /// 2 plays it twice as fast and an octave higher.
     pub pitch: f32,
+    /// Starts again when it has ended.
     pub looping: bool,
     /// Starts with the scene, and not only when a script says so.
     pub autoplay: bool,
+    /// Heard from where the entity is. Without it, equally loud everywhere.
     pub spatialize: bool,
-    /// Full volume up to here.
+    /// Metres up to which it has its full volume.
     pub min_distance: f32,
-    /// Silent from here on.
+    /// Metres from which on it is silent.
     pub max_distance: f32,
+    /// How it gets quieter with distance.
     pub rolloff: AudioRolloff3D,
     /// Seconds a started sound takes to come up from silence.
     pub fade_in: f32,
@@ -622,6 +695,7 @@ impl Default for AudioSource3D {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AudioListener3D {
+    /// Whether the game hears from here.
     pub active: bool,
 }
 

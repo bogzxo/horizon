@@ -4,9 +4,10 @@
 //! saved in a `.scene.hor` like anything else:
 //!
 //! ```text
-//! { name: "Player One", type: "Horizon.Engine.SceneNode2D",
-//!   transform_2d: { pos: vec(520, 96) },
-//!   components: [ { type: "Horizon.Engine.SpawnPoint2D", properties: { Slot: 0, Facing: 1 } } ] }
+//! entity PlayerOne {
+//!     at: (520, 96),
+//!     SpawnPoint2D spawn { slot: 0, facing: 1 },
+//! }
 //! ```
 
 use glam::Vec2;

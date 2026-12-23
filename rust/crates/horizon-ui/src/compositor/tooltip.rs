@@ -558,13 +558,34 @@ fn place(
     }
     let px = TEXT_PX * scale;
     let room = (screen.width - (MARGIN + PADDING) * 2.0 * scale).max(px);
+    let layout = even_lines(font, text, px, (MAX_WIDTH * scale).min(room), room);
+    let size = layout.size + Vec2::splat(PADDING * 2.0 * scale);
+
+    let margin = MARGIN * scale;
+    let mut top_left = point + OFFSET * scale;
+    if top_left.y + size.y > screen.bottom() - margin {
+        top_left.y = point.y - ABOVE * scale - size.y;
+    }
+    top_left.x = top_left
+        .x
+        .min(screen.right() - margin - size.x)
+        .max(screen.x + margin);
+    top_left.y = top_left
+        .y
+        .min(screen.bottom() - margin - size.y)
+        .max(screen.y + margin);
+    Some((layout, Rect::from_min_size(top_left, size), px))
+}
+
+/// The text of a tooltip in lines of at most `width`, or in wider ones up to `room` for a long word.
+pub(crate) fn even_lines(font: &Font, text: &str, px: f32, width: f32, room: f32) -> TextLayout {
     // As wide as its longest word when that is wider than a tooltip usually is, so a word is never broken in two,
     // never wider than the screen leaves
     let longest = text
         .split_whitespace()
         .map(|w| font.measure(w, px).x)
         .fold(0.0_f32, f32::max);
-    let most = (MAX_WIDTH * scale).max(longest).min(room);
+    let most = width.max(longest).min(room);
     let layout_at = |w: f32| font.shape(text, px).max_width(w).build();
     let mut layout = layout_at(most);
     // The narrowest width that is as few lines as the widest, so the lines come out about even
@@ -584,20 +605,5 @@ fn place(
         }
         layout = layout_at(high);
     }
-    let size = layout.size + Vec2::splat(PADDING * 2.0 * scale);
-
-    let margin = MARGIN * scale;
-    let mut top_left = point + OFFSET * scale;
-    if top_left.y + size.y > screen.bottom() - margin {
-        top_left.y = point.y - ABOVE * scale - size.y;
-    }
-    top_left.x = top_left
-        .x
-        .min(screen.right() - margin - size.x)
-        .max(screen.x + margin);
-    top_left.y = top_left
-        .y
-        .min(screen.bottom() - margin - size.y)
-        .max(screen.y + margin);
-    Some((layout, Rect::from_min_size(top_left, size), px))
+    layout
 }

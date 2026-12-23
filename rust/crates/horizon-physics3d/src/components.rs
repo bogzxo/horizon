@@ -15,16 +15,25 @@ pub enum BodyKind3D {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RigidBody3D {
+    /// Falls and is pushed, is moved by its pose and pushes others, or stays where it is.
     pub kind: BodyKind3D,
+    /// Kilograms.
     pub mass: f32,
+    /// Metres a second it starts with.
     pub velocity: Vec3,
     /// Radians a second.
     pub angular_velocity: Vec3,
+    /// How much it holds on to what it touches. 0 slides as on ice.
     pub friction: f32,
+    /// How much it bounces. 0 stays down, 1 comes back up as high as it fell.
     pub restitution: f32,
+    /// How quickly it gets slower by itself.
     pub linear_damping: f32,
+    /// How quickly it stops turning by itself.
     pub angular_damping: f32,
+    /// How strongly it falls. 0 floats, 1 is normal.
     pub gravity_scale: f32,
+    /// Never turns, whatever hits it.
     pub lock_rotation: bool,
     /// Continuous collision detection, for small fast bodies.
     pub continuous: bool,
@@ -52,12 +61,17 @@ impl Default for RigidBody3D {
 pub struct CharacterBody3D {
     /// The steepest floor it can stand on, in degrees.
     pub slope_limit: f32,
+    /// Metres. How high a step it walks up without a jump.
     pub step_height: f32,
+    /// Metres. How far down it keeps to the floor on stairs and slopes.
     pub snap_distance: f32,
+    /// Metres it keeps away from walls, so that it never gets stuck in one.
     pub skin: f32,
-    /// Newtons.
+    /// Newtons it pushes loose bodies with.
     pub push_force: f32,
+    /// Is carried along by the platform it stands on.
     pub inherit_platform: bool,
+    /// Metres a second it starts with.
     pub velocity: Vec3,
 }
 
@@ -91,14 +105,19 @@ pub enum ColliderShape3D {
 /// Static, unless a `RigidBody3D` or `CharacterBody3D` stands beside it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Collider3D {
+    /// The shape things bump into: a simple one, or the model beside it.
     pub shape: ColliderShape3D,
-    /// Of a box.
+    /// Metres. Of a box.
     pub size: Vec3,
+    /// Metres. Of a sphere, capsule or cylinder.
     pub radius: f32,
-    /// Whole height of a capsule or cylinder.
+    /// Metres. Whole height of a capsule or cylinder.
     pub height: f32,
+    /// Where its middle is, seen from the entity.
     pub offset: Vec3,
+    /// Notices what goes in and out, and stops nothing.
     pub sensor: bool,
+    /// Whether it is there at all.
     pub enabled: bool,
     /// The layers this collider is on.
     pub layer: u32,
@@ -137,7 +156,9 @@ pub struct BlockCollider3D {
 /// Holds a camera behind its pivot and pulls it in when something is in between.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SpringArm3D {
+    /// Metres from the pivot to the camera when nothing is in the way.
     pub length: f32,
+    /// Metres it keeps between the camera and walls.
     pub radius: f32,
     /// The layers that stop it.
     pub layer: u32,

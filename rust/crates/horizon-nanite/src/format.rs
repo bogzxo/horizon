@@ -30,9 +30,10 @@ use crate::gpu::{
 };
 use crate::gpu::{CLUSTER_COLORS, CLUSTER_SWAYS};
 use crate::mesh3d::RasterClass;
-use crate::payload::{BRICK_TRIANGLES, ClusterReader, brick_cluster_words, cluster_words, vertex_layout};
+use crate::page::is_root;
+use crate::payload::{BRICK_TRIANGLES, ClusterReader, vertex_layout, words_of};
 use crate::{
-    CollisionMesh, CookedSlot, HMESH_MAGIC, HMESH_VERSION, HMeshError, MAX_BVH_LEVELS, MeshAsset, NaniteMesh,
+    Coarsest, CollisionMesh, CookedSlot, HMESH_MAGIC, HMESH_VERSION, HMeshError, MAX_BVH_LEVELS, MeshAsset, NaniteMesh,
     ROOT_ERROR, SdfVolume,
 };
 
@@ -173,6 +174,16 @@ pub fn page_is_sound(asset: &dyn MeshAsset, page: u32, bytes: &[u8]) -> bool {
     asset.clusters()[own].iter().all(|cluster| {
         let words = words.get(cluster.data_offset as usize..).unwrap_or_default();
         check_payload(words, cluster, asset.header().material_slot_count).is_ok()
+    })
+}
+
+/// The same for the coarsest level that [`MeshAsset::coarsest`] gives, except for the hash, which is that of a whole
+/// page. Whoever reads the page checks it.
+pub fn coarsest_is_sound(asset: &dyn MeshAsset, coarsest: Coarsest<'_>) -> bool {
+    asset.clusters().iter().filter(|cluster| is_root(cluster)).all(|cluster| {
+        let at = cluster.data_offset.checked_sub(coarsest.start).map(|at| at as usize);
+        let words = at.and_then(|at| coarsest.words.get(at..at + words_of(cluster)));
+        words.is_some_and(|words| check_payload(words, cluster, asset.header().material_slot_count).is_ok())
     })
 }
 
@@ -364,7 +375,6 @@ fn check_clusters(clusters: &[GpuClusterHeader], pages: &[HMeshPage], page_paren
                 return wrong("is not in the page that lists it");
             }
             let [vertices, triangles, ..] = c.counts;
-            let attributes = c.layout_bits & 255;
             let known = vertex_layout(c.layout_bits & CLUSTER_COLORS != 0, c.layout_bits & CLUSTER_SWAYS != 0);
             if u32::from(vertices) > MAX_VERTICES
                 || u32::from(triangles) > MAX_TRIANGLES
@@ -373,14 +383,11 @@ fn check_clusters(clusters: &[GpuClusterHeader], pages: &[HMeshPage], page_paren
                 return wrong("has a layout this version does not know");
             }
             let bricks = usize::from(vertices) / 4;
-            let words = if c.layout_bits & CLUSTER_BRICKS == 0 {
-                cluster_words(vertices.into(), triangles.into(), attributes)
-            } else if usize::from(vertices) == bricks * 4 && usize::from(triangles) == bricks * BRICK_TRIANGLES {
-                brick_cluster_words(bricks, attributes)
-            } else {
+            let whole = usize::from(vertices) == bricks * 4 && usize::from(triangles) == bricks * BRICK_TRIANGLES;
+            if c.layout_bits & CLUSTER_BRICKS != 0 && !whole {
                 return wrong("has bricks that are not whole");
-            } as u64;
-            if (u64::from(c.data_offset) + words) * 4 > u64::from(page.bytes) {
+            }
+            if (u64::from(c.data_offset) + words_of(c) as u64) * 4 > u64::from(page.bytes) {
                 return wrong("runs past the end of its page");
             }
             let spheres = [c.lod_sphere, c.parent_sphere];
@@ -541,6 +548,7 @@ impl<'a> Sections<'a> {
 pub(crate) mod tests {
     use super::*;
     use crate::fixtures::three_levels;
+    use crate::payload::cluster_words;
 
     pub(crate) fn file() -> Vec<u8> {
         let mut bytes = vec![];
@@ -662,7 +670,8 @@ pub(crate) mod tests {
         assert!(!page_is_sound(&whole, 0, &bytes_of(&whole)[4..]));
         let first = whole.clusters.iter().find(|c| c.page == 0).unwrap();
         let [vertices, triangles, ..] = first.counts.map(usize::from);
-        let last_triangle = first.data_offset as usize + cluster_words(vertices, triangles, first.layout_bits & 255) - 1;
+        let last_triangle =
+            first.data_offset as usize + cluster_words(vertices, triangles, first.layout_bits & 255) - 1;
         for wrong in [vertices as u32, whole.header.material_slot_count << 18] {
             let mut mesh = whole.clone();
             mesh.page_data[last_triangle] = wrong;

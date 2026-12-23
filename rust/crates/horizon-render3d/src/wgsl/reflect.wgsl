@@ -19,6 +19,8 @@
 @group(0) @binding(9) var linear: sampler;
 @group(0) @binding(10) var reflections: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(11) var occlusion_map: texture_2d<f32>;
+/// The nearest depth of the last frame in every two by two pixels, 0 where there is none.
+@group(0) @binding(12) var last_near: texture_2d<f32>;
 
 /// Rougher surfaces show no picture of what is around them. The first one is where that begins to fade.
 const ROUGH_FROM = 0.3;
@@ -56,6 +58,19 @@ fn normal_at(pixel: vec2<u32>) -> vec3<f32> {
     return normalize(n);
 }
 
+/// Whether something else stood in front of a place in the last frame, so that its picture shows that instead. `before` is
+/// where the place was on the screen then. Things that stand still are far more common than ones that go away from the eye, so
+/// how far it was is worked out from the camera alone.
+fn was_covered(there: vec2<u32>, before: vec2<f32>) -> bool {
+    let ndc = (vec2<f32>(there) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let at = view.inv_view_proj * vec4<f32>(ndc, max(textureLoad(depth, there, 0), 1.0e-9), 1.0);
+    let then = view.prev_view_proj * vec4<f32>(at.xyz / at.w + view.camera_pos - view.prev_camera_pos, 1.0);
+    let distance = metres_of(then.z / then.w);
+    let texel = min(vec2<u32>(before * view.viewport.xy) / 2u, textureDimensions(last_near) - 1u);
+    let nearest = textureLoad(last_near, texel, 0).x;
+    return nearest > 0.0 && distance - metres_of(nearest) > THICK + THICK_FAR * distance;
+}
+
 /// What a ray over the screen finds, times how sure it is, which is in alpha.
 fn on_screen(p: vec3<f32>, n: vec3<f32>, way: vec3<f32>, roughness: f32) -> vec4<f32> {
     if roughness >= ROUGH_TO || textureDimensions(last).x == 1u { return vec4<f32>(0.0); }
@@ -67,6 +82,8 @@ fn on_screen(p: vec3<f32>, n: vec3<f32>, way: vec3<f32>, roughness: f32) -> vec4
     let before = found.pixel * view.viewport.zw - unpack2x16float(textureLoad(motion, there, 0).x);
     if any(before <= vec2<f32>(0.0)) || any(before >= vec2<f32>(1.0)) { return vec4<f32>(0.0); }
 
+    // Lighting fills in what a box or the light probes know.
+    if was_covered(there, before) { return vec4<f32>(0.0); }
     let level = log2(max(lobe_pixels(roughness, found.way, metres_of(textureLoad(depth, there, 0))), 1.0));
     var light = textureSampleLevel(last, linear, before, 0.0).rgb;
     if level > 0.0 { light = mix(light, textureSampleLevel(last_smaller, linear, before, max(level - 1.0, 0.0)).rgb, min(level, 1.0)); }

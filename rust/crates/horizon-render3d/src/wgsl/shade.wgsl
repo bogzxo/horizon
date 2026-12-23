@@ -4,7 +4,8 @@
 // the depth first (0 is the sky).
 //   gb_color   square roots of base colour (linear) and metallic: `let c = load(); c * c`
 //   gb_normal  pack2x16snorm of the octahedral shading normal, read as `normal_of` in geometry.wgsl does
-//   gb_params  roughness, occlusion, clearcoat (of foliage, how much light comes through), and `class | coat roughness << 4` in the 8 bits of alpha
+//   gb_params  roughness, occlusion, clearcoat (of foliage, how much light comes through), and `class | coat roughness << 4` in the 8 bits
+//              of alpha (of foliage, how much of what it mirrors is lost in the shade of other leaves, which only grass sets)
 //   hdr        emissive light, and all of the light of an unlit surface. 0 for the sky
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var visibility: texture_2d<u32>;
