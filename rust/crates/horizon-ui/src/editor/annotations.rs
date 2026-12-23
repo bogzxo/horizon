@@ -131,17 +131,10 @@ impl CodeEditor {
             }
         }
         let font = self.editor_font(&ctx.font);
-        self.sync_inlays();
-        self.reveal_caret_if_folded();
         let caret = self.doc.caret();
-        let row_h = self.effective_line_height(&font);
-        let top = self.visual_row_of_pos(bounds, &font, caret) as f32 * row_h;
         let before = self.scroll.get();
-        self.ensure_caret_visible(bounds, &font);
+        self.show_place(bounds, &font);
         let max = self.max_scroll(bounds, &font);
-        if top < before.y || top + row_h > before.y + bounds.height {
-            self.scroll.get_mut().y = (top + row_h * 0.5 - bounds.height * 0.5).clamp(0., max.y);
-        }
         let scroll = self.scroll.get();
         // Also stops a wheel spring that would carry the view away from the caret.
         self.scroll_ease_y.set_offset(scroll.y, max.y);

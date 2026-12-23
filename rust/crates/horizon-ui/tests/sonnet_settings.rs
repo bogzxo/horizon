@@ -571,12 +571,14 @@ fn a_key_chord_is_captured_from_the_keyboard() {
         control: true,
         shift: false,
         alt: false,
+        raw_control: false,
     };
     let ctrl_s = KeyStroke {
         key: Key::S,
         control: true,
         shift: false,
         alt: false,
+        raw_control: false,
     };
     driver.press(Key::ControlLeft);
     assert!(!driver.page.chord_pending());
@@ -601,6 +603,7 @@ fn a_key_chord_is_captured_from_the_keyboard() {
         control: false,
         shift: false,
         alt: false,
+        raw_control: false,
     };
     assert_eq!(
         Some(&Value::String(format_chord(KeyChord {
@@ -623,6 +626,7 @@ fn a_key_chord_is_captured_from_the_keyboard() {
         control: false,
         shift: false,
         alt: false,
+        raw_control: false,
     };
     assert_eq!(
         Some(&Value::String(format_chord(KeyChord {
@@ -2559,6 +2563,9 @@ fn flag_row_pointer_press_toggles_on_release_inside_and_ignores_cancel_drag_righ
         driver.page.value_of("enabled_flag"),
         Some(&Value::Bool(true))
     );
+
+    // It opened the row's menu under the pointer, which goes away first.
+    driver.press(Key::Escape);
 
     // Down on row then drag outside before Up does not toggle.
     driver.give(

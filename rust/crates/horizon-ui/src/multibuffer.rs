@@ -18,6 +18,7 @@ use horizon_syntax::{HighlightResult, Highlighter, Language};
 use horizon_text::{EditRange, TextDocument, TextPosition};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::commands::CaretReach;
 use crate::{Action, EventCtx, Paint, Theme, Widget};
 
 /// A text document more than one excerpt (or editor) works on.
@@ -2184,6 +2185,16 @@ impl MultibufferEditor {
         self.edit_at_caret(|d| d.delete());
     }
 
+    fn delete_to_line_edge(&mut self, forward: bool) {
+        if self.read_only
+            || self.delete_selection()
+            || self.at_excerpt_edge(if forward { 1 } else { -1 })
+        {
+            return;
+        }
+        self.edit_at_caret(|d| d.delete_to_line_edge(forward));
+    }
+
     fn delete_word(&mut self, direction: i32) {
         if self.read_only || self.delete_selection() || self.at_excerpt_edge(direction) {
             return;
@@ -2531,6 +2542,7 @@ impl MultibufferEditor {
         let mods = event.modifiers;
         let selecting = mods.shift;
         let primary = mods.primary();
+        let reach = CaretReach::of(key, mods);
         let bounds = ctx.bounds;
         match key {
             Key::Escape => {
@@ -2554,6 +2566,8 @@ impl MultibufferEditor {
                     self.step_find(!selecting, false);
                 }
             }
+            Key::Up if reach == CaretReach::Text => self.move_to_boundary(true, selecting),
+            Key::Down if reach == CaretReach::Text => self.move_to_boundary(false, selecting),
             // Scrolls without taking the caret along
             Key::Up if primary => {
                 let m = self.metrics(&ctx.font);
@@ -2567,8 +2581,10 @@ impl MultibufferEditor {
                 self.clamp_scroll(&m, &ctx.font, bounds);
                 self.free_scroll = true;
             }
-            Key::Left if primary => self.move_word(-1, selecting),
-            Key::Right if primary => self.move_word(1, selecting),
+            Key::Left if reach == CaretReach::Word => self.move_word(-1, selecting),
+            Key::Right if reach == CaretReach::Word => self.move_word(1, selecting),
+            Key::Left if reach == CaretReach::Line => self.move_home(selecting),
+            Key::Right if reach == CaretReach::Line => self.move_end(selecting),
             Key::Left => self.move_horizontally(-1, selecting),
             Key::Right => self.move_horizontally(1, selecting),
             Key::Up => self.move_vertically(-1, selecting),
@@ -2605,8 +2621,10 @@ impl MultibufferEditor {
             Key::Y if primary => self.redo(),
             Key::Z if primary => self.undo(),
             Key::Slash if primary => self.toggle_comment(),
-            Key::Backspace if primary => self.delete_word(-1),
-            Key::Delete if primary => self.delete_word(1),
+            Key::Backspace if reach == CaretReach::Word => self.delete_word(-1),
+            Key::Delete if reach == CaretReach::Word => self.delete_word(1),
+            Key::Backspace if reach == CaretReach::Line => self.delete_to_line_edge(false),
+            Key::Delete if reach == CaretReach::Line => self.delete_to_line_edge(true),
             Key::Backspace => self.backspace(),
             Key::Delete => self.delete_forward(),
             Key::Enter if primary => {

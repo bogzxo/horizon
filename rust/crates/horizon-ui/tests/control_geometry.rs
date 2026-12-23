@@ -255,7 +255,11 @@ fn the_box_is_as_wide_again_as_its_button() {
     let with = TextBox::new("button").with_button("...");
     let a = horizon_ui::Widget::measure(&plain, &font, vec2(800.0, 600.0));
     let b = horizon_ui::Widget::measure(&with, &font, vec2(800.0, 600.0));
-    assert!(near(b.x - a.x, b.y), "a button as wide as the box is tall");
+    let gap = 4.0;
+    assert!(
+        near(b.x - a.x, b.y + gap),
+        "a button as wide as the box is tall and a small gap to the text"
+    );
     assert!(near(a.y, b.y));
 }
 

@@ -10,7 +10,7 @@ use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, MouseButton, Phase};
 
 use crate::skin::{SkinRenderer, SkinState};
-use crate::theme::Theme;
+use crate::theme::{Theme, Tone};
 use crate::{Action, EventCtx, Paint, Widget};
 
 /// The colour of text in the theme a script picks by name (`ink_role`, `dim`).
@@ -22,20 +22,24 @@ pub enum Ink {
     OnAccent,
     Danger,
     Success,
+    Warning,
+    Info,
 }
 
 impl Ink {
     /// The ink for a name a script writes (`"muted"`, `"accent"`).
     pub fn parse(name: &str) -> Result<Self, String> {
         match name.trim().to_ascii_lowercase().as_str() {
-            "text" | "primary" | "normal" => Ok(Self::Text),
+            "default" | "text" | "primary" | "normal" => Ok(Self::Text),
             "muted" | "dim" | "secondary" | "disabled" => Ok(Self::Muted),
             "accent" => Ok(Self::Accent),
             "on_accent" => Ok(Self::OnAccent),
             "danger" | "error" => Ok(Self::Danger),
             "success" => Ok(Self::Success),
+            "warning" => Ok(Self::Warning),
+            "info" => Ok(Self::Info),
             other => Err(format!(
-                "'{other}' is not an ink role (text, muted, accent, on_accent, danger, success)."
+                "'{other}' is not an ink role (default, muted, accent, success, warning, danger, info, on_accent)."
             )),
         }
     }
@@ -48,6 +52,8 @@ impl Ink {
             Self::OnAccent => theme.on_accent,
             Self::Danger => theme.danger,
             Self::Success => theme.success,
+            Self::Warning => theme.tone(Tone::Warning),
+            Self::Info => theme.tone(Tone::Info),
         }
     }
 }

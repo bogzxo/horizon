@@ -374,8 +374,9 @@ fn measure_shortcut_width(font: &Font, shortcut: &str, _font_px: f32) -> f32 {
     if shortcut.is_empty() {
         return 0.0;
     }
+    let shortcut = crate::display::shortcut_shown(shortcut, cfg!(target_os = "macos"));
     let px = crate::theme::TypeScale::DEFAULT.caption.size;
-    (font.measure(shortcut, px).x + 12.0).max(20.0)
+    (font.measure(&shortcut, px).x + 12.0).max(20.0)
 }
 
 fn draw_shortcut_pills(
@@ -394,7 +395,8 @@ fn draw_shortcut_pills(
         (row.right() - w - 8.0).round(),
         (row.y + (row.height - 20.0) * 0.5).round(),
     );
-    crate::controls::paint_keycap(c, font, shortcut, origin, theme);
+    let shown = crate::display::shortcut_shown(shortcut, cfg!(target_os = "macos"));
+    crate::controls::paint_keycap(c, font, &shown, origin, theme);
 }
 
 fn draw_menu_item_icon(
@@ -1253,8 +1255,8 @@ impl MenuBar {
             return false;
         }
         let mods = e.modifiers;
-        let stroke = crate::commands::KeyStroke::new(key, mods.primary(), mods.shift, mods.alt);
-        let typed = !mods.primary() && !mods.alt && types_text(key);
+        let stroke = crate::commands::KeyStroke::pressed(key, mods);
+        let typed = !stroke.control && !stroke.alt && !stroke.raw_control && types_text(key);
         let typing = self.text_focus || ctx.text_focus || typed;
         // A plain typed key can't start a chord or be a shortcut unless it says so; the registry
         // enforces that with `typing`, and a pending chord still reads its second key

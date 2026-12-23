@@ -4,6 +4,10 @@
 //! goes into lists that the second pass tests again, against the depth the first one drew in this frame.
 //! So a last HZB that is missing, stale or from another camera costs time and never a pixel.
 //!
+//! While the camera stands still and only TAA moves the picture, the HZB that both passes test against also keeps the
+//! farthest depth of the last frames, so that a cluster is in the list of every frame or of none. What is left
+//! behind the frame is the HZB of its own depth, as always.
+//!
 //! The lists have fixed sizes. When one is full, what doesn't fit is dropped and a bit in the `C_OVERFLOW`
 //! counter says so. Counters keep counting past the end, so they tell how much room was needed.
 
@@ -12,12 +16,13 @@ use horizon_nanite::gpu::{C_NODES_P1, C_NODES_P2, C_OCCLUDED_INSTANCES, GpuCullP
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess};
 
 use crate::at_once::at_once;
-use crate::HardwareRaster;
 use crate::capture::{both_sides, view_slots};
 use crate::frame::{ArgsStep, FrameContext, Occlusion};
 use crate::pass::*;
-use crate::resources::{Gpu, HZB_FORMAT, SceneResources, Target, ViewResources, uniform_buffer};
+use crate::resources::{Gpu, HZB_FORMAT, SceneResources, Target, ViewResources, storage_buffer, uniform_buffer};
 use crate::shaders::{ARGS, COMMON, CULL, HZB};
+use crate::view::{JITTER_FRAMES, is_jittered};
+use crate::{HardwareRaster, View3D};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -93,6 +98,22 @@ pub const PASSES: &[PassDesc] = &[
         shader: &[COMMON, HZB],
         groups: &[&[texture_load(1, C), level(2), level(3), level(4), level(5)]],
     },
+    PassDesc {
+        entry: "cs_hzb_still",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 1,
+        shader: &[COMMON, HZB],
+        groups: &[&[
+            texture_depth(0, C),
+            level(2),
+            level(3),
+            level(4),
+            level(5),
+            storage_mut(6, C),
+            uniform_offset::<[u32; 4]>(7, C),
+        ]],
+    },
 ];
 
 /// Where [`PASSES`] holds each entry point.
@@ -102,6 +123,18 @@ const CLUSTERS: usize = 2;
 const MAKE_ARGS: usize = 3;
 const HZB_FIRST: usize = 4;
 const HZB_NEXT: usize = 5;
+const HZB_STILL: usize = 6;
+
+/// What `cs_hzb_still` does, as `hzb.wgsl` numbers it.
+#[derive(Clone, Copy, PartialEq)]
+enum StillStep {
+    Before,
+    Between,
+    Begin,
+    GoOn,
+    Turn,
+}
+const STILL_STEPS: u32 = 5;
 
 /// Regions of the work queue, as `cull.wgsl` numbers them. Levels alternate between 0 and 1.
 const REGION_SEEDS: u32 = 2;
@@ -159,12 +192,21 @@ struct ViewGroups {
     hzb: Vec<HzbStep>,
     /// Whether the texels beside the screen, which never change, are there.
     hzb_whole: bool,
+    /// Made when the camera first stands still.
+    still: Option<wgpu::BindGroup>,
+    /// Frames that are remembered since the camera stands still.
+    remembered: u32,
 }
 
 struct HzbStep {
     group: wgpu::BindGroup,
     whole: [u32; 2],
     screen: [u32; 2],
+}
+
+/// TAA moves the picture inside the pixel, and the camera hasn't moved since the last frame.
+fn stands_still(view: &View3D) -> bool {
+    is_jittered(view) && view.settings.occlusion_culling && !view.cut && view.camera == view.previous
 }
 
 pub struct Cull {
@@ -176,6 +218,8 @@ pub struct Cull {
     params: wgpu::Buffer,
     /// The same for each argument step, first for vertex pulling and then for mesh shaders.
     args_params: wgpu::Buffer,
+    /// The same for each [`StillStep`].
+    still_params: wgpu::Buffer,
     stride: u32,
     scene: Option<SceneGroups>,
     views: Vec<Option<ViewGroups>>,
@@ -229,6 +273,12 @@ fn one_level(texture: &wgpu::Texture, mip: u32) -> wgpu::TextureView {
     })
 }
 
+/// The levels of an HZB, and three that stand in for levels after the last one. Each binding needs a texture of its own.
+fn hzb_levels(gpu: &Gpu, texture: &wgpu::Texture) -> (Vec<wgpu::TextureView>, [wgpu::TextureView; 3]) {
+    let spare = Target::new(gpu, "no HZB level", [4, 4], 3, HZB_FORMAT, wgpu::TextureUsages::STORAGE_BINDING).texture;
+    ((0..texture.mip_level_count()).map(|mip| one_level(texture, mip)).collect(), [0, 1, 2].map(|mip| one_level(&spare, mip)))
+}
+
 /// Fills a uniform buffer with values that are picked by a dynamic offset.
 fn parameters<T: bytemuck::Pod>(gpu: &Gpu, label: &str, stride: u32, values: &[T]) -> wgpu::Buffer {
     let mut bytes = vec![0; values.len() * stride as usize];
@@ -254,16 +304,18 @@ impl Cull {
         };
         let [cull, args, hzb] =
             [("cull.wgsl", INSTANCES), ("args.wgsl", MAKE_ARGS), ("hzb.wgsl", HZB_FIRST)].map(|(l, p)| module(l, p));
-        let modules = [&cull, &cull, &cull, &args, &hzb, &hzb];
+        let modules = [&cull, &cull, &cull, &args, &hzb, &hzb, &hzb];
         let stages = at_once(PASSES.len(), |at| Stage::new(gpu, &PASSES[at], modules[at]));
 
         let stride = gpu.device.limits().min_uniform_buffer_offset_alignment.max(ARGS_BYTES as u32);
         let steps: Vec<[u32; 4]> = (0..STEPS * 2).map(|i| [i % STEPS, i / STEPS, 0, 0]).collect();
+        let still: Vec<[u32; 4]> = (0..STILL_STEPS).map(|i| [i, 0, 0, 0]).collect();
         Self {
             stages,
             both_sides: None,
             params: parameters(gpu, "culling parameters", stride, &cull_params()),
             args_params: parameters(gpu, "argument steps", stride, &steps),
+            still_params: parameters(gpu, "steps of a still camera", stride, &still),
             stride,
             scene: None,
             views: vec![],
@@ -316,10 +368,7 @@ impl Cull {
 
     fn view_groups(&self, gpu: &Gpu, targets: &ViewResources) -> ViewGroups {
         let texture = &targets.hzb.texture;
-        let levels: Vec<_> = (0..texture.mip_level_count()).map(|mip| one_level(texture, mip)).collect();
-        // Something has to stand in for levels after the last one, and each binding needs its own.
-        let spare = Target::new(gpu, "no HZB level", [4, 4], 3, HZB_FORMAT, wgpu::TextureUsages::STORAGE_BINDING).texture;
-        let spare = [0, 1, 2].map(|mip| one_level(&spare, mip));
+        let (levels, spare) = hzb_levels(gpu, texture);
         let hzb = levels.chunks(LEVELS_AT_ONCE).enumerate().map(|(step, made)| {
             let mip = step * LEVELS_AT_ONCE;
             let input = match mip.checked_sub(1) {
@@ -349,6 +398,8 @@ impl Cull {
             ),
             hzb: hzb.collect(),
             hzb_whole: false,
+            still: None,
+            remembered: 0,
         }
     }
 
@@ -394,6 +445,9 @@ impl Cull {
     pub fn instances(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
         self.refresh(ctx);
         let (scene, view) = self.groups(ctx.view_index);
+        if pass == Occlusion::First && view.remembered > 0 && stands_still(ctx.view) {
+            self.pyramid(ctx, Some(StillStep::Before));
+        }
         let count = ctx.world.instances.len() as u32;
         let frame_args = ctx.scene.frame_args.clone();
         let mut compute = self.begin(ctx, INSTANCES);
@@ -457,15 +511,59 @@ impl Cull {
     }
 
     /// The first pass builds it for the second one, and the second one for the next frame.
-    pub fn hzb(&mut self, ctx: &mut FrameContext<'_>, _pass: Occlusion) {
+    pub fn hzb(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
         self.refresh(ctx);
+        let still = stands_still(ctx.view);
+        let remembered = self.groups(ctx.view_index).1.remembered;
+        let step = match (pass, remembered) {
+            _ if !still => None,
+            (Occlusion::First, 0) => None,
+            (Occlusion::First, _) => Some(StillStep::Between),
+            (Occlusion::Second, 0) => Some(StillStep::Begin),
+            (Occlusion::Second, n) if n % JITTER_FRAMES == 0 => Some(StillStep::Turn),
+            (Occlusion::Second, _) => Some(StillStep::GoOn),
+        };
+        if step == Some(StillStep::Begin) && self.groups(ctx.view_index).1.still.is_none() {
+            let group = self.still_group(ctx.gpu, ctx.targets);
+            self.views[ctx.view_index].as_mut().expect("refresh has made them").still = Some(group);
+        }
+        self.pyramid(ctx, step);
+        if pass == Occlusion::Second {
+            let view = self.views[ctx.view_index].as_mut().expect("refresh has made them");
+            // Counts on from a whole round, so that it never ends.
+            view.remembered = if still { remembered % JITTER_FRAMES + 1 } else { 0 };
+        }
+    }
+
+    /// What `cs_hzb_still` needs, with a new buffer for the depth it remembers.
+    fn still_group(&self, gpu: &Gpu, targets: &ViewResources) -> wgpu::BindGroup {
+        let texture = &targets.hzb.texture;
+        let texels = u64::from(texture.width()) * u64::from(texture.height());
+        let remembered = storage_buffer(gpu, "depth of a still camera", texels * size_of::<[f32; 2]>() as u64);
+        let (levels, spare) = hzb_levels(gpu, texture);
+        let outputs = (2..).zip(levels.iter().chain(&spare).take(LEVELS_AT_ONCE));
+        let outputs = outputs.map(|(binding, level)| (binding, BindingResource::TextureView(level)));
+        let entries = [
+            (0, BindingResource::TextureView(&targets.depth.view)),
+            (6, remembered.as_entire_binding()),
+            (7, one::<[u32; 4]>(&self.still_params)),
+        ];
+        let entries: Vec<_> = entries.into_iter().chain(outputs).collect();
+        self.stages[HZB_STILL].bind(gpu, 0, &entries)
+    }
+
+    /// Every level of the HZB, the first one from the depth or by a step of the still camera.
+    fn pyramid(&mut self, ctx: &mut FrameContext<'_>, still: Option<StillStep>) {
         let (_, view) = self.groups(ctx.view_index);
-        let mut compute = self.begin(ctx, HZB_FIRST);
+        let mut compute = self.begin(ctx, if still.is_some() { HZB_STILL } else { HZB_FIRST });
         for (at, step) in view.hzb.iter().enumerate() {
             if at == 1 {
                 compute.set_pipeline(&self.stages[HZB_NEXT].pipeline);
             }
-            compute.set_bind_group(0, &step.group, &[]);
+            match (at, still) {
+                (0, Some(what)) => compute.set_bind_group(0, view.still.as_ref(), &[what as u32 * self.stride]),
+                _ => compute.set_bind_group(0, &step.group, &[]),
+            }
             let [width, height] = if view.hzb_whole { step.screen } else { step.whole };
             compute.dispatch_workgroups(width, height, 1);
         }

@@ -34,8 +34,8 @@ fn event(e: &mut CodeEditor, i: InputEvent, m: &str) {
             modifiers: Modifiers {
                 shift: m.contains('s'),
                 alt: m.contains('a'),
-                control: m.contains('c'),
-                super_key: m.contains('c'),
+                control: m.contains('c') && !cfg!(target_os = "macos"),
+                super_key: m.contains('c') && cfg!(target_os = "macos"),
             },
         },
     )
@@ -149,16 +149,18 @@ fn completion_list_keeps_tab() {
 }
 #[test]
 fn ctrl_right_takes_one_word_and_finishes_once() {
+    // Words are Option on macOS and Control elsewhere.
+    let by_words = if cfg!(target_os = "macos") { "a" } else { "c" };
     let mut e = at("var a = ", 8);
     let taken = Rc::new(Cell::new(None));
     let result = taken.clone();
     e.on_prediction_ended = Some(Box::new(move |v| assert_eq!(result.replace(Some(v)), None)));
     assert!(e.set_prediction(vec![edit(8, 8, "new Thing")], None));
-    key(&mut e, Key::Right, "c");
+    key(&mut e, Key::Right, by_words);
     assert_eq!(e.document().text(), "var a = new");
     assert_eq!(e.prediction_text(), Some(" Thing"));
     assert_eq!(taken.get(), None);
-    key(&mut e, Key::Right, "c");
+    key(&mut e, Key::Right, by_words);
     assert_eq!(e.document().text(), "var a = new Thing");
     assert!(e.prediction_edits().is_none());
     assert_eq!(taken.get(), Some(true));
