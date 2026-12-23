@@ -221,8 +221,14 @@ pub fn run(rig: &Rig, stage: &mut Stage, frames: usize) {
 pub fn bake(rig: &Rig, stage: &mut Stage) {
     let start = std::time::Instant::now();
     let before = stage.frame;
+    let mut fewest = (u32::MAX, before);
     for _ in 0..5_000 {
         run(rig, stage, 1);
+        let [_, left, _, steps] = stage.passes.gi.counts();
+        if steps < fewest.0 || left == 0 {
+            fewest = (steps, stage.frame);
+        }
+        assert!(stage.frame - fewest.1 < 200, "{left} probes begin again and again, {steps} steps are left");
         if stage.passes.gi.probes_left() == 0 {
             run(rig, stage, 40);
             let probes = stage.passes.gi.field.as_ref().unwrap().light.texture.height() / TILE * COLUMNS;

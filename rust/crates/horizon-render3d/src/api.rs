@@ -425,6 +425,9 @@ pub struct Stats3D {
     /// How many of them are still to be drawn, and how many reflection probes. 0 too while nothing can be drawn, because
     /// there are four views.
     pub light_probes_left: u32,
+    /// How often light probes are still drawn at most. It falls with each one that is drawn and rises only when the light or
+    /// the world has changed. If it doesn't fall for long, the probes begin again and again.
+    pub light_probe_steps: u32,
     /// Cube faces that were drawn for them ahead of the last frame.
     pub light_probe_faces: u32,
     /// Shadows may still get finer or appear, because they are drawn within `Settings3D::shadow_work_limit`. So it is while
@@ -449,6 +452,7 @@ impl Default for Stats3D {
             gpu_ms: vec![],
             light_probes: 0,
             light_probes_left: 0,
+            light_probe_steps: 0,
             light_probe_faces: 0,
             shadows_waiting: false,
         }

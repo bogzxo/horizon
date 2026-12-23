@@ -189,7 +189,8 @@ impl Render3D {
         passes.gi.keep_in(self.light.as_ref(), &self.jobs);
         crate::gi::draw_probes(passes, &self.gpu, scene, world, self.frame);
         crate::probe::draw_boxes(passes, &self.gpu, scene, world, self.frame);
-        [self.stats.light_probes, self.stats.light_probes_left, self.stats.light_probe_faces] = passes.gi.counts();
+        let stats = &mut self.stats;
+        [stats.light_probes, stats.light_probes_left, stats.light_probe_faces, stats.light_probe_steps] = passes.gi.counts();
         self.stats.light_probes_left += passes.probe.left();
         if let Some(timing) = &mut self.timing {
             timing.begin(&self.gpu, world.views.len());
