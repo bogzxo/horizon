@@ -467,7 +467,7 @@ fn queries_take_layers_by_name_and_leave_the_asker_out() {
         let from = me.transform.at;
         let below = physics3d.raycast(from, vec3(0.0, -1.0, 0.0), 9.0);
         if (below != null) { this.down = below.entity.name; this.pushed = below.distance; }
-        let past = physics3d.raycast(from, vec3(0.0, 1.0, 0.0), 9.0, "world");
+        let past = physics3d.raycast(from, distance: 9.0, layer: "world", direction: vec3(0.0, 1.0, 0.0));
         let above = physics3d.sweep_sphere(from, vec3(0.0, 1.0, 0.0), 9.0, 0.2, layers.camera_blockers);
         this.up = (past == null ? "nothing " : "something ") + above.entity.name;
         let side = physics3d.sweep_capsule(from, vec3(1.0, 0.0, 0.0), 9.0, 0.2, 1.0, ["actors", "camera_blockers"]);
