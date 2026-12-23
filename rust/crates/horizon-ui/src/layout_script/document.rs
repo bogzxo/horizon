@@ -101,11 +101,16 @@ pub struct TreePart {
     /// Properties whose value could not be found out this time.
     pub unknown: Vec<String>,
     pub children: Vec<TreePart>,
-    /// Where it is written, 1-based.
-    pub line: usize,
+    /// The line and the column it is written at, 1-based. Those of the `include` for what comes from another file.
+    pub at: (usize, usize),
 }
 
 impl TreePart {
+    fn written_at(&mut self, at: (usize, usize)) {
+        self.at = at;
+        self.children.iter_mut().for_each(|child| child.written_at(at));
+    }
+
     pub fn property(&self, name: &str) -> Option<&Value> {
         self.properties.iter().find(|(key, _)| key == name).map(|(_, value)| value)
     }
@@ -225,9 +230,10 @@ impl LayoutDocument {
 
     /// Whether it shows anything that only the game knows.
     pub fn reads_the_game(&self) -> bool {
-        self.ast.nodes.iter().any(|node| {
-            node.kind == N::Name && matches!(node.span.text(self.ast.source()), Some("scene" | "world"))
-        })
+        self.ast
+            .nodes
+            .iter()
+            .any(|node| node.kind == N::Name && matches!(node.span.text(self.ast.source()), Some("scene" | "world")))
     }
 
     fn root_part(
@@ -257,17 +263,22 @@ impl LayoutDocument {
         let nothing = |_: &str| Err(String::new());
         let scope = Preview { document: self, files: &nothing };
         let mut problems = vec![];
-        let mut eval = Eval { doc: self, scope: &scope, locals: vec![], problems: &mut problems, parts: 0, files: 0, folder: "" };
+        let mut eval =
+            Eval { doc: self, scope: &scope, locals: vec![], problems: &mut problems, parts: 0, files: 0, folder: "" };
         eval.entries(body)
     }
 }
 
 /// `line:column`, both 1-based.
 fn place(source: &str, byte: usize) -> String {
-    let before = &source[..byte.min(source.len())];
-    let line = before.matches('\n').count() + 1;
-    let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+    let (line, column) = line_and_column(source, byte);
     format!("{line}:{column}")
+}
+
+fn line_and_column(source: &str, byte: usize) -> (usize, usize) {
+    let before = &source[..byte.min(source.len())];
+    let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+    (before.matches('\n').count() + 1, column)
 }
 
 struct Eval<'a> {
@@ -342,13 +353,13 @@ impl<'a> Eval<'a> {
             self.style(style, known, &mut made, depth)?;
         }
         self.body(body, "", known, &mut made, depth)?;
-        let line = doc.ast.source()[..node.span.start].matches('\n').count() + 1;
+        let at = line_and_column(doc.ast.source(), node.span.start);
         let name = node.name.and_then(|name| name.text(doc.ast.source())).map(str::to_owned);
         if kind == "include" {
             return self.include(id, key, name, made);
         }
         let (properties, unknown, children) = (made.properties, made.unknown, made.children);
-        Ok(TreePart { key, kind: kind.to_owned(), name, properties, unknown, children, line })
+        Ok(TreePart { key, kind: kind.to_owned(), name, properties, unknown, children, at })
     }
 
     /// The part another layout is, with what is written here on top of its own.
@@ -369,6 +380,7 @@ impl<'a> Eval<'a> {
             part.properties.retain(|(own, _)| *own != key);
             part.properties.push((key, value));
         }
+        part.written_at(line_and_column(self.doc.ast.source(), at.start));
         part.children.extend(made.children);
         part.name = name.or(part.name);
         Ok(part)
@@ -763,7 +775,11 @@ impl<'a> Eval<'a> {
         let mut arguments = vec![];
         for &argument in &node.children[1..] {
             let inner = &doc.ast.nodes[argument];
-            arguments.push(if inner.kind == N::Argument { *inner.children.last().unwrap_or(&argument) } else { argument });
+            arguments.push(if inner.kind == N::Argument {
+                *inner.children.last().unwrap_or(&argument)
+            } else {
+                argument
+            });
         }
         if callee == "world.query" {
             let [tag] = arguments[..] else { return wrong(node.span, "'world.query' takes one tag") };
@@ -862,7 +878,8 @@ impl<'a> Eval<'a> {
                 _ => None,
             },
             (Vector(a), Vector(b)) if a.len() == b.len() => {
-                let lanes = a.iter().zip(b).map(|(a, b)| calculate(f64::from(*a), f64::from(*b)).map(|lane| lane as f32));
+                let lanes =
+                    a.iter().zip(b).map(|(a, b)| calculate(f64::from(*a), f64::from(*b)).map(|lane| lane as f32));
                 lanes.collect::<Option<Vec<_>>>().map(Vector)
             }
             (Vector(a), b) if matches!(operator, "*" | "/") => number(b).and_then(|b| {
@@ -957,9 +974,9 @@ impl<'a> Eval<'a> {
                 }
             }
             Some(K::Measure) => digits.strip_suffix("px").and_then(|n| n.parse().ok()).map(Reading::F64),
-            Some(K::Size) => text.split_once(['x', 'X']).and_then(|(width, height)| {
-                Some(Reading::Vector(vec![width.parse().ok()?, height.parse().ok()?]))
-            }),
+            Some(K::Size) => text
+                .split_once(['x', 'X'])
+                .and_then(|(width, height)| Some(Reading::Vector(vec![width.parse().ok()?, height.parse().ok()?]))),
             _ => None,
         };
         read.map_or_else(|| wrong(at, bad()), Ok)
