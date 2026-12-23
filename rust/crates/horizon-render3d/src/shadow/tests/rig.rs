@@ -444,6 +444,37 @@ impl Rig {
         hidden
     }
 
+    /// Says which level of the sun answers around a point the last camera sees, the coarsest of those the filter reads.
+    /// `first` is the level a pixel there asks for. Fails when none answers.
+    pub fn levels_that_answer(&self) -> impl Fn(Vec3, usize) -> usize {
+        let table: Vec<u32> = read(&self.gpu, &self.scene.shadow_table, 0, VIRTUAL_PAGES.into());
+        let camera = self.world.views.len() - 1;
+        let clip = self.shadow.cameras[camera].clip.clone();
+        let table = table[camera * CAMERA_PAGES as usize..][..CAMERA_PAGES as usize].to_vec();
+        move |position, first| {
+            let level_at = |position: Vec3| {
+                let answers = |level: &usize| {
+                    let view = clip.view(*level);
+                    let at = view.view_proj * (position.as_dvec3() - view.origin).as_vec3().extend(1.0);
+                    let page = [at.x, -at.y].map(|v| ((v * 0.5 + 0.5) * PAGES as f32).floor());
+                    if page.iter().any(|v| *v < 0.0 || *v >= PAGES as f32) {
+                        return false;
+                    }
+                    let [x, y] = [0, 1].map(|side| (page[side] as u32 + view.wrap[side]) % PAGES as u32);
+                    table[view.table * LEVEL_PAGES as usize + (y * PAGES as u32 + x) as usize] != 0
+                };
+                (first..LEVELS).find(answers).unwrap_or_else(|| panic!("no level answers at {position}"))
+            };
+            // The point is moved off its surface by one and a half texels, and the filter is as wide.
+            let reach = 3.0 * clip.view(level_at(position)).texel as f32;
+            [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, -Vec3::X, -Vec3::Z]
+                .map(|way| level_at(position + way * reach))
+                .into_iter()
+                .max()
+                .unwrap()
+        }
+    }
+
     /// What the atlas holds for every page that was wanted in the last frame.
     pub fn pages(&self) -> Vec<Page> {
         let pool = self.pool();

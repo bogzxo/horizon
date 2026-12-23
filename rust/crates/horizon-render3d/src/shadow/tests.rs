@@ -356,13 +356,14 @@ fn work_over_the_limit_waits() {
 
 /// Draws a sun that jumps to and fro in every frame, and then until every page is there. Says how many pages were hidden
 /// at most, and how many frames the last ones took. `hidden` fails when nothing answers for one.
-fn jump_and_wait(rig: &mut Rig) -> (usize, usize) {
+fn jump_and_wait(rig: &mut Rig, mut look: impl FnMut(&Rig, usize)) -> (usize, usize) {
     let mut most = 0;
     for frame in 0..40 {
         let turn = Quat::from_rotation_z(if frame % 2 == 1 { 0.0 } else { 0.1 });
         rig.world.environment.sun_direction = (turn * SUN.normalize()).to_array();
         rig.draw();
         most = most.max(rig.hidden());
+        look(rig, frame);
     }
     let mut frames = 0;
     while rig.hidden() > 0 {
@@ -371,6 +372,51 @@ fn jump_and_wait(rig: &mut Rig) -> (usize, usize) {
         assert!(frames < 100, "{}: {} pages are still hidden", rig.name, rig.hidden());
     }
     (most, frames)
+}
+
+/// When the sun jumps, all its pages are wrong at once. With a limit some are hidden until it is their turn, and a
+/// coarser one answers for each of them.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_jumping_sun_leaves_no_holes() {
+    each("a_jumping_sun_leaves_no_holes", |name, gpu| {
+        for by_work in [false, true] {
+            let mut rig = Rig::new(name, gpu.clone(), &meshes(), yard([1280, 720], POOL));
+            rig.draw();
+            let view = &mut rig.world.views[0];
+            view.cut = false;
+            view.settings.shadow_page_limit = 0;
+            view.settings.shadow_work_limit = 0;
+            let limit = if by_work { rig.pairs() / 3 } else { rig.drawn() / 3 };
+            let settings = &mut rig.world.views[0].settings;
+            *(if by_work { &mut settings.shadow_work_limit } else { &mut settings.shadow_page_limit }) = limit;
+            let (most, frames) = jump_and_wait(&mut rig, |rig, frame| {
+                if frame % 10 >= 8 {
+                    let level_at = rig.levels_that_answer();
+                    let coarsest = std::cell::Cell::new(0);
+                    let margin = |at: Vec3| {
+                        let first = (sun_texel(&rig.world, at) * 128.0 / 0.25).log2().round() as usize;
+                        let level = level_at(at, first);
+                        coarsest.set(level.max(coarsest.get()));
+                        let texel = 0.25 / 128.0 * (level as f32).exp2();
+                        // Coarse levels may show the last sun, up to four texels off for something 10 m high. Here all is
+                        // lower than 7 m, and the finer levels of this jump are hidden before they are that far off.
+                        texel * if level < 7 { 4.0 } else { 4.0 + 4.0 * 0.7 }
+                    };
+                    check_receivers(rig, None, margin, 2_000, &format!("jump {frame}"));
+                    println!("{name}: level {} was the coarsest that answered", coarsest.get());
+                }
+            });
+            println!("{name}: limit {limit}, at most {most} pages hidden, all there {frames} frames after the last jump");
+            assert!(most > 0, "{name}: the limit made nothing wait");
+            assert!(frames <= 10, "{name}: {frames} frames");
+            // The coarse levels follow one after the other.
+            (0..60).for_each(|_| rig.draw());
+            assert_eq!((rig.drawn(), rig.hidden()), (0, 0), "{name}");
+            let texel = |at: Vec3| sun_texel(&rig.world, at) * 5.0;
+            check_receivers(&rig, None, texel, 2_000, "sun after its jumps");
+        }
+    });
 }
 
 #[test]
@@ -1344,7 +1390,7 @@ fn time_of_shadow_pages() {
         measure(&mut rig, "sun, the sun jumps", Change::Sun);
         // All of that was without a limit, as after a cut. This is what a player gets.
         rig.world.views[0].cut = false;
-        let (most, frames) = jump_and_wait(&mut rig);
+        let (most, frames) = jump_and_wait(&mut rig, |_, _| {});
         println!("{name}: with the usual limits at most {most} pages hidden, all there {frames} frames after the last jump");
         assert!(frames <= 10, "{name}: {frames} frames");
         rig.world.views[0].cut = true;
