@@ -394,7 +394,7 @@ impl EditorServices {
                     Key::PageUp => self.choose(at.saturating_sub(SHOWN)),
                     Key::Enter | Key::KeypadEnter => _ = self.take(doc, at, false, None),
                     Key::Tab if !event.modifiers.shift => _ = self.take(doc, at, true, None),
-                    Key::Escape => self.close_completions(),
+                    Key::Escape => self.put_completions_away(),
                     _ => return false,
                 }
                 true
@@ -430,7 +430,7 @@ impl EditorServices {
                         }
                     }
                     (Phase::Down, _) if !inside => {
-                        self.close_completions();
+                        self.put_completions_away();
                         ctx.redraw();
                     }
                     _ => {}

@@ -738,6 +738,16 @@ const HELP: &[(&str, &str)] = &[
 /// The properties the Rust script layer takes that the C# table has no line for.
 const RUST_HELP: &[(&str, &str)] = &[
     (
+        "parent",
+        "the component it is put into, nothing for the layout itself",
+    ),
+    ("label.text", "the words it shows"),
+    ("textbox.text", "what is in it at the start"),
+    ("readout.text", "the number it shows, as text"),
+    ("badge.text", "the letters or the number in it"),
+    ("code.text", "the code it shows"),
+    ("code_editor.text", "what is in it at the start"),
+    (
         "preserve_focus",
         "whether a press on it, or on anything inside it, leaves the keyboard with whatever has it now, for a toolbar over a text one is typing in",
     ),
