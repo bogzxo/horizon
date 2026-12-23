@@ -15,13 +15,15 @@ pub struct LayoutView {
     handles: HashMap<String, Value>,
     /// Which part each name is.
     names: Vec<(String, WidgetId)>,
+    places: Vec<((usize, usize), WidgetId)>,
     assets: Option<Rc<dyn AssetResolver>>,
 }
 
 impl LayoutView {
     /// Makes the widgets of a layout. `assets` reads the files its images name.
     pub fn build(ui: &mut Ui, tree: LayoutTree, assets: Option<Rc<dyn AssetResolver>>) -> Result<Self, String> {
-        let mut view = Self { tree, scope: 0, widgets: vec![], handles: HashMap::new(), names: vec![], assets };
+        let mut view =
+            Self { tree, scope: 0, widgets: vec![], handles: HashMap::new(), names: vec![], places: vec![], assets };
         view.make(ui)?;
         Ok(view)
     }
@@ -33,6 +35,11 @@ impl LayoutView {
     /// The parts that have a name.
     pub fn names(&self) -> &[(String, WidgetId)] {
         &self.names
+    }
+
+    /// Every part by the line and the column it is written at, those around others first.
+    pub fn places(&self) -> &[((usize, usize), WidgetId)] {
+        &self.places
     }
 
     pub fn get(&self, name: &str) -> Option<WidgetId> {
@@ -66,12 +73,14 @@ impl LayoutView {
         }
         self.handles.clear();
         self.names.clear();
+        self.places.clear();
     }
 
     fn make(&mut self, ui: &mut Ui) -> Result<(), String> {
         let mut host = LayoutHost::new(ui, None, BTreeSet::new(), 0);
         host.assets = self.assets.clone();
-        let made = host.make_part(&self.tree.root, "", None, &mut self.handles, &mut self.names);
+        let mut made_of = Made { handles: &mut self.handles, names: &mut self.names, places: &mut self.places };
+        let made = host.make_part(&self.tree.root, "", None, &mut made_of);
         if made.is_err() {
             host.rollback();
         }
@@ -98,11 +107,19 @@ impl LayoutView {
     }
 }
 
+/// What came of the parts of a layout.
+struct Made<'a> {
+    handles: &'a mut HashMap<String, Value>,
+    names: &'a mut Vec<(String, WidgetId)>,
+    places: &'a mut Vec<((usize, usize), WidgetId)>,
+}
+
 impl LayoutHost<'_, '_, '_> {
     /// Makes the widgets of a part and of what is in it, for a layout that is loaded once.
     pub(super) fn make_tree(&mut self, tree: &LayoutTree) -> Result<Vec<(String, Value)>, String> {
         let (mut handles, mut names) = (HashMap::new(), vec![]);
-        self.make_part(&tree.root, "", None, &mut handles, &mut names)?;
+        let mut made = Made { handles: &mut handles, names: &mut names, places: &mut vec![] };
+        self.make_part(&tree.root, "", None, &mut made)?;
         let named = names.into_iter().filter_map(|(name, id)| {
             let handle = handles.values().find(|handle| self.resolve_widget(handle, &name) == Ok(id));
             handle.cloned().map(|handle| (name, handle))
@@ -115,28 +132,28 @@ impl LayoutHost<'_, '_, '_> {
         part: &TreePart,
         above: &str,
         parent: Option<&Value>,
-        handles: &mut HashMap<String, Value>,
-        names: &mut Vec<(String, WidgetId)>,
+        made: &mut Made,
     ) -> Result<(), String> {
         let mut properties = part.properties.clone();
         properties.extend(parent.map(|parent| ("parent".to_owned(), parent.clone())));
         let at = |error: String| {
             let error = error.replace("compositor.", "");
-            format!("{}: {error}", part.line)
+            format!("{}: {error}", part.at.0)
         };
         let handle = self.call(&format!("compositor.{}", part.kind), &[Value::Object(properties)]).map_err(at)?;
+        let id = self.resolve_widget(&handle, &part.kind).map_err(at)?;
+        made.places.push((part.at, id));
         if let Some(name) = &part.name {
-            let id = self.resolve_widget(&handle, name).map_err(at)?;
             if self.ui.name(id).is_none() && self.ui.find(name).is_none() {
                 self.ui.set_name(id, name);
             }
-            names.push((name.clone(), id));
+            made.names.push((name.clone(), id));
         }
         let path = format!("{above}/{}", part.key);
         for child in &part.children {
-            self.make_part(child, &path, Some(&handle), handles, names)?;
+            self.make_part(child, &path, Some(&handle), made)?;
         }
-        handles.insert(path, handle);
+        made.handles.insert(path, handle);
         Ok(())
     }
 }
