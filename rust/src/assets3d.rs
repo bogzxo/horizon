@@ -32,6 +32,7 @@ mod kitchen;
 mod light;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod packed;
+#[cfg(not(target_arch = "wasm32"))]
 pub use packed::PACKED_INDEX;
 mod service;
 mod texture;

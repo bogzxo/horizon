@@ -109,6 +109,8 @@ impl LocalBridge {
         let Some(debugger) = &mut self.debugger else {
             return Ok(());
         };
+        // A browser has no debugger link.
+        #[cfg(not(target_arch = "wasm32"))]
         for packet in debugger(engine, message) {
             self.link.send(&bridge::debug::message(packet))?;
         }
@@ -122,6 +124,7 @@ impl LocalBridge {
             let Some(msg) = self.link.try_read_message()? else {
                 return Ok(());
             };
+            #[cfg(not(target_arch = "wasm32"))]
             if let Some(packet) = bridge::debug::packet(&msg) {
                 self.debug(engine, Some(packet))?;
                 continue;
