@@ -25,7 +25,7 @@ use crate::render3d::nanite::mesh3d::import::{
     PackedMaterial,
 };
 use crate::render3d::nanite::page::{ByteRange, FileRange, StreamedMesh};
-use crate::render3d::nanite::{self, CookOptions, HMeshError, MeshAsset};
+use crate::render3d::nanite::{self, CookOptions, HMeshError, MeshAsset, PlantKind};
 
 /// Shares of the progress. Clusters take by far the longest.
 const IMPORTED: f32 = 0.05;
@@ -317,7 +317,7 @@ impl Kitchen {
     ) -> Result<CookedMesh, CookFailure> {
         // If something is wrong with what the game has brought the model may still be there.
         if let MeshSource::File(path) = source
-            && let Some(packed) = self.packed_mesh(path)
+            && let Some(packed) = self.packed_mesh(path, options.plant)
         {
             return Ok(packed);
         }
@@ -373,8 +373,13 @@ impl Kitchen {
     }
 
     /// A mesh the game has brought.
-    fn packed_mesh(self: &Arc<Self>, path: &AssetPath) -> Option<CookedMesh> {
-        let packed = self.packed.mesh(path)?.clone();
+    fn packed_mesh(self: &Arc<Self>, path: &AssetPath, plant: Option<PlantKind>) -> Option<CookedMesh> {
+        let packed = self.packed.mesh(path, plant)?.clone();
+        if packed.plant != plant {
+            let (path, wanted) =
+                (path.as_str(), plant.map_or("none".into(), |kind| format!("{kind:?}").to_lowercase()));
+            crate::core::log_warning!("{path} moves as it was packed, because no scene has it with `wind: {wanted}`.");
+        }
         let file = self.mesh_file(packed.mesh);
         let open = |file: PathBuf| Some((StreamedMesh::open(&file).ok()?, file));
         let (mesh, file) = open(file.clone()).or_else(|| open(self.mend(&file, || {})?))?;

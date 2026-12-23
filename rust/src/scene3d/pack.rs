@@ -15,11 +15,11 @@ use crate::assets3d::{
     AssetPath, CACHE_DIRECTORY, CookService, CookState, CookTicket, HAS_BC7, MeshSource, TextureFile, TextureKind,
     TextureSource,
 };
-use crate::components3d::{Material3D, NaniteMesh3D, PrototypeBlock3D, block_tree};
+use crate::components3d::{Material3D, NaniteMesh3D, PrototypeBlock3D, WindKind3D, block_tree};
 use crate::content::{ContentStore, DiskSource};
 use crate::render3d::nanite::format::hash_matches;
 use crate::render3d::nanite::gpu::PAGE_BYTES;
-use crate::render3d::nanite::{CookOptions, MeshAsset};
+use crate::render3d::nanite::{CookOptions, MeshAsset, PlantKind};
 use crate::scene::World;
 
 /// What a finished game brings.
@@ -38,7 +38,7 @@ pub struct CookedGame {
 /// What the scenes and prefabs of a project ask for.
 #[derive(Default)]
 struct Wanted {
-    models: BTreeSet<AssetPath>,
+    models: BTreeSet<(AssetPath, WindKind3D)>,
     blocks: Vec<MeshSource>,
     textures: Vec<(TextureSource, TextureKind)>,
 }
@@ -47,7 +47,7 @@ impl Wanted {
     fn read(&mut self, world: &World) {
         for (id, entity) in world.iter() {
             for mesh in entity.components::<NaniteMesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
-                self.models.insert(mesh.asset.clone());
+                self.models.insert((mesh.asset.clone(), mesh.wind));
             }
             if let Some((component, block)) = component::<PrototypeBlock3D>(world, entity) {
                 let source = match role(world, entity, component, block) {
@@ -112,13 +112,13 @@ pub fn cook_game(
     let mut game = CookedGame::default();
     let root = service.root().to_owned();
     let wanted = read_documents(&root, documents, &mut game.problems);
-    let options = CookOptions::default();
-    let meshes: Vec<(MeshSource, CookTicket)> = wanted
-        .models
-        .iter()
-        .map(|path| MeshSource::File(path.clone()))
-        .chain(wanted.blocks)
-        .map(|source| (source.clone(), service.request(source, options.clone())))
+    let models = wanted.models.into_iter().map(|(path, wind)| (MeshSource::File(path), wind.plant()));
+    let meshes: Vec<(MeshSource, Option<PlantKind>, CookTicket)> = models
+        .chain(wanted.blocks.into_iter().map(|block| (block, None)))
+        .map(|(source, plant)| {
+            let ticket = service.request(source.clone(), CookOptions { plant, ..CookOptions::default() });
+            (source, plant, ticket)
+        })
         .collect();
     let named: Vec<_> = wanted
         .textures
@@ -132,7 +132,7 @@ pub fn cook_game(
     // The pictures get their last form at the end, which counts as one more for each step here.
     let all = meshes.len() + named.len();
     let mut done = 0;
-    for (source, ticket) in meshes {
+    for (source, plant, ticket) in meshes {
         let mut ticket = ticket;
         let mut answer = wait(|| service.state(ticket), &mut || progress(done, all))?;
         if let Ok(cooked) = &answer
@@ -140,7 +140,7 @@ pub fn cook_game(
         {
             // It is cooked again by now, or can't be. The new one may be in another cache.
             service.release(ticket);
-            ticket = service.request(source.clone(), options.clone());
+            ticket = service.request(source.clone(), CookOptions { plant, ..CookOptions::default() });
             answer = wait(|| service.state(ticket), &mut || progress(done, all))?;
         }
         match answer {
@@ -149,7 +149,7 @@ pub fn cook_game(
                 game.files.insert(format!("{CACHE_DIRECTORY}/{name}"), cooked.file.clone());
                 cooked.textures.iter().for_each(&mut keep);
                 if let MeshSource::File(path) = &source {
-                    index.add_mesh(path, &cooked);
+                    index.add_mesh(path, plant, &cooked);
                     if path.split().1.is_none()
                         && let Ok(outline) = service.outline(path)
                     {
@@ -268,6 +268,7 @@ mod tests {
     use super::*;
     use crate::assets3d::MeshSource;
     use crate::core::threading::WorkScheduler;
+    use crate::render3d::nanite::gpu::CLUSTER_SWAYS;
 
     const SCENE: &str = r#"scene 3d
 entity Hall {
@@ -277,6 +278,7 @@ entity Hall {
     NaniteMesh3D mesh { asset: "models/chair.obj" },
     Material3D wood { base_color_map: "models/wood.png" }
   }
+  entity Bush { NaniteMesh3D mesh { asset: "models/chair.obj", wind: bush } }
 }
 "#;
     const CHAIR: &str = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\n\
@@ -331,6 +333,16 @@ entity Hall {
         let mesh = service.request(MeshSource::File(chair.clone()), CookOptions::default());
         let mesh = wait(|| service.state(mesh), &mut || true).unwrap().unwrap();
         assert!(!mesh.collision.indices.is_empty());
+        // The same model for the wind is another mesh, and a wind that no scene has gets what there is.
+        let mut windy = |plant| {
+            let options = CookOptions { plant: Some(plant), ..CookOptions::default() };
+            let ticket = service.request(MeshSource::File(chair.clone()), options);
+            let cooked = wait(|| service.state(ticket), &mut || true).unwrap().unwrap();
+            (cooked.id, cooked.mesh.header().flags & CLUSTER_SWAYS != 0)
+        };
+        let bush = windy(PlantKind::Bush);
+        assert!(bush.1 && bush.0 != mesh.id);
+        assert_eq!(windy(PlantKind::Tree), (mesh.id, false));
         let wood = TextureSource::File(AssetPath::new("models/wood.png"));
         let wood = service.request_texture(wood, TextureKind::Color);
         let wood = wait(|| service.texture_state(wood), &mut || true).unwrap().unwrap();

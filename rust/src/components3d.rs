@@ -18,6 +18,7 @@ pub use crate::physics3d::{
 pub use crate::render3d::{GiMode, Projection3D};
 use crate::physics3d::{Physics3D, place};
 use crate::render3d::Settings3D;
+use crate::render3d::nanite::PlantKind;
 use crate::scene::{Component, Context, EntityId, World};
 
 mod grass;
@@ -40,11 +41,44 @@ pub struct NaniteMesh3D {
     /// In powers of two: 1 allows twice the error, -1 half of it.
     pub lod_bias: f32,
     pub tint: Color,
+    pub wind: WindKind3D,
 }
 
 impl Default for NaniteMesh3D {
     fn default() -> Self {
-        Self { asset: AssetPath::default(), cast_shadows: true, visible: true, lod_bias: 0.0, tint: Color::WHITE }
+        Self {
+            asset: AssetPath::default(),
+            cast_shadows: true,
+            visible: true,
+            lod_bias: 0.0,
+            tint: Color::WHITE,
+            wind: WindKind3D::None,
+        }
+    }
+}
+
+/// How a mesh moves in the wind of [`WorldEnvironment3D::wind_strength`]. Each kind is a cook of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum WindKind3D {
+    /// It stands still.
+    #[default]
+    None,
+    /// Blades that bend from the ground up.
+    Grass,
+    /// Branches from the ground on.
+    Bush,
+    /// A trunk that hardly moves, with branches.
+    Tree,
+}
+
+impl WindKind3D {
+    pub fn plant(self) -> Option<PlantKind> {
+        match self {
+            Self::None => None,
+            Self::Grass => Some(PlantKind::Grass),
+            Self::Bush => Some(PlantKind::Bush),
+            Self::Tree => Some(PlantKind::Tree),
+        }
     }
 }
 

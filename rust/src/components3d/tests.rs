@@ -30,6 +30,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             visible: false,
             lod_bias: -1.5,
             tint: color(0.1),
+            wind: WindKind3D::Bush,
         },
         PrototypeBlock3D {
             shape: BlockKind3D::CurvedStairs,

@@ -286,3 +286,34 @@ fn textures_come_in_the_format_that_the_device_reads() {
     shows(FakeRenderer::with_bc7(), Bc7);
     shows(FakeRenderer::default(), Rgba8);
 }
+
+#[test]
+fn a_model_gets_its_wind_without_a_gap() {
+    let project = Project::new();
+    let mut stage = Stage::new();
+    stage.extractor.set_library(Some(&project.library()));
+    let floor = stage.mesh(Vec3::ZERO);
+    let mut renderer = FakeRenderer::default();
+    let mut wind = |stage: &mut Stage, kind: WindKind3D| {
+        let mesh = stage.world.get_mut::<NaniteMesh3D>(floor).unwrap();
+        (mesh.asset, mesh.wind) = (AssetPath::new("floor.obj"), kind);
+        let mut shown = false;
+        until("the mesh for this wind", || {
+            let frame = stage.frame();
+            let flags = frame.instances[0].flags;
+            renderer.draw(&frame);
+            let now = flags & INSTANCE_VISIBLE != 0;
+            assert!(now || !shown && kind == WindKind3D::None, "it never blinks");
+            shown = now;
+            now && !stage.extractor.is_loading()
+        });
+        let frame = stage.frame();
+        (frame.instances[0].mesh, frame.instances[0].flags & INSTANCE_SWAYS != 0)
+    };
+    let still = wind(&mut stage, WindKind3D::None);
+    let grass = wind(&mut stage, WindKind3D::Grass);
+    let tree = wind(&mut stage, WindKind3D::Tree);
+    assert_eq!([still.1, grass.1, tree.1], [false, true, true]);
+    assert!(still.0 != grass.0 && grass.0 != tree.0);
+    assert_eq!(wind(&mut stage, WindKind3D::None), still, "and stands still again");
+}

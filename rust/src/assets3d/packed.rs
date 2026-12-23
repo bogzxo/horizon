@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use super::cache::Key;
 use super::texture::{TextureFile, TextureKind, TextureSource};
 use super::{AssetPath, CACHE_DIRECTORY, CookId, CookedMesh};
-use crate::render3d::nanite::CookOptions;
 use crate::render3d::nanite::mesh3d::import::{ImportedMaterial, ImportedNode, ModelOutline};
+use crate::render3d::nanite::{CookOptions, PlantKind};
 
 /// Its place in the project of the finished game, beside the cooked files.
 pub const PACKED_INDEX: &str = "packed.json";
@@ -21,13 +21,15 @@ pub const PACKED_INDEX: &str = "packed.json";
 pub struct PackedIndex {
     /// Which cooker made the files. Another one can't read them.
     cooker: Option<CookId>,
-    meshes: BTreeMap<AssetPath, PackedMesh>,
+    /// One for each way in which the wind moves it.
+    meshes: BTreeMap<AssetPath, Vec<PackedMesh>>,
     textures: BTreeMap<String, PackedTexture>,
     outlines: BTreeMap<AssetPath, PackedOutline>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct PackedMesh {
+    pub plant: Option<PlantKind>,
     pub mesh: CookId,
     pub materials: Vec<Option<ImportedMaterial>>,
     pub textures: Vec<PackedTexture>,
@@ -99,10 +101,10 @@ impl PackedIndex {
         serde_json::to_vec(self).unwrap_or_default()
     }
 
-    pub fn add_mesh(&mut self, path: &AssetPath, cooked: &CookedMesh) {
+    pub fn add_mesh(&mut self, path: &AssetPath, plant: Option<PlantKind>, cooked: &CookedMesh) {
         let textures = cooked.textures.iter().map(PackedTexture::from).collect();
-        let mesh = PackedMesh { mesh: cooked.id, materials: cooked.materials.to_vec(), textures };
-        self.meshes.insert(path.clone(), mesh);
+        let mesh = PackedMesh { plant, mesh: cooked.id, materials: cooked.materials.to_vec(), textures };
+        self.meshes.entry(path.clone()).or_default().push(mesh);
     }
 
     pub fn add_texture(&mut self, source: &TextureSource, kind: TextureKind, texture: &TextureFile) {
@@ -119,8 +121,11 @@ impl PackedIndex {
         self.outlines.insert(path.clone(), PackedOutline { nodes: nodes.collect(), parts: outline.parts.clone() });
     }
 
-    pub(super) fn mesh(&self, path: &AssetPath) -> Option<&PackedMesh> {
-        self.meshes.get(path)
+    /// The mesh for this wind. A script may ask for one that no scene had when the game was packed. Then it is the
+    /// same model for another wind, which is better than nothing.
+    pub(super) fn mesh(&self, path: &AssetPath, plant: Option<PlantKind>) -> Option<&PackedMesh> {
+        let all = self.meshes.get(path)?;
+        all.iter().find(|mesh| mesh.plant == plant).or(all.first())
     }
 
     pub(super) fn texture(&self, source: &TextureSource, kind: TextureKind) -> Option<&PackedTexture> {

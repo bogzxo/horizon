@@ -10,7 +10,7 @@ use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::{BlockKey, BlockSpec};
 use crate::core::threading::WorkScheduler;
 use crate::render3d::nanite::mesh3d::import::{ImportedMaterial, ModelOutline};
-use crate::render3d::nanite::{CookOptions, MeshAsset};
+use crate::render3d::nanite::{CookOptions, MeshAsset, PlantKind};
 use crate::render3d::{LightStore, MeshHandle};
 use crate::scene::{ComponentId, World};
 
@@ -37,7 +37,8 @@ pub enum MeshState3D {
 
 /// Finds meshes for the extraction. [`CookService`] is one.
 pub trait MeshLibrary3D: Send {
-    fn request(&mut self, source: MeshSource) -> CookTicket;
+    /// `plant` says how the wind moves the mesh, if it does.
+    fn request(&mut self, source: MeshSource, plant: Option<PlantKind>) -> CookTicket;
     /// Lets the ticket stand for something else. [`state`](Self::state) gives the old mesh until the new one is
     /// ready, and for good if it fails. `false`, with nothing changed, while the last change isn't done.
     fn replace(&mut self, ticket: CookTicket, source: MeshSource, keep: Keep) -> bool;
@@ -73,8 +74,8 @@ pub trait MeshLibrary3D: Send {
 }
 
 impl MeshLibrary3D for CookService {
-    fn request(&mut self, source: MeshSource) -> CookTicket {
-        CookService::request(self, source, CookOptions::default())
+    fn request(&mut self, source: MeshSource, plant: Option<PlantKind>) -> CookTicket {
+        CookService::request(self, source, CookOptions { plant, ..CookOptions::default() })
     }
 
     fn replace(&mut self, ticket: CookTicket, source: MeshSource, keep: Keep) -> bool {
@@ -178,10 +179,19 @@ const MOST_NEW: usize = 512;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
-    File(AssetPath),
+    File(AssetPath, Option<PlantKind>),
     Block(BlockKey),
     /// Each cut block has a mesh of its own, so that it can change in place.
     Cut(ComponentId),
+}
+
+impl Key {
+    fn plant(&self) -> Option<PlantKind> {
+        match self {
+            Key::File(_, plant) => *plant,
+            Key::Block(_) | Key::Cut(_) => None,
+        }
+    }
 }
 
 struct Entry {
@@ -216,7 +226,7 @@ impl Entry {
 
     /// Asks for the mesh and takes it in if it is there. Returns whether `ready` is another one.
     fn poll(&mut self, library: &mut (dyn MeshLibrary3D + 'static), epoch: u64) -> bool {
-        let ticket = *self.ticket.get_or_insert_with(|| library.request(self.source.clone()));
+        let ticket = *self.ticket.get_or_insert_with(|| library.request(self.source.clone(), self.key.plant()));
         match library.state(ticket) {
             MeshState3D::Ready(ready) => {
                 (self.failed, self.outdated) = (false, false);
@@ -241,7 +251,7 @@ impl Entry {
                 self.outdated = false;
                 if !std::mem::replace(&mut self.failed, true) {
                     match &self.key {
-                        Key::File(path) => crate::core::log_warning!("{} is not drawn: {why}.", path.as_str()),
+                        Key::File(path, _) => crate::core::log_warning!("{} is not drawn: {why}.", path.as_str()),
                         Key::Block(_) | Key::Cut(_) => crate::core::log_warning!("A block is not drawn: {why}."),
                     }
                 }
@@ -278,11 +288,11 @@ impl MeshTable {
         true
     }
 
-    pub fn file(&mut self, path: &AssetPath) -> Option<MeshHandle> {
+    pub fn file(&mut self, path: &AssetPath, plant: Option<PlantKind>) -> Option<MeshHandle> {
         if path.is_empty() {
             return None;
         }
-        self.acquire(Key::File(path.clone()), || MeshSource::File(path.clone()))
+        self.acquire(Key::File(path.clone(), plant), || MeshSource::File(path.clone()))
     }
 
     /// The mesh of a block and the scale that gives it its size. `None` for a block nobody can build.

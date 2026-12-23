@@ -13,7 +13,7 @@ use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
     AudioListener3D, AudioSource3D, BlockCsg3D, Camera3D, DirectionalLight3D, Exposure3D, Grass3D, GrassField3D,
     LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
-    ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WorldEnvironment3D, behind_the_pivot, block_tree,
+    ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WindKind3D, WorldEnvironment3D, behind_the_pivot, block_tree,
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
@@ -121,6 +121,8 @@ struct Slot {
     seen: u32,
     shape: Shape,
     mesh: Option<MeshHandle>,
+    /// The same model for another wind. `mesh` is drawn until this one is ready.
+    coming: Option<MeshHandle>,
     /// Of the mesh the materials were chosen for.
     version: u32,
     /// Of a block, from its canonical mesh.
@@ -887,7 +889,15 @@ impl Extractor3D {
                     let shape = shape();
                     // The new mesh first, so that one they share isn't given up in between.
                     let (mesh, scale) = mesh_of(&mut self.meshes, id, &shape);
-                    if let Some(old) = std::mem::replace(&mut slot.mesh, mesh) {
+                    if let Some(old) = slot.coming.take() {
+                        self.meshes.release(old);
+                    }
+                    let same_model =
+                        matches!((&slot.shape, &shape), (Shape::Mesh(old), Shape::Mesh(new)) if old.asset == new.asset);
+                    let there = |mesh: MeshHandle| self.meshes.get(mesh).1.is_some();
+                    if same_model && slot.mesh.is_some_and(there) && !mesh.is_some_and(there) {
+                        slot.coming = mesh;
+                    } else if let Some(old) = std::mem::replace(&mut slot.mesh, mesh) {
                         self.meshes.release(old);
                     }
                     (slot.look, slot.made_for) = (look_of(&shape), None);
@@ -910,6 +920,7 @@ impl Extractor3D {
             made_for: None,
             shape,
             mesh,
+            coming: None,
             version: 0,
             scale,
             overrides: vec![],
@@ -940,7 +951,22 @@ impl Extractor3D {
         at
     }
 
+    /// Draws a slot with the mesh it waits for, once that is there.
+    fn take_over(&mut self, at: usize) {
+        let Some(slot) = &mut self.slots[at] else { return };
+        let Some(next) = slot.coming.filter(|next| self.meshes.get(*next).1.is_some()) else { return };
+        slot.coming = None;
+        if let Some(old) = slot.mesh.replace(next) {
+            self.meshes.release(old);
+        }
+        (slot.version, slot.made_for) = (0, None);
+        if let Some(plant) = slot.plant.take() {
+            self.uproot(*plant);
+        }
+    }
+
     fn instance(&mut self, walk: &Walk, entity: &Entity, at: usize, matrix: Affine3, shown: bool) {
+        self.take_over(at);
         if self.shares {
             self.grow(at);
         }
@@ -1110,7 +1136,7 @@ impl Extractor3D {
                     before = other.next;
                 }
             }
-            if let Some(mesh) = slot.mesh {
+            for mesh in [slot.mesh, slot.coming].into_iter().flatten() {
                 self.meshes.release(mesh);
             }
             if let Some(run) = slot.materials {
@@ -1191,7 +1217,7 @@ fn is_shown(world: &World, id: EntityId) -> bool {
 
 fn mesh_of(meshes: &mut MeshTable, id: ComponentId, shape: &Shape) -> (Option<MeshHandle>, Vec3) {
     match shape {
-        Shape::Mesh(mesh) => (meshes.file(&mesh.asset), Vec3::ONE),
+        Shape::Mesh(mesh) => (meshes.file(&mesh.asset, mesh.wind.plant()), Vec3::ONE),
         Shape::Block(block) => meshes.block(&block.spec()).map_or((None, Vec3::ONE), |(mesh, scale)| (Some(mesh), scale)),
         Shape::Cut(cut) => (meshes.cut(id, &cut.tree), Vec3::ONE),
     }
