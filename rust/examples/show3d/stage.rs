@@ -554,6 +554,27 @@ impl Stage {
         Ok(Clusters { picture: ids.iter().zip(&normals).map(pixel).collect(), drawn })
     }
 
+    /// Milliseconds of so many frames in a row, from the start to the end of each, and then of each step on the GPU in as
+    /// many more. The timestamps cost a little, so the frames come without them.
+    pub fn frames_and_steps(&mut self, frames: usize) -> Outcome<(Vec<f64>, Vec<(&'static str, Vec<f32>)>)> {
+        // The first ones only raise the GPU's clock, and the numbers of a step are some frames old.
+        const FIRST: usize = 30;
+        let whole = (0..frames + FIRST).map(|_| self.frame_ms()).collect::<Outcome<Vec<_>>>()?.split_off(FIRST);
+        self.render.time_steps(true);
+        let mut steps: Vec<(&'static str, Vec<f32>)> = vec![];
+        for frame in 0..frames + FIRST {
+            self.frame_ms()?;
+            for &(step, ms) in self.stats().gpu_ms.iter().filter(|_| frame >= FIRST) {
+                match steps.iter_mut().find(|(name, _)| *name == step) {
+                    Some((_, times)) => times.push(ms),
+                    None => steps.push((step, vec![ms])),
+                }
+            }
+        }
+        self.render.time_steps(false);
+        Ok((whole, steps))
+    }
+
     /// GPU time of each step, the lower quartile of 40 frames.
     pub fn times(&mut self) -> Outcome<String> {
         const RUNS: usize = 40;

@@ -21,6 +21,9 @@
 //!
 //! With `moving=16` the camera walks past and turns, and as many frames are held against the best ones of the same moments,
 //! see [`moving`]. That takes ten times as many frames.
+//!
+//! With `times=200` it draws as many frames of each camera as a window would, and says how long they and their steps take:
+//! the middle one, and the one that only 1 % are slower than. It saves no pictures.
 
 mod moving;
 mod scene;
@@ -53,6 +56,7 @@ struct Options {
     samples: u32,
     still: Option<u32>,
     moving: Option<u32>,
+    times: Option<usize>,
     regions: Vec<Region>,
     film: bool,
     parts: Parts,
@@ -74,6 +78,7 @@ fn options() -> Outcome<Options> {
         samples: 16,
         still: None,
         moving: None,
+        times: None,
         regions: vec![],
         film: false,
         parts: Parts::default(),
@@ -90,6 +95,7 @@ fn options() -> Outcome<Options> {
             Some(("every", count)) => options.every = Some(count.parse::<u32>()?.max(1)),
             Some(("still", count)) => options.still = Some(count.parse::<u32>()?.max(2)),
             Some(("moving", count)) => options.moving = Some(count.parse::<u32>()?.max(2)),
+            Some(("times", count)) => options.times = Some(count.parse::<usize>()?.max(2)),
             Some(("region", region)) => options.regions.push(Region::read(region)?),
             Some(("without", parts)) => options.parts = Parts::without(parts)?,
             Some(("with", parts)) => options.parts = options.parts.with(parts)?,
@@ -143,6 +149,10 @@ fn main() -> Outcome<()> {
                 moving::moving(&mut stage, &name, camera, light, &options, frames)?;
                 continue;
             }
+            if let Some(frames) = options.times {
+                times(&mut stage, &name, camera, light, &options, frames)?;
+                continue;
+            }
             let mut view = camera.view(options.size);
             view.settings.gtao = options.parts.gtao;
             view.settings.reflections = options.parts.reflections;
@@ -179,6 +189,30 @@ fn main() -> Outcome<()> {
         }
     }
     println!("{}", stage.memory());
+    Ok(())
+}
+
+/// How long the frames of a still camera take, and each of their steps.
+fn times(stage: &mut Stage, name: &str, shot: &scene::Shot, light: &Light, options: &Options, frames: usize) -> Outcome<()> {
+    stage.look(still::view_of(stage, shot, light, options), light);
+    stage.settle()?;
+    stage.like_a_window(Some(options.parts));
+    let (whole, steps) = stage.frames_and_steps(frames)?;
+    stage.like_a_window(None);
+    let show = |name: &str, mut times: Vec<f64>| {
+        times.sort_by(f64::total_cmp);
+        let at = |share: usize| times.get(times.len().saturating_sub(1) * share / 100).copied().unwrap_or(f64::NAN);
+        println!("time {name}: {:.3} {:.3}", at(50), at(99));
+    };
+    println!("{name}: {frames} frames, the middle one and the one that 1 % are slower than, in ms");
+    show("whole frame", whole);
+    let count = steps.iter().map(|(_, times)| times.len()).max().unwrap_or(0);
+    let every = steps.iter().filter(|(_, times)| times.len() == count);
+    let sum = |frame: usize| every.clone().map(|(_, times)| f64::from(times[frame])).sum();
+    show("all steps on the GPU", (0..count).map(sum).collect());
+    for (step, times) in steps {
+        show(step, times.into_iter().map(f64::from).collect());
+    }
     Ok(())
 }
 
