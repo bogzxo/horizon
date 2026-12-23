@@ -16,7 +16,7 @@ use crate::HardwareRaster;
 use crate::capture::{both_sides, view_slots};
 use crate::frame::{ArgsStep, FrameContext, Occlusion};
 use crate::pass::*;
-use crate::resources::{Gpu, HZB_FORMAT, SceneResources, ViewResources, uniform_buffer};
+use crate::resources::{Gpu, HZB_FORMAT, SceneResources, Target, ViewResources, uniform_buffer};
 use crate::shaders::{ARGS, COMMON, CULL, HZB};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -27,6 +27,13 @@ const C: ShaderStages = ShaderStages::COMPUTE;
 const CAMERA: &str = include_str!("camera.wgsl");
 /// The view, the HZB and the pass being recorded.
 const VIEW: &[BindGroupLayoutEntry] = &[uniform::<GpuView>(0, C), texture_load(1, C), uniform_offset::<GpuCullParams>(2, C)];
+
+/// A level of the HZB to write.
+const fn level(binding: u32) -> BindGroupLayoutEntry {
+    storage_texture(binding, C, StorageTextureAccess::WriteOnly, HZB_FORMAT)
+}
+/// Levels that one dispatch makes, which is as many textures as every device can write to at once.
+const LEVELS_AT_ONCE: usize = 4;
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
@@ -76,7 +83,7 @@ pub const PASSES: &[PassDesc] = &[
         kind: PassKind::Compute,
         max_storage: 0,
         shader: &[COMMON, HZB],
-        groups: &[&[texture_depth(0, C), storage_texture(2, C, StorageTextureAccess::WriteOnly, HZB_FORMAT)]],
+        groups: &[&[texture_depth(0, C), level(2), level(3), level(4), level(5)]],
     },
     PassDesc {
         entry: "cs_hzb_next",
@@ -84,7 +91,7 @@ pub const PASSES: &[PassDesc] = &[
         kind: PassKind::Compute,
         max_storage: 0,
         shader: &[COMMON, HZB],
-        groups: &[&[texture_load(1, C), storage_texture(2, C, StorageTextureAccess::WriteOnly, HZB_FORMAT)]],
+        groups: &[&[texture_load(1, C), level(2), level(3), level(4), level(5)]],
     },
 ];
 
@@ -147,8 +154,17 @@ struct SceneGroups {
 struct ViewGroups {
     generation: u64,
     view: wgpu::BindGroup,
-    /// One a level of the HZB, with the level's size.
-    hzb: Vec<(wgpu::BindGroup, [u32; 2])>,
+    /// One for every four levels of the HZB, with the workgroups for all of the first level and for what the screen
+    /// covers of it.
+    hzb: Vec<HzbStep>,
+    /// Whether the texels beside the screen, which never change, are there.
+    hzb_whole: bool,
+}
+
+struct HzbStep {
+    group: wgpu::BindGroup,
+    whole: [u32; 2],
+    screen: [u32; 2],
 }
 
 pub struct Cull {
@@ -202,6 +218,15 @@ fn cull_params() -> Vec<GpuCullParams> {
         }
     }
     all
+}
+
+fn one_level(texture: &wgpu::Texture, mip: u32) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        label: Some("HZB level"),
+        base_mip_level: mip,
+        mip_level_count: Some(1),
+        ..Default::default()
+    })
 }
 
 /// Fills a uniform buffer with values that are picked by a dynamic offset.
@@ -291,23 +316,24 @@ impl Cull {
 
     fn view_groups(&self, gpu: &Gpu, targets: &ViewResources) -> ViewGroups {
         let texture = &targets.hzb.texture;
-        let levels: Vec<_> = (0..texture.mip_level_count())
-            .map(|mip| {
-                texture.create_view(&wgpu::TextureViewDescriptor {
-                    label: Some("HZB level"),
-                    base_mip_level: mip,
-                    mip_level_count: Some(1),
-                    ..Default::default()
-                })
-            })
-            .collect();
-        let hzb = levels.iter().enumerate().map(|(mip, level)| {
-            let output = (2, BindingResource::TextureView(level));
-            let group = match mip.checked_sub(1) {
-                None => self.stages[HZB_FIRST].bind(gpu, 0, &[(0, BindingResource::TextureView(&targets.depth.view)), output]),
-                Some(last) => self.stages[HZB_NEXT].bind(gpu, 0, &[(1, BindingResource::TextureView(&levels[last])), output]),
+        let levels: Vec<_> = (0..texture.mip_level_count()).map(|mip| one_level(texture, mip)).collect();
+        // Something has to stand in for levels after the last one, and each binding needs its own.
+        let spare = Target::new(gpu, "no HZB level", [4, 4], 3, HZB_FORMAT, wgpu::TextureUsages::STORAGE_BINDING).texture;
+        let spare = [0, 1, 2].map(|mip| one_level(&spare, mip));
+        let hzb = levels.chunks(LEVELS_AT_ONCE).enumerate().map(|(step, made)| {
+            let mip = step * LEVELS_AT_ONCE;
+            let input = match mip.checked_sub(1) {
+                None => (0, BindingResource::TextureView(&targets.depth.view)),
+                Some(last) => (1, BindingResource::TextureView(&levels[last])),
             };
-            (group, [texture.width(), texture.height()].map(|v| (v >> mip).max(1)))
+            let outputs = (2..).zip(made.iter().chain(&spare).take(LEVELS_AT_ONCE));
+            let outputs = outputs.map(|(binding, level)| (binding, BindingResource::TextureView(level)));
+            let entries: Vec<_> = std::iter::once(input).chain(outputs).collect();
+            HzbStep {
+                group: self.stages[if mip == 0 { HZB_FIRST } else { HZB_NEXT }].bind(gpu, 0, &entries),
+                whole: [texture.width(), texture.height()].map(|v| (v >> mip).max(1).div_ceil(8)),
+                screen: targets.size.map(|v| v.div_ceil(2 << mip).div_ceil(8)),
+            }
         });
         ViewGroups {
             generation: targets.generation(),
@@ -322,6 +348,7 @@ impl Cull {
                 ],
             ),
             hzb: hzb.collect(),
+            hzb_whole: false,
         }
     }
 
@@ -433,12 +460,17 @@ impl Cull {
         self.refresh(ctx);
         let (_, view) = self.groups(ctx.view_index);
         let mut compute = self.begin(ctx, HZB_FIRST);
-        for (mip, (group, [width, height])) in view.hzb.iter().enumerate() {
-            if mip == 1 {
+        for (at, step) in view.hzb.iter().enumerate() {
+            if at == 1 {
                 compute.set_pipeline(&self.stages[HZB_NEXT].pipeline);
             }
-            compute.set_bind_group(0, group, &[]);
-            compute.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            compute.set_bind_group(0, &step.group, &[]);
+            let [width, height] = if view.hzb_whole { step.screen } else { step.whole };
+            compute.dispatch_workgroups(width, height, 1);
+        }
+        drop(compute);
+        if let Some(Some(view)) = self.views.get_mut(ctx.view_index) {
+            view.hzb_whole = true;
         }
     }
 }

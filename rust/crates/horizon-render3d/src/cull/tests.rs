@@ -763,23 +763,27 @@ fn build_hzb(gpu: &Gpu, writer: &DepthWriter, size: [u32; 2], values: &[f32]) ->
     let mut scene = SceneResources::new(gpu, tiny_capacity());
     let mut targets = ViewResources::new(gpu, size, 1);
     let mut cull = Cull::new(gpu);
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    writer.write(gpu, &mut encoder, &targets, values);
-    let mut ctx = FrameContext {
-        gpu,
-        encoder: &mut encoder,
-        scene: &mut scene,
-        targets: &mut targets,
-        world: &RenderWorld3D::default(),
-        view: &View3D::default(),
-        view_index: 0,
-        frame: 1,
-        bvh_levels: 0,
-        hardware: HardwareRaster::VertexPulling,
-        software: SoftwareRaster::Off,
-    };
-    cull.hzb(&mut ctx, Occlusion::First);
-    gpu.queue.submit([encoder.finish()]);
+    // The first one after a new size also makes what lies beside the screen, and those after it leave that alone.
+    let before: Vec<f32> = values.iter().map(|value| 1.0 - value).collect();
+    for values in [&before, values] {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        writer.write(gpu, &mut encoder, &targets, values);
+        let mut ctx = FrameContext {
+            gpu,
+            encoder: &mut encoder,
+            scene: &mut scene,
+            targets: &mut targets,
+            world: &RenderWorld3D::default(),
+            view: &View3D::default(),
+            view_index: 0,
+            frame: 1,
+            bvh_levels: 0,
+            hardware: HardwareRaster::VertexPulling,
+            software: SoftwareRaster::Off,
+        };
+        cull.hzb(&mut ctx, Occlusion::First);
+        gpu.queue.submit([encoder.finish()]);
+    }
     targets
 }
 
