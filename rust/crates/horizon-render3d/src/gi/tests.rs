@@ -31,7 +31,7 @@ fn layouts_match_wgsl() {
     check(&PASSES[LOOKUP], "ProbeVolume", size_of::<GpuVolume>(), &[0, 48, 96, 108, 112, 124, 128, 132, 136, 140]);
     check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16, 28, 32]);
     check(&PASSES[LIGHT], "Gather", size_of::<GpuGather>(), &[0, 48, 60, 64, 76, 80, 92]);
-    check(&PASSES[LIGHT], "Answer", 48, &[0, 4, 8, 12, 16, 28, 32, 44]);
+    check(&PASSES[LIGHT], "Answer", 144, &[0, 4, 8, 12, 16, 28, 32, 44, 48]);
     assert_eq!(offset_of!(GpuVolumes, tiles), 4);
 }
 
@@ -445,12 +445,61 @@ fn a_mark_starts_no_probe_again() {
         let mut stage = paper.stage(&rig, camera);
         stage.settle(&rig);
         bake(&rig, &mut stage);
+        // The world says that something moved, but it is the same thing at the same place.
         stage.world.moved = vec![0..1];
         for only_marks in [true, false] {
             stage.world.only_marks = only_marks;
             run(&rig, &mut stage, 1);
-            assert_eq!(stage.passes.gi.probes_left() == 0, only_marks);
+            assert_eq!(stage.passes.gi.probes_left(), 0);
         }
+        stage.world.instances[0].world[0][3] += 0.05;
+        run(&rig, &mut stage, 1);
+        assert!(stage.passes.gi.probes_left() > 0);
+    });
+}
+
+/// Two closed rooms with a wall between them. A box moves in one, and nobody in the other can see it. Afterwards the light is
+/// the one that a start with the box at its new place finds.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_moves_is_drawn_again_by_those_who_see_it() {
+    Rig::each(module_path!(), "what_moves_is_drawn_again_by_those_who_see_it", |rig| {
+        let mut paper = Paper::default();
+        for side in [-1.0, 1.0] {
+            let middle = Vec3::new(side * 3.2, 0.0, 0.0);
+            paper.blocks.extend(walls(middle + Vec3::new(-3.0, 0.0, -2.5), middle + Vec3::new(3.0, 2.8, 2.5), 0.2));
+            paper.lamps.push((middle + Vec3::new(0.5, 2.3, 0.5), Vec3::new(900.0, 700.0, 400.0)));
+        }
+        paper.blocks.push(block(Vec3::new(-5.5, 0.0, -1.5), Vec3::new(-4.3, 1.4, -0.7), Vec3::new(0.7, 0.1, 0.1)));
+        paper.volumes = vec![volume(Vec3::new(-6.4, 0.0, -2.6), Vec3::new(6.4, 2.8, 2.6))];
+        let camera = looking(Vec3::new(-0.8, 1.7, 2.0), Vec3::new(-5.0, 0.6, -2.0));
+        let mut stage = paper.stage(&rig, camera);
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        let all = stage.passes.gi.counts()[0];
+
+        let thing = stage.world.instances.len() - 1;
+        let way = Vec3::new(1.5, 0.0, 1.8);
+        stage.world.instances[thing].world[0][3] += way.x;
+        stage.world.instances[thing].world[2][3] += way.z;
+        stage.world.moved = vec![thing as u32..thing as u32 + 1];
+        run(&rig, &mut stage, 1);
+        stage.world.moved.clear();
+        let marked = stage.passes.gi.probes_left() as u32;
+        bake(&rig, &mut stage);
+        let after = lux(&rig, &stage, "moved");
+
+        paper.blocks.last_mut().unwrap().center += way;
+        let mut fresh = paper.stage(&rig, camera);
+        fresh.settle(&rig);
+        bake(&rig, &mut fresh);
+        let wanted = lux(&rig, &fresh, "moved_fresh");
+        let sum = |lux: &mut dyn Iterator<Item = f32>| lux.sum::<f32>() / wanted.len() as f32;
+        let mean = sum(&mut wanted.iter().map(|l| l.dot(LUMA)));
+        let error = sum(&mut after.iter().zip(&wanted).map(|(a, b)| (*a - *b).abs().dot(LUMA))) / mean;
+        println!("{:6} {marked} of {all} probes marked, the light is {:.2} % off in the mean", rig.name, error * 100.0);
+        assert!(marked > all / 10 && marked <= all * 6 / 10, "{marked} of {all}");
+        assert!(error < 0.02, "{error}");
     });
 }
 

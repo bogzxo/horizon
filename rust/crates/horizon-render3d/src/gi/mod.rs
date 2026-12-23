@@ -8,6 +8,8 @@
 mod ease;
 mod grid;
 mod keep;
+mod sight;
+mod stood;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests;
 mod work;
@@ -24,6 +26,7 @@ pub(crate) use self::work::light_of;
 pub(crate) use self::grid::GpuVolumes;
 use self::ease::{Behind, Easing};
 use self::grid::Grid;
+use self::stood::Shape;
 use self::work::Work;
 use crate::capture::{self, view_slots};
 use crate::frame::FrameContext;
@@ -199,8 +202,8 @@ pub struct Gi {
     pub piece: u32,
     /// Where finished light is kept, and what writes it.
     store: Option<(Arc<dyn LightStore>, Arc<dyn PageJobs>)>,
-    /// By handle, what tells a mesh from others in every run.
-    meshes: Vec<u64>,
+    /// By handle.
+    meshes: Vec<Shape>,
     views: Vec<Option<ViewState>>,
 }
 

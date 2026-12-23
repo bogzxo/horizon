@@ -245,7 +245,7 @@ fn check_bindings(pass: &PassDesc, module: &naga::Module, info: &naga::valid::Fu
 fn every_loop_of_our_own_shaders_is_known_to_end() {
     const MAKERS: [&str; 6] =
         ["cull/mod.rs", "gi/mod.rs", "light/mod.rs", "raster/hardware.rs", "raster/merge.rs", "raster/software.rs"];
-    const LOOPS: [&str; 29] = [
+    const LOOPS: [&str; 30] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -286,6 +286,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var block = 0u; block < 1536u; block++) {",
         "for (var pixel = local; pixel < BLOCKS; pixel += 64u) {",
         "for (var i = 1u; i < 64u; i++) {",
+        "for (var word = 0u; word < 24u; word++) {",
     ];
     fn callers(folder: &std::path::Path, root: &std::path::Path, found: &mut Vec<String>) {
         for entry in std::fs::read_dir(folder).unwrap() {

@@ -14,6 +14,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::Vec4;
 use horizon_nanite::gpu::{GpuEnvironment, GpuLight, INSTANCE_VISIBLE};
 
+use super::stood::Shape;
 use super::work::Around;
 use super::{COLUMNS, Field, SIGHT_WORDS, TILE};
 use crate::resources::Gpu;
@@ -86,7 +87,7 @@ pub fn name(volumes: &[LightProbeVolume], environment: &GpuEnvironment, lights: 
 }
 
 /// Mixes bytes into a number. Two of them with other starts are enough to tell scenes apart, nobody forges any.
-fn mixed(start: u64, bytes: &[u8]) -> u64 {
+pub fn mixed(start: u64, bytes: &[u8]) -> u64 {
     let mut sum = start;
     for piece in bytes.chunks(8) {
         let mut word = [0; 8];
@@ -105,10 +106,10 @@ pub fn mesh_name(mesh: &dyn horizon_nanite::MeshAsset) -> u64 {
 
 /// What stands in the world. The order of the instances and the numbers of meshes and materials don't matter, because they
 /// depend on what was loaded first.
-pub fn content(world: &RenderWorld3D, meshes: &[u64]) -> [u64; 2] {
+pub fn content(world: &RenderWorld3D, meshes: &[Shape]) -> [u64; 2] {
     let mut sum = [0u64; 2];
     for instance in world.instances.iter().filter(|i| i.flags & INSTANCE_VISIBLE != 0) {
-        let mesh = meshes.get(instance.mesh as usize).copied().unwrap_or(0);
+        let mesh = meshes.get(instance.mesh as usize).map_or(0, |mesh| mesh.name);
         let first = world.instance_materials.get(instance.material_base as usize);
         let material = first.and_then(|at| world.materials.get(*at as usize));
         for (seed, sum) in (1u64..).zip(&mut sum) {
@@ -245,15 +246,16 @@ mod tests {
 
     #[test]
     fn a_scene_is_known_again_in_another_order_and_not_with_something_moved() {
-        let first = content(&world([0, 1]), &[7, 8]);
-        assert_eq!(first, content(&world([1, 0]), &[7, 8]));
-        assert_ne!(first, content(&world([0, 1]), &[7, 9]));
+        let named = |names: [u64; 2]| names.map(|name| Shape { name, ..Shape::NONE });
+        let first = content(&world([0, 1]), &named([7, 8]));
+        assert_eq!(first, content(&world([1, 0]), &named([7, 8])));
+        assert_ne!(first, content(&world([0, 1]), &named([7, 9])));
         let mut other = world([0, 1]);
         other.instances[0].world[0][3] += 0.5;
-        assert_ne!(first, content(&other, &[7, 8]));
+        assert_ne!(first, content(&other, &named([7, 8])));
         other = world([0, 1]);
         other.materials[1].base_color[1] = 0.5;
-        assert_ne!(first, content(&other, &[7, 8]));
+        assert_ne!(first, content(&other, &named([7, 8])));
     }
 
     #[test]
