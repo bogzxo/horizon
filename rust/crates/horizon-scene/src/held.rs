@@ -214,6 +214,8 @@ impl HeldFrame {
                 transform: m.pose.at(alpha),
                 resources,
                 frame,
+                kind: std::any::TypeId::of::<()>(),
+                idle: false,
             };
             let (start, end) = m.parts;
             for part in &self.parts[start as usize..end as usize] {
@@ -265,7 +267,7 @@ impl World {
     /// the ring is warm. If a component panics the frame is left empty.
     pub fn hold_frame_into(&mut self, held: &mut HeldFrame) {
         self.initialize_all();
-        self.prepare();
+        self.settle_all();
         let mut members = std::mem::take(&mut held.members);
         let mut parts = std::mem::take(&mut held.parts);
         let mut open = std::mem::take(&mut held.open);

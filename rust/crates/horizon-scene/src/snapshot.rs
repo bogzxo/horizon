@@ -362,7 +362,9 @@ impl World {
         w.u32(slot_count);
         for (slot_idx, slot) in self.slots.iter().enumerate() {
             w.u32(slot.generation);
-            w.u32(slot.visited);
+            // The pass that last came by says as little: it goes to those who have a turn, and after going back that is
+            // everybody.
+            w.u32(if slot.entity.is_some() { self.pass } else { 0 });
             w.sample(&slot.prev);
             w.sample(&slot.curr);
             match &slot.entity {
@@ -530,6 +532,8 @@ impl World {
         self.changed.clear();
         self.changed.resize(self.slots.len(), self.changes);
         self.log.start_again(self.slots.len());
+        self.rounds.start_again(self.slots.len());
+        self.population += 1;
         let mut old_resources = std::mem::replace(&mut self.resources, decoded.resources);
         for type_id in &codecs.host_resources {
             if let Some(value) = old_resources.0.remove(type_id) {
