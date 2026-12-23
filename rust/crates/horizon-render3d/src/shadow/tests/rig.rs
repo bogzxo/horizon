@@ -377,6 +377,13 @@ impl Rig {
         let state = self.state();
         [S_PAIRS, S_UNDER_PAIRS].iter().map(|at| state[*at..at + 4].iter().sum::<u32>()).sum()
     }
+    /// What the last camera's pages took of the work limit: `WORK_PAGE` for each and `WORK_FAR` for a pair that reaches far.
+    pub fn work(&self) -> u32 {
+        let state = self.state();
+        let weights = [1, 1, 3, 3];
+        let pairs = |at: &usize| state[*at..at + 4].iter().zip(weights).map(|(count, weight)| count * weight).sum::<u32>();
+        [S_PAIRS, S_UNDER_PAIRS].iter().map(pairs).sum::<u32>() + 4 * self.drawn()
+    }
     /// Takes the time of this many frames from now on, with one camera.
     pub fn measure(&mut self, frames: u32) {
         let desc = wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: frames * MARKS };

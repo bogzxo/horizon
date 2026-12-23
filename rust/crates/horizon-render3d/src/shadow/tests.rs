@@ -398,12 +398,13 @@ fn work_over_the_limit_waits() {
 }
 
 /// Under many lamps far more pages wait than either limit lets through, and they lie all over the list of slots. Every frame
-/// still draws about as much as the limits allow, and not only the few pages that come early in both.
+/// still draws about as much as the limits allow, and not only the few pages that come early in both. It counts the work, since
+/// the pages can be a few heavy ones or many light ones, as the threads of the card happen to take them.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_crowd_that_waits_uses_the_whole_limit() {
     each("a_crowd_that_waits_uses_the_whole_limit", |name, gpu| {
-        /// So many pages of the usual weight fit into a frame's work, and more into its number of pages.
+        /// About so many pages of the usual weight fit into a frame's work, and more into its number of pages.
         const FIT: u32 = 16;
         const FRAMES: u32 = 40;
         let mut world = yard([2560, 1440], [8192, 8192]);
@@ -430,7 +431,7 @@ fn a_crowd_that_waits_uses_the_whole_limit() {
         view.cut = false;
         (view.settings.shadow_page_limit, view.settings.shadow_work_limit) = (128, limit);
         let movers: Vec<_> = (first..first + 1_000).collect();
-        let (mut fewest, mut drawn) = (u32::MAX, 0);
+        let (mut fewest, mut drawn, mut work) = (u32::MAX, 0, 0);
         for frame in 0..FRAMES + 20 {
             shift(&mut rig, &movers, Vec3::new(0.01, 0.0, 0.01));
             rig.draw();
@@ -438,12 +439,15 @@ fn a_crowd_that_waits_uses_the_whole_limit() {
             if frame >= 20 {
                 fewest = fewest.min(rig.drawn());
                 drawn += rig.drawn();
+                work += rig.work();
             }
         }
-        let mean = drawn as f32 / FRAMES as f32;
-        println!("{name}: {wanted} pages with {all} pairs, {limit} pairs fit, {mean:.1} pages a frame, at least {fewest}");
+        let [mean, work] = [drawn, work].map(|sum| sum as f32 / FRAMES as f32);
+        println!(
+            "{name}: {wanted} pages with {all} pairs, {limit} fit, {work:.0} drawn in {mean:.1} pages a frame, at least {fewest} pages"
+        );
         assert!(wanted > 1_000, "{name}: only {wanted} pages wait");
-        assert!(fewest > 0 && mean > FIT as f32 / 2.0, "{name}: {mean:.1} pages a frame, at least {fewest}");
+        assert!(fewest > 0 && work > limit as f32 / 2.0, "{name}: {work:.0} of {limit} drawn a frame, at least {fewest} pages");
     });
 }
 
