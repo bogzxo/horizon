@@ -118,11 +118,12 @@ struct Game {
 
 impl Game {
     fn new(in_space: bool) -> Self {
-        let (scene, by) = match in_space {
-            true => (SPACE, "vec3(0.01 * v, 0.0, 0.0)"),
-            false => (FLAT, "(0.1 * v, 0.0)"),
-        };
-        let source = SHARED.replace("MOVE", by);
+        let by = if in_space { "vec3(0.01 * v, 0.0, 0.0)" } else { "(0.1 * v, 0.0)" };
+        Self::of(in_space, &SHARED.replace("MOVE", by))
+    }
+    fn of(in_space: bool, source: &str) -> Self {
+        let scene = if in_space { SPACE } else { FLAT };
+        let source = source.to_owned();
         let drone = if in_space { DRONE.to_owned() } else { DRONE.replace("3d", "2d") };
         let files = [
             ("project.hor", MANIFEST),
@@ -543,4 +544,136 @@ fn a_debugger_that_is_not_the_newest_gets_an_answer_and_changes_nothing() {
     third.assert_all_answered(&game);
     let stops: Vec<_> = third.hears(&game).iter().filter(|m| m["event"] == "stopped").map(|m| m["body"]["hidl"]["line"].clone()).collect();
     assert_eq!(stops, [json!(seen)]);
+}
+/// What somebody wants to know of a script that stands still.
+#[test]
+fn a_stopped_script_shows_what_it_has_and_answers_questions() {
+    for in_space in [false, true] {
+        let source = Game::new(in_space).source.replace(
+            "component Marks {",
+            r#"const LIMIT: int = 9;
+enum Mood { calm, angry(level: int) }
+struct Point { x: int = 1, y: float = 2.5 }
+class Bag { var items: list<int> = [1, 2]; var weight: float = 1.5; }
+component Marks {"#,
+        );
+        let source = source.replace("var seen: int = 0;", "var seen: int = 0; var bag: Bag = Bag(); var spot: Point = Point {}; var mood: Mood = Mood.angry(3); var friend: dynamic = null;");
+        let source = source.replace("let v = note(this.count) % 5;", "let v = note(this.count) % 5; let place = me.at; let twice_v = (n: int) => n * 2 + v; this.friend = scene.Lamp;");
+        let source = source.replace("    func on_hit(hit)", "    func reset(n: int): int { this.seen = n; return this.seen; }\n    func on_hit(hit)");
+        let mut game = Game::of(in_space, &source);
+        game.attach();
+        let when = json!([{"line":game.line("me.at = me.at + "),"condition":"me.name == \"Hero\""}]);
+        game.ask("setBreakpoints", json!({"source":{"path":"/games/one/scripts/Game.hor"},"breakpoints":when}));
+        game.step();
+        assert!(game.host.is_stopped());
+        let count = game.value("this.count");
+        let trace = game.ask("stackTrace", json!({"threadId":1}));
+        assert_eq!(trace["stackFrames"][0]["name"], "Walker.fixed_tick");
+        let scopes = game.ask("scopes", json!({"frameId":trace["stackFrames"][0]["id"]}));
+        let locals = scopes["scopes"][0]["variablesReference"].clone();
+        let part = |game: &mut Game, of: &Json, name: &str| {
+            let all = game.ask("variables", json!({"variablesReference":of}));
+            let all = all["variables"].as_array().unwrap().clone();
+            let found = all.iter().find(|v| v["name"] == name).cloned();
+            found.unwrap_or_else(|| panic!("no {name} in {all:?}"))
+        };
+        let this = part(&mut game, &locals, "this");
+        assert_eq!(this["type"], "Walker");
+        let text = this["value"].as_str().unwrap();
+        assert!(text.starts_with(&format!("Walker {{ stride: 2, begun: 12, count: {count}, seen: ")), "{text}");
+        let fields = game.ask("variables", json!({"variablesReference":this["variablesReference"]}));
+        let names: Vec<_> = fields["variables"].as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["stride", "begun", "count", "seen", "bag", "spot", "mood", "friend"]);
+        assert!(part(&mut game, &locals, "me")["value"].as_str().unwrap().starts_with("\"Hero\" {"));
+
+        for (question, answer) in [
+            ("this.count", count.as_str()),
+            ("this.bag", "Bag { items: [1, 2], weight: 1.5 }"),
+            ("this.bag.items[1]", "2"),
+            ("this.bag.items.length", "2"),
+            ("this.spot", "Point { x: 1, y: 2.5 }"),
+            ("this.mood", "Mood.angry(3)"),
+            ("this.mood == Mood.calm", "false"),
+            ("this.friend.name", "\"Lamp\""),
+            ("scene.Lamp.enabled", "true"),
+            ("world.query(drone).length < 9", "true"),
+            ("LIMIT + 1", "10"),
+            ("LIMIT > 5 ? 1 : 2", "1"),
+            ("clamp(100, 0, LIMIT)", "9"),
+            ("$\"{LIMIT}!\"", "\"9!\""),
+            ("twice_v(10) - v", "20"),
+            ("Point { x: 7 }", "Point { x: 7, y: 2.5 }"),
+            ("[1, 2, 3]", "[1, 2, 3]"),
+            ("me.marks.count", "2"),
+        ] {
+            assert_eq!(game.value(question), answer, "{question}");
+        }
+        // It may call what changes things, and nothing changes.
+        let before = game.value("total");
+        assert_ne!(game.value("note(1)"), before);
+        assert_eq!(game.value("total"), before);
+        let seen = game.value("this.seen");
+        assert_eq!(game.value("this.reset(7)"), "7");
+        assert_eq!((game.value("this.reset(7) + 1"), game.value("this.seen")), ("8".into(), seen));
+        let frame = trace["stackFrames"][0]["id"].clone();
+        for (question, why) in [
+            ("nothere", "Unknown name 'nothere'"),
+            ("this.nothere", "No member 'nothere' on this value"),
+            ("this.count = 3", "a watch changes nothing, set the value of the variable instead"),
+            ("1 +", "Expected an expression"),
+            ("LIMIT / 0", "Division by zero: 9 / 0"),
+        ] {
+            let answer = game.answer("evaluate", json!({"expression":question,"frameId":frame}));
+            assert_eq!(answer["message"], why, "{question}");
+        }
+
+        // Setting is for real, with the types the script has.
+        let set = |game: &mut Game, of: &Json, name: &str, value: &str| {
+            let answer = game.answer("setVariable", json!({"variablesReference":of,"name":name,"value":value}));
+            answer["body"]["value"].as_str().or(answer["message"].as_str()).unwrap().to_owned()
+        };
+        let object = this["variablesReference"].clone();
+        assert_eq!(set(&mut game, &object, "count", "9 * 5 - 5"), "40");
+        assert_eq!(set(&mut game, &object, "count", "\"x\""), "Field 'count' of Walker is int, not text");
+        assert_eq!(set(&mut game, &object, "mood", "Mood.calm"), "a new object exists only for the watch, not in the script");
+        assert_eq!(game.value("this.count"), "40");
+        let bag = part(&mut game, &object, "bag")["variablesReference"].clone();
+        assert_eq!(set(&mut game, &bag, "weight", "3"), "3");
+        let items = part(&mut game, &bag, "items")["variablesReference"].clone();
+        assert_eq!(set(&mut game, &items, "1", "50"), "50");
+        assert_eq!(game.value("this.bag"), "Bag { items: [1, 50], weight: 3 }");
+        let spot = part(&mut game, &object, "spot")["variablesReference"].clone();
+        assert!(set(&mut game, &spot, "x", "5").contains("set the variable that has it"));
+        assert_eq!(set(&mut game, &locals, "v", "4"), "4");
+        assert_eq!(set(&mut game, &locals, "v", "\"four\""), "the variable has a value of type int, not text");
+        let place = if in_space { ("(1, 2, 3)", "vec3(1, 2, 3)") } else { ("(1, 2)", "vec2(1, 2)") };
+        assert_eq!(set(&mut game, &locals, "place", place.0), place.1);
+        game.breakpoints(&[]);
+        game.ask("continue", json!({"threadId":1}));
+        game.step();
+        game.step();
+        assert!(game.said.iter().all(|m| m["event"] != "stopped" || m["body"]["reason"] == "breakpoint"));
+    }
+}
+
+#[test]
+fn a_breakpoint_asks_whatever_the_script_could() {
+    for in_space in [false, true] {
+        let source = Game::new(in_space).source;
+        let source = source.replace("component Marks", "func half(n: int): int { total = 0; return n / 2; }\ncomponent Marks");
+        let mut game = Game::of(in_space, &source);
+        game.attach();
+        let when = json!([{"line":game.line("this.seen +="),"condition":"half(this.count) > 0 && me.name == \"Lamp\""}]);
+        game.ask("setBreakpoints", json!({"source":{"path":"/games/one/scripts/Game.hor"},"breakpoints":when}));
+        for _ in 0..200 {
+            game.step();
+            if game.host.is_stopped() {
+                break;
+            }
+        }
+        assert!(game.host.is_stopped());
+        assert_eq!(game.value("me.name"), "\"Lamp\"");
+        assert_ne!(game.value("total"), "0");
+        assert!(game.said.iter().all(|m| m["event"] != "output"), "{:?}", game.said);
+    }
 }
