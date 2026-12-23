@@ -32,8 +32,8 @@ impl LayoutScope for Game {
     }
     fn member(&self, of: usize, name: &str) -> Result<Reading, String> {
         match (of, name) {
-            (0, "Hero") => Ok(Reading::Handle(1)),
-            (1, "stats") => Ok(Reading::Handle(2)),
+            (0, "Hero" | "Ada") => Ok(Reading::Handle(1)),
+            (1, "stats" | "purse") => Ok(Reading::Handle(2)),
             (2, name) => self.stats.borrow().get(name).cloned().ok_or(format!("'stats' has no '{name}'")),
             _ => Err(format!("There is no '{name}'")),
         }
@@ -199,13 +199,14 @@ fn mistakes_are_named_with_their_place() {
 /// The layout the specification shows, so that it stays one that works.
 #[test]
 fn the_example_of_the_specification_works() {
-    let text = include_str!("../../../../../hidl/docs/spec/v1/authoring.md");
-    let from = text.find("    layout\n").expect("the example");
-    let example = &text[from..from + text[from..].find("\n\n").unwrap()];
-    let example: String = example.lines().map(|line| format!("{}\n", line.strip_prefix("    ").unwrap_or(line))).collect();
-    let game = Game { stats: HashMap::from([("coins", Reading::Int(4)), ("lives", Reading::Int(1))]).into(), coins: 0 };
-    let tree = document(&example).evaluate(&game).unwrap();
-    assert_eq!(tree.problems, [""; 0]);
-    assert_eq!(texts(&tree), ["COINS 4", "LIVES 1", "1", "2", "3", "Cleared"]);
-    assert_eq!(tree.root.children[1].property("bold"), Some(&horizon_hidl::Value::Bool(true)));
+    let text = include_str!("../../../../../hidl/docs/spec/v1/games.md");
+    let chapter = text.split("## Layouts").nth(1).expect("the chapter");
+    let example = chapter.split("```hor").nth(1).and_then(|block| block.split("```").next()).expect("the example");
+    for (coins, says, bold) in [(4, "4 coins", None), (0, "0 coins", Some(horizon_hidl::Value::Bool(true)))] {
+        let game = Game::with(&[("coins", Reading::Int(coins))]);
+        let tree = document(example.trim_start()).evaluate(&game).unwrap();
+        assert_eq!(tree.problems, [""; 0]);
+        assert_eq!(texts(&tree), [says]);
+        assert_eq!(tree.root.children[0].property("bold"), bold.as_ref());
+    }
 }
