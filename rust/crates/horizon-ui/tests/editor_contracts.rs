@@ -617,6 +617,31 @@ mod reveal_and_middle_click {
     }
 
     #[test]
+    fn a_jump_under_a_list_shows_the_place_beneath_it() {
+        let (mut ui, id) = mounted(9000);
+        let mut jump = |line: usize, covered: f32| {
+            let editor = ui.get_mut::<CodeEditor>(id).unwrap();
+            editor.document_mut().move_to(P::new(line, 0), false);
+            editor.reveal_caret_below(covered);
+            ui.update(&InputState::default(), VIEW, 0.016);
+            (caret_y(&ui, id, VIEW), {
+                ui.get::<CodeEditor>(id).unwrap().scroll_offset()
+            })
+        };
+        let (y, before) = jump(5000, 300.);
+        assert!((300.0..400.0).contains(&y), "beneath the list, at {y}");
+        // A place that can be read already stays, and one behind the list comes out.
+        assert_eq!(jump(5001, 300.).1, before);
+        let (y, _) = jump(4990, 300.);
+        assert!((300.0..400.0).contains(&y), "beneath the list, at {y}");
+        // Without a list it can stay where it is, and a list over everything still leaves some lines.
+        let before = jump(4985, 0.).1;
+        assert_eq!(jump(4986, 0.).1, before);
+        let (y, _) = jump(200, 4000.);
+        assert!((300.0..400.0).contains(&y), "still in view, at {y}");
+    }
+
+    #[test]
     fn a_jump_before_the_editor_is_mounted_is_not_lost() {
         let mut editor = CodeEditor::new("let x = 1;\n".repeat(9000));
         editor.document_mut().move_to(P::new(4999, 0), false);

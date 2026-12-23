@@ -9,6 +9,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod client;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod debug;
 mod frame_ring;
 pub mod game_agent;
 mod input;

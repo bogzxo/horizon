@@ -24,6 +24,8 @@ pub struct RenderWorld3D {
     pub instances: Vec<GpuInstance>,
     /// Merged ranges of `instances`, the only part that is uploaded.
     pub moved: Vec<Range<u32>>,
+    /// Nothing about them is new but [`MARKED`](crate::debug::MARKED), so only an editor's line looks different.
+    pub only_marks: bool,
     /// Material numbers. An instance's slots start at its `material_base`.
     pub instance_materials: Vec<u32>,
     pub materials: Vec<GpuMaterial>,
@@ -51,6 +53,7 @@ impl RenderWorld3D {
         self.views.clear();
         self.instances.clear();
         self.moved.clear();
+        self.only_marks = false;
         self.instance_materials.clear();
         self.materials.clear();
         self.lights.clear();

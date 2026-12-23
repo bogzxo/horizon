@@ -18,6 +18,7 @@ hidl-runtime = { path = "../../hidl/rust/crates/hidl-runtime", features = ["vm",
 hidl-aot = { path = "../../hidl/rust/crates/hidl-aot" }
 hidl-native = { path = "../../hidl/rust/crates/hidl-native" }
 hidl-std = { path = "../../hidl/rust/crates/hidl-std", default-features = false }
+hidl-debug = { path = "../../hidl/rust/crates/hidl-debug" }
 horizon-physics2d = { path = "crates/horizon-physics2d" }
 horizon-input = { path = "crates/horizon-input" }
 horizon-audio = { path = "crates/horizon-audio" }
@@ -86,7 +87,7 @@ publish.workspace = true
 [features]
 allocation-counts = ["dep:allocation-counter"]
 default = ["gameplay", "assets", "tools", "audio", "editor", "effects", "gamepad", "scripting"]
-scripting = ["gameplay", "assets", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-native", "dep:hidl-std"]
+scripting = ["gameplay", "assets", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-native", "dep:hidl-std", "dep:hidl-debug"]
 gameplay = ["dep:horizon-physics2d", "horizon-physics2d/gpu-particles", "dep:horizon-particles", "horizon-tilemap?/physics2d", "horizon-tilemap?/particles"]
 assets = ["dep:horizon-hidl", "dep:horizon-content", "dep:horizon-atlas", "horizon-atlas/content", "dep:horizon-tilemap", "horizon-tilemap/content", "horizon-audio?/content"]
 tools = ["dep:horizon-tooling", "dep:horizon-bridge"]
@@ -94,8 +95,8 @@ audio = ["dep:horizon-audio", "horizon-audio/device", "horizon-audio/scene"]
 editor = ["dep:horizon-terminal", "horizon-terminal/hidl", "horizon-ui/terminal-hidl", "dep:horizon-syntax", "dep:horizon-docking"]
 effects = ["dep:horizon-tween", "dep:horizon-lighting", "horizon-tilemap?/lighting"]
 gamepad = ["horizon-input/hardware"]
-# The 3D renderer. Off until wave 2 of the Horizon 3D plan is green, then it joins `default`.
-nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-blockout3d", "dep:intel_tex_2"]
+# The 3D renderer. Off by default in the library until the browser build is known. Hex and the player always have it.
+nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-blockout3d", "dep:intel_tex_2", "dep:base64", "dep:flate2"]
 # Builds the window test of the 3D scene as a program, for macOS.
 window-test = ["nanite"]
 
@@ -115,6 +116,7 @@ horizon-hidl = { workspace = true, optional = true }
 hidl-compiler = { workspace = true, optional = true }
 hidl-runtime = { workspace = true, optional = true }
 hidl-std = { workspace = true, optional = true }
+hidl-debug = { workspace = true, optional = true }
 horizon-physics2d = { workspace = true, optional = true }
 horizon-input.workspace = true
 horizon-audio = { workspace = true, optional = true }
@@ -169,6 +171,8 @@ pollster = "1"
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 # Makes BC7 textures, see src/assets3d/bc7.rs.
+base64 = { version = "0.22", optional = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
 intel_tex_2 = { version = "0.5", optional = true }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dev-dependencies]
@@ -184,7 +188,20 @@ web-sys = { version = "0.3", features = ["Blob", "DataTransfer", "Document", "Dr
 [[bin]]
 name = "horizon-player"
 path = "src/bin/horizon_player.rs"
-required-features = ["assets", "tools"]
+required-features = ["assets", "tools", "nanite"]
+
+# These tests start the player, which is only built with the 3D renderer.
+[[test]]
+name = "gameplay_runtime"
+required-features = ["nanite"]
+
+[[test]]
+name = "gameplay3d_runtime"
+required-features = ["nanite"]
+
+[[test]]
+name = "horizon_player_v2"
+required-features = ["nanite"]
 
 [[test]]
 name = "scene3d_window"
