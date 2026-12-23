@@ -147,6 +147,16 @@ fn distinct_loaded_faces_do_not_collide_in_atlas_cache() {
     }
 }
 
+/// How many quads one letter of this size is on this computer: one where it is smoothed in grays, two where ClearType
+/// erases behind it and then inks it.
+fn quads_per_letter(font: &Font, px: f32) -> usize {
+    let mut canvas = Canvas::new();
+    canvas.text(font, "M", Vec2::ZERO, px, Color::WHITE);
+    let quads = canvas.len();
+    assert!(quads == 1 || quads == 2, "one letter became {quads} quads");
+    quads
+}
+
 #[test]
 fn bitmap_and_distance_field_paths_do_not_collide_in_atlas_cache() {
     let _guard = lock_atlas_test();
@@ -166,7 +176,7 @@ fn bitmap_and_distance_field_paths_do_not_collide_in_atlas_cache() {
     field_canvas.draw_text(&font, &field_layout, Vec2::ZERO, 120., 1., Color::WHITE);
     let after_field = Font::atlas_stats().glyphs;
 
-    assert_eq!(bitmap_canvas.len(), 1);
+    assert_eq!(bitmap_canvas.len(), quads_per_letter(&font, 61.));
     assert_eq!(field_canvas.len(), 1);
     if Font::atlas_generation() == gen_before {
         assert_eq!(
@@ -217,25 +227,26 @@ fn atlas_eviction_keeps_held_canvas_pixels_and_reacquires_on_fresh_page() {
     let mut held = Canvas::new();
     held.text(&baseline, "Keep", Vec2::new(10., 10.), 61., Color::WHITE);
     let held_len = held.len();
-    assert_eq!(held_len, 4);
+    assert_eq!(held_len, 4 * quads_per_letter(&baseline, 61.));
     let held_before = Canvas::render_snapshots([&held]);
     let held_quads_before = quad_uvs(&held_before[0]);
     assert!(!image_lines(&held_before[0]).is_empty());
 
     let gen_before = Font::atlas_generation();
-    // Fill bounded 512x512 pages (MAX_PAGES = 8) using fresh faces and large bitmap glyphs
-    // (<= 96 px) until the held page is retired (at least one eviction occurs).
+    // Fill bounded 512x512 pages (MAX_PAGES = 8) using fresh faces until the held page is retired (at least one
+    // eviction occurs). The sizes stay at or below 72 px, so the glyphs are smoothed the way "Keep" is and go to
+    // pages of the same kind: with ClearType those are other pages than the ones of larger glyphs.
     // Before retirement, new glyphs may still pack into free space on the same page; once
     // retired, the old page Image must stay byte-for-byte immutable while reacquisition
     // draws onto a distinct fresh Image.
     let chars: Vec<char> = ('A'..='Z').chain('a'..='z').chain('0'..='9').collect();
     let mut churn = Canvas::new();
-    for round in 0..16 {
+    for round in 0..48 {
         if Font::atlas_generation() > gen_before {
             break;
         }
         let face = Font::from_bytes(INTER_BYTES).expect("churn face");
-        let px = 80. + (round % 5) as f32 * 4.; // 80..=96 stays on bitmap atlas path
+        let px = 64. + (round % 5) as f32 * 2.; // 64..=72
         let text: String = chars.iter().collect();
         churn.clear();
         churn.text(&face, &text, Vec2::ZERO, px, Color::WHITE);

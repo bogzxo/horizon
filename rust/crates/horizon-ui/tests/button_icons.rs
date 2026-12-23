@@ -123,6 +123,16 @@ fn a_name_that_is_no_icon_is_refused_and_a_character_that_is_none_stays_text() {
     assert_eq!(Button::new(format!("{none}x")).icon(), None);
 }
 
+/// How many quads one letter of this size is on this computer: one where it is smoothed in grays, two where ClearType
+/// erases behind it and then inks it.
+fn quads_per_letter(font: &Font, px: f32) -> usize {
+    let mut canvas = Canvas::new();
+    canvas.text(font, "M", Vec2::ZERO, px, horizon_core::Color::WHITE);
+    let quads = canvas.len();
+    assert!(quads == 1 || quads == 2, "one letter became {quads} quads");
+    quads
+}
+
 #[test]
 fn an_icon_is_drawn_apart_from_the_label_in_the_icon_font() {
     let font = Font::default();
@@ -149,7 +159,7 @@ fn an_icon_is_drawn_apart_from_the_label_in_the_icon_font() {
     let with_icon = paint(&scripted("home", label));
     assert_eq!(
         with_icon,
-        plain + 1,
+        plain + quads_per_letter(&font, 14.),
         "one picture more than the label alone, no box and no blank drawn as text"
     );
     // An icon coloured of its own is the same picture drawn in that colour

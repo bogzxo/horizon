@@ -155,6 +155,16 @@ fn gallery_bold_advance_tracks_spaces_nested_spans_and_caret_hits() {
     }
 }
 
+/// How many quads one letter of this size is on this computer: one where it is smoothed in grays, two where ClearType
+/// erases behind it and then inks it.
+fn quads_per_letter(font: &Font, px: f32) -> usize {
+    let mut canvas = horizon_graphics::Canvas::new();
+    canvas.text(font, "M", glam::Vec2::ZERO, px, horizon_core::Color::WHITE);
+    let quads = canvas.len();
+    assert!(quads == 1 || quads == 2, "one letter became {quads} quads");
+    quads
+}
+
 #[test]
 fn synthetic_bold_paint_advances_later_glyphs_and_replacing_markup_restores_plain() {
     use horizon_core::Rect;
@@ -182,12 +192,15 @@ fn synthetic_bold_paint_advances_later_glyphs_and_replacing_markup_restores_plai
     let plain = paint(&text);
     text.set_markup("[b]MMMMMMMMMMM[/b]");
     let bold = paint(&text);
-    assert_eq!(plain.len(), 11);
-    assert_eq!(bold.len(), 22);
+    // Bold is the letters and then, a little to the right, the letters again, see through and so smoothed in grays
+    let letter = quads_per_letter(&font, 14.);
+    assert_eq!(plain.len(), 11 * letter);
+    assert_eq!(bold.len(), 11 * letter + 11);
+    let again = &bold[11 * letter..];
     assert_eq!(bold[0].x, plain[0].x);
     eprintln!(
         "last glyph plain={} bold={} second={}",
-        plain[10].x, bold[10].x, bold[21].x
+        plain[10].x, bold[10].x, again[10].x
     );
     assert!((bold[10].x - plain[10].x - 3.5).abs() <= 1.);
     assert_eq!(paint(&text), bold);
