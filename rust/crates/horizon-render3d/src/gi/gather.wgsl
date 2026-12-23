@@ -42,15 +42,49 @@ fn forward_of(face: u32) -> vec3<f32> {
 }
 fn up_of(face: u32) -> vec3<f32> { return select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), (face >> 1u) == 1u); }
 
+/// Where the ray through a pixel meets something, from the probe.
+fn seen_at(face: u32, x: u32, y: u32) -> vec3<f32> {
+    let pixel = face * SIDE * SIDE + y * SIDE + x;
+    return normalize(way_of(pixel)) * abs(faces[pixel]);
+}
+
 /// The light that arrives across each of the 64 directions of a tile, its border included.
+///
+/// Who asks for a direction is a surface that faces it, and that stands behind the probe, up to the distance of two probes. A
+/// probe in front of a wall is nearer to the window than the wall is, and in a room all of them are nearer to something
+/// bright than the walls are. So rooms had a quarter too much light. What a direction holds is therefore the light on the
+/// surface behind the probe, worked out from where each thing it sees stands.
 @compute @workgroup_size(8, 8)
 fn cs_probe_light(@builtin(local_invocation_id) texel: vec3<u32>) {
     let normal = from_square((vec2<f32>(texel.xy) - 0.5) / 6.0 * 2.0 - 1.0);
+    let apart = max(length(vec3<f32>(gather.to_world[0].x, gather.to_world[1].x, gather.to_world[2].x)),
+        max(length(vec3<f32>(gather.to_world[0].y, gather.to_world[1].y, gather.to_world[2].y)),
+            length(vec3<f32>(gather.to_world[0].z, gather.to_world[1].z, gather.to_world[2].z))));
+    var behind = reach(-normal);
+    // Farther away it is nearer to another probe.
+    behind *= 1.0 - smoothstep(1.0, 1.5, behind / apart);
     var sum = vec4<f32>(0.0);
     var all = 0.0;
     for (var block = 0u; block < 1536u; block++) {
         let at = BLOCKS + block * 8u;
-        let share = dot(normal, vec3<f32>(faces[at + 4u], faces[at + 5u], faces[at + 6u]));
+        let way = vec3<f32>(faces[at + 4u], faces[at + 5u], faces[at + 6u]);
+        var share = dot(normal, way);
+        let face = block / 256u;
+        let x = block % 16u * 4u;
+        let y = block / 16u % 16u * 4u;
+        let place = seen_at(face, x + 1u, y + 1u);
+        let far = length(place);
+        if behind > 0.0 && far < NOWHERE * 0.5 {
+            // The same patch from the surface behind: another way, another distance, and seen from another side.
+            let there = place + normal * behind;
+            let long = max(length(there), 1.0e-4);
+            let across = cross(seen_at(face, x + 2u, y + 1u) - place, seen_at(face, x + 1u, y + 2u) - place);
+            let was = abs(dot(across, place)) / far;
+            // Where the three pixels don't lie on one thing they say nothing about how it is turned.
+            var slant = 1.0;
+            if was > 0.1 * length(across) { slant = abs(dot(across, there)) / long / was; }
+            share = dot(normal, there) / long * length(way) * far * far / (long * long) * slant;
+        }
         if share <= 0.0 { continue; }
         sum += vec4<f32>(faces[at], faces[at + 1u], faces[at + 2u], faces[at + 3u]) * share;
         all += share;

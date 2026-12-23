@@ -256,7 +256,7 @@ fn compare(paper: &Paper, rig: &Rig, stage: &Stage, name: &str, paths: usize) ->
     let found = lux(rig, stage, name);
     let (size, camera) = (stage.targets.size, stage.world.views[0].camera);
     let mut random = Random(77);
-    let (mut off, mut all, mut bias) = (0.0, 0.0, Vec3::ZERO);
+    let (mut off, mut total, mut bias) = (0.0, Vec3::ZERO, Vec3::ZERO);
     let mut each = vec![];
     let mut image = vec![Vec3::ZERO; found.len()];
     for y in (2..size[1]).step_by(9) {
@@ -271,22 +271,27 @@ fn compare(paper: &Paper, rig: &Rig, stage: &Stage, name: &str, paths: usize) ->
             }
             let difference = (found[pixel] - expected).abs().dot(LUMA);
             off += difference;
-            all += expected.dot(LUMA);
+            total += expected;
             bias += found[pixel] - expected;
             each.push(difference / expected.dot(LUMA).max(1.0e-6));
         }
     }
     picture(&format!("{name}_paper"), size, &image);
     each.sort_by(f32::total_cmp);
+    let all = total.dot(LUMA);
+    let colors = bias / total * 100.0;
     println!(
-        "{:6} {name}: mean error {:.1} % of the mean light of {:.1} lux; of a pixel's own light {:.1} % in the mean, {:.1} % for the middle one, {:.1} % for the 95th of 100; the sum is {:+.1} % off",
+        "{:6} {name}: mean error {:.1} % of the mean light of {:.1} lux; of a pixel's own light {:.1} % in the mean, {:.1} % for the middle one, {:.1} % for the 95th of 100; the sum is {:+.1} % off, red, green and blue {:+.1}, {:+.1} and {:+.1} %",
         rig.name,
         off / all * 100.0,
         all / each.len() as f32,
         each.iter().sum::<f32>() / each.len() as f32 * 100.0,
         each[each.len() / 2] * 100.0,
         each[each.len() * 95 / 100] * 100.0,
-        bias.dot(LUMA) / all * 100.0
+        bias.dot(LUMA) / all * 100.0,
+        colors.x,
+        colors.y,
+        colors.z
     );
     off / all
 }
