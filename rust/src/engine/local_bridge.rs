@@ -409,7 +409,7 @@ mod tests {
             fields: fields.into(),
         };
         for command in [
-            set(&["Room", "Torch"], "glow", "radius: 90\nz_height: 12"),
+            set(&["Room", "Torch"], "glow", "radius: 90\nheight: 12"),
             set(&["Room", "Torch"], "Transform2D", "at: (3, 4)\nrotation: 0.5"),
             set(&["Room"], "RenderPipeline2D", "preset: \"pathtraced\"\ngi_rays: 16"),
         ] {
