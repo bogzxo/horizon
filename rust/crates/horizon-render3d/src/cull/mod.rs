@@ -444,10 +444,11 @@ impl Cull {
 
     pub fn instances(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
         self.refresh(ctx);
-        let (scene, view) = self.groups(ctx.view_index);
-        if pass == Occlusion::First && view.remembered > 0 && stands_still(ctx.view) {
+        let remembered = self.groups(ctx.view_index).1.remembered;
+        if pass == Occlusion::First && remembered > 0 && stands_still(ctx.view) {
             self.pyramid(ctx, Some(StillStep::Before));
         }
+        let (scene, view) = self.groups(ctx.view_index);
         let count = ctx.world.instances.len() as u32;
         let frame_args = ctx.scene.frame_args.clone();
         let mut compute = self.begin(ctx, INSTANCES);
