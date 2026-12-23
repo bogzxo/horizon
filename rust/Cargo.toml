@@ -86,7 +86,7 @@ publish.workspace = true
 [features]
 allocation-counts = ["dep:allocation-counter"]
 default = ["gameplay", "assets", "tools", "audio", "editor", "effects", "gamepad", "scripting"]
-scripting = ["gameplay", "assets", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-native", "dep:hidl-std", "dep:libm"]
+scripting = ["gameplay", "assets", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-native", "dep:hidl-std"]
 gameplay = ["dep:horizon-physics2d", "horizon-physics2d/gpu-particles", "dep:horizon-particles", "horizon-tilemap?/physics2d", "horizon-tilemap?/particles"]
 assets = ["dep:horizon-hidl", "dep:horizon-content", "dep:horizon-atlas", "horizon-atlas/content", "dep:horizon-tilemap", "horizon-tilemap/content", "horizon-audio?/content"]
 tools = ["dep:horizon-tooling", "dep:horizon-bridge"]
@@ -115,8 +115,6 @@ horizon-hidl = { workspace = true, optional = true }
 hidl-compiler = { workspace = true, optional = true }
 hidl-runtime = { workspace = true, optional = true }
 hidl-std = { workspace = true, optional = true }
-# The same version and features as hidl-std, whose sin and cos the scripts' own have to match.
-libm = { version = "=0.2.16", default-features = false, features = ["force-soft-floats"], optional = true }
 horizon-physics2d = { workspace = true, optional = true }
 horizon-input.workspace = true
 horizon-audio = { workspace = true, optional = true }
@@ -154,6 +152,11 @@ hidl-native = { workspace = true, optional = true }
 # The tests run the character controller on the JIT too.
 [target.'cfg(target_arch = "x86_64")'.dev-dependencies]
 hidl-native = { workspace = true }
+
+# The title bar of a window whose content runs under it. Both are there already through winit's neighbours.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSToolbar", "NSView", "NSWindow"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["System_Power", "System_Diagnostics"] }

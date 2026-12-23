@@ -134,3 +134,22 @@ fn opening_it_again_selects_what_was_looked_for() {
     bench.typed("three");
     assert_eq!(bench.texts().0, "three");
 }
+
+#[test]
+fn what_is_found_out_of_sight_comes_to_the_middle() {
+    let mut bench = Bench::new();
+    let text: String = (0..400).map(|i| format!("line {i}\n")).collect();
+    bench.editor().document_mut().set_text(text);
+    bench.typed("line 200");
+    let font = bench.ui.font.clone();
+    let height = bench.editor().effective_line_height(&font);
+    let middle = |bench: &mut Bench, line: f32| {
+        (line + 0.5) * height - bench.editor().scroll_pixels() - SCREEN.height / 2.0
+    };
+    assert!(middle(&mut bench, 200.0).abs() < height);
+    // The next one is close by, and the view stays where it is.
+    let before = bench.editor().scroll_pixels();
+    bench.key(Key::A, primary());
+    bench.typed("line 203");
+    assert_eq!(bench.editor().scroll_pixels(), before);
+}

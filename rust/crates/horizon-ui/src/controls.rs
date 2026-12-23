@@ -7,6 +7,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use glam::Affine2;
 use horizon_tween::{UISpring, UISpringPreset};
 
+use crate::commands::CaretReach;
 use crate::theme::{
     READABLE_CONTRAST, TextRole, Theme, Tone, composite, contrast_ratio, ensure_contrast,
 };
@@ -113,8 +114,18 @@ impl ModState {
             self.control
         }
     }
-    fn word_nav(self) -> bool {
-        self.primary() || self.alt
+    /// Where a key that moves or deletes goes. Alt takes words in these boxes on every system.
+    fn reach(self, key: Key) -> CaretReach {
+        let held = horizon_input::Modifiers {
+            shift: self.shift,
+            control: self.control,
+            alt: self.alt,
+            super_key: self.super_key,
+        };
+        match CaretReach::of(key, held) {
+            CaretReach::One if self.alt => CaretReach::Word,
+            reach => reach,
+        }
     }
     fn from_modifiers(m: horizon_input::Modifiers) -> Self {
         Self {
@@ -245,6 +256,19 @@ fn next_word_boundary(text: &str, caret: usize) -> usize {
         i += 1;
     }
     i
+}
+/// The end of the word after the caret, where macOS stops.
+fn word_end_boundary(text: &str, caret: usize) -> usize {
+    let gs: Vec<&str> = UnicodeSegmentation::graphemes(text, true).collect();
+    let blank = |i: &usize| gs[*i].trim().is_empty();
+    let start = (caret.min(gs.len())..gs.len()).find(|i| !blank(i));
+    let Some(start) = start else {
+        return gs.len();
+    };
+    let word = is_word_char(gs[start]);
+    (start..gs.len())
+        .find(|i| blank(i) || is_word_char(gs[*i]) != word)
+        .unwrap_or(gs.len())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2807,8 +2831,8 @@ impl TextBox {
             return;
         }
         self.push_undo();
-        if self.mods.word_nav() {
-            let target = prev_word_boundary(&self.text, self.caret);
+        let target = self.reached(Key::Backspace, false);
+        if target + 1 < self.caret {
             remove_grapheme_range(&mut self.text, target, self.caret);
             self.caret = target;
         } else {
@@ -2831,11 +2855,25 @@ impl TextBox {
             return;
         }
         self.push_undo();
-        if self.mods.word_nav() {
-            let target = next_word_boundary(&self.text, self.caret);
+        let target = self.reached(Key::Delete, true);
+        if target > self.caret + 1 {
             remove_grapheme_range(&mut self.text, self.caret, target);
         } else {
             remove_grapheme_range(&mut self.text, self.caret, self.caret + 1);
+        }
+    }
+    /// Where a key gets from the caret with the keys held now.
+    fn reached(&self, key: Key, right: bool) -> usize {
+        match (self.mods.reach(key), right) {
+            (CaretReach::One, false) => self.caret.saturating_sub(1),
+            (CaretReach::One, true) => (self.caret + 1).min(self.len()),
+            (CaretReach::Word, false) => prev_word_boundary(&self.text, self.caret),
+            (CaretReach::Word, true) if cfg!(target_os = "macos") => {
+                word_end_boundary(&self.text, self.caret)
+            }
+            (CaretReach::Word, true) => next_word_boundary(&self.text, self.caret),
+            (_, false) => 0,
+            (_, true) => self.len(),
         }
     }
     fn move_caret(&mut self, new_caret: usize, select: bool) {
@@ -2862,11 +2900,7 @@ impl TextBox {
                 return;
             }
         }
-        let target = if self.mods.word_nav() {
-            prev_word_boundary(&self.text, self.caret)
-        } else {
-            self.caret.saturating_sub(1)
-        };
+        let target = self.reached(Key::Left, false);
         self.move_caret(target, self.mods.shift);
     }
     fn move_right(&mut self) {
@@ -2877,11 +2911,7 @@ impl TextBox {
                 return;
             }
         }
-        let target = if self.mods.word_nav() {
-            next_word_boundary(&self.text, self.caret)
-        } else {
-            (self.caret + 1).min(self.len())
-        };
+        let target = self.reached(Key::Right, true);
         self.move_caret(target, self.mods.shift);
     }
     fn move_home(&mut self) {

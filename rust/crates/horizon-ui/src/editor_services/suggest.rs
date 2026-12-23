@@ -20,6 +20,9 @@ const NARROWEST: f32 = 260.0;
 const WIDEST: f32 = 560.0;
 const CARD: Vec2 = Vec2::new(420.0, 340.0);
 const NARROWEST_CARD: f32 = 220.0;
+/// The tallest a picture on the card gets, and the room under it.
+const PICTURE: f32 = 96.0;
+const UNDER_PICTURE: f32 = 8.0;
 
 /// What the popup keeps while it is up.
 #[derive(Clone, Debug, Default)]
@@ -34,6 +37,8 @@ pub(super) struct Suggest {
     /// The list and the card, as last painted.
     painted: Cell<(Rect, Rect)>,
     card: crate::MarkdownDoc,
+    /// What the chosen item looks like, above its text.
+    picture: Option<Image>,
     card_height: Cell<(f32, f32)>,
     card_scroll: Cell<f32>,
     /// The reader doesn't want the card.
@@ -55,12 +60,22 @@ impl Suggest {
 
     pub(super) fn show_card(&mut self, text: Option<&str>) {
         self.card = text.map(crate::MarkdownDoc::parse).unwrap_or_default();
+        self.picture = None;
         self.card_height.set((0.0, 0.0));
         self.card_scroll.set(0.0);
     }
 
     fn has_card(&self) -> bool {
-        !self.card_hidden && !self.card.blocks.is_empty()
+        !self.card_hidden && (!self.card.blocks.is_empty() || self.picture.is_some())
+    }
+
+    /// How large the picture is drawn. A small one is enlarged by whole steps, so that its pixels stay even.
+    fn picture_size(&self, width: f32) -> Vec2 {
+        let Some(size) = self.picture.as_ref().map(Image::size) else {
+            return Vec2::ZERO;
+        };
+        let scale = (width / size.x.max(1.0)).min(PICTURE / size.y.max(1.0));
+        size * if scale > 1.0 { scale.floor() } else { scale }
     }
 }
 
@@ -194,6 +209,11 @@ impl EditorServices {
                 .suggest
                 .card
                 .measure_card(width - 24.0, &Font::ui(), font, theme);
+            let height = match self.suggest.picture_size(width - 24.0).y {
+                0.0 => height,
+                picture if self.suggest.card.blocks.is_empty() => picture,
+                picture => picture + UNDER_PICTURE + height,
+            };
             self.suggest.card_height.set((width, height));
         }
         let height = (self.suggest.card_height.get().1 + 14.0)
@@ -352,7 +372,13 @@ impl EditorServices {
         self.suggest.card_scroll.set(scroll);
         let (font, theme) = (ctx.font, ctx.theme);
         ctx.canvas.clipped(inner, |c| {
-            let page = Rect::new(inner.x, inner.y - scroll, inner.width, height);
+            let mut page = Rect::new(inner.x, inner.y - scroll, inner.width, height);
+            if let Some(picture) = &self.suggest.picture {
+                let size = self.suggest.picture_size(inner.width);
+                c.image(picture, Rect::from_min_size(page.min(), size), Color::WHITE);
+                page.y += size.y + UNDER_PICTURE;
+                page.height = (page.height - size.y - UNDER_PICTURE).max(0.0);
+            }
             self.suggest
                 .card
                 .paint_card(c, page, &Font::ui(), font, theme);
@@ -394,7 +420,7 @@ impl EditorServices {
                     Key::PageUp => self.choose(at.saturating_sub(SHOWN)),
                     Key::Enter | Key::KeypadEnter => _ = self.take(doc, at, false, None),
                     Key::Tab if !event.modifiers.shift => _ = self.take(doc, at, true, None),
-                    Key::Escape => self.close_completions(),
+                    Key::Escape => self.put_completions_away(),
                     _ => return false,
                 }
                 true
@@ -430,7 +456,7 @@ impl EditorServices {
                         }
                     }
                     (Phase::Down, _) if !inside => {
-                        self.close_completions();
+                        self.put_completions_away();
                         ctx.redraw();
                     }
                     _ => {}
@@ -498,6 +524,15 @@ impl EditorServices {
         self.suggest.show_card(text);
     }
 
+    /// Puts what the chosen item looks like on its card. It goes when another one is chosen.
+    pub fn set_completion_picture(&mut self, picture: Option<Image>) {
+        let size = |image: &Option<Image>| image.as_ref().map(Image::size);
+        if size(&picture) != size(&self.suggest.picture) {
+            self.suggest.card_height.set((0.0, 0.0));
+        }
+        self.suggest.picture = picture;
+    }
+
     /// The item Enter would take.
     pub fn chosen_completion(&self) -> Option<&CompletionItem> {
         self.completions.get(self.completion_index)
@@ -522,5 +557,32 @@ impl EditorServices {
             self.show_chosen();
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_is_there_for_a_text_or_a_picture_only() {
+        let mut suggest = Suggest::default();
+        suggest.show_card(None);
+        assert!(!suggest.has_card());
+        suggest.show_card(Some("What it does."));
+        assert!(suggest.has_card());
+        suggest.show_card(None);
+        let picture = |width, height| {
+            let pixels = vec![255; (width * height * 4) as usize];
+            Image::from_rgba(width, height, pixels, horizon_graphics::Filter::Nearest).ok()
+        };
+        suggest.picture = picture(10, 20);
+        assert!(suggest.has_card());
+        // Enlarged by whole steps, a large one made to fit, and gone with the next item.
+        assert_eq!(suggest.picture_size(200.0), Vec2::new(40.0, 80.0));
+        suggest.picture = picture(400, 100);
+        assert_eq!(suggest.picture_size(200.0), Vec2::new(200.0, 50.0));
+        suggest.show_card(None);
+        assert!(!suggest.has_card());
     }
 }

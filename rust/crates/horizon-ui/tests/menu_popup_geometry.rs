@@ -21,6 +21,12 @@ fn click(ui: &mut Ui, at: Vec2) {
         ui.update(&input, VIEW, 0.016);
     }
 }
+/// Lets the entrance of a popup end, it comes up a little smaller and lower than it stays.
+fn settle(ui: &mut Ui) {
+    for _ in 0..60 {
+        ui.update(&InputState::default(), VIEW, 0.016);
+    }
+}
 #[test]
 fn menu_rows_hit_the_painted_popup_above_and_below_in_offset_viewports() {
     for low in [false, true] {
@@ -45,6 +51,7 @@ fn menu_rows_hit_the_painted_popup_above_and_below_in_offset_viewports() {
         ui.update(&InputState::default(), VIEW, 0.);
         let title = ui.bounds(id).unwrap();
         click(&mut ui, title.min() + Vec2::new(15., 14.));
+        settle(&mut ui);
         let popup = ui.overlay_rect(id).unwrap();
         if low {
             assert_eq!(popup.bottom(), title.y);
@@ -61,6 +68,7 @@ fn menu_rows_hit_the_painted_popup_above_and_below_in_offset_viewports() {
             ui.drain_actions().collect::<Vec<_>>(),
             [(id, Action::Command(1))]
         );
+        settle(&mut ui);
         assert!(ui.overlay_rect(id).is_none());
         assert_eq!(ui.captured(), None);
     }
@@ -88,6 +96,7 @@ fn nested_popup_flips_left_at_the_right_edge_and_invokes_its_child() {
     click(&mut ui, title.min() + Vec2::splat(12.));
     let parent = ui.overlay_rect(id).unwrap();
     click(&mut ui, parent.min() + Vec2::splat(16.));
+    settle(&mut ui);
     let union = ui.overlay_rect(id).unwrap();
     assert!(union.x < parent.x && union.right() <= VIEW.right());
     let mut canvas = Canvas::new();

@@ -428,13 +428,18 @@ fn every_codicon_name_finds_its_own_glyph_in_either_spelling() {
     assert_eq!(horizon_ui::display::codicon_char(""), None);
 }
 
+/// The icon is as wide as the bar is high and has a little room on both sides.
+fn room_of_icon(bar: &TitleBar) -> f32 {
+    bar.bar_height() + 8.0
+}
+
 #[test]
 fn a_title_bar_icon_by_name_or_glyph_takes_room_and_an_unknown_name_takes_none() {
     assert_eq!(TitleBar::new("Hex").icon_room(), 0.0);
     let named = TitleBar::new("Hex").with_icon("layout");
-    assert_eq!(named.icon_room(), named.bar_height());
+    assert_eq!(named.icon_room(), room_of_icon(&named));
     let glyph = TitleBar::new("Hex").with_icon("\u{eb8a}");
-    assert_eq!(glyph.icon_room(), glyph.bar_height());
+    assert_eq!(glyph.icon_room(), room_of_icon(&glyph));
     assert_eq!(
         TitleBar::new("Hex").with_icon("no-such-icon").icon_room(),
         0.0
@@ -448,7 +453,7 @@ fn a_title_bar_icon_makes_the_bar_wider_and_pushes_the_buttons_not() {
     let icon = TitleBar::new("Hex").with_icon("layout");
     assert_eq!(
         icon.measure(&font, vec2(800.0, 40.0)).x - plain.measure(&font, vec2(800.0, 40.0)).x,
-        icon.bar_height()
+        room_of_icon(&icon)
     );
     let bounds = Rect::new(0.0, 0.0, 800.0, 32.0);
     assert_eq!(
@@ -462,7 +467,7 @@ fn an_icon_file_reserves_the_icon_room_and_is_read_through_the_callers_assets() 
     let mut bar = TitleBar::new("Hex").with_icon_file("brand/logo.png");
     assert_eq!(
         bar.icon_room(),
-        bar.bar_height(),
+        room_of_icon(&bar),
         "the room is kept for the image"
     );
     assert!(bar.icon_image().is_none());
@@ -528,7 +533,11 @@ fn a_pixel_sized_bar_does_not_grow_with_the_ui_but_a_unit_sized_one_does() {
         TitleBar::BUTTON_WIDTH * 0.5
     );
     assert_eq!(unit.button_bounds(bounds, 2).width, TitleBar::BUTTON_WIDTH);
-    assert_eq!(pixel.buttons_room(), TitleBar::BUTTON_WIDTH * 1.5);
+    // The three buttons and what is kept clear beside the last one, all of it half as big.
+    assert_eq!(
+        pixel.buttons_room(),
+        (TitleBar::BUTTON_WIDTH * 3.0 + 6.0) * 0.5
+    );
     // The title shrinks with it, so what is measured does too.
     assert!(pixel.measure(&font, vec2(800.0, 40.0)).x < unit.measure(&font, vec2(800.0, 40.0)).x);
     // A scale that is not a size changes nothing.
@@ -635,7 +644,7 @@ fn a_window_title_follows_the_theme_heading_size_until_a_text_scale_is_set() {
     assert!(skinned > plain);
     window.theme_changed(&big);
     assert_eq!(window.measure(&font, vec2(800.0, 600.0)).x, skinned);
-    window.text_scale = 1.1;
+    window.text_scale = WindowPanel::TITLE_TEXT;
     assert_eq!(window.measure(&font, vec2(800.0, 600.0)).x, plain);
 }
 
