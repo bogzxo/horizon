@@ -507,16 +507,26 @@ pub(crate) struct FoldLine {
 
 impl FoldLine {
     pub(crate) fn read(line: &str, spans: &[SyntaxSpan]) -> Self {
-        let trimmed = line.trim();
         let mut read = Self {
-            comment: !trimmed.is_empty()
-                && spans.first().is_some_and(|s| {
-                    s.kind == SyntaxKind::Comment
-                        && s.start <= line.len() - trimmed.len()
-                        && s.end() >= line.len()
-                }),
+            comment: spans.first().is_some_and(|s| {
+                let trimmed = line.trim();
+                s.kind == SyntaxKind::Comment
+                    && !trimmed.is_empty()
+                    && s.start <= line.len() - trimmed.len()
+                    && s.end() >= line.len()
+            }),
             ..Self::default()
         };
+        // Most lines have none, and counting them all is quicker than looking at one after the other.
+        let braces = |&byte: &u8| matches!(byte, b'{' | b'}');
+        if line
+            .bytes()
+            .map(|byte| usize::from(braces(&byte)))
+            .sum::<usize>()
+            == 0
+        {
+            return read;
+        }
         for (column, &byte) in line.as_bytes().iter().enumerate() {
             if !matches!(byte, b'{' | b'}') || is_non_code_span_at(spans, column) {
                 continue;

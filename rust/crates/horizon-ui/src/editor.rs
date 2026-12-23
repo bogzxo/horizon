@@ -67,10 +67,13 @@ use self::overlays::{
 const FOLD_TEXT_GAP: f32 = 6.0;
 /// Above this line count, initial open lexes only the visible viewport plus lookahead.
 const LARGE_FILE_LINES: usize = 1_500;
-const INITIAL_HIGHLIGHT_WINDOW: usize = 280;
+/// A screen of them. The rest is read behind the frames.
+const INITIAL_HIGHLIGHT_WINDOW: usize = 100;
 const HIGHLIGHT_LOOKAHEAD: usize = 200;
 /// How many lines are read between two looks at the clock.
 const READ_ON_LINES: usize = 50;
+/// How many lines a frame looks for folds in, and measures the width of.
+const LINES_A_FRAME: usize = 16_384;
 /// How many seconds after the last scrolled or edited frame the reading goes on.
 const READ_ON_REST: f32 = 0.1;
 
@@ -105,12 +108,17 @@ struct EditorCache {
     wrap_inlays: u64,
     max_width_version: u64,
     max_line_px: f32,
+    /// How many lines `max_line_px` is the longest of. A long file is measured over several frames.
+    widths_read: usize,
+    lines_read_before: (usize, usize),
 
     folds_version: u64,
     folds_native_rev: u64,
     folds_language: Option<Language>,
     syntax_folds: Vec<FoldRange>,
     fold_lines: Vec<overlays::FoldLine>,
+    /// How many of `fold_lines` were read. Frames read those of a long file piece by piece.
+    folds_read: usize,
     fold_max_end: Vec<usize>,
 
     semantic_index: SemanticIndex,
@@ -1606,10 +1614,16 @@ impl CodeEditor {
         headers
     }
     fn ensure_syntax_folds(&self) {
+        self.read_syntax_folds(usize::MAX);
+    }
+
+    /// Brings the folds up to date, in a text not looked at before only `most` lines further.
+    fn read_syntax_folds(&self, most: usize) {
         let ver = self.doc.version();
         {
             let cache = self.cache.borrow();
             if cache.folds_version == ver
+                && cache.folds_read >= self.doc.line_count()
                 && cache.folds_language == Some(self.language)
                 && cache.folds_native_rev == self.hosting.native_rev
             {
@@ -1617,7 +1631,7 @@ impl CodeEditor {
             }
         }
         let mut cache = self.cache.borrow_mut();
-        let ranges = self.read_folds(&mut cache);
+        let ranges = self.read_folds(&mut cache, most);
         let ranges = self.merge_native_folds(ranges);
         cache.folds_version = ver;
         cache.folds_native_rev = self.hosting.native_rev;
@@ -1639,7 +1653,7 @@ impl CodeEditor {
 
     /// The folds of the text. After an edit only the lines it touched are looked at again, and
     /// those the highlighter had to read again because of it.
-    fn read_folds(&self, cache: &mut EditorCache) -> Vec<FoldRange> {
+    fn read_folds(&self, cache: &mut EditorCache, most: usize) -> Vec<FoldRange> {
         let count = self.doc.line_count();
         let fresh = std::mem::take(&mut *self.syntax().fresh.borrow_mut());
         let known = cache.fold_lines.len();
@@ -1658,6 +1672,11 @@ impl CodeEditor {
                 edit.start_line..=edit.old_end_line,
                 std::iter::repeat_n(overlays::FoldLine::default(), lines.len()),
             );
+            if edit.start_line < cache.folds_read {
+                cache.folds_read = (cache.folds_read + lines.end)
+                    .saturating_sub(edit.old_end_line + 1)
+                    .max(lines.end);
+            }
             Some(lines)
         } else {
             None
@@ -1667,12 +1686,15 @@ impl CodeEditor {
             None => {
                 cache.fold_lines.clear();
                 cache.fold_lines.resize(count, overlays::FoldLine::default());
-                (0..count, Default::default())
+                cache.folds_read = 0;
+                (0..0, Default::default())
             }
         };
+        let unread = cache.folds_read..cache.folds_read.saturating_add(most).min(count);
+        cache.folds_read = unread.end;
         let syntax = self.syntax();
         let fresh = fresh.map(|lines| lines.start.min(count)..lines.end.min(count));
-        for line in touched.chain(fresh.into_iter().flatten()) {
+        for line in touched.chain(fresh.into_iter().flatten()).chain(unread) {
             cache.fold_lines[line] =
                 overlays::FoldLine::read(self.doc.line_at(line), syntax.line(line));
         }
@@ -2403,11 +2425,13 @@ impl CodeEditor {
         );
         let mut cache = self.cache.borrow_mut();
         let count = self.doc.line_count();
-        if cache.width_key == Some(key) && cache.max_width_version == ver {
+        let unchanged = cache.width_key == Some(key) && cache.max_width_version == ver;
+        if unchanged && cache.widths_read >= count {
             return cache.max_line_px;
         }
-        let mut affected = 0..count;
-        if cache.width_key == Some(key)
+        let mut affected = 0..0;
+        if unchanged {
+        } else if cache.width_key == Some(key)
             && cache.max_width_version.wrapping_add(1) == ver
             && let Some(edit) = self.doc.recent_edit()
             && edit.old_end_line < cache.widths.len()
@@ -2419,16 +2443,25 @@ impl CodeEditor {
                 edit.start_line..=edit.old_end_line,
                 std::iter::repeat_n(0., affected.len()),
             );
+            if edit.start_line < cache.widths_read {
+                cache.widths_read = (cache.widths_read + affected.end)
+                    .saturating_sub(edit.old_end_line + 1)
+                    .max(affected.end);
+            }
         } else {
+            cache.widths.clear();
             cache.widths.resize(count, 0.);
+            cache.widths_read = 0;
         }
+        let unread = cache.widths_read..(cache.widths_read + LINES_A_FRAME).min(count);
+        cache.widths_read = unread.end;
         let opts = self.text_options(None);
         if cache.width_key != Some(key) {
             cache.cell = shaped::monospace_cell(&font, self.font_px, &opts);
         }
         let cell = cache.cell;
         let services = self.services();
-        for line in affected {
+        for line in affected.chain(unread) {
             let text = self.doc.line_at(line);
             // Nearly every line of code. Shaping all lines of a long file takes seconds.
             let shaped = cell
@@ -2451,6 +2484,10 @@ impl CodeEditor {
             return Vec2::new(0.0, max_y);
         }
         let mut max_w = self.cached_max_line_px(font);
+        if self.cache.borrow().widths_read < self.doc.line_count() {
+            // Longer lines may come, so what is scrolled to the side stays there.
+            max_w = max_w.max(self.scroll.get().x + self.text_area_width(bounds, font));
+        }
         if !self.composition_text.is_empty() {
             let font = self.editor_font(font);
             let text = self.doc.line_at(self.doc.caret().line);
@@ -2476,7 +2513,7 @@ impl CodeEditor {
     }
 
     fn ensure_paint_caches(&self) {
-        self.ensure_syntax_folds();
+        self.read_syntax_folds(LINES_A_FRAME);
         let mut cache = self.cache.borrow_mut();
         let doc_ver = self.doc.version();
         let caret = self.doc.caret();
@@ -4025,6 +4062,15 @@ impl Widget for CodeEditor {
             if more {
                 ctx.request_smooth();
             }
+        }
+        // Drawing reads the folds and widths of a long text piece by piece. As long as it gets on it goes on.
+        let (count, cache) = (self.doc.line_count(), self.cache.get_mut());
+        let read = (cache.folds_read, cache.widths_read);
+        let part = |read: usize| read > 0 && read < count;
+        if std::mem::replace(&mut cache.lines_read_before, read) != read
+            && (part(read.0) || part(read.1))
+        {
+            ctx.redraw();
         }
         self.refresh_prediction();
         self.narrow_completions();
