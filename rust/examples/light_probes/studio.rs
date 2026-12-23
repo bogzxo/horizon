@@ -63,7 +63,7 @@ pub fn run() -> Outcome<()> {
     };
     let (mut light, mut cameras, mut size, mut faces, mut only) =
         ("day".to_owned(), "street,overview".to_owned(), [1600, 900], 96, None);
-    let mut lux = false;
+    let (mut lux, mut parts) = (false, false);
     for arg in rest {
         match arg.split_once('=') {
             Some(("light", name)) => light = name.into(),
@@ -71,6 +71,7 @@ pub fn run() -> Outcome<()> {
             Some(("faces", count)) => faces = count.parse()?,
             Some(("only", name)) => only = Some(name.to_owned()),
             Some(("lux", answer)) => lux = answer == "yes",
+            Some(("parts", answer)) => parts = answer == "yes",
             Some(("size", text)) => {
                 let (width, height) = text.split_once('x').ok_or("size=<width>x<height>")?;
                 size = [width.parse()?, height.parse()?];
@@ -173,6 +174,17 @@ pub fn run() -> Outcome<()> {
             studio.save(&picture)?;
             if lux && probes {
                 std::fs::write(picture.with_extension("lux"), studio.lux()?)?;
+                std::fs::write(picture.with_extension("light"), studio.light()?)?;
+            }
+            if parts {
+                let beside = |part: &str| Path::new(pictures).join(format!("{light}_{camera}_{name}_{part}.png"));
+                studio.settings.gtao = false;
+                studio.settle()?;
+                studio.save(&beside("no_gtao"))?;
+                (studio.settings.gtao, studio.settings.bloom) = (true, false);
+                studio.settle()?;
+                studio.save(&beside("no_bloom"))?;
+                studio.settings.bloom = true;
             }
         }
     }
@@ -293,6 +305,12 @@ impl Studio {
     fn lux(&self) -> Outcome<Vec<u8>> {
         let light = &self.renderer.render().targets(0).ok_or("nothing was drawn")?.indirect;
         self.texels(light.texture(), 8)
+    }
+
+    /// The whole picture before any exposure, in the same form.
+    fn light(&self) -> Outcome<Vec<u8>> {
+        let light = &self.renderer.render().targets(0).ok_or("nothing was drawn")?.hdr;
+        self.texels(&light.texture, 8)
     }
 
     fn save(&mut self, path: &Path) -> Outcome<()> {
