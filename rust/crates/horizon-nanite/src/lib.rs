@@ -268,6 +268,12 @@ pub fn sway_bits(steps: u32, grid_step: f32) -> u32 {
 pub trait PageSource: Send + Sync {
     /// Fills `into`, which is [`PAGE_BYTES`] long. The caller checks the hash.
     fn read_page(&self, page: u32, into: &mut [u8]) -> io::Result<()>;
+
+    /// The page couldn't be read, or its hash was wrong. Gets it from somewhere else if there is a way, which can take as
+    /// long as cooking the mesh. Returns whether `into` has the right one now.
+    fn mend_page(&self, _page: u32, _into: &mut [u8]) -> bool {
+        false
+    }
 }
 
 /// A mesh the renderer can take: its tables, which stay in memory, and a way to its pages.

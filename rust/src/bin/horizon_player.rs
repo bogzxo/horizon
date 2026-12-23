@@ -177,12 +177,16 @@ fn unpack_models(pack: &Pack, games: &std::path::Path) -> std::io::Result<Option
     let is_model = |path: &str| path.rsplit_once('.').is_some_and(|(_, kind)| KINDS.contains(&&*kind.to_ascii_lowercase()));
     files.retain(|path| is_cooked(path) || is_model(path));
     let mut name = blake3::Hasher::new();
+    let mut index = None;
     for path in &files {
         // A cooked file is called by what is in it, and reading gigabytes at every start takes seconds.
         let named = is_cooked(path) && !path.ends_with(PACKED_INDEX);
         let bytes = if named { Vec::new() } else { pack.read(path)? };
         name.update(&(path.len() as u64).to_le_bytes()).update(path.as_bytes());
         name.update(&(bytes.len() as u64).to_le_bytes()).update(&bytes);
+        if path.ends_with(PACKED_INDEX) {
+            index = Some((path, bytes));
+        }
     }
     let folder = games.join(&*name.finalize().to_hex());
     let whole = folder.join(".whole");
@@ -205,7 +209,26 @@ fn unpack_models(pack: &Pack, games: &std::path::Path) -> std::io::Result<Option
         std::fs::create_dir_all(&folder)?;
         std::fs::write(whole, "")?;
     }
+    // The other cooked files say themselves when they are damaged. Without this one nobody would know of them.
+    if let Some((path, bytes)) = index
+        && std::fs::read(folder.join(path)).ok().as_ref() != Some(&bytes)
+    {
+        std::fs::write(folder.join(path), bytes)?;
+    }
     Ok(Some(folder))
+}
+
+/// Writes one of the files again that [`unpack_models`] has put into `folder`. Whoever still reads the old one can.
+#[cfg(all(feature = "nanite", feature = "scripting"))]
+fn unpack_again(pack: &std::path::Path, folder: &std::path::Path, file: &std::path::Path) -> bool {
+    let Ok(name) = file.strip_prefix(folder) else { return false };
+    let name = name.to_string_lossy().replace('\\', "/");
+    let new = file.with_extension("tmp");
+    let done = open_pack(pack).and_then(|pack| pack.unpack(&name, &new)).and_then(|()| std::fs::rename(&new, file));
+    if done.is_err() {
+        _ = std::fs::remove_file(&new);
+    }
+    done.is_ok()
 }
 
 /// Extracts `entry_scene: "..."` from a `project.hor` manifest if present.
@@ -1076,7 +1099,17 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     #[cfg(feature = "nanite")]
     if let Some(models) = &models {
         use horizon::{assets3d::CookService, core::threading::WorkScheduler, scene3d::Meshes3D};
-        engine.resources.insert(Meshes3D::new(CookService::new(models, WorkScheduler::new(4))));
+        let work = WorkScheduler::new(4);
+        #[cfg(feature = "scripting")]
+        let service = if let Some(pack) = options.pack.clone() {
+            let folder = models.clone();
+            CookService::of_game(models, work, move |file| unpack_again(&pack, &folder, file))
+        } else {
+            CookService::new(models, work)
+        };
+        #[cfg(not(feature = "scripting"))]
+        let service = CookService::new(models, work);
+        engine.resources.insert(Meshes3D::new(service));
     }
     #[cfg(feature = "nanite")]
     if options.headless_ticks.is_none() {

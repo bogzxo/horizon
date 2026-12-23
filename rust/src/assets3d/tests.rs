@@ -16,9 +16,12 @@ use crate::components3d::{Collider3D, ColliderShape3D, NaniteMesh3D};
 use crate::core::threading::WorkScheduler;
 use crate::physics3d::{Filter, Physics3D};
 use crate::render3d::api::{CookedTexture, TextureFormat3D};
+use crate::render3d::nanite::format::hash_matches;
+use crate::render3d::nanite::gpu::PAGE_BYTES;
 use crate::render3d::nanite::mesh3d::import::{ImportedImage, ImportedMesh, ImportedModel, ImportedNode};
 use crate::render3d::nanite::mesh3d::primitives;
-use crate::render3d::nanite::{BUILDER_VERSION, CookOptions, NaniteMesh};
+use crate::render3d::nanite::page::root_pages;
+use crate::render3d::nanite::{BUILDER_VERSION, CookOptions, MeshAsset, NaniteMesh};
 use crate::scene::World;
 
 /// A project of its own for each test.
@@ -182,13 +185,145 @@ fn a_damaged_cache_is_cooked_again() {
     let whole = cook(&mut project.service(), file("a.obj")).unwrap();
     let bytes = std::fs::read(&whole.file).unwrap();
     drop(whole);
-    for (extension, content) in [("hmesh", &bytes[..5000]), ("json", b"{}"), ("png", b"")] {
+    let mut record = std::fs::read(&project.cached("json")[0]).unwrap();
+    // Another warning or name would still be a record.
+    let last = record.len() - 12;
+    record[last] ^= 1;
+    for (extension, content) in [("hmesh", &bytes[..5000]), ("json", b"{}"), ("json", &record), ("png", b"")] {
         std::fs::write(&project.cached(extension)[0], content).unwrap();
         let mut service = project.service();
         let again = cook(&mut service, file("a.obj")).unwrap();
         assert_eq!(service.stats().imported, 1, "{extension}");
         assert_eq!(std::fs::read(&again.file).unwrap(), bytes);
         again.textures[0].load().unwrap();
+    }
+}
+
+/// Turns over some bits in a file, without changing its size.
+fn spoil(file: &Path, places: impl IntoIterator<Item = usize>) {
+    let mut bytes = std::fs::read(file).unwrap();
+    places.into_iter().for_each(|at| bytes[at] ^= 0x55);
+    std::fs::write(file, bytes).unwrap();
+}
+
+/// Reads a page like the renderer does. Returns whether it was damaged, and whether it is right in the end.
+fn read_page(mesh: &dyn MeshAsset, page: usize) -> (bool, bool) {
+    let mut block = vec![0; PAGE_BYTES];
+    let record = &mesh.pages()[page];
+    let whole = mesh.read_page(page as u32, &mut block).is_ok() && hash_matches(record, &block);
+    (!whole, whole || mesh.mend_page(page as u32, &mut block) && hash_matches(record, &block))
+}
+
+/// The places of all pages in their file that aren't in memory from the start.
+fn far_pages(mesh: &dyn MeshAsset) -> Vec<(usize, usize)> {
+    let roots = root_pages(mesh);
+    let pages = mesh.pages().iter().enumerate().filter(|(page, _)| !roots.contains(&(*page as u32)));
+    pages.map(|(page, record)| (page, record.offset as usize)).collect()
+}
+
+#[test]
+fn damaged_pages_are_cooked_again_while_the_mesh_is_in_use() {
+    let project = Project::new();
+    project.write("a.obj", field(150, 0.1, ""));
+    let whole = cook(&mut project.service(), file("a.obj")).unwrap();
+    let (path, pages) = (whole.file.clone(), far_pages(&*whole.mesh));
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(pages.len() > 1, "{} pages", whole.mesh.pages().len());
+    drop(whole);
+    spoil(&path, pages.iter().map(|(_, offset)| offset + 1000));
+    let mut service = project.service();
+    let again = cook(&mut service, file("a.obj")).unwrap();
+    assert_eq!((service.stats().imported, service.stats().meshes_cooked), (0, 0), "nobody has seen it yet");
+    assert_eq!(read_page(&*again.mesh, pages[0].0), (true, true));
+    assert_eq!(read_page(&*again.mesh, pages[1].0), (false, true), "all of the file is new");
+    assert_eq!((service.stats().imported, service.stats().meshes_cooked), (1, 1));
+    assert!(std::fs::read(&path).unwrap() == bytes);
+
+    // The model is another one by now, so nobody can make this mesh again.
+    spoil(&path, [pages[0].1]);
+    let mut service = project.service();
+    let old = cook(&mut service, file("a.obj")).unwrap();
+    project.write("a.obj", field(3, 0.1, ""));
+    assert_eq!(read_page(&*old.mesh, pages[0].0), (true, false));
+}
+
+#[test]
+fn damaged_textures_are_cooked_again_when_they_are_read() {
+    let project = Project::new();
+    project.write("a.obj", field(8, 0.1, "mtllib a.mtl\nusemtl m"));
+    project.write("a.mtl", "newmtl m\nmap_Kd a.png\n");
+    project.write("a.png", png(64, [1, 2, 3, 255]));
+    project.write("b.png", png(64, [4, 5, 6, 255]));
+    let mut service = project.service();
+    let of_model = cook(&mut service, file("a.obj")).unwrap().textures[0].clone();
+    let ticket = service.request_texture(TextureSource::File(AssetPath::new("b.png")), TextureKind::Color);
+    let of_material = wait("a texture", || ended(service.texture_update(ticket))).unwrap();
+    for texture in [of_model, of_material] {
+        let (picture, blocks) = (texture.load().unwrap().mips, texture.load_bc7().unwrap().mips);
+        let made = service.stats().textures_cooked;
+        let length = std::fs::metadata(&texture.file).unwrap().len() as usize;
+        spoil(&texture.file, [length / 2]);
+        assert!(texture.load().unwrap().mips == picture);
+        assert_eq!(service.stats().textures_cooked, made + 1);
+        // The blocks come from the picture, so nothing is cooked for them.
+        if let Some(finished) = texture.finished_blocks() {
+            let whole = std::fs::read(&finished).unwrap();
+            let length = whole.len();
+            for at in [0, length / 2, length - 1] {
+                spoil(&finished, [at]);
+                assert!(texture.load_bc7().unwrap().mips == blocks);
+                assert!(std::fs::read(&finished).unwrap() == whole, "the file is mended too");
+            }
+        }
+        assert_eq!(service.stats().textures_cooked, made + 1);
+    }
+}
+
+/// A finished game has no models, so its files have to come out of the game again.
+#[test]
+fn a_game_brings_its_damaged_files_again() {
+    let (project, game) = (Project::new(), Project::new());
+    project.write("a.obj", field(150, 0.1, "mtllib a.mtl\nusemtl m"));
+    project.write("a.mtl", "newmtl m\nmap_Kd a.png\n");
+    project.write("a.png", png(64, [1, 2, 3, 255]));
+    let path = AssetPath::new("a.obj");
+    let cooked_here = cook(&mut project.service(), file("a.obj")).unwrap();
+    let texture = &cooked_here.textures[0];
+    let blocks = texture.load_bc7().unwrap().mips;
+    let picture = texture.finished_blocks().unwrap_or_else(|| texture.file.clone());
+    let mut index = packed::PackedIndex::new();
+    index.add_mesh(&path, &cooked_here);
+    game.write(&format!("{CACHE_DIRECTORY}/{PACKED_INDEX}"), index.to_json());
+    let files = [cooked_here.file.clone(), picture];
+    let of_game = |file: &Path| game.0.join(CACHE_DIRECTORY).join(file.file_name().unwrap());
+    files.iter().for_each(|file| _ = std::fs::copy(file, of_game(file)).unwrap());
+    let from = project.0.join(CACHE_DIRECTORY);
+    let brought: Vec<_> = files.iter().map(|file| file.file_name().unwrap().to_owned()).collect();
+    let bring = move |file: &Path| {
+        let name = file.file_name().unwrap().to_owned();
+        brought.contains(&name) && std::fs::copy(from.join(name), file).is_ok()
+    };
+    let start = || CookService::of_game(&game.0, WorkScheduler::new(3), bring.clone());
+    let pages = far_pages(&*cooked_here.mesh);
+
+    // One is damaged where it is read later, and the next time where it is read first. Then they are gone.
+    for round in 0..3 {
+        match round {
+            0 => {
+                spoil(&of_game(&files[0]), [pages[0].1]);
+                spoil(&of_game(&files[1]), [100]);
+            }
+            1 => spoil(&of_game(&files[0]), [600]),
+            _ => files.iter().for_each(|file| std::fs::remove_file(of_game(file)).unwrap()),
+        }
+        let mut service = start();
+        let mesh = cook(&mut service, file("a.obj")).unwrap();
+        assert_eq!(read_page(&*mesh.mesh, pages[0].0), (round == 0, true), "{round}");
+        assert!(mesh.textures[0].load_bc7().unwrap().mips == blocks, "{round}");
+        for file in &files {
+            assert!(std::fs::read(file).unwrap() == std::fs::read(of_game(file)).unwrap(), "{round}");
+        }
+        assert_eq!((service.stats().imported, service.stats().meshes_cooked), (0, 0));
     }
 }
 
@@ -836,11 +971,17 @@ fn blocks_look_like_the_picture_and_are_made_once() {
         // The next start finds it. A file that was cut short is made again.
         let kept = file.file.with_extension("bc7");
         let bytes = std::fs::read(&kept).unwrap();
-        assert_eq!(bytes, made.mips.concat());
+        assert!(bytes.starts_with(&made.mips.concat()));
         std::fs::remove_file(&file.file).unwrap();
         assert_eq!(file.load_bc7().unwrap().mips, made.mips);
+        assert!(!file.file.exists(), "the picture isn't needed");
+        std::fs::write(&kept, &bytes[..bytes.len() - 1]).unwrap();
+        assert_eq!(file.load_bc7().unwrap().mips, made.mips);
+        assert!(std::fs::read(&kept).unwrap() == bytes);
+        [&file.file, &project.0.join(name)].map(|file| std::fs::remove_file(file).unwrap());
         std::fs::write(&kept, &bytes[..bytes.len() - 1]).unwrap();
         assert!(matches!(file.load_bc7(), Err(CookFailure::File { .. })), "the picture is gone too");
+        picture(hole).save(project.0.join(name)).unwrap();
     }
 
     // Bumps all over, down to the levels where a block has only a few texels.
@@ -969,10 +1110,12 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     let plain = near.load().unwrap();
     super::blocks::begin(&near, &plain.mips).unwrap();
     let kept = near.file.with_extension("bc7");
-    let length = || std::fs::metadata(&kept).unwrap().len();
+    // A checksum for each of the 12 levels is at the end.
+    let length = || std::fs::metadata(&kept).unwrap().len() - 12 * 8;
     assert_eq!(length(), fresh.mips.concat().len() as u64);
+    // Without what it was made from it can't be made again.
     let picture = std::fs::read(&near.file).unwrap();
-    std::fs::remove_file(&near.file).unwrap();
+    [&near.file, &project.0.join("near.png")].map(|file| std::fs::remove_file(file).unwrap());
     assert_eq!(near.load_bc7_from(512).unwrap().mips, fresh.mips);
     assert!(near.load_bc7_from(1024).is_err(), "the picture is gone and nobody made this level");
     std::fs::write(&near.file, picture).unwrap();
@@ -992,6 +1135,7 @@ fn a_texture_set_says_how_many_layers_it_gave_out() {
         file: "missing.png".into(),
         size,
         kind,
+        mender: Mender::default(),
     };
     let mut set = TextureSet::new(WorkScheduler::new(1), 256);
     (0..129).for_each(|number| set.acquire(&file(number, 2048, TextureKind::Color)).unwrap());
@@ -1339,7 +1483,7 @@ fn speed_of_a_texture() {
         std::hint::black_box(super::blocks::encode(&made, kind));
         lap("blocks");
         let id = digest(&[]);
-        let cooked = TextureFile { id, name: "a".into(), file, size, kind };
+        let cooked = TextureFile { id, name: "a".into(), file, size, kind, mender: Mender::default() };
         cooked.load().unwrap();
         lap("PNG back");
         cooked.load_bc7().unwrap();

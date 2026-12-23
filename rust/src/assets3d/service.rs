@@ -64,6 +64,17 @@ impl CookService {
         Self::with_kitchen(Kitchen::new(root.into()), work)
     }
 
+    /// For a finished game, whose cooked files came with it and can't be cooked again: `bring` writes the one of this
+    /// path again and says whether it could. It is called on a worker for a file that is damaged or gone.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn of_game(
+        root: impl Into<PathBuf>,
+        work: Arc<WorkScheduler>,
+        bring: impl Fn(&Path) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_kitchen(Kitchen::new(root.into()).bringing(bring), work)
+    }
+
     pub(super) fn with_kitchen(kitchen: Kitchen, work: Arc<WorkScheduler>) -> Self {
         let kitchen = Arc::new(kitchen);
         let cleaned = kitchen.clone();
@@ -693,6 +704,12 @@ impl Lanes {
 // Only the kitchen asks for it, and there is none on the web.
 #[cfg(not(target_arch = "wasm32"))]
 impl Lanes {
+    /// Lanes for the same cook at another time, `None` if the service is gone by then.
+    pub fn later(&self) -> impl Fn(&Arc<Live>) -> Option<Lanes> + Send + Sync + 'static {
+        let queue = Arc::downgrade(&self.queue);
+        move |live| Some(Lanes::new(queue.upgrade()?, live.clone()))
+    }
+
     /// Calls `job` once with each number below `count`, on all lanes, and returns when all are done.
     pub fn each(&self, count: usize, job: impl Fn(usize) + Send + Sync + 'static) {
         let (next, job) = (Arc::new(AtomicUsize::new(0)), Arc::new(job));

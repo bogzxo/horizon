@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use crate::format::{self, HEADER_BYTES, Tables, hash_matches};
 use crate::gpu::{GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage, PAGE_BYTES};
@@ -86,8 +86,14 @@ pub struct StreamedMesh {
     tables: Tables,
     /// [`root_pages`], in rising order.
     roots: Vec<(u32, Box<[u8]>)>,
-    bytes: Box<dyn ByteRange>,
+    bytes: RwLock<Arc<dyn ByteRange>>,
+    mender: Option<Box<Mend>>,
+    /// Whether that was tried, and held while somebody does.
+    mended: Mutex<bool>,
 }
+
+/// Makes the file of a mesh again.
+type Mend = dyn Fn() -> Option<Box<dyn ByteRange>> + Send + Sync;
 
 impl StreamedMesh {
     /// Reads the tables and the coarsest level. That can take a while, so call it on a worker.
@@ -103,7 +109,9 @@ impl StreamedMesh {
         let tables = format::read_header(&head, size)?.pages_offset;
         head.resize(usize::try_from(tables).map_err(|_| HMeshError::Truncated { section: "tables" })?, 0);
         bytes.read_at(0, &mut head)?;
-        let mut mesh = Self { tables: format::read_tables(&head, size)?, roots: vec![], bytes };
+        let tables = format::read_tables(&head, size)?;
+        let bytes = RwLock::new(Arc::from(bytes));
+        let mut mesh = Self { tables, roots: vec![], bytes, mender: None, mended: Mutex::new(false) };
         for page in root_pages(&mesh) {
             let mut block = vec![0; PAGE_BYTES].into_boxed_slice();
             mesh.read_page(page, &mut block)?;
@@ -113,6 +121,16 @@ impl StreamedMesh {
             mesh.roots.push((page, block));
         }
         Ok(mesh)
+    }
+
+    /// Asks `mend` for another file with the same mesh when a page turns out to be damaged. That happens once at most.
+    pub fn with_mender(mut self, mend: impl Fn() -> Option<Box<dyn ByteRange>> + Send + Sync + 'static) -> Self {
+        self.mender = Some(Box::new(mend));
+        self
+    }
+
+    fn bytes(&self) -> Arc<dyn ByteRange> {
+        self.bytes.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub fn collision(&self) -> &CollisionMesh {
@@ -140,7 +158,24 @@ impl PageSource for StreamedMesh {
             into.copy_from_slice(&self.roots[kept].1);
             return Ok(());
         }
-        self.bytes.read_at(record.offset, into)
+        self.bytes().read_at(record.offset, into)
+    }
+
+    fn mend_page(&self, page: u32, into: &mut [u8]) -> bool {
+        let Some(mender) = &self.mender else { return false };
+        let mut mended = self.mended.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut is_whole =
+            || self.read_page(page, into).is_ok() && hash_matches(&self.tables.pages[page as usize], into);
+        // Several pages can be damaged, and the first of them that was read has mended them all.
+        if is_whole() {
+            return true;
+        }
+        if std::mem::replace(&mut *mended, true) {
+            return false;
+        }
+        let Some(bytes) = mender() else { return false };
+        *self.bytes.write().unwrap_or_else(PoisonError::into_inner) = Arc::from(bytes);
+        is_whole()
     }
 }
 
@@ -237,6 +272,34 @@ mod tests {
         let mut bytes = file();
         bytes[at + PAGE_BYTES * 2] ^= 1;
         assert!(StreamedMesh::new(disk(bytes)).is_ok());
+    }
+
+    #[test]
+    fn damaged_pages_come_from_a_file_that_is_made_again() {
+        let mut bytes = file();
+        let at = NaniteMesh::read(&bytes).unwrap().header.pages_offset as usize;
+        (bytes[at + PAGE_BYTES * 2], bytes[at + PAGE_BYTES * 3]) =
+            (!bytes[at + PAGE_BYTES * 2], !bytes[at + PAGE_BYTES * 3]);
+        let disk = |bytes| Box::new(Disk { bytes, gone: Arc::default() });
+        let made = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut block = vec![0; PAGE_BYTES];
+        for (again, mends) in [(file(), true), (bytes.clone(), false)] {
+            made.store(0, Ordering::Relaxed);
+            let count = made.clone();
+            let mesh = StreamedMesh::new(disk(bytes.clone())).unwrap().with_mender(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+                Some(Box::new(Disk { bytes: again.clone(), gone: Arc::default() }))
+            });
+            for page in [2, 3] {
+                mesh.read_page(page, &mut block).unwrap();
+                // The first one has mended the other.
+                assert_eq!(hash_matches(&mesh.pages()[page as usize], &block), mends && page == 3);
+                assert_eq!(mesh.mend_page(page, &mut block), mends);
+                assert_eq!(hash_matches(&mesh.pages()[page as usize], &block), mends);
+            }
+            assert_eq!(made.load(Ordering::Relaxed), 1);
+        }
+        assert!(!StreamedMesh::new(disk(bytes)).unwrap().mend_page(2, &mut block), "nobody knows how");
     }
 
     #[test]
