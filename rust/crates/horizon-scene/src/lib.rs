@@ -1,11 +1,14 @@
 //! Entities and components with deterministic, parent-first callbacks.
 //! A world owns components. Handles survive reallocation, and a destroyed
 //! entity's handle can never address a replacement in the same slot.
+mod changes;
 mod held;
 mod snapshot;
 mod transform;
 mod transform3d;
+use changes::ChangeLog;
 use glam::{Affine3, Vec2};
+pub use changes::SeenChanges;
 pub use held::{CaptureContext, Captured, HeldChildren, HeldFrame, HeldPose};
 pub use snapshot::{decode_snapshot_state, encode_snapshot_state,
     MAX_COLLECTION_LEN, MAX_PAYLOAD_BYTES, MAX_SNAPSHOT_BYTES, MAX_TAG_BYTES, SnapshotCodecs,
@@ -586,6 +589,8 @@ pub struct World {
     /// because who asks goes over all of them.
     changes: u64,
     changed: Vec<u64>,
+    /// For [`World::changes_since`].
+    log: ChangeLog,
     waiting: VecDeque<ComponentId>,
     commands: Commands,
     pub resources: Resources,
@@ -614,6 +619,7 @@ impl World {
                 curr: TransformSample::default(),
             });
             self.changed.push(0);
+            self.log.grow();
             index
         });
         let s = &mut self.slots[slot as usize];
@@ -656,6 +662,7 @@ impl World {
             .filter(|s| id.world == self.identity.0 && s.generation == id.generation)?;
         self.changes += 1;
         self.changed[id.index()] = self.changes;
+        self.log.note(id.index());
         slot.entity.as_mut()
     }
     /// A number that is another one after anybody could have changed the entity itself, its own
@@ -670,6 +677,7 @@ impl World {
     fn note_change(&mut self, id: EntityId) {
         self.changes += 1;
         self.changed[id.index()] = self.changes;
+        self.log.note(id.index());
     }
     pub fn contains(&self, id: EntityId) -> bool {
         self.entity(id).is_some()
@@ -836,6 +844,7 @@ impl World {
                 {
                     self.changes += 1;
                     self.changed[id.index()] = self.changes;
+                    self.log.note(id.index());
                     visit(id, a, b);
                 }
             }
@@ -1054,6 +1063,7 @@ impl World {
             s.prev = TransformSample::default();
             s.curr = TransformSample::default();
             self.free.push(id.slot);
+            self.log.note(id.index());
             for mut b in entity.components {
                 // One component's panic does not leave the others, or the rest of the
                 // subtree, without their last callbacks. The first panic is raised at the end.
@@ -1181,6 +1191,7 @@ impl World {
             if let Some(e) = &mut s.entity {
                 if let Pose::D3(pose) = &mut e.spatial {
                     pose.forget_captures();
+                    self.log.note(next.index());
                 }
                 stack.extend_from_slice(&e.children);
             }
@@ -1514,11 +1525,16 @@ impl World {
             if !self.resolve(id) {
                 continue;
             }
-            let Some(e) = self.entity_mut(id) else {
+            let Some(e) = self.slots[id.index()].entity.as_mut() else {
                 continue;
             };
+            self.changes += 1;
+            self.changed[id.index()] = self.changes;
             if let Pose::D3(pose) = &mut e.spatial {
-                pose.capture();
+                // Nearly everything in a world stands still.
+                if pose.capture() {
+                    self.log.note(id.index());
+                }
                 continue;
             }
             let world = e.resolved;

@@ -108,10 +108,18 @@ impl Pose3D {
         Self { local, previous: local, current: local, captured: 0, flat: Transform2D::default() }
     }
 
-    pub(crate) fn capture(&mut self) {
+    /// Returns whether [`at`](Self::at) may give something else than before.
+    pub(crate) fn capture(&mut self) -> bool {
+        let before = self.is_between();
         self.previous = if self.captured == 0 { self.local } else { self.current };
         self.current = self.local;
         self.captured = (self.captured + 1).min(2);
+        before || self.is_between()
+    }
+
+    /// Whether [`at`](Self::at) depends on `alpha`.
+    fn is_between(&self) -> bool {
+        self.captured == 2 && self.previous != self.current
     }
 
     /// The next capture starts afresh, with nothing to blend from.
@@ -119,7 +127,7 @@ impl Pose3D {
         self.captured = 0;
     }
 
-    fn at(&self, alpha: f32) -> Transform3D {
+    pub(crate) fn at(&self, alpha: f32) -> Transform3D {
         match self.captured {
             0 => self.local,
             1 => self.current,
@@ -135,6 +143,10 @@ impl Pose {
             Self::D2(pose) => Spatial::D2(*pose),
             Self::D3(pose) => Spatial::D3(pose.local),
         }
+    }
+
+    pub(crate) fn is_between(&self) -> bool {
+        matches!(self, Self::D3(pose) if pose.is_between())
     }
 
     /// An entity that is 3D already keeps its memory.
