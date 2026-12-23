@@ -26,6 +26,7 @@ use retained::Retained;
 pub use retained::RetainedFrame;
 use std::collections::{HashMap, HashSet};
 use tooltip::Tooltips;
+pub(crate) use tooltip::even_lines;
 
 /// How a module with a design size is put on a screen that is another shape.
 pub use horizon_layout::Fit as UiFit;
