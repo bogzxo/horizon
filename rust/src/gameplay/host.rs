@@ -9,7 +9,7 @@
 //! a script owns lives in the VM heap, which is what makes a `(World, Vm)` pair checkpointable.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map::Entry},
     fmt,
     rc::Rc,
     sync::Arc,
@@ -1528,7 +1528,7 @@ impl GameplayHost {
                     .map(|file| file.path.clone())
                     .unwrap_or_default(),
                 f.line,
-                format!("{} {}", f.reason.code(), hidl_debug::describe_reason(&f.reason)),
+                format!("{} {}{}", f.reason.code(), hidl_debug::describe_reason(&f.reason), self.several(&f.reason, instance)),
             ),
             None => (String::new(), 0, "script trapped".into()),
         };
@@ -1541,6 +1541,16 @@ impl GameplayHost {
             line,
             message,
         }
+    }
+
+    /// What to add when a script asked for a name that several entities below its own have.
+    fn several(&self, reason: &hidl_runtime::vm::Reason, instance: Option<&Instance>) -> String {
+        let (hidl_runtime::vm::Reason::Member(name), Some(instance)) = (reason, instance) else { return String::new() };
+        let ways = self.names.ways(instance.entity, name);
+        if ways.len() < 2 {
+            return String::new();
+        }
+        format!(". {}", hidl_compiler::gameplay::several(name, &ways))
     }
 
     /// Checks the VM after a script entry: a fault, or a suspension to remember for `owner`.
@@ -1657,7 +1667,8 @@ impl GameplayHost {
         self.other_entities = true;
         #[cfg(feature = "nanite")]
         self.note_entities();
-        self.rebuild_indexes(world)
+        let count = Value::Int(self.state.order.len() as i64);
+        self.vm.heap_mut().set_field(self.globals.world_view, "count", count)
     }
 
     /// Tells `physics3d` the views of the entities, which its answers name.
@@ -1835,46 +1846,58 @@ impl GameplayHost {
             Some(Value::Map(h)) => *h,
             _ => return Err(Trap::OutOfBounds),
         };
-        self.names.show(heap, &self.state.views, scene, by_tag)
+        let scripts = self.state.instances.iter().filter_map(|instance| match &instance.object {
+            Value::Object(object) => Some(object.to_bits()),
+            _ => None,
+        });
+        self.names.show(heap, &self.state.views, scene, by_tag, scripts)
     }
 
-    fn rebuild_indexes(&mut self, world: &World) -> Result<(), Trap> {
-        let heap = self.vm.heap_mut();
-        heap.set_field(
-            self.globals.world_view,
-            "count",
-            Value::Int(self.state.order.len() as i64),
-        )?;
-        // Each instance's `nodes`: the named descendants of its entity.
-        for index in 0..self.state.instances.len() {
-            self.rebuild_nodes(world, index)?;
+    /// Brings the `nodes` of those instances up to date below whose entity something came, went or was renamed.
+    fn show_nodes(&mut self, world: &World) -> Result<(), Trap> {
+        let owners = std::mem::take(&mut self.names.stale_owners);
+        if !owners.is_empty() {
+            for index in 0..self.state.instances.len() {
+                if owners.contains(&self.state.instances[index].entity) {
+                    self.rebuild_nodes(world, index)?;
+                }
+            }
         }
         Ok(())
     }
 
+    /// The entities below that of an instance by their names, as far as one name is one entity.
     fn rebuild_nodes(&mut self, world: &World, index: usize) -> Result<(), Trap> {
         let instance = &self.state.instances[index];
-        let owner = instance.entity;
         let Some(nodes) = instance.nodes else { return Ok(()) };
-        let heap = self.vm.heap_mut();
-        let existing: Vec<String> = heap
-            .object(nodes)?
-            .iter()
-            .map(|(k, _)| k.as_str().to_owned())
-            .collect();
-        for name in existing {
-            heap.remove_field(nodes, &name)?;
-        }
-        let mut queue: VecDeque<EntityId> =
-            world.children_of(owner).unwrap_or(&[]).iter().copied().collect();
+        let mut found: Vec<(&str, Option<Handle<Object>>)> = vec![];
+        let mut places: HashMap<&str, usize> = HashMap::new();
+        let mut queue: VecDeque<EntityId> = world.children_of(instance.entity).unwrap_or(&[]).iter().copied().collect();
         while let Some(id) = queue.pop_front() {
-            if let Some(entity) = world.entity(id) {
-                if let Some(view) = self.state.views.get(&id)
-                    && heap.object(nodes)?.get(&entity.name).is_none()
-                {
-                    heap.set_field(nodes, &entity.name, Value::Object(view.handle))?;
+            let Some(entity) = world.entity(id) else { continue };
+            queue.extend(entity.children());
+            if entity.name.is_empty() {
+                continue;
+            }
+            match places.entry(entity.name.as_str()) {
+                Entry::Occupied(place) => found[*place.get()].1 = None,
+                Entry::Vacant(place) => {
+                    place.insert(found.len());
+                    found.push((&entity.name, self.state.views.get(&id).map(|view| view.handle)));
                 }
-                queue.extend(world.children_of(id).unwrap_or(&[]).iter().copied());
+            }
+        }
+        let heap = self.vm.heap_mut();
+        let there: Vec<_> = heap.object(nodes)?.iter().map(|(name, _)| name.clone()).collect();
+        for name in there {
+            if places.get(name.as_str()).is_none_or(|&place| found[place].1.is_none()) {
+                heap.remove_field(nodes, name.as_str())?;
+            }
+        }
+        for (name, view) in found {
+            let Some(view) = view.map(Value::Object) else { continue };
+            if heap.object(nodes)?.get(name) != Some(&view) {
+                heap.set_field(nodes, name, view)?;
             }
         }
         Ok(())
@@ -1922,7 +1945,8 @@ impl GameplayHost {
         }
         self.find_changed(world);
         let changed = std::mem::take(&mut self.changes.ids);
-        let result = self.refresh_inner(world, &changed).and_then(|()| self.show_names());
+        let shown = self.refresh_inner(world, &changed).and_then(|()| self.show_names());
+        let result = shown.and_then(|()| self.show_nodes(world));
         self.changes.ids = changed;
         #[cfg(debug_assertions)]
         if result.is_ok() {

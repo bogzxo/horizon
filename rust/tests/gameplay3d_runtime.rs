@@ -1138,6 +1138,8 @@ fn copying_what_changed_misses_nothing_in_a_random_run() {
         for (other in things) {
             this.seen += $"{other.name},{other.world_position},{other.rotation},{other.scale},{other.enabled},{other.hull.layer},{other.hull.size};";
         }
+        this.seen += $"{try nodes.T1.world_position else 0},{try nodes.T2.New.name else 0},{try me.T1.id else 0};";
+        for (other in things) this.seen += $"{try other.T1.id else 0},{try other.New.world_position else 0},{other.hull.layer};";
         // The list is the script's to change, and the next one is whole again.
         if (this.below(5) == 0) things.pop();
         if (things.len() == 0) return;
@@ -1195,7 +1197,7 @@ fn copying_what_changed_misses_nothing_in_a_random_run() {
                         let pose = world.entity_mut(id).unwrap().transform3d_mut().unwrap();
                         (pose.position.y, pose.scale.x) = (n as f32, 1.0 + (n % 2) as f32);
                     }
-                    2 => drop(world.set_parent(id, Some(other).filter(|_| n > 1))),
+                    2 => drop(world.set_parent(id, [None, Some(probe), Some(other)][n.min(2)])),
                     3 => drop(world.set_entity_enabled(id, n > 1)),
                     // Without anybody being told.
                     4 => world.entity_mut(id).unwrap().enabled ^= true,
@@ -1205,7 +1207,7 @@ fn copying_what_changed_misses_nothing_in_a_random_run() {
                             (hull.layer, hull.size.x) = (1 << n, 1.0 + n as f32);
                         }
                     }
-                    8 => world.entity_mut(id).unwrap().name = ["T1", "T2", "New", ""][n % 4].into(),
+                    8 => world.entity_mut(id).unwrap().name = ["T1", "T2", "New", "", "hull"][n].into(),
                     7 if alive.len() > 20 => drop(world.destroy(id)),
                     _ => {}
                 }
@@ -1230,6 +1232,59 @@ fn copying_what_changed_misses_nothing_in_a_random_run() {
     for (thorough, quick) in thorough.iter().zip(quick) {
         assert_eq!(thorough, quick);
     }
+}
+
+/// `me.Left.Hat` is the way down to an entity, `nodes.Hat` finds a name that is there once. Both cost what a field
+/// costs, and both follow a game that renames, moves, makes and destroys.
+#[test]
+fn a_script_finds_what_is_below_its_entity_by_name_and_by_its_way() {
+    const SCRIPT: &str = r#"behaviour Probe {
+    var seen: text = "";
+    var ask: bool = false;
+    on ready { this.look(); }
+    on fixed_tick(dt) { this.look(); if (this.ask) this.seen = nodes.Hat.name; }
+    func look() {
+        let left = try me.Left.Hat.at.x else 0;
+        let right = try nodes.Right.Hat.at.x else 0;
+        let alone = try nodes.Hat.at.x else 0;
+        let part = try nodes.Right.eye.fov else 0;
+        let scenes = try scene.Probe.Left.Hat.at.x else 0;
+        this.seen = $"{left} {right} {alone} {part} {scenes}";
+    }
+}"#;
+    let mut game = Game::new(
+        SCRIPT,
+        "entity Probe { Probe probe {},
+            entity Left { entity Hat { at: (1, 0, 0) } },
+            entity Right { Camera3D eye { fov: 40 }, entity Hat { at: (2, 0, 0) }, entity eye { at: (3, 0, 0) } } }",
+    );
+    game.step();
+    assert_eq!(game.text("seen"), "1 2 0 40 1", "a name that is there twice is none, and a component wins");
+    let [left, right, probe] = ["Left", "Right", "Probe"].map(|name| game.entity(name));
+    let hats = [left, right].map(|hand| game.world.children_of(hand).unwrap()[0]);
+
+    game.world.entity_mut(hats[0]).unwrap().name = "Cap".into();
+    game.step();
+    assert_eq!(game.text("seen"), "0 2 2 40 0", "after a new name");
+    game.world.entity_mut(hats[0]).unwrap().name = "Hat".into();
+    game.world.set_parent(hats[1], Some(left)).unwrap();
+    game.step();
+    assert_eq!(game.text("seen"), "0 0 0 40 0", "two in one place");
+    game.world.destroy(hats[0]);
+    game.step();
+    assert_eq!(game.text("seen"), "2 0 2 40 2", "after one of them is gone");
+    game.world.set_parent(left, None).unwrap();
+    game.step();
+    assert_eq!(game.text("seen"), "0 0 0 40 0", "after it left with its hand");
+
+    // What a script gets that asks for one of several.
+    game.world.set_parent(left, Some(probe)).unwrap();
+    let hat = game.world.spawn("Hat");
+    game.world.set_parent(hat, Some(right)).unwrap();
+    game.host.set_script_field(probe, "probe", "ask", &Value::Bool(true)).unwrap();
+    let fault = game.host.fixed_tick(&mut game.world, DT, &TickInput::default()).unwrap_err();
+    let why = "2 entities below this one are called 'Hat'. Write `me.Left.Hat` or `me.Right.Hat`";
+    assert!(fault.message.contains(why), "{}", fault.message);
 }
 
 /// The host does not look at a component again that says so, see `Component::stays_as_it_is`. Every one there is gets

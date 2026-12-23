@@ -244,6 +244,47 @@ impl GameplayHost {
         let shown = heap.map(by_tag).expect("it is alive").iter();
         let shown: BTreeMap<_, _> = shown.map(|(tag, value)| (tag.as_str(), list(value))).collect();
         assert_eq!(shown, tags, "what scripts find by a tag");
+        let entities: BTreeMap<_, _> =
+            self.state.views.0.iter().flatten().map(|(id, view)| (view.handle.to_bits(), *id)).collect();
+        let shown = |object| -> BTreeMap<String, Option<EntityId>> {
+            let fields = heap.object(object).expect("it is alive").iter();
+            let entity = |value: &Value| match value {
+                Value::Object(object) => entities.get(&object.to_bits()).copied(),
+                _ => None,
+            };
+            fields.map(|(name, value)| (name.as_str().to_owned(), entity(value))).collect()
+        };
+        // Those that have their name alone.
+        let alone = |ids: &[EntityId]| {
+            let mut found = BTreeMap::new();
+            for id in ids {
+                let name = &world.entity(*id).expect("it is there").name;
+                found.entry(name.clone()).and_modify(|other| *other = None).or_insert(Some(*id));
+            }
+            found.retain(|name, id| !name.is_empty() && id.is_some());
+            found
+        };
+        for (id, view) in self.state.views.0.iter().flatten() {
+            let mut shown = shown(view.handle);
+            let mut below = alone(world.children_of(*id).unwrap_or(&[]));
+            let comps = view.comps.iter().map(|comp| &comp.field);
+            let scripts = self.state.instances.iter().filter(|instance| instance.entity == *id);
+            for own in comps.chain(scripts.map(|instance| &instance.field)) {
+                below.remove(own);
+            }
+            shown.retain(|_, entity| entity.is_some());
+            assert_eq!(shown, below, "what scripts find below an entity");
+        }
+        for instance in &self.state.instances {
+            let Some(nodes) = instance.nodes else { continue };
+            let mut below = world.children_of(instance.entity).unwrap_or(&[]).to_vec();
+            let mut at = 0;
+            while let Some(&id) = below.get(at) {
+                below.extend(world.children_of(id).unwrap_or(&[]));
+                at += 1;
+            }
+            assert_eq!(shown(nodes), alone(&below), "what scripts find in nodes");
+        }
     }
 
     /// The entities whose views may have changed, in the order of the world.
