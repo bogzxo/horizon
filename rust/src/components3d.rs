@@ -366,6 +366,9 @@ impl Quality3D {
             glass_layers: own.glass_layers,
             reflections: own.reflections && settings.reflections,
             geometry_heap_bytes: own.geometry_heap_bytes.min(Self::MESH_ROOM),
+            coarser_leaves: own.coarser_leaves,
+            shadow_work_limit: own.shadow_work_limit,
+            texture_budget_bytes: own.texture_budget_bytes,
             ..settings.clone()
         };
     }
