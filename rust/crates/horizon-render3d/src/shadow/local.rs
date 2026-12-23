@@ -13,8 +13,8 @@ use crate::resources::MAX_LIGHTS;
 pub const LOCAL_VIEWS: usize = 256;
 /// Lights that can have shadows at a time.
 pub const SHADOW_LIGHTS: usize = 256;
-/// Pages a side of the finest resolution.
-const MOST_PAGES: u32 = 8;
+/// Pages a side of the finest of a view's four levels, `LOCAL_SIDE` in views.wgsl. Each pixel asks for the level it needs.
+const SIDE: u32 = 8;
 const LIGHT_SPOT: u32 = 1;
 /// A spot wider than this from its axis, in radians, is drawn as a cube. One view would stretch too much.
 const WIDEST_SPOT: f32 = 80.0 / 180.0 * std::f32::consts::PI;
@@ -38,8 +38,6 @@ pub struct Held {
     /// The place of the first view, and their number. 0 for a light without.
     pub first: u32,
     pub count: u32,
-    /// Pages a side.
-    pub side: u32,
     shape: Shape,
 }
 
@@ -125,18 +123,12 @@ impl LocalViews {
             if held.count != 0 && held.count != count {
                 self.give_back(number);
             }
-            // Pages a side for texels as large as a pixel, halfway out.
             let pixel = pixel(shape.position, shape.range).max(1e-6);
-            let wanted = shape.reach * shape.range / (pixel * PAGE_TEXELS as f32);
-            let mut side = held.side;
-            if held.count != count || wanted > side as f32 * 1.2 || wanted < side as f32 * 0.4 {
-                side = (wanted.min(MOST_PAGES as f32).ceil() as u32).next_power_of_two().clamp(2, MOST_PAGES);
-            }
             let held = &mut self.held[number];
-            if held.count == count && (held.shape != shape || held.side != side) {
+            if held.count == count && held.shape != shape {
                 (held.first..held.first + count).for_each(|view| changed(view as usize));
             }
-            (held.shape, held.side) = (shape, side);
+            held.shape = shape;
             // Those that have views keep them against lights that are only a little larger.
             self.order.push((shape.range / pixel * if held.count != 0 { 1.5 } else { 1.0 }, number as u32));
         }
@@ -178,13 +170,13 @@ impl LocalViews {
         };
         let row = |v: Vec3| (v / reach).extend(0.0);
         let rows = Mat4::from_cols(row(right), row(up), Vec4::W * near, forward.extend(0.0));
-        let texels = (held.side * PAGE_TEXELS) as f32;
+        let texels = (SIDE * PAGE_TEXELS) as f32;
         LocalView {
             view_proj: rows.transpose(),
             position,
             range,
             near,
-            side: held.side,
+            side: SIDE,
             texel: 2.0 * reach / texels,
             lod_scale: 0.5 * texels / (reach * LOD_TEXELS),
         }

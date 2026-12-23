@@ -46,7 +46,9 @@ const NONE = 0xffffffffu;
 const VIEW_ORTHO = 1u; const VIEW_HZB_VALID = 2u; const VIEW_NO_OCCLUSION = 4u;
 const INSTANCE_VISIBLE = 1u; const INSTANCE_MIRRORED = 2u;
 const INSTANCE_NO_CONE = 4u; const INSTANCE_FORCE_MASKED = 8u;
-const INSTANCE_NO_SHADOW = 16u; const INSTANCE_COARSER_SHIFT = 24u;
+const INSTANCE_NO_SHADOW = 16u; const INSTANCE_NO_HOLES = 32u; const INSTANCE_COARSER_SHIFT = 24u;
+const INSTANCE_PART = 64u; const INSTANCE_WHOLE = 128u; const INSTANCE_GLASS = 256u;
+const CLUSTER_MASKED = 256u; const CLUSTER_BRICKS = 512u;      // of layout_bits
 const PAGE_WORDS = 32768u;            // 128 KiB
 const MAX_TRIANGLES = 124u;
 const QUEUE_CAP = 262144u; const CLUSTER_CAP = 1048576u;

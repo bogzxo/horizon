@@ -10,7 +10,7 @@ fn mix_in(hash: u32, value: u32, by: u32) -> u32 {
 fn caster(index: u32) -> Caster {
     let nothing = Caster(vec3<f32>(0.0), 0u, vec3<f32>(0.0), 0u);
     if index >= shadows.instance_count { return nothing; }
-    let flags = instances[index].flags & (INSTANCE_VISIBLE | INSTANCE_FORCE_MASKED | INSTANCE_NO_SHADOW);
+    let flags = instances[index].flags & (INSTANCE_VISIBLE | INSTANCE_FORCE_MASKED | INSTANCE_NO_HOLES | INSTANCE_NO_SHADOW);
     let mesh = instances[index].mesh;
     if (flags & (INSTANCE_VISIBLE | INSTANCE_NO_SHADOW)) != INSTANCE_VISIBLE { return nothing; }
     if mesh >= arrayLength(&meshes) || meshes[mesh].cluster_count == 0u { return nothing; }
@@ -42,8 +42,9 @@ fn cs_casters(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
     let before = casters[index];
     if now.key == before.key && now.key2 == before.key2 { return; }
     casters[index] = now;
+    atomicStore(&groups[index / GROUP].changed, 1u);
     let count = u32(now.key != 0u) + u32(before.key != 0u);
-    // The counter goes on past the end, and then every page counts as touched.
+    // The counter goes on past the end, and then the boxes of groups take the place of these.
     var place = atomicAdd(&state[S_BOXES], count);
     if place + count > BOX_CAP { return; }
     if before.key != 0u { boxes[place] = CasterBox(before.center, 0u, before.extent, 0u); place++; }
@@ -55,23 +56,25 @@ var<workgroup> box_count: u32;
 /// One invocation for each box and view.
 @compute @workgroup_size(64)
 fn cs_touch(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-    if local == 0u { box_count = atomicLoad(&state[S_BOXES]); }
+    if local == 0u { box_count = boxes_known(); }
     let count = workgroupUniformLoad(&box_count);
     let at = number(group, local);
-    if count > BOX_CAP || at >= count * shadows.view_count { return; }
+    if at >= count * shadows.view_count { return; }
     let which = at % shadows.view_count;
     let view = shadows.views[which / 4u][which % 4u];
     let box = boxes[at / shadows.view_count];
+    if out_of_range(view, box.center, box.extent) { return; }
     let foot = footprint(view, box.center, box.extent);
-    var found = all_of(view);
-    if !foot.beside {
-        if page_views[view].kind != 0u && foot.nearest * page_views[view].range < page_views[view].near { return; }
-        found = touched(view, foot.lo, foot.hi);
+    let levels = select(LOCAL_LEVELS, 1u, page_views[view].kind == 0u);
+    for (var level = 0u; level < levels; level++) {
+        let aim = aim_at(view, level);
+        var found = all_of(aim);
+        let scale = 1.0 / f32(1u << level);
+        if !foot.beside { found = touched(aim, foot.lo * scale, foot.hi * scale); }
+        if !found.any { return; }
+        for (var row = found.lo.y; row <= found.hi.y; row++) {
+            let bits = row_bits(aim, row, found.lo.x, found.hi.x);
+            atomicOr(&masks[M_TOUCHED + bits.x], bits.y);
+        }
     }
-    if !found.any { return; }
-    for (var row = found.lo.y; row <= found.hi.y; row++) {
-        let bits = row_bits(view, row, found.lo.x, found.hi.x);
-        atomicOr(&masks[M_TOUCHED + bits.x], bits.y);
-    }
-    if page_views[view].kind != 0u { atomicOr(&masks[M_TOUCHED + (page_views[view].base + WHOLE) / 32u], 1u); }
 }

@@ -35,6 +35,23 @@ use crate::render3d::{DebugView, GpuLayer, Settings3D};
 /// The layer an engine draws its 3D scene into.
 pub const GAME_LAYER: GpuLayer = GpuLayer(0);
 
+/// Lets a program with a window start a 3D scene without standing still while the renderer is made, which can take
+/// seconds. Put it among `GameEngine::resources`: the engine then holds the game at its first moment and shows that
+/// it is loading, until the renderer has drawn the scene, and takes this away again.
+///
+/// Not for an engine without a window, where nothing is ever drawn.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StartWithRenderer3D {
+    /// For how many seconds the game was held so far.
+    pub(crate) held: f32,
+}
+
+impl StartWithRenderer3D {
+    /// After this many seconds the game goes on without a picture. A computer that can't draw 3D would otherwise
+    /// never start it.
+    pub(crate) const LONGEST: f32 = 60.0;
+}
+
 /// How an engine draws its 3D scenes. Among `GameEngine::resources`, and the default without it.
 ///
 /// The host also fills a [`Stats3D`](crate::render3d::Stats3D) that is among them after every frame, so a scene can

@@ -14,6 +14,7 @@
 
 pub use horizon_nanite as nanite;
 
+mod at_once;
 pub mod api;
 mod budget;
 pub mod capture;
@@ -21,8 +22,10 @@ pub mod cull;
 pub mod debug;
 pub mod fog;
 pub mod frame;
+mod fresh;
 pub mod gi;
 pub mod glass;
+pub mod grass;
 pub mod light;
 pub mod material;
 pub mod pass;

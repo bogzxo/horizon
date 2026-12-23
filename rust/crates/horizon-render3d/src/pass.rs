@@ -39,7 +39,7 @@ pub struct PassDesc {
 
 impl PassDesc {
     pub fn source(&self) -> String {
-        crate::shaders::compose(self.shader)
+        crate::fresh::source(crate::shaders::compose(self.shader))
     }
 
     /// Storage buffers that `stage` sees.

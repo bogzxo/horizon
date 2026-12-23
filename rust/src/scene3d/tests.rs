@@ -9,7 +9,7 @@ use super::extract::{Extractor3D, ViewRequest3D};
 use super::link::{FakeRenderer, WorldFrame3D};
 use super::materials::block_material;
 use super::meshes::Meshes3D;
-use super::{GAME_LAYER, Pipeline3D};
+use super::{GAME_LAYER, Pipeline3D, StartWithRenderer3D};
 use crate::assets3d::{AssetPath, Keep, MeshSource};
 use crate::components3d::*;
 use crate::core::Color;
@@ -615,6 +615,19 @@ fn views_of_the_caller_and_of_the_scene_mix() {
     assert_eq!(frame.meshes[0].0, MeshHandle(0));
 }
 
+#[test]
+fn a_camera_below_a_spring_arm_stands_behind_it() {
+    let mut stage = Stage::new();
+    let pivot = place(&mut stage.world, Vec3::Y);
+    stage.world.entity_mut(pivot).unwrap().transform3d_mut().unwrap().rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    stage.world.add(pivot, SpringArm3D { length: 3.0, ..Default::default() });
+    stage.world.set_parent(stage.camera, Some(pivot)).unwrap();
+    let camera = stage.world.entity_mut(stage.camera).unwrap().transform3d_mut().unwrap();
+    (camera.position, camera.rotation) = (Vec3::ZERO, Quat::IDENTITY);
+    let at = stage.frame().views[0].camera.position;
+    assert!((at - Vec3::new(3.0, 1.0, 0.0)).length() < 1e-4, "{at}");
+}
+
 /// Draws its world itself, blended between ticks, and something in 2D over it.
 struct Hall {
     in_3d: bool,
@@ -678,4 +691,59 @@ fn a_scene_without_a_3d_camera_draws_as_it_always_did() {
     let frame = engine.tick(1.0 / 60.0);
     assert!(frame.world3d.is_none());
     assert_eq!(batches(&frame.canvas), ["batch"]);
+}
+
+/// A tree of one trunk and seven equal twigs has nine places in the list: its own, which is for far away, and one for
+/// each part. They come with their meshes and go with the entity.
+#[test]
+fn a_tree_is_drawn_in_parts_near_by() {
+    let mut stage = Stage::new();
+    stage.shelf.lock().unwrap().tree = true;
+    stage.extractor.share_parts(true);
+    let id = stage.mesh(Vec3::X * 3.0);
+    // What the twigs grow on asks for their meshes in one frame and has them in the next.
+    stage.frame();
+    let frame = stage.frame();
+    let shown = |frame: &WorldFrame3D, kind: u32| -> Vec<(usize, GpuInstance)> {
+        let of = |i: &GpuInstance| i.flags & INSTANCE_VISIBLE != 0 && i.flags & (INSTANCE_WHOLE | INSTANCE_PART) == kind;
+        frame.instances.iter().copied().enumerate().filter(|(_, i)| of(i)).collect()
+    };
+    let (whole, parts) = (shown(&frame, INSTANCE_WHOLE), shown(&frame, INSTANCE_PART));
+    assert_eq!((whole.len(), parts.len()), (1, 8));
+    assert!(parts.iter().all(|(_, part)| part.user as usize == whole[0].0 && part.entity == whole[0].1.entity));
+    let mut places: Vec<f32> = parts.iter().map(|(_, part)| x_of(part.world)).collect();
+    places.sort_by(f32::total_cmp);
+    assert_eq!(places, [3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]);
+    let hit = |at: usize| Pick3D { entity: id.index() as u32, instance: at as u32, position: Vec3::ZERO, normal: Vec3::Y };
+    assert_eq!(stage.extractor.entity_at(&hit(parts[5].0)), Some(id));
+    drop(frame);
+
+    stage.move_to(id, Vec3::X * 13.0);
+    let frame = stage.frame();
+    assert!(shown(&frame, INSTANCE_PART).iter().all(|(_, part)| x_of(part.world) >= 13.0));
+    drop(frame);
+
+    stage.world.destroy(id);
+    let frame = stage.frame();
+    assert!(frame.instances.iter().all(|i| i.flags & INSTANCE_VISIBLE == 0));
+}
+
+#[test]
+fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one() {
+    let mut engine = engine_with(Hall { in_3d: true });
+    engine.resources.insert(StartWithRenderer3D::default());
+    for _ in 0..3 {
+        // It is held at its first moment, and there is a picture to load for.
+        assert!(engine.tick(1.0 / 60.0).world3d.is_some());
+        assert_eq!(engine.total_time, 0.0);
+    }
+    assert!(!engine.scenes.paused);
+    engine.tick(StartWithRenderer3D::LONGEST);
+    assert!(engine.total_time > 0.0);
+    assert!(!engine.resources.contains::<StartWithRenderer3D>());
+
+    let mut flat = engine_with(Hall { in_3d: false });
+    flat.resources.insert(StartWithRenderer3D::default());
+    flat.tick(1.0 / 60.0);
+    assert!(flat.total_time > 0.0);
 }

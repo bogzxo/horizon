@@ -198,6 +198,41 @@ pub fn import_part(
     }
 }
 
+/// A glTF that is open. Hundreds of parts can stand on one file, and [`import_part`] reads all of that file for each of
+/// them. This reads it once, and each material with its pictures when somebody asks for it.
+pub struct OpenModel(gltf_reader::Package);
+
+pub use gltf_reader::PackedMaterial;
+
+impl OpenModel {
+    /// Reads the text and the buffers, and no pictures. An `.obj` has no parts, so it can't be opened.
+    pub fn open(name: &str, bytes: &[u8], files: &dyn ImportFiles) -> Result<Self, ImportError> {
+        match ModelFormat::of(name) {
+            Some(ModelFormat::Gltf) => gltf_reader::Package::open(name, bytes, files).map(Self),
+            Some(ModelFormat::Obj) => {
+                Err(ImportError::Damaged { name: name.into(), message: "an .obj is one mesh and has no parts".into() })
+            }
+            None => Err(ImportError::UnknownFormat { name: name.into() }),
+        }
+    }
+
+    /// The numbers of the materials that a part needs, in rising order. `part` is a name that [`outline`] gives.
+    pub fn materials_of(&self, part: &str) -> Result<Vec<usize>, ImportError> {
+        self.0.materials_of(part)
+    }
+
+    /// Reads one material and decodes its pictures.
+    pub fn material(&self, number: usize, files: &dyn ImportFiles) -> Result<PackedMaterial, ImportError> {
+        self.0.material(number, files)
+    }
+
+    /// The same as [`import_part`], but without pictures: the maps of the materials are what `materials` says.
+    /// Give it those that [`materials_of`](Self::materials_of) names, with their numbers.
+    pub fn part(&self, part: &str, materials: &[(usize, &PackedMaterial)]) -> Result<ImportedModel, ImportError> {
+        self.0.part(part, materials).map(with_few_warnings)
+    }
+}
+
 /// More than anybody reads.
 const MAX_WARNINGS: usize = 100;
 

@@ -1685,6 +1685,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hidl-debug"
+version = "0.1.0"
+dependencies = [
+ "hidl-compiler",
+ "hidl-runtime",
+ "hidl-syntax",
+ "serde_json",
+]
+
+[[package]]
 name = "hidl-native"
 version = "0.1.0"
 dependencies = [
@@ -1757,6 +1767,7 @@ dependencies = [
  "glam 0.34.3",
  "hidl-aot",
  "hidl-compiler",
+ "hidl-debug",
  "hidl-native",
  "hidl-runtime",
  "hidl-std",
@@ -1788,7 +1799,6 @@ dependencies = [
  "image",
  "intel_tex_2",
  "js-sys",
- "libm",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "pollster 1.0.3",
@@ -1986,6 +1996,7 @@ dependencies = [
  "parry3d",
  "serde",
  "thiserror 2.0.21",
+ "wide",
 ]
 
 [[package]]

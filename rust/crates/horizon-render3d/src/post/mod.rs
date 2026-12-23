@@ -17,6 +17,7 @@ use wgpu::{BindingResource, TextureUsages};
 
 pub use self::passes::PASSES;
 use self::passes::*;
+use crate::at_once::at_once;
 use crate::frame::FrameContext;
 use crate::resources::{Gpu, HDR_FORMAT, LAYER_FORMAT, Target, storage_buffer, uniform_buffer};
 use crate::sky::atmosphere::linear_sampler;
@@ -38,6 +39,8 @@ struct Images {
     settings: [bool; 3],
     occlusion: Option<Occlusion>,
     history: Option<[Target; 2]>,
+    /// A copy of the picture for the next frame's reflections, where TAA keeps none.
+    kept: Option<Target>,
     /// One view a level, from half the size on. The way up has one less.
     down: Vec<wgpu::TextureView>,
     up: Vec<wgpu::TextureView>,
@@ -172,7 +175,7 @@ impl Post {
         });
         let [draw_layout] = layouts.try_into().expect("each pass has one group");
         Self {
-            stages: (0..DRAW).map(stage).collect(),
+            stages: at_once(DRAW, stage),
             draw_layout,
             draw,
             sampler: linear_sampler(gpu),
@@ -369,12 +372,27 @@ impl Post {
 
     pub fn taa(&mut self, ctx: &mut FrameContext<'_>) {
         self.prepare(ctx);
-        let Some((view, _, groups)) = self.ready(ctx) else { return };
+        let Some((view, images, groups)) = self.ready(ctx) else { return };
         let written = 1 - view.newest;
-        let Some(group) = groups.resolve.get(written) else { return };
+        let Some(group) = groups.resolve.get(written) else { return self.keep(ctx) };
         self.run(&mut begin(ctx.encoder, "TAA"), RESOLVE, group, ctx.targets.size);
+        ctx.targets.last = images.history.as_ref().map(|h| (ctx.frame, h[written].view.clone()));
         let view = &mut self.views[ctx.view_index];
         (view.newest, view.resolved) = (written, Some(ctx.frame));
+    }
+
+    /// Without TAA the picture is copied, as the next frame writes over it before anything can be mirrored.
+    fn keep(&mut self, ctx: &mut FrameContext<'_>) {
+        let Some(images) = &mut self.views[ctx.view_index].images else { return };
+        if !ctx.view.settings.reflections || ctx.targets.capture {
+            (images.kept, ctx.targets.last) = (None, None);
+            return;
+        }
+        let new = || Target::new(ctx.gpu, "last picture", ctx.targets.size, 1, HDR_FORMAT, TextureUsages::COPY_DST);
+        let kept = images.kept.get_or_insert_with(new);
+        let (from, to) = (&ctx.targets.hdr.texture, &kept.texture);
+        ctx.encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), from.size());
+        ctx.targets.last = Some((ctx.frame, kept.view.clone()));
     }
 
     pub fn bloom(&mut self, ctx: &mut FrameContext<'_>) {
@@ -473,7 +491,7 @@ impl Images {
             (0..levels).map(|mip| whole.texture.create_view(&level(mip))).collect()
         };
         let (down, up) = (pyramid("bloom down", levels), pyramid("bloom up", levels.saturating_sub(1)));
-        Self { size, settings, occlusion, history, down, up }
+        Self { size, settings, occlusion, history, kept: None, down, up }
     }
 }
 
@@ -506,17 +524,14 @@ fn occlusion_inputs(ctx: &FrameContext<'_>, radius: f32) -> GtaoInputs {
         Projection3D::Perspective { fov } => (fov.to_radians() * 0.5).tan(),
         Projection3D::Orthographic { height } => height * 0.5,
     };
-    // TAA averages these too. Without it they would only tremble.
-    let turn = if ctx.view.settings.taa { ctx.frame % 8 } else { 0 };
     GtaoInputs {
         to_view: Mat4::from_quat(camera.rotation.conjugate()).to_cols_array_2d(),
         scale: [tall * width / height, tall],
         radius,
         pixels: height * 0.25 / tall,
         far: ORTHO_FAR,
-        turn: (turn * 5 % 8) as f32 / 8.0,
-        shift: turn as f32 / 32.0,
         most: height * 0.5 * OCCLUSION_REACH,
+        _pad: [0.0; 2],
     }
 }
 

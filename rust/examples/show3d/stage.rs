@@ -1,5 +1,6 @@
 //! The renderer's frame, step by step, so that each can be timed and its results read back.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,16 +10,19 @@ use glam::{Affine3A, Mat4, Vec2, Vec3};
 use horizon::assets3d::{AssetPath, CookService, CookState, CookTicket, CookedMesh, MeshSource, TextureSet};
 use horizon::core::threading::WorkScheduler;
 use horizon::graphics::GraphicsDevice;
-use horizon::render3d::frame::{FRAME, FrameContext, Passes};
+use horizon::render3d::frame::{FRAME, FrameContext, Passes, Step};
+use horizon::render3d::glass::instance_flags;
+use horizon::render3d::grass::GrassField;
 use horizon::render3d::nanite::CookOptions;
 use horizon::render3d::nanite::gpu::*;
 use horizon::render3d::nanite::mesh3d::import::ImportedMaterial;
 use horizon::render3d::resources::{Capacity, Gpu, SceneResources, ViewResources};
-use horizon::render3d::view::{ViewInputs, gpu_view};
+use horizon::render3d::view::{ViewInputs, gpu_view, jitter};
 use horizon::render3d::{InlineJobs, MeshHandle, PageJobs, RenderWorld3D, SoftwareRaster, View3D};
 
 use crate::Outcome;
 use crate::scene::{Light, Model, Place, Show};
+use crate::still::Parts;
 use crate::walk::{Fill, Room};
 
 pub struct Stage {
@@ -39,7 +43,26 @@ pub struct Stage {
     /// Frames since the camera moved.
     still: u32,
     jitter: Vec2,
+    previous_jitter: Vec2,
+    /// Draws as the renderer does for a window, instead of the way that is easiest to compare.
+    window: Option<Parts>,
+    /// The frame that the noise is made from, while it stands still.
+    noise: Option<u32>,
+    /// Triangles of each mesh before it was cooked.
+    triangles: Vec<u64>,
+    /// Of each mesh, as the show and its file call it.
+    names: Vec<String>,
+    /// What the rasters of the last frame had to draw.
+    kept_list: wgpu::Buffer,
     texture_bytes: usize,
+}
+
+/// The raster that draws a cluster.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bin {
+    Opaque,
+    Masked,
+    Software,
 }
 
 pub struct Clusters {
@@ -102,6 +125,7 @@ fn material(from: &ImportedMaterial, map: impl Fn(Option<usize>) -> u32) -> GpuM
 /// One mesh of a model, or all of it, and where that lies inside the model.
 pub struct Part {
     pub cooked: CookedMesh,
+    name: String,
     places: Vec<Affine3A>,
     /// Its place in the list of the show's models.
     model: usize,
@@ -117,8 +141,8 @@ impl Kitchen {
     pub fn new(project: &Path, show: &Show) -> Outcome<Self> {
         let work = WorkScheduler::new(6);
         let mut service = CookService::new(project, work.clone());
-        // Rooms have small things in them. Nobody walks on this copy, so the collision may be coarse.
-        let options = CookOptions { collision_error: 0.05, ..CookOptions::default() };
+        // The same as in the viewer, so that both find what the other has cooked.
+        let options = CookOptions::default();
         let mut wanted = vec![];
         for (model, Model { file, parts, .. }) in show.models.iter().enumerate() {
             let file = AssetPath::new(file);
@@ -147,7 +171,7 @@ impl Kitchen {
         for (model, file, ticket, places) in wanted {
             let cooked = finished(&service, &file, ticket)?;
             cooked.warnings.iter().for_each(|warning| println!("{}: {warning}", file.as_str()));
-            parts.push(Part { cooked, places, model });
+            parts.push(Part { cooked, name: file.as_str().to_string(), places, model });
         }
         println!("{:?}", service.stats());
         Ok(Self { work, parts })
@@ -178,6 +202,7 @@ impl Stage {
         let Kitchen { work, parts } = Kitchen::new(project, show)?;
         let mut set = TextureSet::new(work, device.device.limits().max_texture_array_layers).with_bc7(caps.bc);
         let mut world = RenderWorld3D::default();
+        world.light_probes.extend(show.room.as_ref().and_then(Room::light_probes));
         for (number, Part { cooked: mesh, .. }) in parts.iter().enumerate() {
             for texture in mesh.textures.iter() {
                 set.acquire(texture)?;
@@ -206,8 +231,20 @@ impl Stage {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+        for land in &show.grass {
+            let words = std::fs::read(project.join(&land.file)).map_err(|e| format!("{}: {e}", land.file))?;
+            world.grass.push(GrassField {
+                origin: land.origin,
+                spacing: land.spacing,
+                size: land.size,
+                samples: words.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes(*word)).collect(),
+                low: land.low,
+                range: land.range,
+                ..GrassField::default()
+            });
+        }
         let mut only_in = vec![];
-        for (number, Part { cooked: mesh, places: inside, model }) in parts.iter().enumerate() {
+        for (number, Part { cooked: mesh, places: inside, model, .. }) in parts.iter().enumerate() {
             let model = &show.models[*model];
             let base = world.instance_materials.len() as u32;
             for slot in mesh.materials.iter() {
@@ -221,13 +258,15 @@ impl Stage {
             let places = if model.places.is_empty() { &[Place::ORIGIN][..] } else { &model.places };
             for place in places.iter().flat_map(|outer| inside.iter().map(|inner| outer.transform() * *inner)) {
                 only_in.push(model.light.clone());
+                let own = &world.materials[world.materials.len() - mesh.materials.len()..];
+                let glass = instance_flags(own);
                 let (rows, max_scale) = rows(place);
                 world.instances.push(GpuInstance {
                     world: rows,
                     prev_world: rows,
                     mesh: number as u32,
                     material_base: base,
-                    flags: INSTANCE_VISIBLE | if model.backdrop { INSTANCE_NO_SHADOW } else { 0 },
+                    flags: INSTANCE_VISIBLE | if model.backdrop { INSTANCE_NO_SHADOW } else { 0 } | glass,
                     max_scale,
                     prev_max_scale: max_scale,
                     ..bytemuck::Zeroable::zeroed()
@@ -257,6 +296,17 @@ impl Stage {
             frame: 0,
             still: 0,
             jitter: Vec2::ZERO,
+            previous_jitter: Vec2::ZERO,
+            window: None,
+            noise: None,
+            kept_list: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("list of the rasters"),
+                size: scene.raster_list.size(),
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            triangles: world.meshes.iter().map(|(_, mesh)| mesh.header().source_triangles).collect(),
+            names: parts.into_iter().map(|part| part.name).collect(),
             texture_bytes,
             only_in,
             world,
@@ -268,8 +318,7 @@ impl Stage {
     }
 
     pub fn source_triangles(&self) -> u64 {
-        let of = |instance: &GpuInstance| self.world.meshes[instance.mesh as usize].1.header().source_triangles;
-        self.visible().map(of).sum()
+        self.visible().map(|instance| self.triangles[instance.mesh as usize]).sum()
     }
 
     pub fn visible(&self) -> impl Iterator<Item = &GpuInstance> {
@@ -278,14 +327,18 @@ impl Stage {
 
     /// Triangles of each mesh, counted once.
     pub fn shape_triangles(&self) -> u64 {
-        self.world.meshes.iter().map(|(_, mesh)| mesh.header().source_triangles).sum()
+        self.triangles.iter().sum()
+    }
+
+    pub fn mesh_count(&self) -> usize {
+        self.triangles.len()
     }
 
     /// Turns to a camera and lets the scene start anew. The answer is the fill light there.
     pub fn look(&mut self, view: View3D, light: &Light) -> Fill {
         self.targets = ViewResources::new(&self.gpu, view.extent, u64::from(self.frame + 2) << 32);
         self.still = 0;
-        self.jitter = Vec2::ZERO;
+        (self.jitter, self.previous_jitter) = (Vec2::ZERO, Vec2::ZERO);
         let lit = |lamp: &&(GpuLight, bool, Option<String>)| {
             light.lamps > 0.0 && lamp.2.as_ref().is_none_or(|name| *name == light.name)
         };
@@ -296,17 +349,23 @@ impl Stage {
         };
         self.world.lights = self.lamps.iter().filter(lit).map(dimmed).collect();
         let fill = self.surround(&view, light);
-        self.world.views = vec![view];
+        self.world.views = vec![View3D { cut: true, ..view }];
         for (instance, only_in) in self.world.instances.iter_mut().zip(&self.only_in) {
             let there = only_in.as_ref().is_none_or(|name| *name == light.name);
             instance.flags = instance.flags & !INSTANCE_VISIBLE | if there { INSTANCE_VISIBLE } else { 0 };
         }
         self.gpu.queue.write_buffer(&self.scene.instances, 0, bytemuck::cast_slice(&self.world.instances));
+        // As if frames had been left out, so that every instance is looked at again.
+        self.world.epoch += 2;
         fill
     }
 
+    pub fn fill(&self, eye: Vec3, light: &Light) -> Fill {
+        light.fill(self.room.as_ref(), eye)
+    }
+
     fn surround(&mut self, view: &View3D, light: &Light) -> Fill {
-        let fill = light.fill(self.room.as_ref(), view.camera.position);
+        let fill = self.fill(view.camera.position, light);
         self.world.environment = light.environment(fill);
         fill
     }
@@ -367,19 +426,34 @@ impl Stage {
         let near_camera =
             |l: &GpuLight| GpuLight { position: (Vec3::from(l.position) - view.camera.position).into(), ..*l };
         let lights: Vec<_> = world.lights.iter().map(near_camera).collect();
+        let (hardware, software, sw_max_px) = match self.window {
+            Some(parts) if parts.software => {
+                let choice = self.passes.raster.software.choose(&view.settings, view.extent);
+                (choice.hardware, choice.software, choice.sw_max_px)
+            }
+            _ => (gpu.caps.raster().0, SoftwareRaster::Off, 0.0),
+        };
+        if let Some(parts) = self.window {
+            self.previous_jitter = self.jitter;
+            let moves = parts.jitter && view.settings.taa;
+            self.jitter = if moves { jitter(self.still, view.extent) } else { Vec2::ZERO };
+        } else {
+            self.previous_jitter = self.jitter;
+        }
         let inputs = ViewInputs {
-            frame: self.frame,
+            frame: self.noise.unwrap_or(self.frame),
             instance_count: world.instances.len() as u32,
             page_capacity: self.scene.capacity.virtual_pages,
             size: view.extent,
             jitter: self.jitter,
-            previous_jitter: self.jitter,
+            previous_jitter: self.previous_jitter,
             hzb_valid: self.still > 1,
-            ..Default::default()
+            sw_max_px,
         };
         let write = |buffer: &wgpu::Buffer, bytes: &[u8]| gpu.queue.write_buffer(buffer, 0, bytes);
         write(&self.scene.lights, bytemuck::cast_slice(&lights));
         write(&self.scene.environment, bytemuck::bytes_of(&world.environment));
+        horizon::render3d::gi::draw_probes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
         write(&self.targets.uniform, bytemuck::bytes_of(&gpu_view(view, &inputs)));
         let mut encoder = self.device.encoder("show");
         around(0, &mut encoder);
@@ -394,28 +468,86 @@ impl Stage {
                 view_index: 0,
                 frame: self.frame,
                 bvh_levels: self.passes.stream.bvh_levels(),
-                hardware: gpu.caps.raster().0,
-                software: SoftwareRaster::Off,
+                hardware,
+                software,
             };
             self.passes.step(*step, &mut ctx);
             around(number + 1, &mut encoder);
         }
+        self.world.views[0].cut = false;
+        // Each mesh is named once, as the engine does it.
+        self.world.meshes.clear();
         encoder
     }
 
     /// Draws frames until no page is missing.
     pub fn settle(&mut self) -> Outcome<()> {
         let mut quiet = 0;
+        // A window gives light probes little of each frame, and nobody watches here.
+        let faces = std::mem::replace(&mut self.world.views[0].settings.light_probe_faces, 96);
         for _ in 0..1000 {
             let encoder = self.record(|_, _| ());
             self.device.submit(encoder);
             self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
-            quiet = if self.passes.stream.stats().pages_missing == 0 { quiet + 1 } else { 0 };
+            let left = self.passes.gi.counts()[1];
+            quiet = if self.passes.stream.stats().pages_missing == 0 && left == 0 { quiet + 1 } else { 0 };
             if self.still > 8 && quiet > 4 {
+                self.world.views[0].settings.light_probe_faces = faces;
                 return Ok(());
             }
         }
-        Err(format!("pages are still missing: {:?}", self.passes.stream.stats()).into())
+        let left = self.passes.gi.counts()[1];
+        Err(format!("pages or {left} light probes are still missing: {:?}", self.passes.stream.stats()).into())
+    }
+
+    /// From now on frames are drawn as in a window, without the parts that are left out.
+    pub fn like_a_window(&mut self, parts: Option<Parts>) {
+        self.window = parts;
+        self.noise = parts.filter(|parts| !parts.noise).map(|_| self.frame);
+    }
+
+    /// The next frame as the window shows it.
+    pub fn shown(&mut self) -> Outcome<Vec<[u8; 4]>> {
+        // The shadow pages use the list of the rasters for themselves later in the frame.
+        let (list, kept) = (self.scene.raster_list.clone(), self.kept_list.clone());
+        let encoder = self.record(|number, encoder| {
+            if FRAME.get(number) == Some(&Step::ShadowPages) {
+                encoder.copy_buffer_to_buffer(&list, 0, &kept, 0, list.size());
+            }
+        });
+        let texels: Vec<u32> = self.read(encoder, &self.targets.layer.texture)?;
+        let byte = |texel: u32, shift: u32| (((texel >> shift & 1023) * 255 + 511) / 1023) as u8;
+        Ok(texels.iter().map(|t| [byte(*t, 0), byte(*t, 10), byte(*t, 20), 255]).collect())
+    }
+
+    /// The clusters of the last frame by instance and number, with what drew them.
+    pub fn list(&self) -> Outcome<BTreeMap<(u32, u32), Bin>> {
+        let counters: Vec<u32> = self.buffer(&self.scene.counters, 0, u64::from(COUNTER_WORDS) * 4)?;
+        let size = size_of::<GpuVisibleCluster>() as u64;
+        let count = u64::from(counters[C_VISIBLE as usize].clamp(1, VISIBLE_CAP));
+        let visible: Vec<GpuVisibleCluster> = self.buffer(&self.scene.visible_clusters, 0, count * size)?;
+        let mut list = BTreeMap::new();
+        for (number, bin) in [(BIN_OPAQUE, Bin::Opaque), (BIN_MASKED, Bin::Masked), (BIN_SOFTWARE, Bin::Software)] {
+            let count = u64::from(counters[(C_RASTER + number) as usize].min(VISIBLE_CAP));
+            if count == 0 {
+                continue;
+            }
+            let from = u64::from(number * VISIBLE_CAP) * 4;
+            let places: Vec<u32> = self.buffer(&self.kept_list, from, count * 4)?;
+            let named = |at: &u32| visible.get(*at as usize).map(|v| ((v.instance, v.cluster), bin));
+            list.extend(places.iter().filter_map(named));
+        }
+        Ok(list)
+    }
+
+    pub fn name_of(&self, instance: u32) -> &str {
+        &self.names[self.world.instances[instance as usize].mesh as usize]
+    }
+
+    /// Changes when a page of a shadow map gets another place or loses it.
+    pub fn shadow_table_print(&self) -> Outcome<u32> {
+        let table: Vec<u32> = self.buffer(&self.scene.shadow_table, 0, self.scene.shadow_table.size())?;
+        Ok(table.iter().fold(0x811c_9dc5, |print, word| (print ^ word).wrapping_mul(0x0100_0193)))
     }
 
     /// The light of a frame in cd/m², with the picture moved by `jitter` pixels.

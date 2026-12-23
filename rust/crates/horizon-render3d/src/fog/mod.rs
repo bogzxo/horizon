@@ -1,17 +1,351 @@
-//! Volumetric fog and aerial perspective (plan section 7.5). Slot 4C fills it.
+//! Volumetric fog (plan section 7.5): a volume of 160 x 90 x 64 froxels in front of the camera, with the light that the air
+//! in each sends to the camera. The sun and the lamps come through the same shadows as on surfaces, so shafts of light need
+//! nothing more, and inside a volume of light probes the rest of the light comes from the probes. Aerial perspective, the
+//! air of a clear day over kilometres, is in `sky/`.
+//!
+//! Without fog in the world nothing is made and nothing runs.
 
+use bytemuck::{Pod, Zeroable};
+use glam::Vec3;
+use horizon_nanite::gpu::{GpuEnvironment, GpuFroxelView, GpuView};
+use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureViewDimension};
+
+use crate::capture::view_slots;
 use crate::frame::FrameContext;
-use crate::pass::PassDesc;
-use crate::resources::Gpu;
+use crate::gi::{Gi, GpuVolumes, probe_bindings};
+use crate::light::{FROXEL_GRID, froxel_view};
+use crate::pass::*;
+use crate::resources::{Gpu, HDR_FORMAT, storage_buffer, uniform_buffer};
+use crate::shaders::{COMMON, FOG, GI, SHADOW, TYPES};
+use crate::shadow::{sample_bindings, sample_entries};
+use crate::sky::{GpuSkyLight, SKY_LIGHT, begin_over_hdr, bind, filtering, over_hdr, texture_smooth};
 
-pub const PASSES: &[PassDesc] = &[];
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
 
-pub struct Fog;
+const C: ShaderStages = ShaderStages::COMPUTE;
+const F: ShaderStages = ShaderStages::FRAGMENT;
+const DEEP: TextureViewDimension = TextureViewDimension::D3;
+const SHADER: &[&str] = &[COMMON, TYPES, SKY_LIGHT, SHADOW, FROXEL_GRID, GI, FOG];
+
+/// `FOG_SIZE` in fog.wgsl.
+const SIZE: [u32; 3] = [160, 90, 64];
+/// The share of a new frame once the history is long enough. The places in a froxel come again after 16 frames, and the
+/// history is longer than that.
+const FRESH: f32 = 0.05;
+
+const fn written(binding: u32) -> BindGroupLayoutEntry {
+    let ty = wgpu::BindingType::StorageTexture {
+        access: wgpu::StorageTextureAccess::WriteOnly,
+        format: HDR_FORMAT,
+        view_dimension: DEEP,
+    };
+    BindGroupLayoutEntry { binding, visibility: C, ty, count: None }
+}
+
+pub const PASSES: &[PassDesc] = &[
+    PassDesc {
+        entry: "cs_fog_light",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 6,
+        shader: SHADER,
+        groups: &[
+            &[
+                uniform::<GpuView>(0, C),
+                uniform::<GpuEnvironment>(1, C),
+                uniform::<GpuFroxelView>(2, C),
+                uniform::<GpuFogView>(3, C),
+                uniform::<GpuSkyLight>(4, C),
+                filtering(5, C),
+                texture_smooth(6, C, DEEP),
+                written(7),
+            ],
+            &probe_bindings(C),
+            &[storage(0, C), storage(1, C)],
+            &sample_bindings(C),
+        ],
+    },
+    PassDesc {
+        entry: "cs_fog_sum",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 0,
+        shader: SHADER,
+        groups: &[&[
+            uniform::<GpuView>(0, C),
+            uniform::<GpuEnvironment>(1, C),
+            uniform::<GpuFroxelView>(2, C),
+            texture_smooth(6, C, DEEP),
+            written(7),
+        ]],
+    },
+    PassDesc {
+        entry: "vs_fog",
+        also: &["fs_fog"],
+        kind: PassKind::Draw,
+        max_storage: 0,
+        shader: SHADER,
+        groups: &[&[
+            uniform::<GpuView>(0, F),
+            uniform::<GpuEnvironment>(1, F),
+            uniform::<GpuFroxelView>(2, F),
+            filtering(5, F),
+            texture_smooth(6, F, DEEP),
+            texture_depth(8, F),
+        ]],
+    },
+];
+const LIGHT: usize = 0;
+const SUM: usize = 1;
+const DRAW: usize = 2;
+
+/// `FogView` in fog.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct GpuFogView {
+    before: [[f32; 4]; 4],
+    moved: [f32; 3],
+    fresh: f32,
+    jitter: [f32; 3],
+    gi: u32,
+    tan_before: [f32; 2],
+    pad: [f32; 2],
+}
+
+/// Pipelines, and what stands in for probes where there are none. Made when the first fog is seen.
+struct Tools {
+    layouts: [Vec<wgpu::BindGroupLayout>; 3],
+    light: wgpu::ComputePipeline,
+    sum: wgpu::ComputePipeline,
+    draw: wgpu::RenderPipeline,
+    no_probes: wgpu::BindGroup,
+}
+
+impl Tools {
+    fn new(gpu: &Gpu, sampler: &wgpu::Sampler) -> Self {
+        let layouts = [LIGHT, SUM, DRAW].map(|at| PASSES[at].bind_group_layouts(&gpu.device));
+        let compute = |at: usize| {
+            let pass = &PASSES[at];
+            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(pass.entry),
+                source: wgpu::ShaderSource::Wgsl(pass.source().into()),
+            });
+            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(pass.entry),
+                layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[at])),
+                module: &module,
+                entry_point: Some(pass.entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let (volumes, places, sight) = (
+            uniform_buffer(gpu, "no probe volumes", size_of::<GpuVolumes>() as u64),
+            storage_buffer(gpu, "no places", 16),
+            storage_buffer(gpu, "no sight", 16),
+        );
+        let light = crate::resources::Target::new(gpu, "no probes", [1; 2], 1, HDR_FORMAT, wgpu::TextureUsages::empty());
+        let entries = [
+            (0, volumes.as_entire_binding()),
+            (1, BindingResource::TextureView(&light.view)),
+            (2, BindingResource::Sampler(sampler)),
+            (3, places.as_entire_binding()),
+            (4, sight.as_entire_binding()),
+        ];
+        let (everywhere, lost) = (wgpu::CompareFunction::Always, wgpu::BlendFactor::OneMinusSrcAlpha);
+        Self {
+            no_probes: bind(gpu, "no probes", &layouts[LIGHT][1], &entries),
+            light: compute(LIGHT),
+            sum: compute(SUM),
+            draw: over_hdr(gpu, &PASSES[DRAW], &layouts[DRAW], everywhere, lost),
+            layouts,
+        }
+    }
+}
+
+struct Groups {
+    /// The generations of the scene, the view and the sky, and those of the probes.
+    made_for: ([u64; 3], Option<[u64; 3]>),
+    /// By the volume that the light goes to.
+    light: [wgpu::BindGroup; 2],
+    sum: [wgpu::BindGroup; 2],
+    probes: Option<wgpu::BindGroup>,
+    lamps: wgpu::BindGroup,
+    shadows: wgpu::BindGroup,
+    draw: [wgpu::BindGroup; 2],
+}
+
+struct ViewState {
+    inputs: wgpu::Buffer,
+    /// One gets the light of this frame. The other has that of the frame before, and once that was read it gets the sum.
+    volumes: [wgpu::TextureView; 2],
+    groups: Option<Groups>,
+    /// The last frame with fog, its froxels and its camera.
+    last: Option<(u32, GpuFroxelView, Vec3)>,
+    /// Frames that the history holds.
+    length: u32,
+}
+
+impl ViewState {
+    fn new(gpu: &Gpu) -> Self {
+        let volume = |label| {
+            let [width, height, depth_or_array_layers] = SIZE;
+            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: HDR_FORMAT,
+                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            texture.create_view(&Default::default())
+        };
+        Self {
+            inputs: uniform_buffer(gpu, "fog view", size_of::<GpuFogView>() as u64),
+            volumes: [volume("fog 0"), volume("fog 1")],
+            groups: None,
+            last: None,
+            length: 0,
+        }
+    }
+
+    fn groups(&self, ctx: &FrameContext<'_>, tools: &Tools, gi: &Gi, made_for: ([u64; 3], Option<[u64; 3]>)) -> Groups {
+        use BindingResource::{Sampler, TextureView};
+        let (gpu, scene) = (ctx.gpu, &*ctx.scene);
+        let base = [
+            (0, ctx.targets.uniform.as_entire_binding()),
+            (1, scene.environment.as_entire_binding()),
+            (2, scene.froxel_view.as_entire_binding()),
+        ];
+        let light = [0, 1].map(|to: usize| {
+            let mut all = base.to_vec();
+            all.extend([
+                (3, self.inputs.as_entire_binding()),
+                (4, scene.sky.light.as_entire_binding()),
+                (5, Sampler(&scene.sky.sampler)),
+                (6, TextureView(&self.volumes[1 - to])),
+                (7, TextureView(&self.volumes[to])),
+            ]);
+            bind(gpu, "light in the fog", &tools.layouts[LIGHT][0], &all)
+        });
+        let sum = [0, 1].map(|to: usize| {
+            let mut all = base.to_vec();
+            all.extend([(6, TextureView(&self.volumes[to])), (7, TextureView(&self.volumes[1 - to]))]);
+            bind(gpu, "sum of the fog", &tools.layouts[SUM][0], &all)
+        });
+        let draw = [0, 1].map(|to: usize| {
+            let mut all = base.to_vec();
+            all.extend([
+                (5, Sampler(&scene.sky.sampler)),
+                (6, TextureView(&self.volumes[1 - to])),
+                (8, TextureView(&ctx.targets.depth.view)),
+            ]);
+            bind(gpu, "fog", &tools.layouts[DRAW][0], &all)
+        });
+        let lamps = [(0, scene.lights.as_entire_binding()), (1, scene.light_masks.as_entire_binding())];
+        Groups {
+            made_for,
+            light,
+            sum,
+            probes: gi.lent(ctx.view_index).map(|(_, all)| bind(gpu, "probes in the fog", &tools.layouts[LIGHT][1], &all)),
+            lamps: bind(gpu, "lamps in the fog", &tools.layouts[LIGHT][2], &lamps),
+            shadows: gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shadows in the fog"),
+                layout: &tools.layouts[LIGHT][3],
+                entries: &sample_entries(scene),
+            }),
+            draw,
+        }
+    }
+}
+
+/// The place in a froxel that a frame asks, from -0.5 to 0.5 each way.
+fn jitter(frame: u32) -> [f32; 3] {
+    let within = |base: u32| {
+        let (mut left, mut part, mut sum) = (frame % 16 + 1, 1.0, 0.0);
+        while left > 0 {
+            part /= base as f32;
+            sum += part * (left % base) as f32;
+            left /= base;
+        }
+        sum - 0.5
+    };
+    [within(2), within(3), within(5)]
+}
+
+pub struct Fog {
+    tools: Option<Tools>,
+    views: Vec<Option<ViewState>>,
+}
 
 impl Fog {
     pub fn new(_gpu: &Gpu) -> Self {
-        Self
+        Self { tools: None, views: vec![] }
     }
+
     /// Leaves `ViewResources::fog` and lays it over the HDR colour.
-    pub fn record(&mut self, _ctx: &mut FrameContext<'_>) {}
+    pub fn record(&mut self, ctx: &mut FrameContext<'_>, gi: &Gi) {
+        self.views.resize_with(view_slots(ctx), || None);
+        let slot = &mut self.views[ctx.view_index];
+        if ctx.targets.capture || ctx.environment().fog_density <= 0.0 {
+            if slot.take().is_some() {
+                ctx.targets.no_fog(ctx.gpu);
+            }
+            return;
+        }
+        let tools = self.tools.get_or_insert_with(|| Tools::new(ctx.gpu, &ctx.scene.sky.sampler));
+        let state = slot.get_or_insert_with(|| ViewState::new(ctx.gpu));
+        let [even, odd] = &state.volumes;
+        if ctx.targets.fog != [odd.clone(), even.clone()] {
+            ctx.targets.fog = [odd.clone(), even.clone()];
+            ctx.targets.changed();
+        }
+        let generations = [ctx.scene.generation(), ctx.targets.generation(), ctx.scene.sky.generation()];
+        let made_for = (generations, gi.lent(ctx.view_index).map(|(made_for, _)| made_for));
+        if state.groups.as_ref().is_none_or(|g| g.made_for != made_for) {
+            state.groups = Some(state.groups(ctx, tools, gi, made_for));
+        }
+        let Some(groups) = &state.groups else { return };
+
+        let now = froxel_view(ctx.view, ctx.targets.size, ctx.world.lights.len() as u32);
+        let camera = ctx.view.camera.position;
+        let last = state.last.filter(|(frame, ..)| !ctx.view.cut && ctx.frame.wrapping_sub(*frame) == 1);
+        state.length = if last.is_some() { (state.length + 1).min(1000) } else { 0 };
+        let (_, before, from) = last.unwrap_or((0, now, camera));
+        state.last = Some((ctx.frame, now, camera));
+        let inputs = GpuFogView {
+            before: before.view,
+            moved: (camera - from).into(),
+            // Nothing is kept of the first frame. The sun has no shadows in it yet, and shone through every roof for seconds.
+            fresh: (1.0 / state.length.max(1) as f32).max(FRESH),
+            jitter: jitter(ctx.frame),
+            gi: ctx.environment().gi_mode.min(ctx.view.settings.gi as u32),
+            tan_before: before.tan_half,
+            pad: [0.0; 2],
+        };
+        ctx.gpu.queue.write_buffer(&state.inputs, 0, bytemuck::bytes_of(&inputs));
+
+        let to = (ctx.frame & 1) as usize;
+        let [width, height, depth] = SIZE;
+        let mut pass =
+            ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("fog"), timestamp_writes: None });
+        pass.set_pipeline(&tools.light);
+        pass.set_bind_group(0, &groups.light[to], &[]);
+        pass.set_bind_group(1, groups.probes.as_ref().unwrap_or(&tools.no_probes), &[]);
+        pass.set_bind_group(2, &groups.lamps, &[]);
+        pass.set_bind_group(3, &groups.shadows, &[]);
+        pass.dispatch_workgroups(width.div_ceil(4), height.div_ceil(4), depth.div_ceil(4));
+        pass.set_pipeline(&tools.sum);
+        pass.set_bind_group(0, &groups.sum[to], &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        drop(pass);
+        let mut pass = begin_over_hdr(ctx.encoder, ctx.targets, "fog");
+        pass.set_pipeline(&tools.draw);
+        pass.set_bind_group(0, &groups.draw[to], &[]);
+        pass.draw(0..3, 0..1);
+    }
 }

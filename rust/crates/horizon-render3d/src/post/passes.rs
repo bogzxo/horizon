@@ -141,9 +141,8 @@ pub(super) struct GtaoInputs {
     pub radius: f32,
     pub pixels: f32,
     pub far: f32,
-    pub turn: f32,
-    pub shift: f32,
     pub most: f32,
+    pub _pad: [f32; 2],
 }
 
 /// `PostInputs` in state.wgsl.

@@ -1125,6 +1125,51 @@ pub fn time(rig: &Rig, stage: &mut Stage, moving: bool) -> Vec<f64> {
     times.into_iter().map(middle).collect()
 }
 
+/// A leaf seen from below, with the sun and a lamp above it and a roof over its right half.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_leaf_lit_from_behind_shines() {
+    Rig::each(module_path!(), "a_leaf_lit_from_behind_shines", |rig| {
+        let color = Vec3::new(0.2, 0.5, 0.1);
+        let shoot = |shader_class, lamps: bool| {
+            let camera = looking(Vec3::new(0.0, 0.0, 0.01), Vec3::new(0.0, 2.0, 0.0));
+            let mut stage = Stage::new(&rig, gi_view([160, 90], camera, GiMode::Off));
+            let mut leaf = primitives::plane(8.0, 4);
+            leaf.slots[0].raster = horizon_nanite::mesh3d::RasterClass::Masked;
+            let (leaf, roof) = (stage.cook(&leaf), stage.cook(&primitives::cuboid(Vec3::new(8.0, 0.2, 8.0))));
+            let base_color = color.extend(1.0).into();
+            let (flags, reserved) = (MATERIAL_TWO_SIDED, [0.6, 0.0, 0.0, 0.0]);
+            let material = GpuMaterial { base_color, roughness: 1.0, shader_class, flags, reserved, ..Default::default() };
+            stage.place(leaf, Vec3::new(0.0, 2.0, 0.0), Quat::IDENTITY, Vec3::ONE, material);
+            stage.place(roof, Vec3::new(4.2, 3.0, 0.0), Quat::IDENTITY, Vec3::ONE, GpuMaterial::default());
+            let above = GpuLight { shadow: LIGHT_CASTS_SHADOWS, ..lamp(Vec3::new(0.0, 4.0, 0.0), Vec3::splat(4000.0), 50.0) };
+            stage.world.lights = if lamps { vec![above] } else { vec![] };
+            stage.world.environment = GpuEnvironment {
+                sun_direction: [0.0, -1.0, 0.0],
+                sun_cos_radius: 0.265f32.to_radians().cos(),
+                sun_color: [if lamps { 0.0 } else { 1000.0 }; 3],
+                flags: SUN_SHADOWS,
+                ..Default::default()
+            };
+            stage.settle(&rig);
+            let hdr = stage.shoot(&rig).hdr;
+            [hdr[45 * 160 + 45], hdr[45 * 160 + 115]]
+        };
+        for lamps in [false, true] {
+            let (open, roofed) = (shoot(CLASS_FOLIAGE, lamps), shoot(CLASS_STANDARD, lamps));
+            println!("{:6} lamps {lamps}: a leaf {open:?}, anything else {roofed:?}", rig.name);
+            let [a, b] = [open[0], open[1]].map(|c| c.max_element());
+            assert!(a > 1.0 && b < a * 0.01, "{open:?}: light on the left, the shadow of the roof on the right");
+            assert!((open[0] / open[0].y - color / color.y).abs().max_element() < 0.02, "it has the colour of the leaf");
+            if !lamps {
+                let expected = color.y * 0.6 * 1000.0 / std::f32::consts::PI;
+                assert!((open[0].y / expected - 1.0).abs() < 0.02, "{open:?} instead of {expected}");
+            }
+            assert!(roofed.iter().all(|c| c.max_element() == 0.0), "{roofed:?}: no light comes through anything else");
+        }
+    });
+}
+
 /// Lights that can reach the same point have different bits, and where too many of them do the last ones have none.
 #[test]
 fn lights_that_meet_have_different_bits() {

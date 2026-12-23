@@ -249,13 +249,52 @@ fn a_counterfactual_run_shows_both_paths_and_changes_nothing() {
 
 #[test]
 fn a_moved_entity_names_the_line_that_moved_it() {
-    let (host, world, hero) = run_recorded(3);
-    let writer = host.pose_writer(&world, hero).expect("the script moved it");
+    let (mut host, mut world, hero) = run_recorded(3);
+    let before = host.state_digest(&world).unwrap();
+    let writer = host.last_pose_writer(&mut world, DT, hero).expect("the script moved it");
     assert_eq!(writer.path, "scripts/Probe.hor");
     assert_eq!(writer.line, 6);
     assert_eq!(writer.hook, "on fixed_tick");
     assert_eq!(writer.tick, 3);
     assert_eq!(host.scene_path(hero), Some("Hero"));
+    assert!(host.state_digest(&world).unwrap() == before, "asking changed something");
+}
+
+#[test]
+fn the_line_that_moved_it_is_one_that_ran() {
+    let source = "behaviour Turner() {
+    on fixed_tick(dt) {
+        if (input.axis(\"move\") > 5.0) { this.leap(); }
+        this.walk();
+    }
+    func leap() {
+        me.position = vec(100.0, 0.0);
+    }
+    func walk() {
+        me.position = me.position + vec(1.0, 0.0);
+    }
+}
+";
+    let (mut host, mut world, ids) = boot(source, &[("Hero", "Turner")]);
+    host.record_history(64);
+    for _ in 0..3 {
+        tick(&mut host, &mut world);
+    }
+    assert!(host.line_counts().is_empty(), "recording alone counts nothing");
+    let writer = host.last_pose_writer(&mut world, DT, ids[0]).expect("the script moved it");
+    assert_eq!(writer.line, 10);
+    assert!(!host.vm().counters_enabled());
+}
+
+#[test]
+fn lines_are_counted_while_somebody_asks() {
+    let (mut host, mut world, _) = run_recorded(3);
+    assert!(host.heatmap().is_empty(), "asking starts it");
+    for _ in 0..4 {
+        tick(&mut host, &mut world);
+    }
+    let heat = host.heatmap();
+    assert!(heat.iter().any(|l| l.line == 6 && l.executions == 4), "{heat:?}");
 }
 
 #[test]

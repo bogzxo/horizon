@@ -7,16 +7,17 @@
 const GUARD = 128.0;
 
 /// Whether the cluster stands in for a finer one that isn't in memory yet.
-fn is_rough(c: GpuClusterHeader, instance: u32, view: u32) -> bool {
+fn is_rough(c: GpuClusterHeader, instance: u32, aim: u32) -> bool {
+    let view = view_of_aim(aim);
     if c.child_page == NONE || page_slots[c.child_page] != NONE { return false; }
-    let error = c.self_error * instances[instance].max_scale * page_views[view].lod_scale;
+    let error = c.self_error * instances[instance].max_scale * lod_scale_of(aim);
     if page_views[view].kind == 0u { return error > 1.0; }
     let away = length(to_world(instances[instance].world, c.lod_sphere.xyz) - page_views[view].origin);
     return error > max(away - c.lod_sphere.w * instances[instance].max_scale, page_views[view].near);
 }
-fn bin_of(foot: Footprint, scale: f32, place: vec2<u32>, masked: u32) -> u32 {
+fn bin_of(foot: Footprint, place: vec2<u32>, masked: u32) -> u32 {
     let start = vec2<f32>(place * PAGE);
-    let far = foot.beside || any(foot.lo * scale < start - GUARD) || any(foot.hi * scale > start + f32(PAGE) + GUARD);
+    let far = foot.beside || any(foot.lo < start - GUARD) || any(foot.hi > start + f32(PAGE) + GUARD);
     return masked + select(0u, 2u, far);
 }
 
@@ -32,36 +33,29 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     let at = number(group, local);
     if at >= min(counters[C_VISIBLE], VISIBLE_CAP) { return; }
     let item = visible_clusters[at];
-    let view = item.instance >> VIEW_SHIFT;
+    let aim = item.instance >> VIEW_SHIFT;
     let instance = item.instance & ((1u << VIEW_SHIFT) - 1u);
     let c = headers[item.cluster];
     let world = instances[instance].world;
     // The finer shape that is missing may reach into a page this one doesn't touch, and that page has to wait too.
-    let rough = is_rough(c, instance, view);
+    let rough = is_rough(c, instance, aim);
     let more = select(0.0, c.self_error * instances[instance].max_scale, rough);
-    let foot = footprint(view, to_world(world, c.cull_center), to_world_extent(world, c.half_extent) + more);
-    var found = all_of(view);
-    if !foot.beside { found = touched(view, foot.lo, foot.hi); }
+    let foot = footprint(aim, to_world(world, c.cull_center), to_world_extent(world, c.half_extent) + more);
+    var found = all_of(aim);
+    if !foot.beside { found = touched(aim, foot.lo, foot.hi); }
     if !found.any { return; }
-    let local_light = page_views[view].kind != 0u;
-    let whole = page_views[view].base + WHOLE;
-    let has_whole = local_light && is_drawn(whole);
-    let whole_scale = 1.0 / f32(page_views[view].side);
-    let is_masked = ((c.layout_bits >> 8u) & 1u) != 0u || (instances[instance].flags & INSTANCE_FORCE_MASKED) != 0u;
+    // Leaves without holes need no look at their map. The pipelines without one draw both sides, as leaves need it.
+    let flags = instances[instance].flags;
+    let is_masked = (flags & INSTANCE_NO_HOLES) == 0u && (((c.layout_bits >> 8u) & 1u) != 0u || (flags & INSTANCE_FORCE_MASKED) != 0u);
     let masked = select(BIN_OPAQUE, BIN_MASKED, is_masked);
     var next = vec4<u32>(0u);
     // Counts, takes its places, and then fills them.
     for (var round = 0u; round < 2u; round++) {
-        if has_whole {
-            let bin = bin_of(foot, whole_scale, vec2<u32>(0u), masked);
-            if round == 1u { put_pair(bin, next[bin], at, whole, rough); }
-            next += one_in(bin);
-        }
         for (var row = found.lo.y; row <= found.hi.y; row++) {
             for (var column = found.lo.x; column <= found.hi.x; column++) {
-                let page = page_at(view, vec2<u32>(column, row));
+                let page = page_at(aim, vec2<u32>(column, row));
                 if !is_drawn(page) { continue; }
-                let bin = bin_of(foot, 1.0, vec2<u32>(column, row), masked);
+                let bin = bin_of(foot, vec2<u32>(column, row), masked);
                 if round == 1u { put_pair(bin, next[bin], at, page, rough); }
                 next += one_in(bin);
             }

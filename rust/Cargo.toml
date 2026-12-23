@@ -18,6 +18,7 @@ hidl-runtime = { path = "../../hidl/rust/crates/hidl-runtime", features = ["vm",
 hidl-aot = { path = "../../hidl/rust/crates/hidl-aot" }
 hidl-native = { path = "../../hidl/rust/crates/hidl-native" }
 hidl-std = { path = "../../hidl/rust/crates/hidl-std", default-features = false }
+hidl-debug = { path = "../../hidl/rust/crates/hidl-debug" }
 horizon-physics2d = { path = "crates/horizon-physics2d" }
 horizon-input = { path = "crates/horizon-input" }
 horizon-audio = { path = "crates/horizon-audio" }
@@ -86,7 +87,7 @@ publish.workspace = true
 [features]
 allocation-counts = ["dep:allocation-counter"]
 default = ["gameplay", "assets", "tools", "audio", "editor", "effects", "gamepad", "scripting"]
-scripting = ["gameplay", "assets", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-std", "dep:libm"]
+scripting = ["gameplay", "assets", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-native", "dep:hidl-std", "dep:hidl-debug"]
 gameplay = ["dep:horizon-physics2d", "horizon-physics2d/gpu-particles", "dep:horizon-particles", "horizon-tilemap?/physics2d", "horizon-tilemap?/particles"]
 assets = ["dep:horizon-hidl", "dep:horizon-content", "dep:horizon-atlas", "horizon-atlas/content", "dep:horizon-tilemap", "horizon-tilemap/content", "horizon-audio?/content"]
 tools = ["dep:horizon-tooling", "dep:horizon-bridge"]
@@ -115,8 +116,7 @@ horizon-hidl = { workspace = true, optional = true }
 hidl-compiler = { workspace = true, optional = true }
 hidl-runtime = { workspace = true, optional = true }
 hidl-std = { workspace = true, optional = true }
-# The same version and features as hidl-std, whose sin and cos the scripts' own have to match.
-libm = { version = "=0.2.16", default-features = false, features = ["force-soft-floats"], optional = true }
+hidl-debug = { workspace = true, optional = true }
 horizon-physics2d = { workspace = true, optional = true }
 horizon-input.workspace = true
 horizon-audio = { workspace = true, optional = true }
@@ -146,6 +146,10 @@ horizon-blockout3d = { workspace = true, optional = true }
 # Loads and makes NativeAOT images of scripts, see src/gameplay/native.rs.
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 hidl-aot = { workspace = true, optional = true }
+
+# Compiles the scripts of a game that is being worked on, while they run. Phones do not allow it.
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
+hidl-native = { workspace = true, optional = true }
 
 # The tests run the character controller on the JIT too.
 [target.'cfg(target_arch = "x86_64")'.dev-dependencies]

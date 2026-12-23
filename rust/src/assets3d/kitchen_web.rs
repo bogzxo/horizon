@@ -12,6 +12,16 @@ pub(super) struct Kitchen {
     root: PathBuf,
 }
 
+/// Holds nothing, because no model is opened here.
+pub(super) struct Shelf;
+pub(super) struct ShelfUse;
+
+impl ShelfUse {
+    pub fn new(_: &Arc<Shelf>) -> Self {
+        Self
+    }
+}
+
 impl Kitchen {
     pub fn new(root: PathBuf) -> Self {
         Self { root }
@@ -22,6 +32,10 @@ impl Kitchen {
     }
 
     pub fn changed(&self) {}
+
+    pub fn shelf(&self, _: &str) -> Arc<Shelf> {
+        Arc::new(Shelf)
+    }
 
     pub fn clean(&self) -> usize {
         0

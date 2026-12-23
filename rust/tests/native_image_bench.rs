@@ -198,7 +198,7 @@ fn load(packs: &Packs, arm: Arm) -> Loaded {
         Arm::Vm => assert_eq!(*host.tier(), ScriptTier::Vm),
         _ => assert!(matches!(host.tier(), ScriptTier::Native { .. }), "{}", host.tier()),
     }
-    if arm == Arm::Bytecode {
+    if arm != Arm::Native {
         host.vm_mut().remove_native();
     }
     Loaded { host, assets, scene, scripts_ms }

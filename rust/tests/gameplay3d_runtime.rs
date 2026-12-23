@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeMap, fmt::Write as _, fs, io, path::Path, sync::Arc};
 
-use hidl_compiler::gameplay::schema::{self, Component, D3, Member, MemberKind};
+use hidl_compiler::gameplay::schema::{self, Component, D2, D3, Member, MemberKind};
 use horizon::{
     assets2d::{Assets2D, PropertyKind, Registry, SceneAssets, SceneSpec, SpawnReport},
     components3d::{Camera3D, RigidBody3D, WorldEnvironment3D},
@@ -94,7 +94,9 @@ fn boot(files: &Files, scene: &str, make: impl FnOnce(ScriptProject, Option<Scen
 }
 
 fn on_the_vm(project: ScriptProject, assets: Option<SceneAssets>) -> GameplayHost {
-    GameplayHost::for_project(project, assets).unwrap_or_else(|e| panic!("{e}"))
+    let mut host = GameplayHost::for_project(project, assets).unwrap();
+    host.vm_mut().remove_native();
+    host
 }
 
 impl Game {
@@ -270,6 +272,65 @@ fn host_binds_every_schema_entry() {
 fn registered() -> Vec<String> {
     let components = Registry::standard().components().into_iter();
     components.map(|c| c.short_name).filter(|name| name.ends_with("3D")).collect()
+}
+
+/// `hidl check` says that a component of a 2D game has no such member when the table has none. So the table has
+/// everything a script can read or write there, and nothing else.
+#[test]
+fn the_table_of_the_2d_components_is_what_scripts_find() {
+    let registry = Registry::standard();
+    let mut body = String::new();
+    let mut scene = String::from("scene 2d\nentity Probe { Probe probe {} }\n");
+    // Every entity has a transform. It is no part of it that a script finds.
+    for component in D2.components.iter().filter(|c| c.name != "Transform2D") {
+        let name = component.name;
+        for property in registry.properties(name).unwrap() {
+            let snake: String = (property.name.char_indices())
+                .flat_map(|(at, c)| (at > 0 && c.is_uppercase()).then_some('_').into_iter().chain(c.to_lowercase()))
+                .collect();
+            assert!(component.members.iter().any(|m| m.name == snake), "{name}.{snake} is not in the table");
+        }
+        // A map is the only one that needs a file.
+        let given = if name == "Tilemap2D" { "asset_path: \"maps/small.tmx\"" } else { "" };
+        let _ = writeln!(scene, "entity Has{name} {{ {name} part {{ {given} }} }}");
+        for member in component.members.iter().filter(|m| m.kind != MemberKind::Event) {
+            // What can only be read is there once a document has set it. An old name can only be set.
+            if member.writable || member.kind == MemberKind::Method {
+                let _ = writeln!(body, "seen = scene.Has{name}.part.{};", member.name);
+            }
+            for old in member.aliases {
+                let _ = writeln!(body, "scene.Has{name}.part.{old} = scene.Has{name}.part.{};", member.name);
+            }
+        }
+    }
+    let map = r#"<map version="1.0" orientation="orthogonal" width="1" height="1" tilewidth="8" tileheight="8"></map>"#;
+    let script = format!(
+        "behaviour Probe {{ var ran: int = 0; on fixed_tick(dt) {{ var seen: dynamic = null;\n{body} this.ran += 1; }} }}"
+    );
+    let files = [("scripts/Probe.hor", script.as_str()), ("scenes/Main.scene.hor", &scene), ("maps/small.tmx", map)];
+    let mut game = boot(&Files::new(&files), "scenes/Main.scene.hor", on_the_vm);
+    game.step();
+    assert_eq!((game.number("ran"), game.host.take_output().as_str()), (1.0, ""));
+}
+
+/// The compiler refuses this. It can't know what `query` finds, though, so the game says it as well, once.
+#[test]
+fn a_member_that_is_not_there_is_reported_when_a_script_sets_it() {
+    let script = "behaviour Probe { on fixed_tick(dt) {
+        for (sign in world.query(\"crate\")) { sign.look.order = 3; sign.look.sorting_order = 4; }
+    } }";
+    let scene = "scene 2d
+        entity Probe { Probe probe {} }
+        entity A { tag: crate Sprite2D look {} }
+        entity B { tag: crate Sprite2D look {} }";
+    let files = Files::new(&[("scripts/Probe.hor", script), ("scenes/Main.scene.hor", scene)]);
+    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
+    for _ in 0..3 {
+        game.step();
+    }
+    assert_eq!(game.host.take_output(), "'look' has no 'order' that a script can set. Setting it does nothing.\n");
+    let sprite = game.host.registry().read_component(&game.world, game.entity("B"), "Sprite2D").unwrap();
+    assert!(sprite.contains(&("OrderInLayer".into(), Value::Number(4.0))), "{sprite:?}");
 }
 
 fn load(registry: &Registry, text: &str) -> (World, SpawnReport) {
@@ -554,6 +615,76 @@ fn transforms_read_and_write_under_all_their_names() {
     assert_eq!(game.world.entity(game.entity("C")).unwrap().transform3d().unwrap().scale, Vec3::splat(2.0));
 }
 
+/// The host leaves out what neither a script nor the world touched. What either did is never left out.
+#[test]
+fn scripts_and_the_world_see_what_the_other_changed() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var place = null;
+    var fov: f32 = 0.0;
+    var at: vec3 = vec3(0.0, 0.0, 0.0);
+    on fixed_tick(dt) {
+        this.tick += 1;
+        this.fov = scene.Eye.eye.fov;
+        this.at = scene.Other.position;
+        if (this.tick == 2) { this.place = [1.0, 2.0, 3.0]; scene.Eye.position = this.place; }
+        // The view has a vector of its own since.
+        if (this.tick == 4) this.place[0] = 7.0;
+        if (this.tick == 5) scene.Eye.eye.fov = 50.0;
+        if (this.tick == 7) scene.Eye.eye.fov = scene.Eye.eye.fov;
+        if (this.tick == 9) { scene.Eye.eye.fov = 10.0; scene.Eye.eye.fov = 30.0; }
+        if (this.tick == 9) { scene.Other.position = vec3(0.0, 0.0, 0.0); scene.Other.position = this.at; }
+        if (this.tick == 10) scene.Other.position = this.at + vec3(1.0, 0.0, 0.0);
+        if (this.tick == 12) scene.Other.enabled = false;
+    }
+}"#,
+        "entity Probe { Probe probe {} }
+        entity Eye { Camera3D eye { fov: 40 } } entity Other { at: (0, 1, 0) }",
+    );
+    let (eye, other) = (game.entity("Eye"), game.entity("Other"));
+    let mut seen = Vec::new();
+    for tick in 1..=13 {
+        // What the engine or another system does between two ticks.
+        match tick {
+            7 => game.world.get_mut::<Camera3D>(eye).unwrap().fov = 20.0,
+            8 => game.world.get_mut::<Camera3D>(eye).unwrap().fov = 30.0,
+            _ => {}
+        }
+        if matches!(tick, 6 | 9 | 11) {
+            game.world.entity_mut(other).unwrap().transform3d_mut().unwrap().position.y += 1.0;
+        }
+        game.step();
+        let Value::Vector(at) = game.field("Probe", "at") else { panic!() };
+        seen.push((
+            game.number("fov"),
+            game.world.get::<Camera3D>(eye).unwrap().fov,
+            game.at("Eye").x,
+            [at[0], at[1]],
+            <[f32; 2]>::from(game.at("Other").truncate()),
+        ));
+        assert_eq!(game.world.hierarchy_enabled(other), tick < 12);
+    }
+    assert_eq!(
+        seen,
+        [
+            (40.0, 40.0, 0.0, [0.0, 1.0], [0.0, 1.0]),
+            (40.0, 40.0, 1.0, [0.0, 1.0], [0.0, 1.0]),
+            (40.0, 40.0, 1.0, [0.0, 1.0], [0.0, 1.0]),
+            (40.0, 40.0, 1.0, [0.0, 1.0], [0.0, 1.0]),
+            (40.0, 50.0, 1.0, [0.0, 1.0], [0.0, 1.0]),
+            (50.0, 50.0, 1.0, [0.0, 2.0], [0.0, 2.0]),
+            (20.0, 20.0, 1.0, [0.0, 2.0], [0.0, 2.0]),
+            (30.0, 30.0, 1.0, [0.0, 2.0], [0.0, 2.0]),
+            (30.0, 30.0, 1.0, [0.0, 3.0], [0.0, 3.0]),
+            (30.0, 30.0, 1.0, [0.0, 3.0], [1.0, 3.0]),
+            (30.0, 30.0, 1.0, [1.0, 4.0], [1.0, 4.0]),
+            (30.0, 30.0, 1.0, [1.0, 4.0], [1.0, 4.0]),
+            (30.0, 30.0, 1.0, [1.0, 4.0], [1.0, 4.0]),
+        ]
+    );
+}
+
 #[test]
 fn a_script_pushes_bodies_plays_sounds_and_takes_the_mouse() {
     let mut game = Game::new(
@@ -665,13 +796,8 @@ fn same(name: &str, from: u64, a: &[(Vec3, String)], b: &[(Vec3, String)]) {
 /// every tier, because a snapshot has its number in it.
 fn course(name: &str, game: &mut Game, start: &WorldSnapshot) -> Vec<(Vec3, String)> {
     game.world.restore(start, game.host.codecs()).unwrap();
-    let native = !matches!(name, "VM");
     game.host.record_history(TICKS as usize + 4);
-    if native {
-        // Machine code does not run while lines are counted.
-        game.host.vm_mut().disable_counters();
-        assert!(game.host.vm().has_native(), "{name}");
-    }
+    assert_eq!(game.host.vm().has_native(), name != "VM", "{name}");
     let first = run_course(game, 1, TICKS);
     for back_to in [130, 62, 0] {
         game.host.rewind_to_tick(&mut game.world, back_to).unwrap();
@@ -706,6 +832,20 @@ fn time_travel_3d_replays_to_the_same_digest() {
     let mut game = boot(&Files::course(), COURSE, on_the_vm);
     let start = game.world.snapshot(game.host.codecs()).unwrap();
     walks_the_course(&course("VM", &mut game, &start));
+}
+
+/// A game being worked on is compiled while it runs, and plays as on the VM, also after a rewind.
+#[test]
+fn the_course_is_the_same_compiled_in_development() {
+    let files = Files::course();
+    let mut vm = boot(&files, COURSE, on_the_vm);
+    let start = vm.world.snapshot(vm.host.codecs()).unwrap();
+    let expected = course("VM", &mut vm, &start);
+    let host = GameplayHost::for_project(files.project(), Some(files.assets(COURSE))).unwrap();
+    let mut game = Game { host, world: vm.world };
+    assert!(game.host.vm_mut().await_native(std::time::Duration::from_secs(60)));
+    same("compiled", 1, &expected, &course("compiled", &mut game, &start));
+    assert!(game.host.vm().has_native());
 }
 
 /// The controller is all machine code, and gives bit for bit what the VM gives.
@@ -818,64 +958,235 @@ fn a_steady_3d_tick_does_not_allocate() {
     assert_eq!(host, 0);
 }
 
-/// What `fixed_tick` costs on every tier. The host's own work and the physics queries are most of it, so the
-/// tiers lie close together. That machine code runs is what `the_controller_calculates_with_types` and
-/// `the_character_controller_plays_the_same_on_every_tier` are for. Run it in release:
+/// The controller in Rust, as a game without scripts would have it: it works on the components themselves.
+struct RustController {
+    body: EntityId,
+    pivot: EntityId,
+    mannequin: EntityId,
+    yaw: f32,
+    pitch: f32,
+    since_floor: i64,
+    since_press: i64,
+    crouching: bool,
+}
+
+impl RustController {
+    fn new(world: &World, body: EntityId) -> Self {
+        let child = |name: &str| {
+            let named = |id: &EntityId| world.entity(*id).unwrap().name == name;
+            world.iter().map(|(id, _)| id).find(|id| world.parent_of(*id).flatten() == Some(body) && named(id)).unwrap()
+        };
+        let turned = world.entity(body).unwrap().transform3d().unwrap().rotation;
+        Self {
+            body,
+            pivot: child("Pivot"),
+            mannequin: child("Mannequin"),
+            yaw: hidl_std::spatial::quat_to_euler(turned.to_array())[1],
+            pitch: -12.0,
+            since_floor: 99,
+            since_press: 99,
+            crouching: false,
+        }
+    }
+
+    fn fixed_tick(&mut self, world: &mut World, input: &TickInput, dt: f32) {
+        use hidl_std::spatial::{quat_from_euler, quat_look_at, quat_rotate, rotate_toward};
+        use horizon::{glam::Quat, physics3d::{CharacterBody3D, Collider3D}};
+
+        let action = |name: &str| input.actions.iter().find(|action| action.0 == name);
+        let axis = |name: &str| action(name).map_or(0.0, |action| action.1);
+        let held = |name: &str| action(name).is_some_and(|action| action.2);
+        let pressed = |name: &str| action(name).is_some_and(|action| action.3);
+        fn toward(now: f32, to: f32, by: f32) -> f32 {
+            if (to - now).abs() <= by { to } else { now + (to - now).signum() * by }
+        }
+
+        self.yaw -= axis("look_x") * 0.12;
+        self.pitch = (self.pitch + axis("look_y") * 0.12 * -1.0).clamp(-85.0, 85.0);
+
+        let mut wanted = held("crouch");
+        if self.crouching && !wanted {
+            let feet = Vec3::from(world.world_matrix(self.body).unwrap().translation);
+            let physics = world.resources.get::<Physics3D>().unwrap();
+            // Its own layer is another one than that of the world.
+            let world = horizon::physics3d::Filter { mask: 1, ..Default::default() };
+            wanted = physics.raycast(feet + Vec3::Y * 1.1, Vec3::Y, 1.8 - 1.1, world).is_some();
+        }
+        self.crouching = wanted;
+        let hull = world.get_mut::<Collider3D>(self.body).unwrap();
+        hull.height = toward(hull.height, if wanted { 1.1 } else { 1.8 }, 6.0 * dt);
+        hull.offset = Vec3::new(0.0, hull.height * 0.5, 0.0);
+        let height = hull.height;
+        let pivot = world.entity_mut(self.pivot).unwrap().transform3d_mut().unwrap();
+        pivot.rotation = Quat::from_array(quat_from_euler([self.pitch, self.yaw, 0.0]));
+        pivot.position = Vec3::new(0.0, height - 0.15, 0.0);
+
+        let mut wish = Vec3::new(axis("move_x"), 0.0, -axis("move_y"));
+        let asked = wish.length();
+        if asked > 1.0 {
+            wish /= asked;
+        }
+        let wish = Vec3::from(quat_rotate(quat_from_euler([0.0, self.yaw, 0.0]), wish.into()));
+        let speed = if self.crouching { 2.2 } else if held("sprint") { 7.5 } else { 4.5 };
+
+        let physics = world.resources.get_mut::<Physics3D>().unwrap();
+        let grounded = physics.character(self.body).unwrap_or_default().on_floor;
+        self.since_floor = if grounded { 0 } else { self.since_floor + 1 };
+        self.since_press = if pressed("jump") { 0 } else { self.since_press + 1 };
+        let jumps = self.since_press <= 7 && self.since_floor <= 6;
+        if jumps {
+            (self.since_press, self.since_floor) = (99, 99);
+            physics.leave_floor(self.body);
+        }
+        let rate = match (grounded, asked > 0.05) {
+            (true, true) => 48.0,
+            (true, false) => 60.0,
+            (false, _) => 14.0,
+        };
+        let velocity = &mut world.get_mut::<CharacterBody3D>(self.body).unwrap().velocity;
+        velocity.x = toward(velocity.x, wish.x * speed, rate * dt);
+        velocity.z = toward(velocity.z, wish.z * speed, rate * dt);
+        if jumps {
+            velocity.y = (2.0f32 * 22.0 * 1.2).sqrt();
+        } else if grounded {
+            velocity.y = 0.0;
+        } else {
+            velocity.y -= 22.0 * dt;
+            if velocity.y > 0.0 && !held("jump") {
+                velocity.y -= 22.0 * dt;
+            }
+        }
+
+        if asked > 0.05 {
+            let facing = quat_look_at([0.0; 3], wish.into(), [0.0, 1.0, 0.0]);
+            let mannequin = world.entity_mut(self.mannequin).unwrap().transform3d_mut().unwrap();
+            mannequin.rotation = Quat::from_array(rotate_toward(mannequin.rotation.to_array(), facing, 720.0 * dt));
+        }
+    }
+}
+
+/// The one the scripts are measured against does the same as they do.
+#[test]
+fn the_controller_in_rust_walks_the_course_like_the_script() {
+    let files = Files::course();
+    let mut script = boot(&files, COURSE, on_the_vm);
+    let mut rust = boot(&files, COURSE, on_the_vm).world;
+    Physics3D::tick(&mut rust, 0.0);
+    let hero = rust.find("Hero").unwrap();
+    let mut controller = RustController::new(&rust, hero);
+    let mut walked = Vec::new();
+    for tick in 1..=TICKS {
+        let input = play(tick);
+        script.step_with(&input);
+        controller.fixed_tick(&mut rust, &input, DT);
+        rust.fixed_update(DT);
+        rust.capture_transforms();
+        let at = Vec3::from(rust.world_matrix(hero).unwrap().translation);
+        assert!(at.distance(script.at("Hero")) < 0.002, "tick {tick}: {at} and {}", script.at("Hero"));
+        walked.push((at, String::new()));
+    }
+    walks_the_course(&walked);
+}
+
+/// What a tick of the controller costs on every tier and in Rust, split into the script with what it calls, the
+/// copying between the world and what scripts see of it, and the step of the physics. Run it in release:
 /// `cargo test --release --features nanite --test gameplay3d_runtime -- --ignored --nocapture the_cost`.
-#[cfg(target_arch = "x86_64")]
+/// "DEV" is a game started from its sources, as while it is being worked on. `PROF=DEV` runs one tier alone and
+/// `TICKS=100000` for longer, for a profiler.
 #[test]
 #[ignore = "a measurement"]
 fn the_cost_of_a_controller_tick() {
-    use std::{rc::Rc, time::Instant};
+    use std::time::{Duration, Instant};
 
+    const HEROES: usize = 32;
     let mut files = Files::course();
     let scene = String::from_utf8(files.0[COURSE].clone()).unwrap();
     let hero = "entity Hero : prefabs.character_controller_3d {\n  at: (0, 0.05, 4)\n}";
     assert!(scene.contains(hero));
-    let many: String = (0..32)
+    let many: String = (0..HEROES)
         .map(|i| format!("entity Hero{i} : prefabs.character_controller_3d {{ at: ({}, 0.05, {}) }}\n", i % 8 - 4, 4 + i / 8))
         .collect();
     let empty = scene.replace(hero, "");
     files.0.insert(COURSE.into(), format!("{empty}{many}").into_bytes());
-    let build = horizon::gameplay::build_native_image_for(&files.project()).unwrap();
-    let from_image = |project, assets| GameplayHost::for_project_with_image(project, assets, &build.image).unwrap();
-    for tier in ["VM", "JIT", "AOT"] {
-        let mut game = match tier {
-            "VM" => boot(&files, COURSE, on_the_vm),
-            _ => boot(&files, COURSE, from_image),
+    let developed = |project, assets| {
+        let mut host = GameplayHost::for_project(project, assets).unwrap();
+        assert!(host.vm_mut().await_native(Duration::from_secs(60)));
+        host
+    };
+    let only = std::env::var("PROF").ok();
+    let wanted = |tier: &str| only.as_ref().is_none_or(|only| only == tier);
+    let ticks = std::env::var("TICKS").map_or(600, |ticks| ticks.parse().unwrap());
+    let each = |time: Duration| time.as_secs_f64() * 1e6 / HEROES as f64;
+    let show = |tier: &str, times: &mut Vec<[f64; 3]>| {
+        let mut middle = |at: usize| {
+            times.sort_by(|a, b| a[at].total_cmp(&b[at]));
+            times[times.len() / 2][at]
         };
-        if tier == "JIT" {
-            let module = hidl_native::JitModule::compile(Rc::new(game.host.vm().program().clone())).unwrap();
-            assert!(module.install(game.host.vm_mut()));
+        let [script, copying, physics] = [middle(0), middle(1), middle(2)];
+        println!("{tier:4}: script {script:5.2}, copying {copying:5.2}, physics {physics:5.2} us per character and tick");
+    };
+
+    let mut games = vec![("VM", boot(&files, COURSE, on_the_vm)), ("DEV", boot(&files, COURSE, developed))];
+    #[cfg(target_arch = "x86_64")]
+    {
+        let build = horizon::gameplay::build_native_image_for(&files.project()).unwrap();
+        let from_image =
+            |project, assets| GameplayHost::for_project_with_image(project, assets, &build.image).unwrap();
+        let mut jit = boot(&files, COURSE, from_image);
+        let program = std::rc::Rc::new(jit.host.vm().program().clone());
+        assert!(hidl_native::JitModule::compile(program).unwrap().install(jit.host.vm_mut()));
+        games.extend([("JIT", jit), ("AOT", boot(&files, COURSE, from_image))]);
+    }
+    for (tier, mut game) in games.into_iter().filter(|(tier, _)| wanted(tier)) {
+        let mut times = Vec::new();
+        for tick in 1..=ticks {
+            let input = play(tick % 240);
+            game.host.begin_tick(&mut game.world, &input).unwrap();
+            game.host.take_script_time();
+            let start = Instant::now();
+            game.host.fixed_tick(&mut game.world, DT, &input).unwrap();
+            let (all, script) = (start.elapsed(), game.host.take_script_time());
+            let start = Instant::now();
+            game.world.fixed_update(DT);
+            let physics = start.elapsed();
+            game.world.capture_transforms();
+            game.host.end_tick(&mut game.world, DT).unwrap();
+            if tick > 60 {
+                times.push([each(script), each(all - script), each(physics)]);
+            }
         }
-        let mut times: Vec<f64> = (1..=600)
-            .map(|tick| {
-                let input = play(tick % 240);
-                game.host.begin_tick(&mut game.world, &input).unwrap();
-                let start = Instant::now();
-                game.host.fixed_tick(&mut game.world, DT, &input).unwrap();
-                let time = start.elapsed().as_secs_f64() * 1e6 / 32.0;
-                game.world.fixed_update(DT);
-                game.world.capture_transforms();
-                game.host.end_tick(&mut game.world, DT).unwrap();
-                time
-            })
-            .skip(60)
-            .collect();
-        times.sort_by(f64::total_cmp);
-        println!("{tier}: {:.2} us per character and tick, the slowest tick {:.2} us", times[270], times[539]);
+        show(tier, &mut times);
+    }
+    if wanted("RUST") {
+        let mut world = boot(&files, COURSE, on_the_vm).world;
+        Physics3D::tick(&mut world, 0.0);
+        let heroes = (0..HEROES).map(|i| world.find(&format!("Hero{i}")).unwrap());
+        let mut heroes: Vec<_> = heroes.map(|hero| RustController::new(&world, hero)).collect();
+        let mut times = Vec::new();
+        for tick in 1..=ticks {
+            let input = play(tick % 240);
+            let start = Instant::now();
+            for hero in &mut heroes {
+                hero.fixed_tick(&mut world, &input, DT);
+            }
+            let script = start.elapsed();
+            let start = Instant::now();
+            world.fixed_update(DT);
+            let physics = start.elapsed();
+            world.capture_transforms();
+            if tick > 60 {
+                times.push([each(script), 0.0, each(physics)]);
+            }
+        }
+        show("RUST", &mut times);
     }
 }
 
 /// How much of the controller machine code leaves to the rules of the interpreter, which happens where the
 /// compiler knows no type. All of it is reading and writing what the host shows.
-#[cfg(target_arch = "x86_64")]
 #[test]
 fn the_controller_calculates_with_types() {
-    let game = boot(&Files::course(), COURSE, |project, assets| {
-        let build = horizon::gameplay::build_native_image_for(&project).unwrap();
-        GameplayHost::for_project_with_image(project, assets, &build.image).unwrap()
-    });
+    let game = boot(&Files::course(), COURSE, on_the_vm);
     let program = game.host.vm().program();
     let plan = hidl_native::plan::ModulePlan::new(program);
     let mut left = BTreeMap::<String, usize>::new();

@@ -5,11 +5,19 @@
 
 use std::collections::VecDeque;
 
+use std::time::Duration;
+
 use glam::Vec2;
+use web_time::Instant;
 use hidl_runtime::vm::{Checkpoint, LineCount};
 use horizon_scene::{EntityId, Transform3D, World, WorldSnapshot};
 
+use crate::components2d::Hit2DEvent;
+
 use super::host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, State, TickInput, ReloadReport};
+
+/// How long lines are counted after the last [`GameplayHost::heatmap`].
+pub const WATCH: Duration = Duration::from_secs(5);
 
 pub(crate) struct RingEntry {
     pub tick: u64,
@@ -18,6 +26,8 @@ pub(crate) struct RingEntry {
     pub state: State,
     /// The input the tick that *ended* here consumed (the next tick's is in the entry after).
     pub input: TickInput,
+    /// Hits of the last step of the world that the scripts hear of in the next tick, by instance.
+    pub(crate) hits: Vec<(u32, Vec<Hit2DEvent>)>,
     pub lines: Vec<LineCount>,
     /// Where every entity with a pose was, in world space, for trails. The last is of one in 3D.
     pub poses: Vec<(EntityId, Vec2, f32, Option<Transform3D>)>,
@@ -98,12 +108,12 @@ pub struct HeatLine {
 }
 
 impl GameplayHost {
-    /// Starts recording one entry per tick, keeping the newest `capacity`, and counts the lines
-    /// the scripts run. Call it before the first tick; the state at tick 0 is kept too.
+    /// Starts recording one entry per tick, keeping the newest `capacity`. Call it before the first
+    /// tick; the state at tick 0 is kept too. The lines the scripts run are not counted, because only
+    /// the VM can: see [`heatmap`](Self::heatmap).
     pub fn record_history(&mut self, capacity: usize) {
         self.ring_mut().capacity = capacity.max(2);
         self.recording = true;
-        self.enable_counters();
     }
 
     pub fn time_travel_status(&self) -> TimeTravelStatus {
@@ -134,7 +144,7 @@ impl GameplayHost {
         if self.paused || self.fault().is_some() {
             return Ok(false);
         }
-        self.step(world, dt, input).map(|()| true)
+        self.step(world, dt, input).map(|()| !self.is_stopped())
     }
 
     /// Steps exactly one tick forward: into recorded history when the world is rewound, else
@@ -145,6 +155,7 @@ impl GameplayHost {
         dt: f32,
         input: &TickInput,
     ) -> Result<(), GameplayError> {
+        self.between_ticks()?;
         let next = self.tick() + 1;
         if self.ring().get(next).is_some() {
             return self.rewind_to_tick(world, next);
@@ -168,6 +179,7 @@ impl GameplayHost {
             vm: entry.vm.clone(),
             state: entry.state.clone(),
             input: entry.input.clone(),
+            hits: entry.hits.clone(),
             lines: entry.lines.clone(),
             poses: Vec::new(),
         };
@@ -180,8 +192,26 @@ impl GameplayHost {
         self.rewind_to_tick(world, target)
     }
 
-    /// Execution counts per source line up to the world's current tick, hottest first.
-    pub fn heatmap(&self) -> Vec<HeatLine> {
+    /// Counts the lines the scripts run until nobody asked for [`WATCH`].
+    fn watch_lines(&mut self) {
+        if self.lines_watched.is_some() || !self.vm().counters_enabled() {
+            self.enable_counters();
+            self.lines_watched = Some(Instant::now());
+        }
+    }
+    /// Stops counting when nobody asked for a while.
+    pub(super) fn forget_lines(&mut self) {
+        if self.lines_watched.is_some_and(|asked| asked.elapsed() > WATCH) {
+            self.lines_watched = None;
+            self.vm_mut().disable_counters();
+        }
+    }
+
+    /// Execution counts per source line up to the world's current tick, hottest first. Asking is what
+    /// has the lines counted, so the first answer is empty. When nobody asked for [`WATCH`] the
+    /// scripts run as compiled code again.
+    pub fn heatmap(&mut self) -> Vec<HeatLine> {
+        self.watch_lines();
         let lines = match self.ring().get(self.tick()) {
             Some(entry) => entry.lines.clone(),
             None => self.line_counts(),

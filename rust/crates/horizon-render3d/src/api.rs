@@ -9,6 +9,7 @@ use horizon_core::threading::WorkScheduler;
 use horizon_nanite::MeshAsset;
 use horizon_nanite::gpu::{GpuEnvironment, GpuInstance, GpuLight, GpuMaterial};
 
+use crate::grass::GrassField;
 use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
 
 /// Written by the simulation, read by the renderer. `Send + Sync`, no `Rc`, no references into the world.
@@ -29,6 +30,7 @@ pub struct RenderWorld3D {
     pub lights: Vec<GpuLight>,
     pub probes: Vec<ReflectionProbe>,
     pub light_probes: Vec<LightProbeVolume>,
+    pub grass: Vec<GrassField>,
     pub environment: GpuEnvironment,
     /// New since the last epoch.
     pub meshes: Vec<(MeshHandle, Arc<dyn MeshAsset>)>,
@@ -51,6 +53,7 @@ impl RenderWorld3D {
         self.lights.clear();
         self.probes.clear();
         self.light_probes.clear();
+        self.grass.clear();
         self.meshes.clear();
         self.textures.clear();
         self.environment = GpuEnvironment::default();
@@ -117,6 +120,9 @@ pub struct View3D {
     pub settings: Settings3D,
     pub debug: DebugView,
     pub freeze_culling: bool,
+    /// Draws a line of this colour, in sRGB from 0 to 1, round the instances with [`MARKED`](crate::debug::MARKED) in
+    /// their `user` word.
+    pub outline: Option<[f32; 3]>,
 }
 
 impl Default for View3D {
@@ -130,6 +136,7 @@ impl Default for View3D {
             settings: Settings3D::default(),
             debug: DebugView::Lit,
             freeze_culling: false,
+            outline: None,
         }
     }
 }
@@ -191,9 +198,14 @@ pub struct Settings3D {
     pub render_scale: f32,
     /// Texels of the shadow atlas.
     pub shadow_pool: [u32; 2],
+    /// Pages of the shadow atlas a view may draw in one frame, 0 for no limit. The others show their old shadow for a few
+    /// frames, the least important ones longest. The first frame and one after a cut have no limit.
+    pub shadow_page_limit: u32,
     /// The most that may run. The scene's own `gi_mode` can ask for less.
     pub gi: GiMode,
     pub glass_layers: u32,
+    /// Smooth surfaces mirror what the screen shows. The light probes and the sky fill the rest, and stand alone without it.
+    pub reflections: bool,
     /// Clusters at most this large on screen go to the compute rasteriser. `None` takes what was measured for the
     /// card, and 0 without 64-bit atomics.
     pub sw_max_px: Option<f32>,
@@ -232,8 +244,10 @@ impl Default for Settings3D {
             detail_distance: 0.0,
             render_scale: 1.0,
             shadow_pool: [4096, 4096],
+            shadow_page_limit: 256,
             gi: GiMode::Probes,
             glass_layers: 2,
+            reflections: true,
             sw_max_px: None,
             geometry_heap_bytes: 128 << 20,
             hardware_raster: None,
@@ -257,20 +271,33 @@ impl Settings3D {
     pub fn low() -> Self {
         Self {
             threshold_px: 2.0,
+            triangle_budget: 1_000_000,
+            detail_distance: 60.0,
             render_scale: 0.67,
             shadow_pool: [2048, 2048],
+            shadow_page_limit: 128,
             gi: GiMode::Sky,
             glass_layers: 1,
+            reflections: false,
             geometry_heap_bytes: 64 << 20,
             ..Self::default()
         }
+    }
+
+    /// The defaults with limits for large scenes. The defaults themselves have none, because pictures and probes that
+    /// are drawn once build on them.
+    pub fn balanced() -> Self {
+        Self { triangle_budget: 3_000_000, detail_distance: 120.0, ..Self::default() }
     }
 
     /// The geometry heap is cut to what the device can bind.
     pub fn high() -> Self {
         Self {
             threshold_px: 0.7,
+            triangle_budget: 6_000_000,
+            detail_distance: 250.0,
             shadow_pool: [8192, 4096],
+            shadow_page_limit: 512,
             gi: GiMode::RadianceCache,
             glass_layers: 4,
             geometry_heap_bytes: 2 << 30,
@@ -399,6 +426,14 @@ pub struct Pick3D {
 pub trait PageJobs: Send + Sync {
     /// Runs `job` once, soon, on any thread. It must not wait for it.
     fn start(&self, job: Box<dyn FnOnce() + Send>);
+}
+
+/// Keeps the finished light of light probes between two runs. A game keeps it on the disk.
+pub trait LightStore: Send + Sync {
+    /// What was saved under this name, if anything was. Called on the render thread.
+    fn load(&self, name: &[u8]) -> Option<Vec<u8>>;
+    /// Takes the place of what had this name. Called on any thread.
+    fn save(&self, name: &[u8], light: Vec<u8>);
 }
 
 impl PageJobs for Arc<WorkScheduler> {

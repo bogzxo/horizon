@@ -3,6 +3,7 @@
 
 mod rig;
 mod shapes;
+mod with_parts;
 mod with_raster;
 mod with_software;
 mod with_stream;
@@ -569,6 +570,7 @@ fn tiny_things_fall_between_pixels_only_when_they_miss_them() {
     for device in no_features() {
         let mut rig = Rig::new(device, vec![(cube(), EVERYTHING)], vec![]);
         rig.reserve(SIDE * SIDE);
+        rig.steady = true;
         let mut random = Random(12);
         for frame in 0..4 {
             // A pixel is 1 / 540 of the distance with this angle and height.
@@ -590,6 +592,19 @@ fn tiny_things_fall_between_pixels_only_when_they_miss_them() {
             println!("{}: {drawn} of {} were drawn", rig.name, SIDE * SIDE);
             assert!(drawn < SIDE * SIDE * 7 / 10, "most of those that miss are dropped");
         }
+        // With the jitter each of them meets a pixel centre in one frame or another, and the list stays as it is.
+        rig.steady = false;
+        let drawn: Vec<u32> = (0..10)
+            .map(|frame| {
+                let camera = Camera { projection: Projection3D::Perspective { fov: 90.0 }, ..Default::default() };
+                let shot = View3D { extent: [1080, 1080], ..view(camera) };
+                let (counters, _) = rig.check(0, shot, &format!("with jitter, frame {frame}"));
+                rig.end_frame();
+                counters[C_VISIBLE as usize]
+            })
+            .collect();
+        println!("{}: {drawn:?} with the jitter", rig.name);
+        assert!(drawn[1..].iter().all(|d| *d == drawn[1]), "nothing comes and goes");
     }
 }
 

@@ -89,7 +89,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         None => std::env::current_exe()?.with_file_name("project"),
     };
     let show = Show::read(&project, &std::env::args().nth(2).unwrap_or_else(|| "show.json".into()))?;
-    let service = CookService::new(project, WorkScheduler::new(4));
+    let service = CookService::new(project, WorkScheduler::new(0));
     let pieces = show.models.iter().map(|model| pieces(&service, model)).collect::<Result<Vec<_>, _>>()?;
     let library: Library = Arc::new(Mutex::new(service));
     let mut engine = GameEngine::new(EngineConfig::new("Horizon 3D", 1600, 900));

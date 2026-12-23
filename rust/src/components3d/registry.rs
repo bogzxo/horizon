@@ -192,7 +192,7 @@ fn material() -> ComponentType<Material3D> {
         .color("emissive", |c| color4(c.emissive.extend(1.0)), |c, v| c.emissive = Vec3::new(v.r, v.g, v.b));
     let material = fields!(material;
         float: metallic, roughness, emissive_strength, normal_strength, occlusion, clearcoat, clearcoat_roughness,
-            opacity, ior, alpha_cutout;
+            opacity, ior, alpha_cutout, translucency;
         bool: two_sided, unlit, triplanar;
         vec2: uv_scale;
     );
@@ -212,9 +212,11 @@ fn environment() -> ComponentType<WorldEnvironment3D> {
     fields!(world;
         color: sky_color, ambient, fog_color;
         float: sky_intensity, ambient_intensity, gi_intensity, fog_density, fog_height, fog_falloff, fog_anisotropy,
-            exposure_ev100, exposure_bias, white_temperature, white_tint, bloom_intensity, bloom_threshold;
+            exposure_ev100, exposure_bias, white_temperature, white_tint, bloom_intensity, bloom_threshold,
+            detail_error, detail_distance;
         bool: bloom;
     )
+    .uint("triangle_budget", |c| c.triangle_budget, |c, v| c.triangle_budget = v)
 }
 
 fn probe() -> ComponentType<ReflectionProbe3D> {

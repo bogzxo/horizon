@@ -11,6 +11,9 @@ use super::service::Live;
 use super::{CookFailure, TextureFile};
 use crate::render3d::api::{CookedTexture, TextureFormat3D};
 
+/// Up to this many pixels a level is small.
+const SMALL: u32 = 128;
+
 fn blocks(size: u32) -> usize {
     size.div_ceil(4).pow(2) as usize * 16
 }
@@ -54,7 +57,11 @@ pub fn load(texture: &TextureFile) -> Result<CookedTexture, CookFailure> {
 /// `texture` has to be `Rgba8`.
 pub fn encode(texture: &CookedTexture) -> CookedTexture {
     let opaque = texture.mips.first().is_none_or(|mip| mip.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
-    let settings = if opaque { bc7::opaque_fast_settings() } else { bc7::alpha_fast_settings() };
+    // The first start waits for this, and a street has hundreds of textures. The next better settings take 4 to 20
+    // times as long. They would bring colours from 53 to 59 dB up to 54 to 61, and normals from 43 to 47 up to 49 to 53.
+    let quick = if opaque { bc7::opaque_ultra_fast_settings() } else { bc7::alpha_ultra_fast_settings() };
+    // In the small levels a block has many colours, and they take no time.
+    let good = if opaque { bc7::opaque_fast_settings() } else { bc7::alpha_fast_settings() };
     let mips = level_sizes(texture.size).zip(&texture.mips).map(|(size, mip)| {
         let small;
         let (size, data) = if size >= 4 {
@@ -65,7 +72,8 @@ pub fn encode(texture: &CookedTexture) -> CookedTexture {
             small = (0..16).flat_map(|i| mip[texel(i)..][..4].to_vec()).collect::<Vec<_>>();
             (4, &small[..])
         };
-        bc7::compress_blocks(&settings, &RgbaSurface { data, width: size, height: size, stride: size * 4 })
+        let settings = if size > SMALL { &quick } else { &good };
+        bc7::compress_blocks(settings, &RgbaSurface { data, width: size, height: size, stride: size * 4 })
     });
     CookedTexture { format: TextureFormat3D::Bc7, size: texture.size, mips: mips.collect() }
 }

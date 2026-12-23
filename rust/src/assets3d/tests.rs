@@ -7,6 +7,7 @@ use glam::{Affine3A, Quat, Vec2, Vec3};
 
 use super::cache::{Digests, digest, save};
 use super::flatten::flatten;
+use super::kitchen::Kitchen;
 use super::service::Live;
 use super::*;
 use crate::blockout3d::BlockShape;
@@ -274,6 +275,37 @@ fn unused_files_leave_the_cache_after_a_month() {
     // It is simply cooked again.
     cook(&mut service, file("b.obj")).unwrap();
     assert_eq!(service.stats().meshes_cooked, 1);
+}
+
+#[test]
+fn a_copy_of_a_project_cooks_nothing_again() {
+    let [first, copy, shared] = [Project::new(), Project::new(), Project::new()];
+    let open = |project: &Project| {
+        let kitchen = Kitchen::with_shared(project.0.clone(), Some((shared.0.clone(), "nanite")));
+        CookService::with_kitchen(kitchen, WorkScheduler::new(3))
+    };
+    for project in [&first, &copy] {
+        project.write("a.obj", field(4, 0.1, "mtllib a.mtl\nusemtl m"));
+        project.write("a.mtl", "newmtl m\nmap_Kd a.png\n");
+        project.write("a.png", png(4, [1, 2, 3, 255]));
+    }
+    let mut service = open(&first);
+    let cooked = cook(&mut service, file("a.obj")).unwrap();
+    assert!(cooked.file.starts_with(&shared.0) && cooked.textures[0].file.starts_with(&shared.0));
+    assert!(first.cached("hmesh").is_empty());
+    let mut service = open(&copy);
+    assert_eq!(cook(&mut service, file("a.obj")).unwrap().file, cooked.file);
+    let CookStats { imported, meshes_cooked, textures_cooked, .. } = service.stats();
+    assert_eq!((imported, meshes_cooked, textures_cooked), (0, 0, 0));
+
+    // What a project has in a cache of its own counts too.
+    let mut service = first.service();
+    first.write("b.obj", field(5, 0.1, ""));
+    let own = cook(&mut service, file("b.obj")).unwrap().file;
+    assert!(own.starts_with(&first.0));
+    let mut service = open(&first);
+    assert_eq!(cook(&mut service, file("b.obj")).unwrap().file, own);
+    assert_eq!(service.stats().meshes_cooked, 0);
 }
 
 #[test]
@@ -856,7 +888,7 @@ fn other_cooked_bytes_need_another_builder_version() {
     let sphere = BlockSpec { shape: BlockShape::Sphere { sides: 48 }, size: Vec3::ONE };
     let cooked = cook(&mut service, MeshSource::Block(sphere)).unwrap();
     let bytes = digest(&std::fs::read(&cooked.file).unwrap()).to_string();
-    assert_eq!((BUILDER_VERSION, &bytes[..16]), (2, "a368c77eee1514a7"));
+    assert_eq!((BUILDER_VERSION, &bytes[..16]), (3, "d042160e1a44098c"));
 }
 
 /// A wall of 20 by 3 m with windows of half a metre, the first of them `up` metres over the middle.
@@ -1073,4 +1105,77 @@ fn the_parts_of_a_model_are_cooked_once_each() {
 
     let failure = cook(&mut service, MeshSource::File(model.with_part("Lamp"))).err().unwrap();
     assert!(failure.to_string().contains("Lamp"), "{failure}");
+}
+
+#[test]
+fn a_model_is_open_only_while_its_parts_are_cooked() {
+    let project = Project::new();
+    let (json, bytes) = room(1.0);
+    project.write("room.gltf", &json);
+    project.write("room.bin", bytes);
+    project.write("chair.png", png(4, [90, 60, 30, 255]));
+    project.write("table.png", png(4, [200, 200, 200, 255]));
+    let model = AssetPath::new("room.gltf");
+    let kitchen = Kitchen::with_shared(project.0.clone(), None);
+    let shelf = kitchen.shelf("room.gltf");
+    assert!(Arc::ptr_eq(&shelf, &kitchen.shelf("room.gltf")) && !Arc::ptr_eq(&shelf, &kitchen.shelf("other.gltf")));
+    let work = WorkScheduler::new(3);
+    let gate = keep_busy(&work);
+    let mut service = CookService::with_kitchen(kitchen, work);
+    let tickets =
+        ["Chair", "Table"].map(|part| service.request(MeshSource::File(model.with_part(part)), CookOptions::default()));
+    assert_eq!(shelf.state(), (2, false));
+    drop(gate);
+    tickets.iter().for_each(|ticket| _ = cooked(&service, *ticket).unwrap());
+    wait("closing", || (shelf.state() == (0, false)).then_some(()));
+}
+
+/// Where the time of a texture goes. `HORIZON_PICTURES` names pictures, with a semicolon between two:
+/// `cargo test -p horizon --features nanite --lib --release -- --ignored --nocapture speed_of_a_texture`
+#[test]
+#[ignore = "a measurement"]
+fn speed_of_a_texture() {
+    let folder = Project::new();
+    let pictures = std::env::var("HORIZON_PICTURES").expect("the pictures to measure with");
+    let mut sums: Vec<(&str, f64)> = vec![];
+    for (number, path) in pictures.split(';').enumerate() {
+        let mut step = 0;
+        let mut start = Instant::now();
+        let mut lap = |name| {
+            let taken = start.elapsed().as_secs_f64() * 1000.0;
+            if sums.len() == step {
+                sums.push((name, 0.0));
+            }
+            sums[step].1 += taken;
+            (step, start) = (step + 1, Instant::now());
+        };
+        let bytes = std::fs::read(path).unwrap();
+        let image = crate::render3d::nanite::mesh3d::import::read_image(path, &bytes).unwrap();
+        lap("read and decode");
+        digest(&image.pixels);
+        lap("hash");
+        let kind = if path.contains("ormal") { TextureKind::Normal } else { TextureKind::Color };
+        let size = texture::size_for(image.width, image.height);
+        let mips = texture::mips(&image, size, kind, &|| Ok(())).unwrap();
+        lap("mips");
+        let mut png = vec![];
+        texture::write(size, &mips, &mut png).unwrap();
+        lap("PNG");
+        let file = folder.0.join(format!("{number}.png"));
+        std::fs::write(&file, &png).unwrap();
+        lap("PNG to the disk");
+        let made = CookedTexture { format: TextureFormat3D::Rgba8, size, mips };
+        std::hint::black_box(super::bc7::encode(&made));
+        lap("BC7");
+        let id = digest(&[]);
+        let cooked = TextureFile { id, name: "a".into(), file, size, linear: kind != TextureKind::Color };
+        cooked.load().unwrap();
+        lap("PNG back");
+        cooked.load_bc7().unwrap();
+        lap("PNG back, BC7 and to the disk");
+        cooked.load_bc7().unwrap();
+        lap("BC7 back");
+    }
+    let count = pictures.split(';').count() as f64;
+    sums.iter().for_each(|(name, sum)| println!("{:8.1} ms {name}", sum / count));
 }

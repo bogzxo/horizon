@@ -298,6 +298,11 @@ impl Light {
         }
     }
 
+    /// What the sky needs, ahead of the first frame with one.
+    pub fn make(&mut self, gpu: &Gpu) {
+        self.atmosphere.make(gpu);
+    }
+
     fn view_group(&self, ctx: &FrameContext<'_>) -> ViewGroup {
         use BindingResource::TextureView;
         let (gpu, targets, scene) = (ctx.gpu, &*ctx.targets, &*ctx.scene);

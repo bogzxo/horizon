@@ -109,13 +109,24 @@ impl MaterialTable {
         self.runs[id as usize].start
     }
 
-    /// Whether a material of the run needs the rasteriser for alpha-tested and two-sided clusters, although
-    /// the mesh was cooked without knowing.
-    pub fn is_masked(&self, RunId(id): RunId) -> bool {
-        self.runs[id as usize].materials.iter().any(|place| {
-            let material = &self.materials[*place as usize];
-            material.alpha_cutoff > 0.0 || material.flags & MATERIAL_TWO_SIDED != 0
-        })
+    /// Which rasteriser an instance with this run needs, as bits of `GpuInstance::flags`. `cooked` says of a slot
+    /// whether its clusters were cooked for the one for alpha-tested and two-sided materials.
+    pub fn raster_flags(&self, RunId(id): RunId, cooked: impl Fn(usize) -> bool) -> u32 {
+        let materials =
+            || self.runs[id as usize].materials.iter().map(|place| &self.materials[*place as usize]).enumerate();
+        let two_sided = |material: &GpuMaterial| material.flags & MATERIAL_TWO_SIDED != 0;
+        let force = materials().any(|(slot, m)| (m.alpha_cutoff > 0.0 || two_sided(m)) && !cooked(slot));
+        let mut masked = materials().filter(|(slot, _)| force || cooked(*slot)).peekable();
+        let solid = masked.peek().is_some() && masked.all(|(_, m)| two_sided(m) && m.alpha_cutoff <= 0.0);
+        let mut flags = if force { INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED } else { 0 };
+        flags |= if solid { INSTANCE_NO_HOLES } else { 0 };
+        flags
+    }
+
+    /// Whether a material of the run lets light through.
+    pub fn has_glass(&self, RunId(id): RunId) -> bool {
+        let class = |place: &u32| self.materials[*place as usize].shader_class;
+        self.runs[id as usize].materials.iter().any(|place| class(place) == CLASS_GLASS)
     }
 
     fn new_run(&mut self, materials: &[u32]) -> u32 {
@@ -207,6 +218,7 @@ pub(super) fn imported(
 ) -> GpuMaterial {
     let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
     let maps = maps.map(|map| textures.file(files.get(map?)?));
+    let translucency = if is_leaf(from) { LEAF } else { 0.0 };
     let to = GpuMaterial {
         base_color: from.base_color.into(),
         emissive: (from.emissive * from.emissive_strength).into(),
@@ -218,20 +230,33 @@ pub(super) fn imported(
         clearcoat: from.clearcoat,
         clearcoat_roughness: from.clearcoat_roughness,
         uv_scale: from.uv_scale.into(),
-        shader_class: class(from.unlit, from.opacity, from.clearcoat),
+        shader_class: class(from.unlit, from.opacity, from.clearcoat, translucency),
         flags: if from.two_sided { MATERIAL_TWO_SIDED } else { 0 },
         opacity: from.opacity,
         ior: from.ior,
+        reserved: [translucency, 0.0, 0.0, 0.0],
         ..Default::default()
     };
     with_maps(to, maps, textures, uses)
 }
 
-fn class(unlit: bool, opacity: f32, clearcoat: f32) -> u32 {
+/// How much light comes through the leaves of a model, whose file can't say it.
+const LEAF: f32 = 0.6;
+
+/// Whether an imported material is one of leaves: it has holes and two sides, and its name says so.
+fn is_leaf(from: &ImportedMaterial) -> bool {
+    const NAMES: [&str; 10] = ["leaf", "leaves", "foliage", "hedge", "flower", "ivy", "plant", "grass", "bush", "fern"];
+    let name = from.name.to_lowercase();
+    from.two_sided && from.alpha_cutout > 0.0 && NAMES.iter().any(|part| name.contains(part))
+}
+
+fn class(unlit: bool, opacity: f32, clearcoat: f32, translucency: f32) -> u32 {
     if unlit {
         CLASS_UNLIT
     } else if opacity < 1.0 {
         CLASS_GLASS
+    } else if translucency > 0.0 {
+        CLASS_FOLIAGE
     } else if clearcoat > 0.0 {
         CLASS_CLEARCOAT
     } else {
@@ -244,6 +269,7 @@ fn material(from: &Material3D) -> GpuMaterial {
     let flag = |on: bool, bit: u32| if on { bit } else { 0 };
     let base_color = glam::Vec4::from(Color::from(from.base_color).linear());
     let emissive = glam::Vec4::from(Color::from(from.emissive.extend(1.0)).linear()).truncate();
+    let translucency = from.translucency.clamp(0.0, 1.0);
     GpuMaterial {
         base_color: base_color.into(),
         emissive: (emissive * from.emissive_strength).into(),
@@ -255,10 +281,11 @@ fn material(from: &Material3D) -> GpuMaterial {
         clearcoat: from.clearcoat,
         clearcoat_roughness: from.clearcoat_roughness,
         uv_scale: from.uv_scale.into(),
-        shader_class: class(from.unlit, from.opacity, from.clearcoat),
+        shader_class: class(from.unlit, from.opacity, from.clearcoat, translucency),
         flags: flag(from.triplanar, MATERIAL_TRIPLANAR) | flag(from.two_sided, MATERIAL_TWO_SIDED),
         opacity: from.opacity,
         ior: from.ior,
+        reserved: [translucency, 0.0, 0.0, 0.0],
         ..Default::default()
     }
 }
@@ -316,9 +343,20 @@ mod tests {
         assert_eq!(class(Material3D { unlit: true, opacity: 0.5, ..Default::default() }), CLASS_UNLIT);
         assert_eq!(class(Material3D { opacity: 0.5, ..Default::default() }), CLASS_GLASS);
         assert_eq!(class(Material3D { clearcoat: 1.0, ..Default::default() }), CLASS_CLEARCOAT);
+        assert_eq!(class(Material3D { translucency: 0.5, ..Default::default() }), CLASS_FOLIAGE);
         let mut table = MaterialTable::default();
         let plain = table.acquire([material(&Material3D::default())].into_iter());
         let leaf = table.acquire([material(&Material3D { alpha_cutout: 0.5, ..Default::default() })].into_iter());
-        assert!(!table.is_masked(plain) && table.is_masked(leaf));
+        let both = table.acquire([material(&Material3D { two_sided: true, ..Default::default() })].into_iter());
+        let force = INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED;
+        let flags = |run| [false, true].map(|cooked| table.raster_flags(run, |_| cooked));
+        assert_eq!(flags(plain), [0, 0]);
+        assert_eq!(flags(leaf), [force, 0]);
+        assert_eq!(flags(both), [force | INSTANCE_NO_HOLES, INSTANCE_NO_HOLES]);
+        // A trunk stays out of it when the mesh was cooked with the leaves known.
+        let tree = [Material3D::default(), Material3D { two_sided: true, ..Default::default() }];
+        let tree = table.acquire(tree.iter().map(material).collect::<Vec<_>>().into_iter());
+        assert_eq!(table.raster_flags(tree, |slot| slot == 1), INSTANCE_NO_HOLES);
+        assert_eq!(table.raster_flags(tree, |_| false), force);
     }
 }

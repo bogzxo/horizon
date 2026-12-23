@@ -13,8 +13,12 @@ use crate::render3d::api::CookedTexture;
 /// Bits of a handle, from the top: it is one at all, linear or sRGB, the size, the layer. 0 is no texture.
 const PRESENT: u16 = 1 << 15;
 const LAYER_BITS: u32 = 12;
-/// Textures in memory on their way to the GPU. With its mips one of 4096 pixels takes 87 MB.
+/// Textures in memory on their way to the GPU: this many whatever they take, and more while all of them together
+/// stay below [`BYTES_AT_ONCE`]. In BC7 one of 2048 pixels takes 6 MB with its mips, and in plain numbers one of 4096
+/// takes 87 MB.
 const AT_ONCE: usize = 2;
+const MOST_AT_ONCE: usize = 8;
+const BYTES_AT_ONCE: u64 = 64 << 20;
 
 type Loaded = Arc<Mutex<Option<Result<CookedTexture, CookFailure>>>>;
 
@@ -30,6 +34,12 @@ struct Loading {
     id: CookId,
     item: Arc<WorkItem>,
     result: Loaded,
+    bytes: u64,
+}
+
+/// What a texture takes with all of its mips.
+fn bytes(size: u32, bc7: bool) -> u64 {
+    u64::from(size).pow(2) * if bc7 { 4 } else { 16 } / 3
 }
 
 /// Layers of one array.
@@ -136,7 +146,7 @@ impl TextureSet {
         }
         let mut changed = false;
         let entries = &mut self.entries;
-        self.loading.retain(|Loading { id, item, result }| {
+        self.loading.retain(|Loading { id, item, result, .. }| {
             // In this order: a job that has ended has left its result, unless it panicked.
             let ended = !item.is_active();
             let result = match locked(result).take() {
@@ -193,9 +203,18 @@ impl TextureSet {
 
     fn load_next(&mut self) {
         static LOADS: AtomicU64 = AtomicU64::new(0);
-        while self.loading.len() < AT_ONCE {
-            let Some(id) = self.waiting.pop_front() else { return };
-            let Some(entry) = self.entries.get(&id) else { continue };
+        while let Some(id) = self.waiting.front().copied() {
+            let Some(entry) = self.entries.get(&id) else {
+                self.waiting.pop_front();
+                continue;
+            };
+            let bytes = bytes(entry.file.size, self.bc7);
+            let coming: u64 = self.loading.iter().map(|loading| loading.bytes).sum();
+            let room = self.loading.len() < MOST_AT_ONCE && coming + bytes <= BYTES_AT_ONCE;
+            if self.loading.len() >= AT_ONCE && !room {
+                return;
+            }
+            self.waiting.pop_front();
             let (file, result) = (entry.file.clone(), Loaded::default());
             let into = result.clone();
             let title = format!("Loading {}", file.name);
@@ -206,7 +225,7 @@ impl TextureSet {
             };
             let key = format!("texture-{}", LOADS.fetch_add(1, Ordering::Relaxed));
             let item = self.work.start(key, title, load, None, false);
-            self.loading.push(Loading { id, item, result });
+            self.loading.push(Loading { id, item, result, bytes });
         }
     }
 }
