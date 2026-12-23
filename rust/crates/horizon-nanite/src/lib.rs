@@ -62,11 +62,11 @@ pub struct CookOptions {
     pub sdf_resolution: u8,
     pub min_grid_step: f32,
     /// The wind moves it. Its Y axis has to point up from the ground.
-    pub plant: Option<PlantKind>,
+    pub plant: Option<PlantSway>,
 }
 
 /// What a plant bends like.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PlantKind {
     /// Blades that bend from the ground up.
     Grass,
@@ -74,6 +74,41 @@ pub enum PlantKind {
     Bush,
     /// A trunk that hardly moves, with branches.
     Tree,
+}
+
+/// How the wind moves a plant, and how far. Each is a cook of its own, so the distance goes in steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+pub struct PlantSway {
+    pub kind: PlantKind,
+    /// In twentieths of what is usual for its kind.
+    twentieths: u8,
+}
+
+impl PlantSway {
+    /// The farthest a plant can sway, in times of what is usual for its kind.
+    pub const MOST: f32 = 4.0;
+
+    /// `sway` is 1 for what is usual for this kind. `None` if that leaves it standing still.
+    pub fn new(kind: PlantKind, sway: f32) -> Option<Self> {
+        // What is no number becomes 0.
+        let twentieths = (sway.clamp(0.0, Self::MOST) * 20.0).round() as u8;
+        (twentieths > 0).then_some(Self { kind, twentieths })
+    }
+
+    pub fn sway(self) -> f32 {
+        f32::from(self.twentieths) / 20.0
+    }
+
+    /// Different for each kind and distance, and never 0.
+    pub fn number(self) -> u32 {
+        (self.kind as u32 + 1) << 8 | u32::from(self.twentieths)
+    }
+}
+
+impl From<PlantKind> for PlantSway {
+    fn from(kind: PlantKind) -> Self {
+        Self { kind, twentieths: 20 }
+    }
 }
 
 impl Default for CookOptions {

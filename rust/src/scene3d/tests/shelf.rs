@@ -9,7 +9,7 @@ use crate::assets3d::{AssetPath, CookTicket, Keep, MeshSource};
 use crate::blockout3d::BlockKey;
 use crate::blockout3d::shape::canonical_spec;
 use crate::render3d::nanite::mesh3d::import::{ImportedNode, ModelOutline};
-use crate::render3d::nanite::{CookOptions, MeshAsset, SerialJobs, cook, fixtures};
+use crate::render3d::nanite::{CookOptions, MeshAsset, PlantSway, SerialJobs, cook, fixtures};
 use crate::scene::{EntityId, Spatial, Transform3D, World};
 use crate::scene3d::meshes::{MeshLibrary3D, MeshState3D, ReadyMesh3D};
 
@@ -35,7 +35,7 @@ pub(super) fn ready(mesh: Arc<dyn MeshAsset>) -> ReadyMesh3D {
 }
 
 impl MeshLibrary3D for Shelf {
-    fn request(&mut self, source: MeshSource) -> CookTicket {
+    fn request(&mut self, source: MeshSource, _: Option<PlantSway>) -> CookTicket {
         self.files.entry(self.edition).or_insert_with(|| ready(Arc::new(fixtures::three_levels())));
         self.tickets.push(Some(source));
         CookTicket(self.tickets.len() as u64)

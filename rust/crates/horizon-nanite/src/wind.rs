@@ -21,6 +21,8 @@ use crate::{CookError, Jobs, PlantKind};
 const SLICES: usize = 32;
 /// Jobs of this many leaves.
 const LEAVES_PER_JOB: usize = 512;
+/// A piece of wood smaller than this share of the plant's height is no branch of its own.
+const SMALL: f64 = 0.2;
 
 /// The middle of the trunk and its thickness by height, in grid steps.
 struct Trunk {
@@ -87,8 +89,9 @@ pub(crate) fn weigh(
     faces: &[Face],
     kind: PlantKind,
     jobs: &dyn Jobs,
-) -> Result<(Surface, Vec<u32>), CookError> {
-    let surface = &Arc::new(surface);
+) -> Result<(Surface, Vec<u32>, f64), CookError> {
+    let owned = Arc::new(surface);
+    let surface = &owned;
     let welded: Vec<Face> = faces.iter().map(|f| surface.welded(f)).collect();
     let used = |leaf: bool| {
         let own = welded.iter().filter(|f| surface.is_leaf(f) == leaf);
@@ -132,42 +135,45 @@ pub(crate) fn weigh(
     for v in wood.iter().copied().filter(|v| swings(&words, *v)).collect::<Vec<_>>() {
         words[v as usize].branch_phase = phase(first(&mut branch, v));
     }
+    if kind != PlantKind::Grass {
+        hang_small(surface, &welded, &trunk, &mut words, jobs)?;
+    }
 
-    hang_leaves(surface, &welded, &trunk, &mut words, jobs)?;
+    let leaf = hang_leaves(surface, &welded, &trunk, &mut words, jobs)?;
     let words = surface.welded.iter().map(|v| sway_word(words[*v as usize])).collect();
-    Ok((Arc::try_unwrap(surface.clone()).unwrap_or_else(|shared| Surface::clone(&shared)), words))
+    Ok((Arc::try_unwrap(owned).unwrap_or_else(|shared| Surface::clone(&shared)), words, leaf))
 }
 
-/// A leaf turns around the place where it is nearest to the wood, and swings with the branch there. Without any wood
-/// it is the place nearest to the foot of the plant, and every leaf is a branch of its own.
-fn hang_leaves(
-    surface: &Arc<Surface>,
-    welded: &[Face],
-    trunk: &Trunk,
-    words: &mut [SwayWord],
-    jobs: &dyn Jobs,
-) -> Result<(), CookError> {
-    let mut leaves: Vec<(u32, u32)> = vec![];
-    for face in welded.iter().filter(|f| surface.is_leaf(f)) {
-        leaves.extend(face.map(|v| (surface.shell(face), v)));
+/// The vertices of every piece for which `wanted` is true, each with its shell. Sorted by shell.
+fn pieces(surface: &Surface, welded: &[Face], wanted: impl Fn(&Face) -> bool) -> Arc<Vec<Vec<(u32, u32)>>> {
+    let mut all: Vec<(u32, u32)> = vec![];
+    for face in welded.iter().filter(|f| wanted(f)) {
+        all.extend(face.map(|v| (surface.shell(face), v)));
     }
-    leaves.sort_unstable();
-    leaves.dedup();
-    let leaves: Arc<Vec<Vec<(u32, u32)>>> = Arc::new(leaves.chunk_by(|a, b| a.0 == b.0).map(<[_]>::to_vec).collect());
-    let place = |v: u32| surface.at(v).as_vec3();
-    let wood: Vec<Face> = welded.iter().filter(|f| !surface.is_leaf(f)).copied().collect();
-    let near = Near::new(&wood.iter().map(|f| f.map(place)).collect::<Vec<_>>());
-    let [lo, _] = surface.room;
-    let foot = trunk.slices[0].0;
-    let foot = Vec3::new(foot.x as f32, lo.y as f32, foot.y as f32);
+    all.sort_unstable();
+    all.dedup();
+    Arc::new(all.chunk_by(|a, b| a.0 == b.0).map(<[_]>::to_vec).collect())
+}
 
-    let (shared, own) = (surface.clone(), leaves.clone());
-    let hung = collect(jobs, leaves.len().div_ceil(LEAVES_PER_JOB), move |job| {
+/// Where a piece hangs: its vertex there, the face of what it hangs on, and how far it reaches from there.
+type Hook = (u32, Option<u32>, f64);
+
+/// The hook of each piece on the nearest of the faces `on`, or on `foot` if there are none.
+fn hooks(
+    surface: &Arc<Surface>,
+    pieces: &Arc<Vec<Vec<(u32, u32)>>>,
+    on: &[Face],
+    foot: Vec3,
+    jobs: &dyn Jobs,
+) -> Result<Vec<Hook>, CookError> {
+    let near = Near::new(&on.iter().map(|f| f.map(|v| surface.at(v).as_vec3())).collect::<Vec<_>>());
+    let (shared, own) = (surface.clone(), pieces.clone());
+    let hung = collect(jobs, pieces.len().div_ceil(LEAVES_PER_JOB), move |job| {
         let mut last: Option<(Vec3, f32)> = None;
         let own = own.iter().skip(job * LEAVES_PER_JOB).take(LEAVES_PER_JOB);
-        own.map(|leaf| {
+        own.map(|piece| {
             let mut best = (f64::MAX, 0, None);
-            for (_, v) in leaf {
+            for (_, v) in piece {
                 let at = shared.at(*v).as_vec3();
                 let (away, face) = match &near {
                     Some(near) => {
@@ -183,12 +189,69 @@ fn hang_leaves(
                 }
             }
             let from = shared.at(best.1);
-            let reach = leaf.iter().map(|(_, v)| shared.at(*v).distance(from)).fold(0.0, f64::max);
+            let reach = piece.iter().map(|(_, v)| shared.at(*v).distance(from)).fold(0.0, f64::max);
             (best.1, best.2, reach)
         })
         .collect::<Vec<_>>()
     })?;
-    let hung: Vec<(u32, Option<u32>, f64)> = hung.into_iter().flatten().collect();
+    Ok(hung.into_iter().flatten().collect())
+}
+
+/// The vertex of a face that swings most.
+fn swinging(words: &[SwayWord], face: &Face) -> SwayWord {
+    face.iter().map(|v| words[*v as usize]).max_by_key(|word| word.branch).unwrap_or_default()
+}
+
+/// Many plants have one material for their stems and their leaves, and then nothing says which pieces are leaves. A small
+/// piece swings as a whole with the place of the larger one that it hangs on, or it would come off.
+fn hang_small(
+    surface: &Arc<Surface>,
+    welded: &[Face],
+    trunk: &Trunk,
+    words: &mut [SwayWord],
+    jobs: &dyn Jobs,
+) -> Result<(), CookError> {
+    let wood = pieces(surface, welded, |f| !surface.is_leaf(f));
+    let is_small = |piece: &Vec<(u32, u32)>| {
+        let places = || piece.iter().map(|(_, v)| surface.at(*v));
+        let low = places().fold(DVec3::MAX, DVec3::min);
+        (places().fold(DVec3::MIN, DVec3::max) - low).length() < trunk.height * SMALL
+    };
+    let (small, large): (Vec<_>, Vec<_>) = wood.iter().cloned().partition(is_small);
+    if small.is_empty() || large.is_empty() {
+        return Ok(());
+    }
+    let large: Vec<u32> = large.iter().map(|piece| piece[0].0).collect();
+    let is_large = |f: &&Face| !surface.is_leaf(f) && large.binary_search(&surface.shell(f)).is_ok();
+    let on: Vec<Face> = welded.iter().filter(is_large).copied().collect();
+    let small = Arc::new(small);
+    let hung = hooks(surface, &small, &on, Vec3::ZERO, jobs)?;
+    for (piece, (_, face, _)) in small.iter().zip(hung) {
+        let Some(face) = face else { continue };
+        let there = swinging(words, &on[face as usize]);
+        for (_, v) in piece {
+            let word = &mut words[*v as usize];
+            (word.branch, word.branch_phase) = (there.branch, there.branch_phase);
+        }
+    }
+    Ok(())
+}
+
+/// A leaf turns around the place where it is nearest to the wood, and swings with the branch there. Without any wood
+/// it is the place nearest to the foot of the plant, and every leaf is a branch of its own. Gives how long a large leaf is.
+fn hang_leaves(
+    surface: &Arc<Surface>,
+    welded: &[Face],
+    trunk: &Trunk,
+    words: &mut [SwayWord],
+    jobs: &dyn Jobs,
+) -> Result<f64, CookError> {
+    let leaves = pieces(surface, welded, |f| surface.is_leaf(f));
+    let wood: Vec<Face> = welded.iter().filter(|f| !surface.is_leaf(f)).copied().collect();
+    let [lo, _] = surface.room;
+    let foot = trunk.slices[0].0;
+    let foot = Vec3::new(foot.x as f32, lo.y as f32, foot.y as f32);
+    let hung = hooks(surface, &leaves, &wood, foot, jobs)?;
     // Only a large leaf flutters with all its strength. Against the largest but for one in twenty.
     let mut sizes: Vec<f64> = hung.iter().map(|(_, _, reach)| *reach).collect();
     sizes.sort_unstable_by(f64::total_cmp);
@@ -196,10 +259,7 @@ fn hang_leaves(
     for (leaf, (hook, face, _)) in leaves.iter().zip(hung) {
         let shell = leaf[0].0;
         let branch_phase = match face {
-            Some(face) => {
-                let swinging = wood[face as usize].iter().max_by_key(|v| words[**v as usize].branch);
-                swinging.map_or(0, |v| words[*v as usize].branch_phase)
-            }
+            Some(face) => swinging(words, &wood[face as usize]).branch_phase,
             None => phase(shell),
         };
         let from = surface.at(hook);
@@ -209,7 +269,7 @@ fn hang_leaves(
             (word.branch_phase, word.leaf_phase) = (branch_phase, phase(shell.wrapping_add(7)));
         }
     }
-    Ok(())
+    Ok(large)
 }
 
 fn share(value: f64, most: u32) -> u32 {
@@ -237,7 +297,7 @@ mod tests {
     use super::*;
     use crate::cook::shapes::append;
     use crate::payload::read_sway_word;
-    use crate::{CookOptions, NaniteMesh, SerialJobs, cook};
+    use crate::{CookOptions, NaniteMesh, PlantSway, SerialJobs, cook};
 
     /// A trunk of 8 m with two arms and leaves along them.
     fn tree() -> TriMesh {
@@ -272,8 +332,35 @@ mod tests {
     }
 
     #[test]
+    fn small_pieces_of_the_same_material_stay_on_their_branch() {
+        // One material for everything, so nothing in it counts as a leaf.
+        let mut mesh = tree();
+        mesh.slots.truncate(1);
+        mesh.triangle_slots.fill(0);
+        let options = CookOptions { plant: Some(PlantKind::Bush.into()), ..CookOptions::default() };
+        let words = words(&cook(&mesh, &options, &SerialJobs).unwrap());
+        for side in [-1.0f32, 1.0] {
+            let arm = |at: Vec3| at.x * side > 0.8 && (at.y - 5.0 - side).abs() < 0.055;
+            for leaf in 2..20 {
+                let along = 0.6 + leaf as f32 * 0.12;
+                let of_leaf = |at: Vec3| at.y > 5.0 + side + 0.055 && (at.x * side - along).abs() < 0.035;
+                let own: Vec<SwayWord> =
+                    words.iter().filter(|(_, at, _)| of_leaf(*at) && !arm(*at)).map(|w| w.2).collect();
+                assert!(!own.is_empty(), "leaf {leaf}");
+                let first = own[0];
+                assert!(own.iter().all(|w| (w.branch, w.branch_phase) == (first.branch, first.branch_phase)));
+                assert!(
+                    words
+                        .iter()
+                        .any(|(_, at, w)| arm(*at) && (w.branch, w.branch_phase) == (first.branch, first.branch_phase))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_place_has_one_word_and_leaves_swing_with_their_branch() {
-        let options = CookOptions { plant: Some(PlantKind::Tree), ..CookOptions::default() };
+        let options = CookOptions { plant: Some(PlantKind::Tree.into()), ..CookOptions::default() };
         let mesh = cook(&tree(), &options, &SerialJobs).unwrap();
         let words = words(&mesh);
         let mut places = std::collections::HashMap::new();
@@ -281,9 +368,13 @@ mod tests {
             let known = places.entry(at.to_array().map(f32::to_bits)).or_insert(*word);
             assert_eq!(known, word, "at {at}");
         }
+        // Whatever goes the farthest fills its weight, and the others have less of theirs.
+        let most = |of: fn(&SwayWord) -> u32| words.iter().map(|(_, _, word)| of(word)).max().unwrap();
+        let (stem, branch, leaf) = (most(|w| w.stem), most(|w| w.branch), most(|w| w.leaf));
+        assert!(stem > 63 && branch > 0 && leaf > 0, "{stem} {branch} {leaf}");
         for (cluster, at, word) in &words {
             assert!(at.y > 0.5 || word.stem <= 1, "{at}: {word:?}");
-            assert!(at.y < 7.9 || word.stem >= 120, "{at}: {word:?}");
+            assert!(at.y < 7.9 || word.stem * 127 >= stem * 120, "{at}: {word:?}");
             let total = f64::from(word.stem) / 127.0 + f64::from(word.branch) / 127.0 + f64::from(word.leaf) / 63.0;
             assert!(f64::from(mesh.clusters[*cluster as usize].counts[3]) >= total * 85.0 - 1e-6);
             // Each arm and all that hangs on it has one phase.
@@ -292,8 +383,14 @@ mod tests {
                 same.for_each(|(_, _, other)| assert_eq!(other.branch_phase, word.branch_phase));
             }
         }
-        assert!(words.iter().any(|(_, at, w)| at.x > 2.5 && w.leaf > 50 && w.branch > 90));
-        // Another kind is another mesh, and none has no words at all.
+        assert!(words.iter().any(|(_, at, w)| at.x > 2.5 && w.leaf * 63 > leaf * 50 && w.branch * 127 > branch * 90));
+        // Twice as far is one step more in the powers of two, with the same words.
+        let far = PlantSway::new(PlantKind::Tree, 2.0);
+        let far = cook(&tree(), &CookOptions { plant: far, ..CookOptions::default() }, &SerialJobs).unwrap();
+        let steps = |mesh: &NaniteMesh| mesh.clusters[0].layout_bits >> crate::gpu::SWAY_SHIFT & 31;
+        assert_eq!(steps(&far), steps(&mesh) + 1);
+        assert_eq!(far.page_data.len(), mesh.page_data.len());
+        // None has no words at all.
         let plain = cook(&tree(), &CookOptions::default(), &SerialJobs).unwrap();
         assert!(plain.clusters.iter().all(|c| c.layout_bits & crate::gpu::CLUSTER_SWAYS == 0 && c.counts[3] == 0));
         assert!(plain.page_data.len() <= mesh.page_data.len());
