@@ -157,8 +157,8 @@ pub fn cook_game(
                 let name = cooked.file.file_name().unwrap_or_default().to_string_lossy();
                 game.files.insert(format!("{CACHE_DIRECTORY}/{name}"), cooked.file.clone());
                 cooked.textures.iter().for_each(&mut keep);
+                index.add_mesh(&source, plant, &cooked);
                 if let MeshSource::File(path) = &source {
-                    index.add_mesh(path, plant, &cooked);
                     if path.split().1.is_none()
                         && let Ok(outline) = service.outline(path)
                     {
@@ -287,6 +287,10 @@ mod tests {
     const SCENE: &str = r#"scene 3d
 entity Hall {
   entity Floor { PrototypeBlock3D block { shape: box, size: (9, 1, 9) } },
+  entity Wall {
+    PrototypeBlock3D block { shape: box, size: (4, 3, 0.2) },
+    entity Door { at: (0.5, -0.5, 0), PrototypeBlock3D block { size: (1, 2, 1), csg: subtract } }
+  },
   entity Chair {
     enabled: false,
     NaniteMesh3D mesh { asset: "models/chair.obj" },
@@ -344,11 +348,15 @@ entity Hall {
 
         // The computer of a player has only what the game brought.
         let player = Folder::new("player");
-        std::fs::create_dir_all(player.path().join(CACHE_DIRECTORY)).unwrap();
-        for (place, file) in &game.files {
-            std::fs::copy(file, player.path().join(place)).unwrap();
+        let (mut pack, mut places) = (b"all of it is one file".to_vec(), vec![]);
+        let files = game.files.iter().map(|(place, file)| (place.as_str(), std::fs::read(file).unwrap()));
+        for (place, bytes) in files.chain([(game.index.0.as_str(), game.index.1.clone())]) {
+            places.push((place, pack.len() as u64, bytes.len() as u64));
+            pack.extend(bytes);
         }
-        std::fs::write(player.path().join(&game.index.0), &game.index.1).unwrap();
+        let file = player.path().join("game.hpak");
+        std::fs::write(&file, pack).unwrap();
+        crate::assets3d::ship(player.path(), &file, places);
         let mut service = CookService::new(player.path(), WorkScheduler::new(2));
         let kept = service.light().unwrap();
         assert_eq!([0, 1].map(|at| kept.load(&light[at])), [Some(vec![7]), None]);
@@ -374,9 +382,18 @@ entity Hall {
         let mut floor = Wanted::default();
         let text = &documents[..];
         floor.blocks.extend(read_documents(project.path(), text, &mut vec![]).blocks);
-        let floor = service.request(floor.blocks.remove(0), CookOptions::default());
-        assert!(wait(|| service.state(floor), &mut || true).unwrap().is_ok());
+        assert_eq!(floor.blocks.len(), 2);
+        for mut block in floor.blocks {
+            if let MeshSource::Cut(wall) = &mut block {
+                // As another processor may work it out. It is another mesh, and only the list knows that it is as good.
+                wall.parts[0].transform.translation.x += 5e-5;
+            }
+            let block = service.request(block, CookOptions::default());
+            assert!(wait(|| service.state(block), &mut || true).unwrap().is_ok());
+        }
         let stats = service.stats();
         assert_eq!((stats.imported, stats.meshes_cooked, stats.textures_cooked), (0, 0, 0), "nothing was cooked again");
+        let there: Vec<_> = std::fs::read_dir(player.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(there, ["game.hpak"], "and nothing was copied out of it");
     }
 }

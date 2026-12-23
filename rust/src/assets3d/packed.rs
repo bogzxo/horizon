@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use super::cache::Key;
 use super::texture::{TextureFile, TextureKind, TextureSource};
-use super::{AssetPath, CACHE_DIRECTORY, CookId, CookedMesh};
+use super::{AssetPath, CACHE_DIRECTORY, CookId, CookedMesh, MeshSource};
+use crate::blockout3d::BlockKey;
+use crate::blockout3d::csg::BlockTree;
 use crate::render3d::nanite::mesh3d::import::{ImportedMaterial, ImportedNode, ModelOutline};
 use crate::render3d::nanite::{CookOptions, PlantSway};
 
@@ -23,6 +25,9 @@ pub struct PackedIndex {
     cooker: Option<CookId>,
     /// One for each way in which the wind moves it.
     meshes: BTreeMap<AssetPath, Vec<PackedMesh>>,
+    /// By their keys.
+    blocks: Vec<(BlockKey, PackedMesh)>,
+    cuts: Vec<(BlockTree, PackedMesh)>,
     textures: BTreeMap<String, PackedTexture>,
     outlines: BTreeMap<AssetPath, PackedOutline>,
 }
@@ -58,7 +63,7 @@ struct PackedNode {
 }
 
 fn cooker() -> CookId {
-    Key::new("packed 4").cooker(&CookOptions::default()).finish()
+    Key::new("packed 5").cooker(&CookOptions::default()).finish()
 }
 
 /// A name for what a material asks for.
@@ -84,7 +89,7 @@ impl PackedIndex {
 
     /// The one in a project's folder, if it has one that this cooker can use.
     pub(super) fn read(root: &Path) -> Self {
-        let text = std::fs::read(root.join(CACHE_DIRECTORY).join(PACKED_INDEX)).unwrap_or_default();
+        let text = super::shipped::read(&root.join(CACHE_DIRECTORY).join(PACKED_INDEX)).unwrap_or_default();
         if text.is_empty() {
             return Self::default();
         }
@@ -101,10 +106,19 @@ impl PackedIndex {
         serde_json::to_vec(self).unwrap_or_default()
     }
 
-    pub fn add_mesh(&mut self, path: &AssetPath, plant: Option<PlantSway>, cooked: &CookedMesh) {
+    pub fn add_mesh(&mut self, source: &MeshSource, plant: Option<PlantSway>, cooked: &CookedMesh) {
         let textures = cooked.textures.iter().map(PackedTexture::from).collect();
         let mesh = PackedMesh { plant, mesh: cooked.id, materials: cooked.materials.to_vec(), textures };
-        self.meshes.entry(path.clone()).or_default().push(mesh);
+        match source {
+            MeshSource::File(path) => self.meshes.entry(path.clone()).or_default().push(mesh),
+            MeshSource::Block(spec) => {
+                let key = spec.canonical().0;
+                if let Err(at) = self.blocks.binary_search_by(|(other, _)| other.cmp(&key)) {
+                    self.blocks.insert(at, (key, mesh));
+                }
+            }
+            MeshSource::Cut(tree) => self.cuts.push((tree.clone(), mesh)),
+        }
     }
 
     pub fn add_texture(&mut self, source: &TextureSource, kind: TextureKind, texture: &TextureFile) {
@@ -123,8 +137,18 @@ impl PackedIndex {
 
     /// The mesh for this wind. A script may ask for one that no scene had when the game was packed. Then it is the
     /// same model for another wind, which is better than nothing.
-    pub(super) fn mesh(&self, path: &AssetPath, plant: Option<PlantSway>) -> Option<&PackedMesh> {
-        let all = self.meshes.get(path)?;
+    pub(super) fn mesh(&self, source: &MeshSource, plant: Option<PlantSway>) -> Option<&PackedMesh> {
+        let all = match source {
+            MeshSource::File(path) => self.meshes.get(path)?,
+            MeshSource::Block(spec) => {
+                let key = spec.canonical().0;
+                let at = self.blocks.binary_search_by(|(other, _)| other.cmp(&key)).ok()?;
+                return Some(&self.blocks[at].1);
+            }
+            MeshSource::Cut(tree) => {
+                return self.cuts.iter().find(|(other, _)| other.is_like(tree)).map(|(_, mesh)| mesh);
+            }
+        };
         let kind = |plant: Option<PlantSway>| plant.map(|plant| plant.kind);
         let same_kind = || all.iter().find(|mesh| kind(mesh.plant) == kind(plant));
         all.iter().find(|mesh| mesh.plant == plant).or_else(same_kind).or(all.first())

@@ -295,7 +295,7 @@ fn a_game_brings_its_damaged_files_again() {
     let blocks = texture.load_bc7().unwrap().mips;
     let picture = texture.finished_blocks().unwrap_or_else(|| texture.file.clone());
     let mut index = packed::PackedIndex::new();
-    index.add_mesh(&path, None, &cooked_here);
+    index.add_mesh(&MeshSource::File(path.clone()), None, &cooked_here);
     game.write(&format!("{CACHE_DIRECTORY}/{PACKED_INDEX}"), index.to_json());
     let files = [cooked_here.file.clone(), picture];
     let of_game = |file: &Path| game.0.join(CACHE_DIRECTORY).join(file.file_name().unwrap());

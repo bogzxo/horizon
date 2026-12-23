@@ -6,8 +6,6 @@
 //! end is a checksum for each level, also for those that aren't there.
 
 use std::borrow::Cow;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use intel_tex_2::{RgSurface, RgbaSurface, bc5, bc7};
@@ -17,6 +15,7 @@ use super::service::Live;
 use super::texture::SIZES;
 use super::{CookFailure, TextureFile, TextureKind};
 use crate::render3d::api::{CookedTexture, TextureFormat3D};
+use crate::render3d::nanite::page::ByteRange;
 
 /// Up to this many pixels a level is small.
 const SMALL: u32 = 128;
@@ -104,14 +103,13 @@ pub fn finished(texture: &TextureFile) -> Option<PathBuf> {
 /// length says how many. `None` too if one of them isn't what was written.
 fn read(path: &Path, texture: &TextureFile, largest: u32) -> Option<CookedTexture> {
     let size = texture.size.min(largest);
-    let mut file = File::open(path).ok()?;
-    let length = file.metadata().ok()?.len();
+    let file = super::shipped::open(path).ok()?;
+    let length = file.size();
     let ends = checksums(texture.size);
     let has = |there: &u32| (whole_from(*there) + ends) as u64 == length;
     level_sizes(texture.size).take_while(|there| *there >= size).find(has)?;
     let mut bytes = vec![0; whole_from(size) + ends];
-    file.seek(SeekFrom::Start(length - bytes.len() as u64)).ok()?;
-    file.read_exact(&mut bytes).ok()?;
+    file.read_at(length - bytes.len() as u64, &mut bytes).ok()?;
     let (mut rest, ends) = bytes.split_at(whole_from(size));
     let ends = ends.as_chunks::<8>().0;
     let mips = level_sizes(size).zip(&ends[ends.len() - level_sizes(size).count()..]).map(|(size, end)| {
