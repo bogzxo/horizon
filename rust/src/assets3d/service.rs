@@ -695,17 +695,25 @@ impl Lanes {
 impl Lanes {
     /// Calls `job` once with each number below `count`, on all lanes, and returns when all are done.
     pub fn each(&self, count: usize, job: impl Fn(usize) + Send + Sync + 'static) {
-        let next = AtomicUsize::new(0);
-        let lane = move |_| {
-            loop {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                if index >= count {
-                    return;
-                }
-                job(index);
+        let (next, job) = (Arc::new(AtomicUsize::new(0)), Arc::new(job));
+        loop {
+            let left = count.saturating_sub(next.load(Ordering::Relaxed));
+            if left == 0 {
+                return;
             }
-        };
-        self.spread(count, lane);
+            // Other cooks may end while this one goes on. Then all lanes stop, to go on as twice as many.
+            let lanes = self.queue.lanes().min(left);
+            let (queue, next, job) = (self.queue.clone(), next.clone(), job.clone());
+            self.spread(lanes, move |_| {
+                while queue.lanes() < lanes * 2 || left < lanes * 2 {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= count {
+                        return;
+                    }
+                    job(index);
+                }
+            });
+        }
     }
 }
 
