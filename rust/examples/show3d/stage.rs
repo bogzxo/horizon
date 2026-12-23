@@ -18,7 +18,7 @@ use horizon::render3d::nanite::gpu::*;
 use horizon::render3d::nanite::mesh3d::import::ImportedMaterial;
 use horizon::render3d::resources::{SceneResources, ViewResources};
 use horizon::render3d::view::jitter;
-use horizon::render3d::wind::Wind;
+use horizon::render3d::wind::{Wind, phase};
 use horizon::render3d::{
     GpuLayers, HeldStill, InlineJobs, MeshHandle, Render3D, RenderWorld3D, SoftwareRaster, Stats3D, View3D,
 };
@@ -146,9 +146,9 @@ impl Kitchen {
         let work = WorkScheduler::new(6);
         let mut service = CookService::new(project, work.clone());
         // The same as in the viewer, so that both find what the other has cooked.
-        let options = CookOptions::default();
         let mut wanted = vec![];
-        for (model, Model { file, parts, .. }) in show.models.iter().enumerate() {
+        for (model, Model { file, parts, plant, .. }) in show.models.iter().enumerate() {
+            let options = CookOptions { plant: plant.map(Into::into), ..CookOptions::default() };
             let file = AssetPath::new(file);
             if !*parts {
                 let ticket = service.request(MeshSource::File(file.clone()), options.clone());
@@ -267,12 +267,18 @@ impl Stage {
                 let own = &world.materials[world.materials.len() - mesh.materials.len()..];
                 let glass = instance_flags(own);
                 let (rows, max_scale) = rows(place);
+                // As `scene3d` has them.
+                let sways = model.plant.map_or(0, |_| {
+                    let turn = place.matrix3.x_axis.z.atan2(place.matrix3.x_axis.x) / std::f32::consts::TAU * 64.0;
+                    let turn = turn.round() as i32 as u32 & 63;
+                    INSTANCE_SWAYS | phase(place.translation.into()) << INSTANCE_PHASE_SHIFT | turn << INSTANCE_TURN_SHIFT
+                });
                 world.instances.push(GpuInstance {
                     world: rows,
                     prev_world: rows,
                     mesh: number as u32,
                     material_base: base,
-                    flags: INSTANCE_VISIBLE | if model.backdrop { INSTANCE_NO_SHADOW } else { 0 } | glass,
+                    flags: INSTANCE_VISIBLE | if model.backdrop { INSTANCE_NO_SHADOW } else { 0 } | glass | sways,
                     max_scale,
                     ..bytemuck::Zeroable::zeroed()
                 });
