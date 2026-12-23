@@ -24,9 +24,12 @@
 //! With `moving=16` the camera walks past and turns, and as many frames are held against the best ones of the same moments,
 //! see [`moving`]. That takes ten times as many frames.
 //!
-//! With `while=sun`, `while=things` or `while=both` it goes on drawing while they move, and each 30 frames it says how far
-//! the picture is from the one of the same moment at rest, see [`shifting`]. `pace=0.005` is how many degrees the sun goes in
-//! a frame.
+//! With `while=sun`, `while=things`, `while=both` or `while=lamps` it goes on drawing while they move, and each 30 frames it
+//! says how far the picture is from the one of the same moment at rest, see [`shifting`]. `pace=0.005` is how many degrees the
+//! sun goes in a frame.
+//!
+//! With `ways` it comes to each camera of the same light from every other one, and says how far the picture at rest is from
+//! the one after a cut, see [`ways`].
 //!
 //! With `walk` as well as `while=` it goes the walk while they move, and with `while=nothing` in the same way without that. It
 //! says how long the frames and their passes take, see [`busy`]. The same things move in the same way at each start.
@@ -43,6 +46,7 @@ mod still;
 #[allow(dead_code)]
 mod volumes;
 mod walk;
+mod ways;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -62,6 +66,7 @@ struct Options {
     vulkan: bool,
     cook: bool,
     walk: bool,
+    ways: bool,
     every: Option<u32>,
     show: String,
     only: Option<String>,
@@ -88,6 +93,7 @@ fn options() -> Outcome<Options> {
         vulkan: false,
         cook: false,
         walk: false,
+        ways: false,
         every: None,
         show: "show.json".into(),
         only: None,
@@ -108,6 +114,7 @@ fn options() -> Outcome<Options> {
             None if arg == "vulkan" => options.vulkan = true,
             None if arg == "cook" => options.cook = true,
             None if arg == "walk" => options.walk = true,
+            None if arg == "ways" => options.ways = true,
             None if arg == "film" => options.film = true,
             None if arg == "light" => options.light = true,
             None if arg == "dx12" => options.vulkan = false,
@@ -116,7 +123,9 @@ fn options() -> Outcome<Options> {
             Some(("every", count)) => options.every = Some(count.parse::<u32>()?.max(1)),
             Some(("still", count)) => options.still = Some(count.parse::<u32>()?.max(2)),
             Some(("moving", count)) => options.moving = Some(count.parse::<u32>()?.max(2)),
-            Some(("while", what @ ("sun" | "things" | "both" | "nothing"))) => options.shifting = Some(what.into()),
+            Some(("while", what @ ("sun" | "things" | "both" | "lamps" | "nothing"))) => {
+                options.shifting = Some(what.into())
+            }
             Some(("pace", degrees)) => options.pace = degrees.parse()?,
             Some(("times", count)) => options.times = Some(count.parse::<usize>()?.max(2)),
             Some(("region", region)) => options.regions.push(Region::read(region)?),
@@ -179,6 +188,10 @@ fn main() -> Outcome<()> {
             }
             if let Some(what) = &options.shifting {
                 shifting::shifting(&mut stage, &name, camera, light, &options, what)?;
+                continue;
+            }
+            if options.ways {
+                ways::ways(&mut stage, &name, &show.cameras, camera, light, &options)?;
                 continue;
             }
             if let Some(frames) = options.times {
