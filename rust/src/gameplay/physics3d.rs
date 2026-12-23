@@ -11,6 +11,7 @@ use glam::Vec3;
 use hidl_runtime::{
     Handle, Heap, Object, Trap, Value, Vm,
     bindings::{Allocate, Error},
+    vm::closed::close,
 };
 use horizon_scene::{EntityId, World};
 
@@ -129,6 +130,7 @@ impl Shared {
             heap.set_field(object, "normal", vec3(hit.normal))?;
             heap.set_field(object, "distance", Value::F32(hit.distance))?;
             heap.set_field(object, "entity", self.view(hit.entity))?;
+            close(heap, object, "Hit3D")?;
             Ok(Value::Object(object))
         })();
         made.map_err(memory)

@@ -666,7 +666,7 @@ component Marks {"#,
         let frame = trace["stackFrames"][0]["id"].clone();
         for (question, why) in [
             ("nothere", "Unknown name 'nothere'"),
-            ("this.nothere", "No member 'nothere' on this value"),
+            ("this.nothere", "Walker has no member 'nothere'."),
             ("this.count = 3", "a watch changes nothing, set the value of the variable instead"),
             ("1 +", "Expected an expression"),
             ("LIMIT / 0", "Division by zero: 9 / 0"),
