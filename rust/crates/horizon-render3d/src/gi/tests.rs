@@ -552,6 +552,65 @@ fn sunlit_window_lights_a_room() {
     });
 }
 
+/// A street of 12 m between two rows of houses 15 m high, with the sun across it. A part of the ground and one of the walls
+/// are lit, and the rest has only the sky between the roofs and what is sent back.
+fn street() -> (Paper, Camera) {
+    let to_sun = -Vec3::from(sun_from(52.0, 37.0));
+    let mut paper = Paper { sun: Some((to_sun, Vec3::splat(NOON))), sky: Vec3::splat(4_000.0), ..Default::default() };
+    let house = Vec3::new(0.55, 0.48, 0.38);
+    paper.blocks = vec![
+        block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, 0.0, 60.0), Vec3::splat(0.3)),
+        block(Vec3::new(-16.0, -0.5, -30.0), Vec3::new(-6.0, 15.0, 30.0), house),
+        block(Vec3::new(6.0, -0.5, -30.0), Vec3::new(16.0, 15.0, 30.0), house),
+    ];
+    // It fades inside of its box, and has to light the ground and the houses in full.
+    let along = volume(Vec3::new(-8.5, -2.5, -26.0), Vec3::new(8.5, 16.0, 26.0));
+    paper.volumes = vec![LightProbeVolume { spacing: 3.0, blend: 2.0, ..along }];
+    (paper, looking(Vec3::new(1.0, 1.7, 14.0), Vec3::new(-0.5, 4.0, -8.0)))
+}
+
+/// The shade of a street gets most of its light from the wall and the ground across, which the sun lights. Without that, or
+/// with probes too far apart to find it, it would be too dark and too blue.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_street_matches_path_tracer() {
+    Rig::each(module_path!(), "a_street_matches_path_tracer", |rig| {
+        let (paper, camera) = street();
+        let mut stage = paper.stage(&rig, camera);
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        let found = lux(&rig, &stage, "street");
+        let mut random = Random(5);
+        let mut places: std::collections::BTreeMap<&str, (f32, Vec3, Vec3)> = Default::default();
+        for pixel in (0..found.len()).step_by(97) {
+            let Some((_, n, _, p)) = paper.seen(&camera, stage.targets.size, pixel) else { continue };
+            let lit = paper.direct(p + n * 1.0e-3, n).x > 0.0;
+            let place = match (n.y > 0.5, lit) {
+                (true, true) => "ground in the sun",
+                (true, false) => "ground in the shade",
+                (false, true) => "wall in the sun",
+                (false, false) => "wall in the shade",
+            };
+            let (count, ours, expected) = places.entry(place).or_default();
+            *count += 1.0;
+            *ours += found[pixel];
+            *expected += paper.indirect(p, n, 512, &mut random);
+        }
+        for (place, (count, ours, expected)) in &places {
+            let lux = ours.dot(LUMA);
+            let [off, color] =
+                [lux / expected.dot(LUMA), ours.z / ours.x * expected.x / expected.z].map(|part| (part - 1.0) * 100.0);
+            println!(
+                "{:6} {place}: {:.0} lux at {count} points, {off:+.1} % off, blue over red {color:+.1} %",
+                rig.name,
+                lux / count
+            );
+            assert!(off.abs() < 10.0 && color.abs() < 5.0, "{place} is {off} % off and its colour {color} %");
+        }
+        assert_eq!(places.len(), 4);
+    });
+}
+
 /// Every start of a game takes another number of frames for the same probes. They still stand in the same places and find the
 /// same light.
 #[test]
