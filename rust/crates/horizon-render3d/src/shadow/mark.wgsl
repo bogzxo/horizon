@@ -9,6 +9,9 @@ const MARGIN = 4.0;
 const NOTHING = 0xffffffffu;
 /// Of all the light that lamps send to a point. A lamp that gives less gets a coarser shadow, one level for each half.
 const FULL_SHARE = 0.1;
+/// Below this part nobody asks for its shadow. `LEAST_LAMP` in lamp.wgsl, and less because here nobody knows which lamps
+/// the surface faces.
+const NO_SHARE = 0.00125;
 /// Lights near a tile that get a place of their own below. The others write straight into the mask.
 const TILE_LIGHTS = 16u;
 
@@ -29,6 +32,23 @@ fn pages_around(texel: vec2<f32>, side: u32) -> vec4<u32> {
     let last = vec2<f32>(f32(side * PAGE) - 1.0);
     let lo = vec2<u32>(clamp(texel - MARGIN, vec2<f32>(0.0), last)) / PAGE;
     return vec4<u32>(lo, vec2<u32>(clamp(texel + MARGIN, vec2<f32>(0.0), last)) / PAGE);
+}
+
+/// The six largest so far. Only that many lamps get fine pages for a point, the others have the page with their whole view.
+struct Strongest { a: vec3<f32>, b: vec3<f32> }
+fn least_of(v: vec3<f32>) -> f32 { return min(v.x, min(v.y, v.z)); }
+/// With `value` in the place of the first that equals `least`.
+fn put_for(v: vec3<f32>, least: f32, value: f32) -> vec3<f32> {
+    if v.x == least { return vec3<f32>(value, v.yz); }
+    if v.y == least { return vec3<f32>(v.x, value, v.z); }
+    return vec3<f32>(v.xy, value);
+}
+fn taken_in(s: Strongest, value: f32) -> Strongest {
+    let a = least_of(s.a);
+    let b = least_of(s.b);
+    if value <= min(a, b) { return s; }
+    if a <= b { return Strongest(put_for(s.a, a, value), s.b); }
+    return Strongest(s.a, put_for(s.b, b, value));
 }
 
 /// What a lamp sends to a point this far away, without its cone and the way the surface faces, which nobody knows here.
@@ -93,15 +113,19 @@ fn cs_mark(
     }
     workgroupBarrier();
     var all_sent = 0.0;
+    var strongest = Strongest(vec3<f32>(0.0), vec3<f32>(0.0));
     for (var word = 0u; word < 8u && lit; word++) {
         var bits = atomicLoad(&near_lights[word]);
         while bits != 0u {
             let light = shadows.lights[word * 32u + firstTrailingBit(bits)];
             bits &= bits - 1u;
             let from_light = position - light.position;
-            all_sent += sent(light, dot(from_light, from_light));
+            let here = sent(light, dot(from_light, from_light));
+            all_sent += here;
+            strongest = taken_in(strongest, here);
         }
     }
+    let sixth = min(least_of(strongest.a), least_of(strongest.b));
     var place = 0u;
     for (var word = 0u; word < 8u; word++) {
         var bits = atomicLoad(&near_lights[word]);
@@ -115,8 +139,10 @@ fn cs_mark(
             let seen_by = local_view(light.first, from_light);
             let clip = shadow_views[seen_by].view_proj * vec4<f32>(from_light, 1.0);
             if clip.w <= clip.z || any(abs(clip.xy) >= vec2<f32>(clip.w)) { continue; }
-            let share = sent(light, dot(from_light, from_light)) / max(all_sent, 1e-20);
-            let weak = max(log2(FULL_SHARE / max(share, 1e-6)), 0.0);
+            let here = sent(light, dot(from_light, from_light));
+            let share = here / max(all_sent, 1e-20);
+            if share < NO_SHARE { continue; }
+            let weak = select(max(log2(FULL_SHARE / share), 0.0), f32(LAMP_LEVELS), here < sixth);
             let level = lamp_level_near(max(lamp_level(position, shadow_views[seen_by].texel_m * length(from_light)), 0.0) + weak);
             let side = LAMP_PAGES >> level;
             let around = pages_around((clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * f32(side * PAGE), side);
