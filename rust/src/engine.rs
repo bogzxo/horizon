@@ -1095,6 +1095,8 @@ struct Layer {
     below: SceneBelow,
     #[cfg(feature = "nanite")]
     scene3d: crate::scene3d::Extractor3D,
+    #[cfg(all(feature = "nanite", feature = "audio"))]
+    sounds3d: crate::sound3d::Sounds3D,
 }
 impl Layer {
     fn new(scene: Box<dyn Scene>) -> Self {
@@ -1105,6 +1107,8 @@ impl Layer {
             below: SceneBelow::Running,
             #[cfg(feature = "nanite")]
             scene3d: Default::default(),
+            #[cfg(all(feature = "nanite", feature = "audio"))]
+            sounds3d: Default::default(),
         }
     }
 }
@@ -2247,6 +2251,13 @@ impl GameEngine {
             outline: None,
         };
         frame.world3d = Some(layer.scene3d.extract(&layer.world, frame.interpolation, &[view]));
+        #[cfg(feature = "audio")]
+        if let (Some(mixer), Some(ears)) = (
+            self.resources.get::<std::sync::Arc<horizon_audio::AudioMixer>>(),
+            layer.scene3d.ears(&layer.world, frame.interpolation),
+        ) {
+            layer.sounds3d.update(&mut layer.world, layer.scene3d.sounds(), ears, mixer, self.runtime);
+        }
         if layer.scene3d.is_loading() {
             // Nobody else notices when a mesh is ready.
             self.scenes.commands.request_redraw_after(Duration::from_millis(50));

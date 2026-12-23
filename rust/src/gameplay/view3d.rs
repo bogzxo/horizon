@@ -178,7 +178,9 @@ impl View3D {
         if changed.world_position {
             let into = parent.and_then(|parent| world.world_matrix(parent)).map(|matrix| matrix.inverse());
             shown.local.position = match into {
-                Some(into) if into.is_finite() => into.transform_point3(now.world_position),
+                Some(into) if into.is_finite() => {
+                    into.transform_point3(now.world_position - on_the_arm(world, id))
+                }
                 Some(_) => shown.local.position,
                 None => now.world_position,
             };
@@ -249,12 +251,22 @@ impl View3D {
     }
 }
 
-/// Where `id`, whose own pose is `local`, is in the world.
+/// Where `id`, whose own pose is `local`, is in the world. A camera on a spring arm is at its end, from where the
+/// picture is seen.
 pub(super) fn world_position(world: &World, id: EntityId, local: Transform3D) -> Vec3 {
     match world.parent_of(id).flatten() {
-        Some(_) => world.world_matrix(id).map_or(local.position, |matrix| matrix.translation),
+        Some(_) => world.world_matrix(id).map_or(local.position, |matrix| matrix.translation) + on_the_arm(world, id),
         None => local.position,
     }
+}
+
+fn on_the_arm(world: &World, id: EntityId) -> Vec3 {
+    #[cfg(feature = "nanite")]
+    if crate::components3d::hangs_on_an_arm(world, id) {
+        return crate::components3d::behind_the_pivot(world, id, 1.0);
+    }
+    let _ = (world, id);
+    Vec3::ZERO
 }
 
 pub(super) fn vec3(v: Vec3) -> Value {

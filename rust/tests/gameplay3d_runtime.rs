@@ -146,6 +146,40 @@ impl Game {
     }
 }
 
+#[test]
+fn a_script_sees_the_camera_at_the_end_of_its_arm() {
+    let script = r#"behaviour Probe {
+    var seen: vec3 = vec3(0.0, 0.0, 0.0);
+    var move: bool = false;
+    on fixed_tick(dt) {
+        this.seen = nodes.Eye.world_position;
+        if (this.move) nodes.Eye.world_position = this.seen + vec3(0.0, 1.0, 0.0);
+        this.move = false;
+    }
+}
+"#;
+    let scene = "entity Probe { at: (0, 2, 0) Probe probe {}
+        entity Arm { SpringArm3D arm { length: 4 radius: 0.1 } entity Eye { Camera3D camera {} } } }
+      entity Back { at: (0, 2, 3) PrototypeBlock3D wall { size: (4, 4, 0.2) } }";
+    let mut game = Game::new(script, scene);
+    let seen = |game: &Game| match game.field("Probe", "seen") {
+        Value::Vector(v) => Vec3::from_slice(&v),
+        other => panic!("{other:?}"),
+    };
+    (0..3).for_each(|_| game.step());
+    // The wall is in the way, and the sphere at the end stops in front of it.
+    assert!(seen(&game).abs_diff_eq(Vec3::new(0.0, 2.0, 2.8), 0.02), "{}", seen(&game));
+    let wall = game.entity("Back");
+    game.world.destroy(wall);
+    (0..120).for_each(|_| game.step());
+    assert!(seen(&game).abs_diff_eq(Vec3::new(0.0, 2.0, 4.0), 0.02), "{}", seen(&game));
+    // Where a script puts it is where it is then, and not another arm further away.
+    let probe = game.entity("Probe");
+    game.host.set_script_field(probe, "probe", "move", &Value::Bool(true)).unwrap();
+    (0..3).for_each(|_| game.step());
+    assert!(seen(&game).abs_diff_eq(Vec3::new(0.0, 3.0, 4.0), 0.02), "{}", seen(&game));
+}
+
 // ---- the table of names ---------------------------------------------------------------------
 
 /// An argument for a parameter of the table.

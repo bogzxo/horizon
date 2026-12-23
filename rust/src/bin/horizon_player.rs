@@ -683,8 +683,17 @@ impl Scene2DApp for Player {
                 print!("{printed}");
             }
             #[cfg(feature = "nanite")]
-            if let Some(on) = host.take_mouse_capture() {
-                ctx.commands.grab_pointer(on);
+            {
+                if let Some(on) = host.take_mouse_capture() {
+                    ctx.commands.grab_pointer(on);
+                }
+                let sounds = host.take_sounds();
+                if !sounds.is_empty() {
+                    let requests = ctx.world.resources.get_or_default::<horizon::sound3d::SoundRequests3D>();
+                    for sound in sounds {
+                        if sound.play { requests.play(sound.entity) } else { requests.stop(sound.entity) }
+                    }
+                }
             }
         }
     }

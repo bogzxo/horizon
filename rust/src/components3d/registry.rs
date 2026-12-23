@@ -262,5 +262,5 @@ fn audio_source() -> ComponentType<AudioSource3D> {
         .alias("looping", "loop");
     let source = choice!(source, bus: AudioBus3D { "music" = Music, "effects" = Effects, "interface" = Interface });
     let source = choice!(source, rolloff: AudioRolloff3D { "linear" = Linear, "logarithmic" = Logarithmic });
-    fields!(source; float: volume, pitch, min_distance, max_distance, fade_in, cone_angle; bool: spatialize;)
+    fields!(source; float: volume, pitch, min_distance, max_distance, fade_in, cone_angle; bool: spatialize, autoplay;)
 }
