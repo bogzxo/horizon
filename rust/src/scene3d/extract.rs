@@ -967,7 +967,11 @@ impl Extractor3D {
     /// Draws a slot with the mesh it waits for, once that is there.
     fn take_over(&mut self, at: usize) {
         let Some(slot) = &mut self.slots[at] else { return };
-        let Some(next) = slot.coming.filter(|next| self.meshes.get(*next).1.is_some()) else { return };
+        let Some(next) = slot.coming else { return };
+        if self.meshes.get(next).1.is_none() {
+            self.visits.next_time(slot.component.owner);
+            return;
+        }
         slot.coming = None;
         if let Some(old) = slot.mesh.replace(next) {
             self.meshes.release(old);
