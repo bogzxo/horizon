@@ -60,6 +60,44 @@ fn grass_grows_where_the_map_says() {
     });
 }
 
+/// Blades throw no shadows, so what they take from the ground's light comes from how many there are and how low the sun is.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_ground_is_darker_the_more_grass_is_over_it() {
+    Rig::each(module_path!(), "the_ground_is_darker_the_more_grass_is_over_it", |rig| {
+        let camera = looking(Vec3::new(0.0, 3.0, 0.0), Vec3::new(0.0, 0.0, -1.0));
+        let settings = Settings3D { gtao: false, bloom: false, taa: false, ..Default::default() };
+        let mut stage = Stage::new(&rig, View3D { extent: SIZE, camera, previous: camera, settings, ..Default::default() });
+        let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+        // As light as old grass, so that only the shadow tells them apart.
+        let old = GpuMaterial { base_color: [0.07, 0.09, 0.02, 1.0], roughness: 1.0, ..Default::default() };
+        stage.place(cube, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(200.0, 1.0, 200.0), old);
+        stage.settle(&rig);
+        let light = [90.0f32, 15.0].map(|height| {
+            let sun_direction = crate::light::tests::sun_from(height, 0.0);
+            stage.world.environment = GpuEnvironment { sun_direction, sun_color: [100.0; 3], ..Zeroable::zeroed() };
+            stage.world.grass.clear();
+            let bare = stage.shoot(&rig);
+            [0.15, 0.5, 1.0].map(|density| {
+                let samples = (0..40 * 40).map(|_| GrassField::sample(0.0, density)).collect();
+                // Enough of a gap between the blades to see the ground, with as much of them over it as usual.
+                let field = GrassField { origin: Vec2::splat(-10.0), spacing: 0.5, size: [40; 2], samples, blades: 60.0, blade_width: 0.1, ..Default::default() };
+                stage.world.grass = vec![field];
+                let shot = stage.shoot(&rig);
+                let ground: Vec<_> = (0..shot.hdr.len()).filter(|i| shot.depth[*i] == bare.depth[*i]).collect();
+                assert!(ground.len() > 1000, "{}: only {} pixels of the ground", rig.name, ground.len());
+                let sum = |hdr: &[Vec3]| ground.iter().map(|i| hdr[*i].y).sum::<f32>();
+                sum(&shot.hdr) / sum(&bare.hdr)
+            })
+        });
+        println!("{}: of the light on the ground there is left {light:.2?}, by a high and a low sun", rig.name);
+        for [few, some, many] in light {
+            assert!(few < 0.98 && some < few - 0.1 && many < some - 0.1, "{}", rig.name);
+        }
+        assert!(light[1][1] < 0.7 * light[0][1], "{}: a low sun reaches the ground as well as a high one", rig.name);
+    });
+}
+
 /// Without the way a blade came from the antialiasing would smear a meadow in the wind.
 #[test]
 #[ignore = "needs a GPU"]

@@ -531,6 +531,14 @@ impl Stage {
         Ok(texels.iter().map(|t| [byte(*t, 0), byte(*t, 10), byte(*t, 20), 255]).collect())
     }
 
+    /// How many pixels each pixel of the last frame has moved since the frame before.
+    pub fn motion(&self) -> Outcome<Vec<Vec2>> {
+        let targets = self.targets()?;
+        let size = Vec2::from(targets.size.map(|size| size as f32));
+        let texels: Vec<u32> = self.read(self.device.encoder("read back"), &targets.motion.texture)?;
+        Ok(texels.iter().map(|t| Vec2::new(half(t & 0xffff), half(t >> 16)) * size).collect())
+    }
+
     /// The clusters of the last frame by instance and number, with what drew them.
     pub fn list(&self) -> Outcome<BTreeMap<(u32, u32), Bin>> {
         let kept = self.kept_list.as_ref().ok_or("no frame was shown")?;

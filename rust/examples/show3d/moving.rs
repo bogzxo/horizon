@@ -1,8 +1,10 @@
 //! How much the picture flickers while the camera moves. Everything changes then, so each frame is held against one of the
 //! same moment that is as good as it gets: the mean of all eight places of the jitter, without antialiasing over the frames.
 //! What a frame is off by may stay as it is, like a blur. Where it changes from one frame to the next, the eye sees a flicker.
+//! That is said twice: for each place of the screen, where a blur that travels along with an edge counts as well, and for
+//! each place of the things, as an eye sees it that follows them.
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use horizon::render3d::View3D;
 
 use crate::scene::{Light, Shot};
@@ -39,6 +41,26 @@ fn sum(values: &[u8]) -> Sum {
     }
 }
 
+/// The four pixels of the frame before around the place that a pixel has come from, and their shares. None where something
+/// else was there or nothing was seen.
+fn came_from(now: &[Vec2], before: &[Vec2], size: [u32; 2], pixel: usize) -> Option<[(usize, f32); 4]> {
+    let [width, height] = size.map(|size| size as usize);
+    let from = Vec2::new((pixel % width) as f32, (pixel / width) as f32) - now[pixel];
+    let corner = from.floor();
+    if corner.min_element() < 0.0 || corner.x as usize + 1 >= width || corner.y as usize + 1 >= height {
+        return None;
+    }
+    let (at, part) = (corner.y as usize * width + corner.x as usize, from - corner);
+    let around = [
+        (at, (1.0 - part.x) * (1.0 - part.y)),
+        (at + 1, part.x * (1.0 - part.y)),
+        (at + width, (1.0 - part.x) * part.y),
+        (at + width + 1, part.x * part.y),
+    ];
+    // What is as far away moves as fast.
+    around.iter().all(|(at, _)| before[*at].distance(now[pixel]) < 1.0).then_some(around)
+}
+
 pub fn moving(stage: &mut Stage, name: &str, shot: &Shot, light: &Light, options: &Options, frames: u32) -> Outcome<()> {
     let first = view_of(stage, shot, light, options);
     let aspect = options.size[0] as f32 / options.size[1] as f32;
@@ -59,6 +81,7 @@ pub fn moving(stage: &mut Stage, name: &str, shot: &Shot, light: &Light, options
             stage.look(view, light);
             stage.settle()?;
         }
+        let mut ways: Vec<Vec<Vec2>> = vec![];
         let mut film = |parts: Parts| -> Outcome<Vec<Picture>> {
             let with = |frame: u32| -> View3D {
                 let mut view = at(frame);
@@ -68,11 +91,13 @@ pub fn moving(stage: &mut Stage, name: &str, shot: &Shot, light: &Light, options
             stage.look(with(0), light);
             stage.like_a_window(Some(parts));
             let mut pictures = vec![];
+            ways.clear();
             for frame in 0..last {
                 stage.go(with(frame), light);
                 let picture = stage.shown()?;
                 if frame >= BEFORE {
                     pictures.push(picture);
+                    ways.push(stage.motion()?);
                 }
             }
             Ok(pictures)
@@ -108,8 +133,15 @@ pub fn moving(stage: &mut Stage, name: &str, shot: &Shot, light: &Light, options
             let most = |of: &dyn Fn(usize) -> i32| ((0..3).map(|c| of(c).abs()).max().unwrap_or(0) / JITTER as i32).min(255) as u8;
             let mut wrong = vec![];
             let mut flicker = vec![];
+            let mut followed = vec![];
             let mut worst = vec![0u8; pictures[0].len()];
             for frame in 1..pictures.len() {
+                let before = |pixel: usize| came_from(&ways[frame], &ways[frame - 1], options.size, pixel);
+                followed.extend((0..worst.len()).filter_map(|pixel| {
+                    let from = before(pixel)?;
+                    let was = |c| from.iter().map(|(at, share)| off(frame - 1, *at, c) as f32 * share).sum::<f32>() as i32;
+                    Some(most(&|c| off(frame, pixel, c) - was(c)))
+                }));
                 for (pixel, worst) in worst.iter_mut().enumerate() {
                     wrong.push(most(&|c| off(frame, pixel, c)));
                     let change = most(&|c| off(frame, pixel, c) - off(frame - 1, pixel, c));
@@ -117,10 +149,15 @@ pub fn moving(stage: &mut Stage, name: &str, shot: &Shot, light: &Light, options
                     *worst = (*worst).max(change);
                 }
             }
-            let [wrong, flicker] = [sum(&wrong), sum(&flicker)];
+            let share = followed.len() as f64 / flicker.len().max(1) as f64 * 100.0;
+            let [wrong, flicker, followed] = [sum(&wrong), sum(&flicker), sum(&followed)];
             println!(
                 "  {motion} {label:<21} flickers by {:.3} in the mean, {} for 99 of 100, {:.3} % by {SEEN} or more; off by {:.3} in the mean, {} for 99 of 100",
                 flicker.mean, flicker.most, flicker.seen, wrong.mean, wrong.most
+            );
+            println!(
+                "  {motion} {label:<21} followed: flickers by {:.3} in the mean, {} for 99 of 100, {:.3} % by {SEEN} or more, of the {share:.0} % that were there before",
+                followed.mean, followed.most, followed.seen
             );
             let kind = if label == "as set" { "" } else { "_plain" };
             let picture: Vec<_> = worst.into_iter().map(color).collect();
