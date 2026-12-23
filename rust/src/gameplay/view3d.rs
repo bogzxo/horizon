@@ -139,7 +139,7 @@ impl View3D {
             let v = vec3(now.local.position);
             put(heap, transform, at, "at", v.clone())?;
             put(heap, pose, &mut slots.pose[0], "at", v.clone())?;
-            put(heap, view, &mut slots.position, "position", v)?;
+            put(heap, view, &mut slots.position, "at", v)?;
         }
         if parts.rotation {
             let q = now.local.rotation.to_array();
@@ -232,7 +232,7 @@ impl View3D {
         let position = [
             peek(transform, at, "at"),
             peek(pose, &mut slots.pose[0], "at"),
-            peek(view, &mut slots.position, "position"),
+            peek(view, &mut slots.position, "at"),
         ];
         let (position, same_position) = look(position, was.local.position);
         if let Some(position) = position {

@@ -235,7 +235,7 @@ fn save(world: &World) -> String {
     // The names a document gives its components count as skipped, in 2D as well.
     let names = world.iter().map(|(_, entity)| entity.components::<ComponentNames>().count()).sum::<usize>();
     assert_eq!(saved.skipped_components, names);
-    saved.spec.migrate_v2().unwrap().serialize_v2()
+    saved.spec.to_document().unwrap().serialize_v2()
 }
 
 fn physics(world: &World) -> &Physics3D {
@@ -303,7 +303,7 @@ fn every_3d_component_round_trips_through_a_document() {
 #[test]
 fn ambient_light_keeps_its_intensity_and_has_one_without_being_told() {
     for (written, lux) in [("", 10_000.0), ("ambient_intensity: 350", 350.0), ("ambient_intensity: 0", 0.0)] {
-        let document = format!("scene 3d entity Sky {{ WorldEnvironment3D world {{ ambient: 0xffffff {written} }} }}");
+        let document = format!("scene 3d entity Sky {{ WorldEnvironment3D world {{ ambient: 0xffffff, {written} }} }}");
         let (world, report) = load(&document);
         assert!(report.is_clean(), "{report:?}");
         let light = |world: &World| world.get::<WorldEnvironment3D>(world.find("Sky").unwrap()).unwrap().ambient_intensity;
@@ -319,7 +319,7 @@ fn the_white_point_is_kept_and_is_daylight_without_being_told() {
     for (written, white) in [
         ("", (6500.0, 0.0)),
         ("white_temperature: 3200", (3200.0, 0.0)),
-        ("white_temperature: 7500 white_tint: -0.25", (7500.0, -0.25)),
+        ("white_temperature: 7500, white_tint: -0.25", (7500.0, -0.25)),
     ] {
         let (world, report) = load(&format!("scene 3d entity Sky {{ WorldEnvironment3D world {{ {written} }} }}"));
         assert!(report.is_clean(), "{report:?}");
@@ -336,7 +336,7 @@ fn the_white_point_is_kept_and_is_daylight_without_being_told() {
 
 #[test]
 fn the_exposure_of_a_camera_is_kept_and_is_for_full_sun_without_being_told() {
-    for (written, ev100) in [("", 15.0), ("exposure: manual exposure_ev100: 6.5", 6.5), ("exposure_ev100: -2", -2.0)] {
+    for (written, ev100) in [("", 15.0), ("exposure: manual, exposure_ev100: 6.5", 6.5), ("exposure_ev100: -2", -2.0)] {
         let (world, report) = load(&format!("scene 3d entity Sky {{ WorldEnvironment3D world {{ {written} }} }}"));
         assert!(report.is_clean(), "{report:?}");
         let exposure = |world: &World| world.get::<WorldEnvironment3D>(world.find("Sky").unwrap()).unwrap().exposure_ev100;
@@ -352,14 +352,13 @@ fn the_exposure_of_a_camera_is_kept_and_is_for_full_sun_without_being_told() {
 fn sets_of_layers_round_trip_as_a_list_or_as_all() {
     for (written, bits, saved) in [
         ("all", u32::MAX, "mask:all"),
-        ("\"all\"", u32::MAX, "mask:all"),
         ("4294967295", u32::MAX, "mask:all"),
         // The number is the bits, so this is layer 3 alone.
-        ("4", 0b100, "mask:[3,]"),
-        ("[3]", 0b100, "mask:[3,]"),
-        ("[32]", 1 << 31, "mask:[32,]"),
+        ("4", 0b100, "mask:[3]"),
+        ("[3]", 0b100, "mask:[3]"),
+        ("[32]", 1 << 31, "mask:[32]"),
         ("[]", 0, "mask:[]"),
-        ("[2, 1, 2]", 0b11, "mask:[1,2,]"),
+        ("[2, 1, 2]", 0b11, "mask:[1,2]"),
     ] {
         let (world, report) = load(&format!("scene 3d entity Crate {{ Collider3D hull {{ mask: {written} }} }}"));
         assert!(report.is_clean(), "{written}: {report:?}");
@@ -380,17 +379,17 @@ fn documents_use_the_names_of_the_plan() {
     let (world, report) = load(
         r#"scene 3d
 entity Environment {
-  WorldEnvironment3D world { sky: atmosphere gi: radiance_cache exposure: auto tonemap: agx bloom_threshold: 1.0 }
+  WorldEnvironment3D world { sky: atmosphere, gi: radiance_cache, exposure: auto, tonemap: agx, bloom_threshold: 1.0 },
 }
 entity Stairs {
-  PrototypeBlock3D block { shape: linear_stairs size: (3, 2.4, 4.2) steps: 14 material: "orange" }
+  PrototypeBlock3D block { shape: linear_stairs, size: (3, 2.4, 4.2), steps: 14, material: "orange" },
 }
 entity Statue {
-  Material3D bronze { slot: "Armour" base_color: 0xb08050 metallic: 1 normal_map: "assets/textures/bronze_n.png" }
-  Collider3D hull { shape: mesh layer: 3 mask: [1, 3] }
+  Material3D bronze { slot: "Armour", base_color: 0xb08050, metallic: 1, normal_map: "assets/textures/bronze_n.png" },
+  Collider3D hull { shape: mesh, layer: 3, mask: [1, 3] },
 }
 entity Fountain {
-  AudioSource3D water { audio: "assets/audio/fountain.ogg" loop: true volume: 0.8 min_distance: 2 }
+  AudioSource3D water { audio: "assets/audio/fountain.ogg", loop: true, volume: 0.8, min_distance: 2 },
 }"#,
     );
     assert!(report.is_clean(), "{report:?}");
@@ -409,7 +408,7 @@ entity Fountain {
     // Bits come back as a list, and mean the same when they are read again.
     let text = save(&world);
     let tight = text.replace(char::is_whitespace, "");
-    assert!(tight.contains("layer:[1,2,]") && tight.contains("mask:[1,3,]"), "{text}");
+    assert!(tight.contains("layer:[1,2]") && tight.contains("mask:[1,3]"), "{text}");
     let (again, report) = load(&text);
     assert!(report.is_clean(), "{report:?}");
     assert_eq!(state(&again), state(&world));
@@ -447,8 +446,8 @@ fn layers_are_written_by_name() {
     };
     let (world, report) = load(
         r#"scene 3d
-        entity Wall { Collider3D hull { layer: "camera_blockers" mask: [actors, 1] } }
-        entity Hero { layer: actors  Collider3D hull { layer: [world, "actors"] mask: all } }"#,
+        entity Wall { Collider3D hull { layer: "camera_blockers", mask: [actors, 1] } }
+        entity Hero { layer: actors,  Collider3D hull { layer: [world, "actors"], mask: all } }"#,
     );
     assert!(report.is_clean(), "{report:?}");
     let collider = |name: &str| world.get::<Collider3D>(world.find(name).unwrap()).unwrap();
@@ -461,9 +460,9 @@ fn layers_are_written_by_name() {
 
     let (world, report) = load(
         "scene 2d
-        entity Coin { layer: actors  SpriteRendererComponent sprite {} }
-        entity Sign { layer: actors  SpriteRendererComponent sprite { sorting_layer: camera_blockers } }
-        entity Hurt { Hurtbox2D box { layer: actors mask: [world, camera_blockers] } }",
+        entity Coin { layer: actors,  SpriteRendererComponent sprite {} }
+        entity Sign { layer: actors,  SpriteRendererComponent sprite { sorting_layer: camera_blockers } }
+        entity Hurt { Hurtbox2D box { layer: actors, mask: [world, camera_blockers] } }",
     );
     assert!(report.is_clean(), "{report:?}");
     let sprite = |name: &str| world.get::<SpriteRenderer>(world.find(name).unwrap()).unwrap().layer;
@@ -560,7 +559,7 @@ fn a_block_keeps_its_collider_up_to_date() {
 
 #[test]
 fn a_block_that_cannot_be_built_is_reported_once() {
-    let (mut world, _) = load("scene 3d entity Tube { PrototypeBlock3D b { shape: hollow_room thickness: 3 } }");
+    let (mut world, _) = load("scene 3d entity Tube { PrototypeBlock3D b { shape: hollow_room, thickness: 3 } }");
     for _ in 0..3 {
         world.fixed_update(DT);
     }
@@ -572,12 +571,12 @@ fn a_block_that_cannot_be_built_is_reported_once() {
 /// A wall across the Z axis, with a door in the middle, a lintel over it and a pillar at the side.
 const WALL: &str = "scene 3d
 entity Wall {
-  at: (10, 0, 0)
-  PrototypeBlock3D b { size: (8, 4, 1) }
-  entity Door { at: (0, -1, 0) PrototypeBlock3D b { size: (2, 2, 2) csg: subtract } }
-  entity Pillar { at: (3, 0, 1) PrototypeBlock3D b { size: (1, 4, 2) csg: union } }
-  entity Curtain { at: (-3, 0, 1) PrototypeBlock3D b { size: (1, 4, 2) csg: union collide: false } }
-  entity Lamp { at: (0, 6, 0) PrototypeBlock3D b {} }
+  at: (10, 0, 0),
+  PrototypeBlock3D b { size: (8, 4, 1) },
+  entity Door { at: (0, -1, 0), PrototypeBlock3D b { size: (2, 2, 2), csg: subtract } },
+  entity Pillar { at: (3, 0, 1), PrototypeBlock3D b { size: (1, 4, 2), csg: union } },
+  entity Curtain { at: (-3, 0, 1), PrototypeBlock3D b { size: (1, 4, 2), csg: union, collide: false } },
+  entity Lamp { at: (0, 6, 0), PrototypeBlock3D b {} },
 }";
 
 /// How far into the wall a ray along Z comes.
@@ -643,12 +642,12 @@ fn a_part_can_have_parts_and_a_mesh_collider_takes_the_cut_shape() {
     let (mut world, report) = load(
         "scene 3d
 entity Block {
-  PrototypeBlock3D b { size: (4, 4, 4) collide: false }
-  Collider3D hull { shape: mesh }
+  PrototypeBlock3D b { size: (4, 4, 4), collide: false },
+  Collider3D hull { shape: mesh },
   entity Hole {
-    PrototypeBlock3D b { size: (2, 2, 8) csg: subtract }
-    entity Bar { PrototypeBlock3D b { size: (0.5, 4, 4) csg: subtract collide: false } }
-  }
+    PrototypeBlock3D b { size: (2, 2, 8), csg: subtract },
+    entity Bar { PrototypeBlock3D b { size: (0.5, 4, 4), csg: subtract, collide: false } },
+  },
 }",
     );
     assert!(report.is_clean(), "{report:?}");
@@ -724,11 +723,11 @@ fn speed_of_cut_colliders() {
 fn a_mesh_collider_joins_when_its_mesh_is_cooked() {
     let (mut world, report) = load(
         r#"scene 3d
-entity Ground { NaniteMesh3D mesh { asset: "ground.glb" } Collider3D hull { shape: mesh } }
+entity Ground { NaniteMesh3D mesh { asset: "ground.glb" }, Collider3D hull { shape: mesh } }
 entity Ramp {
-  at: (30, 0, 0)
-  PrototypeBlock3D block { shape: wedge collide: false }
-  Collider3D hull { shape: convex }
+  at: (30, 0, 0),
+  PrototypeBlock3D block { shape: wedge, collide: false },
+  Collider3D hull { shape: convex },
 }"#,
     );
     assert!(report.is_clean(), "{report:?}");
@@ -755,14 +754,14 @@ entity Ramp {
 fn playground(squares: u32) -> World {
     let (mut world, report) = load(
         r#"scene 3d
-entity Floor { at: (0, -0.5, 0) PrototypeBlock3D block { size: (40, 1, 40) } }
-entity Stairs { at: (4, 0, 0) PrototypeBlock3D block { shape: linear_stairs size: (2, 1.7, 2.8) steps: 10 } }
-entity Ground { at: (0, 0.1, 0) NaniteMesh3D mesh { asset: "ground.glb" } Collider3D hull { shape: mesh } }
+entity Floor { at: (0, -0.5, 0), PrototypeBlock3D block { size: (40, 1, 40) } }
+entity Stairs { at: (4, 0, 0), PrototypeBlock3D block { shape: linear_stairs, size: (2, 1.7, 2.8), steps: 10 } }
+entity Ground { at: (0, 0.1, 0), NaniteMesh3D mesh { asset: "ground.glb" }, Collider3D hull { shape: mesh } }
 entity Hero {
-  at: (-3, 1.2, 0)
-  CharacterBody3D body { velocity: (1, 0, 0) }
-  Collider3D hull { shape: capsule radius: 0.3 height: 1.8 }
-  entity Pivot { at: (0, 0.7, 0) SpringArm3D arm {} }
+  at: (-3, 1.2, 0),
+  CharacterBody3D body { velocity: (1, 0, 0) },
+  Collider3D hull { shape: capsule, radius: 0.3, height: 1.8 },
+  entity Pivot { at: (0, 0.7, 0), SpringArm3D arm {} },
 }"#,
     );
     assert!(report.is_clean(), "{report:?}");

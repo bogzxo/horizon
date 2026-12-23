@@ -34,6 +34,8 @@ impl Physics3D {
             state.sync(world, &shapes);
             if dt > 0.0 {
                 state.step(dt, gravity);
+            } else {
+                state.settle();
             }
             state.write_back(world);
         }));

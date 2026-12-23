@@ -100,9 +100,10 @@ impl CodeEditor {
         self.doc.swap_view(&mut other.doc);
         std::mem::swap(&mut self.folded, &mut other.folded);
         std::mem::swap(&mut self.scroll, &mut other.scroll);
+        std::mem::swap(&mut self.kept_place, &mut other.kept_place);
         std::mem::swap(&mut self.scroll_ease_y, &mut other.scroll_ease_y);
         for editor in [self, other] {
-            editor.previous_scroll = editor.scroll.get();
+            editor.previous_scroll.set(editor.scroll.get());
             editor.reveal_pending = false;
             editor.revealed = None;
             editor.scroll_dirty = true;

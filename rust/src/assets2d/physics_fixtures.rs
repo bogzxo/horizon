@@ -184,14 +184,14 @@ mod tests {
     #[test]
     fn fixture_factories_roundtrip_before_and_after_registration() {
         let input=SceneSpec::parse(r#"let scene={name:"Arena",entities:[
-            {name:"mixed",type:"RigidBody2D",properties:{Mass:2,Friction:0.25,CollisionLayer:16,CollisionMask:4294967295},
-              components:[{type:"PhysicsBodyComponent2D",properties:{Offset:vec(3,4),Fixtures:[
-                {Shape:"Rectangle",Position:vec(-4,-2),Size:vec(8,4),OneWay:true},
-                {Shape:"Circle",Offset:vec(2,3),Radius:4,Tag:"hurt",Trigger:true},
-                {Shape:"Capsule",Center:vec(0,3),Width:2,Height:5},
-                {Shape:"Polygon",Vertices:[vec(0,0),vec(0,2),vec(2,0)]},
-                {Shape:"Edge",Vertices:[vec(-3,0),vec(4,2)],Thickness:1},
-                {Shape:"Outline",Points:[vec(0,0),vec(1,1)]}
+            {name:"mixed",type:"RigidBody2D",properties:{Mass:2,Friction:0.25,Layer:16,Mask:4294967295},
+              components:[{type:"PhysicsBodyComponent2D",properties:{Offset:(3,4),Fixtures:[
+                {Shape:"Rectangle",Position:(-4,-2),Size:(8,4),OneWay:true},
+                {Shape:"Circle",Offset:(2,3),Radius:4,Tag:"hurt",Trigger:true},
+                {Shape:"Capsule",Center:(0,3),Width:2,Height:5},
+                {Shape:"Polygon",Vertices:[(0,0),(0,2),(2,0)]},
+                {Shape:"Edge",Vertices:[(-3,0),(4,2)],Thickness:1},
+                {Shape:"Outline",Points:[(0,0),(1,1)]}
               ]}}]}
         ]};"#).unwrap();
         let registry = Registry::standard();
@@ -201,7 +201,8 @@ mod tests {
         let capture = |w: &World| {
             SceneSpec::capture(w, &registry, "Arena", "Test")
                 .spec
-                .to_hidl()
+                .to_document()
+                .map(|document| document.serialize_v2())
                 .unwrap()
         };
         let pending = capture(&world);

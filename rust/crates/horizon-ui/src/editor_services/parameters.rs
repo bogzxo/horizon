@@ -1,5 +1,5 @@
 //! What a call takes, over the line it is written on, with the parameter that is being written marked.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use horizon_syntax::{Highlighter, LineState, SyntaxKind};
 
@@ -17,6 +17,8 @@ pub(super) struct Parameters {
     ink: Vec<(usize, usize, SyntaxKind)>,
     active: Option<(usize, usize)>,
     doc: crate::MarkdownDoc,
+    /// The card, as last painted.
+    painted: Cell<Rect>,
     /// The parts of the label that share a row, and the room they were found for.
     rows: RefCell<(f32, Vec<(usize, usize)>)>,
 }
@@ -43,6 +45,7 @@ impl Parameters {
             ink,
             active,
             doc: doc.unwrap_or_default(),
+            painted: Cell::default(),
             rows: RefCell::default(),
         }
     }
@@ -71,17 +74,70 @@ impl Parameters {
     }
 }
 
+/// The byte behind the bracket that is still open at the end of `before`.
+fn open_bracket(before: &str) -> Option<usize> {
+    let mut closed = 0;
+    before.bytes().enumerate().rev().find_map(|(at, byte)| {
+        match byte {
+            b')' => closed += 1,
+            b'(' if closed == 0 => return Some(at + 1),
+            b'(' => closed -= 1,
+            _ => {}
+        }
+        None
+    })
+}
+
 impl EditorServices {
+    /// Where the call begins whose parameters are up, so that they stay there while it is written. The caret's
+    /// own place when it began on another line.
+    fn call_starts_at(&self, font: &Font, doc: &TextDocument, at: EditorLayout, x: f32) -> f32 {
+        let caret = doc.caret();
+        let line = line_slice(doc, caret.line);
+        let before = line.get(..caret.column).unwrap_or("");
+        match open_bracket(before) {
+            // A line this long is shown wrapped or far to the side, where nothing is worth its measuring.
+            Some(bracket) if caret.column < 2_000 => {
+                let place = |column| self.x_with_inlays(font, at, caret.line, line, column, 0, 0.0);
+                // With the list up `x` is where the word begins that it completes.
+                let from = self.completion_start(doc).unwrap_or(caret).column;
+                x - (place(from) - place(bracket))
+            }
+            _ => x,
+        }
+    }
+
+    /// Where the parameters are, or can be before they were painted, while the list is up. Over the text only the
+    /// whole height they can have counts, since they may grow with the next frame.
+    pub(crate) fn signature_room(&self, text: Rect, list: Rect) -> Option<Rect> {
+        self.signature_help.as_ref()?;
+        let top = (list.y - TALLEST_DOC - 160.0).max(text.y);
+        let over = Rect::new(text.x, top, text.width, (list.y - top).max(0.0));
+        let painted = self.parameters.painted.get();
+        Some(if painted.is_empty() {
+            over
+        } else {
+            over.union(painted)
+        })
+    }
+
     pub(super) fn paint_signature(
         &self,
         ctx: &mut Paint<'_>,
+        doc: &TextDocument,
+        layout: EditorLayout,
         anchor: Vec2,
-        line_h: f32,
         container: Rect,
+        list: Option<Rect>,
     ) {
         let Some(help) = &self.signature_help else {
             return;
         };
+        let anchor = Vec2::new(
+            self.call_starts_at(ctx.font, doc, layout, anchor.x),
+            anchor.y,
+        );
+        let line_h = layout.line_height;
         let (font, theme, small) = (ctx.font, ctx.theme, Font::ui());
         let known = &self.parameters;
         let most = (WIDEST.min(container.width - 16.0) - 2.0 * PAD.x).max(120.0);
@@ -106,9 +162,15 @@ impl EditorServices {
         };
         let size = Vec2::new(width, rows.1.len() as f32 * row_h + doc_h) + 2.0 * PAD;
         // Over the line, so that it covers nothing of what comes next. Under it where there is no room.
-        let over = anchor.y - line_h - size.y - 3.0;
+        let top = anchor.y - line_h;
+        // A list that is over the line itself is between the two.
+        let top = list.map_or(top, |list| top.min(list.y));
+        let over = top - size.y - 3.0;
         let y = if over >= container.y + 4.0 {
             over
+        } else if list.is_some_and(|list| list.y >= anchor.y) {
+            // Both would have to be under it, and what can be taken comes first.
+            return;
         } else {
             anchor.y + 3.0
         };
@@ -116,6 +178,7 @@ impl EditorServices {
             .min(container.right() - size.x - 6.0)
             .max(container.x + 6.0);
         let card = Rect::new(x, y, size.x, size.y);
+        known.painted.set(card);
         let c = &mut *ctx.canvas;
         c.shadow(card, 8.0, 18.0, Color::BLACK.with_alpha(0.32));
         c.rounded_rect(card, 8.0, theme.elevated);

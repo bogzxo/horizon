@@ -1,7 +1,7 @@
 // Gameplay of the arena: a component and the behaviour that drives the player.
 component Health {
     @range(1, 999) max: int = 100,
-    current: int = this.max
+    current: int = this.max,
 }
 
 behaviour PlayerController(speed: f32 = 240, jump: px = 72px) for prefabs.Player {
@@ -15,10 +15,10 @@ behaviour PlayerController(speed: f32 = 240, jump: px = 72px) for prefabs.Player
     }
     on fixed_tick(dt) {
         this.frames += 1;
-        let dir = input.axis("move");
-        me.position = me.position + vec(dir * this.speed * dt, 0);
+        let dir = input.axis(move);
+        me.at = me.at + (dir * this.speed * dt, 0);
         if (this.cooldown > 0) { this.cooldown -= 1; }
-        if (input.pressed("fire") && this.cooldown == 0) {
+        if (input.pressed(fire) && this.cooldown == 0) {
             this.cooldown = 6;
             this.fired += 1;
             spawn(prefabs.Coin, at: nodes.Muzzle.world_position);

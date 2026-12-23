@@ -88,7 +88,9 @@ pub struct SpriteRenderer {
     /// on the floor, while the shadow of the whole sprite would stand up like the sprite.
     pub shadow_footprint: f32,
     pub flash_lights: bool,
-    pub emissive: f32,
+    /// The colour the sprite glows in, over its picture and whatever light falls on it. Black is no glow, and
+    /// white shows the picture as it was drawn.
+    pub emissive: Color,
     /// Packed normal and AO companion from Image::surface_map.
     pub surface_map: Option<crate::graphics::Image>,
     /// What [`Image::pbr_surface`](crate::graphics::Image::pbr_surface) packed of the sprite's
@@ -102,7 +104,8 @@ pub struct SpriteRenderer {
     pub metallic: Option<f32>,
     /// How far the normals of the normal map lean, 1 as they were drawn.
     pub normal_strength: f32,
-    /// How bright the emissive map is, 1 as it was drawn and at most 4.
+    /// How much of [`emissive`](Self::emissive) the sprite gives off, where 1 is all of it, and how bright the
+    /// emissive map is, 1 as it was drawn and at most 4.
     pub emissive_strength: f32,
     /// How much light the sprite stops, 1 being all of it.
     pub shadow_opacity: f32,
@@ -141,7 +144,7 @@ impl Default for SpriteRenderer {
             casts_shadows: false,
             shadow_footprint: 1.0,
             flash_lights: false,
-            emissive: 0.,
+            emissive: Color::BLACK,
             surface_map: None,
             pbr_map: None,
             roughness: 1.,
@@ -461,6 +464,21 @@ impl SpriteRenderer {
         } else {
             tint
         };
+        // White is the picture without light and takes one layer. Any other colour is added over what is left of
+        // the lit picture.
+        let given = self.emissive;
+        let strength = self.emissive_strength.max(0.0);
+        let peak = (given.r.max(given.g).max(given.b) * strength).min(1.0);
+        let white = given.r == given.g && given.g == given.b;
+        let emission = if white { peak } else { 0.0 };
+        let coloured = (!white && peak > 0.0).then(|| {
+            let share = |amount: f32, tint: f32| (amount * strength).min(1.0) * tint;
+            Color::rgba(share(given.r, base.r), share(given.g, base.g), share(given.b, base.b), base.a)
+        });
+        let base = match coloured {
+            Some(_) => Color::rgba(base.r * (1.0 - peak), base.g * (1.0 - peak), base.b * (1.0 - peak), base.a),
+            None => base,
+        };
         let tiled = self.tiled && source_size.cmpgt(Vec2::ZERO).all();
         let (destination, tile) = if tiled {
             let size = draw_size.abs();
@@ -479,21 +497,25 @@ impl SpriteRenderer {
                 caster: self.casts_shadows,
                 surface: self.material_map().cloned(),
                 factors: self.surface_factors(),
-                emission: self.emissive,
+                emission,
                 matrix,
                 blend: self.blend,
                 nine_slice: self.nine_slice,
                 tile,
             },
         );
-        if flash > 0.0 {
-            // What the sprite lost is made up by adding the flash colour in the sprite's shape.
+        // What the sprite lost is made up by adding the flash colour in the sprite's shape.
+        let flashed = (flash > 0.0).then(|| {
+            let part = |colour: f32| colour * flash;
             let glow = Color::rgba(
-                self.flash_color.r * flash,
-                self.flash_color.g * flash,
-                self.flash_color.b * flash,
+                part(self.flash_color.r),
+                part(self.flash_color.g),
+                part(self.flash_color.b),
                 tint.a,
             );
+            (glow, if self.flash_lights { flash } else { emission })
+        });
+        for (glow, emission) in coloured.map(|glow| (glow, 1.0)).into_iter().chain(flashed) {
             submit_quad(
                 ctx,
                 key,
@@ -509,11 +531,7 @@ impl SpriteRenderer {
                         emissive: 0.,
                         ..self.surface_factors()
                     },
-                    emission: if self.flash_lights {
-                        flash
-                    } else {
-                        self.emissive
-                    },
+                    emission,
                     matrix,
                     blend: BlendMode::Additive,
                     nine_slice: self.nine_slice,

@@ -134,7 +134,7 @@ fn append(out: &mut String, value: &Value, depth: usize, trailing: bool) -> Opti
 }
 
 fn append_vector(out: &mut String, components: &[f32]) {
-    out.push_str("vec(");
+    out.push('(');
     for (i, n) in components.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");

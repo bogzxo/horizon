@@ -13,14 +13,31 @@ pub struct ShapeKey(pub [u8; 32]);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShapePiece {
-    Box { center: Vec3, rotation: Quat, half_extent: Vec3 },
-    Ball { center: Vec3, radius: f32 },
+    Box {
+        center: Vec3,
+        rotation: Quat,
+        half_extent: Vec3,
+    },
+    Ball {
+        center: Vec3,
+        radius: f32,
+    },
     /// Along Y.
-    Cylinder { center: Vec3, half_height: f32, radius: f32 },
+    Cylinder {
+        center: Vec3,
+        half_height: f32,
+        radius: f32,
+    },
     /// Along Y. `half_height` is that of the straight part.
-    Capsule { center: Vec3, half_height: f32, radius: f32 },
+    Capsule {
+        center: Vec3,
+        half_height: f32,
+        radius: f32,
+    },
     /// The hull of these points.
-    Convex { points: Vec<Vec3> },
+    Convex {
+        points: Vec<Vec3>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,14 +85,19 @@ pub(crate) struct Built {
     pub scale: Vec3,
     /// The hull of the shape instead of the shape.
     pub hull: bool,
+    /// Whether it goes along with a body or a character, and so moves in every tick.
+    pub carried: bool,
 }
 
-pub(crate) type Order = (ShapeKey, [u32; 3], bool);
+pub(crate) type Order = (ShapeKey, [u32; 3], [bool; 2]);
+
+/// From this many corners on, a hull that is carried gets a list around it.
+const MANY: usize = 32;
 
 impl Built {
     /// The same with a total order.
     pub fn order(&self) -> Order {
-        (self.key, self.scale.to_array().map(f32::to_bits), self.hull)
+        (self.key, self.scale.to_array().map(f32::to_bits), [self.hull, self.carried])
     }
 
     /// `None` when the registry lacks the shape or it has no volume and no triangles.
@@ -94,13 +116,21 @@ impl Built {
                 match parts.len() {
                     0 => None,
                     // One piece in the middle needs no list around it.
-                    1 if parts[0].0 == Pose::IDENTITY => parts.pop().map(|(_, shape)| shape),
+                    // But rapier turns every corner of a hull to find the box around it, each time it moves. A list
+                    // knows its own box, and only that is turned.
+                    1 if parts[0].0 == Pose::IDENTITY && !(self.carried && corners_of(&parts[0].1) >= MANY) => {
+                        parts.pop().map(|(_, shape)| shape)
+                    }
                     _ => Some(SharedShape::compound(parts)),
                 }
             }
             (ShapeData::Pieces(pieces), true) => hull(pieces.iter().flat_map(corners).map(|p| p * self.scale)),
         }
     }
+}
+
+fn corners_of(shape: &SharedShape) -> usize {
+    shape.as_convex_polyhedron().map_or(0, |hull| hull.points().len())
 }
 
 fn hull(points: impl Iterator<Item = Vec3>) -> Option<SharedShape> {

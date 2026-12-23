@@ -866,7 +866,8 @@ fn a_body_below_a_moving_parent_keeps_its_collider_and_falls_asleep() {
     let mut scene = Scene::default();
     scene.ground();
     let turn = |angle: f32| Quat::from_euler(glam::EulerRot::YXZ, angle, 0.3, 0.2);
-    let cart = |angle: f32| Pose3D { position: Vec3::new(angle, 2.0, 1.0), rotation: turn(angle), scale: Vec3::splat(0.7) };
+    let cart =
+        |angle: f32| Pose3D { position: Vec3::new(angle, 2.0, 1.0), rotation: turn(angle), scale: Vec3::splat(0.7) };
     let parent = scene.entity("cart", cart(0.0));
     let size = Vec3::new(0.9, 1.1, 1.3);
     let start = Pose3D { position: Vec3::Y * 2.0, rotation: Quat::IDENTITY, scale: size };
@@ -1010,7 +1011,11 @@ fn what_a_character_costs() {
         scene.ground();
         for i in 0..pieces {
             let size = if i % 2 == 0 { Vec3::new(1.0, 0.17, 1.0) } else { Vec3::new(0.2, 2.5, 1.5) };
-            scene.block(BlockShape::Box, size, Vec3::new((i % 20) as f32 * 2.0 - 20.0, 0.0, (i / 20) as f32 * 2.5 - 10.0));
+            scene.block(
+                BlockShape::Box,
+                size,
+                Vec3::new((i % 20) as f32 * 2.0 - 20.0, 0.0, (i / 20) as f32 * 2.5 - 10.0),
+            );
         }
         let place = |i: usize| Vec3::new((i % 8) as f32 * 4.0 - 14.2, 0.2, (i / 8) as f32 * 4.0 - 6.2);
         let walkers: Vec<_> = (0..WALKERS).map(|i| scene.character(place(i))).collect();
@@ -1037,7 +1042,219 @@ fn what_a_character_costs() {
             times.sort_by(f64::total_cmp);
             [times[times.len() / 2], times[times.len() * 99 / 100]]
         });
-        println!("{name:16}: {:5.2} us of the step, {:5.2} us by itself (worst in a hundred {:5.2})", all[0], alone[0], alone[1]);
+        println!(
+            "{name:16}: {:5.2} us of the step, {:5.2} us by itself (worst in a hundred {:5.2})",
+            all[0], alone[0], alone[1]
+        );
+    }
+}
+
+/// Characters as games have them, each with a mannequin of seven blocks and a camera on an arm, on a course with a step,
+/// a wall, stairs, a ramp, a moving platform and a crate. All of them get the same input at the same time.
+struct Crowd {
+    scene: Scene,
+    walkers: Vec<EntityId>,
+    platform: EntityId,
+    barrel: EntityId,
+}
+
+impl Crowd {
+    fn new(count: usize, apart: f32, mannequins: bool) -> Self {
+        let mut scene = Scene::default();
+        scene.block(BlockShape::Box, Vec3::new(160.0, 1.0, 160.0), -Vec3::Y);
+        scene.block(BlockShape::Box, Vec3::new(6.0, 0.3, 6.0), Vec3::new(0.0, 0.0, -5.0));
+        scene.block(BlockShape::Box, Vec3::new(6.0, 4.0, 1.0), Vec3::new(0.0, 0.0, -6.5));
+        scene.block(BlockShape::LinearStairs { steps: 10 }, Vec3::new(4.0, 1.7, 2.8), Vec3::new(-6.0, 0.0, -2.6));
+        scene.block(BlockShape::Wedge, wedge(30.0, 4.0), Vec3::new(7.0, 0.0, -4.0));
+        let platform = scene.platform(Vec3::new(3.0, 0.2, 3.0), Vec3::new(3.0, 0.1, 3.0));
+        let barrel = scene.crate_at(Vec3::new(1.0, 0.5, 0.0), 10.0);
+        let parts = [
+            (BlockShape::Capsule { sides: 24 }, Vec3::new(0.44, 0.7, 0.28), Vec3::new(0.0, 1.1, 0.0)),
+            (BlockShape::Sphere { sides: 24 }, Vec3::new(0.26, 0.3, 0.26), Vec3::new(0.0, 1.62, 0.0)),
+            (BlockShape::Box, Vec3::new(0.2, 0.07, 0.08), Vec3::new(0.0, 1.64, -0.11)),
+            (BlockShape::Capsule { sides: 24 }, Vec3::new(0.13, 0.66, 0.13), Vec3::new(-0.3, 1.12, 0.0)),
+            (BlockShape::Capsule { sides: 24 }, Vec3::new(0.13, 0.66, 0.13), Vec3::new(0.3, 1.12, 0.0)),
+            (BlockShape::Capsule { sides: 24 }, Vec3::new(0.17, 0.84, 0.17), Vec3::new(-0.12, 0.42, 0.0)),
+            (BlockShape::Capsule { sides: 24 }, Vec3::new(0.17, 0.84, 0.17), Vec3::new(0.12, 0.42, 0.0)),
+        ];
+        let parts = parts.map(|(shape, size, place)| {
+            let pieces = BlockSpec { shape, size }.collider().pieces.into_iter().map(piece).collect();
+            (scene.key(ShapeData::Pieces(pieces)), place)
+        });
+        let side = (count as f32).sqrt().ceil() as usize;
+        let mut walkers = Vec::new();
+        for i in 0..count {
+            let feet = Vec3::new((i % side) as f32 * apart - 5.0, 0.05, (i / side) as f32 * apart + 1.0);
+            let id = scene.character(feet);
+            if mannequins {
+                let mannequin = scene.child(id, "mannequin", at(feet));
+                for (geometry, place) in parts {
+                    let part = scene.child(mannequin, "part", at(feet + place));
+                    scene.world.add(part, BlockCollider3D { geometry, layer: 1 });
+                }
+            }
+            let arm = scene.child(id, "arm", at(feet + Vec3::Y * 1.65));
+            scene.world.add(arm, SpringArm3D::default());
+            walkers.push(id);
+        }
+        Self { scene, walkers, platform, barrel }
+    }
+
+    /// What the scripts do before the step.
+    fn steer(&mut self, tick: u32) {
+        let phase = (tick % 240) as f32;
+        self.scene.move_to(self.platform, Vec3::new(3.0 + phase.min(240.0 - phase) * 0.02, 0.0, 3.0));
+        // Against the wall, where they jam, and back again after a while.
+        let turn = ((tick / 40) as f32 * 0.4).sin() * 0.15;
+        let way = Vec3::new(turn.sin(), 0.0, -turn.cos()) * if tick % 240 < 20 { 0.0 } else { 4.5 };
+        for id in self.walkers.clone() {
+            self.scene.steer(id, if tick % 600 < 440 { way } else { -way });
+            if tick % 240 == 100 {
+                self.scene.world.get_mut::<CharacterBody3D>(id).unwrap().velocity.y = 6.0;
+                self.scene.physics.leave_floor(id);
+            }
+        }
+    }
+}
+
+/// What a tick of the physics costs with a hundred characters, crowded and far from each other, and with one.
+#[test]
+#[ignore = "a measurement"]
+fn what_a_crowd_costs() {
+    let crowds =
+        [("one", 1, 1.0, true), ("a hundred, 6 m apart", 100, 6.0, true), ("a hundred, 1 m apart", 100, 1.0, true)];
+    let bare = [
+        ("one without blocks", 1, 1.0, false),
+        ("6 m, without blocks", 100, 6.0, false),
+        ("1 m, without blocks", 100, 1.0, false),
+    ];
+    for (name, count, apart, mannequins) in crowds.into_iter().chain(bare) {
+        if std::env::var("CROWD").is_ok_and(|only| only != name) {
+            continue;
+        }
+        let mut crowd = Crowd::new(count, apart, mannequins);
+        let mut times = Vec::new();
+        for tick in 0..std::env::var("TICKS").map_or(1200, |ticks| ticks.parse().unwrap()) {
+            crowd.steer(tick);
+            let Scene { world, physics, .. } = &mut crowd.scene;
+            let mut marks = [std::time::Instant::now(); 4];
+            physics.state.as_mut().unwrap().sync(world, &physics.shapes);
+            marks[1] = std::time::Instant::now();
+            physics.step(DT, GRAVITY);
+            marks[2] = std::time::Instant::now();
+            physics.write_back(world);
+            marks[3] = std::time::Instant::now();
+            let part = |i: usize| (marks[i + 1] - marks[i]).as_secs_f64() * 1e6;
+            times.push([part(0) + part(1) + part(2), part(0), part(1), part(2)]);
+        }
+        times.drain(..20);
+        let mean = times.iter().map(|t| t[0]).sum::<f64>() / times.len() as f64;
+        let mut middle = |at: usize, part: usize| {
+            times.sort_by(|a, b| a[at].total_cmp(&b[at]));
+            times[times.len() * part / 100][at]
+        };
+        println!(
+            "{name:21}: {:7.1} us per tick, mean {mean:7.1}, worst of a hundred {:7.1}, reading the world {:6.1}, step {:7.1}, writing {:5.1}",
+            middle(0, 50),
+            middle(0, 99),
+            middle(1, 50),
+            middle(2, 50),
+            middle(3, 50)
+        );
+    }
+}
+
+thread_local! {
+    pub static COMPARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How many sweeps found the same as rapier, something else that is equally near, and nothing where rapier
+    /// stops too early.
+    pub static CASTS: std::cell::RefCell<[usize; 3]> = const { std::cell::RefCell::new([0; 3]) };
+}
+
+/// Every sweep of a crowd finds what rapier finds in the whole world. And it doesn't matter whether the queries are
+/// told where things are before the step, or learn it from the step, as in a game.
+#[test]
+fn a_crowd_finds_what_rapier_finds() {
+    COMPARE.set(true);
+    for (name, count, apart, mannequins) in
+        [("crowded", 36, 1.0, true), ("apart", 16, 2.5, true), ("bare", 25, 0.8, false)]
+    {
+        let mut worlds = [(); 2].map(|_| {
+            let mut crowd = Crowd::new(count, apart, mannequins);
+            // Rapier solves the contacts of a body in the order it has found them, and that differs.
+            crowd.scene.world.destroy(crowd.barrel);
+            crowd
+        });
+        for tick in 0..600 {
+            for crowd in &mut worlds {
+                crowd.steer(tick);
+            }
+            let [told, in_game] = &mut worlds;
+            told.scene.step();
+            let Scene { world, physics, .. } = &mut in_game.scene;
+            physics.state.as_mut().unwrap().sync(world, &physics.shapes);
+            physics.step(DT, GRAVITY);
+            physics.write_back(world);
+            for (a, b) in told.walkers.iter().zip(&in_game.walkers) {
+                assert!(told.scene.position(*a) == in_game.scene.position(*b), "{name} {tick}");
+            }
+        }
+    }
+    let [same, equal, other] = CASTS.take();
+    assert!(same + equal > 100_000 && other * 1000 < same, "{same} the same, {equal} equally near and {other} others");
+}
+
+/// One or two on their own over everything a course has, along the paths they took with rapier's controller. After
+/// they have run into something, the rounding makes a few millimetres.
+/// `PATHS=file cargo test ... the_paths_of_walkers` writes them down.
+#[test]
+fn the_paths_of_walkers() {
+    use std::fmt::Write;
+    // Where they start and where they want to go.
+    let walks: [(&str, &[[f32; 4]]); 10] = [
+        ("stairs", &[[-6.0, 1.0, 0.0, -1.0]]),
+        ("stairs at a slant", &[[-7.5, 1.0, 0.4, -1.0]]),
+        ("slope", &[[7.0, 1.0, 0.0, -1.0]]),
+        ("slope at a slant", &[[6.0, 0.5, 0.35, -1.0]]),
+        ("wall", &[[0.3, 1.0, 0.0, -1.0]]),
+        ("along the wall", &[[-2.0, 0.0, 0.6, -1.0]]),
+        ("platform", &[[3.0, 3.0, 0.0, 0.0]]),
+        ("over the platform", &[[0.5, 3.4, 1.0, -0.1]]),
+        ("crate", &[[1.1, 2.0, 0.0, -1.0]]),
+        ("two of them", &[[-3.0, 9.0, 1.0, 0.02], [3.0, 9.1, -1.0, 0.0]]),
+    ];
+    let mut out = String::new();
+    for (name, starts) in walks {
+        let mut crowd = Crowd::new(0, 1.0, false);
+        let ids: Vec<_> = starts.iter().map(|s| crowd.scene.character(Vec3::new(s[0], 0.3, s[1]))).collect();
+        for tick in 0..480 {
+            crowd.steer(tick);
+            for (id, [.., x, z]) in ids.iter().zip(starts) {
+                // There, and back again.
+                let way = Vec3::new(*x, 0.0, *z).normalize_or_zero() * if tick < 300 { 4.5 } else { -4.5 };
+                crowd.scene.steer(*id, way);
+                if tick % 160 == 150 {
+                    crowd.scene.world.get_mut::<CharacterBody3D>(*id).unwrap().velocity.y = 6.0;
+                    crowd.scene.physics.leave_floor(*id);
+                }
+            }
+            crowd.scene.step();
+            for id in ids.iter().filter(|_| tick % 8 == 7) {
+                let at = crowd.scene.position(*id);
+                let _ = writeln!(out, "{name}|{tick}|{:.4}|{:.4}|{:.4}", at.x, at.y, at.z);
+            }
+        }
+    }
+    if let Ok(file) = std::env::var("PATHS") {
+        std::fs::write(file, &out).unwrap();
+        return;
+    }
+    let numbers = |line: &str| line.split('|').skip(2).map(|n| n.parse::<f32>().unwrap()).collect::<Vec<_>>();
+    let before = include_str!("../tests/walkers.txt");
+    assert_eq!(before.lines().count(), out.lines().count());
+    for (before, now) in before.lines().zip(out.lines()) {
+        let far = numbers(before).iter().zip(numbers(now)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(far < 0.01, "{before} and now {now}");
     }
 }
 

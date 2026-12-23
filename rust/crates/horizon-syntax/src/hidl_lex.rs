@@ -644,12 +644,12 @@ fn keyword(word: &str) -> Option<(SyntaxKind, Prev)> {
         "let" | "var" | "const" | "func" | "thread" => {
             return Some((SyntaxKind::Keyword, Prev::DeclarationKeyword));
         }
-        "class" | "shape" | "component" | "behaviour" | "interface" | "enum" | "union"
+        "class" | "struct" | "component" | "behaviour" | "interface" | "enum" | "union"
         | "namespace" | "entity" | "scene" | "prefab" | "layout" | "style" | "settings"
         | "type" | "using" | "import" | "from" | "pub" | "public" | "private" | "internal"
         | "abstract" | "override" | "expects" | "event" | "extend" | "partial" | "comptime"
         | "macro" | "generator" | "generate" | "project" => SyntaxKind::Keyword,
-        "if" | "else" | "for" | "par" | "in" | "while" | "loop" | "match" | "switch" | "return"
+        "if" | "else" | "for" | "par" | "in" | "while" | "loop" | "match" | "return"
         | "break" | "continue" | "await" | "within" | "try" | "on" | "when" | "spawn"
         | "remove" | "do" | "delete" | "new" | "with" | "as" | "ref" | "matches" => {
             SyntaxKind::Control

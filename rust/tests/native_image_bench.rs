@@ -263,7 +263,7 @@ fn write_control(root: &Path) {
         fs::write(path, text).unwrap();
     };
     file("project.hor", "project {\n    name: \"Control\",\n    entry_scene: \"scenes/Main.scene.hor\",\n}\n");
-    file("scenes/Main.scene.hor", "scene 2d\nentity Mixer {\n  Mixer mixer {}\n}\n");
+    file("scenes/Main.scene.hor", "scene 2d\nentity Mixer {\n  Mixer mixer {},\n}\n");
     file(
         "scripts/Mixer.hor",
         r#"func mix(seed: int, steps: int): int {

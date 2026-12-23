@@ -98,29 +98,24 @@ pub(crate) fn map_semantic_kind(kind: SemanticTokenKind) -> SyntaxKind {
 pub(super) type RichSemanticSpans =
     std::collections::HashMap<usize, Vec<(SemanticSpan, SemanticTokenKind)>>;
 
+/// The colour alone tells them apart. Letters slanted after they were drawn look torn.
 pub(super) fn rich_semantic_ink(
     kind: SemanticTokenKind,
     ink: &crate::theme::syntax::SyntaxInk<'_>,
-) -> Option<(Color, bool)> {
+) -> Option<Color> {
     use SemanticTokenKind::*;
     let color = |kind| ink.color(kind);
     Some(match kind {
-        Entity => (color(SyntaxKind::Type), false),
-        Component => (
-            color(SyntaxKind::Type).lerp(color(SyntaxKind::Property), 0.48),
-            false,
-        ),
-        Prefab => (color(SyntaxKind::Call), false),
-        Event => (color(SyntaxKind::Directive), false),
-        Asset => (color(SyntaxKind::Reference), false),
-        Unit => (color(SyntaxKind::Constant), false),
-        WorldScope => (color(SyntaxKind::Builtin), true),
-        ExportedProperty => (color(SyntaxKind::Declaration), false),
-        EffectCall => (color(SyntaxKind::Call), true),
-        ReadonlyVariable => (
-            color(SyntaxKind::Name).lerp(color(SyntaxKind::Constant), 0.45),
-            false,
-        ),
+        Entity => color(SyntaxKind::Type),
+        Component => color(SyntaxKind::Type).lerp(color(SyntaxKind::Property), 0.48),
+        Prefab => color(SyntaxKind::Call),
+        Event => color(SyntaxKind::Directive),
+        Asset => color(SyntaxKind::Reference),
+        Unit => color(SyntaxKind::Constant),
+        WorldScope => color(SyntaxKind::Builtin),
+        ExportedProperty => color(SyntaxKind::Declaration),
+        EffectCall => color(SyntaxKind::Call).lerp(color(SyntaxKind::Constant), 0.45),
+        ReadonlyVariable => color(SyntaxKind::Name).lerp(color(SyntaxKind::Constant), 0.45),
         _ => return None,
     })
 }
@@ -205,6 +200,59 @@ pub(super) fn sync_semantic_index(
         line.sort_by_key(|(span, _)| span.start);
     }
     index.set_spans(line_count, &spans, |line| doc.line_at(line));
+}
+
+/// Takes the colours along with the edits since `version`, which they were made for. The word that is
+/// typed has the one of the language until the server says what it is.
+pub(super) fn follow_edits(
+    index: &mut SemanticIndex,
+    rich: &mut RichSemanticSpans,
+    doc: &TextDocument,
+    version: u64,
+) {
+    if index.line_count() == 0 {
+        return;
+    }
+    let Some(edit) = doc.lines_changed_since(version, index.line_count()) else {
+        index.clear();
+        rich.clear();
+        return;
+    };
+    let (start, old_end, new_end) = (edit.start_line, edit.old_end_line, edit.new_end_line);
+    let kept = index.follow(start, old_end, new_end, |line| doc.line_at(line));
+    if rich.is_empty() {
+        return;
+    }
+    let mut old: Vec<_> = (start..=old_end).map(|line| rich.remove(&line)).collect();
+    if old_end != new_end {
+        *rich = rich
+            .drain()
+            .map(|(line, spans)| {
+                let line = if line > old_end {
+                    line + new_end - old_end
+                } else {
+                    line
+                };
+                (line, spans)
+            })
+            .collect();
+    }
+    for piece in kept {
+        let Some(spans) = &mut old[piece.old_line - start] else {
+            continue;
+        };
+        let text = doc.line_at(piece.line);
+        for &(span, kind) in spans.iter() {
+            if let Some(start) = piece.new_start(span.start, span.length, text) {
+                let span = SemanticSpan {
+                    line: piece.line,
+                    start,
+                    ..span
+                };
+                rich.entry(piece.line).or_default().push((span, kind));
+            }
+        }
+    }
 }
 
 pub(crate) fn merged_line_spans(
@@ -970,6 +1018,89 @@ mod minimap_tests {
         );
     }
 
+    /// The words that have a colour of their own, line by line, and whether it is a rich one.
+    fn coloured(editor: &CodeEditor) -> Vec<String> {
+        editor.ensure_paint_caches();
+        let cache = editor.cache.borrow();
+        let doc = editor.document();
+        (0..doc.line_count())
+            .map(|line| {
+                let text = doc.line_at(line);
+                let spans = cache.semantic_index.line_spans(line, text);
+                let words: Vec<_> = spans.iter().map(|s| &text[s.start..s.end()]).collect();
+                let rich = cache.rich_semantic_spans.get(&line);
+                let rich = rich.into_iter().flatten();
+                let rich: Vec<_> = rich.map(|(s, _)| &text[s.start..][..s.length]).collect();
+                assert_eq!(words, rich, "line {line}");
+                words.join(" ")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn colours_go_along_with_what_is_typed() {
+        let text = "let hero = this.health;\n\nhurt(hero, \u{e9}tat);\nlast(hero)";
+        let mut editor = CodeEditor::new(text);
+        let mut tokens = Vec::new();
+        for (line, text) in text.lines().enumerate() {
+            for word in ["hero", "health", "hurt", "\u{e9}tat", "last"] {
+                for (at, _) in text.match_indices(word) {
+                    let place = |column| TextPosition::new(line, column);
+                    tokens.push(SemanticToken {
+                        range: TextRange::new(place(at), place(at + word.len())),
+                        kind: SemanticTokenKind::ExportedProperty,
+                    });
+                }
+            }
+        }
+        tokens.sort_by_key(|token| token.range.start);
+        editor.services_mut().set_semantic_tokens(tokens);
+        let all = ["hero health", "", "hurt hero \u{e9}tat", "last hero"];
+        assert_eq!(coloured(&editor), all);
+
+        // In front of the words, and between them.
+        let at = |line, column| TextPosition::new(line, column);
+        let mut change = |start, end, text: &str| {
+            let edit = horizon_text::TextEdit {
+                start,
+                end,
+                text: text.into(),
+            };
+            editor.document_mut().apply_text_edit(&edit);
+            coloured(&editor)
+        };
+        assert_eq!(change(at(0, 0), at(0, 0), "    "), all);
+        assert_eq!(change(at(2, 5), at(2, 5), "1, "), all);
+        // The word that is typed has none, and the others keep theirs.
+        assert_eq!(change(at(0, 26), at(0, 26), "y")[0], "hero");
+        assert_eq!(change(at(3, 2), at(3, 2), "x")[3], "hero");
+        // New lines above, within and below.
+        let now = change(at(0, 0), at(0, 0), "one\ntwo\n");
+        assert_eq!(now, ["", "", "hero", "", "hurt hero \u{e9}tat", "hero"]);
+        let now = change(at(4, 13), at(4, 13), "\n    ");
+        assert_eq!(now, ["", "", "hero", "", "hurt hero", "\u{e9}tat", "hero"]);
+        // Lines that go, and two changes before the next frame.
+        let edits = [
+            (at(0, 0), at(2, 0), ""),
+            (at(4, 0), at(4, 0), "  "),
+            (at(4, 0), at(4, 1), ""),
+        ];
+        for (n, (start, end, text)) in edits.into_iter().enumerate() {
+            let text = text.into();
+            let edit = horizon_text::TextEdit { start, end, text };
+            editor.document_mut().apply_text_edit(&edit);
+            if n != 1 {
+                let now = ["hero", "", "hurt hero", "\u{e9}tat", "hero"];
+                assert_eq!(coloured(&editor), now);
+            }
+        }
+        editor.document_mut().undo();
+        assert_eq!(coloured(&editor)[4], "hero");
+        // Another text has nothing of it.
+        editor.set_text("hero");
+        assert_eq!(coloured(&editor), [""]);
+    }
+
     #[test]
     fn rich_semantic_kinds_have_distinct_theme_styles() {
         use SemanticTokenKind::*;
@@ -994,8 +1125,6 @@ mod minimap_tests {
             for (i, style) in styles.iter().enumerate() {
                 assert!(!styles[..i].contains(style));
             }
-            assert_eq!(styles[6], (ink.color(SyntaxKind::Builtin), true));
-            assert_eq!(styles[8], (ink.color(SyntaxKind::Call), true));
         }
         let mut editor = CodeEditor::new("unit");
         editor

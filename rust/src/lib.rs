@@ -97,6 +97,8 @@ mod engine;
 pub mod graphics_menu;
 pub mod inspect2d;
 mod keys;
+#[cfg(feature = "assets")]
+pub mod layouts;
 pub use keys::Typed;
 pub mod loading;
 pub mod mobile;

@@ -21,13 +21,13 @@ let scene = {
   scene_type: "Tests.Arena",
   entities: [
     { name: "Spawns", type: "Horizon.Engine.SceneNode2D",
-      transform_2d: { pos: vec(100, 10) },
+      transform_2d: { pos: (100, 10) },
       children: [
         { name: "Two", type: "Horizon.Engine.SceneNode2D",
-          transform_2d: { pos: vec(80, 0) },
+          transform_2d: { pos: (80, 0) },
           components: [ { type: "Horizon.Engine.SpawnPoint2D", properties: { Slot: 1, Facing: -5 } } ] },
         { name: "One", type: "Horizon.Engine.SceneNode2D",
-          transform_2d: { pos: vec(-80, 0) },
+          transform_2d: { pos: (-80, 0) },
           components: [ { type: "Horizon.Engine.SpawnPoint2D", properties: { Slot: 0, Facing: 1 } } ] }
       ] }
   ]
