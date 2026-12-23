@@ -3,6 +3,7 @@
 
 use std::mem::offset_of;
 
+use horizon_graphics::own_shader;
 use horizon_nanite::gpu::{BIN_SOFTWARE, GpuFrameArgs, GpuRasterParams, GpuView};
 use wgpu::{BindGroupLayoutEntry, ShaderStages, StorageTextureAccess, TextureFormat};
 
@@ -172,10 +173,8 @@ impl Variant {
     fn with(gpu: &Gpu, desc: &PassDesc, source: String) -> Self {
         let layouts = desc.bind_group_layouts(&gpu.device);
         let layout = desc.pipeline_layout(&gpu.device, &layouts);
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(desc.entry),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
+        let source = wgpu::ShaderSource::Wgsl(source.into());
+        let module = own_shader(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(desc.entry), source });
         let fused = u8::from(gpu.device.adapter_info().backend == wgpu::Backend::Dx12);
         let constants = [("FUSED_WORLD", f64::from(fused))];
         let pipeline = |entry: &str| {

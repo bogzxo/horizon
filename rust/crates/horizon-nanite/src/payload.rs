@@ -71,6 +71,17 @@ pub const fn cluster_words(vertices: usize, triangles: usize, attributes: u32) -
     PREFIX_WORDS + vertices * (2 + attributes as usize) + triangles
 }
 
+/// Triangles that stand for one brick: X, Y and Z, each facing up its axis and then down.
+pub const BRICK_TRIANGLES: usize = 6;
+/// Words behind the triangles: where the lattice starts and the size of a cell, and then for each brick.
+const LATTICE_WORDS: usize = 4;
+const BRICK_WORDS: usize = 3;
+
+/// Words a cluster of bricks takes, see `brick.rs`.
+pub(crate) const fn brick_cluster_words(bricks: usize, attributes: u32) -> usize {
+    cluster_words(bricks * 4, bricks * BRICK_TRIANGLES, attributes) + LATTICE_WORDS + bricks * BRICK_WORDS
+}
+
 /// The part of `GpuClusterHeader::layout_bits` that says what a vertex has. Bits 0 to 7 are its attribute words.
 pub const fn vertex_layout(colors: bool, sways: bool) -> u32 {
     let (color, sway) = (if colors { 1 | CLUSTER_COLORS } else { 0 }, if sways { 1 | CLUSTER_SWAYS } else { 0 });

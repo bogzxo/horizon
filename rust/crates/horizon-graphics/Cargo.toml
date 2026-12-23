@@ -25,5 +25,5 @@ fontdue = "0.9"
 pollster = "1"
 
 [lints.rust]
-# `forbid` in every other crate. src/experimental.rs holds the one exception, and a test counts it.
+# `forbid` in every other crate. src/experimental.rs and src/trusted.rs are the exceptions, and a test names them.
 unsafe_code = "deny"

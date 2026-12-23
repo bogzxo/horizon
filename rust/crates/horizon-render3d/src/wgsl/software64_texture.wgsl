@@ -10,5 +10,6 @@ fn plot(pixel: vec2<u32>, depth: u32, payload: u32) {
 /// Before the epochs start again at 1. Clearing such a texture by command takes an optional feature.
 @compute @workgroup_size(8, 8)
 fn cs_forget(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= textureDimensions(sw_image)) { return; }
     textureStore(sw_image, id.xy, vec4<u64>(0lu, 0lu, 0lu, 0lu));
 }

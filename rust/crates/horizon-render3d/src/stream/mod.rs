@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use bytemuck::Zeroable;
 use horizon_core::log_warning;
+use horizon_nanite::format::check_tables;
 use horizon_nanite::gpu::*;
 use horizon_nanite::page::root_pages;
 use horizon_nanite::{MeshAsset, bvh_levels, gpu_mesh};
@@ -173,6 +174,9 @@ impl Stream {
         let counts = [asset.clusters().len(), asset.bvh().len(), asset.pages().len()];
         if counts.contains(&0) {
             return refuse("it is empty");
+        }
+        if let Err(error) = check_tables(&**asset) {
+            return refuse(&error.to_string());
         }
         let [clusters, nodes, pages] = counts.map(|count| u32::try_from(count).unwrap_or(u32::MAX));
         let limits = gpu.device.limits();
