@@ -491,6 +491,7 @@ pub struct GameplayHost {
     globals: Globals,
     state: State,
     fault: Option<ScriptFault>,
+    goes_on: bool,
     ring: Ring,
     pub(crate) recording: bool,
     /// When somebody last asked for the line counts, if they are why lines are counted.
@@ -1095,6 +1096,7 @@ impl GameplayHost {
             globals,
             state: State::default(),
             fault: None,
+            goes_on: false,
             ring: Ring::default(),
             recording: false,
             lines_watched: None,
@@ -1573,15 +1575,46 @@ impl GameplayHost {
                 if self.vm.fault().is_none() {
                     fault.message = trap.to_string();
                 }
-                Err(fault)
+                self.failed(fault)
             }
             Ok(value) => {
                 if self.vm.fault().is_some() {
-                    return Err(self.fault_of(hook, owner.map(|i| &self.state.instances[i])));
+                    let fault = self.fault_of(hook, owner.map(|i| &self.state.instances[i]));
+                    return self.failed(fault);
                 }
                 Ok(value)
             }
         }
+    }
+
+    /// Lets the game go on without a call that fails, and say so once in its output. Without this the scripts of
+    /// the whole game stand still after it, which is right where somebody can look at it, go back and mend it.
+    pub fn go_on_after_faults(&mut self) {
+        self.goes_on = true;
+    }
+
+    fn failed(&mut self, fault: ScriptFault) -> Result<Value, ScriptFault> {
+        // Without its object a behaviour can't come into the game, see `bind_all`.
+        if !self.goes_on || fault.hook == CONSTRUCT {
+            return Err(fault);
+        }
+        self.leave_out(&fault);
+        Ok(Value::Null)
+    }
+
+    fn leave_out(&mut self, fault: &ScriptFault) {
+        let ScriptFault { type_name, hook, path, line, message, .. } = fault;
+        let (place, told) = match path.is_empty() {
+            true => (message.clone(), message.clone()),
+            false => (format!("{path}:{line}"), format!("{path}:{line}: {message} ({type_name}, {hook})")),
+        };
+        self.collect_output();
+        // Once for each place, whatever the numbers in the message are.
+        if self.said.len() < 1000 && self.said.insert(place) {
+            self.output.push_str(&told);
+            self.output.push('\n');
+        }
+        self.vm.abandon();
     }
 
     // ---- views ------------------------------------------------------------------------------
@@ -2608,7 +2641,13 @@ impl GameplayHost {
         mut pending: VecDeque<(EntityId, String, Vec<(String, Doc)>)>,
     ) -> Result<(), Halt> {
         while let Some((entity, type_name, authored)) = pending.pop_front() {
-            let bound = self.bind_one(world, entity, &type_name, &authored);
+            let bound = match self.bind_one(world, entity, &type_name, &authored) {
+                Err(Halt::Fault(fault)) if self.goes_on => {
+                    self.leave_out(&fault);
+                    Ok(())
+                }
+                bound => bound,
+            };
             self.or_later(bound, || Todo::Bind(pending.clone()))?;
         }
         Ok(())
@@ -2641,7 +2680,7 @@ impl GameplayHost {
                 fault
             })?;
         let owner = (id, entity);
-        let made = self.enter("construct", Some(owner), |vm| vm.call(constructor, &given));
+        let made = self.enter(CONSTRUCT, Some(owner), |vm| vm.call(constructor, &given));
         let made = self.or_later(made, || Todo::Place(Box::new(instance.clone())))?;
         self.place_instance(world, instance, made)
     }
@@ -3244,7 +3283,8 @@ impl GameplayHost {
                 Err(error) => {
                     let mut fault = self.host_fault(self.state.tick, Trap::OutOfBounds);
                     fault.message = format!("spawn {path}: {error}");
-                    return Err(fault.into());
+                    self.failed(fault)?;
+                    continue;
                 }
             };
             let (position, position3d) = match at {
@@ -3257,7 +3297,7 @@ impl GameplayHost {
             if !report.is_clean() {
                 let mut fault = self.host_fault(self.state.tick, Trap::OutOfBounds);
                 fault.message = format!("spawn {path}: {report:?}");
-                return Err(fault.into());
+                self.failed(fault)?;
             }
         }
         let ran = self.destroy_all(world, destroys.into());
@@ -4046,6 +4086,9 @@ fn say(output: &mut String, said: &mut HashSet<String>, problem: String) {
         said.insert(problem);
     }
 }
+
+/// The call that makes the object of a behaviour or a component.
+const CONSTRUCT: &str = "construct";
 
 /// The component behind `me.body`.
 const BODY: &str = "Horizon.Physics.CharacterControllerComponent2D";
