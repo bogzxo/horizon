@@ -378,8 +378,20 @@ fn a_new_script_leaves_the_breakpoints_and_the_history_alone() {
             game.host.go_on(&mut game.world).unwrap();
         }
         let first = game.host.tick();
-        let new = ScriptSource::new("a/First.hor", "var most: int = 3;\nvar least: int = 1;\nbehaviour First() { }\n");
+        // The editor can know a script and its breakpoints before the game does.
+        let source = json!({"path":r"\\?\C:\games\one\A\first.hor"});
+        let early = game.ask("setBreakpoints", json!({"source":source,"breakpoints":[{"line":3}]}));
+        assert_eq!(early["breakpoints"][0]["verified"], false);
+        let new = ScriptSource::new("a/First.hor", "var most: int = 3;\nfunc least(): int {\n    return 1;\n}\n");
         game.host.reload_scripts(&mut game.world, &[new]).unwrap();
+        game.step();
+        let told = game.said.iter().find(|m| m["event"] == "breakpoint").expect("the breakpoint is there now");
+        let set = &told["body"]["breakpoint"];
+        assert_eq!((&set["id"], &set["verified"]), (&early["breakpoints"][0]["id"], &json!(true)));
+        game.breakpoints(&[]);
+        game.ask("continue", json!({"threadId":1}));
+        game.step();
+        game.breakpoints(&[game.line("this.seen +=")]);
         for back in [false, true] {
             if back {
                 game.host.rewind_to_tick(&mut game.world, first).unwrap();
