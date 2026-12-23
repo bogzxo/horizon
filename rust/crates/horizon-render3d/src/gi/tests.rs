@@ -642,6 +642,105 @@ fn a_lampshade_lights_a_room_once() {
     });
 }
 
+/// Where the probes stand, and their light.
+fn found(rig: &Rig, stage: &Stage, field: &Field) -> (Vec<[f32; 4]>, Vec<Vec3>) {
+    let count = field.grids.iter().map(Grid::len).sum::<u32>() as usize;
+    let mut places: Vec<[f32; 4]> = stage.buffer(rig, &field.places);
+    places.truncate(count);
+    (places, texels(rig, &field.light.view))
+}
+/// Metres between the places of two starts, and how many per cent their light differs by, for 99 of 100 texels and at most.
+fn apart([places, old_places]: [&[[f32; 4]]; 2], [light, old_light]: [&[Vec3]; 2]) -> [f32; 3] {
+    let far = |(a, b): (&[f32; 4], &[f32; 4])| {
+        if a[3] == b[3] { Vec3::from_slice(a).distance(Vec3::from_slice(b)) * a[3] } else { f32::INFINITY }
+    };
+    let farthest = places.iter().zip(old_places).map(far).fold(0.0, f32::max);
+    let most = old_light.iter().map(|l| l.dot(LUMA)).fold(0.0, f32::max);
+    let other = |(a, b): (&Vec3, &Vec3)| (*a - *b).abs().dot(LUMA) / (b.dot(LUMA) + most * 1.0e-4);
+    let mut others: Vec<_> = light.iter().zip(old_light).map(other).collect();
+    others.sort_by(f32::total_cmp);
+    let at = |part: usize| others[(others.len() - 1) * part / 1000] * 100.0;
+    [farthest, at(990), at(1000)]
+}
+
+/// The files of a game, in memory.
+#[derive(Default)]
+struct Files(std::sync::Mutex<std::collections::HashMap<Vec<u8>, Vec<u8>>>);
+
+impl crate::LightStore for Files {
+    fn load(&self, name: &[u8]) -> Option<Vec<u8>> {
+        self.0.lock().unwrap().get(name).cloned()
+    }
+    fn save(&self, name: &[u8], light: Vec<u8>) {
+        self.0.lock().unwrap().insert(name.to_vec(), light);
+    }
+}
+struct AtOnce;
+impl crate::PageJobs for AtOnce {
+    fn start(&self, job: Box<dyn FnOnce() + Send>) {
+        job();
+    }
+}
+
+/// A program that ends before the light is finished goes on at the next start, and draws hardly anything twice. In the end the
+/// light is that of a program that ran through.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn stopped_light_goes_on_at_the_next_start() {
+    const PIECE: u32 = 600;
+    Rig::each(module_path!(), "stopped_light_goes_on_at_the_next_start", |rig| {
+        let (mut paper, camera) = window_room();
+        paper.lamps.push((Vec3::new(1.0, 2.2, 1.0), Vec3::new(900.0, 700.0, 400.0)));
+        let files: std::sync::Arc<dyn crate::LightStore> = std::sync::Arc::new(Files::default());
+        let jobs: std::sync::Arc<dyn crate::PageJobs> = std::sync::Arc::new(AtOnce);
+        // Draws until the light is finished or so many faces are drawn. Gives how many it were.
+        let go = |stage: &mut Stage, most: u32| {
+            stage.world.views[0].settings.light_probe_faces = 0;
+            stage.settle(&rig);
+            stage.world.views[0].settings.light_probe_faces = 384;
+            let mut faces = 0;
+            for _ in 0..5_000 {
+                run(&rig, stage, 1);
+                faces += stage.passes.gi.counts()[2];
+                if faces >= most || stage.passes.gi.probes_left() == 0 {
+                    return faces;
+                }
+            }
+            panic!("{} probes are left", stage.passes.gi.probes_left());
+        };
+        let mut whole = paper.stage(&rig, camera);
+        let all = go(&mut whole, u32::MAX);
+        let (old_places, old_light) = found(&rig, &whole, whole.passes.gi.field.as_ref().unwrap());
+
+        let (mut starts, mut sum) = (0, 0);
+        let last = loop {
+            let mut stage = paper.stage(&rig, camera);
+            stage.passes.gi.keep_in(Some(&files), &jobs);
+            stage.passes.gi.piece = PIECE;
+            sum += go(&mut stage, PIECE * 5 / 2);
+            starts += 1;
+            assert!(starts < 100, "{sum} faces were drawn and {all} are enough");
+            if stage.passes.gi.probes_left() == 0 {
+                run(&rig, &mut stage, 10);
+                break stage;
+            }
+        };
+        let (places, light) = found(&rig, &last, last.passes.gi.field.as_ref().unwrap());
+        let [farthest, most, worst] = apart([&places, &old_places], [&light, &old_light]);
+        println!(
+            "{:6} {sum} faces in {starts} starts, {all} in one; places up to {farthest:.6} m apart, light {most:.3} % apart for 99 of 100 texels, {worst:.3} % at most",
+            rig.name
+        );
+        assert!(starts > 3 && farthest == 0.0 && most < 1.0 && worst < 5.0);
+        // What was drawn behind the last file is lost, and that is a piece and what a few frames draw.
+        assert!(sum <= all + (starts - 1) * (PIECE + 4 * 384), "{sum} faces in {starts} starts, {all} in one");
+
+        let mut stage = paper.stage(&rig, camera);
+        stage.passes.gi.keep_in(Some(&files), &jobs);
+        assert_eq!(go(&mut stage, u32::MAX), 0, "finished light is drawn again");
+    });
+}
+
 /// Every start of a game takes another number of frames for the same probes. They still stand in the same places and find the
 /// same light.
 #[test]
@@ -659,29 +758,19 @@ fn probes_are_the_same_at_every_start() {
             stage.settle(&rig);
             bake(&rig, &mut stage);
             let field = stage.passes.gi.field.as_ref().unwrap();
-            let count = field.grids.iter().map(Grid::len).sum::<u32>() as usize;
-            let places: Vec<[f32; 4]> = stage.buffer(&rig, &field.places);
-            let light = texels(&rig, &field.light.view);
+            let (places, light) = found(&rig, &stage, field);
             let Some((old_places, old_light)) = &first else {
                 first = Some((places, light));
                 continue;
             };
-            let far = |(a, b): (&[f32; 4], &[f32; 4])| {
-                if a[3] == b[3] { Vec3::from_slice(a).distance(Vec3::from_slice(b)) * a[3] } else { f32::INFINITY }
-            };
-            let farthest = places.iter().zip(old_places).take(count).map(far).fold(0.0, f32::max);
-            let most = old_light.iter().map(|l| l.dot(LUMA)).fold(0.0, f32::max);
-            let other = |(a, b): (&Vec3, &Vec3)| (*a - *b).abs().dot(LUMA) / (b.dot(LUMA) + most * 1.0e-4);
-            let mut others: Vec<_> = light.iter().zip(old_light).map(other).collect();
-            others.sort_by(f32::total_cmp);
-            let at = |part: usize| others[(others.len() - 1) * part / 1000] * 100.0;
+            let [farthest, most, worst] = apart([&places, old_places], [&light, old_light]);
             println!(
-                "{:6} {faces} faces a frame: places up to {farthest:.6} m apart, light {:.3} % apart for 99 of 100 texels, {:.3} % at most",
-                rig.name, at(990), at(1000)
+                "{:6} {faces} faces a frame: places up to {farthest:.6} m apart, light {most:.3} % apart for 99 of 100 texels, {worst:.3} % at most",
+                rig.name
             );
             farthest_of_all = farthest_of_all.max(farthest);
-            most_of_all = most_of_all.max(at(990));
-            worst_of_all = worst_of_all.max(at(1000));
+            most_of_all = most_of_all.max(most);
+            worst_of_all = worst_of_all.max(worst);
         }
         assert_eq!(farthest_of_all, 0.0);
         // A picture shows a step of about 1 %, and a pixel mixes the light of up to eight probes. The shadows a probe is drawn

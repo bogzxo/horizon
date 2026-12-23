@@ -491,7 +491,7 @@ pub trait PageJobs: Send + Sync {
     fn start(&self, job: Box<dyn FnOnce() + Send>);
 }
 
-/// Keeps the finished light of light probes between two runs. A game keeps it on the disk.
+/// Keeps the light of light probes between two runs, also while it isn't finished. A game keeps it on the disk.
 pub trait LightStore: Send + Sync {
     /// What was saved under this name, if anything was. Called on the render thread.
     fn load(&self, name: &[u8]) -> Option<Vec<u8>>;

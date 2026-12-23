@@ -3,6 +3,9 @@
 //! A file belongs to volumes of probes and to the light in the scene. What stands in the scene is only known when all of it
 //! is loaded, and by then the light has long been shown. So the file also says what stood there, and if that is something
 //! else now, all probes are drawn again.
+//!
+//! Many probes take minutes, so their light is written from time to time while it isn't finished. Such a file has how far each
+//! probe is as well, and the next start goes on from there as if nothing had been in between.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
@@ -11,12 +14,13 @@ use bytemuck::{Pod, Zeroable};
 use glam::Vec4;
 use horizon_nanite::gpu::{GpuEnvironment, GpuLight, INSTANCE_VISIBLE};
 
+use super::work::Around;
 use super::{COLUMNS, Field, SIGHT_WORDS, TILE};
 use crate::resources::Gpu;
 use crate::{LightProbeVolume, LightStore, PageJobs, RenderWorld3D};
 
 /// Goes up when the same scene gives other light than before, or the file has another layout.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const MAGIC: [u8; 8] = *b"HLIGHT\0\0";
 
 #[repr(C)]
@@ -26,6 +30,35 @@ struct Header {
     version: u32,
     probes: u32,
     content: [u64; 2],
+    /// How many [`Progress`] follow the light, one for each probe or none.
+    unfinished: u32,
+    /// See [`Unfinished`].
+    looking: u32,
+    added: u32,
+    pad: u32,
+}
+
+/// How far a probe is, everything that `Probe` knows but its volume.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct Progress {
+    pub at: [f32; 3],
+    /// Its yes and no, a bit for each.
+    pub is: u32,
+    /// `waited`, `left` and `moves`.
+    pub times: [u8; 4],
+    pub light: f32,
+    pub change: f32,
+    pub pad: u32,
+    pub around: Around,
+}
+
+/// Where the work on the light was. Without any probes the light is finished.
+#[derive(Default)]
+pub struct Unfinished {
+    pub looking: bool,
+    pub added: u32,
+    pub probes: Vec<Progress>,
 }
 
 /// Bytes of the places, the sight and the light of so many probes, one behind the other.
@@ -99,12 +132,13 @@ const FAILED: u8 = 2;
 pub struct Saving {
     name: Vec<u8>,
     header: Header,
+    unfinished: Vec<Progress>,
     buffer: wgpu::Buffer,
     state: Arc<AtomicU8>,
 }
 
 impl Saving {
-    pub fn start(gpu: &Gpu, field: &Field, name: Vec<u8>, content: [u64; 2]) -> Self {
+    pub fn start(gpu: &Gpu, field: &Field, name: Vec<u8>, content: [u64; 2], work: Unfinished) -> Self {
         let probes = field.grids.iter().map(super::Grid::len).sum();
         let [places, sight, light] = parts(probes);
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -129,7 +163,18 @@ impl Saving {
         buffer.map_async(wgpu::MapMode::Read, .., move |result| {
             told.store(if result.is_ok() { READY } else { FAILED }, Ordering::Release);
         });
-        Self { name, header: Header { magic: MAGIC, version: VERSION, probes, content }, buffer, state }
+        let Unfinished { looking, added, probes: unfinished } = work;
+        let header = Header {
+            magic: MAGIC,
+            version: VERSION,
+            probes,
+            content,
+            unfinished: unfinished.len() as u32,
+            looking: looking.into(),
+            added,
+            pad: 0,
+        };
+        Self { name, header, unfinished, buffer, state }
     }
 
     /// Hands the light over once it is there. Says whether it is done.
@@ -138,7 +183,7 @@ impl Saving {
             WAITS => return false,
             READY => {
                 if let Ok(bytes) = self.buffer.get_mapped_range(..) {
-                    let file = [bytemuck::bytes_of(&self.header), &bytes[..]].concat();
+                    let file = [bytemuck::bytes_of(&self.header), &bytes[..], bytemuck::cast_slice(&self.unfinished)].concat();
                     let (name, store) = (std::mem::take(&mut self.name), store.clone());
                     jobs.start(Box::new(move || store.save(&name, file)));
                 }
@@ -151,16 +196,19 @@ impl Saving {
 }
 
 /// Puts the light of a file into a field. Gives where each probe stands with 1 for one that counts, and what stood in the
-/// scene. Nothing if the file is none of these probes.
-pub fn load(gpu: &Gpu, field: &Field, file: &[u8]) -> Option<(Vec<Vec4>, [u64; 2])> {
+/// scene, and how far the work was. Nothing if the file is none of these probes, or isn't finished and `finished` is asked for.
+pub fn load(gpu: &Gpu, field: &Field, file: &[u8], finished: bool) -> Option<(Vec<Vec4>, [u64; 2], Unfinished)> {
     let (header, rest) = file.split_at_checked(size_of::<Header>())?;
     let header: Header = bytemuck::pod_read_unaligned(header);
     let probes = field.grids.iter().map(super::Grid::len).sum();
     let sizes = parts(probes).map(|bytes| bytes as usize);
-    let fits = Header { content: header.content, magic: MAGIC, version: VERSION, probes } == header;
-    if !fits || rest.len() != sizes.iter().sum::<usize>() {
+    let fits = Header { magic: MAGIC, version: VERSION, probes, ..header } == header;
+    let known = if finished { header.unfinished == 0 } else { [0, probes].contains(&header.unfinished) };
+    let more = header.unfinished as usize * size_of::<Progress>();
+    if !fits || !known || rest.len() != sizes.iter().sum::<usize>() + more {
         return None;
     }
+    let (rest, more) = rest.split_at(rest.len() - more);
     let (places, rest) = rest.split_at(sizes[0]);
     let (sight, light) = rest.split_at(sizes[1]);
     gpu.queue.write_buffer(&field.places, 0, places);
@@ -168,7 +216,8 @@ pub fn load(gpu: &Gpu, field: &Field, file: &[u8]) -> Option<(Vec<Vec4>, [u64; 2
     let texture = &field.light.texture;
     let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(ROW as u32), rows_per_image: None };
     gpu.queue.write_texture(texture.as_image_copy(), light, layout, texture.size());
-    Some((bytemuck::pod_collect_to_vec(places), header.content))
+    let work = Unfinished { looking: header.looking != 0, added: header.added, probes: bytemuck::pod_collect_to_vec(more) };
+    Some((bytemuck::pod_collect_to_vec(places), header.content, work))
 }
 
 #[cfg(test)]

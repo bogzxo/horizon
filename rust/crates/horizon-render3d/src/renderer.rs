@@ -187,7 +187,8 @@ impl Render3D {
         self.scene.as_ref().is_some_and(|(_, passes)| passes.is_making())
     }
 
-    /// Where the finished light of light probes is kept, so that the scene has it at once the next time.
+    /// Where the light of light probes is kept, so that the scene has it at once the next time. If a program ends before it is
+    /// finished, the next one goes on with it.
     pub fn keep_light(&mut self, store: Option<Arc<dyn LightStore>>) {
         self.light = store;
     }

@@ -1,4 +1,4 @@
-//! The finished light of light probes, as files in the cache of a project.
+//! The light of light probes, finished or on its way, as files in the cache of a project.
 
 use std::fs;
 use std::io::Write;
