@@ -328,11 +328,15 @@ entity Hall {
 
         // The computer of a player has only what the game brought.
         let player = Folder::new("player");
-        std::fs::create_dir_all(player.path().join(CACHE_DIRECTORY)).unwrap();
-        for (place, file) in &game.files {
-            std::fs::copy(file, player.path().join(place)).unwrap();
+        let (mut pack, mut places) = (b"all of it is one file".to_vec(), vec![]);
+        let files = game.files.iter().map(|(place, file)| (place.as_str(), std::fs::read(file).unwrap()));
+        for (place, bytes) in files.chain([(game.index.0.as_str(), game.index.1.clone())]) {
+            places.push((place, pack.len() as u64, bytes.len() as u64));
+            pack.extend(bytes);
         }
-        std::fs::write(player.path().join(&game.index.0), &game.index.1).unwrap();
+        let file = player.path().join("game.hpak");
+        std::fs::write(&file, pack).unwrap();
+        crate::assets3d::ship(player.path(), &file, places);
         let mut service = CookService::new(player.path(), WorkScheduler::new(2));
         let chair = AssetPath::new("models/chair.obj");
         let mesh = service.request(MeshSource::File(chair.clone()), CookOptions::default());
@@ -367,5 +371,7 @@ entity Hall {
         }
         let stats = service.stats();
         assert_eq!((stats.imported, stats.meshes_cooked, stats.textures_cooked), (0, 0, 0), "nothing was cooked again");
+        let there: Vec<_> = std::fs::read_dir(player.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(there, ["game.hpak"], "and nothing was copied out of it");
     }
 }

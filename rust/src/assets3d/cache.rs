@@ -169,7 +169,7 @@ fn age(modified: io::Result<SystemTime>) -> Duration {
 /// Whether the file is there. The time of its last change stands for its last use, because systems often don't
 /// keep the time of the last read. Once a day is enough.
 pub fn mark_used(file: &Path) -> bool {
-    let Ok(about) = fs::metadata(file) else { return false };
+    let Ok(about) = fs::metadata(file) else { return super::shipped::has(file) };
     if age(about.modified()) > DAY {
         // A folder that can't be written to can't be cleaned either.
         _ = OpenOptions::new().write(true).open(file).and_then(|file: File| file.set_modified(SystemTime::now()));

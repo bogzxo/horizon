@@ -1,11 +1,11 @@
 //! The finished light of light probes, as files in the cache of a project.
 
-use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::CACHE_DIRECTORY;
 use super::cache::{Key, LIGHT, mark_used, opened, sealed};
+use super::shipped;
 use crate::core::log_warning;
 use crate::desktop::{DiskStorage, StorageBackend};
 use crate::render3d::LightStore;
@@ -29,7 +29,7 @@ impl LightStore for LightCache {
             return None;
         }
         // Damaged light is made again like missing light.
-        opened(fs::read(file).ok()?)
+        opened(shipped::read(&file).ok()?)
     }
 
     fn save(&self, name: &[u8], light: Vec<u8>) {
@@ -48,6 +48,8 @@ impl LightStore for LightCache {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
