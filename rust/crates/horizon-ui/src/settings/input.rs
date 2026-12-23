@@ -5,7 +5,7 @@
 use super::model::*;
 use super::page::*;
 use super::said::resolved;
-use crate::commands::{KeyChord, KeyStroke, format_chord};
+use crate::commands::{CaretReach, KeyChord, KeyStroke, format_chord};
 use crate::{Action, EventCtx, Widget};
 use glam::Vec2;
 use horizon_core::Rect;
@@ -1230,12 +1230,7 @@ impl SettingsPage {
             );
             return true;
         }
-        let stroke = KeyStroke {
-            key,
-            control: mods.primary(),
-            shift: mods.shift,
-            alt: mods.alt,
-        };
+        let stroke = KeyStroke::pressed(key, mods);
         match self.chord_first.take() {
             // The first stroke waits a moment for a second to make a chord of it
             None => self.chord_first = Some((stroke, 0.0)),
@@ -1328,7 +1323,7 @@ impl SettingsPage {
                 let field = &mut editor.fields[editor.active];
                 let text = field.selected_text().to_owned();
                 if !text.is_empty() {
-                    field.backspace(false);
+                    field.backspace(CaretReach::One);
                     editor.unsent = true;
                     editor.idle = 0.0;
                     self.copied = Some(text);
@@ -1413,7 +1408,7 @@ impl SettingsPage {
             Key::X if primary => {
                 let text = self.search.selected_text().to_owned();
                 if !text.is_empty() {
-                    self.search.backspace(false);
+                    self.search.backspace(CaretReach::One);
                     self.search_changed();
                     self.copied = Some(text);
                 }

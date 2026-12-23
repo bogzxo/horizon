@@ -1,6 +1,6 @@
 use glam::Vec2;
 use horizon_core::{Color, Rect};
-use horizon_graphics::{Canvas, Font, TextOptions, TextWrap};
+use horizon_graphics::{Canvas, Font, Image, TextOptions, TextWrap};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_text::{TextDocument, TextEdit, TextPosition};
 use horizon_tooling::{
@@ -403,6 +403,7 @@ pub struct EditorServices {
     completion_chosen: bool,
     suggest: Suggest,
     accepted: Option<CompletionItem>,
+    put_away: bool,
     completion_replace_range: Option<TextRange>,
     completion_replace_ranges: Vec<Option<TextRange>>,
     completion_additional_edits: Vec<Vec<TextEdit>>,
@@ -812,6 +813,17 @@ impl EditorServices {
     /// The item that was taken last, once. The host learns from it what is used and brings its imports.
     pub fn take_accepted(&mut self) -> Option<CompletionItem> {
         self.accepted.take()
+    }
+
+    /// Whether the list was put away by hand since this was last asked, with Escape or a click beside it. One that
+    /// closed because of what was typed or taken wasn't, and the host may open the next.
+    pub fn take_put_away(&mut self) -> bool {
+        std::mem::take(&mut self.put_away)
+    }
+
+    fn put_completions_away(&mut self) {
+        self.close_completions();
+        self.put_away = true;
     }
 
     /// Writes an item into the text. `whole` replaces the rest of the word behind the caret too. `before` is the

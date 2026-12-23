@@ -46,6 +46,7 @@ use horizon_syntax::{
 use horizon_text::{TextDocument, TextPosition};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::commands::CaretReach;
 use crate::scratch::{Digits, Scratch};
 use crate::{Cursor, EventCtx, Paint, Widget};
 
@@ -4284,7 +4285,9 @@ impl Widget for CodeEditor {
                 } else {
                     self.accept_prediction()
                 }
-            } else if ctrl && *key == Key::Right {
+            } else if *key == Key::Right
+                && CaretReach::of(*key, event.modifiers) == CaretReach::Word
+            {
                 self.accept_prediction_word()
             } else if ctrl && *key == Key::Down {
                 self.accept_prediction_line()
@@ -4677,6 +4680,11 @@ impl Widget for CodeEditor {
                     return;
                 }
 
+                // On a Mac Control is a key of its own there, no other word for Command or Option.
+                if cfg!(target_os = "macos") && mods.control && (ctrl || mods.alt) {
+                    return;
+                }
+
                 if ctrl && *key == Key::M {
                     self.tab_moves_focus = !self.tab_moves_focus;
                     ctx.consume();
@@ -4920,32 +4928,44 @@ impl Widget for CodeEditor {
 
                 let mut edited = false;
                 let mut moved = false;
+                let reach = CaretReach::of(*key, mods);
                 let handled = match *key {
                     Key::Left => {
-                        if ctrl {
-                            self.doc.move_word(-1, mods.shift);
-                        } else {
-                            self.doc.move_horizontally(-1, mods.shift);
+                        match reach {
+                            CaretReach::Word => self.doc.move_word(-1, mods.shift),
+                            CaretReach::Line => self.doc.move_home(mods.shift),
+                            _ => self.doc.move_horizontally(-1, mods.shift),
                         }
                         moved = true;
                         true
                     }
                     Key::Right => {
-                        if ctrl {
-                            self.doc.move_word(1, mods.shift);
-                        } else {
-                            self.doc.move_horizontally(1, mods.shift);
+                        match reach {
+                            CaretReach::Word if cfg!(target_os = "macos") => {
+                                self.doc.move_word_end(mods.shift);
+                            }
+                            CaretReach::Word => self.doc.move_word(1, mods.shift),
+                            CaretReach::Line => self.doc.move_end(mods.shift),
+                            _ => self.doc.move_horizontally(1, mods.shift),
                         }
                         moved = true;
                         true
                     }
                     Key::Up => {
-                        self.move_visual_rows(bounds, font, -1, mods.shift);
+                        if reach == CaretReach::Text {
+                            self.doc.move_to_start(mods.shift);
+                        } else {
+                            self.move_visual_rows(bounds, font, -1, mods.shift);
+                        }
                         moved = true;
                         true
                     }
                     Key::Down => {
-                        self.move_visual_rows(bounds, font, 1, mods.shift);
+                        if reach == CaretReach::Text {
+                            self.doc.move_to_end(mods.shift);
+                        } else {
+                            self.move_visual_rows(bounds, font, 1, mods.shift);
+                        }
                         moved = true;
                         true
                     }
@@ -4982,19 +5002,22 @@ impl Widget for CodeEditor {
                         true
                     }
                     Key::Backspace => {
-                        if ctrl {
-                            self.doc.delete_word(-1);
-                        } else {
-                            self.doc.backspace();
+                        match reach {
+                            CaretReach::Word => self.doc.delete_word(-1),
+                            CaretReach::Line => self.doc.delete_to_line_edge(false),
+                            _ => self.doc.backspace(),
                         }
                         edited = true;
                         true
                     }
                     Key::Delete => {
-                        if ctrl {
-                            self.doc.delete_word(1);
-                        } else {
-                            self.doc.delete();
+                        match reach {
+                            CaretReach::Word if cfg!(target_os = "macos") => {
+                                self.doc.delete_word_end();
+                            }
+                            CaretReach::Word => self.doc.delete_word(1),
+                            CaretReach::Line => self.doc.delete_to_line_edge(true),
+                            _ => self.doc.delete(),
                         }
                         edited = true;
                         true
