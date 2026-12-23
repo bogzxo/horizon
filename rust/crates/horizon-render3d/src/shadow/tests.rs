@@ -351,37 +351,49 @@ fn a_page_over_the_limit_shows_its_old_shadow() {
 }
 
 /// The work of a frame stays near its limit when everything moves, no page that is wanted is hidden for it, and at the
-/// end all are right.
+/// end all are right. A scene that has just opened may go over it for ten frames, though none of them does more than twice an
+/// even part of all the work.
 #[test]
 #[ignore = "needs a GPU"]
 fn work_over_the_limit_waits() {
     each("work_over_the_limit_waits", |name, gpu| {
-        const LIMIT: u32 = 150;
-        let start = || Rig::new(name, gpu.clone(), &meshes(), yard([1280, 720], POOL));
-        let (mut rig, mut other) = (start(), start());
-        rig.world.views[0].cut = false;
-        rig.world.views[0].settings.shadow_work_limit = LIMIT;
-        rig.draw();
-        let all = rig.pairs();
-        let movers: Vec<_> = (1..63).collect();
-        let mut most = 0;
-        for _ in 0..10 {
-            shift(&mut rig, &movers, Vec3::new(0.02, 0.0, 0.01));
+        // The second one is less than an even part, so only there the hurry has something to do.
+        for limit in [150, 40] {
+            let start = || Rig::new(name, gpu.clone(), &meshes(), yard([1280, 720], POOL));
+            let (mut rig, mut other) = (start(), start());
+            rig.world.views[0].cut = false;
+            rig.world.views[0].settings.shadow_work_limit = limit;
             rig.draw();
-            // `pages` fails when one that is wanted is hidden.
-            rig.pages();
-            most = most.max(rig.pairs());
+            let all = rig.pairs();
+            let movers: Vec<_> = (1..63).collect();
+            let mut frames = vec![];
+            for _ in 0..2 * super::OPENS_IN {
+                shift(&mut rig, &movers, Vec3::new(0.02, 0.0, 0.01));
+                rig.draw();
+                // `pages` fails when one that is wanted is hidden.
+                rig.pages();
+                frames.push(rig.pairs());
+            }
+            let mut turns = 1;
+            while rig.drawn() > 0 {
+                rig.draw();
+                frames.push(rig.pairs());
+                turns += 1;
+                assert!(turns < 200, "{name}: turn {turns}");
+            }
+            println!("{name}: {all} pairs for all, limit {limit}, {turns} frames until all pages were right, pairs {frames:?}");
+            let (opening, later) = frames.split_at(super::OPENS_IN as usize);
+            let most = |frames: &[u32]| frames.iter().copied().max().unwrap_or(0);
+            let (opening, later) = (most(opening), most(later));
+            // The sums are guesses of what a page costs, so a frame gets some room.
+            assert!(all > 4 * limit && later < 2 * limit, "{name}: {later} of {limit} pairs in a frame, {all} for all");
+            let part = all / (super::OPENS_IN - 1);
+            assert!(
+                opening < 2 * limit.max(2 * part),
+                "{name}: {opening} pairs in a frame while it opens, {part} is an even part"
+            );
+            same_as_beside(&rig, &mut other, "after waiting");
         }
-        let mut turns = 1;
-        while rig.drawn() > 0 {
-            rig.draw();
-            most = most.max(rig.pairs());
-            turns += 1;
-            assert!(turns < 200, "{name}: turn {turns}");
-        }
-        println!("{name}: {all} pairs for all, at most {most} in a frame, {turns} frames until all pages were right");
-        assert!(all > 4 * LIMIT && most < 2 * LIMIT, "{name}: {all}, {most}");
-        same_as_beside(&rig, &mut other, "after waiting");
     });
 }
 
