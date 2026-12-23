@@ -16,6 +16,7 @@ use crate::components3d::{
     ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WorldEnvironment3D, behind_the_pivot, block_tree,
 };
 use crate::core::Color;
+use crate::core::diagnostics::SlowRender;
 use crate::render3d::debug::MARKED;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::wind::{Wind, phase};
@@ -412,6 +413,7 @@ impl Extractor3D {
 
     /// `interpolation` is `Frame::interpolation`: how far the frame is from the last tick to the next.
     pub fn extract(&mut self, world: &World, interpolation: f32, views: &[ViewRequest3D]) -> WorldFrame3D {
+        let _slow = SlowRender::scope("3D scene", "walk over the world");
         // A frame that was made but never drawn leaves the poses of the one before it on the screen. One that
         // is still on its way will be drawn.
         let drawn = self.ring.is_held() || self.link.drawn() >= self.ring.epoch();
@@ -426,7 +428,10 @@ impl Extractor3D {
         self.grass.clear();
         self.sounds.clear();
         self.listener = None;
-        self.meshes.update(self.ring.epoch() + 1);
+        {
+            let _slow = SlowRender::scope("3D scene", "take in meshes");
+            self.meshes.update(self.ring.epoch() + 1);
+        }
         if let Some(budget) = views.iter().map(|view| view.settings.texture_budget_bytes).max() {
             self.textures.set_budget(budget);
         }
