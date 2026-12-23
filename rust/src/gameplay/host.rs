@@ -391,11 +391,11 @@ impl Views {
     }
 
     /// Takes out the views of entities that are gone.
-    fn take_gone(&mut self, world: &World) -> Vec<EntityId> {
+    fn take_gone(&mut self, world: &World) -> Vec<(EntityId, View)> {
         self.0
             .iter_mut()
             .filter(|slot| slot.as_ref().is_some_and(|(id, _)| !world.contains(*id)))
-            .filter_map(|slot| slot.take().map(|(id, _)| id))
+            .filter_map(Option::take)
             .collect()
     }
 }
@@ -1647,8 +1647,10 @@ impl GameplayHost {
                 list
             }
         };
-        for id in self.state.views.take_gone(world) {
+        for (id, view) in self.state.views.take_gone(world) {
             heap.list_set(alive, id.index(), Value::Null)?;
+            // A script may still hold it, and can ask.
+            heap.set_field(view.handle, "enabled", Value::Bool(false))?;
             self.names.gone(id);
         }
         for _ in heap.list(alive)?.len()..=order.last().map_or(0, |last| last.index()) {
@@ -3412,13 +3414,14 @@ impl GameplayHost {
 
     /// Runs `on disable` and `on destroy`, cancels the entity's coroutines and removes it.
     fn destroy_entity(&mut self, world: &mut World, entity: EntityId) -> Result<(), Halt> {
-        let doomed: Vec<u32> = self
-            .state
-            .instances
-            .iter()
-            .filter(|i| i.entity == entity || world.parent_of(i.entity).flatten() == Some(entity))
-            .map(|i| i.id)
-            .collect();
+        let below = |of: EntityId| {
+            let mut up = Some(of);
+            while let Some(at) = up.filter(|&at| at != entity) {
+                up = world.parent_of(at).flatten();
+            }
+            up.is_some()
+        };
+        let doomed = self.state.instances.iter().filter(|i| below(i.entity)).map(|i| i.id).collect();
         self.end_entity(world, entity, doomed, 0)
     }
 

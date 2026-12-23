@@ -401,6 +401,40 @@ behaviour HeroCtrl(speed: f32 = 180.0) for prefabs.Hero {{
 }
 
 #[test]
+fn what_is_deep_inside_an_entity_goes_with_it() {
+    let behaviours = r#"
+behaviour Ends() {
+    on ready { await 3fr; println($"{me.name} is still there"); }
+    on destroy { println($"{me.name} gone"); }
+}
+behaviour Boss() {
+    var held: dynamic = null;
+    on ready { this.held = scene.Tree; destroy(scene.Tree); println(this.held.enabled); }
+    on tick(dt) { println(this.held.enabled); }
+}
+"#;
+    let source = ScriptSource::new("scripts/All.hor", behaviours);
+    let mut host = GameplayHost::new(vec![source], None, Vec::new()).unwrap();
+    let mut world = World::new();
+    let binding = |name: &str| horizon::gameplay::ScriptBinding::new(name, Vec::new());
+    let mut above = None;
+    for name in ["Tree", "Branch", "Twig", "Leaf"] {
+        let entity = world.spawn(name);
+        world.add(entity, binding("Ends")).unwrap();
+        world.set_parent(entity, above).unwrap();
+        above = Some(entity);
+    }
+    let boss = world.spawn("Boss");
+    world.add(boss, binding("Boss")).unwrap();
+    world.initialize_all();
+    for _ in 0..5 {
+        host.step(&mut world, DT, &TickInput::default()).unwrap();
+    }
+    let gone = "Tree gone\nBranch gone\nTwig gone\nLeaf gone\n";
+    assert_eq!(host.take_output(), format!("true\n{gone}{}", "false\n".repeat(5)));
+}
+
+#[test]
 fn a_game_that_was_given_away_goes_on_without_the_call_that_fails() {
     let behaviours = r#"
 behaviour Bad() {
