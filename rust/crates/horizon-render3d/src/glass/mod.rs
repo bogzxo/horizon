@@ -16,6 +16,7 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, T
 
 use crate::api::RenderWorld3D;
 use crate::frame::FrameContext;
+use crate::late::Late;
 use crate::light::{BRDF, FROXEL_GRID};
 use crate::material::textures::map_bindings;
 use crate::pass::*;
@@ -251,7 +252,7 @@ struct Kit {
 
 #[derive(Default)]
 pub struct Glass {
-    kit: Option<Kit>,
+    kit: Late<Kit>,
     views: Vec<Option<ViewState>>,
 }
 
@@ -525,14 +526,16 @@ impl Glass {
 
     /// The pipelines, ahead of the first frame, if it has glass or `always`.
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
-        if always || world.materials.iter().any(is_glass) {
-            self.kit.get_or_insert_with(|| Kit::new(gpu));
-        }
+        self.kit.prepare(always || world.materials.iter().any(is_glass), || Kit::new(gpu));
     }
 
     #[cfg(test)]
     pub fn is_made(&self) -> bool {
-        self.kit.is_some()
+        self.kit.is_made()
+    }
+
+    pub fn is_making(&self) -> bool {
+        self.kit.is_making()
     }
 
     pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
@@ -544,7 +547,7 @@ impl Glass {
             return;
         }
         let rough = glass.any(|m| m.roughness >= 0.05);
-        let kit = self.kit.get_or_insert_with(|| Kit::new(ctx.gpu));
+        let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
         let scene = &*ctx.scene;
         let made_for =
             [scene.generation(), ctx.targets.generation(), scene.material_maps.generation(), scene.sky.generation()];

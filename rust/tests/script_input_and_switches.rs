@@ -59,8 +59,8 @@ behaviour Probe {
     var presses: int = 0;
     var held: int = 0;
     on fixed_tick(dt) {
-        if (input.pressed("jump")) this.presses += 1;
-        if (input.held("jump")) this.held += 1;
+        if (input.pressed(jump)) this.presses += 1;
+        if (input.held(jump)) this.held += 1;
     }
 }
 "#;

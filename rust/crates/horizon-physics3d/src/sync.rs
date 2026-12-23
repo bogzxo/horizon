@@ -5,9 +5,7 @@
 
 use glam::{Quat, Vec3};
 use horizon_scene::{Component, Entity, EntityId, World};
-use rapier3d::dynamics::{
-    CoefficientCombineRule, LockedAxes, RigidBody, RigidBodyBuilder, RigidBodyType,
-};
+use rapier3d::dynamics::{CoefficientCombineRule, LockedAxes, RigidBody, RigidBodyBuilder, RigidBodyType};
 use rapier3d::geometry::{ActiveCollisionTypes, ColliderBuilder, ColliderHandle, Group, InteractionGroups};
 use rapier3d::math::Pose;
 use rapier3d::parry::shape::SharedShape;
@@ -53,7 +51,9 @@ impl State {
             if !entity.component_infos().any(|c| c.enabled && physical(c.type_id)) || !world.hierarchy_enabled(id) {
                 continue;
             }
-            let Some(place) = world_pose(world, id).map(Place::from) else { continue };
+            let Some(place) = world_pose(world, id).map(Place::from) else {
+                continue;
+            };
             let rigid = active::<RigidBody3D>(world, entity);
             let character = active::<CharacterBody3D>(world, entity);
             let kind = match (character, rigid.map(|r| r.kind)) {
@@ -122,12 +122,15 @@ impl State {
 
     /// Takes the collider made from `source` out of the world until the next sync.
     pub fn drop_collider(&mut self, id: EntityId, source: &Source) {
-        let Some(record) = self.records.get_mut(&id) else { return };
+        let Some(record) = self.records.get_mut(&id) else {
+            return;
+        };
         let mut colliders = std::mem::take(&mut record.colliders);
         // The component may have changed since the last sync, and then it is safe to make them all again.
         let known = colliders.iter().any(|c| c.source == *source);
+        let carried = record.carried;
         for collider in colliders.iter_mut().filter(|c| !known || c.source == *source) {
-            self.remove_collider(id, collider.handle.take());
+            self.remove_collider(id, collider.handle.take(), carried);
         }
         if let Some(record) = self.records.get_mut(&id) {
             record.colliders = colliders;
@@ -135,14 +138,17 @@ impl State {
     }
 
     fn remove(&mut self, id: EntityId) {
-        let Some(mut record) = self.records.remove(&id) else { return };
+        let Some(mut record) = self.records.remove(&id) else {
+            return;
+        };
+        self.movers += u32::from(record.kind != Kind::Static);
         self.uneven.remove(&id);
         self.unheld.remove(&id);
         if let Some(held) = record.joint.take() {
             self.let_go(held);
         }
         for collider in &record.colliders {
-            self.remove_collider(id, collider.handle);
+            self.remove_collider(id, collider.handle, record.carried);
         }
         if let Some(walk) = &record.character {
             for other in &walk.touching {
@@ -156,9 +162,9 @@ impl State {
         }
     }
 
-    fn remove_collider(&mut self, id: EntityId, handle: Option<ColliderHandle>) {
+    fn remove_collider(&mut self, id: EntityId, handle: Option<ColliderHandle>, carried: bool) {
         let Some(handle) = handle else { return };
-        self.note_ground(handle);
+        self.note_ground(handle, carried);
         self.owners.remove(&handle.into_raw_parts());
         let sim = &mut self.sim;
         let sensor = sim.colliders.get(handle).is_some_and(|c| c.is_sensor());
@@ -175,12 +181,16 @@ impl State {
         wanted: Wanted<'_>,
         shapes: &ShapeRegistry,
     ) {
-        if self.records.get(&id).is_some_and(|r| r.kind != wanted.kind) {
+        // An empty record keeps its place in the map, so that no node of the map is freed and made again.
+        let mut old = self.records.get_mut(&id).map(std::mem::take);
+        if let Some(other) = old.take_if(|old| old.kind != wanted.kind) {
+            self.records.insert(id, other);
             self.remove(id);
         }
-        // An empty record keeps its place in the map, so that no node of the map is freed and made again.
-        let old = self.records.get_mut(&id).map(std::mem::take);
         let fresh = old.is_none();
+        if fresh && wanted.kind != Kind::Static {
+            self.movers += 1;
+        }
         let mut record = old.unwrap_or_else(|| Record { kind: wanted.kind, place, ..Default::default() });
         record.seen = self.syncs;
         self.sync_ancestors(world, id, &mut record);
@@ -213,7 +223,7 @@ impl State {
         }
         while record.colliders.len() > slot {
             let extra = record.colliders.pop().expect("there is one more");
-            self.remove_collider(id, extra.handle);
+            self.remove_collider(id, extra.handle, record.carried);
         }
         self.sync_mass(&mut record);
         if let (Some(component), hull) = (wanted.character, hull(&record)) {
@@ -233,15 +243,27 @@ impl State {
     fn sync_ancestors(&self, world: &World, id: EntityId, record: &mut Record) {
         let mut next = world.parent_of(id).flatten();
         let mut depth = 0;
+        let mut same = true;
         while let Some(parent) = next {
             match record.ancestors.get_mut(depth) {
-                Some(old) => *old = parent,
-                None => record.ancestors.push(parent),
+                Some(old) if *old == parent => {}
+                Some(old) => (*old, same) = (parent, false),
+                None => {
+                    record.ancestors.push(parent);
+                    same = false;
+                }
             }
             depth += 1;
             next = world.parent_of(parent).flatten();
         }
+        same &= record.ancestors.len() == depth;
         record.ancestors.truncate(depth);
+        if same && record.asked == Some(self.movers) {
+            return;
+        }
+        record.asked = Some(self.movers);
+        let moves = |id: &EntityId| self.records.get(id).is_some_and(|r| r.kind != Kind::Static);
+        record.carried = record.ancestors.iter().any(moves);
     }
 
     fn sync_body(&mut self, record: &mut Record, wanted: &Wanted<'_>, moved: bool) {
@@ -291,30 +313,31 @@ impl State {
             // A collider of a body goes along with it. A static one is moved by itself.
             if let (true, Kind::Static, Some(handle)) = (moved, record.kind, handle) {
                 let at = record.place.pose() * local(&source, record.place.scale);
-                self.note_ground(handle);
+                self.note_ground(handle, record.carried);
                 if let Some(collider) = self.sim.colliders.get_mut(handle) {
                     collider.set_position(at);
                 }
-                self.note_ground(handle);
-                self.sim.refresh(handle);
+                self.note_ground(handle, record.carried);
+                self.moved.push(handle);
             }
             return;
         }
         let handle = old.and_then(|old| old.handle);
-        let shape = if on { self.shape(&source, record.place.scale, record.kind, shapes) } else { None };
+        let shape =
+            if on { self.shape(&source, record.place.scale, record.kind, record.carried, shapes) } else { None };
         let mut next = ColliderRecord { source, handle: None, built: None };
         if let Some((shape, built)) = shape {
             next.built = built;
             if let Some(handle) = handle {
-                self.note_ground(handle);
+                self.note_ground(handle, record.carried);
             }
             next.handle = Some(self.put_collider(record, &next.source, handle, shape));
         } else {
-            self.remove_collider(id, handle);
+            self.remove_collider(id, handle, record.carried);
         }
         if let Some(handle) = next.handle {
             self.owners.insert(handle.into_raw_parts(), id);
-            self.note_ground(handle);
+            self.note_ground(handle, record.carried);
             self.sim.refresh(handle);
         }
         match record.colliders.get_mut(slot) {
@@ -391,7 +414,9 @@ impl State {
         let mut changed = record.bare != bare;
         for handle in handles() {
             let mass = if solid(self, handle) { share } else { 0.0 };
-            let Some(collider) = self.sim.colliders.get(handle) else { continue };
+            let Some(collider) = self.sim.colliders.get(handle) else {
+                continue;
+            };
             let same = collider.friction() == rigid.friction && collider.restitution() == rigid.restitution;
             if same && collider.mass() == mass {
                 continue;
@@ -427,7 +452,9 @@ fn moved(kind: Kind, old: &Place, new: &Place) -> bool {
 
 /// Whether what is turned below this entity gets sheared.
 fn uneven(world: &World, id: EntityId) -> bool {
-    let Some(matrix) = world.world_matrix(id) else { return false };
+    let Some(matrix) = world.world_matrix(id) else {
+        return false;
+    };
     let axes = matrix.matrix3;
     let square = axes.transpose() * axes;
     let size = square.x_axis.x.max(square.y_axis.y).max(square.z_axis.z);
@@ -477,7 +504,9 @@ fn local(source: &Source, scale: Vec3) -> Pose {
 fn hull(record: &Record) -> Option<[f32; 5]> {
     let scale = record.place.scale;
     record.colliders.iter().filter(|c| c.handle.is_some()).find_map(|c| {
-        let Source::Collider(c) = &c.source else { return None };
+        let Source::Collider(c) = &c.source else {
+            return None;
+        };
         if c.sensor {
             return None;
         }
@@ -500,11 +529,12 @@ impl State {
         source: &Source,
         scale: Vec3,
         kind: Kind,
+        carried: bool,
         shapes: &ShapeRegistry,
     ) -> Option<(SharedShape, Option<Built>)> {
         let size = scale.abs();
         let mut registered = |key, hull| {
-            let built = Built { key, scale, hull };
+            let built = Built { key, scale, hull, carried };
             if let Some(shape) = self.built.get(&built.order()) {
                 return Some((shape.clone(), Some(built)));
             }

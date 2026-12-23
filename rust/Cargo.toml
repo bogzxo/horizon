@@ -96,7 +96,7 @@ editor = ["dep:horizon-terminal", "horizon-terminal/hidl", "horizon-ui/terminal-
 effects = ["dep:horizon-tween", "dep:horizon-lighting", "horizon-tilemap?/lighting"]
 gamepad = ["horizon-input/hardware"]
 # The 3D renderer. Off by default in the library until the browser build is known. Hex and the player always have it.
-nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-blockout3d", "dep:intel_tex_2", "dep:fast_image_resize", "dep:base64", "dep:flate2"]
+nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-blockout3d", "dep:intel_tex_2", "dep:fast_image_resize", "dep:base64", "dep:flate2", "dep:twox-hash"]
 # Builds the window test of the 3D scene as a program, for macOS.
 window-test = ["nanite"]
 
@@ -163,6 +163,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["System_Power", "System_Diagnostics"] }
+# A published game has no console of its own. It takes the one it was started from, or a file.
+win32console = "0.1.5"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 allocation-counter = { version = "0.8.1", optional = true }
@@ -170,6 +172,8 @@ allocation-counter = { version = "0.8.1", optional = true }
 fast_image_resize = { version = "6.2", features = ["bytemuck"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png"] }
 pollster = "1"
+# Tells whether a cooked file is still what was written.
+twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64"], optional = true }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 arboard = { version = "3", default-features = false, features = ["image-data"] }

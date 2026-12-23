@@ -51,13 +51,13 @@ behaviour CharacterController3D(
         this.crouch(dt);
 
         // What the player asks for, turned to face where the camera looks.
-        var wish = vec3(input.axis("move_x"), 0.0, -input.axis("move_y"));
+        var wish = vec3(input.axis(move_x), 0.0, -input.axis(move_y));
         let asked = length(wish);
         if (asked > 1.0) wish = wish / asked;
         wish = quat.from_euler(vec3(0.0, this.yaw, 0.0)) * wish;
 
         var speed = this.walk_speed;
-        if (input.held("sprint") && !this.crouching) speed = this.sprint_speed;
+        if (input.held(sprint) && !this.crouching) speed = this.sprint_speed;
         if (this.crouching) speed = this.crouch_speed;
 
         // Speed changes over time: quickly on the ground, gently in the air.
@@ -72,7 +72,7 @@ behaviour CharacterController3D(
         // Coyote time: a jump still counts just after walking off an edge.
         // Jump buffer: a press just before landing still jumps on landing.
         this.since_floor = grounded ? 0 : this.since_floor + 1;
-        this.since_press = input.pressed("jump") ? 0 : this.since_press + 1;
+        this.since_press = input.pressed(jump) ? 0 : this.since_press + 1;
         if (this.since_press <= this.buffer_ticks && this.since_floor <= this.coyote_ticks) {
             vy = sqrt(2.0 * this.gravity * this.jump_height);
             this.since_press = 99;
@@ -83,7 +83,7 @@ behaviour CharacterController3D(
         } else {
             vy -= this.gravity * dt;
             // Letting go early makes a shorter jump.
-            if (vy > 0.0 && !input.held("jump")) vy -= this.gravity * dt;
+            if (vy > 0.0 && !input.held(jump)) vy -= this.gravity * dt;
         }
         me.body.velocity = vec3(vx, vy, vz);
 
@@ -91,13 +91,13 @@ behaviour CharacterController3D(
     }
 
     func look() {
-        if (input.pressed("toggle_view")) {
+        if (input.pressed(toggle_view)) {
             this.first_person = !this.first_person;
             this.show_view();
         }
         let up = this.invert_y ? 1.0 : -1.0;
-        this.yaw -= input.axis("look_x") * this.look_speed;
-        this.pitch = clamp(this.pitch + input.axis("look_y") * this.look_speed * up, -85.0, 85.0);
+        this.yaw -= input.axis(look_x) * this.look_speed;
+        this.pitch = clamp(this.pitch + input.axis(look_y) * this.look_speed * up, -85.0, 85.0);
         nodes.Pivot.transform.rotation = vec3(this.pitch, this.yaw, 0.0);
     }
 
@@ -108,11 +108,11 @@ behaviour CharacterController3D(
     }
 
     func crouch(dt: f32) {
-        var wanted = input.held("crouch");
+        var wanted = input.held(crouch);
         if (this.crouching && !wanted) {
             // Stay down while something is overhead.
             let head = me.transform.at + vec3(0.0, this.crouch_height, 0.0);
-            let hit = physics3d.raycast(head, vec3(0.0, 1.0, 0.0), this.stand_height - this.crouch_height, "world");
+            let hit = physics3d.raycast(head, vec3(0.0, 1.0, 0.0), this.stand_height - this.crouch_height, world);
             if (hit != null) wanted = true;
         }
         this.crouching = wanted;

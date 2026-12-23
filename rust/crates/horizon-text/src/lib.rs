@@ -874,6 +874,24 @@ impl TextDocument {
         }
         Some(range)
     }
+    /// The lines that are not as they were at `version`, when there were `line_count`. `None` when the record does
+    /// not go back that far.
+    pub fn lines_changed_since(&self, version: u64, line_count: usize) -> Option<EditRange> {
+        let (start_line, after) = self.changed_since(version)?;
+        if start_line == usize::MAX {
+            return Some(EditRange::default());
+        }
+        let last = |lines: usize| {
+            lines
+                .checked_sub(after + 1)
+                .filter(|&last| last >= start_line)
+        };
+        Some(EditRange {
+            start_line,
+            old_end_line: last(line_count)?,
+            new_end_line: last(self.lines.len())?,
+        })
+    }
     /// Makes this text the one of `other`, of which it was a copy at `version`. Carets, selections and folds stay
     /// with the text they were at. Nothing is kept to undo it. `other` has the history.
     pub fn follow(&mut self, other: &Self, version: u64) {

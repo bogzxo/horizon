@@ -1,6 +1,7 @@
 //! The order of one view (plan section 2.1). Frozen: a slot fills the methods called here and never
 //! changes the order.
 
+use horizon_core::diagnostics::SlowRender;
 use horizon_nanite::gpu::GpuEnvironment;
 
 use crate::at_once::join;
@@ -249,8 +250,14 @@ impl Passes {
         join(one, || join(two, || join(three, || join(four, five))));
     }
 
+    /// Whether a part of the picture is missing because its pipelines are still being made.
+    pub fn is_making(&self) -> bool {
+        self.glass.is_making() || self.probe.is_making() || self.fog.is_making() || self.grass.is_making()
+    }
+
     /// One step. Tests can record any part of the frame with it.
     pub fn step(&mut self, step: Step, ctx: &mut FrameContext<'_>) {
+        let _slow = SlowRender::scope(step.name(), "record");
         match step {
             StreamUpload => self.stream.upload(ctx),
             ResetArguments => self.cull.reset(ctx),

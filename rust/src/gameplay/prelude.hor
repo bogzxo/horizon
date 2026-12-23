@@ -1,7 +1,7 @@
 // Horizon gameplay prelude: the host-facing half of every behaviour script.
 // Scripts get `spawn` and `destroy` imported from here, `input` and `world`
 // are ambient bindings backed by the objects below. The host owns the queues.
-shape SpawnRequest { prefab: dynamic, at: dynamic }
+struct SpawnRequest { prefab: dynamic, at: dynamic }
 var spawn_queue: map<text, SpawnRequest> = {};
 var destroy_queue: map<text, dynamic> = {};
 var queue_seq: int = 0;
@@ -16,30 +16,35 @@ func destroy(target: dynamic) {
     queue_seq += 1;
 }
 class InputFrame {
-    var axes: map<text, f32> = {};
-    var _held: map<text, bool> = {};
-    var edges: map<text, bool> = {};
+    var axes: map<text,
+    f32> = {};
+    var _held: map<text,
+    bool> = {};
+    var edges: map<text,
+    bool> = {};
     func axis(action: text): f32 => this.axes[action] ?? (0.0 as f32);
     func down(action: text): bool => this._held[action] ?? false;
     func held(action: text): bool => this._held[action] ?? false;
     func pressed(action: text): bool => this.edges[action] ?? false;
 }
 class WorldView {
-    var by_tag: map<text, dynamic> = {};
+    var by_tag: map<text,
+    dynamic> = {};
     var count = 0;
     func query(tag: text): dynamic => this.by_tag[tag] ?? [];
 }
 class BodyView {
-    var velocity = vec(0.0, 0.0);
+    var velocity = (0.0, 0.0);
     var _grounded: bool = false;
     var _walled: bool = false;
     func on_floor(): bool => this._grounded;
     func on_wall(): bool => this._walled;
 }
 func make_body_view(): BodyView => BodyView();
-// What each preset sets, by every name it goes by. The host fills it.
+// What each preset sets. The host fills it.
 class PipelinePresets {
-    var by_name: map<text, dynamic> = {};
+    var by_name: map<text,
+    dynamic> = {};
 }
 var pipeline_presets = PipelinePresets();
 // How the scene is rendered: the scene's RenderPipeline2D, which the host keeps in step with this.
@@ -48,7 +53,7 @@ var pipeline_presets = PipelinePresets();
 class PipelineView {
     var preset: dynamic = "unlit";
     var lighting_mode: dynamic = "unlit";
-    var ambient: dynamic = vec(1.0, 1.0, 1.0);
+    var ambient: dynamic = (1.0, 1.0, 1.0);
     var ambient_intensity: dynamic = 0.25;
     var shadows: dynamic = true;
     var shadow_softness: dynamic = 0.0;

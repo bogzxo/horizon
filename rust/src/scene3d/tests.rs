@@ -23,6 +23,7 @@ use crate::{EngineConfig, Frame, GameEngine, Scene, SceneContext};
 mod cooked;
 #[cfg(windows)]
 mod gpu;
+mod quiet;
 mod shelf;
 use shelf::{Shelf, place, ready};
 
@@ -71,6 +72,38 @@ fn instance(frame: &WorldFrame3D, id: EntityId) -> (usize, GpuInstance) {
     let shown = |i: &(usize, &GpuInstance)| i.1.flags & INSTANCE_VISIBLE != 0 && i.1.entity == id.index() as u32;
     let (at, instance) = frame.instances.iter().enumerate().find(shown).expect("the entity is drawn");
     (at, *instance)
+}
+
+/// A street that is cooked already would stop the picture if one frame took in all of it.
+#[test]
+fn many_meshes_that_are_ready_at_once_come_over_several_frames() {
+    let mut stage = Stage::new();
+    stage.shelf.lock().unwrap().slow = true;
+    for i in 0..300 {
+        let id = place(&mut stage.world, Vec3::X * i as f32);
+        stage.world.add(id, NaniteMesh3D { asset: AssetPath::new(&format!("{i}.glb")), ..Default::default() });
+    }
+    let mut renderer = FakeRenderer::default();
+    let mut new = |stage: &mut Stage| {
+        let frame = stage.frame();
+        renderer.draw(&frame);
+        assert_eq!(renderer.instances, frame.instances);
+        frame.instances.iter().filter(|instance| instance.flags & INSTANCE_VISIBLE != 0).count()
+    };
+    assert_eq!(new(&mut stage), 0);
+    stage.shelf.lock().unwrap().slow = false;
+    let mut before = 0;
+    for frame in 0.. {
+        let shown = new(&mut stage);
+        assert!(shown > before && shown - before <= 128, "frame {frame} took in {}", shown - before);
+        before = shown;
+        if shown == 300 {
+            assert!((2..10).contains(&frame), "{frame}");
+            break;
+        }
+        assert!(stage.extractor.is_loading());
+    }
+    assert!(!stage.extractor.is_loading());
 }
 
 /// So that the line round a selection doesn't need the whole scene to be drawn again.

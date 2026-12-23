@@ -2,7 +2,8 @@
 //! once for each texture.
 //!
 //! The blocks lie next to the cooked PNG with the same name, the levels behind each other, the largest first. Large
-//! levels are made when somebody comes close enough to need them, so until then the file begins with a smaller one.
+//! levels are made when somebody comes close enough to need them, so until then the file begins with a smaller one. At the
+//! end is a checksum for each level, also for those that aren't there.
 
 use std::borrow::Cow;
 use std::fs::File;
@@ -11,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use intel_tex_2::{RgSurface, RgbaSurface, bc5, bc7};
 
-use super::cache::{file_failure, mark_used, save};
+use super::cache::{checksum, file_failure, mark_used, save};
 use super::service::Live;
 use super::texture::SIZES;
 use super::{CookFailure, TextureFile, TextureKind};
@@ -26,6 +27,16 @@ fn blocks(size: u32) -> usize {
 
 fn level_sizes(size: u32) -> impl Iterator<Item = u32> {
     (0..=size.ilog2()).map(move |level| size >> level)
+}
+
+/// Bytes of the levels from this one on.
+fn whole_from(size: u32) -> usize {
+    level_sizes(size).map(blocks).sum()
+}
+
+/// Bytes of the checksums at the end of a file.
+fn checksums(size: u32) -> usize {
+    level_sizes(size).count() * 8
 }
 
 fn path(texture: &TextureFile) -> PathBuf {
@@ -46,8 +57,16 @@ pub fn load(texture: &TextureFile, largest: u32) -> Result<CookedTexture, CookFa
     {
         return Ok(kept);
     }
-    let made = encode(&texture.load()?.from(largest), texture.kind);
-    if let Err(failure) = keep(&file, &made) {
+    let sheet = match texture.load() {
+        Ok(sheet) => sheet,
+        // A finished game has the blocks and not the PNG.
+        Err(why) => {
+            let again = texture.mender.mend(&file);
+            return again.and_then(|file| read(&file, texture, largest)).ok_or(why);
+        }
+    };
+    let made = encode(&sheet.from(largest), texture.kind);
+    if let Err(failure) = keep(&file, texture.size, &made) {
         // The texture is good all the same. The next start has to make it again.
         crate::core::log_warning!("A texture in blocks could not be kept: {failure}");
     }
@@ -60,40 +79,51 @@ pub fn begin(texture: &TextureFile, mips: &[Vec<u8>]) -> Result<(), CookFailure>
     let size = texture.size.min(SIZES[0]);
     let mips = mips[(texture.size / size).ilog2() as usize..].to_vec();
     let small = CookedTexture { format: TextureFormat3D::Rgba8, size, mips };
-    keep(&path(texture), &encode(&small, texture.kind))
+    keep(&path(texture), texture.size, &encode(&small, texture.kind))
 }
 
-fn keep(file: &Path, made: &CookedTexture) -> Result<(), CookFailure> {
+/// `size` is that of the texture with all of its levels.
+fn keep(file: &Path, size: u32, made: &CookedTexture) -> Result<(), CookFailure> {
+    let missing = level_sizes(size).count() - made.mips.len();
+    let ends: Vec<u8> =
+        (0..missing).flat_map(|_| [0; 8]).chain(made.mips.iter().flat_map(|mip| checksum(mip))).collect();
     save(file, &Live::default(), |out| {
-        made.mips.iter().try_for_each(|mip| out.write_all(mip)).map_err(|e| file_failure(file, e))
+        let mut parts = made.mips.iter().chain([&ends]);
+        parts.try_for_each(|part| out.write_all(part)).map_err(|e| file_failure(file, e))
     })
 }
 
 /// The file, if it has every level.
 pub fn finished(texture: &TextureFile) -> Option<PathBuf> {
     let file = path(texture);
-    let whole = level_sizes(texture.size).map(blocks).sum::<usize>() as u64;
+    let whole = (whole_from(texture.size) + checksums(texture.size)) as u64;
     file.metadata().is_ok_and(|there| there.len() == whole).then_some(file)
 }
 
 /// The levels up to `largest`, if the file has them. Those that nobody needed yet are missing at its start, and its
-/// length says how many.
-fn read(file: &Path, texture: &TextureFile, largest: u32) -> Option<CookedTexture> {
-    let whole = |size| level_sizes(size).map(blocks).sum::<usize>();
+/// length says how many. `None` too if one of them isn't what was written.
+fn read(path: &Path, texture: &TextureFile, largest: u32) -> Option<CookedTexture> {
     let size = texture.size.min(largest);
-    let mut file = File::open(file).ok()?;
+    let mut file = File::open(path).ok()?;
     let length = file.metadata().ok()?.len();
-    level_sizes(texture.size).take_while(|there| *there >= size).find(|there| whole(*there) as u64 == length)?;
-    let mut bytes = vec![0; whole(size)];
+    let ends = checksums(texture.size);
+    let has = |there: &u32| (whole_from(*there) + ends) as u64 == length;
+    level_sizes(texture.size).take_while(|there| *there >= size).find(has)?;
+    let mut bytes = vec![0; whole_from(size) + ends];
     file.seek(SeekFrom::Start(length - bytes.len() as u64)).ok()?;
     file.read_exact(&mut bytes).ok()?;
-    let mut rest = &bytes[..];
-    let mips = level_sizes(size).map(|size| {
+    let (mut rest, ends) = bytes.split_at(whole_from(size));
+    let ends = ends.as_chunks::<8>().0;
+    let mips = level_sizes(size).zip(&ends[ends.len() - level_sizes(size).count()..]).map(|(size, end)| {
         let (mip, after) = rest.split_at(blocks(size));
         rest = after;
-        mip.to_vec()
+        (checksum(mip) == *end).then(|| mip.to_vec())
     });
-    Some(CookedTexture { format: format(texture.kind), size, mips: mips.collect() })
+    let Some(mips) = mips.collect::<Option<_>>() else {
+        crate::core::log_warning!("{} is damaged. It is made again.", path.display());
+        return None;
+    };
+    Some(CookedTexture { format: format(texture.kind), size, mips })
 }
 
 /// `texture` has to be `Rgba8`.

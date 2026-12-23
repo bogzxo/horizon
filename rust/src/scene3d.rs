@@ -22,13 +22,14 @@ mod meshes;
 mod pack;
 mod ring;
 mod textures;
+mod uses;
 #[cfg(test)]
 mod tests;
 #[cfg(all(target_os = "macos", feature = "window-test"))]
 #[doc(hidden)]
 pub mod window_test;
 
-pub use extract::{Extractor3D, ViewRequest3D};
+pub use extract::{Detail3D, Extractor3D, ViewRequest3D};
 pub use link::{SceneRenderer3D, WorldFrame3D};
 #[cfg(not(target_arch = "wasm32"))]
 pub use pack::{CookedGame, cook_game};
@@ -62,6 +63,7 @@ impl StartWithRenderer3D {
 /// show what the renderer did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pipeline3D {
+    /// For a scene whose environment and scripts ask for no quality of their own.
     pub settings: Settings3D,
     pub debug: DebugView,
     pub freeze_culling: bool,

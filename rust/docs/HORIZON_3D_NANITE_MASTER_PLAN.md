@@ -31,7 +31,7 @@ The second edition adds four things the owner approved: task and mesh shaders as
 | D5 | Two tiers, chosen by what the device offers. Tier 1: task and mesh shaders plus 64-bit atomics. Tier 2: core WebGPU limits (8 storage buffers a stage, 4 bind groups, 128 MiB bindings) | Tier 1 is the target on DX12 and Vulkan. Tier 2 keeps older cards and browsers correct, and draws the same image |
 | D6 | The cluster culler splits by size on screen: small clusters go to a compute rasteriser, larger ones to the hardware | Each does what it is fastest at. On the RTX 3060 the 64-bit compute path was 2.9 times faster at 12 px and slower from about 32 px |
 | D7 | The compute rasteriser writes `depth << 32 \| cluster and triangle` with one `atomicMax`. Where 64-bit atomics are missing, a two-dispatch 32-bit version can stand in, or the hardware draws everything | One pass, no race, and depth and identity can never disagree |
-| D8 | Task and mesh shaders are the first hardware path. The approved `unsafe` is a single expression in `horizon-graphics/src/experimental.rs` | The owner's decision. wgpu 31 asks for `unsafe { ExperimentalFeatures::enabled() }`, and nothing else in the plan needs it (section 5.6) |
+| D8 | Task and mesh shaders are the first hardware path. `unsafe` is allowed where it saves measured time, documented and in modules of its own (section 5.6) | The owner's decision of 23 December 2026. Before it, `unsafe { ExperimentalFeatures::enabled() }` in `horizon-graphics/src/experimental.rs` was the only one allowed |
 | D9 | The 3D image reaches the screen as a GPU layer on the existing `Canvas` | HUD, `CanvasLayer`, upscaling and the Hex viewport work with no change to `Pipeline2D` |
 | D10 | Physics is `rapier3d` with `enhanced-determinism`, behind `horizon-physics3d`. The character sweep is Horizon's own | A mature solver for bodies, and full control over how the player feels |
 | D11 | 3D state joins the existing `HZWSNAP1` snapshots, time travel and replay. GPU state and cooked geometry never do | A 2D world must still encode to the same bytes as today |
@@ -154,7 +154,7 @@ flowchart TD
 | `horizon-blockout3d` (new) | Block shapes, analytic distance functions, CSG | wgpu |
 | `horizon` (exists) | Components, extraction, engine seams, `GameplayHost` views | |
 
-All five carry `unsafe_code = "forbid"` from the workspace. `horizon-graphics` is the one exception, explained in section 5.6. All must compile for `wasm32-unknown-unknown`. They sit behind one new feature, `nanite`, which is off until wave 2 is green and then joins `default`.
+They carry `unsafe_code = "forbid"` from the workspace. A crate with `unsafe` has `deny` instead, and so far that is only `horizon-graphics`, see section 5.6. All must compile for `wasm32-unknown-unknown`. They sit behind one new feature, `nanite`, which is off until wave 2 is green and then joins `default`.
 
 ### 1.4 Conventions
 
@@ -1351,31 +1351,46 @@ The shaders above were run in a throwaway program against the workspace's prebui
 
 Edges use the top-left rule in integers on a 1/256 px grid. A test of random shared-edge meshes covered every pixel exactly once, including vertices placed exactly on pixel centres. Seams between the hardware and software bins depend on the driver using the same 8-bit snapping, which is what slot 2G's seam test is for.
 
-### 5.6 The mesh-shader device: one `unsafe`, and DXC
+### 5.6 The mesh-shader device: `unsafe`, and DXC
 
-**The unsafe expression.** `wgpu::ExperimentalFeatures::enabled()` is an `unsafe fn`. Its caller acknowledges that mesh shaders may still have bugs that lead to undefined behaviour. The workspace sets `unsafe_code = "forbid"`, and `forbid` cannot be lifted by an `#[allow]` further down. So slot 0C gives `horizon-graphics` its own lint table with `deny`, and one module may differ:
+**Turning on mesh shaders.** `wgpu::ExperimentalFeatures::enabled()` is an `unsafe fn`. Its caller acknowledges that mesh shaders may still have bugs that lead to undefined behaviour. The workspace sets `unsafe_code = "forbid"`, and `forbid` cannot be lifted by an `#[allow]` further down. So slot 0C gives `horizon-graphics` its own lint table with `deny`, and one module may differ:
 
 ```toml
 # crates/horizon-graphics/Cargo.toml, in place of `[lints] workspace = true`
 [lints.rust]
-unsafe_code = "deny"      # `forbid` everywhere else. experimental.rs holds the one exception.
+unsafe_code = "deny"      # `forbid` everywhere else. experimental.rs and trusted.rs are the exceptions.
 ```
 
 ```rust
-//! horizon-graphics/src/experimental.rs: the only unsafe code in Horizon's renderer.
+//! horizon-graphics/src/experimental.rs
 #![allow(unsafe_code)]
 
 /// Turns on wgpu's experimental features for a device. Only `request_3d` calls this, and only when the
 /// adapter reports `EXPERIMENTAL_MESH_SHADER`.
 pub(crate) fn token() -> wgpu::ExperimentalFeatures {
     // SAFETY: wgpu asks us to accept that this API may still have bugs. Our shaders go through naga's
-    // validation with every runtime check on, the backend validation layers run in the GPU tests, and
+    // validation, the checks for mesh shaders stay on, the backend validation layers run in the GPU tests, and
     // tier 2 needs none of it.
     unsafe { wgpu::ExperimentalFeatures::enabled() }
 }
 ```
 
-`create_shader_module_trusted` with the checks off is a second unsafe call that wgpu recommends for speed. The trial gained at most 8% from it, so the plan leaves the checks on.
+**Our own shaders without the counter in their loops.** wgpu puts a test in front of every access to a buffer or an array, and a counter into every loop, because it can't know whether the loop ends. `horizon_graphics::own_shader` in `src/trusted.rs` makes a module without the counters and keeps everything else.
+
+Time of the raster in the forest, preset high, on the RTX 3060 at 2560x1440, in milliseconds:
+
+| | Both | Without the counters | Without the tests | Without either |
+|---|---|---|---|---|
+| DX12 | 6.21 | 4.45 | 6.29 | 4.31 |
+| Vulkan | 6.49 | 5.50 | 6.68 | 5.42 |
+
+So the counters go, and the tests stay: without them there is little to win, and they keep a damaged mesh from reading what isn't its own. On the street, where the hardware draws most triangles, there is nothing to measure.
+
+- Only shaders of the engine whose loops are known to end come here. Shaders written by users are made with `create_shader_module`. The test `every_loop_of_our_own_shaders_is_known_to_end` names the files that may call `own_shader` and every loop in their shaders, and fails for any other.
+- A loop is known to end when it counts up by a fixed step to a number that has a limit of its own, whatever is in the buffers. There are three kinds: over the pixels between two corners that are cut to the view, over a number of things that is a constant, and over the vertices or triangles of a cluster or the clusters of a leaf, whose counts have at most 8 bits.
+- `HORIZON_SHADER_CHECKS=all` turns the counters on again. Debug builds always have them. The GPU tests run once with it and once without: with it an endless loop shows as a wrong picture instead of a lost device.
+
+Meshes are checked besides, so that the tests in the shaders never have anything to do. `horizon_nanite::format::check_tables` looks at the tables of every mesh the renderer takes, from a file or not, and `page_is_sound` at every page that is read: its hash, and that its triangles name only vertices and materials that are there.
 
 **Limits.** Every mesh limit is 0 in `Limits::default()`. `request_3d` copies `max_task_*` and `max_mesh_*` from the adapter, or no draw is allowed.
 
@@ -2778,7 +2793,7 @@ In wave 2, **2B, 2C and 2G** touch only files this plan made, so they may start 
 1. **Write only the files you own.** If something outside them must change, say what and why in the hand-over, and the integrator does it.
 2. **Contracts are frozen after wave 0:** `gpu.rs`, `common.wgsl`, `frame.rs`, the public types in each `lib.rs`, and after 1I the schema. A change goes through the integrator and lands before dependent slots start.
 3. **No C#.** Nobody opens the C# trees or the junctions that lead to them, including `D:\Dev\rust\horizon\samples`.
-4. `unsafe_code = "forbid"` stands everywhere in Horizon except the single expression of section 5.6. HIDL's native crates keep the rules they have today. Use established crates for solved problems, see rule 9.
+4. `unsafe_code = "forbid"` stands in every Horizon crate that has no `unsafe`. Where measured time asks for it, a crate changes to `deny`, and only a module made for it allows it, with a `SAFETY` comment and a safe function around it (section 5.6 and `rust/CONTRIBUTING.md`). HIDL's native crates keep the rules they have today. Use established crates for solved problems, see rule 9.
 5. Every Horizon crate still compiles for `wasm32-unknown-unknown`, with DXC and mesh-shader code left out there by `cfg`. No `std::thread::spawn`. Use `WorkScheduler` or the `Jobs` trait.
 6. Shaders stay within 8 storage buffers a stage and 4 bind groups in both tiers. Code for an optional feature sits behind `Caps3D`, and the same test runs without it.
 7. GPU tests are `#[ignore]` and run with `HORIZON_GPU_TEST=1 cargo test -p <crate> -- --ignored`, as elsewhere in the workspace. One slot at a time uses the GPU, or timings mean nothing.
@@ -2884,11 +2899,11 @@ If a slot misses its gate twice for the same reason, stop and look at the design
 - *Accepted when:* `world_2d_snapshot_is_byte_identical` against a file recorded before the change; `parent_shear_survives_in_world_matrix`; `d3_pose_round_trips` and `v1_snapshot_still_reads`
 - *Runs:* `cargo test -p horizon-scene; cargo test -p horizon --lib assets2d`
 
-**0C. Mesh-shader device, DXC, GPU layer, linear tone map.** Sections 5.6, 7.6, 7.7 and 8.1: `Caps3D`, the one `unsafe` expression, finding and loading `dxcompiler.dll`, `GpuLayer`, `tone_map_linear`.
+**0C. Mesh-shader device, DXC, GPU layer, linear tone map.** Sections 5.6, 7.6, 7.7 and 8.1: `Caps3D`, the `unsafe` for mesh shaders, finding and loading `dxcompiler.dll`, `GpuLayer`, `tone_map_linear`.
 
 - *Model:* Opus 5.6 High. *Needs:* 0A.
 - *Owns:* `crates/horizon-graphics/Cargo.toml`, `crates/horizon-graphics/src/lib.rs`, `crates/horizon-graphics/src/device.rs`, `crates/horizon-graphics/src/device/tests.rs`, `crates/horizon-graphics/src/canvas.rs`, `crates/horizon-graphics/src/draw_list.rs`, `crates/horizon-graphics/src/renderer.rs`, `crates/horizon-graphics/src/tone_map.rs`, `crates/horizon-graphics/src/caps3d.rs` (new), `crates/horizon-graphics/src/experimental.rs` (new), `crates/horizon-graphics/src/dxc.rs` (new), `crates/horizon-graphics/src/gpu_layer.rs` (new), `crates/horizon-graphics/vendor/dxc/**` (new)
-- *Accepted when:* `mesh_and_int64_are_on` on DX12 with DXC and on Vulkan, on the RTX 3060; `missing_dxc_falls_back_to_tier_2` with a working device; `one_unsafe_expression`: a source test that counts `unsafe` in the crate; The existing device limit tests pass unchanged; `tone_map_2d_is_bit_identical`; `gpu_layer_draws_in_canvas_order`; `request_3d_works_with_no_optional_feature`
+- *Accepted when:* `mesh_and_int64_are_on` on DX12 with DXC and on Vulkan, on the RTX 3060; `missing_dxc_falls_back_to_tier_2` with a working device; `unsafe_is_only_where_it_is_allowed`: a source test that names the modules with `unsafe`; The existing device limit tests pass unchanged; `tone_map_2d_is_bit_identical`; `gpu_layer_draws_in_canvas_order`; `request_3d_works_with_no_optional_feature`
 - *Runs:* `cargo test -p horizon-graphics; the GPU tests`
 
 **0D. `scene 3d` and `prefab 3d`.** Section 9.1. `vec3`, `euler` and `asset` properties. The reserved-error test becomes an acceptance test.

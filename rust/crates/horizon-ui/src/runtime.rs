@@ -205,6 +205,8 @@ pub struct Ui {
     navigator: FocusNavigator,
     /// An arrow key that nobody consumed is down, so the navigator repeats it while it is held.
     arrow_held: bool,
+    /// See [`escape_unused`](Self::escape_unused).
+    escape_unused: bool,
     /// Keys the host used for itself, and whether that press is still to come. See [`take_key`](Self::take_key).
     taken_keys: Vec<(Key, bool)>,
     /// The keyboard moved about the UI last, which is when a ring round what has it is drawn.
@@ -323,6 +325,7 @@ impl Ui {
             pan_from: None,
             navigator: FocusNavigator::new(),
             arrow_held: false,
+            escape_unused: false,
             taken_keys: Vec::new(),
             focus_visible: false,
             surface_consumers: Vec::new(),
@@ -1212,6 +1215,7 @@ impl Ui {
             self.last_pointer = input.mouse;
         }
         self.redraw_after = None;
+        self.escape_unused = false;
         if !self.leaving.is_empty() {
             let mut gone = Vec::new();
             self.leaving.retain_mut(|(id, left)| {
@@ -2597,6 +2601,12 @@ impl Ui {
         moves_focus(key) && !self.tab_stops().is_empty()
     }
 
+    /// Whether Escape was pressed in the last [`update`](Self::update) and nothing here had a use for it, so a
+    /// host can take it as the way out.
+    pub fn escape_unused(&self) -> bool {
+        self.escape_unused
+    }
+
     /// Whether the keyboard is on a widget, or a widget holds the pointer and so gets the keys.
     pub fn has_keyboard_owner(&self) -> bool {
         self.keyboard_target().is_some()
@@ -3869,6 +3879,7 @@ impl Ui {
             self.open_context_menu(id, bounds.center(), true);
             return;
         }
+        self.escape_unused |= down && key == Key::Escape;
         // Nobody wanted the key: it goes where the widget that has the keyboard says, else about the UI.
         if plain_tab && self.tab_redirect(event.modifiers.shift) {
             self.set_navigation_selection(self.focused);

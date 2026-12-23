@@ -1,3 +1,7 @@
+#[cfg(windows)]
+#[path = "horizon_player/output.rs"]
+mod output;
+
 use std::{
     cell::{Cell, RefCell},
     env,
@@ -177,12 +181,16 @@ fn unpack_models(pack: &Pack, games: &std::path::Path) -> std::io::Result<Option
     let is_model = |path: &str| path.rsplit_once('.').is_some_and(|(_, kind)| KINDS.contains(&&*kind.to_ascii_lowercase()));
     files.retain(|path| is_cooked(path) || is_model(path));
     let mut name = blake3::Hasher::new();
+    let mut index = None;
     for path in &files {
         // A cooked file is called by what is in it, and reading gigabytes at every start takes seconds.
         let named = is_cooked(path) && !path.ends_with(PACKED_INDEX);
         let bytes = if named { Vec::new() } else { pack.read(path)? };
         name.update(&(path.len() as u64).to_le_bytes()).update(path.as_bytes());
         name.update(&(bytes.len() as u64).to_le_bytes()).update(&bytes);
+        if path.ends_with(PACKED_INDEX) {
+            index = Some((path, bytes));
+        }
     }
     let folder = games.join(&*name.finalize().to_hex());
     let whole = folder.join(".whole");
@@ -205,7 +213,26 @@ fn unpack_models(pack: &Pack, games: &std::path::Path) -> std::io::Result<Option
         std::fs::create_dir_all(&folder)?;
         std::fs::write(whole, "")?;
     }
+    // The other cooked files say themselves when they are damaged. Without this one nobody would know of them.
+    if let Some((path, bytes)) = index
+        && std::fs::read(folder.join(path)).ok().as_ref() != Some(&bytes)
+    {
+        std::fs::write(folder.join(path), bytes)?;
+    }
     Ok(Some(folder))
+}
+
+/// Writes one of the files again that [`unpack_models`] has put into `folder`. Whoever still reads the old one can.
+#[cfg(all(feature = "nanite", feature = "scripting"))]
+fn unpack_again(pack: &std::path::Path, folder: &std::path::Path, file: &std::path::Path) -> bool {
+    let Ok(name) = file.strip_prefix(folder) else { return false };
+    let name = name.to_string_lossy().replace('\\', "/");
+    let new = file.with_extension("tmp");
+    let done = open_pack(pack).and_then(|pack| pack.unpack(&name, &new)).and_then(|()| std::fs::rename(&new, file));
+    if done.is_err() {
+        _ = std::fs::remove_file(&new);
+    }
+    done.is_ok()
 }
 
 /// Extracts `entry_scene: "..."` from a `project.hor` manifest if present.
@@ -700,6 +727,11 @@ impl Player {
                 self.has_mouse = on;
                 ctx.commands.grab_pointer(on);
             }
+            let look = host.pipeline3d();
+            let resources = &mut ctx.world.resources;
+            if resources.get::<horizon::gameplay::Pipeline3D>().copied().unwrap_or_default() != look {
+                resources.insert(look);
+            }
             let sounds = host.take_sounds();
             if !sounds.is_empty() {
                 let requests = ctx.world.resources.get_or_default::<horizon::sound3d::SoundRequests3D>();
@@ -1076,7 +1108,17 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     #[cfg(feature = "nanite")]
     if let Some(models) = &models {
         use horizon::{assets3d::CookService, core::threading::WorkScheduler, scene3d::Meshes3D};
-        engine.resources.insert(Meshes3D::new(CookService::new(models, WorkScheduler::new(4))));
+        let work = WorkScheduler::new(4);
+        #[cfg(feature = "scripting")]
+        let service = if let Some(pack) = options.pack.clone() {
+            let folder = models.clone();
+            CookService::of_game(models, work, move |file| unpack_again(&pack, &folder, file))
+        } else {
+            CookService::new(models, work)
+        };
+        #[cfg(not(feature = "scripting"))]
+        let service = CookService::new(models, work);
+        engine.resources.insert(Meshes3D::new(service));
     }
     #[cfg(feature = "nanite")]
     if options.headless_ticks.is_none() {
@@ -1313,20 +1355,115 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// A published game that somebody started by hand. Nobody reads there what it prints: its console closes with it, or
+/// there is none. A test, a script and Hex read what it prints and get no window.
+fn started_by_hand(options: &Options, log: bool) -> bool {
+    use std::io::IsTerminal;
+    if options.pack.is_none() || options.bridge.is_some() || options.headless_ticks.is_some() {
+        return false;
+    }
+    opened_from_desktop(log) || std::io::stderr().is_terminal()
+}
+
+/// Nothing of what the program prints can be seen anywhere.
+fn opened_from_desktop(log: bool) -> bool {
+    // What the Finder opens belongs to launchd.
+    #[cfg(target_os = "macos")]
+    if std::os::unix::process::parent_id() == 1 {
+        return true;
+    }
+    log
+}
+
+/// Tells in a window of the system why the game ended.
+fn tell(title: &str, why: &str, log: Option<&std::path::Path>) {
+    use horizon::ui::platform::PlatformDialogs;
+    PlatformDialogs::register_native();
+    PlatformDialogs::show_error(title, &for_the_player(why, log));
+}
+
+/// The reason, what helps against it, and where to read more.
+fn for_the_player(why: &str, log: Option<&std::path::Path>) -> String {
+    let mut said = why.to_owned();
+    if let Some(first) = said.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    #[cfg(feature = "scripting")]
+    if why.starts_with(Pack::DAMAGED) {
+        said += ".\n\nCopy or download the whole game again.";
+    }
+    if let Some(log) = log {
+        said += &format!("\n\nWhat the game printed is in {}", log.display());
+    }
+    said
+}
+
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    let log = output::open();
+    #[cfg(not(windows))]
+    let log: Option<PathBuf> = None;
+    let log = log.as_deref();
+    let mut by_hand = false;
     let result = match options() {
-        Ok(Some(options)) => run(options),
+        Ok(Some(options)) => {
+            by_hand = started_by_hand(&options, log.is_some());
+            // The fault itself was printed when it happened.
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(options))) {
+                Ok(result) => result,
+                Err(fault) => {
+                    if by_hand {
+                        tell("The game had to stop", "Something in the game went wrong.", log);
+                    }
+                    std::panic::resume_unwind(fault);
+                }
+            }
+        }
         Ok(None) => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
-        Err(error) => Err(format!("{error}\n{USAGE}").into()),
+        Err(error) => {
+            // Only the program was copied and not the file beside it. Who opened it can't do anything with the usage.
+            #[cfg(feature = "scripting")]
+            if env::args_os().len() == 1 && opened_from_desktop(log.is_some()) {
+                tell("The game can't run", &format!("{} (game.hpak is missing)", Pack::DAMAGED), log);
+            }
+            Err(format!("{error}\n{USAGE}").into())
+        }
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            if log.is_some() {
+                println!("horizon-player: ended");
+            }
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("horizon-player: {error}");
+            if by_hand {
+                tell("The game can't run", &error.to_string(), log);
+            }
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(all(test, feature = "scripting"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_says_what_helps_against_a_damaged_game() {
+        let why = Pack::from_bytes(b"hello").unwrap_err().to_string();
+        let said = for_the_player(&why, Some("Dash.log".as_ref()));
+        let paragraphs: Vec<_> = said.split("\n\n").collect();
+        assert_eq!(paragraphs, [
+            "The game's files are damaged or incomplete (truncated index).",
+            "Copy or download the whole game again.",
+            "What the game printed is in Dash.log",
+        ]);
+        // Another fault doesn't get better with a new copy.
+        assert_eq!(for_the_player("no graphics card was found", None), "No graphics card was found");
     }
 }

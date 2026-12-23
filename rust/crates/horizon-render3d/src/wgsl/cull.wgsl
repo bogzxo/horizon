@@ -204,7 +204,10 @@ fn steps_aside(instance: u32) -> bool {
     let kind = instances[instance].flags & (INSTANCE_PART | INSTANCE_WHOLE);
     if kind == 0u { return false; }
     let whole = select(instance, instances[instance].user, kind == INSTANCE_PART);
+    // A part whose whole isn't there stands for itself.
+    if whole >= view.instance_count { return false; }
     let mesh = instances[whole].mesh;
+    if mesh >= arrayLength(&meshes) { return false; }
     let sphere = vec4<f32>(meshes[mesh].bounds_center, meshes[mesh].bounds_radius);
     let error = bitcast<f32>(instances[whole].user);
     let near_by = refine(sphere, sphere, vec2<f32>(error), instances[whole].world, instances[whole].max_scale,

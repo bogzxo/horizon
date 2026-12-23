@@ -427,6 +427,8 @@ struct Pending {
     uri: Option<String>,
 }
 
+/// The code of JSON-RPC for something the other side does not do.
+const METHOD_NOT_FOUND: i64 = -32601;
 /// How long after the last change or completion held requests go out, and the longest they are held for.
 pub const QUIET_MS: u64 = 600;
 pub const LONGEST_HOLD_MS: u64 = 4000;
@@ -442,6 +444,8 @@ pub struct LanguageClient {
     pending: HashMap<RequestId, Pending>,
     outbox: VecDeque<JsonRpcMessage>,
     waiting: VecDeque<JsonRpcMessage>,
+    /// What was asked before the server said what it can do, and what it needs for that.
+    early: Vec<(RequestId, String)>,
     held: Vec<(RequestId, JsonRpcMessage)>,
     replies: BoundedQueue<Reply>,
     semantic: BoundedMap<String, SemanticTokensState>,
@@ -465,6 +469,7 @@ impl LanguageClient {
             pending: HashMap::new(),
             outbox: VecDeque::new(),
             waiting: VecDeque::new(),
+            early: Vec::new(),
             held: Vec::new(),
             replies: BoundedQueue::new(MAX_KEPT_REPLIES),
             semantic: BoundedMap::new(MAX_SEMANTIC_FILES),
@@ -643,8 +648,36 @@ impl LanguageClient {
         method: &str,
         params: Value,
     ) -> Option<RequestId> {
-        self.offers(provider)
-            .then(|| self.ask(kind, method, params, None))
+        // Somebody who asks right after opening a file gets the answer when the server is there.
+        let starting = matches!(self.state, ClientState::Created | ClientState::Initializing);
+        let id = (starting || self.offers(provider)).then(|| self.ask(kind, method, params, None));
+        if starting {
+            self.early.extend(id.map(|id| (id, provider.to_owned())));
+        }
+        id
+    }
+
+    // Answers what was asked early and is not one of the things the server does.
+    fn refuse_early(&mut self) {
+        for (id, provider) in std::mem::take(&mut self.early) {
+            if self.offers(&provider) {
+                continue;
+            }
+            let Some(asked) = self.pending.remove(&id) else {
+                continue;
+            };
+            self.waiting.retain(|message| {
+                !matches!(message, JsonRpcMessage::Request { id: JsonRpcId::I64(waiting), .. } if *waiting == id)
+            });
+            self.replies.push(Reply {
+                id,
+                answer: Answer::Failed(RequestError::Remote(RemoteError {
+                    code: METHOD_NOT_FOUND,
+                    message: format!("the language server does not do {}", asked.method),
+                    data: None,
+                })),
+            });
+        }
     }
 
     // -- keeping typing quick --------------------------------------------------
@@ -1454,6 +1487,7 @@ impl LanguageClient {
         self.held.clear();
         // Do not send deferred editor requests during teardown. Initialize must precede shutdown.
         self.waiting.clear();
+        self.early.clear();
         let id = self.allocate();
         self.pending.insert(
             id,
@@ -1492,6 +1526,7 @@ impl LanguageClient {
         }
         self.state = ClientState::Failed;
         self.waiting.clear();
+        self.early.clear();
         self.held.clear();
         self.pull_due.clear();
         self.session.abandon_waiting();
@@ -1664,6 +1699,7 @@ impl LanguageClient {
         if !closing {
             self.state = ClientState::Ready;
         }
+        self.refuse_early();
         for message in std::mem::take(&mut self.waiting) {
             self.outbox.push_back(message);
         }

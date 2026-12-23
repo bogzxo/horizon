@@ -82,7 +82,7 @@ pub(super) fn load(cellar: bool) -> Result<Room, String> {
     let mut world = World::new();
     let scope = SceneAssets::install(&mut world, &assets, "gallery");
     let spec=SceneSpec::parse(&r#"let scene={name:"gallery",entities:[
-{name:"room",type:"TileMap",properties:{AssetPath:"town.tmx",Collision:false,CastShadows:true,EmitLights:true,SilhouetteShadows:true}},
+{name:"room",type:"TileMap",properties:{Asset:"town.tmx",Collision:false,CastShadows:true,EmitLights:true,SilhouetteShadows:true}},
 {name:"eye",type:"Camera"},
 {name:"listener",type:"Horizon.Audio.AudioListener2D"},
 {name:"pulse",type:"Audio"}]};"#.replace("town.tmx",if cellar{"cellar.tmx"}else{"town.tmx"})).map_err(|e|format!("{e:?}"))?;

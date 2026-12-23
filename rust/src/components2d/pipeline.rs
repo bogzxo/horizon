@@ -11,14 +11,6 @@ use serde::{Deserialize, Serialize};
 use crate::pipeline2d::ExposureParams;
 use crate::presentation::{BloomParams2D, PostEffects2D};
 
-/// A name without the case and the punctuation people write it with.
-fn plain(name: &str) -> String {
-    name.chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
-}
-
 /// Which light the sprites of a scene are in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
@@ -37,17 +29,6 @@ pub enum LightingMode2D {
 impl LightingMode2D {
     pub const ALL: [Self; 4] = [Self::Unlit, Self::Direct, Self::Pbr, Self::PathTraced];
     pub const NAMES: &'static [&'static str] = &["unlit", "direct", "pbr", "pathtraced"];
-
-    /// The mode of a name, in any case and with any punctuation.
-    pub fn parse(name: &str) -> Option<Self> {
-        Some(match plain(name).as_str() {
-            "unlit" | "none" | "off" => Self::Unlit,
-            "direct" | "direct2d" => Self::Direct,
-            "pbr" | "2dpbr" | "pbr2d" => Self::Pbr,
-            "pathtraced" | "pathtracedpbr" | "pathtracing" | "gi" => Self::PathTraced,
-            _ => return None,
-        })
-    }
 }
 
 /// A named set of [`PipelineSettings2D`].
@@ -73,23 +54,11 @@ impl PipelinePreset2D {
     ];
     pub const NAMES: &'static [&'static str] =
         &["unlit", "direct", "pbr", "pathtraced", "cinematic"];
-    /// Names a script may use besides [`NAMES`](Self::NAMES).
-    pub const ALIASES: &'static [(&'static str, Self)] = &[
-        ("arcade", Self::Unlit),
-        ("direct2d", Self::Direct),
-        ("2d_pbr", Self::Pbr),
-        ("path_traced", Self::PathTraced),
-        ("pathtraced_pbr", Self::PathTraced),
-        ("path_traced_pbr", Self::PathTraced),
-    ];
 
-    /// The preset of a name, in any case and with any punctuation.
+    /// The preset of a name.
     pub fn parse(name: &str) -> Option<Self> {
-        let name = plain(name);
-        let own = Self::NAMES.iter().copied().zip(Self::ALL);
-        own.chain(Self::ALIASES.iter().copied())
-            .find(|(known, _)| plain(known) == name)
-            .map(|(_, preset)| preset)
+        let at = Self::NAMES.iter().position(|known| *known == name)?;
+        Some(Self::ALL[at])
     }
 
     pub fn name(self) -> &'static str {
@@ -275,15 +244,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn presets_go_by_every_spelling() {
+    fn every_preset_has_a_name() {
         for (name, preset) in PipelinePreset2D::NAMES.iter().zip(PipelinePreset2D::ALL) {
             assert_eq!(PipelinePreset2D::parse(name), Some(preset));
             assert_eq!(preset.name(), *name);
         }
-        for name in ["pathtraced_pbr", "Path-Traced PBR", "PathTraced"] {
-            assert_eq!(PipelinePreset2D::parse(name), Some(PipelinePreset2D::PathTraced));
-        }
-        assert_eq!(PipelinePreset2D::parse("arcade"), Some(PipelinePreset2D::Unlit));
         assert_eq!(PipelinePreset2D::parse("lit"), None);
     }
 

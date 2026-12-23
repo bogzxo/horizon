@@ -27,6 +27,7 @@ mod fresh;
 pub mod gi;
 pub mod glass;
 pub mod grass;
+mod late;
 pub mod light;
 pub mod material;
 pub mod memory;

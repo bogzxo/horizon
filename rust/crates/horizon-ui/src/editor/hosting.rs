@@ -320,7 +320,7 @@ impl CodeEditor {
         }
         if self.scroll.get() != target {
             if !self.scroll_dirty {
-                self.previous_scroll = self.scroll.get();
+                self.previous_scroll.set(self.scroll.get());
             }
             self.scroll.set(target);
             self.scroll_dirty = true;

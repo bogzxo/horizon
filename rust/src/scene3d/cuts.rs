@@ -45,7 +45,8 @@ pub(super) fn is_as_it_was(world: &World, entity: &Entity, block: &PrototypeBloc
         && seen.next().is_none()
 }
 
-fn first<'w>(world: &'w World, entity: &Entity) -> Option<(ComponentId, &'w PrototypeBlock3D)> {
+/// The block of an entity that acts on others or has others act on it.
+pub(super) fn first<'w>(world: &'w World, entity: &Entity) -> Option<(ComponentId, &'w PrototypeBlock3D)> {
     super::extract::component::<PrototypeBlock3D>(world, entity)
 }
 

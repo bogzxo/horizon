@@ -113,48 +113,48 @@ project {
     write_file(
         root,
         "prefabs/player.prefab.hor",
-        r#"prefab
+        r#"prefab 2d
 entity Player {
-  at: (0, 0)
-  tag: player
-  layer: actors
+  at: (0, 0),
+  tag: player,
+  layer: actors,
   Sprite2D sprite {
-    asset_path: "assets/sprites/player_idle.png"
-  }
-  CharacterBody2D body {}
+    asset: "assets/sprites/player_idle.png",
+  },
+  CharacterBody2D body {},
   Collider2D feet {
-    size: (20, 4)
-    offset: (0, -14)
-  }
+    size: (20, 4),
+    offset: (0, -14),
+  },
   Hurtbox2D hurt {
-    size: (20, 28)
-  }
+    size: (20, 28),
+  },
   Health health {
-    max: 3
-  }
+    max: 3,
+  },
   PlayerController controller {
-    speed: 180
-  }
+    speed: 180,
+  },
   entity Muzzle {
-    at: (18, 12)
-  }
+    at: (18, 12),
+  },
 }
 "#,
     );
     write_file(
         root,
         "prefabs/coin.prefab.hor",
-        r#"prefab
+        r#"prefab 2d
 entity Coin {
-  at: (0, 0)
-  tag: pickup
-  layer: pickups
+  at: (0, 0),
+  tag: pickup,
+  layer: pickups,
   Sprite2D sprite {
-    asset_path: "assets/sprites/coin.png"
-  }
+    asset: "assets/sprites/coin.png",
+  },
   Collider2D pickup {
-    size: (12, 12)
-  }
+    size: (12, 12),
+  },
 }
 "#,
     );
@@ -163,36 +163,36 @@ entity Coin {
         "scenes/Main.scene.hor",
         r#"scene 2d
 settings {
-  gravity: (0, -900)
-  clear: 0x14131b
-  tick_rate: 60
+  gravity: (0, -900),
+  clear: 0x14131b,
+  tick_rate: 60,
 }
 entity Camera {
-  at: (0, 0)
-  Camera2D view {}
+  at: (0, 0),
+  Camera2D view {},
 }
 entity Ground {
-  at: (0, -96)
-  layer: ground
+  at: (0, -96),
+  layer: ground,
   Sprite2D sprite {
-    asset_path: "assets/sprites/tiles.png"
-  }
+    asset: "assets/sprites/tiles.png",
+  },
   Collider2D body {
-    size: (512, 32)
-  }
+    size: (512, 32),
+  },
 }
 entity Hero : prefabs.player {
-  at: (-96, -48)
+  at: (-96, -48),
 }
 entity CoinNear : prefabs.coin {
-  at: (-16, -40)
+  at: (-16, -40),
 }
 entity CoinMid : prefabs.coin {
-  at: (48, -8)
-  sprite.tint: 0xffe08a
+  at: (48, -8),
+  sprite.tint: 0xffe08a,
 }
 entity CoinFar : prefabs.coin {
-  at: (128, -40)
+  at: (128, -40),
 }
 "#,
     );
@@ -344,7 +344,7 @@ behaviour HeroCtrl(speed: f32 = 180.0) for prefabs.Hero {{
     var ticks: int = 0;{extra}
     on fixed_tick(dt) {{
         this.ticks += {step_delta};
-        me.position = me.position + vec(this.speed * dt, 0);
+        me.at = me.at + (this.speed * dt, 0);
     }}
 }}
 "#
@@ -419,7 +419,7 @@ behaviour Counter(speed: f32 = 60.0) for prefabs.Unit {{
         this.ticks += 1;
         {body}
         this.score += 2;
-        me.position = me.position + vec(this.speed * dt, 0);
+        me.at = me.at + (this.speed * dt, 0);
     }}
 }}
 "#
@@ -588,14 +588,14 @@ behaviour Orbit(seed: int = 11) for prefabs.player {
         this.ticks += 1;
         this.sum = swing(this.sum + this.seed, this.ticks);
         this.eased = ease(dt, this.eased + 1.0);
-        me.position = me.position + vec(this.eased, 0);
+        me.at = me.at + (this.eased, 0);
     }
 }
 "#,
     );
     let prefab = root.join("prefabs/player.prefab.hor");
     let text = fs::read_to_string(&prefab).unwrap();
-    let with = text.replacen("  entity Muzzle", "  Orbit orbit {\n    seed: 11\n  }\n  entity Muzzle", 1);
+    let with = text.replacen("  entity Muzzle", "  Orbit orbit {\n    seed: 11,\n  },\n  entity Muzzle", 1);
     assert_ne!(text, with);
     fs::write(&prefab, with).unwrap();
 
@@ -742,6 +742,19 @@ fn the_player_runs_the_native_image_of_a_pack_unless_told_not_to() {
     let (tier, replayed) = play(&pack, &["--verify-replay", "20"]);
     assert!(tier.starts_with("scripts: NativeAOT image"), "{tier}");
     assert!(replayed.iter().any(|line| line.contains("replay verified")), "{replayed:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Only somebody at a console gets a window with the message. Here it would stay open for good.
+#[test]
+fn a_damaged_pack_ends_the_player_with_a_message() {
+    let dir = temp_dir("damaged-pack");
+    let pack = dir.join("game.hpak");
+    fs::write(&pack, b"hello").unwrap();
+    let player = Command::new(env!("CARGO_BIN_EXE_horizon-player")).arg("--pack").arg(&pack).output().unwrap();
+    let said = String::from_utf8_lossy(&player.stderr).into_owned();
+    assert_eq!(player.status.code(), Some(1), "{said}");
+    assert!(said.contains("the game's files are damaged or incomplete"), "{said}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -957,7 +970,7 @@ behaviour Ticker(speed: f32 = 1.0) for prefabs.Unit {
     var count: int = 0;
     on fixed_tick(dt) {
         this.count += 1;
-        me.position = me.position + vec(this.speed * dt, 0);
+        me.at = me.at + (this.speed * dt, 0);
     }
 }
 "#,
@@ -1307,7 +1320,7 @@ fn runtime_sprite_asset_path_swap_updates_source_and_frame() {
 behaviour Swapper for prefabs.Unit {
     expects { sprite: Sprite2D }
     on fixed_tick(dt) {
-        me.sprite.asset_path = "assets/b.png";
+        me.sprite.asset = "assets/b.png";
     }
 }
 "#,
@@ -1365,9 +1378,9 @@ behaviour Rider for prefabs.Unit {
     var seen_x: f64 = 0.0;
     var seen_y: f64 = 0.0;
     on fixed_tick(dt) {
-        me.position = me.position + vec(1.0, 0.0);
+        me.at = me.at + (1.0, 0.0);
         me.rotation = me.rotation + 1.0;
-        me.scale = me.scale + vec(0.5, 0.0);
+        me.scale = me.scale + (0.5, 0.0);
     }
     on tick(dt) {
         this.seen_x = me.world_position.x;
@@ -1474,7 +1487,7 @@ behaviour Narrow(one: f32 = 1.0, half: f32 = 0.5, zero: f32 = 0.0) for prefabs.U
 fn a_steady_tick_does_not_allocate_per_entity() {
     let script = ScriptSource::new(
         "scripts/Mover.hor",
-        "behaviour Mover for prefabs.Unit {\n on fixed_tick(dt) { me.position = me.position + vec(1.0 * dt, 0.0); }\n}",
+        "behaviour Mover for prefabs.Unit {\n on fixed_tick(dt) { me.at = me.at + (1.0 * dt, 0.0); }\n}",
     );
     let mut host = GameplayHost::new(vec![script], None, Vec::new()).unwrap();
     let mut world = World::new();
@@ -1516,13 +1529,13 @@ fn pipeline_project(root: &Path, pipeline: &str, source: &str) -> (GameplayHost,
 {pipeline}
 entity Hero {{
   Sprite2D sprite {{
-    asset_path: "idle.png"
-    normal_map: "idle_n.png"
-    roughness_path: "idle_orm.png"
-    roughness: 0.4
-  }}
-  Light2D lamp {{ radius: 90, z_height: 30, softness: 4, bounce: 0.5, cast_shadows: false }}
-  Look look {{}}
+    asset: "idle.png",
+    normal_map: "idle_n.png",
+    orm_map: "idle_orm.png",
+    roughness: 0.4,
+  }},
+  Light2D lamp {{ radius: 90, height: 30, softness: 4, bounce: 0.5, cast_shadows: false }},
+  Look look {{}},
 }}
 "#
         ),
@@ -1551,33 +1564,33 @@ behaviour Look() {
         if (t == 1) {
             this.seen = pipeline.preset;
         } else if (t == 2) {
-            pipeline.set_preset("cinematic");
+            pipeline.set_preset(cinematic);
             pipeline.set_ambient(0x203060, 0.4);
             pipeline.set_shadows(true, 6.0);
             pipeline.set_pathtracing(true, 16, 3);
             pipeline.set_bloom(true, 0.9, 0.5);
             pipeline.set_exposure(1.5);
-            pipeline.set_tonemap("agx");
+            pipeline.set_tonemap(agx);
         } else if (t == 3) {
             pipeline.exposure += 0.25;
             me.sprite.roughness = 0.1;
             me.sprite.metallic = 0.9;
-            me.sprite.emissive = 0.2;
+            me.sprite.emissive = 0x003366;
             me.lamp.height = 12.0;
             me.lamp.softness = 9.0;
             me.lamp.cast_shadows = true;
-            me.lamp.color = vec(1.0, 0.5, 0.25);
+            me.lamp.color = (1.0, 0.5, 0.25);
         } else if (t == 4) {
-            me.sprite.asset_path = "run.png";
+            me.sprite.asset = "run.png";
         } else if (t == 5) {
-            me.sprite.emissive_path = "other.png";
-            me.sprite.normal_path = "";
+            me.sprite.emissive_map = "other.png";
+            me.sprite.normal_map = "";
         } else if (t == 6) {
-            if (pipeline.is_preset("cinematic")) { pipeline.set_preset("arcade"); }
+            if (pipeline.is_preset(cinematic)) { pipeline.set_preset(unlit); }
         } else if (t == 7) {
-            if (!pipeline.set_preset("no such preset")) { pipeline.set_preset("pathtraced_pbr"); }
+            if (!pipeline.set_preset("no such preset")) { pipeline.set_preset(pathtraced); }
         } else if (t == 8) {
-            pipeline.set_lighting_mode("direct");
+            pipeline.set_lighting_mode(direct);
         }
     }
 }
@@ -1630,7 +1643,7 @@ fn scripts_change_the_render_pipeline_and_the_surface_of_a_sprite() {
     step(&mut host, &mut world);
     assert_eq!(settings(&world).exposure, 1.75);
     let sprite = world.get::<SpriteRenderer>(hero).unwrap();
-    assert_eq!((sprite.roughness, sprite.metallic, sprite.emissive), (0.1, Some(0.9), 0.2));
+    assert_eq!((sprite.roughness, sprite.metallic, sprite.emissive), (0.1, Some(0.9), horizon::core::Color::rgb8(0, 0x33, 0x66)));
     let lamp = world.get::<SceneLight2D>(hero).unwrap().0;
     assert_eq!((lamp.height, lamp.size, lamp.cast_shadows), (12.0, 9.0, true));
     assert_eq!(lamp.color.to_array(), [1.0, 0.5, 0.25]);
@@ -1716,7 +1729,7 @@ fn the_cost_of_a_reload() {
              let near = this.plan0(this.speed, 4.0) + this.plan1(2.0, this.heat);\n        \
              let far = this.plan2(near, 1.0) - this.plan3(near, 8.0);\n        \
              if (far > 100.0) {{ this.mode = \"run\"; }} else {{ this.mode = \"idle\"; }}\n        \
-             me.position = me.position + vec(this.speed * dt, 0);\n    }}\n}}\n"
+             me.at = me.at + (this.speed * dt, 0);\n    }}\n}}\n"
         );
         ScriptSource::new(format!("scripts/Foe{i}.hor"), text)
     };

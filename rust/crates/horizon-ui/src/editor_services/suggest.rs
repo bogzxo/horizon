@@ -10,6 +10,8 @@ use crate::rich_text::syntax_color;
 
 pub(super) const ROW: f32 = 24.0;
 pub(super) const SHOWN: usize = 10;
+/// With room for this many under the line the list stays there and gets shorter, rather than go over the line.
+const FEWEST: usize = 6;
 const PAD: f32 = 5.0;
 const TEXT: f32 = 13.0;
 const SMALL: f32 = 12.0;
@@ -20,6 +22,7 @@ const NARROWEST: f32 = 260.0;
 const WIDEST: f32 = 560.0;
 const CARD: Vec2 = Vec2::new(420.0, 340.0);
 const NARROWEST_CARD: f32 = 220.0;
+const COMFORTABLE_CARD: f32 = 300.0;
 /// The tallest a picture on the card gets, and the room under it.
 const PICTURE: f32 = 96.0;
 const UNDER_PICTURE: f32 = 8.0;
@@ -32,6 +35,10 @@ pub(super) struct Suggest {
     /// The list only grows while it is up, so that it stays where it is as the word is typed.
     width: Cell<f32>,
     tallest: Cell<f32>,
+    /// How many rows there is room for, 0 before it was asked.
+    fits: Cell<usize>,
+    /// The side the card is on, which it keeps while the list is up.
+    card_left: Cell<Option<bool>>,
     /// For which rows the width was found.
     measured: Cell<(u64, usize)>,
     /// The list and the card, as last painted.
@@ -123,7 +130,11 @@ fn fitting<'a>(font: &Font, text: &'a str, px: f32, width: f32) -> std::borrow::
 
 impl EditorServices {
     fn shown_rows(&self) -> usize {
-        self.completions.len().min(SHOWN)
+        let fits = match self.suggest.fits.get() {
+            0 => SHOWN,
+            fits => fits,
+        };
+        self.completions.len().min(fits)
     }
 
     fn first_row(&self) -> usize {
@@ -165,6 +176,13 @@ impl EditorServices {
             .list_width(font)
             .min((container.width - 2.0 * MARGIN).max(0.0));
         let most = (container.height - 2.0 * MARGIN).max(0.0);
+        let under = (container.bottom() - MARGIN - anchor.y - 2.0 * PAD) / ROW;
+        let under = under.max(0.0) as usize;
+        self.suggest.fits.set(if under >= FEWEST {
+            under.min(SHOWN)
+        } else {
+            SHOWN
+        });
         let height = (self.shown_rows() as f32 * ROW + 2.0 * PAD).min(most);
         let tallest = self.suggest.tallest.get().max(height);
         self.suggest.tallest.set(tallest);
@@ -184,7 +202,7 @@ impl EditorServices {
         )
     }
 
-    /// The card beside the list, on the side with more room. Nothing when there is none.
+    /// The card beside the list, on the right wherever it can be read there. Nothing when there is no room.
     fn card_rect(
         &self,
         list: Rect,
@@ -195,14 +213,13 @@ impl EditorServices {
     ) -> Rect {
         let right = container.right() - MARGIN - (list.right() + MARGIN);
         let left = list.x - MARGIN - (container.x + MARGIN);
-        let room = if right >= CARD.x.min(left) {
-            right
-        } else {
-            left
-        };
+        let on_left = self.suggest.card_left.get();
+        let on_left = on_left.unwrap_or(right < COMFORTABLE_CARD && left > right);
+        let room = if on_left { left } else { right };
         if !self.suggest.has_card() || room < NARROWEST_CARD {
             return Rect::ZERO;
         }
+        self.suggest.card_left.set(Some(on_left));
         let width = room.min(CARD.x);
         if self.suggest.card_height.get().0 != width {
             let height = self
@@ -219,10 +236,10 @@ impl EditorServices {
         let height = (self.suggest.card_height.get().1 + 14.0)
             .min(CARD.y)
             .min(container.height - 2.0 * MARGIN);
-        let x = if room == right {
-            list.right() + MARGIN
-        } else {
+        let x = if on_left {
             list.x - MARGIN - width
+        } else {
+            list.right() + MARGIN
         };
         let y = if over { list.bottom() - height } else { list.y };
         let top = container.y + MARGIN;
@@ -416,8 +433,8 @@ impl EditorServices {
                     // From either end on to the other, as in a menu.
                     Key::Down => self.choose(if at == last { 0 } else { at + 1 }),
                     Key::Up => self.choose(at.checked_sub(1).unwrap_or(last)),
-                    Key::PageDown => self.choose((at + SHOWN).min(last)),
-                    Key::PageUp => self.choose(at.saturating_sub(SHOWN)),
+                    Key::PageDown => self.choose((at + self.shown_rows()).min(last)),
+                    Key::PageUp => self.choose(at.saturating_sub(self.shown_rows())),
                     Key::Enter | Key::KeypadEnter => _ = self.take(doc, at, false, None),
                     Key::Tab if !event.modifiers.shift => _ = self.take(doc, at, true, None),
                     Key::Escape => self.put_completions_away(),
@@ -511,7 +528,7 @@ impl EditorServices {
         self.completion_chosen = true;
         self.completion_scroll = self
             .first_row()
-            .clamp((index + 1).saturating_sub(SHOWN), index);
+            .clamp((index + 1).saturating_sub(self.shown_rows()), index);
         self.show_chosen();
     }
 

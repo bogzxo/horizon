@@ -1758,6 +1758,10 @@ dependencies = [
 [[package]]
 name = "hidl-syntax"
 version = "0.1.0"
+dependencies = [
+ "memchr",
+ "smallvec",
+]
 
 [[package]]
 name = "hmac"
@@ -1822,11 +1826,13 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "twox-hash",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
  "wgpu",
+ "win32console",
  "windows 0.62.2",
  "winit",
 ]
@@ -2144,6 +2150,7 @@ name = "horizon-ui"
 version = "0.1.0"
 dependencies = [
  "glam 0.34.3",
+ "hidl-syntax",
  "horizon-atlas",
  "horizon-content",
  "horizon-core",
@@ -5071,6 +5078,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbd369bff78f02972ae98b7c4f78e737b626266f55d779fb1e40e91babb72a09"
 dependencies = [
  "bytemuck",
+]
+
+[[package]]
+name = "win32console"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e69bbdf01990d3e8b9f5a7c4667feda30c63be20aa2f8e66b2f4efb6c06f673"
+dependencies = [
+ "winapi",
 ]
 
 [[package]]

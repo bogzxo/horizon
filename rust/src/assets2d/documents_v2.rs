@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use horizon_hidl::{SyntaxToken, TokenKind, Value, lex_lenient};
 
 use super::builtins::SCENE_NODE;
+use super::registry::Registry;
 use super::documents::{EntitySpec, MAX_DEPTH, MAX_ENTITIES, PrefabSpec, SCENE_3D, SceneSpec};
 
 type Fields = Vec<(String, Value)>;
@@ -45,41 +46,20 @@ enum Edit {
     Child(Node),
 }
 
+/// What a text says it is with its first word. Large scenes are asked this before they are read, so it looks no
+/// further than that word.
 pub(super) fn kind(text: &str) -> Option<DocumentKind> {
-    let tokens = lex_lenient(text);
-    let mut words = tokens.iter().filter(|t| t.kind != TokenKind::Comment);
-    let first = words.next()?;
-    match first.text.as_str() {
+    let mut rest = text.trim_start();
+    while let Some(comment) = rest.strip_prefix("//").map(|line| line.split_once('\n'))
+        .or_else(|| rest.strip_prefix("/*").map(|block| block.split_once("*/")))
+    {
+        rest = comment?.1.trim_start();
+    }
+    match rest.split(|c: char| c != '_' && !c.is_alphanumeric()).next()? {
         "scene" => Some(DocumentKind::Scene),
         "prefab" => Some(DocumentKind::Prefab),
         _ => None,
     }
-}
-
-/// Migrates legacy data into v2 and keeps its comments ahead of the formatted document.
-pub fn migrate_v1_to_v2(source: &str, kind: DocumentKind) -> Result<String, String> {
-    if super::documents_v2::kind(source).is_some() {
-        let doc = DocumentV2::parse(source)?;
-        return if doc.kind() == kind {
-            Ok(doc.serialize_v2())
-        } else {
-            Err("unexpected document kind".into())
-        };
-    }
-    let document = match kind {
-        DocumentKind::Scene => SceneSpec::parse(source)?.migrate_v2()?,
-        DocumentKind::Prefab => PrefabSpec::parse(source)?.migrate_v2()?,
-    };
-    let mut result = String::new();
-    for token in lex_lenient(source)
-        .into_iter()
-        .filter(|token| token.kind == TokenKind::Comment)
-    {
-        result.push_str(&source[token.index..token.index + token.length]);
-        result.push('\n');
-    }
-    result.push_str(&document.serialize_v2());
-    Ok(result)
 }
 
 fn format_source(source: &str) -> String {
@@ -172,7 +152,12 @@ struct Parser<'a> {
     budget: usize,
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
+    fn new(source: &'a str) -> Self {
+        let tokens = lex_lenient(source).into_iter().filter(|t| t.kind != TokenKind::Comment);
+        Self { source, tokens: tokens.collect(), at: 0, budget: MAX_ENTITIES }
+    }
+
     fn token(&self) -> &SyntaxToken {
         &self.tokens[self.at]
     }
@@ -199,6 +184,25 @@ impl Parser<'_> {
         self.take(raw)
             .then_some(())
             .ok_or_else(|| self.error(format!("expected '{raw}'")))
+    }
+
+    /// The end of an entry between brackets. `true` if the bracket closes here.
+    fn ends_entry(&mut self, close: &str) -> Result<bool, String> {
+        if self.take(",") {
+            return Ok(self.take(close));
+        }
+        if self.take(close) {
+            return Ok(true);
+        }
+        // The comma belongs to the end of the line before.
+        let last = &self.tokens[self.at.saturating_sub(1)];
+        let written = last.text.chars().count().max(last.length);
+        let place = format!("{}:{}", last.line, last.column + written);
+        Err(match self.raw() {
+            ";" => self.error("expected ',' and not ';'"),
+            "" => format!("{place}: expected '{close}'"),
+            next => format!("{place}: expected ',' before '{next}'"),
+        })
     }
 
     fn name(&mut self) -> Result<String, String> {
@@ -230,15 +234,15 @@ impl Parser<'_> {
     fn fields(&mut self, depth: usize) -> Result<Fields, String> {
         self.expect("{")?;
         let mut fields = Fields::new();
-        while !self.take("}") {
+        let mut done = self.take("}");
+        while !done {
             let name = self.name()?;
             if fields.iter().any(|(key, _)| *key == name) {
                 return Err(self.error(format!("duplicate field '{name}'")));
             }
             self.expect(":")?;
             fields.push((name, self.value(depth + 1)?));
-            self.take(",");
-            self.take(";");
+            done = self.ends_entry("}")?;
         }
         Ok(fields)
     }
@@ -261,9 +265,10 @@ impl Parser<'_> {
             }
             return Ok(Value::Array(values));
         }
-        let vector = self.take("vec");
-        if vector || self.raw() == "(" {
-            self.expect("(")?;
+        if self.raw() == "vec" && self.tokens.get(self.at + 1).is_some_and(|next| next.text == "(") {
+            return Err(self.error("a vector is written without 'vec', as (1, 2)"));
+        }
+        if self.take("(") {
             let mut values = Vec::new();
             loop {
                 let n = self
@@ -358,7 +363,8 @@ impl Parser<'_> {
         let mut edits = Vec::new();
         let mut siblings = HashSet::new();
         let mut instances = HashSet::new();
-        while !self.take("}") {
+        let mut done = self.take("}");
+        while !done {
             if self.take("entity") {
                 let child = self.node(depth + 1)?;
                 if !siblings.insert(child.name.clone()) {
@@ -383,49 +389,43 @@ impl Parser<'_> {
                     });
                 }
             }
-            self.take(",");
-            self.take(";");
+            done = self.ends_entry("}")?;
         }
         Ok(Node { name, base, edits })
     }
 }
 
-/// Reads `name: value` lines as the block of a component has them.
+/// Reads what an editor sends for a component, a line for each `name: value`.
 #[cfg(feature = "tools")]
 pub(crate) fn parse_fields(source: &str) -> Result<Fields, String> {
-    let document = DocumentV2::parse(&format!("scene 2d\nsettings {{\n{source}\n}}\n"))?;
-    if document.roots.is_empty() {
-        Ok(document.settings)
-    } else {
-        Err("only fields can be set".into())
+    let mut parser = Parser::new(source);
+    let mut fields = Fields::new();
+    while parser.token().kind != TokenKind::EndOfFile {
+        let name = parser.name()?;
+        parser.expect(":")?;
+        put(&mut fields, name, parser.value(1)?);
+        let line = parser.tokens[parser.at - 1].line;
+        if !parser.take(",") && parser.token().kind != TokenKind::EndOfFile && parser.token().line == line {
+            return Err(parser.error("expected ',' or a new line"));
+        }
     }
+    Ok(fields)
 }
 
 impl DocumentV2 {
     pub fn parse(source: &str) -> Result<Self, String> {
-        let mut parser = Parser {
-            source,
-            tokens: lex_lenient(source)
-                .into_iter()
-                .filter(|t| t.kind != TokenKind::Comment)
-                .collect(),
-            at: 0,
-            budget: MAX_ENTITIES,
-        };
+        let mut parser = Parser::new(source);
         let kind = if parser.take("scene") {
             DocumentKind::Scene
         } else {
             parser.expect("prefab")?;
             DocumentKind::Prefab
         };
-        // A scene says which it is. A prefab is 2D unless it says `3d`, and may say `2d`.
         let in_3d = parser.take("3");
-        if in_3d || parser.take("2") {
-            parser.expect("d")?;
-        } else if kind == DocumentKind::Scene {
-            return Err(parser.error("expected '2'"));
+        if !(in_3d || parser.take("2")) || !parser.take("d") {
+            let word = if kind == DocumentKind::Scene { "scene" } else { "prefab" };
+            return Err(parser.error(format!("expected '{word} 2d' or '{word} 3d'")));
         }
-        parser.take(";");
         let wrapped = parser.take("{");
         let namespace = if parser.take("namespace") {
             let namespace = parser.path()?;
@@ -590,6 +590,9 @@ impl Resolved {
 
     fn set(&mut self, path: &[&str], value: Value) -> Result<(), String> {
         if let [key] = path {
+            if matches!(*key, "position" | "pos") {
+                return Err(format!("'{key}' of '{}' is called 'at'", self.name));
+            }
             return put_path(&mut self.fields, &[*key], value);
         }
         if let Some(child) = self.child_mut(path[0]) {
@@ -636,6 +639,8 @@ impl Resolved {
         for (key, value) in self.fields {
             match key.as_str() {
                 "tag" | "layer" | "enabled" | "spatial" => entity.push((key, value)),
+                // Only the view of an editor asks for it.
+                "locked" => {}
                 "type" => put(&mut entity, key, value),
                 "properties" => {
                     if let Value::Object(fields) = value {
@@ -655,11 +660,7 @@ impl Resolved {
         for (instance, kind, fields) in self.components {
             if kind.eq_ignore_ascii_case(own_pose) || kind.strip_prefix("Horizon.Engine.") == Some(own_pose) {
                 for (key, value) in fields {
-                    let key = if key == "at" || key == "position" {
-                        "pos".into()
-                    } else {
-                        key
-                    };
+                    let key = if key == "at" { "pos".into() } else { key };
                     put(&mut transform, key, value);
                 }
             } else {
@@ -791,12 +792,41 @@ pub(super) fn no_prefab(_: &str, name: &str) -> Result<(String, DocumentV2), Str
 
 fn write_field(out: &mut String, indent: &str, key: &str, value: &Value) {
     use std::fmt::Write;
-    let _ = writeln!(
-        out,
-        "{indent}{}: {},",
-        name_literal(key),
-        horizon_hidl::write_value(value)
-    );
+    let _ = writeln!(out, "{indent}{}: {},", name_literal(key), horizon_hidl::write_value(value));
+}
+
+/// As [`write_field`], for a value that is one of the known names, which has no quotes.
+fn write_name(out: &mut String, indent: &str, key: &str, value: &Value) {
+    use std::fmt::Write;
+    match value {
+        Value::String(name) => {
+            let _ = writeln!(out, "{indent}{}: {},", name_literal(key), name_literal(name));
+        }
+        Value::Array(names) if !names.is_empty() => {
+            let names: Vec<_> = names.iter().map(|name| match name {
+                Value::String(name) => name_literal(name),
+                other => horizon_hidl::write_value(other),
+            }).collect();
+            let _ = writeln!(out, "{indent}{}: [{}],", name_literal(key), names.join(", "));
+        }
+        _ => write_field(out, indent, key, value),
+    }
+}
+
+/// `SortingLayer` as documents and scripts write it, `sorting_layer`.
+pub(crate) fn snake(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for (i, c) in name.chars().enumerate() {
+        if c.is_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn name_literal(name: &str) -> String {
@@ -810,7 +840,7 @@ fn name_literal(name: &str) -> String {
     }
 }
 
-fn write_node(out: &mut String, entity: &EntitySpec, depth: usize, in_3d: bool) {
+fn write_node(out: &mut String, entity: &EntitySpec, depth: usize, in_3d: bool, registry: &Registry) {
     use std::fmt::Write;
     let indent = "    ".repeat(depth);
     let inner = format!("{indent}    ");
@@ -823,37 +853,49 @@ fn write_node(out: &mut String, entity: &EntitySpec, depth: usize, in_3d: bool) 
                 ("transform_2d", _) if in_3d => {}
                 ("transform_2d" | "transform_3d", Value::Object(fields)) => {
                     for (key, value) in fields {
-                        write_field(out, &inner, if key == "pos" { "at" } else { &key }, &value);
+                        match key.as_str() {
+                            "pos" => write_field(out, &inner, "at", &value),
+                            "origin" => write_name(out, &inner, "origin", &value),
+                            _ => write_field(out, &inner, &key, &value),
+                        }
                     }
                 }
                 ("properties", Value::Object(fields)) => {
                     write_field(out, &inner, "properties", &Value::Object(fields));
                 }
-                ("name" | "components" | "children", _) => {}
+                // Every entity of a document is one of these.
+                ("type", Value::String(ty)) if ty == SCENE_NODE => {}
+                ("enabled", Value::Bool(true)) | ("name" | "components" | "children", _) => {}
+                ("tag" | "layer" | "spatial", value) => write_name(out, &inner, &key, &value),
                 (_, value) => write_field(out, &inner, &key, &value),
             }
         }
     }
     for (index, component) in entity.components.iter().enumerate() {
-        let _ = writeln!(
-            out,
-            "{inner}{} component_{index} {{",
-            name_literal(&component.type_name)
-        );
+        let ty = registry.written_name(&component.type_name);
+        let name = match component.name.as_str() {
+            "" => format!("component_{index}"),
+            name => name_literal(name),
+        };
+        let _ = writeln!(out, "{inner}{} {name} {{", name_literal(ty));
         for (key, value) in &component.properties {
-            write_field(out, &format!("{inner}    "), key, value);
+            let write = if registry.takes_names(&component.type_name, key) { write_name } else { write_field };
+            // The fields of a script keep their names as they are.
+            let own = registry.is_registered(&component.type_name);
+            let key = if own { &snake(key) } else { key };
+            write(out, &format!("{inner}    "), key, value);
         }
-        let _ = writeln!(out, "{inner}}}");
+        let _ = writeln!(out, "{inner}}},");
     }
     for child in &entity.children {
-        write_node(out, child, depth + 1, in_3d);
+        write_node(out, child, depth + 1, in_3d, registry);
     }
-    let _ = writeln!(out, "{indent}}}");
+    let _ = writeln!(out, "{indent}}}{}", if depth == 0 { "" } else { "," });
 }
 
 impl SceneSpec {
-    /// Converts a legacy scene into an editable v2 document without expanding other documents.
-    pub fn migrate_v2(&self) -> Result<DocumentV2, String> {
+    /// The scene as a document, without expanding other documents.
+    pub fn to_document(&self) -> Result<DocumentV2, String> {
         use std::fmt::Write;
         let in_3d = self.is_3d();
         let mut source = String::from(if in_3d { "scene 3d\n" } else { "scene 2d\n" });
@@ -867,23 +909,24 @@ impl SceneSpec {
             }
             source.push_str("}\n");
         }
+        let registry = Registry::standard();
         for entity in &self.entities {
-            write_node(&mut source, entity, 0, in_3d);
+            write_node(&mut source, entity, 0, in_3d, &registry);
         }
         DocumentV2::parse(&source)
     }
 }
 
 impl PrefabSpec {
-    /// Converts a legacy prefab into an editable v2 document.
-    pub fn migrate_v2(&self) -> Result<DocumentV2, String> {
+    /// The prefab as a document.
+    pub fn to_document(&self) -> Result<DocumentV2, String> {
         use std::fmt::Write;
         let in_3d = self.root.has_3d();
-        let mut source = String::from(if in_3d { "prefab 3d\n" } else { "prefab\n" });
+        let mut source = String::from(if in_3d { "prefab 3d\n" } else { "prefab 2d\n" });
         if !self.name.is_empty() {
             let _ = writeln!(source, "namespace {};", name_literal(&self.name));
         }
-        write_node(&mut source, &self.root, 0, in_3d);
+        write_node(&mut source, &self.root, 0, in_3d, &Registry::standard());
         DocumentV2::parse(&source)
     }
 }
@@ -898,8 +941,8 @@ mod tests {
         let doc = DocumentV2::parse(text).unwrap();
         let spec = doc.scene("level.scene.hor", |_, name| {
             let source = match name {
-                "variant" => "prefab entity Variant: base { Visual.skin.tint: 0x121212 }",
-                "base" => "prefab entity Base { entity Visual { Sprite2D skin { tint: 0x111111 } Text2D old { text: \"\" } } }",
+                "variant" => "prefab 2d entity Variant: base { Visual.skin.tint: 0x121212 }",
+                "base" => "prefab 2d entity Base { entity Visual { Sprite2D skin { tint: 0x111111 }, Text2D old { text: \"\" } } }",
                 _ => return Err(name.into()),
             };
             Ok((name.into(), DocumentV2::parse(source)?))
@@ -921,12 +964,23 @@ mod tests {
     #[test]
     fn refuses_duplicates_and_prefab_cycles() {
         assert!(DocumentV2::parse("scene 2d entity x {} entity x {}").is_err());
-        assert!(DocumentV2::parse("scene 2d entity x { Text2D a {} Text2D a {} }").is_err());
-        for not_a_dimension in ["scene", "scene 4d", "scene 3", "scene 3dx", "prefab 4d entity a {}"] {
+        for (text, is) in [
+            ("scene 2d", Some(DocumentKind::Scene)),
+            ("\r\n// scene\r\n /* prefab */ prefab 2d\nentity A {}", Some(DocumentKind::Prefab)),
+            ("#define scene\n", None),
+            ("scenes 2d", None),
+            ("// scene", None),
+            ("/* scene", None),
+            ("", None),
+        ] {
+            assert_eq!(kind(text), is, "{text}");
+        }
+        assert!(DocumentV2::parse("scene 2d entity x { Text2D a {}, Text2D a {} }").is_err());
+        for not_a_dimension in ["scene", "scene 4d", "scene 3", "scene 3dx", "prefab 4d entity a {}", "prefab entity a {}", "scene 2d; entity a {}"] {
             assert!(DocumentV2::parse(not_a_dimension).is_err(), "{not_a_dimension}");
         }
         assert!(!DocumentV2::parse("prefab 2d entity a {}").unwrap().is_3d());
-        let doc = DocumentV2::parse("prefab entity a: loop {}").unwrap();
+        let doc = DocumentV2::parse("prefab 2d entity a: loop {}").unwrap();
         assert!(
             doc.prefab("loop", |_, _| Ok(("loop".into(), doc.clone())))
                 .unwrap_err()
@@ -934,133 +988,161 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_padlock_of_the_editor_means_nothing_to_a_game() {
+        for dimension in ["2d", "3d"] {
+            let doc = DocumentV2::parse(&format!("scene {dimension} entity a {{ locked: true }}")).unwrap();
+            let scene = doc.scene("", no_prefab).unwrap();
+            assert!(scene.entities[0].properties.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_entry_ends_with_a_comma() {
+        for (body, says) in [
+            ("at: (0, 0) size: (1, 1)", "1:31: expected ',' before 'size'"),
+            ("at: (0, 0); size: (1, 1)", "and not ';'"),
+            ("Sprite2D a { visible: true tint: 0 }", "before 'tint'"),
+            ("entity b {} entity c {}", "before 'entity'"),
+            ("at: vec(0, 0)", "without 'vec'"),
+            ("tag: hero", ""),
+            ("tag: hero, Sprite2D a { visible: true, }, entity b {},", ""),
+        ] {
+            let read = DocumentV2::parse(&format!("scene 2d entity a {{ {body} }}"));
+            match read {
+                Ok(_) => assert_eq!(says, "", "{body}"),
+                Err(error) => assert!(!says.is_empty() && error.contains(says), "{body} {error}"),
+            }
+        }
+    }
+
     /// The document of section 9.1 of the Horizon 3D plan.
     const CITADEL: &str = r#"scene 3d
 settings {
-  gravity: (0, -9.81, 0)
-  tick_rate: 60
+  gravity: (0, -9.81, 0),
+  tick_rate: 60,
 }
 
 entity World {
   WorldEnvironment3D environment {
-    sky: atmosphere
-    sky_intensity: 1
-    gi: probes
-    gi_intensity: 1
-    ambient: 0x202632
-    fog_density: 0.012
-    fog_height: 2
-    fog_falloff: 0.25
-    fog_anisotropy: 0.6
-    exposure: auto
-    tonemap: agx
-    bloom: true
-    bloom_intensity: 0.25
-  }
+    sky: atmosphere,
+    sky_intensity: 1,
+    gi: probes,
+    gi_intensity: 1,
+    ambient: 0x202632,
+    fog_density: 0.012,
+    fog_height: 2,
+    fog_falloff: 0.25,
+    fog_anisotropy: 0.6,
+    exposure: auto,
+    tonemap: agx,
+    bloom: true,
+    bloom_intensity: 0.25,
+  },
 }
 
 entity Sun {
-  rotation: (-38, 32, 0)
+  rotation: (-38, 32, 0),
   DirectionalLight3D light {
-    color: 0xfff1dc
-    illuminance: 90000
-    angular_size: 0.53
-    cast_shadows: true
-  }
+    color: 0xfff1dc,
+    illuminance: 90000,
+    angular_size: 0.53,
+    cast_shadows: true,
+  },
 }
 
 entity Hall {
   entity Floor {
-    at: (0, -0.1, 0)
-    PrototypeBlock3D block { shape: box size: (24, 0.2, 16) material: "slate" }
-  }
+    at: (0, -0.1, 0),
+    PrototypeBlock3D block { shape: box, size: (24, 0.2, 16), material: "slate" },
+  },
   entity SouthWall {
-    at: (0, 2, 8)
+    at: (0, 2, 8),
     PrototypeBlock3D block {
-      shape: doorway_wall
-      size: (24, 4, 0.3)
-      opening: (0, 0, 2.2, 3)
-      material: "putty"
-    }
-  }
+      shape: doorway_wall,
+      size: (24, 4, 0.3),
+      opening: (0, 0, 2.2, 3),
+      material: "putty",
+    },
+  },
   entity Stairs {
-    at: (-8, 0, -4)
-    PrototypeBlock3D block { shape: linear_stairs size: (3, 2.4, 4.2) steps: 14 material: "orange" }
-  }
+    at: (-8, 0, -4),
+    PrototypeBlock3D block { shape: linear_stairs, size: (3, 2.4, 4.2), steps: 14, material: "orange" },
+  },
   entity Lantern {
-    at: (4, 3.2, 1)
-    OmniLight3D light { color: 0xffb46b intensity: 900 range: 9 source_radius: 0.08 cast_shadows: true }
-  }
+    at: (4, 3.2, 1),
+    OmniLight3D light { color: 0xffb46b, intensity: 900, range: 9, source_radius: 0.08, cast_shadows: true },
+  },
   entity Spot {
-    at: (-4, 3.6, 0)
-    rotation: (-90, 0, 0)
-    SpotLight3D light { color: 0xdfe9ff intensity: 2400 range: 12 inner_angle: 18 outer_angle: 32 }
-  }
+    at: (-4, 3.6, 0),
+    rotation: (-90, 0, 0),
+    SpotLight3D light { color: 0xdfe9ff, intensity: 2400, range: 12, inner_angle: 18, outer_angle: 32 },
+  },
   entity Reflections {
-    at: (0, 2, 0)
-    ReflectionProbe3D probe { size: (24, 4, 16) blend: 1 refresh: once }
-  }
+    at: (0, 2, 0),
+    ReflectionProbe3D probe { size: (24, 4, 16), blend: 1, refresh: once },
+  },
 }
 
 entity Statue {
-  at: (0, 0, 14)
-  rotation: (0, 180, 0)
-  scale: (1.2, 1.2, 1.2)
+  at: (0, 0, 14),
+  rotation: (0, 180, 0),
+  scale: (1.2, 1.2, 1.2),
   NaniteMesh3D mesh {
-    asset: "assets/models/guardian.glb"
-    cast_shadows: true
-    lod_bias: 0
-  }
+    asset: "assets/models/guardian.glb",
+    cast_shadows: true,
+    lod_bias: 0,
+  },
   Material3D bronze {
-    slot: "Armour"
-    base_color: 0xb08050
-    metallic: 1
-    roughness: 0.35
-    normal_map: "assets/textures/bronze_n.png"
-  }
-  Collider3D hull { shape: mesh }
+    slot: "Armour",
+    base_color: 0xb08050,
+    metallic: 1,
+    roughness: 0.35,
+    normal_map: "assets/textures/bronze_n.png",
+  },
+  Collider3D hull { shape: mesh },
 }
 
 entity Crate {
-  at: (3, 1, 2)
-  PrototypeBlock3D block { shape: box size: (0.8, 0.8, 0.8) material: "blue" collide: false }
-  RigidBody3D body { mass: 25 friction: 0.6 restitution: 0.1 }
-  Collider3D hull { shape: box size: (0.8, 0.8, 0.8) }
+  at: (3, 1, 2),
+  PrototypeBlock3D block { shape: box, size: (0.8, 0.8, 0.8), material: "blue", collide: false },
+  RigidBody3D body { mass: 25, friction: 0.6, restitution: 0.1 },
+  Collider3D hull { shape: box, size: (0.8, 0.8, 0.8) },
 }
 
 entity Fountain {
-  at: (0, 0.4, 26)
+  at: (0, 0.4, 26),
   AudioSource3D water {
-    audio: "assets/audio/fountain.ogg"
-    loop: true
-    volume: 0.8
-    min_distance: 2
-    max_distance: 24
-  }
+    audio: "assets/audio/fountain.ogg",
+    loop: true,
+    volume: 0.8,
+    min_distance: 2,
+    max_distance: 24,
+  },
 }
 
 entity Overview {
-  at: (0, 14, 30)
-  rotation: (-28, 0, 0)
-  Camera3D camera { fov: 55 near: 0.05 active: false }
+  at: (0, 14, 30),
+  rotation: (-28, 0, 0),
+  Camera3D camera { fov: 55, near: 0.05, active: false },
 }
 
 entity Hero : prefabs.character_controller_3d {
-  at: (0, 0.1, 4)
-  controller.sprint_speed: 8
+  at: (0, 0.1, 4),
+  controller.sprint_speed: 8,
 }
 
 entity Hud {
-  CanvasLayer layer { layout_path: "layouts/hud.layout.hor" order: 10 }
+  CanvasLayer layer { layout: "layouts/hud.layout.hor", order: 10 },
 }
 "#;
 
     const HERO: &str = "prefab 3d
 entity Character {
-  scale: (1, 1, 1)
-  CharacterBody3D body { step_height: 0.35 }
-  Script controller { sprint_speed: 6 }
-  entity Head { at: (0, 1.6, 0) Camera3D camera { fov: 70 } }
+  scale: (1, 1, 1),
+  CharacterBody3D body { step_height: 0.35 },
+  Script controller { sprint_speed: 6 },
+  entity Head { at: (0, 1.6, 0), Camera3D camera { fov: 70 } },
 }";
 
     fn loads(source: &'static str) -> impl Fn(&str, &str) -> Result<(String, DocumentV2), String> {
@@ -1119,7 +1201,7 @@ entity Character {
 
     #[test]
     fn prefab_dimension_mismatch_names_both_files() {
-        let flat = "prefab entity Coin { CanvasLayer hud {} }";
+        let flat = "prefab 2d entity Coin { CanvasLayer hud {} }";
         let solid = "prefab 3d entity Coin { CanvasLayer hud {} }";
         for (scene, wrong, right) in [("scene 3d", flat, solid), ("scene 2d", solid, flat)] {
             let doc = DocumentV2::parse(&format!("{scene} entity A : prefabs.coin {{}}")).unwrap();
@@ -1152,9 +1234,10 @@ entity Character {
             let error = read(fields).unwrap_err();
             assert!(error.contains("'Box'") && error.contains(says), "{error}");
         }
-        let spec = read("Transform3D pose { position: (1, 2, 3) scale: (2, 2, 2) }").unwrap();
+        let spec = read("Transform3D pose { at: (1, 2, 3), scale: (2, 2, 2) }").unwrap();
         assert!(spec.entities[0].components.is_empty());
         assert_eq!(spec.entities[0].transform3d.unwrap().position, Some(glam::Vec3::new(1.0, 2.0, 3.0)));
+        assert!(read("position: (1, 2, 3)").unwrap_err().contains("called 'at'"));
         assert_eq!(read("spatial: none").unwrap().entities[0].transform3d, None);
     }
 }

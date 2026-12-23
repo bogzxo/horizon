@@ -914,8 +914,17 @@ impl Parser {
             Tok::Sym("(") => {
                 self.advance();
                 let inner = self.expression()?;
+                if !self.is_sym(",") {
+                    self.expect_sym(")", "')'")?;
+                    return Ok(inner);
+                }
+                // `(1, 2)` is a vector.
+                let mut lanes = vec![inner];
+                while self.eat_sym(",") && !self.is_sym(")") {
+                    lanes.push(self.expression()?);
+                }
                 self.expect_sym(")", "')'")?;
-                Ok(inner)
+                Self::vector_of(token.pos, lanes)
             }
             Tok::Sym("{") => self.object_literal(token.pos),
             Tok::Sym("[") => self.list_literal(token.pos),
@@ -958,10 +967,14 @@ impl Parser {
     fn vector(&mut self, pos: Pos) -> PResult<Expr> {
         self.advance();
         let components = self.arguments()?;
+        Self::vector_of(pos, components)
+    }
+
+    fn vector_of(pos: Pos, components: Vec<Expr>) -> PResult<Expr> {
         if !(1..=4).contains(&components.len()) {
             return Err(Error::new(
                 format!(
-                    "vec takes 1 to 4 numbers, not {} (line {}).",
+                    "A vector has 1 to 4 numbers, not {} (line {}).",
                     components.len(),
                     pos.line
                 ),

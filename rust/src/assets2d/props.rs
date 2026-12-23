@@ -102,7 +102,7 @@ fn floats(value: &Value) -> Result<Vec<f32>, String> {
         Value::Vector(v) => Ok(v.clone()),
         Value::Array(items) => items.iter().map(read_float).collect(),
         other => Err(format!(
-            "expected a vector like vec(1, 2), found {}",
+            "expected a vector like (1, 2), found {}",
             describe(other)
         )),
     }
@@ -154,20 +154,13 @@ pub(crate) fn read_color(value: &Value) -> Result<Color, String> {
     }
 }
 
-/// The index of the name `value` stands for: the name (any case) or its position.
+/// The index of the name `value` stands for.
 pub(crate) fn read_choice(value: &Value, names: &[&str]) -> Result<usize, String> {
     match value {
         Value::String(name) => names
             .iter()
-            .position(|n| n.eq_ignore_ascii_case(name.trim()))
+            .position(|n| n == name)
             .ok_or_else(|| format!("'{name}' is not one of {}", names.join(", "))),
-        Value::Number(_) => {
-            let index = read_int(value)?;
-            usize::try_from(index)
-                .ok()
-                .filter(|i| *i < names.len())
-                .ok_or_else(|| format!("{index} is not one of {}", names.join(", ")))
-        }
         other => Err(format!(
             "expected one of {}, found {}",
             names.join(", "),

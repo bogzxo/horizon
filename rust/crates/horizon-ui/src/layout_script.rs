@@ -27,18 +27,23 @@ use crate::theme::SurfaceRole;
 use crate::widget::Action;
 use crate::{Ui, WidgetId};
 
+mod document;
 mod kinds;
 mod live;
 mod properties;
 mod property_help;
 mod screens;
 mod scripted;
+mod view;
 mod widgets;
 
 use kinds::{reject, scaled};
 use scripted::ScriptedView;
 use widgets::{Ink, Styled};
 
+pub use document::{
+    LayoutDocument, LayoutScope, LayoutTree, Preview, Reading, TreePart, is_layout_document,
+};
 pub use property_help::{
     EVENT_PROPERTIES, KINDS, describe as describe_property, kind_properties,
     knows as knows_property,
@@ -48,6 +53,7 @@ pub use scripted::{
     Callback, HostKinds, KeyChord, KindRequest, LayoutOptions, RuntimeOwner, ScriptOwner,
     ScriptedLayout, SharedOwner, read,
 };
+pub use view::LayoutView;
 pub use widgets::{Breadcrumbs, Ink as LayoutInk, RegionImage, Styled as LayoutStyled};
 
 const MAX_INCLUDE_DEPTH: usize = 32;
@@ -260,6 +266,16 @@ fn run_script(
     source: &str,
     host: &mut LayoutHost<'_, '_, '_>,
 ) -> Result<Vec<(String, Value)>, String> {
+    if is_layout_document(source) {
+        let shared = host.include_resolver.clone();
+        let files = |path: &str| {
+            let shared = shared.as_ref().ok_or("nothing reads files here")?;
+            let source = (**shared.borrow_mut())(path)?;
+            LayoutDocument::parse(&source).map(std::sync::Arc::new)
+        };
+        let tree = LayoutDocument::parse(source)?.preview(&files)?;
+        return host.make_tree(&tree);
+    }
     runtime.set_handle_properties(true);
     let shared = host.include_resolver.clone();
     let outcome = match shared {

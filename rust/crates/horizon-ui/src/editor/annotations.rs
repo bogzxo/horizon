@@ -86,7 +86,7 @@ impl CodeEditor {
         let line = line.min(self.doc.line_count().saturating_sub(1));
         let pos = TextPosition::new(line, clamp_char_boundary(self.doc.line_at(line), column));
         if !self.scroll_dirty {
-            self.previous_scroll = self.scroll.get();
+            self.previous_scroll.set(self.scroll.get());
         }
         self.scroll_dirty = true;
         self.doc.move_to(pos, false);

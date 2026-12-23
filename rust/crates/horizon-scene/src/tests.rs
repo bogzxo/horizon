@@ -530,6 +530,12 @@ fn a_world_says_which_entities_may_have_changed() {
     };
     assert_eq!(during(&mut |_| {}), [false; 3]);
     assert_eq!(during(&mut |world| world.update(0.1)), [false, true, false]);
+    // A capture only keeps where everything is, in 2D and in 3D.
+    assert_eq!(during(&mut |world| world.capture_transforms()), [false; 3]);
+    assert_eq!(during(&mut |world| assert!(world.set_spatial(child, Spatial::D3(Transform3D::default())))), [
+        false, false, true
+    ]);
+    assert_eq!(during(&mut |world| (0..3).for_each(|_| world.capture_transforms())), [false; 3]);
     assert_eq!(during(&mut |world| world.entity_mut(child).unwrap().tag = "new".into()), [false, false, true]);
     assert_eq!(during(&mut |world| world.get_mut::<Moves>(still).unwrap().0 = false), [true, false, false]);
     assert_eq!(during(&mut |world| assert!(world.set_enabled(part, false))), [true, false, false]);
@@ -545,4 +551,209 @@ fn a_world_says_which_entities_may_have_changed() {
     world.restore(&kept, &codecs).unwrap();
     assert_ne!(world.changed(child), before);
     assert_eq!(world.snapshot(&codecs).unwrap().as_bytes(), kept.as_bytes());
+}
+
+/// xorshift64*
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, end: usize) -> usize {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % end
+    }
+}
+
+struct Thing(usize);
+impl Component for Thing {
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn the_list_of_changes_has_everything_that_is_different() {
+    /// What a frame could show of a slot by itself.
+    fn look(world: &World, slot: usize) -> String {
+        let Some((id, entity)) = world.entity_in(slot) else { return "nobody".into() };
+        // Its own pose is what is left of its matrix without that of its parent.
+        let pose = [0.0, 0.3, 1.0].map(|alpha| match &entity.spatial {
+            Pose::D3(pose) => Some(pose.at(alpha)),
+            _ => None,
+        });
+        let things: Vec<_> = entity.component_infos().map(|info| (info.id, world.component::<Thing>(info.id).unwrap().0)).collect();
+        let on = (entity.enabled, entity.visible, entity.parent(), entity.children());
+        format!("{id:?} {pose:?} {things:?} {on:?} {:?}", entity.component_infos().map(|info| info.enabled).collect::<Vec<_>>())
+    }
+
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let mut world = World::new();
+    let codecs = SnapshotCodecs::default();
+    let empty = world.snapshot(&codecs).unwrap();
+    let (mut often, mut seldom) = (SeenChanges::default(), SeenChanges::default());
+    assert!(world.changes_since(&mut often).is_none(), "who comes for the first time knows nothing");
+    assert!(world.changes_since(&mut seldom).is_none());
+    let mut frames: Vec<Vec<String>> = vec![vec![]; 2];
+    let mut alive: Vec<EntityId> = vec![];
+    let (mut listed, mut unknown) = (0, 0);
+    for step in 0..4_000 {
+        for _ in 0..random.below(4) {
+            if alive.is_empty() || (alive.len() < 60 && random.below(4) == 0) {
+                let id = world.spawn("thing");
+                if random.below(4) > 0 {
+                    world.set_spatial(id, Spatial::D3(Transform3D::default()));
+                }
+                alive.push(id);
+            }
+            let id = alive[random.below(alive.len())];
+            let other = alive[random.below(alive.len())];
+            let part = world.entity(id).unwrap().component_ids().next();
+            match (random.below(12), part) {
+                (0..=3, _) => {
+                    if let Some(pose) = world.entity_mut(id).unwrap().transform3d_mut() {
+                        pose.position.x = random.below(3) as f32;
+                    }
+                }
+                (4, _) => drop(world.set_parent(id, Some(other).filter(|_| random.0 % 4 > 0))),
+                (5, _) => drop(world.reorder_child(id, random.below(3))),
+                (6, _) => drop(world.snap(id)),
+                (7, _) => drop(world.set_entity_enabled(id, random.0 % 3 > 0)),
+                (8, _) => world.entity_mut(id).unwrap().visible ^= true,
+                (9, None) => drop(world.add(id, Thing(step))),
+                (9, Some(part)) => drop(world.set_enabled(part, random.0 % 2 == 0)),
+                (10, Some(part)) => drop(world.remove(part)),
+                (11, _) if random.0 % 3 == 0 => {
+                    world.destroy(id);
+                    alive.retain(|id| world.contains(*id));
+                }
+                (_, _) => {
+                    if let Some(thing) = world.get_mut::<Thing>(id) {
+                        thing.0 = step;
+                    }
+                }
+            }
+        }
+        if random.below(2) == 0 {
+            world.fixed_update(0.1);
+            world.capture_transforms();
+        }
+        if step == 2_000 {
+            world.restore(&empty, &codecs).unwrap();
+            alive.clear();
+        }
+        let readers = [(0, &mut often), (1, &mut seldom)];
+        for (at, seen) in readers.into_iter().take(if step % 50 == 0 { 2 } else { 1 }) {
+            let now: Vec<_> = (0..world.slots.len()).map(|slot| look(&world, slot)).collect();
+            let before = std::mem::replace(&mut frames[at], now);
+            let Some(changes) = world.changes_since(seen) else {
+                unknown += usize::from(at == 0);
+                continue;
+            };
+            let changes: Vec<_> = changes.collect();
+            let mut once = changes.clone();
+            once.sort_unstable();
+            once.dedup();
+            assert_eq!(once.len(), changes.len(), "each of them once");
+            for (slot, now) in frames[at].iter().enumerate() {
+                assert!(before.get(slot) == Some(now) || changes.contains(&slot), "step {step}: {now}");
+            }
+            listed += changes.len();
+        }
+    }
+    assert_eq!(unknown, 1, "only a snapshot takes the list from who reads it in every step");
+    assert!(listed > 4_000);
+}
+
+#[test]
+fn who_stands_still_is_not_in_the_list() {
+    let mut world = World::new();
+    let ids: Vec<_> = (0..1_000)
+        .map(|_| {
+            let id = world.spawn("tree");
+            world.set_spatial(id, Spatial::D3(Transform3D::default()));
+            world.add(id, Thing(0));
+            id
+        })
+        .collect();
+    let mut seen = SeenChanges::default();
+    let mut tick = |world: &mut World| -> Option<Vec<usize>> {
+        world.fixed_update(0.1);
+        world.capture_transforms();
+        world.update(0.1);
+        world.changes_since(&mut seen).map(Iterator::collect)
+    };
+    assert_eq!(tick(&mut world), None);
+    assert_eq!(tick(&mut world), Some(vec![]));
+    world.entity_mut(ids[7]).unwrap().transform3d_mut().unwrap().position.x = 1.0;
+    assert_eq!(tick(&mut world), Some(vec![7]));
+    assert!(world.is_between_poses(ids[7]) && !world.is_between_poses(ids[8]));
+    // It has arrived, and frames stop blending.
+    assert_eq!(tick(&mut world), Some(vec![7]));
+    assert!(!world.is_between_poses(ids[7]));
+    assert_eq!(tick(&mut world), Some(vec![]));
+}
+
+/// Run it in release, on a quiet PC:
+/// `cargo test --release -p horizon-scene --lib what_the_passes_cost -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement"]
+fn what_the_passes_cost() {
+    struct Still;
+    impl Component for Still {
+        fn stays_as_it_is(&self) -> bool {
+            true
+        }
+    }
+    struct Moves;
+    impl Component for Moves {
+        fn fixed_update(&mut self, ctx: &mut Context<'_>, dt: f32) {
+            match ctx.transform3d.as_deref_mut() {
+                Some(pose) => pose.position.x += dt,
+                None => ctx.transform.position.x += dt,
+            }
+        }
+    }
+    for (kind, spatial) in
+        [("2D", Spatial::D2(Transform2D::default())), ("3D", Spatial::D3(Transform3D::default()))]
+    {
+        for moving in [0, 1000, 100_000] {
+            let mut world = World::new();
+            let mut group = None;
+            for i in 0..100_000 {
+                let id = world.spawn("thing");
+                world.set_spatial(id, spatial);
+                if i % 10 == 0 {
+                    group = Some(id);
+                } else {
+                    world.set_parent(id, group).unwrap();
+                }
+                world.add(id, Still).unwrap();
+                if i < moving {
+                    world.add(id, Moves).unwrap();
+                }
+            }
+            type Pass = fn(&mut World);
+            let passes: [(&str, Pass); 4] = [
+                ("update", |world| world.update(0.01)),
+                ("fixed_update", |world| world.fixed_update(0.01)),
+                ("capture", World::capture_transforms),
+                ("draw", |world| world.draw_interpolated(&mut (), 0.5)),
+            ];
+            let mut times = [(); 4].map(|_| vec![]);
+            for _ in 0..40 {
+                for ((_, pass), times) in passes.iter().zip(&mut times) {
+                    let start = std::time::Instant::now();
+                    pass(&mut world);
+                    times.push(start.elapsed().as_secs_f64() * 1e3);
+                }
+            }
+            print!("{kind}, {moving:6} of 100000 move:");
+            for ((name, _), mut times) in passes.iter().zip(times) {
+                times.sort_by(f64::total_cmp);
+                print!("  {name} {:.2} ms", times[times.len() / 2]);
+            }
+            println!();
+        }
+    }
 }

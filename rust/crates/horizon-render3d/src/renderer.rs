@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec2;
+use horizon_core::diagnostics::SlowRender;
 use horizon_core::log_warning;
 use horizon_graphics::GraphicsDevice;
 use horizon_nanite::gpu::*;
@@ -102,7 +103,8 @@ impl Render3D {
     /// Makes every pipeline and buffer that would else be made when something is first drawn, for a world like this
     /// one. It takes seconds, so call it on a thread of its own while the window goes on. What a pass makes on
     /// first use belongs in [`Passes::make`]. With `all`, glass, fog, reflections and grass are ready too when this world
-    /// has none, for an editor, where any scene may come next.
+    /// has none, for an editor, where any scene may come next. Without it they are made on a thread when a later world
+    /// needs them, and are missing from its picture until then.
     pub fn make(&mut self, world: &RenderWorld3D, all: bool) {
         let Some(view) = world.views.first() else { return };
         let gpu = &self.gpu;
@@ -125,12 +127,18 @@ impl Render3D {
         let (scene, passes) = self.scene.get_or_insert_with(|| {
             (SceneResources::growing(gpu, Capacity::new(&first.settings, &gpu.caps)), Passes::new(gpu))
         });
+        let slow = SlowRender::scope("3D meshes", "take in");
         passes.stream.prepare(gpu, scene, world, &self.jobs);
         passes.material.expect(world.texture_layers);
+        drop(slow);
+        let slow = SlowRender::scope("3D textures", "take in");
         for error in passes.material.upload(gpu, scene, &world.textures) {
             log_warning!("A texture is left out: {error}.");
         }
+        drop(slow);
+        let slow = SlowRender::scope("3D instances", "take in");
         self.uploads.world(gpu, scene, world);
+        drop(slow);
         self.picks.receive();
         if let Some(timing) = &mut self.timing {
             timing.receive(&gpu.queue, &mut self.stats.gpu_ms);
@@ -159,6 +167,11 @@ impl Render3D {
                 self.pressure.expect(coarser, view.cut && world.views.len() == 1);
             }
         }
+    }
+
+    /// Whether a part of the picture is missing because its pipelines are still being made. See [`make`](Self::make).
+    pub fn is_making(&self) -> bool {
+        self.scene.as_ref().is_some_and(|(_, passes)| passes.is_making())
     }
 
     /// Where the finished light of light probes is kept, so that the scene has it at once the next time.
@@ -1487,6 +1500,31 @@ mod tests {
             assert_eq!(made(&rig), [false, false, true, false]);
             rig.render.make(&rig.world, true);
             assert_eq!(made(&rig), [true; 4]);
+        }
+
+        /// The published street stood still for a second when its first window pane arrived.
+        #[test]
+        #[ignore = "needs a GPU"]
+        fn glass_that_comes_later_does_not_hold_up_the_frame() {
+            let mut rig = Rig::new(1);
+            rig.world.views[0].settings.reflections = false;
+            rig.render.make(&rig.world, false);
+            rig.draw();
+            assert!(!rig.render.is_making());
+            rig.world.environment.fog_density = 0.1;
+            rig.world.epoch += 1;
+            rig.draw();
+            let fog = |rig: &Rig| rig.render.scene.as_ref().unwrap().1.fog.is_made();
+            assert_eq!((rig.render.is_making(), fog(&rig)), (true, false));
+            for _ in 0..1000 {
+                if fog(&rig) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                rig.world.epoch += 1;
+                rig.draw();
+            }
+            assert_eq!((rig.render.is_making(), fog(&rig)), (false, true));
         }
 
         #[test]

@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::CACHE_DIRECTORY;
-use super::cache::{Key, mark_used};
+use super::cache::{Key, mark_used, opened, sealed};
 use crate::core::log_warning;
 use crate::desktop::{DiskStorage, StorageBackend};
 use crate::render3d::LightStore;
@@ -28,11 +28,13 @@ impl LightStore for LightCache {
         if !mark_used(&file) {
             return None;
         }
-        fs::read(file).ok()
+        // Damaged light is made again like missing light.
+        opened(fs::read(file).ok()?)
     }
 
     fn save(&self, name: &[u8], light: Vec<u8>) {
         let path = self.file(name);
+        let light = sealed(light);
         let write = || -> Result<(), Box<dyn std::error::Error>> {
             let mut file = DiskStorage.begin_write(&path)?;
             file.write_all(&light)?;
@@ -57,6 +59,8 @@ mod tests {
         cache.save(b"night", vec![4]);
         cache.save(b"noon", vec![5]);
         assert_eq!((cache.load(b"noon"), cache.load(b"night")), (Some(vec![5]), Some(vec![4])));
+        fs::write(cache.file(b"noon"), [6, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(cache.load(b"noon"), None, "it is not what was saved");
         _ = fs::remove_dir_all(folder);
     }
 }

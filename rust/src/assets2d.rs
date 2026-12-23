@@ -10,7 +10,7 @@
 //! * [`SceneSpec`] and [`PrefabSpec`] parse `.scene.hor` / `.prefab.hor` and spawn into a
 //!   [`horizon_scene::World`] through a [`Registry`] of component types ([`Registry::standard`]
 //!   has the engine's own, under their C# names), and write a world back out with
-//!   [`SceneSpec::capture`] / [`SceneSpec::to_hidl`].
+//!   [`SceneSpec::capture`] / [`SceneSpec::to_document`].
 //! * [`GameSceneCatalog`] is the project's `scenes.hor`; [`SpawnPoint2D`] marks where players
 //!   start.
 //!
@@ -43,7 +43,8 @@ mod documents;
 mod documents_v2;
 pub(crate) mod layers;
 mod names;
-pub use documents_v2::{DocumentKind, DocumentV2, migrate_v1_to_v2};
+pub use documents_v2::{DocumentKind, DocumentV2};
+pub(crate) use documents_v2::snake;
 mod error;
 pub mod fixtures;
 #[cfg(feature = "gameplay")]
