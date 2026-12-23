@@ -22,11 +22,16 @@
 //! With `moving=16` the camera walks past and turns, and as many frames are held against the best ones of the same moments,
 //! see [`moving`]. That takes ten times as many frames.
 //!
+//! With `while=sun`, `while=things` or `while=both` it goes on drawing while they move, and each 30 frames it says how far
+//! the picture is from the one of the same moment at rest, see [`shifting`]. `pace=0.005` is how many degrees the sun goes in
+//! a frame.
+//!
 //! With `times=200` it draws as many frames of each camera as a window would, and says how long they and their steps take:
 //! the middle one, and the one that only 1 % are slower than. It saves no pictures.
 
 mod moving;
 mod scene;
+mod shifting;
 mod stage;
 mod still;
 mod walk;
@@ -56,6 +61,9 @@ struct Options {
     samples: u32,
     still: Option<u32>,
     moving: Option<u32>,
+    shifting: Option<String>,
+    /// Degrees that the sun goes in a frame.
+    pace: f32,
     times: Option<usize>,
     regions: Vec<Region>,
     film: bool,
@@ -78,6 +86,8 @@ fn options() -> Outcome<Options> {
         samples: 16,
         still: None,
         moving: None,
+        shifting: None,
+        pace: 0.005,
         times: None,
         regions: vec![],
         film: false,
@@ -95,6 +105,8 @@ fn options() -> Outcome<Options> {
             Some(("every", count)) => options.every = Some(count.parse::<u32>()?.max(1)),
             Some(("still", count)) => options.still = Some(count.parse::<u32>()?.max(2)),
             Some(("moving", count)) => options.moving = Some(count.parse::<u32>()?.max(2)),
+            Some(("while", what @ ("sun" | "things" | "both"))) => options.shifting = Some(what.into()),
+            Some(("pace", degrees)) => options.pace = degrees.parse()?,
             Some(("times", count)) => options.times = Some(count.parse::<usize>()?.max(2)),
             Some(("region", region)) => options.regions.push(Region::read(region)?),
             Some(("without", parts)) => options.parts = Parts::without(parts)?,
@@ -147,6 +159,10 @@ fn main() -> Outcome<()> {
             }
             if let Some(frames) = options.moving {
                 moving::moving(&mut stage, &name, camera, light, &options, frames)?;
+                continue;
+            }
+            if let Some(what) = &options.shifting {
+                shifting::shifting(&mut stage, &name, camera, light, &options, what)?;
                 continue;
             }
             if let Some(frames) = options.times {

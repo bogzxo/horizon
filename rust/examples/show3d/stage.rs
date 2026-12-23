@@ -464,6 +464,18 @@ impl Stage {
         self.noise = parts.filter(|parts| !parts.noise).map(|_| self.frame);
     }
 
+    /// Moves some instances, as a game does before a frame. Those that moved in the frame before have to be named too.
+    pub fn shift(&mut self, numbers: &[usize], way: Vec3) {
+        self.world.moved.clear();
+        for number in numbers {
+            let instance = &mut self.world.instances[*number];
+            instance.prev_world = instance.world;
+            (0..3).for_each(|row| instance.world[row][3] += way[row]);
+            self.world.moved.push(*number as u32..*number as u32 + 1);
+        }
+        self.world.epoch += 1;
+    }
+
     /// The next frame as the window shows it.
     pub fn shown(&mut self) -> Outcome<Vec<[u8; 4]>> {
         if self.kept_list.is_none() {

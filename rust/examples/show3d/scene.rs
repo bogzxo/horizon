@@ -297,7 +297,7 @@ pub fn view(from: Vec3, to: Vec3, fov: f32, extent: [u32; 2]) -> View3D {
     let rotation = Quat::from_rotation_y((-d.x).atan2(-d.z)) * Quat::from_rotation_x(d.y.atan2(d.x.hypot(d.z)));
     let camera = Camera { position: from, rotation, projection: Projection3D::Perspective { fov }, near: 0.05 };
     // A preset counts as a whole, with its budget and its memory, as a game gets it.
-    let settings = match std::env::var("HORIZON_PRESET").as_deref() {
+    let mut settings = match std::env::var("HORIZON_PRESET").as_deref() {
         Ok("low") => Settings3D::low(),
         Ok("balanced") => Settings3D::balanced(),
         Ok("high") => Settings3D::high(),
@@ -309,6 +309,13 @@ pub fn view(from: Vec3, to: Vec3, fov: f32, extent: [u32; 2]) -> View3D {
             ..Settings3D::default()
         },
     };
+    // POOL=4096x4096 compares shadow atlases with one another.
+    if let Some(pool) = std::env::var("POOL").ok().and_then(|pool| {
+        let (width, height) = pool.split_once('x')?;
+        Some([width.parse().ok()?, height.parse().ok()?])
+    }) {
+        settings.shadow_pool = pool;
+    }
     let seconds = Some(1.0 / 60.0);
     View3D { extent, camera, previous: camera, cut: false, seconds, settings, ..View3D::default() }
 }
