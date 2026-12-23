@@ -78,7 +78,7 @@ pub const PASSES: &[PassDesc] = &[
         kind: PassKind::Compute,
         max_storage: 5,
         shader: &[COMMON, TYPES, GEOMETRY, RESOLVE, PROTOTYPE, SHADE],
-        groups: &[&[uniform::<GpuView>(0, C), texture_uint(1, C), written(6, MOTION_FORMAT)], GEOMETRY_GROUP],
+        groups: &[&[uniform::<GpuView>(0, C), texture_uint(1, C), written(6, MOTION_FORMAT), texture_depth(9, C)], GEOMETRY_GROUP],
     },
 ];
 
@@ -319,7 +319,7 @@ impl Material {
                 0,
                 &[uniform.clone(), visibility.clone(), color, normal, params, hdr],
             ),
-            motion: self.stages[MOTION_PASS].bind(gpu, 0, &[uniform, visibility, motion]),
+            motion: self.stages[MOTION_PASS].bind(gpu, 0, &[uniform, visibility, motion, (9, BindingResource::TextureView(&targets.depth.view))]),
         }
     }
 
