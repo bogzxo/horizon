@@ -155,6 +155,7 @@ pub fn view_of(stage: &Stage, shot: &Shot, light: &Light, options: &Options) -> 
     let fill = stage.fill(view.camera.position, light);
     let ev = fill.ev + shot.ev;
     let settings = &mut view.settings;
+    settings.threshold_px = options.error.unwrap_or(settings.threshold_px);
     settings.taa = parts.taa;
     settings.taa_memory = parts.memory;
     settings.occlusion_culling = parts.occlusion;

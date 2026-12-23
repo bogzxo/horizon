@@ -8,6 +8,7 @@
 //!
 //! Each camera gives a lit picture and one with a colour for each cluster. The lit one is what a window shows once the
 //! antialiasing has come to rest, with the bloom and the renderer's own exposure and tone map.
+//! `error=0.1` allows shapes only that part of a pixel, so far levels can be held against nearly the source.
 //!
 //! With `light` the light before all of that is saved too, in cd/m² and as three floats for each pixel, the mean of
 //! `samples` frames that differ by a part of a pixel. Each `region=` then says how bright it is.
@@ -81,6 +82,8 @@ struct Options {
     shifting: Option<String>,
     /// Degrees that the sun goes in a frame.
     pace: f32,
+    /// How far, in pixels, a shape may be from the truth. A small one draws nearly the source.
+    error: Option<f32>,
     times: Option<usize>,
     trials: Option<String>,
     regions: Vec<Region>,
@@ -108,6 +111,7 @@ fn options() -> Outcome<Options> {
         moving: None,
         shifting: None,
         pace: 0.005,
+        error: None,
         times: None,
         trials: None,
         regions: vec![],
@@ -133,6 +137,7 @@ fn options() -> Outcome<Options> {
                 options.shifting = Some(what.into())
             }
             Some(("pace", degrees)) => options.pace = degrees.parse()?,
+            Some(("error", pixels)) => options.error = Some(pixels.parse()?),
             Some(("times", count)) => options.times = Some(count.parse::<usize>()?.max(2)),
             Some(("trials", file)) => options.trials = Some(file.into()),
             Some(("region", region)) => options.regions.push(Region::read(region)?),
