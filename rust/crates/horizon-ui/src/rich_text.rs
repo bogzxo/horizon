@@ -2929,7 +2929,32 @@ impl MarkdownDoc {
     #[must_use]
     pub fn measure_card(&self, width: f32, font: &Font, mono: &Font, theme: &Theme) -> f32 {
         let area = Rect::new(0.0, 0.0, width.max(1.0), 0.0);
-        self.layout_and_paint(None, area, font, mono, theme, None)
+        let height = self.layout_and_paint(None, area, font, mono, theme, None);
+        // The gap a block keeps to the next one is no part of the last.
+        let gap = match self.blocks.last() {
+            None | Some(MarkdownBlock::Rule) => 0.0,
+            Some(MarkdownBlock::ListItem { .. }) => 4.0,
+            Some(MarkdownBlock::Heading { .. }) => 6.0,
+            Some(MarkdownBlock::Paragraph(_) | MarkdownBlock::Blockquote(_)) => 8.0,
+            Some(MarkdownBlock::Table { .. } | MarkdownBlock::CodeBlock { .. }) => 10.0,
+        };
+        height - gap
+    }
+
+    /// The width a card needs for its blocks when that is less than `most`.
+    #[must_use]
+    pub(crate) fn card_width(&self, most: f32, font: &Font, mono: &Font, theme: &Theme) -> f32 {
+        let scale = theme.type_scale();
+        let wide = |block: &MarkdownBlock| match block {
+            // Room for the letters on their well, and a little for the rounding of the wrap.
+            MarkdownBlock::CodeBlock { code, .. } => code
+                .lines()
+                .map(|line| mono.measure(line, scale.code.size - 1.0).x + 34.0)
+                .fold(0.0, f32::max),
+            MarkdownBlock::Paragraph(text) => font.measure(text, scale.body.size).x + 8.0,
+            _ => most,
+        };
+        self.blocks.iter().map(wide).fold(0.0, f32::max).min(most)
     }
 
     /// Paints into a card that takes no presses: code blocks have no header and no Copy button,
@@ -3188,7 +3213,7 @@ impl MarkdownDoc {
                     }
                     if let Some(c) = canvas.as_deref_mut() {
                         let lang = (!language.is_empty())
-                            .then(|| horizon_syntax::Language::from_extension(language))
+                            .then(|| horizon_syntax::Language::from_fence_info(language))
                             .flatten();
                         let mut hl = lang.map(Highlighter::new);
                         let mut hl_state = horizon_syntax::LineState::default();

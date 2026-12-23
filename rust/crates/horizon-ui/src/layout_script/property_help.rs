@@ -738,6 +738,18 @@ const HELP: &[(&str, &str)] = &[
 /// The properties the Rust script layer takes that the C# table has no line for.
 const RUST_HELP: &[(&str, &str)] = &[
     (
+        "preserve_focus",
+        "whether a press on it, or on anything inside it, leaves the keyboard with whatever has it now, for a toolbar over a text one is typing in",
+    ),
+    (
+        "button.flat",
+        "draws it without a body or a border until the pointer is on it, chosen it gets a light tint of the accent",
+    ),
+    (
+        "button.suppress_selected_fill",
+        "leaves out the tint and the border a flat button gets while it is chosen, for a layout that marks the chosen one itself",
+    ),
+    (
         "resizable",
         "whether the pointer can drag its edges to make it bigger or smaller, the edges that can be dragged are the ones resize names",
     ),
