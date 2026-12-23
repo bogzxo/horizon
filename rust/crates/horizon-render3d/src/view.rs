@@ -3,7 +3,7 @@
 use glam::{Mat4, Quat, Vec2, Vec3};
 use horizon_nanite::gpu::{GpuView, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_ORTHO};
 
-use crate::{Camera, Projection3D, View3D};
+use crate::{Camera, DebugView, Projection3D, View3D};
 
 /// How far an orthographic view reaches. A perspective one has no end.
 pub const ORTHO_FAR: f32 = 10_000.0;
@@ -28,6 +28,14 @@ pub fn render_size(view: &View3D) -> [u32; 2] {
     view.extent.map(|e| ((e as f32 * view.settings.render_scale).round() as u32).max(1))
 }
 
+/// The jitter of TAA goes through this many places inside a pixel and then starts again.
+pub const JITTER_FRAMES: u32 = 8;
+
+/// Only TAA makes a still image of the jitter, and what the views for debugging draw doesn't go through it.
+pub fn is_jittered(view: &View3D) -> bool {
+    view.settings.taa && view.debug == DebugView::Lit
+}
+
 /// The size of the HZB's base level and its number of levels: half the screen, rounded up to a power of
 /// two on each axis, so that pixel `p` is always in texel `p >> (mip + 1)`.
 pub fn hzb_size([width, height]: [u32; 2]) -> ([u32; 2], u32) {
@@ -46,7 +54,7 @@ pub fn jitter(frame: u32, [width, height]: [u32; 2]) -> Vec2 {
         }
         value
     };
-    let point = frame % 8 + 1;
+    let point = frame % JITTER_FRAMES + 1;
     let pixel = Vec2::new(radical(point, 2), radical(point, 3)) - 0.5;
     pixel * 2.0 / Vec2::new(width as f32, height as f32)
 }

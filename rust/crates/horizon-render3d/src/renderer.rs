@@ -166,9 +166,7 @@ impl Render3D {
             let view = &coarser;
             error_px = view.settings.threshold_px.max(error_px);
             let Choice { hardware, software, sw_max_px } = passes.raster.software.choose(&view.settings, size);
-            // Only TAA makes a still image of the jitter, and what [`Painter`] draws doesn't go through it.
-            let resolved = view.settings.taa && view.debug == DebugView::Lit;
-            let jitter = if resolved { view::jitter(state.age, size) } else { Vec2::ZERO };
+            let jitter = if view::is_jittered(view) { view::jitter(state.age, size) } else { Vec2::ZERO };
             let mut inputs = ViewInputs {
                 frame: self.frame,
                 instance_count: world.instances.len() as u32,

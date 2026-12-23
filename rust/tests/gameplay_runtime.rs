@@ -1689,3 +1689,80 @@ fn a_script_has_a_pipeline_where_the_scene_has_none() {
     assert_eq!(now.lighting_mode, LightingMode2D::PathTraced);
     let _ = fs::remove_dir_all(root);
 }
+
+/// How long a changed script takes to run, from the text that arrives in the game on. `SCRIPTS=100` and other
+/// numbers for other sizes, each script has 70 lines.
+#[test]
+#[ignore = "a measurement"]
+fn the_cost_of_a_reload() {
+    use std::time::Duration;
+
+    let script = |i: usize, step: i32| {
+        let mut text = format!(
+            "component Health{i} {{\n    max: int = 120,\n    current: int = 100\n}}\n\n\
+             behaviour Foe{i}(speed: f32 = 180.0) for prefabs.Hero {{\n    var ticks: int = 0;\n    \
+             var heat: f32 = 0.0;\n    var mode: text = \"idle\";\n"
+        );
+        for n in 0..4 {
+            text += &format!(
+                "    func plan{n}(near: f32, far: f32): f32 {{\n        var best = near;\n        \
+                 for (k in 0..4) {{\n            let step = near + (far - near) * (k as f32) * 0.25;\n            \
+                 if (step * step > best) {{\n                best = step * 0.5 + this.heat;\n            }} else {{\n                \
+                 best -= 0.125;\n            }}\n        }}\n        best\n    }}\n"
+            );
+        }
+        text += &format!(
+            "    on fixed_tick(dt) {{\n        this.ticks += {step};\n        this.heat = this.heat * 0.9 + dt;\n        \
+             let near = this.plan0(this.speed, 4.0) + this.plan1(2.0, this.heat);\n        \
+             let far = this.plan2(near, 1.0) - this.plan3(near, 8.0);\n        \
+             if (far > 100.0) {{ this.mode = \"run\"; }} else {{ this.mode = \"idle\"; }}\n        \
+             me.position = me.position + vec(this.speed * dt, 0);\n    }}\n}}\n"
+        );
+        ScriptSource::new(format!("scripts/Foe{i}.hor"), text)
+    };
+    let ms = |time: Duration| time.as_secs_f64() * 1e3;
+    let sizes = std::env::var("SCRIPTS").map_or(vec![1, 15, 106], |n| vec![n.parse().unwrap()]);
+    for scripts in sizes {
+        let sources: Vec<_> = (0..scripts).map(|i| script(i, 1)).collect();
+        let lines: usize = sources.iter().map(|source| source.text.lines().count()).sum();
+        let start = Instant::now();
+        let mut host = GameplayHost::new(sources, None, Vec::new()).unwrap();
+        let boot = start.elapsed();
+        assert!(host.vm_mut().await_native(Duration::from_secs(60)));
+        let native = start.elapsed();
+        host.record_history(256);
+        let mut world = World::new();
+        for i in 0..scripts {
+            let foe = world.spawn(format!("Foe{i}"));
+            let binding = horizon::gameplay::ScriptBinding::new(format!("Foe{i}"), Vec::new());
+            world.add(foe, binding).unwrap();
+        }
+        world.initialize_all();
+        let tick = |host: &mut GameplayHost, world: &mut World| {
+            let start = Instant::now();
+            host.step(world, DT, &TickInput::default()).unwrap();
+            start.elapsed()
+        };
+        let steady = (0..100).map(|_| tick(&mut host, &mut world)).min().unwrap();
+        let mut times = Vec::new();
+        for round in 0..9 {
+            let start = Instant::now();
+            host.reload_scripts(&mut world, &[script(0, round + 2)]).unwrap();
+            let reload = start.elapsed();
+            let first = tick(&mut host, &mut world);
+            let runs = start.elapsed();
+            assert!(host.vm_mut().await_native(Duration::from_secs(60)));
+            times.push([reload, first, runs, start.elapsed()]);
+        }
+        let middle = |at: usize| {
+            let mut all: Vec<_> = times.iter().map(|t| t[at]).collect();
+            all.sort();
+            ms(all[all.len() / 2])
+        };
+        println!(
+            "{scripts} scripts, {lines} lines: start {:.1} ms, compiled after {:.1}, a tick {:.3}; \
+             reload {:.1}, first tick {:.3}, the changed line ran after {:.1}, compiled after {:.1}",
+            ms(boot), ms(native), ms(steady), middle(0), middle(1), middle(2), middle(3)
+        );
+    }
+}
