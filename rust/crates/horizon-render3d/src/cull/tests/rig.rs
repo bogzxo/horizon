@@ -265,6 +265,8 @@ pub struct Rig {
     pub frame: u32,
     levels: u32,
     pub software: f32,
+    /// Without the jitter.
+    pub steady: bool,
     pub hardware: HardwareRaster,
     /// Changes the uniform after `gpu_view` has made it.
     pub adjust: Option<fn(&mut GpuView)>,
@@ -345,6 +347,7 @@ impl Rig {
             levels,
             software: 0.0,
             hardware: HardwareRaster::VertexPulling,
+            steady: false,
             adjust: None,
             times: None,
         }
@@ -407,6 +410,7 @@ impl Rig {
         // A different place inside the pixel in every frame, like the one for TAA.
         let offset = |base: f32| (self.frame as f32 * base).fract() - 0.5;
         let jitter = Vec2::new(offset(0.754_877_7) * 2.0 / size[0] as f32, offset(0.569_840_3) * 2.0 / size[1] as f32);
+        let jitter = if self.steady { Vec2::ZERO } else { jitter };
         view.previous = state.camera;
         let inputs = ViewInputs {
             frame: self.frame,

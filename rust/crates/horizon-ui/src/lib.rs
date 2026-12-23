@@ -52,6 +52,7 @@ pub mod diff_view;
 pub mod editor_services;
 pub mod file_browser;
 pub mod forms;
+pub mod fuzzy;
 pub mod keyboard;
 pub mod multibuffer;
 pub mod pickers;

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use glam::{Affine3A, EulerRot, Quat, Vec3};
+use glam::{Affine3A, EulerRot, Quat, Vec2, Vec3};
 use horizon::render3d::nanite::gpu::*;
 use horizon::render3d::{Camera, GiMode, Projection3D, Settings3D, View3D};
 use serde::Deserialize;
@@ -22,6 +22,21 @@ pub struct Show {
     pub room: Option<Room>,
     #[serde(default)]
     pub walk: Option<Walk>,
+    #[serde(default)]
+    pub grass: Vec<Land>,
+}
+
+/// Land with grass on it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Land {
+    /// The samples of a `GrassField` as little-endian words, relative to the project.
+    pub file: String,
+    pub origin: Vec2,
+    pub spacing: f32,
+    pub size: [u32; 2],
+    pub low: f32,
+    pub range: f32,
 }
 
 #[derive(Deserialize)]
@@ -204,7 +219,9 @@ pub fn warmth(kelvin: f32) -> Vec3 {
 impl Light {
     /// What surfaces get from everywhere when the eye is at a place, and the EV there. NaN stands for one to measure.
     pub fn fill(&self, room: Option<&Room>, eye: Vec3) -> Fill {
-        let inside = Fill { ambient: self.ambient, sky: self.sky, ev: self.ev.unwrap_or(f32::NAN) };
+        // Light probes know how much of the sky reaches each place.
+        let sky = if room.is_some_and(|room| room.probes.is_some()) { 1.0 } else { self.sky };
+        let inside = Fill { ambient: self.ambient, sky, ev: self.ev.unwrap_or(f32::NAN) };
         match (room, self.outside) {
             (Some(room), Some(outside)) => inside.towards(outside, room.outside(eye)),
             _ => inside,
@@ -220,7 +237,7 @@ impl Light {
             sky_intensity: 1.0,
             ambient: fill.ambient.into(),
             gi_intensity: fill.sky,
-            gi_mode: if fill.sky > 0.0 { GiMode::Sky } else { GiMode::Off } as u32,
+            gi_mode: if fill.sky > 0.0 { GiMode::Probes } else { GiMode::Off } as u32,
             flags: SKY_ATMOSPHERE | if self.sun_shadows { SUN_SHADOWS } else { 0 },
             tone_map: TONE_AGX,
             ..Default::default()
@@ -249,11 +266,19 @@ pub fn view(from: Vec3, to: Vec3, fov: f32, extent: [u32; 2]) -> View3D {
     let rotation = Quat::from_rotation_y((-d.x).atan2(-d.z)) * Quat::from_rotation_x(d.y.atan2(d.x.hypot(d.z)));
     let camera = Camera { position: from, rotation, projection: Projection3D::Perspective { fov }, near: 0.05 };
     let settings = Settings3D {
-        gi: GiMode::Sky,
         geometry_heap_bytes: 512 << 20,
         // Sixteen lamps shine to all sides, and each has six maps.
         shadow_pool: [8192, 8192],
         ..Settings3D::default()
     };
+    // Only what a preset says about geometry, for comparing the presets with one another.
+    let preset = match std::env::var("HORIZON_PRESET").as_deref() {
+        Ok("low") => Settings3D::low(),
+        Ok("balanced") => Settings3D::balanced(),
+        Ok("high") => Settings3D::high(),
+        _ => Settings3D::default(),
+    };
+    let settings =
+        Settings3D { threshold_px: preset.threshold_px, detail_distance: preset.detail_distance, ..settings };
     View3D { extent, camera, previous: camera, cut: false, settings, ..View3D::default() }
 }

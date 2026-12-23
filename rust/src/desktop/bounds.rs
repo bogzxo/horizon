@@ -18,6 +18,87 @@ use super::display::{
     enumerate_monitors, monitor_rect, sanitize_scale_f32,
 };
 
+/// Where a window is and how large.
+#[cfg(any(target_os = "macos", test))]
+type Place = (Option<PhysicalPosition<i32>>, PhysicalSize<u32>);
+
+/// The windows that were maximised, and where they go back to.
+///
+/// macOS can't say whether a window without a title bar is maximised, so winit gives it one for the
+/// question and takes it away again. Whatever the mouse was doing ends with that: with the question
+/// asked at each event no click arrives, and no edge can be dragged further than a step. So winit is
+/// never asked, and a window is maximised while it is where maximising has put it.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct Filled<K>(Vec<(K, Place, Place)>);
+
+#[cfg(any(target_os = "macos", test))]
+impl<K: PartialEq> Filled<K> {
+    /// Windows that were closed don't pile up beyond this.
+    const KEPT: usize = 16;
+
+    fn is(&self, window: &K, at: Place) -> bool {
+        self.0
+            .iter()
+            .any(|(of, filled, _)| of == window && *filled == at)
+    }
+    fn put(&mut self, window: K, filled: Place, before: Place) {
+        self.0.retain(|(of, ..)| *of != window);
+        self.0.truncate(Self::KEPT - 1);
+        self.0.insert(0, (window, filled, before));
+    }
+    /// Where the window was before.
+    fn take(&mut self, window: &K) -> Option<Place> {
+        let at = self.0.iter().position(|(of, ..)| of == window)?;
+        Some(self.0.remove(at).2)
+    }
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    static FILLED: std::cell::RefCell<Filled<winit::window::WindowId>> = const { std::cell::RefCell::new(Filled(Vec::new())) };
+}
+
+#[cfg(target_os = "macos")]
+fn place(window: &Window) -> Place {
+    (window.outer_position().ok(), window.outer_size())
+}
+
+/// Whether the window is maximised. Everything asks here and not winit, see [`Filled`].
+pub(crate) fn is_maximized(window: &Window) -> bool {
+    #[cfg(target_os = "macos")]
+    if !window.is_decorated() {
+        return FILLED.with_borrow(|filled| filled.is(&window.id(), place(window)));
+    }
+    window.is_maximized()
+}
+
+/// Maximises the window or puts it back where it was. Everything goes through here and not to winit,
+/// which on macOS maximises a window without a title bar but never makes it small again.
+pub(crate) fn set_maximized(window: &Window, maximized: bool) {
+    #[cfg(target_os = "macos")]
+    if !window.is_decorated() {
+        if maximized == is_maximized(window) {
+            return;
+        }
+        if maximized {
+            let before = place(window);
+            window.set_maximized(true);
+            FILLED.with_borrow_mut(|filled| filled.put(window.id(), place(window), before));
+        } else if let Some((position, size)) =
+            FILLED.with_borrow_mut(|filled| filled.take(&window.id()))
+        {
+            window.set_maximized(false);
+            let _ = window.request_inner_size(size);
+            if let Some(position) = position {
+                window.set_outer_position(position);
+            }
+        }
+        return;
+    }
+    window.set_maximized(maximized);
+}
+
 /// Standard 100% display DPI baseline on Windows/desktops.
 pub const DEFAULT_DPI: f32 = 96.0;
 
@@ -188,7 +269,7 @@ impl WindowBoundsTracker {
         let scale = sanitize_scale_f32(window.scale_factor() as f32);
         let minimized =
             inner.width == 0 || inner.height == 0 || window.is_minimized().unwrap_or(false);
-        let maximized = window.is_maximized();
+        let maximized = is_maximized(window);
         let fullscreen = window.fullscreen().is_some();
         let position = window.outer_position().ok().map(|p| [p.x, p.y]);
 
@@ -252,7 +333,7 @@ impl WindowBoundsTracker {
         if self.handling_dpi_change {
             return new_scale;
         }
-        let is_maximized = window.is_maximized();
+        let is_maximized = is_maximized(window);
         let is_minimized = window.is_minimized().unwrap_or(false);
         let is_fullscreen = window.fullscreen().is_some();
 
@@ -308,7 +389,7 @@ impl WindowBoundsTracker {
             .collect();
         let clamped = clamp_bounds_to_monitors(bounds, &monitors, self.min_size);
 
-        window.set_maximized(false);
+        set_maximized(window, false);
         let mut positioned = false;
         if let Some([x, y]) = clamped.position {
             window.set_outer_position(PhysicalPosition::new(x, y));
@@ -320,7 +401,7 @@ impl WindowBoundsTracker {
             ..clamped
         };
         if clamped.maximized {
-            window.set_maximized(true);
+            set_maximized(window, true);
         }
 
         if positioned {
@@ -349,8 +430,8 @@ impl WindowBoundsTracker {
         if target.is_empty() {
             return false;
         }
-        if window.is_maximized() {
-            window.set_maximized(false);
+        if is_maximized(window) {
+            set_maximized(window, false);
         }
         window.set_outer_position(PhysicalPosition::new(target.x, target.y));
         let _ =
@@ -593,4 +674,65 @@ pub fn clamp_bounds_to_monitors(
     bounds.position = Some([clamped_x, clamped_y]);
     bounds.size = [clamped_w, clamped_h];
     bounds
+}
+
+#[cfg(test)]
+mod filled_tests {
+    use super::*;
+
+    #[test]
+    fn a_window_is_maximised_while_it_is_where_that_has_put_it() {
+        let place = |x, y, w, h| (Some(PhysicalPosition::new(x, y)), PhysicalSize::new(w, h));
+        let (small, full) = (place(232, 142, 1280, 800), place(0, 66, 3024, 1898));
+        let mut filled = Filled::default();
+        assert!(!filled.is(&1, small));
+
+        filled.put(1, full, small);
+        assert!(filled.is(&1, full));
+        assert!(!filled.is(&2, full));
+        // Dragged away by its title, and pushed back.
+        assert!(!filled.is(&1, place(40, 90, 3024, 1898)));
+        assert!(filled.is(&1, full));
+
+        assert_eq!(filled.take(&1), Some(small));
+        assert!(!filled.is(&1, full));
+        assert_eq!(filled.take(&1), None);
+
+        for window in 0..100 {
+            filled.put(window, full, small);
+        }
+        assert!(filled.is(&99, full));
+        assert_eq!(filled.0.len(), Filled::<i32>::KEPT);
+    }
+
+    /// On macOS winit changes the frame of the window for the answer, which ends what the mouse does.
+    #[test]
+    fn nothing_but_this_file_asks_winit_whether_a_window_is_maximised() {
+        fn look(folder: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    look(&path, found);
+                } else if path.extension().is_some_and(|e| e == "rs")
+                    && !path.ends_with("desktop/bounds.rs")
+                {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let asks = |line: &&str| {
+                        line.contains(".is_maximized()") || line.contains("window.set_maximized(")
+                    };
+                    found.extend(
+                        text.lines()
+                            .filter(asks)
+                            .map(|line| format!("{}: {line}", path.display())),
+                    );
+                }
+            }
+        }
+        let mut found = Vec::new();
+        look(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut found,
+        );
+        assert!(found.is_empty(), "{found:#?}");
+    }
 }

@@ -117,6 +117,19 @@ impl Grid {
         [at % x, at / x % y, at / (x * y)]
     }
 
+    /// The probe at a place of a way through the grid on which each one stands beside the last.
+    pub fn beside(&self, step: u32) -> u32 {
+        let [mut x, mut y, z] = self.cell(step);
+        let [columns, rows, _] = self.counts;
+        if (y + z * rows) % 2 == 1 {
+            x = columns - 1 - x;
+        }
+        if z % 2 == 1 {
+            y = rows - 1 - y;
+        }
+        self.first + x + columns * (y + rows * z)
+    }
+
     pub fn home(&self, index: u32) -> Vec3 {
         self.to_world().transform_point3(Vec3::from(self.cell(index).map(|c| c as f32)))
     }
@@ -151,6 +164,19 @@ mod tests {
         assert!((grid.home(187) - corner(1.0)).length() < 1e-5);
         assert_eq!(grid.cell(100 + 11 * 4 + 11 * 2 + 5), [5, 2, 1]);
         assert!((grid.home(101) - grid.home(100)).length() - 1.0 < 1e-5);
+    }
+
+    #[test]
+    fn the_way_through_a_grid_goes_from_neighbour_to_neighbour() {
+        for size in [Vec3::new(3.0, 2.0, 4.0), Vec3::new(4.0, 3.0, 3.0), Vec3::new(4.0, 1.0, 2.0)] {
+            let grid = Grid::new(volume(size, 1.0), 7);
+            let mut way: Vec<u32> = (7..7 + grid.len()).map(|step| grid.beside(step)).collect();
+            for pair in way.windows(2) {
+                assert!((grid.home(pair[0]) - grid.home(pair[1])).length() < 1.001, "{pair:?}");
+            }
+            way.sort();
+            assert!(way.into_iter().eq(7..7 + grid.len()), "each of them once");
+        }
     }
 
     #[test]

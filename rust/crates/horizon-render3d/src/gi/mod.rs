@@ -5,17 +5,23 @@
 //! indirect light of every pixel. `gather.wgsl` turns the faces around a probe into what is kept of it, and the processor
 //! only decides which probe is next and where it stands.
 
+mod ease;
 mod grid;
+mod keep;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
+pub(crate) mod tests;
 mod work;
+
+use std::sync::Arc;
 
 use bytemuck::Zeroable;
 use horizon_nanite::gpu::GpuView;
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
 pub use self::work::draw_probes;
-use self::grid::{Grid, GpuVolumes};
+pub(crate) use self::grid::GpuVolumes;
+use self::ease::{Behind, Easing};
+use self::grid::Grid;
 use self::work::Work;
 use crate::capture::{self, view_slots};
 use crate::frame::FrameContext;
@@ -23,7 +29,7 @@ use crate::pass::*;
 use crate::resources::{Gpu, HDR_FORMAT, Target, storage_buffer, uniform_buffer};
 use crate::shaders::{COMMON, GI, TYPES};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, bind, filtering, texture_smooth};
-use crate::{GiMode, RenderWorld3D};
+use crate::{GiMode, LightStore, PageJobs, RenderWorld3D};
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 const FLAT: TextureViewDimension = TextureViewDimension::D2;
@@ -93,11 +99,20 @@ pub const PASSES: &[PassDesc] = &[
         ..GATHER_PASS
     },
     capture::FACE,
+    PassDesc {
+        entry: "vs_ease",
+        also: &["fs_ease"],
+        kind: PassKind::Draw,
+        max_storage: 0,
+        shader: &[include_str!("ease.wgsl")],
+        groups: &[&[texture_load(0, ShaderStages::FRAGMENT)]],
+    },
 ];
 const LOOKUP: usize = 0;
 const LIGHT: usize = 1;
 const SIGHT: usize = 2;
 const PLACE: usize = 3;
+const EASE: usize = 5;
 
 struct Stage {
     pipeline: wgpu::ComputePipeline,
@@ -129,7 +144,13 @@ struct Field {
     generation: u64,
     /// The one with the highest priority first.
     grids: Vec<Grid>,
+    /// What was found last. The faces of other probes are lit by it, so it goes on from bounce to bounce without delay.
     light: Target,
+    /// On the way from `light` to `shown`.
+    between: Target,
+    /// What the views see, which follows `light`.
+    shown: Target,
+    behind: Behind,
     /// How far each probe was moved, and 1 for one that counts.
     places: wgpu::Buffer,
     sight: wgpu::Buffer,
@@ -140,10 +161,15 @@ impl Field {
         let probes: u32 = grids.iter().map(Grid::len).sum();
         let rows = probes.div_ceil(COLUMNS).max(1);
         let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST;
+        let size = [COLUMNS * TILE, rows * TILE];
+        let eased = |label| Target::new(gpu, label, size, 1, HDR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
         Self {
             generation,
             grids,
-            light: Target::new(gpu, "light of the probes", [COLUMNS * TILE, rows * TILE], 1, HDR_FORMAT, usage),
+            light: Target::new(gpu, "light of the probes", size, 1, HDR_FORMAT, usage),
+            between: eased("light of the probes on its way"),
+            shown: eased("light of the probes on show"),
+            behind: Behind::default(),
             places: storage_buffer(gpu, "places of the probes", u64::from(probes.max(1)) * 16),
             sight: storage_buffer(gpu, "what the probes see", u64::from(probes.max(1)) * SIGHT_WORDS * 4),
         }
@@ -166,6 +192,14 @@ pub struct Gi {
     generations: u64,
     /// Not here while it draws, because the faces go through this folder too.
     work: Option<Work>,
+    easing: Option<Easing>,
+    /// New light comes in over some frames. Without it, it is there at once, one probe after the other. It is off until
+    /// `other_light_comes_in_without_steps` has shown that it does what it is for.
+    pub eases: bool,
+    /// Where finished light is kept, and what writes it.
+    store: Option<(Arc<dyn LightStore>, Arc<dyn PageJobs>)>,
+    /// By handle, what tells a mesh from others in every run.
+    meshes: Vec<u64>,
     views: Vec<Option<ViewState>>,
 }
 
@@ -178,7 +212,26 @@ fn is_wanted(world: &RenderWorld3D) -> bool {
 
 impl Gi {
     pub fn new(_gpu: &Gpu) -> Self {
-        Self { lookup: None, sampler: None, field: None, generations: 0, work: None, views: vec![] }
+        Self {
+            lookup: None,
+            sampler: None,
+            field: None,
+            generations: 0,
+            work: None,
+            easing: None,
+            eases: false,
+            store: None,
+            meshes: vec![],
+            views: vec![],
+        }
+    }
+
+    /// The pipelines, ahead of the first frame. Those that draw the probes only for a world that has some.
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
+        if is_wanted(world) {
+            self.lookup.get_or_insert_with(|| Stage::new(gpu, &PASSES[LOOKUP]));
+            self.work.get_or_insert_with(|| Work::new(gpu));
+        }
     }
 
     /// All light probes, those that are still to be drawn, and the faces that were drawn ahead of this frame.
@@ -189,11 +242,37 @@ impl Gi {
     /// The next world is another one.
     pub fn forget(&mut self) {
         (self.field, self.work) = (None, None);
+        self.meshes.clear();
     }
 
-    /// Light probes that have to be drawn at least once more.
+    pub fn keep_in(&mut self, store: Option<&Arc<dyn LightStore>>, jobs: &Arc<dyn PageJobs>) {
+        let same = match (&self.store, store) {
+            (Some((old, _)), Some(new)) => Arc::ptr_eq(old, new),
+            (old, new) => old.is_none() && new.is_none(),
+        };
+        if !same {
+            self.store = store.map(|store| (store.clone(), jobs.clone()));
+        }
+    }
+
+    /// Light probes that have to be drawn at least once more. At least 1 until all of their light is on show.
     pub fn probes_left(&self) -> usize {
-        self.work.as_ref().map_or(0, Work::left)
+        let on_the_way = self.field.as_ref().is_some_and(|field| !field.behind.is_there());
+        self.work.as_ref().map_or(0, Work::left).max(on_the_way.into())
+    }
+
+    /// Group 1 of a pass that asks the probes in this view, as [`probe_bindings`] has it, and generations that are others once
+    /// it has to be made again. Nothing for a view without light from probes. It holds after the step `Gi`.
+    pub(crate) fn lent(&self, view_index: usize) -> Option<([u64; 3], [(u32, BindingResource<'_>); 5])> {
+        let (field, view) = (self.field.as_ref()?, self.views.get(view_index)?.as_ref()?);
+        let entries = [
+            (0, view.volumes.as_entire_binding()),
+            (1, BindingResource::TextureView(&field.shown.view)),
+            (2, BindingResource::Sampler(self.sampler.as_ref()?)),
+            (3, field.places.as_entire_binding()),
+            (4, field.sight.as_entire_binding()),
+        ];
+        Some((view.made_for, entries))
     }
 
     /// Writes the light that arrives at each pixel from anywhere but the lamps and the sun into `ViewResources::indirect`.
@@ -205,6 +284,7 @@ impl Gi {
             if self.views[ctx.view_index].take().is_some() {
                 let usage = wgpu::TextureUsages::empty();
                 ctx.targets.indirect = Target::new(ctx.gpu, "no indirect light", [1; 2], 1, HDR_FORMAT, usage).view;
+                ctx.targets.probes = None;
                 ctx.targets.changed();
             }
             return;
@@ -240,7 +320,7 @@ impl Gi {
             ];
             let probes = [
                 (0, volumes.as_entire_binding()),
-                (1, TextureView(&field.light.view)),
+                (1, TextureView(if ctx.targets.capture { &field.light.view } else { &field.shown.view })),
                 (2, Sampler(sampler)),
                 (3, field.places.as_entire_binding()),
                 (4, field.sight.as_entire_binding()),
@@ -249,6 +329,9 @@ impl Gi {
                 bind(ctx.gpu, "indirect light", &lookup.layouts[0], &view),
                 bind(ctx.gpu, "light probes", &lookup.layouts[1], &probes),
             ];
+            if ctx.targets.probes.replace(groups[1].clone()).is_none() {
+                ctx.targets.changed();
+            }
             *slot = Some(ViewState { made_for: made_for(ctx), volumes, target, groups });
         }
         let Some(view) = slot else { return };

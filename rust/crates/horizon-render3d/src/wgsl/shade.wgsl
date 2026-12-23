@@ -4,7 +4,7 @@
 // the depth first (0 is the sky).
 //   gb_color   square roots of base colour (linear) and metallic: `let c = load(); c * c`
 //   gb_normal  pack2x16snorm of the octahedral shading normal, read as `normal_of` in geometry.wgsl does
-//   gb_params  roughness, occlusion, clearcoat, and `class | coat roughness << 4` in the 8 bits of alpha
+//   gb_params  roughness, occlusion, clearcoat (of foliage, how much light comes through), and `class | coat roughness << 4` in the 8 bits of alpha
 //   hdr        emissive light, and all of the light of an unlit surface. 0 for the sky
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var visibility: texture_2d<u32>;
@@ -16,7 +16,7 @@
 @group(2) @binding(2) var<storage, read> class_tiles: array<u32>;    // see classify.wgsl
 const CLASSES = 16u;
 const TILE_ROW = 64u;
-const STANDARD = 0u; const PROTOTYPE = 1u; const CLEARCOAT = 2u; const UNLIT = 3u;
+const STANDARD = 0u; const PROTOTYPE = 1u; const CLEARCOAT = 2u; const UNLIT = 3u; const FOLIAGE = 5u;
 
 /// Lights the surface here with one sun and a sky that never change, until deferred lighting does it.
 override FIXED_SUN: bool = false;
@@ -165,6 +165,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
             g.clearcoat = material.clearcoat;
             g.coat_roughness = material.clearcoat_roughness;
         }
+        if kind == FOLIAGE { g.clearcoat = material.reserved.x; }
     }
 
     var light = g.emissive;
@@ -191,6 +192,10 @@ fn cs_shade_clearcoat(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_in
 @compute @workgroup_size(8, 8)
 fn cs_shade_unlit(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     shade(group, local.xy, UNLIT);
+}
+@compute @workgroup_size(8, 8)
+fn cs_shade_foliage(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    shade(group, local.xy, FOLIAGE);
 }
 
 @compute @workgroup_size(8, 8)

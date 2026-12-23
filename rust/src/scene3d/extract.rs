@@ -1,21 +1,25 @@
 //! One walk over the world a frame: the pose, mesh and materials of everything that is drawn, each in the
 //! instance slot it keeps while it lives.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bytemuck::Zeroable;
 use glam::{Affine3, Vec3};
 
-use crate::assets3d::Keep;
+use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
     Camera3D, DirectionalLight3D, Exposure3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D,
-    ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WorldEnvironment3D, block_tree,
+    ReflectionProbe3D, Sky3D, SpotLight3D, SpringArm3D, ToneMap3D, WorldEnvironment3D, block_tree,
 };
 use crate::core::Color;
+use crate::physics3d::Physics3D;
+use crate::render3d::debug::MARKED;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::{
-    Camera, DebugView, GiMode, GpuLayer, LightProbeVolume, MeshHandle, Pick3D, ReflectionProbe, Settings3D, View3D,
+    Camera, DebugView, GiMode, GpuLayer, LightProbeVolume, LightStore, MeshHandle, Pick3D, PickAnswer, PickTicket,
+    ReflectionProbe, Settings3D, Stats3D, View3D,
 };
 use crate::scene::{Component, ComponentId, Entity, EntityId, World};
 
@@ -25,6 +29,8 @@ use super::materials::{MaterialTable, RunId, block_material, imported, textured}
 use super::meshes::{MeshTable, Meshes3D};
 use super::ring::Ring;
 use super::textures::{TextureTable, TextureUse};
+
+mod plants;
 
 /// More ranges than this are joined, because every range is an upload of its own.
 const MOST_RANGES: usize = 256;
@@ -47,6 +53,8 @@ pub struct ViewRequest3D {
     pub settings: Settings3D,
     pub debug: DebugView,
     pub freeze_culling: bool,
+    /// The colour of the line round what is [marked](Extractor3D::mark), in sRGB from 0 to 1.
+    pub outline: Option<[f32; 3]>,
 }
 
 impl Default for ViewRequest3D {
@@ -58,8 +66,23 @@ impl Default for ViewRequest3D {
             settings: Settings3D::default(),
             debug: DebugView::default(),
             freeze_culling: false,
+            outline: None,
         }
     }
+}
+
+/// How far a camera right below a [`SpringArm3D`] stands behind it. Physics says how long the arm is, because
+/// something may be in the way. Without physics, as in an editor, it has its full length.
+fn behind_the_pivot(world: &World, camera: EntityId, interpolation: f32) -> Vec3 {
+    let behind = || {
+        let pivot = world.parent_of(camera).flatten()?;
+        let (_, arm) = component::<SpringArm3D>(world, world.entity(pivot)?)?;
+        let physics = world.resources.get::<Physics3D>();
+        let length = physics.and_then(|physics| physics.arm_length(pivot)).unwrap_or(arm.length.max(0.0));
+        let (_, rotation, _) = world.interpolated_matrix(pivot, interpolation)?.to_scale_rotation_translation();
+        Some(rotation.normalize() * Vec3::Z * length)
+    };
+    behind().unwrap_or(Vec3::ZERO)
 }
 
 /// What a slot was made from, to see when it changes.
@@ -96,13 +119,18 @@ struct Slot {
     /// What the materials took from the texture table, and its version then.
     textures: Vec<TextureUse>,
     texture_version: u32,
-    masked: bool,
+    /// Of [`MaterialTable::raster_flags`].
+    raster: u32,
+    /// `INSTANCE_GLASS` for one with glass.
+    glass: bool,
     /// From the shape: `GpuInstance::tint`, what its size is multiplied by to get `max_scale`, and how much coarser it
     /// may be, as flags.
     look: (u32, f32, u32),
     /// The pose the instance was last made for and whether it was shown. `None` when something else about it
     /// has changed since.
     made_for: Option<(Affine3, bool)>,
+    /// Its shared parts. Never there unless [`Extractor3D::share_parts`] is on.
+    plant: Option<Box<plants::Plant>>,
 }
 
 #[derive(Clone, Copy)]
@@ -137,10 +165,17 @@ pub struct Extractor3D {
     lights: Vec<GpuLight>,
     probes: Vec<ReflectionProbe>,
     light_probes: Vec<LightProbeVolume>,
+    light: Option<Arc<dyn LightStore>>,
     views: Vec<LastView>,
     camera: Option<EntityId>,
     walks: u32,
     cut: bool,
+    marked: HashSet<EntityId>,
+    /// See [`share_parts`](Self::share_parts).
+    shares: bool,
+    /// By model, with the version of the mesh it belongs to.
+    outlines: HashMap<AssetPath, (u32, Arc<plants::Outline>)>,
+    made_parts: Vec<GpuInstance>,
 }
 
 impl Extractor3D {
@@ -148,6 +183,7 @@ impl Extractor3D {
     pub fn set_library(&mut self, library: Option<&Meshes3D>) {
         if self.meshes.set_library(library) {
             self.textures.set_library(library);
+            self.light = library.and_then(Meshes3D::light);
             for slot in self.slots.iter_mut().flatten() {
                 slot.textures.clear();
                 slot.version = 0;
@@ -165,6 +201,54 @@ impl Extractor3D {
     /// themselves.
     pub fn cut(&mut self) {
         self.cut = true;
+    }
+
+    /// With `true`, a frame that would look like the last one is not drawn again, and the layers keep their
+    /// picture. For a view inside a window that is redrawn for other reasons, such as an editor's.
+    pub fn rest_when_still(&self, on: bool) {
+        self.link.rest_when_still(on);
+    }
+
+    /// Whether the program goes on without a picture of this scene while the renderer is made, which can take
+    /// seconds. Otherwise the first frame waits for it.
+    pub fn wait_for_renderer(&self, on: bool) {
+        self.link.wait_for_renderer(on);
+    }
+
+    /// Whether the renderer has drawn this scene.
+    pub fn was_drawn(&self) -> bool {
+        self.link.drawn() > 0
+    }
+
+    /// Asks what is under a pixel of a view, counted in [`ViewRequest3D::extent`], for a caller who has no hold of
+    /// the renderer. It is drawn with the next frame and answered a few frames later, see [`picked`](Self::picked).
+    pub fn pick(&self, view: usize, pixel: [u32; 2]) -> PickTicket {
+        self.link.ask(view, pixel)
+    }
+
+    /// The answer to a [`pick`](Self::pick). Once it is not `Pending` the ticket is used up.
+    /// [`entity_at`](Self::entity_at) says which entity it is.
+    pub fn picked(&self, ticket: PickTicket) -> PickAnswer {
+        self.link.answer(ticket)
+    }
+
+    /// Chooses what [`ViewRequest3D::outline`] draws its line round, in place of what was chosen before. The children
+    /// of an entity are not part of it.
+    pub fn mark(&mut self, entities: impl IntoIterator<Item = EntityId>) {
+        let entities: HashSet<_> = entities.into_iter().collect();
+        for slot in self.slots.iter_mut().flatten() {
+            let owner = &slot.component.owner;
+            if entities.contains(owner) != self.marked.contains(owner) {
+                slot.made_for = None;
+            }
+        }
+        self.marked = entities;
+    }
+
+    /// What the renderer did for this world a few frames ago. It is kept from the first time
+    /// somebody asks, so that answer is empty.
+    pub fn read_stats(&self, into: &mut Stats3D) {
+        self.link.read_stats(into);
     }
 
     /// The entity whose [`Camera3D`] the world is seen from: the first one that is active, on an entity that
@@ -214,6 +298,7 @@ impl Extractor3D {
         let own = own.and_then(|id| {
             let (_, camera) = component::<Camera3D>(world, world.entity(id)?)?;
             let (_, rotation, position) = world.interpolated_matrix(id, interpolation)?.to_scale_rotation_translation();
+            let position = position + behind_the_pivot(world, id, interpolation);
             let projection = camera.projection();
             Some((id, Camera { position, rotation: rotation.normalize(), projection, near: camera.near }))
         });
@@ -225,6 +310,7 @@ impl Extractor3D {
                 break;
             }
         }
+        let loading = self.is_loading();
         let world = self.ring.fill(&self.instances, &self.materials, |out| {
             out.lights.extend_from_slice(&self.lights);
             out.probes.extend_from_slice(&self.probes);
@@ -253,6 +339,10 @@ impl Extractor3D {
                 if let Some(look) = look {
                     apply_look(look, &mut settings);
                 }
+                if loading {
+                    // What a light probe sees now would be wrong as soon as the next wall is there.
+                    settings.light_probe_faces = 0;
+                }
                 out.views.push(View3D {
                     layer: request.layer,
                     extent: request.extent.map(|e| e.max(1)),
@@ -262,19 +352,44 @@ impl Extractor3D {
                     settings,
                     debug: request.debug,
                     freeze_culling: request.freeze_culling,
+                    outline: request.outline.filter(|_| !self.marked.is_empty()),
                 });
             }
             out.environment = environment;
         });
         self.views.truncate(world.views.len());
-        WorldFrame3D { world, since: taken, link: self.link.clone() }
+        WorldFrame3D { world, since: taken, link: self.link.clone(), light: self.light.clone() }
     }
 
     /// The entity a pick hit, unless it is gone.
     pub fn entity_at(&self, pick: &Pick3D) -> Option<EntityId> {
-        let slot = self.slots.get(pick.instance as usize)?.as_ref()?;
-        let owner = slot.component.owner;
+        let owner = self.trunk(pick.instance)?.component.owner;
         (owner.index() as u32 == pick.entity).then_some(owner)
+    }
+
+    /// The lowest and highest corner of everything an entity itself shows, in the world, where the last frame had
+    /// it. `None` while nothing of it is ready.
+    pub fn bounds(&self, id: EntityId) -> Option<(Vec3, Vec3)> {
+        let mut at = *self.heads.get(id.index())?;
+        let mut sum: Option<(Vec3, Vec3)> = None;
+        while let Some(Some(slot)) = self.slots.get(at as usize) {
+            if slot.component.owner != id {
+                return None;
+            }
+            at = slot.next;
+            let ready = slot.mesh.and_then(|mesh| self.meshes.get(mesh).1);
+            let (Some(ready), Some((matrix, true))) = (ready, slot.made_for) else { continue };
+            let header = ready.mesh.header();
+            let (low, high) = (Vec3::from(header.bounds_min) * slot.scale, Vec3::from(header.bounds_max) * slot.scale);
+            let centre = matrix.transform_point3((low + high) * 0.5);
+            let half = (high - low).abs() * 0.5;
+            let half = matrix.matrix3.x_axis.abs() * half.x
+                + matrix.matrix3.y_axis.abs() * half.y
+                + matrix.matrix3.z_axis.abs() * half.z;
+            let (low, high) = (centre - half, centre + half);
+            sum = Some(sum.map_or((low, high), |sum| (sum.0.min(low), sum.1.max(high))));
+        }
+        sum
     }
 
     fn entity<'w>(
@@ -460,6 +575,9 @@ impl Extractor3D {
                     }
                     (slot.look, slot.made_for) = (look_of(&shape), None);
                     (slot.shape, slot.scale, slot.version) = (shape, scale, 0);
+                    if let Some(plant) = slot.plant.take() {
+                        self.uproot(*plant);
+                    }
                 }
                 return at as usize;
             }
@@ -481,20 +599,31 @@ impl Extractor3D {
             materials: None,
             textures: vec![],
             texture_version: 0,
-            masked: false,
+            raster: 0,
+            glass: false,
+            plant: None,
         };
+        let at = self.vacant();
+        self.slots[at] = Some(slot);
+        self.heads[index] = at as u32;
+        at
+    }
+
+    /// A place in the list of instances that nobody has.
+    fn vacant(&mut self) -> usize {
         let at = self.free.pop().map_or(self.slots.len(), |at| at as usize);
         if at == self.slots.len() {
             self.slots.push(None);
             self.instances.push(GpuInstance::zeroed());
             self.dirty.resize(self.instances.len().div_ceil(64), 0);
         }
-        self.slots[at] = Some(slot);
-        self.heads[index] = at as u32;
         at
     }
 
     fn instance(&mut self, walk: &Walk, entity: &Entity, at: usize, matrix: Affine3, shown: bool) {
+        if self.shares {
+            self.grow(at);
+        }
         let Some(slot) = &mut self.slots[at] else { return };
         slot.seen = self.walks;
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
@@ -508,6 +637,9 @@ impl Extractor3D {
             if !same {
                 slot.overrides.clear();
                 slot.overrides.extend(entity.components::<Material3D>().cloned());
+                if let Some(plant) = &mut slot.plant {
+                    plant.repaint();
+                }
             }
             let old = slot.materials.take();
             if let Some(ready) = ready {
@@ -532,7 +664,12 @@ impl Extractor3D {
                     }
                 }));
                 slot.materials = Some(run);
-                slot.masked = self.materials.is_masked(run);
+                let cooked = |slot: usize| {
+                    let from = ready.materials.get(slot).and_then(Option::as_ref);
+                    from.is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0)
+                };
+                slot.raster = self.materials.raster_flags(run, cooked);
+                slot.glass = self.materials.has_glass(run);
             }
             if let Some(old) = old {
                 self.materials.release(old);
@@ -562,12 +699,15 @@ impl Extractor3D {
             now.material_base = self.materials.base(run);
             now.entity = slot.component.owner.index() as u32;
             now.tint = tint;
-            now.flags = INSTANCE_VISIBLE | coarser;
+            now.flags = INSTANCE_VISIBLE | coarser | slot.raster;
+            now.user = if self.marked.contains(&slot.component.owner) { MARKED } else { 0 };
             if matrix.matrix3.determinant() < 0.0 {
                 now.flags |= INSTANCE_MIRRORED;
             }
-            if slot.masked {
-                now.flags |= INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED;
+            if slot.glass {
+                // Glass goes the masked way, which the compute rasteriser doesn't have.
+                now.flags &= !INSTANCE_NO_HOLES;
+                now.flags |= INSTANCE_GLASS | INSTANCE_FORCE_MASKED;
             }
             if !cast_shadows {
                 now.flags |= INSTANCE_NO_SHADOW;
@@ -581,6 +721,7 @@ impl Extractor3D {
                 (true, false) => (old.prev_world, old.prev_max_scale),
             };
         }
+        self.place_parts(at, &mut now);
         self.write(at, now);
     }
 
@@ -617,6 +758,9 @@ impl Extractor3D {
                 self.materials.release(run);
             }
             slot.textures.into_iter().for_each(|texture| self.textures.release(texture));
+            if let Some(plant) = slot.plant {
+                self.uproot(*plant);
+            }
             self.write(at, GpuInstance::zeroed());
             self.free.push(at as u32);
         }
@@ -772,4 +916,32 @@ fn apply_look(look: &WorldEnvironment3D, settings: &mut Settings3D) {
     settings.exposure_ev100 = look.exposure_ev100;
     settings.white_temperature = look.white_temperature;
     settings.white_tint = look.white_tint;
+    // A scene may ask for less than the settings allow, not for more.
+    settings.threshold_px = settings.threshold_px.max(look.detail_error);
+    settings.triangle_budget = match (settings.triangle_budget, look.triangle_budget) {
+        (0, budget) | (budget, 0) => budget,
+        (allowed, wanted) => allowed.min(wanted),
+    };
+    if look.detail_distance > 0.0 && (settings.detail_distance <= 0.0 || look.detail_distance < settings.detail_distance) {
+        settings.detail_distance = look.detail_distance;
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    #[test]
+    fn a_scene_asks_for_less_detail_and_not_for_more() {
+        let after = |look: WorldEnvironment3D, settings: Settings3D| {
+            let mut settings = settings;
+            apply_look(&look, &mut settings);
+            (settings.threshold_px, settings.triangle_budget, settings.detail_distance)
+        };
+        let of = |threshold_px, triangle_budget, detail_distance| Settings3D { threshold_px, triangle_budget, detail_distance, ..Default::default() };
+        let look = WorldEnvironment3D { detail_error: 2.0, triangle_budget: 500, detail_distance: 40.0, ..Default::default() };
+        assert_eq!(after(WorldEnvironment3D::default(), of(0.5, 700, 30.0)), (0.5, 700, 30.0));
+        assert_eq!(after(look.clone(), of(1.0, 0, 0.0)), (2.0, 500, 40.0));
+        assert_eq!(after(look, of(4.0, 300, 20.0)), (4.0, 300, 20.0));
+    }
 }

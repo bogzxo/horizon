@@ -9,9 +9,9 @@ use crate::assets3d::{
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::{BlockKey, BlockSpec};
 use crate::core::threading::WorkScheduler;
-use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
+use crate::render3d::nanite::mesh3d::import::{ImportedMaterial, ModelOutline};
 use crate::render3d::nanite::{CookOptions, MeshAsset};
-use crate::render3d::MeshHandle;
+use crate::render3d::{LightStore, MeshHandle};
 use crate::scene::{ComponentId, World};
 
 /// A mesh that can be drawn.
@@ -47,6 +47,10 @@ pub trait MeshLibrary3D: Send {
     fn version(&self) -> u64;
     /// Nobody needs the mesh or texture any more.
     fn release(&mut self, ticket: CookTicket);
+    /// Where the finished light of light probes is kept. Without one it is worked out in every run.
+    fn light(&self) -> Option<Arc<dyn LightStore>> {
+        None
+    }
     /// Textures are loaded on it. Without one nothing has any.
     fn work(&self) -> Option<Arc<WorkScheduler>> {
         None
@@ -56,6 +60,10 @@ pub trait MeshLibrary3D: Send {
         None
     }
     fn texture_state(&self, _ticket: CookTicket) -> Option<CookState<TextureFile>> {
+        None
+    }
+    /// The nodes of a model and the names of its meshes, for models that are drawn in parts. Read at once.
+    fn outline(&self, _model: &AssetPath) -> Option<ModelOutline> {
         None
     }
     /// Gives the colliders of a world the shapes of the meshes they stand beside. Called before every tick.
@@ -101,6 +109,10 @@ impl MeshLibrary3D for CookService {
         CookService::release(self, ticket);
     }
 
+    fn light(&self) -> Option<Arc<dyn LightStore>> {
+        CookService::light(self)
+    }
+
     fn work(&self) -> Option<Arc<WorkScheduler>> {
         Some(CookService::work(self).clone())
     }
@@ -111,6 +123,10 @@ impl MeshLibrary3D for CookService {
 
     fn texture_state(&self, ticket: CookTicket) -> Option<CookState<TextureFile>> {
         CookService::texture_state(self, ticket)
+    }
+
+    fn outline(&self, model: &AssetPath) -> Option<ModelOutline> {
+        CookService::outline(self, model).ok()
     }
 
     fn provide_collisions(&mut self, world: &mut World) {
@@ -141,6 +157,9 @@ impl Meshes3D {
     /// See [`MeshLibrary3D::provide_collisions`].
     pub fn provide_collisions(&self, world: &mut World) {
         self.lock().provide_collisions(world);
+    }
+    pub(super) fn light(&self) -> Option<Arc<dyn LightStore>> {
+        self.lock().light()
     }
     pub(super) fn lock(&self) -> MutexGuard<'_, dyn MeshLibrary3D + 'static> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -351,6 +370,11 @@ impl MeshTable {
                 entry.poll(&mut *library, epoch);
             }
         }
+    }
+
+    /// See [`MeshLibrary3D::outline`].
+    pub fn outline(&self, model: &AssetPath) -> Option<ModelOutline> {
+        self.library.as_ref()?.lock().outline(model)
     }
 
     /// Whether an instance waits for its mesh.

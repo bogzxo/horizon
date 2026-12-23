@@ -244,6 +244,22 @@ fn only_the_canvas_pipelines_that_are_drawn_are_compiled() {
 }
 
 #[test]
+#[ignore = "requires a WebGPU adapter"]
+fn a_first_frame_takes_the_pipeline_that_was_warmed_beside_it() {
+    use horizon::graphics::{GraphicsDevice, Renderer2D};
+    let gpu = pollster::block_on(GraphicsDevice::headless()).unwrap();
+    let target = gpu.target(256, 256).unwrap();
+    let mut canvas = Canvas::new();
+    canvas.fill_rect(Rect::new(10., 10., 100., 40.), Color::WHITE);
+    std::thread::scope(|beside| {
+        beside.spawn(|| gpu.warm_canvas(target.format()));
+        let mut renderer = Renderer2D::offscreen(&gpu);
+        renderer.render(&target, &canvas, Some(Color::BLACK)).unwrap();
+    });
+    assert_eq!(gpu.canvas_pipeline_count(), 1);
+}
+
+#[test]
 fn editor_autoscroll_repaint() {
     use horizon::input::{InputEvent, MouseButton, Phase, Pointer};
     let view = Rect::new(0., 0., 900., 700.);

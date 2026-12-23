@@ -115,6 +115,32 @@ fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f
     return sum / max(weight, 1.0e-9);
 }
 
+/// Lux at a point in the air, the mean over all ways a surface could face there, and the share of the sky. The four corners of a
+/// tetrahedron give the mean of everything a probe's tile can hold but its finest detail.
+fn volume_air(v: ProbeVolume, p: vec3<f32>) -> vec4<f32> {
+    var ways = array<vec3<f32>, 4>(vec3<f32>(0.57735), vec3<f32>(0.57735, -0.57735, -0.57735),
+        vec3<f32>(-0.57735, 0.57735, -0.57735), vec3<f32>(-0.57735, -0.57735, 0.57735));
+    let last = vec3<f32>(v.counts) - 1.0;
+    let grid = clamp(to_world(v.to_grid, p), vec3<f32>(0.0), last);
+    let cell = clamp(floor(grid), vec3<f32>(0.0), last - 1.0);
+    let part = grid - cell;
+    let seen = sight_around(v, vec3<i32>(cell), part);
+    var sum = vec4<f32>(0.0);
+    var weight = 0.0;
+    for (var i = 0u; i < 8u; i++) {
+        if seen[i] <= 0.0 { continue; }
+        let corner = vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u);
+        let c = vec3<u32>(cell) + corner;
+        let index = v.first + c.x + v.counts.x * (c.y + v.counts.y * c.z);
+        if probe_places[index].w <= 0.0 { continue; }
+        let shares = mix(1.0 - part, part, vec3<f32>(corner));
+        let counts = (shares.x * shares.y * shares.z + 1.0e-4) * seen[i];
+        for (var way = 0u; way < 4u; way++) { sum += probe_lux(index, ways[way]) * counts * 0.25; }
+        weight += counts;
+    }
+    return sum / max(weight, 1.0e-9);
+}
+
 /// How much a volume counts at a point, from 0 outside to 1.
 fn volume_share(v: ProbeVolume, p: vec3<f32>) -> f32 {
     let at = to_world(v.to_grid, p);

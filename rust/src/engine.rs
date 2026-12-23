@@ -2019,9 +2019,14 @@ impl GameEngine {
         }
         crate::sound::sync_scene_audio(self);
         let single = std::mem::take(&mut self.scenes.single_step);
+        #[cfg(feature = "nanite")]
+        let waits = !single && self.waits_for_3d(elapsed);
+        #[cfg(not(feature = "nanite"))]
+        let waits = false;
+        let paused = self.scenes.paused || waits;
         let scaled = if single {
             self.physics.step_seconds() as f32
-        } else if self.scenes.paused {
+        } else if paused {
             0.
         } else {
             let delta = dt * self.time_scale.max(0.);
@@ -2029,7 +2034,7 @@ impl GameEngine {
         };
         self.total_time += scaled as f64;
         let updating = stages.stage(FrameStage::Update);
-        if !self.scenes.paused || single {
+        if !paused || single {
             #[cfg(feature = "effects")]
             self.tick_services(scaled);
             let lap = Lap::start(&self.loops);
@@ -2106,7 +2111,7 @@ impl GameEngine {
         frame.viewport = self.viewport;
         frame.scale_factor = self.scale_factor;
         frame.clear_color = self.clear_override.unwrap_or(self.config.clear_color);
-        frame.interpolation = if self.scenes.paused || single {
+        frame.interpolation = if paused || single {
             1.
         } else {
             self.physics.alpha()
@@ -2145,6 +2150,12 @@ impl GameEngine {
                 }
             }
         });
+        #[cfg(feature = "nanite")]
+        if waits {
+            let progress = crate::loading::ScreenProgress { fraction: 0.0, indeterminate: true };
+            crate::loading::screen::draw_bar(&mut frame.ui_canvas, frame.viewport, progress, self.runtime);
+            self.scenes.commands.request_redraw_after(Duration::from_millis(16));
+        }
         self.after_draw(dt);
         if let Some(after) = frame.wake_after {
             self.scenes
@@ -2196,11 +2207,35 @@ impl GameEngine {
             .find_map(|(i, layer)| layer.scene3d.active_camera(&layer.world).map(|_| i))
     }
 
+    /// Whether the game is held because its first 3D picture isn't there yet, see
+    /// [`StartWithRenderer3D`](crate::scene3d::StartWithRenderer3D).
+    #[cfg(feature = "nanite")]
+    fn waits_for_3d(&mut self, elapsed: f32) -> bool {
+        use crate::scene3d::StartWithRenderer3D;
+        if !self.resources.contains::<StartWithRenderer3D>() {
+            return false;
+        }
+        let Some(i) = self.layer_in_3d() else {
+            return false;
+        };
+        let drawn = self.scenes.layers[i].scene3d.was_drawn();
+        let start = self.resources.get_or_default::<StartWithRenderer3D>();
+        start.held += elapsed;
+        if drawn || start.held > StartWithRenderer3D::LONGEST {
+            self.resources.remove::<StartWithRenderer3D>();
+            return false;
+        }
+        true
+    }
+
     #[cfg(feature = "nanite")]
     fn extract_3d(&mut self, i: usize, frame: &mut Frame) {
         let pipeline = self.resources.get::<crate::scene3d::Pipeline3D>().cloned().unwrap_or_default();
         let layer = &mut self.scenes.layers[i];
         layer.scene3d.set_library(self.resources.get::<crate::scene3d::Meshes3D>());
+        if self.resources.contains::<crate::scene3d::StartWithRenderer3D>() {
+            layer.scene3d.wait_for_renderer(true);
+        }
         let pixels = |logical: f32| (logical * frame.scale_factor).round() as u32;
         let view = crate::scene3d::ViewRequest3D {
             layer: crate::scene3d::GAME_LAYER,
@@ -2209,6 +2244,7 @@ impl GameEngine {
             settings: pipeline.settings,
             debug: pipeline.debug,
             freeze_culling: pipeline.freeze_culling,
+            outline: None,
         };
         frame.world3d = Some(layer.scene3d.extract(&layer.world, frame.interpolation, &[view]));
         if layer.scene3d.is_loading() {
@@ -2246,6 +2282,65 @@ mod transition_tests {
         };
         assert!(engine.route_window_input(&motion, 1., 0.).handled);
         assert_eq!(engine.input.mouse, glam::Vec2::new(200., 100.));
+    }
+    #[test]
+    fn mouse_events_of_a_window_reach_the_widget_under_the_pointer_at_twice_the_size() {
+        use crate::layout::Style;
+        use crate::ui::{Action, Ui, controls::Button};
+        use winit::dpi::PhysicalPosition;
+        use winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
+        struct Window(Ui, usize);
+        impl Scene for Window {
+            fn update(&mut self, ctx: &mut SceneContext<'_>, dt: f32) {
+                ctx.update_ui(&mut self.0, dt);
+                let clicks = self.0.drain_actions();
+                self.1 += clicks
+                    .filter(|(_, action)| matches!(action, Action::Pressed))
+                    .count();
+                ctx.resources.insert(self.1);
+            }
+        }
+        let mut ui = Ui::new();
+        let button = ui.add(Button::new("Run"));
+        ui.set_style(
+            button,
+            Style {
+                anchor: crate::core::Origin::TopLeft,
+                position: glam::Vec2::new(100., 40.),
+                size: glam::Vec2::new(80., 24.),
+                ..Default::default()
+            },
+        );
+        let mut engine = GameEngine::default();
+        engine.resize([1280, 800], 2.);
+        engine.start(Window(ui, 0));
+        engine.tick(0.016);
+        let mut click = |x: f64, y: f64| {
+            let device_id = DeviceId::dummy();
+            let button = |state| WindowEvent::MouseInput {
+                device_id,
+                state,
+                button: MouseButton::Left,
+            };
+            let position = PhysicalPosition::new(x * 2., y * 2.);
+            for event in [
+                WindowEvent::CursorMoved {
+                    device_id,
+                    position,
+                },
+                button(ElementState::Pressed),
+                button(ElementState::Released),
+            ] {
+                assert!(engine.route_window_input(&event, 2., 0.).handled);
+                engine.tick(0.016);
+            }
+            *engine.resources.get::<usize>().unwrap()
+        };
+        // Just inside two corners, and outside where a point taken for a pixel would land.
+        assert_eq!(click(102., 42.), 1);
+        assert_eq!(click(178., 62.), 2);
+        assert_eq!(click(204., 84.), 2);
+        assert_eq!(click(51., 21.), 2);
     }
     #[test]
     fn direct_ui_scales_pixel_titles_before_input_and_draw() {

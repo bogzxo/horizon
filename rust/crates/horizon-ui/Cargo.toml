@@ -21,6 +21,8 @@ horizon-tooling.workspace = true
 glam.workspace = true
 serde_json = "1"
 unicode-segmentation = "1"
+# How well what was typed goes with a name, and which of its letters it is.
+nucleo-matcher = "0.3"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 # What the system says about light or dark, the accent colour, reduced motion and transparency and contrast; on the

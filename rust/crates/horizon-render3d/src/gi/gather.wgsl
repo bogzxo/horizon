@@ -6,7 +6,8 @@ struct Gather {                       // 96 bytes, uniform
     cell: vec3<u32>, slot: u32,       // where it is in the grid; where its answer goes
 }
 struct Answer {                       // 48 bytes
-    backs: f32, back: f32, front: f32, pad: f32,       // share of directions with backs; distance of the nearest back and front
+    // Share of directions with backs; distance of the nearest back and front; the mean light from everywhere, any unit.
+    backs: f32, back: f32, front: f32, light: f32,
     to_back: vec3<f32>, pad1: f32,
     to_front: vec3<f32>, pad2: f32,
 }
@@ -36,9 +37,8 @@ fn from_square(place: vec2<f32>) -> vec3<f32> {
 }
 /// Faces look along +x, -x, +y, -y, +z and -z, as `face_rotation` in capture/mod.rs turns them.
 fn forward_of(face: u32) -> vec3<f32> {
-    var way = vec3<f32>(0.0);
-    way[face >> 1u] = select(1.0, -1.0, (face & 1u) == 1u);
-    return way;
+    // FXC, which DX12 has without dxcompiler.dll, can't write to a part of a vector that a number picks.
+    return vec3<f32>(vec3<u32>(face >> 1u) == vec3<u32>(0u, 1u, 2u)) * select(1.0, -1.0, (face & 1u) == 1u);
 }
 fn up_of(face: u32) -> vec3<f32> { return select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), (face >> 1u) == 1u); }
 
@@ -135,5 +135,13 @@ fn cs_probe_place(@builtin(local_invocation_index) local: u32) {
         if found[i].y < mine.y { mine.y = found[i].y; at.x = pixels[i].x; }
         if found[i].z < mine.z { mine.z = found[i].z; at.y = pixels[i].y; }
     }
-    answers[gather.slot] = Answer(mine.x / (4.0 * HALF_TURN), mine.y, mine.z, 0.0, normalize(way_of(at.x)), 0.0, normalize(way_of(at.y)), 0.0);
+    var light = 0.0;
+    var all = 0.0;
+    for (var block = 0u; block < 1536u; block++) {
+        let at = BLOCKS + block * 8u;
+        let share = length(vec3<f32>(faces[at + 4u], faces[at + 5u], faces[at + 6u]));
+        light += dot(vec3<f32>(faces[at], faces[at + 1u], faces[at + 2u]), vec3<f32>(0.2126, 0.7152, 0.0722)) * share;
+        all += share;
+    }
+    answers[gather.slot] = Answer(mine.x / (4.0 * HALF_TURN), mine.y, mine.z, light / all, normalize(way_of(at.x)), 0.0, normalize(way_of(at.y)), 0.0);
 }

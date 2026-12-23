@@ -69,7 +69,11 @@ struct Narrowing {
     items: Vec<CompletionItem>,
     edits: Vec<Vec<horizon_tooling::lsp_features::TextEdit>>,
     start: TextPosition,
-    stamp: (u64, TextPosition, TextPosition),
+    /// The end of what is replaced, and where the caret was when it was.
+    end: TextPosition,
+    asked: TextPosition,
+    /// `None` until the list is up.
+    stamp: Option<(u64, TextPosition, TextPosition)>,
 }
 
 #[derive(Default)]
@@ -107,22 +111,23 @@ fn one_line(text: String) -> String {
     }
 }
 
-/// How well a completion's label goes with what was typed, lower is better, `None` for not at
-/// all: the same start, the same start apart from case, within it, or its letters in order.
-fn completion_rank(label: &str, typed: &str) -> Option<u8> {
-    if typed.is_empty() || label.starts_with(typed) {
-        return Some(0);
-    }
-    let label = label.to_lowercase();
-    let typed = typed.to_lowercase();
-    if label.starts_with(&typed) {
-        return Some(1);
-    }
-    if label.contains(&typed) {
-        return Some(2);
-    }
-    let mut letters = label.chars();
-    typed.chars().all(|c| letters.any(|l| l == c)).then_some(3)
+/// More rows than anybody scrolls through. What is left out comes back as more is typed.
+const MOST_ROWS: usize = 300;
+
+/// The items that go with what was typed, the best first. With nothing typed yet what was taken lately comes
+/// first and the rest stays as the host ranked it.
+fn ranked(items: &[CompletionItem], typed: &str) -> Vec<usize> {
+    let score = |item: &CompletionItem| {
+        let name = item.filter.as_deref().unwrap_or(&item.label);
+        crate::fuzzy::fuzzy_score(name, typed).map(|score| score + item.boost)
+    };
+    let scores = items.iter().enumerate();
+    let mut scores: Vec<(i64, usize)> = scores
+        .filter_map(|(i, item)| Some((-score(item)?, i)))
+        .collect();
+    scores.sort_unstable();
+    scores.truncate(MOST_ROWS);
+    scores.into_iter().map(|(_, i)| i).collect()
 }
 
 impl CodeEditor {
@@ -426,11 +431,11 @@ impl CodeEditor {
     // ---- Completions that narrow while typing ----------------------------------------------
 
     /// Hand over the completions, or refreshed ones for the word being typed, and keep them up:
-    /// every letter typed after this narrows them here (prefix first, then within, then letters
-    /// in order) and the list is never closed and opened again in between, until the caret leaves
-    /// the word, the list is empty or the host hands over others. The items are shown as they are
-    /// now, the host's own ranking and filtering. `replace` is where an accepted one goes, the
-    /// word before the caret when `None`; `additional_edits` is indexed like `items`.
+    /// every letter typed after this narrows them here (see [`crate::fuzzy`]) and the list is never
+    /// closed and opened again in between, until the caret leaves the word, the list is empty or the
+    /// host hands over others. Those that don't go with what is typed already are left out. `replace`
+    /// is where an accepted one goes, the word before the caret when `None`; `additional_edits` is
+    /// indexed like `items`.
     pub fn update_completions(
         &mut self,
         items: Vec<CompletionItem>,
@@ -450,20 +455,53 @@ impl CodeEditor {
             },
             |range| range.start,
         );
-        let stamp = (self.doc.version(), caret, self.doc.anchor());
-        self.services.set_completions_with_lsp_edits(
-            &self.doc,
-            items.clone(),
-            replace,
-            additional_edits.clone(),
-        );
         self.request_carets = None;
         self.hosting.narrowing = Some(Narrowing {
             items,
             edits: additional_edits,
             start,
-            stamp,
+            end: replace.map_or(caret, |range| range.end),
+            asked: caret,
+            stamp: None,
         });
+        self.narrow_completions();
+    }
+
+    /// What was learned about the item with this [`CompletionItem::id`] since the list was handed over: Markdown
+    /// for the card, and edits elsewhere that go in with it.
+    pub fn document_completion(
+        &mut self,
+        id: usize,
+        documentation: &str,
+        edits: Vec<horizon_tooling::lsp_features::TextEdit>,
+    ) {
+        if let Some(narrowing) = &mut self.hosting.narrowing
+            && let Some(at) = narrowing.items.iter().position(|item| item.id == id)
+        {
+            narrowing.items[at].documentation = Some(documentation.to_owned());
+            if !edits.is_empty() {
+                narrowing.edits.resize_with(narrowing.items.len(), Vec::new);
+                narrowing.edits[at].clone_from(&edits);
+            }
+        }
+        if self.services.document_completion(id, documentation, edits) {
+            self.annotations.request_redraw();
+        }
+    }
+
+    /// Writes edits above the caret that belong to what was just written. They are undone with it.
+    pub fn apply_import(
+        &mut self,
+        edits: &[horizon_tooling::lsp_features::TextEdit],
+        encoding: horizon_tooling::PositionEncodingKind,
+    ) -> bool {
+        let applied = crate::editor_services::apply_lsp_edits(&mut self.doc, edits, encoding);
+        if applied {
+            self.reconcile_folds();
+            self.ensure_highlight();
+            self.annotations.request_redraw();
+        }
+        applied
     }
 
     /// Whether completions handed to `update_completions` are being narrowed as typing goes on.
@@ -479,18 +517,26 @@ impl CodeEditor {
         };
         let caret = self.doc.caret();
         let stamp = (self.doc.version(), caret, self.doc.anchor());
-        if narrowing.stamp == stamp && !self.services.completions().is_empty() {
+        let fresh = narrowing.stamp.is_none();
+        if narrowing.stamp == Some(stamp) && !self.services.completions().is_empty() {
             return;
         }
         let start = narrowing.start;
-        let typed = (!self.services.completions().is_empty()
+        let typed = ((fresh || !self.services.completions().is_empty())
             && !self.doc.has_selection()
             && self.doc.extra_carets().is_empty()
             && caret.line == start.line
             && caret.column >= start.column)
             .then(|| self.doc.line_at(caret.line).get(start.column..caret.column))
             .flatten()
-            .filter(|typed| typed.chars().all(|c| c.is_alphanumeric() || c == '_'))
+            // What the host takes for the word can have other characters in it, but those typed since are letters.
+            .filter(|typed| {
+                let since = typed.get(narrowing.asked.column.saturating_sub(start.column)..);
+                since
+                    .unwrap_or(typed)
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_')
+            })
             .map(str::to_owned);
         let Some(typed) = typed else {
             // Left the word: nothing is narrowed and the list is closed the way it always was.
@@ -498,24 +544,16 @@ impl CodeEditor {
             return;
         };
         let narrowing = self.hosting.narrowing.as_ref().expect("checked above");
-        let mut ranked: Vec<(u8, usize)> = narrowing
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, item)| completion_rank(&item.label, &typed).map(|rank| (rank, i)))
-            .collect();
-        ranked.sort_by_key(|&(rank, i)| (rank, i));
-        let items: Vec<CompletionItem> = ranked
-            .iter()
-            .map(|&(_, i)| narrowing.items[i].clone())
-            .collect();
+        let ranked = ranked(&narrowing.items, &typed);
+        let items: Vec<CompletionItem> =
+            ranked.iter().map(|&i| narrowing.items[i].clone()).collect();
         let edits: Vec<Vec<horizon_tooling::lsp_features::TextEdit>> = if narrowing.edits.is_empty()
         {
             Vec::new()
         } else {
             ranked
                 .iter()
-                .map(|&(_, i)| narrowing.edits.get(i).cloned().unwrap_or_default())
+                .map(|&i| narrowing.edits.get(i).cloned().unwrap_or_default())
                 .collect()
         };
         if items.is_empty() {
@@ -523,11 +561,14 @@ impl CodeEditor {
             self.services.close_completions();
             return;
         }
-        let range = TextRange::new(start, caret);
+        // The end is behind the caret for a host that replaces the rest of the word, and goes along with it.
+        let behind = narrowing.end.column.saturating_sub(narrowing.asked.column);
+        let range = TextRange::new(start, TextPosition::new(caret.line, caret.column + behind));
         self.services
             .set_completions_with_lsp_edits(&self.doc, items, Some(range), edits);
+        self.services.mark_typed(&typed);
         if let Some(narrowing) = self.hosting.narrowing.as_mut() {
-            narrowing.stamp = stamp;
+            narrowing.stamp = Some(stamp);
         }
     }
 
@@ -767,6 +808,20 @@ impl CodeEditor {
         ranges
     }
 
+    /// Puts the caret at the partner of the bracket it touches, on the same side of it. `false`
+    /// where it touches none.
+    pub fn go_to_bracket(&mut self) -> bool {
+        let Some((here, there)) = compute_bracket_pair(&self.doc, |line| self.line_spans(line))
+        else {
+            return false;
+        };
+        let behind = usize::from(self.doc.caret().column > here.column);
+        self.doc
+            .move_to(TextPosition::new(there.line, there.column + behind), false);
+        self.reveal_caret();
+        true
+    }
+
     /// Whether a line starts a range that folds (the chevron in the gutter is there for it).
     pub fn can_fold(&self, line: usize) -> bool {
         if line >= self.doc.line_count() {
@@ -851,12 +906,42 @@ mod tests {
 
     #[test]
     fn rank_prefers_the_start_then_within_then_letters_in_order() {
-        assert_eq!(completion_rank("println", "pri"), Some(0));
-        assert_eq!(completion_rank("Println", "pri"), Some(1));
-        assert_eq!(completion_rank("eprintln", "pri"), Some(2));
-        assert_eq!(completion_rank("push_item", "pitm"), Some(3));
-        assert_eq!(completion_rank("push", "xyz"), None);
-        assert_eq!(completion_rank("anything", ""), Some(0));
+        let item = |label: &str, boost| CompletionItem {
+            label: label.into(),
+            boost,
+            ..CompletionItem::default()
+        };
+        let items = [
+            item("eprintln", 0),
+            item("Println", 0),
+            item("push", 0),
+            item("println", 0),
+            item("apron", 30),
+        ];
+        assert_eq!(ranked(&items, "pri"), [3, 1, 0]);
+        assert_eq!(ranked(&items, "pus"), [2]);
+        assert!(ranked(&items, "xyz").is_empty());
+        // Nothing typed yet, so what was taken lately and then the host's order.
+        assert_eq!(ranked(&items, ""), [4, 0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn the_caret_goes_to_the_other_bracket_and_back_on_the_same_side() {
+        let mut editor = CodeEditor::new("fn a() {\n    b(1);\n}\n");
+        let at = |line, column| TextPosition::new(line, column);
+        // In front of the opening one, then behind it.
+        editor.document_mut().move_to(at(0, 7), false);
+        assert!(editor.go_to_bracket());
+        assert_eq!(editor.document().caret(), at(2, 0));
+        assert!(editor.go_to_bracket());
+        assert_eq!(editor.document().caret(), at(0, 7));
+        editor.document_mut().move_to(at(0, 8), false);
+        assert!(editor.go_to_bracket());
+        assert_eq!(editor.document().caret(), at(2, 1));
+        // None touched, nothing moves.
+        editor.document_mut().move_to(at(0, 1), false);
+        assert!(!editor.go_to_bracket());
+        assert_eq!(editor.document().caret(), at(0, 1));
     }
 
     #[test]
@@ -957,7 +1042,8 @@ mod tests {
             None,
             Vec::new(),
         );
-        assert_eq!(editor.services().completions().len(), 3);
+        // What doesn't go with the word was offered for an earlier one.
+        assert_eq!(editor.services().completions().len(), 2);
         editor.insert_text("i");
         editor.narrow_completions();
         let labels: Vec<_> = editor

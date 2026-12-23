@@ -102,6 +102,7 @@ pub fn completion_items(
                     .unwrap_or_else(|| item.text.clone()),
             ),
             kind: Some(item.kind.to_owned()),
+            ..CompletionItem::default()
         });
         extra.push(item.additional_edits.clone());
         if items.len() >= MOST_COMPLETIONS {
@@ -248,6 +249,7 @@ pub fn signature_help(help: &LspSignatureHelp) -> Option<SignatureHelp> {
         documentation: (!documentation.is_empty()).then_some(documentation),
         active_parameter: (!parameters.is_empty()).then_some(0),
         parameters,
+        language: String::new(),
     })
 }
 

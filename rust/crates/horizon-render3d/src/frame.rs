@@ -3,10 +3,11 @@
 
 use horizon_nanite::gpu::GpuEnvironment;
 
+use crate::at_once::join;
 use crate::pass::PassDesc;
 use crate::resources::{Gpu, SceneResources, ViewResources};
 use crate::{HardwareRaster, RenderWorld3D, SoftwareRaster, View3D};
-use crate::{cull, debug, fog, gi, glass, light, material, post, probe, raster, shadow, sky, stream};
+use crate::{cull, debug, fog, gi, glass, grass, light, material, post, probe, raster, shadow, sky, stream};
 
 /// The two occlusion passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -48,6 +49,8 @@ pub enum Step {
     Classify,
     Shade,
     Motion,
+    /// Over what the steps before it have left, as grass is in no visibility buffer.
+    Grass,
     Gtao,
     Gi,
     Reflections,
@@ -97,6 +100,7 @@ pub const FRAME: &[Step] = &[
     Classify,
     Shade,
     Motion,
+    Grass,
     Gtao,
     Gi,
     Reflections,
@@ -142,6 +146,7 @@ impl Step {
             Classify => "classify",
             Shade => "shade",
             Motion => "motion",
+            Grass => "grass",
             Gtao => "gtao",
             Gi => "gi",
             Reflections => "reflections",
@@ -198,26 +203,47 @@ pub struct Passes {
     pub sky: sky::Sky,
     pub fog: fog::Fog,
     pub glass: glass::Glass,
+    pub grass: grass::Grass,
     pub debug: debug::Debug,
 }
 
 impl Passes {
     pub fn new(gpu: &Gpu) -> Self {
+        // Those that compile much.
+        let ((cull, light), (material, post)) = join(
+            || join(|| cull::Cull::new(gpu), || light::Light::new(gpu)),
+            || join(|| material::Material::new(gpu), || post::Post::new(gpu)),
+        );
         Self {
             stream: stream::Stream::new(gpu),
-            cull: cull::Cull::new(gpu),
+            cull,
             raster: raster::Raster::new(gpu),
             shadow: shadow::Shadow::new(gpu),
-            light: light::Light::new(gpu),
-            material: material::Material::new(gpu),
-            post: post::Post::new(gpu),
+            light,
+            material,
+            post,
             gi: gi::Gi::new(gpu),
             probe: probe::Probe::new(gpu),
             sky: sky::Sky::new(gpu),
             fog: fog::Fog::new(gpu),
             glass: glass::Glass::new(gpu),
+            grass: grass::Grass::new(gpu),
             debug: debug::Debug::new(gpu),
         }
+    }
+
+    /// Makes now what the passes would else make when they are first used, see
+    /// [`Render3D::make`](crate::Render3D::make). Every pass that puts something off like that has a line here.
+    pub fn make(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, view: &View3D) {
+        let choice = self.raster.software.choose(&view.settings, crate::view::render_size(view));
+        let raster = &mut self.raster;
+        let one = || {
+            join(|| raster.hardware.make(gpu, choice.hardware), || raster.software.make(gpu, choice.software));
+            raster.merge.make(gpu, choice.software);
+        };
+        let two = || join(|| self.light.make(gpu), || self.debug.make(gpu));
+        let three = || join(|| self.shadow.make(gpu, scene, view.settings.shadow_pool), || self.gi.make(gpu, world));
+        join(one, || join(two, three));
     }
 
     /// One step. Tests can record any part of the frame with it.
@@ -233,17 +259,18 @@ impl Passes {
             SoftwareRaster(pass) => self.raster.software.record(ctx, pass),
             MergeSoftware(pass) => self.raster.merge.record(ctx, pass, &self.raster.software),
             Hzb(pass) => self.cull.hzb(ctx, pass),
-            ShadowPages => self.shadow.record(ctx),
+            ShadowPages => self.shadow.record(ctx, self.stream.loaded()),
             LightMasks => self.light.masks(ctx),
             Classify => self.material.classify(ctx),
             Shade => self.material.shade(ctx),
             Motion => self.material.motion(ctx),
+            Grass => self.grass.record(ctx),
             Gtao => self.post.gtao(ctx),
             Gi => self.gi.record(ctx),
             Reflections => self.probe.record(ctx),
             Lighting => self.light.lighting(ctx),
             Sky => self.sky.record(ctx),
-            Fog => self.fog.record(ctx),
+            Fog => self.fog.record(ctx, &self.gi),
             Glass => self.glass.record(ctx),
             Taa => self.post.taa(ctx),
             Bloom => self.post.bloom(ctx),
@@ -282,6 +309,7 @@ pub fn pass_table() -> Vec<&'static PassDesc> {
         sky::PASSES,
         fog::PASSES,
         glass::PASSES,
+        grass::PASSES,
         debug::PASSES,
         stream::PASSES,
     ]
@@ -309,7 +337,8 @@ mod tests {
             [Hzb(First), InstanceCull(Second), MakeArgs(SecondInstances), NodeCull(Second), MakeArgs(SecondNodes)],
             [MakeArgs(SecondNodes), ClusterCull(Second), MakeArgs(SecondClusters), HardwareRaster(Second), Hzb(Second)],
             [Hzb(Second), ShadowPages, LightMasks, Classify, Shade],
-            [Shade, Motion, Gtao, Gi, Lighting],
+            [Shade, Motion, Grass, Gtao, Gi],
+            [Grass, Gtao, Gi, Reflections, Lighting],
             [Lighting, Sky, Fog, Glass, Taa],
             [Taa, Bloom, Exposure, ToneMap, ReadBack],
         ] {

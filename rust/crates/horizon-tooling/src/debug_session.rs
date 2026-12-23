@@ -19,7 +19,7 @@
 //! ```
 
 use std::io::{self, Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
@@ -170,18 +170,12 @@ impl DebugSession {
         arguments: &[String],
         terminate_debuggee_on_stop: bool,
     ) -> io::Result<Self> {
-        let mut process = Command::new(command);
+        let mut process = crate::process::hidden(command);
         process
             .args(arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            // CREATE_NO_WINDOW
-            process.creation_flags(0x0800_0000);
-        }
         let mut child = process.spawn()?;
         let input = child
             .stdout

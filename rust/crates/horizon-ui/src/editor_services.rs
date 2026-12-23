@@ -10,6 +10,10 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{EventCtx, Paint};
 
+mod parameters;
+mod suggest;
+use suggest::Suggest;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextRange {
     pub start: TextPosition,
@@ -277,10 +281,24 @@ impl DiagnosticDecoration {
 #[derive(Clone, Debug, Default)]
 pub struct CompletionItem {
     pub label: String,
+    /// What it is or where it comes from, at the end of its row.
     pub detail: Option<String>,
+    /// Markdown for the card beside the list.
     pub documentation: Option<String>,
     pub insert_text: Option<String>,
     pub kind: Option<String>,
+    /// What it takes, right behind its name.
+    pub parameters: String,
+    /// What typing is compared with when that is not the label.
+    pub filter: Option<String>,
+    /// `insert_text` with its places to fill in.
+    pub snippet: Option<String>,
+    /// Typing one of these takes the item and is written behind it.
+    pub commit: String,
+    /// The host's own number for it, which stays as the list is narrowed.
+    pub id: usize,
+    /// How much sooner it comes than the others, for what was taken lately. A letter that goes well is about 20.
+    pub boost: i64,
 }
 #[derive(Clone, Debug, Default)]
 pub struct SignatureHelp {
@@ -288,6 +306,8 @@ pub struct SignatureHelp {
     pub documentation: Option<String>,
     pub parameters: Vec<String>,
     pub active_parameter: Option<usize>,
+    /// The ending of the files the label is written like, for its colours.
+    pub language: String,
 }
 #[derive(Clone, Debug, Default)]
 pub struct HoverInfo {
@@ -378,6 +398,10 @@ pub struct EditorServices {
     completions: Vec<CompletionItem>,
     completion_index: usize,
     completion_scroll: usize,
+    /// The reader went to the chosen one with the arrows, so it stays the chosen one.
+    completion_chosen: bool,
+    suggest: Suggest,
+    accepted: Option<CompletionItem>,
     completion_replace_range: Option<TextRange>,
     completion_replace_ranges: Vec<Option<TextRange>>,
     completion_additional_edits: Vec<Vec<TextEdit>>,
@@ -387,6 +411,9 @@ pub struct EditorServices {
     paint_semantic_underlines: bool,
     paint_breakpoint_dots: bool,
     signature_help: Option<SignatureHelp>,
+    parameters: parameters::Parameters,
+    /// The version of the text last painted, and the line that is being written.
+    written: std::cell::Cell<(Option<u64>, Option<usize>)>,
     hover: Option<HoverInfo>,
     /// Where the hover was last painted: the card and, when it has one, its button.
     hover_card: std::cell::Cell<(Rect, Rect)>,
@@ -491,9 +518,21 @@ impl EditorServices {
     pub fn set_completions(&mut self, items: Vec<CompletionItem>) {
         self.request_id = self.request_id.wrapping_add(1);
         self.completion_stamp = None;
+        let kept = self
+            .completion_chosen
+            .then(|| self.completions.get(self.completion_index))
+            .flatten();
+        let kept = kept.and_then(|kept| {
+            items
+                .iter()
+                .position(|item| item.label == kept.label && item.id == kept.id)
+        });
+        self.completion_chosen = kept.is_some();
         self.completions = items;
-        self.completion_index = 0;
-        self.completion_scroll = 0;
+        self.completion_index = kept.unwrap_or(0);
+        self.completion_scroll = self.completion_index.saturating_sub(suggest::SHOWN / 2);
+        self.suggest.typed.clear();
+        self.show_chosen();
         self.completion_replace_range = None;
         self.completion_replace_ranges.clear();
         self.completion_additional_edits.clear();
@@ -542,6 +581,8 @@ impl EditorServices {
         self.completion_index
     }
     pub fn close_completions(&mut self) {
+        self.suggest.closed();
+        self.completion_chosen = false;
         self.request_id = self.request_id.wrapping_add(1);
         self.completion_stamp = None;
         self.completions.clear();
@@ -557,6 +598,10 @@ impl EditorServices {
     }
 
     pub fn set_signature_help(&mut self, sig: Option<SignatureHelp>) {
+        self.parameters = sig
+            .as_ref()
+            .map(parameters::Parameters::of)
+            .unwrap_or_default();
         self.signature_help = sig;
         if self.signature_help.is_some() {
             self.popup = PopupKind::Signature;
@@ -754,13 +799,56 @@ impl EditorServices {
     }
 
     pub fn accept_completion_at(&mut self, doc: &mut TextDocument, index: usize) -> bool {
+        self.take(doc, index, false, None)
+    }
+
+    /// The item that was taken last, once. The host learns from it what is used and brings its imports.
+    pub fn take_accepted(&mut self) -> Option<CompletionItem> {
+        self.accepted.take()
+    }
+
+    /// Writes an item into the text. `whole` replaces the rest of the word behind the caret too. `before` is the
+    /// character about to be written behind it.
+    fn take(
+        &mut self,
+        doc: &mut TextDocument,
+        index: usize,
+        whole: bool,
+        before: Option<char>,
+    ) -> bool {
         self.cancel_stale(doc);
         let Some(item) = self.completions.get(index).cloned() else {
             return false;
         };
-        let text = item.insert_text.unwrap_or(item.label);
-        let (start, end) = self.completion_replace_bounds(doc, index);
-        let is_snippet = looks_like_snippet(&text);
+        let accepted = item.clone();
+        let (start, mut end) = self.completion_replace_bounds(doc, index);
+        let behind = &doc.line_at(end.line)[end.column.min(doc.line_at(end.line).len())..];
+        let called = behind.trim_start().starts_with('(');
+        if whole {
+            let word = |c: &char| c.is_alphanumeric() || *c == '_';
+            end.column += behind
+                .chars()
+                .take_while(word)
+                .map(char::len_utf8)
+                .sum::<usize>();
+        }
+        let plain = item.insert_text.unwrap_or(item.label);
+        let is_snippet;
+        let text = match item.snippet {
+            // The brackets are there already, or about to be.
+            Some(snippet) if (before == Some('(') || called) && snippet.contains('(') => {
+                is_snippet = false;
+                snippet[..snippet.find('(').unwrap_or(0)].to_owned()
+            }
+            Some(snippet) if before.is_none() => {
+                is_snippet = true;
+                snippet
+            }
+            _ => {
+                is_snippet = looks_like_snippet(&plain);
+                plain
+            }
+        };
         let enc = self.enc();
         let mut extra = self
             .completion_additional_edits
@@ -781,6 +869,7 @@ impl EditorServices {
         if !doc.can_apply_edits(&extra) {
             return false;
         }
+        self.accepted = Some(accepted);
         let main = extra.pop().unwrap();
         let mut offset = doc.offset_of(start);
         for e in &extra {
@@ -813,15 +902,6 @@ impl EditorServices {
         true
     }
 
-    fn sync_completion_scroll(&mut self) {
-        const VISIBLE: usize = 8;
-        if self.completion_index < self.completion_scroll {
-            self.completion_scroll = self.completion_index;
-        } else if self.completion_index >= self.completion_scroll + VISIBLE {
-            self.completion_scroll = self.completion_index + 1 - VISIBLE;
-        }
-    }
-
     /// Handle keyboard/pointer input for active service popups. Returns true when consumed.
     pub fn handle_event(
         &mut self,
@@ -841,6 +921,15 @@ impl EditorServices {
         geometry: Option<(EditorLayout, Vec2)>,
     ) -> bool {
         self.cancel_stale(doc);
+        let list = self.popup == PopupKind::Completion && !self.completions.is_empty();
+        if list && !matches!(event.event, InputEvent::Key { .. }) {
+            // A press can come before the list was ever painted.
+            if let (Some((layout, anchor)), true) = (geometry, self.suggest_bounds().is_none()) {
+                let container = popup_container(ctx.viewport, layout);
+                self.place_list(&ctx.font, anchor, layout.line_height, container);
+            }
+            return self.suggest_event(ctx, doc, event);
+        }
         match &event.event {
             InputEvent::Key {
                 key, down: true, ..
@@ -850,53 +939,10 @@ impl EditorServices {
                     // owner should request completions; we just mark intent by keeping state.
                     return false;
                 }
+                if self.popup == PopupKind::Completion && !self.completions.is_empty() {
+                    return self.suggest_event(ctx, doc, event);
+                }
                 match self.popup {
-                    PopupKind::Completion if !self.completions.is_empty() => match *key {
-                        Key::Down => {
-                            self.completion_index = (self.completion_index + 1)
-                                .min(self.completions.len().saturating_sub(1));
-                            self.sync_completion_scroll();
-                            ctx.consume();
-                            ctx.redraw();
-                            return true;
-                        }
-                        Key::Up => {
-                            self.completion_index = self.completion_index.saturating_sub(1);
-                            self.sync_completion_scroll();
-                            ctx.consume();
-                            ctx.redraw();
-                            return true;
-                        }
-                        Key::PageDown => {
-                            self.completion_index = (self.completion_index + 8)
-                                .min(self.completions.len().saturating_sub(1));
-                            self.sync_completion_scroll();
-                            ctx.consume();
-                            ctx.redraw();
-                            return true;
-                        }
-                        Key::PageUp => {
-                            self.completion_index = self.completion_index.saturating_sub(8);
-                            self.sync_completion_scroll();
-                            ctx.consume();
-                            ctx.redraw();
-                            return true;
-                        }
-                        Key::Enter | Key::KeypadEnter | Key::Tab => {
-                            let idx = self.completion_index;
-                            let _ = self.accept_completion_at(doc, idx);
-                            ctx.consume();
-                            ctx.redraw();
-                            return true;
-                        }
-                        Key::Escape => {
-                            self.close_completions();
-                            ctx.consume();
-                            ctx.redraw();
-                            return true;
-                        }
-                        _ => {}
-                    },
                     PopupKind::CodeAction if !self.code_actions.is_empty() => match *key {
                         Key::Down => {
                             self.code_action_index = (self.code_action_index + 1)
@@ -961,34 +1007,7 @@ impl EditorServices {
                 }
             }
             InputEvent::Pointer(p) if p.phase == Phase::Down && p.button == MouseButton::Left => {
-                if self.popup == PopupKind::Completion && !self.completions.is_empty() {
-                    let (layout, anchor) = geometry.unwrap_or_else(|| {
-                        let layout = self.approx_layout(ctx);
-                        (layout, self.default_popup_anchor(ctx, doc, layout))
-                    });
-                    let container = popup_container(ctx.viewport, layout);
-                    let rect = self.completion_rect(anchor, layout.line_height, container);
-                    if rect.contains(p.position) {
-                        let rel_y = p.position.y - (rect.y + 4.0);
-                        if rel_y >= 0.0 {
-                            let row = (rel_y / 20.0).floor() as usize;
-                            let idx = self.completion_scroll + row;
-                            if row < self.completions.len().min(8) && idx < self.completions.len() {
-                                self.completion_index = idx;
-                                let _ = self.accept_completion_at(doc, idx);
-                                ctx.consume();
-                                ctx.redraw();
-                                return true;
-                            }
-                        }
-                        // Padding and detail text belong to the popup, not the editor underneath.
-                        ctx.consume();
-                        return true;
-                    } else {
-                        self.close_completions();
-                        ctx.redraw();
-                    }
-                } else if self.popup == PopupKind::CodeAction && !self.code_actions.is_empty() {
+                if self.popup == PopupKind::CodeAction && !self.code_actions.is_empty() {
                     let (layout, anchor) = geometry.unwrap_or_else(|| {
                         let layout = self.approx_layout(ctx);
                         (layout, self.default_popup_anchor(ctx, doc, layout))
@@ -1428,9 +1447,7 @@ impl EditorServices {
         };
         let container = popup_container(ctx.viewport, layout);
         match self.popup {
-            PopupKind::Completion => {
-                self.paint_completion(ctx, anchor, layout.line_height, container)
-            }
+            PopupKind::Completion => self.paint_suggest(ctx, anchor, layout.line_height, container),
             PopupKind::Signature => {
                 self.paint_signature(ctx, anchor, layout.line_height, container)
             }
@@ -1439,42 +1456,23 @@ impl EditorServices {
                 self.paint_code_actions(ctx, anchor, layout.line_height, container)
             }
             PopupKind::None => {
-                if let Some(diag) = self.diagnostic_for_line(caret.line) {
+                if self.tells_what_is_wrong(doc.version(), caret.line)
+                    && let Some(diag) = self.diagnostic_for_line(caret.line)
+                {
                     self.paint_diagnostic(ctx, anchor, layout.line_height, container, diag);
                 }
             }
         }
     }
 
-    pub(crate) fn completion_rect(&self, anchor: Vec2, line_h: f32, container: Rect) -> Rect {
-        const MARGIN: f32 = 6.0;
-        let w = (container.width - 2.0 * MARGIN).clamp(0.0, 360.0);
-        let item_h = 20.0f32;
-        let visible = self.completions.len().min(8);
-        let selected_detail = self
-            .completions
-            .get(self.completion_index)
-            .and_then(|c| c.detail.as_deref())
-            .filter(|d| !d.is_empty());
-        let footer_h = if selected_detail.is_some() { 22.0 } else { 0.0 };
-        let h = visible as f32 * item_h + 8.0 + footer_h;
-        let h = h.min((container.height - 2.0 * MARGIN).max(0.0));
-        let left = container.x + MARGIN;
-        let top = container.y + MARGIN;
-        let last_y = (container.bottom() - MARGIN - h).max(top);
-        let y = if anchor.y > last_y {
-            anchor.y - line_h - h
-        } else {
-            anchor.y
-        };
-        Rect::new(
-            anchor
-                .x
-                .clamp(left, (container.right() - MARGIN - w).max(left)),
-            y.clamp(top, last_y),
-            w,
-            h,
-        )
+    pub(crate) fn completion_rect(
+        &self,
+        font: &Font,
+        anchor: Vec2,
+        line_h: f32,
+        container: Rect,
+    ) -> Rect {
+        self.list_rect(font, anchor, line_h, container)
     }
 
     fn code_action_rect(&self, anchor: Vec2, line_h: f32, container: Rect) -> Rect {
@@ -1484,156 +1482,6 @@ impl EditorServices {
         clamp_popup_rect(anchor, Vec2::new(w, h), line_h, container)
     }
 
-    fn paint_completion(&self, ctx: &mut Paint<'_>, anchor: Vec2, line_h: f32, container: Rect) {
-        if self.completions.is_empty() {
-            return;
-        }
-        let item_h = 20.0f32;
-        let visible = self.completions.len().min(8);
-        let max_start = self.completions.len().saturating_sub(visible);
-        let scroll = self.completion_scroll.min(max_start);
-        let rect = self.completion_rect(anchor, line_h, container);
-        if rect.width <= 0.0 || rect.height <= 0.0 {
-            return;
-        }
-        let selected = self.completions.get(self.completion_index);
-        let selected_detail = selected
-            .and_then(|c| c.detail.as_deref())
-            .filter(|d| !d.is_empty());
-        let footer_h = if selected_detail.is_some() { 22.0 } else { 0.0 };
-        let c = &mut *ctx.canvas;
-        c.fill_rect(rect, ctx.theme.elevated);
-        c.stroke_rect(rect, 4.0, 1.0, ctx.theme.border);
-        c.clipped(rect, |c| {
-            for (row, (i, item)) in self
-                .completions
-                .iter()
-                .enumerate()
-                .skip(scroll)
-                .take(visible)
-                .enumerate()
-            {
-                let y = rect.y + 4.0 + row as f32 * item_h;
-                if i == self.completion_index {
-                    c.fill_rect(
-                        Rect::new(rect.x + 2.0, y, rect.width - 4.0, item_h),
-                        ctx.theme.selection,
-                    );
-                }
-                let mut label = item.label.clone();
-                if let Some(kind) = &item.kind {
-                    label = format!("[{kind}] {label}");
-                }
-                c.text(
-                    ctx.font,
-                    &label,
-                    Vec2::new(rect.x + 8.0, y + 2.0),
-                    13.0,
-                    ctx.theme.text,
-                );
-            }
-            if self.completions.len() > visible {
-                let track_h = visible as f32 * item_h;
-                let thumb_h =
-                    (track_h * (visible as f32 / self.completions.len() as f32)).max(10.0);
-                let t = scroll as f32 / max_start.max(1) as f32;
-                c.fill_rect(
-                    Rect::new(
-                        rect.right() - 5.0,
-                        rect.y + 4.0 + t * (track_h - thumb_h),
-                        3.0,
-                        thumb_h,
-                    ),
-                    ctx.theme.muted.with_alpha(0.6),
-                );
-            }
-            if let Some(detail) = selected_detail {
-                let fy = rect.bottom() - footer_h;
-                c.fill_rect(
-                    Rect::new(rect.x + 2.0, fy, rect.width - 4.0, 1.0),
-                    ctx.theme.border,
-                );
-                c.text(
-                    ctx.font,
-                    detail,
-                    Vec2::new(rect.x + 8.0, fy + 4.0),
-                    11.5,
-                    ctx.theme.muted,
-                );
-            }
-        });
-        if let Some(doc_text) = selected
-            .and_then(|c| c.documentation.as_deref())
-            .filter(|d| !d.is_empty())
-        {
-            let doc_w = 280.0f32.min((container.width - 24.0).max(140.0));
-            let doc_lines = wrap_text_with_font(ctx.font, doc_text, 12.0, doc_w - 16.0);
-            let doc_lh = ctx.font.line_height(12.0).max(15.0);
-            let doc_h = (doc_lines.len().clamp(1, 10) as f32 * doc_lh + 14.0).min(180.0);
-            let doc_x = if rect.right() + 6.0 + doc_w <= container.right() - 4.0 {
-                rect.right() + 6.0
-            } else if rect.x - 6.0 - doc_w >= container.x + 4.0 {
-                rect.x - 6.0 - doc_w
-            } else {
-                (container.right() - doc_w - 4.0).max(container.x + 4.0)
-            };
-            let doc_rect = Rect::new(
-                doc_x,
-                rect.y
-                    .min((container.bottom() - doc_h - 4.0).max(container.y + 4.0)),
-                doc_w,
-                doc_h,
-            );
-            c.fill_rect(doc_rect, ctx.theme.elevated);
-            c.stroke_rect(doc_rect, 4.0, 1.0, ctx.theme.border);
-            for (idx, line) in doc_lines.iter().take(10).enumerate() {
-                c.text(
-                    ctx.font,
-                    line,
-                    Vec2::new(doc_rect.x + 8.0, doc_rect.y + 7.0 + idx as f32 * doc_lh),
-                    12.0,
-                    ctx.theme.muted,
-                );
-            }
-        }
-    }
-    fn paint_signature(&self, ctx: &mut Paint<'_>, anchor: Vec2, line_h: f32, container: Rect) {
-        let Some(sig) = &self.signature_help else {
-            return;
-        };
-        let w = 420.0f32.min((container.width - 16.0).max(180.0));
-        let px = 12.5;
-        let row_h = ctx.font.line_height(px).max(16.0);
-        let mut lines = wrap_text_with_font(ctx.font, &sig.label, px, w - 16.0);
-        if let Some(active) = sig.active_parameter.and_then(|i| sig.parameters.get(i)) {
-            lines.push(format!("Active: {active}"));
-        }
-        if let Some(doc) = &sig.documentation {
-            lines.extend(wrap_text_with_font(ctx.font, doc, px, w - 16.0));
-        }
-        let h = (lines.len().max(1) as f32 * row_h + 14.0).min(180.0);
-        let preferred = Vec2::new(anchor.x, anchor.y - line_h - h - 4.0);
-        let rect = clamp_popup_rect(preferred, Vec2::new(w, h), line_h, container);
-        let c = &mut *ctx.canvas;
-        c.fill_rect(rect, ctx.theme.elevated);
-        c.stroke_rect(rect, 4.0, 1.0, ctx.theme.border);
-        for (idx, line) in lines.iter().take(10).enumerate() {
-            let color = if idx == 0 {
-                ctx.theme.text
-            } else if sig.active_parameter.is_some() && line.starts_with("Active: ") {
-                ctx.theme.accent
-            } else {
-                ctx.theme.muted
-            };
-            c.text(
-                ctx.font,
-                line,
-                Vec2::new(rect.x + 8.0, rect.y + 6.0 + idx as f32 * row_h),
-                px,
-                color,
-            );
-        }
-    }
     /// Where the hover card is on screen, as last painted; `None` while there is none.
     #[must_use]
     pub fn hover_card(&self) -> Option<Rect> {
@@ -1750,8 +1598,9 @@ impl EditorServices {
         let h = (lines.len().max(1) as f32 * row_h + 14.0).min(160.0);
         let rect = clamp_popup_rect(anchor, Vec2::new(w, h), line_h, container);
         let c = &mut *ctx.canvas;
-        c.fill_rect(rect, ctx.theme.elevated);
-        c.stroke_rect(rect, 4.0, 1.0, severity_color(diag.severity));
+        c.shadow(rect, 6.0, 14.0, Color::BLACK.with_alpha(0.28));
+        c.rounded_rect(rect, 6.0, ctx.theme.elevated);
+        c.stroke_rect(rect, 6.0, 1.0, severity_color(diag.severity));
         for (idx, line) in lines.iter().take(9).enumerate() {
             c.text(
                 ctx.font,

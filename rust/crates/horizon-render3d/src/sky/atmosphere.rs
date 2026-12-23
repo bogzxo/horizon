@@ -6,6 +6,7 @@ use horizon_nanite::gpu::{GpuEnvironment, GpuView, SKY_ATMOSPHERE, SKY_COLOR, SK
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
 use super::{SKY_LIGHT, TABLE_FORMAT, bind, filtering, texture_smooth};
+use crate::at_once::at_once;
 use crate::Projection3D;
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
@@ -243,7 +244,8 @@ impl Tables {
             source: wgpu::ShaderSource::Wgsl(TABLES[0].source().into()),
         });
         let layouts: Vec<_> = TABLES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
-        let pipelines = TABLES.iter().zip(&layouts).map(|(pass, layouts)| {
+        let pipelines = at_once(TABLES.len(), |at| {
+            let (pass, layouts) = (&TABLES[at], &layouts[at]);
             gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(pass.entry),
                 layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
@@ -253,7 +255,6 @@ impl Tables {
                 cache: None,
             })
         });
-        let pipelines = pipelines.collect();
         let written = wgpu::TextureUsages::STORAGE_BINDING;
         let flat = |label, [width, height]: [u32; 2], mips| {
             table(gpu, label, [width, height, 1], mips, wgpu::TextureDimension::D2, written)
@@ -345,6 +346,11 @@ pub struct Atmosphere {
 impl Atmosphere {
     pub fn new(gpu: &Gpu) -> Self {
         Self { plain: SkyMaps::empty(gpu), tables: None, held: Held::Nothing }
+    }
+
+    /// The tables, ahead of the first frame with a sky.
+    pub fn make(&mut self, gpu: &Gpu) {
+        self.tables.get_or_insert_with(|| Tables::new(gpu, &self.plain));
     }
 
     /// Makes `SceneResources::sky` right for the view. The tables are made again only if the sun, the sky's

@@ -62,9 +62,12 @@ fn vs_masked(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instan
         uv_of(item.cluster, data, drawn.vertex));
 }
 
+const CLASS_GLASS = 4u;
+/// Glass is cut out here and in the shadows, and drawn by the modules in src/glass/.
 /// `place` is one in `instance_materials`. The derivatives are those of `uv`.
 fn is_cut_out(place: u32, front: bool, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> bool {
     let material = instance_materials[place];
+    if (materials[material].shader_class & 15u) == CLASS_GLASS { return true; }
     if !front && !BOTH_SIDES && (materials[material].flags & MATERIAL_TWO_SIDED) == 0u { return true; }
     let cutoff = materials[material].alpha_cutoff;
     if cutoff <= 0.0 { return false; }

@@ -73,31 +73,130 @@ pub fn read(
     files: &dyn ImportFiles,
     part: Option<&str>,
 ) -> Result<ImportedModel, ImportError> {
-    let damaged = |message: String| ImportError::Damaged { name: name.into(), message };
-    let (root, blob) = parse(bytes).map_err(damaged)?;
-    let part = match part {
-        Some(part) => {
-            let place = part_names(&root).iter().position(|name| name == part);
-            Some(place.ok_or_else(|| damaged(format!("it has no mesh with the name {part}")))?)
-        }
-        None => None,
-    };
-    let wanted = |mesh: usize| part.is_none_or(|part| part == mesh);
-    let mut model = ImportedModel::default();
-    check_extensions(&root, &mut model).map_err(damaged)?;
-    let buffers = read_buffers(name, &root, blob, files)?;
-    let file = File { root: &root, buffers: &buffers };
-
-    let used = used_materials(&root, wanted);
+    let mut package = Package::parse(name, bytes)?;
+    let part = part.map(|part| package.place(part)).transpose()?;
+    package.check_and_load(bytes, files)?;
+    let used = package.used_materials(part);
+    let mut model = ImportedModel { warnings: package.warnings.clone(), ..ImportedModel::default() };
     let mut images = Images::new(name, files);
     let mut maps = vec![];
-    for (index, material) in root.materials.iter().enumerate() {
+    for index in 0..package.root.materials.len() {
         // A material nobody uses costs its textures and gives nothing. It keeps its place in the list.
-        let textures = if used.contains(&index) {
-            read_textures(&file, material, index, &mut images, &mut model)?
-        } else {
-            Default::default()
-        };
+        let (material, transform) = package.read_material(index, used.contains(&index), &mut images, &mut model)?;
+        model.materials.push(material);
+        maps.push(transform);
+    }
+    package.read_meshes(part, &maps, &mut model)?;
+    Ok(model)
+}
+
+/// A glTF whose text and buffers were read, so that its parts don't each read them again.
+pub struct Package {
+    name: String,
+    root: json::Root,
+    /// By mesh.
+    parts: Vec<String>,
+    buffers: Vec<Arc<[u8]>>,
+    /// What is worth telling about the file as a whole.
+    warnings: Vec<String>,
+}
+
+/// One material of a [`Package`]. Its maps are places in `images`.
+pub struct PackedMaterial {
+    pub material: ImportedMaterial,
+    pub images: Vec<ImportedImage>,
+    pub warnings: Vec<String>,
+    /// How its textures lie on the mesh.
+    transform: UvTransform,
+}
+
+impl Package {
+    pub fn open(name: &str, bytes: &[u8], files: &dyn ImportFiles) -> Result<Self, ImportError> {
+        let mut package = Self::parse(name, bytes)?;
+        package.check_and_load(bytes, files)?;
+        Ok(package)
+    }
+
+    fn parse(name: &str, bytes: &[u8]) -> Result<Self, ImportError> {
+        let (root, _) = parse(bytes).map_err(|message| ImportError::Damaged { name: name.into(), message })?;
+        let parts = part_names(&root);
+        Ok(Self { name: name.into(), root, parts, buffers: vec![], warnings: vec![] })
+    }
+
+    fn check_and_load(&mut self, bytes: &[u8], files: &dyn ImportFiles) -> Result<(), ImportError> {
+        let mut about = ImportedModel::default();
+        check_extensions(&self.root, &mut about).map_err(|message| self.damaged(message))?;
+        self.warnings = about.warnings;
+        let (_, blob) = split(bytes).map_err(|message| self.damaged(message))?;
+        self.buffers = read_buffers(&self.name, &self.root, blob, files)?;
+        Ok(())
+    }
+
+    fn damaged(&self, message: String) -> ImportError {
+        ImportError::Damaged { name: self.name.clone(), message }
+    }
+
+    fn file(&self) -> File<'_> {
+        File { root: &self.root, buffers: &self.buffers }
+    }
+
+    /// The number of the mesh with this name.
+    fn place(&self, part: &str) -> Result<usize, ImportError> {
+        let place = self.parts.iter().position(|name| name == part);
+        place.ok_or_else(|| self.damaged(format!("it has no mesh with the name {part}")))
+    }
+
+    fn used_materials(&self, part: Option<usize>) -> HashSet<usize> {
+        used_materials(&self.root, |mesh| part.is_none_or(|part| part == mesh))
+    }
+
+    /// The numbers of the materials that a part needs, in rising order.
+    pub fn materials_of(&self, part: &str) -> Result<Vec<usize>, ImportError> {
+        let used = self.used_materials(Some(self.place(part)?));
+        // A number that leads nowhere is an error when the mesh is read.
+        Ok((0..self.root.materials.len()).filter(|index| used.contains(index)).collect())
+    }
+
+    /// Reads a material with its pictures, whichever parts use it.
+    pub fn material(&self, index: usize, files: &dyn ImportFiles) -> Result<PackedMaterial, ImportError> {
+        let mut model = ImportedModel::default();
+        let mut images = Images::new(&self.name, files);
+        let (material, transform) = self.read_material(index, true, &mut images, &mut model)?;
+        Ok(PackedMaterial { material, images: model.images, warnings: model.warnings, transform })
+    }
+
+    /// The same as a part read on its own, but without pictures: the maps of a material are what they are in
+    /// `materials`. Those have to be the ones that [`materials_of`](Self::materials_of) names, with their numbers.
+    pub fn part(&self, part: &str, materials: &[(usize, &PackedMaterial)]) -> Result<ImportedModel, ImportError> {
+        let place = self.place(part)?;
+        let mut model = ImportedModel { warnings: self.warnings.clone(), ..ImportedModel::default() };
+        let mut maps = vec![];
+        for (index, material) in self.root.materials.iter().enumerate() {
+            let (material, transform) = match materials.iter().find(|(number, _)| *number == index) {
+                Some((_, packed)) => {
+                    model.warnings.extend_from_slice(&packed.warnings);
+                    (packed.material.clone(), packed.transform)
+                }
+                None => read_material(material, index, Textures::default()),
+            };
+            model.materials.push(material);
+            maps.push(transform);
+        }
+        self.read_meshes(Some(place), &maps, &mut model)?;
+        Ok(model)
+    }
+
+    /// `textured` says whether its pictures are read as well.
+    fn read_material(
+        &self,
+        index: usize,
+        textured: bool,
+        images: &mut Images<'_>,
+        model: &mut ImportedModel,
+    ) -> Result<(ImportedMaterial, UvTransform), ImportError> {
+        let material = &self.root.materials[index];
+        let textures =
+            if textured { read_textures(&self.file(), material, index, images, model)? } else { Textures::default() };
         let blended = material.alpha_mode == Checked::Valid(json::material::AlphaMode::Blend);
         let (mut material, transform) = read_material(material, index, textures);
         let map = material.base_color_map.and_then(|map| model.images.get(map));
@@ -107,30 +206,40 @@ pub fn read(
             material.alpha_cutout = 0.5;
             model.warnings.push(format!("{} blends by its texture. It is cut out at half of that.", material.name));
         }
-        model.materials.push(material);
-        maps.push(transform);
+        Ok((material, transform))
     }
 
-    let mut triangles = FREE_TRIANGLES + buffers.iter().map(|b| b.len() as u64).sum::<u64>();
-    for (index, mesh) in root.meshes.iter().enumerate().filter(|(index, _)| wanted(*index)) {
-        let title = name_or(mesh.name.as_deref(), "Mesh", index);
-        let mesh = read_mesh(&file, mesh, title.clone(), &mut model, &maps, &mut triangles);
-        model.meshes.push(mesh.map_err(|e| damaged(format!("{title}: {e}")))?);
-    }
-    model.nodes = match part {
-        Some(_) => {
-            let name = model.meshes.first().map(|mesh| mesh.name.clone()).unwrap_or_default();
-            vec![ImportedNode { name, parent: None, transform: Affine3A::IDENTITY, mesh: Some(0) }]
+    /// Adds all meshes or one, and the nodes. The materials are there already, and `maps` says how their
+    /// textures lie.
+    fn read_meshes(
+        &self,
+        part: Option<usize>,
+        maps: &[UvTransform],
+        model: &mut ImportedModel,
+    ) -> Result<(), ImportError> {
+        let (file, root) = (self.file(), &self.root);
+        let mut triangles = FREE_TRIANGLES + self.buffers.iter().map(|b| b.len() as u64).sum::<u64>();
+        let wanted = |mesh: usize| part.is_none_or(|part| part == mesh);
+        for (index, mesh) in root.meshes.iter().enumerate().filter(|(index, _)| wanted(*index)) {
+            let title = name_or(mesh.name.as_deref(), "Mesh", index);
+            let mesh = read_mesh(&file, mesh, title.clone(), model, maps, &mut triangles);
+            model.meshes.push(mesh.map_err(|e| self.damaged(format!("{title}: {e}")))?);
         }
-        None => read_nodes(&root).map_err(damaged)?,
-    };
-    if root.nodes.iter().any(|n| n.skin.is_some()) {
-        model.warnings.push("The model has a skin. It is imported in its rest pose.".into());
+        model.nodes = match part {
+            Some(_) => {
+                let name = model.meshes.first().map(|mesh| mesh.name.clone()).unwrap_or_default();
+                vec![ImportedNode { name, parent: None, transform: Affine3A::IDENTITY, mesh: Some(0) }]
+            }
+            None => read_nodes(root).map_err(|message| self.damaged(message))?,
+        };
+        if root.nodes.iter().any(|n| n.skin.is_some()) {
+            model.warnings.push("The model has a skin. It is imported in its rest pose.".into());
+        }
+        if !root.animations.is_empty() {
+            model.warnings.push("The model has animations, which are not imported.".into());
+        }
+        Ok(())
     }
-    if !root.animations.is_empty() {
-        model.warnings.push("The model has animations, which are not imported.".into());
-    }
-    Ok(model)
 }
 
 /// The JSON text and the binary chunk of a `.glb`.

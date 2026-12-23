@@ -195,12 +195,6 @@ impl LanguageServer {
         if std::path::Path::new(&options.root_directory).is_dir() {
             process.current_dir(&options.root_directory);
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            // CREATE_NO_WINDOW
-            process.creation_flags(0x0800_0000);
-        }
         let mut child = process.spawn()?;
         let input = child
             .stdout
@@ -838,17 +832,17 @@ fn build_command(command: &str, arguments: &[String]) -> Command {
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
         if is_batch {
-            let mut cmd = Command::new("cmd.exe");
+            let mut cmd = crate::process::hidden("cmd.exe");
             cmd.arg("/d").arg("/c").arg(&resolved).args(arguments);
             return cmd;
         }
-        let mut cmd = Command::new(resolved);
+        let mut cmd = crate::process::hidden(resolved);
         cmd.args(arguments);
         cmd
     }
     #[cfg(not(windows))]
     {
-        let mut cmd = Command::new(command);
+        let mut cmd = crate::process::hidden(command);
         cmd.args(arguments);
         cmd
     }

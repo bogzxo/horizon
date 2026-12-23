@@ -242,7 +242,7 @@ impl LoadingScreen {
     }
 }
 
-fn draw_bar(
+pub(crate) fn draw_bar(
     canvas: &mut crate::graphics::Canvas,
     viewport: Rect,
     progress: ScreenProgress,

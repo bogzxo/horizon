@@ -297,6 +297,33 @@ pub struct TextMateHighlighter {
     builtin_hidl: bool,
 }
 
+/// Lines of a text on their way to another thread, see [`TextMateHighlighter::next_part`].
+#[derive(Debug)]
+pub struct UnreadPart {
+    start: usize,
+    lines: Vec<String>,
+    reader: TextMateHighlighter,
+}
+
+impl UnreadPart {
+    /// Reads the lines, which is the slow part of it.
+    #[must_use]
+    pub fn read(mut self) -> ReadPart {
+        self.reader.ensure_through(&self.lines, self.lines.len());
+        ReadPart {
+            start: self.start,
+            reader: self.reader,
+        }
+    }
+}
+
+/// Lines that were read on another thread, for [`TextMateHighlighter::take_part`].
+#[derive(Debug)]
+pub struct ReadPart {
+    start: usize,
+    reader: TextMateHighlighter,
+}
+
 impl TextMateHighlighter {
     /// A highlighter for one grammar that stands alone: includes of other grammars resolve to nothing.
     #[must_use]
@@ -448,6 +475,61 @@ impl TextMateHighlighter {
         self.first_dirty_line = usize::MAX;
         self.last_lexed_lines = limit;
         &self.cached_spans
+    }
+
+    /// A highlighter of the same grammar for the lines from `line` on, which it counts from zero. It goes on
+    /// with the rules that are open there when this one has read that far, and begins outside of all rules
+    /// when it hasn't.
+    #[must_use]
+    pub fn from_line(&self, line: usize) -> Self {
+        let mut part =
+            Self::from_engine(Arc::clone(&self.engine)).with_builtin_hidl(self.builtin_hidl);
+        let open = (line <= self.lexed_through).then(|| self.cached_states.get(line).cloned());
+        part.cached_states.push(open.flatten().unwrap_or_default());
+        part.cached_version = self.cached_version;
+        part.first_dirty_line = usize::MAX;
+        part
+    }
+
+    /// The next `count` lines nobody has read yet, to be read on another thread. `None` when everything is
+    /// read, and for a grammar whose lines aren't read one after the other.
+    #[must_use]
+    pub fn next_part<S: AsRef<str>>(&self, lines: &[S], count: usize) -> Option<UnreadPart> {
+        let start = self.lexed_through;
+        if self.builtin_hidl
+            || !self.cached_lines.is_empty()
+            || self.cached_spans.len() != start
+            || self.cached_states.len() != start + 1
+        {
+            return None;
+        }
+        let lines = lines.get(start..)?;
+        let lines = &lines[..count.min(lines.len())];
+        (!lines.is_empty()).then(|| UnreadPart {
+            start,
+            lines: lines.iter().map(|line| line.as_ref().to_owned()).collect(),
+            reader: self.from_line(start),
+        })
+    }
+
+    /// Adds the lines of a part and returns which they are. `None` when the text was edited or read on since the
+    /// part was taken, which then says nothing about it anymore.
+    pub fn take_part(&mut self, part: ReadPart) -> Option<std::ops::Range<usize>> {
+        let ReadPart { start, mut reader } = part;
+        if self.lexed_through != start
+            || self.cached_version != reader.cached_version
+            || self.cached_states.len() != start + 1
+            || self.cached_states[start] != reader.cached_states[0]
+        {
+            return None;
+        }
+        self.cached_spans.append(&mut reader.cached_spans);
+        self.cached_cut.append(&mut reader.cached_cut);
+        self.cached_states.extend(reader.cached_states.drain(1..));
+        self.truncated_count += reader.truncated_count;
+        self.lexed_through += reader.lexed_through;
+        self.last_lexed_lines = reader.lexed_through;
+        Some(start..self.lexed_through)
     }
 
     /// Advances incremental tokenization through `target_end` without re-lexing earlier lines.

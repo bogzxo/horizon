@@ -565,7 +565,7 @@ impl DesktopServices {
         }
         self.frame_appearance.apply_to_window(
             window,
-            window.is_maximized(),
+            crate::desktop::bounds::is_maximized(window),
             window.fullscreen().is_some(),
         );
         if let Some(caps) = surface_caps {
@@ -685,7 +685,7 @@ impl DesktopServices {
         self.frame_appearance.dark = prefs.is_dark;
         self.frame_appearance.apply_to_window(
             window,
-            window.is_maximized(),
+            crate::desktop::bounds::is_maximized(window),
             window.fullscreen().is_some(),
         );
         let status = self.backdrop.apply_to_window(window);
@@ -781,13 +781,13 @@ impl DesktopServices {
                 let _ = apply_fullscreen_mode(window, &mode);
                 self.frame_appearance.apply_to_window(
                     window,
-                    window.is_maximized(),
+                    crate::desktop::bounds::is_maximized(window),
                     window.fullscreen().is_some(),
                 );
                 self.refresh_window_metrics(window);
             }
             DesktopCommand::SetMaximized(maximized) => {
-                window.set_maximized(maximized);
+                crate::desktop::bounds::set_maximized(window, maximized);
                 self.frame_appearance.apply_to_window(
                     window,
                     maximized,
@@ -795,8 +795,8 @@ impl DesktopServices {
                 );
             }
             DesktopCommand::ToggleMaximized => {
-                let next = !window.is_maximized();
-                window.set_maximized(next);
+                let next = !crate::desktop::bounds::is_maximized(window);
+                crate::desktop::bounds::set_maximized(window, next);
                 self.frame_appearance
                     .apply_to_window(window, next, window.fullscreen().is_some());
             }
@@ -827,7 +827,7 @@ impl DesktopServices {
                 self.frame_appearance = appearance;
                 self.frame_appearance.apply_to_window(
                     window,
-                    window.is_maximized(),
+                    crate::desktop::bounds::is_maximized(window),
                     window.fullscreen().is_some(),
                 );
             }
@@ -916,7 +916,7 @@ impl DesktopServices {
                     self.frame_appearance.dark = prefs.is_dark;
                     self.frame_appearance.apply_to_window(
                         window,
-                        window.is_maximized(),
+                        crate::desktop::bounds::is_maximized(window),
                         window.fullscreen().is_some(),
                     );
                     let status = self.backdrop.apply_to_window(window);
@@ -1042,7 +1042,7 @@ impl DesktopServices {
             area,
             minimum_height,
             placeable: !cfg!(target_arch = "wasm32") && position.is_some(),
-            maximized: window.is_maximized(),
+            maximized: crate::desktop::bounds::is_maximized(window),
             y: position.map_or(0, |p| p.y),
         }
     }
@@ -1051,7 +1051,7 @@ impl DesktopServices {
         for action in actions {
             match *action {
                 DropAction::Unmaximize => {
-                    window.set_maximized(false);
+                    crate::desktop::bounds::set_maximized(window, false);
                     self.frame_appearance.apply_to_window(
                         window,
                         false,

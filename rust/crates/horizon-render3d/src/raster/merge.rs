@@ -8,6 +8,7 @@ use super::hardware::depth_state;
 use super::software::{Software, number};
 use crate::frame::{FrameContext, Occlusion};
 use crate::pass::*;
+use crate::SoftwareRaster;
 use crate::resources::{Gpu, VISIBILITY_FORMAT};
 use crate::shaders::{COMMON, MERGE};
 
@@ -102,6 +103,13 @@ pub struct Merge {
 impl Merge {
     pub fn new(_gpu: &Gpu) -> Self {
         Self { variants: [None, None, None] }
+    }
+
+    /// The pipeline, ahead of the first frame.
+    pub fn make(&mut self, gpu: &Gpu, software: SoftwareRaster) {
+        if let Some(number) = number(software) {
+            self.variants[number].get_or_insert_with(|| Variant::new(gpu, &PASSES[number]));
+        }
     }
 
     /// Takes what [`Software::record`] has drawn in the same pass. Of two equally near surfaces the one that

@@ -1,5 +1,5 @@
-// software.wgsl: the compute rasteriser for small opaque clusters (plan section 5.5). One workgroup draws one
-// cluster. `plot` comes from one of software64.wgsl, software64_texture.wgsl and software32.wgsl.
+// software.wgsl: the compute rasteriser for small clusters without holes (plan section 5.5). One workgroup draws one
+// cluster. Those of bricks are drawn by brick.wgsl. `plot` comes from one of software64.wgsl, software64_texture.wgsl and software32.wgsl.
 //
 // Pixels are kept from frame to frame and are not cleared. Each carries the epoch in which it was written, and
 // a newer epoch beats everything older. A depth from 0 to 1 needs 30 bits and a triangle 27, which leaves the
@@ -102,6 +102,7 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
     if entry >= select(latched, counters[C_RASTER + BIN_SOFTWARE], second) { return; }
     let visible = raster_list[BIN_SOFTWARE * VISIBLE_CAP + entry];
     let item = visible_clusters[visible];
+    if has_bricks(item.cluster) { draw_bricks(visible, item, local); return; }
     let data = cluster_data(item.cluster);
     atomicStore(&edges[local], 0u);
     if local < vertex_count(item.cluster) {
@@ -124,9 +125,13 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
     var is_open = vec3<bool>(open_edge(v.y, v.z), open_edge(v.z, v.x), open_edge(v.x, v.y));
     // Counter-clockwise faces have a negative area once y points down, so two corners trade places.
     if (instances[item.instance].flags & INSTANCE_MIRRORED) == 0u { v = v.xzy; is_open = is_open.xzy; }
+    var area = edge(vec2<i32>(corners[v.x].xy), vec2<i32>(corners[v.y].xy), vec2<i32>(corners[v.z].xy));
+    // The masked clusters that come here show their backs too.
+    let both_sides = ((headers[item.cluster].layout_bits >> 8u) & 1u) != 0u ||
+        (instances[item.instance].flags & INSTANCE_FORCE_MASKED) != 0u;
+    if both_sides && area < 0 { area = -area; v = v.xzy; is_open = is_open.xzy; }
     let pa = corners[v.x]; let pb = corners[v.y]; let pc = corners[v.z];
     let a = vec2<i32>(pa.xy); let b = vec2<i32>(pb.xy); let c = vec2<i32>(pc.xy);
-    let area = edge(a, b, c);
     if area < 0 || (area == 0 && !any(is_open)) { return; }
     // The first and the last pixel centre inside, or not more than 1/256 px outside.
     let lo = max((min(a, min(b, c)) + 126) >> vec2<u32>(8u), vec2<i32>(0));

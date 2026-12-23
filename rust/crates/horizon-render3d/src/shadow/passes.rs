@@ -4,6 +4,7 @@ use horizon_nanite::gpu::{GpuCullParams, GpuView};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages};
 
 use super::{PageView, Shadows};
+use crate::at_once::at_once;
 use crate::material::textures::Maps;
 use crate::pass::*;
 use crate::raster::geometry_bindings;
@@ -19,6 +20,7 @@ const VIEWS: &str = include_str!("views.wgsl");
 const STORE: &str = include_str!("store.wgsl");
 const PAGES: &[&str] = &[COMMON, VIEWS, STORE, include_str!("pages.wgsl")];
 const CASTERS: &[&str] = &[COMMON, VIEWS, STORE, include_str!("casters.wgsl")];
+const GROUPED: &[&str] = &[COMMON, VIEWS, STORE, include_str!("groups.wgsl")];
 /// The culling shader with the views of the lights where the camera would be.
 const CULLING: &[&str] = &[COMMON, VIEWS, include_str!("lights.wgsl"), CULL, STORE, include_str!("instances.wgsl")];
 const DRAWING: &[&str] = &[COMMON, TYPES, GEOMETRY, RASTER, RESOLVE, VIEWS, STORE, include_str!("draw.wgsl")];
@@ -46,6 +48,7 @@ const PAIRS: BindGroupLayoutEntry = storage_mut(21, C);
 const BOXES: BindGroupLayoutEntry = storage_mut(22, C);
 const CASTER_LIST: BindGroupLayoutEntry = storage_mut(23, C);
 const ARGS: BindGroupLayoutEntry = storage_mut(24, C);
+const GROUPS: BindGroupLayoutEntry = storage_mut(25, C);
 
 const fn compute(
     entry: &'static str,
@@ -75,17 +78,18 @@ const fn draw(
 const PAIR_GEOMETRY: &[BindGroupLayoutEntry] = &geometry_bindings(V, V);
 
 pub const PASSES: &[PassDesc] = &[
-    compute("cs_casters", 5, CASTERS, &[PLAIN, &[storage(0, C), storage(1, C)], &[], &[STATE, BOXES, CASTER_LIST]]),
+    compute("cs_casters", 6, CASTERS, &[PLAIN, &[storage(0, C), storage(1, C)], &[], &[STATE, BOXES, CASTER_LIST, GROUPS]]),
+    compute("cs_groups", 4, GROUPED, &[PLAIN, &[], &[], &[STATE, BOXES, CASTER_LIST, GROUPS]]),
     indirect("cs_touch", 3, CASTERS, &[PLAIN, &[], &[], &[STATE, MASKS, BOXES]]),
     compute(
         "cs_mark",
-        2,
+        3,
         &[COMMON, TYPES, SHADOW, VIEWS, STORE, include_str!("mark.wgsl")],
         &[
             &[page_views(C), shadows(C), uniform::<GpuView>(2, C)],
             &[texture_depth(0, C)],
             &[],
-            &[storage(0, C), MASKS],
+            &[storage(0, C), storage(1, C), MASKS],
         ],
     ),
     compute("cs_above", 1, PAGES, &[PLAIN, &[], &[], &[MASKS]]),
@@ -96,7 +100,9 @@ pub const PASSES: &[PassDesc] = &[
     compute("cs_list_pages", 3, PAGES, &[PLAIN, &[], &[], &[STATE, MASKS, ORDERS]]),
     compute("cs_list_slots", 3, PAGES, &[PLAIN, &[], &[], &[STATE, SLOTS, ORDERS]]),
     compute("cs_assign", 4, PAGES, &[PLAIN, &[], &[], &[STATE, SLOTS, ORDERS, TABLE]]),
+    compute("cs_rank", 3, PAGES, &[PLAIN, &[], &[], &[STATE, SLOTS, TABLE]]),
     compute("cs_collect", 5, PAGES, &[PLAIN, &[], &[], &[STATE, MASKS, SLOTS, ORDERS, TABLE]]),
+    compute("cs_answers", 1, PAGES, &[PLAIN, &[], &[], &[TABLE]]),
     compute(
         "cs_sizes",
         4,
@@ -107,6 +113,12 @@ pub const PASSES: &[PassDesc] = &[
             &[storage_mut(2, C)],
             &[STATE, ORDERS, ARGS],
         ],
+    ),
+    indirect(
+        "cs_shadow_groups",
+        3,
+        GROUPED,
+        &[&[page_views(C), shadows(C), draw_mask(C)], &[], &[], &[STATE, ORDERS, GROUPS]],
     ),
     indirect(
         "cs_shadow_instances",
@@ -172,27 +184,31 @@ pub const PASSES: &[PassDesc] = &[
 
 // Where `PASSES` holds each of them.
 pub const FIND_CASTERS: usize = 0;
-pub const TOUCH: usize = 1;
-pub const MARK: usize = 2;
-pub const ABOVE: usize = 3;
-pub const WHOLE: usize = 4;
-pub const SLOT_STATES: usize = 5;
-pub const ASK: usize = 6;
-pub const PLAN: usize = 7;
-pub const LIST_PAGES: usize = 8;
-pub const LIST_SLOTS: usize = 9;
-pub const ASSIGN: usize = 10;
-pub const COLLECT: usize = 11;
-pub const SIZES: usize = 12;
-pub const INSTANCES: usize = 13;
-pub const NODES: usize = 14;
-pub const CLUSTERS: usize = 15;
-pub const EXPAND: usize = 16;
-pub const TRIANGLES: usize = 17;
-pub const CLEAR: usize = 18;
+pub const GROUP_BOXES: usize = 1;
+pub const TOUCH: usize = 2;
+pub const MARK: usize = 3;
+pub const ABOVE: usize = 4;
+pub const WHOLE: usize = 5;
+pub const SLOT_STATES: usize = 6;
+pub const ASK: usize = 7;
+pub const PLAN: usize = 8;
+pub const LIST_PAGES: usize = 9;
+pub const LIST_SLOTS: usize = 10;
+pub const ASSIGN: usize = 11;
+pub const RANK: usize = 12;
+pub const COLLECT: usize = 13;
+pub const ANSWERS: usize = 14;
+pub const SIZES: usize = 15;
+pub const GROUPS_SEEN: usize = 16;
+pub const INSTANCES: usize = 17;
+pub const NODES: usize = 18;
+pub const CLUSTERS: usize = 19;
+pub const EXPAND: usize = 20;
+pub const TRIANGLES: usize = 21;
+pub const CLEAR: usize = 22;
 /// Whole clusters, then triangles of clusters that reach far, then triangles that are cut. Of each the opaque ones
 /// and the masked ones.
-pub const DRAWS: usize = 19;
+pub const DRAWS: usize = 23;
 
 pub enum Pipeline {
     Compute(wgpu::ComputePipeline),
@@ -207,19 +223,21 @@ pub struct Stage {
 /// The pipelines, in the order of [`PASSES`].
 pub fn stages(gpu: &Gpu) -> Vec<Stage> {
     let mut modules: Vec<(*const [&str], wgpu::ShaderModule)> = vec![];
-    PASSES
+    let of_pass: Vec<_> = PASSES
         .iter()
         .map(|desc| {
             let known = modules.iter().position(|(shader, _)| std::ptr::eq(*shader, desc.shader));
-            let module = known.unwrap_or_else(|| {
+            known.unwrap_or_else(|| {
                 let source = wgpu::ShaderSource::Wgsl(desc.source().into());
                 let module = wgpu::ShaderModuleDescriptor { label: Some(desc.entry), source };
                 modules.push((desc.shader, gpu.device.create_shader_module(module)));
                 modules.len() - 1
-            });
-            stage(gpu, desc, &modules[module].1)
+            })
         })
-        .collect()
+        .collect();
+    // Pointers don't go to other threads.
+    let modules: Vec<_> = modules.into_iter().map(|(_, module)| module).collect();
+    at_once(PASSES.len(), |at| stage(gpu, &PASSES[at], &modules[of_pass[at]]))
 }
 
 fn stage(gpu: &Gpu, desc: &PassDesc, module: &wgpu::ShaderModule) -> Stage {
@@ -308,11 +326,12 @@ impl<'a> Resources<'a> {
             (2, 2) => &pool.counters,
             (2, 3) => &scene.node_args[usize::from(stage == NODES && !odd)],
             (2, 4) => &pool.visible_clusters,
-            (2, 5) => &scene.raster_list,
+            (2, 5) => &pool.raster_list,
             (2, 6) => &scene.requests,
             (2, 0) => &scene.materials,
             (2, 1) => &scene.instance_materials,
             (3, 0) => &scene.shadow_views,
+            (3, 1) => &scene.shadow_table,
             (3, 16) => &pool.state,
             (3, 17) => &pool.masks,
             (3, 18) => &pool.slots,
@@ -322,6 +341,7 @@ impl<'a> Resources<'a> {
             (3, 22) => &pool.boxes,
             (3, 23) => &pool.casters,
             (3, 24) => &pool.args,
+            (3, 25) => &pool.groups,
             other => unreachable!("{} has no {other:?}", PASSES[stage].entry),
         };
         buffer.as_entire_binding()
