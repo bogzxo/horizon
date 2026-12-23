@@ -208,6 +208,11 @@ impl Entry {
         (self.ready.is_none() || self.outdated) && !self.failed
     }
 
+    /// Whether an instance has no mesh yet, or still the old one.
+    fn is_awaited(&self) -> bool {
+        self.users > 0 && (self.replacing || self.waits())
+    }
+
     /// What it costs to draw a mesh for the first time: the instances are written, and the renderer gets its tables.
     fn work(&self) -> usize {
         let clusters = self.ready.as_ref().map_or(0, |ready| ready.mesh.clusters().len());
@@ -419,8 +424,12 @@ impl MeshTable {
 
     /// Whether an instance waits for its mesh.
     pub fn is_loading(&self) -> bool {
-        let waits = |e: &Entry| e.users > 0 && (e.replacing || e.waits());
-        self.library.is_some() && self.entries.iter().any(waits)
+        self.library.is_some() && self.entries.iter().any(Entry::is_awaited)
+    }
+
+    /// How many meshes an instance waits for.
+    pub fn loading(&self) -> usize {
+        self.library.as_ref().map_or(0, |_| self.entries.iter().filter(|entry| entry.is_awaited()).count())
     }
 
     /// Every mesh the renderer doesn't have yet when it has all up to `taken`.

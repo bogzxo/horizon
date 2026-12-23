@@ -51,24 +51,30 @@ pub struct StartWithRenderer3D {
     pub(crate) held: f32,
     /// For how many of them there was a picture that lacked something although nothing was being loaded any more.
     unfinished: f32,
+    /// How many meshes and textures were still to come, and for how many seconds none of them has.
+    left: (usize, usize),
+    stuck: f32,
 }
 
 impl StartWithRenderer3D {
-    /// After this many seconds the game goes on without a picture. A computer that can't draw 3D would otherwise
-    /// never start it.
+    /// After this many seconds in which nothing more was loaded the game goes on without a picture. A computer that
+    /// can't draw 3D would otherwise never start it.
     pub(crate) const LONGEST: f32 = 60.0;
     /// So long a picture that lacks something stays hidden once every mesh and texture is loaded. A scene that is larger
     /// than the memory of the card never gets everything.
     const LONGEST_UNFINISHED: f32 = 10.0;
 
-    /// Whether the game goes on waiting, `elapsed` seconds after it was asked the last time.
-    pub(crate) fn waits(&mut self, drawn: bool, loading: bool, whole: bool, elapsed: f32) -> bool {
+    /// Whether the game goes on waiting, `elapsed` seconds after it was asked the last time. `left` is how many meshes
+    /// and textures are still to come.
+    pub(crate) fn waits(&mut self, drawn: bool, left: (usize, usize), whole: bool, elapsed: f32) -> bool {
         self.held += elapsed;
+        self.stuck = if left == self.left { self.stuck + elapsed } else { 0.0 };
+        self.left = left;
         // On a slow or busy computer loading alone takes longer than that, and half a street is worse than a wait.
-        if drawn && !loading {
+        if drawn && left == (0, 0) {
             self.unfinished += elapsed;
         }
-        !(drawn && whole) && self.unfinished <= Self::LONGEST_UNFINISHED && self.held <= Self::LONGEST
+        !(drawn && whole) && self.unfinished <= Self::LONGEST_UNFINISHED && self.stuck <= Self::LONGEST
     }
 }
 

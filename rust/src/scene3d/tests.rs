@@ -820,11 +820,16 @@ fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one
 
     // With a picture it goes on once nothing is lacking in it, or some seconds after the last thing was loaded.
     let mut start = StartWithRenderer3D::default();
-    assert!(start.waits(false, true, false, 10.0) && start.waits(true, true, false, 25.0));
-    assert!(start.waits(true, false, false, 4.0) && start.waits(true, false, false, 4.0));
-    assert!(!start.clone().waits(true, false, true, 0.1) && !start.waits(true, false, false, 4.0));
-    let mut endless = StartWithRenderer3D::default();
-    assert!(!endless.waits(true, true, false, StartWithRenderer3D::LONGEST + 1.0));
+    let (some, none) = ((3, 5), (0, 0));
+    assert!(start.waits(false, some, false, 10.0) && start.waits(true, some, false, 25.0));
+    assert!(start.waits(true, none, false, 4.0) && start.waits(true, none, false, 4.0));
+    assert!(!start.clone().waits(true, none, true, 0.1) && !start.waits(true, none, false, 4.0));
+
+    // However slow a computer is, it is waited for as long as something still arrives.
+    let mut slow = StartWithRenderer3D::default();
+    assert!((1..10).rev().all(|left| slow.waits(true, (left, 5), false, StartWithRenderer3D::LONGEST - 1.0)));
+    assert!(slow.waits(true, (1, 5), false, StartWithRenderer3D::LONGEST - 1.0));
+    assert!(!slow.waits(true, (1, 5), false, 2.0));
 
     let mut flat = engine_with(Hall { in_3d: false });
     flat.resources.insert(StartWithRenderer3D::default());

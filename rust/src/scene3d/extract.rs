@@ -269,6 +269,11 @@ impl Extractor3D {
         self.meshes.is_loading() || self.textures.is_loading()
     }
 
+    /// How many meshes and how many textures [`is_loading`](Self::is_loading) waits for.
+    pub fn left_to_load(&self) -> (usize, usize) {
+        (self.meshes.loading(), self.textures.loading())
+    }
+
     /// Whether a texture is still on its way, also one that only gets the size it is seen with. A picture that is
     /// compared with others waits for this and for [`is_loading`](Self::is_loading).
     pub fn is_sharpening(&self) -> bool {

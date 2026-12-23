@@ -72,6 +72,13 @@ struct Entry {
     version: u32,
 }
 
+impl Entry {
+    /// Whether it is on its way and nothing is there to be drawn until it has come.
+    fn is_awaited(&self) -> bool {
+        self.place.is_none() && self.coming.is_some()
+    }
+}
+
 struct Loading {
     id: CookId,
     size: usize,
@@ -277,7 +284,12 @@ impl TextureSet {
 
     /// Whether some textures aren't there at all yet.
     pub fn is_loading(&self) -> bool {
-        self.entries.values().any(|entry| entry.place.is_none() && entry.coming.is_some())
+        self.entries.values().any(Entry::is_awaited)
+    }
+
+    /// How many textures aren't there at all yet.
+    pub fn loading(&self) -> usize {
+        self.entries.values().filter(|entry| entry.is_awaited()).count()
     }
 
     /// Whether some textures are still on their way, also those that only change their size.

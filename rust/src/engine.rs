@@ -2266,9 +2266,20 @@ impl GameEngine {
             return false;
         };
         let scene = &self.scenes.layers[i].scene3d;
-        let (drawn, loading, whole) = (scene.was_drawn(), scene.is_loading(), scene.is_whole());
-        let waits = self.resources.get_or_default::<StartWithRenderer3D>().waits(drawn, loading, whole, elapsed);
+        let (drawn, left, whole) = (scene.was_drawn(), scene.left_to_load(), scene.is_whole());
+        let start = self.resources.get_or_default::<StartWithRenderer3D>();
+        let waits = start.waits(drawn, left, whole, elapsed);
         if !waits {
+            // Who sees half a scene, or a loading picture for a minute, finds here what was missing.
+            let (held, (meshes, textures)) = (start.held, left);
+            if drawn && whole {
+                crate::core::log_info!("[Startup] the 3D scene was held for {held:.1} s and is shown whole.");
+            } else {
+                crate::core::log_warning!(
+                    "The 3D scene is shown although it isn't whole after {held:.1} s. The renderer {}, {meshes} meshes and {textures} textures are still being loaded.",
+                    if drawn { "has drawn it" } else { "hasn't drawn it" },
+                );
+            }
             self.resources.remove::<StartWithRenderer3D>();
         }
         waits
