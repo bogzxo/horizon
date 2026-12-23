@@ -412,7 +412,8 @@ impl Cull {
     pub fn nodes(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
         self.refresh(ctx);
         let (scene, view) = self.groups(ctx.view_index);
-        let levels = ctx.bvh_levels.min(MAX_BVH_LEVELS);
+        // Each dispatch does two.
+        let levels = ctx.bvh_levels.min(MAX_BVH_LEVELS).div_ceil(2);
         let node_args = ctx.scene.node_args.clone();
         let mut compute = self.begin(ctx, NODES);
         compute.set_bind_group(1, &scene.nodes.0, &[]);

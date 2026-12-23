@@ -35,7 +35,7 @@ pub enum Step {
     /// Clears the counters and copies the argument templates.
     ResetArguments,
     InstanceCull(Occlusion),
-    /// As many dispatches as the deepest mesh has levels.
+    /// A dispatch for every two levels of the deepest mesh.
     NodeCull(Occlusion),
     MakeArgs(ArgsStep),
     ClusterCull(Occlusion),

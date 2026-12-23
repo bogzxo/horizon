@@ -274,46 +274,66 @@ fn judge_child(node: GpuBvhChild, instance: u32) -> u32 {
     return CLUSTERS_NOW + select(params.pass_index, 1u, hidden);
 }
 
-@compute @workgroup_size(64)          // 8 nodes a workgroup, one invocation a child
-fn cs_node_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-    if local == 0u { asked.count = min(atomicLoad(&counters[params.src_count]), QUEUE_CAP); }
-    known = workgroupUniformLoad(&asked);
-    let slot = id.x >> 3u;
-    var kind = DROP;
-    var instance = 0u;
-    var child = 0u;
+struct Child { kind: u32, instance: u32, child: u32, count: u32 }
+/// Judges one of the eight children of a node.
+fn look_at(item: GpuWorkItem, number: u32) -> Child {
+    let mesh = instances[item.instance].mesh;
+    let node = bvh_nodes[meshes[mesh].bvh_base + item.index].children[number];
+    let kind = judge_child(node, item.instance);
+    if kind == DROP || kind < CLUSTERS_NOW { return Child(kind, item.instance, node.child, 1u); }
     // A leaf holds bits 0..26 first cluster of the group, bits 26..31 cluster count - 1.
-    var count = 1u;
-    if slot < known.count {
-        let item = enter(work_queue[params.src_region * QUEUE_CAP + slot]);
-        let mesh = instances[item.instance].mesh;
-        let node = bvh_nodes[meshes[mesh].bvh_base + item.index].children[id.x & 7u];
-        instance = item.instance;
-        child = node.child;
-        kind = judge_child(node, instance);
-        if kind != DROP && kind >= CLUSTERS_NOW {
-            count = ((node.child >> 26u) & 31u) + 1u;
-            child = meshes[mesh].cluster_base + (node.child & 0x3ffffffu);
-        }
-    }
+    return Child(kind, item.instance, meshes[mesh].cluster_base + (node.child & 0x3ffffffu), ((node.child >> 26u) & 31u) + 1u);
+}
+/// Puts what every invocation of a workgroup has found into the lists.
+fn hand_out(found: Child, local: u32) {
     var place = 0u;
-    if kind != DROP { place = atomicAdd(&wanted[kind], count); }
+    if found.kind != DROP { place = atomicAdd(&wanted[found.kind], found.count); }
     workgroupBarrier();
     if local == 0u {
         take_nodes(NODES_NOW, params.dst_count);
         take(NODES_LATER, C_NODES_P2);
         take(CLUSTERS_NOW, C_CLUSTERS);
         take(CLUSTERS_NOW + 1u, C_CLUSTERS + 1u);
+        for (var kind = 0u; kind < 4u; kind++) { atomicStore(&wanted[kind], 0u); }
     }
     workgroupBarrier();
-    if kind == DROP { return; }
-    let first = places[kind] + place;
-    if kind == NODES_NOW {
-        put_node(params.dst_count & 1u, first, GpuWorkItem(instance, child));
-    } else if kind == NODES_LATER {
-        put_node(REGION_SEEDS, first, GpuWorkItem(instance, child));
+    if found.kind == DROP { return; }
+    let first = places[found.kind] + place;
+    if found.kind == NODES_NOW {
+        put_node(params.dst_count & 1u, first, GpuWorkItem(found.instance, found.child));
+    } else if found.kind == NODES_LATER {
+        put_node(REGION_SEEDS, first, GpuWorkItem(found.instance, found.child));
     } else {
-        for (var i = 0u; i < count; i++) { put_cluster(kind - CLUSTERS_NOW, first + i, GpuWorkItem(instance, child + i)); }
+        for (var i = 0u; i < found.count; i++) {
+            put_cluster(found.kind - CLUSTERS_NOW, first + i, GpuWorkItem(found.instance, found.child + i));
+        }
+    }
+}
+
+/// The nodes a workgroup has found under its own, which it goes on with by itself. So a dispatch does two levels of the
+/// tree, and half of the dispatches are left, most of which have hardly anything to do.
+var<workgroup> below: array<GpuWorkItem, 64>;
+var<workgroup> below_count: atomic<u32>;
+
+@compute @workgroup_size(64)          // 8 nodes a workgroup, one invocation a child
+fn cs_node_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    if local == 0u { asked.count = min(atomicLoad(&counters[params.src_count]), QUEUE_CAP); }
+    known = workgroupUniformLoad(&asked);
+    let slot = id.x >> 3u;
+    var found = Child(DROP, 0u, 0u, 0u);
+    if slot < known.count { found = look_at(enter(work_queue[params.src_region * QUEUE_CAP + slot]), id.x & 7u); }
+    if found.kind == NODES_NOW {
+        below[atomicAdd(&below_count, 1u)] = leave(GpuWorkItem(found.instance, found.child));
+        found.kind = DROP;
+    }
+    hand_out(found, local);
+    if local == 0u { asked.count = atomicLoad(&below_count); }
+    let count = workgroupUniformLoad(&asked).count;
+    for (var first = 0u; first < count; first += 8u) {
+        let at = first + (local >> 3u);
+        var next = Child(DROP, 0u, 0u, 0u);
+        if at < count { next = look_at(enter(below[at]), local & 7u); }
+        hand_out(next, local);
     }
 }
 
