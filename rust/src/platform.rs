@@ -2113,6 +2113,28 @@ impl HostEvent {
     }
 }
 
+/// Asks again for a graphics device after the last one was lost. While a driver restarts, or a computer wakes up, there
+/// may be no card for some seconds, and a program that ended then would take everything unsaved with it.
+#[derive(Default)]
+struct NextDevice {
+    tries: u32,
+    at: Option<Instant>,
+}
+
+impl NextDevice {
+    /// The first tries come soon, later ones every two seconds, for as long as the window is open.
+    fn failed(&mut self, now: Instant) {
+        let wait = Duration::from_millis(250) * 2u32.pow(self.tries.min(3));
+        self.tries = self.tries.saturating_add(1);
+        self.at = Some(now + wait);
+    }
+
+    /// Whether it is time for the next try, which then counts as made.
+    fn is_due(&mut self, now: Instant) -> bool {
+        self.at.take_if(|at| *at <= now).is_some()
+    }
+}
+
 /// Native host resource for requesting a controlled graphics restart. A clone
 /// refers only to the device that was current when the resource was obtained.
 /// No driver reset or device destruction is requested.
@@ -2252,6 +2274,7 @@ struct Host<S> {
     scene: Option<S>,
     window: Option<Arc<Window>>,
     presenter: Option<Presenter>,
+    next_device: NextDevice,
     last: Option<Instant>,
     error: Option<RunError>,
     occluded: bool,
@@ -2328,6 +2351,7 @@ impl GameEngine {
             scene: Some(scene),
             window: None,
             presenter: None,
+            next_device: NextDevice::default(),
             last: None,
             error: None,
             occluded: false,
@@ -2401,6 +2425,10 @@ impl<S: Scene> Host<S> {
         match result {
             Ok(mut presenter) => {
                 StartupTrace::mark("graphics ready");
+                let tries = std::mem::take(&mut self.next_device).tries;
+                if tries > 0 {
+                    crate::core::log_info!("The graphics device is back after {} tries.", tries + 1);
+                }
                 presenter.set_diagnostics(Some(Arc::clone(&self.engine.diagnostics)));
                 if let Some(window) = self.window.clone() {
                     // Once per window: a presenter made after a lost device is the same window.
@@ -2455,6 +2483,13 @@ impl<S: Scene> Host<S> {
                     .secondary
                     .drain_queue(event_loop, &self.secondary_queue);
                 self.redraw();
+            }
+            // Without a scene to start the program was running already, and goes on as soon as there is a device.
+            Err(error) if self.scene.is_none() => {
+                if self.next_device.tries == 0 {
+                    crate::core::log_warning!("There is no graphics device for now, asking again: {error}");
+                }
+                self.next_device.failed(Instant::now());
             }
             Err(error) => self.fail(event_loop, error),
         }
@@ -3096,6 +3131,10 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             }
         }
         let now = Instant::now();
+        if self.next_device.is_due(now) {
+            self.recover(events);
+        }
+        due = due.into_iter().chain(self.next_device.at).min();
         self.pacer.sync_policy(&self.engine);
         let hidden = self.hidden();
         if let Some(p) = &mut self.presenter {
@@ -3420,6 +3459,20 @@ mod pacing_tests {
             }
             engine.resources.remove::<TitleBarDragArea>();
             assert_eq!(click(&mut engine, 400., 12.), None);
+        }
+    }
+
+    #[test]
+    fn a_device_is_asked_for_until_there_is_one() {
+        let start = Instant::now();
+        let mut next = NextDevice::default();
+        assert!(!next.is_due(start + Duration::from_secs(9)), "nothing was lost");
+        let mut now = start;
+        for wait in [250, 500, 1000, 2000, 2000, 2000] {
+            next.failed(now);
+            now += Duration::from_millis(wait);
+            assert!(!next.is_due(now - Duration::from_millis(1)));
+            assert!(next.is_due(now) && !next.is_due(now), "one try each time");
         }
     }
 
