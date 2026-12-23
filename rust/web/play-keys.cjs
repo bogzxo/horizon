@@ -48,22 +48,39 @@ const fail = error => {
 
     // What the game said last, with its tick, and who waits for something of it.
     let heard = '';
-    const { browser, page } = await open({ width: 640, height: 360 }, fail, text => {
-        const line = /^tick (\d+) (x .*)$/.exec(text.trim());
+    let task = '';
+    let lines = 0;
+    let beats = 0;
+    // One message of the console has everything a tick printed.
+    const { browser, page } = await open({ width: 640, height: 360 }, fail, text => text.split('\n').forEach(said));
+    function said(text) {
+        const line = /^tick \d+ (x .*)$/.exec(text);
+        if (text.startsWith('task ')) task = text;
+        if (text.startsWith('at ')) beats += 1;
         if (line) {
-            heard = line[2];
-            console.log(`  ${text.trim()}`);
+            heard = line[1];
+            lines += 1;
+            console.log(`  ${text}`);
         }
-    });
+    }
     const hears = async (what, when) => {
         for (const until = Date.now() + 30_000; heard !== what && Date.now() < until;) await page.waitForTimeout(20);
         if (heard === what) console.log(`ok: ${when}`);
         else fail(`${when}: the game hears "${heard}" and not "${what}"`);
     };
+    // Between two of its signs the game has at least twenty ticks, so it would have heard a key that is held.
+    const ticksPass = async () => {
+        const enough = beats + 2;
+        for (const until = Date.now() + 30_000; beats < enough && Date.now() < until;) await page.waitForTimeout(20);
+        if (beats < enough) fail('the game stands still');
+    };
     const nothing = 'x 0 y 0 jump false';
     try {
         await begin(page, server.address, fail);
         await hears(nothing, 'the game runs');
+        for (const until = Date.now() + 10_000; !task && Date.now() < until;) await page.waitForTimeout(20);
+        if (task === 'task 42') console.log('ok: a thread func gives its result');
+        else fail(`the thread func gave "${task}"`);
 
         await page.keyboard.down('KeyD');
         await hears('x 1 y 0 jump false', 'a key right after loading, without a click');
@@ -87,6 +104,42 @@ const fail = error => {
         await hears(nothing, 'that key let go');
         await page.mouse.click(20, 20);
         if (await page.evaluate(() => document.activeElement?.id) !== 'horizon-canvas') fail('a click beside the canvas keeps the focus');
+
+        // What is typed into a field of the page belongs to the field.
+        for (const [kind, has] of [['input', 'ad ad'], ['textarea', 'ad ad'], ['div', 'ad ad'], ['select', 'apple']]) {
+            await page.evaluate(kind => {
+                const field = document.createElement(kind);
+                field.id = 'field';
+                field.style.cssText = 'position: fixed; top: 60px; left: 0; width: 160px; height: 40px;';
+                if (kind === 'div') field.contentEditable = 'true';
+                if (kind === 'select') field.innerHTML = '<option>none</option><option>apple</option>';
+                document.body.append(field);
+            }, kind);
+            if (kind === 'select') await page.focus('#field');
+            else await page.mouse.click(80, 80);
+            const before = lines;
+            // The space bar would open the list of a select.
+            for (const key of kind === 'select' ? ['KeyA'] : ['KeyA', 'KeyD', 'Space']) {
+                await page.keyboard.down(key);
+                if (key !== 'Space') await ticksPass();
+                await page.keyboard.up(key);
+            }
+            if (kind !== 'select') for (const key of ['KeyA', 'KeyX', 'ArrowLeft', 'KeyD', 'Delete']) await page.keyboard.press(key);
+            const [text, still] = await page.evaluate(() => {
+                const field = document.getElementById('field');
+                return [field.value ?? field.innerText.replaceAll('\u00a0', ' '), document.activeElement === field];
+            });
+            if (text !== has) fail(`the ${kind} has "${text}" and not "${has}"`);
+            else if (!still) fail(`the ${kind} lost the focus`);
+            else if (lines !== before) fail(`the game heard what was typed into the ${kind}`);
+            else console.log(`ok: the ${kind} keeps its keys`);
+            await page.mouse.click(400, 250);
+            await page.keyboard.down('KeyD');
+            await hears('x 1 y 0 jump false', 'the game again after a click on it');
+            await page.keyboard.up('KeyD');
+            await hears(nothing, 'the key let go');
+            await page.evaluate(() => document.getElementById('field').remove());
+        }
 
         // Browsers scroll with these.
         await page.evaluate(() => {

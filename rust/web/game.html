@@ -43,12 +43,21 @@
     canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 
     // Whoever plays doesn't have to know which part of the page has the focus. A key that lands beside the canvas goes to
-    // the game all the same, and the canvas has the focus from then on. The engine keeps the keys from scrolling the
-    // page, and lets go of all of them when the canvas loses the focus, as it does when the window loses it.
+    // the game all the same, and the canvas has the focus from then on. Only what is typed into a field of the page stays
+    // there. The engine keeps the keys from scrolling the page, and lets go of all of them when the canvas loses the
+    // focus, as it does when the window loses it.
     const running = () => page.dataset.game === "running";
-    const play = () => { if (running()) canvas.focus({ preventScroll: true }); };
+    const isField = (element) => element instanceof HTMLElement && (element.isContentEditable || element.matches("input, textarea, select"));
+    function focused() {
+      let element = document.activeElement;
+      while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+      return element;
+    }
+    function play(event) {
+      if (running() && (event?.target === canvas || !isField(focused()))) canvas.focus({ preventScroll: true });
+    }
     function toTheGame(event) {
-      if (!running() || event.target === canvas) return;
+      if (!running() || event.target === canvas || isField(event.composedPath()[0])) return;
       play();
       if (!canvas.dispatchEvent(new KeyboardEvent(event.type, event))) event.preventDefault();
     }
@@ -56,6 +65,7 @@
     window.addEventListener("keyup", toTheGame);
     window.addEventListener("click", play);
     window.addEventListener("focus", play);
+    canvas.addEventListener("pointerdown", play);
 
     async function begin() {
       if (location.protocol === "file:") {
