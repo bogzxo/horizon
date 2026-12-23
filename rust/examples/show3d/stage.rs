@@ -50,6 +50,8 @@ pub struct Stage {
     noise: Option<u32>,
     /// Triangles of each mesh before it was cooked.
     triangles: Vec<u64>,
+    /// The middle and the radius of each mesh.
+    bounds: Vec<(Vec3, f32)>,
     /// Of each mesh, as the show and its file call it.
     names: Vec<String>,
     /// What the rasters of the last frame had to draw.
@@ -178,6 +180,11 @@ impl Kitchen {
     }
 }
 
+fn bounds(header: &HMeshHeader) -> (Vec3, f32) {
+    let [low, high] = [header.bounds_min, header.bounds_max].map(Vec3::from);
+    ((low + high) * 0.5, (high - low).length() * 0.5)
+}
+
 /// The rows of a transform as an instance has them, and its largest scale.
 fn rows(place: Affine3A) -> ([[f32; 4]; 3], f32) {
     let m = Mat4::from(place);
@@ -290,6 +297,7 @@ impl Stage {
             noise: None,
             kept_list: None,
             triangles: world.meshes.iter().map(|(_, mesh)| mesh.header().source_triangles).collect(),
+            bounds: world.meshes.iter().map(|(_, mesh)| bounds(mesh.header())).collect(),
             names: parts.into_iter().map(|part| part.name).collect(),
             texture_bytes,
             only_in,
@@ -365,7 +373,7 @@ impl Stage {
     }
 
     /// Draws a frame and waits for it. Milliseconds, with what the processor does for it.
-    fn frame_ms(&mut self) -> Outcome<f64> {
+    pub fn frame_ms(&mut self) -> Outcome<f64> {
         let start = Instant::now();
         let encoder = self.record();
         self.device.submit(encoder);
@@ -529,6 +537,25 @@ impl Stage {
 
     pub fn name_of(&self, instance: u32) -> &str {
         &self.names[self.world.instances[instance as usize].mesh as usize]
+    }
+
+    pub fn bounds_of(&self, mesh: u32) -> (Vec3, f32) {
+        self.bounds[mesh as usize]
+    }
+
+    /// Whether shadows may still get finer or appear.
+    pub fn shadows_waiting(&self) -> bool {
+        self.stats().shadows_waiting
+    }
+
+    /// Has each pass on the GPU timed from now on, or no more.
+    pub fn time_steps(&mut self, on: bool) {
+        self.render.time_steps(on);
+    }
+
+    /// Milliseconds of each pass, as they were some frames ago.
+    pub fn pass_times(&self) -> &[(&'static str, f32)] {
+        &self.stats().gpu_ms
     }
 
     /// Changes when a page of a shadow map gets another place or loses it.
