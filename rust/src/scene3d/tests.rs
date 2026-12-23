@@ -106,6 +106,30 @@ fn many_meshes_that_are_ready_at_once_come_over_several_frames() {
     assert!(!stage.extractor.is_loading());
 }
 
+/// Its number says nothing about another library, and a mesh that comes later isn't told by a number either.
+#[test]
+fn another_library_is_asked_for_everything() {
+    let mut stage = Stage::new();
+    let things = [0.0, 1.0].map(|x| stage.mesh(Vec3::X * x));
+    let sent = |frame: &WorldFrame3D| frame.meshes.iter().map(|(_, mesh)| Arc::as_ptr(mesh).cast::<u8>()).last();
+    let old = sent(&stage.frame());
+    assert!(old.is_some());
+
+    let shelf = Arc::new(Mutex::new(Shelf { slow: true, ..Default::default() }));
+    stage.extractor.set_library(Some(&Meshes3D::shared(shelf.clone())));
+    // What is drawn stays until there is something better.
+    let waiting = stage.frame();
+    things.iter().for_each(|id| drop(instance(&waiting, *id)));
+    assert!(stage.extractor.is_loading());
+
+    shelf.lock().unwrap().slow = false;
+    // Somebody else who wants it in the same frame changes nothing.
+    stage.mesh(Vec3::Y);
+    let new = sent(&stage.frame());
+    assert!(new.is_some() && new != old);
+    assert!(!stage.extractor.is_loading());
+}
+
 /// So that the line round a selection doesn't need the whole scene to be drawn again.
 #[test]
 fn a_mark_is_told_apart_from_a_change() {
