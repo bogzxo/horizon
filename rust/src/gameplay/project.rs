@@ -192,6 +192,11 @@ impl Pack {
         Ok(pack)
     }
 
+    /// The files that were left in the pack, each with the place where it begins and its size.
+    pub fn left(&self) -> impl Iterator<Item = (&str, u64, u64)> {
+        self.left.iter().map(|(name, entry)| (name.as_str(), entry.offset, entry.length))
+    }
+
     /// Writes one of its files to the disk, without holding all of it if it was left in the pack.
     pub fn unpack(&self, name: &str, to: &Path) -> io::Result<()> {
         let missing = || io::Error::new(io::ErrorKind::NotFound, name.to_owned());

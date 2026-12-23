@@ -260,7 +260,8 @@ mod native {
 
         fn read(&self, file: &Path) -> Result<CookedTexture, CookFailure> {
             let failure = |e: image::ImageError| file_failure(file, e);
-            let reader = ImageReader::open(file).map_err(|e| file_failure(file, e))?;
+            let bytes = crate::assets3d::shipped::read(file).map_err(|e| file_failure(file, e))?;
+            let reader = ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
             let sheet = reader.decode().map_err(failure)?.into_rgba8();
             if !SIZES.contains(&self.size) || sheet.dimensions() != (self.size, height(self.size)) {
                 return Err(file_failure(file, "this is not the texture that was cooked"));

@@ -38,12 +38,16 @@ mod light;
 mod mend;
 pub(crate) mod packed;
 mod service;
+#[cfg(not(target_arch = "wasm32"))]
+mod shipped;
 mod texture;
 mod texture_set;
 
 pub use mend::Mender;
 pub use packed::PACKED_INDEX;
 pub use service::{CookService, CookStats};
+#[cfg(not(target_arch = "wasm32"))]
+pub use shipped::ship;
 pub use texture::{HAS_BC7, TextureFile, TextureKind, TextureSource};
 pub use texture_set::TextureSet;
 

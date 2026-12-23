@@ -95,7 +95,7 @@ impl PackedIndex {
     /// The one in a project's folder, if it has one that this cooker can use.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn read(root: &Path) -> Self {
-        let text = std::fs::read(root.join(CACHE_DIRECTORY).join(PACKED_INDEX)).unwrap_or_default();
+        let text = super::shipped::read(&root.join(CACHE_DIRECTORY).join(PACKED_INDEX)).unwrap_or_default();
         if text.is_empty() { Self::default() } else { Self::parse(&text) }
     }
 
