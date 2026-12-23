@@ -549,8 +549,9 @@ fn tone_map_matches_cpu_and_dithers() {
     });
 }
 
-/// A white floor under a lamp of 3000 K: neutral if that is the white to look for, still warm at 4000 K, and as warm as the
-/// lamp by default.
+/// A floor painted white, red and green under a lamp of 3000 K. If that is the white to look for, it looks as under a
+/// neutral lamp, each paint within 1%. It is still warm at 4000 K, and as warm as the lamp by default. The image is also
+/// what the CPU makes of the same light.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn white_balance_makes_a_lamp_white() {
@@ -559,27 +560,51 @@ fn white_balance_makes_a_lamp_white() {
         let camera = looking(Vec3::new(0.0, 2.0, 2.0), Vec3::ZERO);
         let mut stage = Stage::new(&rig, gi_view(size, camera, GiMode::Off));
         let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
-        let white = GpuMaterial { base_color: [0.8, 0.8, 0.8, 1.0], roughness: 1.0, ..Default::default() };
-        stage.place(cube, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(40.0, 1.0, 40.0), white);
+        for (x, wide, [r, g, b]) in
+            [(0.0, 1.0, [0.8, 0.8, 0.8]), (-10.5, 20.0, [0.45, 0.10, 0.06]), (10.5, 20.0, [0.08, 0.20, 0.04])]
+        {
+            let paint = GpuMaterial { base_color: [r, g, b, 1.0], roughness: 1.0, ..Default::default() };
+            stage.place(cube, Vec3::new(x, -0.5, 0.0), Quat::IDENTITY, Vec3::new(wide, 1.0, 40.0), paint);
+        }
         stage.world.environment = GpuEnvironment { tone_map: TONE_AGX, ..Default::default() };
-        stage.world.lights = vec![lamp(Vec3::new(0.0, 1.5, 0.0), white::light(3000.0, 0.0).as_vec3() * 1000.0, 20.0)];
-        stage.world.views[0].settings.taa = false;
+        let warm_lamp = white::light(3000.0, 0.0).as_vec3();
+        let settings = &mut stage.world.views[0].settings;
+        (settings.taa, settings.bloom, settings.auto_exposure, settings.exposure_ev100) = (false, false, false, 9.0);
+        stage.world.lights = vec![lamp(Vec3::new(0.0, 1.5, 0.0), warm_lamp * 1000.0, 20.0)];
         stage.settle(&rig);
-        let mut look = |temperature: f32| {
+        // The mean of 32 x 32 pixels of each paint, which leaves nothing of the dither, in steps of the display.
+        let patches = |image: &[Vec3]| {
+            [160, 100, 220].map(|middle: usize| {
+                let at = (74..106).flat_map(|y| (middle - 16..middle + 16).map(move |x| y * 320 + x));
+                at.map(|i| image[i]).sum::<Vec3>() / 1024.0 * 1023.0
+            })
+        };
+        let mut look = |light: Vec3, temperature: f32| {
+            stage.world.lights = vec![lamp(Vec3::new(0.0, 1.5, 0.0), light * 1000.0, 20.0)];
             stage.world.views[0].settings.white_temperature = temperature;
             film(&rig, &mut stage, camera, Vec2::ZERO, true);
-            // The mean of 32 x 32 pixels, which leaves nothing of the dither.
-            let layer = layer(&rig, &stage);
-            let at = (74..106).flat_map(|y| (144..176).map(move |x| y * 320 + x));
-            at.map(|i| layer[i]).sum::<Vec3>() / 1024.0 * 1023.0
+            let shown = patches(&layer(&rig, &stage));
+            let to_white = white::balance(temperature, 0.0) * counted(&rig, &stage).exposure;
+            let here: Vec<_> =
+                resolved(&rig, &stage).into_iter().map(|c| ToneMap::Agx.apply_linear(to_white * c)).collect();
+            for (shown, here) in shown.into_iter().zip(patches(&here)) {
+                assert!(((shown - here) / here).abs().max_element() < 0.01, "{shown} on the card, {here} on the CPU");
+            }
+            shown
         };
-        let [unchanged, neutral, warm] = [6500.0, 3000.0, 4000.0].map(&mut look);
-        println!("{}: in steps of 1023, {unchanged:.1} as it is, {neutral:.1} at 3000 K, {warm:.1} at 4000 K", rig.name);
-        assert!(neutral.min_element() > 100.0 && neutral.max_element() - neutral.min_element() < 2.0);
-        for image in [warm, unchanged] {
+        let neutral_lamp = look(Vec3::ONE, 6500.0);
+        let [unchanged, balanced, warm] = [6500.0, 3000.0, 4000.0].map(|t| look(warm_lamp, t));
+        println!("{}: in steps of 1023, white, red and green", rig.name);
+        println!("neutral lamp {neutral_lamp:.1?}\nat 3000 K {balanced:.1?}\nat 4000 K {warm:.1?}\nas it is {unchanged:.1?}");
+        for (found, expected) in balanced.into_iter().zip(neutral_lamp) {
+            assert!(expected.min_element() > 50.0);
+            assert!(((found - expected) / expected).abs().max_element() < 0.01, "{found}, not {expected}");
+        }
+        assert!(balanced[0].max_element() - balanced[0].min_element() < 2.0);
+        for image in [warm[0], unchanged[0]] {
             assert!(image.x > image.y + 10.0 && image.y > image.z + 10.0);
         }
-        assert!(warm.x - warm.z < unchanged.x - unchanged.z);
+        assert!(warm[0].x - warm[0].z < unchanged[0].x - unchanged[0].z);
     });
 }
 
