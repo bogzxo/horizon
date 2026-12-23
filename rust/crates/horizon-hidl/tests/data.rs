@@ -51,7 +51,7 @@ fn native_values_round_trip_and_parse_with_the_language() {
 
 #[test]
 fn accepts_comments_vector_literals_trailing_commas_and_quoted_keys() {
-    let text = "\u{feff}// Saved data.\nlet save = {\n    while: -.5,\n    \"string \\u006bey\": \"new\\nline\\tcol\\\\slash\\\"quote\\0\",\n    vectors: [vec(-.25, 1,), vec(0002),],\n}; /* end */\n";
+    let text = "\u{feff}// Saved data.\nlet save = {\n    while: -.5,\n    \"string \\u006bey\": \"new\\nline\\tcol\\\\slash\\\"quote\\0\",\n    vectors: [(-.25, 1,), vec(0002),],\n}; /* end */\n";
     let Value::Object(entries) = read_data("save", text).unwrap() else {
         panic!("an object")
     };

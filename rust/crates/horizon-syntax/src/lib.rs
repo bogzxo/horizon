@@ -30,7 +30,7 @@ pub use hidl::{
 };
 pub use registry::{CodeLanguage, LanguageRegistry, PLAIN_TEXT, without_backup_suffix};
 pub use scopes::SyntaxScopes;
-pub use semantic::{SemanticIndex, SemanticOverlay, SemanticSpan};
+pub use semantic::{KeptPiece, SemanticIndex, SemanticOverlay, SemanticSpan};
 pub use textmate::{
     CaptureRule, D_TMLANGUAGE_JSON, GrammarError, GrammarRule, HIDL_TMLANGUAGE_JSON, LineTokens,
     ReadPart, RuleStackState, TOML_TMLANGUAGE_JSON, TextMateGrammar, TextMateHighlighter,

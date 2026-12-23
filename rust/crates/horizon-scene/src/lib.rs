@@ -393,6 +393,11 @@ pub trait Component: Any {
     fn initialize(&mut self, _ctx: &mut Context<'_>) {}
     fn update(&mut self, _ctx: &mut Context<'_>, _dt: f32) {}
     fn fixed_update(&mut self, _ctx: &mut Context<'_>, _dt: f32) {}
+    /// Whether `update` and `fixed_update` change neither this component nor anything else on
+    /// its entity. [`World::changed`] then does not count them as a change. The default is no.
+    fn stays_as_it_is(&self) -> bool {
+        false
+    }
     fn draw(&self, _ctx: &mut DrawContext<'_>) {}
     fn message(&mut self, _ctx: &mut Context<'_>, _message: &dyn Any) {}
     /// Keeps what this component draws for a held frame ([`World::hold_frame`]): an immutable
@@ -577,6 +582,10 @@ pub struct World {
     active_depth: u32,
     commands_flushed_in_advance: bool,
     next: u64,
+    /// The last number that [`World::changed`] gave, and what it gives for each slot. Not in the slots,
+    /// because who asks goes over all of them.
+    changes: u64,
+    changed: Vec<u64>,
     waiting: VecDeque<ComponentId>,
     commands: Commands,
     pub resources: Resources,
@@ -604,6 +613,7 @@ impl World {
                 prev: TransformSample::default(),
                 curr: TransformSample::default(),
             });
+            self.changed.push(0);
             index
         });
         let s = &mut self.slots[slot as usize];
@@ -615,6 +625,7 @@ impl World {
         s.entity = Some(Entity::new(name.into()));
         s.prev = TransformSample::default();
         s.curr = TransformSample::default();
+        self.note_change(id);
         self.roots.push(id);
         self.order_dirty = true;
         id
@@ -639,11 +650,26 @@ impl World {
             .as_ref()
     }
     pub fn entity_mut(&mut self, id: EntityId) -> Option<&mut Entity> {
-        self.slots
+        let slot = self
+            .slots
             .get_mut(id.index())
-            .filter(|s| id.world == self.identity.0 && s.generation == id.generation)?
-            .entity
-            .as_mut()
+            .filter(|s| id.world == self.identity.0 && s.generation == id.generation)?;
+        self.changes += 1;
+        self.changed[id.index()] = self.changes;
+        slot.entity.as_mut()
+    }
+    /// A number that is another one after anybody could have changed the entity itself, its own
+    /// pose or one of its components, so who remembers it need not compare them. It says nothing
+    /// about its parent, nor about what a component changes behind a shared reference. Going
+    /// back to a snapshot counts as a change of every entity.
+    pub fn changed(&self, id: EntityId) -> Option<u64> {
+        let slot = self.slots.get(id.index())?;
+        (id.world == self.identity.0 && slot.generation == id.generation && slot.entity.is_some())
+            .then(|| self.changed[id.index()])
+    }
+    fn note_change(&mut self, id: EntityId) {
+        self.changes += 1;
+        self.changed[id.index()] = self.changes;
     }
     pub fn contains(&self, id: EntityId) -> bool {
         self.entity(id).is_some()
@@ -808,6 +834,8 @@ impl World {
                 if let Some(a) = current.get_mut::<A>()
                     && let Some(b) = before.iter().chain(after.iter()).find_map(Binding::get::<B>)
                 {
+                    self.changes += 1;
+                    self.changed[id.index()] = self.changes;
                     visit(id, a, b);
                 }
             }
@@ -1195,6 +1223,7 @@ impl World {
     fn sync_subtree(&mut self, id: EntityId) {
         let mut pending = vec![(id, self.hierarchy_enabled(id))];
         while let Some((owner, active)) = pending.pop() {
+            self.note_change(owner);
             let e = self.slots[owner.index()].entity.as_mut().unwrap();
             e.active = active;
             for b in &mut e.components {
@@ -1234,12 +1263,14 @@ impl World {
             e.shown &= s;
         }
         e.active = enabled.unwrap_or(e.active);
-        if previous != e.active {
+        let active = e.active;
+        if previous != active {
             for b in &mut e.components {
-                b.sync_active(&mut self.resources, e.active);
+                b.sync_active(&mut self.resources, active);
             }
+            self.note_change(id);
         }
-        e.active
+        active
     }
     fn dispatch(&mut self, id: EntityId, i: usize, phase: Phase<'_>) {
         let parent_id = self.slots[id.index()].entity.as_ref().unwrap().parent;
@@ -1284,6 +1315,7 @@ impl World {
             after,
             entity_name,
         };
+        let quiet = matches!(phase, Phase::Update(_) | Phase::Fixed(_)) && b.value.stays_as_it_is();
         match phase {
             Phase::Initialize => {
                 b.initialized = true;
@@ -1295,6 +1327,9 @@ impl World {
         }
         if matches!(e.spatial, Pose::None) && local != Transform2D::default() {
             e.spatial = Pose::D2(local);
+        }
+        if !quiet {
+            self.note_change(id);
         }
     }
     fn flush(&mut self) {
@@ -1369,6 +1404,7 @@ impl World {
                 } else {
                     owner.components[i].sync_active(&mut self.resources, active);
                 }
+                self.note_change(id.owner);
                 self.flush();
             }
         }

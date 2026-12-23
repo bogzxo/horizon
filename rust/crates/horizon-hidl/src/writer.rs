@@ -81,7 +81,7 @@ fn append(out: &mut String, value: &Value, depth: usize) {
         Value::Number(n) => out.push_str(&format_number(*n)),
         Value::String(s) => append_text(out, s),
         Value::Vector(v) => {
-            out.push_str("vec(");
+            out.push('(');
             for (i, n) in v.iter().enumerate() {
                 if i > 0 {
                     out.push_str(", ");

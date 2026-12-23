@@ -1,77 +1,112 @@
 prefab 3d
 entity Character {
-  at: (0, 0, 0)
-  tag: player
-  layer: actors
-  CharacterBody3D body {
-    slope_limit: 46
-    step_height: 0.35
-    snap_distance: 0.25
-    push_force: 40
-    inherit_platform: true
-  }
-  Collider3D hull {
-    shape: capsule
-    radius: 0.35
-    height: 1.8
-    offset: (0, 0.9, 0)
-    layer: actors
-  }
-  CharacterController3D controller {
-    camera_mode: third_person
-    walk_speed: 4.5
-    sprint_speed: 7.5
-    jump_height: 1.2
-  }
-  // Only the capsule `hull` collides: it decides where the character stands and what it bumps into, and rays for
-  // `actors` find the character by it. The parts below are only seen. To tell a hit on the head from one on the body,
-  // give the part a shape of its own on a layer of its own that the shots ask for, and nothing will bump into it:
-  //     Collider3D hit { shape: sphere, radius: 0.15, layer: hits, mask: [] }
-  entity Mannequin {
-    entity Torso {
-      at: (0, 1.1, 0)
-      PrototypeBlock3D mesh { shape: capsule size: (0.44, 0.7, 0.28) material: "putty", collide: false }
-    }
-    entity Head {
-      at: (0, 1.62, 0)
-      PrototypeBlock3D mesh { shape: sphere size: (0.26, 0.3, 0.26) material: "putty", collide: false }
-    }
-    entity Visor {
-      at: (0, 1.64, -0.11)
-      PrototypeBlock3D mesh { shape: box size: (0.2, 0.07, 0.08) material: "blue", collide: false }
-    }
-    entity ArmLeft {
-      at: (-0.3, 1.12, 0)
-      PrototypeBlock3D mesh { shape: capsule size: (0.13, 0.66, 0.13) material: "orange", collide: false }
-    }
-    entity ArmRight {
-      at: (0.3, 1.12, 0)
-      PrototypeBlock3D mesh { shape: capsule size: (0.13, 0.66, 0.13) material: "orange", collide: false }
-    }
-    entity LegLeft {
-      at: (-0.12, 0.42, 0)
-      PrototypeBlock3D mesh { shape: capsule size: (0.17, 0.84, 0.17) material: "slate", collide: false }
-    }
-    entity LegRight {
-      at: (0.12, 0.42, 0)
-      PrototypeBlock3D mesh { shape: capsule size: (0.17, 0.84, 0.17) material: "slate", collide: false }
-    }
-  }
-  entity Pivot {
-    at: (0, 1.65, 0)
-    SpringArm3D arm {
-      length: 4
-      radius: 0.2
-      layer: "camera_blockers"
-      return_speed: 8
-    }
-    entity Eye {
-      Camera3D camera {
-        fov: 70
-        near: 0.05
-        active: true
-      }
-      AudioListener3D ears { }
-    }
-  }
+    at: (0, 0, 0),
+    tag: player,
+    layer: actors,
+    CharacterBody3D body {
+        slope_limit: 46,
+        step_height: 0.35,
+        snap_distance: 0.25,
+        push_force: 40,
+        inherit_platform: true,
+    },
+    Collider3D hull {
+        shape: capsule,
+        radius: 0.35,
+        height: 1.8,
+        offset: (0, 0.9, 0),
+        layer: actors,
+    },
+    CharacterController3D controller {
+        camera_mode: third_person,
+        walk_speed: 4.5,
+        sprint_speed: 7.5,
+        jump_height: 1.2,
+    },
+    // Only the capsule `hull` collides: it decides where the character stands and what it bumps into, and rays for
+    // `actors` find the character by it. The parts below are only seen. To tell a hit on the head from one on the body,
+    // give the part a shape of its own on a layer of its own that the shots ask for, and nothing will bump into it:
+    //     Collider3D hit { shape: sphere, radius: 0.15, layer: hits, mask: [] },
+    entity Mannequin {
+        entity Torso {
+            at: (0, 1.1, 0),
+            PrototypeBlock3D mesh {
+                shape: capsule,
+                size: (0.44, 0.7, 0.28),
+                material: "putty",
+                collide: false,
+            },
+        },
+        entity Head {
+            at: (0, 1.62, 0),
+            PrototypeBlock3D mesh {
+                shape: sphere,
+                size: (0.26, 0.3, 0.26),
+                material: "putty",
+                collide: false,
+            },
+        },
+        entity Visor {
+            at: (0, 1.64, -0.11),
+            PrototypeBlock3D mesh {
+                shape: box,
+                size: (0.2, 0.07, 0.08),
+                material: "blue",
+                collide: false,
+            },
+        },
+        entity ArmLeft {
+            at: (-0.3, 1.12, 0),
+            PrototypeBlock3D mesh {
+                shape: capsule,
+                size: (0.13, 0.66, 0.13),
+                material: "orange",
+                collide: false,
+            },
+        },
+        entity ArmRight {
+            at: (0.3, 1.12, 0),
+            PrototypeBlock3D mesh {
+                shape: capsule,
+                size: (0.13, 0.66, 0.13),
+                material: "orange",
+                collide: false,
+            },
+        },
+        entity LegLeft {
+            at: (-0.12, 0.42, 0),
+            PrototypeBlock3D mesh {
+                shape: capsule,
+                size: (0.17, 0.84, 0.17),
+                material: "slate",
+                collide: false,
+            },
+        },
+        entity LegRight {
+            at: (0.12, 0.42, 0),
+            PrototypeBlock3D mesh {
+                shape: capsule,
+                size: (0.17, 0.84, 0.17),
+                material: "slate",
+                collide: false,
+            },
+        },
+    },
+    entity Pivot {
+        at: (0, 1.65, 0),
+        SpringArm3D arm {
+            length: 4,
+            radius: 0.2,
+            layer: camera_blockers,
+            return_speed: 8,
+        },
+        entity Eye {
+            Camera3D camera {
+                fov: 70,
+                near: 0.05,
+                active: true,
+            },
+            AudioListener3D ears {},
+        },
+    },
 }

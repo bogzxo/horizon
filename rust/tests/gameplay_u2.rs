@@ -125,14 +125,14 @@ behaviour First() {
     on ready {
         await twice(1);
         await wait(20fr);
-        destroy(world.query("victim_a")[0]);
+        destroy(world.query(victim_a)[0]);
     }
 }
 behaviour Second() {
     on ready {
         await twice(2);
         await wait(20fr);
-        destroy(world.query("victim_b")[0]);
+        destroy(world.query(victim_b)[0]);
     }
 }
 "#;
@@ -169,7 +169,7 @@ behaviour Runner(speed: f32 = 60.0) {
     var ticks: int = 0;
     on fixed_tick(dt) {
         this.ticks += 1;
-        me.position = me.position + vec(this.speed * dt + input.axis("move"), 0.0);
+        me.at = me.at + (this.speed * dt + input.axis(move), 0.0);
     }
 }
 "#;
@@ -264,14 +264,14 @@ fn a_moved_entity_names_the_line_that_moved_it() {
 fn the_line_that_moved_it_is_one_that_ran() {
     let source = "behaviour Turner() {
     on fixed_tick(dt) {
-        if (input.axis(\"move\") > 5.0) { this.leap(); }
+        if (input.axis(move) > 5.0) { this.leap(); }
         this.walk();
     }
     func leap() {
-        me.position = vec(100.0, 0.0);
+        me.at = (100.0, 0.0);
     }
     func walk() {
-        me.position = me.position + vec(1.0, 0.0);
+        me.at = me.at + (1.0, 0.0);
     }
 }
 ";

@@ -649,6 +649,9 @@ macro_rules! placed {
             fn initialize(&mut self, ctx: &mut Context<'_>) {
                 place(ctx);
             }
+            fn stays_as_it_is(&self) -> bool {
+                true
+            }
         })*
     };
 }
@@ -662,6 +665,9 @@ impl Component for NaniteMesh3D {
         place(ctx);
         shapes::attach(ctx);
     }
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
 }
 
 impl Component for PrototypeBlock3D {
@@ -671,5 +677,8 @@ impl Component for PrototypeBlock3D {
     }
     fn fixed_update(&mut self, ctx: &mut Context<'_>, dt: f32) {
         Physics3D::request(ctx, dt);
+    }
+    fn stays_as_it_is(&self) -> bool {
+        true
     }
 }

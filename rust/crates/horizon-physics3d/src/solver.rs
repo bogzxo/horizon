@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::Vec3;
 use horizon_scene::{EntityId, World};
 use rapier3d::dynamics::{
-    CCDSolver, ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet, RigidBodyHandle,
-    RigidBodySet, SoftBodySet,
+    CCDSolver, ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet, RigidBodyHandle, RigidBodySet,
+    SoftBodySet,
 };
 use rapier3d::geometry::{BroadPhaseBvh, ColliderHandle, ColliderSet, NarrowPhase};
 use rapier3d::math::Pose;
-use rapier3d::parry::shape::SharedShape;
 use rapier3d::parry::query::{DefaultQueryDispatcher, ShapeCastOptions};
+use rapier3d::parry::shape::SharedShape;
 use rapier3d::pipeline::{PhysicsPipeline, QueryFilter, QueryPipeline};
 
 use crate::character::Character;
@@ -112,6 +112,11 @@ pub struct Record {
     pub kind: Kind,
     /// From the parent up to the root.
     pub ancestors: Vec<EntityId>,
+    /// Whether one of them is moved by physics, and this one goes along.
+    pub carried: bool,
+    /// The [`State::movers`] for which that was found out.
+    #[serde(skip)]
+    pub asked: Option<u32>,
     pub place: Place,
     pub body: Option<RigidBodyHandle>,
     pub rigid: Option<RigidBody3D>,
@@ -135,6 +140,8 @@ pub struct State {
     pub pushes: Vec<(EntityId, Vec3, Option<Vec3>)>,
     pub contacts: Contacts,
     pub syncs: u32,
+    /// How often something that physics moves has come or gone.
+    pub movers: u32,
     /// Shapes that are in use, so that equal colliders share one.
     pub built: BTreeMap<Order, SharedShape>,
     pub problems: Vec<crate::Problem3D>,
@@ -148,6 +155,8 @@ pub struct State {
     pub ids: Vec<EntityId>,
     /// Bodies the last sync found a joint on.
     pub joined: Vec<EntityId>,
+    /// Colliders that [`State::sync`] has moved. The queries learn from the step where they are now.
+    pub moved: Vec<ColliderHandle>,
     pub events: Collector,
     pub walk: crate::character::Scratch,
 }
@@ -159,10 +168,15 @@ impl State {
 
     pub fn step(&mut self, dt: f32, gravity: Vec3) {
         self.sim.params.dt = dt;
+        self.moved.clear();
         self.contacts.changes.clear();
         for (entity, impulse, at) in self.pushes.drain(..) {
-            let Some(record) = self.records.get(&entity).filter(|r| r.kind == Kind::Dynamic) else { continue };
-            let Some(body) = record.body.and_then(|b| self.sim.bodies.get_mut(b)) else { continue };
+            let Some(record) = self.records.get(&entity).filter(|r| r.kind == Kind::Dynamic) else {
+                continue;
+            };
+            let Some(body) = record.body.and_then(|b| self.sim.bodies.get_mut(b)) else {
+                continue;
+            };
             match at {
                 Some(at) => body.apply_impulse_at_point(vector(impulse), vector(at), true),
                 None => body.apply_impulse(vector(impulse), true),
@@ -193,7 +207,9 @@ impl State {
             );
         });
         for record in self.records.values_mut().filter(|r| r.kind == Kind::Dynamic) {
-            let Some(body) = record.body.and_then(|b| self.sim.bodies.get(b)) else { continue };
+            let Some(body) = record.body.and_then(|b| self.sim.bodies.get(b)) else {
+                continue;
+            };
             record.place.position = vec3(body.translation());
             record.place.rotation = crate::convert::quat(*body.rotation());
             if let Some(rigid) = &mut record.rigid {
@@ -218,6 +234,13 @@ impl State {
         self.contacts.finish();
     }
 
+    /// Tells the queries what [`State::sync`] has moved, when no step follows that would.
+    pub fn settle(&mut self) {
+        for handle in self.moved.drain(..) {
+            self.sim.refresh(handle);
+        }
+    }
+
     fn read_events(&mut self) {
         let mut events = std::mem::take(self.events.events());
         for e in events.drain(..) {
@@ -232,7 +255,9 @@ impl State {
                 let gone = self.retired.iter().find(|(h, ..)| *h == handle)?;
                 Some((gone.1, gone.2, self.records.get(&gone.1).map_or(Vec3::ZERO, |r| r.place.position)))
             };
-            let (Some(a), Some(b)) = (find(first), find(second)) else { continue };
+            let (Some(a), Some(b)) = (find(first), find(second)) else {
+                continue;
+            };
             let sensor = e.event.sensor();
             // Characters count what they touch themselves.
             let walks = |id| self.records.get(&id).is_some_and(|r| r.kind == Kind::Character);
@@ -242,8 +267,7 @@ impl State {
             // The place of the other one is as near as a sensor can say.
             let near = if a.1 { b.2 } else { a.2 };
             if e.event.started() {
-                let (point, normal) =
-                    e.place.unwrap_or_else(|| (near, (b.2 - a.2).try_normalize().unwrap_or(Vec3::Y)));
+                let (point, normal) = e.place.unwrap_or_else(|| (near, (b.2 - a.2).try_normalize().unwrap_or(Vec3::Y)));
                 self.contacts.begin(a.0, b.0, sensor, point, normal);
             } else {
                 self.contacts.end(a.0, b.0, sensor, near);
@@ -254,7 +278,9 @@ impl State {
     }
 
     pub fn set_arm(&mut self, id: EntityId, component: &SpringArm3D) {
-        let Some(record) = self.records.get(&id) else { return };
+        let Some(record) = self.records.get(&id) else {
+            return;
+        };
         let moves = |id: &&EntityId| self.records.get(id).is_some_and(|r| r.kind != Kind::Static);
         let carrier = record.ancestors.iter().find(moves).copied();
         let here = record.place.pose();
@@ -270,7 +296,9 @@ impl State {
     }
 
     fn step_arm(&mut self, id: EntityId, dt: f32) {
-        let Some(arm) = self.records.get(&id).and_then(|r| r.arm.as_ref()) else { return };
+        let Some(arm) = self.records.get(&id).and_then(|r| r.arm.as_ref()) else {
+            return;
+        };
         let (component, was) = (&arm.component, arm.length);
         let pivot = match arm.carrier.and_then(|c| self.records.get(&c)) {
             Some(carrier) => carrier.place.pose() * arm.local,

@@ -33,7 +33,11 @@ pub(super) const NONSPATIAL_PROPERTY: &str = "__horizon_nonspatial";
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EntityLayer(pub i32);
 
-impl Component for EntityLayer {}
+impl Component for EntityLayer {
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
 
 /// A parsed `transform_2d` block.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,7 +93,7 @@ impl Transform3DSpec {
         let mut spec = Self::default();
         for (name, value) in fields {
             let field = match name.as_str() {
-                "at" | "pos" | "position" => &mut spec.position,
+                "at" | "pos" => &mut spec.position,
                 "rotation" => &mut spec.rotation,
                 "scale" => &mut spec.scale,
                 "size" => return Err("a 3D entity has no 'size'. A block or a collider has one".into()),
@@ -150,8 +154,8 @@ fn set_pose_2d(pose: &mut Transform2D, fields: &[(String, Value)]) -> Result<(),
     use super::props::{read_float, read_vec2};
     for (name, value) in fields {
         match name.as_str() {
-            "at" | "pos" | "position" => pose.position = read_vec2(value)?,
-            "rotation" | "rotate" => pose.rotation = read_float(value)?,
+            "at" => pose.position = read_vec2(value)?,
+            "rotation" => pose.rotation = read_float(value)?,
             "scale" => pose.scale = read_vec2(value)?,
             "size" => pose.size = read_vec2(value)?,
             "z_offset" => pose.z_offset = read_float(value)?,
@@ -263,27 +267,17 @@ fn number(object: &[(String, Value)], key: &str, default: f32) -> f32 {
         .map_or(default, |n| n as f32)
 }
 
-fn vec2(value: Option<&Value>) -> Option<Vec2> {
-    match value? {
-        Value::Vector(v) if v.len() >= 2 => Some(Vec2::new(v[0], v[1])),
-        _ => None,
-    }
-}
-
-fn origin(name: &str) -> Option<Origin> {
-    Some(match name.to_ascii_lowercase().as_str() {
-        "topleft" | "top_left" => Origin::TopLeft,
-        "top" => Origin::Top,
-        "topright" | "top_right" => Origin::TopRight,
-        "left" => Origin::Left,
-        "center" | "centre" => Origin::Center,
-        "right" => Origin::Right,
-        "bottomleft" | "bottom_left" => Origin::BottomLeft,
-        "bottom" => Origin::Bottom,
-        "bottomright" | "bottom_right" => Origin::BottomRight,
-        _ => return None,
-    })
-}
+const ORIGINS: [(&str, Origin); 9] = [
+    ("top_left", Origin::TopLeft),
+    ("top", Origin::Top),
+    ("top_right", Origin::TopRight),
+    ("left", Origin::Left),
+    ("center", Origin::Center),
+    ("right", Origin::Right),
+    ("bottom_left", Origin::BottomLeft),
+    ("bottom", Origin::Bottom),
+    ("bottom_right", Origin::BottomRight),
+];
 
 fn properties(object: &[(String, Value)], key: &str) -> Vec<(String, Value)> {
     field(object, key)
@@ -292,17 +286,26 @@ fn properties(object: &[(String, Value)], key: &str) -> Vec<(String, Value)> {
         .unwrap_or_default()
 }
 
-fn parse_transform(object: &[(String, Value)]) -> TransformSpec {
-    TransformSpec {
-        position: vec2(field(object, "pos")).unwrap_or(Vec2::ZERO),
-        rotation: number(object, "rotation", 0.0),
-        size: vec2(field(object, "size")).unwrap_or(Vec2::ONE),
-        z_offset: number(object, "z_offset", 0.0),
-        scale: vec2(field(object, "scale")),
-        origin: field(object, "origin")
-            .and_then(Value::as_str)
-            .and_then(origin),
+fn parse_transform(object: &[(String, Value)]) -> Result<TransformSpec, String> {
+    use super::props::{read_float, read_text, read_vec2};
+    let mut spec = TransformSpec::default();
+    for (name, value) in object {
+        let read = match name.as_str() {
+            "pos" => read_vec2(value).map(|v| spec.position = v),
+            "rotation" => read_float(value).map(|v| spec.rotation = v),
+            "size" => read_vec2(value).map(|v| spec.size = v),
+            "z_offset" => read_float(value).map(|v| spec.z_offset = v),
+            "scale" => read_vec2(value).map(|v| spec.scale = Some(v)),
+            "origin" => read_text(value).and_then(|text| {
+                let known = ORIGINS.iter().find(|(name, _)| *name == text);
+                spec.origin = Some(known.ok_or_else(|| format!("there is no '{text}'"))?.1);
+                Ok(())
+            }),
+            _ => return Err(format!("a 2D entity has no '{name}'")),
+        };
+        read.map_err(|error| format!("'{}': {error}", if name == "pos" { "at" } else { name }))?;
     }
+    Ok(spec)
 }
 
 impl EntitySpec {
@@ -338,7 +341,9 @@ impl EntitySpec {
                 .unwrap_or(true),
             transform: field(object, "transform_2d")
                 .and_then(Value::as_object)
-                .map(parse_transform),
+                .map(parse_transform)
+                .transpose()
+                .map_err(|error| format!("entity '{}': {error}", text(object, "name")))?,
             transform3d: field(object, "transform_3d")
                 .and_then(Value::as_object)
                 .map(Transform3DSpec::parse)

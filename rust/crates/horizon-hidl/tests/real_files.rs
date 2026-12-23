@@ -1,5 +1,6 @@
 //! Every real `.hor` file of the repository (layouts, themes, scenes, rigs, the examples of the C# test assets) reads
-//! as the language: the C# runtime runs them, so a file that does not parse here is a gap in the port.
+//! as the language: the C# runtime runs them, so a file that does not parse here is a gap in the port. The folders of
+//! the script host are in the language of today, and its tests compile them.
 
 use std::path::{Path, PathBuf};
 
@@ -14,7 +15,8 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
             if matches!(
                 name.as_str(),
                 "target" | "obj" | "bin" | "node_modules" | ".git"
-            ) {
+            ) || name.starts_with("gameplay")
+            {
                 continue;
             }
             collect(&path, out);

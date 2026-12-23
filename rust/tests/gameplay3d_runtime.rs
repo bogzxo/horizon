@@ -7,9 +7,10 @@ use std::{collections::BTreeMap, fmt::Write as _, fs, io, path::Path, sync::Arc}
 use hidl_compiler::gameplay::schema::{self, Component, D2, D3, Member, MemberKind};
 use horizon::{
     assets2d::{Assets2D, PropertyKind, Registry, SceneAssets, SceneSpec, SpawnReport},
+    components2d::SceneLight2D,
     components3d::{Camera3D, RigidBody3D, WorldEnvironment3D},
     content::{ContentStore, MemorySource},
-    gameplay::{GameplayHost, Preset3D, ProjectFiles, ScriptProject, ScriptTier, TickInput, set_scene_gravity},
+    gameplay::{GameplayHost, Preset3D, ProjectFiles, ScriptProject, ScriptSource, ScriptTier, TickInput, set_scene_gravity},
     glam::Vec3,
     hidl::Value,
     physics3d::Physics3D,
@@ -158,8 +159,8 @@ fn a_script_sees_the_camera_at_the_end_of_its_arm() {
     }
 }
 "#;
-    let scene = "entity Probe { at: (0, 2, 0), Probe probe {}
-        entity Arm { SpringArm3D arm { length: 4 radius: 0.1 } entity Eye { Camera3D camera {} } } }
+    let scene = "entity Probe { at: (0, 2, 0), Probe probe {},
+        entity Arm { SpringArm3D arm { length: 4, radius: 0.1 }, entity Eye { Camera3D camera {} } } }
       entity Back { at: (0, 2, 3), PrototypeBlock3D wall { size: (4, 4, 0.2) } }";
     let mut game = Game::new(script, scene);
     let seen = |game: &Game| match game.field("Probe", "seen") {
@@ -185,15 +186,16 @@ fn a_script_sees_the_camera_at_the_end_of_its_arm() {
 /// An argument for a parameter of the table.
 fn argument(name: &str, ty: &str, values: &[&str]) -> String {
     match (ty, values) {
-        ("choice", [first, ..]) => format!("\"{first}\""),
+        ("choice", [first, ..]) => (*first).into(),
         ("vec3", _) if name == "at" || name == "from" => "vec3(0.0, 3.0, 0.0)".into(),
         ("vec3", _) => "vec3(0.0, -1.0, 0.0)".into(),
+        ("action", _) => "look_x".into(),
         ("text", _) => "\"look_x\"".into(),
         ("float", _) if name == "distance" => "9.0".into(),
         ("float", _) => "0.5".into(),
         ("bool", _) => "true".into(),
-        ("layer", _) => "\"world\"".into(),
-        ("tag", _) => "\"player\"".into(),
+        ("layer", _) => "world".into(),
+        ("tag", _) => "player".into(),
         other => panic!("what is a {other:?}"),
     }
 }
@@ -211,7 +213,7 @@ fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
                     let _ = writeln!(out, "  {{ let value = {on}.{name}; {on}.{name} = value; }}");
                 }
                 for value in member.values {
-                    let _ = writeln!(out, "  {on}.{name} = \"{value}\";");
+                    let _ = writeln!(out, "  {on}.{name} = {value};");
                 }
             }
             MemberKind::Method => {
@@ -257,10 +259,10 @@ fn whole_table() -> Files {
         use_members(&mut body, on, shape.members, shape.name);
     }
     let mut scene = String::from("entity Floor { layer: world, PrototypeBlock3D block { size: (40, 0.2, 40) } }\n");
-    let _ = writeln!(scene, "entity Probe {{ at: (0, 6, 0) tag: player, Probe probe {{}} entity Child {{ tag: crate }} }}");
+    let _ = writeln!(scene, "entity Probe {{ at: (0, 6, 0), tag: player, Probe probe {{}}, entity Child {{ tag: crate }} }}");
     for component in D3.components {
         let name = component.name;
-        let _ = writeln!(scene, "entity Has{name} {{ at: (0, 9, 0) tag: crate, {name} part {{}} }}");
+        let _ = writeln!(scene, "entity Has{name} {{ at: (0, 9, 0), tag: crate, {name} part {{}} }}");
         use_members(&mut body, &format!("scene.Has{name}.part"), component.members, name);
     }
     let script = format!(
@@ -325,15 +327,12 @@ fn the_table_of_the_2d_components_is_what_scripts_find() {
             assert!(component.members.iter().any(|m| m.name == snake), "{name}.{snake} is not in the table");
         }
         // A map is the only one that needs a file.
-        let given = if name == "Tilemap2D" { "asset_path: \"maps/small.tmx\"" } else { "" };
+        let given = if name == "Tilemap2D" { "asset: \"maps/small.tmx\"" } else { "" };
         let _ = writeln!(scene, "entity Has{name} {{ {name} part {{ {given} }} }}");
         for member in component.members.iter().filter(|m| m.kind != MemberKind::Event) {
-            // What can only be read is there once a document has set it. An old name can only be set.
+            // What can only be read is there once a document has set it.
             if member.writable || member.kind == MemberKind::Method {
                 let _ = writeln!(body, "seen = scene.Has{name}.part.{};", member.name);
-            }
-            for old in member.aliases {
-                let _ = writeln!(body, "scene.Has{name}.part.{old} = scene.Has{name}.part.{};", member.name);
             }
         }
     }
@@ -351,7 +350,7 @@ fn the_table_of_the_2d_components_is_what_scripts_find() {
 #[test]
 fn a_member_that_is_not_there_is_reported_when_a_script_sets_it() {
     let script = "behaviour Probe { on fixed_tick(dt) {
-        for (sign in world.query(\"crate\")) { sign.look.order = 3; sign.look.sorting_order = 4; }
+        for (sign in world.query(crate)) { sign.look.order = 3; sign.look.order_in_layer = 4; }
     } }";
     let scene = "scene 2d
         entity Probe { Probe probe {} }
@@ -412,10 +411,7 @@ fn the_table_and_the_registry_have_the_same_components() {
                 _ => false,
             };
             assert!(fits, "{name}.{} is {} here and {kind:?} there", field.name, field.ty);
-            for alias in field.aliases {
-                assert!(registry.component_knows(name, alias), "{name}.{alias}");
-            }
-            let _ = write!(written, " {}: {}", field.name, field.default);
+            let _ = write!(written, " {}: {},", field.name, field.default);
             count += 1;
         }
         let (plain, report) = load(&registry, &format!("scene 3d entity E {{ {name} c {{}} }}"));
@@ -431,7 +427,7 @@ fn the_table_and_the_registry_have_the_same_components() {
 
 // ---- what scripts ask for -------------------------------------------------------------------
 
-const FLOOR: &str = "entity Floor { at: (0, -0.5, 0) layer: world, PrototypeBlock3D block { size: (40, 1, 40) } }\n";
+const FLOOR: &str = "entity Floor { at: (0, -0.5, 0), layer: world, PrototypeBlock3D block { size: (40, 1, 40) } }\n";
 
 #[test]
 fn physics_steps_once_per_tick_with_the_gravity_of_the_scene() {
@@ -439,7 +435,7 @@ fn physics_steps_once_per_tick_with_the_gravity_of_the_scene() {
         "behaviour Probe { var ticks: int = 0; on fixed_tick(dt) { this.ticks += 1; } }",
         "settings { gravity: (0, -6, 3) }
         entity Probe { Probe probe {} }
-        entity Ball { at: (0, 100, 0), RigidBody3D body {} Collider3D hull { shape: sphere } }",
+        entity Ball { at: (0, 100, 0), RigidBody3D body {}, Collider3D hull { shape: sphere } }",
     );
     assert_eq!(game.world.resources.get::<Physics3D>().unwrap().gravity(), Vec3::new(0.0, -6.0, 3.0));
     for _ in 0..60 {
@@ -457,9 +453,9 @@ fn physics_steps_once_per_tick_with_the_gravity_of_the_scene() {
 #[test]
 fn queries_take_layers_by_name_and_leave_the_asker_out() {
     const SCENE: &str = "
-        entity Probe { at: (0, 1, 0) layer: actors, Probe probe {} Collider3D hull { layer: actors } }
-        entity Shelf { at: (0, 5, 0), Collider3D hull { layer: camera_blockers size: (4, 1, 4) } }
-        entity Crate { at: (6, 1, 0) tag: crate, Collider3D hull { layer: [actors, camera_blockers] } }";
+        entity Probe { at: (0, 1, 0), layer: actors, Probe probe {}, Collider3D hull { layer: actors } }
+        entity Shelf { at: (0, 5, 0), Collider3D hull { layer: camera_blockers, size: (4, 1, 4) } }
+        entity Crate { at: (6, 1, 0), tag: crate, Collider3D hull { layer: [actors, camera_blockers] } }";
     let mut game = Game::new(
         r#"behaviour Probe {
     var down: text = "";
@@ -509,7 +505,7 @@ fn script_order_does_not_change_queries() {
     for index in 0..12 {
         let _ = writeln!(scene, "entity P{index} {{ at: ({index}, 9, 0), Probe probe {{}} }}");
     }
-    scene.push_str("entity Crate { at: (0, 1, 0), RigidBody3D body { kind: kinematic } Collider3D hull { layer: actors } }");
+    scene.push_str("entity Crate { at: (0, 1, 0), RigidBody3D body { kind: kinematic }, Collider3D hull { layer: actors } }");
     let mut game = Game::new(
         "behaviour Probe { var seen: vec3 = vec3(0.0, 0.0, 0.0); on fixed_tick(dt) {
             let hit = physics3d.raycast(vec3(-20.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), 40.0, \"actors\");
@@ -541,8 +537,8 @@ fn contacts_name_the_entity_on_the_other_side() {
 }"#,
         &format!(
             "{FLOOR}
-            entity Probe {{ at: (0, 4, 0), Probe probe {{}} RigidBody3D body {{}} Collider3D hull {{}} }}
-            entity Zone {{ at: (0, 2.4, 0), Collider3D zone {{ sensor: true size: (2, 0.2, 2) }} }}"
+            entity Probe {{ at: (0, 4, 0), Probe probe {{}}, RigidBody3D body {{}}, Collider3D hull {{}} }}
+            entity Zone {{ at: (0, 2.4, 0), Collider3D zone {{ sensor: true, size: (2, 0.2, 2) }} }}"
         ),
     );
     for _ in 0..90 {
@@ -570,7 +566,7 @@ fn what_physics_finds_wrong_is_printed_once() {
 #[test]
 fn a_property_the_registry_refuses_is_printed_and_keeps_its_value() {
     let mut game = Game::new(
-        "behaviour Probe { on fixed_tick(dt) { scene.Crate.hull.mask = \"wrold\"; me.position = vec3(0.0/0.0, 0.0, 0.0); } }",
+        "behaviour Probe { on fixed_tick(dt) { scene.Crate.hull.mask = \"wrold\"; me.at = vec3(0.0/0.0, 0.0, 0.0); } }",
         "entity Probe { at: (1, 2, 3), Probe probe {} } entity Crate { Collider3D hull { mask: actors } }",
     );
     for _ in 0..3 {
@@ -602,7 +598,7 @@ fn a_prefab_is_spawned_at_a_point_and_moves_with_its_parent() {
         "behaviour Probe { var left: int = 1; on fixed_tick(dt) {
             if (this.left > 0) { this.left -= 1; spawn(prefabs.shot, at: nodes.Muzzle.world_position); }
         } }",
-        "entity Probe { at: (1, 2, 3) rotation: (0, 90, 0), Probe probe {} entity Muzzle { at: (0, 0, -2) } }",
+        "entity Probe { at: (1, 2, 3), rotation: (0, 90, 0), Probe probe {}, entity Muzzle { at: (0, 0, -2) } }",
     );
     files.0.insert("prefabs/shot.prefab.hor".into(), b"prefab 3d\nentity Shot { Camera3D eye { fov: 33 } }".to_vec());
     let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
@@ -621,7 +617,7 @@ fn transforms_read_and_write_under_all_their_names() {
     var ahead: vec3 = vec3(0.0, 0.0, 0.0);
     on ready {
         me.transform.at = vec3(1.0, 0.0, 0.0);
-        nodes.A.position = vec3(0.0, 2.0, 0.0);
+        nodes.A.at = vec3(0.0, 2.0, 0.0);
         nodes.A.rotation = vec3(0.0, 370.0, 0.0);
         nodes.B.pose.at = vec3(0.0, 3.0, 0.0);
         nodes.B.transform.orientation = quat.from_euler(vec3(0.0, 90.0, 0.0));
@@ -630,7 +626,7 @@ fn transforms_read_and_write_under_all_their_names() {
     }
     on tick(dt) { this.turn = nodes.A.transform.rotation; this.ahead = nodes.B.transform.forward; }
 }"#,
-        "entity Probe { rotation: (0, 90, 0), Probe probe {} entity A {} entity B {} entity C {} }",
+        "entity Probe { rotation: (0, 90, 0), Probe probe {}, entity A {}, entity B {}, entity C {} }",
     );
     game.step();
     game.step();
@@ -661,15 +657,15 @@ fn scripts_and_the_world_see_what_the_other_changed() {
     on fixed_tick(dt) {
         this.tick += 1;
         this.fov = scene.Eye.eye.fov;
-        this.at = scene.Other.position;
-        if (this.tick == 2) { this.place = [1.0, 2.0, 3.0]; scene.Eye.position = this.place; }
+        this.at = scene.Other.at;
+        if (this.tick == 2) { this.place = [1.0, 2.0, 3.0]; scene.Eye.at = this.place; }
         // The view has a vector of its own since.
         if (this.tick == 4) this.place[0] = 7.0;
         if (this.tick == 5) scene.Eye.eye.fov = 50.0;
         if (this.tick == 7) scene.Eye.eye.fov = scene.Eye.eye.fov;
         if (this.tick == 9) { scene.Eye.eye.fov = 10.0; scene.Eye.eye.fov = 30.0; }
-        if (this.tick == 9) { scene.Other.position = vec3(0.0, 0.0, 0.0); scene.Other.position = this.at; }
-        if (this.tick == 10) scene.Other.position = this.at + vec3(1.0, 0.0, 0.0);
+        if (this.tick == 9) { scene.Other.at = vec3(0.0, 0.0, 0.0); scene.Other.at = this.at; }
+        if (this.tick == 10) scene.Other.at = this.at + vec3(1.0, 0.0, 0.0);
         if (this.tick == 12) scene.Other.enabled = false;
     }
 }"#,
@@ -737,7 +733,7 @@ fn a_script_pushes_bodies_plays_sounds_and_takes_the_mouse() {
 }"#,
         "settings { gravity: (0, 0, 0) }
         entity Probe { Probe probe {} }
-        entity Ball { at: (0, 5, 0), RigidBody3D body { mass: 2 } Collider3D hull { shape: sphere } }
+        entity Ball { at: (0, 5, 0), RigidBody3D body { mass: 2 }, Collider3D hull { shape: sphere } }
         entity Horn { AudioSource3D sound { audio: \"a.ogg\" } }",
     );
     game.step();
@@ -761,8 +757,8 @@ fn pipeline3d_changes_the_environment_and_the_renderer() {
         pipeline3d.debug_view = \"clusters\";
         pipeline3d.set_fog(0.25, 3.0, 0.5);
         pipeline3d.set_bloom(false, 0.75, 2.0);
-        this.ok = pipeline3d.set_preset(\"quality\") ? \"set\" : \"refused\";
-        if (pipeline3d.set_preset(\"ultra\")) this.ok = \"no such preset\";
+        this.ok = pipeline3d.set_preset(quality) ? \"set\" : \"refused\";
+        if (pipeline3d.set_preset(ultra)) this.ok = \"no such preset\";
     } }";
     // The scene's own, or one that is made.
     for own in ["entity World { WorldEnvironment3D environment { fog_anisotropy: 0.6 } }", ""] {
@@ -882,8 +878,236 @@ fn the_course_is_the_same_compiled_in_development() {
     assert!(game.host.vm().has_native());
 }
 
+/// A game with every way to change something: by scripts, by the engine between two ticks and by the editor, with
+/// entities that come and go, below others and on their own, and an edit of a script in the middle.
+struct Busy {
+    in_space: bool,
+    files: Files,
+    edited: ScriptSource,
+}
+
+impl Busy {
+    const TICKS: u64 = 90;
+    const SCRIPT: &str = r#"behaviour Probe(step: f32 = 0.25) {
+    var tick: int = 0;
+    var kept = null;
+    var sum: f32 = 0.0;
+    var seen: text = "";
+    on fixed_tick(dt) {
+        this.tick += 1;
+        let t = this.tick;
+        this.seen = "";
+        for (other in world.query(busy)) {
+            this.seen += $"{other.world_position.x},{other.rotation.y},{other.enabled};";
+            this.sum += other.at.y;
+        }
+        if (t % 3 == 0) scene.Tower.at = scene.Tower.at + vec3(this.step, 0.0, 0.0);
+        if (t % 5 == 0) scene.Top.transform.rotation = vec3(0.0, t as f32, 0.0);
+        if (t % 7 == 0) scene.Flag.world_position = vec3(1.0, t as f32, 2.0);
+        if (t % 11 == 0) scene.Tower.enabled = !scene.Tower.enabled;
+        if (t % 4 == 1) scene.Eye.eye.fov = scene.Eye.eye.fov + this.step;
+        // The same vector in a view, in a field, and changed in place.
+        if (t % 13 == 2) { this.kept = [1.0, t as f32, 3.0]; scene.Eye.at = this.kept; }
+        if (t % 13 == 6) this.kept[0] = t as f32;
+        // Written, and as it was before.
+        if (t % 6 == 2) { let at = scene.Still.at; scene.Still.at = vec3(9.0, 9.0, 9.0); scene.Still.at = at; }
+        if (t % 8 == 3) spawn(prefabs.shot, at: scene.Top.world_position);
+    }
+}"#;
+    /// The same in 2D.
+    const FLAT: &[(&str, &str)] = &[
+        ("vec3(this.step, 0.0, 0.0)", "(this.step, 0.0)"),
+        ("transform.rotation = vec3(0.0, t as f32, 0.0)", "rotation = t as f32"),
+        ("rotation.y", "rotation"),
+        ("vec3(1.0, t as f32, 2.0)", "(1.0, t as f32)"),
+        ("[1.0, t as f32, 3.0]", "[1.0, t as f32]"),
+        ("vec3(9.0, 9.0, 9.0)", "(9.0, 9.0)"),
+        ("vec3(0.0, 0.5, 0.0)", "(0.0, 0.5)"),
+        ("eye.fov", "eye.radius"),
+        ("Camera3D eye { fov:", "Light2D eye { radius:"),
+        ("PrototypeBlock3D block { size: (1, 1, 1) }", "Hurtbox2D block { size: (1, 1) }"),
+        ("Collider3D hull { shape: box }", "Collider2D hull { size: (1, 1) }"),
+        ("RigidBody3D", "RigidBody2D"),
+        ("rotation: (0, 30, 0)", "rotation: 30"),
+        ("scale: (2, 2, 2)", "scale: (2, 2)"),
+        ("(3, 2, 1)", "(3, 2)"),
+        ("(0, 1, 0)", "(0, 1)"),
+        ("(0, 2, 0)", "(0, 2)"),
+        ("(1, 0, 0)", "(1, 0)"),
+        ("(20, 6, 0)", "(20, 6)"),
+        (" 3d\n", " 2d\n"),
+    ];
+    const SHOT: &str = r#"behaviour Shot(life: int = 14) {
+    on fixed_tick(dt) {
+        this.life -= 1;
+        me.at = me.at + vec3(0.0, 0.5, 0.0);
+        me.eye.fov = me.eye.fov + 1.0;
+        if (this.life <= 0) destroy(me);
+    }
+}"#;
+
+    fn new(in_space: bool) -> Self {
+        let mut files = Files::scene(
+            Self::SCRIPT,
+            "entity Probe { Probe probe {} }
+            entity Eye { tag: busy, Camera3D eye { fov: 40 } }
+            entity Still { tag: busy, at: (3, 2, 1), Collider3D hull { shape: box } }
+            entity Tower { tag: busy, at: (0, 1, 0), entity Top { tag: busy, at: (0, 2, 0), rotation: (0, 30, 0),
+                entity Flag { tag: busy, at: (1, 0, 0), scale: (2, 2, 2), PrototypeBlock3D block { size: (1, 1, 1) } } } }
+            entity Crate { tag: busy, at: (20, 6, 0), RigidBody3D body { mass: 10 }, Collider3D hull { shape: box } }",
+        );
+        files.0.insert("scripts/Shot.hor".into(), Self::SHOT.into());
+        let shot = "prefab 3d\nentity Shot { tag: busy, Camera3D eye { fov: 33 }, Shot shot {} }";
+        files.0.insert("prefabs/shot.prefab.hor".into(), shot.into());
+        if !in_space {
+            for text in files.0.values_mut() {
+                let flat = Self::FLAT.iter().fold(String::from_utf8(text.clone()).unwrap(), |text, (a, b)| text.replace(a, b));
+                *text = flat.into_bytes();
+            }
+        }
+        let script = String::from_utf8(files.0["scripts/Probe.hor"].clone()).unwrap();
+        let edited = script.replace("t % 3 == 0", "t % 2 == 0").replace("var seen", "var extra: int = 5;\n    var seen");
+        Self { in_space, files, edited: ScriptSource::new("scripts/Probe.hor", edited) }
+    }
+
+    /// What is not a script's doing, before `tick`.
+    fn meddle(&self, game: &mut Game, tick: u64) {
+        let (eye, tower) = (game.entity("Eye"), game.entity("Tower"));
+        if tick % 9 == 0 {
+            match self.in_space {
+                true => game.world.get_mut::<Camera3D>(eye).unwrap().fov = 20.0 + tick as f32,
+                false => game.world.get_mut::<SceneLight2D>(eye).unwrap().0.radius = 20.0 + tick as f32,
+            }
+        }
+        if tick % 10 == 4 {
+            match self.in_space {
+                true => game.world.entity_mut(tower).unwrap().transform3d_mut().unwrap().position.y += 1.0,
+                false => game.world.transform_mut(tower).unwrap().position.y += 1.0,
+            }
+        }
+        if tick % 17 == 0 {
+            let still = game.entity("Still");
+            let parent = game.world.parent_of(still).flatten();
+            game.world.set_parent(still, if parent.is_some() { None } else { Some(tower) }).unwrap();
+        }
+        if tick % 19 == 0 {
+            let flag = game.entity("Flag");
+            let enabled = game.world.entity(flag).unwrap().enabled;
+            game.world.set_entity_enabled(flag, !enabled);
+        }
+        if tick % 23 == 0 {
+            let probe = game.entity("Probe");
+            game.host.set_script_field(probe, "probe", "step", &Value::Number(tick as f64 / 100.0)).unwrap();
+            game.host.set_script_field(eye, "eye", if self.in_space { "fov" } else { "radius" }, &Value::Number(tick as f64)).unwrap();
+        }
+    }
+
+    fn run(&self, game: &mut Game, from: u64) -> Vec<(Vec3, String)> {
+        let tower = game.entity("Tower");
+        (from..=Self::TICKS)
+            .map(|tick| {
+                self.meddle(game, tick);
+                if tick == 60 {
+                    game.host.reload_scripts(&mut game.world, std::slice::from_ref(&self.edited)).unwrap();
+                }
+                game.step();
+                let at = if self.in_space { game.at("Tower") } else { game.world.world_position(tower).unwrap().extend(0.0) };
+                (at, game.state())
+            })
+            .collect()
+    }
+
+    /// Plays it all, and again from ticks before and after the edit.
+    fn play(&self, name: &str, game: &mut Game, start: &WorldSnapshot) -> Vec<(Vec3, String)> {
+        game.world.restore(start, game.host.codecs()).unwrap();
+        game.host.record_history(Self::TICKS as usize + 4);
+        let first = self.run(game, 1);
+        for back_to in [75, 61, 59, 33, 0] {
+            game.host.rewind_to_tick(&mut game.world, back_to).unwrap();
+            let again = self.run(game, back_to + 1);
+            same(&format!("{name} after a rewind to {back_to}"), back_to + 1, &first[back_to as usize..], &again);
+        }
+        assert_eq!(game.host.take_output(), "", "{name}");
+        first
+    }
+}
+
+/// The host copies only what somebody changed between the world and the scripts. That gives what copying everything
+/// gives, after every tick, on the VM and compiled, also after going back and after an edit.
+#[test]
+fn copying_what_changed_is_the_same_as_copying_everything() {
+    const SCENE: &str = "scenes/Main.scene.hor";
+    for in_space in [true, false] {
+        let busy = Busy::new(in_space);
+        let mut game = boot(&busy.files, SCENE, on_the_vm);
+        game.host.look_at_everything(true);
+        let start = game.world.snapshot(game.host.codecs()).unwrap();
+        let expected = busy.play("everything", &mut game, &start);
+        assert!(expected.iter().any(|(_, state)| state.contains("Shot")));
+        assert!(expected.windows(2).all(|two| two[0].1 != two[1].1));
+        let mut world = game.world;
+        for name in ["VM", "compiled"] {
+            let project = busy.files.project();
+            let assets = Some(busy.files.assets(SCENE));
+            let host = match name {
+                "VM" => on_the_vm(project, assets),
+                _ => GameplayHost::for_project(project, assets).unwrap(),
+            };
+            let mut game = Game { host, world };
+            if name == "compiled" {
+                assert!(game.host.vm_mut().await_native(std::time::Duration::from_secs(60)));
+            }
+            same(name, 1, &expected, &busy.play(name, &mut game, &start));
+            world = game.world;
+        }
+    }
+}
+
+/// The host does not look at a component again that says so, see `Component::stays_as_it_is`. Every one there is gets
+/// its turns here, so a new one that says it and does something all the same is found.
+#[test]
+fn a_component_that_says_it_stays_as_it_is_does() {
+    let registry = Registry::standard();
+    let mut stay = Vec::new();
+    for component in registry.components() {
+        let name = component.short_name;
+        let space = if name.ends_with("3D") { "3d" } else { "2d" };
+        let (mut world, _) = load(&registry, &format!("scene {space}\nentity It {{ {name} part {{}} }}"));
+        let Some(it) = world.find("It") else { panic!("{name}") };
+        // As it is made, and with something else in every property that takes it.
+        for changed in [false, true] {
+            let read = |world: &World| registry.read_component(world, it, &component.full_name);
+            if changed {
+                for (property, value) in read(&world).unwrap_or_default() {
+                    let value = match value {
+                        Value::Number(n) => Value::Number(n + 1.0),
+                        Value::Vector(v) => Value::Vector(v.iter().map(|n| n + 1.0).collect()),
+                        Value::Bool(b) if property != "enabled" => Value::Bool(!b),
+                        _ => continue,
+                    };
+                    let _ = registry.set_property(&mut world, it, &component.full_name, &property, &value);
+                }
+            }
+            world.initialize_all();
+            let look = |world: &World| (read(world), world.world_matrix(it), world.transform(it));
+            for _ in 0..5 {
+                let before = (world.changed(it), look(&world));
+                world.fixed_update(DT);
+                world.update(DT);
+                if world.changed(it) == before.0 {
+                    assert_eq!(look(&world), before.1, "{name}");
+                    stay.push(name.clone());
+                }
+            }
+        }
+    }
+    for name in ["PrototypeBlock3D", "NaniteMesh3D", "Collider3D", "Light2D", "Hurtbox2D"] {
+        assert!(stay.contains(&name.to_owned()), "{name} is looked at in every tick: {stay:?}");
+    }
+}
+
 /// The controller is all machine code, and gives bit for bit what the VM gives.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 #[test]
 fn the_character_controller_plays_the_same_on_every_tier() {
     use horizon::gameplay::build_native_image_for;
@@ -920,7 +1144,7 @@ fn the_character_controller_plays_the_same_on_every_tier() {
 }
 
 /// An image of an engine with another ABI is made again, and the game runs on machine code all the same.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 #[test]
 fn an_image_of_another_abi_is_made_again() {
     let files = Files::course();
@@ -953,7 +1177,7 @@ fn a_character_is_its_capsule_and_parts_can_have_shapes_for_hits() {
     };
     change("project.hor", "camera_blockers]", "camera_blockers, hits]");
     // Larger than a head, so that the ball would lie on it if it could.
-    let head = "entity Head {\n      Collider3D hit { shape: sphere, radius: 1, layer: hits, mask: [] }\n";
+    let head = "entity Head {\n      Collider3D hit { shape: sphere, radius: 1, layer: hits, mask: [] },\n";
     change("prefabs/character_controller_3d.prefab.hor", "entity Head {\n", head);
     let script = r#"namespace SolsticeCitadel;
 behaviour Probe {
@@ -981,8 +1205,8 @@ behaviour Probe {
 entity Floor { at: (0, -0.5, 0), PrototypeBlock3D block { size: (40, 1, 40) } }
 entity Front : prefabs.character_controller_3d { }
 entity Behind : prefabs.character_controller_3d { at: (0, 0, 2) }
-entity Ball { at: (0.7, 5, 0), RigidBody3D body {} Collider3D hull { shape: sphere, radius: 0.2 } }
-entity Probe { at: (0, 1, -0.6), Probe probe {} Collider3D zone { sensor: true, size: (0.8, 0.5, 1) } }
+entity Ball { at: (0.7, 5, 0), RigidBody3D body {}, Collider3D hull { shape: sphere, radius: 0.2 } }
+entity Probe { at: (0, 1, -0.6), Probe probe {}, Collider3D zone { sensor: true, size: (0.8, 0.5, 1) } }
 ";
     files.0.insert("scenes/Hits.scene.hor".into(), scene.into());
     let mut game = boot(&files, "scenes/Hits.scene.hor", on_the_vm);
@@ -1019,12 +1243,12 @@ fn the_player_runs_a_3d_project() {
 fn a_steady_3d_tick_does_not_allocate() {
     let mut scene = String::from(FLOOR);
     for index in 0..100 {
-        let _ = writeln!(scene, "entity P{index} {{ at: ({index}, 9, 0), Probe probe {{}} Material3D paint {{}} }}");
-        let _ = writeln!(scene, "entity B{index} {{ at: ({}, 90, 20), RigidBody3D body {{ angular_velocity: (0, 1, 0) }} Collider3D hull {{}} }}", index * 3);
-        let _ = writeln!(scene, "entity C{index} {{ at: ({index}, 9, 9), CharacterBody3D body {{}} Collider3D hull {{}} }}");
+        let _ = writeln!(scene, "entity P{index} {{ at: ({index}, 9, 0), Probe probe {{}}, Material3D paint {{}} }}");
+        let _ = writeln!(scene, "entity B{index} {{ at: ({}, 90, 20), RigidBody3D body {{ angular_velocity: (0, 1, 0) }}, Collider3D hull {{}} }}", index * 3);
+        let _ = writeln!(scene, "entity C{index} {{ at: ({index}, 9, 9), CharacterBody3D body {{}}, Collider3D hull {{}} }}");
     }
     for (index, component) in D3.components.iter().enumerate() {
-        let _ = writeln!(scene, "entity K{index} {{ at: ({index}, 0, 40) {} it {{}} }}", component.name);
+        let _ = writeln!(scene, "entity K{index} {{ at: ({index}, 0, 40), {} it {{}} }}", component.name);
     }
     let mut game = Game::new("behaviour Probe { on fixed_tick(dt) {} }", &scene);
     let input = TickInput::default();
@@ -1193,7 +1417,7 @@ fn the_cost_of_a_controller_tick() {
     const HEROES: usize = 32;
     let mut files = Files::course();
     let scene = String::from_utf8(files.0[COURSE].clone()).unwrap();
-    let hero = "entity Hero : prefabs.character_controller_3d {\n  at: (0, 0.05, 4)\n}";
+    let hero = "entity Hero : prefabs.character_controller_3d {\n  at: (0, 0.05, 4),\n}";
     assert!(scene.contains(hero));
     let many: String = (0..HEROES)
         .map(|i| format!("entity Hero{i} : prefabs.character_controller_3d {{ at: ({}, 0.05, {}) }}\n", i % 8 - 4, 4 + i / 8))
@@ -1219,7 +1443,7 @@ fn the_cost_of_a_controller_tick() {
     };
 
     let mut games = vec![("VM", boot(&files, COURSE, on_the_vm)), ("DEV", boot(&files, COURSE, developed))];
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     {
         let build = horizon::gameplay::build_native_image_for(&files.project()).unwrap();
         let from_image =
@@ -1271,6 +1495,127 @@ fn the_cost_of_a_controller_tick() {
             }
         }
         show("RUST", &mut times);
+    }
+}
+
+/// What the scripts of a game of ordinary size cost per tick, each kind alone and all together: 100 characters with
+/// the controller, 200 enemies that hunt one of them or flee, and 50 guards whose routine waits between two steps.
+/// `PROF=all` runs one of them alone while it is developed, and `TICKS=10000` for longer, for a profiler.
+#[test]
+#[ignore = "a measurement"]
+fn the_cost_of_a_game_of_ordinary_size() {
+    use std::time::{Duration, Instant};
+
+    const SCRIPT: &str = "union Mood { hunt, flee(ticks: int, speed: f32), rest(ticks: int) }
+behaviour Enemy(speed: f32 = 3.0) {
+    var health: int = 100;
+    var mood: Mood = Mood.hunt;
+    on fixed_tick(dt) {
+        let way = scene.Hero0.at - me.at;
+        let far = way.x * way.x + way.z * way.z;
+        match mood {
+            flee(ticks, speed) => {
+                me.at = me.at - way * (speed * dt / sqrt(far + 0.01));
+                mood = ticks > 1 ? Mood.flee(ticks - 1, speed) : Mood.rest(20);
+            },
+            rest(ticks) => { health += 1; mood = ticks > 1 ? Mood.rest(ticks - 1) : Mood.hunt; },
+            _ => {
+                if (far < 2.0) { health -= 20; mood = Mood.flee(40, this.speed * 2.0); }
+                else { me.at = me.at + way * (this.speed * dt / sqrt(far)); }
+            }
+        }
+    }
+}
+behaviour Guard {
+    var steps: int = 0;
+    on ready {
+        while (true) {
+            me.at = me.at + vec3(steps % 20 < 10 ? 0.1 : -0.1, 0.0, 0.0);
+            steps += 1;
+            await wait(6fr);
+        }
+    }
+}";
+    let hero = "entity Hero : prefabs.character_controller_3d {\n  at: (0, 0.05, 4),\n}";
+    let files = |(heroes, apart): (usize, f32), enemies: usize, guards: usize| {
+        let mut files = Files::course();
+        let scene = String::from_utf8(files.0[COURSE].clone()).unwrap();
+        assert!(scene.contains(hero));
+        let mut scene = scene.replace(hero, "").replace("size: (24, 0.2, 24)", "size: (160, 0.2, 160)");
+        // The enemies always have somebody to hunt.
+        if heroes == 0 {
+            scene += "entity Hero0 { at: (0, 0.05, 4) }\n";
+        }
+        for i in 0..heroes {
+            let (x, z) = (((i % 10) as f32 - 4.5) * apart, 4.0 + (i / 10) as f32 * apart);
+            // Without a distance six of ten stand in the same place, and have to get out of each other.
+            let at = if apart > 0.0 { format!("{x}, 0.05, {z}") } else { format!("{}, 0.05, {}", (i % 10).saturating_sub(5), 4 + i / 10) };
+            scene += &format!("entity Hero{i} : prefabs.character_controller_3d {{ at: ({at}) }}\n");
+        }
+        for i in 0..enemies {
+            scene += &format!("entity Enemy{i} {{ at: ({}, 0, {}), Enemy enemy {{ speed: {} }} }}\n", i % 20, 10 + i / 20, 2 + i % 3);
+        }
+        for i in 0..guards {
+            scene += &format!("entity Guard{i} {{ at: ({i}, 0, -5), Guard guard {{}} }}\n");
+        }
+        files.0.insert(COURSE.into(), scene.into_bytes());
+        files.0.insert("scripts/Crowd.hor".into(), SCRIPT.as_bytes().to_vec());
+        files
+    };
+    let kinds = [
+        ("nobody", (0, 1.0), 0, 0),
+        ("100 characters", (100, 1.0), 0, 0),
+        ("6 m apart", (100, 6.0), 0, 0),
+        ("in one place", (100, 0.0), 0, 0),
+        ("200 enemies", (0, 1.0), 200, 0),
+        ("50 guards", (0, 1.0), 0, 50),
+        ("all", (100, 1.0), 200, 50),
+    ];
+    let only = std::env::var("PROF").ok();
+    let ticks = std::env::var("TICKS").map_or(600, |ticks| ticks.parse().unwrap());
+    let kinds = kinds.into_iter().filter(|(name, ..)| only.as_ref().is_none_or(|only| only == name));
+    for (name, heroes, enemies, guards) in kinds {
+        let files = files(heroes, enemies, guards);
+        let developed = |project, assets| {
+            let mut host = GameplayHost::for_project(project, assets).unwrap();
+            assert!(host.vm_mut().await_native(Duration::from_secs(60)));
+            host
+        };
+        let mut games = vec![("DEV", boot(&files, COURSE, developed))];
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        if only.is_none() {
+            let build = horizon::gameplay::build_native_image_for(&files.project()).unwrap();
+            let from_image =
+                |project, assets| GameplayHost::for_project_with_image(project, assets, &build.image).unwrap();
+            games.push(("AOT", boot(&files, COURSE, from_image)));
+        }
+        for (tier, mut game) in games {
+            let mut times = Vec::new();
+            for tick in 1..=ticks {
+                let input = play(tick % 240);
+                let start = Instant::now();
+                game.host.begin_tick(&mut game.world, &input).unwrap();
+                game.host.fixed_tick(&mut game.world, DT, &input).unwrap();
+                let scripts = start.elapsed();
+                let start = Instant::now();
+                game.world.fixed_update(DT);
+                let physics = start.elapsed();
+                game.world.capture_transforms();
+                let start = Instant::now();
+                game.host.end_tick(&mut game.world, DT).unwrap();
+                if tick > 60 {
+                    times.push([scripts + start.elapsed(), physics].map(|time| time.as_secs_f64() * 1e6));
+                }
+            }
+            let mut middle = |at: usize, part: usize| {
+                times.sort_by(|a, b| a[at].total_cmp(&b[at]));
+                times[times.len() * part / 100][at]
+            };
+            println!(
+                "{tier} {name:14}: scripts {:7.1} us per tick, {:7.1} in the worst of 100, physics {:7.1}",
+                middle(0, 50), middle(0, 99), middle(1, 50)
+            );
+        }
     }
 }
 

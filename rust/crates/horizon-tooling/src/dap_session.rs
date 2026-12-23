@@ -390,6 +390,10 @@ pub struct AttachOptions {
     pub kind: String,
     pub process_id: u32,
     pub just_my_code: bool,
+    /// For a program that is its own adapter: it may still be loading, so its first answer is waited
+    /// for as long as the connection stands, not for [`CONFIGURE_TIMEOUT_MS`]. The connection may
+    /// have been one of an earlier session, so what comes before that answer is not for this one.
+    pub patient: bool,
 }
 
 impl AttachOptions {
@@ -398,6 +402,7 @@ impl AttachOptions {
             kind: CORECLR.to_owned(),
             process_id,
             just_my_code: true,
+            patient: false,
         }
     }
 }
@@ -655,6 +660,8 @@ pub struct DebugClient {
     launch_answered: bool,
     configuration_answered: bool,
     configure_deadline: Option<u64>,
+    /// Nothing counts before the first answer, see [`AttachOptions::patient`].
+    awaits_greeting: bool,
     disconnect_deadline: Option<u64>,
     now_ms: u64,
     // running
@@ -705,6 +712,7 @@ impl DebugClient {
             launch_answered: false,
             configuration_answered: false,
             configure_deadline: None,
+            awaits_greeting: false,
             disconnect_deadline: None,
             now_ms: 0,
             epoch: 0,
@@ -1054,6 +1062,10 @@ impl DebugClient {
         self.request = Some(("attach".to_owned(), attach));
         self.initial_breakpoints = breakpoints;
         self.initialize(&options.kind.clone(), now_ms);
+        if options.patient {
+            self.configure_deadline = None;
+            self.awaits_greeting = true;
+        }
     }
 
     // The adapter is ready for the breakpoints (it said initialized, or answered launch without)
@@ -1112,6 +1124,10 @@ impl DebugClient {
     /// Replaces the function breakpoints with those named. An error when the adapter has none, or
     /// there are too many.
     pub fn set_function_breakpoints(&mut self, names: &[String]) -> Result<(), String> {
+        if self.state == DebugState::Starting && !self.configured {
+            self.set_initial_function_breakpoints(names);
+            return Ok(());
+        }
         if !self.can("supportsFunctionBreakpoints") {
             return Err("The debugger does not support function breakpoints.".to_owned());
         }
@@ -1214,7 +1230,13 @@ impl DebugClient {
     /// The breakpoints of a file, lines counted from 0, all of them (an empty list takes them all
     /// away). Before the session is going they are given to launch instead.
     pub fn set_breakpoints(&mut self, file: &str, set: Vec<DebugBreakpoint>) {
-        if matches!(self.state, DebugState::Starting | DebugState::Ended) {
+        // Not ready for them yet: they go with the ones the session began with.
+        if self.state == DebugState::Starting && !self.configured {
+            self.initial_breakpoints
+                .retain(|(name, _)| !name.eq_ignore_ascii_case(file));
+            if !set.is_empty() {
+                self.initial_breakpoints.push((file.to_owned(), set));
+            }
             return;
         }
         self.send_breakpoints(file, set);
@@ -1750,6 +1772,7 @@ impl DebugClient {
                 };
                 self.answered(seq, pending, outcome);
             }
+            "event" if self.awaits_greeting => {}
             "event" => {
                 let name = message.event.unwrap_or_default();
                 self.happened(&name, message.body.as_ref());
@@ -1862,6 +1885,7 @@ impl DebugClient {
         match pending.kind {
             Kind::Initialize => match outcome {
                 Ok(body) => {
+                    self.awaits_greeting = false;
                     if ended || self.ended {
                         self.request = None;
                         self.configure_deadline = None;
@@ -2532,5 +2556,84 @@ fn parse_exception(body: &Value) -> DebugException {
             text(body.get("breakMode")).as_deref(),
             Some("unhandled" | "userUnhandled")
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(message: Value) -> DapMessage {
+        serde_json::from_value(message).expect("a message")
+    }
+
+    /// What went out: the commands, and the number of the last.
+    fn asked(client: &mut DebugClient) -> (Vec<String>, i64) {
+        let sent = client.drain_outbox();
+        let last = sent.last().map_or(0, |message| message.seq);
+        let commands = sent.into_iter().filter_map(|message| message.command);
+        (commands.collect(), last)
+    }
+
+    fn answer(client: &mut DebugClient, seq: i64, command: &str) {
+        client.receive(said(json!({
+            "seq": 1, "type": "response", "request_seq": seq, "command": command, "success": true,
+            "body": {}
+        })));
+    }
+
+    #[test]
+    fn a_program_that_loads_for_long_still_gets_its_breakpoints() {
+        let mut client = DebugClient::new();
+        let mut options = AttachOptions::new(0);
+        options.kind = HIDL_KIND.to_owned();
+        options.patient = true;
+        client.attach(options, Vec::new(), 0);
+        let (commands, hello) = asked(&mut client);
+        assert_eq!(commands, ["initialize"]);
+
+        // The end of the session before this one.
+        client.receive(said(
+            json!({"seq": 9, "type": "event", "event": "terminated"}),
+        ));
+        client.tick(10 * CONFIGURE_TIMEOUT_MS);
+        assert_eq!(client.state(), DebugState::Starting);
+        client.set_breakpoints("/a.hor", vec![DebugBreakpoint::at(3)]);
+        client.set_breakpoints("/b.hor", vec![DebugBreakpoint::at(4)]);
+        client.set_breakpoints("/b.hor", Vec::new());
+        assert!(asked(&mut client).0.is_empty());
+
+        answer(&mut client, hello, "initialize");
+        client.receive(said(
+            json!({"seq": 2, "type": "event", "event": "initialized"}),
+        ));
+        let sent = client.drain_outbox();
+        let files: Vec<_> = sent
+            .iter()
+            .filter(|message| message.command.as_deref() == Some("setBreakpoints"))
+            .map(|message| message.arguments.clone().unwrap_or_default()["source"]["path"].clone())
+            .collect();
+        assert_eq!(files, ["/a.hor"]);
+        for message in &sent {
+            answer(
+                &mut client,
+                message.seq,
+                message.command.as_deref().unwrap_or_default(),
+            );
+        }
+        assert_eq!(client.state(), DebugState::Running);
+        client.receive(said(
+            json!({"seq": 9, "type": "event", "event": "terminated"}),
+        ));
+        assert_eq!(client.state(), DebugState::Ended);
+    }
+
+    #[test]
+    fn an_adapter_that_says_nothing_is_given_up() {
+        let mut client = DebugClient::new();
+        client.attach(AttachOptions::new(7), Vec::new(), 0);
+        client.tick(CONFIGURE_TIMEOUT_MS + 1);
+        assert_eq!(client.state(), DebugState::Ended);
+        assert!(client.failed().is_some());
     }
 }

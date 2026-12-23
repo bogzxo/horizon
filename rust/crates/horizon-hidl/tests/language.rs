@@ -37,6 +37,7 @@ fn comparisons() {
         ("\"a\" != \"b\"", true),
         ("null == null", true),
         ("vec(1, 2) == vec(1, 2)", true),
+        ("(1, 1 + 1) == vec(1, 2) && (3) == 3", true),
         ("!true", false),
         ("!0", true),
     ] {
@@ -58,7 +59,7 @@ fn texts_join_with_plus() {
     assert_eq!(text("\"round \" + 2"), "round 2");
     assert_eq!(text("1 + \"-\" + 2"), "1-2");
     assert_eq!(text("\"a\" + \"b\""), "ab");
-    assert_eq!(text("\"x: \" + vec(1, 2)"), "x: vec(1, 2)");
+    assert_eq!(text("\"x: \" + vec(1, 2)"), "x: (1, 2)");
 }
 
 #[test]
@@ -413,7 +414,7 @@ fn core_functions() {
     assert_eq!(text("format(3.14159, 2)"), "3.14");
     assert_eq!(
         text("text(\"a\", \" \", 1, \" \", vec(1, 2))"),
-        "a 1 vec(1, 2)"
+        "a 1 (1, 2)"
     );
 }
 
@@ -573,5 +574,5 @@ fn writer_leaves_functions_out() {
 #[test]
 fn to_text_in_scripts() {
     assert_eq!(text("to_text([1, 2, 3])"), "[1, 2, 3]");
-    assert_eq!(text("to_text(vec(1, 2))"), "vec(1, 2)");
+    assert_eq!(text("to_text(vec(1, 2))"), "(1, 2)");
 }

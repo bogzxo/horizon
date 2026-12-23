@@ -20,6 +20,7 @@ mod contacts;
 mod convert;
 mod ground;
 mod joints;
+mod near;
 pub mod pose;
 mod query;
 mod scene;
@@ -159,7 +160,9 @@ impl Physics3D {
     /// Adds, removes and moves what changed in the world since the last call. A collider whose shape isn't
     /// in the registry yet joins at the first call after it is.
     pub fn sync(&mut self, world: &World) {
-        self.state.as_mut().expect(AWAY).sync(world, &self.shapes);
+        let state = self.state.as_mut().expect(AWAY);
+        state.sync(world, &self.shapes);
+        state.settle();
     }
 
     /// Kinematic platforms, then bodies, then characters, then spring arms.

@@ -571,7 +571,7 @@ impl Assets2D {
                 super::DocumentV2::parse(&text)?
             } else {
                 let value = self.document(&found, "prefab", AssetKind::Prefab).map_err(|error| error.to_string())?;
-                super::PrefabSpec::from_value(&value)?.migrate_v2()?
+                super::PrefabSpec::from_value(&value)?.to_document()?
             };
             dependencies.push(found.path.clone());
             Ok((found.path, doc))

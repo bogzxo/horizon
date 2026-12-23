@@ -6,31 +6,10 @@ use std::collections::{BTreeSet, HashSet};
 use glam::Vec2;
 use horizon_input::{InputState, Key, MouseButton};
 
+use hidl_compiler::gameplay::schema::{ACTIONS, ACTIONS_3D};
+
 use super::TickInput;
 use crate::assets2d::layers::manifest_list;
-
-/// Standard action names always exposed even when a project has no `actions: [...]` manifest list.
-const DEFAULT_ACTIONS: &[&str] = &[
-    "move_x",
-    "move_y",
-    "steer",
-    "jump",
-    "run",
-    "fire",
-    "shoot",
-    "attack",
-    "dash",
-    "interact",
-    "throttle",
-    "accelerate",
-    "brake",
-    "turbo",
-    "sunset_toggle",
-    "render_toggle",
-];
-
-/// Those of a 3D project besides, which the default character controller asks for.
-const DEFAULT_ACTIONS_3D: &[&str] = &["look_x", "look_y", "sprint", "crouch", "toggle_view"];
 
 /// What a gamepad's stick held all the way adds to `look_x` and `look_y` in a second, in pixels of the mouse.
 const STICK_LOOK: f32 = 1500.0;
@@ -88,7 +67,7 @@ impl InputBinder {
     /// Creates a binder exposing `manifest_actions` plus built-in defaults.
     pub fn new(manifest_actions: Vec<String>) -> Self {
         let mut set = BTreeSet::new();
-        for name in DEFAULT_ACTIONS {
+        for name in ACTIONS {
             set.insert((*name).to_owned());
         }
         for name in manifest_actions {
@@ -109,7 +88,7 @@ impl InputBinder {
 
     /// For a 3D project, where W is the way forward and doesn't jump, and the mouse looks around.
     pub fn in_3d(self) -> Self {
-        let actions = self.actions.into_iter().chain(DEFAULT_ACTIONS_3D.iter().map(|&name| name.to_owned()));
+        let actions = self.actions.into_iter().chain(ACTIONS_3D.iter().map(|&name| name.to_owned()));
         Self { is_3d: true, ..Self::new(actions.collect()) }
     }
 

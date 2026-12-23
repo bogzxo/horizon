@@ -526,6 +526,9 @@ impl World {
         let decoded = decode_and_validate(&snapshot.bytes, self.identity.0, codecs)?;
 
         let old_slots = std::mem::replace(&mut self.slots, decoded.slots);
+        self.changes += 1;
+        self.changed.clear();
+        self.changed.resize(self.slots.len(), self.changes);
         let mut old_resources = std::mem::replace(&mut self.resources, decoded.resources);
         for type_id in &codecs.host_resources {
             if let Some(value) = old_resources.0.remove(type_id) {

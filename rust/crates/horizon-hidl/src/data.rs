@@ -436,7 +436,11 @@ impl Reader {
                 self.index += 1;
                 Ok(Node::Null)
             }
-            Tok::Word(w) if w == "vec" => self.vector(),
+            Tok::Word(w) if w == "vec" => {
+                self.index += 1;
+                self.vector()
+            }
+            Tok::Sym("(") => self.vector(),
             Tok::Number(_) | Tok::Sym("-") => Ok(Node::Number(self.number()?)),
             _ => Err(self.error(&token, "Expected a HIDL literal.")),
         }
@@ -483,7 +487,9 @@ impl Reader {
 
     fn vector(&mut self) -> Result<Node, DataError> {
         let vec = self.peek().clone();
-        self.index += 1;
+        // `(3)` is no vector, `vec(3)` is.
+        let named = self.index > 0
+            && matches!(&self.tokens[self.index - 1].tok, Tok::Word(w) if w == "vec");
         self.require_sym("(")?;
         let mut parts = vec![self.number()?];
         while self.take_sym(",") && !self.is_sym(")") {
@@ -494,6 +500,9 @@ impl Reader {
         }
         self.require_sym(")")?;
         // A single component is the native spelling for a square two-dimensional vector
+        if parts.len() == 1 && !named {
+            return Err(self.error(&vec, "Expected a HIDL literal."));
+        }
         if parts.len() == 1 {
             parts.push(Number {
                 text: parts[0].text.clone(),
@@ -631,7 +640,7 @@ fn write_json(
         Json::Number(n) => append_decimal(out, n)?,
         Json::Text(t) => append_text(out, t),
         Json::Vector(parts) => {
-            out.push_str("vec(");
+            out.push('(');
             out.push_str(&parts.join(", "));
             out.push(')');
         }

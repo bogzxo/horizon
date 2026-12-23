@@ -410,6 +410,48 @@ mod native_connection_tests {
 }
 
 #[test]
+fn what_is_asked_while_a_server_starts_is_answered_when_it_is_there() {
+    use crate::{Answer, ClientOptions, LanguageClient};
+    let path = "/workspace/a.txt";
+    let mut client = LanguageClient::new(ClientOptions::new("fake", "fake", "/workspace"));
+    client.start();
+    let JsonRpcMessage::Request { id, .. } = client.drain_outbox().pop().unwrap() else {
+        panic!("initialize")
+    };
+    client.open(path, "a\n");
+    let definition = client.definition(path, 0, 1).expect("asked");
+    let implementation = client.implementation(path, 0, 1).expect("asked");
+    let hover = client.hover(path, 0, 1).expect("asked");
+    client.cancel(hover);
+    assert!(client.drain_outbox().is_empty());
+    client.take_replies();
+    client.receive(JsonRpcMessage::Response {
+        id,
+        result: Some(json!({"capabilities":{"textDocumentSync":1,"definitionProvider":true}})),
+        error: None,
+    });
+    let sent = client.drain_outbox();
+    let sent: Vec<_> = sent
+        .iter()
+        .filter_map(|message| match message {
+            JsonRpcMessage::Request { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [JsonRpcId::I64(definition)]);
+    // The server does not look for implementations, and says so by itself only when it is asked.
+    let replies = client.take_replies();
+    let failed = |reply: &&crate::Reply| matches!(reply.answer, Answer::Failed(_));
+    let failed: Vec<_> = replies
+        .iter()
+        .filter(failed)
+        .map(|reply| reply.id)
+        .collect();
+    assert_eq!(failed, [implementation]);
+    assert!(client.implementation(path, 0, 1).is_none());
+}
+
+#[test]
 fn language_server_completion_queues_behind_open_preserves_order_ranges_and_trigger() {
     use crate::{ClientOptions, CompletionTrigger, LanguageClient};
     let path = "/workspace/complete.fake";

@@ -51,6 +51,9 @@ use crate::assets2d::{
 mod stops;
 pub use stops::Went;
 use stops::{Halt, Stops, Todo};
+mod touched;
+pub(super) use touched::Shelter;
+use touched::{Above, Touched};
 use crate::components2d::Hit2DEvent as Hit;
 
 /// The prelude's path. Every user module imports `spawn` and `destroy` from it.
@@ -215,33 +218,16 @@ struct CompType {
     properties: Vec<PropertyNames>,
 }
 
-/// The names one property goes by in a script: its own, `snake_case`, and for a few a short one.
+/// A property as the registry has it, and in `snake_case` as scripts do.
 struct PropertyNames {
     name: String,
     kind: Option<PropertyKind>,
-    snake: Option<String>,
-    short: Option<&'static str>,
+    shown: String,
 }
 
 impl PropertyNames {
     fn new(name: &str, kind: Option<PropertyKind>) -> Self {
-        let alias = snake(name);
-        Self {
-            name: name.to_owned(),
-            kind,
-            snake: (alias != name).then_some(alias),
-            short: match name {
-                "AssetPath" => Some("asset_path"),
-                "SortingLayer" => Some("layer"),
-                "OrderInLayer" => Some("sorting_order"),
-                "Tint" => Some("color"),
-                _ => None,
-            },
-        }
-    }
-
-    fn answers_to(&self, field: &str) -> bool {
-        self.name == field || self.snake.as_deref() == Some(field) || self.short == Some(field)
+        Self { name: name.to_owned(), kind, shown: crate::assets2d::snake(name) }
     }
 }
 
@@ -269,6 +255,8 @@ struct CompView {
     own: usize,
     /// Up to where `shadow` says what the heap object holds.
     seen: Seen,
+    /// Whether the component alone says what its properties are, as far as is known.
+    own_values: bool,
     /// Of a `CharacterBody3D`, where it stood when its view was last refreshed.
     #[cfg(feature = "nanite")]
     character: Option<CharacterState3D>,
@@ -301,7 +289,7 @@ impl Seen {
 
     /// Remembers that the host knows what is in the object now.
     pub fn note(&mut self, heap: &mut Heap, object: Handle<Object>) {
-        self.0 = heap.written(object);
+        self.0 = heap.watch(object);
     }
 
     /// Forgets it, because something the object refers to can change without it.
@@ -316,6 +304,8 @@ struct View {
     pose: Handle<Object>,
     /// Up to where the host knows what is in `handle`, `pose` and the `transform` of an entity in 3D.
     seen: [Seen; 3],
+    /// Up to where the host knows what the entity is in the world, see [`World::changed`].
+    known: Option<u64>,
     slots: Slots,
     shadow: Shadow,
     /// The pose of an entity in 3D. `shadow` has none then.
@@ -335,6 +325,12 @@ impl View {
     fn is_known(&self, heap: &mut Heap) -> bool {
         let mut objects = self.seen.iter().zip(self.objects());
         objects.all(|(seen, object)| object.is_none_or(|object| seen.is_current(heap, object)))
+    }
+
+    /// Whether the host hears of the next change to anything it shows here.
+    fn is_watched(&self, heap: &Heap) -> bool {
+        self.objects().into_iter().flatten().all(|object| heap.is_watched(object))
+            && self.comps.iter().all(|comp| heap.is_watched(comp.handle))
     }
 
     fn note(&mut self, heap: &mut Heap) {
@@ -512,6 +508,10 @@ pub struct GameplayHost {
     rebuilt: Option<(String, Vec<u8>)>,
     /// What went wrong and was printed, so that it isn't printed in every tick.
     said: HashSet<String>,
+    touched: Touched,
+    above: Above,
+    /// See [`Self::look_at_everything`].
+    everything: bool,
     /// What a debugger needs to stop in the middle of a tick.
     stops: Stops,
     #[cfg(feature = "nanite")]
@@ -603,7 +603,7 @@ fn names_pipeline(text: &str, name: &str) -> bool {
 
 /// The sprite properties that name a file, in the order [`GameplayHost::swap_sprite_assets`]
 /// takes them.
-const SPRITE_ASSETS: [&str; 4] = ["AssetPath", "NormalPath", "OrmPath", "EmissivePath"];
+const SPRITE_ASSETS: [&str; 4] = ["Asset", "NormalMap", "OrmMap", "EmissiveMap"];
 
 /// The properties of a component as its view shows them. A sprite has all of its map paths, empty
 /// for a map it does not have, so that a script can set one.
@@ -645,12 +645,11 @@ fn map_named_after(was: &str, path: &str, map: &str) -> Option<String> {
     (suffix.starts_with('_')).then(|| format!("{}{suffix}", path.rsplit_once('.').map_or(path, |p| p.0)))
 }
 
-/// Tells the prelude what each preset of the pipeline sets, by every name it goes by.
+/// Tells the prelude what each preset of the pipeline sets.
 #[cfg(feature = "effects")]
 fn fill_presets(heap: &mut Heap, table: Handle<hidl_runtime::Map>) -> Result<(), Trap> {
     use crate::components2d::{PipelinePreset2D as Preset, PipelineSettings2D};
-    let own = Preset::NAMES.iter().copied().zip(Preset::ALL);
-    for (name, preset) in own.chain(Preset::ALIASES.iter().copied()) {
+    for (name, preset) in Preset::NAMES.iter().copied().zip(Preset::ALL) {
         let p = PipelineSettings2D::preset(preset);
         let object = heap.alloc_object()?;
         for (field, value) in [
@@ -981,21 +980,6 @@ pub(super) fn catalog_of(program: &Program) -> Catalog {
     }
 }
 
-fn snake(name: &str) -> String {
-    let mut out = String::new();
-    for (i, c) in name.chars().enumerate() {
-        if c.is_uppercase() {
-            if i > 0 {
-                out.push('_');
-            }
-            out.extend(c.to_lowercase());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 fn entity_key(id: EntityId) -> u64 {
     (u64::from(id.generation()) << 32) | id.index() as u64
 }
@@ -1179,6 +1163,9 @@ impl GameplayHost {
             is_3d,
             rebuilt: None,
             said: HashSet::new(),
+            touched: Touched::default(),
+            above: Above::default(),
+            everything: false,
             stops: Stops::default(),
             #[cfg(feature = "nanite")]
             space,
@@ -1671,6 +1658,7 @@ impl GameplayHost {
                     handle,
                     pose,
                     seen: Default::default(),
+                    known: None,
                     slots: Slots::default(),
                     spatial: None,
                     shadow: Shadow {
@@ -1690,6 +1678,7 @@ impl GameplayHost {
             self.build_component_views(world, id)?;
         }
         self.state.order = order;
+        self.touched.forget();
         #[cfg(feature = "nanite")]
         self.note_entities();
         self.rebuild_indexes(world)
@@ -1802,6 +1791,7 @@ impl GameplayHost {
         }
         heap.set_field(view_handle, field, Value::Object(handle))?;
         let own = heap.object(handle)?.iter().len();
+        self.touched.forget();
         if let Some(view) = self.state.views.get_mut(&id) {
             view.comps.push(CompView {
                 field: field.to_owned(),
@@ -1811,6 +1801,7 @@ impl GameplayHost {
                 fields: Rc::default(),
                 own,
                 seen: Seen::default(),
+                own_values: false,
                 #[cfg(feature = "nanite")]
                 character: None,
             });
@@ -1965,7 +1956,7 @@ impl GameplayHost {
     /// Copies what the world changed since the last tick into the views. An entity nothing
     /// happened to costs a comparison: no heap write and no allocation.
     ///
-    /// `position`, `rotation` and `scale` are the entity's own, relative to its parent, because
+    /// `at`, `rotation` and `scale` are the entity's own, relative to its parent, because
     /// that is what [`writeback`](Self::writeback) sets. `world_position` is the resolved one.
     fn refresh_views(&mut self, world: &World) -> Result<(), ScriptFault> {
         let order = std::mem::take(&mut self.state.order);
@@ -1975,12 +1966,23 @@ impl GameplayHost {
     }
 
     fn refresh_inner(&mut self, world: &World, order: &[EntityId]) -> Result<(), Trap> {
+        if self.everything {
+            self.forget_what_is_known();
+        }
         let heap = self.vm.heap_mut();
+        self.above.begin();
         for &id in order {
             let Some(entity) = world.entity(id) else { continue };
             let Some(view) = self.state.views.get_mut(&id) else { continue };
-            let enabled = world.hierarchy_enabled(id);
-            let local3d = entity.transform3d().map(|local| (*local, view3d::world_position(world, id, *local)));
+            let above = entity.parent().map(|parent| self.above.get(world, parent));
+            let now = world.changed(id);
+            let same = now.is_some() && now == view.known;
+            view.known = now;
+            let enabled = entity.enabled && above.is_none_or(|above| above.enabled);
+            debug_assert_eq!(enabled, world.hierarchy_enabled(id));
+            let local3d = entity
+                .transform3d()
+                .map(|local| (*local, view3d::world_position_below(world, id, *local, above)));
             let still = match (&view.spatial, local3d) {
                 (Some(spatial), Some((local, world_position))) => spatial.shows(local, world_position),
                 _ => false,
@@ -1993,6 +1995,7 @@ impl GameplayHost {
             } else if let Some((local, world_position)) = local3d {
                 if spatial.is_none() {
                     *spatial = Some(Box::new(View3D::new(heap, handle, pose)?));
+                    self.touched.forget();
                     // Nothing in 2D has changed, now or later.
                     let Shadow { position, world_position, rotation, scale, .. } = shadow;
                     (*position, *world_position, *rotation, *scale) = Default::default();
@@ -2009,7 +2012,7 @@ impl GameplayHost {
                 };
                 if !same_vec(shadow.position, local.position) {
                     let v = vec2(local.position);
-                    put(heap, handle, &mut slots.position, "position", v.clone())?;
+                    put(heap, handle, &mut slots.position, "at", v.clone())?;
                     put(heap, pose, &mut slots.at, "at", v)?;
                     shadow.position = local.position;
                 }
@@ -2038,6 +2041,9 @@ impl GameplayHost {
             }
             if known {
                 view.note(heap);
+                if view.seen.iter().zip(view.objects()).any(|(seen, object)| object.is_some() && seen.0.is_none()) {
+                    self.touched.mark(id);
+                }
             }
             for comp in &mut view.comps {
                 #[cfg(feature = "nanite")]
@@ -2049,6 +2055,10 @@ impl GameplayHost {
                     physics3d::show_character(heap, comp.handle, &mut comp.character, now)?;
                 }
                 let slot = comp.ty.slot;
+                if same && comp.own_values {
+                    debug_assert_ne!(self.registry.component_unchanged(world, id, slot, &comp.shadow), Some(false));
+                    continue;
+                }
                 let (ty, object) = (&comp.ty, comp.handle);
                 let (mut shown, mut known) = (Ok(()), None);
                 let mut show = |name: &str, value: &Doc| {
@@ -2058,10 +2068,14 @@ impl GameplayHost {
                         shown = done;
                     }
                 };
-                if self.registry.reread_component(world, id, slot, &mut comp.shadow, &mut show) {
+                comp.own_values = self.registry.reread_component(world, id, slot, &mut comp.shadow, &mut show);
+                if comp.own_values {
                     shown?;
                     if known == Some(true) {
                         comp.note(heap);
+                        if comp.seen.0.is_none() {
+                            self.touched.mark(id);
+                        }
                     }
                     continue;
                 }
@@ -2086,8 +2100,11 @@ impl GameplayHost {
     /// Copies what the scripts changed in the views (including `me.pose.*` and `me.sprite.*`)
     /// back into the world.
     fn writeback(&mut self, world: &mut World) -> Result<(), ScriptFault> {
-        let order = std::mem::take(&mut self.state.order);
-        for &id in &order {
+        if self.everything {
+            self.forget_what_is_known();
+        }
+        let changed = self.find_touched();
+        for &id in &changed {
             if !world.contains(id) {
                 continue;
             }
@@ -2100,13 +2117,14 @@ impl GameplayHost {
             if posed && let Some(view) = self.state.views.get_mut(&id) {
                 view.note(self.vm.heap_mut());
             }
+            self.touched.settle(id, &self.state.views, self.vm.heap());
         }
-        self.state.order = order;
         #[cfg(feature = "nanite")]
         if self.is_3d {
-            let result = self.carry_out(world);
+            let result = self.carry_out(world, &changed);
             self.trap(result, "requests", None)?;
         }
+        self.touched.changed = changed;
         Ok(())
     }
 
@@ -2124,9 +2142,9 @@ impl GameplayHost {
         }
     }
 
-    /// Does what the scripts asked for through the functions of their views.
+    /// Does what the scripts asked for through the functions of the views of these entities.
     #[cfg(feature = "nanite")]
-    fn carry_out(&mut self, world: &mut World) -> Result<(), Trap> {
+    fn carry_out(&mut self, world: &mut World, changed: &[EntityId]) -> Result<(), Trap> {
         let heap = self.vm.heap_mut();
         if let Some(asked) = heap.object(self.globals.input)?.get("_capture")
             && let Value::Bool(on) = *asked
@@ -2134,7 +2152,7 @@ impl GameplayHost {
             heap.set_field(self.globals.input, "_capture", Value::Null)?;
             self.space.capture_mouse = Some(on);
         }
-        for &id in &self.state.order {
+        for &id in changed {
             let Some(view) = self.state.views.get(&id) else { continue };
             for comp in &view.comps {
                 if let Some(kind) = comp.ty.kind3d
@@ -2151,9 +2169,12 @@ impl GameplayHost {
     fn writeback_one(&mut self, world: &mut World, id: EntityId, posed: bool) {
         let Some(view) = self.state.views.get_mut(&id) else { return };
         let heap = &*self.vm.heap_mut();
-        let peek = |fields, slot, name| if posed { peek(fields, slot, name) } else { None };
         let Ok(fields) = heap.object(view.handle) else { return };
-        let pose = heap.object(view.pose).ok();
+        let enabled = if posed { peek(fields, &mut view.slots.enabled, "enabled") } else { None };
+        // The pose of an entity in 3D was written back already.
+        let flat = posed && view.spatial.is_none();
+        let peek = |fields, slot, name| if flat { peek(fields, slot, name) } else { None };
+        let pose = if flat { heap.object(view.pose).ok() } else { None };
         let (slots, shadow) = (&mut view.slots, &view.shadow);
 
         // What the script left in the view, a changed `pose` field before the one beside it.
@@ -2164,7 +2185,7 @@ impl GameplayHost {
             value.and_then(|v| read_vec2(heap, v)).filter(|v| !same_vec(*v, was))
         };
         let at = pose.and_then(|p| peek(p, &mut slots.at, "at"));
-        let position = peek(fields, &mut slots.position, "position");
+        let position = peek(fields, &mut slots.position, "at");
         if let Some(v) = changed_vec(at, shadow.position)
             .or_else(|| changed_vec(position, shadow.position))
         {
@@ -2188,7 +2209,7 @@ impl GameplayHost {
         {
             next_scale = v;
         }
-        let next_enabled = match peek(fields, &mut slots.enabled, "enabled") {
+        let next_enabled = match enabled {
             Some(Value::Bool(b)) => *b,
             _ => shadow.enabled,
         };
@@ -2199,6 +2220,8 @@ impl GameplayHost {
         let scale_changed = !same_vec(next_scale, shadow.scale);
         let enabled_changed = next_enabled != shadow.enabled;
 
+        // Whether nothing but the scripts' views says anything new of the entity.
+        let untouched = world.changed(id) == view.known;
         // `(component, shadow property, value)` of each component field a script set.
         let mut comp_writes: Vec<(usize, usize, Doc)> = Vec::new();
         let heap = self.vm.heap_mut();
@@ -2323,14 +2346,14 @@ impl GameplayHost {
 
         let Some(view) = self.state.views.get_mut(&id) else { return };
         let heap = self.vm.heap_mut();
-        let View { handle, pose, slots, shadow, comps, .. } = view;
+        let View { handle, pose, slots, shadow, comps, known, .. } = view;
         let (handle, pose) = (*handle, *pose);
         shadow.position = next_position;
         shadow.rotation = next_rotation;
         shadow.scale = next_scale;
         if pos_changed {
             let v = vec2(next_position);
-            let _ = put(heap, handle, &mut slots.position, "position", v.clone());
+            let _ = put(heap, handle, &mut slots.position, "at", v.clone());
             let _ = put(heap, pose, &mut slots.at, "at", v);
         }
         if pos_changed || wpos_changed {
@@ -2355,28 +2378,35 @@ impl GameplayHost {
         if comp_writes.is_empty() {
             return;
         }
+        let mut all_shown = true;
         for (index, comp) in comps.iter_mut().enumerate() {
-            let written = comp_writes.iter().filter(|write| write.0 == index).map(|write| write.1);
+            let mut written = comp_writes.iter().filter(|write| write.0 == index).map(|write| write.1).peekable();
+            // Setting a component changes no other one.
+            if untouched && comp.own_values && written.peek().is_none() {
+                debug_assert_ne!(self.registry.component_unchanged(world, id, comp.ty.slot, &comp.shadow), Some(false));
+                continue;
+            }
             if comp.show_again(heap, &self.registry, world, id, written) {
                 continue;
             }
+            all_shown = false;
             let Some(props) = read_props(&self.registry, world, id, &comp.ty) else {
                 continue;
             };
             for (name, value) in &props {
                 comp.ty.names(name, |names| {
                     let Ok(value) = convert_prop(heap, value, names.kind) else { return };
-                    let all = [Some(name.as_str()), names.snake.as_deref(), names.short];
-                    for name in all.into_iter().flatten() {
-                        let _ = heap.set_field(comp.handle, name, value.clone());
-                    }
+                    let _ = heap.set_field(comp.handle, &names.shown, value);
                 });
             }
             comp.set_shadow(props);
         }
+        if all_shown {
+            *known = world.changed(id);
+        }
     }
 
-    /// Shows what a script set of `asset_path`, `normal_path`, `orm_path` and `emissive_path`,
+    /// Shows what a script set of `asset`, `normal_map`, `orm_map` and `emissive_map`,
     /// `None` for one it left alone, from cached assets. Maps that are named after the picture
     /// (`hero.png`, `hero_n.png`) go along with it when the script names another picture alone.
     fn swap_sprite_assets(&mut self, world: &mut World, id: EntityId, set: [Option<String>; 4]) {
@@ -2542,7 +2572,7 @@ impl GameplayHost {
                 let View { handle, pose, slots, .. } = view;
                 let heap = vm.heap_mut();
                 let at = vec2(local);
-                let _ = put(heap, *handle, &mut slots.position, "position", at.clone());
+                let _ = put(heap, *handle, &mut slots.position, "at", at.clone());
                 let _ = put(heap, *pose, &mut slots.at, "at", at);
                 let _ = put(heap, *handle, &mut slots.world_position, "world_position", vec2(place));
                 let _ = heap.set_field(body, "velocity", vec2(velocity));
@@ -2592,7 +2622,7 @@ impl GameplayHost {
         let field = world
             .get::<ComponentNames>(entity)
             .and_then(|names| names.name_of(type_name).map(str::to_owned))
-            .unwrap_or_else(|| snake(type_name));
+            .unwrap_or_else(|| crate::assets2d::snake(type_name));
         self.state.next_instance += 1;
         let id = self.state.next_instance;
         if let Some(binding) = world
@@ -2922,17 +2952,54 @@ impl GameplayHost {
         from: usize,
         dt: f32,
     ) -> Result<(), Halt> {
-        for index in from..self.state.instances.len() {
-            let instance = &self.state.instances[index];
-            if instance.kind != Kind::Behaviour
-                || !instance.ready
-                || !instance.has(hook)
-                || !self.is_on(world, instance.entity)
-            {
-                continue;
+        let calls = |host: &Self, index: usize| {
+            let instance = &host.state.instances[index];
+            instance.kind == Kind::Behaviour
+                && instance.ready
+                && instance.has(hook)
+                && host.is_on(world, instance.entity)
+        };
+        // A debugger wants to stop in the middle of any call.
+        if self.stops.guest.is_some() {
+            for index in from..self.state.instances.len() {
+                if calls(self, index) {
+                    let ran = self.call_hook(index, hook, &[Value::F32(dt)]);
+                    self.or_later(ran, || Todo::Hooks(hook, index + 1, dt))?;
+                }
             }
-            let ran = self.call_hook(index, hook, &[Value::F32(dt)]);
-            self.or_later(ran, || Todo::Hooks(hook, index + 1, dt))?;
+            return Ok(());
+        }
+        let mut called = Vec::new();
+        let mut objects = Vec::new();
+        for index in from..self.state.instances.len() {
+            if let Value::Object(object) = self.state.instances[index].object
+                && calls(self, index)
+            {
+                called.push(index);
+                objects.push(object);
+            }
+        }
+        let mut done = 0;
+        while done < called.len() {
+            let instances = &self.state.instances;
+            let left = &called[done..];
+            #[cfg(feature = "nanite")]
+            let hands = self.is_3d.then_some(&self.space.hands);
+            // As in `run_as`.
+            let mut owner = |next: usize| {
+                let instance = &instances[left[next]];
+                #[cfg(feature = "nanite")]
+                if let Some(hands) = hands {
+                    hands.borrow_mut().asker = Some(instance.entity);
+                }
+                Some(u64::from(instance.id))
+            };
+            let args = [Value::F32(dt)];
+            let (count, last) = self.vm.call_lifecycle_each(&objects[done..], hook, &args, &mut owner);
+            self.run_as(None);
+            done += count;
+            // All before the last one simply returned.
+            self.after_call(last, hook_name(hook), Some(called[done - 1]))?;
         }
         Ok(())
     }
@@ -3578,6 +3645,7 @@ impl GameplayHost {
         }
         self.vm.restore(&entry.vm)?;
         self.state = entry.state.clone();
+        self.touched.forget();
         self.look_again()?;
         self.refresh_hooks();
         self.fault = None;
@@ -3879,6 +3947,7 @@ impl GameplayHost {
         for instance in &self.state.instances {
             let _ = self.vm.heap_mut().remove_field(self.globals.anchor, &format!("o{}", instance.id));
         }
+        self.touched.forget();
         self.vm.finish_tick()?;
         let _ = world;
         Ok(report)
@@ -3940,9 +4009,6 @@ impl CompView {
         id: EntityId,
         written: impl Iterator<Item = usize>,
     ) -> bool {
-        if self.ty.properties.iter().any(|property| property.short.is_some()) {
-            return false;
-        }
         let (ty, object) = (&self.ty, self.handle);
         let mut show = |name: &str, value: &Doc| {
             let _ = ty.names(name, |names| mirror(heap, object, names, value));
@@ -3974,7 +4040,7 @@ impl CompView {
             return;
         }
         let property = |field: &str| {
-            let stands_for = |k: &str| self.ty.names(k, |names| names.answers_to(field));
+            let stands_for = |k: &str| self.ty.names(k, |names| names.shown == field);
             self.shadow.iter().position(|(k, _)| stands_for(k))
         };
         let fields: Vec<_> = object.iter().map(|(name, _)| (name.clone(), property(name.as_str()))).collect();
@@ -4007,15 +4073,13 @@ pub(super) fn put(
     name: &str,
     value: Value,
 ) -> Result<(), Trap> {
-    if peek(heap.object(object)?, slot, name).is_some() {
-        return heap.set_slot(object, *slot, value);
-    }
+    let Some(value) = heap.set_slot_named(object, *slot, name, value)? else { return Ok(()) };
     heap.set_field(object, name, value)?;
     *slot = heap.resolve_slot(object, name).unwrap_or_default();
     Ok(())
 }
 
-/// Writes a component property into its view, under its own name and in `snake_case`.
+/// Writes a component property into its view.
 fn mirror(
     heap: &mut Heap,
     object: Handle<Object>,
@@ -4023,12 +4087,7 @@ fn mirror(
     value: &Doc,
 ) -> Result<(), Trap> {
     let value = convert_prop(heap, value, names.kind)?;
-    if let Some(alias) = &names.snake {
-        heap.set_field(object, &names.name, value.clone())?;
-        heap.set_field(object, alias, value)
-    } else {
-        heap.set_field(object, &names.name, value)
-    }
+    heap.set_field(object, &names.shown, value)
 }
 
 /// `value` as a document value if a script changed it from `was`. A value it left alone, which

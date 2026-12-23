@@ -474,7 +474,7 @@ fn a_typed_value_is_serialized_in_the_engine_layout_and_read_back() {
         concat!(
             "let lvl = {\n",
             "    name: \"a\",\n",
-            "    pos: vec(1, 2, 3),\n",
+            "    pos: (1, 2, 3),\n",
             "    rows: [\n",
             "        { x: 1, c: [1, 2.5] },\n",
             "    ],\n",
@@ -485,7 +485,7 @@ fn a_typed_value_is_serialized_in_the_engine_layout_and_read_back() {
         )
     );
     let expanded = serialize("lvl", &value, false).unwrap();
-    assert!(expanded.contains("    pos: vec(1, 2, 3),\n"));
+    assert!(expanded.contains("    pos: (1, 2, 3),\n"));
     assert!(
         expanded.contains(
             "            c: [\n                1,\n                2.5,\n            ],\n"

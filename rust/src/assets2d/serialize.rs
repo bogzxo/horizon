@@ -2,22 +2,11 @@
 //!
 //! [`SceneSpec::capture`] reads the live entities (names, tags, enabled, transform, layer, and
 //! every component a [`Registry`] type describes) into the same spec a file parses to, and
-//! [`SceneSpec::to_hidl`] writes it in the declarative form the C# `HidlScene.Save` writes:
-//!
-//! ```text
-//! // Horizon declarative scene (.scene.hor)
-//! #define scene
-//!
-//! let scene = { name: "Level1", scene_type: "Scene2D", entities: [ ... ] };
-//! ```
-//!
-//! Rust entities are untyped (a name, a transform and components), so every captured entity is
-//! written as `Horizon.Engine.SceneNode2D` with its components listed; reading that back makes
-//! the same entities.
+//! [`SceneSpec::to_document`] makes the document of it, `scene 2d` or `scene 3d`.
 
 use glam::{Vec2, Vec3};
 use horizon_core::Origin;
-use horizon_hidl::{HidlDocument, HidlObject, Value};
+use horizon_hidl::{HidlObject, Value};
 use horizon_scene::{EntityId, Spatial, Transform2D, Transform3D, World};
 
 use super::builtins::SCENE_NODE;
@@ -39,15 +28,15 @@ pub struct Captured<T> {
 
 fn origin_name(origin: Origin) -> &'static str {
     match origin {
-        Origin::TopLeft => "TopLeft",
-        Origin::Top => "Top",
-        Origin::TopRight => "TopRight",
-        Origin::Left => "Left",
-        Origin::Center => "Center",
-        Origin::Right => "Right",
-        Origin::BottomLeft => "BottomLeft",
-        Origin::Bottom => "Bottom",
-        Origin::BottomRight => "BottomRight",
+        Origin::TopLeft => "top_left",
+        Origin::Top => "top",
+        Origin::TopRight => "top_right",
+        Origin::Left => "left",
+        Origin::Center => "center",
+        Origin::Right => "right",
+        Origin::BottomLeft => "bottom_left",
+        Origin::Bottom => "bottom",
+        Origin::BottomRight => "bottom_right",
     }
 }
 
@@ -253,15 +242,6 @@ fn own_components(world: &World, id: EntityId) -> usize {
     count
 }
 
-fn document(kind: &str, comment: &str, object: HidlObject) -> Result<String, String> {
-    HidlDocument::new()
-        .comment(comment)
-        .define(kind, None)
-        .declare(kind, object, None)
-        .write()
-        .map_err(|e| e.to_string())
-}
-
 fn parse_global(text: &str, name: &str) -> Result<Value, String> {
     let globals = horizon_hidl::run_with_host_and_resolver(
         text,
@@ -315,24 +295,6 @@ impl SceneSpec {
         }
     }
 
-    /// The scene as `.scene.hor` text.
-    pub fn to_hidl(&self) -> Result<String, String> {
-        let mut object = HidlObject::new()
-            .add("name", self.name.as_str())
-            .add("scene_type", self.scene_type.as_str());
-        if !self.properties.is_empty() {
-            object = object.add("properties", Value::Object(self.properties.clone()));
-        }
-        object = object.add(
-            "entities",
-            self.entities
-                .iter()
-                .map(EntitySpec::to_object)
-                .collect::<Vec<_>>(),
-        );
-        document("scene", "Horizon declarative scene (.scene.hor)", object)
-    }
-
     /// Reads `.scene.hor` text that has no `include`s (a file with them is read through
     /// [`Assets2D::scene_spec`](super::Assets2D::scene_spec)).
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -363,14 +325,6 @@ impl PrefabSpec {
             },
             skipped_components,
         })
-    }
-
-    /// The prefab as `.prefab.hor` text.
-    pub fn to_hidl(&self) -> Result<String, String> {
-        let object = HidlObject::new()
-            .add("name", self.name.as_str())
-            .add("root", self.root.to_object());
-        document("prefab", "Horizon declarative prefab (.prefab.hor)", object)
     }
 
     /// Reads `.prefab.hor` text that has no `include`s.
@@ -410,8 +364,8 @@ mod prefab_frame_tests {
         let spec = PrefabSpec::parse(
             r#"let prefab = { name:"CoinPrefab",root:{
             name:"Coin", type:"Sprite2D",tag:"Pickup",layer:5,
-            transform_2d:{pos:vec(12,24),size:vec(16,16),scale:vec(1.5,1.5),origin:"Bottom"},
-            properties:{AssetPath:"sprites/coin.png",SortingLayer:2,OrderInLayer:7}
+            transform_2d:{pos:(12,24),size:(16,16),scale:(1.5,1.5),origin: "bottom"},
+            properties:{Asset:"sprites/coin.png",SortingLayer:2,OrderInLayer:7}
         }};"#,
         )
         .unwrap();
@@ -426,7 +380,7 @@ mod prefab_frame_tests {
         assert!(report.is_clean(), "{report:?}");
         let captured = PrefabSpec::capture(&authored, &registry, coin, "CoinPrefab").unwrap();
         assert_eq!(captured.skipped_components, 0);
-        let source = captured.spec.to_hidl().unwrap();
+        let source = captured.spec.to_document().map(|document| document.serialize_v2()).unwrap();
         let parsed = PrefabSpec::parse(&source).unwrap();
         assert_eq!(parsed.name, "CoinPrefab");
         let mut world = World::new();
@@ -487,128 +441,53 @@ mod saved_text_tests {
     /// With a turned and stretched parent, an entity with no pose, and one that leaves everything out.
     const SCENE: &str = r#"scene 2d
 entity Root {
-    at: (10.5, -20.25)
-    rotation: 33
-    scale: (2, 0.5)
-    size: (64, 32)
-    origin: BottomLeft
-    z_offset: 0.125
-    tag: hero
-    layer: 3
+    at: (10.5, -20.25),
+    rotation: 33,
+    scale: (2, 0.5),
+    size: (64, 32),
+    origin: bottom_left,
+    z_offset: 0.125,
+    tag: hero,
+    layer: 3,
     entity Group {
-        spatial: none
-        entity Hand { at: (3, 5), CanvasLayer hud { layout_path: "layouts/hud.layout.hor" order: 10 } }
-    }
+        spatial: none,
+        entity Hand { at: (3, 5), CanvasLayer hud { layout: "layouts/hud.layout.hor", order: 10 } },
+    },
 }
 entity Plain { enabled: false }
 "#;
 
-    // What the code from before 3D poses wrote for that scene.
-    const SAVED_V1: &str = r##"// Horizon declarative scene (.scene.hor)
-#define scene
-
-let scene = {
-    name: "Pinned",
-    scene_type: "Scene2D",
-    entities: [
-        {
-            name: "Root",
-            type: "Horizon.Engine.SceneNode2D",
-            enabled: true,
-            tag: "hero",
-            layer: 3,
-            transform_2d: {
-                pos: vec(10.5, -20.25),
-                rotation: 33,
-                size: vec(64, 32),
-                z_offset: 0.125,
-                scale: vec(2, 0.5),
-                origin: "BottomLeft",
-            },
-            children: [
-                {
-                    name: "Group",
-                    type: "Horizon.Engine.SceneNode2D",
-                    enabled: true,
-                    spatial: "none",
-                    children: [
-                        {
-                            name: "Hand",
-                            type: "Horizon.Engine.SceneNode2D",
-                            enabled: true,
-                            transform_2d: {
-                                pos: vec(3, 5),
-                                rotation: 0,
-                                size: vec(1, 1),
-                                z_offset: 0,
-                            },
-                            components: [
-                                {
-                                    type: "Horizon.UI.CanvasLayer",
-                                    properties: {
-                                        LayoutPath: "layouts/hud.layout.hor",
-                                        Order: 10,
-                                        Visible: true,
-                                    },
-                                },
-                            ],
-                        },
-                    ],
-                },
-            ],
-        },
-        {
-            name: "Plain",
-            type: "Horizon.Engine.SceneNode2D",
-            enabled: false,
-            transform_2d: {
-                pos: vec(0, 0),
-                rotation: 0,
-                size: vec(1, 1),
-                z_offset: 0,
-            },
-        },
-    ],
-};
-"##;
-    const SAVED_V2: &str = r#"scene 2d
+    const SAVED: &str = r#"scene 2d
 namespace Pinned;
 entity Root {
-    type: "Horizon.Engine.SceneNode2D",
-    enabled: true,
-    tag: "hero",
+    tag: hero,
     layer: 3,
-    at: vec(10.5, -20.25),
+    at: (10.5, -20.25),
     rotation: 33,
-    size: vec(64, 32),
+    size: (64, 32),
     z_offset: 0.125,
-    scale: vec(2, 0.5),
-    origin: "BottomLeft",
+    scale: (2, 0.5),
+    origin: bottom_left,
     entity Group {
-        type: "Horizon.Engine.SceneNode2D",
-        enabled: true,
-        spatial: "none",
+        spatial: none,
         entity Hand {
-            type: "Horizon.Engine.SceneNode2D",
-            enabled: true,
-            at: vec(3, 5),
+            at: (3, 5),
             rotation: 0,
-            size: vec(1, 1),
+            size: (1, 1),
             z_offset: 0,
-            "Horizon.UI.CanvasLayer" component_0 {
-                LayoutPath: "layouts/hud.layout.hor",
-                Order: 10,
-                Visible: true,
-            }
-        }
-    }
+            CanvasLayer component_0 {
+                layout: "layouts/hud.layout.hor",
+                order: 10,
+                visible: true,
+            },
+        },
+    },
 }
 entity Plain {
-    type: "Horizon.Engine.SceneNode2D",
     enabled: false,
-    at: vec(0, 0),
+    at: (0, 0),
     rotation: 0,
-    size: vec(1, 1),
+    size: (1, 1),
     z_offset: 0,
 }
 "#;
@@ -622,10 +501,11 @@ entity Plain {
     }
 
     #[test]
-    fn a_2d_scene_saves_the_same_text_as_before() {
+    fn a_2d_scene_is_saved_as_people_write_it() {
         let saved = apply_and_capture(&SceneSpec::parse(SCENE).unwrap(), "Scene2D");
-        assert_eq!(saved.to_hidl().unwrap(), SAVED_V1);
-        assert_eq!(saved.migrate_v2().unwrap().serialize_v2(), SAVED_V2);
+        let text = saved.to_document().unwrap().serialize_v2();
+        assert_eq!(text, SAVED);
+        assert_eq!(apply_and_capture(&SceneSpec::parse(&text).unwrap(), "Scene2D").entities, saved.entities);
     }
 
     #[test]
@@ -633,11 +513,11 @@ entity Plain {
         let spec = SceneSpec::parse(
             r#"scene 3d
             entity Root {
-                at: (0.1, -2, 3.5)
-                rotation: (-38, 32, 0)
-                scale: (1.2, 1, 1)
-                entity Group { spatial: none, entity Lamp { rotation: (12.5, 0, 179.5) } }
-                CanvasLayer hud { order: 10 }
+                at: (0.1, -2, 3.5),
+                rotation: (-38, 32, 0),
+                scale: (1.2, 1, 1),
+                entity Group { spatial: none, entity Lamp { rotation: (12.5, 0, 179.5) } },
+                CanvasLayer hud { order: 10 },
             }
             entity Plain {}"#,
         )
@@ -645,17 +525,17 @@ entity Plain {
         let saved = apply_and_capture(&spec, "Scene3D");
         let root = saved.entities[0].transform3d.unwrap();
         assert_eq!(Some(root), spec.entities[0].transform3d);
-        let text = saved.migrate_v2().unwrap().serialize_v2();
+        let text = saved.to_document().unwrap().serialize_v2();
         assert!(text.starts_with("scene 3d\n"), "{text}");
-        assert!(text.contains("rotation: vec(-38, 32, 0)"), "{text}");
-        assert!(text.contains("rotation: vec(12.5, 0, 179.5)"), "{text}");
+        assert!(text.contains("rotation: (-38, 32, 0)"), "{text}");
+        assert!(text.contains("rotation: (12.5, 0, 179.5)"), "{text}");
         // Both forms give the same world again.
-        for text in [text, saved.to_hidl().unwrap()] {
+        for text in [text, saved.to_document().map(|document| document.serialize_v2()).unwrap()] {
             let again = apply_and_capture(&SceneSpec::parse(&text).unwrap(), "Scene3D");
             assert_eq!(again, saved, "{text}");
         }
         let prefab = PrefabSpec { name: "Root".into(), root: saved.entities[0].clone() };
-        let text = prefab.migrate_v2().unwrap().serialize_v2();
+        let text = prefab.to_document().unwrap().serialize_v2();
         assert!(text.starts_with("prefab 3d\n"), "{text}");
         assert_eq!(PrefabSpec::parse(&text).unwrap().root.transform3d, Some(root));
     }

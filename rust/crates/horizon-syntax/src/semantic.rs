@@ -137,6 +137,7 @@ fn clip(span: SyntaxSpan, from: usize, to: usize, into: &mut Vec<SyntaxSpan>) {
 ///
 /// Captures the line string snapshot at assignment time so lines edited since the last
 /// semantic refresh automatically fall back to grammar colors without stale misalignment.
+/// [`SemanticIndex::follow`] takes the spans along with an edit.
 #[derive(Clone, Debug, Default)]
 pub struct SemanticIndex {
     spans: Vec<SyntaxSpan>,
@@ -279,4 +280,155 @@ impl SemanticIndex {
         SemanticOverlay::overlay(under, over, into);
         true
     }
+
+    /// How many lines the text had that the spans are of.
+    #[must_use]
+    pub const fn line_count(&self) -> usize {
+        self.line_count
+    }
+
+    /// Takes the spans along when the lines from `start` to `old_end` became those from `start` to
+    /// `new_end`, so the colours of the words stay until there are new ones. A word that was itself
+    /// changed loses its span. Returns the pieces of the changed lines that are still there.
+    pub fn follow<'a>(
+        &mut self,
+        start: usize,
+        old_end: usize,
+        new_end: usize,
+        line_at: impl Fn(usize) -> &'a str,
+    ) -> Vec<KeptPiece> {
+        if old_end >= self.line_count || start > old_end || start > new_end {
+            self.clear();
+            return Vec::new();
+        }
+        let old = &self.line_texts[start..=old_end];
+        let old: Vec<Option<&str>> = old.iter().map(Option::as_deref).collect();
+        let new: Vec<&str> = (start..=new_end).map(line_at).collect();
+        let mut kept = kept_pieces(&old, &new);
+
+        let mut spans = Vec::new();
+        let mut offsets = Vec::with_capacity(new.len());
+        let mut texts = Vec::with_capacity(new.len());
+        let before = self.offsets[start];
+        for (line, text) in new.iter().enumerate() {
+            offsets.push(before + spans.len());
+            let first = spans.len();
+            for piece in kept.iter().filter(|piece| piece.line == line) {
+                let at = start + piece.old_line;
+                let of_line = &self.spans[self.offsets[at]..self.offsets[at + 1]];
+                spans.extend(of_line.iter().filter_map(|&span| {
+                    let start = piece.new_start(span.start, span.length, text)?;
+                    Some(SyntaxSpan { start, ..span })
+                }));
+            }
+            texts.push((spans.len() > first).then(|| (*text).to_owned()));
+        }
+        let after = self.offsets[old_end + 1];
+        let shift = |offset: usize| offset - after + before + spans.len();
+        for offset in &mut self.offsets[old_end + 1..] {
+            *offset = shift(*offset);
+        }
+        self.offsets.splice(start..=old_end, offsets);
+        self.line_texts.splice(start..=old_end, texts);
+        self.spans.splice(before..after, spans);
+        self.line_count = self.line_count + new_end - old_end;
+        self.version = self.version.wrapping_add(1);
+        for piece in &mut kept {
+            piece.old_line += start;
+            piece.line += start;
+        }
+        kept
+    }
+}
+
+/// A piece of a line that an edit left as it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptPiece {
+    pub old_line: usize,
+    pub line: usize,
+    /// Where it was in the old line.
+    old_start: usize,
+    old_end: usize,
+    /// Where it begins now.
+    start: usize,
+}
+
+impl KeptPiece {
+    /// Where a span of the old line begins now, when all of it is in the piece and it is still a
+    /// word of its own in `text`, the line as it is now.
+    #[must_use]
+    pub fn new_start(&self, start: usize, length: usize, text: &str) -> Option<usize> {
+        let end = start + length;
+        if start < self.old_start || end > self.old_end {
+            return None;
+        }
+        let start = self.start + start - self.old_start;
+        let grown = |at: usize| {
+            let word = |c: char| c == '_' || c.is_alphanumeric();
+            let (left, right) = text.split_at(at);
+            left.chars().next_back().is_some_and(word) && right.chars().next().is_some_and(word)
+        };
+        (!grown(start) && !grown(start + length)).then_some(start)
+    }
+}
+
+/// `None` is a line without a span.
+fn kept_pieces(old: &[Option<&str>], new: &[&str]) -> Vec<KeptPiece> {
+    let mut kept = Vec::new();
+    // What stands in front of a change and behind it.
+    let mut ends = |old_line: usize, line: usize, front: bool, back: bool| {
+        let Some(was) = old[old_line] else {
+            return;
+        };
+        let is = new[line];
+        let letters = was.char_indices().zip(is.chars());
+        let same = letters.take_while(|((_, a), b)| a == b).last();
+        let head = same.map_or(0, |((at, a), _)| at + a.len_utf8());
+        if front {
+            kept.push(KeptPiece {
+                old_line,
+                line,
+                old_start: 0,
+                old_end: head,
+                start: 0,
+            });
+        }
+        if back && !(front && head == was.len()) {
+            let used = if front { head } else { 0 };
+            let letters = was[used..].chars().rev().zip(is[used..].chars().rev());
+            let same = letters.take_while(|(a, b)| a == b);
+            let tail: usize = same.map(|(a, _)| a.len_utf8()).sum();
+            kept.push(KeptPiece {
+                old_line,
+                line,
+                old_start: was.len() - tail,
+                old_end: was.len(),
+                start: is.len() - tail,
+            });
+        }
+    };
+    if old.len() == new.len() {
+        for line in 0..old.len() {
+            ends(line, line, true, true);
+        }
+        return kept;
+    }
+    let least = old.len().min(new.len());
+    let same = |(a, b): (&Option<&str>, &&str)| *a == Some(*b);
+    let above = old.iter().zip(new).take_while(|&pair| same(pair)).count();
+    let below = old.iter().rev().zip(new.iter().rev());
+    let below = below.take_while(|&pair| same(pair)).count();
+    let below = below.min(least - above.min(least));
+    for line in 0..above {
+        ends(line, line, true, false);
+    }
+    let (old_last, last) = (old.len() - below, new.len() - below);
+    if above < old_last && above < last {
+        ends(above, above, true, false);
+        ends(old_last - 1, last - 1, false, true);
+    }
+    for back in 0..below {
+        ends(old_last + back, last + back, true, false);
+    }
+    kept
 }

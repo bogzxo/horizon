@@ -1595,10 +1595,14 @@ impl MenuBarController {
     }
 
     pub fn mnemonic_of(title: &str) -> Option<char> {
-        let bytes = title.as_bytes();
-        for i in 0..bytes.len() {
-            if bytes[i] == b'&' && i + 1 < bytes.len() {
-                return Some((bytes[i + 1] as char).to_ascii_lowercase());
+        let mut letters = title.chars().peekable();
+        while let Some(c) = letters.next() {
+            // Two are one that is shown.
+            if c == '&'
+                && letters.next_if_eq(&'&').is_none()
+                && let Some(marked) = letters.peek()
+            {
+                return Some(marked.to_ascii_lowercase());
             }
         }
         title

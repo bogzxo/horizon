@@ -127,8 +127,8 @@ fn a_list_as_text_is_its_items_as_text_in_brackets() {
     // `ListValue.ToString`: each item the way `Values.Text` shows it, a text without quotes
     assert_eq!(text("text([])"), "[]");
     assert_eq!(
-        text("text([\"a\", true, null, [1, [2]], vec(0.5, 2)])"),
-        "[a, true, null, [1, [2]], vec(0.5, 2)]"
+        text("text([\"a\", true, null, [1, [2]], (0.5, 2)])"),
+        "[a, true, null, [1, [2]], (0.5, 2)]"
     );
     assert_eq!(text("\"list: \" + [1, 2]"), "list: [1, 2]");
     assert_eq!(text("let l = [3, 4]; `{l}`"), "[3, 4]");

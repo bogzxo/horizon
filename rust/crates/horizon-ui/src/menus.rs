@@ -271,8 +271,17 @@ pub(crate) fn clipboard_menu_event(id: &str, point: Vec2, copied: Option<&str>) 
     })
 }
 
+/// What a menu shows: one `&` marks the letter that chooses, two are one that is shown.
 fn menu_text(authored: &str) -> String {
-    crate::localization::with_text(authored, |shown| shown.replace('&', ""))
+    crate::localization::with_text(authored, |shown| {
+        let mut parts = shown.split("&&").map(|part| part.replace('&', ""));
+        let mut text = parts.next().unwrap_or_default();
+        for part in parts {
+            text.push('&');
+            text.push_str(&part);
+        }
+        text
+    })
 }
 
 fn union_rect(acc: Option<Rect>, r: Rect) -> Rect {
@@ -2826,6 +2835,23 @@ fn draw_highlighted_text(
 mod tests {
     use super::*;
     use crate::commands::Choice;
+
+    #[test]
+    fn one_ampersand_marks_a_letter_and_two_are_shown() {
+        for (authored, shown, letter) in [
+            ("&File", "File", 'f'),
+            ("Save &As", "Save As", 'a'),
+            ("Borrow with &&mut", "Borrow with &mut", 'b'),
+            ("A && &B", "A & B", 'b'),
+        ] {
+            assert_eq!(menu_text(authored), shown);
+            assert_eq!(
+                MenuBarController::mnemonic_of(authored),
+                Some(letter),
+                "{authored}"
+            );
+        }
+    }
 
     #[test]
     fn command_palette_calculator_evaluates_math() {

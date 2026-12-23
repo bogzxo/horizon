@@ -61,7 +61,7 @@ impl CodeEditor {
         self.room.closed = false;
         self.room.height = height.max(0.0);
         let line = line.min(self.doc.line_count().saturating_sub(1));
-        let height = match self.cache.borrow().painted_view.clone() {
+        let height = match self.painted() {
             Some((bounds, font)) => self.room_height(bounds, &font),
             None => self.room.height,
         };

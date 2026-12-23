@@ -88,6 +88,8 @@ struct Node {
     preserve_focus: bool,
     /// What the widget reported when it was last laid out, to tell from the outside that it has changed since.
     laid: Option<Laid>,
+    /// Its own face instead of the one of all widgets, see [`Ui::set_font`].
+    font: Option<Font>,
 }
 
 /// What a widget said about its layout when it was laid out.
@@ -203,6 +205,8 @@ pub struct Ui {
     navigator: FocusNavigator,
     /// An arrow key that nobody consumed is down, so the navigator repeats it while it is held.
     arrow_held: bool,
+    /// See [`escape_unused`](Self::escape_unused).
+    escape_unused: bool,
     /// Keys the host used for itself, and whether that press is still to come. See [`take_key`](Self::take_key).
     taken_keys: Vec<(Key, bool)>,
     /// The keyboard moved about the UI last, which is when a ring round what has it is drawn.
@@ -321,6 +325,7 @@ impl Ui {
             pan_from: None,
             navigator: FocusNavigator::new(),
             arrow_held: false,
+            escape_unused: false,
             taken_keys: Vec::new(),
             focus_visible: false,
             surface_consumers: Vec::new(),
@@ -1210,6 +1215,7 @@ impl Ui {
             self.last_pointer = input.mouse;
         }
         self.redraw_after = None;
+        self.escape_unused = false;
         if !self.leaving.is_empty() {
             let mut gone = Vec::new();
             self.leaving.retain_mut(|(id, left)| {
@@ -1362,6 +1368,7 @@ impl Ui {
         let node = Node {
             queued_for_measure: false,
             queued_for_style: false,
+            font: None,
             generation: 0,
             widget: Box::new(widget),
             parent: None,
@@ -1640,7 +1647,10 @@ impl Ui {
                 && let Some(node) = slot.node.as_mut()
             {
                 node.queued_for_measure = false;
-                if node.widget.prepare_measure(&self.font) {
+                if node
+                    .widget
+                    .prepare_measure(node.font.as_ref().unwrap_or(&self.font))
+                {
                     self.invalidate();
                 }
                 self.check_layout(id);
@@ -1690,7 +1700,7 @@ impl Ui {
     ) -> Option<Laid> {
         let node = self.node(id)?;
         let intrinsic =
-            intrinsic.unwrap_or_else(|| node.widget.measure(&self.font, inner_available));
+            intrinsic.unwrap_or_else(|| node.widget.measure(self.font_of(node), inner_available));
         Some(Laid {
             inner_available,
             intrinsic,
@@ -1764,14 +1774,14 @@ impl Ui {
             }
         }
         let mut inner_available = (outer - style.padding.size()).max(Vec2::ZERO);
-        let mut intrinsic = node.widget.measure(&self.font, inner_available);
+        let mut intrinsic = node.widget.measure(self.font_of(node), inner_available);
         // Font-dependent chrome (e.g. a collapsible header) becomes known
         // during measure. Use it on the first pass, including through a skin.
         let measured_insets = node.widget.child_insets();
         if measured_insets != insets {
             style.padding = node.style.padding + measured_insets;
             inner_available = (outer - style.padding.size()).max(Vec2::ZERO);
-            intrinsic = node.widget.measure(&self.font, inner_available);
+            intrinsic = node.widget.measure(self.font_of(node), inner_available);
         }
         let show_children = node.widget.shows_children();
         let mut items = Scratch::<Item>::new();
@@ -2021,13 +2031,13 @@ impl Ui {
     fn paint_ctx<'a>(
         &'a self,
         id: WidgetId,
-        node: &Node,
+        node: &'a Node,
         canvas: &'a mut Canvas,
         theme: &'a Theme,
     ) -> Paint<'a> {
         Paint {
             canvas,
-            font: &self.font,
+            font: self.font_of(node),
             theme,
             bounds: node.bounds,
             viewport: self.viewport,
@@ -2466,7 +2476,7 @@ impl Ui {
                 && node.hit_visible
                 && node
                     .widget
-                    .contains_hit_point(node.bounds, &self.font, point)
+                    .contains_hit_point(node.bounds, self.font_of(node), point)
                 && (node.widget.hit_test_visible() || self.tooltip_at(id, point).is_some())
         })
         .map(|_| id)
@@ -2589,6 +2599,12 @@ impl Ui {
             return true;
         }
         moves_focus(key) && !self.tab_stops().is_empty()
+    }
+
+    /// Whether Escape was pressed in the last [`update`](Self::update) and nothing here had a use for it, so a
+    /// host can take it as the way out.
+    pub fn escape_unused(&self) -> bool {
+        self.escape_unused
     }
 
     /// Whether the keyboard is on a widget, or a widget holds the pointer and so gets the keys.
@@ -2970,7 +2986,7 @@ impl Ui {
             self.hovered == Some(id),
             self.capture == Some(id),
             self.enabled_chain(id),
-            self.font.clone(),
+            self.font_of(node).clone(),
         );
         ctx.text_focus = self.ime_enabled();
         Some(ctx)
@@ -3863,6 +3879,7 @@ impl Ui {
             self.open_context_menu(id, bounds.center(), true);
             return;
         }
+        self.escape_unused |= down && key == Key::Escape;
         // Nobody wanted the key: it goes where the widget that has the keyboard says, else about the UI.
         if plain_tab && self.tab_redirect(event.modifiers.shift) {
             self.set_navigation_selection(self.focused);
@@ -4994,6 +5011,26 @@ impl Ui {
             cur = self.node(id)?.parent;
         }
         None
+    }
+
+    fn font_of<'a>(&'a self, node: &'a Node) -> &'a Font {
+        node.font.as_ref().unwrap_or(&self.font)
+    }
+
+    /// Gives a widget a face of its own, as code needs one among other widgets. `None` for the one
+    /// of all widgets.
+    pub fn set_font(&mut self, id: WidgetId, font: Option<Font>) {
+        let shared = self.font.clone();
+        let Some(node) = self.node_mut(id) else {
+            return;
+        };
+        if node.font.as_ref().map(Font::id) == font.as_ref().map(Font::id) {
+            return;
+        }
+        node.font = font;
+        node.widget
+            .prepare_measure(node.font.as_ref().unwrap_or(&shared));
+        self.invalidate();
     }
 
     /// Give a widget help text, `None` to take it away (what the widget says itself shows again).
