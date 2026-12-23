@@ -6,10 +6,11 @@
 // room, the finest pages are missing, their parents answer, and nothing changes places from frame to frame.
 
 /// Smaller is more important. 0 to 8 for stand-ins, coarse to fine, then the pages pixels want, fine to coarse.
-/// The pages with a light's whole view are few, and nothing stands in for them, so they come early.
-const SPARE_PRIORITY = 20u;
+/// The pages with a light's whole view are few, and nothing stands in for them, so they come early. The fine ones of lamps
+/// come last. There can be more of them than fit, and then lamps are asked for coarser ones, which the sun is not.
+const SPARE_PRIORITY = 20u; const LAMP_PRIORITY = 21u;
 fn priority_of(view: u32, above: bool) -> u32 {
-    if view >= SUN_VIEWS { return select(12u, 2u, above); }
+    if view >= SUN_VIEWS { return select(LAMP_PRIORITY, 2u, above); }
     // Nobody reads the spare table yet.
     if view == SPARE { return SPARE_PRIORITY; }
     return select(10u + view, 9u - view, above);
@@ -197,10 +198,14 @@ fn cs_plan() {
         sum += atomicLoad(&state[S_ASK_COUNT + i]);
     }
     atomicStore(&state[S_REQUESTS], sum);
+    // With those that are there for something. The first eight buckets are free or have not been wanted for a while.
+    var claimed = sum;
     sum = 0u;
     for (var i = 0u; i < BUCKETS; i++) {
         atomicStore(&state[S_SLOT_NEXT + i], sum);
-        sum += atomicLoad(&state[S_SLOT_COUNT + i]);
+        let count = atomicLoad(&state[S_SLOT_COUNT + i]);
+        if i >= 8u { claimed += count; }
+        sum += count;
     }
     // With more wanted than fits, all lamps go down in resolution together, a little in each frame, and up again more
     // slowly. Between the two marks nothing changes, so a still picture comes to rest.
@@ -208,7 +213,10 @@ fn cs_plan() {
     let coarser = bitcast<f32>(atomicLoad(&state[S_COARSER]));
     var by = 0.0;
     if wanted > 0.92 { by = clamp(0.25 * log2(wanted / 0.85), 0.02, 0.25); }
-    if wanted < 0.65 { by = -0.01; }
+    if wanted < 0.65 && claimed < shadows.slots / 5u * 4u { by = -0.01; }
+    // One frame may want far less than fits, and the last few together more, because the jitter wants other pages in each. Then
+    // some pages would never get a place, or take turns for ever.
+    if claimed > shadows.slots { by = max(by, 0.01); }
     let coarser_now = clamp(coarser + by, 0.0, f32(LOCAL_LEVELS - 1u));
     if coarser_now != coarser { atomicOr(&state[S_UNREST], 1u); }
     atomicStore(&state[S_COARSER], bitcast<u32>(coarser_now));
@@ -315,6 +323,18 @@ fn work_of(slot: Slot, at: u32) -> u32 {
     if count == 0u { return movers + WORK_GUESS; }
     return movers + atomicLoad(&state[S_KIND_WORK + kind]) / count;
 }
+/// The most work a limit can ask for. With more than that there is none, and the sum over all slots still fits.
+const MOST_WORK = 524288u;
+/// How much of `cost_of` fits into a frame.
+fn frame_costs() -> u32 { return select(shadows.work_limit, page_budget(), shadows.work_limit > MOST_WORK); }
+/// What a page takes of a frame. A cheap page counts as an even part of the frame, so this one number keeps the limit on
+/// pages as well. With a sum for each limit, which atomics hand out in orders of their own, a page has to be early in both.
+/// Of a thousand that wait hardly any is.
+fn cost_of(slot: Slot, at: u32) -> u32 {
+    if shadows.work_limit > MOST_WORK { return 1u; }
+    let budget = clamp(page_budget(), 1u, MOST_SLOTS);
+    return clamp(work_of(slot, at), (shadows.work_limit + budget - 1u) / budget, MOST_WORK);
+}
 /// The last one is for the spare table.
 const SPARE_RANK = RANKS - 1u;
 /// Its place in the order of drawing, smaller is sooner. A page whose old shadow is still on show can wait unless it only
@@ -332,7 +352,7 @@ fn cs_rank(@builtin(global_invocation_id) id: vec3<u32>) {
     if !waits(slot) { return; }
     let rank = rank_of(slot);
     atomicAdd(&state[S_RANK_COUNT + rank], 1u);
-    atomicAdd(&state[S_RANK_WORK + rank], work_of(slot, id.x));
+    atomicAdd(&state[S_RANK_WORK + rank], cost_of(slot, id.x));
 }
 
 /// One of DRAW_, and the place under the movers + 1.
@@ -346,20 +366,25 @@ fn way_to_draw(slot: Slot, page: u32) -> vec2<u32> {
     return vec2<u32>(select(DRAW_FILL, DRAW_BUILD, fresh || (slot.state & SLOT_MIXED) != 0u), orders[O_FREE + place] + 1u);
 }
 
-/// How many pages come before the first of each rank, and their work.
-var<workgroup> sooner: array<vec2<u32>, 32>;
+/// What the pages before the first of each rank cost.
+var<workgroup> sooner: array<u32, 32>;
 
 /// Lists the wanted slots that have to be drawn, as many as the two limits allow and never none, and shows them to those who read the
 /// table.
 @compute @workgroup_size(64)
 fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
     if local == 0u {
-        asked_for = Known(0u, page_budget(), 0u);
-        var sum = vec2<u32>(0u);
+        var sum = 0u;
         for (var i = 0u; i < RANKS; i++) {
             sooner[i] = sum;
-            sum += vec2<u32>(atomicLoad(&state[S_RANK_COUNT + i]), atomicLoad(&state[S_RANK_WORK + i]));
+            sum += atomicLoad(&state[S_RANK_WORK + i]);
         }
+        var most = frame_costs();
+        // An even part of what is left in each of the frames, unless the lists have just been full.
+        if shadows.finish_in != 0u && atomicLoad(&state[S_BUDGET]) >= shadows.page_limit {
+            most = max(most, min(sum / shadows.finish_in + 1u, HURRY_WORK));
+        }
+        asked_for = Known(0u, most, 0u);
     }
     let budget = workgroupUniformLoad(&asked_for).budget;
     if id.x >= shadows.slots { return; }
@@ -368,10 +393,11 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     let page = slot.page - 1u;
     let view = view_of(page);
     let rank = rank_of(slot);
-    let before = sooner[rank] + vec2<u32>(atomicAdd(&state[S_RANK_NEXT + rank], 1u), atomicAdd(&state[S_RANK_WORK_NEXT + rank], work_of(slot, id.x)));
+    var late = sooner[rank] + atomicAdd(&state[S_RANK_WORK_NEXT + rank], cost_of(slot, id.x)) >= budget;
     // The spare table is filled evenly, whatever else there is to do.
-    var late = before.x >= budget || before.y >= shadows.work_limit;
-    if rank == SPARE_RANK { late = (before.x - sooner[rank].x) * shadows.spare_left >= atomicLoad(&state[S_RANK_COUNT + rank]) + shadows.spare_left - 1u; }
+    if rank == SPARE_RANK {
+        late = atomicAdd(&state[S_RANK_NEXT + rank], 1u) * shadows.spare_left >= atomicLoad(&state[S_RANK_COUNT + rank]) + shadows.spare_left - 1u;
+    }
     if late {
         if (slot.state >> 16u) < 255u { slots[id.x].state = slot.state + 65536u; }
         return;

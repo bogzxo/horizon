@@ -5,12 +5,17 @@
 /// Texels a cluster may reach past a page. The fragments there are thrown away, which costs less than cutting
 /// the triangles. Clusters that reach further are cut.
 const GUARD = 128.0;
+/// More than all rounding in the comparison of an error with its limit.
+const ROUGHLY = 1.001;
 
-/// Whether the cluster stands in for a finer one that isn't in memory yet.
+/// Whether the cluster stands in for a finer one that isn't in memory yet. Only the culling decides which geometry is
+/// asked for, and its stamp says that it did so in this frame. Without the stamp a rounding here that differs from the one
+/// there would leave a page waiting for geometry that nobody asks for. The error only sorts out what others asked for.
 fn is_rough(c: GpuClusterHeader, instance: u32, aim: u32) -> bool {
     let view = view_of_aim(aim);
     if c.child_page == NONE || page_slots[c.child_page] != NONE { return false; }
-    let error = c.self_error * instances[instance].max_scale * lod_scale_of(aim);
+    if page_slots[shadows.page_capacity + c.child_page] != shadows.stamp { return false; }
+    let error = c.self_error * instances[instance].max_scale * lod_scale_of(aim) * ROUGHLY;
     if page_views[view].kind == 0u { return error > 1.0; }
     let away = length(to_world(instances[instance].world, c.lod_sphere.xyz) - page_views[view].origin);
     return error > max(away - c.lod_sphere.w * instances[instance].max_scale, page_views[view].near);

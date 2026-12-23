@@ -66,6 +66,8 @@ const S_RANK_WORK = 688u; const S_RANK_WORK_NEXT = 720u;     // + rank
 const S_WORK = 1024u;
 /// Work is counted in pairs of a cluster and a page. A page costs this many by itself, and a pair that reaches far more.
 const WORK_PAGE = 4u; const WORK_FAR = 3u;
+/// The most work in a frame of a scene that has just opened. The lists of pairs have room for about twice as many.
+const HURRY_WORK = 300000u;
 /// The guess for a page when no page of its level is known.
 const WORK_GUESS = 100u;
 
