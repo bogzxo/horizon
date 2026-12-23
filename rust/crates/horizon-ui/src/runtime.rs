@@ -2341,7 +2341,9 @@ impl Ui {
         let (Some(node), Some(area)) = (self.node(id), self.overlay_rect(id)) else {
             return;
         };
-        let Some(clip) = area.intersection(self.viewport) else {
+        // The shadow around a popup is painted as well.
+        let around = area.expand(crate::Elevation::E4.outset());
+        let Some(clip) = around.intersection(self.viewport) else {
             return;
         };
         // Popup pass runs outside the tree's canvas scopes. Reapply the parent chain once.
@@ -5317,6 +5319,34 @@ mod tests {
         v.opacity = 0.75;
         v.previous = Some((Vec2::ZERO, Vec2::ONE, 0.25));
         assert_eq!(ui.drawing(ui.node(child).unwrap(), false).unwrap().2, 0.5);
+    }
+
+    #[test]
+    fn a_popup_keeps_the_shadow_around_it() {
+        struct Card;
+        impl Widget for Card {
+            fn measure(&self, _: &Font, _: Vec2) -> Vec2 {
+                Vec2::splat(20.)
+            }
+            fn paint(&self, _: &mut Paint<'_>) {}
+            fn overlay_bounds(&self, _: Rect, _: Rect) -> Option<Rect> {
+                Some(Rect::new(300., 300., 100., 50.))
+            }
+            fn paint_overlay(&self, ctx: &mut Paint<'_>) {
+                // As far below it as the shadow of the highest surface goes, and further.
+                for y in [380., 700.] {
+                    let below = Rect::new(300., y, 100., 10.);
+                    ctx.canvas.fill_rect(below, ctx.theme.accent);
+                }
+            }
+        }
+        let mut ui = Ui::new();
+        ui.add(Card);
+        ui.update(&InputState::default(), Rect::new(0., 0., 800., 800.), 0.);
+        let mut canvas = Canvas::new();
+        ui.draw(&mut canvas, 1.);
+        let seen: Vec<_> = canvas.quad_geometry().map(|(_, r)| r.y).collect();
+        assert_eq!(seen, [380.]);
     }
 
     #[test]

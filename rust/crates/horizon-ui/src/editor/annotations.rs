@@ -105,7 +105,14 @@ impl CodeEditor {
     /// through [`document_mut`](Self::document_mut), where the caller has neither bounds nor a font, and
     /// for an editor that is not mounted yet.
     pub fn reveal_caret(&mut self) {
+        self.reveal_caret_below(0.);
+    }
+
+    /// [`reveal_caret`](Self::reveal_caret) while something lies over the first `covered` pixels of the
+    /// view, such as the list the place is chosen from: the caret comes into what is left of it.
+    pub fn reveal_caret_below(&mut self, covered: f32) {
         self.reveal_pending = true;
+        self.reveal_below = covered;
         self.annotations.redraw = true;
     }
 
@@ -134,6 +141,7 @@ impl CodeEditor {
         let caret = self.doc.caret();
         let before = self.scroll.get();
         self.show_place(bounds, &font);
+        self.reveal_below = 0.;
         let max = self.max_scroll(bounds, &font);
         let scroll = self.scroll.get();
         // Also stops a wheel spring that would carry the view away from the caret.

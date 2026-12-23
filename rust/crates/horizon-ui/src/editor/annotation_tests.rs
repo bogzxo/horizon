@@ -24,6 +24,38 @@ fn paint(ed: &CodeEditor, bounds: Rect) {
         enabled: true,
     });
 }
+/// The colours of the letters whose top is above `y`, as they are painted.
+fn inks_above(ed: &CodeEditor, bounds: Rect, y: f32) -> std::collections::BTreeSet<String> {
+    let mut canvas = Canvas::new();
+    ed.paint(&mut Paint {
+        canvas: &mut canvas,
+        font: &Font::mono(),
+        theme: &crate::Theme::dark(),
+        bounds,
+        viewport: bounds,
+        scale: 1.,
+        focused: true,
+        hovered: false,
+        pressed: false,
+        enabled: true,
+    });
+    let part = |line: &str, key: &str| {
+        let from = line.find(key).unwrap() + key.len();
+        line[from..].split(']').next().unwrap().to_owned()
+    };
+    let snapshot = Canvas::render_snapshots([&canvas]);
+    let quads = snapshot[0].iter().filter(|l| l.starts_with("quads Quad "));
+    quads
+        .filter(|l| part(l, "uv: [").split(',').any(|v| v.trim() != "0.0"))
+        .filter(|l| {
+            let origin = part(l, "origin: [");
+            let mut at = origin.split(',').map(|v| v.trim().parse::<f32>().unwrap());
+            // Past the numbers of the lines.
+            at.next().unwrap() > bounds.x + 80. && at.next().unwrap() < y
+        })
+        .map(|l| part(l, "start: ["))
+        .collect()
+}
 fn pointer(ed: &mut CodeEditor, phase: Phase, point: Vec2) {
     ed.event(
         &mut context(view()),
@@ -700,4 +732,25 @@ fn mixed_direction_selected_quads_match_shaped_positions_and_widths() {
             }
         }
     }
+}
+
+#[test]
+fn the_lines_held_at_the_top_keep_their_colours() {
+    let mut text = String::from("pub fn outer(count: usize) -> bool { // why\n");
+    for i in 0..80 {
+        text.push_str(&format!("    call({i});\n"));
+    }
+    text.push('}');
+    let mut ed = CodeEditor::new(text);
+    assert!(ed.set_language_id("rust"));
+    let bounds = view();
+    paint(&ed, bounds);
+    let line = bounds.y + 20.;
+    let there = inks_above(&ed, bounds, line);
+    assert!(there.len() > 2, "{there:?}");
+    ed.set_scroll_offset(Vec2::new(0., 600.));
+    paint(&ed, bounds);
+    assert!(!ed.sticky_lines(40).is_empty());
+    // Those of the lines that slide under it are there as well.
+    assert!(inks_above(&ed, bounds, line).is_superset(&there));
 }
