@@ -9,9 +9,9 @@
 //! what each shape costs at which distance.
 //!
 //! Settings: `bare` for a report without pictures, `scene=meadow|forest|street|all`, `project=<the Bistro show folder>` for the street,
-//! `size=2560x1440`, `frames=1200`, `wind=0.4` from 0 to 1, `gi=sky|probes`, `preset=low|balanced|high`
-//! (also as `HORIZON_PRESET`), `parts` for the parts of a tree near by, `vulkan`, `software=24` for the pixels up to which the
-//! compute raster draws a cluster, and the sizes `grass=`, `flowers=`, `trees=`, `forest_grass=`, `ferns=`. The
+//! `size=2560x1440`, `frames=1200`, `wind=0.4` from 0 to 1, `gi=sky|probes` (without it, probes if the show has boxes of them),
+//! `preset=low|balanced|high` (also as `HORIZON_PRESET`), `parts` for the parts of a tree near by, `vulkan`,
+//! `software=24` for the pixels up to which the compute raster draws a cluster, and the sizes `grass=`, `flowers=`, `trees=`, `forest_grass=`, `ferns=`. The
 //! folders can also be `PLANTS3D_PLANTS` and `PLANTS3D_PROJECT`.
 //!
 //! The plants are not part of the repository. The plants folder holds, from Poly Haven (CC0), at 1k:
@@ -25,6 +25,10 @@ mod report;
 mod show;
 #[cfg(feature = "nanite")]
 mod stage;
+#[cfg(feature = "nanite")]
+#[path = "../show3d/volumes.rs"]
+#[allow(dead_code)]
+mod volumes;
 #[cfg(feature = "nanite")]
 mod world;
 
@@ -96,7 +100,7 @@ mod run {
             options: Options {
                 vulkan: false,
                 size: [2560, 1440],
-                probes: false,
+                probes: None,
                 preset: std::env::var("HORIZON_PRESET").ok(),
                 parts: false,
                 software: None,
@@ -119,8 +123,8 @@ mod run {
                 }
                 Some(("frames", count)) => settings.frames = count.parse::<u32>()?.max(2),
                 Some(("wind", strength)) => settings.options.wind = strength.parse()?,
-                Some(("gi", "sky")) => settings.options.probes = false,
-                Some(("gi", "probes")) => settings.options.probes = true,
+                Some(("gi", "sky")) => settings.options.probes = Some(false),
+                Some(("gi", "probes")) => settings.options.probes = Some(true),
                 Some(("size", size)) => {
                     let (width, height) = size.split_once('x').ok_or("size=<width>x<height>")?;
                     settings.options.size = [width.parse()?, height.parse()?];

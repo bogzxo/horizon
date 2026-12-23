@@ -6,6 +6,7 @@ use glam::{EulerRot, Quat, Vec3};
 use horizon::core::Color;
 use serde::Deserialize;
 
+use crate::volumes::{Mirrored, Volume};
 use crate::walk::{Fill, Room, Walk};
 
 #[derive(Deserialize)]
@@ -20,6 +21,18 @@ pub struct Show {
     pub room: Option<Room>,
     #[serde(default)]
     pub walk: Option<Walk>,
+    /// Boxes of light probes. With them no light has an `ambient`.
+    #[serde(default)]
+    pub light_probes: Vec<Volume>,
+    /// With a picture of their own for what mirrors in them.
+    #[serde(default)]
+    pub boxes: Vec<Mirrored>,
+}
+
+impl Show {
+    pub fn has_probes(&self) -> bool {
+        !self.light_probes.is_empty() || self.room.as_ref().is_some_and(|room| room.probes.is_some())
+    }
 }
 
 #[derive(Deserialize)]
