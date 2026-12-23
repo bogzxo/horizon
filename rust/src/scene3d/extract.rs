@@ -269,6 +269,11 @@ impl Extractor3D {
         self.meshes.is_loading() || self.textures.is_loading()
     }
 
+    /// Whether a model is still on its way. Nothing collides with one before it is there.
+    pub fn is_loading_models(&self) -> bool {
+        self.meshes.is_loading()
+    }
+
     /// Whether a texture is still on its way, also one that only gets the size it is seen with. A picture that is
     /// compared with others waits for this and for [`is_loading`](Self::is_loading).
     pub fn is_sharpening(&self) -> bool {

@@ -842,6 +842,30 @@ fn setting<'a>(scene: &'a SceneSpec, name: &str) -> Option<&'a Value> {
         .map(|(_, value)| value)
 }
 
+/// Holds the game at its first moment until its models are there. Nothing collides with a model before that, and ticks
+/// without a window go by so quickly that a character would fall through the ground.
+#[cfg(feature = "nanite")]
+fn wait_for_models(engine: &mut GameEngine) {
+    use std::time::{Duration, Instant};
+    // For a large level that is cooked for the first time.
+    const LONGEST: Duration = Duration::from_secs(900);
+    let began = Instant::now();
+    let paused = std::mem::replace(&mut engine.scenes.paused, true);
+    loop {
+        // A frame asks for the models it would show.
+        engine.tick(0.0);
+        if !engine.is_loading_models() || engine.exiting() {
+            break;
+        }
+        if began.elapsed() > LONGEST {
+            eprintln!("horizon-player: after {} s models are still missing, the game starts without them", LONGEST.as_secs());
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.scenes.paused = paused;
+}
+
 fn replay(
     world: &mut World,
     scope: SceneAssets,
@@ -1310,6 +1334,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(ticks) = options.headless_ticks {
         engine.start(game);
         result.borrow().clone()?;
+        #[cfg(feature = "nanite")]
+        wait_for_models(&mut engine);
         for _ in 0..ticks {
             if engine.exiting() {
                 break;
