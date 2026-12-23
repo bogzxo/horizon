@@ -2,6 +2,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3};
+use horizon_nanite::format::parents_of;
 use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::TriMesh;
 use horizon_nanite::{NaniteMesh, bvh_levels, gpu_mesh};
@@ -230,6 +231,35 @@ impl Rig {
         let base = self.page_base[mesh];
         let slots: Vec<_> = (0..pages).map(|p| if resident(p) { base + p } else { NONE }).collect();
         self.gpu.queue.write_buffer(&self.scene.page_table, u64::from(base) * 4, bytemuck::cast_slice(&slots));
+    }
+
+    /// Pages of geometry that the last camera and its shadows asked for.
+    pub fn asked(&self) -> Vec<u32> {
+        let count: Vec<u32> = read(&self.gpu, &self.scene.counters, C_REQUESTS.into(), 1);
+        let asked: Vec<[u32; 2]> = read(&self.gpu, &self.scene.requests, 0, count[0].clamp(1, REQUEST_CAP).into());
+        asked.iter().take(count[0] as usize).map(|[page, _]| *page).collect()
+    }
+
+    /// Puts the pages of a mesh that the last frame asked for into memory, and before them those they depend on. `there` says
+    /// which ones are. Returns how many came.
+    pub fn bring(&self, mesh: usize, cooked: &NaniteMesh, there: &mut [bool]) -> usize {
+        let base = self.page_base[mesh];
+        let before = there.iter().filter(|t| **t).count();
+        let mut next: Vec<u32> = self.asked().into_iter().filter_map(|page| page.checked_sub(base)).collect();
+        while let Some(page) = next.pop() {
+            if there.get(page as usize) == Some(&false) {
+                there[page as usize] = true;
+                next.extend(&cooked.page_parents[parents_of(&cooked.pages[page as usize])]);
+            }
+        }
+        self.stream(mesh, there.len() as u32, |page| there[page as usize]);
+        there.iter().filter(|t| **t).count() - before
+    }
+
+    /// Stamps every page of a mesh with the last frame, as a camera does that has asked for all of them in it.
+    pub fn stamp(&self, mesh: usize, pages: u32) {
+        let at = u64::from(self.scene.capacity.virtual_pages + self.page_base[mesh]) * 4;
+        self.gpu.queue.write_buffer(&self.scene.page_table, at, bytemuck::cast_slice(&vec![self.frame; pages as usize]));
     }
 
     /// Leaves a mesh out, as one is whose first pages are still on their way.

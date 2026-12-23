@@ -26,7 +26,9 @@ fn look_through(aim: u32) {
         select(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec4<f32>(rows[3].xyz, -near), local));
     view.viewport = vec4<f32>(side, side, 1.0 / side, 1.0 / side);
     view.flags = select(VIEW_ORTHO, 0u, local);
-    view.frame = shadows.frame;
+    // Cameras put their stamps into the same table. With numbers that lag behind theirs, a page that a camera has asked for
+    // before could not be asked for here, and pages that only shadows use would look as if nobody did.
+    view.frame = shadows.stamp;
     view.page_capacity = shadows.page_capacity;
 }
 fn enter(item: GpuWorkItem) -> GpuWorkItem {

@@ -899,6 +899,106 @@ fn pages_wait_for_geometry() {
     });
 }
 
+/// The passes rest for a long time, and meanwhile a camera asks for geometry that never comes. When a shadow needs the same
+/// geometry after that, it asks for it in its first frame, and the passes rest again once it is there.
+#[test]
+#[ignore = "needs a GPU"]
+fn geometry_is_asked_for_after_a_rest() {
+    each("geometry_is_asked_for_after_a_rest", |name, gpu| {
+        let mut meshes = meshes();
+        meshes[BALL as usize] = cook(&primitives::sphere(1.0, 300));
+        let pages = meshes[BALL as usize].pages.len() as u32;
+        let mut world = yard([1280, 720], POOL);
+        world.instances.truncate(1);
+        // Above the picture, so that only its shadow is seen.
+        world.instances.push(instance(BALL, Vec3::new(-6.3, 14.0, -6.2), Quat::IDENTITY, Vec3::splat(2.0)));
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        assert!(frames_to_rest(&mut rig, 60) < 60, "{name}: no rest at the start");
+        for _ in 0..200 {
+            rig.draw();
+            // The answers about the frames have to come in, or nothing rests.
+            rig.state();
+        }
+        let behind = rig.frame - rig.shadow.clock;
+        assert!(behind > 150, "{name}: the passes have rested for {behind} frames only");
+        rig.stamp(BALL as usize, pages);
+        let mut there: Vec<bool> = (0..pages).map(|page| page == 0).collect();
+        rig.stream(BALL as usize, pages, |page| page == 0);
+        // Its shadow is drawn again.
+        rig.world.moved.push(1..2);
+        rig.draw();
+        let came = rig.bring(BALL as usize, &meshes[BALL as usize], &mut there);
+        println!("{name}: {behind} frames behind, {came} of {pages} pages asked for in the first frame");
+        assert!(came > 0, "{name}: nobody asked for the geometry");
+        rests_once_all_is_there(&mut rig, &meshes[BALL as usize], &mut there);
+        rig.world.moved.push(0..1);
+        rig.draw();
+        same_as_drawn_from_nothing(&mut rig, "after the geometry came");
+    });
+}
+
+/// Draws until the passes rest, while all the geometry of the ball that is asked for comes after a frame. Pages that wait
+/// are looked at again every 16 frames, so this takes some rounds.
+fn rests_once_all_is_there(rig: &mut Rig, ball: &horizon_nanite::NaniteMesh, there: &mut [bool]) {
+    let name = rig.name;
+    let mut last = 0;
+    for frame in 0..400 {
+        let clock = rig.shadow.clock;
+        rig.draw();
+        if rig.bring(BALL as usize, ball, there) > 0 {
+            last = frame;
+        }
+        rig.state();
+        if rig.shadow.clock == clock {
+            println!("{name}: the last geometry came in frame {last}, at rest in frame {frame}");
+            return;
+        }
+        assert!(frame < last + 60, "{name}: everything asked for is there since frame {last}, and shadows still wait");
+    }
+    panic!("{name}: geometry was asked for again and again");
+}
+
+/// The error of a cluster can lie so close to its limit that the order of two multiplications decides on which side. The
+/// finer geometry is either asked for or not waited for.
+#[test]
+#[ignore = "needs a GPU"]
+fn nothing_waits_for_geometry_nobody_asks_for() {
+    each("nothing_waits_for_geometry_nobody_asks_for", |name, gpu| {
+        let mut meshes = meshes();
+        meshes[BALL as usize] = cook(&primitives::sphere(1.0, 300));
+        let ball = &meshes[BALL as usize];
+        let mut world = yard([1280, 720], POOL);
+        world.instances.truncate(1);
+        world.views[0] = looking(Vec3::new(0.0, 60.0, 1.0), Vec3::ZERO, [1280, 720], POOL);
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        rig.draw();
+        // From straight above, the whole floor is about as far away and wants one level of the sun or two.
+        let finest = rig.pages().iter().map(|page| page.number / super::LEVEL_PAGES).min().expect("no pages");
+        let lod_scale = rig.shadow.scratch.page_views[finest as usize].lod_scale;
+        // Sizes with which the two orders disagree.
+        let mut sizes: Vec<f32> = vec![];
+        for error in ball.clusters.iter().filter(|c| c.child_page != NONE && c.child_page != 0).map(|c| c.self_error) {
+            let middle = 1.0 / (error * lod_scale);
+            if !(0.5..6.0).contains(&middle) || sizes.iter().any(|size| (size / middle - 1.0).abs() < 1e-3) {
+                continue;
+            }
+            let near = (-8..=8).map(|step| f32::from_bits((middle.to_bits() as i32 + step) as u32));
+            sizes.extend(near.filter(|size| (error * size * lod_scale > 1.0) != (error * (size * lod_scale) > 1.0)).take(1));
+        }
+        sizes.truncate(8);
+        println!("{name}: level {finest} with {lod_scale} texels a metre, balls of {sizes:?}");
+        assert!(sizes.len() > 1, "{name}: no size is on the limit");
+        // Behind the camera, on the way of the light, so that only their shadows are in the picture.
+        for (number, size) in sizes.iter().enumerate() {
+            let shadow = Vec3::new((number % 4) as f32 * 13.0 - 20.0, 0.0, (number / 4) as f32 * 14.0 - 7.0);
+            rig.world.instances.push(instance(BALL, shadow - SUN * 80.0, Quat::IDENTITY, Vec3::splat(*size)));
+        }
+        let mut there: Vec<bool> = (0..ball.pages.len()).map(|page| page == 0).collect();
+        rig.stream(BALL as usize, there.len() as u32, |page| page == 0);
+        rests_once_all_is_there(&mut rig, ball, &mut there);
+    });
+}
+
 /// Clusters in the masked bin give the same pages as opaque ones when nothing is cut out, whether they are drawn
 /// whole or cut to the page. A material that is cut away everywhere throws no shadow, and one that faces away
 /// from the light only when it is two-sided.

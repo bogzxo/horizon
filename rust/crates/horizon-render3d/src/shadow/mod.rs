@@ -191,7 +191,8 @@ struct Shadows {
     mark_at: [u32; 2],
     spare_level: u32,
     spare_left: u32,
-    pad: [u32; 2],
+    stamp: u32,
+    pad: u32,
     levels: [SunLevel; SUN_VIEWS],
     view_of_table: [[u32; 4]; 3],
     views: [[u32; 4]; 67],
@@ -831,6 +832,7 @@ impl Shadow {
         shadows.under = kit.pool.under_size;
         shadows.instance_count = ctx.world.instances.len() as u32;
         shadows.page_capacity = ctx.scene.capacity.virtual_pages;
+        shadows.stamp = ctx.frame;
         shadows.group_count = shadows.instance_count.div_ceil(GROUP);
         // The first picture has all of its shadows, and so has one that is taken once, for a light probe.
         let whole = forgotten || ctx.view.cut || ctx.targets.capture;
