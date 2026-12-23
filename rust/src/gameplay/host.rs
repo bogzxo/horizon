@@ -4212,15 +4212,6 @@ fn doc_close(a: &Doc, b: &Doc) -> bool {
     }
 }
 
-/// The one NaN scripts see, whatever bits the operation gave.
-fn canonical_f32(n: f32) -> Value {
-    Value::F32(if n.is_nan() { f32::from_bits(0x7fc0_0000) } else { n })
-}
-
-fn canonical_f64(n: f64) -> Value {
-    Value::F64(if n.is_nan() { f64::from_bits(0x7ff8_0000_0000_0000) } else { n })
-}
-
 fn install_math_effects(vm: &mut Vm) {
     use super::convert::as_f64;
     let b = vm.bindings_mut();
@@ -4251,62 +4242,9 @@ fn install_math_effects(vm: &mut Vm) {
 }
 
 /// Installs `core`: the pure part of the standard library (`math.*`, `print`, `println` and the other
-/// modules that reach neither the clock nor the machine, so a replay gives the same bytes), and the
-/// `math` functions games use that it lacks.
+/// modules that reach neither the clock nor the machine, so a replay gives the same bytes).
 fn install_standard_library(vm: &mut Vm) -> Result<(), GameplayError> {
-    use hidl_runtime::bindings::{Error, Export};
-
-    use super::convert::as_f64;
-
-    /// The numbers of `args`, and whether they are all integers or all 32-bit at most.
-    fn numbers<const N: usize>(args: &[Value]) -> Result<([f64; N], bool, bool), Error> {
-        let mut out = [0.0; N];
-        for (i, slot) in out.iter_mut().enumerate() {
-            *slot = args.get(i).and_then(as_f64).ok_or(Error::Argument(i))?;
-        }
-        let ints = args.iter().all(|v| matches!(v, Value::Int(_)));
-        let narrow = args.iter().any(|v| matches!(v, Value::F32(_)));
-        Ok((out, ints, narrow))
-    }
-    fn number(value: f64, ints: bool, narrow: bool) -> Value {
-        if ints {
-            Value::Int(value as i64)
-        } else if narrow {
-            canonical_f32(value as f32)
-        } else {
-            canonical_f64(value)
-        }
-    }
-    const PAIR: &[(&str, &str)] = &[("a", "number"), ("b", "number")];
-    const EXTRA: &[Export] = &[
-        Export::allocating("core.math.min", PAIR, "number", |_, args| {
-            let ([a, b], ints, narrow) = numbers(args)?;
-            Ok(number(a.min(b), ints, narrow))
-        }),
-        Export::allocating("core.math.max", PAIR, "number", |_, args| {
-            let ([a, b], ints, narrow) = numbers(args)?;
-            Ok(number(a.max(b), ints, narrow))
-        }),
-        Export::allocating(
-            "core.math.clamp",
-            &[("x", "number"), ("lo", "number"), ("hi", "number")],
-            "number",
-            |_, args| {
-                let ([x, lo, hi], ints, narrow) = numbers(args)?;
-                Ok(number(x.clamp(lo.min(hi), lo.max(hi)), ints, narrow))
-            },
-        ),
-        Export::allocating(
-            "core.math.lerp",
-            &[("a", "number"), ("b", "number"), ("t", "number")],
-            "number",
-            |_, args| {
-                let ([a, b, t], _, narrow) = numbers(args)?;
-                Ok(number(a + (b - a) * t, false, narrow))
-            },
-        ),
-    ];
-    let exports: Vec<Export> = hidl_std::exports().chain(EXTRA.iter().copied()).collect();
+    let exports: Vec<_> = hidl_std::exports().collect();
     vm.install_core(&exports)
         .map_err(|error| GameplayError::Script(format!("standard library: {error:?}")))
 }
