@@ -519,6 +519,13 @@ impl Presenter {
                 }
             }
         });
+        let (errors, gone) = (ReportedErrors::default(), Arc::downgrade(&lost));
+        gpu.device.on_uncaptured_error(Arc::new(move |error| {
+            let gone = gone.upgrade().is_none_or(|lost| lost.lock().is_ok_and(|reason| reason.is_some()));
+            if let Some(line) = errors.line(gone, &error) {
+                crate::core::log_error!("{line}");
+            }
+        }));
         let mut presenter = Self::configure(instance, surface, gpu, window, vsync, lost)?;
         if enabled {
             presenter.probe = Some(gpu_probe::Probe::new(&presenter.gpu, true));
@@ -2113,6 +2120,27 @@ impl HostEvent {
     }
 }
 
+/// What a program with a window says about errors of its graphics device. wgpu's own answer is a panic, which takes
+/// everything unsaved with it, and a device that goes away causes such errors by itself: what is still made from it is
+/// invalid.
+#[derive(Default)]
+struct ReportedErrors(std::sync::atomic::AtomicU32);
+
+impl ReportedErrors {
+    /// An error of one frame mostly comes back in every other.
+    const MOST: u32 = 8;
+
+    /// What to log, if anything. `gone` is a device that is known to be lost or replaced.
+    fn line(&self, gone: bool, error: &dyn std::fmt::Display) -> Option<String> {
+        if gone {
+            return None;
+        }
+        let before = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let more = if before + 1 == Self::MOST { " More of them are not logged." } else { "" };
+        (before < Self::MOST).then(|| format!("The graphics device refused something: {error}{more}"))
+    }
+}
+
 /// Asks again for a graphics device after the last one was lost. While a driver restarts, or a computer wakes up, there
 /// may be no card for some seconds, and a program that ended then would take everything unsaved with it.
 #[derive(Default)]
@@ -3460,6 +3488,15 @@ mod pacing_tests {
             engine.resources.remove::<TitleBarDragArea>();
             assert_eq!(click(&mut engine, 400., 12.), None);
         }
+    }
+
+    #[test]
+    fn errors_of_a_lost_device_are_not_logged_and_others_not_forever() {
+        let errors = ReportedErrors::default();
+        assert_eq!(errors.line(true, &"invalid texture"), None);
+        let lines: Vec<_> = (0..20).filter_map(|_| errors.line(false, &"out of memory")).collect();
+        assert_eq!(lines.len(), 8);
+        assert!(lines[0].ends_with("out of memory") && lines[7].ends_with("not logged."));
     }
 
     #[test]
