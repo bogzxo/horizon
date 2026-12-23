@@ -514,6 +514,7 @@ pub struct SceneCommands {
     pub(crate) pacing: Option<FramePacing>,
     pub(crate) ui_smooth: bool,
     pub(crate) pause_request: Option<bool>,
+    hold: bool,
     pub(crate) title: Option<String>,
     pub(crate) fullscreen: Option<bool>,
     pub(crate) minimized: Option<bool>,
@@ -755,6 +756,12 @@ impl SceneCommands {
     /// world stands still and `SceneManager::step` runs a single tick.
     pub fn set_paused(&mut self, paused: bool) {
         self.pause_request = Some(paused);
+    }
+    /// For a script a debugger stopped, from a scene's `fixed_update` or `fixed_step_captured`. The rest of
+    /// this fixed step does not happen, and every scene and all sound stand still until
+    /// [`SceneManager::release`]. Then `fixed_update` is called again and has to finish what it left.
+    pub fn hold_step(&mut self) {
+        self.hold = true;
     }
     /// Asks to close the window. The scene's `close_requested` can veto it,
     /// unlike `exit`.
@@ -1132,6 +1139,8 @@ pub struct SceneManager {
     pub commands: SceneCommands,
     pub paused: bool,
     single_step: bool,
+    /// Whether the game was paused when a step was held, see [`SceneCommands::hold_step`].
+    held: Option<bool>,
     pub generation: u64,
 }
 impl SceneManager {
@@ -1162,6 +1171,18 @@ impl SceneManager {
     pub fn step(&mut self) {
         self.paused = true;
         self.single_step = true;
+    }
+    /// Whether a script is stopped in the middle of a step, see [`SceneCommands::hold_step`].
+    pub fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+    /// Goes on after [`SceneCommands::hold_step`], with one step however long the game was held.
+    pub fn release(&mut self) {
+        if let Some(paused) = self.held.take() {
+            self.paused = paused;
+            self.single_step = true;
+            self.commands.request_frame();
+        }
     }
 }
 
@@ -2081,7 +2102,7 @@ impl GameEngine {
                     meshes.provide_collisions(&mut layer.world);
                 }
             }
-            for turn in 0..steps {
+            'steps: for turn in 0..steps {
                 for i in 0..self.scenes.layers.len() {
                     if !self.scenes.layers[i].below.updates() {
                         continue;
@@ -2094,12 +2115,24 @@ impl GameEngine {
                         ctx.input = held;
                     }
                     scene.fixed_update(&mut ctx, step);
+                    if ctx.commands.hold {
+                        break 'steps;
+                    }
                     ctx.world.fixed_update(step);
                     if scene.interpolates() {
                         ctx.world.capture_transforms();
                         scene.fixed_step_captured(&mut ctx);
+                        if ctx.commands.hold {
+                            break 'steps;
+                        }
                     }
                 }
+            }
+            if std::mem::take(&mut self.scenes.commands.hold) {
+                self.scenes.held.get_or_insert(self.scenes.paused);
+                self.scenes.paused = true;
+                // A debugger has yet to hear of it.
+                self.scenes.commands.request_frame();
             }
             if steps > 0 {
                 lap.record(&mut self.loops, Loop::Fixed);

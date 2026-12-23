@@ -84,6 +84,7 @@ mod imp {
         config: AudioConfig,
         user_paused: bool,
         host_paused: bool,
+        held: bool,
         offline_locked: bool,
         last_generation: Option<u64>,
         explicit_listener: Option<Vec2>,
@@ -112,6 +113,7 @@ mod imp {
                 config,
                 user_paused: false,
                 host_paused: false,
+                held: false,
                 offline_locked,
                 last_generation: None,
                 explicit_listener: None,
@@ -147,7 +149,7 @@ mod imp {
 
         /// Whether playback is currently paused (by either application or host occlusion).
         pub fn is_paused(&self) -> bool {
-            self.user_paused || self.host_paused || self.device.is_paused()
+            self.user_paused || self.host_paused || self.held || self.device.is_paused()
         }
 
         pub fn sample_rate(&self) -> u32 {
@@ -174,9 +176,17 @@ mod imp {
             self.sync_pause();
         }
 
+        /// Silent and at the same place while a script is stopped in the middle of a step.
+        pub(crate) fn set_held(&mut self, held: bool) {
+            if self.held != held {
+                self.held = held;
+                self.sync_pause();
+            }
+        }
+
         /// Unlocks browser `AudioContext` on first user gesture if not paused.
         pub fn unlock(&self) {
-            if !self.user_paused && !self.host_paused {
+            if !self.user_paused && !self.host_paused && !self.held {
                 let _ = self.device.unlock();
             }
         }
@@ -231,7 +241,7 @@ mod imp {
         }
 
         fn sync_pause(&self) {
-            let want_paused = self.user_paused || self.host_paused;
+            let want_paused = self.user_paused || self.host_paused || self.held;
             if want_paused {
                 let _ = self.device.pause();
             } else {
@@ -350,8 +360,10 @@ mod imp {
     /// the active scene `World` and keeps the 2D listener position synchronized.
     pub fn sync_scene_audio(engine: &mut GameEngine) {
         let generation = engine.scenes.generation;
+        let held = engine.scenes.is_held();
         let (scene_changed, explicit_listener) = match engine.resources.get_mut::<AudioSystem>() {
             Some(system) => {
+                system.set_held(held);
                 let changed = system.last_generation != Some(generation);
                 system.last_generation = Some(generation);
                 (changed, system.explicit_listener)

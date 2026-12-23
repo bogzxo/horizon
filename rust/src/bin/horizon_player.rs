@@ -25,14 +25,14 @@ use horizon::{
     gameplay::{
         DirFiles, FieldOverride, GameplayHost, InputBinder, Pack, ProjectFiles, ReplayChange,
         ScriptFault, ScriptProject, ScriptSource, ScriptTier, TickInput, TimeTravelStatus,
-        TrailPose, build_native_image_for, native_entry, native_image, parse_manifest_actions,
+        TrailPose, Went, build_native_image_for, native_entry, native_image, parse_manifest_actions,
     },
     glam::{Affine2, Vec2},
     scene::EntityId,
     scene2d::{EditorCamera2D, Pick, Pick2D},
 };
 
-const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--vm | --no-aot] [--emit-hni FILE]\n  --vm, --no-aot  run the scripts on the bytecode VM, not from the game's NativeAOT image\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni";
+const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--vm | --no-aot] [--wait-for-debugger] [--emit-hni FILE]\n  --vm, --no-aot  run the scripts on the bytecode VM, not from the game's NativeAOT image\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni";
 
 #[derive(Clone)]
 struct Options {
@@ -46,6 +46,8 @@ struct Options {
     #[cfg(feature = "scripting")]
     vm: bool,
     #[cfg(feature = "scripting")]
+    wait_for_debugger: bool,
+    #[cfg(feature = "scripting")]
     emit_hni: Option<PathBuf>,
 }
 
@@ -57,7 +59,7 @@ fn options() -> Result<Option<Options>, String> {
     let mut headless_ticks = None;
     let mut verify_replay = None;
     #[cfg(feature = "scripting")]
-    let (mut vm, mut emit_hni) = (false, None);
+    let (mut vm, mut wait_for_debugger, mut emit_hni) = (false, false, None);
     let mut args = env::args_os().skip(1);
     while let Some(argument) = args.next() {
         if argument == "--help" || argument == "-h" {
@@ -66,6 +68,11 @@ fn options() -> Result<Option<Options>, String> {
         #[cfg(feature = "scripting")]
         if argument == "--vm" || argument == "--no-aot" {
             vm = true;
+            continue;
+        }
+        #[cfg(feature = "scripting")]
+        if argument == "--wait-for-debugger" {
+            wait_for_debugger = true;
             continue;
         }
         let key = argument.to_str().ok_or("argument name must be UTF-8")?;
@@ -131,6 +138,8 @@ fn options() -> Result<Option<Options>, String> {
         verify_replay,
         #[cfg(feature = "scripting")]
         vm,
+        #[cfg(feature = "scripting")]
+        wait_for_debugger,
         #[cfg(feature = "scripting")]
         emit_hni,
     }))
@@ -597,6 +606,10 @@ fn clean_window_title(project_name: Option<&str>, scene_name: &str) -> String {
     "Horizon Player".to_owned()
 }
 
+/// How long a game waits for the debugger it was started for.
+#[cfg(feature = "scripting")]
+const DEBUGGER_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 struct Player {
     title: String,
     assets: SceneAssets,
@@ -609,8 +622,74 @@ struct Player {
     input_binder: Option<InputBinder>,
     #[cfg(feature = "scripting")]
     last_fault: Rc<RefCell<Option<ScriptFault>>>,
+    /// Whether the scripts have the mouse locked. It is free while one of them is stopped.
+    #[cfg(feature = "scripting")]
+    has_mouse: bool,
+    /// Whether the scripts did the half of a tick that comes before the world's step.
+    #[cfg(feature = "scripting")]
+    mid_tick: bool,
     result: Rc<RefCell<Result<(), String>>>,
     fixed_ticks: Rc<Cell<u32>>,
+}
+
+#[cfg(feature = "scripting")]
+impl Player {
+    fn fault(&self, fault: ScriptFault) {
+        eprintln!("horizon-player: script fault: {fault}");
+        *self.last_fault.borrow_mut() = Some(fault);
+    }
+
+    /// Goes on with the tick a debugger stopped in. Returns whether a new one may begin.
+    fn go_on(&mut self, host: &mut GameplayHost, ctx: &mut Scene2DContext<'_>) -> bool {
+        let went = host.go_on(ctx.world);
+        if self.has_mouse && !host.is_stopped() {
+            ctx.commands.grab_pointer(true);
+        }
+        match went {
+            Ok(Went::Stopped) => self.hold(ctx),
+            Ok(Went::ToWorld) => {
+                self.mid_tick = true;
+                self.fixed_ticks.set(self.fixed_ticks.get().saturating_add(1));
+            }
+            Ok(Went::ToEnd) => {
+                self.tick_done(host, ctx);
+                return true;
+            }
+            Err(fault) => self.fault(fault),
+        }
+        false
+    }
+
+    /// A debugger stopped a script. The player draws on and answers it, and nothing in the game moves.
+    fn hold(&self, ctx: &mut Scene2DContext<'_>) {
+        ctx.commands.hold_step();
+        if self.has_mouse {
+            ctx.commands.grab_pointer(false);
+        }
+    }
+
+    fn tick_done(&mut self, host: &mut GameplayHost, ctx: &mut Scene2DContext<'_>) {
+        let printed = host.take_output();
+        if !printed.is_empty() {
+            print!("{printed}");
+        }
+        #[cfg(feature = "nanite")]
+        {
+            if let Some(on) = host.take_mouse_capture() {
+                self.has_mouse = on;
+                ctx.commands.grab_pointer(on);
+            }
+            let sounds = host.take_sounds();
+            if !sounds.is_empty() {
+                let requests = ctx.world.resources.get_or_default::<horizon::sound3d::SoundRequests3D>();
+                for sound in sounds {
+                    if sound.play { requests.play(sound.entity) } else { requests.stop(sound.entity) }
+                }
+            }
+        }
+        #[cfg(not(feature = "nanite"))]
+        let _ = ctx;
+    }
 }
 
 impl Scene2DApp for Player {
@@ -655,8 +734,14 @@ impl Scene2DApp for Player {
 
     fn fixed_update(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32) {
         #[cfg(feature = "scripting")]
-        if let Some(gameplay) = &self.gameplay {
+        if let Some(gameplay) = self.gameplay.clone() {
             let mut host = gameplay.borrow_mut();
+            if host.awaits_debugger() {
+                return ctx.commands.hold_step();
+            }
+            if host.is_stopped() && !self.go_on(&mut host, ctx) {
+                return;
+            }
             if host.time_travel_status().paused || host.fault().is_some() {
                 return;
             }
@@ -665,15 +750,15 @@ impl Scene2DApp for Player {
                 None => TickInput::default(),
             };
             if let Err(fault) = host.begin_tick(ctx.world, &input) {
-                eprintln!("horizon-player: script fault: {fault}");
-                *self.last_fault.borrow_mut() = Some(fault);
-                return;
+                return self.fault(fault);
             }
             if let Err(fault) = host.fixed_tick(ctx.world, dt, &input) {
-                eprintln!("horizon-player: script fault: {fault}");
-                *self.last_fault.borrow_mut() = Some(fault);
-                return;
+                return self.fault(fault);
             }
+            if host.is_stopped() {
+                return self.hold(ctx);
+            }
+            self.mid_tick = true;
         }
         self.fixed_ticks
             .set(self.fixed_ticks.get().saturating_add(1));
@@ -681,32 +766,17 @@ impl Scene2DApp for Player {
 
     fn fixed_step_done(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32) {
         #[cfg(feature = "scripting")]
-        if let Some(gameplay) = &self.gameplay {
+        if let Some(gameplay) = self.gameplay.clone()
+            && std::mem::take(&mut self.mid_tick)
+        {
             let mut host = gameplay.borrow_mut();
-            if host.time_travel_status().paused || host.fault().is_some() {
-                return;
-            }
             if let Err(fault) = host.end_tick(ctx.world, dt) {
-                eprintln!("horizon-player: script fault: {fault}");
-                *self.last_fault.borrow_mut() = Some(fault);
+                self.fault(fault);
             }
-            let printed = host.take_output();
-            if !printed.is_empty() {
-                print!("{printed}");
+            if host.is_stopped() {
+                return self.hold(ctx);
             }
-            #[cfg(feature = "nanite")]
-            {
-                if let Some(on) = host.take_mouse_capture() {
-                    ctx.commands.grab_pointer(on);
-                }
-                let sounds = host.take_sounds();
-                if !sounds.is_empty() {
-                    let requests = ctx.world.resources.get_or_default::<horizon::sound3d::SoundRequests3D>();
-                    for sound in sounds {
-                        if sound.play { requests.play(sound.entity) } else { requests.stop(sound.entity) }
-                    }
-                }
-            }
+            self.tick_done(&mut host, ctx);
         }
     }
 }
@@ -953,6 +1023,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         }
         if options.bridge.is_some() {
             host.record_history(256);
+            host.await_debugger(options.wait_for_debugger);
         }
         Some(Rc::new(RefCell::new(host)))
     } else {
@@ -997,7 +1068,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     }
     if let Some(endpoint) = &options.bridge {
         let mut link = bridge::spawn_io_pump(bridge::connect_endpoint(endpoint)?)?;
-        link.send(&BridgeMessage::Hello(HelloMessage {
+        let hello = link.send(&BridgeMessage::Hello(HelloMessage {
             protocol_version: bridge::PROTOCOL_VERSION,
             pid: std::process::id() as i32,
             process_name: "horizon-player".into(),
@@ -1007,12 +1078,44 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
             external_memory_kind: None,
             hdr: None,
             debugger: Some("hidl".into()),
-        }))?;
+        }));
+        if let Err(e) = hello {
+            eprintln!("horizon-player: the editor left while the game loaded: {e}");
+        }
         let local = LocalBridge::new(link).with_authoring();
         #[cfg(feature = "scripting")]
         let local = if let Some(host_rc) = gameplay.clone() {
             let lent = host_rc.clone();
             let local = local.with_registry(move |work| work(lent.borrow().registry()));
+            let (scripts, root) = (host_rc.clone(), options.project.clone());
+            let root = root.and_then(|root| Some(root.canonicalize().ok()?.to_str()?.trim_start_matches(r"\\?\").to_owned()));
+            let mut began = None;
+            let local = local.with_debugger(move |engine, message| {
+                let mut host = scripts.borrow_mut();
+                if host.awaits_debugger() {
+                    let waited = began.get_or_insert_with(std::time::Instant::now).elapsed();
+                    match DEBUGGER_LIMIT.checked_sub(waited) {
+                        // No frame comes by itself while the game stands still.
+                        Some(rest) => engine.scenes.commands.request_redraw_after(rest),
+                        None => {
+                            let limit = DEBUGGER_LIMIT.as_secs();
+                            eprintln!("horizon-player: no debugger came within {limit} s, the game starts without waiting");
+                            host.await_debugger(false);
+                        }
+                    }
+                }
+                if let Some(message) = message {
+                    host.debug_message(root.as_deref(), message);
+                }
+                let goes_on = match host.is_stopped() {
+                    true => host.may_go_on(),
+                    false => !host.awaits_debugger(),
+                };
+                if goes_on {
+                    engine.scenes.release();
+                }
+                host.take_debug_messages()
+            });
             local.with_time_travel(move |engine, op, args| {
                 let viewport = engine.viewport();
                 let world = engine.scenes.world_mut().ok_or("no active scene")?;
@@ -1046,6 +1149,10 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
                 .map(|binder| if is_3d { binder.in_3d() } else { binder }),
             #[cfg(feature = "scripting")]
             last_fault,
+            #[cfg(feature = "scripting")]
+            has_mouse: false,
+            #[cfg(feature = "scripting")]
+            mid_tick: false,
             result: result.clone(),
             fixed_ticks: fixed_ticks.clone(),
         },
