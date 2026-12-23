@@ -1,0 +1,322 @@
+//! Cooks everything the 3D scenes of a project show, for a finished game that starts without cooking and leaves its
+//! models at home.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use super::cuts::{Role, role};
+use super::extract::component;
+use crate::assets2d::{Assets2D, PrefabOverrides, Registry, SceneAssets, project_layers};
+use crate::assets3d::packed::{PACKED_INDEX, PackedIndex};
+use crate::assets3d::{
+    AssetPath, CACHE_DIRECTORY, CookService, CookState, CookTicket, HAS_BC7, MeshSource, TextureFile, TextureKind,
+    TextureSource,
+};
+use crate::components3d::{Material3D, NaniteMesh3D, PrototypeBlock3D, block_tree};
+use crate::content::{ContentStore, DiskSource};
+use crate::render3d::nanite::CookOptions;
+use crate::scene::World;
+
+/// What a finished game brings.
+#[derive(Default)]
+pub struct CookedGame {
+    /// Cooked files, by their place in the game.
+    pub files: BTreeMap<String, PathBuf>,
+    /// The place of the list that says which of them stand for what, and the list itself.
+    pub index: (String, Vec<u8>),
+    /// The models and pictures of the project that these files stand for.
+    pub replaced: BTreeSet<String>,
+    /// What could not be cooked, and why. The game needs the sources of these.
+    pub problems: Vec<String>,
+}
+
+/// What the scenes and prefabs of a project ask for.
+#[derive(Default)]
+struct Wanted {
+    models: BTreeSet<AssetPath>,
+    blocks: Vec<MeshSource>,
+    textures: Vec<(TextureSource, TextureKind)>,
+}
+
+impl Wanted {
+    fn read(&mut self, world: &World) {
+        for (id, entity) in world.iter() {
+            for mesh in entity.components::<NaniteMesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
+                self.models.insert(mesh.asset.clone());
+            }
+            if let Some((component, block)) = component::<PrototypeBlock3D>(world, entity) {
+                let source = match role(world, entity, component, block) {
+                    Role::Whole => Some(MeshSource::Block(block.spec())),
+                    Role::Cut => block_tree(world, id).map(MeshSource::Cut),
+                    Role::Part => None,
+                };
+                self.blocks.extend(source.filter(|source| !self.blocks.contains(source)));
+            }
+            for material in entity.components::<Material3D>() {
+                let maps = [
+                    (&material.base_color_map, TextureKind::Color),
+                    (&material.normal_map, TextureKind::Normal),
+                    (&material.orm_map, TextureKind::Data),
+                    (&material.emissive_map, TextureKind::Color),
+                ];
+                for (path, kind) in maps.into_iter().filter(|(path, _)| !path.is_empty()) {
+                    let wanted = (TextureSource::File(path.clone()), kind);
+                    if !self.textures.contains(&wanted) {
+                        self.textures.push(wanted);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn is_3d(text: &str) -> bool {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("//"));
+    line.is_some_and(|line| matches!(line.split_whitespace().collect::<Vec<_>>()[..], ["scene" | "prefab", "3d", ..]))
+}
+
+/// Waits for one request. `None` if `go_on` says no.
+fn wait<T>(
+    ask: impl Fn() -> Option<CookState<T>>,
+    go_on: &mut dyn FnMut() -> bool,
+) -> Option<Result<T, String>> {
+    loop {
+        match ask() {
+            Some(CookState::Ready(done)) => return Some(Ok(done)),
+            Some(CookState::Failed(why)) => return Some(Err(why.to_string())),
+            None => return Some(Err("it was forgotten".into())),
+            Some(CookState::Waiting | CookState::Cooking { .. }) => {}
+        }
+        if !go_on() {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Cooks what the 3D scenes and prefabs among `documents`, which are places in the project of `service`, show. Also
+/// what is switched off in them, since a script may switch it on. What only a script names isn't found.
+///
+/// `progress` hears how many of how many are done, again and again, and stops everything with `false`. Then the
+/// answer is `None`. Call it on a thread that may take its time.
+pub fn cook_game(
+    documents: &[String],
+    service: &mut CookService,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+) -> Option<CookedGame> {
+    let mut game = CookedGame::default();
+    let root = service.root().to_owned();
+    let wanted = read_documents(&root, documents, &mut game.problems);
+    let options = CookOptions::default();
+    let meshes: Vec<(MeshSource, CookTicket)> = wanted
+        .models
+        .iter()
+        .map(|path| MeshSource::File(path.clone()))
+        .chain(wanted.blocks)
+        .map(|source| (source.clone(), service.request(source, options.clone())))
+        .collect();
+    let named: Vec<_> = wanted
+        .textures
+        .into_iter()
+        .map(|(source, kind)| (service.request_texture(source.clone(), kind), source, kind))
+        .collect();
+
+    let mut index = PackedIndex::new();
+    let mut pictures: BTreeMap<String, TextureFile> = BTreeMap::new();
+    let mut keep = |texture: &TextureFile| _ = pictures.insert(texture.id.to_string(), texture.clone());
+    // The pictures get their last form at the end, which counts as one more for each step here.
+    let all = meshes.len() + named.len();
+    let mut done = 0;
+    for (source, ticket) in meshes {
+        match wait(|| service.state(ticket), &mut || progress(done, all))? {
+            Ok(cooked) => {
+                let name = cooked.file.file_name().unwrap_or_default().to_string_lossy();
+                game.files.insert(format!("{CACHE_DIRECTORY}/{name}"), cooked.file.clone());
+                cooked.textures.iter().for_each(&mut keep);
+                if let MeshSource::File(path) = &source {
+                    index.add_mesh(path, &cooked);
+                    if path.split().1.is_none()
+                        && let Ok(outline) = service.outline(path)
+                    {
+                        index.add_outline(path, &outline);
+                    }
+                    game.replaced.insert(path.file().to_owned());
+                }
+            }
+            Err(why) => game.problems.push(why),
+        }
+        service.release(ticket);
+        done += 1;
+    }
+    for (ticket, source, kind) in named {
+        match wait(|| service.texture_state(ticket), &mut || progress(done, all))? {
+            Ok(texture) => {
+                keep(&texture);
+                index.add_texture(&source, kind, &texture);
+                if let TextureSource::File(path) = &source {
+                    game.replaced.insert(path.as_str().to_owned());
+                }
+            }
+            Err(why) => game.problems.push(why),
+        }
+        service.release(ticket);
+        done += 1;
+    }
+    // One part of a model may have failed, and then all of the model has to come along.
+    let failed = std::mem::take(&mut game.replaced).into_iter().filter(|path| {
+        !game.problems.iter().any(|problem| problem.contains(path.as_str()))
+    });
+    game.replaced = failed.collect();
+
+    let pictures: Vec<TextureFile> = pictures.into_values().collect();
+    finish_pictures(&pictures, &mut || progress(all, all))?;
+    for picture in &pictures {
+        let file = if HAS_BC7 { picture.file.with_extension("bc7") } else { picture.file.clone() };
+        // Where the disk was full the picture itself does as well.
+        let file = if file.exists() { file } else { picture.file.clone() };
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        game.files.insert(format!("{CACHE_DIRECTORY}/{name}"), file.clone());
+    }
+    game.index = (format!("{CACHE_DIRECTORY}/{PACKED_INDEX}"), index.to_json());
+    Some(game)
+}
+
+/// Makes the blocks a graphics card reads for all pictures, a few at a time.
+fn finish_pictures(pictures: &[TextureFile], go_on: &mut dyn FnMut() -> bool) -> Option<()> {
+    if !HAS_BC7 {
+        return Some(());
+    }
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let work = || {
+            while let Some(picture) = pictures.get(next.fetch_add(1, Ordering::Relaxed)) {
+                if let Err(why) = picture.load_bc7() {
+                    crate::core::log_warning!("{} stays as it is: {why}", picture.name);
+                }
+            }
+        };
+        let workers: Vec<_> = (0..4).map(|_| scope.spawn(work)).collect();
+        while workers.iter().any(|worker| !worker.is_finished()) {
+            if !go_on() {
+                next.store(pictures.len(), Ordering::Relaxed);
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Some(())
+    })
+}
+
+fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>) -> Wanted {
+    let store = ContentStore::new(Arc::new(DiskSource::with_root(root)));
+    let assets = Assets2D::new(Arc::new(store));
+    let mut registry = Registry::standard();
+    registry.set_layers(project_layers(&assets.text("project.hor").unwrap_or_default()));
+    let mut wanted = Wanted::default();
+    for path in documents {
+        let Ok(text) = assets.text(path) else { continue };
+        if !is_3d(&text) {
+            continue;
+        }
+        let scope = SceneAssets::new(&assets, path);
+        let mut world = World::new();
+        // What the engine doesn't know in it, such as the scripts, shows nothing.
+        let read = if path.ends_with(".prefab.hor") {
+            scope.prefab_spec(path).map(|prefab| {
+                _ = prefab.instantiate_with(&mut world, None, &registry, &PrefabOverrides::default(), Some(&scope));
+            })
+        } else {
+            scope.scene_spec(path).map(|scene| _ = scene.apply_with(&mut world, &registry, Some(&scope)))
+        };
+        match read {
+            Ok(()) => wanted.read(&world),
+            Err(why) => problems.push(why.to_string()),
+        }
+    }
+    wanted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets3d::MeshSource;
+    use crate::core::threading::WorkScheduler;
+
+    const SCENE: &str = r#"scene 3d
+entity Hall {
+  entity Floor { PrototypeBlock3D block { shape: box size: (9, 1, 9) } }
+  entity Chair {
+    enabled: false
+    NaniteMesh3D mesh { asset: "models/chair.obj" }
+    Material3D wood { base_color_map: "models/wood.png" }
+  }
+}
+"#;
+    const CHAIR: &str = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\n\
+        f 4 3 2 1\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("horizon-pack3d-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&root).unwrap();
+            Self(root)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_finished_game_shows_its_models_without_having_them() {
+        let project = Folder::new("project");
+        let place = |path: &str| project.path().join(path);
+        for folder in ["scenes", "models"] {
+            std::fs::create_dir(place(folder)).unwrap();
+        }
+        std::fs::write(place("scenes/Hall.scene.hor"), SCENE).unwrap();
+        std::fs::write(place("models/chair.obj"), CHAIR).unwrap();
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 90, 30, 255])).save(place("models/wood.png")).unwrap();
+        let mut service = CookService::new(project.path(), WorkScheduler::new(2));
+        let documents = ["scenes/Hall.scene.hor".to_owned()];
+        assert!(cook_game(&documents, &mut service, &mut |_, _| false).is_none(), "it can be stopped");
+        let game = cook_game(&documents, &mut service, &mut |_, _| true).unwrap();
+        assert_eq!(game.problems, Vec::<String>::new());
+        assert_eq!(game.replaced.iter().collect::<Vec<_>>(), ["models/chair.obj", "models/wood.png"]);
+
+        // The computer of a player has only what the game brought.
+        let player = Folder::new("player");
+        std::fs::create_dir_all(player.path().join(CACHE_DIRECTORY)).unwrap();
+        for (place, file) in &game.files {
+            std::fs::copy(file, player.path().join(place)).unwrap();
+        }
+        std::fs::write(player.path().join(&game.index.0), &game.index.1).unwrap();
+        let mut service = CookService::new(player.path(), WorkScheduler::new(2));
+        let chair = AssetPath::new("models/chair.obj");
+        let mesh = service.request(MeshSource::File(chair.clone()), CookOptions::default());
+        let mesh = wait(|| service.state(mesh), &mut || true).unwrap().unwrap();
+        assert!(!mesh.collision.indices.is_empty());
+        let wood = TextureSource::File(AssetPath::new("models/wood.png"));
+        let wood = service.request_texture(wood, TextureKind::Color);
+        let wood = wait(|| service.texture_state(wood), &mut || true).unwrap().unwrap();
+        assert!(!wood.load_bc7().unwrap().mips.is_empty());
+        let mut floor = Wanted::default();
+        let text = &documents[..];
+        floor.blocks.extend(read_documents(project.path(), text, &mut vec![]).blocks);
+        let floor = service.request(floor.blocks.remove(0), CookOptions::default());
+        assert!(wait(|| service.state(floor), &mut || true).unwrap().is_ok());
+        let stats = service.stats();
+        assert_eq!((stats.imported, stats.meshes_cooked, stats.textures_cooked), (0, 0, 0), "nothing was cooked again");
+    }
+}

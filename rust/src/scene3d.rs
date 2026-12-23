@@ -18,6 +18,8 @@ mod extract;
 mod link;
 mod materials;
 mod meshes;
+#[cfg(not(target_arch = "wasm32"))]
+mod pack;
 mod ring;
 mod textures;
 #[cfg(test)]
@@ -28,6 +30,8 @@ pub mod window_test;
 
 pub use extract::{Extractor3D, ViewRequest3D};
 pub use link::{SceneRenderer3D, WorldFrame3D};
+#[cfg(not(target_arch = "wasm32"))]
+pub use pack::{CookedGame, cook_game};
 pub use meshes::{MeshLibrary3D, MeshState3D, Meshes3D, ReadyMesh3D};
 
 use crate::render3d::{DebugView, GpuLayer, Settings3D};

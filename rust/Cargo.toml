@@ -100,6 +100,9 @@ nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d",
 window-test = ["nanite"]
 
 [dependencies]
+# Painted grass is a short text in a scene file.
+base64 = { version = "0.22", optional = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
 serde.workspace = true
 glam.workspace = true
 bytemuck.workspace = true
@@ -169,8 +172,6 @@ pollster = "1"
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 # Makes BC7 textures, see src/assets3d/bc7.rs.
-base64 = { version = "0.22", optional = true }
-flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
 intel_tex_2 = { version = "0.5", optional = true }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dev-dependencies]

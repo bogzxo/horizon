@@ -136,13 +136,12 @@ fn options() -> Result<Option<Options>, String> {
     }))
 }
 
-/// Extracts `entry_scene: "..."` from a `project.hor` manifest if present.
-#[cfg(feature = "scripting")]
 /// Where the meshes and maps of a pack with 3D scenes are cooked from: a folder in the user's cache that gets the
 /// models the pack holds. Its name says what is in them, so a new version of the game has another one, and a
 /// second start finds everything cooked. Nothing for a pack without 3D.
 #[cfg(all(feature = "nanite", feature = "scripting"))]
 fn unpack_models(pack: &Pack, games: &std::path::Path) -> std::io::Result<Option<PathBuf>> {
+    use horizon::assets3d::{CACHE_DIRECTORY, PACKED_INDEX};
     const KINDS: [&str; 11] = ["glb", "gltf", "bin", "obj", "mtl", "hmesh", "png", "jpg", "jpeg", "webp", "hlight"];
     let starts_3d = |path: &String| {
         let text = String::from_utf8_lossy(pack.get(path).unwrap_or_default());
@@ -153,10 +152,14 @@ fn unpack_models(pack: &Pack, games: &std::path::Path) -> std::io::Result<Option
     if !files.iter().any(|path| path.ends_with(".hor") && starts_3d(path)) {
         return Ok(None);
     }
-    files.retain(|path| path.rsplit_once('.').is_some_and(|(_, kind)| KINDS.contains(&&*kind.to_ascii_lowercase())));
+    let is_cooked = |path: &str| path.starts_with(CACHE_DIRECTORY);
+    let is_model = |path: &str| path.rsplit_once('.').is_some_and(|(_, kind)| KINDS.contains(&&*kind.to_ascii_lowercase()));
+    files.retain(|path| is_cooked(path) || is_model(path));
     let mut name = blake3::Hasher::new();
     for path in &files {
-        let bytes = pack.get(path).unwrap_or_default();
+        // A cooked file is called by what is in it, and reading gigabytes at every start takes seconds.
+        let named = is_cooked(path) && !path.ends_with(PACKED_INDEX);
+        let bytes = if named { &[] } else { pack.get(path).unwrap_or_default() };
         name.update(&(path.len() as u64).to_le_bytes()).update(path.as_bytes());
         name.update(&(bytes.len() as u64).to_le_bytes()).update(bytes);
     }
@@ -175,6 +178,8 @@ fn unpack_models(pack: &Pack, games: &std::path::Path) -> std::io::Result<Option
     Ok(Some(folder))
 }
 
+/// Extracts `entry_scene: "..."` from a `project.hor` manifest if present.
+#[cfg(feature = "scripting")]
 fn entry_scene_from_manifest(files: &dyn ProjectFiles) -> Option<String> {
     let bytes = files.read("project.hor").ok()?;
     let text = String::from_utf8(bytes).ok()?;

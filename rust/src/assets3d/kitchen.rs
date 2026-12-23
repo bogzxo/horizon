@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::cache::{Digests, Key, digest, file_failure, mark_used, remove_unused, save};
 use super::flatten::flatten;
+use super::packed::{PackedIndex, PackedTexture};
 use super::service::{CookStats, Lanes, Live, locked};
 use super::texture::{self, TextureFile, TextureKind, TextureSource};
 use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, MeshSource, SHARED_CACHE};
@@ -54,6 +55,8 @@ pub(super) struct Kitchen {
     digests: Digests,
     /// How often a source file has changed.
     changes: AtomicU64,
+    /// What a finished game brings instead of its models. Empty for a project.
+    packed: PackedIndex,
     /// By file: the models that somebody wants parts of.
     shelves: Mutex<HashMap<String, Weak<Shelf>>>,
 }
@@ -185,6 +188,7 @@ impl Kitchen {
         Self {
             caches: shared.iter().map(|(folder, place)| folder.join(place)).chain([own]).collect(),
             shared,
+            packed: PackedIndex::read(&root),
             root,
             counts: Counts::default(),
             cleaning: Mutex::new(()),
@@ -258,6 +262,9 @@ impl Kitchen {
                 live.check()?;
                 self.block(&mesh, options, keep, live, jobs)
             }
+            MeshSource::File(path) if self.packed.mesh(path).is_some() => {
+                self.packed_mesh(path).map_or_else(|| self.model(path, options, live, jobs), Ok)
+            }
             MeshSource::File(path) if is_cooked(path.file()) => self.cooked_file(path, live),
             MeshSource::File(path) => self.model(path, options, live, jobs),
         }
@@ -279,7 +286,29 @@ impl Kitchen {
         Ok(self.serve(id, self.mesh_file(id), mesh, vec![None; slots], vec![], vec![]))
     }
 
+    /// A mesh the game has brought. If something is wrong with it the model may still be there.
+    fn packed_mesh(&self, path: &AssetPath) -> Option<CookedMesh> {
+        let packed = self.packed.mesh(path)?.clone();
+        let file = self.mesh_file(packed.mesh);
+        let mesh = StreamedMesh::open(&file).ok()?;
+        count(&self.counts.hits);
+        let textures = packed.textures.into_iter().map(|texture| self.packed_texture(texture)).collect();
+        Some(self.serve(packed.mesh, file, mesh, packed.materials, textures, vec![]))
+    }
+
+    fn packed_texture(&self, texture: PackedTexture) -> TextureFile {
+        let PackedTexture { id, name, size, linear } = texture;
+        // The picture itself needn't be there, only what is made from it.
+        let own = |cache: &PathBuf| cache.join(format!("{id}.png"));
+        let there = |file: &PathBuf| file.exists() || file.with_extension("bc7").exists();
+        let file = self.caches.iter().map(own).find(there).unwrap_or_else(|| self.texture_path(id));
+        TextureFile { id, name: name.into(), file, size, linear }
+    }
+
     pub fn outline(&self, path: &AssetPath) -> Result<ModelOutline, CookFailure> {
+        if let Some(outline) = self.packed.outline(path) {
+            return Ok(outline);
+        }
         let (_, name, bytes) = self.main_file(&AssetPath::new(path.file()), &Live::default())?;
         import::outline(&name, &bytes).map_err(import_failure)
     }
@@ -290,6 +319,10 @@ impl Kitchen {
         kind: TextureKind,
         live: &Arc<Live>,
     ) -> Result<TextureFile, CookFailure> {
+        if let Some(texture) = self.packed.texture(source, kind) {
+            count(&self.counts.hits);
+            return Ok(self.packed_texture(texture.clone()));
+        }
         let read = |path: &AssetPath| -> Result<ImportedImage, CookFailure> {
             let (_, name, bytes) = self.main_file(path, live)?;
             import::read_image(&name, &bytes).map_err(import_failure)
