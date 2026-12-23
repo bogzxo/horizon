@@ -8,7 +8,7 @@ use hidl_compiler::gameplay::schema::{self, Component, D2, D3, Member, MemberKin
 use horizon::{
     assets2d::{Assets2D, PropertyKind, Registry, SceneAssets, SceneSpec, SpawnReport},
     components2d::SceneLight2D,
-    components3d::{Camera3D, RigidBody3D, WorldEnvironment3D},
+    components3d::{Camera3D, Collider3D, RigidBody3D, WorldEnvironment3D},
     content::{ContentStore, MemorySource},
     gameplay::{GameplayHost, Preset3D, ProjectFiles, ScriptProject, ScriptSource, ScriptTier, TickInput, set_scene_gravity},
     glam::Vec3,
@@ -962,11 +962,18 @@ impl Busy {
         if (t % 13 == 6) this.kept[0] = t as f32;
         // Written, and as it was before.
         if (t % 6 == 2) { let at = scene.Still.at; scene.Still.at = vec3(9.0, 9.0, 9.0); scene.Still.at = at; }
+        // A list that is part of a component, changed in place.
+        if (t % 10 == 3) scene.Still.hull.layer.push(t % 20 + 2);
+        if (t % 10 == 8) scene.Still.hull.layer = [1];
+        this.seen += $"{scene.Still.hull.layer}";
         if (t % 8 == 3) spawn(prefabs.shot, at: scene.Top.world_position);
     }
 }"#;
     /// The same in 2D.
     const FLAT: &[(&str, &str)] = &[
+        ("scene.Still.hull.layer.push(t % 20 + 2)", "scene.Still.at = (3.0, 3.0)"),
+        ("scene.Still.hull.layer = [1]", "scene.Still.at = (3.0, 2.0)"),
+        ("scene.Still.hull.layer", "scene.Still.at"),
         ("vec3(this.step, 0.0, 0.0)", "(this.step, 0.0)"),
         ("transform.rotation = vec3(0.0, t as f32, 0.0)", "rotation = t as f32"),
         ("rotation.y", "rotation"),
@@ -1063,7 +1070,11 @@ impl Busy {
                 }
                 game.step();
                 let at = if self.in_space { game.at("Tower") } else { game.world.world_position(tower).unwrap().extend(0.0) };
-                (at, game.state())
+                let layers = game.world.get::<Collider3D>(game.entity("Still")).map_or(0, |hull| hull.layer);
+                if self.in_space && tick % 10 == 3 {
+                    assert_eq!(layers, 1 | 1 << (tick % 20 + 1), "tick {tick}: what a script puts into a list arrives");
+                }
+                (at, format!("{layers} {}", game.state()))
             })
             .collect()
     }
@@ -1111,6 +1122,110 @@ fn copying_what_changed_is_the_same_as_copying_everything() {
             same(name, 1, &expected, &busy.play(name, &mut game, &start));
             world = game.world;
         }
+    }
+}
+
+/// The same with a scene that is changed at random between the ticks, and scripts that write into any part of it.
+#[test]
+fn copying_what_changed_misses_nothing_in_a_random_run() {
+    const SCRIPT: &str = r#"behaviour Probe {
+    var random: int = 1;
+    var seen: text = "";
+    func below(end: int): int { this.random = (this.random * 1103 + 12345) % 65536; return this.random / 8 % end; }
+    on fixed_tick(dt) {
+        this.seen = "";
+        var things = world.query(thing);
+        for (other in things) {
+            this.seen += $"{other.name},{other.world_position},{other.rotation},{other.scale},{other.enabled},{other.hull.layer},{other.hull.size};";
+        }
+        if (things.len() == 0) return;
+        for (i in 0..3) {
+            let it = things[this.below(things.len())];
+            this.change(it, this.below(12), this.below(5));
+        }
+    }
+    func change(it, what: int, n: int) {
+        if (what == 0) it.at = it.at + vec3(n as f32, 0.0, 0.0);
+        if (what == 1) it.enabled = !it.enabled;
+        if (what == 2) it.hull.layer.push(n + 2);
+        if (what == 3) it.hull.layer = [n + 1];
+        if (what == 4) it.hull.size = vec3(1.0, n as f32 + 1.0, 1.0);
+        if (what == 5) it.scale = vec3(1.0, 1.0, n as f32 + 1.0);
+        if (what == 6) it.world_position = vec3(n as f32, 1.0, 1.0);
+        if (what == 7) it.rotation = vec3(0.0, n as f32 * 10.0, 0.0);
+        if (what == 8) spawn(prefabs.thing, at: it.world_position);
+        if (what == 9 && n < 3) destroy(it);
+    }
+}"#;
+    let things: String = (0..12)
+        .map(|i| {
+            format!("entity T{i} {{ tag: thing, at: ({i}, 0, 0), Collider3D hull {{}}, entity U{i} {{ tag: thing, Collider3D hull {{}} }} }}\n")
+        })
+        .collect();
+    let mut files = Files::scene(SCRIPT, &format!("entity Probe {{ Probe probe {{}} }}\n{things}"));
+    let thing = "prefab 3d\nentity New { tag: thing, Collider3D hull {} }";
+    files.0.insert("prefabs/thing.prefab.hor".into(), thing.into());
+    let mut runs = [true, false].map(|everything| {
+        let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
+        game.host.look_at_everything(everything);
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        // xorshift64*
+        let mut below = move |end: usize| {
+            seed ^= seed >> 12;
+            seed ^= seed << 25;
+            seed ^= seed >> 27;
+            (seed.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % end
+        };
+        let mut kept = None;
+        let mut seen = Vec::new();
+        for tick in 0..if cfg!(debug_assertions) { 600 } else { 2_000 } {
+            for _ in 0..below(3) {
+                let probe = game.entity("Probe");
+                let world = &mut game.world;
+                let alive: Vec<_> = world.iter().map(|(id, _)| id).filter(|id| *id != probe).collect();
+                if alive.len() < 4 {
+                    break;
+                }
+                let [id, other] = [(); 2].map(|_| alive[below(alive.len())]);
+                let n = below(5);
+                match below(9) {
+                    0 | 1 => {
+                        let pose = world.entity_mut(id).unwrap().transform3d_mut().unwrap();
+                        (pose.position.y, pose.scale.x) = (n as f32, 1.0 + (n % 2) as f32);
+                    }
+                    2 => drop(world.set_parent(id, Some(other).filter(|_| n > 1))),
+                    3 => drop(world.set_entity_enabled(id, n > 1)),
+                    // Without anybody being told.
+                    4 => world.entity_mut(id).unwrap().enabled ^= true,
+                    5 => world.entity_mut(id).unwrap().tag = ["thing", ""][n % 2].into(),
+                    6 => {
+                        if let Some(hull) = world.get_mut::<Collider3D>(id) {
+                            (hull.layer, hull.size.x) = (1 << n, 1.0 + n as f32);
+                        }
+                    }
+                    7 if alive.len() > 20 => drop(world.destroy(id)),
+                    _ => {}
+                }
+            }
+            match (below(40), kept.take()) {
+                (0, None) => kept = Some(game.world.snapshot(game.host.codecs()).unwrap()),
+                (0 | 1, Some(kept)) => game.world.restore(&kept, game.host.codecs()).unwrap(),
+                (_, before) => kept = before,
+            }
+            game.step();
+            if below(3) == 0 {
+                game.host.frame_tick(&mut game.world, DT).unwrap();
+            }
+            let hulls: Vec<_> = game.world.iter().map(|(id, _)| game.world.get::<Collider3D>(id).cloned()).collect();
+            seen.push(format!("tick {tick}: {} {hulls:?}", game.text("seen")));
+        }
+        assert_eq!(game.host.take_output(), "");
+        seen
+    });
+    let [thorough, quick] = &mut runs;
+    assert!(thorough.iter().any(|seen| seen.contains("New")));
+    for (thorough, quick) in thorough.iter().zip(quick) {
+        assert_eq!(thorough, quick);
     }
 }
 

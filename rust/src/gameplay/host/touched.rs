@@ -1,11 +1,13 @@
 //! What the host need not look at again: the entities no script changed since the end of the last tick, and what is
 //! the same for all children of an entity.
 
+use std::collections::BTreeSet;
+
 use glam::Affine3;
 use hidl_runtime::Heap;
-use horizon_scene::{EntityId, World};
+use horizon_scene::{Entity, EntityId, Population, SeenChanges, World};
 
-use super::{GameplayHost, Seen, Views};
+use super::{CompView, GameplayHost, Seen, View, Views};
 
 /// The entities whose views a script may have changed. The heap tells which objects were written of those the host
 /// watches. An entity with an object that it does not watch is looked at in every tick.
@@ -13,10 +15,14 @@ use super::{GameplayHost, Seen, Views};
 pub(super) struct Touched {
     /// The timeline of the heap that all of this is about. None when everything has to be looked at.
     timeline: Option<u32>,
-    /// By the handle slot of an object, the index of the entity it shows something of.
+    /// By the handle slot of an object or a list, the index of the entity it shows something of.
     owners: Vec<u32>,
-    /// By the index of the entity.
+    /// By the index of an entity, whether it is in `marked`.
     marks: Vec<bool>,
+    /// The indices of the entities to look at.
+    marked: Vec<u32>,
+    /// By the index of an entity, its place in the order of the world.
+    places: Vec<u32>,
     /// The entities of the last time, for its memory.
     pub changed: Vec<EntityId>,
 }
@@ -24,21 +30,107 @@ pub(super) struct Touched {
 const NOBODY: u32 = u32::MAX;
 
 impl Touched {
-    /// The next time every entity is looked at. For when objects came or went.
+    /// The next time every entity is looked at.
     pub fn forget(&mut self) {
         self.timeline = None;
     }
 
-    pub fn mark(&mut self, id: EntityId) {
-        if let Some(mark) = self.marks.get_mut(id.index()) {
-            *mark = true;
+    /// Entities came or went, and these are the ones there are.
+    pub fn arrange(&mut self, order: &[EntityId]) {
+        self.places.clear();
+        for (place, id) in order.iter().enumerate() {
+            if self.places.len() <= id.index() {
+                self.places.resize(id.index() + 1, NOBODY);
+            }
+            self.places[id.index()] = place as u32;
         }
     }
 
-    /// Whether the host has to look at the entity again even if nothing is written to it.
+    fn place(&self, index: usize) -> usize {
+        self.places.get(index).map_or(usize::MAX, |place| *place as usize)
+    }
+
+    pub fn mark(&mut self, id: EntityId) {
+        mark(&mut self.marks, &mut self.marked, id.index() as u32);
+    }
+
+    /// What is written to the object or list with these [`bits`](hidl_runtime::Handle::to_bits) is written to `id`.
+    pub fn own(&mut self, id: EntityId, bits: (u64, u32)) {
+        let slot = bits.0 as u32 as usize;
+        if self.owners.len() <= slot {
+            self.owners.resize(slot + 1, NOBODY);
+        }
+        self.owners[slot] = id.index() as u32;
+    }
+
+    pub fn own_lists(&mut self, id: EntityId, comp: &CompView, heap: &Heap) {
+        for list in comp.lists(heap) {
+            self.own(id, list.to_bits());
+        }
+    }
+
+    /// The entity has a new view.
+    pub fn adopt(&mut self, id: EntityId, view: &View) {
+        let comps = view.comps.iter().map(|comp| comp.handle);
+        for object in view.objects().into_iter().flatten().chain(comps) {
+            self.own(id, object.to_bits());
+        }
+        self.mark(id);
+    }
+
+    /// The host has looked at the entity. Whether it has to do so again even if nothing is written to it.
     pub fn settle(&mut self, id: EntityId, views: &Views, heap: &Heap) {
-        if let (Some(mark), Some(view)) = (self.marks.get_mut(id.index()), views.get(&id)) {
-            *mark = !view.is_watched(heap);
+        let Some(view) = views.get(&id) else { return };
+        for comp in &view.comps {
+            self.own_lists(id, comp, heap);
+        }
+        if !view.is_watched(heap) {
+            self.mark(id);
+        }
+    }
+}
+
+fn mark(marks: &mut Vec<bool>, marked: &mut Vec<u32>, index: u32) {
+    if marks.len() <= index as usize {
+        marks.resize(index as usize + 1, false);
+    }
+    if !std::mem::replace(&mut marks[index as usize], true) {
+        marked.push(index);
+    }
+}
+
+/// What the views show of the world, so that they are brought up to date only where it has changed.
+#[derive(Default)]
+pub(super) struct Changes {
+    /// That for which the host has a view of every entity.
+    pub population: Population,
+    seen: SeenChanges,
+    /// By the index of an entity with children, what they had from it when they were looked at last.
+    given: Vec<Option<Given>>,
+    /// Entities that show something else than what the world tells the changes of.
+    restless: BTreeSet<EntityId>,
+    slots: Vec<usize>,
+    /// The entities to bring up to date, in the order of the world.
+    pub ids: Vec<EntityId>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Given {
+    to: EntityId,
+    enabled: bool,
+    arm: bool,
+    /// To the bit, as the views compare it.
+    matrix: Option<[u32; 12]>,
+    flat: [u32; 5],
+}
+
+impl Changes {
+    /// Whether the entity has to be looked at in every tick.
+    pub fn set_restless(&mut self, id: EntityId, restless: bool) {
+        if !restless {
+            self.restless.remove(&id);
+        } else if !self.restless.contains(&id) {
+            self.restless.insert(id);
         }
     }
 }
@@ -53,6 +145,7 @@ impl GameplayHost {
 
     pub(super) fn forget_what_is_known(&mut self) {
         self.touched.forget();
+        self.changes.seen = SeenChanges::default();
         for (_, view) in self.state.views.0.iter_mut().flatten() {
             view.known = None;
             view.seen.iter_mut().for_each(Seen::forget);
@@ -63,39 +156,115 @@ impl GameplayHost {
         }
     }
 
+    /// Finds the entities whose views may show something that isn't so any more.
+    pub(super) fn find_changed(&mut self, world: &World) {
+        let Changes { seen, given, restless, slots, ids, .. } = &mut self.changes;
+        ids.clear();
+        self.above.begin();
+        let above = &mut self.above;
+        // What the children of an entity have from it now, and whether that is something else.
+        let mut gives = |id: EntityId, entity: &Entity| {
+            let now = (!entity.children().is_empty()).then(|| {
+                let Shelter { enabled, arm, matrix } = above.get(world, id);
+                let flat = world.transform(id).unwrap_or_default();
+                Given {
+                    to: id,
+                    enabled,
+                    arm,
+                    matrix: matrix.map(|matrix| matrix.to_cols_array().map(f32::to_bits)),
+                    flat: [flat.position.x, flat.position.y, flat.rotation, flat.scale.x, flat.scale.y]
+                        .map(f32::to_bits),
+                }
+            });
+            if given.len() <= id.index() {
+                given.resize(id.index() + 1, None);
+            }
+            now.is_some() && std::mem::replace(&mut given[id.index()], now) != now
+        };
+        let Some(changes) = world.changes_since(seen) else {
+            for (id, entity) in world.iter() {
+                gives(id, entity);
+                ids.push(id);
+            }
+            return;
+        };
+        slots.clear();
+        slots.extend(changes);
+        // The world may not have taken what a script wrote.
+        slots.extend(restless.iter().chain(&self.touched.changed).map(|id| id.index()));
+        while let Some(slot) = slots.pop() {
+            let Some((id, entity)) = world.entity_in(slot) else { continue };
+            ids.push(id);
+            if gives(id, entity) {
+                slots.extend(entity.children().iter().map(|child| child.index()));
+            }
+        }
+        let touched = &self.touched;
+        ids.sort_unstable_by_key(|id| touched.place(id.index()));
+        ids.dedup();
+        restless.retain(|id| world.contains(*id));
+    }
+
+    /// Compares every view with the world as if nobody had told what changed.
+    #[cfg(debug_assertions)]
+    pub(super) fn nothing_is_stale(&mut self, world: &World) {
+        for id in &self.state.order {
+            let (Some(entity), Some(view)) = (world.entity(*id), self.state.views.get(id)) else { continue };
+            let name = &entity.name;
+            assert_eq!(view.shadow.enabled, world.hierarchy_enabled(*id), "whether '{name}' is on");
+            assert_eq!(view.shadow.tag, entity.tag, "the tag of '{name}'");
+            if let Some(local) = entity.transform3d() {
+                let position = super::view3d::world_position(world, *id, *local);
+                let shows = view.spatial.as_ref().is_some_and(|spatial| spatial.shows(*local, position));
+                assert!(shows, "a script sees '{name}' where it was");
+            } else {
+                let local = entity.transform();
+                let position = world.world_position(*id).unwrap_or(local.position);
+                let now = [local.position, position, local.scale].map(|v| v.to_array().map(f32::to_bits));
+                let shadow = &view.shadow;
+                let shown =
+                    [shadow.position, shadow.world_position, shadow.scale].map(|v| v.to_array().map(f32::to_bits));
+                assert!(now == shown && local.rotation == shadow.rotation, "a script sees '{name}' where it was");
+            }
+            for comp in &view.comps {
+                let same = self.registry.component_unchanged(world, *id, comp.ty.slot, &comp.shadow);
+                assert_ne!(same, Some(false), "a script sees {} of '{name}' as it was", comp.field);
+            }
+        }
+    }
+
     /// The entities whose views may have changed, in the order of the world.
     pub(super) fn find_touched(&mut self) -> Vec<EntityId> {
-        let Touched { timeline, owners, marks, changed } = &mut self.touched;
         let heap = self.vm.heap_mut();
-        if *timeline == Some(heap.timeline()) {
+        let touched = &mut self.touched;
+        if touched.timeline == Some(heap.timeline()) {
+            let Touched { owners, marks, marked, .. } = touched;
             heap.take_touched(|slot| {
                 if let Some(&owner) = owners.get(slot as usize)
                     && owner != NOBODY
                 {
-                    marks[owner as usize] = true;
+                    mark(marks, marked, owner);
                 }
             });
         } else {
-            *timeline = Some(heap.timeline());
+            touched.timeline = Some(heap.timeline());
             heap.take_touched(|_| {});
-            owners.clear();
+            touched.owners.clear();
+            touched.arrange(&self.state.order);
             for (id, view) in self.state.views.0.iter().flatten() {
-                let comps = view.comps.iter().map(|comp| comp.handle);
-                for object in view.objects().into_iter().flatten().chain(comps) {
-                    let slot = object.to_bits().0 as u32 as usize;
-                    if owners.len() <= slot {
-                        owners.resize(slot + 1, NOBODY);
-                    }
-                    owners[slot] = id.index() as u32;
-                }
+                touched.adopt(*id, view);
             }
-            marks.clear();
-            marks.resize(self.state.views.0.len(), true);
         }
-        let mut found = std::mem::take(changed);
+        let mut found = std::mem::take(&mut touched.changed);
         found.clear();
-        let marked = |id: &&EntityId| marks.get(id.index()).is_none_or(|mark| *mark);
-        found.extend(self.state.order.iter().filter(marked));
+        let mut marked = std::mem::take(&mut touched.marked);
+        marked.sort_unstable_by_key(|index| touched.place(*index as usize));
+        for index in marked.drain(..) {
+            touched.marks[index as usize] = false;
+            // Something may have been written to what is left of one that is gone.
+            found.extend(self.state.order.get(touched.place(index as usize)).filter(|id| id.index() == index as usize));
+        }
+        touched.marked = marked;
         #[cfg(debug_assertions)]
         self.nothing_is_missed(&found);
         found
@@ -113,7 +282,7 @@ impl GameplayHost {
             let Some(view) = self.state.views.get(id) else { continue };
             assert!(view.is_known(heap), "a script changed the view of entity {id:?} unseen");
             for comp in &view.comps {
-                let known = comp.seen.is_current(heap, comp.handle);
+                let known = comp.is_current(heap);
                 assert!(known, "a script changed {} of entity {id:?} unseen", comp.field);
             }
         }

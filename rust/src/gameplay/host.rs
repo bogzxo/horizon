@@ -27,7 +27,7 @@ use hidl_compiler::{
 };
 use hidl_runtime::vm::reload::Error as Refused;
 use hidl_runtime::{
-    Fields, Handle, Heap, Object, Text, Trap, Value, Vm,
+    Fields, Handle, Heap, List, Object, Text, Trap, Value, Vm,
     vm::{Limits, LineCount},
 };
 use horizon_hidl::Value as Doc;
@@ -58,7 +58,7 @@ pub use stops::Went;
 use stops::{Halt, Stops, Todo};
 mod touched;
 pub(super) use touched::Shelter;
-use touched::{Above, Touched};
+use touched::{Above, Changes, Touched};
 use crate::components2d::Hit2DEvent as Hit;
 use crate::layouts::SceneLayouts;
 
@@ -336,7 +336,7 @@ impl View {
     /// Whether the host hears of the next change to anything it shows here.
     fn is_watched(&self, heap: &Heap) -> bool {
         self.objects().into_iter().flatten().all(|object| heap.is_watched(object))
-            && self.comps.iter().all(|comp| heap.is_watched(comp.handle))
+            && self.comps.iter().all(|comp| comp.is_watched(heap))
     }
 
     fn note(&mut self, heap: &mut Heap) {
@@ -520,6 +520,7 @@ pub struct GameplayHost {
     said: HashSet<String>,
     touched: Touched,
     above: Above,
+    changes: Changes,
     /// See [`Self::look_at_everything`].
     everything: bool,
     /// Whether entities came or went since the layouts were last shown.
@@ -1114,6 +1115,7 @@ impl GameplayHost {
             said: HashSet::new(),
             touched: Touched::default(),
             above: Above::default(),
+            changes: Changes::default(),
             everything: false,
             other_entities: true,
             stops: Stops::default(),
@@ -1574,12 +1576,20 @@ impl GameplayHost {
     // ---- views ------------------------------------------------------------------------------
 
     fn sync_structure(&mut self, world: &World) -> Result<(), ScriptFault> {
+        let population = world.population();
+        if self.changes.population == population {
+            return Ok(());
+        }
         if world.iter().map(|(id, _)| id).eq(self.state.order.iter().copied()) {
+            self.touched.arrange(&self.state.order);
+            self.changes.population = population;
             return Ok(());
         }
         let order: Vec<EntityId> = world.iter().map(|(id, _)| id).collect();
         let result = self.rebuild_structure(world, order);
-        self.trap(result, "sync structure", None)
+        self.trap(result, "sync structure", None)?;
+        self.changes.population = population;
+        Ok(())
     }
 
     fn rebuild_structure(&mut self, world: &World, order: Vec<EntityId>) -> Result<(), Trap> {
@@ -1626,10 +1636,13 @@ impl GameplayHost {
                 },
             );
             self.build_component_views(world, id)?;
+            if let Some(view) = self.state.views.get(&id) {
+                self.touched.adopt(id, view);
+            }
         }
+        self.touched.arrange(&order);
         self.state.order = order;
         self.note_bodies();
-        self.touched.forget();
         self.other_entities = true;
         #[cfg(feature = "nanite")]
         self.note_entities();
@@ -1743,7 +1756,6 @@ impl GameplayHost {
         }
         heap.set_field(view_handle, field, Value::Object(handle))?;
         let own = heap.object(handle)?.iter().len();
-        self.touched.forget();
         let body = ty.is_body;
         if let Some(view) = self.state.views.get_mut(&id) {
             view.comps.push(CompView {
@@ -1926,19 +1938,23 @@ impl GameplayHost {
     /// `at`, `rotation` and `scale` are the entity's own, relative to its parent, because
     /// that is what [`writeback`](Self::writeback) sets. `world_position` is the resolved one.
     fn refresh_views(&mut self, world: &World) -> Result<(), ScriptFault> {
-        let order = std::mem::take(&mut self.state.order);
-        let result = self.refresh_inner(world, &order);
-        self.state.order = order;
-        self.trap(result, "refresh views", None)
-    }
-
-    fn refresh_inner(&mut self, world: &World, order: &[EntityId]) -> Result<(), Trap> {
         if self.everything {
             self.forget_what_is_known();
         }
+        self.find_changed(world);
+        let changed = std::mem::take(&mut self.changes.ids);
+        let result = self.refresh_inner(world, &changed);
+        self.changes.ids = changed;
+        #[cfg(debug_assertions)]
+        if result.is_ok() {
+            self.nothing_is_stale(world);
+        }
+        self.trap(result, "refresh views", None)
+    }
+
+    fn refresh_inner(&mut self, world: &World, changed: &[EntityId]) -> Result<(), Trap> {
         let heap = self.vm.heap_mut();
-        self.above.begin();
-        for &id in order {
+        for &id in changed {
             let Some(entity) = world.entity(id) else { continue };
             let Some(view) = self.state.views.get_mut(&id) else { continue };
             let above = entity.parent().map(|parent| self.above.get(world, parent));
@@ -1961,8 +1977,10 @@ impl GameplayHost {
                 // Nothing to show.
             } else if let Some((local, world_position)) = local3d {
                 if spatial.is_none() {
-                    *spatial = Some(Box::new(View3D::new(heap, handle, pose)?));
-                    self.touched.forget();
+                    let new = View3D::new(heap, handle, pose)?;
+                    self.touched.own(id, new.transform().to_bits());
+                    self.touched.mark(id);
+                    *spatial = Some(Box::new(new));
                     // Nothing in 2D has changed, now or later.
                     let Shadow { position, world_position, rotation, scale, .. } = shadow;
                     (*position, *world_position, *rotation, *scale) = Default::default();
@@ -2012,12 +2030,15 @@ impl GameplayHost {
                     self.touched.mark(id);
                 }
             }
+            // Nobody tells when what the physics of a character or an arm says changes.
+            let mut restless = above.is_some_and(|above| above.arm);
             for comp in &mut view.comps {
                 #[cfg(feature = "nanite")]
                 if self.is_3d
                     && comp.ty.kind3d == Some(Kind3D::Character)
                     && let Some(physics) = world.resources.get::<Physics3D>()
                 {
+                    restless = true;
                     let now = physics.character(id).unwrap_or_default();
                     physics3d::show_character(heap, comp.handle, &mut comp.character, now)?;
                 }
@@ -2029,7 +2050,7 @@ impl GameplayHost {
                 let (ty, object) = (&comp.ty, comp.handle);
                 let (mut shown, mut known) = (Ok(()), None);
                 let mut show = |name: &str, value: &Doc| {
-                    known.get_or_insert_with(|| comp.seen.is_current(heap, object));
+                    known.get_or_insert_with(|| is_current(comp.seen, &comp.fields, heap, object));
                     let done = ty.names(name, |names| mirror(heap, object, names, value));
                     if shown.is_ok() {
                         shown = done;
@@ -2043,9 +2064,12 @@ impl GameplayHost {
                         if comp.seen.0.is_none() {
                             self.touched.mark(id);
                         }
+                        self.touched.own_lists(id, comp, heap);
                     }
                     continue;
                 }
+                // It says more than what is in the component.
+                restless = true;
                 if self.registry.component_unchanged(world, id, slot, &comp.shadow) != Some(false) {
                     continue;
                 }
@@ -2060,6 +2084,7 @@ impl GameplayHost {
                 }
                 comp.set_shadow(props);
             }
+            self.changes.set_restless(id, restless);
         }
         Ok(())
     }
@@ -2193,7 +2218,7 @@ impl GameplayHost {
         let mut comp_writes: Vec<(usize, usize, Doc)> = Vec::new();
         let heap = self.vm.heap_mut();
         for (index, comp) in view.comps.iter_mut().enumerate() {
-            if comp.seen.is_current(heap, comp.handle) {
+            if comp.is_current(heap) {
                 continue;
             }
             let Ok(fields) = heap.object(comp.handle) else { continue };
@@ -3617,6 +3642,7 @@ impl GameplayHost {
         self.vm.restore(&entry.vm)?;
         self.state = entry.state.clone();
         self.touched.forget();
+        self.changes = Changes::default();
         self.look_again()?;
         // The scripts may have been others then. `sources` stay what was saved last, as the next save is on
         // top of that.
@@ -4031,17 +4057,40 @@ impl CompView {
 
     /// Remembers that `shadow` is what the object holds.
     fn note(&mut self, heap: &mut Heap) {
-        // The value of a list changes without a write to the object.
-        let has_list = |fields: &Fields| {
-            let properties = self.fields.iter().zip(fields.iter()).filter(|((_, property), _)| property.is_some());
-            properties.into_iter().any(|(_, (_, value))| value.is_reference())
+        // What a value refers to changes without a write to the object. Lists tell of it, for what is in them.
+        let refers = |fields: &Fields| {
+            let mut properties = self.fields.iter().zip(fields.iter()).filter(|((_, property), _)| property.is_some());
+            properties.any(|(_, (_, value))| match value {
+                Value::List(list) => heap.list(*list).is_ok_and(|items| items.iter().any(Value::is_reference)),
+                value => value.is_reference(),
+            })
         };
         match heap.object(self.handle) {
-            Ok(fields) if self.fields.len() == fields.supplied() && !has_list(fields) => {
+            Ok(fields) if self.fields.len() == fields.supplied() && !refers(fields) => {
                 self.seen.note(heap, self.handle);
+                for slot in 0..self.fields.len() {
+                    if let Some(list) = list_in(&self.fields, heap, self.handle, slot) {
+                        let _ = heap.watch_list(list);
+                    }
+                }
             }
             _ => self.seen.forget(),
         }
+    }
+
+    /// Whether `shadow` is still what the object holds.
+    fn is_current(&self, heap: &mut Heap) -> bool {
+        is_current(self.seen, &self.fields, heap, self.handle)
+    }
+
+    /// Whether the host hears of the next change to it.
+    fn is_watched(&self, heap: &Heap) -> bool {
+        heap.is_watched(self.handle) && self.lists(heap).all(|list| heap.is_list_watched(list))
+    }
+
+    /// The lists among its properties.
+    fn lists(&self, heap: &Heap) -> impl Iterator<Item = Handle<List>> {
+        (0..self.fields.len()).filter_map(|slot| list_in(&self.fields, heap, self.handle, slot))
     }
 
     /// Shows what the component made of the properties a script has `written`, and what else is another value now.
@@ -4122,6 +4171,20 @@ pub(super) fn put(
     heap.set_field(object, name, value)?;
     *slot = heap.resolve_slot(object, name).unwrap_or_default();
     Ok(())
+}
+
+/// The list in field `slot` of a component's view, if the field stands for a property.
+fn list_in(fields: &[(Text, Option<usize>)], heap: &Heap, object: Handle<Object>, slot: usize) -> Option<Handle<List>> {
+    fields[slot].1?;
+    match heap.get_slot(object, slot) {
+        Some(Value::List(list)) => Some(*list),
+        _ => None,
+    }
+}
+
+fn is_current(seen: Seen, fields: &[(Text, Option<usize>)], heap: &mut Heap, object: Handle<Object>) -> bool {
+    let mut lists = (0..fields.len()).filter_map(|slot| list_in(fields, heap, object, slot));
+    lists.all(|list| heap.is_list_watched(list)) && seen.is_current(heap, object)
 }
 
 /// Writes a component property into its view.
