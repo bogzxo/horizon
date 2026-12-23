@@ -53,19 +53,18 @@ pub struct TextureFile {
     pub file: PathBuf,
     /// Width and height of the largest mip.
     pub size: u32,
-    /// Whether the numbers are used as they are. Otherwise they are sRGB.
-    pub linear: bool,
+    pub kind: TextureKind,
 }
 
-/// Whether [`TextureFile::load_bc7`] can make BC7 here. Telephones and browsers get their textures as they are.
+/// Whether [`TextureFile::load_bc7`] can make blocks here. Telephones and browsers get their textures as they are.
 pub const HAS_BC7: bool = cfg!(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")));
 
 impl TextureFile {
-    /// Reads all mips in BC7, for a device that has it. The first time it makes them, which takes longer. Slow, so
-    /// call it on a worker. Without [`HAS_BC7`] it is the same as [`load`](Self::load).
+    /// Reads all mips in BC7, or BC5 for a normal map, for a device that has them. The first time it makes them,
+    /// which takes longer. Slow, so call it on a worker. Without [`HAS_BC7`] it is the same as [`load`](Self::load).
     pub fn load_bc7(&self) -> Result<CookedTexture, CookFailure> {
         #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
-        return super::bc7::load(self);
+        return super::blocks::load(self);
         #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
         self.load()
     }

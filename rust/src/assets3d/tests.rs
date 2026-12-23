@@ -536,7 +536,10 @@ fn a_changed_texture_does_not_cook_the_mesh_again() {
     assert_eq!((wall.name.as_str(), wall.normal_map), ("wall", None));
     let color = &first.textures[wall.base_color_map.unwrap()];
     let orm = &first.textures[wall.orm_map.unwrap()];
-    assert_eq!((color.size, color.linear, orm.linear, first.textures.len()), (512, false, true, 2));
+    assert_eq!(
+        (color.size, color.kind, orm.kind, first.textures.len()),
+        (512, TextureKind::Color, TextureKind::Data, 2)
+    );
     assert_eq!(color.load().unwrap().mips[9], [10, 20, 30, 255]);
     assert_eq!(orm.load().unwrap().mips[0][..3], [255, 10, 255]);
 
@@ -711,9 +714,9 @@ fn a_texture_layer_is_used_again_after_a_whole_frame() {
         set.collect(&mut sent);
         (!set.is_loading()).then_some(())
     });
-    assert_eq!((set.handle(color.id), set.handle(data.id)), (0x8000, 0xC000));
+    assert_eq!((set.handle(color.id), set.handle(data.id)), (0x8000, 0xA000));
     let of = |handle| &sent.iter().find(|(sent, _)| *sent == handle).unwrap().1.mips[9];
-    assert_eq!((sent.len(), of(0x8000)[0], of(0xC000)[0]), (2, 1, 2));
+    assert_eq!((sent.len(), of(0x8000)[0], of(0xA000)[0]), (2, 1, 2));
 
     // Two layers, and one of them has two users.
     set.acquire(&others[0]).unwrap();
@@ -754,19 +757,24 @@ fn a_texture_layer_is_used_again_after_a_whole_frame() {
     });
     let mut handles: Vec<_> = sent.iter().map(|(handle, _)| *handle).collect();
     handles.sort_unstable();
-    assert_eq!(handles, [0x8000, 0x8001, 0xC000]);
+    assert_eq!(handles, [0x8000, 0x8001, 0xA000]);
     assert!(!set.collect(&mut sent));
 }
 
-/// The largest and the mean difference of a level in BC7 from what it was made of.
-fn bc7_error(blocks: &[u8], mip: &[u8], size: usize) -> (u8, f64) {
+/// The largest and the mean difference of a level in BC7 from what it was made of, or of its red and green in BC5.
+fn block_error(blocks: &[u8], mip: &[u8], size: usize, two: bool) -> (u8, f64) {
     assert_eq!(blocks.len(), size.div_ceil(4).pow(2) * 16);
     let (mut most, mut sum) = (0, 0.0);
     for (number, block) in blocks.chunks(16).enumerate() {
         let mut texels = [0; 64];
-        bcdec_rs::bc7(block, &mut texels, 16);
+        let channels = if two { 2 } else { 4 };
+        if two {
+            bcdec_rs::bc5(block, &mut texels[..32], 8, false);
+        } else {
+            bcdec_rs::bc7(block, &mut texels, 16);
+        }
         let (left, top) = (number % size.div_ceil(4) * 4, number / size.div_ceil(4) * 4);
-        for (at, texel) in texels.chunks(4).enumerate() {
+        for (at, texel) in texels.chunks(channels).take(16).enumerate() {
             let (x, y) = (left + at % 4, top + at / 4);
             if x < size && y < size {
                 for (found, wanted) in texel.iter().zip(&mip[(y * size + x) * 4..]) {
@@ -776,11 +784,11 @@ fn bc7_error(blocks: &[u8], mip: &[u8], size: usize) -> (u8, f64) {
             }
         }
     }
-    (most, sum / (size * size * 4) as f64)
+    (most, sum / (size * size * if two { 2 } else { 4 }) as f64)
 }
 
 #[test]
-fn bc7_looks_like_the_picture_and_is_made_once() {
+fn blocks_look_like_the_picture_and_are_made_once() {
     let project = Project::new();
     let mut service = project.service();
     // Slopes of colour, once opaque and once with a hole in the alpha.
@@ -798,7 +806,7 @@ fn bc7_looks_like_the_picture_and_is_made_once() {
         let made = file.load_bc7().unwrap();
         assert_eq!((made.format, made.size, made.mips.len()), (TextureFormat3D::Bc7, 512, 10));
         for (level, (blocks, mip)) in made.mips.iter().zip(&plain.mips).enumerate() {
-            let (most, mean) = bc7_error(blocks, mip, 512 >> level);
+            let (most, mean) = block_error(blocks, mip, 512 >> level, false);
             // Small levels have as many colours in a block as large ones have in a hundred.
             assert!(
                 level > 2 || (most <= 12 && mean < 1.5),
@@ -816,17 +824,56 @@ fn bc7_looks_like_the_picture_and_is_made_once() {
         assert!(matches!(file.load_bc7(), Err(CookFailure::File { .. })), "the picture is gone too");
     }
 
+    // Bumps all over, down to the levels where a block has only a few texels.
+    let bumps = image::RgbImage::from_fn(512, 512, |x, y| {
+        let slope = |at: u32| (at as f32 * 0.05).sin() * 0.6;
+        let normal = Vec3::new(slope(x), slope(y), 1.0).normalize();
+        image::Rgb((normal * 127.5 + 127.5).round().to_array().map(|v| v as u8))
+    });
+    bumps.save(project.0.join("bumps.png")).unwrap();
+    let ticket = service.request_texture(TextureSource::File(AssetPath::new("bumps.png")), TextureKind::Normal);
+    let normals = wait("the texture", || ended(service.texture_state(ticket))).unwrap();
+    let (plain, made) = (normals.load().unwrap(), normals.load_bc7().unwrap());
+    assert_eq!((made.format, made.size, made.mips.len()), (TextureFormat3D::Bc5, 512, 10));
+    for (level, (blocks, mip)) in made.mips.iter().zip(&plain.mips).enumerate() {
+        let (most, mean) = block_error(blocks, mip, 512 >> level, true);
+        // Eight steps between the lowest and the highest of a block, and a slope is twice as steep on each level.
+        assert!(level > 2 || (most <= 4 && mean < 1.0), "level {level}: {most} at most, {mean:.2} on average");
+        assert!(mean < 6.0, "level {level}: {mean:.2} on average");
+    }
+    std::fs::remove_file(&normals.file).unwrap();
+    assert_eq!(normals.load_bc7().unwrap().mips, made.mips);
+
     // A set loads all of its textures in the format it was made for.
     let ticket = service.request_texture(TextureSource::File(AssetPath::new("opaque.png")), TextureKind::Data);
     let file = wait("the texture", || ended(service.texture_state(ticket))).unwrap();
     let mut set = TextureSet::new(WorkScheduler::new(2), 256).with_bc7(true);
     set.acquire(&file).unwrap();
+    set.acquire(&normals).unwrap();
     let mut sent = vec![];
     wait("loading", || {
         set.collect(&mut sent);
         (!set.is_loading()).then_some(())
     });
-    assert_eq!((sent.len(), sent[0].1.format), (1, TextureFormat3D::Bc7));
+    sent.sort_by_key(|(handle, _)| *handle);
+    let formats: Vec<_> = sent.iter().map(|(handle, texture)| (*handle, texture.format)).collect();
+    assert_eq!(formats, [(0xA000, TextureFormat3D::Bc7), (0xC000, TextureFormat3D::Bc5)]);
+}
+
+/// The renderer hears of all of them before the first has arrived, so its arrays grow once.
+#[test]
+fn a_texture_set_says_how_many_layers_it_gave_out() {
+    let file = |number: u32, size, kind| TextureFile {
+        id: digest(&number.to_le_bytes()),
+        name: "a".into(),
+        file: "missing.png".into(),
+        size,
+        kind,
+    };
+    let mut set = TextureSet::new(WorkScheduler::new(1), 256);
+    (0..129).for_each(|number| set.acquire(&file(number, 2048, TextureKind::Color)).unwrap());
+    (200..203).for_each(|number| set.acquire(&file(number, 512, TextureKind::Normal)).unwrap());
+    assert_eq!(set.layers(), [0, 0, 129, 0, 0, 0, 0, 0, 3, 0, 0, 0]);
 }
 
 #[test]
@@ -1165,16 +1212,16 @@ fn speed_of_a_texture() {
         std::fs::write(&file, &png).unwrap();
         lap("PNG to the disk");
         let made = CookedTexture { format: TextureFormat3D::Rgba8, size, mips };
-        std::hint::black_box(super::bc7::encode(&made));
-        lap("BC7");
+        std::hint::black_box(super::blocks::encode(&made, kind));
+        lap("blocks");
         let id = digest(&[]);
-        let cooked = TextureFile { id, name: "a".into(), file, size, linear: kind != TextureKind::Color };
+        let cooked = TextureFile { id, name: "a".into(), file, size, kind };
         cooked.load().unwrap();
         lap("PNG back");
         cooked.load_bc7().unwrap();
-        lap("PNG back, BC7 and to the disk");
+        lap("PNG back, blocks and to the disk");
         cooked.load_bc7().unwrap();
-        lap("BC7 back");
+        lap("blocks back");
     }
     let count = pictures.split(';').count() as f64;
     sums.iter().for_each(|(name, sum)| println!("{:8.1} ms {name}", sum / count));

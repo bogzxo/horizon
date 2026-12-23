@@ -317,6 +317,7 @@ impl Extractor3D {
             out.light_probes.extend_from_slice(&self.light_probes);
             self.meshes.send(taken, &mut out.meshes);
             self.textures.send(&mut out.textures);
+            out.texture_layers = self.textures.layers();
             for request in views {
                 let (from, camera) = match (request.camera, own) {
                     (Some(camera), _) => (None, camera),

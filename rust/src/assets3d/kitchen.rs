@@ -133,7 +133,7 @@ struct RecordedTexture {
     id: CookId,
     name: String,
     size: u32,
-    linear: bool,
+    kind: TextureKind,
 }
 
 /// Reads the files of the project for one job, and remembers which.
@@ -579,7 +579,7 @@ impl Kitchen {
             save(&file, live, |out| texture::write(size, &mips, out).map_err(|e| file_failure(&file, e)))?;
             count(&self.counts.textures);
         }
-        Ok(RecordedTexture { id, name: image.name.clone(), size, linear: kind != TextureKind::Color })
+        Ok(RecordedTexture { id, name: image.name.clone(), size, kind })
     }
 
     /// Takes the clusters of a triangle mesh from the cache, or makes them.
@@ -654,8 +654,8 @@ impl Kitchen {
     }
 
     fn texture_file(&self, texture: RecordedTexture) -> TextureFile {
-        let RecordedTexture { id, name, size, linear } = texture;
-        TextureFile { id, name: name.into(), file: self.texture_path(id), size, linear }
+        let RecordedTexture { id, name, size, kind } = texture;
+        TextureFile { id, name: name.into(), file: self.texture_path(id), size, kind }
     }
 
     fn serve_record(&self, record: Record, mesh: StreamedMesh) -> CookedMesh {

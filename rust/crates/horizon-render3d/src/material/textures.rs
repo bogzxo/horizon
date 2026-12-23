@@ -1,5 +1,5 @@
-//! The maps of all materials in eight texture arrays: four sizes, each once sRGB and once linear (plan
-//! section 6.3). A material names a map by a handle, and [`MapArrays::upload`] brings its texels.
+//! The maps of all materials in twelve texture arrays: four sizes, each for colours, for plain numbers and for
+//! normals (plan section 6.3). A material names a map by a handle, and [`MapArrays::upload`] brings its texels.
 
 use std::sync::Arc;
 
@@ -7,33 +7,46 @@ use wgpu::{BindGroupLayoutEntry, ShaderStages, TextureFormat, TextureSampleType,
 
 use crate::pass::{texture, uniform};
 use crate::resources::{Gpu, uniform_buffer};
-use crate::{CookedTexture, TextureFormat3D};
+use crate::{CookedTexture, TEXTURE_ARRAYS as ARRAYS, TextureFormat3D};
 
-const ARRAYS: usize = 8;
 /// Layers every WebGPU device has, and the most `maps_ready` in `resolve.wgsl` has bits for.
 pub const MAX_LAYERS: u32 = 256;
-/// Layers of an array of each size when its first texture arrives. It doubles from there. An `Rgba8` layer of
-/// 4096 px takes 85 MiB with its levels.
+/// Layers of an array of each size when its first texture arrives. An `Rgba8` layer of 4096 px takes 85 MiB with
+/// its levels.
 pub const FIRST_LAYERS: [u32; 4] = [16, 16, 4, 1];
+/// An array doubles until it grows by this many layers, which take 85 MiB in blocks, and by as many after that. One
+/// texture more than an array has room for costs no more than that.
+const STEP: [u32; 4] = [256, 64, 16, 4];
+const LAYER_BITS: u32 = 11;
 
-/// The handle of a map: `linear` is false for base colour and emissive maps. The size is one of 512, 1024, 2048
-/// and 4096.
-pub const fn map_handle(size: u32, linear: bool, layer: u32) -> u16 {
-    assert!(size.is_power_of_two() && size >= 512 && size <= 4096 && layer < 4096);
-    let class = size.ilog2() - 9 + if linear { 4 } else { 0 };
-    (1 << 15 | class << 12 | layer) as u16
+/// What the numbers of a map are, which decides its array.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapKind {
+    /// sRGB, for base colour and emission.
+    Color,
+    /// Occlusion, roughness and metallic.
+    Data,
+    /// Shaders read red and green only.
+    Normal,
+}
+
+/// The handle of a map. The size is one of 512, 1024, 2048 and 4096.
+pub const fn map_handle(size: u32, kind: MapKind, layer: u32) -> u16 {
+    assert!(size.is_power_of_two() && size >= 512 && size <= 4096 && layer < 1 << LAYER_BITS);
+    let class = size.ilog2() - 9 + 4 * kind as u32;
+    (1 << 15 | class << LAYER_BITS | layer) as u16
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MapError {
-    #[error("texture {handle:#06x} has no valid handle: bit 15 has to be set")]
+    #[error("texture {handle:#06x} has no valid handle: bit 15 has to be set, and there are 12 arrays")]
     NotAHandle { handle: u16 },
     #[error("texture {handle:#06x} belongs in an array of {expected} px and has {size} px")]
     WrongSize { handle: u16, expected: u32, size: u32 },
     #[error("texture {handle:#06x} lacks a level or has one of a wrong length")]
     WrongLevels { handle: u16 },
-    #[error("texture {handle:#06x} is BC7, which this device can't read")]
-    NoBc7 { handle: u16 },
+    #[error("texture {handle:#06x} is in blocks, which this device can't read")]
+    NoBlocks { handle: u16 },
     #[error("texture {handle:#06x} is {format:?}, and the textures of its array are not")]
     MixedFormats { handle: u16, format: TextureFormat3D },
     #[error("texture {handle:#06x} is past the {layers} layers a texture array can have here")]
@@ -45,7 +58,7 @@ const fn map(binding: u32, stages: ShaderStages) -> BindGroupLayoutEntry {
 }
 
 /// Group 3 as `resolve.wgsl` declares it.
-pub const fn map_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; 10] {
+pub const fn map_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; ARRAYS + 2] {
     [
         map(0, stages),
         map(1, stages),
@@ -55,13 +68,17 @@ pub const fn map_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; 10] {
         map(5, stages),
         map(6, stages),
         map(7, stages),
+        map(8, stages),
+        map(9, stages),
+        map(10, stages),
+        map(11, stages),
         BindGroupLayoutEntry {
-            binding: 8,
+            binding: ARRAYS as u32,
             visibility: stages,
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         },
-        uniform::<[u32; READY_WORDS]>(9, stages),
+        uniform::<[u32; READY_WORDS]>(ARRAYS as u32 + 1, stages),
     ]
 }
 
@@ -150,8 +167,8 @@ struct Place {
 impl Place {
     fn of(handle: u16) -> Result<Self, MapError> {
         let word = u32::from(handle);
-        let place = Self { handle, array: (word >> 12 & 7) as usize, layer: word & 0xfff };
-        if word >> 15 == 0 { Err(MapError::NotAHandle { handle }) } else { Ok(place) }
+        let place = Self { handle, array: (word >> LAYER_BITS & 15) as usize, layer: word & ((1 << LAYER_BITS) - 1) };
+        if word >> 15 == 0 || place.array >= ARRAYS { Err(MapError::NotAHandle { handle }) } else { Ok(place) }
     }
     fn size(self) -> u32 {
         512 << (self.array & 3)
@@ -160,6 +177,7 @@ impl Place {
 
 fn gpu_format(format: TextureFormat3D, linear: bool) -> TextureFormat {
     match (format, linear) {
+        (TextureFormat3D::Bc5, _) => TextureFormat::Bc5RgUnorm,
         (TextureFormat3D::Rgba8, false) => TextureFormat::Rgba8UnormSrgb,
         (TextureFormat3D::Rgba8, true) => TextureFormat::Rgba8Unorm,
         (TextureFormat3D::Bc7, false) => TextureFormat::Bc7RgbaUnormSrgb,
@@ -171,18 +189,18 @@ fn gpu_format(format: TextureFormat3D, linear: bool) -> TextureFormat {
 fn level_layout(format: TextureFormat3D, size: u32) -> (u32, u32, u32) {
     match format {
         TextureFormat3D::Rgba8 => (size * 4, size, size),
-        TextureFormat3D::Bc7 => (size.div_ceil(4) * 16, size.div_ceil(4), size.next_multiple_of(4)),
+        TextureFormat3D::Bc7 | TextureFormat3D::Bc5 => (size.div_ceil(4) * 16, size.div_ceil(4), size.next_multiple_of(4)),
     }
 }
 
 /// Whether a texture fits its handle, on a device with `layers` layers.
-fn check(place: Place, texture: &CookedTexture, bc7: bool, layers: u32) -> Result<(), MapError> {
+fn check(place: Place, texture: &CookedTexture, blocks: bool, layers: u32) -> Result<(), MapError> {
     let (handle, expected, size) = (place.handle, place.size(), texture.size);
     if size != expected {
         return Err(MapError::WrongSize { handle, expected, size });
     }
-    if texture.format == TextureFormat3D::Bc7 && !bc7 {
-        return Err(MapError::NoBc7 { handle });
+    if texture.format != TextureFormat3D::Rgba8 && !blocks {
+        return Err(MapError::NoBlocks { handle });
     }
     if place.layer >= layers {
         return Err(MapError::NoLayer { handle, layers });
@@ -197,11 +215,11 @@ fn check(place: Place, texture: &CookedTexture, bc7: bool, layers: u32) -> Resul
     Ok(())
 }
 
-/// Layers for an array that has `have`, starts with `first` and needs `needed`, of which there can be `most`.
-fn grown(have: u32, first: u32, needed: u32, most: u32) -> u32 {
-    let mut layers = have.max(first);
+/// Layers for an array of the size with this index that has `have` and needs `needed`, of which there can be `most`.
+fn grown(size: usize, have: u32, needed: u32, most: u32) -> u32 {
+    let mut layers = have.max(FIRST_LAYERS[size]);
     while layers < needed {
-        layers *= 2;
+        layers += layers.min(STEP[size]);
     }
     layers.min(most)
 }
@@ -212,15 +230,23 @@ pub struct MapArrays {
     /// None is made before its first texture arrives.
     arrays: [Option<(wgpu::Texture, TextureFormat3D)>; ARRAYS],
     ready: [u32; READY_WORDS],
+    /// Layers that will be needed, see [`expect`](Self::expect).
+    expected: [u16; ARRAYS],
 }
 
 impl MapArrays {
     pub fn new(gpu: &Gpu) -> Self {
-        Self { maps: Maps::empty(gpu), arrays: Default::default(), ready: [0; READY_WORDS] }
+        Self { maps: Maps::empty(gpu), arrays: Default::default(), ready: [0; READY_WORDS], expected: [0; ARRAYS] }
     }
 
     pub fn maps(&self) -> &Maps {
         &self.maps
+    }
+
+    /// How many layers of each array are given out. An array that grows then has room for all of them, and none
+    /// grows for this alone.
+    pub fn expect(&mut self, layers: [u16; ARRAYS]) {
+        self.expected = layers;
     }
 
     /// Takes in new textures and replaces those whose handle is in use. The good ones are used even if others
@@ -286,9 +312,9 @@ impl MapArrays {
             return;
         }
         let (size, linear) = (512u32 << (array & 3), array >= 4);
-        let label = format!("{} maps of {size} px", if linear { "linear" } else { "sRGB" });
+        let label = format!("{} maps of {size} px", ["sRGB", "linear", "normal"][array / 4]);
         let mips = size.ilog2() + 1;
-        let layers = grown(have, FIRST_LAYERS[array & 3], needed, most);
+        let layers = grown(array & 3, have, needed.max(self.expected[array].into()), most);
         let larger = array_texture(gpu, &label, size, layers, mips, gpu_format(format, linear));
         if let Some((old, _)) = &self.arrays[array] {
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(&label) });
@@ -322,25 +348,36 @@ mod tests {
 
     #[test]
     fn a_handle_names_its_array_and_layer() {
-        for (size, linear, layer, class) in [(512, false, 0, 0), (4096, false, 255, 3), (512, true, 7, 4), (2048, true, 9, 6)] {
-            let handle = map_handle(size, linear, layer);
-            assert_eq!(u32::from(handle), 1 << 15 | class << 12 | layer);
+        for (size, kind, layer, class) in [
+            (512, MapKind::Color, 0, 0),
+            (4096, MapKind::Color, 255, 3),
+            (512, MapKind::Data, 7, 4),
+            (2048, MapKind::Data, 9, 6),
+            (4096, MapKind::Normal, 2047, 11),
+        ] {
+            let handle = map_handle(size, kind, layer);
+            assert_eq!(u32::from(handle), 1 << 15 | class << 11 | layer);
             let place = Place::of(handle).unwrap();
             assert_eq!((place.size(), place.array, place.layer), (size, class as usize, layer));
         }
-        assert_eq!(Place::of(0).err(), Some(MapError::NotAHandle { handle: 0 }));
+        for handle in [0, 0xe000] {
+            assert_eq!(Place::of(handle).err(), Some(MapError::NotAHandle { handle }));
+        }
     }
 
     #[test]
     fn textures_that_do_not_fit_are_named() {
-        let handle = map_handle(1024, false, 20);
+        let handle = map_handle(1024, MapKind::Color, 20);
         let place = Place::of(handle).unwrap();
+        for format in [TextureFormat3D::Bc7, TextureFormat3D::Bc5] {
+            let good = cooked(format, 1024);
+            assert_eq!(good.mips.iter().rev().map(Vec::len).take(4).collect::<Vec<_>>(), [16, 16, 16, 64]);
+            assert_eq!(check(place, &good, true, 256), Ok(()));
+            assert_eq!(check(place, &good, false, 256), Err(MapError::NoBlocks { handle }));
+        }
         let good = cooked(TextureFormat3D::Bc7, 1024);
-        assert_eq!(good.mips.iter().rev().map(Vec::len).take(4).collect::<Vec<_>>(), [16, 16, 16, 64]);
-        assert_eq!(check(place, &good, true, 256), Ok(()));
-        assert_eq!(check(place, &good, false, 256), Err(MapError::NoBc7 { handle }));
         assert_eq!(check(place, &good, true, 20), Err(MapError::NoLayer { handle, layers: 20 }));
-        assert!(MapError::NoLayer { handle, layers: 20 }.to_string().contains("0x9014"));
+        assert!(MapError::NoLayer { handle, layers: 20 }.to_string().contains("0x8814"));
         let wrong = cooked(TextureFormat3D::Rgba8, 512);
         assert_eq!(check(place, &wrong, true, 256), Err(MapError::WrongSize { handle, expected: 1024, size: 512 }));
         let changes: [fn(&mut CookedTexture); 3] =
@@ -353,17 +390,20 @@ mod tests {
     }
 
     #[test]
-    fn arrays_start_small_and_double() {
-        for (have, needed, layers) in [(0, 1, 16), (0, 16, 16), (0, 17, 32), (16, 17, 32), (16, 100, 128), (128, 256, 256)] {
-            assert_eq!(grown(have, FIRST_LAYERS[0], needed, 256), layers);
-            assert_eq!(grown(have, FIRST_LAYERS[1], needed, 256), layers);
+    fn arrays_start_small_and_grow_by_no_more_than_a_step() {
+        let sizes = [
+            vec![(0, 1, 16), (0, 17, 32), (16, 17, 32), (16, 100, 128), (128, 129, 256)],
+            vec![(0, 1, 16), (16, 17, 32), (64, 65, 128), (128, 129, 192), (192, 256, 256)],
+            // The 129th texture of 2048 px costs as much as sixteen of them.
+            vec![(0, 1, 4), (4, 5, 8), (16, 17, 32), (32, 33, 48), (128, 129, 144), (0, 129, 144), (240, 250, 256)],
+            vec![(0, 1, 1), (0, 3, 4), (1, 2, 2), (4, 5, 8), (8, 9, 12), (12, 14, 16)],
+        ];
+        for (size, cases) in sizes.iter().enumerate() {
+            for (have, needed, layers) in cases {
+                assert_eq!(grown(size, *have, *needed, 256), *layers, "{} px: {have}, {needed}", 512 << size);
+            }
         }
-        for (have, needed, layers) in [(0, 1, 4), (0, 5, 8), (4, 5, 8), (8, 200, 256)] {
-            assert_eq!(grown(have, FIRST_LAYERS[2], needed, 256), layers);
-        }
-        for (have, needed, layers) in [(0, 1, 1), (0, 3, 4), (1, 2, 2), (2, 3, 4)] {
-            assert_eq!(grown(have, FIRST_LAYERS[3], needed, 256), layers);
-        }
-        assert_eq!(grown(64, 16, 90, 100), 100);
+        assert_eq!(grown(2, 64, 90, 100), 96);
+        assert_eq!(grown(2, 64, 99, 100), 100);
     }
 }

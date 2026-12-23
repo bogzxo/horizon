@@ -6,29 +6,33 @@
 @group(3) @binding(1) var color_maps_1024: texture_2d_array<f32>;
 @group(3) @binding(2) var color_maps_2048: texture_2d_array<f32>;
 @group(3) @binding(3) var color_maps_4096: texture_2d_array<f32>;
-@group(3) @binding(4) var linear_maps_512: texture_2d_array<f32>;    // normal, and occlusion, roughness, metallic
+@group(3) @binding(4) var linear_maps_512: texture_2d_array<f32>;    // occlusion, roughness, metallic
 @group(3) @binding(5) var linear_maps_1024: texture_2d_array<f32>;
 @group(3) @binding(6) var linear_maps_2048: texture_2d_array<f32>;
 @group(3) @binding(7) var linear_maps_4096: texture_2d_array<f32>;
-@group(3) @binding(8) var map_sampler: sampler;
+@group(3) @binding(8) var normal_maps_512: texture_2d_array<f32>;    // red and green, the rest may be missing
+@group(3) @binding(9) var normal_maps_1024: texture_2d_array<f32>;
+@group(3) @binding(10) var normal_maps_2048: texture_2d_array<f32>;
+@group(3) @binding(11) var normal_maps_4096: texture_2d_array<f32>;
+@group(3) @binding(12) var map_sampler: sampler;
 /// A bit for each layer of each array: whether its texture has arrived.
-@group(3) @binding(9) var<uniform> maps_ready: array<vec4<u32>, 16>;
+@group(3) @binding(13) var<uniform> maps_ready: array<vec4<u32>, 24>;
 
 const MATERIAL_SLOPE_ACCENT = 1u; const MATERIAL_TRIPLANAR = 2u; const MATERIAL_TWO_SIDED = 4u;
 const MAP_LAYERS = 256u;
 
 fn has_map(handle: u32) -> bool {
-    let layer = handle & 4095u;
+    let layer = handle & 2047u;
     if (handle & 0x8000u) == 0u || layer >= MAP_LAYERS { return false; }
-    let bit = ((handle >> 12u) & 7u) * MAP_LAYERS + layer;
+    let bit = ((handle >> 11u) & 15u) * MAP_LAYERS + layer;
     return ((maps_ready[bit >> 7u][(bit >> 5u) & 3u] >> (bit & 31u)) & 1u) != 0u;
 }
 /// `neutral` stands for a map that a material lacks or that hasn't arrived. With bindless textures only this
 /// function would differ.
 fn sample_map(handle: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, neutral: vec4<f32>) -> vec4<f32> {
     if !has_map(handle) { return neutral; }
-    let layer = handle & 4095u;
-    switch (handle >> 12u) & 7u {
+    let layer = handle & 2047u;
+    switch (handle >> 11u) & 15u {
         case 0u: { return textureSampleGrad(color_maps_512, map_sampler, uv, layer, dx, dy); }
         case 1u: { return textureSampleGrad(color_maps_1024, map_sampler, uv, layer, dx, dy); }
         case 2u: { return textureSampleGrad(color_maps_2048, map_sampler, uv, layer, dx, dy); }
@@ -36,7 +40,11 @@ fn sample_map(handle: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, neutral:
         case 4u: { return textureSampleGrad(linear_maps_512, map_sampler, uv, layer, dx, dy); }
         case 5u: { return textureSampleGrad(linear_maps_1024, map_sampler, uv, layer, dx, dy); }
         case 6u: { return textureSampleGrad(linear_maps_2048, map_sampler, uv, layer, dx, dy); }
-        default: { return textureSampleGrad(linear_maps_4096, map_sampler, uv, layer, dx, dy); }
+        case 7u: { return textureSampleGrad(linear_maps_4096, map_sampler, uv, layer, dx, dy); }
+        case 8u: { return textureSampleGrad(normal_maps_512, map_sampler, uv, layer, dx, dy); }
+        case 9u: { return textureSampleGrad(normal_maps_1024, map_sampler, uv, layer, dx, dy); }
+        case 10u: { return textureSampleGrad(normal_maps_2048, map_sampler, uv, layer, dx, dy); }
+        default: { return textureSampleGrad(normal_maps_4096, map_sampler, uv, layer, dx, dy); }
     }
 }
 

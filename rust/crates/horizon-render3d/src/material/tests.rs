@@ -4,7 +4,7 @@ use glam::{DMat3, DMat4, DVec2, DVec3, DVec4, Quat, Vec2, Vec3, Vec4};
 use horizon_nanite::gpu::*;
 use horizon_nanite::payload::from_octahedral;
 
-use super::textures::map_handle;
+use super::textures::{MapKind, map_handle};
 use super::*;
 use crate::frame::Occlusion;
 use crate::raster::hardware::rig::*;
@@ -118,6 +118,14 @@ fn plain_bc7(size: u32, color: [u8; 4]) -> CookedTexture {
         block.to_le_bytes().repeat((blocks * blocks) as usize)
     });
     CookedTexture { format: TextureFormat3D::Bc7, size, mips: mips.collect() }
+}
+
+/// One colour in BC5, which has its red and green only.
+fn plain_bc5(size: u32, [red, green, ..]: [u8; 4]) -> CookedTexture {
+    let block = [red, red, 0, 0, 0, 0, 0, 0, green, green, 0, 0, 0, 0, 0, 0];
+    let blocks = |level: u32| (size >> level).max(1).div_ceil(4).pow(2) as usize;
+    let mips = (0..=size.ilog2()).map(|level| block.repeat(blocks(level)));
+    CookedTexture { format: TextureFormat3D::Bc5, size, mips: mips.collect() }
 }
 
 fn flat_view(height: f32, extent: [u32; 2]) -> View3D {
@@ -282,13 +290,13 @@ fn mip_choice_matches_hardware_quads() {
             var level = -1.0;
             if visible.x != 0u {
                 let s = surface_at(visible, id.xy);
-                level = sample_map(0xd000u, s.uv * 24.0, s.uv_dx * 24.0, s.uv_dy * 24.0, vec4<f32>(0.0)).r * 255.0 / 20.0;
+                level = sample_map(0xa800u, s.uv * 24.0, s.uv_dx * 24.0, s.uv_dy * 24.0, vec4<f32>(0.0)).r * 255.0 / 20.0;
             }
             out[id.y * 1280u + id.x] = level;
         }";
-    assert_eq!((map_handle(1024, true, 0), TILING), (0xd000, 24.0));
+    assert_eq!((map_handle(1024, MapKind::Data, 0), TILING), (0xa800, 24.0));
     Rig::each(module_path!(), "mip_choice_matches_hardware_quads", |mut rig| {
-        give(&mut rig, vec![(0xd000, painted(1024, |level, _, _| [level as u8 * 20; 4]))]);
+        give(&mut rig, vec![(0xa800, painted(1024, |level, _, _| [level as u8 * 20; 4]))]);
         let mut scene = Scene::new(&[upright_square()]);
         let floor = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
         scene.add(BIN_MASKED, 0, Vec3::new(3.0, -1.5, 0.0), Quat::from_rotation_y(0.6) * floor, Vec3::splat(55.0));
@@ -713,7 +721,7 @@ fn the_masked_bin_cuts_holes() {
     let whole = GpuMaterial { flags: MATERIAL_TWO_SIDED, ..Default::default() };
     let cut = |handle: u16| GpuMaterial { alpha_cutoff: 0.5, base_color_map: handle.into(), ..whole };
     Rig::each(module_path!(), "the_masked_bin_cuts_holes", |mut rig| {
-        let handle = map_handle(512, false, 3);
+        let handle = map_handle(512, MapKind::Color, 3);
         give(&mut rig, vec![(handle, painted(512, dots))]);
         let mut scene = Scene::new(&[upright_square()]);
         let faint = GpuMaterial { base_color: [1.0, 1.0, 1.0, 0.4], ..cut(0) };
@@ -829,31 +837,47 @@ fn one_sided_materials_hide_their_backs_in_the_masked_bin() {
     });
 }
 
-/// One colour in each array, in both formats, before and after an array grows and a layer is replaced.
+/// One colour in each array, in all formats, before and after an array grows and a layer is replaced.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn maps_reach_every_array_and_survive_growth() {
-    let color = |i: u32| [40 + i as u8 * 16, 250 - i as u8 * 19, 100, 255];
+    use MapKind::{Color, Data, Normal};
+    use TextureFormat3D::{Bc5, Bc7, Rgba8};
+    let color = |i: u32| [40 + i as u8 * 12, 250 - i as u8 * 14, 100, 255];
     Rig::each(module_path!(), "maps_reach_every_array_and_survive_growth", |mut rig| {
         assert!(rig.gpu.caps.bc);
-        // (size, linear, layer, BC7). The largest are BC7 only, for the sake of memory.
+        // The largest are in blocks only, for the sake of memory.
         let maps = [
-            (512, false, 0, false),
-            (512, false, 15, false),
-            (1024, false, 2, false),
-            (2048, false, 1, true),
-            (4096, false, 0, true),
-            (512, true, 9, true),
-            (1024, true, 0, false),
-            (2048, true, 3, true),
+            (512, Color, 0, Rgba8),
+            (512, Color, 15, Rgba8),
+            (1024, Color, 2, Rgba8),
+            (2048, Color, 1, Bc7),
+            (4096, Color, 0, Bc7),
+            (512, Data, 9, Bc7),
+            (1024, Data, 0, Rgba8),
+            (2048, Data, 3, Bc7),
+            (512, Normal, 1, Bc5),
+            (1024, Normal, 5, Rgba8),
+            (4096, Normal, 0, Bc5),
         ];
-        let late = [(512, false, 16, false), (512, false, 70, false), (512, true, 40, true), (2048, false, 4, true), (4096, false, 1, true)];
+        let late = [
+            (512, Color, 16, Rgba8),
+            (512, Color, 70, Rgba8),
+            (512, Data, 40, Bc7),
+            (2048, Color, 4, Bc7),
+            (4096, Color, 1, Bc7),
+            (2048, Normal, 2, Bc5),
+        ];
         let all: Vec<_> = maps.iter().chain(&late).copied().collect();
-        let texture = |i: usize, (size, _, _, bc7): (u32, bool, u32, bool)| {
+        let texture = |i: usize, (size, _, _, format): (u32, MapKind, u32, TextureFormat3D)| {
             let color = color(i as u32);
-            if bc7 { plain_bc7(size, color) } else { painted(size, |_, _, _| color) }
+            match format {
+                Rgba8 => painted(size, |_, _, _| color),
+                Bc7 => plain_bc7(size, color),
+                Bc5 => plain_bc5(size, color),
+            }
         };
-        let handles: Vec<_> = all.iter().map(|(size, linear, layer, _)| map_handle(*size, *linear, *layer)).collect();
+        let handles: Vec<_> = all.iter().map(|(size, kind, layer, _)| map_handle(*size, *kind, *layer)).collect();
         let mut scene = Scene::new(&[upright_square()]);
         scene.materials = handles
             .iter()
@@ -870,13 +894,13 @@ fn maps_reach_every_array_and_survive_growth() {
             .collect();
         scene.instance_materials = (0..all.len() as u32).collect();
         for i in 0..all.len() as u32 {
-            let instance = scene.place(Vec3::new(i as f32 - 6.0, 0.0, -3.0), Quat::IDENTITY, Vec3::splat(0.45));
+            let instance = scene.place(Vec3::new(i as f32 - 8.0, 0.0, -3.0), Quat::IDENTITY, Vec3::splat(0.45));
             scene.instances[instance as usize].material_base = i;
             scene.show(BIN_OPAQUE, instance, 0);
         }
         everything_first(&mut scene);
         let mut loaded = rig.load(&scene);
-        let view = flat_view(2.0, [1040, 160]);
+        let view = flat_view(2.0, [1360, 160]);
         let linear_of = |channel: u8| {
             let c = f32::from(channel) / 255.0;
             if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
@@ -894,8 +918,11 @@ fn maps_reach_every_array_and_survive_growth() {
                     assert!((image.normal[at] - Vec3::Z).length() < 0.001, "{place}");
                     continue;
                 };
-                let texel = color.map(|c| if all[i].1 { f32::from(c) / 255.0 } else { linear_of(c) });
-                let rgb = Vec4::from(texel).truncate();
+                let texel = color.map(|c| if all[i].1 == Color { linear_of(c) } else { f32::from(c) / 255.0 });
+                let mut rgb = Vec4::from(texel).truncate();
+                if all[i].3 == Bc5 {
+                    rgb.z = 0.0;
+                }
                 assert!((found - rgb).abs().max_element() < 0.015, "{place}: {found}, not {rgb}");
                 assert!((light - rgb).abs().max_element() < 0.015, "{place}: {light}, not {rgb}");
                 assert!((params.x - rgb.y).abs() < 0.015 && (params.y - rgb.x).abs() < 0.015, "{place}: {params}");
@@ -916,8 +943,8 @@ fn maps_reach_every_array_and_survive_growth() {
         let mut loaded = rig.load(&Scene::new(&[upright_square()]));
         let (scene, material) = (&mut loaded.resources, rig.material.as_mut().unwrap());
         assert_ne!(scene.material_maps.generation(), material.maps().generation());
-        let mixed = map_handle(2048, true, 4);
-        let far = map_handle(512, false, 300);
+        let mixed = map_handle(2048, MapKind::Data, 4);
+        let far = map_handle(512, MapKind::Color, 300);
         let bad = [
             (mixed, Arc::new(painted(2048, |_, _, _| [0; 4]))),
             (far, Arc::new(painted(512, |_, _, _| [0; 4]))),
@@ -932,8 +959,8 @@ fn maps_reach_every_array_and_survive_growth() {
         assert_eq!(scene.material_maps.generation(), material.maps().generation());
         let mut plain = rig.gpu.clone();
         plain.caps.bc = false;
-        let handle = map_handle(4096, true, 0);
-        assert_eq!(material.upload(&plain, scene, &[(handle, Arc::new(plain_bc7(4096, [0; 4])))]), [MapError::NoBc7 { handle }]);
+        let handle = map_handle(4096, MapKind::Data, 0);
+        assert_eq!(material.upload(&plain, scene, &[(handle, Arc::new(plain_bc7(4096, [0; 4])))]), [MapError::NoBlocks { handle }]);
         check(&mut rig, &colors);
     });
 }
@@ -943,12 +970,12 @@ fn maps_reach_every_array_and_survive_growth() {
 #[ignore = "needs a GPU with mesh shaders"]
 fn normals_follow_scale_mirrors_and_maps() {
     Rig::each(module_path!(), "normals_follow_scale_mirrors_and_maps", |mut rig| {
-        let handle = map_handle(512, true, 0);
+        let handle = map_handle(512, MapKind::Normal, 0);
         // Tilted to the right and, less, to the top of the image.
         let tilt = Vec3::new(0.5, 0.3, (1.0f32 - 0.25 - 0.09).sqrt());
         let texel = (tilt * 0.5 + 0.5) * 255.0;
         let texel = [texel.x, texel.y, texel.z, 255.0].map(|v| v.round() as u8);
-        give(&mut rig, vec![(handle, painted(512, |_, _, _| texel))]);
+        give(&mut rig, vec![(handle, plain_bc5(512, texel))]);
         let slanted = Vec3::new(0.35, -0.2, 0.9).normalize();
         let mut shapes = [upright_square(), upright_square()];
         shapes[0].normals = vec![slanted; 4];
@@ -1010,7 +1037,7 @@ fn normals_follow_scale_mirrors_and_maps() {
 #[ignore = "needs a GPU with mesh shaders"]
 fn triplanar_maps_lie_in_metres() {
     Rig::each(module_path!(), "triplanar_maps_lie_in_metres", |mut rig| {
-        let (color, normal) = (map_handle(512, false, 0), map_handle(512, true, 0));
+        let (color, normal) = (map_handle(512, MapKind::Color, 0), map_handle(512, MapKind::Normal, 0));
         let quarters = |level: u32, x: u32, y: u32| {
             let half = (256 >> level).max(1);
             [if x < half { 255 } else { 0 }, if y < half { 255 } else { 0 }, 0, 255]
@@ -1255,20 +1282,20 @@ fn resolve_and_shade_times() {
         let view = View3D { extent: [2560, 1440], ..Default::default() };
         let mut random = Random(13);
         let noise = |_: u32, x: u32, y: u32| ((x * 7919) ^ (y * 104_729)).to_le_bytes().map(|b| b | 0x40);
-        let handles = [0, 1, 2, 3].map(|layer| (map_handle(1024, false, layer), map_handle(1024, true, layer)));
+        let handles = [0, 1, 2, 3].map(|layer| [MapKind::Color, MapKind::Data, MapKind::Normal].map(|kind| map_handle(1024, kind, layer)));
         let texture = Arc::new(painted(1024, noise));
-        let maps: Vec<_> = handles.iter().flat_map(|(c, l)| [(*c, texture.clone()), (*l, texture.clone())]).collect();
+        let maps: Vec<_> = handles.iter().flatten().map(|handle| (*handle, texture.clone())).collect();
         let mut materials_of = [false, true].map(|sun| {
             let mut material = Material::with_sun(&rig.gpu, sun);
             assert_eq!(material.arrays.upload(&rig.gpu, &maps), []);
             Some(material)
         });
         let mapped = |i: usize, shader_class| GpuMaterial {
-            base_color_map: handles[i % 2].0.into(),
-            orm_map: handles[i % 2].1.into(),
-            normal_map: handles[2 + i % 2].1.into(),
+            base_color_map: handles[i % 2][0].into(),
+            orm_map: handles[i % 2][1].into(),
+            normal_map: handles[i % 2][2].into(),
             emissive: [0.1; 3],
-            emissive_map: handles[2 + i % 2].0.into(),
+            emissive_map: handles[2 + i % 2][0].into(),
             clearcoat: 0.5,
             shader_class,
             uv_scale: [4.0; 2],

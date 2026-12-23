@@ -1,4 +1,4 @@
-//! Which texture is in which layer of the renderer's eight arrays.
+//! Which texture is in which layer of the renderer's twelve arrays.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -6,15 +6,15 @@ use std::sync::{Arc, Mutex};
 
 use super::service::locked;
 use super::texture::SIZES;
-use super::{CookFailure, CookId, TextureFile};
+use super::{CookFailure, CookId, TextureFile, TextureKind};
 use crate::core::threading::{WorkItem, WorkScheduler};
-use crate::render3d::api::CookedTexture;
+use crate::render3d::api::{CookedTexture, TEXTURE_ARRAYS};
 
-/// Bits of a handle, from the top: it is one at all, linear or sRGB, the size, the layer. 0 is no texture.
+/// Bits of a handle, from the top: it is one at all, the kind, the size, the layer. 0 is no texture.
 const PRESENT: u16 = 1 << 15;
-const LAYER_BITS: u32 = 12;
+const LAYER_BITS: u32 = 11;
 /// Textures in memory on their way to the GPU: this many whatever they take, and more while all of them together
-/// stay below [`BYTES_AT_ONCE`]. In BC7 one of 2048 pixels takes 6 MB with its mips, and in plain numbers one of 4096
+/// stay below [`BYTES_AT_ONCE`]. In blocks one of 2048 pixels takes 6 MB with its mips, and in plain numbers one of 4096
 /// takes 87 MB.
 const AT_ONCE: usize = 2;
 const MOST_AT_ONCE: usize = 8;
@@ -38,8 +38,8 @@ struct Loading {
 }
 
 /// What a texture takes with all of its mips.
-fn bytes(size: u32, bc7: bool) -> u64 {
-    u64::from(size).pow(2) * if bc7 { 4 } else { 16 } / 3
+fn bytes(size: u32, blocks: bool) -> u64 {
+    u64::from(size).pow(2) * if blocks { 4 } else { 16 } / 3
 }
 
 /// Layers of one array.
@@ -59,8 +59,8 @@ pub struct TextureSet {
     work: Arc<WorkScheduler>,
     most_layers: u32,
     entries: HashMap<CookId, Entry>,
-    /// Four sizes in sRGB, then the same four in linear numbers.
-    arrays: [Layers; 8],
+    /// Four sizes of colours, then the same four of plain numbers and of normals.
+    arrays: [Layers; TEXTURE_ARRAYS],
     waiting: VecDeque<CookId>,
     loading: Vec<Loading>,
     /// Freed layers, and the frame in which they were.
@@ -85,7 +85,7 @@ impl TextureSet {
         }
     }
 
-    /// Loads all textures in BC7, a quarter of the memory. For a device that can read it, and before the first
+    /// Loads all textures in BC7 and normal maps in BC5, a quarter of the memory. For a device that can read it, and before the first
     /// texture: one array has one format.
     pub fn with_bc7(mut self, on: bool) -> Self {
         assert!(self.entries.is_empty(), "the format is chosen before the first texture");
@@ -128,6 +128,12 @@ impl TextureSet {
     /// Why a texture stays 0.
     pub fn failure(&self, id: CookId) -> Option<&CookFailure> {
         self.entries.get(&id)?.failure.as_ref()
+    }
+
+    /// Layers of each array that were ever given out, for
+    /// [`RenderWorld3D::texture_layers`](crate::render3d::api::RenderWorld3D::texture_layers).
+    pub fn layers(&self) -> [u16; TEXTURE_ARRAYS] {
+        self.arrays.each_ref().map(|array| array.end)
     }
 
     /// Whether some textures are still on their way.
@@ -188,7 +194,12 @@ impl TextureSet {
             size: texture.size,
             layers: if size.is_some() { self.most_layers } else { 0 },
         };
-        let class = size.ok_or_else(no_room)? + SIZES.len() * usize::from(texture.linear);
+        let kind = match texture.kind {
+            TextureKind::Color => 0,
+            TextureKind::Data => 1,
+            TextureKind::Normal => 2,
+        };
+        let class = size.ok_or_else(no_room)? + SIZES.len() * kind;
         let layers = &mut self.arrays[class];
         let layer = match layers.free.pop() {
             Some(layer) => layer,

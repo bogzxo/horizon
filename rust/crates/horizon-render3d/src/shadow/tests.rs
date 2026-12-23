@@ -16,7 +16,7 @@ use self::rig::*;
 use self::room::{near_joints, room};
 use self::yard::*;
 use super::{BOX_CAP, PAGE_TEXELS, S_BOXES};
-use crate::material::textures::{MapArrays, map_handle};
+use crate::material::textures::{MapArrays, MapKind, map_handle};
 use crate::light::tests::Stage;
 use crate::{CookedTexture, GiMode, TextureFormat3D};
 
@@ -913,7 +913,7 @@ fn maps_cut_holes_into_shadows() {
             truth.instances.push(instance(BOX, Vec3::new(x, 0.5, 0.0), Quat::from_rotation_y(0.3), edge));
         }
         let mut rig = Rig::new(name, gpu, &meshes(), world);
-        let handle = map_handle(512, false, 3);
+        let handle = map_handle(512, MapKind::Color, 3);
         let level = |level: u32| {
             let side = 512u32 >> level;
             (0..side * side).flat_map(|i| [255, 255, 255, if i / side < side.div_ceil(2) { 255 } else { 0 }]).collect()

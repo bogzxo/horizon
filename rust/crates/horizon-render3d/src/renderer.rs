@@ -102,6 +102,7 @@ impl Render3D {
             (SceneResources::new(gpu, Capacity::new(&first.settings, &gpu.caps)), Passes::new(gpu))
         });
         passes.stream.prepare(gpu, scene, world, &self.jobs);
+        passes.material.expect(world.texture_layers);
         for error in passes.material.upload(gpu, scene, &world.textures) {
             log_warning!("A texture is left out: {error}.");
         }

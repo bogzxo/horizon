@@ -12,6 +12,9 @@ use horizon_nanite::gpu::{GpuEnvironment, GpuInstance, GpuLight, GpuMaterial};
 use crate::grass::GrassField;
 use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
 
+/// Four sizes for each kind of map.
+pub const TEXTURE_ARRAYS: usize = 12;
+
 /// Written by the simulation, read by the renderer. `Send + Sync`, no `Rc`, no references into the world.
 #[derive(Default)]
 pub struct RenderWorld3D {
@@ -35,11 +38,14 @@ pub struct RenderWorld3D {
     /// New since the last epoch.
     pub meshes: Vec<(MeshHandle, Arc<dyn MeshAsset>)>,
     /// New or changed since the last epoch. The number is the handle of section 6.3, so it names the array and
-    /// layer: `1 << 15 | class << 12 | layer`, where `class` is `size_index + 4 * linear`. The size index is 0
-    /// to 3 for 512, 1024, 2048 and 4096. Base colour and emissive maps are sRGB, normal and ORM maps linear.
-    /// Layers count from 0 and none is reserved. A handle of 0 in a material means no map. All textures of one
+    /// layer: `1 << 15 | class << 11 | layer`, where `class` is `size_index + 4 * kind`. The size index is 0
+    /// to 3 for 512, 1024, 2048 and 4096. The kind is 0 for base colour and emissive maps, which are sRGB, 1 for
+    /// ORM maps and 2 for normal maps, which are linear. Layers count from 0 and none is reserved. A handle of 0 in a material means no map. All textures of one
     /// array have the same format.
     pub textures: Vec<(u16, Arc<CookedTexture>)>,
+    /// Layers of each texture array that are given out, whether their textures have arrived or not. An array then
+    /// grows once and not again and again while a scene loads. 0 where nobody knows.
+    pub texture_layers: [u16; TEXTURE_ARRAYS],
 }
 
 impl RenderWorld3D {
@@ -56,6 +62,7 @@ impl RenderWorld3D {
         self.grass.clear();
         self.meshes.clear();
         self.textures.clear();
+        self.texture_layers = [0; TEXTURE_ARRAYS];
         self.environment = GpuEnvironment::default();
     }
 }
@@ -72,6 +79,8 @@ pub struct CookedTexture {
 pub enum TextureFormat3D {
     Rgba8,
     Bc7,
+    /// Red and green only, each as fine as 8 bits. For normal maps.
+    Bc5,
 }
 
 /// The number of a mesh, given out by the simulation and never used twice while a mesh is alive.

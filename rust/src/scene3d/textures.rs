@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::assets3d::{AssetPath, CookId, CookState, CookTicket, TextureFile, TextureKind, TextureSet, TextureSource};
 use crate::core::log_warning;
-use crate::render3d::CookedTexture;
+use crate::render3d::{CookedTexture, TEXTURE_ARRAYS};
 
 use super::meshes::Meshes3D;
 
@@ -244,11 +244,15 @@ impl TextureTable {
     }
 
     pub fn is_loading(&self) -> bool {
-        let cooking = |named: &Named| {
-            named.users > 0 && !named.failed && (named.current.is_none() || named.next.is_some())
-        };
+        let cooking =
+            |named: &Named| named.users > 0 && !named.failed && (named.current.is_none() || named.next.is_some());
         let files = self.set.as_ref().map_or(!self.files.is_empty(), TextureSet::is_loading);
         files || self.named.iter().any(cooking)
+    }
+
+    /// Layers of each of the renderer's arrays that are given out.
+    pub fn layers(&self) -> [u16; TEXTURE_ARRAYS] {
+        self.set.as_ref().map(TextureSet::layers).unwrap_or_default()
     }
 
     /// Everything the renderer has not said it took.

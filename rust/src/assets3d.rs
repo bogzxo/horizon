@@ -20,7 +20,7 @@ use crate::render3d::nanite::mesh3d::import::{ImportError, ImportedMaterial, Mod
 use crate::render3d::nanite::{CollisionMesh, CookError, HMeshError, MeshAsset, SdfVolume};
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
-mod bc7;
+mod blocks;
 pub mod builtin;
 #[cfg(not(target_arch = "wasm32"))]
 mod cache;
