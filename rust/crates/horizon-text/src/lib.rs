@@ -324,14 +324,41 @@ fn pair_for(ch: char) -> Option<char> {
     }
 }
 
-fn map_byte_offset(offset: usize, start: usize, end: usize, new_len: usize) -> usize {
-    if offset >= end {
-        offset.saturating_add(new_len).saturating_sub(end - start)
-    } else if offset > start {
-        start + new_len
-    } else {
-        offset
+/// Where a caret goes that stands inside of `old` while `new` is written over it, both as offsets into them, and
+/// whether the text around it is gone. What the two begin and end with alike is taken as not changed.
+fn map_inside(old: &str, new: &str, offset: usize) -> (usize, bool) {
+    let same = |pairs: &mut dyn Iterator<Item = (char, char)>| -> usize {
+        pairs
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum()
+    };
+    let head = same(&mut old.chars().zip(new.chars()));
+    if offset <= head {
+        return (offset, false);
     }
+    let tail = same(&mut old[head..].chars().rev().zip(new[head..].chars().rev()));
+    if offset >= old.len() - tail {
+        return (new.len() - (old.len() - offset), false);
+    }
+    // The same line and column in what is new.
+    let before = &old[head..offset];
+    let changed = &new[head..new.len() - tail];
+    let lines = before.matches('\n').count();
+    let mut line_start = 0;
+    for _ in 0..lines {
+        match changed[line_start..].find('\n') {
+            Some(end) => line_start += end + 1,
+            None => return (head + changed.len(), true),
+        }
+    }
+    let column = before.len() - before.rfind('\n').map_or(0, |at| at + 1);
+    let line = changed[line_start..].split('\n').next().unwrap_or("");
+    let mut column = column.min(line.len());
+    while !line.is_char_boundary(column) {
+        column -= 1;
+    }
+    (head + line_start + column, true)
 }
 impl TextDocument {
     pub fn new() -> Self {
@@ -428,6 +455,8 @@ impl TextDocument {
         self.box_made = None;
         self.version = self.version.wrapping_add(1);
     }
+    /// Writes `text` over the whole document as one step that can be undone. The caret stays where it was as far as
+    /// the new text goes, with nothing selected.
     pub fn replace(&mut self, text: &str) {
         self.record(EditKind::Other);
         let old_count = self.lines.len();
@@ -446,8 +475,10 @@ impl TextDocument {
         self.record_range(0, old_count, new_count);
         self.lines = new_lines;
         self.folds.clear();
+        // What was selected is gone. Kept, a selection would lie over other text, up to all of it, and the next letter
+        // typed would take its place.
         self.caret = self.clamp(self.caret);
-        self.anchor = self.clamp(self.anchor);
+        self.anchor = self.caret;
         self.extra_carets.clear();
         self.last_kind = EditKind::Other;
         self.touch();
@@ -690,11 +721,31 @@ impl TextDocument {
             let start = offset(edit.start);
             let end = offset(edit.end);
             let len = edit.text.len();
-            caret_off = map_byte_offset(caret_off, start, end, len);
-            anchor_off = map_byte_offset(anchor_off, start, end, len);
-            for (c, a) in &mut extras {
-                *c = map_byte_offset(*c, start, end, len);
-                *a = map_byte_offset(*a, start, end, len);
+            let mut old = None;
+            let mut map = |at: usize| {
+                if at >= end {
+                    (at + len - (end - start), false)
+                } else if at > start {
+                    let old = old.get_or_insert_with(|| self.text_between(edit.start, edit.end));
+                    let (at, gone) = map_inside(old, &edit.text, at - start);
+                    (start + at, gone)
+                } else {
+                    (at, false)
+                }
+            };
+            for (c, a) in std::iter::once((&mut caret_off, &mut anchor_off))
+                .chain(extras.iter_mut().map(|(c, a)| (c, a)))
+            {
+                let selecting = c != a;
+                let (caret, caret_gone) = map(*c);
+                let (anchor, anchor_gone) = map(*a);
+                *c = caret;
+                // A selection that begins or ends in text that is gone would grow over what is new, up to all of it.
+                *a = if selecting && (caret_gone || anchor_gone) {
+                    caret
+                } else {
+                    anchor
+                };
             }
         }
         self.record(EditKind::Other);
@@ -3581,6 +3632,65 @@ mod tests {
         d.undo();
         d.undo();
         assert_eq!(d.text(), "one\nnext");
+    }
+
+    fn at(line: usize, column: usize) -> TextPosition {
+        TextPosition::new(line, column)
+    }
+
+    /// One edit from the first letter to the last, as many formatters send it.
+    fn write_over(d: &mut TextDocument, text: &str) {
+        let last = d.line_count() - 1;
+        let end = at(last, d.line_at(last).len());
+        let start = at(0, 0);
+        let text = text.to_owned();
+        assert!(d.apply_edits(&[TextEdit { start, end, text }]));
+    }
+
+    #[test]
+    fn a_text_written_over_leaves_nothing_selected() {
+        let mut d = doc("one\ntwo\nthree", 1, 2);
+        d.select_all();
+        d.replace("four\nfive");
+        assert!(!d.has_selection());
+        d.type_char('x');
+        assert_eq!(d.text().replacen('x', "", 1), "four\nfive");
+    }
+
+    #[test]
+    fn a_selection_does_not_grow_when_the_text_is_formatted_in_one_edit() {
+        let (old, new) = ("fn a( ) {\nb( ) ;\n}\n", "fn a() {\n    b();\n}\n");
+        let selected = |from: TextPosition, to: TextPosition| {
+            let mut d = TextDocument::from_text(old);
+            d.select(from, to);
+            write_over(&mut d, new);
+            assert_eq!(d.text(), new);
+            (d.selected_text(), d.caret())
+        };
+        // On text that stays it stays, at the start and at the end.
+        assert_eq!(selected(at(0, 0), at(0, 2)), ("fn".into(), at(0, 2)));
+        assert_eq!(selected(at(2, 1), at(2, 0)), ("}".into(), at(2, 0)));
+        // From the start into what is written anew it would have become the whole text.
+        assert_eq!(selected(at(0, 0), at(1, 1)), (String::new(), at(1, 1)));
+        assert_eq!(selected(at(1, 1), at(0, 0)), (String::new(), at(0, 0)));
+        // Everything selected by hand is still everything.
+        assert_eq!(selected(at(0, 0), at(3, 0)).0, new);
+    }
+
+    #[test]
+    fn a_caret_keeps_its_line_when_the_text_is_written_over_in_one_edit() {
+        let mut d = doc("a( )\nb( )\nc( )\nd( )", 2, 1);
+        d.set_extra_carets([TextSelection::new(at(1, 4), at(1, 4))]);
+        write_over(&mut d, "a()\nb()\nc()\nd()");
+        assert_eq!((d.caret(), d.has_selection()), (at(2, 1), false));
+        assert_eq!(d.extra_carets()[0].caret, at(1, 3));
+        // Fewer lines than there were, and letters of several bytes.
+        let mut d = doc("a\nb\nc\nd", 2, 1);
+        write_over(&mut d, "äöü");
+        assert_eq!(d.caret(), at(0, 6));
+        let mut d = doc("x--y", 0, 2);
+        write_over(&mut d, "xäöy");
+        assert_eq!(d.caret(), at(0, 1));
     }
 
     fn type_text(d: &mut TextDocument, text: &str) {
