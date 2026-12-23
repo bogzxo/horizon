@@ -317,3 +317,91 @@ fn a_model_gets_its_wind_without_a_gap() {
     assert!(still.0 != grass.0 && grass.0 != tree.0);
     assert_eq!(wind(&mut stage, WindKind3D::None), still, "and stands still again");
 }
+
+/// A trunk of 3 metres with a branch to the right, both flat and seen from the front.
+fn flat_tree() -> String {
+    let mut text = String::new();
+    let mut strip = |count: usize, at: &dyn Fn(f32) -> [Vec3; 2]| {
+        for i in 0..=count {
+            for Vec3 { x, y, z } in at(i as f32 / count as f32) {
+                text += &format!("v {x} {y} {z}\n");
+            }
+        }
+        for _ in 0..count {
+            text += "f -4 -3 -1 -2\n";
+        }
+    };
+    // A face counts back from the last corner, so each piece of a strip comes with its own four.
+    for i in 0..24 {
+        strip(1, &|t| [-0.2, 0.2].map(|x| Vec3::new(x, (i as f32 + t) / 8.0, 0.0)));
+        strip(1, &|t| [2.7, 2.5].map(|y| Vec3::new(0.2 + (i as f32 + t) / 16.0, y, 0.0)));
+    }
+    text
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_tree_moves_in_the_wind_of_its_scene() {
+    use crate::graphics::GraphicsDevice;
+    use crate::render3d::{GpuLayer, HeldStill};
+    use crate::scene3d::link::SceneRenderer3D;
+
+    let project = Project::new();
+    project.write("tree.obj", &flat_tree());
+    let (device, _) = pollster::block_on(GraphicsDevice::request_3d(&GraphicsDevice::instance_3d(), None)).unwrap();
+    let mut stage = Stage::new();
+    stage.extractor.set_library(Some(&project.library()));
+    stage.move_to(stage.camera, Vec3::new(0.0, 1.5, 6.0));
+    let tree = stage.mesh(Vec3::ZERO);
+    stage.world.get_mut::<NaniteMesh3D>(tree).unwrap().asset = AssetPath::new("tree.obj");
+    let sun = place(&mut stage.world, Vec3::ZERO);
+    stage.world.add(sun, DirectionalLight3D { cast_shadows: false, ..Default::default() });
+    let sky = place(&mut stage.world, Vec3::ZERO);
+    stage.world.add(sky, WorldEnvironment3D::default());
+
+    let mut renderer = SceneRenderer3D::on(&device);
+    renderer.render_mut().hold_still(HeldStill { jitter: Some(glam::Vec2::ZERO), noise: Some(0) });
+    let mut picture = |stage: &mut Stage, seconds: f64| {
+        stage.extractor.set_time(seconds);
+        let settings = Settings3D { taa: false, auto_exposure: false, ..Default::default() };
+        let view = ViewRequest3D { extent: [640, 480], settings, ..Default::default() };
+        let mut calm = 0;
+        until("a picture with everything in it", || {
+            let frame = stage.extractor.extract(&stage.world, 1.0, &[view.clone()]);
+            let mut encoder = device.encoder("wind");
+            renderer.draw(&mut encoder, &frame);
+            device.submit(encoder);
+            device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let busy = stage.extractor.is_loading() || renderer.render().stats().pages_missing > 0;
+            calm = if busy { 0 } else { calm + 1 };
+            calm > 8
+        });
+        let layer = renderer.layers().get(GpuLayer::default()).unwrap().texture().clone();
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(640 * 4), rows_per_image: None };
+        let staging = device.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 640 * 480 * 4,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.encoder("read back");
+        let to = wgpu::TexelCopyBufferInfo { buffer: &staging, layout };
+        encoder.copy_texture_to_buffer(layer.as_image_copy(), to, layer.size());
+        device.submit(encoder);
+        staging.slice(..).map_async(wgpu::MapMode::Read, |mapped| mapped.unwrap());
+        device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        staging.slice(..).get_mapped_range().unwrap().to_vec()
+    };
+    let mut moved = |stage: &mut Stage, wind: WindKind3D, strength: f32| {
+        stage.world.get_mut::<NaniteMesh3D>(tree).unwrap().wind = wind;
+        stage.world.get_mut::<WorldEnvironment3D>(sky).unwrap().wind_strength = strength;
+        let [first, second] = [1.0, 2.3].map(|seconds| picture(stage, seconds));
+        assert!(first.as_chunks::<4>().0.iter().any(|pixel| *pixel != first[..4]), "something is drawn");
+        first.as_chunks::<4>().0.iter().zip(second.as_chunks::<4>().0).filter(|(a, b)| a != b).count()
+    };
+    assert_eq!(moved(&mut stage, WindKind3D::None, 1.0), 0, "no plant");
+    let tree = moved(&mut stage, WindKind3D::Tree, 1.0);
+    println!("{tree} pixels change in a storm");
+    assert!(tree > 200, "only {tree} pixels change");
+    assert_eq!(moved(&mut stage, WindKind3D::Tree, 0.0), 0, "no wind");
+}
