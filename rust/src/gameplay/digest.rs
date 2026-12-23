@@ -66,7 +66,14 @@ impl GameplayHost {
         }
         match value {
             Value::Object(h) => {
-                reference!(h, "object");
+                // Compiled code may copy a case of an enum where the interpreter
+                // shares it, and no script can tell. So it counts by what it holds.
+                match heap.variant_tag(*h) {
+                    Some(tag) if tag & hidl_runtime::CLASS_TAG == 0 => {
+                        let _ = write!(out, "case {tag}");
+                    }
+                    _ => reference!(h, "object"),
+                }
                 out.push('{');
                 if let Ok(fields) = heap.object(*h) {
                     for (name, field) in fields.iter() {
