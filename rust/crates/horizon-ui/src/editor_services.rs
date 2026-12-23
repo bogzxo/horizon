@@ -1,6 +1,6 @@
 use glam::Vec2;
 use horizon_core::{Color, Rect};
-use horizon_graphics::{Canvas, Font, TextOptions, TextWrap};
+use horizon_graphics::{Canvas, Font, Image, TextOptions, TextWrap};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_text::{TextDocument, TextEdit, TextPosition};
 use horizon_tooling::{
