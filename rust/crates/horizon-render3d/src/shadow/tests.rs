@@ -354,6 +354,25 @@ fn work_over_the_limit_waits() {
     });
 }
 
+/// Draws a sun that jumps to and fro in every frame, and then until every page is there. Says how many pages were hidden
+/// at most, and how many frames the last ones took. `hidden` fails when nothing answers for one.
+fn jump_and_wait(rig: &mut Rig) -> (usize, usize) {
+    let mut most = 0;
+    for frame in 0..40 {
+        let turn = Quat::from_rotation_z(if frame % 2 == 1 { 0.0 } else { 0.1 });
+        rig.world.environment.sun_direction = (turn * SUN.normalize()).to_array();
+        rig.draw();
+        most = most.max(rig.hidden());
+    }
+    let mut frames = 0;
+    while rig.hidden() > 0 {
+        rig.draw();
+        frames += 1;
+        assert!(frames < 100, "{}: {} pages are still hidden", rig.name, rig.hidden());
+    }
+    (most, frames)
+}
+
 #[test]
 #[ignore = "writes a picture into HORIZON_PICTURES"]
 fn picture_of_the_yard() {
@@ -1323,6 +1342,12 @@ fn time_of_shadow_pages() {
         let some = tenth(&mut rig);
         measure(&mut rig, "sun, a tenth moves", some);
         measure(&mut rig, "sun, the sun jumps", Change::Sun);
+        // All of that was without a limit, as after a cut. This is what a player gets.
+        rig.world.views[0].cut = false;
+        let (most, frames) = jump_and_wait(&mut rig);
+        println!("{name}: with the usual limits at most {most} pages hidden, all there {frames} frames after the last jump");
+        assert!(frames <= 10, "{name}: {frames} frames");
+        rig.world.views[0].cut = true;
         for i in 0..8 {
             let at = Vec3::new((i % 4) as f32 * 9.0 - 13.0, 4.0, 20.0 - (i / 4) as f32 * 12.0);
             rig.world.lights.push(omni(at, 12.0, Vec3::ONE));
