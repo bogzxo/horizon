@@ -8,7 +8,7 @@
 // `play-keys.cjs` checks the keys themselves, by ticks.
 // Anything the page calls an error, a file that is missing and a key that changes nothing in the picture make it fail.
 // Something that moves by itself changes the picture as well, so look at the pictures too.
-const { serve, open, begin, state } = require('./published.cjs');
+const { serve, open, begin, state, sound } = require('./published.cjs');
 
 const [where, pictures, keys = ''] = process.argv.slice(2);
 if (!where || !pictures) {
@@ -49,7 +49,9 @@ const fail = error => {
             requestAnimationFrame(frame);
         }));
         if (await state(page) !== 'running') fail('the game has stopped');
-        console.log(`${errors.length} errors, ${frames.toFixed(1)} frames a second, Edge or Chromium ${browser.version()}`);
+        const outputs = await sound(page);
+        if (keys && outputs.some(output => output !== 'running')) fail(`after a key the sound is ${outputs}`);
+        console.log(`${errors.length} errors, sound ${outputs.join(' ') || 'none'}, ${frames.toFixed(1)} frames a second, Edge or Chromium ${browser.version()}`);
     } finally {
         await browser.close();
         server.close();

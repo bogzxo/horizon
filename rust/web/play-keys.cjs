@@ -7,7 +7,7 @@
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { serve, open, begin } = require('./published.cjs');
+const { serve, open, begin, sound } = require('./published.cjs');
 
 const [folder] = process.argv.slice(2);
 if (!folder) {
@@ -69,6 +69,9 @@ const fail = error => {
         await hears('x 1 y 0 jump false', 'a key right after loading, without a click');
         await page.keyboard.up('KeyD');
         await hears(nothing, 'the key let go');
+        const outputs = await sound(page);
+        if (!outputs.length || outputs.some(output => output !== 'running')) fail(`after the first key the sound is "${outputs}"`);
+        else console.log('ok: sound may play after the first key');
 
         // Something else on the page has the focus.
         await page.evaluate(() => {

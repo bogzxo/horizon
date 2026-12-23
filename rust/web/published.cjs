@@ -50,6 +50,15 @@ async function open(viewport, fail, said = () => {}) {
     const browser = await chromium.launch({ channel: process.env.HORIZON_BROWSER_CHANNEL ?? 'msedge', headless: true, args });
     const page = await browser.newPage({ viewport });
     page.setDefaultTimeout(90_000);
+    await page.addInitScript(() => {
+        window.soundOutputs = [];
+        window.AudioContext = class extends AudioContext {
+            constructor(...from) {
+                super(...from);
+                window.soundOutputs.push(this);
+            }
+        };
+    });
     page.on('console', message => {
         // Browsers on Windows say of every page that they choose the card themselves.
         const known = message.text().includes('crbug.com/369219127');
@@ -69,4 +78,7 @@ async function begin(page, address, fail) {
 
 const state = page => page.evaluate(() => document.documentElement.dataset.game);
 
-module.exports = { serve, open, begin, state };
+/// What the outputs for sound do, "running" or "suspended" each. A browser lets them run after a key or a click.
+const sound = page => page.evaluate(() => window.soundOutputs.map(output => output.state));
+
+module.exports = { serve, open, begin, state, sound };
