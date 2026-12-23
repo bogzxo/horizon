@@ -197,8 +197,8 @@ struct Entry {
 }
 
 impl Entry {
-    /// Asks for the mesh and takes it in if it is there.
-    fn poll(&mut self, library: &mut (dyn MeshLibrary3D + 'static), epoch: u64) {
+    /// Asks for the mesh and takes it in if it is there. Returns whether `ready` is another one.
+    fn poll(&mut self, library: &mut (dyn MeshLibrary3D + 'static), epoch: u64) -> bool {
         let ticket = *self.ticket.get_or_insert_with(|| library.request(self.source.clone()));
         match library.state(ticket) {
             MeshState3D::Ready(ready) => {
@@ -216,6 +216,7 @@ impl Entry {
                     self.version += 1;
                     self.ready = Some(ready);
                 }
+                return !same;
             }
             // What is drawn stays until there is something better.
             MeshState3D::Waiting => {}
@@ -228,6 +229,7 @@ impl Entry {
                 }
             }
         }
+        false
     }
 }
 
@@ -240,6 +242,8 @@ pub(super) struct MeshTable {
     seen: Option<u64>,
     /// Of the frame being made.
     epoch: u64,
+    /// Goes up when a mesh that somebody may have already is another one.
+    pub version: u32,
 }
 
 impl MeshTable {
@@ -336,7 +340,8 @@ impl MeshTable {
     fn poll_first(&mut self, at: usize) {
         let entry = &mut self.entries[at];
         if let (None, Some(library)) = (entry.ticket, &self.library) {
-            entry.poll(&mut *library.lock(), self.epoch);
+            let changed = entry.poll(&mut *library.lock(), self.epoch);
+            self.version = self.version.wrapping_add(u32::from(changed));
         }
     }
 
@@ -370,7 +375,8 @@ impl MeshTable {
             let replaced = entry.replacing && entry.ticket.is_none_or(|ticket| !library.is_replacing(ticket));
             entry.replacing &= !replaced;
             if changed || replaced || (entry.ready.is_none() && !entry.failed) {
-                entry.poll(&mut *library, epoch);
+                let changed = entry.poll(&mut *library, epoch);
+                self.version = self.version.wrapping_add(u32::from(changed));
             }
         }
     }
