@@ -634,6 +634,8 @@ impl Resolved {
         for (key, value) in self.fields {
             match key.as_str() {
                 "tag" | "layer" | "enabled" | "spatial" => entity.push((key, value)),
+                // Only the view of an editor asks for it.
+                "locked" => {}
                 "type" => put(&mut entity, key, value),
                 "properties" => {
                     if let Value::Object(fields) = value {
@@ -968,6 +970,15 @@ mod tests {
                 .unwrap_err()
                 .contains("cycle")
         );
+    }
+
+    #[test]
+    fn the_padlock_of_the_editor_means_nothing_to_a_game() {
+        for dimension in ["2d", "3d"] {
+            let doc = DocumentV2::parse(&format!("scene {dimension} entity a {{ locked: true }}")).unwrap();
+            let scene = doc.scene("", no_prefab).unwrap();
+            assert!(scene.entities[0].properties.is_empty());
+        }
     }
 
     #[test]
