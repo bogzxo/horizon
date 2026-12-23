@@ -78,8 +78,9 @@ impl Render3D {
 
     /// Makes every pipeline and buffer that would else be made when something is first drawn, for a world like this
     /// one. It takes seconds, so call it on a thread of its own while the window goes on. What a pass makes on
-    /// first use belongs in [`Passes::make`].
-    pub fn make(&mut self, world: &RenderWorld3D) {
+    /// first use belongs in [`Passes::make`]. With `all`, glass, fog, reflections and grass are ready too when this world
+    /// has none, for an editor, where any scene may come next.
+    pub fn make(&mut self, world: &RenderWorld3D, all: bool) {
         let Some(view) = world.views.first() else { return };
         let gpu = &self.gpu;
         let (scene, passes) = self.scene.get_or_insert_with(|| {
@@ -90,7 +91,7 @@ impl Render3D {
             painter.get_or_insert_with(|| Painter::new(gpu));
             picks.get_or_insert_with(|| PickPipeline::new(gpu));
         };
-        crate::at_once::join(own, || passes.make(gpu, scene, world, view));
+        crate::at_once::join(own, || passes.make(gpu, scene, world, view, all));
     }
 
     /// Takes in new meshes and what moved. Call it once a frame, before [`encode`](Self::encode). A world
@@ -1288,6 +1289,26 @@ mod tests {
             (rig.world.epoch, rig.world.moved) = (5, vec![more - 1..more]);
             rig.draw();
             assert_eq!(rig.instances(), rig.world.instances);
+        }
+
+        /// What isn't made here is made on the window's thread when a scene first needs it, and the window stands still.
+        #[test]
+        #[ignore = "needs a GPU"]
+        fn everything_can_be_made_before_a_scene_needs_it() {
+            let mut rig = Rig::new(1);
+            rig.world.views[0].settings.reflections = false;
+            rig.world.environment.fog_density = 0.0;
+            let made = |rig: &Rig| {
+                let passes = &rig.render.scene.as_ref().unwrap().1;
+                [passes.glass.is_made(), passes.probe.is_made(), passes.fog.is_made(), passes.grass.is_made()]
+            };
+            rig.render.make(&rig.world, false);
+            assert_eq!(made(&rig), [false; 4], "a game doesn't wait for what it hasn't got");
+            rig.world.environment.fog_density = 0.1;
+            rig.render.make(&rig.world, false);
+            assert_eq!(made(&rig), [false, false, true, false]);
+            rig.render.make(&rig.world, true);
+            assert_eq!(made(&rig), [true; 4]);
         }
 
         #[test]

@@ -145,11 +145,23 @@ fn options() -> Result<Option<Options>, String> {
     }))
 }
 
+/// The cooked models of a 3D game stay in the file until they are unpacked.
+#[cfg(feature = "scripting")]
+fn open_pack(path: &std::path::Path) -> std::io::Result<Pack> {
+    #[cfg(feature = "nanite")]
+    let stays = |name: &str| name.starts_with(horizon::assets3d::CACHE_DIRECTORY);
+    #[cfg(not(feature = "nanite"))]
+    let stays = |_: &str| false;
+    Pack::open_leaving(path, stays)
+}
+
 /// Where the meshes and maps of a pack with 3D scenes are cooked from: a folder in the user's cache that gets the
 /// models the pack holds. Its name says what is in them, so a new version of the game has another one, and a
 /// second start finds everything cooked. Nothing for a pack without 3D.
 #[cfg(all(feature = "nanite", feature = "scripting"))]
 fn unpack_models(pack: &Pack, games: &std::path::Path) -> std::io::Result<Option<PathBuf>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use horizon::assets3d::{CACHE_DIRECTORY, PACKED_INDEX};
     const KINDS: [&str; 11] = ["glb", "gltf", "bin", "obj", "mtl", "hmesh", "png", "jpg", "jpeg", "webp", "hlight"];
     let starts_3d = |path: &String| {
@@ -168,18 +180,27 @@ fn unpack_models(pack: &Pack, games: &std::path::Path) -> std::io::Result<Option
     for path in &files {
         // A cooked file is called by what is in it, and reading gigabytes at every start takes seconds.
         let named = is_cooked(path) && !path.ends_with(PACKED_INDEX);
-        let bytes = if named { &[] } else { pack.get(path).unwrap_or_default() };
+        let bytes = if named { Vec::new() } else { pack.read(path)? };
         name.update(&(path.len() as u64).to_le_bytes()).update(path.as_bytes());
-        name.update(&(bytes.len() as u64).to_le_bytes()).update(bytes);
+        name.update(&(bytes.len() as u64).to_le_bytes()).update(&bytes);
     }
     let folder = games.join(&*name.finalize().to_hex());
     let whole = folder.join(".whole");
     if !whole.exists() {
-        for path in &files {
-            let file = folder.join(path);
-            std::fs::create_dir_all(file.parent().unwrap_or(&folder))?;
-            std::fs::write(file, pack.get(path).unwrap_or_default())?;
-        }
+        // Checking what is read is the most work, so several files are done at once.
+        let (next, workers) = (AtomicUsize::new(0), std::thread::available_parallelism().map_or(4, |n| n.get().min(8)));
+        let unpack = || {
+            while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let file = folder.join(path);
+                std::fs::create_dir_all(file.parent().unwrap_or(&folder))?;
+                pack.unpack(path, &file)?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        std::thread::scope(|scope| {
+            let running: Vec<_> = (0..workers).map(|_| scope.spawn(unpack)).collect();
+            running.into_iter().try_for_each(|thread| thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+        })?;
         // Written last, so that a start that was cut short is made again.
         std::fs::create_dir_all(&folder)?;
         std::fs::write(whole, "")?;
@@ -907,7 +928,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         Option<String>,
         Option<Vec<u8>>,
     ) = if let Some(pack_path) = &options.pack {
-        let pack = Pack::open(pack_path)?;
+        let pack = open_pack(pack_path)?;
         let path = options
             .scene
             .clone()
@@ -1176,7 +1197,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
 fn emit_hni(options: &Options, output: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     let started = std::time::Instant::now();
     let project = match (&options.pack, &options.project) {
-        (Some(pack), _) => ScriptProject::scan(&Pack::open(pack)?),
+        (Some(pack), _) => ScriptProject::scan(&open_pack(pack)?),
         (None, Some(project)) => ScriptProject::scan(&DirFiles(project.canonicalize()?)),
         (None, None) => return Err("missing --project or --pack".into()),
     };

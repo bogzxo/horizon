@@ -359,7 +359,8 @@ impl SceneRenderer3D {
             let make = move || {
                 let mut made = Self::on(&device);
                 let started = Stopwatch::start();
-                made.render.make(&frame);
+                // Only an editor's view rests, and there a scene with glass may be opened after one without.
+                made.render.make(&frame, frame.link.rests.load(Ordering::Acquire));
                 let pipelines = started.elapsed();
                 // Some drivers go on compiling when something is first drawn.
                 let mut encoder = device.encoder("The first 3D frame");
