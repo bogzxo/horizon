@@ -397,10 +397,11 @@ pub struct Part {
 }
 
 /// Fetches `size` bytes of the file at `url`, from `from` on, or fewer if it ends before that. It asks once and leaves it
-/// to the caller to try again.
+/// to the caller to try again. A browser may answer with what it has kept from an earlier visit. With `anew` it asks the
+/// server in any case and keeps the new answer, for when the bytes that came before were damaged.
 #[cfg(target_arch = "wasm32")]
-pub async fn fetch_part(url: &str, from: u64, size: usize) -> Result<Part, String> {
-    web::fetch_part(url, from, size).await
+pub async fn fetch_part(url: &str, from: u64, size: usize, anew: bool) -> Result<Part, String> {
+    web::fetch_part(url, from, size, anew).await
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -449,7 +450,12 @@ mod web {
     }
 
     /// See [`super::fetch_part`].
-    pub async fn fetch_part(url: &str, from: u64, size: usize) -> Result<super::Part, String> {
+    pub async fn fetch_part(
+        url: &str,
+        from: u64,
+        size: usize,
+        anew: bool,
+    ) -> Result<super::Part, String> {
         if size == 0 {
             return Err("no bytes were asked for".to_owned());
         }
@@ -458,6 +464,9 @@ mod web {
         headers.set("Range", &range).map_err(describe)?;
         let with = web_sys::RequestInit::new();
         with.set_headers(&headers);
+        if anew {
+            with.set_cache(web_sys::RequestCache::Reload);
+        }
         // Few requests run at once, so one that never ends would keep its place from the others. A slow line of 32 KB a
         // second still gets everything.
         let limit = 30_000 + u32::try_from(size / 32).unwrap_or(u32::MAX).min(600_000);

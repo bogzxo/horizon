@@ -302,8 +302,9 @@ pub fn sway_bits(steps: u32, grid_step: f32) -> u32 {
 pub trait Landing: Send {
     /// What has to be filled, all of it.
     fn block(&mut self) -> &mut [u8];
-    /// The block is filled, or can't be. Dropping it without this counts as a failure too.
-    fn landed(self: Box<Self>, read: io::Result<()>);
+    /// The block is filled, or can't be. Dropping it without this counts as a failure too. Returns whether it was what had
+    /// to come, so that the same damaged bytes don't come from a cache again.
+    fn landed(self: Box<Self>, read: io::Result<()>) -> bool;
 }
 
 /// Where a mesh's pages come from: memory, a file, a range of a pack, or HTTP ranges on the web.

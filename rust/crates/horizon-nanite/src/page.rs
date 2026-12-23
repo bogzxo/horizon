@@ -355,8 +355,10 @@ mod tests {
         fn block(&mut self) -> &mut [u8] {
             &mut self.0
         }
-        fn landed(self: Box<Self>, read: io::Result<()>) {
-            self.1.send((self.0, read.is_ok())).unwrap();
+        fn landed(self: Box<Self>, read: io::Result<()>) -> bool {
+            let sound = read.is_ok();
+            self.1.send((self.0, sound)).unwrap();
+            sound
         }
     }
 

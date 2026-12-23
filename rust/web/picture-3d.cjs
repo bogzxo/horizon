@@ -15,6 +15,8 @@ const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'applic
 
 /// What the page has fetched, and how much of that in parts of files.
 const asked = { requests: 0, parts: 0, bytes: 0 };
+/// With HORIZON_DAMAGE the first answer for each part of a mesh or a texture has a wrong bit. These have been sent.
+const damaged = new Set();
 const server = http.createServer((request, response) => {
     const file = path.join(root, decodeURIComponent(new URL(request.url, 'http://localhost').pathname));
     if (!file.startsWith(root + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
@@ -22,7 +24,9 @@ const server = http.createServer((request, response) => {
         return;
     }
     const type = { 'Content-Type': types[path.extname(file)] ?? 'application/octet-stream', 'Accept-Ranges': 'bytes' };
-    const { size } = fs.statSync(file);
+    const { size, mtime } = fs.statSync(file);
+    // As most servers do it. The browser may keep every answer then.
+    Object.assign(type, { ETag: `"${size}-${mtime.getTime()}"`, 'Last-Modified': 'Mon, 01 Dec 2025 10:00:00 GMT' });
     const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range ?? '');
     asked.requests += 1;
     if (!range) {
@@ -39,6 +43,17 @@ const server = http.createServer((request, response) => {
     asked.parts += 1;
     asked.bytes += end + 1 - start;
     response.writeHead(206, { ...type, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end + 1 - start });
+    const part = `${file} ${start}`;
+    if (process.env.HORIZON_DAMAGE && /\.(hmesh|bc7|bc5|bc6h|bc4)$/.test(file) && !damaged.has(part)) {
+        damaged.add(part);
+        const bytes = Buffer.alloc(end + 1 - start);
+        const open = fs.openSync(file);
+        fs.readSync(open, bytes, 0, bytes.length, start);
+        fs.closeSync(open);
+        bytes[bytes.length >> 1] ^= 1;
+        response.end(bytes);
+        return;
+    }
     fs.createReadStream(file, { start, end }).pipe(response);
 });
 
@@ -57,7 +72,9 @@ const server = http.createServer((request, response) => {
         const page = await browser.newPage({ viewport: card ? { width: 1280, height: 720 } : { width: 640, height: 360 } });
         page.on('console', message => {
             // Browsers on Windows say of every page that they choose the card themselves.
-            const known = message.text().includes('crbug.com/369219127');
+            const known = message.text().includes('crbug.com/369219127')
+                // A damaged page of a mesh is told of and asked for again.
+                || process.env.HORIZON_DAMAGE && message.text().includes('cannot be read for now');
             if (!known && ['error', 'warning'].includes(message.type())) fail(message.text());
             else console.log(message.text());
         });
@@ -68,7 +85,7 @@ const server = http.createServer((request, response) => {
         // What goes wrong is said at once, not after the long wait.
         while (!errors.length && !(await Promise.race([settled.then(() => true), new Promise(next => setTimeout(next, 500, false))])));
         const said = await page.evaluate(() => ({ ...document.getElementById('horizon-canvas')?.dataset }));
-        console.log(browser.version(), said, asked);
+        console.log(browser.version(), said, asked, `${damaged.size} damaged`);
         await page.screenshot({ path: picture });
     } finally {
         await browser.close();
