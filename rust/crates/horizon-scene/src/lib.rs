@@ -579,6 +579,9 @@ pub struct World {
     roots: Vec<EntityId>,
     order: Vec<EntityId>,
     order_dirty: bool,
+    /// Since the order was last asked for there was a capture. It used to have the order made again, and a snapshot still
+    /// says so, for its bytes stay as they are.
+    captured: bool,
     /// Something changed the order of the hierarchy while a pass was running.
     restructured: bool,
     pass: u32,
@@ -1198,6 +1201,7 @@ impl World {
         }
     }
     fn prepare(&mut self) {
+        self.captured = false;
         if !self.order_dirty {
             return;
         }
@@ -1516,20 +1520,19 @@ impl World {
     }
 
     /// Captures current resolved world transforms for interpolation.
-    /// Call after simulation/update ticks.
+    /// Call after simulation/update ticks. For [`changed`](Self::changed) this is no change of an entity.
     pub fn capture_transforms(&mut self) {
         self.initialize_all();
         self.prepare();
-        let mut order = std::mem::take(&mut self.order);
-        for &id in &order {
+        // Nothing here can put the entities into another order.
+        for i in 0..self.order.len() {
+            let id = self.order[i];
             if !self.resolve(id) {
                 continue;
             }
             let Some(e) = self.slots[id.index()].entity.as_mut() else {
                 continue;
             };
-            self.changes += 1;
-            self.changed[id.index()] = self.changes;
             if let Pose::D3(pose) = &mut e.spatial {
                 // Nearly everything in a world stands still.
                 if pose.capture() {
@@ -1561,10 +1564,7 @@ impl World {
                 valid: true,
             };
         }
-        if !order.is_empty() {
-            self.order_dirty = true;
-        }
-        std::mem::swap(&mut self.order, &mut order);
+        self.captured = !self.order.is_empty();
     }
 
     pub fn interpolated_transform(&self, id: EntityId, alpha: f32) -> Option<Transform2D> {

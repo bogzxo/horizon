@@ -530,6 +530,12 @@ fn a_world_says_which_entities_may_have_changed() {
     };
     assert_eq!(during(&mut |_| {}), [false; 3]);
     assert_eq!(during(&mut |world| world.update(0.1)), [false, true, false]);
+    // A capture only keeps where everything is, in 2D and in 3D.
+    assert_eq!(during(&mut |world| world.capture_transforms()), [false; 3]);
+    assert_eq!(during(&mut |world| assert!(world.set_spatial(child, Spatial::D3(Transform3D::default())))), [
+        false, false, true
+    ]);
+    assert_eq!(during(&mut |world| (0..3).for_each(|_| world.capture_transforms())), [false; 3]);
     assert_eq!(during(&mut |world| world.entity_mut(child).unwrap().tag = "new".into()), [false, false, true]);
     assert_eq!(during(&mut |world| world.get_mut::<Moves>(still).unwrap().0 = false), [true, false, false]);
     assert_eq!(during(&mut |world| assert!(world.set_enabled(part, false))), [true, false, false]);
@@ -686,4 +692,68 @@ fn who_stands_still_is_not_in_the_list() {
     assert_eq!(tick(&mut world), Some(vec![7]));
     assert!(!world.is_between_poses(ids[7]));
     assert_eq!(tick(&mut world), Some(vec![]));
+}
+
+/// Run it in release, on a quiet PC:
+/// `cargo test --release -p horizon-scene --lib what_the_passes_cost -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement"]
+fn what_the_passes_cost() {
+    struct Still;
+    impl Component for Still {
+        fn stays_as_it_is(&self) -> bool {
+            true
+        }
+    }
+    struct Moves;
+    impl Component for Moves {
+        fn fixed_update(&mut self, ctx: &mut Context<'_>, dt: f32) {
+            match ctx.transform3d.as_deref_mut() {
+                Some(pose) => pose.position.x += dt,
+                None => ctx.transform.position.x += dt,
+            }
+        }
+    }
+    for (kind, spatial) in
+        [("2D", Spatial::D2(Transform2D::default())), ("3D", Spatial::D3(Transform3D::default()))]
+    {
+        for moving in [0, 1000, 100_000] {
+            let mut world = World::new();
+            let mut group = None;
+            for i in 0..100_000 {
+                let id = world.spawn("thing");
+                world.set_spatial(id, spatial);
+                if i % 10 == 0 {
+                    group = Some(id);
+                } else {
+                    world.set_parent(id, group).unwrap();
+                }
+                world.add(id, Still).unwrap();
+                if i < moving {
+                    world.add(id, Moves).unwrap();
+                }
+            }
+            type Pass = fn(&mut World);
+            let passes: [(&str, Pass); 4] = [
+                ("update", |world| world.update(0.01)),
+                ("fixed_update", |world| world.fixed_update(0.01)),
+                ("capture", World::capture_transforms),
+                ("draw", |world| world.draw_interpolated(&mut (), 0.5)),
+            ];
+            let mut times = [(); 4].map(|_| vec![]);
+            for _ in 0..40 {
+                for ((_, pass), times) in passes.iter().zip(&mut times) {
+                    let start = std::time::Instant::now();
+                    pass(&mut world);
+                    times.push(start.elapsed().as_secs_f64() * 1e3);
+                }
+            }
+            print!("{kind}, {moving:6} of 100000 move:");
+            for ((name, _), mut times) in passes.iter().zip(times) {
+                times.sort_by(f64::total_cmp);
+                print!("  {name} {:.2} ms", times[times.len() / 2]);
+            }
+            println!();
+        }
+    }
 }

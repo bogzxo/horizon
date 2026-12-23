@@ -355,7 +355,7 @@ impl World {
         w.u64(self.identity.0);
         w.u32(self.pass);
         w.u64(self.next);
-        w.bool(self.order_dirty);
+        w.bool(self.order_dirty || self.captured);
 
         // Slots in exact index order (preserving free-slot generations and samples).
         let slot_count = check_len(self.slots.len(), "slots")?;
@@ -544,6 +544,7 @@ impl World {
         self.waiting = decoded.waiting;
         self.order.clear();
         self.order_dirty = true;
+        self.captured = false;
         self.restructured = false;
         self.commands_flushed_in_advance = false;
         // Drop replaced storage without invoking World::clear() lifecycle callbacks.
