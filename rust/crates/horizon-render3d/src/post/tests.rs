@@ -642,7 +642,8 @@ fn bloom_matches_cpu_reference() {
                 let brightness = light.max_element();
                 let knee = threshold * 0.5;
                 let soft = (brightness - threshold + knee).clamp(0.0, 2.0 * knee).powi(2) / (4.0 * knee + 1e-4);
-                light * (soft.max(brightness - threshold) / brightness.max(1e-4))
+                let over = soft.max(brightness - threshold);
+                light * (over / (1.0 + over / 16.0) / brightness.max(1e-4))
             });
             down.push(next);
         }
@@ -652,7 +653,7 @@ fn bloom_matches_cpu_reference() {
                 let around = (-1..=1).flat_map(|y| (-1..=1).map(move |x| (x, y)));
                 around.map(|(x, y): (i32, i32)| tap(x.into(), y.into()) * f64::from((2 - x.abs()) * (2 - y.abs())) / 16.0).sum()
             });
-            up.light.iter_mut().zip(&down[level].light).for_each(|(up, down)| *up += *down);
+            up.light.iter_mut().zip(&down[level].light).for_each(|(up, down)| *up = *up * 0.6 + *down);
             glow = up;
         }
         let first = &stage.passes.post.views[0].images.as_ref().unwrap().up[0];

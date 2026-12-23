@@ -58,7 +58,7 @@ class Pipeline3DView {
     var fog_height: dynamic = 0.0;
     var fog_falloff: dynamic = 0.1;
     var bloom: dynamic = true;
-    var bloom_intensity: dynamic = 0.25;
+    var bloom_intensity: dynamic = 0.3;
     var bloom_threshold: dynamic = 1.0;
     var debug_view: dynamic = "lit";
     var _preset: dynamic = null;

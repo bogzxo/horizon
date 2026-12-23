@@ -161,7 +161,6 @@ pub fn view_of(stage: &Stage, shot: &Shot, light: &Light, options: &Options) -> 
     settings.bloom = parts.bloom;
     settings.gtao = parts.gtao;
     settings.reflections = parts.reflections;
-    settings.bloom_intensity = 0.05;
     settings.auto_exposure = ev.is_nan();
     settings.white_temperature = light.white;
     if !ev.is_nan() {
