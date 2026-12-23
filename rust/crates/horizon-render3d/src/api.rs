@@ -283,7 +283,7 @@ impl Settings3D {
     pub fn low() -> Self {
         Self {
             threshold_px: 2.0,
-            triangle_budget: 1_000_000,
+            triangle_budget: 2_000_000,
             detail_distance: 60.0,
             coarser_leaves: true,
             render_scale: 0.67,
