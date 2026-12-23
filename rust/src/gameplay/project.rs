@@ -7,7 +7,8 @@
 
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -65,14 +66,17 @@ impl ProjectFiles for DirFiles {
     }
 }
 
-/// A cooked game pack, read whole and verified.
+/// A cooked game pack, verified.
 #[derive(Clone, Debug, Default)]
 pub struct Pack {
     entries: BTreeMap<String, Vec<u8>>,
+    /// Files that are still only in `file`.
+    left: BTreeMap<String, Entry>,
+    file: PathBuf,
 }
 
 fn invalid(what: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("invalid HZPAK001 pack: {what}"))
+    io::Error::new(io::ErrorKind::InvalidData, format!("the game's files are damaged or incomplete ({what})"))
 }
 
 pub(super) fn safe_name(name: &str) -> bool {
@@ -81,59 +85,128 @@ pub(super) fn safe_name(name: &str) -> bool {
         && name.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
+/// Where a file lies in a pack.
+#[derive(Clone, Debug)]
+struct Entry {
+    offset: u64,
+    length: u64,
+    hash: [u8; 32],
+}
+
+impl Entry {
+    fn check(&self, name: &str, hash: impl AsRef<[u8]>) -> io::Result<()> {
+        if hash.as_ref() == self.hash { Ok(()) } else { Err(invalid(&format!("checksum mismatch in {name}"))) }
+    }
+}
+
+/// The index of a pack of `size` bytes, which `input` is at the start of.
+fn read_index(mut input: impl Read, size: u64) -> io::Result<Vec<(String, Entry)>> {
+    let mut take = |bytes: &mut [u8]| {
+        input.read_exact(bytes).map_err(|error| match error.kind() {
+            io::ErrorKind::UnexpectedEof => invalid("truncated index"),
+            _ => error,
+        })
+    };
+    let (mut magic, mut count) = ([0; 8], [0; 4]);
+    take(&mut magic)?;
+    if &magic != MAGIC {
+        return Err(invalid("bad magic"));
+    }
+    take(&mut count)?;
+    let count = u32::from_le_bytes(count) as usize;
+    let mut end = (magic.len() + 4) as u64;
+    if count as u64 > size.saturating_sub(end) / ENTRY_FIELDS as u64 {
+        return Err(invalid("entry count exceeds the file"));
+    }
+    let mut rows: Vec<(String, Entry)> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let (mut name, mut offset, mut length, mut hash) = ([0; 2], [0; 8], [0; 8], [0; 32]);
+        take(&mut name)?;
+        take(&mut offset)?;
+        take(&mut length)?;
+        take(&mut hash)?;
+        let mut name = vec![0; u16::from_le_bytes(name) as usize];
+        take(&mut name)?;
+        end += (ENTRY_FIELDS + name.len()) as u64;
+        let name = String::from_utf8(name).map_err(|_| invalid("name is not UTF-8"))?;
+        if !safe_name(&name) {
+            return Err(invalid("unsafe entry name"));
+        }
+        rows.push((name, Entry { offset: u64::from_le_bytes(offset), length: u64::from_le_bytes(length), hash }));
+    }
+    for (at, (name, entry)) in rows.iter().enumerate() {
+        if entry.offset != end || at > 0 && *name <= rows[at - 1].0 {
+            return Err(invalid("entries are out of order"));
+        }
+        end = end.checked_add(entry.length).ok_or_else(|| invalid("entry overflows"))?;
+        if end > size {
+            return Err(invalid("entry lies past the end"));
+        }
+    }
+    if end != size {
+        return Err(invalid("trailing bytes"));
+    }
+    Ok(rows)
+}
+
 impl Pack {
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        Self::from_bytes(&fs::read(path)?)
+        Self::open_leaving(path, |_| false)
+    }
+
+    /// Leaves the files that `stays` names where they are, for a game with more of them than anybody wants in memory.
+    /// [`list`](ProjectFiles::list) has them, [`read`](ProjectFiles::read) and [`unpack`](Self::unpack) fetch them,
+    /// and nothing else knows about them.
+    pub fn open_leaving(path: impl AsRef<Path>, stays: impl Fn(&str) -> bool) -> io::Result<Self> {
+        let path = path.as_ref();
+        let file = fs::File::open(path)?;
+        let size = file.metadata()?.len();
+        let mut file = io::BufReader::new(file);
+        let rows = read_index(&mut file, size)?;
+        let mut pack = Self { file: path.to_owned(), ..Self::default() };
+        for (name, entry) in rows {
+            if stays(&name) {
+                pack.left.insert(name, entry);
+                continue;
+            }
+            file.seek(io::SeekFrom::Start(entry.offset))?;
+            let mut data = vec![0; entry.length as usize];
+            file.read_exact(&mut data)?;
+            entry.check(&name, Sha256::digest(&data))?;
+            pack.entries.insert(name, data);
+        }
+        Ok(pack)
     }
 
     pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
-        fn take<'a>(input: &mut &'a [u8], count: usize) -> io::Result<&'a [u8]> {
-            let (head, rest) = input
-                .split_at_checked(count)
-                .ok_or_else(|| invalid("truncated index"))?;
-            *input = rest;
-            Ok(head)
+        let mut pack = Self::default();
+        for (name, entry) in read_index(bytes, bytes.len() as u64)? {
+            let data = &bytes[entry.offset as usize..][..entry.length as usize];
+            entry.check(&name, Sha256::digest(data))?;
+            pack.entries.insert(name, data.to_vec());
         }
-        let mut index = bytes;
-        if take(&mut index, 8)? != MAGIC {
-            return Err(invalid("bad magic"));
+        Ok(pack)
+    }
+
+    /// Writes one of its files to the disk, without holding all of it if it was left in the pack.
+    pub fn unpack(&self, name: &str, to: &Path) -> io::Result<()> {
+        let missing = || io::Error::new(io::ErrorKind::NotFound, name.to_owned());
+        let Some(entry) = self.left.get(name) else {
+            return fs::write(to, self.get(name).ok_or_else(missing)?);
+        };
+        let mut from = fs::File::open(&self.file)?;
+        from.seek(io::SeekFrom::Start(entry.offset))?;
+        let (mut to, mut hash) = (fs::File::create(to)?, Sha256::new());
+        let mut part = vec![0; entry.length.min(1 << 20) as usize];
+        let mut left = entry.length;
+        while left > 0 {
+            let part = &mut part[..left.min(1 << 20) as usize];
+            from.read_exact(part)?;
+            hash.update(&*part);
+            to.write_all(part)?;
+            left -= part.len() as u64;
         }
-        let count = u32::from_le_bytes(take(&mut index, 4)?.try_into().unwrap()) as usize;
-        if count > index.len() / ENTRY_FIELDS {
-            return Err(invalid("entry count exceeds the file"));
-        }
-        let mut rows = Vec::with_capacity(count);
-        for _ in 0..count {
-            let name_len = u16::from_le_bytes(take(&mut index, 2)?.try_into().unwrap()) as usize;
-            let offset = u64::from_le_bytes(take(&mut index, 8)?.try_into().unwrap());
-            let length = u64::from_le_bytes(take(&mut index, 8)?.try_into().unwrap());
-            let hash: [u8; 32] = take(&mut index, 32)?.try_into().unwrap();
-            let name = std::str::from_utf8(take(&mut index, name_len)?)
-                .map_err(|_| invalid("name is not UTF-8"))?;
-            if !safe_name(name) {
-                return Err(invalid("unsafe entry name"));
-            }
-            rows.push((name.to_owned(), offset, length, hash));
-        }
-        let mut entries = BTreeMap::new();
-        let mut end = (bytes.len() - index.len()) as u64;
-        for (name, offset, length, hash) in rows {
-            if offset != end || entries.keys().next_back().is_some_and(|p: &String| name <= *p) {
-                return Err(invalid("entries are out of order"));
-            }
-            end = offset.checked_add(length).ok_or_else(|| invalid("entry overflows"))?;
-            let data = bytes
-                .get(offset as usize..end as usize)
-                .ok_or_else(|| invalid("entry lies past the end"))?;
-            if Sha256::digest(data).as_slice() != hash {
-                return Err(invalid(&format!("checksum mismatch in {name}")));
-            }
-            entries.insert(name, data.to_vec());
-        }
-        if end != bytes.len() as u64 {
-            return Err(invalid("trailing bytes"));
-        }
-        Ok(Self { entries })
+        entry.check(name, hash.finalize())
     }
 
     pub fn get(&self, path: &str) -> Option<&[u8]> {
@@ -179,14 +252,21 @@ impl Pack {
 
 impl ProjectFiles for Pack {
     fn list(&self) -> Vec<String> {
-        self.entries
-            .keys()
-            .filter(|name| !name.starts_with(META))
-            .cloned()
-            .collect()
+        let names = self.entries.keys().chain(self.left.keys()).filter(|name| !name.starts_with(META));
+        let mut names: Vec<_> = names.cloned().collect();
+        names.sort_unstable();
+        names
     }
 
     fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+        if let Some(entry) = self.left.get(path) {
+            let mut file = fs::File::open(&self.file)?;
+            file.seek(io::SeekFrom::Start(entry.offset))?;
+            let mut data = vec![0; entry.length as usize];
+            file.read_exact(&mut data)?;
+            entry.check(path, Sha256::digest(&data))?;
+            return Ok(data);
+        }
         self.get(path)
             .map(<[u8]>::to_vec)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path.to_owned()))
@@ -306,6 +386,59 @@ mod tests {
                 .map(|(_, v)| v.as_bytes().to_vec())
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path))
         }
+    }
+
+    fn packed(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let index: usize = files.iter().map(|(name, _)| ENTRY_FIELDS + name.len()).sum();
+        let mut offset = (12 + index) as u64;
+        let mut out = MAGIC.to_vec();
+        out.extend((files.len() as u32).to_le_bytes());
+        for (name, data) in files {
+            out.extend((name.len() as u16).to_le_bytes());
+            out.extend(offset.to_le_bytes());
+            out.extend((data.len() as u64).to_le_bytes());
+            out.extend(Sha256::digest(data));
+            out.extend(name.as_bytes());
+            offset += data.len() as u64;
+        }
+        files.iter().for_each(|(_, data)| out.extend(*data));
+        out
+    }
+
+    /// The cooked models of a large game were in memory three times when it started, and once as long as it ran.
+    #[test]
+    fn what_is_left_in_a_pack_is_fetched_when_it_is_asked_for() {
+        let folder = std::env::temp_dir().join(format!("horizon-pack-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let large: Vec<u8> = (0..3_000_000u32).map(|at| (at % 251) as u8).collect();
+        let bytes = packed(&[("a.hor", b"scene 3d"), ("cooked/one", &large), ("cooked/two", b""), ("z.txt", b"end")]);
+        let file = folder.join("game.hpak");
+        fs::write(&file, &bytes).unwrap();
+        let pack = Pack::open_leaving(&file, |name| name.starts_with("cooked/")).unwrap();
+        assert_eq!(pack.entries.keys().collect::<Vec<_>>(), ["a.hor", "z.txt"]);
+        let whole = Pack::from_bytes(&bytes).unwrap();
+        assert_eq!(pack.list(), whole.list());
+        for name in pack.list() {
+            let to = folder.join("unpacked");
+            pack.unpack(&name, &to).unwrap();
+            assert!(fs::read(&to).unwrap() == whole.read(&name).unwrap() && pack.read(&name).unwrap() == whole.read(&name).unwrap());
+        }
+
+        // A broken file is noticed when it is fetched, and a pack that was cut short at once.
+        let mut broken = bytes.clone();
+        let middle = broken.len() / 2;
+        broken[middle] ^= 1;
+        fs::write(&file, &broken).unwrap();
+        let pack = Pack::open_leaving(&file, |name| name.starts_with("cooked/")).unwrap();
+        assert!(pack.read("cooked/one").is_err() && pack.unpack("cooked/one", &folder.join("unpacked")).is_err());
+        assert!(Pack::open(&file).is_err() && Pack::from_bytes(&broken).is_err());
+        let said = Pack::open(&file).unwrap_err().to_string();
+        assert_eq!(said, "the game's files are damaged or incomplete (checksum mismatch in cooked/one)");
+        for size in [4, 40, bytes.len() - 1] {
+            fs::write(&file, &bytes[..size]).unwrap();
+            assert!(Pack::open_leaving(&file, |_| true).is_err() && Pack::from_bytes(&bytes[..size]).is_err());
+        }
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
