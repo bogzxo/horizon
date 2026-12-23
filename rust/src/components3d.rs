@@ -47,6 +47,7 @@ pub struct NaniteMesh3D {
     pub lod_bias: f32,
     /// Multiplies the colour of all its materials.
     pub tint: Color,
+    /// How it moves in the wind, if it does: as grass, as a bush or as a tree.
     pub wind: WindKind3D,
     /// How far the wind moves it, in times of what is usual for `wind`, up to 4 in twentieths.
     pub sway: f32,
