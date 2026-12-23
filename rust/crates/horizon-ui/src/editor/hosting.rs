@@ -167,6 +167,18 @@ impl CodeEditor {
         Some(self.hit_position(bounds, &font, point).0)
     }
 
+    /// Where `position` is on the screen as painted last, as tall as its row. `None` when it is
+    /// folded away or out of view.
+    pub fn place_of(&self, position: TextPosition) -> Option<Rect> {
+        let (bounds, font) = self.painted()?;
+        let foot = self.position_screen_pos(bounds, &font, position)?;
+        let height = self.effective_line_height(&font);
+        let middle = Vec2::new(foot.x, foot.y - height * 0.5);
+        bounds
+            .contains(middle)
+            .then(|| Rect::new(foot.x, foot.y - height, 1.0, height))
+    }
+
     /// Like [`text_position_at`](Self::text_position_at), but `None` unless the point is over the
     /// code itself, not past the end of a line, not under the last line, not on a row that only
     /// the editor drew (a lens above, a block). What a pointer that dwells is asked about.
