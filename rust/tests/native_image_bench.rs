@@ -5,7 +5,7 @@
 //!
 //! `HORIZON_BENCH_SAMPLES` is the folder with the projects (Hex's samples when not set), and the
 //! packs that are measured are left in `HORIZON_BENCH_PACKS` when that is set.
-#![cfg(all(feature = "scripting", target_arch = "x86_64"))]
+#![cfg(all(feature = "scripting", any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 
 use std::{
     collections::BTreeMap,

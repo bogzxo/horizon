@@ -341,7 +341,7 @@ pub(super) fn compile_meanwhile(vm: &mut hidl_runtime::Vm) {
     let _ = vm;
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 mod platform {
     use super::*;
     use hidl_aot::{LoadedAotImage, compile_aot_image};
@@ -387,8 +387,8 @@ mod platform {
     }
 }
 
-/// `hidl-aot` is only used where it has been run: on x86-64.
-#[cfg(not(target_arch = "x86_64"))]
+/// A phone does not let a program load machine code.
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 mod platform {
     use super::*;
     use hidl_runtime::Vm;
@@ -402,7 +402,7 @@ mod platform {
     }
 
     fn unsupported() -> String {
-        format!("NativeAOT images are not supported on {}", std::env::consts::ARCH)
+        format!("NativeAOT images are not supported on {}", std::env::consts::OS)
     }
 
     pub fn build(_: &Program) -> Result<NativeBuild, GameplayError> {
