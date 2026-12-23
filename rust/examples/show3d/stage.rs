@@ -451,7 +451,8 @@ impl Stage {
         if self.window.is_some() {
             self.world.wind.time += 1.0 / 60.0;
         }
-        let software = self.window.is_some_and(|parts| parts.software);
+        // As in a game, also for a single picture. Far plants are made of bricks, which nothing else can draw.
+        let software = self.window.is_none_or(|parts| parts.software);
         self.render.hold_still(HeldStill { jitter, noise: self.noise });
         self.world.views[0].settings.software_raster = (!software).then_some(SoftwareRaster::Off);
         self.hand_over_textures();
