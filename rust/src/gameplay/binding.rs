@@ -16,8 +16,8 @@ pub struct ScriptBinding {
     pub type_name: String,
     pub authored: Vec<(String, Value)>,
     pub instance: Cell<u32>,
-    /// Hits delivered to the entity since the host last ran. Transient: empty at every tick
-    /// boundary, so it is neither snapshotted nor compared.
+    /// Hits the entity took since the host last ran. They are no part of a snapshot, the history of
+    /// the host keeps them.
     pub(crate) inbox: RefCell<Vec<Hit2DEvent>>,
 }
 

@@ -248,6 +248,9 @@ pub struct ViewResources {
     pub motion: Target,
     /// The finished image, in display values.
     pub layer: Target,
+    /// The same with the line round what is marked, made when something is. Apart from the image, so that another
+    /// line needs no other image.
+    pub lined: Option<Target>,
     /// Inputs of deferred lighting that other slots make. Each starts as one neutral texel, and its slot
     /// replaces it by one of the size it wants and calls [`changed`](Self::changed).
     ///
@@ -298,6 +301,7 @@ impl ViewResources {
             hdr: target("HDR colour", HDR_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
             motion: target("motion", MOTION_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
             layer: target("3D layer", LAYER_FORMAT, U::RENDER_ATTACHMENT),
+            lined: None,
             occlusion: input("occlusion", flat),
             indirect: input("indirect light", flat),
             probes: None,

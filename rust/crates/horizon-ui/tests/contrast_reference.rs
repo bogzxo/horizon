@@ -522,7 +522,7 @@ fn theme_text_size_uses_measured_font_height_ratio_and_keeps_bare_bitmap_semanti
 }
 
 #[test]
-fn button_primary_acrylic_dark_emits_white_ink_and_honors_explicit_on_accent() {
+fn button_primary_acrylic_dark_emits_the_ink_that_reads_best() {
     let flat_base = SkinPack::from_hidl(FLAT_SKIN).unwrap().resolve_theme();
     let acrylic = SkinPack::from_hidl(&format!("{ACRYLIC_DARK_HOR}\nlet skin = theme;"))
         .unwrap()
@@ -553,7 +553,7 @@ fn button_primary_acrylic_dark_emits_white_ink_and_honors_explicit_on_accent() {
         glyphs[0].start
     );
 
-    // Explicit on_accent override is honored verbatim.
+    // An ink of its own that reads a little worse than the white of the skin's bar gives way to it.
     let mut custom = acrylic;
     custom.on_accent = Color::rgba(0.95, 0.98, 1.0, 1.0);
     let quads = paint_quads(
@@ -566,7 +566,7 @@ fn button_primary_acrylic_dark_emits_white_ink_and_honors_explicit_on_accent() {
     );
     let glyphs: Vec<_> = quads.iter().filter(|q| q.is_glyph()).collect();
     assert!(!glyphs.is_empty());
-    assert!(close(glyphs[0].start, custom.on_accent, 1e-3));
+    assert!(close(glyphs[0].start, Color::WHITE, 1e-3));
 }
 
 #[test]
@@ -601,7 +601,8 @@ fn button_flat_idle_disabled_hovered_and_selected_states() {
         disabled[0].start
     );
 
-    // Hovered flat button: subtle hover fill, still no border.
+    // Hovered flat button: subtle hover fill, still no border. Without motion it is there at once.
+    btn.set_animated(false);
     let hovered = paint_quads(&mut btn, &theme, bounds, true, false, true);
     let h_fills: Vec<_> = hovered.iter().filter(|q| q.is_fill()).collect();
     let h_borders: Vec<_> = hovered.iter().filter(|q| q.is_border()).collect();

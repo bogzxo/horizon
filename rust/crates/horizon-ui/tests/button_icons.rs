@@ -1,7 +1,7 @@
 //! A button's icon: the C# `Button.Icon` written `$(name) label`, drawn from the Codicon font whatever font the UI text
 //! has. The real `.hor` layouts (`samples/AcrylicBank/Assets/ui/bank.hor`, the Sales dashboard and the System monitor)
 //! give `compositor.button({ label, icon })`, which the layout script writes as the icon's character at the head of the
-//! label. Inter, the UI font, has no glyph for that character, so the readbacks showed a box before every label.
+//! label. Inter has no glyph for that character, so the UI font falls back to the icon font.
 
 use glam::Vec2;
 use horizon_core::Rect;
@@ -40,14 +40,12 @@ fn width(button: &Button) -> f32 {
 }
 
 #[test]
-fn the_ui_font_has_no_glyph_for_an_icon_so_the_icon_font_has_to_draw_it() {
-    let (ui, icons) = (Font::default(), Font::icons());
+fn inter_has_no_glyph_for_an_icon_and_the_ui_font_takes_it_from_the_icon_font() {
+    let (inter, ui, icons) = (Font::inter(), Font::default(), Font::icons());
     for name in BANK_ICONS {
         let ch = icon_char(name);
-        assert!(
-            !ui.has_glyph(ch),
-            "{name}: the UI text font would draw a box"
-        );
+        assert!(!inter.has_glyph(ch), "{name}: Inter alone draws a box");
+        assert!(ui.has_glyph(ch), "{name}: the UI font has it");
         assert!(icons.has_glyph(ch), "{name}: the icon font has it");
     }
 }
@@ -68,12 +66,12 @@ fn every_catalogued_name_finds_its_character_and_the_icon_font_draws_it() {
 }
 
 #[test]
-fn an_icon_takes_its_room_and_a_blank_before_the_label() {
+fn an_icon_takes_its_room_and_a_gap_before_the_label() {
     let font = Font::default();
     let px = 14.0;
     let line = font.line_height(px);
-    let room = (line * 1.2).round();
-    let blank = font.measure(" ", px).x;
+    let room = (line * 0.9).round();
+    let gap = 7.0;
     let label = "Treasury Vault Transfers";
     let plain = width(&Button::new(label));
     for name in BANK_ICONS {
@@ -82,8 +80,8 @@ fn an_icon_takes_its_room_and_a_blank_before_the_label() {
         set.set_icon(name).unwrap();
         let from_setter = width(&set);
         assert!(
-            (from_script - (plain + room + blank)).abs() < 0.01,
-            "{name}: icon {from_script} label {plain} room {room} blank {blank}"
+            (from_script - (plain + room + gap)).abs() < 0.01,
+            "{name}: icon {from_script} label {plain} room {room} gap {gap}"
         );
         assert!(
             (from_script - from_setter).abs() < 0.001,
@@ -102,8 +100,8 @@ fn an_icon_alone_is_its_room_and_a_label_of_blanks_is_not_an_icon_label() {
     assert_eq!(alone.icon(), codicon_char("home"));
     let size = alone.measure(&font, Vec2::splat(1000.0));
     assert!(
-        size.x >= 72.0 && size.y >= line,
-        "the button keeps its least size"
+        size.x >= size.y && size.x < 72.0 && size.y >= line.max(32.0),
+        "about a square, not as wide as a button with a label: {size}"
     );
 }
 
