@@ -137,7 +137,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "ink_role",
-        "the semantic foreground ink token (default, primary, secondary, muted, control, accent, success, warning, danger, info, on_accent, on_dark) resolved from the live skin",
+        "the semantic foreground ink token (default, muted, accent, success, warning, danger, info, on_accent) resolved from the live skin",
     ),
     ("text", "text, text(\"what\", at, scale, colour)"),
     (
@@ -350,7 +350,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "header_align",
-        "where the tabs sit across their strip, left, center or right, in the middle unless it says",
+        "where the tabs sit across their strip, left, center or right, at the left unless it says",
     ),
     (
         "tab_padding",
