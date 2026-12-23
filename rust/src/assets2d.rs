@@ -79,6 +79,7 @@ pub use layers::project_layers;
 pub use names::ComponentNames;
 pub use preload::{LoadProgress, Preload};
 pub use props::{PropertyInfo, PropertyKind};
+pub(crate) use registry::Remembered;
 pub use registry::{
     ComponentInfo, ComponentType, EntityTypeInfo, Factory, Props, Registry, ResolveError,
     SpawnContext,

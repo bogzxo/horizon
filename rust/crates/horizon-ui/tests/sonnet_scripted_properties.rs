@@ -1437,11 +1437,10 @@ seen.text = card.surface_role + "," + header.surface_role + "," + plain.surface_
             assert_eq!(header.border.a, 0.0);
             assert_ne!(header.fill.with_alpha(1.0), panel);
 
-            // A menu and a tooltip are raised and nearly opaque, the menu with the stronger edge.
+            // Nothing shines through a menu and a tooltip, and the menu has the stronger edge.
             let menu = tokens.resolve_surface(SurfaceRole::Menu);
             let tip = tokens.resolve_surface(SurfaceRole::Tooltip);
-            let seen = if dark { 0.96 } else { 0.98 };
-            assert!((menu.fill.a - seen).abs() < 1e-4 && (tip.fill.a - seen).abs() < 1e-4);
+            assert_eq!((menu.fill.a, tip.fill.a), (1.0, 1.0));
             assert!(menu.border.a >= tip.border.a);
 
             // The tab is the control, see-through at most as far as the panel is.
@@ -1642,18 +1641,16 @@ mod frames {
         ));
         assert!(close(raised.border, dark.border));
         let overlay = Tokens::new(dark).resolve_surface(SurfaceRole::Overlay);
-        assert!(close(overlay.fill, dark.elevated.with_alpha(0.96)));
-        assert!(close(
-            overlay.border.with_alpha(1.0),
-            dark.text.with_alpha(1.0)
-        ));
-        assert!(overlay.border.a >= 0.22 && overlay.border.a >= raised.border.a);
+        assert!(close(overlay.fill, dark.elevated.with_alpha(1.0)));
+        assert!(close(overlay.border, dark.hairline_strong()));
+        assert!(overlay.border.a > dark.hairline().a);
 
         let raised = Tokens::new(light).resolve_surface(SurfaceRole::Raised);
         assert!(raised.fill.a >= 0.96);
         let overlay = Tokens::new(light).resolve_surface(SurfaceRole::Overlay);
-        assert!(close(overlay.fill, light.elevated.with_alpha(0.98)));
-        assert!(overlay.border.a >= 0.28);
+        assert!(close(overlay.fill, light.elevated.with_alpha(1.0)));
+        assert!(close(overlay.border, light.hairline_strong()));
+        assert!(overlay.border.a > light.hairline().a);
 
         // A theme no skin dressed keeps the fill and the edge it always had.
         let plain = Theme::dark();

@@ -30,6 +30,10 @@ pub(super) fn property_name_eq(a: &str, b: &str) -> bool {
 /// Authored properties, in file order.
 pub type Props = [(String, Value)];
 
+/// Each component of an entity with its properties, `None` for one that no type is registered for.
+#[derive(Default)]
+pub(crate) struct Remembered(Vec<(ComponentId, Option<(usize, Vec<(String, Value)>)>)>);
+
 /// Adds what a raw type name stands for to an entity: `(world, entity, authored properties)`.
 pub type Factory = Box<dyn Fn(&mut World, EntityId, &Props) -> Result<(), String>>;
 
@@ -1383,6 +1387,27 @@ impl Registry {
         (specs, skipped)
     }
 
+    /// The components of an entity as they are now, to be compared by [`is_as_remembered`](Self::is_as_remembered).
+    pub(crate) fn remember(&self, world: &World, id: EntityId) -> Remembered {
+        let Some(entity) = world.entity(id) else { return Remembered::default() };
+        let read = |cid| {
+            let mut all = self.components.iter().enumerate();
+            all.find_map(|(slot, component)| Some((slot, component.read(world, id, cid)?)))
+        };
+        Remembered(entity.component_ids().map(|cid| (cid, read(cid))).collect())
+    }
+
+    /// Whether [`read_components`](Self::read_components) would say the same as when they were remembered. It makes no
+    /// property values to find out, so asking a whole scene costs little.
+    pub(crate) fn is_as_remembered(&self, world: &World, id: EntityId, last: &Remembered) -> bool {
+        let Some(entity) = world.entity(id) else { return false };
+        entity.component_ids().eq(last.0.iter().map(|(cid, _)| *cid))
+            && last.0.iter().all(|(cid, last)| {
+                let Some((slot, last)) = last else { return true };
+                self.components.get(*slot).is_some_and(|c| c.unchanged(world, id, *cid, last) == Some(true))
+            })
+    }
+
     /// Every property of the first component of `type_name` on `id`, as a document writes it.
     pub fn read_component(
         &self,
@@ -1455,6 +1480,20 @@ impl Registry {
         property: &str,
         value: &Value,
     ) -> Result<(), String> {
+        self.set_property_of(world, id, type_name, 0, property, value)
+    }
+
+    /// Sets one property of a component of `type_name` on `id` that may have several, counted from 0 in the order
+    /// the document has them.
+    pub fn set_property_of(
+        &self,
+        world: &mut World,
+        id: EntityId,
+        type_name: &str,
+        nth: usize,
+        property: &str,
+        value: &Value,
+    ) -> Result<(), String> {
         let index = self.component_index(type_name).map_err(
             |e| match e {
                 ResolveError::Unknown => format!("no component type '{type_name}' is registered"),
@@ -1462,17 +1501,21 @@ impl Registry {
             },
         )?;
         let component = &self.components[index];
-        let ids: Vec<ComponentId> = world
+        let cid = world
             .entity(id)
             .ok_or_else(|| "the entity is gone".to_owned())?
             .component_ids()
-            .collect();
-        for cid in ids {
-            if let Some(result) = component.set(world, cid, property, value, self.layers.as_deref()) {
-                return result;
-            }
-        }
-        Err(format!("the entity has no {}", component.full_name()))
+            .filter(|cid| component.unchanged(world, id, *cid, &[]).is_some())
+            .nth(nth);
+        cid.and_then(|cid| component.set(world, cid, property, value, self.layers.as_deref()))
+            .unwrap_or_else(|| Err(format!("the entity has no {}", component.full_name())))
+    }
+
+    /// How many components of `type_name` are on `id`.
+    pub fn count_components(&self, world: &World, id: EntityId, type_name: &str) -> usize {
+        let (Ok(index), Some(entity)) = (self.component_index(type_name), world.entity(id)) else { return 0 };
+        let is_one = |cid: &ComponentId| self.components[index].unchanged(world, id, *cid, &[]).is_some();
+        entity.component_ids().filter(is_one).count()
     }
 
     /// The current value of one property of the first component of `type_name` on `id`.

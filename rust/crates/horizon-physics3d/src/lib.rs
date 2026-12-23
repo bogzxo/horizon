@@ -18,6 +18,7 @@ mod character;
 mod components;
 mod contacts;
 mod convert;
+mod ground;
 pub mod pose;
 mod query;
 mod scene;
