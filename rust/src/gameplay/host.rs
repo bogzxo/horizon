@@ -22,6 +22,7 @@ use hidl_compiler::{
     Module, Profile, Program,
     gameplay::{Behaviour, Lifecycle, WorldSchema, schema},
     mir::{FnId, Global},
+    types::TypingMode,
 };
 use hidl_runtime::vm::reload::Error as Refused;
 use hidl_runtime::{
@@ -511,6 +512,7 @@ pub struct GameplayHost {
     /// Entities the scene had before the first tick, with their names from the root.
     scene_paths: HashMap<EntityId, String>,
     is_3d: bool,
+    rules: Rules,
     /// Why the image was made again, and the new one.
     rebuilt: Option<(String, Vec<u8>)>,
     /// What went wrong and was printed, so that it isn't printed in every tick.
@@ -542,49 +544,22 @@ struct Space {
     contacts: Vec<Contact3D>,
 }
 
-fn script_namespace(text: &str) -> Option<String> {
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("//") {
-            continue;
+/// Where the header of a script ends, which is what stands before the first `using`, `import` or declaration, and
+/// whether it says a namespace.
+fn header(text: &str) -> (usize, bool) {
+    let (mut end, mut offset, mut named) = (0, 0, false);
+    for line in text.split_inclusive('\n') {
+        let words = line.trim();
+        let word = words.split([' ', ';']).next().unwrap_or_default();
+        if ["version", "layout", "loose", "namespace"].contains(&word) {
+            end = offset + line.find(';').map_or(line.trim_end().len(), |semi| semi + 1);
+            named |= word == "namespace";
+        } else if !words.is_empty() && !words.starts_with("//") {
+            break;
         }
-        return trimmed
-            .strip_prefix("namespace ")
-            .and_then(|rest| rest.split(';').next())
-            .map(|ns| ns.trim().to_owned())
-            .filter(|ns| !ns.is_empty());
+        offset += line.len();
     }
-    None
-}
-
-fn exported_funcs(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut depth = 0i32;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if depth == 0 && !trimmed.starts_with("//") {
-            let rest = trimmed
-                .strip_prefix("thread func ")
-                .or_else(|| trimmed.strip_prefix("func "));
-            if let Some(rest) = rest {
-                let name: String = rest
-                    .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_')
-                    .collect();
-                if !name.is_empty() && name != "main" {
-                    out.push(name);
-                }
-            }
-        }
-        for ch in trimmed.chars() {
-            match ch {
-                '{' => depth += 1,
-                '}' => depth = (depth - 1).max(0),
-                _ => {}
-            }
-        }
-    }
-    out
+    (end, named)
 }
 
 /// Whether a script means the host's `name`, which is `pipeline` or `pipeline3d`: it names one that it does not
@@ -686,33 +661,6 @@ fn fill_presets(heap: &mut Heap, table: Handle<hidl_runtime::Map>) -> Result<(),
     Ok(())
 }
 
-fn relative_module_path(from: &str, to: &str) -> String {
-    let from_parts: Vec<&str> = from.split('/').collect();
-    let to_parts: Vec<&str> = to.split('/').collect();
-    let from_dir = &from_parts[..from_parts.len().saturating_sub(1)];
-    let to_dir = &to_parts[..to_parts.len().saturating_sub(1)];
-    let mut common = 0;
-    while common < from_dir.len() && common < to_dir.len() && from_dir[common] == to_dir[common] {
-        common += 1;
-    }
-    let mut rel = String::new();
-    for _ in common..from_dir.len() {
-        rel.push_str("../");
-    }
-    if rel.is_empty() {
-        rel.push_str("./");
-    }
-    rel.push_str(&to_parts[common..].join("/"));
-    rel
-}
-
-/// A source file as it is compiled: the import of the prelude (plus sibling functions from the
-/// same namespace when referenced) on its first line (so no line moves), and a `__make_X` factory
-/// for each `component X` behind its last line.
-fn transform(source: &ScriptSource) -> String {
-    transform_with_imports(source, "", false)
-}
-
 /// `await 30fr`, `await 500ms` and `await 2s` as `await wait(..)`, on the same lines. The compiler makes a
 /// plain yield of a duration literal, which the VM does not suspend on. Comments and text are left alone.
 fn wait_on_durations(text: &str) -> std::borrow::Cow<'_, str> {
@@ -775,45 +723,56 @@ fn wait_on_durations(text: &str) -> std::borrow::Cow<'_, str> {
     out.into()
 }
 
-fn transform_with_imports(source: &ScriptSource, extra_imports: &str, is_3d: bool) -> String {
-    let mut text = String::with_capacity(source.text.len() + extra_imports.len() + 256);
+/// What the scripts of a project have in common, as [`transform_sources`] and [`compile_texts`] need it.
+#[derive(Clone, Default)]
+pub(super) struct Rules {
+    pub is_3d: bool,
+    /// The namespace of a script that names none. `None` without a `project.hor`, and then such a script is on
+    /// its own.
+    namespace: Option<String>,
+    typing: TypingMode,
+}
+
+impl Rules {
+    pub fn of(project: &ScriptProject) -> Self {
+        let manifest = Module { path: "project.hor", source: &project.manifest };
+        let manifest = hidl_compiler::packages::parse_manifest(manifest).ok();
+        Self {
+            is_3d: project.is_3d,
+            typing: manifest.as_ref().and_then(|m| m.typing).unwrap_or(TypingMode::Loose),
+            namespace: manifest.map(|m| m.namespace),
+        }
+    }
+}
+
+/// A source file as it is compiled: its namespace, if it has none, and the import of the prelude on its first
+/// line (so no line moves), and a `__make_X` factory for each `component X` behind its last line.
+fn transform(source: &ScriptSource, rules: &Rules) -> String {
+    let is_3d = rules.is_3d;
+    let mut text = String::with_capacity(source.text.len() + 256);
+    let (cut, named) = header(&source.text);
+    let namespace = match &rules.namespace {
+        Some(namespace) if !named => format!("namespace {namespace}; "),
+        _ => String::new(),
+    };
     // An import names a module relative to the importing file's folder.
     let up = "../".repeat(source.path.matches('/').count());
     let prelude_import = if !source.text.contains(&format!("from \"{up}horizon.hor\"")) {
         let pipeline = if names_pipeline(&source.text, "pipeline") { ", pipeline" } else { "" };
         let pipeline3d =
             if is_3d && names_pipeline(&source.text, "pipeline3d") { ", pipeline3d" } else { "" };
-        format!("import {{ spawn, destroy{pipeline}{pipeline3d} }} from \"{up}horizon.hor\"; {extra_imports}")
+        format!("{namespace}import {{ spawn, destroy{pipeline}{pipeline3d} }} from \"{up}horizon.hor\"; ")
     } else {
-        extra_imports.to_owned()
+        namespace
     };
     if !prelude_import.is_empty() {
-        // Keep `namespace Foo;` first when present, inserting the import on the same line so no
-        // source line numbers shift.
-        let mut inserted = false;
-        let mut offset = 0usize;
-        for line in source.text.split_inclusive('\n') {
-            let trimmed = line.trim_start();
-            if trimmed.is_empty() || trimmed.starts_with("//") {
-                offset += line.len();
-                continue;
-            }
-            if trimmed.starts_with("namespace ")
-                && let Some(semi) = line.find(';')
-            {
-                let cut = offset + semi + 1;
-                text.push_str(&source.text[..cut]);
-                text.push(' ');
-                text.push_str(&prelude_import);
-                text.push_str(&source.text[cut..]);
-                inserted = true;
-            }
-            break;
+        // Behind what a file may begin with, on the same line, so that no line moves.
+        text.push_str(&source.text[..cut]);
+        if cut > 0 {
+            text.push(' ');
         }
-        if !inserted {
-            text.push_str(&prelude_import);
-            text.push_str(&source.text);
-        }
+        text.push_str(&prelude_import);
+        text.push_str(&source.text[cut..]);
     } else {
         text.push_str(&source.text);
     }
@@ -877,61 +836,32 @@ fn register_scripts(registry: &mut Registry, catalog: &Catalog, program: &Progra
     register_script_types(registry, behaviours.chain(components));
 }
 
-pub(super) fn transform_sources(sources: &[ScriptSource], is_3d: bool) -> Vec<(String, String)> {
-    let meta: Vec<(Option<String>, Vec<String>)> = sources
-        .iter()
-        .map(|s| (script_namespace(&s.text), exported_funcs(&s.text)))
-        .collect();
-    let mut out = Vec::with_capacity(sources.len() + 1);
-    out.push((PRELUDE_PATH.to_owned(), prelude(is_3d).to_owned()));
-    for (idx, source) in sources.iter().enumerate() {
-        let mut extra = String::new();
-        if let Some(ns) = &meta[idx].0 {
-            let own = &meta[idx].1;
-            for (other_idx, other) in sources.iter().enumerate() {
-                if other_idx == idx || meta[other_idx].0.as_ref() != Some(ns) {
-                    continue;
-                }
-                let needed: Vec<&str> = meta[other_idx]
-                    .1
-                    .iter()
-                    .filter(|name| !own.contains(name) && source.text.contains(name.as_str()))
-                    .map(String::as_str)
-                    .collect();
-                if !needed.is_empty() {
-                    let rel = relative_module_path(&source.path, &other.path);
-                    extra.push_str(&format!(
-                        "import {{ {} }} from \"{rel}\"; ",
-                        needed.join(", ")
-                    ));
-                }
-            }
-        }
-        out.push((source.path.clone(), transform_with_imports(source, &extra, is_3d)));
-    }
-    out
+pub(super) fn transform_sources(sources: &[ScriptSource], rules: &Rules) -> Vec<(String, String)> {
+    let prelude = (PRELUDE_PATH.to_owned(), prelude(rules.is_3d).to_owned());
+    let scripts = sources.iter().map(|source| (source.path.clone(), transform(source, rules)));
+    std::iter::once(prelude).chain(scripts).collect()
 }
 
-fn compile(sources: &[ScriptSource], is_3d: bool) -> Result<Program, GameplayError> {
-    compile_texts(&transform_sources(sources, is_3d), Profile::Dev, is_3d)
+fn compile(sources: &[ScriptSource], rules: &Rules) -> Result<Program, GameplayError> {
+    compile_texts(&transform_sources(sources, rules), Profile::Dev, rules)
 }
 
 /// Compiles what [`transform_sources`] made.
 pub(super) fn compile_texts(
     texts: &[(String, String)],
     profile: Profile,
-    is_3d: bool,
+    rules: &Rules,
 ) -> Result<Program, GameplayError> {
     let modules: Vec<Module<'_>> = texts
         .iter()
         .map(|(path, source)| Module { path, source })
         .collect();
-    let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(is_3d));
+    let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(rules.is_3d));
     if !resolution.errors.is_empty() {
         let errors = CompileError::Type(resolution.errors.clone());
         return Err(GameplayError::Compile(errors.lines(&resolution)));
     }
-    hidl_compiler::bytecode::compile_gameplay(&resolution, profile, &WorldSchema::default())
+    hidl_compiler::bytecode::compile_gameplay_with(&resolution, profile, &WorldSchema::default(), rules.typing)
         .map_err(|error| GameplayError::Compile(error.lines(&resolution)))
 }
 
@@ -999,7 +929,7 @@ impl GameplayHost {
         project: ScriptProject,
         assets: Option<SceneAssets>,
     ) -> Result<Self, GameplayError> {
-        let program = compile(&project.scripts, project.is_3d)?;
+        let program = compile(&project.scripts, &Rules::of(&project))?;
         let catalog = catalog_of(&program);
         let globals = prelude_globals(&program);
         let vm = Vm::load(program)?;
@@ -1086,6 +1016,7 @@ impl GameplayHost {
         globals: &BTreeMap<String, Global>,
         tier: ScriptTier,
     ) -> Result<Self, GameplayError> {
+        let rules = Rules::of(&project);
         let ScriptProject { scripts: sources, prefabs, is_3d, layers, tags, actions, .. } = project;
         if is_3d && cfg!(not(feature = "nanite")) {
             return Err(GameplayError::Script("a 3D project needs an engine with its `nanite` feature".into()));
@@ -1150,6 +1081,7 @@ impl GameplayHost {
             script_time: Duration::ZERO,
             scene_paths: HashMap::new(),
             is_3d,
+            rules,
             rebuilt: None,
             said: HashSet::new(),
             touched: Touched::default(),
@@ -3841,7 +3773,7 @@ impl GameplayHost {
                 None => sources.push(edit.clone()),
             }
         }
-        let prelude_and_users = transform_sources(&sources, self.is_3d);
+        let prelude_and_users = transform_sources(&sources, &self.rules);
         let modules: Vec<Module<'_>> =
             prelude_and_users.iter().map(|(path, source)| Module { path, source }).collect();
         let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(self.is_3d));

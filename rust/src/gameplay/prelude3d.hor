@@ -1,6 +1,6 @@
 // What a 3D project has besides. The host fills these objects before the scripts run and carries out
 // afterwards what they asked for, which they leave in the fields that begin with `_`.
-class InputFrame3D {
+class InputFrame3D { public:
     var axes: map<text,
     f32> = {};
     var _held: map<text,
@@ -16,7 +16,7 @@ class InputFrame3D {
         this._capture = on;
     }
 }
-class CharacterView3D {
+class CharacterView3D { public:
     var velocity: dynamic = vec3(0.0, 0.0, 0.0);
     var floor_normal: dynamic = vec3(0.0, 0.0, 0.0);
     var platform_velocity: dynamic = vec3(0.0, 0.0, 0.0);
@@ -31,14 +31,14 @@ class CharacterView3D {
         this._leave = true;
     }
 }
-class RigidView3D {
+class RigidView3D { public:
     // The last push first.
     var _pushes: dynamic = null;
     func push(impulse: dynamic, at: dynamic) {
         this._pushes = new { impulse: impulse, at: at, before: this._pushes };
     }
 }
-class AudioView3D {
+class AudioView3D { public:
     var _sound: dynamic = null;
     func play() {
         this._sound = true;
@@ -51,7 +51,7 @@ func make_character_view3d(): CharacterView3D => CharacterView3D();
 func make_rigid_view3d(): RigidView3D => RigidView3D();
 func make_audio_view3d(): AudioView3D => AudioView3D();
 // The scene's WorldEnvironment3D, and how the picture is made.
-class Pipeline3DView {
+class Pipeline3DView { public:
     var gi: dynamic = "probes";
     var exposure_bias: dynamic = 0.0;
     var fog_density: dynamic = 0.0;

@@ -1,7 +1,7 @@
 // Horizon gameplay prelude: the host-facing half of every behaviour script.
 // Scripts get `spawn` and `destroy` imported from here, `input` and `world`
 // are ambient bindings backed by the objects below. The host owns the queues.
-struct SpawnRequest { prefab: dynamic, at: dynamic }
+loose; struct SpawnRequest { prefab: dynamic, at: dynamic }
 var spawn_queue: map<text, SpawnRequest> = {};
 var destroy_queue: map<text, dynamic> = {};
 var queue_seq: int = 0;
@@ -15,7 +15,7 @@ func destroy(target: dynamic) {
     destroy_queue[$"d{queue_seq}"] = target;
     queue_seq += 1;
 }
-class InputFrame {
+class InputFrame { public:
     var axes: map<text,
     f32> = {};
     var _held: map<text,
@@ -27,13 +27,13 @@ class InputFrame {
     func held(action: text): bool => this._held[action] ?? false;
     func pressed(action: text): bool => this.edges[action] ?? false;
 }
-class WorldView {
+class WorldView { public:
     var by_tag: map<text,
     dynamic> = {};
     var count = 0;
     func query(tag: text): dynamic => this.by_tag[tag] ?? [];
 }
-class BodyView {
+class BodyView { public:
     var velocity = (0.0, 0.0);
     var _grounded: bool = false;
     var _walled: bool = false;
@@ -42,7 +42,7 @@ class BodyView {
 }
 func make_body_view(): BodyView => BodyView();
 // What each preset sets. The host fills it.
-class PipelinePresets {
+class PipelinePresets { public:
     var by_name: map<text,
     dynamic> = {};
 }
@@ -50,7 +50,7 @@ var pipeline_presets = PipelinePresets();
 // How the scene is rendered: the scene's RenderPipeline2D, which the host keeps in step with this.
 // Every field can be read and set, the functions set the ones that go together. Numbers are
 // dynamic so that a script may write 1, 1.0 or an f32.
-class PipelineView {
+class PipelineView { public:
     var preset: dynamic = "unlit";
     var lighting_mode: dynamic = "unlit";
     var ambient: dynamic = (1.0, 1.0, 1.0);
