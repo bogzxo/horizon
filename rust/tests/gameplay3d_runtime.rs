@@ -593,6 +593,41 @@ behaviour Probe(mode: CameraMode = third_person) {
 }
 
 #[test]
+fn the_case_of_an_enum_in_quotes_is_refused() {
+    const SCRIPT: &str = "enum Mood { calm, angry }
+behaviour Probe(mood: Mood = calm, title: text = \"\", moods: list<text> = []) {
+    var seen: text = \"\";
+    on ready { this.seen = $\"{mood == Mood.angry} {title}\"; }
+}";
+    let load = |scene: &str| {
+        let mut files = Files::scene(SCRIPT, scene);
+        let base = br#"prefab 3d entity Base { Probe probe { mood: "angry", title: "calm" } }"#;
+        files.0.insert("prefabs/base.prefab.hor".into(), base.to_vec());
+        let assets = files.assets("scenes/Main.scene.hor");
+        let mut host = GameplayHost::for_project(files.project(), Some(assets.clone())).unwrap();
+        let mut world = World::new();
+        world.resources.insert(assets.clone());
+        let scene = assets.scene_spec("scenes/Main.scene.hor").unwrap();
+        let failures = scene.apply_with(&mut world, host.registry(), Some(&assets)).failures;
+        host.step(&mut world, DT, &TickInput::default()).unwrap_or_else(|fault| panic!("{fault}"));
+        let seen = host.script_field(world.find("P").unwrap(), "probe", "seen").unwrap();
+        (failures, seen.as_str().unwrap().to_owned())
+    };
+    for (scene, wrong, seen) in [
+        (r#"entity P { Probe probe { mood: angry, title: "angry" } }"#, 0, "true angry"),
+        (r#"entity P { Probe probe { mood: "angry", title: "angry" } }"#, 1, "false angry"),
+        ("entity P: prefabs.base {}", 1, "false calm"),
+        ("entity P: prefabs.base { probe.mood: angry }", 0, "true calm"),
+        ("entity P: prefabs.base { Probe probe { mood: angry } }", 0, "true calm"),
+        (r#"entity P: prefabs.base { probe.mood: "calm" }"#, 1, "false calm"),
+    ] {
+        let (failures, text) = load(scene);
+        assert_eq!((failures.len(), text.as_str()), (wrong, seen), "{scene} {failures:?}");
+        assert!(failures.iter().all(|(_, field, error)| field == "Probe.mood" && error.contains("without quotes")));
+    }
+}
+
+#[test]
 fn a_field_that_a_script_does_not_have_is_reported() {
     let files = Files::scene(
         "behaviour Probe(speed: f32 = 1.0) { var seen: f32 = 0.0; on ready { this.seen = speed; } }",

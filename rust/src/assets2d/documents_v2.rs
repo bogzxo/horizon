@@ -48,6 +48,9 @@ enum Edit {
         kind: String,
         name: String,
         fields: Fields,
+        /// The fields that are a name in quotes, with what is wrong if it is one of the known names. Only of a
+        /// component the engine doesn't know, for whoever knows it.
+        quoted: Vec<(String, String)>,
     },
     Remove(String),
     Child(Node),
@@ -170,12 +173,14 @@ struct Parser<'a> {
     at: usize,
     budget: usize,
     in_3d: bool,
+    /// The fields of the last component that are a name in quotes.
+    quoted: Vec<(String, String)>,
 }
 
 impl<'a> Parser<'a> {
     fn new(source: &'a str) -> Self {
         let tokens = lex_lenient(source).into_iter().filter(|t| t.kind != TokenKind::Comment);
-        Self { source, tokens: tokens.collect(), at: 0, budget: MAX_ENTITIES, in_3d: false }
+        Self { source, tokens: tokens.collect(), at: 0, budget: MAX_ENTITIES, in_3d: false, quoted: Vec::new() }
     }
 
     fn token(&self) -> &SyntaxToken {
@@ -283,7 +288,14 @@ impl<'a> Parser<'a> {
                 return Err(self.error(format!("duplicate field '{name}'")));
             }
             self.expect(":")?;
+            let start = self.at;
             let value = self.value_of(&name, of, depth + 1)?;
+            if depth == 0
+                && of.is_none()
+                && let Some((_, error)) = self.quoted(start)
+            {
+                self.quoted.push((name.clone(), error));
+            }
             fields.push((name, value));
             done = self.ends_entry("}")?;
         }
@@ -429,6 +441,7 @@ impl<'a> Parser<'a> {
                     let of = EngineFields::of_component(self.in_3d, &field);
                     let of = of.map_err(|error| format!("{}: {error}", self.place(start)))?;
                     let name = self.name()?;
+                    self.quoted.clear();
                     if !instances.insert(name.clone()) {
                         return Err(self.error(format!("duplicate component instance '{name}'")));
                     }
@@ -436,6 +449,7 @@ impl<'a> Parser<'a> {
                         kind: field,
                         name,
                         fields: self.fields(0, of)?,
+                        quoted: std::mem::take(&mut self.quoted),
                     });
                 }
             }
@@ -610,6 +624,8 @@ struct Resolved {
     name: String,
     fields: Fields,
     components: Vec<(String, String, Fields)>,
+    /// Component, field, and what is wrong with the quotes around its value.
+    quoted: Vec<(String, String, String)>,
     children: Vec<Self>,
 }
 
@@ -658,7 +674,12 @@ impl Resolved {
             .iter_mut()
             .find(|(name, _, _)| name == path[0])
         {
-            refused(EngineFields::of_component(in_3d, kind)?, path[1])?;
+            let of = EngineFields::of_component(in_3d, kind)?;
+            refused(of, path[1])?;
+            self.quoted.retain(|(component, field, _)| component != path[0] || field != path[1]);
+            if let Some(error) = quoted.filter(|_| of.is_none()) {
+                self.quoted.push((path[0].to_owned(), path[1].to_owned(), error.to_owned()));
+            }
             return put_path(fields, &path[1..], value);
         }
         Err(format!("unknown override target '{}'", path.join(".")))
@@ -714,6 +735,8 @@ impl Resolved {
         }
         let mut components = Vec::new();
         for (instance, kind, fields) in self.components {
+            let quoted = self.quoted.iter().filter(|(component, ..)| *component == instance);
+            let quoted: Fields = quoted.map(|(_, field, error)| (field.clone(), Value::String(error.clone()))).collect();
             if kind.strip_prefix("Horizon.Engine.").unwrap_or(&kind) == own_pose {
                 for (key, value) in fields {
                     let key = if key == "at" { "pos".into() } else { key };
@@ -724,6 +747,7 @@ impl Resolved {
                     ("type".into(), Value::String(kind)),
                     ("name".into(), Value::String(instance)),
                     ("properties".into(), Value::Object(fields)),
+                    ("quoted".into(), Value::Object(quoted)),
                 ]));
             }
         }
@@ -802,7 +826,11 @@ where
                     set.map_err(|error| format!("{place}: {error}"))?
                 }
                 Edit::Remove(key) => result.remove(&key.split('.').collect::<Vec<_>>())?,
-                Edit::Component { kind, name, fields } => {
+                Edit::Component { kind, name, fields, quoted } => {
+                    let given = |field: &String| fields.iter().any(|(key, _)| key == field);
+                    result.quoted.retain(|(component, field, _)| component != name || !given(field));
+                    let quoted = quoted.iter().map(|(field, error)| (name.clone(), field.clone(), error.clone()));
+                    result.quoted.extend(quoted);
                     if let Some((_, inherited, properties)) =
                         result.components.iter_mut().find(|(id, _, _)| id == name)
                     {
