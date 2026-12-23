@@ -83,8 +83,16 @@ impl PackedIndex {
     /// The one in a project's folder, if it has one that this cooker can use.
     pub(super) fn read(root: &Path) -> Self {
         let text = std::fs::read(root.join(CACHE_DIRECTORY).join(PACKED_INDEX)).unwrap_or_default();
-        let read = serde_json::from_slice(&text).unwrap_or_default();
-        Some(read).filter(|read: &Self| read.cooker == Some(cooker())).unwrap_or_default()
+        if text.is_empty() {
+            return Self::default();
+        }
+        match serde_json::from_slice(&text) {
+            Ok::<Self, _>(read) if read.cooker == Some(cooker()) => read,
+            _ => {
+                crate::core::log_warning!("The cooked models were made by another version of the engine. Publish the game again.");
+                Self::default()
+            }
+        }
     }
 
     pub fn to_json(&self) -> Vec<u8> {
