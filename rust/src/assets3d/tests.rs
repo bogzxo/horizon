@@ -686,6 +686,20 @@ fn mips_are_made_for_what_a_picture_means() {
     let ridges = picture(512, 512, |x, _| [if x % 2 == 0 { 218 } else { 37 }, 128, 218, 255]);
     let normal = &make(&ridges, TextureKind::Normal)[4][(16 * 32 + 16) * 4..][..3];
     assert!(normal[2] >= 254 && normal[0].abs_diff(128) <= 1, "{normal:?}");
+    // Noise comes out as the crate `image` would make it, which takes ten times as long.
+    let noise = picture(700, 300, |x, y| digest(&[x.to_le_bytes(), y.to_le_bytes()].concat()).0[..4].try_into().unwrap());
+    let wide = noise.pixels.iter().map(|byte| u16::from(*byte) * 257).collect();
+    let mut wanted = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_raw(700, 300, wide).unwrap();
+    wanted = image::imageops::resize(&wanted, 512, 512, image::imageops::CatmullRom);
+    for (level, mip) in make(&noise, TextureKind::Data).iter().enumerate() {
+        if level > 0 {
+            let side = 512 >> level;
+            wanted = image::imageops::resize(&wanted, side, side, image::imageops::Triangle);
+        }
+        let off = |(found, wanted): (&u8, &u16)| (f32::from(*found) - f32::from(*wanted) / 257.0).abs();
+        let worst = mip.iter().zip(wanted.as_raw()).map(off).fold(0.0, f32::max);
+        assert!(worst <= 1.0, "level {level} is off by {worst}");
+    }
     let stop = texture::mips(&every, 512, TextureKind::Data, &|| Err(CookFailure::Cancelled));
     assert!(matches!(stop, Err(CookFailure::Cancelled)));
 }

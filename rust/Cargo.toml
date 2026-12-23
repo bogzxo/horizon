@@ -95,7 +95,7 @@ editor = ["dep:horizon-terminal", "horizon-terminal/hidl", "horizon-ui/terminal-
 effects = ["dep:horizon-tween", "dep:horizon-lighting", "horizon-tilemap?/lighting"]
 gamepad = ["horizon-input/hardware"]
 # The 3D renderer. Off until wave 2 of the Horizon 3D plan is green, then it joins `default`.
-nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-blockout3d", "dep:intel_tex_2"]
+nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-blockout3d", "dep:intel_tex_2", "dep:fast_image_resize"]
 # Builds the window test of the 3D scene as a program, for macOS.
 window-test = ["nanite"]
 
@@ -160,6 +160,8 @@ windows = { version = "0.62.2", features = ["System_Power", "System_Diagnostics"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 allocation-counter = { version = "0.8.1", optional = true }
+# Makes the mips of textures, ten times as fast as image does.
+fast_image_resize = { version = "6.2", features = ["bytemuck"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png"] }
 pollster = "1"
 
