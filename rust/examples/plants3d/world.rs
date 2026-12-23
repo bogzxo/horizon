@@ -10,6 +10,7 @@ use horizon::render3d::nanite::gpu::GpuLight;
 
 use crate::Outcome;
 use crate::show::{Fill, Light, Room, Show};
+use crate::volumes::{Mirrored, Volume};
 
 pub const SECONDS: f32 = 20.0;
 
@@ -77,6 +78,8 @@ pub struct World {
     pub lamps: Vec<GpuLight>,
     pub light: Light,
     pub room: Option<Room>,
+    pub light_probes: Vec<Volume>,
+    pub boxes: Vec<Mirrored>,
     pub path: Vec<Key>,
     pub views: Vec<(&'static str, f32)>,
     /// Vertical, in degrees.
@@ -378,6 +381,8 @@ fn empty(name: &'static str, light: Light) -> World {
         lamps: vec![],
         light,
         room: None,
+        light_probes: vec![],
+        boxes: vec![],
         path: vec![],
         views: vec![],
         fov: 60.0,
@@ -547,6 +552,7 @@ pub fn street(project: &Path, service: &CookService) -> Outcome<World> {
         .collect();
     world.counts.push(("lamps", world.lamps.len()));
     world.room = show.room;
+    (world.light_probes, world.boxes) = (show.light_probes, show.boxes);
     let walk = show.walk.ok_or("show_full.json has no walk")?;
     let last = (walk.stops.len().max(2) - 1) as f32;
     world.path = walk

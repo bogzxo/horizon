@@ -11,24 +11,12 @@ use horizon::graphics::GraphicsDevice;
 use horizon::render3d::{Camera, GpuLayer, Projection3D, Settings3D};
 use horizon::scene::{EntityId, Spatial, Transform3D, World};
 use horizon::scene3d::{Extractor3D, Meshes3D, SceneRenderer3D, ViewRequest3D};
-use serde::Deserialize;
 
 use crate::show::{Light, Model, Place, Show};
+use crate::volumes::Volume;
 use crate::walk::Fill;
 
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
-
-#[derive(Deserialize)]
-struct Volume {
-    at: Vec3,
-    #[serde(default)]
-    turn: f32,
-    size: Vec3,
-    spacing: f32,
-    blend: f32,
-    #[serde(default)]
-    priority: i32,
-}
 
 struct Studio {
     device: GraphicsDevice,
@@ -75,7 +63,7 @@ pub fn run() -> Outcome<()> {
     };
     let (mut light, mut cameras, mut size, mut faces, mut only) =
         ("day".to_owned(), "street,overview".to_owned(), [1600, 900], 96, None);
-    let mut fog = 0.0;
+    let (mut fog, mut lux) = (0.0, false);
     for arg in rest {
         match arg.split_once('=') {
             Some(("light", name)) => light = name.into(),
@@ -83,6 +71,7 @@ pub fn run() -> Outcome<()> {
             Some(("faces", count)) => faces = count.parse()?,
             Some(("only", name)) => only = Some(name.to_owned()),
             Some(("fog", density)) => fog = density.parse()?,
+            Some(("lux", answer)) => lux = answer == "yes",
             Some(("size", text)) => {
                 let (width, height) = text.split_once('x').ok_or("size=<width>x<height>")?;
                 size = [width.parse()?, height.parse()?];
@@ -140,11 +129,17 @@ pub fn run() -> Outcome<()> {
     let boxes: Vec<_> = volumes
         .iter()
         .map(|v| {
-            let id = spawn(&mut world, "light", Transform3D { rotation: Quat::from_rotation_y(v.turn.to_radians()), ..Transform3D::at(v.at) });
-            world.add(id, LightProbeVolume3D { size: v.size, spacing: v.spacing, blend: v.blend, priority: v.priority });
+            let id = spawn(&mut world, "light", Transform3D { rotation: v.rotation(), ..Transform3D::at(v.at) });
+            world.add(id, v.component());
             id
         })
         .collect();
+
+    for mirrored in &show.boxes {
+        let at = Transform3D { rotation: mirrored.rotation(), ..Transform3D::at(mirrored.at) };
+        let id = spawn(&mut world, "reflections", at);
+        world.add(id, mirrored.component());
+    }
 
     let mut extractor = Extractor3D::default();
     extractor.set_library(Some(&Meshes3D::shared(Arc::new(Mutex::new(service)))));
@@ -176,7 +171,11 @@ pub fn run() -> Outcome<()> {
             }
             studio.extractor.cut();
             studio.settle()?;
-            studio.save(&Path::new(pictures).join(format!("{light}_{camera}_{name}.png")))?;
+            let picture = Path::new(pictures).join(format!("{light}_{camera}_{name}.png"));
+            studio.save(&picture)?;
+            if lux && probes {
+                std::fs::write(picture.with_extension("lux"), studio.lux()?)?;
+            }
         }
     }
     Ok(())
@@ -204,6 +203,9 @@ fn look(light: &Light, fill: Fill, probes: bool) -> WorldEnvironment3D {
     }
 }
 
+/// How long light probes may draw, or shadows be missing, without getting any further.
+const PATIENCE: Duration = Duration::from_secs(30);
+
 impl Studio {
     fn frame(&mut self) -> Outcome<()> {
         let view = ViewRequest3D {
@@ -225,6 +227,10 @@ impl Studio {
         let start = Instant::now();
         let (mut loaded, mut said, mut faces, mut frames) = (None, Instant::now(), 0u64, 0);
         let mut quiet = 0;
+        // Since when nothing but shadows is missing.
+        let mut dim = Instant::now();
+        // The fewest steps that were left, and since when.
+        let mut fewest = (u32::MAX, Instant::now());
         while quiet < 60 {
             self.frame()?;
             let stats = self.renderer.render().stats().clone();
@@ -234,18 +240,33 @@ impl Studio {
             if !loading && loaded.is_none() {
                 loaded = Some(start.elapsed());
             }
+            if stats.light_probe_steps < fewest.0 || loading || stats.light_probes_left == 0 {
+                fewest = (stats.light_probe_steps, Instant::now());
+            } else if fewest.1.elapsed() > PATIENCE {
+                return Err(format!(
+                    "the light probes don't get on: {} of {} left, and {} steps for {} s; {faces} faces were drawn",
+                    stats.light_probes_left, stats.light_probes, stats.light_probe_steps, PATIENCE.as_secs()
+                )
+                .into());
+            }
             let busy = loading || stats.light_probes_left > 0;
-            quiet = if busy { 0 } else { quiet + 1 };
+            if busy || !stats.shadows_waiting {
+                dim = Instant::now();
+            } else if dim.elapsed() > PATIENCE {
+                return Err(format!("shadows are still missing after {} s", PATIENCE.as_secs()).into());
+            }
+            quiet = if busy || stats.shadows_waiting { 0 } else { quiet + 1 };
             if self.extractor.is_loading() {
                 std::thread::sleep(Duration::from_millis(5));
             }
             if said.elapsed() > Duration::from_secs(20) {
                 said = Instant::now();
                 println!(
-                    "  {:.0} s: {} of {} probes left, {faces} faces, {} pages missing, loading {}",
+                    "  {:.0} s: {} of {} probes left, {} steps, {faces} faces, {} pages missing, loading {}",
                     start.elapsed().as_secs_f32(),
                     stats.light_probes_left,
                     stats.light_probes,
+                    stats.light_probe_steps,
                     stats.pages_missing,
                     self.extractor.is_loading()
                 );
@@ -264,10 +285,29 @@ impl Studio {
         Ok(())
     }
 
+    /// Lux of the light that arrives at each pixel from anywhere but the sun and the lamps: four half floats a pixel, the last
+    /// of them the share of the sky.
+    fn lux(&self) -> Outcome<Vec<u8>> {
+        let light = &self.renderer.render().targets(0).ok_or("nothing was drawn")?.indirect;
+        self.texels(light.texture(), 8)
+    }
+
     fn save(&mut self, path: &Path) -> Outcome<()> {
         let layer = self.renderer.layers().get(GpuLayer::default()).ok_or("nothing was drawn")?.texture().clone();
         let [width, height] = self.size;
-        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+        for texel in self.texels(&layer, 4)?.as_chunks::<4>().0 {
+            let word = u32::from_le_bytes(*texel);
+            rgb.extend([0, 10, 20].map(|bit| ((word >> bit & 1023) / 4) as u8));
+        }
+        image::save_buffer(path, &rgb, width, height, image::ExtendedColorType::Rgb8)?;
+        println!("{}", path.display());
+        Ok(())
+    }
+
+    fn texels(&self, texture: &wgpu::Texture, bytes: u32) -> Outcome<Vec<u8>> {
+        let [width, height] = self.size;
+        let row = (width * bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let staging = self.device.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("picture"),
             size: u64::from(row * height),
@@ -277,21 +317,12 @@ impl Studio {
         let mut encoder = self.device.encoder("read back");
         let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
         encoder.copy_texture_to_buffer(
-            layer.as_image_copy(),
+            texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo { buffer: &staging, layout },
-            layer.size(),
+            texture.size(),
         );
         self.device.submit(encoder);
-        let bytes = pollster::block_on(self.device.read_buffer(&staging, 0, staging.size()))?;
-        let mut rgb = Vec::with_capacity((width * height * 3) as usize);
-        for line in bytes.chunks_exact(row as usize) {
-            for texel in line[..width as usize * 4].as_chunks::<4>().0 {
-                let word = u32::from_le_bytes(*texel);
-                rgb.extend([0, 10, 20].map(|bit| ((word >> bit & 1023) / 4) as u8));
-            }
-        }
-        image::save_buffer(path, &rgb, width, height, image::ExtendedColorType::Rgb8)?;
-        println!("{}", path.display());
-        Ok(())
+        let read = pollster::block_on(self.device.read_buffer(&staging, 0, staging.size()))?;
+        Ok(read.chunks_exact(row as usize).flat_map(|line| &line[..(width * bytes) as usize]).copied().collect())
     }
 }

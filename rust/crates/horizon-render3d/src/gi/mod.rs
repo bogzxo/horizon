@@ -235,9 +235,10 @@ impl Gi {
         }
     }
 
-    /// All light probes, those that are still to be drawn, and the faces that were drawn ahead of this frame.
-    pub fn counts(&self) -> [u32; 3] {
-        self.work.as_ref().map_or([0; 3], Work::counts)
+    /// All light probes, those that are still to be drawn, the faces that were drawn ahead of this frame, and how often probes
+    /// are still drawn at most.
+    pub fn counts(&self) -> [u32; 4] {
+        self.work.as_ref().map_or([0; 4], Work::counts)
     }
 
     /// The next world is another one.

@@ -27,7 +27,7 @@ use crate::world::World;
 pub struct Options {
     pub vulkan: bool,
     pub size: [u32; 2],
-    pub probes: bool,
+    pub probes: Option<bool>,
     /// `low`, `balanced` or `high`, with all it says. Without one the settings are the defaults with room for a large
     /// scene, and no budget.
     pub preset: Option<String>,
@@ -196,6 +196,17 @@ impl Stage {
         entities.add(sun, shining);
         let surroundings = spawn(&mut entities, "surroundings", Transform3D::default());
         entities.add(surroundings, WorldEnvironment3D::default());
+        let probes = options.probes.unwrap_or(!scene.light_probes.is_empty());
+        for volume in scene.light_probes.iter().filter(|_| probes) {
+            let at = Transform3D { rotation: volume.rotation(), ..Transform3D::at(volume.at) };
+            let id = spawn(&mut entities, "light probes", at);
+            entities.add(id, volume.component());
+        }
+        for mirrored in &scene.boxes {
+            let at = Transform3D { rotation: mirrored.rotation(), ..Transform3D::at(mirrored.at) };
+            let id = spawn(&mut entities, "reflections", at);
+            entities.add(id, mirrored.component());
+        }
 
         let mut extractor = Extractor3D::default();
         extractor.set_library(Some(&Meshes3D::shared(Arc::new(Mutex::new(service)))));
@@ -221,7 +232,7 @@ impl Stage {
             surroundings,
             threshold_px: settings.threshold_px,
             settings,
-            probes: options.probes,
+            probes,
             wind: options.wind,
             size: options.size,
             camera: Camera::default(),
@@ -236,7 +247,11 @@ impl Stage {
         let (from, to) = scene.eye(time);
         let projection = Projection3D::Perspective { fov: scene.fov };
         self.camera = Camera { position: from, rotation: towards(to - from), projection, near: 0.05 };
-        let fill = scene.fill(from);
+        let mut fill = scene.fill(from);
+        if self.probes && !scene.light_probes.is_empty() {
+            // They know what walls send back and how much of the sky reaches each place.
+            (fill.ambient, fill.sky) = (Vec3::ZERO, 1.0);
+        }
         let (ambient, strongest) = parted(fill.ambient);
         if let Some(mut environment) = self.entities.get_mut::<WorldEnvironment3D>(self.surroundings) {
             *environment = WorldEnvironment3D {

@@ -14,6 +14,10 @@ mod show;
 #[cfg(feature = "nanite")]
 mod viewer;
 #[cfg(feature = "nanite")]
+#[path = "../show3d/volumes.rs"]
+#[allow(dead_code)]
+mod volumes;
+#[cfg(feature = "nanite")]
 #[path = "../show3d/walk.rs"]
 mod walk;
 

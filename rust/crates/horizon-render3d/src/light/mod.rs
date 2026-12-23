@@ -121,7 +121,7 @@ pub const PASSES: &[PassDesc] = &[
 struct LightingInputs {
     /// `GI_*`
     gi: u32,
-    /// 1 for a face of a cube.
+    /// 1 for a face of a cube, 2 for one of a light probe.
     capture: u32,
     pad: [u32; 2],
 }
@@ -279,13 +279,13 @@ impl Light {
         });
         let table = table.create_view(&Default::default());
         let into_table = bind(gpu, "BRDF table", &layouts[TABLE][0], &[(0, BindingResource::TextureView(&table))]);
-        // The sky has depth 0, and the triangle lies there too.
-        let (behind, all) = (wgpu::CompareFunction::Less, wgpu::BlendFactor::One);
+        // The sky has depth 0, and the triangle lies there too. The shader says how much of what is in the image stays.
+        let (behind, kept) = (wgpu::CompareFunction::Less, wgpu::BlendFactor::SrcAlpha);
         Self {
             masks: compute(MASKS),
             bits: compute(BITS),
             slots: LampSlots::new(gpu),
-            lit: over_hdr(gpu, &PASSES[LIT], &layouts[LIT], behind, all),
+            lit: over_hdr(gpu, &PASSES[LIT], &layouts[LIT], behind, kept),
             make_table: Some((compute(TABLE), into_table)),
             table,
             sampler: linear_sampler(gpu),
@@ -397,7 +397,10 @@ impl Light {
         let queue = &ctx.gpu.queue;
         queue.write_buffer(&view.froxel, 0, bytemuck::bytes_of(&froxel));
         let gi = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32);
-        queue.write_buffer(&view.inputs, 0, bytemuck::bytes_of(&LightingInputs { gi, capture: ctx.targets.capture.into(), pad: [0; 2] }));
+        // The faces of the light probes come right behind the views of the world.
+        let for_probe = ctx.view_index == ctx.world.views.len();
+        let capture = if ctx.targets.capture { 1 + u32::from(for_probe) } else { 0 };
+        queue.write_buffer(&view.inputs, 0, bytemuck::bytes_of(&LightingInputs { gi, capture, pad: [0; 2] }));
         let size = size_of::<GpuFroxelView>() as u64;
         ctx.encoder.copy_buffer_to_buffer(&view.froxel, 0, &ctx.scene.froxel_view, 0, size);
         let mut pass =

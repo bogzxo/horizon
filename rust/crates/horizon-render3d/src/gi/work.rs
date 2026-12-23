@@ -111,6 +111,18 @@ struct Answer {
     around: Around,
     /// Some of what it saw was coarser than it should be, because pages were missing.
     coarse: bool,
+    /// Another probe of its frame missed a page. Of all that miss it in a frame only the first one asks, so this one may have
+    /// missed it too and doesn't know.
+    unsure: bool,
+    /// Its faces are from more than one frame, and `unsure` only knows about the last.
+    spans: bool,
+}
+
+impl Answer {
+    /// Whether a place can't be found from this yet. One that already gives light only waits for what it missed itself.
+    fn looks_again(&self, lit: bool, missed_in_round: bool) -> bool {
+        self.coarse || !lit && (self.unsure || self.spans && missed_in_round)
+    }
 }
 
 /// First each probe looks for a place, for which nobody needs any light. Then it is drawn where it stands.
@@ -165,6 +177,8 @@ struct Copy {
     buffer: wgpu::Buffer,
     state: Arc<AtomicU8>,
     probes: Vec<u32>,
+    /// The first of them was begun in an earlier frame.
+    spans: bool,
 }
 
 /// What the light depends on besides what stands in the world.
@@ -270,8 +284,23 @@ impl Work {
         self.probes.iter().filter(|probe| probe.looks || probe.left > 0).count()
     }
 
-    pub fn counts(&self) -> [u32; 3] {
-        [self.probes.len() as u32, if self.rests { 0 } else { self.left() as u32 }, self.faces]
+    /// All probes, those that have to be drawn at least once more, the faces of this frame, and [`Self::steps`].
+    pub fn counts(&self) -> [u32; 4] {
+        let [left, steps] = if self.rests { [0; 2] } else { [self.left() as u32, self.steps()] };
+        [self.probes.len() as u32, left, self.faces, steps]
+    }
+
+    /// How often probes are still drawn at most. It falls with each one that is drawn and only rises when something has changed,
+    /// so work that comes to an end can be told from work that begins again and again.
+    fn steps(&self) -> u32 {
+        let each = |probe: &Probe| {
+            let looks = (u32::from(probe.moves) + 1) * (u32::from(PATIENCE) + 1) - u32::from(probe.waited);
+            let places = if probe.looks { looks } else { 0 };
+            (places + u32::from(probe.left)).saturating_sub(probe.asked.into())
+        };
+        let known: u32 = self.probes.iter().map(each).sum();
+        let more = MORE_ROUNDS.saturating_sub(self.added) * self.probes.len() as u32;
+        if self.left() > 0 { known + more } else { 0 }
     }
 
     fn draw(&mut self, passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, frame: u32) {
@@ -300,6 +329,7 @@ impl Work {
         }
         self.save(passes, gpu, world);
         let Some(copy) = self.free_copy(gpu) else { return };
+        self.copies[copy].spans = self.current.is_some();
         for _ in 0..faces.min((ANSWERS as u32) * FACES) {
             let Some((index, face)) = self.current.take().or_else(|| Some((self.choose(&passes.gi.field.as_ref()?.grids)?, 0))) else { break };
             self.face(passes, gpu, scene, world, frame, (index, face), copy);
@@ -488,6 +518,7 @@ impl Work {
                     }),
                     state: Arc::new(AtomicU8::new(FREE)),
                     probes: Vec::with_capacity(ANSWERS),
+                    spans: false,
                 });
                 self.copies.len() - 1
             })
@@ -524,6 +555,7 @@ impl Work {
                     let answers: &[Around] = bytemuck::cast_slice(answers);
                     let asked: &[[u32; 2]] = bytemuck::cast_slice(asked);
                     let of_probe = asked.chunks_exact(asked.len() / ANSWERS);
+                    let mut any = false;
                     for ((index, around), asked) in copy.probes.iter().zip(answers).zip(of_probe) {
                         let mut coarse = false;
                         for face in asked.chunks_exact(asked.len() / FACES as usize) {
@@ -531,7 +563,13 @@ impl Work {
                             coarse |= count > 0;
                             passes.stream.want(&face[1..][..count]);
                         }
-                        self.probes[*index as usize].answer = Some(Answer { around: *around, coarse });
+                        any |= coarse;
+                        self.probes[*index as usize].answer = Some(Answer { around: *around, coarse, unsure: false, spans: false });
+                    }
+                    for (at, index) in copy.probes.iter().enumerate() {
+                        if let Some(answer) = &mut self.probes[*index as usize].answer {
+                            (answer.unsure, answer.spans) = (any, copy.spans && at == 0);
+                        }
                     }
                 }
                 copy.buffer.unmap();
@@ -551,24 +589,24 @@ impl Work {
         let came = passes.stream.came();
         let moving = passes.stream.is_reading() || came != self.came;
         self.came = came;
-        // Of all that miss a page in a frame only the first one asks for it. The others see something coarse as well and don't
-        // know. So the first places of probes are only found in a round in which nobody missed anything. Later, when a door
-        // opens, that would take too long.
+        // The first place of a probe is only found from what is all there. A probe that nobody missed a page beside has seen
+        // that, whatever the others of its round saw, and need not look again. Later, when a door opens, waiting would take
+        // too long.
         let missed = moving || self.probes.iter().any(|probe| probe.answer.is_some_and(|answer| answer.coarse));
         for (index, probe) in (0u64..).zip(&mut self.probes) {
-            let Some(Answer { around, coarse }) = probe.answer.take() else { continue };
+            let Some(answer) = probe.answer.take() else { continue };
             probe.asked = false;
-            if looking && (coarse || missed && !probe.lit) && probe.waited < PATIENCE {
+            if looking && answer.looks_again(probe.lit, missed) && probe.waited < PATIENCE {
                 probe.waited += 1;
                 continue;
             }
             let spacing = field.grids[probe.grid as usize].step.min_element();
-            let verdict = judge(&around, probe.at, spacing, probe.moves > 0);
+            let verdict = judge(&answer.around, probe.at, spacing, probe.moves > 0);
             match verdict {
                 Verdict::Stays if looking => (probe.looks, probe.counts) = (false, true),
                 Verdict::Stays => {
                     (probe.left, probe.lit) = (probe.left.saturating_sub(1), true);
-                    (probe.light, probe.change) = (around.light, (around.light - probe.light).abs());
+                    (probe.light, probe.change) = (answer.around.light, (answer.around.light - probe.light).abs());
                 }
                 Verdict::Moves(to) => {
                     (probe.at, probe.moves, probe.looks) = (to, probe.moves - 1, true);
@@ -694,6 +732,19 @@ mod tests {
         assert_eq!(judge(&around(0.0, 9.0, 0.05), Vec3::ZERO, 1.0, true), Verdict::Moves(Vec3::Y * 0.15));
         assert_eq!(judge(&around(0.0, 9.0, 0.05), Vec3::ZERO, 1.0, false), Verdict::Stays);
         assert_eq!(judge(&around(0.0, 9.0, 0.01), Vec3::ZERO, 1.0, false), Verdict::Off);
+    }
+
+    #[test]
+    fn a_page_missed_elsewhere_makes_no_probe_look_again() {
+        let clean = Answer { around: around(0.0, 9.0, 9.0), coarse: false, unsure: false, spans: false };
+        assert!(!clean.looks_again(false, true));
+        // Beside one that missed a page, and in frames of which only the last is known.
+        let beside = Answer { unsure: true, ..clean };
+        let spans = Answer { spans: true, ..clean };
+        assert!(beside.looks_again(false, true) && !beside.looks_again(true, true));
+        assert!(spans.looks_again(false, true) && !spans.looks_again(false, false) && !spans.looks_again(true, true));
+        let coarse = Answer { coarse: true, ..clean };
+        assert!(coarse.looks_again(false, true) && coarse.looks_again(true, true));
     }
 
     #[test]

@@ -1,12 +1,13 @@
 //! Draws pictures of a 3D project without and with light probes, and says how long their light took.
 //!
 //! `light_probes <project folder> <description> <volumes> <folder for the pictures> [light=day] [cameras=street,overview]
-//! [size=1600x900] [faces=96] [only=with] [fog=0.02]`
+//! [size=1600x900] [faces=96] [only=with] [fog=0.02] [lux=yes]`
 //!
 //! The project and its description are those of `show_viewer`. The volumes are a list with `at`, `turn` around the y axis in
 //! degrees, `size`, `spacing`, `blend` and `priority`. Everything goes the way of a game: the scene has components, and the
 //! engine's own extraction and renderer draw it. Without probes the light that bounces is the show's `ambient`, and with
-//! them that stands for it only where no volume is.
+//! them that stands for it only where no volume is. With `lux=yes` the light that arrives at each pixel is saved beside the
+//! picture as well, before any exposure: four half floats, red, green, blue and the share of the sky.
 
 #[cfg(feature = "nanite")]
 #[path = "../show_viewer/show.rs"]
@@ -14,6 +15,10 @@
 mod show;
 #[cfg(feature = "nanite")]
 mod studio;
+#[cfg(feature = "nanite")]
+#[path = "../show3d/volumes.rs"]
+#[allow(dead_code)]
+mod volumes;
 #[cfg(feature = "nanite")]
 #[path = "../show3d/walk.rs"]
 #[allow(dead_code)]

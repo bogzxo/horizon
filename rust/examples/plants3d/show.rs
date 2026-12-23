@@ -7,6 +7,8 @@ use glam::{Affine3A, EulerRot, Quat, Vec2, Vec3, vec2};
 use horizon::render3d::nanite::gpu::{GpuLight, LIGHT_OMNI, LIGHT_SPOT};
 use serde::Deserialize;
 
+use crate::volumes::{Mirrored, Volume};
+
 #[derive(Deserialize)]
 pub struct Show {
     pub models: Vec<Model>,
@@ -15,6 +17,12 @@ pub struct Show {
     pub lights: Vec<Light>,
     pub room: Option<Room>,
     pub walk: Option<Walk>,
+    /// Boxes of light probes. With them no light has an `ambient`.
+    #[serde(default)]
+    pub light_probes: Vec<Volume>,
+    /// With a picture of their own for what mirrors in them.
+    #[serde(default)]
+    pub boxes: Vec<Mirrored>,
 }
 
 #[derive(Deserialize)]

@@ -395,6 +395,15 @@ impl Viewer {
             let (size, spacing, blend) = (volume.half_extent * 2.0, volume.spacing, volume.blend);
             world.add(id, LightProbeVolume3D { size, spacing, blend, priority: volume.priority });
         }
+        for volume in &self.show.light_probes {
+            let id = place(world, "light probes", Transform3D { rotation: volume.rotation(), ..Transform3D::at(volume.at) });
+            world.add(id, volume.component());
+        }
+        for mirrored in &self.show.boxes {
+            let at = Transform3D { rotation: mirrored.rotation(), ..Transform3D::at(mirrored.at) };
+            let id = place(world, "reflections", at);
+            world.add(id, mirrored.component());
+        }
         self.shine(world);
     }
 
@@ -432,7 +441,7 @@ impl Viewer {
         let light = &self.show.lights[self.light];
         let wanted = light.fill(self.show.room.as_ref(), self.fly.at);
         let ev = if self.walk.is_some() { 0.0 } else { self.lens.1 };
-        let probes = self.show.room.as_ref().is_some_and(|room| room.probes.is_some());
+        let probes = self.show.has_probes();
         // Until they are drawn the sky lights the room as if it had no roof, and the EV of the room would show only white.
         let ev = if probes && self.unlit > PATIENCE { f32::NAN } else { wanted.ev + ev };
         let wanted = surroundings(light, Fill { ev, ..wanted }, probes);

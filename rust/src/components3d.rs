@@ -239,6 +239,10 @@ impl Default for DirectionalLight3D {
     }
 }
 
+/// Shines in every direction.
+///
+/// Light probes take everything that glows within 30 cm of a lit lamp for its shade or its glass. It looks bright, but only the
+/// lamp lights the room. A screen or a sign that should light the room itself needs more distance from a lamp than that.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OmniLight3D {
     pub color: Color,
@@ -256,6 +260,9 @@ impl Default for OmniLight3D {
 }
 
 /// Shines along the entity's -Z.
+///
+/// Light probes take everything that glows within 30 cm of a lit lamp for its shade or its glass. It looks bright, but only the
+/// lamp lights the room. A screen or a sign that should light the room itself needs more distance from a lamp than that.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SpotLight3D {
     pub color: Color,
