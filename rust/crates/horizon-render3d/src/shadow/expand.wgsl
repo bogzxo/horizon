@@ -78,6 +78,7 @@ fn put_pair(bin: u32, at: u32, visible: u32, page: u32, rough: bool, under: bool
     if at < cap {
         pairs[pairs_from(bin) + select(at, cap - 1u - at, under)] = visible | (slot << PAIR_SLOT) | select(0u, PAIR_UNDER, under);
     }
+    atomicAdd(&state[S_WORK + slot * 2u + u32(moves)], select(1u, WORK_FAR, bin >= 2u));
     if moves { atomicOr(&state[S_MIXED + slot / 32u], 1u << (slot % 32u)); }
     if rough { atomicOr(&state[S_ROUGH + slot / 32u], 1u << (slot % 32u)); }
 }

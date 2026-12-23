@@ -114,7 +114,7 @@ const MOVED_RANGES: usize = 256;
 const ROW: u32 = 32_768;
 
 // Words of the `state` buffer and masks, as store.wgsl numbers them.
-const STATE_WORDS: u64 = 1024;
+const STATE_WORDS: u64 = 9216;
 const S_BOXES: u64 = 2;
 const S_COARSER: u64 = 7;
 const S_SLOT_COUNT: u64 = 136;
@@ -122,6 +122,8 @@ const S_CALM: u64 = 504;
 const M_DRAWN: u64 = 12_288;
 /// Counters of what goes under the movers.
 const S_UNDER: std::ops::Range<u64> = 640..652;
+/// Work by level and by rank.
+const S_WORK_SUMS: std::ops::Range<u64> = 656..752;
 const S_JOINED: u64 = 505;
 const ARGS: [&str; 6] = ["touch", "instances", "clusters", "expand", "triangles", "groups"];
 const A_CLEAR: u64 = ARGS.len() as u64;
@@ -182,6 +184,8 @@ struct Shadows {
     group_count: u32,
     page_limit: u32,
     under: [u32; 2],
+    work_limit: u32,
+    pad: [u32; 3],
     levels: [SunLevel; LEVELS],
     views: [[u32; 4]; 67],
     stale: [[u32; 4]; 3],
@@ -807,8 +811,11 @@ impl Shadow {
         shadows.page_capacity = ctx.scene.capacity.virtual_pages;
         shadows.group_count = shadows.instance_count.div_ceil(GROUP);
         // The first picture has all of its shadows, and so has one that is taken once, for a light probe.
-        let whole = forgotten || ctx.view.cut || ctx.targets.capture || ctx.view.settings.shadow_page_limit == 0;
-        shadows.page_limit = if whole { u32::MAX } else { ctx.view.settings.shadow_page_limit };
+        let whole = forgotten || ctx.view.cut || ctx.targets.capture;
+        let limit = |setting| if whole || setting == 0 { u32::MAX } else { setting };
+        let settings = &ctx.view.settings;
+        shadows.page_limit = limit(settings.shadow_page_limit);
+        shadows.work_limit = limit(settings.shadow_work_limit);
         bytemuck::cast_slice_mut::<_, u32>(&mut shadows.stale)[..stale.len()].copy_from_slice(&stale);
         state.frame = self.clock;
         gpu.queue.write_buffer(&state.page_views, 0, bytemuck::bytes_of(&**page_views));
@@ -849,7 +856,9 @@ impl Shadow {
         encoder.clear_buffer(&pool.state, (S_BOXES + 1) * 4, Some((S_COARSER - S_BOXES - 1) * 4));
         encoder.copy_buffer_to_buffer(&pool.state, S_COARSER * 4, &scene.shadow_table, COARSER_AT * 4, 4);
         encoder.clear_buffer(&pool.state, S_SLOT_COUNT * 4, Some((S_CALM - S_SLOT_COUNT) * 4));
-        encoder.clear_buffer(&pool.state, S_UNDER.start * 4, Some((S_UNDER.end - S_UNDER.start) * 4));
+        for words in [S_UNDER, S_WORK_SUMS] {
+            encoder.clear_buffer(&pool.state, words.start * 4, Some((words.end - words.start) * 4));
+        }
         encoder.clear_buffer(&pool.masks, 0, None);
         encoder.clear_buffer(&pool.counters, 0, None);
         let begin = |encoder: &'_ mut wgpu::CommandEncoder, label| {

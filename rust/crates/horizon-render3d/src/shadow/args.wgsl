@@ -23,7 +23,6 @@ fn cs_sizes() {
                 }
             }
             atomicStore(&state[S_BUSY], busy);
-            atomicMin(&state[S_DRAWN], page_budget());
             let calm = atomicLoad(&state[S_DRAWN]) == 0u && atomicLoad(&state[S_UNREST]) == 0u;
             atomicStore(&state[S_CALM], select(0u, atomicLoad(&state[S_CALM]) + 1u, calm));
             args[A_GROUPS] = rows((busy * shadows.group_count + 63u) / 64u);

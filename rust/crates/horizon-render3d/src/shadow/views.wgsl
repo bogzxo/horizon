@@ -31,6 +31,7 @@ struct Shadows {
     camera: u32, view_count: u32, light_count: u32, flags: u32,
     instance_count: u32, page_capacity: u32, moved_count: u32, range_count: u32,
     group_count: u32, page_limit: u32, under_columns: u32, under_rows: u32,   // of the atlas under the movers
+    work_limit: u32, pad0: u32, pad1: u32, pad2: u32,
     levels: array<SunLevel, 10>,
     views: array<vec4<u32>, 67>,      // the views in use, `view_count` numbers
     stale: array<vec4<u32>, 3>,       // a bit for each view that has to be drawn again as a whole

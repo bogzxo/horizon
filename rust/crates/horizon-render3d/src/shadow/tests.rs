@@ -278,6 +278,41 @@ fn a_page_over_the_limit_shows_its_old_shadow() {
     });
 }
 
+/// The work of a frame stays near its limit when everything moves, no page that is wanted is hidden for it, and at the
+/// end all are right.
+#[test]
+#[ignore = "needs a GPU"]
+fn work_over_the_limit_waits() {
+    each("work_over_the_limit_waits", |name, gpu| {
+        const LIMIT: u32 = 150;
+        let start = || Rig::new(name, gpu.clone(), &meshes(), yard([1280, 720], POOL));
+        let (mut rig, mut other) = (start(), start());
+        rig.world.views[0].cut = false;
+        rig.world.views[0].settings.shadow_work_limit = LIMIT;
+        rig.draw();
+        let all = rig.pairs();
+        let movers: Vec<_> = (1..63).collect();
+        let mut most = 0;
+        for _ in 0..10 {
+            shift(&mut rig, &movers, Vec3::new(0.02, 0.0, 0.01));
+            rig.draw();
+            // `pages` fails when one that is wanted is hidden.
+            rig.pages();
+            most = most.max(rig.pairs());
+        }
+        let mut turns = 1;
+        while rig.drawn() > 0 {
+            rig.draw();
+            most = most.max(rig.pairs());
+            turns += 1;
+            assert!(turns < 200, "{name}: turn {turns}");
+        }
+        println!("{name}: {all} pairs for all, at most {most} in a frame, {turns} frames until all pages were right");
+        assert!(all > 4 * LIMIT && most < 2 * LIMIT, "{name}: {all}, {most}");
+        same_as_beside(&rig, &mut other, "after waiting");
+    });
+}
+
 #[test]
 #[ignore = "writes a picture into HORIZON_PICTURES"]
 fn picture_of_the_yard() {

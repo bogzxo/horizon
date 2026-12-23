@@ -20,7 +20,7 @@ struct Group {
 const GROUP_FULL = 1u; const GROUP_MOVES = 2u;
 struct Caster { center: vec3<f32>, key: u32, extent: vec3<f32>, key2: u32 }   // both keys 0: throws no shadow
 
-@group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 1024>;
+@group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 9216>;
 @group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>, 18432>;
 @group(3) @binding(18) var<storage, read_write> slots: array<Slot>;
 @group(3) @binding(19) var<storage, read_write> orders: array<u32>;
@@ -58,6 +58,14 @@ const S_UNDER_PAIRS = 644u;           // + bin, from the end of the same lists o
 const S_UNDER_TRIANGLES = 648u;       // + list
 const S_UNDER_FREE = 652u; const S_UNDER_TAKEN = 653u;       // places under the movers
 const S_UNDER_SHORT = 654u;           // not 0 when there were too few
+const S_KIND_WORK = 656u; const S_KIND_PAGES = 672u;         // + kind, of what is still in pages known by now
+const S_RANK_WORK = 688u; const S_RANK_WORK_NEXT = 720u;     // + rank
+/// Two words for each slot: the work of what is still + 1, 0 when it isn't known, and that of the movers.
+const S_WORK = 1024u;
+/// Work is counted in pairs of a cluster and a page. A page costs this many by itself, and a pair that reaches far more.
+const WORK_PAGE = 4u; const WORK_FAR = 3u;
+/// The guess for a page when no page of its level is known.
+const WORK_GUESS = 100u;
 
 // Masks, a bit a virtual page.
 const MASK = 2048u;                   // words

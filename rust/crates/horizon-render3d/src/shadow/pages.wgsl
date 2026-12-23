@@ -91,6 +91,12 @@ fn moved_on(view: u32, page: u32) -> bool {
     return any(before < vec2<i32>(0)) || any(before > vec2<i32>(31));
 }
 
+/// The level of the sun or of a lamp. Pages of one kind cost about the same.
+fn kind_of_page(view: u32, page: u32) -> u32 {
+    if view < LEVELS { return view; }
+    return LEVELS + local_level_of(page - page_views[view].base);
+}
+
 /// What has become of each slot since the last frame.
 @compute @workgroup_size(64)
 fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
@@ -113,6 +119,11 @@ fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
             if has(M_STIRRED, page) { is |= SLOT_STALE | SLOT_STIRRED; }
             if has(M_SETTLED, page) { is &= ~SLOT_KEPT; }
             fresh |= moved_on(view, page);
+            let work = atomicLoad(&state[S_WORK + id.x * 2u]);
+            if work != 0u {
+                atomicAdd(&state[S_KIND_WORK + kind_of_page(view, page)], work - 1u);
+                atomicAdd(&state[S_KIND_PAGES + kind_of_page(view, page)], 1u);
+            }
             let stands_in = has(M_ABOVE, page);
             let is_wanted = stands_in || has(M_WANTED, page);
             // An old shadow may stay on show until it is this page's turn, but not for as long as nobody wants it.
@@ -236,6 +247,8 @@ fn cs_assign(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoca
     if bucket_in(slot.state) >= 8u && priority_in(slot) <= (page >> 16u) { return; }
     if slot.page != 0u { pages[slot.page - 1u] = 0u; }
     slots[at] = Slot((page & 0xffffu) + 1u, shadows.frame, page >> 16u, SLOT_STALE | SLOT_FRESH);
+    atomicStore(&state[S_WORK + at * 2u], 0u);
+    atomicStore(&state[S_WORK + at * 2u + 1u], 0u);
 }
 
 /// Frames for which a page that no mover touches keeps its place under them, when there is room for all.
@@ -265,17 +278,37 @@ fn cs_under(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
 fn waits(slot: Slot) -> bool {
     return slot.page != 0u && (slot.state & SLOT_STALE) != 0u && slot.used == shadows.frame && view_of(slot.page - 1u) != NOT_A_PAGE;
 }
-/// Its place in the order of drawing, smaller is sooner. A page whose old shadow is still on show can wait, but in each
-/// frame it does it comes one step nearer, so everything has its turn.
+/// Whether only movers have to be drawn, over what is kept or can be copied.
+fn only_movers(slot: Slot) -> bool {
+    if (slot.state & SLOT_FRESH) != 0u || ((slot.state & SLOT_STIRRED) == 0u && !has(M_STIRRED, slot.page - 1u)) { return false; }
+    return (slot.state & SLOT_KEPT) != 0u || (slot.state & SLOT_MIXED) == 0u;
+}
+/// What drawing it costs, from the last time it was drawn.
+fn work_of(slot: Slot, at: u32) -> u32 {
+    let movers = WORK_PAGE + atomicLoad(&state[S_WORK + at * 2u + 1u]);
+    if only_movers(slot) { return movers; }
+    let known = atomicLoad(&state[S_WORK + at * 2u]);
+    if known != 0u { return movers + known - 1u; }
+    let kind = kind_of_page(view_of(slot.page - 1u), slot.page - 1u);
+    let count = atomicLoad(&state[S_KIND_PAGES + kind]);
+    if count == 0u { return movers + WORK_GUESS; }
+    return movers + atomicLoad(&state[S_KIND_WORK + kind]) / count;
+}
+/// Its place in the order of drawing, smaller is sooner. A page whose old shadow is still on show can wait unless it only
+/// needs its movers, but in each frame it does it comes one step nearer, so everything has its turn.
 fn rank_of(slot: Slot) -> u32 {
-    let rank = min(priority_in(slot) + select(6u, 0u, pages[slot.page - 1u] == 0u), RANKS - 1u);
+    let soon = pages[slot.page - 1u] == 0u || only_movers(slot);
+    let rank = min(priority_in(slot) + select(6u, 0u, soon), RANKS - 1u);
     return rank - min(rank, slot.state >> 16u);
 }
 @compute @workgroup_size(64)
 fn cs_rank(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= shadows.slots { return; }
     let slot = slots[id.x];
-    if waits(slot) { atomicAdd(&state[S_RANK_COUNT + rank_of(slot)], 1u); }
+    if !waits(slot) { return; }
+    let rank = rank_of(slot);
+    atomicAdd(&state[S_RANK_COUNT + rank], 1u);
+    atomicAdd(&state[S_RANK_WORK + rank], work_of(slot, id.x));
 }
 
 /// One of DRAW_, and the place under the movers + 1.
@@ -289,19 +322,19 @@ fn way_to_draw(slot: Slot, page: u32) -> vec2<u32> {
     return vec2<u32>(select(DRAW_FILL, DRAW_BUILD, fresh || (slot.state & SLOT_MIXED) != 0u), orders[O_FREE + place] + 1u);
 }
 
-/// How many pages come before the first of each rank.
-var<workgroup> sooner: array<u32, 32>;
+/// How many pages come before the first of each rank, and their work.
+var<workgroup> sooner: array<vec2<u32>, 32>;
 
-/// Lists the wanted slots that have to be drawn, as many as the budget allows, and shows them to those who read the
+/// Lists the wanted slots that have to be drawn, as many as the two limits allow and never none, and shows them to those who read the
 /// table.
 @compute @workgroup_size(64)
 fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
     if local == 0u {
         asked_for = Known(0u, page_budget(), 0u);
-        var sum = 0u;
+        var sum = vec2<u32>(0u);
         for (var i = 0u; i < RANKS; i++) {
             sooner[i] = sum;
-            sum += atomicLoad(&state[S_RANK_COUNT + i]);
+            sum += vec2<u32>(atomicLoad(&state[S_RANK_COUNT + i]), atomicLoad(&state[S_RANK_WORK + i]));
         }
     }
     let budget = workgroupUniformLoad(&asked_for).budget;
@@ -310,15 +343,16 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     if !waits(slot) { return; }
     let page = slot.page - 1u;
     let view = view_of(page);
-    atomicAdd(&state[S_DRAWN], 1u);
     let rank = rank_of(slot);
-    let place = sooner[rank] + atomicAdd(&state[S_RANK_NEXT + rank], 1u);
-    if place >= budget {
+    let before = sooner[rank] + vec2<u32>(atomicAdd(&state[S_RANK_NEXT + rank], 1u), atomicAdd(&state[S_RANK_WORK_NEXT + rank], work_of(slot, id.x)));
+    if before.x >= budget || before.y >= shadows.work_limit {
         if (slot.state >> 16u) < 255u { slots[id.x].state = slot.state + 65536u; }
         return;
     }
     let how = way_to_draw(slot, page);
-    orders[O_DRAWN + place] = id.x | (how.x << 12u);
+    orders[O_DRAWN + atomicAdd(&state[S_DRAWN], 1u)] = id.x | (how.x << 12u);
+    if how.x == DRAW_WHOLE || how.x == DRAW_BUILD { atomicStore(&state[S_WORK + id.x * 2u], 1u); }
+    atomicStore(&state[S_WORK + id.x * 2u + 1u], 0u);
     slots[id.x].priority = priority_in(slot) | (how.y << 8u);
     var is = SLOT_DRAWN;
     if how.x != DRAW_WHOLE {
