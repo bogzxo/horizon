@@ -192,6 +192,9 @@ fn rows(place: Affine3A) -> ([[f32; 4]; 3], f32) {
     ([0, 1, 2].map(|row| m.row(row).into()), axes.iter().fold(0.0, |most, axis| axis.length().max(most)))
 }
 
+/// How many textures the renderer gets at once.
+const TEXTURES_AT_ONCE: usize = 4;
+
 impl Stage {
     pub fn new(vulkan: bool, project: &Path, show: &Show) -> Outcome<Self> {
         let instance = if vulkan {
@@ -438,6 +441,7 @@ impl Stage {
         let software = self.window.is_some_and(|parts| parts.software);
         self.render.hold_still(HeldStill { jitter, noise: self.noise });
         self.world.views[0].settings.software_raster = (!software).then_some(SoftwareRaster::Off);
+        self.hand_over_textures();
         self.render.prepare(&self.world);
         let mut encoder = self.device.encoder("show");
         self.layers.clear();
@@ -447,6 +451,19 @@ impl Stage {
         self.world.meshes.clear();
         self.world.textures.clear();
         encoder
+    }
+
+    /// Gives all textures but the last few to the renderer, a few at a time. Whatever goes to the card in one piece needs as
+    /// much memory again on its way, which the program never gives back.
+    fn hand_over_textures(&mut self) {
+        while self.world.textures.len() > TEXTURES_AT_ONCE {
+            let later = self.world.textures.split_off(TEXTURES_AT_ONCE);
+            self.render.prepare(&self.world);
+            self.device.queue.submit([]);
+            _ = self.device.device.poll(wgpu::PollType::wait_indefinitely());
+            self.world.meshes.clear();
+            self.world.textures = later;
+        }
     }
 
     /// All light probes, those that are still to be drawn, and the faces that the last frame drew.

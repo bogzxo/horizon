@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use twox_hash::XxHash3_64;
+
 use super::service::{Live, locked};
 use super::{CookFailure, CookId};
 use crate::desktop::{DiskStorage, StorageBackend};
@@ -52,6 +54,25 @@ impl Key {
 
 pub fn digest(bytes: &[u8]) -> CookId {
     CookId(blake3::hash(bytes).into())
+}
+
+/// A checksum for what is read back from the cache. It finds what a disk did to a file, and doesn't protect from anybody who
+/// wants to change one.
+pub fn checksum(bytes: &[u8]) -> [u8; 8] {
+    XxHash3_64::oneshot(bytes).to_le_bytes()
+}
+
+/// Puts the checksum behind the content of a file.
+pub fn sealed(mut bytes: Vec<u8>) -> Vec<u8> {
+    bytes.extend(checksum(&bytes));
+    bytes
+}
+
+/// The content of a [`sealed`] file, `None` if it is another one now.
+pub fn opened(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
+    let end = bytes.len().checked_sub(8)?;
+    let seal = bytes.split_off(end);
+    (checksum(&bytes)[..] == seal).then_some(bytes)
 }
 
 /// The content of source files, each read once for as long as its size and its time stay the same. Hundreds of

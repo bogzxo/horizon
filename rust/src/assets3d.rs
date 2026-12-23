@@ -34,10 +34,12 @@ mod light;
 pub(crate) mod packed;
 #[cfg(not(target_arch = "wasm32"))]
 pub use packed::PACKED_INDEX;
+mod mend;
 mod service;
 mod texture;
 mod texture_set;
 
+pub use mend::Mender;
 pub use service::{CookService, CookStats};
 pub use texture::{HAS_BC7, TextureFile, TextureKind, TextureSource};
 pub use texture_set::TextureSet;

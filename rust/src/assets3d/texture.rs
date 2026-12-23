@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{AssetPath, CookFailure, CookId};
+use super::{AssetPath, CookFailure, CookId, Mender};
 use crate::render3d::api::CookedTexture;
 
 /// The sizes the renderer has arrays for.
@@ -54,6 +54,8 @@ pub struct TextureFile {
     /// Width and height of the largest mip.
     pub size: u32,
     pub kind: TextureKind,
+    /// For when the file turns out to be damaged.
+    pub mender: Mender,
 }
 
 /// Whether [`TextureFile::load_bc7`] can make blocks here. Telephones and browsers get their textures as they are.
@@ -226,13 +228,21 @@ mod native {
     }
 
     impl TextureFile {
-        /// Reads all mips. Slow, so call it on a worker.
+        /// Reads all mips, and cooks a damaged file again. Slow, so call it on a worker.
         pub fn load(&self) -> Result<CookedTexture, CookFailure> {
-            let failure = |e: image::ImageError| file_failure(&self.file, e);
-            let reader = ImageReader::open(&self.file).map_err(|e| file_failure(&self.file, e))?;
+            // A PNG has checksums of its own.
+            self.read(&self.file).or_else(|why| {
+                let again = self.mender.mend(&self.file);
+                again.and_then(|file| self.read(&file).ok()).ok_or(why)
+            })
+        }
+
+        fn read(&self, file: &Path) -> Result<CookedTexture, CookFailure> {
+            let failure = |e: image::ImageError| file_failure(file, e);
+            let reader = ImageReader::open(file).map_err(|e| file_failure(file, e))?;
             let sheet = reader.decode().map_err(failure)?.into_rgba8();
             if !SIZES.contains(&self.size) || sheet.dimensions() != (self.size, height(self.size)) {
-                return Err(file_failure(&self.file, "this is not the texture that was cooked"));
+                return Err(file_failure(file, "this is not the texture that was cooked"));
             }
             let row = self.size as usize * 4;
             let mut rows = sheet.as_raw().chunks_exact(row);

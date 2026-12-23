@@ -13,7 +13,7 @@ use super::meshes::Meshes3D;
 const LAYERS: u32 = 256;
 
 /// One use of a texture by a material. Give it back with [`TextureTable::release`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum TextureUse {
     /// Named by a component, a place in `TextureTable::named`.
     Named(u32),
