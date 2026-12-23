@@ -18,6 +18,16 @@ use crate::render3d::nanite::{BUILDER_VERSION, CookOptions, HMESH_VERSION};
 /// meshes has a number of its own, [`BUILDER_VERSION`].
 const SERVICE_VERSION: u32 = 3;
 
+/// The form that a kind of file is written in is a part of its name, and a file that is written differently gets another
+/// number here. Programs of several versions share a cache. Each finds its own files there and leaves those of the others
+/// alone, which [`remove_unused`] takes away when nobody has used them for long. With one name for both forms each would
+/// take the files of the other for damaged and write them again.
+pub const RECORD: &str = "record 2";
+pub const LIGHT: &str = "light 2";
+/// See [`RECORD`]. A texture in blocks lies beside its picture, with its number in the extension.
+pub const BC7: &str = "2.bc7";
+pub const BC5: &str = "2.bc5";
+
 /// Collects what goes into a cooked file. Every part has its length in front, so parts cannot run together.
 pub struct Key(blake3::Hasher);
 

@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use serde::{Deserialize, Serialize};
 
-use super::cache::{self, Digests, Key, digest, file_failure, mark_used, opened, remove_unused, sealed};
+use super::cache::{
+    self, BC5, BC7, Digests, Key, RECORD, digest, file_failure, mark_used, opened, remove_unused, sealed,
+};
 use super::flatten::flatten;
 use super::packed::{PackedIndex, PackedTexture};
 use super::service::{CookStats, Lanes, Live, locked};
@@ -386,7 +388,7 @@ impl Kitchen {
         let PackedTexture { id, name, size, kind } = texture;
         // The picture itself needn't be there, only what is made from it. If that is gone too, it was in the game's own.
         let own = |cache: &PathBuf| cache.join(format!("{id}.png"));
-        let there = |file: &PathBuf| ["png", "bc7", "bc5"].iter().any(|kind| file.with_extension(kind).exists());
+        let there = |file: &PathBuf| ["png", BC7, BC5].iter().any(|kind| file.with_extension(kind).exists());
         let file = self.caches.iter().map(own).find(there);
         let file = file.unwrap_or_else(|| self.root.join(CACHE_DIRECTORY).join(format!("{id}.png")));
         TextureFile { id, name: name.into(), file, size, kind, mender: mender.clone() }
@@ -502,7 +504,7 @@ impl Kitchen {
         let reader = self.reader(&file, live)?;
         let name = reader.folder_path(file.as_str().rsplit('/').next().unwrap_or_default());
         let record_file_of = |content: CookId| {
-            let key = Key::new("record").cooker(options).part(name.as_bytes()).part(&content.0);
+            let key = Key::new(RECORD).cooker(options).part(name.as_bytes()).part(&content.0);
             let key = part.iter().fold(key, |key, part| key.part(part.as_bytes())).finish();
             self.cache_file(&format!("{key}.json"))
         };

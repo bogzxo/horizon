@@ -198,9 +198,16 @@ struct Entry {
     failed: bool,
     /// Its mesh is being replaced.
     replacing: bool,
+    /// What it has is from another library, and this one hasn't answered yet.
+    outdated: bool,
 }
 
 impl Entry {
+    /// It has to be asked for in every frame until there is an answer.
+    fn waits(&self) -> bool {
+        (self.ready.is_none() || self.outdated) && !self.failed
+    }
+
     /// What it costs to draw a mesh for the first time: the instances are written, and the renderer gets its tables.
     fn work(&self) -> usize {
         let clusters = self.ready.as_ref().map_or(0, |ready| ready.mesh.clusters().len());
@@ -212,7 +219,7 @@ impl Entry {
         let ticket = *self.ticket.get_or_insert_with(|| library.request(self.source.clone()));
         match library.state(ticket) {
             MeshState3D::Ready(ready) => {
-                self.failed = false;
+                (self.failed, self.outdated) = (false, false);
                 let same_mesh = self.ready.as_ref().is_some_and(|old| Arc::ptr_eq(&old.mesh, &ready.mesh));
                 let same = self.ready.as_ref().is_some_and(|old| {
                     same_mesh && Arc::ptr_eq(&old.slots, &ready.slots)
@@ -231,6 +238,7 @@ impl Entry {
             // What is drawn stays until there is something better.
             MeshState3D::Waiting => {}
             MeshState3D::Failed(why) => {
+                self.outdated = false;
                 if !std::mem::replace(&mut self.failed, true) {
                     match &self.key {
                         Key::File(path) => crate::core::log_warning!("{} is not drawn: {why}.", path.as_str()),
@@ -265,7 +273,7 @@ impl MeshTable {
         self.release_all();
         self.library = library.cloned();
         for entry in &mut self.entries {
-            entry.failed = false;
+            (entry.failed, entry.outdated) = (false, entry.ready.is_some());
         }
         true
     }
@@ -328,6 +336,7 @@ impl MeshTable {
             announced: 0,
             failed: false,
             replacing: false,
+            outdated: false,
         };
         let at = if self.entries.len() < MOST {
             self.entries.push(fresh(1));
@@ -346,10 +355,11 @@ impl MeshTable {
         Some(MeshHandle(at as u32))
     }
 
-    /// A mesh that is there already is drawn in the frame that first wants it.
+    /// A mesh that is there already is drawn in the frame that first wants it. When others have the handle it waits for
+    /// [`update`](Self::update), or some of them would be drawn with another mesh in the same frame.
     fn poll_first(&mut self, at: usize) {
         let entry = &mut self.entries[at];
-        if let (None, Some(library)) = (entry.ticket, &self.library) {
+        if let (1, None, Some(library)) = (entry.users, entry.ticket, &self.library) {
             let changed = entry.poll(&mut *library.lock(), self.epoch);
             self.version = self.version.wrapping_add(u32::from(changed));
         }
@@ -361,7 +371,7 @@ impl MeshTable {
         entry.users -= 1;
         if entry.users == 0 {
             entry.ready = None;
-            (entry.failed, entry.replacing) = (false, false);
+            (entry.failed, entry.replacing, entry.outdated) = (false, false, false);
             entry.version += 1;
             if let (Some(ticket), Some(library)) = (entry.ticket.take(), &self.library) {
                 library.lock().release(ticket);
@@ -386,12 +396,13 @@ impl MeshTable {
         for entry in self.entries.iter_mut().filter(|entry| entry.users > 0) {
             let replaced = entry.replacing && entry.ticket.is_none_or(|ticket| !library.is_replacing(ticket));
             entry.replacing &= !replaced;
-            let is_new = entry.ready.is_none();
-            // The next frame asks again for whatever has no mesh. One that failed is asked only after a change.
-            if is_new && !entry.failed && left == 0 {
+            let waits = entry.waits();
+            // The next frame asks again for whatever waits. One that failed is asked only after a change.
+            if waits && left == 0 {
                 continue;
             }
-            if changed || replaced || (is_new && !entry.failed) {
+            if changed || replaced || waits {
+                let is_new = entry.ready.is_none() || entry.outdated;
                 let changed = entry.poll(&mut *library, epoch);
                 self.version = self.version.wrapping_add(u32::from(changed));
                 if changed && is_new {
@@ -408,7 +419,7 @@ impl MeshTable {
 
     /// Whether an instance waits for its mesh.
     pub fn is_loading(&self) -> bool {
-        let waits = |e: &Entry| e.users > 0 && (e.replacing || (e.ready.is_none() && !e.failed));
+        let waits = |e: &Entry| e.users > 0 && (e.replacing || e.waits());
         self.library.is_some() && self.entries.iter().any(waits)
     }
 
