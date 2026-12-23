@@ -120,12 +120,12 @@ impl Near {
         self.covered = None;
     }
 
-    /// Makes sure that everything in `space` is on the list.
+    /// Makes sure that everything in `space` is on the list. `owner` gives `None` for what doesn't belong there.
     pub fn cover(
         &mut self,
         sim: &Sim,
         queries: &QueryPipeline<'_>,
-        owner: impl Fn(ColliderHandle) -> Option<EntityId>,
+        owner: impl Fn(ColliderHandle) -> Option<Option<EntityId>>,
         space: Aabb,
     ) {
         if self.covered.is_some_and(|covered| covered.contains(&space)) {
@@ -136,11 +136,13 @@ impl Near {
         self.things.clear();
         for (handle, collider) in queries.intersect_aabb_conservative(space) {
             let bounds = collider.compute_aabb();
-            if bounds.intersects(&space) {
+            if bounds.intersects(&space)
+                && let Some(owner) = owner(handle)
+            {
                 let shape = shape_of(sim, handle);
                 let convex = shape.is_some_and(|(_, shape)| shape.as_support_map().is_some());
                 let round = shape.and_then(|(at, shape)| Round::new(&at, shape));
-                let (owner, planes) = (owner(handle), [None; 2]);
+                let planes = [None; 2];
                 self.things.push(Thing { handle, owner, bounds, round, convex, planes, probed: false, least: 0.0 });
             }
         }

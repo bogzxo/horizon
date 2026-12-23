@@ -171,9 +171,17 @@ impl State {
     fn look(&self, near: &mut Near, walk: &Walk, id: EntityId, (from, way): (Vec3, Vec3), more: f32) {
         let start = walk.core.compute_aabb(&Pose::from_translation(vector(from)));
         let space = start.merged(&start.translated(vector(way))).loosened(walk.skin + more);
-        let test = |handle: ColliderHandle, c: &Collider| !c.is_sensor() && !self.belongs_to(handle, id);
+        let test = |_: ColliderHandle, c: &Collider| !c.is_sensor();
         let queries = self.sim.queries(QueryFilter::default().groups(walk.groups).predicate(&test));
-        near.cover(&self.sim, &queries, |handle| self.owner(handle), space);
+        // Its own parts are none of its business.
+        let other = |handle: ColliderHandle| {
+            let owner = self.owner(handle);
+            let own = owner.is_some_and(|owner| {
+                owner == id || self.records.get(&owner).is_some_and(|record| record.ancestors.contains(&id))
+            });
+            (!own).then_some(owner)
+        };
+        near.cover(&self.sim, &queries, other, space);
     }
 
     /// Where `motion` leads. This is what [`KinematicCharacterController::move_shape`] does without steps, snapping and
