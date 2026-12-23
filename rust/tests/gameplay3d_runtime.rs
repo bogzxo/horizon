@@ -1445,6 +1445,117 @@ fn the_cost_of_a_controller_tick() {
     }
 }
 
+/// What the scripts of a game of ordinary size cost per tick, each kind alone and all together: 100 characters with
+/// the controller, 200 enemies that hunt one of them or flee, and 50 guards whose routine waits between two steps.
+/// `PROF=all` runs one of them alone while it is developed, and `TICKS=10000` for longer, for a profiler.
+#[test]
+#[ignore = "a measurement"]
+fn the_cost_of_a_game_of_ordinary_size() {
+    use std::time::{Duration, Instant};
+
+    const SCRIPT: &str = "union Mood { hunt, flee(ticks: int, speed: f32), rest(ticks: int) }
+behaviour Enemy(speed: f32 = 3.0) {
+    var health: int = 100;
+    var mood: Mood = Mood.hunt;
+    on fixed_tick(dt) {
+        let way = scene.Hero0.position - me.position;
+        let far = way.x * way.x + way.z * way.z;
+        match mood {
+            flee(ticks, speed) => {
+                me.position = me.position - way * (speed * dt / sqrt(far + 0.01));
+                mood = ticks > 1 ? Mood.flee(ticks - 1, speed) : Mood.rest(20);
+            },
+            rest(ticks) => { health += 1; mood = ticks > 1 ? Mood.rest(ticks - 1) : Mood.hunt; },
+            _ => {
+                if (far < 2.0) { health -= 20; mood = Mood.flee(40, this.speed * 2.0); }
+                else { me.position = me.position + way * (this.speed * dt / sqrt(far)); }
+            }
+        }
+    }
+}
+behaviour Guard {
+    var steps: int = 0;
+    on ready {
+        while (true) {
+            me.position = me.position + vec3(steps % 20 < 10 ? 0.1 : -0.1, 0.0, 0.0);
+            steps += 1;
+            await wait(6fr);
+        }
+    }
+}";
+    let hero = "entity Hero : prefabs.character_controller_3d {\n  at: (0, 0.05, 4)\n}";
+    let files = |heroes: usize, enemies: usize, guards: usize| {
+        let mut files = Files::course();
+        let scene = String::from_utf8(files.0[COURSE].clone()).unwrap();
+        assert!(scene.contains(hero));
+        let mut scene = scene.replace(hero, "");
+        // The enemies always have somebody to hunt.
+        if heroes == 0 {
+            scene += "entity Hero0 { at: (0, 0.05, 4) }\n";
+        }
+        for i in 0..heroes {
+            let at = format!("{}, 0.05, {}", i % 10 - 5.min(i % 10), 4 + i / 10);
+            scene += &format!("entity Hero{i} : prefabs.character_controller_3d {{ at: ({at}) }}\n");
+        }
+        for i in 0..enemies {
+            scene += &format!("entity Enemy{i} {{ at: ({}, 0, {}) Enemy enemy {{ speed: {} }} }}\n", i % 20, 10 + i / 20, 2 + i % 3);
+        }
+        for i in 0..guards {
+            scene += &format!("entity Guard{i} {{ at: ({i}, 0, -5) Guard guard {{}} }}\n");
+        }
+        files.0.insert(COURSE.into(), scene.into_bytes());
+        files.0.insert("scripts/Crowd.hor".into(), SCRIPT.as_bytes().to_vec());
+        files
+    };
+    let kinds = [("nobody", 0, 0, 0), ("100 characters", 100, 0, 0), ("200 enemies", 0, 200, 0), ("50 guards", 0, 0, 50), ("all", 100, 200, 50)];
+    let only = std::env::var("PROF").ok();
+    let ticks = std::env::var("TICKS").map_or(600, |ticks| ticks.parse().unwrap());
+    let kinds = kinds.into_iter().filter(|(name, ..)| only.as_ref().is_none_or(|only| only == name));
+    for (name, heroes, enemies, guards) in kinds {
+        let files = files(heroes, enemies, guards);
+        let developed = |project, assets| {
+            let mut host = GameplayHost::for_project(project, assets).unwrap();
+            assert!(host.vm_mut().await_native(Duration::from_secs(60)));
+            host
+        };
+        let mut games = vec![("DEV", boot(&files, COURSE, developed))];
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        if only.is_none() {
+            let build = horizon::gameplay::build_native_image_for(&files.project()).unwrap();
+            let from_image =
+                |project, assets| GameplayHost::for_project_with_image(project, assets, &build.image).unwrap();
+            games.push(("AOT", boot(&files, COURSE, from_image)));
+        }
+        for (tier, mut game) in games {
+            let mut times = Vec::new();
+            for tick in 1..=ticks {
+                let input = play(tick % 240);
+                let start = Instant::now();
+                game.host.begin_tick(&mut game.world, &input).unwrap();
+                game.host.fixed_tick(&mut game.world, DT, &input).unwrap();
+                let scripts = start.elapsed();
+                let start = Instant::now();
+                game.world.fixed_update(DT);
+                let physics = start.elapsed();
+                game.world.capture_transforms();
+                let start = Instant::now();
+                game.host.end_tick(&mut game.world, DT).unwrap();
+                if tick > 60 {
+                    times.push([scripts + start.elapsed(), physics].map(|time| time.as_secs_f64() * 1e6));
+                }
+            }
+            let mut middle = |at: usize, part: usize| {
+                times.sort_by(|a, b| a[at].total_cmp(&b[at]));
+                times[times.len() * part / 100][at]
+            };
+            println!(
+                "{tier} {name:14}: scripts {:7.1} us per tick, {:7.1} in the worst of 100, physics {:7.1}",
+                middle(0, 50), middle(0, 99), middle(1, 50)
+            );
+        }
+    }
+}
+
 /// How much of the controller machine code leaves to the rules of the interpreter, which happens where the
 /// compiler knows no type. All of it is reading and writing what the host shows.
 #[test]
