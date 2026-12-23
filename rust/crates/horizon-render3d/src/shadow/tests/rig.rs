@@ -1,5 +1,7 @@
 //! A device, a scene in GPU memory, and a frame of the real passes up to the shadow pages.
 
+use std::f32::consts::FRAC_PI_4;
+
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use horizon_nanite::format::parents_of;
@@ -481,6 +483,11 @@ impl Rig {
         let camera = self.world.views.len() - 1;
         let clip = self.shadow.cameras[camera].clip.clone();
         let table = table[camera * CAMERA_PAGES as usize..][..CAMERA_PAGES as usize].to_vec();
+        let sun = Vec3::from(self.world.environment.sun_direction).normalize();
+        let side = sun.any_orthonormal_vector();
+        // Around the way to the sun, as pages lie. A missing page may reach in with a corner only. One that comes as near as half
+        // the reach covers more than an eighth of the ring.
+        let ring: [Vec3; 8] = std::array::from_fn(|step| Quat::from_axis_angle(sun, step as f32 * FRAC_PI_4) * side);
         move |position, first| {
             let level_at = |position: Vec3| {
                 let answers = |level: &usize| {
@@ -496,12 +503,9 @@ impl Rig {
                 (first..LEVELS).find(answers).unwrap_or_else(|| panic!("no level answers at {position}"))
             };
             // The point is moved off its surface by one and a half texels, and the filter is as wide.
-            let reach = 3.0 * clip.view(level_at(position)).texel as f32;
-            [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, -Vec3::X, -Vec3::Z]
-                .map(|way| level_at(position + way * reach))
-                .into_iter()
-                .max()
-                .unwrap()
+            let middle = level_at(position);
+            let reach = 2.0 * 3.0 * clip.view(middle).texel as f32;
+            ring.iter().map(|way| level_at(position + *way * reach)).fold(middle, usize::max)
         }
     }
 

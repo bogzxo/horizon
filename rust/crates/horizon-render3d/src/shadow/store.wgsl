@@ -37,7 +37,7 @@ const ANSWERS = 70657u;               // in `pages`, `SHADOW_ANSWERS` of shadow.
 /// For each instance the frame in which it last moved, + 1, or 0 for one that belongs to the still part of pages.
 @group(3) @binding(26) var<storage, read_write> moves: array<u32>;
 
-// Words of `state`. The first two, S_COARSER, S_ROUGH, S_MIXED, S_CALM and the last three last from frame to frame, S_BOXES and S_JOINED are cleared once
+// Words of `state`. The first two, S_COARSER, S_ROUGH, S_MIXED, S_CALM, S_HURRY and the last three last from frame to frame, S_BOXES and S_JOINED are cleared once
 // a frame, and the rest is cleared for each camera.
 const S_BUDGET = 0u; const S_OVERFLOW = 1u; const S_BOXES = 2u;
 const S_DRAWN = 3u; const S_BUSY = 4u; const S_REQUESTS = 5u; const S_USED = 6u;
@@ -54,6 +54,7 @@ const S_GROUPS = 293u;                // groups of instances to look at
 const S_RANK_COUNT = 300u; const S_RANK_NEXT = 332u;         // + rank
 const S_JOINED = 505u;                // boxes around groups, instead of S_BOXES when those were too many
 const S_CALM = 504u;                  // times in a row that a camera had nothing to draw and nothing to wait for
+const S_HURRY = 506u;                 // the even part of a frame when the last hurry began
 const S_MIXED = 512u;                 // a bit for each slot with a mover in what the atlas holds
 const S_SETTLED = 640u;               // movers that came to rest in this frame
 const S_UNDER_PAIRS = 644u;           // + bin, from the end of the same lists on
@@ -68,6 +69,8 @@ const S_WORK = 1024u;
 const WORK_PAGE = 4u; const WORK_FAR = 3u;
 /// The most work in a frame of a scene that has just opened. The lists of pairs have room for about twice as many.
 const HURRY_WORK = 300000u;
+/// A hurry of ten frames begins in the first of them, or in the second when the first drew all it could without a limit.
+const HURRY_BEGINS = 9u;
 /// The guess for a page when no page of its level is known.
 const WORK_GUESS = 100u;
 
