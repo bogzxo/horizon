@@ -20,7 +20,8 @@ use crate::pose::world_pose;
 use crate::shapes::{Built, ShapeRegistry};
 use crate::solver::{ColliderRecord, Kind, Place, Record, Source, State};
 use crate::{
-    ALL_LAYERS, BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, RigidBody3D, SpringArm3D,
+    ALL_LAYERS, BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, Joint3D, RigidBody3D,
+    SpringArm3D,
 };
 
 /// What an entity asks of physics.
@@ -32,7 +33,7 @@ struct Wanted<'a> {
 }
 
 /// The first component of its type that is switched on.
-fn active<'a, T: Component>(world: &'a World, entity: &Entity) -> Option<&'a T> {
+pub(crate) fn active<'a, T: Component>(world: &'a World, entity: &Entity) -> Option<&'a T> {
     let info = entity.component_infos().find(|c| c.enabled && c.type_id == TypeId::of::<T>())?;
     world.component(info.id)
 }
@@ -40,6 +41,7 @@ fn active<'a, T: Component>(world: &'a World, entity: &Entity) -> Option<&'a T> 
 impl State {
     pub fn sync(&mut self, world: &World, shapes: &ShapeRegistry) {
         self.syncs = self.syncs.wrapping_add(1);
+        self.joined.clear();
         for (id, entity) in world.iter() {
             let physical = |t: TypeId| {
                 t == TypeId::of::<Collider3D>()
@@ -60,6 +62,9 @@ impl State {
                 (None, Some(BodyKind3D::Kinematic)) => Kind::Kinematic,
                 (None, None) => Kind::Static,
             };
+            if kind == Kind::Dynamic && active::<Joint3D>(world, entity).is_some() {
+                self.joined.push(id);
+            }
             let rigid = if character.is_some() { None } else { rigid };
             let wanted = Wanted { kind, rigid, character, arm: active::<SpringArm3D>(world, entity) };
             self.sync_entity(world, id, entity, place, wanted, shapes);
@@ -81,6 +86,7 @@ impl State {
                 self.set_arm(id, arm);
             }
         }
+        self.sync_joints(world, &mut gone);
         self.ids = gone;
     }
 
@@ -129,8 +135,12 @@ impl State {
     }
 
     fn remove(&mut self, id: EntityId) {
-        let Some(record) = self.records.remove(&id) else { return };
+        let Some(mut record) = self.records.remove(&id) else { return };
         self.uneven.remove(&id);
+        self.unheld.remove(&id);
+        if let Some(held) = record.joint.take() {
+            self.let_go(held);
+        }
         for collider in &record.colliders {
             self.remove_collider(id, collider.handle);
         }

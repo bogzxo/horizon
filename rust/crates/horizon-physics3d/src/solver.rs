@@ -118,6 +118,7 @@ pub struct Record {
     pub character: Option<Character>,
     pub colliders: Vec<ColliderRecord>,
     pub arm: Option<Arm>,
+    pub joint: Option<crate::joints::Held>,
     /// The mass of a dynamic body that no collider has.
     pub bare: f32,
     /// The last [`State::sync`] that found the entity.
@@ -139,10 +140,14 @@ pub struct State {
     pub problems: Vec<crate::Problem3D>,
     /// Bodies whose parent's scale has been reported.
     pub uneven: BTreeSet<EntityId>,
+    /// Bodies whose joint names something that isn't there. A snapshot leaves it out, and then it is said again.
+    pub unheld: BTreeSet<EntityId>,
     /// Where something that stands still has changed. A snapshot leaves it out, and begins a new one.
     pub ground: crate::ground::GroundLog,
     // From here on nothing outlives a step.
     pub ids: Vec<EntityId>,
+    /// Bodies the last sync found a joint on.
+    pub joined: Vec<EntityId>,
     pub events: Collector,
     pub walk: crate::character::Scratch,
 }

@@ -123,7 +123,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             density: 0.5,
             blades: 200.0,
             blade_height: 0.5,
-            blade_width: 0.01,
+            blade_width: 0.013,
             full: 6.0,
             reach: 60.0,
             root: Color { r: 0.25, g: 0.5, b: 0.0, a: 1.0 },
@@ -144,6 +144,20 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             gravity_scale: 0.5,
             lock_rotation: true,
             continuous: true,
+        },
+        Joint3D {
+            kind: JointKind3D::Slider,
+            to: "Frame".into(),
+            anchor: Vec3::new(0.5, 0.0, 0.25),
+            axis: Vec3::X,
+            limited: true,
+            min: -1.0,
+            max: 2.0,
+            motor_speed: 3.0,
+            motor_force: 40.0,
+            spring: 5.0,
+            damping: 6.0,
+            collide: true,
         },
         CharacterBody3D {
             slope_limit: 40.0,
@@ -198,7 +212,7 @@ fn state(world: &World) -> Vec<(String, String)> {
     for (_id, entity) in world.iter() {
         add!(_id, entity; NaniteMesh3D, PrototypeBlock3D, Material3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             WorldEnvironment3D, ReflectionProbe3D, LightProbeVolume3D, GrassField3D, Camera3D, SpringArm3D, RigidBody3D,
-            CharacterBody3D, Collider3D,
+            Joint3D, CharacterBody3D, Collider3D,
             BlockCollider3D, AudioSource3D, AudioListener3D);
     }
     out

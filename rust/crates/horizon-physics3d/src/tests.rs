@@ -1090,3 +1090,110 @@ fn a_warm_tick_allocates_nothing_of_its_own() {
         assert!(tick < 5 || all == RAPIER.get(), "{all} in a tick, {} of them rapier's", RAPIER.get());
     }
 }
+
+/// A plank of two metres whose hinge is at its left end.
+fn door(scene: &mut Scene, joint: Joint3D) -> EntityId {
+    let body = RigidBody3D { mass: 5.0, ..Default::default() };
+    let plank = Collider3D { size: Vec3::new(2.0, 0.2, 1.0), ..Default::default() };
+    let id = scene.body(at(Vec3::new(1.0, 5.0, 0.0)), body, plank);
+    scene.world.add(id, Joint3D { anchor: Vec3::NEG_X, axis: Vec3::NEG_Z, ..joint });
+    id
+}
+
+#[test]
+fn a_hinge_holds_one_end_and_stops_at_its_limit() {
+    let mut scene = Scene::default();
+    let id = door(&mut scene, Joint3D { limited: true, min: 0.0, max: 45.0, ..Default::default() });
+    let mut lowest = f32::MAX;
+    for _ in 0..240 {
+        scene.step();
+        let pose = world_pose(&scene.world, id).unwrap();
+        let end = pose.position + pose.rotation * Vec3::NEG_X;
+        assert!(end.distance(Vec3::new(0.0, 5.0, 0.0)) < 0.05, "the hinge is at {end}");
+        lowest = lowest.min(pose.position.y);
+    }
+    // 45 degrees down.
+    assert!((lowest - (5.0 - 0.5_f32.sqrt())).abs() < 0.1, "it came down to {lowest}");
+    // Without the joint it falls.
+    let joint = scene.world.entity(id).unwrap().component_infos().find(|c| c.type_id == std::any::TypeId::of::<Joint3D>());
+    let joint = joint.unwrap().id;
+    scene.world.remove(joint);
+    for _ in 0..60 {
+        scene.step();
+    }
+    assert!(scene.position(id).y < 1.0);
+    assert_eq!(scene.physics.state().sim.bodies.iter().count(), 1, "what stood for the world is gone as well");
+}
+
+#[test]
+fn a_motor_moves_a_slider_as_far_as_it_goes() {
+    let mut scene = Scene::default();
+    let id = scene.crate_at(Vec3::new(0.0, 3.0, 0.0), 10.0);
+    let lift = Joint3D {
+        kind: JointKind3D::Slider,
+        limited: true,
+        min: 0.0,
+        max: 2.0,
+        motor_speed: 1.0,
+        motor_force: 1000.0,
+        ..Default::default()
+    };
+    scene.world.add(id, lift);
+    for _ in 0..60 {
+        scene.step();
+    }
+    let half_way = scene.position(id).y;
+    assert!((half_way - 4.0).abs() < 0.15, "a metre a second, and it is at {half_way}");
+    for _ in 0..120 {
+        scene.step();
+    }
+    assert!((scene.position(id).y - 5.0).abs() < 0.05, "{}", scene.position(id));
+    // The other way round, from a script.
+    scene.world.get_mut::<Joint3D>(id).unwrap().motor_speed = -1.0;
+    for _ in 0..180 {
+        scene.step();
+    }
+    assert!((scene.position(id).y - 3.0).abs() < 0.05, "{}", scene.position(id));
+}
+
+#[test]
+fn a_chain_of_balls_hangs_together_and_goes_on_after_a_snapshot() {
+    let mut scene = Scene::default();
+    let mut links = vec![];
+    for i in 0..4 {
+        let ball = Collider3D { shape: ColliderShape3D::Sphere, radius: 0.1, ..Default::default() };
+        let id = scene.body(at(Vec3::new(i as f32 * 0.5 + 0.5, 5.0, 0.0)), RigidBody3D::default(), ball);
+        scene.world.entity_mut(id).unwrap().name = format!("Link{i}");
+        let to = if i == 0 { String::new() } else { format!("Link{}", i - 1) };
+        scene.world.add(id, Joint3D { kind: JointKind3D::Ball, to, anchor: Vec3::NEG_X * 0.5, ..Default::default() });
+        links.push(id);
+    }
+    for _ in 0..30 {
+        scene.step();
+    }
+    let mut bytes = Vec::new();
+    scene.physics.encode(&mut bytes);
+    let run = |scene: &mut Scene| {
+        for _ in 0..60 {
+            scene.step();
+        }
+        links.iter().map(|id| scene.position(*id)).collect::<Vec<_>>()
+    };
+    let first = run(&mut scene);
+    for pair in first.windows(2) {
+        assert!((pair[0].distance(pair[1]) - 0.5).abs() < 0.05, "{first:?}");
+    }
+    assert!(first[3].distance(Vec3::new(2.0, 5.0, 0.0)) > 0.4, "it has swung to {}", first[3]);
+    let shapes = scene.physics.shapes().clone();
+    scene.physics.decode(&bytes, &shapes).unwrap();
+    scene.physics.write_back(&mut scene.world);
+    assert_eq!(run(&mut scene), first);
+
+    // One in the middle goes, and the rest of the chain falls.
+    scene.world.destroy(links[1]);
+    for _ in 0..60 {
+        scene.step();
+    }
+    assert!(scene.position(links[3]).y < first[3].y - 2.0);
+    assert!(scene.physics.take_problems().iter().any(|problem| problem.message.contains("Link1")));
+}

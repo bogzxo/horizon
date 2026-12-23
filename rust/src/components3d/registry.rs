@@ -146,6 +146,7 @@ pub fn register(registry: &mut Registry) {
         .register(grass())
         .register(camera())
         .register(rigid_body())
+        .register(joint())
         .register(fields!(component::<CharacterBody3D>("Physics", "CharacterBody3D", "Physics");
             float: slope_limit, step_height, snap_distance, skin, push_force;
             bool: inherit_platform;
@@ -254,6 +255,18 @@ fn rigid_body() -> ComponentType<RigidBody3D> {
         float: mass, friction, restitution, linear_damping, angular_damping, gravity_scale;
         vec3: velocity, angular_velocity;
         bool: lock_rotation, continuous;
+    )
+}
+
+fn joint() -> ComponentType<Joint3D> {
+    let joint = choice!(component::<Joint3D>("Physics", "Joint3D", "Physics"), kind: JointKind3D {
+        "hinge" = Hinge, "ball" = Ball, "slider" = Slider, "fixed" = Fixed,
+    });
+    let joint = texts!(joint; Text: to = str::to_owned);
+    fields!(joint;
+        vec3: anchor, axis;
+        bool: limited, collide;
+        float: min, max, motor_speed, motor_force, spring, damping;
     )
 }
 
