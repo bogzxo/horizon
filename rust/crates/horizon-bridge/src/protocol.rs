@@ -301,11 +301,32 @@ pub enum BridgeMessage {
     SetComponent {
         /// The names from the root of the scene down to the entity.
         entity: Vec<String>,
-        /// The type of the component or its instance name on the entity; `Transform2D` for the
-        /// entity's own pose.
+        /// The type of the component or its instance name on the entity; `Transform2D` or `Transform3D` for the
+        /// entity's own pose, `Entity` for its `enabled`, `tag` and `layer`.
         component: String,
         /// The fields as a scene file has them: `radius: 108`, one a line.
         fields: String,
+    },
+    /// Takes a component from a running entity.
+    RemoveComponent {
+        /// The names from the root of the scene down to the entity.
+        entity: Vec<String>,
+        /// Its type. `Material3D#1` is the second of an entity that has several.
+        component: String,
+    },
+    /// Puts entities into the running scene as its file has them, with all that is in them.
+    AddToScene {
+        /// The names from the root of the scene down to the entity they go under. None for the root.
+        parent: Vec<String>,
+        /// The path of the scene in the project, which prefabs are looked for from.
+        path: String,
+        /// A whole document, from `scene 3d` on.
+        source: String,
+    },
+    /// Takes an entity of the scene and all that is in it out of the running game.
+    RemoveFromScene {
+        /// The names from the root of the scene down to the entity.
+        entity: Vec<String>,
     },
     SpawnEntity {
         name: String,
@@ -578,6 +599,18 @@ impl BridgeMessage {
                 component: read_field(value, "component")?,
                 fields: read_field(value, "fields")?,
             },
+            "remove_component" => Self::RemoveComponent {
+                entity: read_field(value, "entity")?,
+                component: read_field(value, "component")?,
+            },
+            "add_to_scene" => Self::AddToScene {
+                parent: read_field(value, "parent")?,
+                path: read_field(value, "path")?,
+                source: read_field(value, "source")?,
+            },
+            "remove_from_scene" => Self::RemoveFromScene {
+                entity: read_field(value, "entity")?,
+            },
             "spawn_entity" => Self::SpawnEntity {
                 name: read_field(value, "name")?,
                 parent: read_field(value, "parent")?,
@@ -779,6 +812,9 @@ impl BridgeMessage {
             Self::PickResult { entity_ids } => serde_json::json!({"type": "pick_result", "entityIds": entity_ids}),
             Self::SetTransform2D { entity_id, position, rotation, scale } => serde_json::json!({"type": "set_transform_2d", "entityId": entity_id, "position": position, "rotation": rotation, "scale": scale}),
             Self::SetComponent { entity, component, fields } => serde_json::json!({"type": "set_component", "entity": entity, "component": component, "fields": fields}),
+            Self::RemoveComponent { entity, component } => serde_json::json!({"type": "remove_component", "entity": entity, "component": component}),
+            Self::AddToScene { parent, path, source } => serde_json::json!({"type": "add_to_scene", "parent": parent, "path": path, "source": source}),
+            Self::RemoveFromScene { entity } => serde_json::json!({"type": "remove_from_scene", "entity": entity}),
             Self::SpawnEntity { name, parent } => serde_json::json!({"type": "spawn_entity", "name": name, "parent": parent}),
             Self::DestroyEntity { entity_id } => serde_json::json!({"type": "destroy_entity", "entityId": entity_id}),
             Self::ReparentEntity { entity_id, new_parent, keep_world } => serde_json::json!({"type": "reparent_entity", "entityId": entity_id, "newParent": new_parent, "keepWorld": keep_world}),
@@ -1080,6 +1116,9 @@ impl BridgeMessage {
             Self::PickResult { .. } => "pick_result",
             Self::SetTransform2D { .. } => "set_transform_2d",
             Self::SetComponent { .. } => "set_component",
+            Self::RemoveComponent { .. } => "remove_component",
+            Self::AddToScene { .. } => "add_to_scene",
+            Self::RemoveFromScene { .. } => "remove_from_scene",
             Self::SpawnEntity { .. } => "spawn_entity",
             Self::DestroyEntity { .. } => "destroy_entity",
             Self::ReparentEntity { .. } => "reparent_entity",
