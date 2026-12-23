@@ -38,9 +38,14 @@ impl Reader {
         jobs.start(Box::new(move || {
             // Moves the whole value in. A closure takes single fields otherwise, and those don't report.
             let mut running = running;
-            if asset.read_page(read.local, &mut running.block).is_ok() {
-                let whole = page_is_sound(&*asset, read.local, &running.block);
-                running.fault = (!whole).then_some(Fault::Damaged);
+            running.fault = match asset.read_page(read.local, &mut running.block) {
+                Ok(()) if page_is_sound(&*asset, read.local, &running.block) => None,
+                Ok(()) => Some(Fault::Damaged),
+                Err(_) => Some(Fault::Unreadable),
+            };
+            // The file may be cooked again from its source, which takes as long as a cook does.
+            if running.fault.is_some() && asset.mend_page(read.local, &mut running.block) {
+                running.fault = None;
             }
         }));
     }
@@ -79,18 +84,73 @@ impl Drop for Running {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use horizon_nanite::fixtures::three_levels;
+    use horizon_nanite::gpu::{GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage};
+    use horizon_nanite::{Coarsest, NaniteMesh, PageSource};
 
     use super::*;
 
+    struct Now;
+    impl PageJobs for Now {
+        fn start(&self, job: Box<dyn FnOnce() + Send>) {
+            job();
+        }
+    }
+
+    /// The mesh with a page that can't be read or has a wrong hash, and with another way to it or none.
+    struct Mended(NaniteMesh, Fault, bool);
+    impl PageSource for Mended {
+        fn read_page(&self, page: u32, into: &mut [u8]) -> io::Result<()> {
+            self.0.read_page(page, into)?;
+            into[100] ^= 1;
+            if self.1 == Fault::Damaged { Ok(()) } else { Err(io::ErrorKind::NotFound.into()) }
+        }
+        fn mend_page(&self, page: u32, into: &mut [u8]) -> bool {
+            self.2 && self.0.read_page(page, into).is_ok()
+        }
+    }
+    impl MeshAsset for Mended {
+        fn header(&self) -> &HMeshHeader {
+            self.0.header()
+        }
+        fn clusters(&self) -> &[GpuClusterHeader] {
+            self.0.clusters()
+        }
+        fn bvh(&self) -> &[GpuBvhNode] {
+            self.0.bvh()
+        }
+        fn pages(&self) -> &[HMeshPage] {
+            self.0.pages()
+        }
+        fn page_parents(&self) -> &[u32] {
+            self.0.page_parents()
+        }
+        fn coarsest(&self) -> Option<Coarsest<'_>> {
+            self.0.coarsest()
+        }
+    }
+
     #[test]
-    fn a_read_brings_its_page_or_says_why_not() {
-        struct Now;
-        impl PageJobs for Now {
-            fn start(&self, job: Box<dyn FnOnce() + Send>) {
-                job();
+    fn a_page_with_a_fault_is_mended_if_its_mesh_knows_how() {
+        let whole = three_levels();
+        for fault in [Fault::Damaged, Fault::Unreadable] {
+            for mends in [false, true] {
+                let mut reader = Reader::default();
+                let asset: Arc<dyn MeshAsset> = Arc::new(Mended(whole.clone(), fault, mends));
+                reader.start(&Now, &asset, Read { page: 9, mesh: 0, local: 1, ticket: 4 });
+                let mut arrived = vec![];
+                reader.arrived(&mut arrived);
+                let [arrival] = &arrived[..] else { panic!("one read") };
+                assert_eq!(arrival.fault, (!mends).then_some(fault));
+                assert_eq!(page_is_sound(&*asset, 1, &arrival.block), mends);
             }
         }
+    }
+
+    #[test]
+    fn a_read_brings_its_page_or_says_why_not() {
         let whole = three_levels();
         let mut broken = whole.clone();
         broken.pages[1].digest[0] ^= 1;
