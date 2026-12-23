@@ -278,7 +278,7 @@ entity Hall {
     enabled: false,
     NaniteMesh3D mesh { asset: "models/chair.obj" },
     Material3D wood { base_color_map: "models/wood.png" }
-  }
+  },
   entity Bush { NaniteMesh3D mesh { asset: "models/chair.obj", wind: bush, sway: 1.5 } }
 }
 "#;
