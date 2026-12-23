@@ -144,6 +144,8 @@ pub struct PrototypeBlock3D {
     pub collide: bool,
     /// How many steps stairs have.
     pub steps: u16,
+    /// Stairs with room below. Without it they are solid down to the ground.
+    pub open_below: bool,
     /// How many sides everything round has.
     pub sides: u16,
     /// Metres. How thick the walls of an archway, room or corridor are, and how high a pillar's base and capital.
@@ -157,6 +159,10 @@ pub struct PrototypeBlock3D {
     pub opening_left: Vec4,
     /// The hole in the right wall of a room.
     pub opening_right: Vec4,
+    /// The hole in the floor of a room. Its x counts from the middle and its y from the front wall to the back.
+    pub opening_floor: Vec4,
+    /// The hole in the ceiling of a room, measured as in the floor.
+    pub opening_ceiling: Vec4,
     /// How far curved stairs turn, in degrees.
     pub angle: f32,
     /// Inner radius of curved stairs, in metres.
@@ -173,12 +179,15 @@ impl Default for PrototypeBlock3D {
             material: "putty".into(),
             collide: true,
             steps: 8,
+            open_below: false,
             sides: 32,
             thickness: 0.3,
             opening: Vec4::new(0.0, 0.0, 1.0, 2.0),
             opening_back: Vec4::ZERO,
             opening_left: Vec4::ZERO,
             opening_right: Vec4::ZERO,
+            opening_floor: Vec4::ZERO,
+            opening_ceiling: Vec4::ZERO,
             angle: 90.0,
             radius: 1.0,
             csg: BlockCsg3D::None,
@@ -194,16 +203,18 @@ impl PrototypeBlock3D {
             (RoomSide::Back, self.opening_back),
             (RoomSide::Left, self.opening_left),
             (RoomSide::Right, self.opening_right),
+            (RoomSide::Floor, self.opening_floor),
+            (RoomSide::Ceiling, self.opening_ceiling),
         ];
-        let Self { steps, sides, thickness, opening, angle, radius, .. } = *self;
+        let Self { steps, sides, thickness, opening, angle, radius, open_below: open, .. } = *self;
         let shape = match self.shape {
             BlockKind3D::Box => BlockShape::Box,
             BlockKind3D::Sphere => BlockShape::Sphere { sides },
             BlockKind3D::Cylinder => BlockShape::Cylinder { sides },
             BlockKind3D::Capsule => BlockShape::Capsule { sides },
             BlockKind3D::Wedge => BlockShape::Wedge,
-            BlockKind3D::LinearStairs => BlockShape::LinearStairs { steps },
-            BlockKind3D::CurvedStairs => BlockShape::CurvedStairs { steps, angle, inner_radius: radius },
+            BlockKind3D::LinearStairs => BlockShape::LinearStairs { steps, open },
+            BlockKind3D::CurvedStairs => BlockShape::CurvedStairs { steps, angle, inner_radius: radius, open },
             BlockKind3D::Archway => BlockShape::Archway { thickness, sides },
             BlockKind3D::DoorwayWall => BlockShape::DoorwayWall { opening },
             BlockKind3D::WindowWall => BlockShape::WindowWall { opening },

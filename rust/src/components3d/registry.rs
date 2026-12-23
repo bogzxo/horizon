@@ -194,13 +194,15 @@ fn block() -> ComponentType<PrototypeBlock3D> {
         "corridor" = Corridor, "pillar" = Pillar,
     });
     let block = texts!(fields!(block; vec3: size;); Text: material = str::to_owned);
-    let block = fields!(block; bool: collide; float: thickness, angle, radius;)
+    let block = fields!(block; bool: collide, open_below; float: thickness, angle, radius;)
         .uint("steps", |c| c.steps.into(), |c, v| c.steps = count(v))
         .uint("sides", |c| c.sides.into(), |c, v| c.sides = count(v))
         .vec4("opening", |c| c.opening.to_array(), |c, v| c.opening = v.into())
         .vec4("opening_back", |c| c.opening_back.to_array(), |c, v| c.opening_back = v.into())
         .vec4("opening_left", |c| c.opening_left.to_array(), |c, v| c.opening_left = v.into())
-        .vec4("opening_right", |c| c.opening_right.to_array(), |c, v| c.opening_right = v.into());
+        .vec4("opening_right", |c| c.opening_right.to_array(), |c, v| c.opening_right = v.into())
+        .vec4("opening_floor", |c| c.opening_floor.to_array(), |c, v| c.opening_floor = v.into())
+        .vec4("opening_ceiling", |c| c.opening_ceiling.to_array(), |c, v| c.opening_ceiling = v.into());
     choice!(block, csg: BlockCsg3D { "none" = None, "subtract" = Subtract, "union" = Union })
 }
 

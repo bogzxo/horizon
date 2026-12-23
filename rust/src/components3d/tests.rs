@@ -39,12 +39,15 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             material: "orange".into(),
             collide: false,
             steps: 14,
+            open_below: true,
             sides: 48,
             thickness: 0.15,
             opening: Vec4::new(0.5, 0.1, 1.2, 2.1),
             opening_back: Vec4::new(0.0, 1.0, 1.5, 1.0),
             opening_left: Vec4::new(0.25, 0.0, 1.0, 2.0),
             opening_right: Vec4::new(-0.25, 0.5, 0.75, 1.5),
+            opening_floor: Vec4::new(0.5, 0.0, 1.0, 1.0),
+            opening_ceiling: Vec4::new(-0.5, 0.25, 1.0, 1.5),
             angle: 180.0,
             radius: 0.7,
             csg: BlockCsg3D::Union,
@@ -918,6 +921,15 @@ fn a_room_has_a_door_only_where_its_opening_has_an_area() {
     let before = super::shapes::block_key(&block);
     (block.opening_back, block.opening_right) = (Vec4::new(0.0, 0.0, 1.0, 2.0), Vec4::new(0.0, 1.0, 1.0, 0.5));
     assert_eq!(openings(&block), 2);
+    assert_ne!(super::shapes::block_key(&block), before);
+    // So have the floor and the ceiling.
+    let before = super::shapes::block_key(&block);
+    block.opening_ceiling = Vec4::new(0.0, 0.2, 0.5, 0.5);
+    assert_eq!(openings(&block), 3);
+    assert_ne!(super::shapes::block_key(&block), before);
+    // And stairs with room below collide in another way than solid ones.
+    let before = super::shapes::block_key(&block);
+    block.open_below = true;
     assert_ne!(super::shapes::block_key(&block), before);
 }
 
