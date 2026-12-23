@@ -10,7 +10,7 @@ use glam::{Affine3, Vec3};
 use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
-    AudioListener3D, AudioSource3D, Camera3D, DirectionalLight3D, Exposure3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D,
+    AudioListener3D, AudioSource3D, Camera3D, DirectionalLight3D, Exposure3D, Grass3D, GrassField3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WorldEnvironment3D, behind_the_pivot, block_tree,
 };
 use crate::core::Color;
@@ -150,6 +150,8 @@ pub struct Extractor3D {
     lights: Vec<GpuLight>,
     probes: Vec<ReflectionProbe>,
     light_probes: Vec<LightProbeVolume>,
+    /// The fields of grass that are switched on, and where they are.
+    grass: Vec<(ComponentId, Vec3)>,
     /// The sources of sound that are switched on, and where they are. The first entity that listens, too.
     sounds: Vec<(ComponentId, Affine3)>,
     listener: Option<EntityId>,
@@ -259,6 +261,11 @@ impl Extractor3D {
         self.camera
     }
 
+    /// The fields of grass that the last frame found, for [`Grass3D::grow`].
+    pub fn grass(&self) -> &[(ComponentId, Vec3)] {
+        &self.grass
+    }
+
     /// The camera that a [`ViewRequest3D`] without one of its own takes, where it really stands: at the end of its
     /// [`SpringArm3D`] if it has one. An editor starts here to show a scene as the game does.
     pub fn own_camera(&mut self, world: &World, interpolation: f32) -> Option<(EntityId, Camera)> {
@@ -299,6 +306,7 @@ impl Extractor3D {
         self.lights.clear();
         self.probes.clear();
         self.light_probes.clear();
+        self.grass.clear();
         self.sounds.clear();
         self.listener = None;
         self.meshes.update(self.ring.epoch() + 1);
@@ -329,6 +337,9 @@ impl Extractor3D {
             out.lights.extend_from_slice(&self.lights);
             out.probes.extend_from_slice(&self.probes);
             out.light_probes.extend_from_slice(&self.light_probes);
+            if let Some(grown) = world.resources.get::<Grass3D>() {
+                out.grass.extend(self.grass.iter().filter_map(|(field, _)| grown.of(field.owner)).cloned());
+            }
             self.meshes.send(taken, &mut out.meshes);
             self.textures.send(&mut out.textures);
             for request in views {
@@ -528,6 +539,13 @@ impl Extractor3D {
                     blend,
                     priority: volume.priority,
                 });
+            } else if kind == TypeId::of::<GrassField3D>() && walk.world.hierarchy_enabled(id) {
+                // One for each entity, as it is kept by.
+                if let Some(matrix) = place().1
+                    && self.grass.last().is_none_or(|(last, _)| last.owner != id)
+                {
+                    self.grass.push((info.id, matrix.translation.into()));
+                }
             } else if kind == TypeId::of::<AudioSource3D>() && walk.world.hierarchy_enabled(id) {
                 if let Some(matrix) = place().1 {
                     self.sounds.push((info.id, matrix));

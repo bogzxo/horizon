@@ -143,6 +143,7 @@ pub fn register(registry: &mut Registry) {
             float: spacing, blend;
             int: priority;
         ))
+        .register(grass())
         .register(camera())
         .register(rigid_body())
         .register(fields!(component::<CharacterBody3D>("Physics", "CharacterBody3D", "Physics");
@@ -199,6 +200,16 @@ fn material() -> ComponentType<Material3D> {
     texts!(material; Asset:
         base_color_map = AssetPath::new, normal_map = AssetPath::new,
         orm_map = AssetPath::new, emissive_map = AssetPath::new)
+}
+
+fn grass() -> ComponentType<GrassField3D> {
+    let grass = fields!(component::<GrassField3D>("Rendering", "GrassField3D", "Rendering");
+        vec3: size;
+        float: spacing, slope_limit, density, blades, blade_height, blade_width, full, reach;
+        color: root, tip;
+    );
+    let grass = layers(grass, "layer", |c| c.layer, |c, v| c.layer = v);
+    texts!(grass; Text: painted = str::to_owned)
 }
 
 fn environment() -> ComponentType<WorldEnvironment3D> {

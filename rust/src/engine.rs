@@ -2258,6 +2258,12 @@ impl GameEngine {
         ) {
             layer.sounds3d.update(&mut layer.world, layer.scene3d.sounds(), ears, mixer, self.runtime);
         }
+        // The next frame shows what has grown.
+        let grows = crate::components3d::Grass3D::grow(&mut layer.world, layer.scene3d.grass())
+            || layer.world.resources.get::<crate::components3d::Grass3D>().is_some_and(|grass| grass.is_growing());
+        if grows {
+            self.scenes.commands.request_redraw_after(Duration::ZERO);
+        }
         if layer.scene3d.is_loading() {
             // Nobody else notices when a mesh is ready.
             self.scenes.commands.request_redraw_after(Duration::from_millis(50));

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::core::threading::WorkScheduler;
 use crate::core::Stopwatch;
 use crate::graphics::GraphicsDevice;
+use crate::render3d::grass::GrassField;
 use crate::render3d::nanite::gpu::{GpuEnvironment, GpuLight, GpuMaterial};
 use crate::render3d::{
     Caps3D, DebugView, GpuLayers, LightStore, PageJobs, PickAnswer, PickTicket, Render3D, RenderWorld3D, Settings3D,
@@ -236,6 +237,7 @@ struct Shine {
     /// Which of them the instances wear.
     worn: Vec<u32>,
     environment: GpuEnvironment,
+    grass: Vec<GrassField>,
 }
 
 impl Shine {
@@ -251,11 +253,26 @@ impl Shine {
         }
         let environment = bytemuck::bytes_of(&self.environment) != bytemuck::bytes_of(&world.environment);
         self.environment = world.environment;
+        let grass = self.grass.len() != world.grass.len()
+            || self.grass.iter().zip(&world.grass).any(|(old, new)| !same_grass(old, new));
+        if grass {
+            self.grass.clone_from(&world.grass);
+        }
         differ(&mut self.lights, &world.lights)
             | differ(&mut self.materials, &world.materials)
             | differ(&mut self.worn, &world.instance_materials)
             | environment
+            | grass
     }
+}
+
+/// The samples of a field are never written to, so another `Arc` is another field.
+fn same_grass(a: &GrassField, b: &GrassField) -> bool {
+    let look = |field: &GrassField| {
+        let lengths = [field.blade_height, field.blade_width, field.blades, field.full, field.reach];
+        (field.origin, field.spacing, field.size, field.low, field.range, lengths, field.root, field.tip)
+    };
+    Arc::ptr_eq(&a.samples, &b.samples) && look(a) == look(b)
 }
 
 /// Counts the reads while they run on the workers.

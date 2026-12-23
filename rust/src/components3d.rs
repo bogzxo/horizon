@@ -18,12 +18,14 @@ pub use crate::render3d::{GiMode, Projection3D};
 use crate::physics3d::{Physics3D, place};
 use crate::scene::{Component, Context, EntityId, World};
 
+mod grass;
 mod registry;
 mod shapes;
 mod snapshot;
 #[cfg(test)]
 mod tests;
 
+pub use grass::{Grass3D, GrassField3D, GrassPaint};
 pub(crate) use registry::register;
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 pub use snapshot::register_snapshot_codecs;
@@ -566,7 +568,7 @@ macro_rules! placed {
 }
 placed!(
     Material3D, DirectionalLight3D, OmniLight3D, SpotLight3D, WorldEnvironment3D, ReflectionProbe3D,
-    LightProbeVolume3D, Camera3D, AudioSource3D, AudioListener3D
+    LightProbeVolume3D, GrassField3D, Camera3D, AudioSource3D, AudioListener3D
 );
 
 impl Component for NaniteMesh3D {

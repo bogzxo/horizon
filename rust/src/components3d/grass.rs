@@ -1,0 +1,574 @@
+//! Grass on whatever ground a scene has.
+//!
+//! The ground is found by rays from the top of the field's box down to the first collider that stands still. They
+//! are cast once, a part of them in each frame, and again only where the ground has changed.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::sync::Arc;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD_NO_PAD;
+
+use glam::IVec2;
+
+use super::*;
+use crate::render3d::grass::GrassField;
+use crate::scene::{ComponentId, EntityId};
+
+/// Blades of grass on the ground inside a box around the entity. It lies along the world's axes, however the
+/// entity is turned. Grass grows on what has a collider and stands still.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GrassField3D {
+    /// Of its box, around the entity. The ground is looked for from its top to its bottom.
+    pub size: Vec3,
+    /// Metres from one place where the ground is looked at to the next. Larger in fields with more than 512 of them.
+    pub spacing: f32,
+    /// Nothing grows on ground that is steeper, in degrees.
+    pub slope_limit: f32,
+    /// The layers of the colliders it grows on.
+    pub layer: u32,
+    /// How much of it there is where nothing was painted, from 0 to 1.
+    pub density: f32,
+    /// Blades on a square metre where it is densest.
+    pub blades: f32,
+    /// Metres. They are half to one and a half times as tall.
+    pub blade_height: f32,
+    pub blade_width: f32,
+    /// Metres up to which every blade is there, and where the last one goes.
+    pub full: f32,
+    pub reach: f32,
+    /// The colour of a blade at the ground and at its tip.
+    pub root: Color,
+    pub tip: Color,
+    /// What was painted, as a [`GrassPaint`] writes it.
+    pub painted: String,
+}
+
+impl Default for GrassField3D {
+    fn default() -> Self {
+        Self {
+            size: Vec3::new(20.0, 10.0, 20.0),
+            spacing: 0.5,
+            slope_limit: 40.0,
+            layer: crate::physics3d::ALL_LAYERS,
+            density: 1.0,
+            blades: 300.0,
+            blade_height: 0.35,
+            blade_width: 0.008,
+            full: 8.0,
+            reach: 80.0,
+            root: Color { r: 0.19, g: 0.27, b: 0.13, a: 1.0 },
+            tip: Color { r: 0.44, g: 0.55, b: 0.27, a: 1.0 },
+            painted: String::new(),
+        }
+    }
+}
+
+/// The most places in a row or column of a field.
+const MOST: u32 = 512;
+/// Metres. Half a cell of what is painted is hardly seen between the blades.
+const CELL: f32 = 0.5;
+/// Levels of what is painted, and the mark of a cell that nobody touched.
+const FULL: u8 = 15;
+const UNTOUCHED: u8 = 255;
+
+/// Where somebody has painted grass or taken it away. The cells are counted from the middle of the field, so they stay
+/// where they are when it is made larger or smaller.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GrassPaint {
+    /// Cells to each side of the middle.
+    half: [u16; 2],
+    cells: Vec<u8>,
+}
+
+impl GrassPaint {
+    /// What [`text`](Self::text) wrote. `None` when it is something else.
+    pub fn read(text: &str) -> Option<Self> {
+        if text.is_empty() {
+            return Some(Self::default());
+        }
+        let packed = STANDARD_NO_PAD.decode(text).ok()?;
+        let mut bytes = Vec::new();
+        // No more than the largest field has.
+        let most = 4 + u64::from(4 * MOST * MOST);
+        flate2::read::DeflateDecoder::new(&packed[..]).take(most).read_to_end(&mut bytes).ok()?;
+        let (head, cells) = bytes.split_first_chunk::<4>()?;
+        let half = [u16::from_le_bytes([head[0], head[1]]), u16::from_le_bytes([head[2], head[3]])];
+        let paint = Self { half, cells: cells.to_vec() };
+        (paint.cells.len() == paint.columns() * paint.rows()).then_some(paint)
+    }
+
+    /// Base64 of deflated bytes: the cells to each side as two numbers of 16 bits, and then the cells row by row.
+    pub fn text(&self) -> String {
+        if self.cells.iter().all(|cell| *cell == UNTOUCHED) {
+            return String::new();
+        }
+        let mut out = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        let head = self.half.map(u16::to_le_bytes);
+        // Writing to memory doesn't fail.
+        _ = out.write_all(head.as_flattened()).and_then(|()| out.write_all(&self.cells));
+        STANDARD_NO_PAD.encode(out.finish().unwrap_or_default())
+    }
+
+    fn columns(&self) -> usize {
+        self.half[0] as usize * 2
+    }
+
+    fn rows(&self) -> usize {
+        self.half[1] as usize * 2
+    }
+
+    fn cell(&self, place: [i32; 2]) -> Option<usize> {
+        let [x, z] = [place[0] + i32::from(self.half[0]), place[1] + i32::from(self.half[1])];
+        let inside = (0..self.columns() as i32).contains(&x) && (0..self.rows() as i32).contains(&z);
+        inside.then(|| z as usize * self.columns() + x as usize)
+    }
+
+    /// The density at a place that is counted from the middle of the field, or `None` where nobody has painted.
+    pub fn at(&self, place: Vec2) -> Option<f32> {
+        let cell = self.cells[self.cell((place / CELL).floor().as_ivec2().to_array())?];
+        (cell != UNTOUCHED).then(|| f32::from(cell) / f32::from(FULL))
+    }
+
+    /// Paints a round spot towards `density`. `flow` says how much of the way it goes in its middle, and at the edge it goes none.
+    /// `field` is the size of the field, `usual` its own density. Whether anything has changed.
+    pub fn dab(&mut self, field: Vec3, usual: f32, middle: Vec2, radius: f32, density: f32, flow: f32) -> bool {
+        self.fit(field);
+        let (low, high) = (((middle - radius) / CELL).floor().as_ivec2(), ((middle + radius) / CELL).floor().as_ivec2());
+        let reach = IVec2::new(i32::from(self.half[0]), i32::from(self.half[1]));
+        let (low, high) = (low.max(-reach), high.min(reach - 1));
+        let mut changed = false;
+        for z in low.y..=high.y {
+            for x in low.x..=high.x {
+                let away = (IVec2::new(x, z).as_vec2() + 0.5) * CELL - middle;
+                let part = (1.0 - away.length_squared() / (radius * radius)).max(0.0) * flow.clamp(0.0, 1.0);
+                let Some(cell) = self.cell([x, z]).filter(|_| part > 0.0) else { continue };
+                let old = self.cells[cell];
+                let level = |density: f32| density.clamp(0.0, 1.0) * f32::from(FULL);
+                let now = if old == UNTOUCHED { level(usual) } else { f32::from(old) };
+                let wanted = level(density).round();
+                let exact = now + (wanted - now) * part;
+                // A soft brush would otherwise stop before it is there.
+                let new = if wanted > now { exact.ceil() } else { exact.floor() } as u8;
+                self.cells[cell] = new.min(FULL);
+                changed |= self.cells[cell] != old;
+            }
+        }
+        changed
+    }
+
+    /// Gives it a cell for every place of the field, and keeps what is painted, also outside of it.
+    fn fit(&mut self, field: Vec3) {
+        let half = [field.x, field.z].map(|side| (side * 0.5 / CELL).ceil().clamp(0.0, MOST as f32) as u16);
+        let half = [half[0].max(self.half[0]), half[1].max(self.half[1])];
+        if half == self.half {
+            return;
+        }
+        let old = std::mem::replace(self, Self { half, cells: Vec::new() });
+        self.cells = vec![UNTOUCHED; self.columns() * self.rows()];
+        let width = old.columns();
+        for (z, row) in old.cells.chunks_exact(width.max(1)).enumerate() {
+            let from = self.cell([-i32::from(old.half[0]), z as i32 - i32::from(old.half[1])]);
+            if let Some(from) = from {
+                self.cells[from..from + width].copy_from_slice(row);
+            }
+        }
+    }
+}
+
+/// How the ground is looked at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Grid {
+    /// The first place, at the top of the box.
+    corner: Vec3,
+    depth: f32,
+    spacing: f32,
+    size: [u32; 2],
+    layer: u32,
+}
+
+impl Grid {
+    fn new(field: &GrassField3D, middle: Vec3) -> Self {
+        let size = field.size.max(Vec3::ZERO);
+        let least = size.x.max(size.z) / (MOST - 1) as f32;
+        let spacing = field.spacing.max(0.05).max(least);
+        let count = |side: f32| ((side / spacing + 1e-3) as u32 + 1).min(MOST);
+        let counts = [count(size.x), count(size.z)];
+        // What doesn't divide evenly is left over on both sides.
+        let covered = Vec3::new((counts[0] - 1) as f32, 0.0, (counts[1] - 1) as f32) * spacing;
+        let corner = middle - covered * 0.5 + Vec3::Y * size.y * 0.5;
+        Self { corner, depth: size.y, spacing, size: counts, layer: field.layer }
+    }
+
+    fn place(&self, index: usize) -> Vec3 {
+        let (x, z) = (index as u32 % self.size[0], index as u32 / self.size[0]);
+        self.corner + Vec3::new(x as f32, 0.0, z as f32) * self.spacing
+    }
+
+    /// Columns and rows inside a box of the world, from and up to.
+    fn within(&self, low: Vec3, high: Vec3) -> Option<[u32; 4]> {
+        if high.y < self.corner.y - self.depth || low.y > self.corner.y {
+            return None;
+        }
+        let of = |low: f32, high: f32, corner: f32, count: u32| {
+            let from = ((low - corner) / self.spacing).ceil().max(0.0) as u32;
+            let to = ((high - corner) / self.spacing).floor() + 1.0;
+            (from, (to.max(0.0) as u32).min(count))
+        };
+        let ((x0, x1), (z0, z1)) =
+            (of(low.x, high.x, self.corner.x, self.size[0]), of(low.z, high.z, self.corner.z, self.size[1]));
+        (x0 < x1 && z0 < z1).then_some([x0, z0, x1, z1])
+    }
+}
+
+/// The ground under one place: its height, and how much its normal points up. Not a number without ground.
+type Ground = [f32; 2];
+const NONE: Ground = [f32::NAN; 2];
+
+struct Grown {
+    grid: Grid,
+    ground: Vec<Ground>,
+    /// What still has to be looked at, as columns and rows from and up to, and how far the last of them has come.
+    left: Vec<[u32; 4]>,
+    done: u32,
+    /// The ground as physics had it then.
+    version: u64,
+    /// As the field was when `shown` was made.
+    look: GrassField3D,
+    paint: GrassPaint,
+    shown: Option<GrassField>,
+    seen: bool,
+}
+
+/// The grass that has grown in a world. The renderer finds it in the world's resources.
+#[derive(Default)]
+pub struct Grass3D {
+    fields: BTreeMap<EntityId, Grown>,
+}
+
+/// Rays in a frame. A field that isn't there yet comes faster, because nothing is seen of it until it is whole.
+const RAYS: u32 = 2_048;
+const FIRST_RAYS: u32 = 8_192;
+
+impl Grass3D {
+    pub(crate) fn of(&self, id: EntityId) -> Option<&GrassField> {
+        self.fields.get(&id)?.shown.as_ref()
+    }
+
+    /// Whether some of it is still on its way.
+    pub fn is_growing(&self) -> bool {
+        self.fields.values().any(|field| !field.left.is_empty())
+    }
+
+    /// Tells physics about the colliders of a world that nobody plays, as an editor needs it after each change.
+    /// Nothing moves by it.
+    pub fn find_ground(world: &mut World) {
+        world.resources.get_or_default::<Physics3D>().prepare_with(shapes::update);
+        Physics3D::tick(world, 0.0);
+    }
+
+    /// Lets the grass of a world grow by one frame. `fields` are the components of it that are switched on, and where they
+    /// are, as [`Extractor3D::grass`](crate::scene3d::Extractor3D::grass) has found them. Whether any of it looks
+    /// different now.
+    pub fn grow(world: &mut World, fields: &[(ComponentId, Vec3)]) -> bool {
+        if fields.is_empty() && !world.resources.contains::<Self>() {
+            return false;
+        }
+        let mut all = std::mem::take(world.resources.get_or_default::<Self>());
+        let mut changed = false;
+        for field in all.fields.values_mut() {
+            field.seen = false;
+        }
+        let physics = world.resources.get::<Physics3D>();
+        let mut budget = if all.fields.values().all(|field| field.shown.is_some()) { RAYS } else { FIRST_RAYS };
+        for (component, middle) in fields {
+            let Some(look) = world.component::<GrassField3D>(*component) else { continue };
+            let grid = Grid::new(look, *middle);
+            let field = all.fields.entry(component.owner).or_insert_with(|| Grown::new(grid, look));
+            field.seen = true;
+            if let Some(physics) = physics {
+                field.look_down(grid, physics, &mut budget);
+            }
+            changed |= field.show(look);
+        }
+        let before = all.fields.len();
+        all.fields.retain(|_, field| field.seen);
+        changed |= before != all.fields.len();
+        *world.resources.get_or_default::<Self>() = all;
+        changed
+    }
+}
+
+impl Grown {
+    fn new(grid: Grid, look: &GrassField3D) -> Self {
+        Self {
+            grid,
+            ground: Vec::new(),
+            left: Vec::new(),
+            done: 0,
+            version: 0,
+            look: look.clone(),
+            paint: GrassPaint::read(&look.painted).unwrap_or_default(),
+            shown: None,
+            seen: true,
+        }
+    }
+
+    /// Casts rays where the ground isn't known or has changed.
+    fn look_down(&mut self, grid: Grid, physics: &Physics3D, budget: &mut u32) {
+        let version = physics.ground_version();
+        if self.grid != grid || self.ground.is_empty() {
+            self.grid = grid;
+            self.ground = vec![NONE; (grid.size[0] * grid.size[1]) as usize];
+            self.left = vec![[0, 0, grid.size[0], grid.size[1]]];
+            self.done = 0;
+        } else if self.version != version {
+            match physics.ground_changes(self.version) {
+                Some(boxes) => {
+                    for area in boxes.filter_map(|(low, high)| grid.within(low, high)) {
+                        // One that comes again and again, as a door that moves, waits once. The last is half done.
+                        let waiting = &self.left[..self.left.len().saturating_sub(1)];
+                        if !waiting.contains(&area) {
+                            self.left.insert(0, area);
+                        }
+                    }
+                }
+                None => {
+                    self.left = vec![[0, 0, grid.size[0], grid.size[1]]];
+                    self.done = 0;
+                }
+            }
+        }
+        self.version = version;
+        while let Some([x0, z0, x1, z1]) = self.left.last().copied() {
+            let wide = x1 - x0;
+            let all = wide * (z1 - z0);
+            let until = all.min(self.done.saturating_add(*budget));
+            for number in self.done..until {
+                let index = ((z0 + number / wide) * grid.size[0] + x0 + number % wide) as usize;
+                let hit = physics.ground_below(grid.place(index), grid.depth, grid.layer);
+                self.ground[index] = hit.map_or(NONE, |hit| [hit.point.y, hit.normal.y]);
+            }
+            *budget -= until - self.done;
+            self.done = until;
+            if until < all {
+                return;
+            }
+            self.left.pop();
+            self.done = 0;
+            // What is there is shown anew once all of it is known.
+            if self.left.is_empty() {
+                self.look.spacing = f32::NAN;
+            }
+        }
+    }
+
+    /// Makes what the renderer gets when the ground or the field has changed. Whether it has.
+    fn show(&mut self, look: &GrassField3D) -> bool {
+        if !self.left.is_empty() || self.ground.is_empty() || self.shown.is_some() && self.look == *look {
+            return false;
+        }
+        if self.look.painted != look.painted {
+            self.paint = GrassPaint::read(&look.painted).unwrap_or_default();
+        }
+        // Colours and lengths don't need the ground.
+        let same_ground = GrassField3D {
+            blades: look.blades,
+            blade_height: look.blade_height,
+            blade_width: look.blade_width,
+            full: look.full,
+            reach: look.reach,
+            root: look.root,
+            tip: look.tip,
+            ..self.look.clone()
+        };
+        let old = self.shown.take().filter(|_| same_ground == *look);
+        let (samples, low, range) = match old {
+            Some(old) => (old.samples, old.low, old.range),
+            None => self.samples(look),
+        };
+        let colour = |colour: Color| {
+            let colour = colour.linear();
+            [colour.r, colour.g, colour.b]
+        };
+        self.shown = Some(GrassField {
+            origin: Vec2::new(self.grid.corner.x, self.grid.corner.z),
+            spacing: self.grid.spacing,
+            size: self.grid.size,
+            samples,
+            low,
+            range,
+            blade_height: look.blade_height.max(0.0),
+            blade_width: look.blade_width.max(0.0),
+            blades: look.blades.max(0.0),
+            full: look.full,
+            reach: look.reach,
+            root: colour(look.root),
+            tip: colour(look.tip),
+        });
+        self.look = look.clone();
+        true
+    }
+
+    fn samples(&self, look: &GrassField3D) -> (Arc<[u32]>, f32, f32) {
+        let known = self.ground.iter().map(|ground| ground[0]).filter(|height| !height.is_nan());
+        let (low, high) = known.fold((f32::MAX, f32::MIN), |(low, high), at| (low.min(at), high.max(at)));
+        if low > high {
+            return (vec![GrassField::sample(0.0, 0.0); self.ground.len()].into(), 0.0, 0.0);
+        }
+        let range = high - low;
+        let least = look.slope_limit.clamp(0.0, 90.0).to_radians().cos() - 1e-4;
+        let heights = filled(&self.ground, self.grid.size);
+        let middle = Vec2::new((self.grid.size[0] - 1) as f32, (self.grid.size[1] - 1) as f32) * 0.5 * self.grid.spacing;
+        let sample = |(index, ground): (usize, &Ground)| {
+            let (x, z) = (index as u32 % self.grid.size[0], index as u32 / self.grid.size[0]);
+            let place = Vec2::new(x as f32, z as f32) * self.grid.spacing - middle;
+            let density = if ground[1] >= least { self.paint.at(place).unwrap_or(look.density) } else { 0.0 };
+            GrassField::sample(if range > 0.0 { (heights[index] - low) / range } else { 0.0 }, density)
+        };
+        (self.ground.iter().enumerate().map(sample).collect(), low, range)
+    }
+}
+
+/// The heights, and where there is no ground that of the nearest place with one. The blades at an edge stand between
+/// two places and would lean into the depth otherwise.
+fn filled(ground: &[Ground], [wide, _]: [u32; 2]) -> Vec<f32> {
+    let mut heights: Vec<f32> = ground.iter().map(|ground| ground[0]).collect();
+    let wide = wide as usize;
+    let mut edge: Vec<usize> = (0..heights.len()).filter(|index| !heights[*index].is_nan()).collect();
+    let mut next = Vec::new();
+    while !edge.is_empty() {
+        for index in edge.drain(..) {
+            let x = index % wide;
+            let near = [
+                (x > 0).then(|| index - 1),
+                (x + 1 < wide).then_some(index + 1),
+                index.checked_sub(wide),
+                Some(index + wide).filter(|index| *index < heights.len()),
+            ];
+            for other in near.into_iter().flatten() {
+                if heights[other].is_nan() {
+                    heights[other] = heights[index];
+                    next.push(other);
+                }
+            }
+        }
+        std::mem::swap(&mut edge, &mut next);
+    }
+    heights
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::Transform3D;
+
+    fn block(world: &mut World, at: Vec3, size: Vec3, turn: Vec3) -> EntityId {
+        let id = world.spawn("block");
+        let turn = glam::Quat::from_euler(glam::EulerRot::XYZ, turn.x, turn.y, turn.z);
+        world.set_spatial(id, crate::scene::Spatial::D3(Transform3D { position: at, rotation: turn, ..Transform3D::default() }));
+        world.add(id, PrototypeBlock3D { size, ..PrototypeBlock3D::default() });
+        id
+    }
+
+    fn field(world: &mut World, field: GrassField3D) -> EntityId {
+        let id = world.spawn("grass");
+        world.set_spatial(id, crate::scene::Spatial::D3(Transform3D::at(Vec3::ZERO)));
+        world.add(id, field);
+        id
+    }
+
+    fn grow(world: &mut World) -> bool {
+        let of = |(id, field): (EntityId, &GrassField3D)| {
+            _ = field;
+            let info = world.entity(id).unwrap().component_infos().find(|i| world.component::<GrassField3D>(i.id).is_some());
+            (info.unwrap().id, Vec3::ZERO)
+        };
+        let fields: Vec<_> = world.query::<GrassField3D>().map(of).collect();
+        Grass3D::grow(world, &fields)
+    }
+
+    /// Ticks until nothing is left to look at, and how many of them it took.
+    fn settle(world: &mut World) -> u32 {
+        let mut frames = 0;
+        loop {
+            Grass3D::find_ground(world);
+            grow(world);
+            frames += 1;
+            assert!(frames < 1_000);
+            if !world.resources.get::<Grass3D>().unwrap().is_growing() {
+                return frames;
+            }
+        }
+    }
+
+    fn at(world: &World, id: EntityId, x: f32, z: f32) -> (f32, f32) {
+        let field = world.resources.get::<Grass3D>().unwrap().of(id).unwrap();
+        let place = ((Vec2::new(x, z) - field.origin) / field.spacing).round().as_uvec2();
+        let word = field.samples[(place.y * field.size[0] + place.x) as usize];
+        (field.low + (word & 0xFFFF) as f32 / 65535.0 * field.range, (word >> 16) as f32 / 255.0)
+    }
+
+    #[test]
+    fn grass_grows_on_the_ground_and_not_on_what_is_steep_or_moves() {
+        let mut world = World::new();
+        block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 1.0, 10.0), Vec3::ZERO);
+        let step = block(&mut world, Vec3::new(5.0, 0.5, 0.0), Vec3::new(4.0, 1.0, 4.0), Vec3::ZERO);
+        block(&mut world, Vec3::new(-6.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 4.0), Vec3::new(0.0, 0.0, 0.9));
+        let ball = block(&mut world, Vec3::new(0.0, 2.0, 3.0), Vec3::ONE, Vec3::ZERO);
+        world.add(ball, RigidBody3D::default());
+        let id = field(&mut world, GrassField3D::default());
+        settle(&mut world);
+        let near = |a: (f32, f32), b: (f32, f32)| assert!((a.0 - b.0).abs() < 2e-3 && (a.1 - b.1).abs() < 1e-2, "{a:?} {b:?}");
+        near(at(&world, id, 0.0, 0.0), (0.0, 1.0));
+        near(at(&world, id, 5.0, 0.0), (1.0, 1.0));
+        near(at(&world, id, 0.0, 3.0), (0.0, 1.0));
+        assert_eq!(at(&world, id, -7.0, 0.0).1, 0.0, "the block there is turned, and this side of it lies at 52 degrees");
+        // Beside the ground there is none, at the height of the nearest.
+        near(at(&world, id, 0.0, 8.0), (0.0, 0.0));
+
+        // The step goes, and only the places below it are looked at again.
+        world.destroy(step);
+        assert_eq!(settle(&mut world), 1);
+        near(at(&world, id, 5.0, 0.0), (0.0, 1.0));
+        // Another slope doesn't need the ground.
+        world.get_mut::<GrassField3D>(id).unwrap().slope_limit = 60.0;
+        assert!(grow(&mut world));
+        assert_eq!(at(&world, id, -7.0, 0.0).1, 1.0);
+        assert!(!grow(&mut world), "nothing has changed");
+    }
+
+    #[test]
+    fn what_is_painted_is_kept_in_the_text_of_a_scene() {
+        let size = Vec3::new(20.0, 10.0, 12.0);
+        let mut paint = GrassPaint::default();
+        assert_eq!(paint.text(), "");
+        assert!(paint.dab(size, 1.0, Vec2::new(3.0, -2.0), 2.0, 0.0, 1.0));
+        assert_eq!(paint.at(Vec2::new(3.1, -2.1)), Some(0.0));
+        assert_eq!(paint.at(Vec2::new(-3.0, 2.0)), None);
+        assert_eq!(paint.at(Vec2::new(300.0, 2.0)), None);
+        // A soft brush comes to its end.
+        let mut soft = paint.clone();
+        for _ in 0..40 {
+            soft.dab(size, 1.0, Vec2::new(-3.0, 2.0), 2.0, 0.2, 0.2);
+        }
+        assert_eq!(soft.at(Vec2::new(-3.1, 1.9)), Some(0.2));
+        assert!(!soft.dab(size, 1.0, Vec2::new(-3.0, 2.0), 0.6, 0.2, 0.2));
+
+        let text = paint.text();
+        assert!(text.len() < 200, "{}", text.len());
+        assert_eq!(GrassPaint::read(&text).unwrap(), paint);
+        assert!(GrassPaint::read("no grass").is_none());
+        // It stays where it is when the field grows.
+        paint.fit(Vec3::new(60.0, 10.0, 60.0));
+        assert_eq!(paint.at(Vec2::new(3.1, -2.1)), Some(0.0));
+
+        let mut world = World::new();
+        block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 1.0, 20.0), Vec3::ZERO);
+        let id = field(&mut world, GrassField3D { density: 0.4, painted: text, ..GrassField3D::default() });
+        settle(&mut world);
+        assert_eq!(at(&world, id, 3.0, -2.0).1, 0.0);
+        assert!((at(&world, id, -3.0, 2.0).1 - 0.4).abs() < 0.01);
+    }
+}
