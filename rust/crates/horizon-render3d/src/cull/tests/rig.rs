@@ -73,6 +73,14 @@ pub fn devices(extra: wgpu::Features) -> Vec<Device> {
         .collect()
 }
 
+/// Waits until the GPU has done everything it was given. One that hangs fails the test, which would otherwise wait
+/// for ever and keep others from the GPU.
+pub fn wait_for(device: &wgpu::Device) {
+    let limit = std::time::Duration::from_secs(60);
+    let done = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(limit) });
+    done.unwrap_or_else(|e| panic!("the GPU has not done its work within {limit:?}: {e}"));
+}
+
 impl Gpu {
     fn staging(&self, bytes: u64) -> wgpu::Buffer {
         self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -85,7 +93,7 @@ impl Gpu {
 
     fn mapped<T: Pod>(&self, staging: &wgpu::Buffer) -> Vec<T> {
         staging.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
-        self.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        wait_for(&self.device);
         let view = staging.slice(..).get_mapped_range().unwrap();
         bytemuck::pod_collect_to_vec(&view[..])
     }

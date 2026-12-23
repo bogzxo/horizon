@@ -202,7 +202,8 @@ impl Forecast {
                 continue;
             }
             let nearest = (middle.length() - cuts.reach * instance.max_scale).max(camera.near) * 0.999;
-            let grows = if instance.flags & INSTANCE_LEAVES != 0 { 0.0 } else { grows };
+            let leaves = instance.flags & INSTANCE_LEAVES != 0 && !view.settings.coarser_leaves;
+            let grows = if leaves { 0.0 } else { grows };
             let limit = if ortho { 1.0 } else { nearest * (nearest * grows).max(1.0) };
             let error = limit * instance_coarser(instance.flags) / (instance.max_scale * lod_scale);
             self.seen[at * BINS + bin(error)] += 1;

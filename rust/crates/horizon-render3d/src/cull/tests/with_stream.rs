@@ -146,7 +146,8 @@ impl Visit {
         (uniform, changed)
     }
 
-    /// Draws one view until nothing has changed for [`QUIET`] frames. Says after how many the last change came.
+    /// Draws one view until nothing has changed for [`QUIET`] frames. Says after how many the last change came, which has
+    /// to be within the bound.
     fn settle(&mut self, view: &View3D, what: &str) -> (GpuView, u32) {
         let (mut last, mut frame) = (0, 0);
         loop {
@@ -155,9 +156,10 @@ impl Visit {
             if changed > 0 {
                 last = frame;
             }
+            // Pages that come and go for ever would never settle.
+            assert!(last <= self.bound, "{what}: {changed} pages still change in frame {last}, and {} are allowed", self.bound);
             if frame - last == QUIET {
                 println!("{} {what}: settled after {last} frames, {} pages", self.rig.name, self.resident());
-                assert!(last <= self.bound, "{what}: {last} frames, and {} are allowed", self.bound);
                 return (uniform, last);
             }
         }

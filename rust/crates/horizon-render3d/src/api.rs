@@ -224,9 +224,12 @@ pub struct Settings3D {
     /// back to `threshold_px` when there is room. It follows the picture within about a second.
     pub triangle_budget: u32,
     /// Metres from which on the pixel error grows with the distance: twice as far away it is twice as large. 0 for the
-    /// same error everywhere. Leaves don't follow it, because a plant loses them long before its error can be seen, but
-    /// `triangle_budget` makes them coarser like everything else.
+    /// same error everywhere. Leaves only follow it with `coarser_leaves`, but `triangle_budget` makes them coarser
+    /// like everything else.
     pub detail_distance: f32,
+    /// Whether `detail_distance` counts for leaves too. A plant then loses them long before its error can be seen. With
+    /// a small `triangle_budget` that happens anyway, and this keeps more for the plants nearby.
+    pub coarser_leaves: bool,
     pub render_scale: f32,
     /// Texels of the shadow atlas.
     pub shadow_pool: [u32; 2],
@@ -283,6 +286,7 @@ impl Default for Settings3D {
             threshold_px: 1.0,
             triangle_budget: 0,
             detail_distance: 0.0,
+            coarser_leaves: false,
             render_scale: 1.0,
             shadow_pool: [4096, 4096],
             shadow_page_limit: 256,
@@ -317,6 +321,7 @@ impl Settings3D {
             threshold_px: 2.0,
             triangle_budget: 1_000_000,
             detail_distance: 60.0,
+            coarser_leaves: true,
             render_scale: 0.67,
             shadow_pool: [2048, 2048],
             shadow_page_limit: 128,

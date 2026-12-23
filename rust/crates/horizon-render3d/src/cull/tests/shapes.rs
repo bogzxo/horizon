@@ -24,7 +24,8 @@ pub fn reference_cut(
 /// What decides over the detail of an instance, in its own space: the scale of its errors, and 1 over the distance
 /// from which on more error is allowed.
 pub fn detail_of(uniform: &GpuView, instance: &GpuInstance) -> [f32; 2] {
-    let falloff = if instance.flags & INSTANCE_LEAVES != 0 { 0.0 } else { uniform.detail[0] };
+    let leaves = instance.flags & INSTANCE_LEAVES != 0 && uniform.flags & VIEW_COARSER_LEAVES == 0;
+    let falloff = if leaves { 0.0 } else { uniform.detail[0] };
     [uniform.lod_scale / instance_coarser(instance.flags), falloff * instance.max_scale]
 }
 

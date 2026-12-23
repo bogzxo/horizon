@@ -101,7 +101,8 @@ fn any_detail(random: &mut Random, instances: &mut [GpuInstance]) -> Settings3D 
         }
     }
     let detail_distance = if random.below(3) == 0 { 0.0 } else { random.float(-1.0, 8.0).exp2() };
-    Settings3D { threshold_px: random.float(-2.0, 3.0).exp2(), detail_distance, ..Default::default() }
+    let coarser_leaves = random.below(4) == 0;
+    Settings3D { threshold_px: random.float(-2.0, 3.0).exp2(), detail_distance, coarser_leaves, ..Default::default() }
 }
 
 /// The five sets of pages of the fixture that streaming can leave behind.
@@ -657,7 +658,7 @@ fn a_still_camera_draws_the_same_clusters_in_every_frame() {
             (Vec3::new(-5.0, 1.6, 1.5), Vec3::new(5.0, 1.0, -4.0)),
             (Vec3::new(4.0, 1.7, 1.0), Vec3::new(-2.0, 0.5, -5.0)),
         ] {
-            let mut drawn = |rig: &mut Rig, taa: bool| {
+            let drawn = |rig: &mut Rig, taa: bool| {
                 let mut shot = view(facing(from, to));
                 shot.settings.taa = taa;
                 let counts: Vec<u32> = (0..40)
@@ -681,7 +682,7 @@ fn a_still_camera_draws_the_same_clusters_in_every_frame() {
 
         // A door that closes hides the room behind it once the pictures with the open one are forgotten.
         let shot = view(facing(Vec3::new(1.5, 1.6, 1.8), Vec3::new(1.6, 1.0, -3.0)));
-        let mut after = |rig: &mut Rig, by: f32| {
+        let after = |rig: &mut Rig, by: f32| {
             rig.world.instances[DOOR].world[0][3] += by;
             let mut last = 0;
             for frame in 0..3 * JITTER_FRAMES {
