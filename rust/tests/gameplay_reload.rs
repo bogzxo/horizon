@@ -202,8 +202,11 @@ fn a_new_field_that_fails_is_told() {
     let said = game.host.take_output();
     println!("{said}");
     assert!(said.contains("Game.hor:7"), "{said}");
+    // It is 0 until then, so a hook that calculates with it goes on.
+    let uses = GAME.replace(FIELD, "var late: int = 0; var extra: int = 5 / (speed - 7);").replace(COUNTS, "this.count += 1 + this.extra;");
+    game.save(&[("Game.hor", &uses)]).unwrap();
     game.steps(1);
-    assert_eq!(game.walker("count"), 4.0);
+    assert_eq!((game.walker("count"), game.walker("extra")), (4.0, 0.0));
 }
 
 /// How often a script made a value, and an object of a class that no scene knows.

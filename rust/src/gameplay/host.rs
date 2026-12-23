@@ -3828,6 +3828,10 @@ impl GameplayHost {
             if let Err(fault) = self.catch_up(world, index, &before, &catalog) {
                 self.vm.forget_fault();
                 self.output.push_str(&format!("what is new in a script can not be made: {fault}\n"));
+                // Until that is corrected the new fields are empty.
+                if let Value::Object(object) = self.state.instances[index].object {
+                    self.vm.fill_in(object)?;
+                }
             }
         }
         let mut report = ReloadReport {
