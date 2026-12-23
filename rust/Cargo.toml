@@ -86,7 +86,7 @@ publish.workspace = true
 [features]
 allocation-counts = ["dep:allocation-counter"]
 default = ["gameplay", "assets", "tools", "audio", "editor", "effects", "gamepad", "scripting"]
-scripting = ["gameplay", "assets", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-native", "dep:hidl-std", "dep:libm"]
+scripting = ["gameplay", "assets", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-native", "dep:hidl-std"]
 gameplay = ["dep:horizon-physics2d", "horizon-physics2d/gpu-particles", "dep:horizon-particles", "horizon-tilemap?/physics2d", "horizon-tilemap?/particles"]
 assets = ["dep:horizon-hidl", "dep:horizon-content", "dep:horizon-atlas", "horizon-atlas/content", "dep:horizon-tilemap", "horizon-tilemap/content", "horizon-audio?/content"]
 tools = ["dep:horizon-tooling", "dep:horizon-bridge"]
@@ -115,8 +115,6 @@ horizon-hidl = { workspace = true, optional = true }
 hidl-compiler = { workspace = true, optional = true }
 hidl-runtime = { workspace = true, optional = true }
 hidl-std = { workspace = true, optional = true }
-# The same version and features as hidl-std, whose sin and cos the scripts' own have to match.
-libm = { version = "=0.2.16", default-features = false, features = ["force-soft-floats"], optional = true }
 horizon-physics2d = { workspace = true, optional = true }
 horizon-input.workspace = true
 horizon-audio = { workspace = true, optional = true }
