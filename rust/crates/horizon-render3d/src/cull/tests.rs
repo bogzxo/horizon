@@ -311,7 +311,7 @@ fn groups_never_mix_at_the_threshold() {
         rig.hardware = HardwareRaster::MeshShaders;
         rig.reserve(20_000);
         let mut random = Random(99);
-        let mut seen = [0u32; 5];
+        let (mut seen, mut holes) = ([0u32; 5], 0);
         // The errors of groups 0 and 1 differ, so far away the same one always gives in first. From close
         // up, with a large threshold, it is the nearer one.
         for (origin, threshold_px) in [(0.0, 16.0), (40.0, 1.0), (3_000.0, 1.0)] {
@@ -338,14 +338,19 @@ fn groups_never_mix_at_the_threshold() {
             for v in rig.visible() {
                 drawn[v.instance as usize].push(v.cluster);
             }
+            let mut mixed = vec![];
             for (i, clusters) in drawn.iter_mut().enumerate() {
                 clusters.sort_unstable();
-                let state = valid.iter().position(|v| v == clusters);
-                let state = state.unwrap_or_else(|| panic!("{}, instance {i} {origin} m out draws {clusters:?}", rig.name));
-                seen[state] += 1;
+                match valid.iter().position(|v| v == clusters) {
+                    Some(state) => seen[state] += 1,
+                    None => mixed.push((i, clusters)),
+                }
             }
+            println!("{}: {} of 20000 mixed {origin} m out, the first {:?}", rig.name, mixed.len(), mixed.first());
+            holes += mixed.len();
         }
         println!("{}: how often each cut was drawn: {seen:?}", rig.name);
+        assert_eq!(holes, 0, "{}: a group gave its parents and its children different answers", rig.name);
         assert!(seen.iter().all(|n| *n > 500), "both answers of every group come up");
     }
 }

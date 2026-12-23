@@ -54,18 +54,36 @@ fn error_scale(instance: u32) -> f32 {
     return instances[instance].max_scale * view.lod_scale / coarser;
 }
 
+/// A product that stays one of its own. A compiler may turn `a * b + c` into one operation that rounds once, and it
+/// decides that anew at every place. That there are only two passes is something nobody but the uniform knows.
+fn exact(product: vec4<f32>) -> vec4<f32> {
+    return bitcast<vec4<f32>>(bitcast<vec4<u32>>(product) ^ vec4<u32>(params.pass_index >> 1u));
+}
+/// The distance between the camera and the middle of a sphere.
+fn camera_distance(sphere: vec4<f32>, world: mat3x4<f32>) -> f32 {
+    let p = vec4<f32>(sphere.xyz, 1.0);
+    let x = exact(world[0] * p);
+    let y = exact(world[1] * p);
+    let z = exact(world[2] * p);
+    let away = ((vec3<f32>(x.x, y.x, z.x) + vec3<f32>(x.y, y.y, z.y)) + vec3<f32>(x.z, y.z, z.z)) + vec3<f32>(x.w, y.w, z.w)
+        - view.camera_pos;
+    let squares = exact(vec4<f32>(away * away, 0.0));
+    return sqrt((squares.x + squares.y) + squares.z);
+}
+
 /// The LOD predicate for two groups at once: the one a cluster was simplified into and the one it came
 /// from. A group's children ask in the first place and its parents in the second, with the same bits.
-/// Both answers come out of one expression, so that a compiler has no reason to round them differently.
+/// Both have to get the same answer, or the group is drawn twice or leaves a hole, so nothing here is left to the
+/// rounding of a compiler.
 fn refine(into: vec4<f32>, origin: vec4<f32>, errors: vec2<f32>, world: mat3x4<f32>, scale: f32,
           error_scale: f32) -> vec2<bool> {
-    let distance = vec2<f32>(length(to_world(world, into.xyz) - view.camera_pos),
-                             length(to_world(world, origin.xyz) - view.camera_pos));
-    let nearest = max(distance - vec2<f32>(into.w, origin.w) * scale, vec2<f32>(view.near));
+    let distance = vec2<f32>(camera_distance(into, world), camera_distance(origin, world));
+    let radii_and_errors = exact(vec4<f32>(vec2<f32>(into.w, origin.w) * scale, errors * error_scale));
+    let nearest = max(distance - radii_and_errors.xy, vec2<f32>(view.near));
     // It must never fall as the distance grows, or a parent could be refined after its children.
     let grown = nearest * max(nearest * view.detail.x, vec2<f32>(1.0));
     let limit = select(grown, vec2<f32>(1.0), (view.flags & VIEW_ORTHO) != 0u);
-    return errors * error_scale > limit;
+    return radii_and_errors.zw > limit;
 }
 
 /// Whether anything below a node may be refined. True whenever refine() is for a group inside, in spite of
