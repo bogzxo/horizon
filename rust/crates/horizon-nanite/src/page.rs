@@ -5,7 +5,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use crate::format::{self, HEADER_BYTES, Tables, hash_matches};
+use crate::format::{self, HEADER_BYTES, Tables, page_is_sound};
 use crate::gpu::{GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage, PAGE_BYTES};
 use crate::{CollisionMesh, CookedSlot, HMeshError, MeshAsset, PageSource, ROOT_ERROR, SdfVolume};
 
@@ -107,7 +107,7 @@ impl StreamedMesh {
         for page in root_pages(&mesh) {
             let mut block = vec![0; PAGE_BYTES].into_boxed_slice();
             mesh.read_page(page, &mut block)?;
-            if !hash_matches(&mesh.tables.pages[page as usize], &block) {
+            if !page_is_sound(&mesh, page, &block) {
                 return Err(HMeshError::PageHash { page });
             }
             mesh.roots.push((page, block));
@@ -222,7 +222,7 @@ mod tests {
         gone.store(true, Ordering::Relaxed);
         let mut block = vec![0; PAGE_BYTES];
         mesh.read_page(0, &mut block).unwrap();
-        assert!(hash_matches(&mesh.pages()[0], &block));
+        assert!(page_is_sound(&mesh, 0, &block));
         assert!(mesh.read_page(1, &mut block).is_err());
     }
 
