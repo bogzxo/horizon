@@ -185,7 +185,8 @@ struct Shadows {
     page_limit: u32,
     under: [u32; 2],
     work_limit: u32,
-    pad: [u32; 3],
+    mark_step: u32,
+    mark_at: [u32; 2],
     levels: [SunLevel; LEVELS],
     views: [[u32; 4]; 67],
     stale: [[u32; 4]; 3],
@@ -355,6 +356,9 @@ pub struct Shadow {
     /// For tools that measure: a bit for each level of the sun that is drawn again as a whole in every frame.
     #[doc(hidden)]
     pub redraw: u32,
+    /// Looks for pages at all pixels in every frame that otherwise take turns. For tools.
+    #[doc(hidden)]
+    pub thorough: bool,
     epoch: u64,
     /// [`Stream::loaded`](crate::stream::Stream::loaded) as it was in the last frame.
     meshes: u32,
@@ -519,6 +523,7 @@ impl Shadow {
             resting: false,
             may_rest: true,
             redraw: 0,
+            thorough: false,
             epoch: 0,
             meshes: 0,
             instances: 0,
@@ -816,6 +821,9 @@ impl Shadow {
         let settings = &ctx.view.settings;
         shadows.page_limit = limit(settings.shadow_page_limit);
         shadows.work_limit = limit(settings.shadow_work_limit);
+        // One pixel in 16, and in four frames each of those that are two apart.
+        let turn = [[0, 0], [2, 2], [2, 0], [0, 2]][self.clock as usize % 4];
+        (shadows.mark_step, shadows.mark_at) = if whole || self.thorough { (2, [0; 2]) } else { (4, turn) };
         bytemuck::cast_slice_mut::<_, u32>(&mut shadows.stale)[..stale.len()].copy_from_slice(&stale);
         state.frame = self.clock;
         gpu.queue.write_buffer(&state.page_views, 0, bytemuck::bytes_of(&**page_views));
@@ -882,7 +890,7 @@ impl Shadow {
             run.indirect(passes::TOUCH, None, 0);
         }
         let [width, height] = ctx.targets.size;
-        run.run(passes::MARK, [width.div_ceil(16), height.div_ceil(16)]);
+        run.run(passes::MARK, [width, height].map(|side| side.div_ceil(8 * shadows.mark_step)));
         if sun {
             run.run(passes::ABOVE, [1, 1]);
         }
@@ -974,4 +982,4 @@ impl Shadow {
 }
 
 const _: () = assert!(size_of::<PageView>() == 112 && size_of::<MarkLight>() == 32 && size_of::<SunLevel>() == 32);
-const _: () = assert!(offset_of!(Shadows, levels) == 64 && size_of::<Shadows>() & 15 == 0);
+const _: () = assert!(offset_of!(Shadows, levels) == 80 && size_of::<Shadows>() & 15 == 0);

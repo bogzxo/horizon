@@ -3,12 +3,14 @@
 struct Slot {                         // a page of the atlas
     page: u32,                        // virtual page + 1, 0 for none
     used: u32,                        // the last frame somebody wanted it
-    priority: u32,                    // the lower 8 bits, and above them its place under the movers + 1, 0 for none
+    priority: u32,                    // the lower 8 bits, then 12 for its place under the movers + 1, 0 for none,
+                                      // and 12 for the frame in which a pixel last wanted it
     state: u32,                       // SLOT_ bits, from bit 8 on its bucket in the order of eviction, and from
 }                                     // bit 16 on for how many frames it has waited to be drawn
 fn bucket_in(state: u32) -> u32 { return (state >> 8u) & 255u; }
 fn priority_in(slot: Slot) -> u32 { return slot.priority & 255u; }
-fn under_in(slot: Slot) -> u32 { return slot.priority >> 8u; }
+fn under_in(slot: Slot) -> u32 { return (slot.priority >> 8u) & 0xfffu; }
+const NOT_UNDER = 0xfff000ffu;
 struct CasterBox { center: vec3<f32>, kind: u32, extent: vec3<f32>, pad1: u32 }
 const BOX_STILL = 1u;                 // of something in the still part of pages that came or left
 const BOX_MOVER = 2u;                 // where a mover is or was

@@ -91,6 +91,9 @@ fn moved_on(view: u32, page: u32) -> bool {
     return any(before < vec2<i32>(0)) || any(before > vec2<i32>(31));
 }
 
+/// Frames after which cs_mark has looked at all pixels it looks at.
+const MARK_TURNS = 4u;
+
 /// The level of the sun or of a lamp. Pages of one kind cost about the same.
 fn kind_of_page(view: u32, page: u32) -> u32 {
     if view < LEVELS { return view; }
@@ -125,13 +128,16 @@ fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
                 atomicAdd(&state[S_KIND_PAGES + kind_of_page(view, page)], 1u);
             }
             let stands_in = has(M_ABOVE, page);
-            let is_wanted = stands_in || has(M_WANTED, page);
+            let asked = stands_in || has(M_WANTED, page);
+            // The pixels take turns, so what one of them wanted stays wanted until it is its turn again.
+            let since = (shadows.frame - (slot.priority >> 20u)) & 0xfffu;
+            let is_wanted = asked || (since < MARK_TURNS && shadows.frame - slot.used <= 1u && !moved_on(view, page));
             // An old shadow may stay on show until it is this page's turn, but not for as long as nobody wants it.
             wrong |= !is_wanted && (is & SLOT_STALE) != 0u;
             if is_wanted {
                 slot.used = shadows.frame;
                 atomicAdd(&state[S_USED], 1u);
-                slot.priority = (slot.priority & 0xffffff00u) | priority_of(view, stands_in);
+                if asked { slot.priority = (slot.priority & 0xfff00u) | priority_of(view, stands_in) | (shadows.frame << 20u); }
                 // The finer geometry has been asked for. A few of these pages look again in each frame.
                 if (is & SLOT_ROUGH) != 0u {
                     if (shadows.frame + id.x) % 16u == 0u { is |= SLOT_STALE | SLOT_FRESH; }
@@ -246,7 +252,7 @@ fn cs_assign(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoca
     let slot = slots[at];
     if bucket_in(slot.state) >= 8u && priority_in(slot) <= (page >> 16u) { return; }
     if slot.page != 0u { pages[slot.page - 1u] = 0u; }
-    slots[at] = Slot((page & 0xffffu) + 1u, shadows.frame, page >> 16u, SLOT_STALE | SLOT_FRESH);
+    slots[at] = Slot((page & 0xffffu) + 1u, shadows.frame, (page >> 16u) | (shadows.frame << 20u), SLOT_STALE | SLOT_FRESH);
     atomicStore(&state[S_WORK + at * 2u], 0u);
     atomicStore(&state[S_WORK + at * 2u + 1u], 0u);
 }
@@ -266,7 +272,7 @@ fn cs_under(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
         if under_in(slots[owner]) == id.x + 1u {
             let idle = shadows.frame - place.used;
             if (slots[owner].state & SLOT_KEPT) != 0u && idle <= select(UNDER_HOLD, 1u, short) { return; }
-            slots[owner].priority = priority_in(slots[owner]);
+            slots[owner].priority &= NOT_UNDER;
             slots[owner].state &= ~SLOT_KEPT;
         }
         slots[UNDER_SLOTS + id.x].priority = 0u;
@@ -353,7 +359,7 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     orders[O_DRAWN + atomicAdd(&state[S_DRAWN], 1u)] = id.x | (how.x << 12u);
     if how.x == DRAW_WHOLE || how.x == DRAW_BUILD { atomicStore(&state[S_WORK + id.x * 2u], 1u); }
     atomicStore(&state[S_WORK + id.x * 2u + 1u], 0u);
-    slots[id.x].priority = priority_in(slot) | (how.y << 8u);
+    slots[id.x].priority = (slot.priority & NOT_UNDER) | (how.y << 8u);
     var is = SLOT_DRAWN;
     if how.x != DRAW_WHOLE {
         is |= SLOT_KEPT;

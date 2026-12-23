@@ -1,6 +1,6 @@
 // mark.wgsl: which pages the pixels of a view want. Goes after common.wgsl, types.wgsl, shadow.wgsl, views.wgsl
-// and store.wgsl. It looks at one pixel in four. A page that only the others see is missed, and there the next
-// coarser page answers.
+// and store.wgsl. It looks at one pixel in 16, and in the next three frames at others. A page that is found
+// later is missing until then, and there the next coarser page answers. The first frame looks at all of these pixels at once.
 @group(0) @binding(2) var<uniform> view: GpuView;
 @group(1) @binding(0) var depth_image: texture_depth_2d;
 
@@ -44,7 +44,7 @@ fn cs_mark(
     @builtin(local_invocation_index) local: u32,
     @builtin(workgroup_id) group: vec3<u32>,
 ) {
-    let pixel = id.xy * 2u;
+    let pixel = id.xy * shadows.mark_step + shadows.mark_at;
     var depth = 0.0;
     if all(vec2<f32>(pixel) < view.viewport.xy) { depth = textureLoad(depth_image, pixel, 0); }
     let lit = depth > 0.0;
@@ -80,7 +80,7 @@ fn cs_mark(
         var least = vec3<f32>(1e30);
         var most = vec3<f32>(-1e30);
         for (var i = 0u; i < 8u; i++) {
-            let corner = vec2<f32>((group.xy + (vec2<u32>(i, i >> 1u) & vec2<u32>(1u))) * 16u);
+            let corner = vec2<f32>((group.xy + (vec2<u32>(i, i >> 1u) & vec2<u32>(1u))) * 8u * shadows.mark_step);
             let p = place_at(corner, select(lo, hi, i >= 4u));
             least = min(least, p);
             most = max(most, p);
