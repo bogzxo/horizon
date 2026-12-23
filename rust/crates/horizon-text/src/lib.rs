@@ -1862,6 +1862,49 @@ impl TextDocument {
         self.last_kind = EditKind::Other;
         self.touch();
     }
+    /// A new line under the one of every caret, as deep as it, with the caret in it. The line itself stays.
+    pub fn new_line_below(&mut self) {
+        if !self.extra_carets.is_empty() && !self.batching {
+            self.edit_at_every(EditKind::Other, |d| d.new_line_below());
+            return;
+        }
+        self.record(EditKind::Other);
+        let line = self.caret.line;
+        self.caret = TextPosition::new(line, self.lines[line].len());
+        self.anchor = self.caret;
+        self.new_line();
+    }
+
+    /// A new line over the one of every caret, as deep as it, with the caret in it.
+    pub fn new_line_above(&mut self) {
+        if !self.extra_carets.is_empty() && !self.batching {
+            self.edit_at_every(EditKind::Other, |d| d.new_line_above());
+            return;
+        }
+        self.record(EditKind::Other);
+        let line = self.caret.line;
+        let deep = leading_whitespace_len(&self.lines[line]);
+        let text = format!("{}\n", &self.lines[line][..deep]);
+        let _ = self.insert_raw(TextPosition::new(line, 0), &text);
+        self.caret = TextPosition::new(line, deep);
+        self.anchor = self.caret;
+        self.preferred_column = self.grapheme_column(self.caret);
+        self.last_kind = EditKind::Other;
+        self.touch();
+    }
+
+    /// The whole lines of every caret, each with its end.
+    pub fn text_of_caret_lines(&self) -> String {
+        let mut out = String::new();
+        for (first, last) in self.caret_lines() {
+            for line in &self.lines[first..=last] {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
     pub fn selected_text(&self) -> String {
         self.text_between(self.selection_start(), self.selection_end())
     }
@@ -1916,8 +1959,21 @@ impl TextDocument {
             self.edit_at_every(EditKind::Other, |d| d.indent_lines());
             return;
         }
+        self.indent_or_fill(false);
+    }
+
+    /// Moves the lines of every caret and selection in, wherever in the line the caret is.
+    pub fn indent_whole_lines(&mut self) {
+        if !self.extra_carets.is_empty() && !self.batching {
+            self.edit_at_every(EditKind::Other, |d| d.indent_or_fill(true));
+            return;
+        }
+        self.indent_or_fill(true);
+    }
+
+    fn indent_or_fill(&mut self, whole: bool) {
         let (start, end, line_sel) = self.selected_line_range();
-        if line_sel {
+        if line_sel || whole {
             self.record(EditKind::Other);
             let count = end - start + 1;
             self.note_mutation(start, count, count);

@@ -15,6 +15,7 @@ pub use gutter::{BreakpointMark, LineChange, LineChangeKind};
 pub use horizon_syntax::HidlSwatch;
 use pulse::MatchPulse;
 mod caret;
+mod clipboard;
 mod hosting;
 mod inlays;
 mod modal;
@@ -4723,26 +4724,13 @@ impl Widget for CodeEditor {
                     ctx.redraw();
                     return;
                 }
-                if ctrl && *key == Key::C {
-                    let text = if self.doc.has_extra_carets() {
-                        self.doc.selected_text_of_every()
-                    } else {
-                        self.doc.selected_text()
-                    };
-                    ctx.copy_text(text);
+                if ctrl && !mods.alt && *key == Key::C {
+                    ctx.copy_text(self.text_to_copy());
                     ctx.consume();
                     return;
                 }
-                if ctrl && *key == Key::X {
-                    let text = if self.doc.has_extra_carets() {
-                        self.doc.selected_text_of_every()
-                    } else {
-                        self.doc.selected_text()
-                    };
-                    ctx.copy_text(text);
-                    self.doc.delete();
-                    self.sync_snippet_after_edit();
-                    self.reconcile_folds();
+                if ctrl && !mods.alt && !mods.shift && *key == Key::X {
+                    ctx.copy_text(self.cut_text());
                     self.ensure_caret_visible(bounds, font);
                     self.ensure_highlight();
                     self.update_ime_area(ctx, bounds, font);
@@ -4848,7 +4836,7 @@ impl Widget for CodeEditor {
                     }
                     return;
                 }
-                if ctrl && *key == Key::K {
+                if ctrl && !mods.alt && !mods.shift && *key == Key::K {
                     let _ = self.doc.kill_to_line_end();
                     self.sync_snippet_after_edit();
                     self.reconcile_folds();
@@ -4859,7 +4847,7 @@ impl Widget for CodeEditor {
                     ctx.redraw();
                     return;
                 }
-                if ctrl && !mods.shift && *key == Key::T {
+                if ctrl && !mods.alt && !mods.shift && *key == Key::T {
                     self.doc.transpose();
                     self.sync_snippet_after_edit();
                     self.ensure_caret_visible(bounds, font);
@@ -5012,7 +5000,11 @@ impl Widget for CodeEditor {
                         true
                     }
                     Key::Enter | Key::KeypadEnter => {
-                        self.doc.new_line();
+                        match (ctrl && !mods.alt, mods.shift) {
+                            (true, false) => self.doc.new_line_below(),
+                            (true, true) => self.doc.new_line_above(),
+                            _ => self.doc.new_line(),
+                        }
                         edited = true;
                         true
                     }
@@ -5088,9 +5080,7 @@ impl Widget for CodeEditor {
                 }
                 self.composition_text.clear();
                 self.composition_cursor = None;
-                self.doc.insert(text);
-                self.sync_snippet_after_edit();
-                self.reconcile_folds();
+                self.paste_text(text);
                 self.ensure_caret_visible(bounds, font);
                 self.ensure_highlight();
                 self.update_ime_area(ctx, bounds, font);
