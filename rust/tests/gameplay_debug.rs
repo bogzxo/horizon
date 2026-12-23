@@ -382,6 +382,28 @@ fn a_fault_shows_where_it_is_and_then_ends_the_scripts() {
     assert!(game.host.fault().is_some() && !game.host.is_stopped());
 }
 
+/// Nobody is there any more who could let it go on.
+#[test]
+fn a_fault_after_the_debugger_left_does_not_stop_the_game() {
+    let mut game = Game::new(false);
+    let fails = "let left = 4 - this.count; this.seen += this.count / left;";
+    let source = game.source.replace("this.seen += note(this.seen) % 7;", &fails.replace("; ", ";\n"));
+    let source = source.replace("this.count = note(this.stride + this.begun);", "this.count = 0;");
+    game.source = source.clone();
+    game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Game.hor", source)]).unwrap();
+    for _ in 0..3 {
+        game.step();
+    }
+    game.attach();
+    game.breakpoints(&[game.line("let left")]);
+    game.step();
+    assert_eq!(game.stop(), ("breakpoint".into(), game.line("let left")));
+    game.ask("disconnect", json!({}));
+    let fault = game.host.step(&mut game.world, DT, &TickInput::default()).unwrap_err();
+    assert_eq!((fault.hook, fault.line), ("on tick", game.line("this.seen +=")));
+    assert!(game.host.fault().is_some() && !game.host.is_stopped());
+}
+
 #[test]
 fn a_rewound_game_goes_the_same_way_again() {
     for in_space in [false, true] {
@@ -399,4 +421,126 @@ fn a_rewound_game_goes_the_same_way_again() {
             }
         }
     }
+}
+
+/// Messages of one of several debuggers that follow each other on one line, as `bridge::debug::over` numbers them.
+struct Client(u64, u64);
+impl Client {
+    fn send(&mut self, game: &mut Game, command: &str, arguments: Json) -> u64 {
+        self.1 += 1;
+        let message = json!({"type":"request","seq":self.1,"command":command,"arguments":arguments,"session":self.0});
+        game.host.debug_message(Some("/games/one"), &message);
+        self.1
+    }
+    /// All that a debugger says before the game may stop for it.
+    fn come(&mut self, game: &mut Game, line: usize) {
+        self.send(game, "initialize", json!({}));
+        self.send(game, "attach", json!({}));
+        let source = json!({"path":"/games/one/scripts/Game.hor"});
+        self.send(game, "setBreakpoints", json!({"source":source,"breakpoints":[{"line":line}]}));
+        self.send(game, "configurationDone", json!({}));
+    }
+    /// What it hears: only its own.
+    fn hears<'a>(&self, game: &'a Game) -> Vec<&'a Json> {
+        game.said.iter().filter(|m| m["session"] == self.0).collect()
+    }
+    fn assert_all_answered(&self, game: &Game) {
+        let said = self.hears(game);
+        for seq in 1..=self.1 {
+            let mut answers = said.iter().filter(|m| m["type"] == "response" && m["request_seq"] == seq);
+            let answer = answers.next().unwrap_or_else(|| panic!("no answer to {seq} in {said:?}"));
+            assert_eq!(answer["success"], true, "{answer}");
+            assert!(answers.next().is_none(), "two answers to {seq}");
+        }
+    }
+    fn ends(&self, game: &Game) -> usize {
+        self.hears(game).iter().filter(|m| m["event"] == "terminated").count()
+    }
+}
+
+/// The old one says goodbye in time, too late, or never, while a script stands still and while none does.
+#[test]
+fn a_debugger_that_comes_when_another_leaves_stops_where_it_wants() {
+    for in_space in [false, true] {
+        for stopped in [false, true] {
+            for goodbye in ["before", "among", "after", "late", "never"] {
+                let what = format!("stopped {stopped}, goodbye {goodbye}");
+                let mut game = Game::new(in_space);
+                let (tick, seen) = (game.line("this.count += 1;"), game.line("this.seen +="));
+                let (mut old, mut new) = (Client(4, 0), Client(5, 0));
+                old.come(&mut game, if stopped { tick } else { 1 });
+                game.step();
+                assert_eq!(game.host.is_stopped(), stopped);
+                if goodbye == "before" {
+                    old.send(&mut game, "disconnect", json!({}));
+                }
+                new.send(&mut game, "initialize", json!({}));
+                if goodbye == "among" {
+                    old.send(&mut game, "disconnect", json!({}));
+                }
+                new.send(&mut game, "attach", json!({}));
+                let source = json!({"path":"/games/one/scripts/Game.hor"});
+                new.send(&mut game, "setBreakpoints", json!({"source":source,"breakpoints":[{"line":seen}]}));
+                new.send(&mut game, "configurationDone", json!({}));
+                if goodbye == "after" {
+                    old.send(&mut game, "disconnect", json!({}));
+                }
+                // The tick that stopped may be over before the new one is heard.
+                game.step();
+                if !game.host.is_stopped() {
+                    game.step();
+                }
+                assert!(game.host.is_stopped(), "{what}");
+                if goodbye == "late" {
+                    old.send(&mut game, "disconnect", json!({}));
+                }
+                game.step();
+                assert!(game.host.is_stopped(), "{what}");
+                let said = new.hears(&game);
+                let stop = said.iter().find(|m| m["event"] == "stopped").unwrap_or_else(|| panic!("{what}: {said:?}"));
+                assert_eq!(stop["body"]["hidl"]["line"], seen, "{what}");
+                assert!(game.said.iter().all(|m| m["session"] == 4 || m["session"] == 5), "{:?}", game.said);
+                old.assert_all_answered(&game);
+                new.assert_all_answered(&game);
+                assert_eq!((old.ends(&game), new.ends(&game)), (1, 0), "{what}");
+
+                new.send(&mut game, "disconnect", json!({}));
+                for _ in 0..3 {
+                    game.step();
+                    assert!(!game.host.is_stopped());
+                }
+                assert!(!game.host.is_debugged());
+                assert_eq!(new.ends(&game), 1);
+            }
+        }
+    }
+}
+
+/// One that is gone again before the game could hear it, and what a debugger asks after its end.
+#[test]
+fn a_debugger_that_is_not_the_newest_gets_an_answer_and_changes_nothing() {
+    let mut game = Game::new(false);
+    let (tick, seen) = (game.line("this.count += 1;"), game.line("this.seen +="));
+    let (mut first, mut second, mut third) = (Client(1, 0), Client(2, 0), Client(3, 0));
+    first.come(&mut game, tick);
+    game.step();
+    assert!(game.host.is_stopped());
+    first.send(&mut game, "disconnect", json!({}));
+    second.come(&mut game, tick);
+    third.come(&mut game, seen);
+    let late = first.send(&mut game, "setBreakpoints", json!({"source":{"path":"/games/one/scripts/Game.hor"},"breakpoints":[]}));
+    let later = second.send(&mut game, "continue", json!({"threadId":1}));
+    for _ in 0..3 {
+        game.step();
+    }
+    for (client, seq) in [(&first, late), (&second, later)] {
+        let said = client.hears(&game);
+        let answers: Vec<_> = said.iter().filter(|m| m["request_seq"] == seq).collect();
+        assert!(matches!(answers[..], [one] if one["success"] == false), "{answers:?}");
+    }
+    assert!(second.hears(&game).iter().all(|m| m["event"] != "stopped"));
+    assert!((1..=second.1).all(|seq| second.hears(&game).iter().any(|m| m["request_seq"] == seq)));
+    third.assert_all_answered(&game);
+    let stops: Vec<_> = third.hears(&game).iter().filter(|m| m["event"] == "stopped").map(|m| m["body"]["hidl"]["line"].clone()).collect();
+    assert_eq!(stops, [json!(seen)]);
 }

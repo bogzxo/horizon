@@ -78,6 +78,12 @@ struct Call {
 #[derive(Default)]
 pub(super) struct Stops {
     pub(super) guest: Option<Guest>,
+    /// The debugger the guest works for, by the number its messages have.
+    guest_of: Option<u64>,
+    /// The debugger that came last. The guest may still work for the one before.
+    newest: Option<u64>,
+    /// What the newest said before the one before it was gone, with the project's folder.
+    early: VecDeque<(Option<String>, Json)>,
     call: Option<Call>,
     todo: VecDeque<Todo>,
     /// Whether the tick is in its part after the world's step.
@@ -86,7 +92,7 @@ pub(super) struct Stops {
     quiet: bool,
     /// Scripts saved while one was stopped.
     edits: Vec<ScriptSource>,
-    /// Messages for the debugger from before it had a session, or after.
+    /// Messages for debuggers that are not the guest's any more.
     said: Vec<Json>,
     seq: u64,
     /// No tick runs before a debugger said where to stop.
@@ -115,12 +121,39 @@ impl Stops {
             guest.relink(vm, before);
         }
     }
-    fn refuse(&mut self, request: &Json, why: &str) {
-        self.said.push(json!({
+    fn answer(&mut self, request: &Json, refused: Option<&str>) {
+        let mut answer = json!({
             "type": "response", "request_seq": request["seq"], "command": request["command"],
-            "success": false, "message": why,
-        }));
+            "success": refused.is_none(),
+        });
+        if let Some(why) = refused {
+            answer["message"] = json!(why);
+        }
+        self.say(request["session"].as_u64(), answer);
     }
+    /// Answers a debugger that has nothing to say any more. Leaving is always fine.
+    fn dismiss(&mut self, request: &Json) {
+        self.answer(request, (!leaves(request)).then_some("another debugger came"));
+    }
+    fn say(&mut self, to: Option<u64>, mut message: Json) {
+        if let Some(to) = to {
+            message["session"] = json!(to);
+        }
+        self.said.push(message);
+    }
+    /// Takes what the guest has to say.
+    fn hear(&mut self) {
+        let messages = self.guest.as_mut().map(Guest::take_messages);
+        // Nobody asked for the answer to a goodbye that the next debugger made for it.
+        let asked = |m: &Json| m["type"] != "response" || !m["request_seq"].is_null();
+        for message in messages.into_iter().flatten().filter(asked) {
+            self.say(self.guest_of, message);
+        }
+    }
+}
+
+fn leaves(message: &Json) -> bool {
+    matches!(message["command"].as_str(), Some("disconnect" | "terminate"))
 }
 
 impl GameplayHost {
@@ -298,40 +331,70 @@ impl GameplayHost {
     /// their debug symbols, while they run, and lose them when it ends. The answer is among
     /// [`take_debug_messages`](Self::take_debug_messages). `root` is the folder of the project, for the paths
     /// a debugger opens.
+    ///
+    /// Debuggers that follow each other on one line are told apart by the number in `session`, which the
+    /// answers have as well. The goodbye of one can come after the first words of the next. So `initialize`
+    /// with a new number ends what was there before, and what an older one still says changes nothing. One
+    /// that comes while a script stands still for the last is heard when that tick is over.
     pub fn debug_message(&mut self, root: Option<&str>, message: &Json) {
-        let command = message["command"].as_str().unwrap_or_default();
-        if self.stops.guest.is_none() {
-            if matches!(command, "disconnect" | "terminate") {
-                self.stops.waits = false;
-                self.stops.said.push(json!({
-                    "type": "response", "request_seq": message["seq"], "command": command, "success": true,
-                }));
+        let session = message["session"].as_u64();
+        if session.is_some() && session != self.stops.newest {
+            if message["command"] != "initialize" {
+                return self.stops.dismiss(message);
+            }
+            for (_, early) in std::mem::take(&mut self.stops.early) {
+                self.stops.dismiss(&early);
+            }
+            if let Some(guest) = self.stops.guest.as_mut().filter(|guest| !guest.is_over()) {
+                guest.receive(&mut self.vm, &json!({"command": "disconnect"}));
+            }
+            self.stops.newest = session;
+        }
+        self.stops.early.push_back((root.map(str::to_owned), message.clone()));
+        self.hear_debugger();
+    }
+
+    /// Handles what the debugger said, unless the one before it still has to go.
+    fn hear_debugger(&mut self) {
+        loop {
+            self.end_debugging();
+            if self.stops.guest.as_ref().is_some_and(Guest::is_over) {
                 return;
+            }
+            let Some((root, message)) = self.stops.early.pop_front() else { return };
+            self.answer_debugger(root, message);
+        }
+    }
+
+    fn answer_debugger(&mut self, root: Option<String>, mut message: Json) {
+        if leaves(&message) {
+            self.stops.waits = false;
+        }
+        if self.stops.guest.is_none() {
+            if leaves(&message) {
+                return self.stops.answer(&message, None);
             }
             if let Err(why) = self.begin_debugging() {
-                self.stops.refuse(message, &why.to_string());
-                return;
+                return self.stops.answer(&message, Some(&why.to_string()));
             }
+            self.stops.guest_of = message["session"].as_u64();
         }
         let Some(guest) = &mut self.stops.guest else { return };
-        match root.filter(|_| command == "attach" && message["arguments"]["cwd"].is_null()) {
-            Some(root) => {
-                let mut message = message.clone();
-                message["arguments"]["cwd"] = json!(root);
-                guest.receive(&mut self.vm, &message);
-            }
-            None => guest.receive(&mut self.vm, message),
+        if let Some(root) = root
+            && message["command"] == "attach"
+            && message["arguments"]["cwd"].is_null()
+        {
+            message["arguments"]["cwd"] = json!(root);
         }
+        guest.receive(&mut self.vm, &message);
         self.stops.waits &= !guest.is_ready();
-        self.end_debugging();
     }
 
     /// What the debugger has to hear, in order: answers, and what happened meanwhile.
     pub fn take_debug_messages(&mut self) -> Vec<Json> {
+        self.hear_debugger();
+        self.stops.hear();
         let mut messages = std::mem::take(&mut self.stops.said);
-        if let Some(guest) = &mut self.stops.guest {
-            messages.extend(guest.take_messages());
-        }
         for message in &mut messages {
             self.stops.seq += 1;
             message["seq"] = json!(self.stops.seq);
@@ -367,10 +430,9 @@ impl GameplayHost {
         if self.is_stopped() || !self.stops.guest.as_ref().is_some_and(Guest::is_over) {
             return;
         }
-        if let Some(mut guest) = self.stops.guest.take() {
-            guest.step_aside(&mut self.vm);
-            self.stops.said.extend(guest.take_messages());
-        }
+        self.stops.aside(&mut self.vm);
+        self.stops.hear();
+        self.stops.guest = None;
         if let Err(why) = self.with_symbols(false) {
             self.say(format!("the scripts stay as a debugger needs them: {why}"));
         }
@@ -420,7 +482,7 @@ impl GameplayHost {
 
     /// Before a tick: what the editor asked for while a script was stopped.
     pub(super) fn catch_up_with_editor(&mut self, world: &mut World) {
-        self.end_debugging();
+        self.hear_debugger();
         let edits = std::mem::take(&mut self.stops.edits);
         if !edits.is_empty()
             && let Err(why) = self.reload_scripts(world, &edits)
