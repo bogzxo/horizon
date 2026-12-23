@@ -86,6 +86,8 @@ pub const PASSES: &[PassDesc] = &[
                 texture_smooth(3, C, FLAT),
                 uniform::<GpuSkyLight>(4, C),
                 storage_texture(5, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
+                texture_smooth(6, C, FLAT),
+                texture_smooth(7, C, FLAT),
             ],
             &probe_bindings(C),
         ],
@@ -323,6 +325,8 @@ impl Gi {
                 (3, TextureView(&ctx.targets.occlusion)),
                 (4, ctx.scene.sky.light.as_entire_binding()),
                 (5, TextureView(&target.view)),
+                (6, TextureView(&ctx.targets.gb_color.view)),
+                (7, TextureView(&ctx.targets.gb_params.view)),
             ];
             let probes = [
                 (0, volumes.as_entire_binding()),

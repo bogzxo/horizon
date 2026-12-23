@@ -714,6 +714,45 @@ fn apart([places, old_places]: [&[[f32; 4]]; 2], [light, old_light]: [&[Vec3]; 2
     [farthest, at(990), at(1000)]
 }
 
+/// A sheet through the middle of a closed room with a lamp above it, looked at from above and from below. A leaf gets light from
+/// both of its sides, and anything else only from the one that is seen.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_leaf_gets_light_from_its_other_side() {
+    Rig::each(module_path!(), "a_leaf_gets_light_from_its_other_side", |rig| {
+        let mut paper = Paper::default();
+        let (low, high) = (Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 3.0, 2.5));
+        paper.blocks = walls(low, high, 0.2);
+        paper.lamps.push((Vec3::new(1.0, 2.7, 1.0), Vec3::splat(900.0)));
+        paper.volumes = vec![volume(low, high)];
+        // How bright the sheet is from below, as a part of how bright it is from above. Only the light of the probes.
+        let share = |shader_class: u32| {
+            let [below, above] = [0.4, 2.6].map(|y| {
+                let mut stage = paper.stage(&rig, looking(Vec3::new(-1.0, y, -1.0), Vec3::new(-1.0, 1.5, -1.01)));
+                let mut sheet = primitives::plane(6.4, 4);
+                sheet.slots[0].raster = horizon_nanite::mesh3d::RasterClass::Masked;
+                let sheet = stage.cook(&sheet);
+                let material = GpuMaterial {
+                    shader_class,
+                    flags: horizon_nanite::gpu::MATERIAL_TWO_SIDED,
+                    reserved: [1.0, 0.0, 0.0, 0.0],
+                    ..painted(Vec3::splat(0.3), Vec3::ZERO)
+                };
+                stage.place(sheet, Vec3::new(0.0, 1.47, 0.0), Quat::IDENTITY, Vec3::ONE, material);
+                stage.settle(&rig);
+                bake(&rig, &mut stage);
+                let lux = lux(&rig, &stage, &format!("sheet_{shader_class}_{y}"));
+                lux.iter().map(|l| l.dot(LUMA)).sum::<f32>() / lux.len() as f32
+            });
+            println!("{:6} class {shader_class}: {below:.1} lux from below, {above:.1} from above", rig.name);
+            below / above
+        };
+        let [wall, leaf] = [horizon_nanite::gpu::CLASS_STANDARD, horizon_nanite::gpu::CLASS_FOLIAGE].map(share);
+        // All that comes through this leaf is as much as it sends back, so both sides get the mean of the two.
+        assert!(wall < 0.1 && (0.9..1.1).contains(&leaf), "{wall} for a wall, {leaf} for a leaf");
+    });
+}
+
 /// The files of a game, in memory.
 #[derive(Default)]
 struct Files(std::sync::Mutex<std::collections::HashMap<Vec<u8>, Vec<u8>>>);

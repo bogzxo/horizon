@@ -7,6 +7,24 @@
 @group(0) @binding(3) var occlusion_map: texture_2d<f32>;
 @group(0) @binding(4) var<uniform> sky_light: SkyLight;
 @group(0) @binding(5) var indirect: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(6) var gb_color: texture_2d<f32>;
+@group(0) @binding(7) var gb_params: texture_2d<f32>;
+
+const CLASS_FOLIAGE = 5u;
+
+/// The light at a point of a surface with this normal, of which `towards` is the most open way.
+fn light_at(p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>) -> vec4<f32> {
+    var light = vec4<f32>(0.0);
+    var rest = 1.0;
+    for (var i = 0u; i < probe_volumes.count && rest > 0.001; i++) {
+        let share = volume_share(probe_volumes.volumes[i], p) * rest;
+        if share <= 0.0 { continue; }
+        light += volume_light(probe_volumes.volumes[i], p, normal, towards) * share;
+        rest -= share;
+    }
+    if rest > 0.001 { light += light_outside(sky_irradiance(sky_light, towards)) * rest; }
+    return light;
+}
 
 @compute @workgroup_size(8, 8)
 fn cs_light_probes(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -25,14 +43,15 @@ fn cs_light_probes(@builtin(global_invocation_id) id: vec3<u32>) {
     let closed = textureSampleLevel(occlusion_map, probe_sampler, place, 0.0);
     let bent = select(normalize(n + closed.xyz), n, closed.a == 0.0);
 
-    var light = vec4<f32>(0.0);
-    var rest = 1.0;
-    for (var i = 0u; i < probe_volumes.count && rest > 0.001; i++) {
-        let share = volume_share(probe_volumes.volumes[i], p) * rest;
-        if share <= 0.0 { continue; }
-        light += volume_light(probe_volumes.volumes[i], p, n, bent) * share;
-        rest -= share;
+    var light = light_at(p, n, bent);
+    let params = textureLoad(gb_params, id.xy, 0);
+    if (u32(params.a * 255.0 + 0.5) & 15u) == CLASS_FOLIAGE {
+        // Lighting has one light for both sides of a leaf. It gets the mean, each side with its part in what the eye sees.
+        let roots = textureLoad(gb_color, id.xy, 0).rgb;
+        let color = roots * roots;
+        let through = min(color * params.z, 1.0 - color);
+        let behind = light_at(p, -n, -bent).rgb;
+        light = vec4<f32>((light.rgb * color + behind * through) / max(color + through, vec3<f32>(1.0e-5)), light.a);
     }
-    if rest > 0.001 { light += light_outside(sky_irradiance(sky_light, bent)) * rest; }
     textureStore(indirect, id.xy, vec4<f32>(min(light.rgb, vec3<f32>(60000.0)), light.a));
 }

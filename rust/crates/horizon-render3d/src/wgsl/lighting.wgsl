@@ -195,7 +195,7 @@ fn ambient(p: Point, place: vec2<f32>) -> vec3<f32> {
             // Of the pixel's own size, so this is the pixel. Alpha is how much of what is around it is sky.
             let found = textureSampleLevel(indirect_map, linear, place, 0.0);
             arriving = found.rgb;
-            // The probes were asked for this side only, and in the air both sides get much the same.
+            // For a leaf it's what both of its sides get together.
             behind = found.rgb;
             sky_share = found.a;
         }
