@@ -601,7 +601,7 @@ impl Work {
         let changed = seen.environment != environment
             || seen.lights != world.lights
             || seen.meshes != meshes
-            || !world.moved.is_empty();
+            || (!world.moved.is_empty() && !world.only_marks);
         if !changed {
             // Only once the light rests, or a sun that moves would ask for a file in every frame.
             if std::mem::take(&mut self.look) {
@@ -611,7 +611,7 @@ impl Work {
         }
         let other_light = seen.environment != environment || seen.lights != world.lights;
         let new_meshes = seen.meshes != meshes;
-        let other_place = !world.moved.is_empty();
+        let other_place = !world.moved.is_empty() && !world.only_marks;
         (seen.environment, seen.meshes) = (environment, meshes);
         seen.lights.clone_from(&world.lights);
         // While a scene is loaded everything in it is new. When all of it is there it is compared with the file.

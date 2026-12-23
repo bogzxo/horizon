@@ -430,6 +430,24 @@ fn opened_door_lights_the_room() {
     });
 }
 
+/// In Hex a click marks things. That is a change of the instances, but none of the light.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_mark_starts_no_probe_again() {
+    Rig::each(module_path!(), "a_mark_starts_no_probe_again", |rig| {
+        let (paper, camera) = window_room();
+        let mut stage = paper.stage(&rig, camera);
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        stage.world.moved = vec![0..1];
+        for only_marks in [true, false] {
+            stage.world.only_marks = only_marks;
+            run(&rig, &mut stage, 1);
+            assert_eq!(stage.passes.gi.probes_left() == 0, only_marks);
+        }
+    });
+}
+
 /// A lamp goes to three times its strength, and no pixel gets there in steps that show.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
