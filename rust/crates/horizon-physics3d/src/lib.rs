@@ -19,6 +19,7 @@ mod components;
 mod contacts;
 mod convert;
 mod ground;
+mod near;
 pub mod pose;
 mod query;
 mod scene;

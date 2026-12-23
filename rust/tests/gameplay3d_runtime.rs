@@ -1484,17 +1484,19 @@ behaviour Guard {
     }
 }";
     let hero = "entity Hero : prefabs.character_controller_3d {\n  at: (0, 0.05, 4)\n}";
-    let files = |heroes: usize, enemies: usize, guards: usize| {
+    let files = |(heroes, apart): (usize, f32), enemies: usize, guards: usize| {
         let mut files = Files::course();
         let scene = String::from_utf8(files.0[COURSE].clone()).unwrap();
         assert!(scene.contains(hero));
-        let mut scene = scene.replace(hero, "");
+        let mut scene = scene.replace(hero, "").replace("size: (24, 0.2, 24)", "size: (160, 0.2, 160)");
         // The enemies always have somebody to hunt.
         if heroes == 0 {
             scene += "entity Hero0 { at: (0, 0.05, 4) }\n";
         }
         for i in 0..heroes {
-            let at = format!("{}, 0.05, {}", i % 10 - 5.min(i % 10), 4 + i / 10);
+            let (x, z) = (((i % 10) as f32 - 4.5) * apart, 4.0 + (i / 10) as f32 * apart);
+            // Without a distance six of ten stand in the same place, and have to get out of each other.
+            let at = if apart > 0.0 { format!("{x}, 0.05, {z}") } else { format!("{}, 0.05, {}", (i % 10).saturating_sub(5), 4 + i / 10) };
             scene += &format!("entity Hero{i} : prefabs.character_controller_3d {{ at: ({at}) }}\n");
         }
         for i in 0..enemies {
@@ -1507,7 +1509,15 @@ behaviour Guard {
         files.0.insert("scripts/Crowd.hor".into(), SCRIPT.as_bytes().to_vec());
         files
     };
-    let kinds = [("nobody", 0, 0, 0), ("100 characters", 100, 0, 0), ("200 enemies", 0, 200, 0), ("50 guards", 0, 0, 50), ("all", 100, 200, 50)];
+    let kinds = [
+        ("nobody", (0, 1.0), 0, 0),
+        ("100 characters", (100, 1.0), 0, 0),
+        ("6 m apart", (100, 6.0), 0, 0),
+        ("in one place", (100, 0.0), 0, 0),
+        ("200 enemies", (0, 1.0), 200, 0),
+        ("50 guards", (0, 1.0), 0, 50),
+        ("all", (100, 1.0), 200, 50),
+    ];
     let only = std::env::var("PROF").ok();
     let ticks = std::env::var("TICKS").map_or(600, |ticks| ticks.parse().unwrap());
     let kinds = kinds.into_iter().filter(|(name, ..)| only.as_ref().is_none_or(|only| only == name));
@@ -1540,12 +1550,6 @@ behaviour Guard {
                 game.world.capture_transforms();
                 let start = Instant::now();
                 game.host.end_tick(&mut game.world, DT).unwrap();
-                if std::env::var("WHERE").is_ok() && heroes == 100 && tick % 20 == 0 {
-                    let at: Vec<_> = (0..heroes).map(|i| game.at(&format!("Hero{i}"))).collect();
-                    let near = at.iter().map(|a| at.iter().filter(|b| (**b - *a).length() < 1.0).count() - 1).sum::<usize>();
-                    let high = at.iter().filter(|a| a.y > 0.5).count();
-                    println!("tick {tick} physics {:.0} first {:?} near {near} high {high}", physics.as_secs_f64() * 1e6, at[0]);
-                }
                 if tick > 60 {
                     times.push([scripts + start.elapsed(), physics].map(|time| time.as_secs_f64() * 1e6));
                 }
