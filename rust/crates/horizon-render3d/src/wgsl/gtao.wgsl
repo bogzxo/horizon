@@ -240,6 +240,11 @@ fn kept_before(pixel: vec2<u32>, distance: f32, moved: vec2<f32>, steep: f32) ->
 /// The jitter shows an edge in some of its eight frames and not in others, and a thing that comes by or goes away changes
 /// the same texels. What the jitter does comes back, so it stays within what the texel has swung by of late. What goes
 /// beyond that is real, and the mean starts anew.
+///
+/// Under a camera that moves much of the image has just come into view, and the closest thing to its past is that of what
+/// was in front of it. A limit from which on the mean starts anew would leave patches of old light, with edges that flicker.
+/// So there the mean stays, and is only never far from the frame. In a dark gap the same difference is a larger share of the
+/// light, so there it is smaller.
 fn over_frames(now: vec4<f32>, texel: vec2<u32>, distance: f32, steep: f32) -> vec2<u32> {
     let chance = random(vec3<u32>(texel, view.frame));
     if inputs.keep == 0u { return pack_kept(Kept(now, distance, 1.0, 0.0), chance); }
@@ -262,7 +267,13 @@ fn over_frames(now: vec4<f32>, texel: vec2<u32>, distance: f32, steep: f32) -> v
     if count >= 1.0 {
         let off = abs(now - old.closed);
         swing = max(off.w, 0.5 * max(off.x, max(off.y, off.z)));
-        if swing > CALM + 1.75 * select(min(old.swing, MOVING_SWING), old.swing, still) { count = 0.0; }
+        if still {
+            if swing > CALM + 1.75 * old.swing { count = 0.0; }
+        } else {
+            let most = vec4<f32>(2.0, 2.0, 2.0, 1.0) * CALM * clamp(2.0 * (1.0 - now.w), 0.15, 1.0);
+            old.closed = now + clamp(old.closed - now, -most, most);
+            swing = min(swing, MOVING_SWING);
+        }
     } else {
         count = 0.0;
     }
