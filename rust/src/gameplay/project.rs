@@ -240,6 +240,12 @@ impl Pack {
         value.get("name")?.as_str().map(str::to_owned)
     }
 
+    /// The folder beside a page of the browser with the cooked files of a 3D game, which are too large for one download.
+    pub fn cooked_beside(&self) -> Option<String> {
+        let value: serde_json::Value = serde_json::from_slice(self.get(&format!("{META}manifest.json"))?).ok()?;
+        value.get("cooked")?.as_str().filter(|folder| safe_name(folder)).map(str::to_owned)
+    }
+
     /// The pack as a content source assets and documents load from, without the cook's own
     /// `__hpak__/` entries.
     pub fn source(&self) -> PackSource {

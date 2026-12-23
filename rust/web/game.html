@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="icon" href="data:,">
+  <title>Horizon Game</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #0d1118; color: #e6eefc; font-family: system-ui, sans-serif; }
+    canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; user-select: none; }
+    #message { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; }
+    #message p { margin: 0; max-width: 60ch; line-height: 1.5; }
+    #detail { color: #adc0dc; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <canvas id="horizon-canvas" tabindex="0"></canvas>
+  <main id="message" role="status">
+    <p id="title">Loading…</p>
+    <p id="detail"></p>
+  </main>
+  <script type="module">
+    const canvas = document.getElementById("horizon-canvas");
+    const message = document.getElementById("message");
+    const page = document.documentElement;
+    page.dataset.game = "loading";
+
+    function stop(title, detail) {
+      if (page.dataset.game === "failed") return;
+      page.dataset.game = "failed";
+      canvas.hidden = true;
+      message.hidden = false;
+      message.setAttribute("role", "alert");
+      document.getElementById("title").textContent = title;
+      document.getElementById("detail").textContent = detail;
+    }
+    const why = (error) => String(error?.message ?? error);
+    const broke = (error) => { console.error(error); stop("The game had to stop.", why(error)); };
+    window.addEventListener("error", (event) => { if (event.error) broke(event.error); });
+    window.addEventListener("unhandledrejection", (event) => broke(event.reason));
+    canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+    canvas.addEventListener("pointerdown", () => canvas.focus({ preventScroll: true }));
+
+    async function begin() {
+      if (location.protocol === "file:") {
+        return stop("This game has to come from a web server.", "A browser doesn't let a page opened from a folder load the rest of its files.");
+      }
+      if (!window.isSecureContext) {
+        return stop("This game has to come over HTTPS.", "Browsers draw with the graphics card only on pages with a secure address, or on localhost.");
+      }
+      if (!navigator.gpu || !(await navigator.gpu.requestAdapter())) {
+        return stop("This browser can't show the game.", "It needs WebGPU, which newer versions of Edge, Chrome, Safari and Firefox have. The driver of the graphics card may be too old for it as well.");
+      }
+      try {
+        const game = await import("./horizon-page.js");
+        await game.default();
+        await game.start();
+      } catch (error) {
+        console.error(error);
+        return stop("The game can't start.", why(error));
+      }
+      message.hidden = true;
+      page.dataset.game = "running";
+      canvas.focus({ preventScroll: true });
+    }
+    begin();
+  </script>
+</body>
+</html>
