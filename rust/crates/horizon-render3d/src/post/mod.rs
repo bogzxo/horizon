@@ -23,7 +23,7 @@ use crate::resources::{Gpu, HDR_FORMAT, LAYER_FORMAT, Target, storage_buffer, un
 use crate::sky::atmosphere::linear_sampler;
 use crate::sky::bind;
 use crate::view::ORTHO_FAR;
-use crate::{Projection3D, Settings3D};
+use crate::{Camera, Projection3D, Settings3D};
 
 /// Seconds. A frame that took longer, because something was loaded, doesn't make the exposure jump.
 const LONGEST: f32 = 0.1;
@@ -88,6 +88,9 @@ struct View {
     measured: Option<u32>,
     /// By the clock of [`Post`].
     seconds: f64,
+    /// Of the last frame, and whether this one goes on from it.
+    camera: Option<Camera>,
+    goes_on: bool,
 }
 
 impl View {
@@ -103,6 +106,8 @@ impl View {
             newest: 0,
             measured: None,
             seconds: 0.0,
+            camera: None,
+            goes_on: false,
         }
     }
 }
@@ -214,6 +219,11 @@ impl Post {
         if view.frame == Some(ctx.frame) {
             return;
         }
+        let camera = view.camera.replace(ctx.view.camera);
+        view.goes_on = !ctx.view.cut && camera.is_some_and(|last| same_place(&last, &ctx.view.previous));
+        if !view.goes_on {
+            ctx.targets.last = None;
+        }
         let environment = ctx.environment();
         let shortest = ctx.targets.size[0].min(ctx.targets.size[1]);
         let inputs = PostInputs {
@@ -221,7 +231,7 @@ impl Post {
             bias: environment.exposure_bias,
             automatic: settings.auto_exposure.into(),
             cut: ctx.view.cut.into(),
-            keep_history: (!ctx.view.cut && view.resolved.is_some_and(|f| ctx.frame.wrapping_sub(f) == 1)).into(),
+            keep_history: (view.goes_on && view.resolved.is_some_and(|f| ctx.frame.wrapping_sub(f) == 1)).into(),
             stride: stride(shortest),
             threshold: settings.bloom_threshold.max(0.0),
             bloom_intensity: if switches[2] { settings.bloom_intensity } else { 0.0 },
@@ -496,6 +506,12 @@ impl Images {
 
 fn begin<'e>(encoder: &'e mut wgpu::CommandEncoder, label: &str) -> wgpu::ComputePass<'e> {
     encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: None })
+}
+
+/// Whether a view was where this frame says it was. If not, the camera jumped and nobody said so: the motion leads to
+/// places that the last frame never showed.
+fn same_place(last: &Camera, said: &Camera) -> bool {
+    last.position.distance(said.position) < 0.25 && last.rotation.dot(said.rotation).abs() > 0.9997
 }
 
 fn blooms(settings: &Settings3D) -> bool {

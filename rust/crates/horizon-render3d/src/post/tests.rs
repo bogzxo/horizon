@@ -209,6 +209,8 @@ fn taa_converges_to_supersampled_reference() {
     Rig::each(module_path!(), "taa_converges_to_supersampled_reference", |rig| {
         let camera = picture_camera();
         let mut stage = Stage::new(&rig, gi_view([640, 360], camera, GiMode::Sky));
+        // They come from the last frame. The reference cuts before each of its frames and so would mirror nothing.
+        stage.world.views[0].settings.reflections = false;
         set_scene(&mut stage);
         for (scene, exposure) in SCENES.into_iter().zip([0.18 / 4100.0, 0.18 / 677.0]) {
             light_up(&mut stage, scene);
@@ -298,7 +300,12 @@ fn camera_cut_leaves_no_ghost() {
         }
         for (frame, (fresh, after)) in runs[0].iter().zip(&runs[1]).enumerate() {
             let most = difference(&fresh.2, &after.2)[2];
-            assert!(fresh.0 == after.0 && fresh.1 == after.1 && most == 0.0, "{} frame {frame} after the cut: {most}", rig.name);
+            let others = fresh.0.iter().zip(&after.0).filter(|(a, b)| a != b).count();
+            assert!(
+                others == 0 && fresh.1 == after.1 && most == 0.0,
+                "{} frame {frame} after the cut: {others} pixels differ, the picture by {most}",
+                rig.name
+            );
         }
         println!("{}: 12 frames after a cut are those of a new view, bit for bit", rig.name);
     });
@@ -631,6 +638,57 @@ fn bloom_matches_cpu_reference() {
     });
 }
 
+/// Things that vanish and a camera that jumps, both without a word about it: `cut` stays off and nothing has a motion.
+/// After the jitter has gone round twice nothing of what was there may be seen.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_jump_without_a_cut_leaves_no_ghost() {
+    Rig::each(module_path!(), "a_jump_without_a_cut_leaves_no_ghost", |rig| {
+        let there = picture_camera();
+        let here = Camera { ..looking(Vec3::new(-4.0, 1.2, 2.0), Vec3::new(2.4, 0.8, -1.0)) };
+        for vanish in [false, true] {
+            let mut stage = Stage::new(&rig, gi_view([960, 540], there, GiMode::Sky));
+            stage.world.views[0].settings.reflections = false;
+            set_scene(&mut stage);
+            light_up(&mut stage, SCENES[0]);
+            expose(&mut stage, 0.18 / 4100.0);
+            stage.settle(&rig);
+            for frame in 0..40 {
+                film(&rig, &mut stage, there, jitter(frame), frame == 0);
+            }
+            let after = if vanish { there } else { here };
+            if vanish {
+                // The floor stays.
+                stage.world.instances.truncate(1);
+                stage.world.epoch += 1;
+            }
+            stage.world.views[0].camera = after;
+            let mut left = vec![];
+            for frame in 0..40 {
+                film(&rig, &mut stage, after, jitter(frame), false);
+                if [0, 7, 15, 39].contains(&frame) {
+                    left.push(layer(&rig, &stage));
+                }
+            }
+            // A mean over 40 frames depends a little on where in the jitter it began. That much is no ghost.
+            let [clean, other] = [0, 3].map(|from| {
+                for frame in 0..40 {
+                    film(&rig, &mut stage, after, jitter(frame + from), frame == 0);
+                }
+                layer(&rig, &stage)
+            });
+            left.push(other);
+            let [shares, much] = [4.0, 16.0].map(|steps| {
+                let off = |image: &Vec<Vec3>| image.iter().zip(&clean).filter(|(a, b)| (**a - **b).abs().max_element() > steps / 255.0).count();
+                left.iter().map(|image| off(image) as f32 * 100.0 / clean.len() as f32).collect::<Vec<_>>()
+            });
+            println!("{} vanish {vanish}: after 1, 8, 16 and 40 frames, and in two clean pictures, {shares:.3?} % are off by more than 4 of 255, {much:.3?} % by more than 16", rig.name);
+            // What is as close to the ground as its own pixels are to each other can't be told from it, and fades with the mean.
+            assert!(much[2] < 0.01 && much[3] < 0.01 && shares[3] < 0.1, "a ghost");
+        }
+    });
+}
+
 /// The horizons of GTAO the slow way, in 64 bits: every pixel of the depth image along 32 slices, each at its own place.
 struct Dense<'a> {
     shot: &'a Shot,
@@ -783,6 +841,61 @@ fn gtao_matches_dense_reference() {
         assert!(errors.len() > 3000 && open > 500 && angles.len() > 200);
         assert!(part(&errors, 0.5) < 0.02 && part(&errors, 0.95) < 0.1 && mean.abs() < 0.02);
         assert!(part(&angles, 0.5) < 5.0 && part(&angles, 0.95) < 20.0);
+    });
+}
+
+/// The occlusion of a still picture doesn't follow the jitter. Without a mean over the frames whole patches beside edges
+/// change at once.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn gtao_holds_still_under_the_jitter() {
+    Rig::each(module_path!(), "gtao_holds_still_under_the_jitter", |rig| {
+        let camera = picture_camera();
+        let mut stage = Stage::new(&rig, gi_view([960, 540], camera, GiMode::Sky));
+        (stage.world.views[0].settings.gtao, stage.world.views[0].settings.taa) = (true, true);
+        set_scene(&mut stage);
+        light_up(&mut stage, SCENES[0]);
+        stage.settle(&rig);
+        let mut left_out = 0.0;
+        let swing = [false, true].map(|over_frames| {
+            let mut seen: Vec<[f32; 2]> = vec![];
+            // Depth, and the two numbers of the normal.
+            let mut surface: Vec<[[f32; 2]; 3]> = vec![];
+            for frame in 0..80 {
+                film(&rig, &mut stage, camera, jitter(frame), frame == 0 || !over_frames);
+                if frame < 64 {
+                    continue;
+                }
+                let found = occlusion(&rig, &stage);
+                seen.resize(found.len(), [1.0, 0.0]);
+                seen.iter_mut().zip(found).for_each(|(s, [.., share])| *s = [s[0].min(share), s[1].max(share)]);
+                let t = &stage.targets;
+                let images = [(&t.depth.texture, wgpu::TextureAspect::DepthOnly, 1), (&t.gb_normal.texture, wgpu::TextureAspect::All, 1)];
+                let images = rig.read(rig.device.encoder("read back"), &images);
+                surface.resize(seen.len(), [[f32::MAX, f32::MIN]; 3]);
+                for (surface, (depth, normal)) in surface.iter_mut().zip(images[0].iter().zip(&images[1])) {
+                    let part = |shift: u32| f32::from((normal >> shift) as u16 as i16) / 32767.0;
+                    for (range, now) in surface.iter_mut().zip([f32::from_bits(*depth), part(0), part(16)]) {
+                        *range = [range[0].min(now), range[1].max(now)];
+                    }
+                }
+            }
+            // A pixel on an edge shows one surface in some frames and another in others, and each has a share of its own.
+            let one = |[depth, x, y]: &[[f32; 2]; 3]| depth[0] >= depth[1] * 0.98 && x[1] - x[0] < 0.1 && y[1] - y[0] < 0.1;
+            let mut swing: Vec<f32> = seen.iter().zip(&surface).filter(|(_, at)| one(at)).map(|(s, _)| s[1] - s[0]).collect();
+            left_out = 1.0 - swing.len() as f32 / seen.len() as f32;
+            swing.sort_by(f32::total_cmp);
+            [0.99, 0.999].map(|part| swing[(swing.len() as f64 * part) as usize])
+        });
+        let [alone, mean] = swing;
+        println!(
+            "{}: the closed share swings by {alone:.3?} for 99 and 99.9 % of the pixels, over the frames by {mean:.3?}. {:.2} % show more than one surface",
+            rig.name,
+            left_out * 100.0
+        );
+        assert!(left_out < 0.1);
+        assert!(alone[1] > 0.1, "nothing to even out");
+        assert!(mean[0] < 0.02 && mean[0] < 0.3 * alone[0] && mean[1] < 0.6 * alone[1]);
     });
 }
 
