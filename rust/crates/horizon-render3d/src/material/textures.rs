@@ -11,12 +11,12 @@ use crate::{CookedTexture, TEXTURE_ARRAYS as ARRAYS, TextureFormat3D};
 
 /// Layers every WebGPU device has, and the most `maps_ready` in `resolve.wgsl` has bits for.
 pub const MAX_LAYERS: u32 = 256;
-/// Layers of an array of each size when its first texture arrives. An `Rgba8` layer of 4096 px takes 85 MiB with
-/// its levels.
-pub const FIRST_LAYERS: [u32; 4] = [16, 16, 4, 1];
-/// An array doubles until it grows by this many layers, which take 85 MiB in blocks, and by as many after that. One
-/// texture more than an array has room for costs no more than that.
-const STEP: [u32; 4] = [256, 64, 16, 4];
+/// Layers of an array of each size when its first texture arrives, 5 MiB in blocks or one layer. An `Rgba8` layer of
+/// 4096 px takes 85 MiB with its levels.
+pub const FIRST_LAYERS: [u32; 4] = [16, 4, 1, 1];
+/// An array doubles until it grows by this many layers, which take 21 MiB in blocks, and after that by as many or an
+/// eighth. So one texture more than there is room for never costs much, and nothing is copied often.
+const STEP: [u32; 4] = [64, 16, 4, 1];
 const LAYER_BITS: u32 = 11;
 
 /// What the numbers of a map are, which decides its array.
@@ -89,6 +89,7 @@ const READY_WORDS: usize = ARRAYS * MAX_LAYERS as usize / 32;
 pub struct Maps {
     generation: u64,
     views: [wgpu::TextureView; ARRAYS],
+    nothing: wgpu::TextureView,
     sampler: wgpu::Sampler,
     ready: wgpu::Buffer,
 }
@@ -101,6 +102,7 @@ impl Maps {
         Self {
             generation: 0,
             views: std::array::from_fn(|_| view.clone()),
+            nothing: view,
             sampler: gpu.device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("material maps"),
                 address_mode_u: wgpu::AddressMode::Repeat,
@@ -216,10 +218,10 @@ fn check(place: Place, texture: &CookedTexture, blocks: bool, layers: u32) -> Re
 }
 
 /// Layers for an array of the size with this index that has `have` and needs `needed`, of which there can be `most`.
-fn grown(size: usize, have: u32, needed: u32, most: u32) -> u32 {
+pub fn grown(size: usize, have: u32, needed: u32, most: u32) -> u32 {
     let mut layers = have.max(FIRST_LAYERS[size]);
     while layers < needed {
-        layers += layers.min(STEP[size]);
+        layers += layers.min(STEP[size]).max(layers / 8);
     }
     layers.min(most)
 }
@@ -230,30 +232,35 @@ pub struct MapArrays {
     /// None is made before its first texture arrives.
     arrays: [Option<(wgpu::Texture, TextureFormat3D)>; ARRAYS],
     ready: [u32; READY_WORDS],
-    /// Layers that will be needed, see [`expect`](Self::expect).
-    expected: [u16; ARRAYS],
+    /// How many layers each array has to have, see [`expect`](Self::expect).
+    expected: Option<[u16; ARRAYS]>,
 }
 
 impl MapArrays {
     pub fn new(gpu: &Gpu) -> Self {
-        Self { maps: Maps::empty(gpu), arrays: Default::default(), ready: [0; READY_WORDS], expected: [0; ARRAYS] }
+        Self { maps: Maps::empty(gpu), arrays: Default::default(), ready: [0; READY_WORDS], expected: None }
     }
 
     pub fn maps(&self) -> &Maps {
         &self.maps
     }
 
-    /// How many layers of each array are given out. An array that grows then has room for all of them, and none
-    /// grows for this alone.
+    /// How many layers each array has to have from the next [`upload`](Self::upload) on, by whoever gives them out. 0
+    /// everywhere if nobody knows: then an array grows with the textures that arrive.
     pub fn expect(&mut self, layers: [u16; ARRAYS]) {
-        self.expected = layers;
+        self.expected = Some(layers).filter(|layers| *layers != [0; ARRAYS]);
+    }
+
+    /// Layers of each array now.
+    pub fn layers(&self) -> [u32; ARRAYS] {
+        self.arrays.each_ref().map(|array| array.as_ref().map_or(0, |(texture, _)| texture.depth_or_array_layers()))
     }
 
     /// Takes in new textures and replaces those whose handle is in use. The good ones are used even if others
     /// are not, and the answer names each that isn't.
     pub fn upload(&mut self, gpu: &Gpu, textures: &[(u16, Arc<CookedTexture>)]) -> Vec<MapError> {
         let mut errors = vec![];
-        if textures.is_empty() {
+        if textures.is_empty() && self.expected.is_none_or(|expected| self.layers().iter().zip(expected).all(|(have, expected)| *have <= expected.into())) {
             return errors;
         }
         let most = gpu.device.limits().max_texture_array_layers.min(MAX_LAYERS);
@@ -278,10 +285,11 @@ impl MapArrays {
             }
         }
 
-        // Every array grows once at most, before anything is written to it.
+        // Every array gets another size once at most, before anything is written to it.
         for array in 0..ARRAYS {
-            let (Some(format), true) = (formats[array], needed[array] > 0) else { continue };
-            self.reserve(gpu, array, format, needed[array], most);
+            if let Some(format) = formats[array] {
+                self.resize(gpu, array, format, needed[array], most);
+            }
         }
         for (place, texture) in good {
             let Some((array, _)) = &self.arrays[place.array] else { continue };
@@ -306,31 +314,46 @@ impl MapArrays {
         errors
     }
 
-    fn reserve(&mut self, gpu: &Gpu, array: usize, format: TextureFormat3D, needed: u32, most: u32) {
+    /// `needed` layers are written to now.
+    fn resize(&mut self, gpu: &Gpu, array: usize, format: TextureFormat3D, needed: u32, most: u32) {
         let have = self.arrays[array].as_ref().map_or(0, |(texture, _)| texture.depth_or_array_layers());
-        if needed <= have {
+        let layers = match self.expected {
+            // Growing waits until there is something to put there.
+            Some(expected) if needed > 0 || u32::from(expected[array]) < have => u32::from(expected[array]).min(most),
+            _ => have,
+        };
+        let layers = if needed > layers { grown(array & 3, layers, needed, most) } else { layers };
+        if layers == have {
+            return;
+        }
+        for layer in layers..have {
+            let bit = array * MAX_LAYERS as usize + layer as usize;
+            self.ready[bit / 32] &= !(1 << (bit % 32));
+        }
+        self.maps.generation += 1;
+        if layers == 0 {
+            self.arrays[array] = None;
+            self.maps.views[array] = self.maps.nothing.clone();
             return;
         }
         let (size, linear) = (512u32 << (array & 3), array >= 4);
         let label = format!("{} maps of {size} px", ["sRGB", "linear", "normal"][array / 4]);
         let mips = size.ilog2() + 1;
-        let layers = grown(array & 3, have, needed.max(self.expected[array].into()), most);
-        let larger = array_texture(gpu, &label, size, layers, mips, gpu_format(format, linear));
+        let other = array_texture(gpu, &label, size, layers, mips, gpu_format(format, linear));
         if let Some((old, _)) = &self.arrays[array] {
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(&label) });
             for mip_level in 0..mips {
                 let (_, _, texels) = level_layout(format, (size >> mip_level).max(1));
                 let from = wgpu::TexelCopyTextureInfo { mip_level, ..old.as_image_copy() };
-                let to = wgpu::TexelCopyTextureInfo { mip_level, ..larger.as_image_copy() };
-                let extent = wgpu::Extent3d { width: texels, height: texels, depth_or_array_layers: have };
+                let to = wgpu::TexelCopyTextureInfo { mip_level, ..other.as_image_copy() };
+                let extent = wgpu::Extent3d { width: texels, height: texels, depth_or_array_layers: have.min(layers) };
                 encoder.copy_texture_to_texture(from, to, extent);
             }
             // Texels that were written to the old array before this and not yet submitted go first.
             gpu.queue.submit([encoder.finish()]);
         }
-        self.maps.views[array] = view_of(&larger);
-        self.maps.generation += 1;
-        self.arrays[array] = Some((larger, format));
+        self.maps.views[array] = view_of(&other);
+        self.arrays[array] = Some((other, format));
     }
 }
 
@@ -392,18 +415,17 @@ mod tests {
     #[test]
     fn arrays_start_small_and_grow_by_no_more_than_a_step() {
         let sizes = [
-            vec![(0, 1, 16), (0, 17, 32), (16, 17, 32), (16, 100, 128), (128, 129, 256)],
-            vec![(0, 1, 16), (16, 17, 32), (64, 65, 128), (128, 129, 192), (192, 256, 256)],
+            vec![(0, 1, 16), (0, 17, 32), (16, 17, 32), (16, 100, 128), (128, 129, 192), (192, 200, 256)],
+            vec![(0, 1, 4), (16, 17, 32), (64, 65, 80), (128, 129, 144), (240, 256, 256)],
             // The 129th texture of 2048 px costs as much as sixteen of them.
-            vec![(0, 1, 4), (4, 5, 8), (16, 17, 32), (32, 33, 48), (128, 129, 144), (0, 129, 144), (240, 250, 256)],
-            vec![(0, 1, 1), (0, 3, 4), (1, 2, 2), (4, 5, 8), (8, 9, 12), (12, 14, 16)],
+            vec![(0, 1, 1), (0, 3, 4), (4, 5, 8), (16, 17, 20), (32, 33, 36), (128, 129, 144), (240, 250, 256)],
+            vec![(0, 1, 1), (0, 3, 3), (1, 2, 2), (4, 5, 5), (16, 17, 18)],
         ];
         for (size, cases) in sizes.iter().enumerate() {
             for (have, needed, layers) in cases {
                 assert_eq!(grown(size, *have, *needed, 256), *layers, "{} px: {have}, {needed}", 512 << size);
             }
         }
-        assert_eq!(grown(2, 64, 90, 100), 96);
-        assert_eq!(grown(2, 64, 99, 100), 100);
+        assert_eq!(grown(2, 96, 99, 100), 100);
     }
 }

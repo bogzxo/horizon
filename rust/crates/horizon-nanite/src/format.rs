@@ -7,7 +7,7 @@
 //!          HMeshPage[], and right behind it the u32[] of page parents
 //!          collision    u32 positions, u32 triangles, 2 × 0, f32x3[], u32x3[]
 //!          sdf          u32x3 size, f32 voxel, f32x3 origin, f32 range, i8[]
-//!          strings      a slot: u32 raster class, u32 length, UTF-8 padded to 4 bytes
+//!          strings      a slot: u32 raster class, f32 metres of a texture, u32 length, UTF-8 padded to 4 bytes
 //!                       the source: u32 length, UTF-8 padded to 4 bytes
 //!          BLAKE3 of every byte before it
 //! 4096-aligned          pages, 128 KiB each
@@ -102,7 +102,7 @@ pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<(
 
     header.strings_offset = start_section(&mut file);
     for slot in &mesh.slots {
-        push(&mut file, &[u32::from(slot.raster == RasterClass::Masked)]);
+        push(&mut file, &[u32::from(slot.raster == RasterClass::Masked), slot.texture_metres.to_bits()]);
         push_text(&mut file, &slot.name);
     }
     push_text(&mut file, &mesh.source);
@@ -222,7 +222,11 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
             1 => RasterClass::Masked,
             other => return Err(damaged("names", format!("no raster class {other}"))),
         };
-        slots.push(CookedSlot { name: from.text("names")?, raster });
+        let texture_metres = f32::from_bits(from.word("names")?);
+        if !(0.0..f32::INFINITY).contains(&texture_metres) {
+            return Err(damaged("names", format!("a texture covers {texture_metres} m")));
+        }
+        slots.push(CookedSlot { name: from.text("names")?, raster, texture_metres });
     }
     let source = from.text("names")?;
 
@@ -611,7 +615,7 @@ pub(crate) mod tests {
         let mut old = bytes.clone();
         old[8..12].copy_from_slice(&1u32.to_le_bytes());
         let refused = NaniteMesh::read(&old).unwrap_err();
-        assert_eq!(refused.to_string(), "the file has version 1, this build reads version 2");
+        assert_eq!(refused.to_string(), "the file has version 1, this build reads version 3");
         assert!(matches!(changed(200), Err(HMeshError::Damaged { section: "tables", .. })));
         assert!(matches!(changed(bytes.len() - 5), Err(HMeshError::PageHash { page: 3 })));
     }

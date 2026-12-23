@@ -874,6 +874,84 @@ fn blocks_look_like_the_picture_and_are_made_once() {
     assert_eq!(formats, [(0xA000, TextureFormat3D::Bc7), (0xC000, TextureFormat3D::Bc5)]);
 }
 
+/// With a budget a texture is as large as it is seen.
+#[test]
+fn textures_grow_and_shrink_with_what_is_seen() {
+    let project = Project::new();
+    let mut service = project.service();
+    let mut cooked = |name: &str, value: u8| {
+        image::RgbaImage::from_pixel(2048, 2048, image::Rgba([value; 4])).save(project.0.join(name)).unwrap();
+        let ticket = service.request_texture(TextureSource::File(AssetPath::new(name)), TextureKind::Data);
+        wait("the texture", || ended(service.texture_state(ticket))).unwrap()
+    };
+    let (near, far) = (cooked("near.png", 1), cooked("far.png", 2));
+    let mut set = TextureSet::new(WorkScheduler::new(2), 256);
+    set.set_budget(Some(1 << 30));
+    let mut sent = vec![];
+    let settled = |set: &mut TextureSet, sent: &mut Vec<(u16, Arc<CookedTexture>)>| {
+        wait("loading", || {
+            set.collect(sent);
+            (!set.is_busy()).then_some(())
+        });
+    };
+    let sizes = |sent: &mut Vec<(u16, Arc<CookedTexture>)>| {
+        let mut sizes: Vec<_> = sent.drain(..).map(|(handle, t)| (handle, t.size, t.mips.len(), t.mips[0][0])).collect();
+        sizes.sort_unstable();
+        sizes
+    };
+    set.acquire(&near).unwrap();
+    set.acquire(&far).unwrap();
+    settled(&mut set, &mut sent);
+    // Both are there at once, small, and are replaced only when there is something better.
+    assert_eq!(sizes(&mut sent), [(0xA000, 512, 10, 1), (0xA001, 512, 10, 2)]);
+    let before = set.version();
+    let see = |set: &mut TextureSet, texels: [f32; 2]| {
+        set.see(near.id, 3.0);
+        set.see(near.id, texels[0]);
+        set.see(far.id, texels[1]);
+        set.settle();
+    };
+    see(&mut set, [1500.0, 400.0]);
+    assert_eq!(set.handle(near.id), 0xA000);
+    settled(&mut set, &mut sent);
+    assert_eq!(sizes(&mut sent), [(0xB000, 2048, 12, 1)]);
+    assert_eq!((set.handle(near.id), set.handle(far.id)), (0xB000, 0xA001));
+    assert!(set.changed_since(near.id, before) && !set.changed_since(far.id, before));
+    // Its old layer is free two frames later. The array of the large ones has room for one.
+    set.collect(&mut sent);
+    set.collect(&mut sent);
+    assert_eq!(set.layers(), [0, 0, 0, 0, 16, 0, 1, 0, 0, 0, 0, 0]);
+
+    // Looking away for a moment changes nothing.
+    see(&mut set, [200.0, 700.0]);
+    settled(&mut set, &mut sent);
+    assert_eq!(sizes(&mut sent), [(0xA800, 1024, 11, 2)]);
+    assert_eq!(set.handle(near.id), 0xB000);
+    // With too little room all are less sharp, and what is too large goes at once.
+    set.set_budget(Some(40 << 20));
+    see(&mut set, [2000.0, 2000.0]);
+    settled(&mut set, &mut sent);
+    (0..3).for_each(|_| _ = set.collect(&mut sent));
+    assert_eq!(sizes(&mut sent), [(0xA000, 512, 10, 1), (0xA001, 512, 10, 2)]);
+    assert!(set.taken() <= 40 << 20, "{:?}", set.layers());
+
+    // Another device gets the size that they have now.
+    set.set_budget(Some(1 << 30));
+    see(&mut set, [2000.0, 10.0]);
+    settled(&mut set, &mut sent);
+    sent.clear();
+    set.reload();
+    assert!(set.is_loading() && set.handle(near.id) == 0);
+    settled(&mut set, &mut sent);
+    assert_eq!(sizes(&mut sent), [(0xA001, 512, 10, 2), (0xB000, 2048, 12, 1)]);
+    let mut fresh = near.load_bc7_from(1024).unwrap();
+    assert_eq!((fresh.size, fresh.mips.len()), (1024, 11));
+    let whole = near.load_bc7().unwrap();
+    assert_eq!((whole.size, &whole.mips[1..]), (2048, &fresh.mips[..]));
+    fresh = near.load_bc7_from(512).unwrap();
+    assert_eq!(whole.mips[2..], fresh.mips[..]);
+}
+
 /// The renderer hears of all of them before the first has arrived, so its arrays grow once.
 #[test]
 fn a_texture_set_says_how_many_layers_it_gave_out() {
@@ -887,7 +965,8 @@ fn a_texture_set_says_how_many_layers_it_gave_out() {
     let mut set = TextureSet::new(WorkScheduler::new(1), 256);
     (0..129).for_each(|number| set.acquire(&file(number, 2048, TextureKind::Color)).unwrap());
     (200..203).for_each(|number| set.acquire(&file(number, 512, TextureKind::Normal)).unwrap());
-    assert_eq!(set.layers(), [0, 0, 129, 0, 0, 0, 0, 0, 3, 0, 0, 0]);
+    set.collect(&mut vec![]);
+    assert_eq!(set.layers(), [0, 0, 137, 0, 0, 0, 0, 0, 16, 0, 0, 0]);
 }
 
 #[test]

@@ -19,7 +19,7 @@ use crate::render3d::debug::MARKED;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::{
     Camera, DebugView, GiMode, GpuLayer, LightProbeVolume, LightStore, MeshHandle, Pick3D, PickAnswer, PickTicket,
-    ReflectionProbe, Settings3D, Stats3D, View3D,
+    Projection3D, ReflectionProbe, Settings3D, Stats3D, View3D,
 };
 use crate::scene::{Component, ComponentId, Entity, EntityId, World};
 
@@ -28,7 +28,7 @@ use super::link::{Link, WorldFrame3D};
 use super::materials::{MaterialTable, RunId, block_material, imported, textured};
 use super::meshes::{MeshTable, Meshes3D};
 use super::ring::Ring;
-use super::textures::{TextureTable, TextureUse};
+use super::textures::{TextureTable, Used};
 
 mod plants;
 
@@ -117,7 +117,7 @@ struct Slot {
     overrides: Vec<Material3D>,
     materials: Option<RunId>,
     /// What the materials took from the texture table, and its version then.
-    textures: Vec<TextureUse>,
+    textures: Vec<Used>,
     texture_version: u32,
     /// Of [`MaterialTable::raster_flags`].
     raster: u32,
@@ -194,6 +194,12 @@ impl Extractor3D {
     /// Whether something isn't drawn yet as it should be, because a mesh or texture isn't ready.
     pub fn is_loading(&self) -> bool {
         self.meshes.is_loading() || self.textures.is_loading()
+    }
+
+    /// Whether a texture is still on its way, also one that only gets the size it is seen with. A picture that is
+    /// compared with others waits for this and for [`is_loading`](Self::is_loading).
+    pub fn is_sharpening(&self) -> bool {
+        self.textures.is_busy()
     }
 
     /// The next frame has nothing to do with the last one: a snapshot was restored, the time jumped, or the
@@ -282,6 +288,9 @@ impl Extractor3D {
         self.probes.clear();
         self.light_probes.clear();
         self.meshes.update(self.ring.epoch() + 1);
+        if let Some(budget) = views.iter().map(|view| view.settings.texture_budget_bytes).max() {
+            self.textures.set_budget(budget);
+        }
         // Read once: what is sent has to fit what the renderer is told the frame needs.
         let taken = self.link.taken();
         self.textures.update(taken, self.ring.epoch() + 1, self.link.bc7());
@@ -302,6 +311,16 @@ impl Extractor3D {
             let projection = camera.projection();
             Some((id, Camera { position, rotation: rotation.normalize(), projection, near: camera.near }))
         });
+
+        // The eye sees nothing of it if a texture comes a few frames later, and there are thousands of instances.
+        if self.walks.is_multiple_of(4) && !views.is_empty() {
+            for request in views {
+                if let Some(camera) = request.camera.or(own.map(|(_, camera)| camera)) {
+                    self.look_at_textures(&camera, request.extent[1] as f32 * request.settings.render_scale);
+                }
+            }
+            self.textures.settle();
+        }
 
         let moved = self.ring.advance();
         for gap in [0, 8, 64, u32::MAX] {
@@ -378,19 +397,31 @@ impl Extractor3D {
                 return None;
             }
             at = slot.next;
-            let ready = slot.mesh.and_then(|mesh| self.meshes.get(mesh).1);
-            let (Some(ready), Some((matrix, true))) = (ready, slot.made_for) else { continue };
-            let header = ready.mesh.header();
-            let (low, high) = (Vec3::from(header.bounds_min) * slot.scale, Vec3::from(header.bounds_max) * slot.scale);
-            let centre = matrix.transform_point3((low + high) * 0.5);
-            let half = (high - low).abs() * 0.5;
-            let half = matrix.matrix3.x_axis.abs() * half.x
-                + matrix.matrix3.y_axis.abs() * half.y
-                + matrix.matrix3.z_axis.abs() * half.z;
-            let (low, high) = (centre - half, centre + half);
+            let Some((low, high)) = box_of(slot, &self.meshes) else { continue };
             sum = Some(sum.map_or((low, high), |sum| (sum.0.min(low), sum.1.max(high))));
         }
         sum
+    }
+
+    /// Tells every texture how many texels it needs for a picture of `height` pixels. What is hidden or behind the
+    /// camera counts too, so that nothing has to come when the camera turns.
+    fn look_at_textures(&mut self, camera: &Camera, height: f32) {
+        for slot in self.slots.iter().flatten().filter(|slot| !slot.textures.is_empty()) {
+            let (Some((low, high)), Some((matrix, _))) = (box_of(slot, &self.meshes), slot.made_for) else { continue };
+            // Pixels that a metre has at the nearest point of its box.
+            let pixels = match camera.projection {
+                Projection3D::Perspective { fov } => {
+                    let away = camera.position.clamp(low, high).distance(camera.position).max(camera.near);
+                    height * 0.5 / ((fov.to_radians() * 0.5).tan() * away)
+                }
+                Projection3D::Orthographic { height: metres } => height / metres,
+            };
+            let scale = (matrix.matrix3 * glam::Mat3::from_diagonal(slot.scale)).to_cols_array_2d();
+            let scale = scale.map(|axis| Vec3::from(axis).length_squared()).into_iter().fold(0.0, f32::max).sqrt();
+            for used in &slot.textures {
+                self.textures.see(used.texture, used.metres * scale * pixels);
+            }
+        }
     }
 
     fn entity<'w>(
@@ -629,9 +660,11 @@ impl Extractor3D {
         slot.seen = self.walks;
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
         let same = slot.overrides.iter().eq(entity.components::<Material3D>());
-        let retouched = slot.texture_version != self.textures.version && !slot.textures.is_empty();
+        let since = std::mem::replace(&mut slot.texture_version, self.textures.version);
+        let retouched = since != self.textures.version
+            && slot.textures.iter().any(|used| self.textures.changed_since(used.texture, since));
         if slot.version != version || !same || retouched {
-            (slot.version, slot.texture_version) = (version, self.textures.version);
+            slot.version = version;
             slot.made_for = None;
             // Given back when the new materials have theirs, so that a texture in both stays where it is.
             let old_textures = std::mem::take(&mut slot.textures);
@@ -652,14 +685,15 @@ impl Extractor3D {
                 let count = (ready.mesh.header().material_slot_count as usize).max(1);
                 let run = self.materials.acquire((0..count).map(|i| {
                     let name = ready.slots.get(i).map_or("", String::as_str);
+                    let metres = ready.texture_metres.get(i).copied().unwrap_or(f32::INFINITY);
                     let named = |m: &&Material3D| if m.slot.is_empty() { i == 0 } else { m.slot == name };
                     let own = ready.materials.get(i).and_then(Option::as_ref);
                     if let Some(from) = slot.overrides.iter().rfind(named) {
-                        textured(from, &mut self.textures, &mut slot.textures)
+                        textured(from, metres, &mut self.textures, &mut slot.textures)
                     } else if let Some(block) = block(name) {
                         block
                     } else if let Some(from) = own {
-                        imported(from, &ready.textures, &mut self.textures, &mut slot.textures)
+                        imported(from, &ready.textures, metres, &mut self.textures, &mut slot.textures)
                     } else {
                         GpuMaterial::default()
                     }
@@ -675,7 +709,7 @@ impl Extractor3D {
             if let Some(old) = old {
                 self.materials.release(old);
             }
-            old_textures.into_iter().for_each(|texture| self.textures.release(texture));
+            old_textures.into_iter().for_each(|used| self.textures.release(used.texture));
         }
 
         let old = &self.instances[at];
@@ -758,7 +792,7 @@ impl Extractor3D {
             if let Some(run) = slot.materials {
                 self.materials.release(run);
             }
-            slot.textures.into_iter().for_each(|texture| self.textures.release(texture));
+            slot.textures.into_iter().for_each(|used| self.textures.release(used.texture));
             if let Some(plant) = slot.plant {
                 self.uproot(*plant);
             }
@@ -766,6 +800,19 @@ impl Extractor3D {
             self.free.push(at as u32);
         }
     }
+}
+
+/// The lowest and highest corner of what a slot shows, in the world. `None` while it shows nothing.
+fn box_of(slot: &Slot, meshes: &MeshTable) -> Option<(Vec3, Vec3)> {
+    let (matrix, true) = slot.made_for? else { return None };
+    let header = meshes.get(slot.mesh?).1?.mesh.header();
+    let (low, high) = (Vec3::from(header.bounds_min) * slot.scale, Vec3::from(header.bounds_max) * slot.scale);
+    let centre = matrix.transform_point3((low + high) * 0.5);
+    let half = (high - low).abs() * 0.5;
+    let half = matrix.matrix3.x_axis.abs() * half.x
+        + matrix.matrix3.y_axis.abs() * half.y
+        + matrix.matrix3.z_axis.abs() * half.z;
+    Some((centre - half, centre + half))
 }
 
 struct Walk<'w> {

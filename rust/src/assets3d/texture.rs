@@ -63,10 +63,20 @@ impl TextureFile {
     /// Reads all mips in BC7, or BC5 for a normal map, for a device that has them. The first time it makes them,
     /// which takes longer. Slow, so call it on a worker. Without [`HAS_BC7`] it is the same as [`load`](Self::load).
     pub fn load_bc7(&self) -> Result<CookedTexture, CookFailure> {
+        self.load_bc7_from(self.size)
+    }
+
+    /// The same with the levels up to `largest` pixels only.
+    pub fn load_bc7_from(&self, largest: u32) -> Result<CookedTexture, CookFailure> {
         #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
-        return super::blocks::load(self);
+        return super::blocks::load(self, largest);
         #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
-        self.load()
+        self.load_from(largest)
+    }
+
+    /// Reads the levels up to `largest` pixels, see [`load`](Self::load).
+    pub fn load_from(&self, largest: u32) -> Result<CookedTexture, CookFailure> {
+        Ok(self.load()?.from(largest))
     }
 }
 

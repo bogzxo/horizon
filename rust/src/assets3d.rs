@@ -163,6 +163,8 @@ pub struct CookedMesh {
     pub sdf: Arc<SdfVolume>,
     /// Names of the material slots, in the order of an instance's materials.
     pub slots: Arc<[String]>,
+    /// By slot: metres that a texture covers with one repeat, see [`CookedSlot::texture_metres`].
+    pub texture_metres: Arc<[f32]>,
     /// By slot: the material the model came with. Its maps are places in `textures`. Blocks, `.hmesh` files and
     /// slots without a material have none.
     pub materials: Arc<[Option<ImportedMaterial>]>,

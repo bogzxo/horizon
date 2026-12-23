@@ -80,9 +80,36 @@ mod native {
             page_data,
             collision,
             sdf,
-            slots: mesh.slots.iter().map(|s| CookedSlot { name: s.name.clone(), raster: s.raster }).collect(),
+            slots: cooked_slots(mesh),
             source: String::new(),
         })
+    }
+
+    fn cooked_slots(mesh: &TriMesh) -> Vec<CookedSlot> {
+        // Of each slot, the triangles' stretch and area.
+        let mut stretch: Vec<Vec<(f32, f32)>> = vec![vec![]; mesh.slots.len()];
+        for (triangle, corners) in mesh.indices.iter().enumerate() {
+            let uv = corners.map(|corner| mesh.uvs.get(corner as usize).copied().unwrap_or_default());
+            let [a, b, c] = corners.map(|corner| mesh.positions[corner as usize]);
+            let area = (b - a).cross(c - a).length();
+            let texture = (uv[1] - uv[0]).perp_dot(uv[2] - uv[0]).abs();
+            let slot = mesh.triangle_slots.get(triangle).map_or(0, |slot| usize::from(*slot));
+            // A triangle in one point of the texture shows one texel whatever the size.
+            if area > 0.0 && texture > area * 1e-9 {
+                stretch[slot].push(((area / texture).sqrt(), area));
+            }
+        }
+        let metres = |mut stretch: Vec<(f32, f32)>| {
+            stretch.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+            let mut rest = stretch.iter().map(|(_, area)| f64::from(*area)).sum::<f64>() * 0.05;
+            let at = stretch.iter().find(|(_, area)| {
+                rest -= f64::from(*area);
+                rest <= 0.0
+            });
+            at.map_or(0.0, |(stretch, _)| *stretch)
+        };
+        let slots = mesh.slots.iter().zip(stretch);
+        slots.map(|(s, stretch)| CookedSlot { name: s.name.clone(), raster: s.raster, texture_metres: metres(stretch) }).collect()
     }
 
     /// Clusters that stand next to each other and share one leaf of the hierarchy: the children of a group,

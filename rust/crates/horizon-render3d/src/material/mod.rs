@@ -280,6 +280,11 @@ impl Material {
         self.arrays.expect(layers);
     }
 
+    /// Layers of each texture array now, in the order of [`map_handle`](textures::map_handle)'s classes.
+    pub fn map_layers(&self) -> [u32; TEXTURE_ARRAYS] {
+        self.arrays.layers()
+    }
+
     /// The rig of the tests draws many scenes with the same maps.
     #[cfg(test)]
     pub(crate) fn maps(&self) -> &textures::Maps {

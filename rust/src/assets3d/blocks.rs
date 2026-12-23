@@ -4,7 +4,9 @@
 //! The blocks lie next to the cooked PNG with the same name, all levels behind each other, the largest first.
 
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 
 use intel_tex_2::{RgSurface, RgbaSurface, bc5, bc7};
 
@@ -32,22 +34,23 @@ fn format(kind: TextureKind) -> TextureFormat3D {
     if kind == TextureKind::Normal { TextureFormat3D::Bc5 } else { TextureFormat3D::Bc7 }
 }
 
-/// Takes the blocks from the disk, or makes them from the PNG and leaves them there.
-pub fn load(texture: &TextureFile) -> Result<CookedTexture, CookFailure> {
+/// Takes the blocks from the disk, or makes them from the PNG and leaves them there. Levels larger than `largest` are
+/// left out, and nothing of them is read.
+pub fn load(texture: &TextureFile, largest: u32) -> Result<CookedTexture, CookFailure> {
     let file = path(texture);
     let whole: usize = level_sizes(texture.size).map(blocks).sum();
     // The length is all there is to check. The name stands for the content, and a file is written as a whole.
     if mark_used(&file)
-        && let Ok(bytes) = std::fs::read(&file)
-        && bytes.len() == whole
+        && let Some(bytes) = read(&file, whole, level_sizes(texture.size).filter(|size| *size > largest).map(blocks).sum())
     {
+        let size = texture.size.min(largest);
         let mut rest = &bytes[..];
-        let mips = level_sizes(texture.size).map(|size| {
+        let mips = level_sizes(size).map(|size| {
             let (mip, after) = rest.split_at(blocks(size));
             rest = after;
             mip.to_vec()
         });
-        return Ok(CookedTexture { format: format(texture.kind), size: texture.size, mips: mips.collect() });
+        return Ok(CookedTexture { format: format(texture.kind), size, mips: mips.collect() });
     }
     let made = encode(&texture.load()?, texture.kind);
     let written = save(&file, &Live::default(), |out| {
@@ -57,7 +60,19 @@ pub fn load(texture: &TextureFile) -> Result<CookedTexture, CookFailure> {
         // The texture is good all the same. The next start has to make it again.
         crate::core::log_warning!("A texture in blocks could not be kept: {failure}");
     }
-    Ok(made)
+    Ok(made.from(largest))
+}
+
+/// What a file of `whole` bytes has behind the first `skip` of them.
+fn read(file: &Path, whole: usize, skip: usize) -> Option<Vec<u8>> {
+    let mut file = File::open(file).ok()?;
+    if file.metadata().ok()?.len() != whole as u64 {
+        return None;
+    }
+    let mut bytes = vec![0; whole - skip];
+    file.seek(SeekFrom::Start(skip as u64)).ok()?;
+    file.read_exact(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// `texture` has to be `Rgba8`.
