@@ -396,11 +396,11 @@ impl Views {
     }
 
     /// Takes out the views of entities that are gone.
-    fn take_gone(&mut self, world: &World) -> Vec<EntityId> {
+    fn take_gone(&mut self, world: &World) -> Vec<(EntityId, View)> {
         self.0
             .iter_mut()
             .filter(|slot| slot.as_ref().is_some_and(|(id, _)| !world.contains(*id)))
-            .filter_map(|slot| slot.take().map(|(id, _)| id))
+            .filter_map(Option::take)
             .collect()
     }
 }
@@ -496,6 +496,7 @@ pub struct GameplayHost {
     globals: Globals,
     state: State,
     fault: Option<ScriptFault>,
+    goes_on: bool,
     ring: Ring,
     pub(crate) recording: bool,
     /// When somebody last asked for the line counts, if they are why lines are counted.
@@ -1102,6 +1103,7 @@ impl GameplayHost {
             globals,
             state: State::default(),
             fault: None,
+            goes_on: false,
             ring: Ring::default(),
             recording: false,
             lines_watched: None,
@@ -1582,15 +1584,46 @@ impl GameplayHost {
                 if self.vm.fault().is_none() {
                     fault.message = trap.to_string();
                 }
-                Err(fault)
+                self.failed(fault)
             }
             Ok(value) => {
                 if self.vm.fault().is_some() {
-                    return Err(self.fault_of(hook, owner.map(|i| &self.state.instances[i])));
+                    let fault = self.fault_of(hook, owner.map(|i| &self.state.instances[i]));
+                    return self.failed(fault);
                 }
                 Ok(value)
             }
         }
+    }
+
+    /// Lets the game go on without a call that fails, and say so once in its output. Without this the scripts of
+    /// the whole game stand still after it, which is right where somebody can look at it, go back and mend it.
+    pub fn go_on_after_faults(&mut self) {
+        self.goes_on = true;
+    }
+
+    fn failed(&mut self, fault: ScriptFault) -> Result<Value, ScriptFault> {
+        // Without its object a behaviour can't come into the game, see `bind_all`.
+        if !self.goes_on || fault.hook == CONSTRUCT {
+            return Err(fault);
+        }
+        self.leave_out(&fault);
+        Ok(Value::Null)
+    }
+
+    fn leave_out(&mut self, fault: &ScriptFault) {
+        let ScriptFault { type_name, hook, path, line, message, .. } = fault;
+        let (place, told) = match path.is_empty() {
+            true => (message.clone(), message.clone()),
+            false => (format!("{path}:{line}"), format!("{path}:{line}: {message} ({type_name}, {hook})")),
+        };
+        self.collect_output();
+        // Once for each place, whatever the numbers in the message are.
+        if self.said.len() < 1000 && self.said.insert(place) {
+            self.output.push_str(&told);
+            self.output.push('\n');
+        }
+        self.vm.abandon();
     }
 
     // ---- views ------------------------------------------------------------------------------
@@ -1623,8 +1656,10 @@ impl GameplayHost {
                 list
             }
         };
-        for id in self.state.views.take_gone(world) {
+        for (id, view) in self.state.views.take_gone(world) {
             heap.list_set(alive, id.index(), Value::Null)?;
+            // A script may still hold it, and can ask.
+            heap.set_field(view.handle, "enabled", Value::Bool(false))?;
             self.names.gone(id);
         }
         for _ in heap.list(alive)?.len()..=order.last().map_or(0, |last| last.index()) {
@@ -2650,7 +2685,13 @@ impl GameplayHost {
         mut pending: VecDeque<(EntityId, String, Vec<(String, Doc)>)>,
     ) -> Result<(), Halt> {
         while let Some((entity, type_name, authored)) = pending.pop_front() {
-            let bound = self.bind_one(world, entity, &type_name, &authored);
+            let bound = match self.bind_one(world, entity, &type_name, &authored) {
+                Err(Halt::Fault(fault)) if self.goes_on => {
+                    self.leave_out(&fault);
+                    Ok(())
+                }
+                bound => bound,
+            };
             self.or_later(bound, || Todo::Bind(pending.clone()))?;
         }
         Ok(())
@@ -2683,7 +2724,7 @@ impl GameplayHost {
                 fault
             })?;
         let owner = (id, entity);
-        let made = self.enter("construct", Some(owner), |vm| vm.call(constructor, &given));
+        let made = self.enter(CONSTRUCT, Some(owner), |vm| vm.call(constructor, &given));
         let made = self.or_later(made, || Todo::Place(Box::new(instance.clone())))?;
         self.place_instance(world, instance, made)
     }
@@ -3328,7 +3369,8 @@ impl GameplayHost {
                 Err(error) => {
                     let mut fault = self.host_fault(self.state.tick, Trap::OutOfBounds);
                     fault.message = format!("spawn {path}: {error}");
-                    return Err(fault.into());
+                    self.failed(fault)?;
+                    continue;
                 }
             };
             let (position, position3d) = match at {
@@ -3341,7 +3383,7 @@ impl GameplayHost {
             if !report.is_clean() {
                 let mut fault = self.host_fault(self.state.tick, Trap::OutOfBounds);
                 fault.message = format!("spawn {path}: {report:?}");
-                return Err(fault.into());
+                self.failed(fault)?;
             }
         }
         let ran = self.destroy_all(world, destroys.into());
@@ -3456,13 +3498,14 @@ impl GameplayHost {
 
     /// Runs `on disable` and `on destroy`, cancels the entity's coroutines and removes it.
     fn destroy_entity(&mut self, world: &mut World, entity: EntityId) -> Result<(), Halt> {
-        let doomed: Vec<u32> = self
-            .state
-            .instances
-            .iter()
-            .filter(|i| i.entity == entity || world.parent_of(i.entity).flatten() == Some(entity))
-            .map(|i| i.id)
-            .collect();
+        let below = |of: EntityId| {
+            let mut up = Some(of);
+            while let Some(at) = up.filter(|&at| at != entity) {
+                up = world.parent_of(at).flatten();
+            }
+            up.is_some()
+        };
+        let doomed = self.state.instances.iter().filter(|i| below(i.entity)).map(|i| i.id).collect();
         self.end_entity(world, entity, doomed, 0)
     }
 
@@ -3893,14 +3936,31 @@ impl GameplayHost {
     /// keeping every live instance and component record: fields are matched by name, new
     /// fields take their defaults, removed ones are dropped, and a behaviour's `on reload(old)`
     /// runs with a copy of what it held. The world is untouched.
+    ///
+    /// After a fault the game goes back to where the tick that failed began, and does it once more with the new
+    /// scripts. Without a history it goes on from where it is.
     pub fn reload_scripts(
         &mut self,
         world: &mut World,
         edits: &[ScriptSource],
     ) -> Result<ReloadReport, GameplayError> {
-        if self.fault.is_some() {
-            return Err(GameplayError::Reload("the VM is paused on a fault".into()));
+        let Some(fault) = self.fault.clone() else {
+            return self.swap_scripts(world, edits);
+        };
+        self.reloadable()?;
+        let before = fault.tick.saturating_sub(1);
+        if self.ring().get(before).is_some() {
+            self.rewind_to_tick(world, before)?;
         }
+        self.fault = None;
+        let done = self.swap_scripts(world, edits);
+        if done.is_err() {
+            self.fault = Some(fault);
+        }
+        done
+    }
+
+    fn swap_scripts(&mut self, world: &mut World, edits: &[ScriptSource]) -> Result<ReloadReport, GameplayError> {
         self.reloadable()?;
         if self.is_stopped() {
             self.reload_later(edits);
@@ -4130,6 +4190,9 @@ fn say(output: &mut String, said: &mut HashSet<String>, problem: String) {
         said.insert(problem);
     }
 }
+
+/// The call that makes the object of a behaviour or a component.
+const CONSTRUCT: &str = "construct";
 
 /// The component behind `me.body`.
 const BODY: &str = "Horizon.Physics.CharacterControllerComponent2D";

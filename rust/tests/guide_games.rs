@@ -201,6 +201,24 @@ fn the_3d_game_can_be_won() {
 }
 
 /// Each key of the table of actions in the reference presses its action, and no other key does.
+/// The rules of the specification. Each of its projects prints what stands below it.
+#[test]
+fn the_specification_of_games() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../hidl/docs/spec/v1/games.md");
+    let text = fs::read_to_string(path).unwrap();
+    let sections = sections("../spec/v1/games.md");
+    assert_eq!(sections.len(), 2);
+    for (title, files) in &sections {
+        let section = text.split("\n## ").find(|section| section.starts_with(title.as_str())).unwrap();
+        let wanted = section.split_once("```text\n").unwrap().1.split_once("```").unwrap().0;
+        let mut game = Game::new("rules", files);
+        for _ in 0..60 {
+            game.step(&TickInput::default());
+        }
+        assert_eq!(game.said, wanted, "{title}");
+    }
+}
+
 #[test]
 fn the_reference_has_the_keys_of_every_action() {
     let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../hidl/docs/guide/reference.md");
