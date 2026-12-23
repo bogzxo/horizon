@@ -870,9 +870,14 @@ mod device_3d {
     use super::super::*;
     use crate::{Canvas, HardwareRaster, Rect, Renderer2D, SoftwareRaster};
 
-    /// Counts the word in the sources of this crate, comment lines left out.
+    /// Looks for the word in the sources of this crate, comment lines left out. Whoever adds a module here has read
+    /// "Unsafe code" in rust/CONTRIBUTING.md.
     #[test]
-    fn one_unsafe_expression() {
+    fn unsafe_is_only_where_it_is_allowed() {
+        const ALLOWED: [(&str, &str); 2] = [
+            ("experimental.rs", "ExperimentalFeatures::enabled()"),
+            ("trusted.rs", "create_shader_module_trusted(shader, checks)"),
+        ];
         const WORD: &str = concat!("un", "safe");
         fn visit(folder: &std::path::Path, found: &mut Vec<String>) {
             for entry in std::fs::read_dir(folder).unwrap() {
@@ -886,7 +891,7 @@ mod device_3d {
                         let name = path.file_name().unwrap().to_string_lossy();
                         found.extend(words.filter(|w| *w == WORD).map(|_| format!("{name}: {line}")));
                         if line.contains(concat!("allow(un", "safe_code)")) {
-                            assert_eq!(name, "experimental.rs", "{line}");
+                            assert!(ALLOWED.iter().any(|(file, _)| *file == name), "{name}: {line}");
                         }
                     }
                 }
@@ -897,9 +902,11 @@ mod device_3d {
         for folder in ["src", "tests"] {
             visit(&root.join(folder), &mut found);
         }
-        assert_eq!(found.len(), 1, "{found:#?}");
-        assert!(found[0].starts_with("experimental.rs"), "{found:?}");
-        assert!(found[0].contains("ExperimentalFeatures::enabled()"), "{found:?}");
+        found.sort();
+        assert_eq!(found.len(), ALLOWED.len(), "{found:#?}");
+        for (line, (file, call)) in found.iter().zip(ALLOWED) {
+            assert!(line.starts_with(&format!("{file}: ")) && line.contains(call), "{line}");
+        }
         let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
         assert!(manifest.contains(concat!("un", "safe_code = \"deny\"")));
     }

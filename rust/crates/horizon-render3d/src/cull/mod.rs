@@ -11,6 +11,7 @@
 //! The lists have fixed sizes. When one is full, what doesn't fit is dropped and a bit in the `C_OVERFLOW`
 //! counter says so. Counters keep counting past the end, so they tell how much room was needed.
 
+use horizon_graphics::own_shader;
 use horizon_nanite::MAX_BVH_LEVELS;
 use horizon_nanite::gpu::{C_NODES_P1, C_NODES_P2, C_OCCLUDED_INSTANCES, GpuCullParams, GpuFrameArgs, GpuView};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess};
@@ -300,7 +301,7 @@ impl Cull {
     pub fn new(gpu: &Gpu) -> Self {
         let module = |label, pass: usize| {
             let source = wgpu::ShaderSource::Wgsl(PASSES[pass].source().into());
-            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source })
+            own_shader(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(label), source })
         };
         let [cull, args, hzb] =
             [("cull.wgsl", INSTANCES), ("args.wgsl", MAKE_ARGS), ("hzb.wgsl", HZB_FIRST)].map(|(l, p)| module(l, p));
@@ -495,7 +496,7 @@ impl Cull {
         if ctx.targets.capture && self.both_sides.is_none() {
             let source = wgpu::ShaderSource::Wgsl(both_sides(&PASSES[CLUSTERS].source()).into());
             let label = Some("cull.wgsl, both sides");
-            let module = ctx.gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label, source });
+            let module = own_shader(&ctx.gpu.device, wgpu::ShaderModuleDescriptor { label, source });
             self.both_sides = Some(Stage::new(ctx.gpu, &PASSES[CLUSTERS], &module));
         }
         let (scene, view) = self.groups(ctx.view_index);

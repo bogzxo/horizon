@@ -4,6 +4,7 @@
 
 use std::mem::offset_of;
 
+use horizon_graphics::own_shader;
 use horizon_nanite::gpu::{BIN_MASKED, BIN_OPAQUE, GpuFrameArgs, GpuRasterParams};
 use wgpu::{BindGroupLayoutEntry, ShaderStages};
 
@@ -90,10 +91,8 @@ impl Path {
         pipeline: MakePipeline,
     ) -> Self {
         let layouts = passes[BIN_MASKED as usize].bind_group_layouts(&gpu.device);
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(passes[0].entry),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
+        let source = wgpu::ShaderSource::Wgsl(source.into());
+        let module = own_shader(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(passes[0].entry), source });
         let pipelines = BINS.map(|bin| {
             let desc = &passes[bin as usize];
             let layout = desc.pipeline_layout(&gpu.device, &layouts[..desc.groups.len()]);
