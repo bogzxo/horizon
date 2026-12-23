@@ -74,6 +74,15 @@ impl TextureFile {
         self.load_from(largest)
     }
 
+    /// The file with every level in blocks. `None` as long as only the small ones are made, see
+    /// [`load_bc7`](Self::load_bc7), or none can be made here.
+    pub fn finished_blocks(&self) -> Option<PathBuf> {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+        return super::blocks::finished(self);
+        #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+        None
+    }
+
     /// Reads the levels up to `largest` pixels, see [`load`](Self::load).
     pub fn load_from(&self, largest: u32) -> Result<CookedTexture, CookFailure> {
         Ok(self.load()?.from(largest))

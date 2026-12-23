@@ -419,8 +419,8 @@ fn cancel_leaves_no_partial_file() {
     assert!(matches!(result, Err(CookFailure::Cancelled)));
     assert_eq!(files(), 0);
 
-    // Half-way through a cook, at several places.
-    project.write("a.obj", field(90, 0.1, ""));
+    // Half-way through a cook, at several places. A smaller mesh is done before anybody sees that it was at 0.9.
+    project.write("a.obj", field(300, 0.1, ""));
     let mut service = project.service();
     for progress in [0.0, 0.3, 0.6, 0.9] {
         let ticket = service.request(file("a.obj"), CookOptions::default());
@@ -978,6 +978,9 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     std::fs::write(&near.file, picture).unwrap();
     assert_eq!(near.load_bc7_from(1024).unwrap().mips[..], whole.mips[1..]);
     assert_eq!(length(), whole.mips[1..].concat().len() as u64);
+    assert_eq!(near.finished_blocks(), None, "a game with this file alone would miss the largest level");
+    near.load_bc7().unwrap();
+    assert_eq!(near.finished_blocks(), Some(kept));
 }
 
 /// The renderer hears of all of them before the first has arrived, so its arrays grow once.

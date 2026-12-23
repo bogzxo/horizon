@@ -69,6 +69,13 @@ fn keep(file: &Path, made: &CookedTexture) -> Result<(), CookFailure> {
     })
 }
 
+/// The file, if it has every level.
+pub fn finished(texture: &TextureFile) -> Option<PathBuf> {
+    let file = path(texture);
+    let whole = level_sizes(texture.size).map(blocks).sum::<usize>() as u64;
+    file.metadata().is_ok_and(|there| there.len() == whole).then_some(file)
+}
+
 /// The levels up to `largest`, if the file has them. Those that nobody needed yet are missing at its start, and its
 /// length says how many.
 fn read(file: &Path, texture: &TextureFile, largest: u32) -> Option<CookedTexture> {
