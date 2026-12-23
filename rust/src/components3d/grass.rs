@@ -58,8 +58,8 @@ impl Default for GrassField3D {
             blade_width: 0.01,
             full: 8.0,
             reach: 80.0,
-            root: Color { r: 48.0 / 255.0, g: 69.0 / 255.0, b: 33.0 / 255.0, a: 1.0 },
-            tip: Color { r: 112.0 / 255.0, g: 140.0 / 255.0, b: 69.0 / 255.0, a: 1.0 },
+            root: Color { r: 48.0 / 255.0, g: 66.0 / 255.0, b: 31.0 / 255.0, a: 1.0 },
+            tip: Color { r: 89.0 / 255.0, g: 115.0 / 255.0, b: 53.0 / 255.0, a: 1.0 },
             painted: String::new(),
         }
     }

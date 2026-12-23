@@ -2,7 +2,7 @@
 //!
 //! Nobody stores a blade: `grass.wgsl` works it out from the number of its square metre. It is drawn after the surfaces have
 //! been shaded, straight into the G-buffer, so lighting, shadows, GTAO and TAA treat it like anything else. It isn't in the
-//! visibility buffer, throws no shadows and doesn't sway yet.
+//! visibility buffer and throws no shadows. In wind the blades sway, and their motion says so.
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -59,7 +59,7 @@ const DRAW_GROUP: &[BindGroupLayoutEntry] = &[uniform::<GpuView>(0, VF), uniform
 /// `BUNDLE` and `ROOM` in grass.wgsl, and the bends of a blade by its detail.
 const BUNDLE: u32 = 32;
 const ROOM: u64 = 32_768;
-const BENDS: [u32; 3] = [2, 1, 0];
+const BENDS: [u32; 3] = [4, 2, 0];
 /// The furthest that grass can reach, in metres.
 const MOST_REACH: f32 = 200.0;
 
@@ -103,8 +103,8 @@ impl Default for GrassField {
             blades: 600.0,
             full: 8.0,
             reach: 80.0,
-            root: [0.03, 0.06, 0.015],
-            tip: [0.16, 0.26, 0.06],
+            root: [0.03, 0.055, 0.014],
+            tip: [0.1, 0.17, 0.035],
         }
     }
 }
@@ -142,13 +142,15 @@ struct GpuField {
     size: [u32; 2],
     reach: f32,
     full: f32,
-    root: [f32; 4],
+    root: [f32; 3],
+    /// Metres that sunlight goes through for each metre down.
+    slant: f32,
     tip: [f32; 4],
 }
 
-impl From<&GrassField> for GpuField {
-    fn from(field: &GrassField) -> Self {
-        let color = |[r, g, b]: [f32; 3]| [r, g, b, 1.0];
+impl GpuField {
+    fn new(field: &GrassField, sun_direction: [f32; 3]) -> Self {
+        let [r, g, b] = field.tip;
         Self {
             origin: field.origin.into(),
             spacing: field.spacing,
@@ -160,8 +162,9 @@ impl From<&GrassField> for GpuField {
             size: field.size,
             reach: field.reach.min(MOST_REACH),
             full: field.full,
-            root: color(field.root),
-            tip: color(field.tip),
+            root: field.root,
+            slant: 1.0 / (-sun_direction[1]).max(0.1),
+            tip: [r, g, b, 1.0],
         }
     }
 }
@@ -170,7 +173,7 @@ impl From<&GrassField> for GpuField {
 struct Kit {
     layouts: [wgpu::BindGroupLayout; 3],
     pick: wgpu::ComputePipeline,
-    darken: wgpu::RenderPipeline,
+    cover: wgpu::RenderPipeline,
     /// By detail.
     draw: [wgpu::RenderPipeline; 3],
 }
@@ -187,7 +190,7 @@ struct Patch {
     draws: wgpu::Buffer,
     pick: wgpu::BindGroup,
     draw: wgpu::BindGroup,
-    darken: wgpu::BindGroup,
+    cover: wgpu::BindGroup,
 }
 
 #[derive(Default)]
@@ -242,14 +245,7 @@ impl Kit {
                 cache: None,
             })
         });
-        use wgpu::BlendFactor::{Dst, One, SrcAlpha, Zero};
-        let blend = |src_factor, dst_factor| wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add };
-        // The colour is laid over the ground's, and the parameters are multiplied.
-        let over = wgpu::BlendState { color: blend(One, SrcAlpha), alpha: blend(Zero, One) };
-        let times = wgpu::BlendState { color: blend(Dst, Zero), alpha: blend(Dst, Zero) };
-        let targets = [(GB_COLOR_FORMAT, over), (GB_PARAMS_FORMAT, times)]
-            .map(|(format, blend)| Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL }));
-        let darken = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let cover = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(PASSES[2].entry),
             layout: Some(&layout(2)),
             vertex: wgpu::VertexState {
@@ -265,12 +261,12 @@ impl Kit {
                 module: &module,
                 entry_point: Some(PASSES[2].also[0]),
                 compilation_options: Default::default(),
-                targets: &targets,
+                targets: &[GB_COLOR_FORMAT, GB_PARAMS_FORMAT].map(|format| Some(format.into())),
             }),
             multiview_mask: None,
             cache: None,
         });
-        Self { layouts, pick, draw, darken }
+        Self { layouts, pick, draw, cover }
     }
 
     fn patch(&self, ctx: &FrameContext<'_>, field: &GrassField) -> Patch {
@@ -297,7 +293,7 @@ impl Kit {
             (4, bundles.as_entire_binding()),
         ];
         let depth = wgpu::BindingResource::TextureView(&ctx.targets.depth.view);
-        let darken = [(0, view.clone()), (1, given.clone()), (2, land.clone()), (6, depth)];
+        let cover = [(0, view.clone()), (1, given.clone()), (2, land.clone()), (6, depth)];
         let draw = [(0, view), (1, given), (2, land), (5, bundles.as_entire_binding())];
         Patch {
             made_for: ctx.targets.generation(),
@@ -305,7 +301,7 @@ impl Kit {
             land: buffer.clone(),
             pick: bind(gpu, PASSES[0].entry, &self.layouts[0], &pick),
             draw: bind(gpu, PASSES[1].entry, &self.layouts[1], &draw),
-            darken: bind(gpu, PASSES[2].entry, &self.layouts[2], &darken),
+            cover: bind(gpu, PASSES[2].entry, &self.layouts[2], &cover),
             uniform,
             draws,
         }
@@ -356,7 +352,8 @@ impl Grass {
                 None => patches.push(kit.patch(ctx, field)),
             }
             let patch = &patches[at];
-            ctx.gpu.queue.write_buffer(&patch.uniform, 0, bytemuck::bytes_of(&GpuField::from(*field)));
+            let given = GpuField::new(field, ctx.world.environment.sun_direction);
+            ctx.gpu.queue.write_buffer(&patch.uniform, 0, bytemuck::bytes_of(&given));
             let args = BENDS.map(|bends| [BUNDLE * (bends * 2 + 1) * 3, 0, 0, 0]);
             ctx.gpu.queue.write_buffer(&patch.draws, 0, bytemuck::cast_slice(&args));
         }
@@ -382,9 +379,9 @@ impl Grass {
             color_attachments: &[&t.gb_color.view, &t.gb_params.view].map(load),
             ..Default::default()
         });
-        pass.set_pipeline(&kit.darken);
+        pass.set_pipeline(&kit.cover);
         for patch in patches.iter() {
-            pass.set_bind_group(0, &patch.darken, &[]);
+            pass.set_bind_group(0, &patch.cover, &[]);
             pass.draw(0..3, 0..1);
         }
         drop(pass);
