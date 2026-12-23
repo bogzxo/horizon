@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+hidl-syntax = { path = "../../../../hidl/rust/crates/hidl-syntax" }
 horizon-core.workspace = true
 horizon-layout.workspace = true
 horizon-graphics.workspace = true
