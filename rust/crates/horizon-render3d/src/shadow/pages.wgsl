@@ -6,10 +6,11 @@
 // room, the finest pages are missing, their parents answer, and nothing changes places from frame to frame.
 
 /// Smaller is more important. 0 to 8 for stand-ins, coarse to fine, then the pages pixels want, fine to coarse.
-/// The pages with a light's whole view are few, and nothing stands in for them, so they come early.
-const SPARE_PRIORITY = 20u;
+/// The pages with a light's whole view are few, and nothing stands in for them, so they come early. The fine ones of lamps
+/// come last. There can be more of them than fit, and then lamps are asked for coarser ones, which the sun is not.
+const SPARE_PRIORITY = 20u; const LAMP_PRIORITY = 21u;
 fn priority_of(view: u32, above: bool) -> u32 {
-    if view >= SUN_VIEWS { return select(12u, 2u, above); }
+    if view >= SUN_VIEWS { return select(LAMP_PRIORITY, 2u, above); }
     // Nobody reads the spare table yet.
     if view == SPARE { return SPARE_PRIORITY; }
     return select(10u + view, 9u - view, above);
@@ -197,10 +198,14 @@ fn cs_plan() {
         sum += atomicLoad(&state[S_ASK_COUNT + i]);
     }
     atomicStore(&state[S_REQUESTS], sum);
+    // With those that are there for something. The first eight buckets are free or have not been wanted for a while.
+    var claimed = sum;
     sum = 0u;
     for (var i = 0u; i < BUCKETS; i++) {
         atomicStore(&state[S_SLOT_NEXT + i], sum);
-        sum += atomicLoad(&state[S_SLOT_COUNT + i]);
+        let count = atomicLoad(&state[S_SLOT_COUNT + i]);
+        if i >= 8u { claimed += count; }
+        sum += count;
     }
     // With more wanted than fits, all lamps go down in resolution together, a little in each frame, and up again more
     // slowly. Between the two marks nothing changes, so a still picture comes to rest.
@@ -208,7 +213,10 @@ fn cs_plan() {
     let coarser = bitcast<f32>(atomicLoad(&state[S_COARSER]));
     var by = 0.0;
     if wanted > 0.92 { by = clamp(0.25 * log2(wanted / 0.85), 0.02, 0.25); }
-    if wanted < 0.65 { by = -0.01; }
+    if wanted < 0.65 && claimed < shadows.slots / 5u * 4u { by = -0.01; }
+    // One frame may want far less than fits, and the last few together more, because the jitter wants other pages in each. Then
+    // some pages would never get a place, or take turns for ever.
+    if claimed > shadows.slots { by = max(by, 0.01); }
     let coarser_now = clamp(coarser + by, 0.0, f32(LOCAL_LEVELS - 1u));
     if coarser_now != coarser { atomicOr(&state[S_UNREST], 1u); }
     atomicStore(&state[S_COARSER], bitcast<u32>(coarser_now));

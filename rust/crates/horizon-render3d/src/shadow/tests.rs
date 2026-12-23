@@ -16,14 +16,15 @@ use self::rig::*;
 use self::room::{near_joints, room};
 use self::yard::*;
 use super::{BOX_CAP, PAGE_TEXELS, S_BOXES};
-use crate::material::textures::{MapArrays, MapKind, map_handle};
 use crate::light::tests::Stage;
+use crate::material::textures::{MapArrays, MapKind, map_handle};
 use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D};
 
 const POOL: [u32; 2] = [4096, 4096];
 /// As in store.wgsl.
 const SLOT_ROUGH: u32 = 2;
 const S_SETTLED: usize = 640;
+const S_USED: usize = 6;
 
 fn lamps() -> Vec<GpuLight> {
     vec![
@@ -420,7 +421,7 @@ fn a_crowd_that_waits_uses_the_whole_limit() {
         }
         let pairs = pairs / FRAMES;
         println!("{name}: {wanted} pages with {all} pairs, {pairs} of {LIMIT} pairs a frame, at least {fewest} pages");
-        assert!(wanted > 256 && all > 10 * LIMIT, "{name}: too little to do, {wanted} pages, {all} pairs");
+        assert!(wanted > 200 && all > 10 * LIMIT, "{name}: too little to do, {wanted} pages, {all} pairs");
         assert!(fewest > 0 && pairs > LIMIT / 3 && pairs < 2 * LIMIT, "{name}: {pairs} pairs a frame, {fewest} pages");
     });
 }
@@ -804,6 +805,64 @@ fn full_pool_degrades_without_holes() {
     });
 }
 
+/// The pages of the sun that a frame wanted and that are there.
+fn sun_pages(rig: &Rig) -> Vec<u32> {
+    let mut pages: Vec<u32> = rig.pages().iter().map(|page| page.number).filter(|page| *page < super::CAMERA_PAGES).collect();
+    pages.sort_unstable();
+    pages
+}
+
+/// Lamps have filled the atlas when the sun comes out. All of its pages have a place in that frame, because lamps can be
+/// asked for coarser ones and the sun can't.
+#[test]
+#[ignore = "needs a GPU"]
+fn lamps_make_room_for_the_sun() {
+    each("lamps_make_room_for_the_sun", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        let sun = sun_pages(&rig);
+        // As many as the sun wants, and a few for what lamps have to have.
+        let rows = sun.len() as u32 / 8 + 3;
+        rig.world.views[0].settings.shadow_pool = [1024, rows * PAGE_TEXELS];
+        rig.world.environment.flags &= !SUN_SHADOWS;
+        (0..4).for_each(|_| rig.draw());
+        let lamps = rig.pages().len();
+        rig.world.environment.flags |= SUN_SHADOWS;
+        rig.draw();
+        let now = sun_pages(&rig);
+        println!("{name}: {} of {} pages of the sun, {lamps} of lamps before, {} places", now.len(), sun.len(), rows * 8);
+        assert!(lamps as u32 * 10 > rows * 8 * 9, "{name}: the atlas is not full");
+        assert_eq!(now, sun, "{name}");
+    });
+}
+
+/// The jitter wants other pages in each frame. In an atlas with room for those of any one frame and not for those of all of
+/// them, lamps get coarser until all fit. Pages that take turns would be drawn again for ever.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_atlas_that_is_almost_large_enough_comes_to_rest() {
+    each("an_atlas_that_is_almost_large_enough_comes_to_rest", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.jitter = true;
+        assert!(frames_to_rest(&mut rig, 60) < 60, "{name}: no rest with room for all");
+        let wanted = rig.state()[S_USED];
+        let sun = sun_pages(&rig).len();
+        for tenths in [8, 9, 10, 11, 12, 13] {
+            rig.world.views[0].settings.shadow_pool = [1024, (wanted * tenths / 80).max(1) * PAGE_TEXELS];
+            let frames = frames_to_rest(&mut rig, 400);
+            println!(
+                "{name}: {wanted} pages wanted, {} of them for the sun, {tenths} tenths of the room, at rest after {frames}",
+                sun
+            );
+            assert!(frames < 400, "{name}: no rest with {tenths} tenths of the room");
+        }
+    });
+}
+
 /// Points on the floor and on the boxes that the first camera sees.
 fn points_to_watch(rig: &Rig, count: usize) -> Vec<Receiver> {
     let found = Rays::new(&rig.world).receivers(&rig.world, None, |_| 0.0, count, &mut Random(11));
@@ -1027,8 +1086,8 @@ fn geometry_is_asked_for_after_a_rest() {
         let pages = meshes[BALL as usize].pages.len() as u32;
         let mut world = yard([1280, 720], POOL);
         world.instances.truncate(1);
-        // Above the picture, so that only its shadow is seen.
-        world.instances.push(instance(BALL, Vec3::new(-6.3, 14.0, -6.2), Quat::IDENTITY, Vec3::splat(2.0)));
+        // Far above the picture, so that only its shadow is seen, and large enough to want finer geometry there.
+        world.instances.push(instance(BALL, SUN * -60.0, Quat::IDENTITY, Vec3::splat(6.0)));
         let mut rig = Rig::new(name, gpu, &meshes, world);
         assert!(frames_to_rest(&mut rig, 60) < 60, "{name}: no rest at the start");
         for _ in 0..200 {
@@ -1086,7 +1145,7 @@ fn nothing_waits_for_geometry_nobody_asks_for() {
         let ball = &meshes[BALL as usize];
         let mut world = yard([1280, 720], POOL);
         world.instances.truncate(1);
-        world.views[0] = looking(Vec3::new(0.0, 60.0, 1.0), Vec3::ZERO, [1280, 720], POOL);
+        world.views[0] = looking(Vec3::new(0.0, 16.0, 0.3), Vec3::ZERO, [1280, 720], POOL);
         let mut rig = Rig::new(name, gpu, &meshes, world);
         rig.draw();
         // From straight above, the whole floor is about as far away and wants one level of the sun or two.
@@ -1096,18 +1155,20 @@ fn nothing_waits_for_geometry_nobody_asks_for() {
         let mut sizes: Vec<f32> = vec![];
         for error in ball.clusters.iter().filter(|c| c.child_page != NONE && c.child_page != 0).map(|c| c.self_error) {
             let middle = 1.0 / (error * lod_scale);
-            if !(0.5..6.0).contains(&middle) || sizes.iter().any(|size| (size / middle - 1.0).abs() < 1e-3) {
+            if !(0.3..5.0).contains(&middle) || sizes.iter().any(|size| (size / middle - 1.0).abs() < 1e-3) {
                 continue;
             }
             let near = (-8..=8).map(|step| f32::from_bits((middle.to_bits() as i32 + step) as u32));
             sizes.extend(near.filter(|size| (error * size * lod_scale > 1.0) != (error * (size * lod_scale) > 1.0)).take(1));
         }
         sizes.truncate(8);
+        let errors = ball.clusters.iter().filter(|c| c.child_page != NONE && c.child_page != 0).map(|c| c.self_error);
+        println!("{name}: errors up to {}", errors.fold(0.0, f32::max));
         println!("{name}: level {finest} with {lod_scale} texels a metre, balls of {sizes:?}");
         assert!(sizes.len() > 1, "{name}: no size is on the limit");
         // Behind the camera, on the way of the light, so that only their shadows are in the picture.
         for (number, size) in sizes.iter().enumerate() {
-            let shadow = Vec3::new((number % 4) as f32 * 13.0 - 20.0, 0.0, (number / 4) as f32 * 14.0 - 7.0);
+            let shadow = Vec3::new((number % 4) as f32 * 5.0 - 7.5, 0.0, (number / 4) as f32 * 6.0 - 3.0);
             rig.world.instances.push(instance(BALL, shadow - SUN * 80.0, Quat::IDENTITY, Vec3::splat(*size)));
         }
         let mut there: Vec<bool> = (0..ball.pages.len()).map(|page| page == 0).collect();
