@@ -6,9 +6,11 @@
 //! models are cooked by `CookService` into the project's cache, their pages stream in, and every step of the
 //! renderer's frame runs in its order.
 //!
-//! Each camera gives a lit picture and one with a colour for each cluster. The lit one is the mean of `samples`
-//! frames that differ by a part of a pixel, which stands in for TAA, and as long as the renderer has no
-//! tone mapping the exposure and AgX happen here.
+//! Each camera gives a lit picture and one with a colour for each cluster. The lit one is what a window shows once the
+//! antialiasing has come to rest, with the bloom and the renderer's own exposure and tone map.
+//!
+//! With `light` the light before all of that is saved too, in cd/m² and as three floats for each pixel, the mean of
+//! `samples` frames that differ by a part of a pixel. Each `region=` then says how bright it is.
 //!
 //! With `walk` it goes the show's walk instead, in every light or in the one that `only` names. The walk is the same
 //! steps each time, so two runs can be compared: `walk_<light>_<backend>.csv` has the time and the triangles of each
@@ -71,6 +73,7 @@ struct Options {
     times: Option<usize>,
     regions: Vec<Region>,
     film: bool,
+    light: bool,
     parts: Parts,
 }
 
@@ -95,6 +98,7 @@ fn options() -> Outcome<Options> {
         times: None,
         regions: vec![],
         film: false,
+        light: false,
         parts: Parts::default(),
     };
     for arg in args {
@@ -103,6 +107,7 @@ fn options() -> Outcome<Options> {
             None if arg == "cook" => options.cook = true,
             None if arg == "walk" => options.walk = true,
             None if arg == "film" => options.film = true,
+            None if arg == "light" => options.light = true,
             None if arg == "dx12" => options.vulkan = false,
             Some(("show", file)) => options.show = file.into(),
             Some(("only", name)) => options.only = Some(name.into()),
@@ -178,10 +183,8 @@ fn main() -> Outcome<()> {
                 times(&mut stage, &name, camera, light, &options, frames)?;
                 continue;
             }
-            let mut view = camera.view(options.size);
-            view.settings.gtao = options.parts.gtao;
-            view.settings.reflections = options.parts.reflections;
-            let fill = stage.look(view, light);
+            let view = still::view_of(&stage, camera, light, &options);
+            stage.look(view.clone(), light);
             println!(
                 "{} triangles in {} instances of {} meshes",
                 stage.source_triangles(),
@@ -190,7 +193,16 @@ fn main() -> Outcome<()> {
             );
             stage.settle()?;
             let ending = stage.name.to_lowercase();
-            let picture = lit(&mut stage, exposure(fill.ev + camera.ev), light.balance(), options.samples)?;
+            if options.light {
+                bright(&mut stage, &name, &options)?;
+            }
+            stage.look(view, light);
+            stage.like_a_window(Some(options.parts));
+            let mut picture = stage.shown()?;
+            for _ in 1..still::SETTLE {
+                picture = stage.shown()?;
+            }
+            stage.like_a_window(None);
             save(&options.pictures.join(format!("{name}_{ending}.png")), options.size, &picture)?;
             let shot = stage.clusters()?;
             save(
@@ -293,6 +305,22 @@ fn walk(stage: &mut Stage, show: &Show, light: &Light, options: &Options) -> Out
         most.clusters, most.triangles, most.missing, most.overflow
     );
     println!("  light probes were marked in {marked} steps, {faces} faces of them were drawn");
+    Ok(())
+}
+
+/// The light of a picture before antialiasing, bloom, exposure and tone map.
+fn bright(stage: &mut Stage, name: &str, options: &Options) -> Outcome<()> {
+    let mut sum = vec![Vec3::ZERO; (options.size[0] * options.size[1]) as usize];
+    for sample in 0..options.samples {
+        let light = stage.shoot([halton(sample + 1, 2) - 0.5, halton(sample + 1, 3) - 0.5])?;
+        sum.iter_mut().zip(light).for_each(|(sum, light)| *sum += light / options.samples as f32);
+    }
+    for region in &options.regions {
+        let (mean, count) = region.pixels(options.size).fold((Vec3::ZERO, 0), |(all, count), at| (all + sum[at], count + 1));
+        let mean = mean / count.max(1) as f32;
+        println!("  {:<14} {:.0} cd/m², {mean:.0}", region.name, mean.dot(Vec3::new(0.2126, 0.7152, 0.0722)));
+    }
+    std::fs::write(options.pictures.join(format!("{name}.light")), bytemuck::cast_slice(&sum))?;
     Ok(())
 }
 

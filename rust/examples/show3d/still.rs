@@ -12,7 +12,7 @@ use crate::stage::{Bin, Stage};
 use crate::{Options, Outcome, save};
 
 /// Frames for the antialiasing to come to rest. It counts up to 40 of them, and what it began with has to fade.
-const SETTLE: u32 = 200;
+pub const SETTLE: u32 = 200;
 /// Steps of 255 from which on a change of one pixel is easy to see.
 pub const SEEN: u8 = 8;
 
@@ -33,7 +33,7 @@ impl Region {
         Ok(Self { name: name.into(), at: [x, y], size: [width, height] })
     }
 
-    fn pixels(&self, [width, height]: [u32; 2]) -> impl Iterator<Item = usize> + use<> {
+    pub fn pixels(&self, [width, height]: [u32; 2]) -> impl Iterator<Item = usize> + use<> {
         let [left, top] = self.at;
         let [right, bottom] = [(left + self.size[0]).min(width), (top + self.size[1]).min(height)];
         (top..bottom).flat_map(move |y| (left..right).map(move |x| (y * width + x) as usize))
