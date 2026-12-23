@@ -424,7 +424,7 @@ impl Boxes {
             let lights = scene.lights.clone();
             let mut studio = Studio { gpu, scene, passes, world, frame };
             let capture = self.capture.get_or_insert_with(|| Capture::plain(gpu, SIDE, 1));
-            capture.draw(&mut studio, from, step, |encoder, targets| {
+            capture.draw(&mut studio, from, step, true, |encoder, _, targets| {
                 let to = part(&kit.sharp, step, 0);
                 let entries = [
                     (0, BindingResource::TextureView(&targets.hdr.view)),

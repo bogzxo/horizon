@@ -169,7 +169,9 @@ pub fn run() -> Outcome<()> {
             studio.camera = Camera { position: shot.from, rotation: towards(shot.to - shot.from), projection, near: 0.05 };
             let fill = hour.fill(show.room.as_ref(), shot.from);
             if let Some(environment) = studio.world.get_mut::<WorldEnvironment3D>(surroundings) {
-                *environment = look(hour, Fill { ev: fill.ev + shot.ev, ..fill }, probes);
+                // What the show has in the place of light that bounces is another one in the room, and there the probes know it.
+                let ambient = if probes { hour.fill(show.room.as_ref(), Vec3::splat(1.0e4)).ambient } else { fill.ambient };
+                *environment = look(hour, Fill { ev: fill.ev + shot.ev, ambient, ..fill }, probes);
                 environment.fog_density = fog;
             }
             studio.extractor.cut();
@@ -181,8 +183,8 @@ pub fn run() -> Outcome<()> {
 }
 
 fn look(light: &Light, fill: Fill, probes: bool) -> WorldEnvironment3D {
-    let strongest = if probes { 0.0 } else { fill.ambient.max_element() };
-    let ambient = fill.ambient / fill.ambient.max_element().max(1e-6);
+    let strongest = fill.ambient.max_element();
+    let ambient = fill.ambient / strongest.max(1e-6);
     WorldEnvironment3D {
         ambient: Color::rgb(ambient.x, ambient.y, ambient.z).srgb(),
         ambient_intensity: strongest * std::f32::consts::PI,

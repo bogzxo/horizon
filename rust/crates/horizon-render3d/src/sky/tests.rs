@@ -70,6 +70,11 @@ fn a_clear_day_has_the_light_of_one() {
             );
             assert!(sun.contains(&luminance(direct)), "{direct}");
             assert!(sky.contains(&luminance(from_sky)), "{from_sky}");
+            // The mean of what was measured under clear skies (IES, 1984).
+            let measured = 800.0 + 15_500.0 * elevation.to_radians().sin().sqrt();
+            if elevation > 5.0 {
+                assert!((luminance(from_sky) / measured - 1.0).abs() < 0.35, "{from_sky} for {measured}");
+            }
             assert!(red_over_blue.contains(&(direct.x / direct.z)), "{direct}");
             if elevation > 5.0 {
                 assert!(from_sky.z > from_sky.x * 1.3, "the sky is blue: {from_sky}");
@@ -156,7 +161,15 @@ fn a_change_of_sky_shows_in_its_own_frame() {
         for at in [0, 1, 0, 2, 1, 3, 2, 3, 0, 3, 1, 2, 0] {
             stage.world.environment = kinds[at].1;
             let shot = stage.shoot(&rig);
-            assert!(shot.hdr == alone[at].hdr, "{} {} after another sky", rig.name, kinds[at].0);
+            let differ = shot.hdr.iter().zip(&alone[at].hdr).filter(|(a, b)| a != b);
+            let most = differ.clone().map(|(a, b)| ((*a - *b).abs() / b.max(Vec3::splat(1.0e-3))).max_element()).fold(0.0, f32::max);
+            let ground = shot.depth.iter().zip(&alone[at].depth).filter(|(a, b)| a != b).count();
+            // Some pixels turn out one step of a half float apart now and then on DX12. Another sun would change all of them.
+            assert!(
+                most < 1.0e-3,
+                "{} {} after another sky: {} pixels differ, by {most:.2e} at most, {ground} in depth",
+                rig.name, kinds[at].0, differ.count()
+            );
             if at == 3 {
                 assert_eq!(light(&rig, &mut stage).sun, [7.0, 8.0, 9.0], "without a sky nothing dims the sun");
                 assert!(shot.hdr.iter().zip(&shot.depth).all(|(c, d)| *d > 0.0 || *c == Vec3::ZERO));

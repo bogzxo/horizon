@@ -441,6 +441,11 @@ impl Stage {
         encoder
     }
 
+    /// All light probes, those that are still to be drawn, and the faces that the last frame drew.
+    pub fn light_probes(&self) -> [u32; 3] {
+        self.passes.gi.counts()
+    }
+
     /// Draws frames until no page is missing.
     pub fn settle(&mut self) -> Outcome<()> {
         let mut quiet = 0;

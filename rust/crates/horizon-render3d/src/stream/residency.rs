@@ -113,6 +113,7 @@ pub struct Residency<B> {
     marks: u64,
     missing: Vec<u32>,
     resident: u32,
+    came: u64,
 }
 
 impl<B> Residency<B> {
@@ -129,6 +130,7 @@ impl<B> Residency<B> {
             marks: 0,
             missing: vec![],
             resident: 0,
+            came: 0,
         }
     }
 
@@ -161,6 +163,15 @@ impl<B> Residency<B> {
     }
     fn state(&self, page: u32) -> State {
         self.page(page).map_or(State::Absent, |p| p.state)
+    }
+
+    pub fn is_reading(&self) -> bool {
+        self.reads > 0
+    }
+
+    /// Pages that ever became resident.
+    pub fn came(&self) -> u64 {
+        self.came
     }
 
     pub fn is_resident(&self, page: u32) -> bool {
@@ -398,6 +409,7 @@ impl<B> Residency<B> {
             self.slots[slot as usize] = Some(page);
             self.reads -= 1;
             self.resident += 1;
+            self.came += 1;
             filled += 1;
             if let Some(entry) = self.page_mut(page) {
                 entry.state = State::Resident { slot };

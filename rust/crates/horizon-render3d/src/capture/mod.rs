@@ -76,6 +76,8 @@ const STEPS: &[Step] = &[
     Step::Gi,
     Step::Lighting,
 ];
+/// So many of them give the shape of what is around, without any light.
+const SHAPE: usize = 7;
 
 /// Views that a folder keeps something for: those of the world, and behind them the faces, if there are any.
 pub fn view_slots(ctx: &FrameContext<'_>) -> usize {
@@ -173,9 +175,16 @@ impl Capture {
         }
     }
 
-    /// Draws one face from a place in the world and leaves what it shows in `faces`. `finish` may add commands that read it, or
-    /// the images of the face.
-    pub fn draw(&mut self, studio: &mut Studio<'_>, place: Vec3, face: u32, finish: impl FnOnce(&mut wgpu::CommandEncoder, &ViewResources)) {
+    /// Draws one face from a place in the world and leaves what it shows in `faces`, without its light if `lit` is false.
+    /// `finish` may add commands that read it, what the passes left in the scene, or the images of the face.
+    pub fn draw(
+        &mut self,
+        studio: &mut Studio<'_>,
+        place: Vec3,
+        face: u32,
+        lit: bool,
+        finish: impl FnOnce(&mut wgpu::CommandEncoder, &SceneResources, &ViewResources),
+    ) {
         let side = self.targets.size[0];
         let Studio { gpu, scene, passes, world, frame } = studio;
         let camera = Camera {
@@ -223,7 +232,7 @@ impl Capture {
 
         let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("cube face") });
         let bvh_levels = passes.stream.bvh_levels();
-        for step in STEPS {
+        for step in if lit { STEPS } else { &STEPS[..SHAPE] } {
             if *step == Step::ShadowPages {
                 encoder.copy_buffer_to_buffer(&self.still, 0, &self.targets.uniform, 0, size_of::<GpuView>() as u64);
             }
@@ -252,7 +261,7 @@ impl Capture {
             }
             pass.dispatch_workgroups(SIDE / 8, SIDE / 8, 1);
         }
-        finish(&mut encoder, &self.targets);
+        finish(&mut encoder, scene, &self.targets);
         gpu.queue.submit([encoder.finish()]);
     }
 
@@ -296,6 +305,11 @@ impl Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shape_is_there_before_the_light() {
+        assert_eq!(STEPS[SHAPE - 1], Step::HardwareRaster(Occlusion::First));
+    }
 
     #[test]
     fn six_faces_see_every_direction_once() {

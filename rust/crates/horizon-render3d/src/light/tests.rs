@@ -853,6 +853,40 @@ fn deferred_image_matches_cpu_reference() {
     });
 }
 
+/// Whatever a filter does from frame to frame, TAA hides it, and everybody who plays without TAA sees it.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_still_picture_without_taa_stays_as_it_is() {
+    Rig::each(module_path!(), "a_still_picture_without_taa_stays_as_it_is", |rig| {
+        let eye = looking(Vec3::new(1.0, 2.4, 6.5), Vec3::new(0.0, 1.0, -2.0));
+        let mut stage = Stage::new(&rig, gi_view([640, 360], eye, GiMode::Off));
+        stage.world.views[0].settings.taa = false;
+        set_scene(&mut stage);
+        stage.world.lights = three_lights(400.0);
+        stage.world.lights.iter_mut().for_each(|light| light.shadow = LIGHT_CASTS_SHADOWS);
+        stage.world.environment = GpuEnvironment {
+            sun_direction: sun_from(35.0, 60.0),
+            sun_cos_radius: 0.265f32.to_radians().cos(),
+            sun_color: [100.0, 90.0, 70.0],
+            ambient: [2.0, 3.0, 5.0],
+            flags: SUN_SHADOWS,
+            ..Default::default()
+        };
+        stage.settle(&rig);
+        // Until every page of the shadows is drawn.
+        for _ in 0..40 {
+            stage.shoot(&rig);
+        }
+        let first = stage.shoot(&rig).hdr;
+        for frame in 1..=8 {
+            let now = stage.shoot(&rig).hdr;
+            let swings = now.iter().zip(&first).filter(|(a, b)| (**a - **b).abs().max_element() > 0.01 * b.max_element()).count();
+            println!("{} after {frame} frames {swings} of {} px are others", rig.name, now.len());
+            assert_eq!(swings, 0);
+        }
+    });
+}
+
 /// Without an atmosphere and without GI.
 fn expected_light(stage: &Stage, shot: &Shot, table: &[Vec3]) -> Vec<DVec3> {
     let view = &stage.world.views[0];

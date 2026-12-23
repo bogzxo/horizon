@@ -10,8 +10,10 @@ struct ProbeVolume {                  // 144 bytes
     spacing: vec3<f32>, blend: f32,   // metres between two, and over which the volume fades at its edge
     share: f32, pad0: f32, pad1: f32, pad2: f32,   // 0 while its probes have no light yet
 }
-struct ProbeVolumes {                 // 16 + 16 * 144 bytes, uniform. The first one that has a point wins
+struct ProbeVolumes {                 // 32 + 16 * 144 bytes, uniform. The first one that has a point wins
     count: u32, columns: u32, rows: u32, pad: u32,   // tiles of `probe_light`
+    // Lux that stand for what surfaces send back wherever no volume is. Inside of them the probes know it.
+    ambient: vec3<f32>, pad1: f32,
     volumes: array<ProbeVolume, 16>,
 }
 @group(1) @binding(0) var<uniform> probe_volumes: ProbeVolumes;
@@ -84,6 +86,29 @@ fn sight_around(v: ProbeVolume, cell: vec3<i32>, in_cell: vec3<f32>) -> array<f3
     return seen;
 }
 
+/// The light outside of all volumes, with these lux from the sky, and the share of the sky in it.
+fn light_outside(sky: vec3<f32>) -> vec4<f32> {
+    let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let all = sky + probe_volumes.ambient;
+    return vec4<f32>(all, clamp(dot(sky, luma) / max(dot(all, luma), 1.0e-6), 0.0, 1.0));
+}
+
+/// How well each of the 8 probes of a cell sees the way from a point to itself, a place and a half before the surface. For
+/// points in a corner: at the foot of a kerb every place in front of it lies half in the ground, and none of them is seen.
+fn sight_towards(v: ProbeVolume, cell: vec3<f32>, p: vec3<f32>, normal: vec3<f32>, far: f32) -> array<f32, 8> {
+    var seen: array<f32, 8>;
+    for (var i = 0u; i < 8u; i++) {
+        let c = cell + vec3<f32>(vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u));
+        let index = v.first + u32(c.x) + v.counts.x * (u32(c.y) + v.counts.y * u32(c.z));
+        let way = to_world(v.to_world, c) + probe_places[index].xyz - p;
+        // Whoever stands behind the surface knows another room.
+        if dot(way, normal) <= 0.0 { continue; }
+        let before = to_world(v.to_grid, p + way * min(far / max(length(way), 1.0e-4), 1.0)) - cell;
+        seen[i] = f32((sight_of(v, vec3<i32>(cell), vec3<i32>(floor(before * f32(SIGHT)))).x >> i) & 1u);
+    }
+    return seen;
+}
+
 /// The light of a volume's probes at a point of a surface: lux in rgb, and the share of the sky. 0 where no probe sees it.
 fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>) -> vec4<f32> {
     let last = vec3<f32>(v.counts) - 1.0;
@@ -92,10 +117,11 @@ fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f
     let place = max(v.spacing.x, max(v.spacing.y, v.spacing.z)) / f32(SIGHT);
     var sum = vec4<f32>(0.0);
     var weight = 0.0;
-    for (var out = 1.0; out < 2.5 && weight <= 0.0; out += 1.0) {
-        let before = clamp(to_world(v.to_grid, p + normal * place * out), vec3<f32>(0.0), last);
+    for (var out = 1.0; out < 3.5 && weight <= 0.0; out += 1.0) {
+        let before = clamp(to_world(v.to_grid, p + normal * place * min(out, 2.0)), vec3<f32>(0.0), last);
         let cell = clamp(floor(before), vec3<f32>(0.0), last - 1.0);
-        let seen = sight_around(v, vec3<i32>(cell), before - cell);
+        var seen: array<f32, 8>;
+        if out < 2.5 { seen = sight_around(v, vec3<i32>(cell), before - cell); } else { seen = sight_towards(v, cell, p, normal, place * 1.5); }
         let part = clamp(grid - cell, vec3<f32>(0.0), vec3<f32>(1.0));
         for (var i = 0u; i < 8u; i++) {
             if seen[i] <= 0.0 { continue; }

@@ -25,13 +25,19 @@ const PI = 3.14159265;
 const SPACE = 100.0;                  // height of the top
 const GROUND_ALBEDO = 0.2;
 
-struct Air { rayleigh: vec3<f32>, mie: f32, loss: vec3<f32> }
+/// What haze scatters and takes away in a kilometre at the ground. An optical depth of 0.065 in green, as over land on a clear
+/// day, a tenth of it soot, and more in blue than in red (Angstrom's exponent of 1.3). With the 0.01 of the purest air the sky
+/// gave 7,200 lux at noon, half of what is measured.
+const HAZE = vec3<f32>(0.0370, 0.0488, 0.0652);
+const HAZE_LOSS = vec3<f32>(0.0412, 0.0542, 0.0724);
+
+struct Air { rayleigh: vec3<f32>, mie: vec3<f32>, loss: vec3<f32> }
 fn air_at(height: f32) -> Air {
     let rayleigh = exp(-height / 8.0);
     let mie = exp(-height / 1.2);
     let ozone = max(1.0 - abs(height - 25.0) / 15.0, 0.0);
     let scattered = vec3<f32>(5.802e-3, 13.558e-3, 33.1e-3) * rayleigh;
-    return Air(scattered, 3.996e-3 * mie, scattered + 8.396e-3 * mie + vec3<f32>(0.650e-3, 1.881e-3, 0.085e-3) * ozone);
+    return Air(scattered, HAZE * mie, scattered + HAZE_LOSS * mie + vec3<f32>(0.650e-3, 1.881e-3, 0.085e-3) * ozone);
 }
 
 /// A ray by its start's height and the cosine of its angle with the vertical there. Differences of squared radii, which are

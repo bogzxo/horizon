@@ -29,7 +29,7 @@ fn layouts_match_wgsl() {
         assert_eq!(found, offsets, "{name}: WGSL is on the left");
     };
     check(&PASSES[LOOKUP], "ProbeVolume", size_of::<GpuVolume>(), &[0, 48, 96, 108, 112, 124, 128, 132, 136, 140]);
-    check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16]);
+    check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16, 28, 32]);
     check(&PASSES[LIGHT], "Gather", size_of::<GpuGather>(), &[0, 48, 60, 64, 76, 80, 92]);
     check(&PASSES[LIGHT], "Answer", 48, &[0, 4, 8, 12, 16, 28, 32, 44]);
     assert_eq!(offset_of!(GpuVolumes, tiles), 4);
@@ -256,7 +256,7 @@ fn compare(paper: &Paper, rig: &Rig, stage: &Stage, name: &str, paths: usize) ->
     let found = lux(rig, stage, name);
     let (size, camera) = (stage.targets.size, stage.world.views[0].camera);
     let mut random = Random(77);
-    let (mut off, mut all, mut bias) = (0.0, 0.0, Vec3::ZERO);
+    let (mut off, mut total, mut bias) = (0.0, Vec3::ZERO, Vec3::ZERO);
     let mut each = vec![];
     let mut image = vec![Vec3::ZERO; found.len()];
     for y in (2..size[1]).step_by(9) {
@@ -271,22 +271,27 @@ fn compare(paper: &Paper, rig: &Rig, stage: &Stage, name: &str, paths: usize) ->
             }
             let difference = (found[pixel] - expected).abs().dot(LUMA);
             off += difference;
-            all += expected.dot(LUMA);
+            total += expected;
             bias += found[pixel] - expected;
             each.push(difference / expected.dot(LUMA).max(1.0e-6));
         }
     }
     picture(&format!("{name}_paper"), size, &image);
     each.sort_by(f32::total_cmp);
+    let all = total.dot(LUMA);
+    let colors = bias / total * 100.0;
     println!(
-        "{:6} {name}: mean error {:.1} % of the mean light of {:.1} lux; of a pixel's own light {:.1} % in the mean, {:.1} % for the middle one, {:.1} % for the 95th of 100; the sum is {:+.1} % off",
+        "{:6} {name}: mean error {:.1} % of the mean light of {:.1} lux; of a pixel's own light {:.1} % in the mean, {:.1} % for the middle one, {:.1} % for the 95th of 100; the sum is {:+.1} % off, red, green and blue {:+.1}, {:+.1} and {:+.1} %",
         rig.name,
         off / all * 100.0,
         all / each.len() as f32,
         each.iter().sum::<f32>() / each.len() as f32 * 100.0,
         each[each.len() / 2] * 100.0,
         each[each.len() * 95 / 100] * 100.0,
-        bias.dot(LUMA) / all * 100.0
+        bias.dot(LUMA) / all * 100.0,
+        colors.x,
+        colors.y,
+        colors.z
     );
     off / all
 }
@@ -425,6 +430,24 @@ fn opened_door_lights_the_room() {
     });
 }
 
+/// In Hex a click marks things. That is a change of the instances, but none of the light.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_mark_starts_no_probe_again() {
+    Rig::each(module_path!(), "a_mark_starts_no_probe_again", |rig| {
+        let (paper, camera) = window_room();
+        let mut stage = paper.stage(&rig, camera);
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        stage.world.moved = vec![0..1];
+        for only_marks in [true, false] {
+            stage.world.only_marks = only_marks;
+            run(&rig, &mut stage, 1);
+            assert_eq!(stage.passes.gi.probes_left() == 0, only_marks);
+        }
+    });
+}
+
 /// A lamp goes to three times its strength, and no pixel gets there in steps that show.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
@@ -520,6 +543,54 @@ fn sunlit_window_lights_a_room() {
         bake(&rig, &mut stage);
         let error = compare(&paper, &rig, &stage, "window", 1024);
         assert!(error < 0.2, "{error}");
+    });
+}
+
+/// Every start of a game takes another number of frames for the same probes. They still stand in the same places and find the
+/// same light.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn probes_are_the_same_at_every_start() {
+    Rig::each(module_path!(), "probes_are_the_same_at_every_start", |rig| {
+        let (mut paper, camera) = window_room();
+        paper.lamps.push((Vec3::new(1.0, 2.2, 1.0), Vec3::new(900.0, 700.0, 400.0)));
+        let mut first: Option<(Vec<[f32; 4]>, Vec<Vec3>)> = None;
+        let mut farthest_of_all = 0.0f32;
+        let (mut most_of_all, mut worst_of_all) = (0.0f32, 0.0f32);
+        for faces in [384, 45, 111, 384] {
+            let mut stage = paper.stage(&rig, camera);
+            stage.world.views[0].settings.light_probe_faces = faces;
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            let field = stage.passes.gi.field.as_ref().unwrap();
+            let count = field.grids.iter().map(Grid::len).sum::<u32>() as usize;
+            let places: Vec<[f32; 4]> = stage.buffer(&rig, &field.places);
+            let light = texels(&rig, &field.light.view);
+            let Some((old_places, old_light)) = &first else {
+                first = Some((places, light));
+                continue;
+            };
+            let far = |(a, b): (&[f32; 4], &[f32; 4])| {
+                if a[3] == b[3] { Vec3::from_slice(a).distance(Vec3::from_slice(b)) * a[3] } else { f32::INFINITY }
+            };
+            let farthest = places.iter().zip(old_places).take(count).map(far).fold(0.0, f32::max);
+            let most = old_light.iter().map(|l| l.dot(LUMA)).fold(0.0, f32::max);
+            let other = |(a, b): (&Vec3, &Vec3)| (*a - *b).abs().dot(LUMA) / (b.dot(LUMA) + most * 1.0e-4);
+            let mut others: Vec<_> = light.iter().zip(old_light).map(other).collect();
+            others.sort_by(f32::total_cmp);
+            let at = |part: usize| others[(others.len() - 1) * part / 1000] * 100.0;
+            println!(
+                "{:6} {faces} faces a frame: places up to {farthest:.6} m apart, light {:.3} % apart for 99 of 100 texels, {:.3} % at most",
+                rig.name, at(990), at(1000)
+            );
+            farthest_of_all = farthest_of_all.max(farthest);
+            most_of_all = most_of_all.max(at(990));
+            worst_of_all = worst_of_all.max(at(1000));
+        }
+        assert_eq!(farthest_of_all, 0.0);
+        // A picture shows a step of about 1 %, and a pixel mixes the light of up to eight probes. The shadows a probe is drawn
+        // with depend a little on how many are drawn in a frame.
+        assert!(most_of_all < 1.0 && worst_of_all < 5.0, "{most_of_all} {worst_of_all}");
     });
 }
 

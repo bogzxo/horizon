@@ -33,6 +33,6 @@ fn cs_light_probes(@builtin(global_invocation_id) id: vec3<u32>) {
         light += volume_light(probe_volumes.volumes[i], p, n, bent) * share;
         rest -= share;
     }
-    if rest > 0.001 { light += vec4<f32>(sky_irradiance(sky_light, bent), 1.0) * rest; }
+    if rest > 0.001 { light += light_outside(sky_irradiance(sky_light, bent)) * rest; }
     textureStore(indirect, id.xy, vec4<f32>(min(light.rgb, vec3<f32>(60000.0)), light.a));
 }
