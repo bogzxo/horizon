@@ -9,7 +9,7 @@
 //! what each shape costs at which distance.
 //!
 //! Settings: `bare` for a report without pictures, `scene=meadow|forest|street|all`, `project=<the Bistro show folder>` for the street,
-//! `size=2560x1440`, `frames=1200`, `wind=on|off` (does nothing yet), `gi=sky|probes`, `preset=low|balanced|high`
+//! `size=2560x1440`, `frames=1200`, `wind=0.4` from 0 to 1, `gi=sky|probes`, `preset=low|balanced|high`
 //! (also as `HORIZON_PRESET`), `parts` for the parts of a tree near by, `vulkan`, `software=24` for the pixels up to which the
 //! compute raster draws a cluster, and the sizes `grass=`, `flowers=`, `trees=`, `forest_grass=`, `ferns=`. The
 //! folders can also be `PLANTS3D_PLANTS` and `PLANTS3D_PROJECT`.
@@ -70,7 +70,6 @@ mod run {
         scene: String,
         frames: u32,
         bare: bool,
-        wind: bool,
         options: Options,
         sizes: Sizes,
     }
@@ -94,7 +93,6 @@ mod run {
             scene: "all".into(),
             frames: 1200,
             bare: false,
-            wind: false,
             options: Options {
                 vulkan: false,
                 size: [2560, 1440],
@@ -102,6 +100,7 @@ mod run {
                 preset: std::env::var("HORIZON_PRESET").ok(),
                 parts: false,
                 software: None,
+                wind: 0.0,
             },
             sizes: Sizes::default(),
         };
@@ -119,8 +118,7 @@ mod run {
                     settings.scene = name.into();
                 }
                 Some(("frames", count)) => settings.frames = count.parse::<u32>()?.max(2),
-                Some(("wind", "on")) => settings.wind = true,
-                Some(("wind", "off")) => settings.wind = false,
+                Some(("wind", strength)) => settings.options.wind = strength.parse()?,
                 Some(("gi", "sky")) => settings.options.probes = false,
                 Some(("gi", "probes")) => settings.options.probes = true,
                 Some(("size", size)) => {
@@ -275,7 +273,7 @@ mod run {
                     let time = SECONDS * number as f32 / (settings.frames - 1) as f32;
                     frames.push(stage.step(&scene, time)?);
                 }
-                let text = crate::report::write(&stage, &scene, settings.options.size, settings.wind, &frames);
+                let text = crate::report::write(&stage, &scene, settings.options.size, settings.options.wind, &frames);
                 print!("{text}");
                 std::fs::write(settings.out.join(format!("report_{name}.txt")), text)?;
                 if settings.bare {

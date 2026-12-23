@@ -14,6 +14,7 @@ use crate::core::threading::WorkScheduler;
 use crate::core::Stopwatch;
 use crate::graphics::GraphicsDevice;
 use crate::render3d::nanite::gpu::{GpuEnvironment, GpuLight, GpuMaterial};
+use crate::render3d::wind::Wind;
 use crate::render3d::{
     Caps3D, DebugView, GpuLayers, LightStore, PageJobs, PickAnswer, PickTicket, Render3D, RenderWorld3D, Settings3D,
     Stats3D, View3D,
@@ -225,6 +226,7 @@ pub struct SceneRenderer3D {
     /// How the views of the last frame were drawn.
     looks: Vec<([u32; 2], Settings3D, DebugView, Option<[f32; 3]>)>,
     shine: Shine,
+    wind: Option<Wind>,
 }
 
 /// What the last frame's picture was made of beside its shapes, of which the world says itself what is new.
@@ -307,6 +309,7 @@ impl SceneRenderer3D {
             settled: QUIET,
             looks: vec![],
             shine: Shine::default(),
+            wind: None,
         }
     }
 
@@ -385,7 +388,9 @@ impl SceneRenderer3D {
             || !frame.textures.is_empty()
             || !frame.moved.is_empty()
             || !frame.views.iter().all(still)
-            || self.shine.changes(frame);
+            || self.shine.changes(frame)
+            // What sways is somewhere else at every moment.
+            || self.wind.replace(frame.wind).is_some_and(|before| before != frame.wind && (before.blows() || frame.wind.blows()));
         let look = |view: &View3D| (view.extent, view.settings.clone(), view.debug, view.outline);
         let same = !switched && self.looks.iter().cloned().eq(frame.views.iter().map(look));
         if !same {

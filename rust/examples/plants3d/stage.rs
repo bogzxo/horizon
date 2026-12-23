@@ -35,6 +35,8 @@ pub struct Options {
     pub parts: bool,
     /// `Settings3D::sw_max_px`.
     pub software: Option<f32>,
+    /// Strength of the wind, 0 for none.
+    pub wind: f32,
 }
 
 /// What one frame of the path gave.
@@ -79,6 +81,7 @@ pub struct Stage {
     /// Before [`finer`](Self::finer).
     threshold_px: f32,
     probes: bool,
+    wind: f32,
     size: [u32; 2],
     camera: Camera,
     frames: u32,
@@ -219,6 +222,7 @@ impl Stage {
             threshold_px: settings.threshold_px,
             settings,
             probes: options.probes,
+            wind: options.wind,
             size: options.size,
             camera: Camera::default(),
             frames: 0,
@@ -228,6 +232,7 @@ impl Stage {
 
     /// Sets the camera, its light and the ball to a time of the path.
     fn go(&mut self, scene: &World, time: f32) {
+        self.extractor.set_time(time.into());
         let (from, to) = scene.eye(time);
         let projection = Projection3D::Perspective { fov: scene.fov };
         self.camera = Camera { position: from, rotation: towards(to - from), projection, near: 0.05 };
@@ -244,6 +249,7 @@ impl Stage {
                 tonemap: ToneMap3D::Agx,
                 exposure: Exposure3D::Manual,
                 exposure_ev100: fill.ev,
+                wind_strength: self.wind,
                 ..Default::default()
             };
         }

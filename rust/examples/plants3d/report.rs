@@ -72,7 +72,7 @@ fn time(frames: &[Frame], steps: &[&str]) -> String {
     }
 }
 
-pub fn write(stage: &Stage, scene: &World, size: [u32; 2], wind: bool, frames: &[Frame]) -> String {
+pub fn write(stage: &Stage, scene: &World, size: [u32; 2], wind: f32, frames: &[Frame]) -> String {
     let mut text = String::new();
     let out = &mut text;
     let count = |f: fn(&Frame) -> u64| match spread(frames.iter().map(f)) {
@@ -84,7 +84,7 @@ pub fn write(stage: &Stage, scene: &World, size: [u32; 2], wind: bool, frames: &
     let _ = writeln!(out, "{} on {}, {}x{}", stage.device_name, stage.backend, size[0], size[1]);
     let _ = writeln!(out, "settings: {}", stage.settings_name);
     let _ = writeln!(out, "camera path of 20 s in {} frames", frames.len());
-    let _ = writeln!(out, "wind: {} (does nothing: there is no wind yet)", if wind { "on" } else { "off" });
+    let _ = writeln!(out, "wind: {wind}");
     let _ = writeln!(out, "\nPlaced:");
     for (what, number) in &scene.counts {
         let _ = writeln!(out, "  {what}: {number}");
