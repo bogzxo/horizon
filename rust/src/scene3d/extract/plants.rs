@@ -146,7 +146,7 @@ impl Extractor3D {
                     } else if let Some(from) = own(i) {
                         imported(from, &ready.textures, metres, &mut self.textures, &mut shared.textures)
                     } else {
-                        GpuMaterial::default()
+                        GpuMaterial::default().into()
                     }
                 }));
                 shared.materials = Some(run);

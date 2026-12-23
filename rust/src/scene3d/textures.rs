@@ -219,11 +219,19 @@ impl TextureTable {
 
     /// What goes into the material. 0, which is no texture, until the renderer gets it.
     pub fn handle(&self, texture: TextureUse) -> u32 {
-        let id = match texture {
+        self.picture(texture).zip(self.set.as_ref()).map_or(0, |(id, set)| set.handle(id).into())
+    }
+
+    /// Which picture the handle is of, whatever its size. `None` while there is no handle.
+    pub fn shown(&self, texture: TextureUse) -> Option<CookId> {
+        self.picture(texture).filter(|_| self.handle(texture) != 0)
+    }
+
+    fn picture(&self, texture: TextureUse) -> Option<CookId> {
+        match texture {
             TextureUse::Named(at) => self.named[at as usize].current,
             TextureUse::File(id) => Some(id),
-        };
-        id.zip(self.set.as_ref()).map_or(0, |(id, set)| set.handle(id).into())
+        }
     }
 
     /// Whether [`handle`](Self::handle) says something else since [`version`](Self::version) was that.

@@ -3,13 +3,16 @@
 //! Equal materials share a place in the material list, and instances whose slots look the same share a run
 //! of `instance_materials`. A place that is given back may be used again in the same frame: the lists and the
 //! instances that point into them are uploaded together.
+//!
+//! A material keeps its place while its textures come in other sizes: the entry is written again where it is. So
+//! an instance only counts as changed, for shadows and light, when it really looks like something else.
 
 use std::collections::HashMap;
 
 use bytemuck::cast;
 
-use crate::assets3d::TextureFile;
 use crate::assets3d::TextureKind::{Color as Colors, Data, Normal};
+use crate::assets3d::{CookId, TextureFile};
 use crate::components3d::Material3D;
 use crate::core::Color;
 use crate::render3d::material::PrototypePreset;
@@ -20,6 +23,39 @@ use super::textures::{TextureTable, TextureUse, Used};
 
 /// The bytes of a [`GpuMaterial`], which unlike its floats can be a key.
 type Bytes = [u32; 32];
+
+/// What a place is found by: a material without the handles of its maps, and which pictures those are.
+type Key = (Bytes, [Option<CookId>; 4]);
+
+/// A material as the renderer gets it, and the pictures behind its maps. One that the renderer doesn't have yet
+/// counts as none, because its arrival is a change that everybody sees.
+#[derive(Clone, Copy)]
+pub(super) struct Dressed {
+    material: GpuMaterial,
+    pictures: [Option<CookId>; 4],
+}
+
+impl From<GpuMaterial> for Dressed {
+    fn from(material: GpuMaterial) -> Self {
+        Self { material, pictures: [None; 4] }
+    }
+}
+
+impl Dressed {
+    fn key(&self) -> Key {
+        let mut bare = self.material;
+        for (map, picture) in
+            [&mut bare.base_color_map, &mut bare.normal_map, &mut bare.orm_map, &mut bare.emissive_map]
+                .into_iter()
+                .zip(&self.pictures)
+        {
+            if picture.is_some() {
+                *map = 0;
+            }
+        }
+        (cast(bare), self.pictures)
+    }
+}
 
 struct Run {
     materials: Box<[u32]>,
@@ -33,7 +69,9 @@ pub(super) struct MaterialTable {
     /// Goes up when one of the two lists changes.
     pub version: u64,
     users: Vec<u32>,
-    places: HashMap<Bytes, u32>,
+    /// What each place is found by.
+    keys: Vec<Key>,
+    places: HashMap<Key, u32>,
     free_places: Vec<u32>,
     runs: Vec<Run>,
     by_materials: HashMap<Box<[u32]>, u32>,
@@ -50,6 +88,7 @@ impl Default for MaterialTable {
             instance_materials: vec![],
             version: 1,
             users: vec![],
+            keys: vec![],
             places: HashMap::new(),
             free_places: vec![],
             runs: vec![],
@@ -66,11 +105,11 @@ impl Default for MaterialTable {
 pub(super) struct RunId(u32);
 
 impl MaterialTable {
-    pub fn acquire(&mut self, materials: impl Iterator<Item = GpuMaterial>) -> RunId {
+    pub fn acquire(&mut self, materials: impl Iterator<Item = impl Into<Dressed>>) -> RunId {
         let mut wanted = std::mem::take(&mut self.scratch);
         wanted.clear();
         for material in materials {
-            let place = self.place(material);
+            let place = self.place(material.into());
             wanted.push(place);
         }
         let id = match self.by_materials.get(&wanted[..]) {
@@ -155,21 +194,29 @@ impl MaterialTable {
         id
     }
 
-    fn place(&mut self, material: GpuMaterial) -> u32 {
-        let key: Bytes = cast(material);
+    fn place(&mut self, dressed: Dressed) -> u32 {
+        let (key, material) = (dressed.key(), dressed.material);
         if let Some(place) = self.places.get(&key) {
             self.users[*place as usize] += 1;
+            let here = &mut self.materials[*place as usize];
+            if *here != material {
+                // A picture has another size and so another handle.
+                *here = material;
+                self.version += 1;
+            }
             return *place;
         }
         self.version += 1;
         let place = match self.free_places.pop() {
             Some(place) => {
                 self.materials[place as usize] = material;
+                self.keys[place as usize] = key;
                 self.users[place as usize] = 1;
                 place
             }
             None => {
                 self.materials.push(material);
+                self.keys.push(key);
                 self.users.push(1);
                 self.materials.len() as u32 - 1
             }
@@ -182,7 +229,7 @@ impl MaterialTable {
         let users = &mut self.users[place as usize];
         *users -= 1;
         if *users == 0 {
-            self.places.remove(&cast::<_, Bytes>(self.materials[place as usize]));
+            self.places.remove(&self.keys[place as usize]);
             self.free_places.push(place);
         }
     }
@@ -196,23 +243,18 @@ fn with_maps(
     metres: f32,
     textures: &TextureTable,
     uses: &mut Vec<Used>,
-) -> GpuMaterial {
+) -> Dressed {
     let repeats = to.uv_scale[0].abs().min(to.uv_scale[1].abs()).max(1e-3);
     // From three sides it lies in metres of the world.
     let metres = if to.flags & MATERIAL_TRIPLANAR != 0 { 1.0 } else { metres } / repeats;
     uses.extend(maps.iter().flatten().map(|texture| Used { texture: *texture, metres }));
     let [base_color, normal, orm, emissive] = maps.map(|map| map.map_or(0, |map| textures.handle(map)));
     (to.base_color_map, to.normal_map, to.orm_map, to.emissive_map) = (base_color, normal, orm, emissive);
-    to
+    Dressed { material: to, pictures: maps.map(|map| textures.shown(map?)) }
 }
 
 /// A component's material and its textures.
-pub(super) fn textured(
-    from: &Material3D,
-    metres: f32,
-    textures: &mut TextureTable,
-    uses: &mut Vec<Used>,
-) -> GpuMaterial {
+pub(super) fn textured(from: &Material3D, metres: f32, textures: &mut TextureTable, uses: &mut Vec<Used>) -> Dressed {
     let maps = [
         textures.named(&from.base_color_map, Colors),
         textures.named(&from.normal_map, Normal),
@@ -229,7 +271,7 @@ pub(super) fn imported(
     metres: f32,
     textures: &mut TextureTable,
     uses: &mut Vec<Used>,
-) -> GpuMaterial {
+) -> Dressed {
     let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
     let maps = maps.map(|map| textures.file(files.get(map?)?));
     let translucency = if is_leaf(from) { LEAF } else { 0.0 };
@@ -344,6 +386,33 @@ mod tests {
         }
         assert_eq!((table.materials.len(), table.instance_materials.len()), (2, 3));
         table.release(still);
+        assert!(table.places.is_empty() && table.by_materials.is_empty());
+    }
+
+    #[test]
+    fn a_picture_in_another_size_is_written_where_the_material_was() {
+        let mut table = MaterialTable::default();
+        let with = |handle: u32, picture: u8, red: f32| Dressed {
+            material: GpuMaterial { base_color_map: handle, ..colored(red) },
+            pictures: [(picture > 0).then_some(CookId([picture; 32])), None, None, None],
+        };
+        let bare = table.acquire([with(0, 0, 0.5)].into_iter());
+        let mut run = table.acquire([with(1, 1, 0.5)].into_iter());
+        assert_ne!(table.base(run), table.base(bare), "the picture's arrival is a change");
+        for handle in [2, 3, 4] {
+            let version = table.version;
+            let next = table.acquire([with(handle, 1, 0.5)].into_iter());
+            table.release(run);
+            assert_eq!(next, run);
+            assert!(table.version > version, "the renderer copies it");
+            run = next;
+            let entry = table.instance_materials[table.base(run) as usize] as usize;
+            assert_eq!(table.materials[entry], with(handle, 1, 0.5).material);
+        }
+        let others = [with(4, 2, 0.5), with(4, 1, 0.6)].map(|other| table.acquire([other].into_iter()));
+        assert!(others.iter().all(|other| table.base(*other) != table.base(run)), "another picture, another colour");
+        assert_ne!(table.base(others[0]), table.base(others[1]));
+        others.into_iter().chain([run, bare]).for_each(|run| table.release(run));
         assert!(table.places.is_empty() && table.by_materials.is_empty());
     }
 
