@@ -370,6 +370,11 @@ fn a_member_that_is_not_there_is_a_fault_when_a_script_sets_or_reads_it() {
         (deep, "it.transform.position = vec3(3, 1, 0);", &format!("Transform3D {at}")),
         (deep, "this.seen = it.transform.position;", &format!("Transform3D {at}")),
         (deep, "it.world_positon = vec3(3, 1, 0);", "'A' has no member 'world_positon'. Did you mean 'world_position'?"),
+        (deep, "it.transform.forward = vec3(1, 0, 0);", "V004 'forward' can only be read."),
+        (deep, "it.id = 3;", "V004 'id' can only be read."),
+        (deep, "it.transform.matrix = 3; it.transform.at = vec3(0, 0, 0);", "V004 'matrix' can only be read."),
+        (flat, "it.id = 3;", "V004 'id' can only be read."),
+        (flat, "it.look.smooth = true;", "V004 'smooth' can only be read."),
         (deep, "it.look.brightness = 3;", "OmniLight3D has no member 'brightness'."),
         (deep, "it.hull.radus = 3;", "Collider3D has no member 'radus'. Did you mean 'radius'?"),
     ] {

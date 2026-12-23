@@ -1684,7 +1684,7 @@ impl GameplayHost {
             heap.set_field(handle, "enabled", Value::Bool(true))?;
             heap.set_field(handle, "tag", Value::Text("".into()))?;
             heap.set_field(handle, "pose", Value::Object(pose))?;
-            close(heap, handle, "Entity")?;
+            close(heap, handle, if self.is_3d { "Entity" } else { "me" })?;
             close(heap, pose, if self.is_3d { "Pose3D" } else { "Pose" })?;
             self.state.views.insert(
                 id,
