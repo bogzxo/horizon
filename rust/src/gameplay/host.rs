@@ -2922,17 +2922,54 @@ impl GameplayHost {
         from: usize,
         dt: f32,
     ) -> Result<(), Halt> {
-        for index in from..self.state.instances.len() {
-            let instance = &self.state.instances[index];
-            if instance.kind != Kind::Behaviour
-                || !instance.ready
-                || !instance.has(hook)
-                || !self.is_on(world, instance.entity)
-            {
-                continue;
+        let calls = |host: &Self, index: usize| {
+            let instance = &host.state.instances[index];
+            instance.kind == Kind::Behaviour
+                && instance.ready
+                && instance.has(hook)
+                && host.is_on(world, instance.entity)
+        };
+        // A debugger wants to stop in the middle of any call.
+        if self.stops.guest.is_some() {
+            for index in from..self.state.instances.len() {
+                if calls(self, index) {
+                    let ran = self.call_hook(index, hook, &[Value::F32(dt)]);
+                    self.or_later(ran, || Todo::Hooks(hook, index + 1, dt))?;
+                }
             }
-            let ran = self.call_hook(index, hook, &[Value::F32(dt)]);
-            self.or_later(ran, || Todo::Hooks(hook, index + 1, dt))?;
+            return Ok(());
+        }
+        let mut called = Vec::new();
+        let mut objects = Vec::new();
+        for index in from..self.state.instances.len() {
+            if let Value::Object(object) = self.state.instances[index].object
+                && calls(self, index)
+            {
+                called.push(index);
+                objects.push(object);
+            }
+        }
+        let mut done = 0;
+        while done < called.len() {
+            let instances = &self.state.instances;
+            let left = &called[done..];
+            #[cfg(feature = "nanite")]
+            let hands = self.is_3d.then_some(&self.space.hands);
+            // As in `run_as`.
+            let mut owner = |next: usize| {
+                let instance = &instances[left[next]];
+                #[cfg(feature = "nanite")]
+                if let Some(hands) = hands {
+                    hands.borrow_mut().asker = Some(instance.entity);
+                }
+                Some(u64::from(instance.id))
+            };
+            let args = [Value::F32(dt)];
+            let (count, last) = self.vm.call_lifecycle_each(&objects[done..], hook, &args, &mut owner);
+            self.run_as(None);
+            done += count;
+            // All before the last one simply returned.
+            self.after_call(last, hook_name(hook), Some(called[done - 1]))?;
         }
         Ok(())
     }

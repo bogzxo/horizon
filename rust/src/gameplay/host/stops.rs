@@ -77,7 +77,7 @@ struct Call {
 
 #[derive(Default)]
 pub(super) struct Stops {
-    guest: Option<Guest>,
+    pub(super) guest: Option<Guest>,
     call: Option<Call>,
     todo: VecDeque<Todo>,
     /// Whether the tick is in its part after the world's step.
