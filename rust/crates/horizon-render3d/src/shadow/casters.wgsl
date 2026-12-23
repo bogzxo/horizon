@@ -42,13 +42,20 @@ fn cs_casters(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
     let before = casters[index];
     if now.key == before.key && now.key2 == before.key2 { return; }
     casters[index] = now;
-    atomicStore(&groups[index / GROUP].changed, 1u);
+    // What moves leaves the still part of its pages, and is drawn over them until it has rested for a while. What
+    // comes or goes changes the still part, but a thing or two that come during play probably move.
+    let was = select(BOX_STILL, BOX_MOVER, moves[index] != 0u);
+    let comes = before.key == 0u;
+    let moving = now.key != 0u && (!comes || (shadows.flags & FLAG_NEW_MOVE) != 0u);
+    let is = select(BOX_STILL, BOX_MOVER, moving);
+    moves[index] = select(0u, shadows.frame + 1u, moving);
+    atomicOr(&groups[index / GROUP].changed, 1u | (select(was, 0u, comes) | select(is, 0u, now.key == 0u)) << 1u);
     let count = u32(now.key != 0u) + u32(before.key != 0u);
     // The counter goes on past the end, and then the boxes of groups take the place of these.
     var place = atomicAdd(&state[S_BOXES], count);
     if place + count > BOX_CAP { return; }
-    if before.key != 0u { boxes[place] = CasterBox(before.center, 0u, before.extent, 0u); place++; }
-    if now.key != 0u { boxes[place] = CasterBox(now.center, 0u, now.extent, 0u); }
+    if before.key != 0u { boxes[place] = CasterBox(before.center, was, before.extent, 0u); place++; }
+    if now.key != 0u { boxes[place] = CasterBox(now.center, is, now.extent, 0u); }
 }
 
 var<workgroup> box_count: u32;
@@ -74,7 +81,9 @@ fn cs_touch(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         if !found.any { return; }
         for (var row = found.lo.y; row <= found.hi.y; row++) {
             let bits = row_bits(aim, row, found.lo.x, found.hi.x);
-            atomicOr(&masks[M_TOUCHED + bits.x], bits.y);
+            if (box.kind & BOX_STILL) != 0u { atomicOr(&masks[M_TOUCHED + bits.x], bits.y); }
+            if (box.kind & BOX_MOVER) != 0u { atomicOr(&masks[M_STIRRED + bits.x], bits.y); }
+            if (box.kind & BOX_SETTLED) != 0u { atomicOr(&masks[M_SETTLED + bits.x], bits.y); }
         }
     }
 }

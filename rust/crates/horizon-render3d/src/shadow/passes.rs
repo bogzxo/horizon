@@ -32,10 +32,11 @@ const fn shadows(stages: ShaderStages) -> BindGroupLayoutEntry {
     uniform::<Shadows>(1, stages)
 }
 const fn draw_mask(stages: ShaderStages) -> BindGroupLayoutEntry {
-    uniform::<[u32; super::MASK_WORDS as usize]>(3, stages)
+    uniform::<[u32; 3 * super::MASK_WORDS as usize]>(3, stages)
 }
 const PLAIN: &[BindGroupLayoutEntry] = &[page_views(C), shadows(C)];
-const CULL_VIEW: &[BindGroupLayoutEntry] = &[page_views(C), shadows(C), uniform_offset::<GpuCullParams>(2, C), draw_mask(C)];
+const CULL_VIEW: &[BindGroupLayoutEntry] =
+    &[page_views(C), shadows(C), uniform_offset::<GpuCullParams>(2, C), draw_mask(C)];
 const DRAW_VIEW: &[BindGroupLayoutEntry] = &[page_views(V), shadows(VF), uniform_offset::<[u32; 4]>(2, V)];
 
 // Bindings of store.wgsl.
@@ -49,6 +50,7 @@ const BOXES: BindGroupLayoutEntry = storage_mut(22, C);
 const CASTER_LIST: BindGroupLayoutEntry = storage_mut(23, C);
 const ARGS: BindGroupLayoutEntry = storage_mut(24, C);
 const GROUPS: BindGroupLayoutEntry = storage_mut(25, C);
+const MOVES: BindGroupLayoutEntry = storage_mut(26, C);
 
 const fn compute(
     entry: &'static str,
@@ -76,10 +78,17 @@ const fn draw(
 
 /// That of geometry.wgsl, then the pairs and the slots.
 const PAIR_GEOMETRY: &[BindGroupLayoutEntry] = &geometry_bindings(V, V);
+const TILES: &[BindGroupLayoutEntry] = &[storage(6, V), storage(7, V)];
+const TILES_FROM: &[BindGroupLayoutEntry] = &[storage(6, V), storage(7, V), texture_depth(8, ShaderStages::FRAGMENT)];
 
 pub const PASSES: &[PassDesc] = &[
-    compute("cs_casters", 6, CASTERS, &[PLAIN, &[storage(0, C), storage(1, C)], &[], &[STATE, BOXES, CASTER_LIST, GROUPS]]),
-    compute("cs_groups", 4, GROUPED, &[PLAIN, &[], &[], &[STATE, BOXES, CASTER_LIST, GROUPS]]),
+    compute(
+        "cs_casters",
+        7,
+        CASTERS,
+        &[PLAIN, &[storage(0, C), storage(1, C)], &[], &[STATE, BOXES, CASTER_LIST, GROUPS, MOVES]],
+    ),
+    compute("cs_groups", 5, GROUPED, &[PLAIN, &[], &[], &[STATE, BOXES, CASTER_LIST, GROUPS, MOVES]]),
     indirect("cs_touch", 3, CASTERS, &[PLAIN, &[], &[], &[STATE, MASKS, BOXES]]),
     compute(
         "cs_mark",
@@ -100,7 +109,8 @@ pub const PASSES: &[PassDesc] = &[
     compute("cs_list_pages", 3, PAGES, &[PLAIN, &[], &[], &[STATE, MASKS, ORDERS]]),
     compute("cs_list_slots", 3, PAGES, &[PLAIN, &[], &[], &[STATE, SLOTS, ORDERS]]),
     compute("cs_assign", 4, PAGES, &[PLAIN, &[], &[], &[STATE, SLOTS, ORDERS, TABLE]]),
-    compute("cs_rank", 3, PAGES, &[PLAIN, &[], &[], &[STATE, SLOTS, TABLE]]),
+    compute("cs_under", 3, PAGES, &[PLAIN, &[], &[], &[STATE, SLOTS, ORDERS]]),
+    compute("cs_rank", 4, PAGES, &[PLAIN, &[], &[], &[STATE, MASKS, SLOTS, TABLE]]),
     compute("cs_collect", 5, PAGES, &[PLAIN, &[], &[], &[STATE, MASKS, SLOTS, ORDERS, TABLE]]),
     compute("cs_answers", 1, PAGES, &[PLAIN, &[], &[], &[TABLE]]),
     compute(
@@ -122,13 +132,13 @@ pub const PASSES: &[PassDesc] = &[
     ),
     indirect(
         "cs_shadow_instances",
-        7,
+        8,
         CULLING,
         &[
             CULL_VIEW,
             &[storage(0, C), storage(1, C)],
             &[storage_mut(0, C), storage_mut(2, C), storage_mut(3, C)],
-            &[STATE, ORDERS],
+            &[STATE, ORDERS, MOVES],
         ],
     ),
     indirect(
@@ -173,7 +183,10 @@ pub const PASSES: &[PassDesc] = &[
             &[STATE, PAIRS],
         ],
     ),
-    draw("vs_clear", &[], &[DRAW_VIEW, &[storage(7, V)]]),
+    draw("vs_clear_under", &[], &[DRAW_VIEW, TILES]),
+    draw("vs_fill", &["fs_tile"], &[DRAW_VIEW, TILES_FROM]),
+    draw("vs_clear", &[], &[DRAW_VIEW, TILES]),
+    draw("vs_over", &["fs_tile"], &[DRAW_VIEW, TILES_FROM]),
     draw("vs_page", &["fs_page"], &[DRAW_VIEW, PAIR_GEOMETRY]),
     draw("vs_page_masked", &["fs_page_masked"], &[DRAW_VIEW, PAIR_GEOMETRY, MASKED_MATERIALS, MASKED_MAPS]),
     draw("vs_page_one", &["fs_page"], &[DRAW_VIEW, PAIR_GEOMETRY]),
@@ -195,20 +208,26 @@ pub const PLAN: usize = 8;
 pub const LIST_PAGES: usize = 9;
 pub const LIST_SLOTS: usize = 10;
 pub const ASSIGN: usize = 11;
-pub const RANK: usize = 12;
-pub const COLLECT: usize = 13;
-pub const ANSWERS: usize = 14;
-pub const SIZES: usize = 15;
-pub const GROUPS_SEEN: usize = 16;
-pub const INSTANCES: usize = 17;
-pub const NODES: usize = 18;
-pub const CLUSTERS: usize = 19;
-pub const EXPAND: usize = 20;
-pub const TRIANGLES: usize = 21;
-pub const CLEAR: usize = 22;
+pub const UNDER: usize = 12;
+pub const RANK: usize = 13;
+pub const COLLECT: usize = 14;
+pub const ANSWERS: usize = 15;
+pub const SIZES: usize = 16;
+pub const GROUPS_SEEN: usize = 17;
+pub const INSTANCES: usize = 18;
+pub const NODES: usize = 19;
+pub const CLUSTERS: usize = 20;
+pub const EXPAND: usize = 21;
+pub const TRIANGLES: usize = 22;
+/// Under the movers: pages set back to nothing, and pages copied from the atlas.
+pub const CLEAR_UNDER: usize = 23;
+pub const FILL: usize = 24;
+/// In the atlas: pages set back to nothing, and pages copied from under the movers.
+pub const CLEAR: usize = 25;
+pub const OVER: usize = 26;
 /// Whole clusters, then triangles of clusters that reach far, then triangles that are cut. Of each the opaque ones
-/// and the masked ones.
-pub const DRAWS: usize = 23;
+/// and the masked ones. For both atlases.
+pub const DRAWS: usize = 27;
 
 pub enum Pipeline {
     Compute(wgpu::ComputePipeline),
@@ -245,15 +264,19 @@ fn stage(gpu: &Gpu, desc: &PassDesc, module: &wgpu::ShaderModule) -> Stage {
     let layout = desc.pipeline_layout(&gpu.device, &layouts);
     let options = wgpu::PipelineCompilationOptions::default;
     let pipeline = if desc.kind == PassKind::IndirectDraw {
-        let clears = desc.also.is_empty();
         let mut depth = depth_state();
-        if clears {
+        if desc.also.first().is_none_or(|entry| *entry == "fs_tile") {
             depth.depth_compare = Some(wgpu::CompareFunction::Always);
         }
         Pipeline::Draw(gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(desc.entry),
             layout: Some(&layout),
-            vertex: wgpu::VertexState { module, entry_point: Some(desc.entry), compilation_options: options(), buffers: &[] },
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some(desc.entry),
+                compilation_options: options(),
+                buffers: &[],
+            },
             // Backs count too: a wall that is open behind still keeps the light out.
             primitive: Default::default(),
             depth_stencil: Some(depth),
@@ -302,7 +325,13 @@ impl<'a> Resources<'a> {
             (0, 1) => self.shadows,
             (0, 2) if stage == MARK => &self.targets.uniform,
             (0, 2) => {
-                let buffer = if culls { self.cull_params } else if stage == SIZES { self.sizes } else { self.first_pairs };
+                let buffer = if culls {
+                    self.cull_params
+                } else if stage == SIZES {
+                    self.sizes
+                } else {
+                    self.first_pairs
+                };
                 let size = wgpu::BufferSize::new(size_of::<[u32; 4]>() as u64);
                 return BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size });
             }
@@ -321,6 +350,7 @@ impl<'a> Resources<'a> {
             (1, 5) => &pool.pairs,
             (1, 6) => &pool.slots,
             (1, 7) => &pool.orders,
+            (1, 8) => return BindingResource::TextureView(if stage == FILL { &pool.atlas } else { &pool.under }),
             (2, 0) if culls => &scene.work_queue,
             (2, 1) if culls => &scene.cluster_queue,
             (2, 2) => &pool.counters,
@@ -342,6 +372,7 @@ impl<'a> Resources<'a> {
             (3, 23) => &pool.casters,
             (3, 24) => &pool.args,
             (3, 25) => &pool.groups,
+            (3, 26) => &pool.moves,
             other => unreachable!("{} has no {other:?}", PASSES[stage].entry),
         };
         buffer.as_entire_binding()
@@ -358,9 +389,16 @@ pub fn bind_groups(gpu: &Gpu, stages: &[Stage], resources: &Resources<'_>, maps:
             }
             let entries: Vec<_> = entries
                 .iter()
-                .map(|e| wgpu::BindGroupEntry { binding: e.binding, resource: resources.of(number, group, e.binding, odd) })
+                .map(|e| wgpu::BindGroupEntry {
+                    binding: e.binding,
+                    resource: resources.of(number, group, e.binding, odd),
+                })
                 .collect();
-            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(PASSES[number].entry), layout, entries: &entries })
+            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(PASSES[number].entry),
+                layout,
+                entries: &entries,
+            })
         });
         made.collect()
     };
