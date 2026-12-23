@@ -109,6 +109,9 @@ pub struct ImportedMaterial {
     pub clearcoat: f32,
     pub clearcoat_roughness: f32,
     pub opacity: f32,
+    /// 1 for a body of glass or of a liquid, whose `base_color` is what is left of white light behind it. 0 for a thin
+    /// pane.
+    pub filled: f32,
     pub ior: f32,
     /// 0 for no alpha test.
     pub alpha_cutout: f32,
@@ -137,6 +140,7 @@ impl Default for ImportedMaterial {
             clearcoat: 0.0,
             clearcoat_roughness: 0.0,
             opacity: 1.0,
+            filled: 0.0,
             ior: 1.5,
             alpha_cutout: 0.0,
             two_sided: false,

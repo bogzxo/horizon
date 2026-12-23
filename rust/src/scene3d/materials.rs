@@ -233,6 +233,7 @@ pub(super) fn imported(
     let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
     let maps = maps.map(|map| textures.file(files.get(map?)?));
     let translucency = if is_leaf(from) { LEAF } else { 0.0 };
+    let class = class(from.unlit, from.opacity, from.clearcoat, translucency);
     let to = GpuMaterial {
         base_color: from.base_color.into(),
         emissive: (from.emissive * from.emissive_strength).into(),
@@ -244,11 +245,12 @@ pub(super) fn imported(
         clearcoat: from.clearcoat,
         clearcoat_roughness: from.clearcoat_roughness,
         uv_scale: from.uv_scale.into(),
-        shader_class: class(from.unlit, from.opacity, from.clearcoat, translucency),
+        shader_class: class,
         flags: if from.two_sided { MATERIAL_TWO_SIDED } else { 0 },
         opacity: from.opacity,
         ior: from.ior,
-        reserved: [translucency, 0.0, 0.0, 0.0],
+        // Glass has something else there.
+        reserved: [if class == CLASS_GLASS { from.filled } else { translucency }, 0.0, 0.0, 0.0],
         ..Default::default()
     };
     with_maps(to, maps, metres, textures, uses)
