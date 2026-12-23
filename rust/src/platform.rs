@@ -1448,6 +1448,12 @@ pub(crate) fn apply_window_commands(
     if let Some(maximized) = c.maximized.take() {
         crate::desktop::bounds::set_maximized(window, maximized);
     }
+    if let Some(movable) = c.movable.take()
+        && c.shown_movable.replace(movable) != Some(movable)
+    {
+        #[cfg(target_os = "macos")]
+        crate::desktop::mac_frame::set_movable(window, movable);
+    }
     if std::mem::take(&mut c.drag_window) {
         let _ = window.drag_window();
     }
@@ -2725,7 +2731,10 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             })
             .and_then(|a| Ok(Arc::new(events.create_window(a)?)))
         {
-            Ok(window) => window,
+            Ok(window) => {
+                self.desktop.dress_window(&window);
+                window
+            }
             Err(e) => {
                 self.fail(events, e);
                 return;
