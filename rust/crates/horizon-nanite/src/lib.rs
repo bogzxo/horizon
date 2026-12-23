@@ -37,6 +37,7 @@ mod same;
 pub mod sdf;
 pub mod simplify;
 pub mod skin;
+mod wind;
 
 pub use jobs::{Jobs, SerialJobs};
 
@@ -60,11 +61,24 @@ pub struct CookOptions {
     /// Voxels along the longest side of the distance field, 16 to 64. 0 leaves it out.
     pub sdf_resolution: u8,
     pub min_grid_step: f32,
+    /// The wind moves it. Its Y axis has to point up from the ground.
+    pub plant: Option<PlantKind>,
+}
+
+/// What a plant bends like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PlantKind {
+    /// Blades that bend from the ground up.
+    Grass,
+    /// Branches from the ground on.
+    Bush,
+    /// A trunk that hardly moves, with branches.
+    Tree,
 }
 
 impl Default for CookOptions {
     fn default() -> Self {
-        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP }
+        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP, plant: None }
     }
 }
 

@@ -36,12 +36,13 @@ impl Key {
 
     /// The cooked file cannot tell with which options it was made, so its name has to.
     pub fn cooker(self, options: &CookOptions) -> Self {
-        let CookOptions { collision_error, sdf_resolution, min_grid_step } = options;
+        // Nothing is made with `sdf_resolution` yet, and until then it must not cook a mesh twice.
+        let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant } = options;
         self.number(BUILDER_VERSION)
             .number(HMESH_VERSION)
             .number(collision_error.to_bits())
-            .number((*sdf_resolution).into())
             .number(min_grid_step.to_bits())
+            .number(plant.map_or(0, |kind| kind as u32 + 1))
     }
 
     pub fn finish(self) -> CookId {

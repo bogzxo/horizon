@@ -27,8 +27,9 @@ use bytemuck::{AnyBitPattern, NoUninit, Pod, Zeroable};
 use crate::gpu::{
     BVH_LEAF, GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage, MAX_TRIANGLES, MAX_VERTICES, NONE, PAGE_BYTES,
 };
+use crate::gpu::{CLUSTER_COLORS, CLUSTER_SWAYS};
 use crate::mesh3d::RasterClass;
-use crate::payload::{ClusterReader, cluster_words};
+use crate::payload::{ClusterReader, cluster_words, vertex_layout};
 use crate::{
     CollisionMesh, CookedSlot, HMESH_MAGIC, HMESH_VERSION, HMeshError, MAX_BVH_LEVELS, NaniteMesh, ROOT_ERROR,
     SdfVolume,
@@ -342,13 +343,14 @@ fn check_clusters(clusters: &[GpuClusterHeader], pages: &[HMeshPage], page_paren
             }
             let [vertices, triangles, ..] = c.counts;
             let attributes = c.layout_bits & 255;
+            let known = vertex_layout(c.layout_bits & CLUSTER_COLORS != 0, c.layout_bits & CLUSTER_SWAYS != 0);
             if u32::from(vertices) > MAX_VERTICES
                 || u32::from(triangles) > MAX_TRIANGLES
-                || !(2..=3).contains(&attributes)
+                || c.layout_bits & (255 | CLUSTER_COLORS | CLUSTER_SWAYS) != known
             {
                 return wrong("has a layout this version does not know");
             }
-            let words = cluster_words(vertices.into(), triangles.into(), attributes == 3) as u64;
+            let words = cluster_words(vertices.into(), triangles.into(), attributes) as u64;
             if (u64::from(c.data_offset) + words) * 4 > u64::from(page.bytes) {
                 return wrong("runs past the end of its page");
             }
@@ -694,8 +696,7 @@ pub(crate) mod tests {
         let whole = file();
         let mesh = NaniteMesh::read(&whole).unwrap();
         let header = mesh.clusters[0];
-        let last =
-            header.data_offset as usize + cluster_words(header.counts[0].into(), header.counts[1].into(), false) - 1;
+        let last = header.data_offset as usize + cluster_words(header.counts[0].into(), header.counts[1].into(), 2) - 1;
         for word in [63, 200 << 18] {
             let mut broken = mesh.clone();
             broken.page_data[last] = word;

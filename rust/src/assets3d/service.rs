@@ -274,7 +274,8 @@ impl CookService {
 
 /// Equal requests have equal keys.
 fn request_key(source: &MeshSource, options: &CookOptions, keep: Keep) -> String {
-    let options = (options.collision_error.to_bits(), options.sdf_resolution, options.min_grid_step.to_bits());
+    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant } = options;
+    let options = (collision_error.to_bits(), min_grid_step.to_bits(), plant);
     let source = match source {
         MeshSource::File(path) => format!("{path:?}"),
         MeshSource::Block(spec) => match spec.canonical().0 {

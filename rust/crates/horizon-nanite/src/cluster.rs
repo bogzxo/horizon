@@ -68,6 +68,8 @@ pub(crate) struct Surface {
     pub shell_sizes: Vec<f64>,
     /// By shell: whether it is a leaf. `None` if there are none.
     pub leaves: Option<Vec<bool>>,
+    /// By vertex: how the wind moves it, see [`sway_word`](crate::payload::sway_word). Empty if it is no plant.
+    pub sways: Vec<u32>,
     /// The two corners of the box around the source, in grid steps. No level leaves it.
     pub room: [DVec3; 2],
 }
@@ -337,6 +339,7 @@ pub(crate) fn weld(mesh: &TriMesh, options: &CookOptions, jobs: &dyn Jobs) -> Re
         shells,
         shell_sizes,
         leaves: None,
+        sways: vec![],
         room: [DVec3::ZERO; 2],
     };
     let faces = without_loose_slivers(&surface, faces);

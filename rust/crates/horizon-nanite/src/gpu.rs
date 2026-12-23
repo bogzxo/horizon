@@ -149,6 +149,8 @@ layout! {
 pub const CLUSTER_SWAYS: u32 = 1024;
 pub const SWAY_SHIFT: u32 = 16;
 pub const ROOM_SHIFT: u32 = 21;
+/// Bit 11 of `GpuClusterHeader::layout_bits`: the third attribute word of a vertex is its colour.
+pub const CLUSTER_COLORS: u32 = 1 << 11;
 
 /// No page, no cluster, no child.
 pub const NONE: u32 = u32::MAX;

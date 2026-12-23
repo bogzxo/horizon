@@ -3,7 +3,7 @@
 
 use glam::{Vec2, Vec3};
 
-use crate::gpu::{GpuClusterHeader, MAX_TRIANGLES, MAX_VERTICES};
+use crate::gpu::{CLUSTER_COLORS, CLUSTER_SWAYS, GpuClusterHeader, MAX_TRIANGLES, MAX_VERTICES};
 
 /// `grid_origin.xyz`, `grid_step`, `uv_min.xy`, `uv_extent.xy`.
 pub const PREFIX_WORDS: usize = 8;
@@ -28,17 +28,57 @@ pub struct PayloadTriangle {
     pub material_slot: u8,
 }
 
-/// Words a cluster takes.
-pub const fn cluster_words(vertices: usize, triangles: usize, colors: bool) -> usize {
-    PREFIX_WORDS + vertices * (2 + attribute_words(colors) as usize) + triangles
+/// How the wind moves a place of a plant. The first three say how much, the others when.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SwayWord {
+    /// 0 to 127: with the stem, more towards the top.
+    pub stem: u32,
+    /// 0 to 127: with its branch, more towards the end of it.
+    pub branch: u32,
+    /// 0 to 63: around the place where the leaf hangs.
+    pub leaf: u32,
+    /// 0 to 63, the same for a whole branch and all that hangs on it.
+    pub branch_phase: u32,
+    /// 0 to 63, the same for a whole leaf.
+    pub leaf_phase: u32,
 }
 
-/// Bits 0 to 8 of `GpuClusterHeader::layout_bits`.
-pub const fn attribute_words(colors: bool) -> u32 {
-    if colors { 3 } else { 2 }
+impl SwayWord {
+    /// How much of all three movements together a place takes part in, from 0 to 255 and rounded up.
+    pub fn strength(self) -> u8 {
+        // 85 of 255 for each. 8001 is 127 times 63.
+        (((self.stem + self.branch) * 63 + self.leaf * 127) * 85).div_ceil(8001) as u8
+    }
 }
 
-/// Appends a cluster to `out`.
+/// `stem | branch << 7 | leaf << 14 | branch_phase << 20 | leaf_phase << 26`.
+pub const fn sway_word(sway: SwayWord) -> u32 {
+    sway.stem | sway.branch << 7 | sway.leaf << 14 | sway.branch_phase << 20 | sway.leaf_phase << 26
+}
+
+pub const fn read_sway_word(word: u32) -> SwayWord {
+    SwayWord {
+        stem: word & 127,
+        branch: word >> 7 & 127,
+        leaf: word >> 14 & 63,
+        branch_phase: word >> 20 & 63,
+        leaf_phase: word >> 26,
+    }
+}
+
+/// Words a cluster takes with so many attribute words a vertex.
+pub const fn cluster_words(vertices: usize, triangles: usize, attributes: u32) -> usize {
+    PREFIX_WORDS + vertices * (2 + attributes as usize) + triangles
+}
+
+/// The part of `GpuClusterHeader::layout_bits` that says what a vertex has. Bits 0 to 7 are its attribute words.
+pub const fn vertex_layout(colors: bool, sways: bool) -> u32 {
+    let (color, sway) = (if colors { 1 | CLUSTER_COLORS } else { 0 }, if sways { 1 | CLUSTER_SWAYS } else { 0 });
+    // Only the two lowest bits add up.
+    2 + (color & 1) + (sway & 1) | (color | sway) & !1
+}
+
+/// Appends a cluster to `out`. `sways` has a word from [`sway_word`] for each vertex, or none at all.
 ///
 /// # Panics
 ///
@@ -50,12 +90,12 @@ pub fn write_cluster(
     vertices: &[PayloadVertex],
     triangles: &[PayloadTriangle],
     colors: bool,
+    sways: &[u32],
     out: &mut Vec<u32>,
 ) {
+    assert!(sways.is_empty() || sways.len() == vertices.len());
     assert!(vertices.len() <= MAX_VERTICES as usize && triangles.len() <= MAX_TRIANGLES as usize);
-    let (uv_min, uv_max) = vertices
-        .iter()
-        .fold((Vec2::MAX, Vec2::MIN), |(lo, hi), v| (lo.min(v.uv), hi.max(v.uv)));
+    let (uv_min, uv_max) = vertices.iter().fold((Vec2::MAX, Vec2::MIN), |(lo, hi), v| (lo.min(v.uv), hi.max(v.uv)));
     let (uv_min, uv_extent) = if vertices.is_empty() { (Vec2::ZERO, Vec2::ZERO) } else { (uv_min, uv_max - uv_min) };
     out.extend(grid_origin.map(f32::to_bits));
     out.extend([grid_step, uv_min.x, uv_min.y, uv_extent.x, uv_extent.y].map(f32::to_bits));
@@ -64,7 +104,7 @@ pub fn write_cluster(
         assert!(x.max(y).max(z) <= GRID_MAX, "a vertex is off its mesh's grid");
         out.extend([x | y << 21, y >> 11 | z << 10]);
     }
-    for vertex in vertices {
+    for (place, vertex) in vertices.iter().enumerate() {
         out.push(octahedral(vertex.normal));
         let share = |value: f32, extent: f32| if extent > 0.0 { value / extent } else { 0.0 };
         let from = vertex.uv - uv_min;
@@ -72,6 +112,7 @@ pub fn write_cluster(
         if colors {
             out.push(u32::from_le_bytes(vertex.color));
         }
+        out.extend(sways.get(place));
     }
     for triangle in triangles {
         let [a, b, c] = triangle.vertices.map(u32::from);
@@ -92,11 +133,7 @@ fn snorm16(value: f32) -> u32 {
 pub fn octahedral(normal: Vec3) -> u32 {
     let n = normal / (normal.x.abs() + normal.y.abs() + normal.z.abs()).max(f32::MIN_POSITIVE);
     let sign = |v: f32| if v >= 0.0 { 1.0 } else { -1.0 };
-    let (x, y) = if n.z >= 0.0 {
-        (n.x, n.y)
-    } else {
-        ((1.0 - n.y.abs()) * sign(n.x), (1.0 - n.x.abs()) * sign(n.y))
-    };
+    let (x, y) = if n.z >= 0.0 { (n.x, n.y) } else { ((1.0 - n.y.abs()) * sign(n.x), (1.0 - n.x.abs()) * sign(n.y)) };
     snorm16(x) | snorm16(y) << 16
 }
 
@@ -117,6 +154,7 @@ pub struct ClusterReader<'a> {
     vertices: usize,
     triangles: usize,
     attributes: usize,
+    layout: u32,
 }
 
 impl<'a> ClusterReader<'a> {
@@ -126,7 +164,7 @@ impl<'a> ClusterReader<'a> {
         let attributes = (header.layout_bits & 255) as usize;
         let needed = PREFIX_WORDS + vertices * (2 + attributes) + triangles;
         (attributes >= 2).then_some(())?;
-        Some(Self { words: words.get(..needed)?, vertices, triangles, attributes })
+        Some(Self { words: words.get(..needed)?, vertices, triangles, attributes, layout: header.layout_bits })
     }
     pub fn vertex_count(&self) -> usize {
         self.vertices
@@ -162,7 +200,11 @@ impl<'a> ClusterReader<'a> {
         self.attribute(vertex, self.attributes - 1)
     }
     pub fn color(&self, vertex: usize) -> Option<[u8; 4]> {
-        (self.attributes >= 3).then(|| self.attribute(vertex, 2).to_le_bytes())
+        (self.layout & CLUSTER_COLORS != 0).then(|| self.attribute(vertex, 2).to_le_bytes())
+    }
+    /// See [`read_sway_word`].
+    pub fn sway(&self, vertex: usize) -> Option<u32> {
+        (self.layout & CLUSTER_SWAYS != 0).then(|| self.last_word(vertex))
     }
     pub fn triangle(&self, triangle: usize) -> PayloadTriangle {
         let word = self.words[PREFIX_WORDS + self.vertices * (2 + self.attributes) + triangle];
@@ -181,7 +223,7 @@ mod tests {
 
     #[test]
     fn a_cluster_reads_back_as_it_was_written() {
-        for colors in [false, true] {
+        for (colors, sways) in [(false, false), (true, false), (false, true), (true, true)] {
             let vertices: Vec<_> = (0..64u32)
                 .map(|i| PayloadVertex {
                     grid: [GRID_MAX - i * 977, i * 33_000, if i % 2 == 0 { GRID_MAX } else { i }],
@@ -197,11 +239,14 @@ mod tests {
                 })
                 .collect();
             let mut words = vec![];
-            write_cluster([-1.0, 2.0, 0.5], 1.0 / 1024.0, &vertices, &triangles, colors, &mut words);
-            assert_eq!(words.len(), cluster_words(64, 124, colors));
-            assert_eq!(words.len() * 4, if colors { 1808 } else { 1552 });
+            let sway: Vec<u32> = (0..64).filter(|_| sways).map(|i| 0x9e37_79b9u32.wrapping_mul(i)).collect();
+            write_cluster([-1.0, 2.0, 0.5], 1.0 / 1024.0, &vertices, &triangles, colors, &sway, &mut words);
+            let layout_bits = vertex_layout(colors, sways);
+            assert_eq!(layout_bits & 255, 2 + u32::from(colors) + u32::from(sways));
+            assert_eq!(words.len(), cluster_words(64, 124, layout_bits & 255));
+            assert_eq!(words.len(), 388 + 64 * (usize::from(colors) + usize::from(sways)));
 
-            let header = GpuClusterHeader { counts: [64, 124, 0, 0], layout_bits: attribute_words(colors), ..Zeroable::zeroed() };
+            let header = GpuClusterHeader { counts: [64, 124, 0, 0], layout_bits, ..Zeroable::zeroed() };
             assert!(ClusterReader::new(&words[1..], &header).is_none());
             let cluster = ClusterReader::new(&words, &header).unwrap();
             for (i, v) in vertices.iter().enumerate() {
@@ -209,6 +254,8 @@ mod tests {
                 assert!(cluster.normal(i).dot(v.normal) > 0.999_999, "{i}: {} {}", cluster.normal(i), v.normal);
                 assert!((cluster.uv(i) - v.uv).abs().max_element() < 3e-4);
                 assert_eq!(cluster.color(i), colors.then_some(v.color));
+                assert_eq!(cluster.sway(i), sway.get(i).copied());
+                assert_eq!(cluster.sway(i).map(read_sway_word).map(sway_word), sway.get(i).copied());
             }
             for (i, t) in triangles.iter().enumerate() {
                 assert_eq!(cluster.triangle(i), *t);

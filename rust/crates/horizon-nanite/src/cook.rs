@@ -33,7 +33,7 @@ mod native {
         CLUSTER_MASKED, GpuBvhChild, GpuClusterHeader, HMeshHeader, HMeshPage, NONE, PAGE_WORDS, bvh_leaf,
     };
     use crate::group::MAX_GROUP;
-    use crate::payload::{PayloadTriangle, PayloadVertex, attribute_words, cluster_words, write_cluster};
+    use crate::payload::{PayloadTriangle, PayloadVertex, cluster_words, read_sway_word, vertex_layout, write_cluster};
     use crate::{CollisionMesh, CookError, CookOptions, CookedSlot, HMESH_MAGIC, HMESH_VERSION, Jobs, NaniteMesh, sdf};
 
     /// The hierarchy has 26 bits for a cluster's number.
@@ -41,7 +41,17 @@ mod native {
 
     pub(crate) fn cook(mesh: &TriMesh, options: &CookOptions, jobs: &dyn Jobs) -> Result<NaniteMesh, CookError> {
         mesh.validate()?;
-        let (surface, faces) = weld(mesh, options, jobs)?;
+        let (mut surface, faces) = weld(mesh, options, jobs)?;
+        let mut sway = 0;
+        if let Some(kind) = options.plant {
+            let (whole, words) = crate::wind::weigh(surface, &faces, kind, jobs)?;
+            surface = whole;
+            surface.sways = words;
+            // A twentieth of the height, rounded down to a power of two.
+            let height = (surface.room[1].y - surface.room[0].y).max(20.0);
+            sway = crate::sway_bits(((height / 20.0) as u32).ilog2(), surface.step);
+        }
+        let words = vertex_layout(mesh.colors.is_some(), options.plant.is_some());
         jobs.reached(0.05);
         let (surface, dag) = dag::build(surface, &faces, jobs)?;
         if dag.nodes.len() >= MAX_CLUSTERS {
@@ -50,9 +60,9 @@ mod native {
         jobs.reached(0.9);
         let collision = collision(&surface, &dag, options.collision_error);
         let sdf = sdf::build(mesh, options.sdf_resolution, jobs);
-        let layout = lay_out(&dag, mesh.colors.is_some());
+        let layout = lay_out(&dag, words & 255);
         let bvh = bvh::build(items(&surface, &dag, &layout))?;
-        let (clusters, mut pages, page_parents) = tables(&dag, &layout, mesh.colors.is_some());
+        let (clusters, mut pages, page_parents) = tables(&surface, &dag, &layout, words | sway);
         let page_data = write_pages(surface.clone(), dag, layout, mesh.colors.is_some(), &mut pages, jobs)?;
 
         let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
@@ -72,6 +82,7 @@ mod native {
                 bvh_node_count: bvh.len() as u32,
                 page_count: pages.len() as u32,
                 material_slot_count: mesh.slots.len() as u32,
+                flags: sway,
                 source_triangles: mesh.indices.len() as u64,
                 ..Zeroable::zeroed()
             },
@@ -111,7 +122,9 @@ mod native {
             at.map_or(0.0, |(stretch, _)| *stretch)
         };
         let slots = mesh.slots.iter().zip(stretch);
-        slots.map(|(s, stretch)| CookedSlot { name: s.name.clone(), raster: s.raster, texture_metres: metres(stretch) }).collect()
+        slots
+            .map(|(s, stretch)| CookedSlot { name: s.name.clone(), raster: s.raster, texture_metres: metres(stretch) })
+            .collect()
     }
 
     /// Clusters that stand next to each other and share one leaf of the hierarchy: the children of a group,
@@ -135,7 +148,7 @@ mod native {
 
     /// Puts the sets in order, coarsest first, and fills page after page with them. A set is never split,
     /// because a group is refined as a whole, and for that all of it has to be there.
-    fn lay_out(dag: &Dag, colors: bool) -> Layout {
+    fn lay_out(dag: &Dag, attributes: u32) -> Layout {
         let mut by_origin: BTreeMap<(bool, u32), Vec<u32>> = BTreeMap::new();
         for root in &dag.roots {
             let from = dag.nodes[*root as usize].from;
@@ -159,7 +172,7 @@ mod native {
                 .nodes
                 .iter()
                 .map(|n| &dag.nodes[*n as usize])
-                .map(|n| cluster_words(n.vertices, n.faces.len(), colors) as u32)
+                .map(|n| cluster_words(n.vertices, n.faces.len(), attributes) as u32)
                 .collect();
             let mut used = layout.page_words.pop().unwrap_or(0);
             if used + sizes.iter().sum::<u32>() > PAGE_WORDS {
@@ -214,7 +227,16 @@ mod native {
         layout.sets.iter().map(item).collect()
     }
 
-    fn tables(dag: &Dag, layout: &Layout, colors: bool) -> (Vec<GpuClusterHeader>, Vec<HMeshPage>, Vec<u32>) {
+    fn tables(
+        surface: &Surface,
+        dag: &Dag,
+        layout: &Layout,
+        bits: u32,
+    ) -> (Vec<GpuClusterHeader>, Vec<HMeshPage>, Vec<u32>) {
+        let strength = |faces: &[Face]| {
+            let words = faces.iter().flatten().filter_map(|v| surface.sways.get(*v as usize));
+            words.map(|w| read_sway_word(*w).strength()).max().unwrap_or(0)
+        };
         let page_of = |node: u32| layout.sets[layout.set_of[node as usize] as usize].page;
         let mut clusters = Vec::with_capacity(dag.nodes.len());
         let mut pages: Vec<HMeshPage> = vec![];
@@ -242,9 +264,9 @@ mod native {
                         page,
                         child_page: n.from.map_or(NONE, |g| page_of(dag.groups[g as usize].children[0])),
                         data_offset: layout.offset[*node as usize],
-                        counts: [n.vertices as u8, n.faces.len() as u8, n.level, 0],
+                        counts: [n.vertices as u8, n.faces.len() as u8, n.level, strength(&n.faces)],
                         group: set_number,
-                        layout_bits: attribute_words(colors) | if n.masked { CLUSTER_MASKED } else { 0 },
+                        layout_bits: bits | if n.masked { CLUSTER_MASKED } else { 0 },
                     });
                 }
                 set_number += 1;
@@ -307,13 +329,14 @@ mod native {
             .map(entry)
             .map(|v| PayloadVertex { grid: v.grid, normal: v.normal(), uv: v.uv(), color: v.color })
             .collect();
+        let sways: Vec<u32> = corners.iter().filter_map(|v| surface.sways.get(*v as usize)).copied().collect();
         let place = |corner: u32| corners.iter().position(|v| *v == corner).unwrap_or(0) as u8;
         let triangles: Vec<PayloadTriangle> = faces
             .iter()
             // There are no more slots than a triangle of the source can name, which is 256.
             .map(|f| PayloadTriangle { vertices: f.map(place), material_slot: entry(&f[0]).slot as u8 })
             .collect();
-        write_cluster(surface.origin.into(), surface.step, &vertices, &triangles, colors, words);
+        write_cluster(surface.origin.into(), surface.step, &vertices, &triangles, colors, &sways, words);
     }
 
     /// The surface at one fixed error everywhere. It is a cut like any other, so it has no cracks.
@@ -644,9 +667,11 @@ mod tests {
     use horizon_mesh3d::{RasterClass, TriMesh};
 
     use super::shapes::{Random, Shape, broken, bumps, torus, twelve};
-    use crate::gpu::{CLUSTER_MASKED, GpuClusterHeader, NONE};
+    use crate::gpu::{CLUSTER_MASKED, GpuClusterHeader, NONE, ROOM_SHIFT, SWAY_SHIFT};
     use crate::payload::ClusterReader;
-    use crate::{CookError, CookOptions, Jobs, NaniteMesh, PageSource, ROOT_ERROR, SerialJobs, bvh_levels, cook};
+    use crate::{
+        CookError, CookOptions, Jobs, NaniteMesh, PageSource, PlantKind, ROOT_ERROR, SerialJobs, bvh_levels, cook,
+    };
 
     pub(crate) fn cooked() -> &'static [(Shape, NaniteMesh)] {
         static ALL: OnceLock<Vec<(Shape, NaniteMesh)>> = OnceLock::new();
@@ -815,6 +840,30 @@ mod tests {
         }
     }
 
+    /// Coarser levels take leaves away and let others grow, and still no seam may open in the wind.
+    #[test]
+    fn all_levels_of_a_plant_sway_alike() {
+        let options = CookOptions { plant: Some(PlantKind::Tree), ..CookOptions::default() };
+        let mesh = cook(&plant(), &options, &WorkScheduler::new(4)).unwrap();
+        let mut words = HashMap::new();
+        for (id, header) in mesh.clusters.iter().enumerate() {
+            let cluster = ClusterReader::new(mesh.cluster_words(id as u32), header).unwrap();
+            for v in 0..cluster.vertex_count() {
+                let (at, word) = (cluster.position(v).to_array().map(f32::to_bits), cluster.sway(v).unwrap());
+                assert_eq!(*words.entry(at).or_insert(word), word, "cluster {id}, level {}", header.counts[2]);
+            }
+            // The culling reads these for a whole mesh and the vertex shaders for a cluster.
+            assert_eq!(header.layout_bits & mesh.header.flags, mesh.header.flags);
+        }
+        assert!(mesh.clusters.iter().any(|c| c.counts[2] > 3) && words.values().any(|w| *w != 0));
+        assert_eq!(crate::gpu_mesh(&mesh.header, 0, 0).flags, mesh.header.flags);
+        let (steps, room) = (mesh.header.flags >> SWAY_SHIFT & 31, mesh.header.flags >> ROOM_SHIFT & 31);
+        let metres = mesh.header.grid_step * (1u32 << steps) as f32;
+        let height = mesh.header.bounds_max[1] - mesh.header.bounds_min[1];
+        assert!((height / 41.0..=height / 19.0).contains(&metres), "{metres} m of {height}");
+        assert!(metres <= 2f32.powi(room as i32 - 16) && metres > 2f32.powi(room as i32 - 18));
+    }
+
     /// The wood of a tree often shows both sides like its leaves, but it does not stand for any of them.
     #[test]
     fn two_sided_wood_does_not_grow_for_the_leaves_that_go() {
@@ -835,7 +884,11 @@ mod tests {
         let [wood, leaves] = areas(1e-6);
         for error in [0.05, 0.1, 0.15, 0.2] {
             let now = areas(error);
-            println!("{error} m: {:.0} % of the wood, {:.0} % of the leaves", now[0] / wood * 100.0, now[1] / leaves * 100.0);
+            println!(
+                "{error} m: {:.0} % of the wood, {:.0} % of the leaves",
+                now[0] / wood * 100.0,
+                now[1] / leaves * 100.0
+            );
             assert!(now[0] <= wood * 1.05, "the wood grew to {} of {wood}", now[0]);
             assert!((0.95..1.05).contains(&(now[1] / leaves)), "{} of {leaves}", now[1]);
         }
