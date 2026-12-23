@@ -15,7 +15,7 @@ use horizon_nanite::mesh3d::primitives;
 use self::rig::*;
 use self::room::{near_joints, room};
 use self::yard::*;
-use super::{BOX_CAP, PAGE_TEXELS, S_BOXES};
+use super::{BOX_CAP, Held, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES};
 use crate::light::tests::Stage;
 use crate::material::textures::{MapArrays, MapKind, map_handle};
 use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D};
@@ -444,6 +444,93 @@ fn a_crowd_that_waits_uses_the_whole_limit() {
         println!("{name}: {wanted} pages with {all} pairs, {limit} pairs fit, {mean:.1} pages a frame, at least {fewest}");
         assert!(wanted > 1_000, "{name}: only {wanted} pages wait");
         assert!(fewest > 0 && mean > FIT as f32 / 2.0, "{name}: {mean:.1} pages a frame, at least {fewest}");
+    });
+}
+
+/// The pages of lamps, numbered by lamp and face. Which views a lamp has depends on how often it has moved, and those it
+/// had before keep their pages for a few frames.
+fn pages_by_lamp(rig: &Rig) -> Vec<Page> {
+    let mut pages = rig.pages();
+    pages.retain_mut(|page| {
+        let Some(at) = page.number.checked_sub(LOCAL_PAGES) else { return false };
+        let view = at / LOCAL_STRIDE;
+        let mut held = rig.shadow.locals.held().iter().enumerate();
+        let Some((lamp, held)) = held.find(|(_, held)| (held.first..held.first + held.count).contains(&view)) else {
+            return false;
+        };
+        page.number = (lamp as u32 * 6 + view - held.first) * LOCAL_STRIDE + at % LOCAL_STRIDE;
+        true
+    });
+    pages
+}
+
+/// Two lamps glide, once with room for all of their pages in a frame and once with an eighth of it. Their shadows are those
+/// of where they were some frames ago, whole in every frame, and once they stop those of where they are.
+#[test]
+#[ignore = "needs a GPU"]
+fn lamps_that_move_keep_their_shadows() {
+    each("lamps_that_move_keep_their_shadows", |name, gpu| {
+        const STEP: Vec3 = Vec3::new(0.02, 0.0, -0.01);
+        for part in [1, 8] {
+            let mut world = yard([1280, 720], POOL);
+            world.lights = lamps();
+            world.environment.flags &= !SUN_SHADOWS;
+            let mut rig = Rig::new(name, gpu.clone(), &meshes(), world);
+            rig.draw();
+            let all = rig.pairs();
+            // Costs are guesses, so with room for twice of it all of it fits.
+            let limit = if part == 1 { 2 * all } else { all / part };
+            let view = &mut rig.world.views[0];
+            view.cut = false;
+            view.settings.shadow_work_limit = limit;
+            // The hurry after the opening is over.
+            (0..2 * super::OPENS_IN).for_each(|_| rig.draw());
+            let (mut most, mut furthest) = (0, 0.0_f32);
+            let (mut firsts, mut turns) = ([0; 2], [vec![], vec![]]);
+            for frame in 0..60 {
+                for light in &mut rig.world.lights {
+                    light.position = (Vec3::from(light.position) + STEP).into();
+                }
+                rig.draw();
+                most = most.max(rig.pairs());
+                for light in 0..2 {
+                    let there = rig.world.lights[light].position;
+                    let Held { first, .. } = rig.shadow.locals.held()[light];
+                    let shown = rig.shadow.locals.held()[light].position();
+                    furthest = furthest.max(shown.distance(there.into()) / STEP.length());
+                    if std::mem::replace(&mut firsts[light], first) != first {
+                        turns[light].push(frame);
+                    }
+                    if frame % 6 == 5 {
+                        rig.world.lights[light].position = shown.into();
+                        let margin = |at: Vec3| at.distance(shown) * 2.0 / 256.0 * 4.0;
+                        let what = format!("light {light} in frame {frame}");
+                        check_receivers(&rig, Some(light as u32), margin, 1_000, &what);
+                        rig.world.lights[light].position = there;
+                    }
+                }
+            }
+            println!("{name}: {all} pairs for all, limit {limit}, at most {most}, at most {furthest:.1} frames behind");
+            println!("{name}: new shadows in frames {turns:?}");
+            assert!(most < 2 * limit, "{name}: {most} pairs in a frame");
+            // Drawing takes at most twice as long as with full frames, and the answer that all is there three frames. The
+            // shadow on show is from the turn before.
+            let turn = if part == 1 { 1 } else { 2 * part } + 3;
+            assert!(furthest > 0.0 && furthest <= 2.0 * turn as f32, "{name}: {furthest} frames behind");
+            let mut frames = 0;
+            while rig.shadow.locals.is_late() || rig.drawn() > 0 {
+                rig.draw();
+                frames += 1;
+                assert!(frames < 100, "{name}: the lamps don't come to rest");
+            }
+            println!("{name}: at rest {frames} frames after the last step");
+            let kept = pages_by_lamp(&rig);
+            rig.start_again();
+            rig.draw();
+            let right = pages_by_lamp(&rig);
+            assert_eq!(kept.len(), right.len(), "{name}: pages of the lamps at rest");
+            assert!(same_but_for_rounding(&kept, &right), "{name}, after the lamps have moved");
+        }
     });
 }
 
