@@ -1007,6 +1007,60 @@ fn pictures_without_and_with_probes() {
 }
 
 /// The only light comes from a panel that glows.
+/// A block of rough metal in a black room with one glowing wall, seen towards the wall and away from it. The light that comes
+/// back is that of the mirrored side: with the same light for both it looked like clay.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn rough_metal_mirrors_the_side_it_faces() {
+    use crate::light::tests::reference::{Surface, alpha, table};
+    use glam::{DVec2, DVec3};
+    Rig::each(module_path!(), "rough_metal_mirrors_the_side_it_faces", |rig| {
+        let (roughness, glow, metal) = (0.74f32, 1000.0f32, Vec3::new(0.9, 0.7, 0.4));
+        let (low, high) = (Vec3::new(-3.0, 0.0, -3.0), Vec3::new(3.0, 3.0, 3.0));
+        let mut paper = Paper { blocks: walls(low, high, 0.2), volumes: vec![volume(low - 0.5, high + 0.5)], ..Default::default() };
+        paper.blocks.iter_mut().for_each(|b| b.color = Vec3::ZERO);
+        paper.blocks[4].glow = Vec3::splat(glow);
+        paper.blocks.push(block(Vec3::new(-0.6, 0.0, -0.6), Vec3::new(0.6, 0.8, 0.6), metal));
+        let top = Vec3::new(0.0, 0.8, 0.0);
+        let seen = [2.2, -2.2].map(|z| {
+            let eye = Vec3::new(0.0, 1.9, z);
+            let mut stage = paper.stage(&rig, looking(eye, top));
+            for material in stage.world.materials.iter_mut().filter(|m| m.base_color[0] == metal.x) {
+                (material.metallic, material.roughness) = (1.0, roughness);
+            }
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            let is = stage.shoot(&rig).hdr[(90 * 320 + 160) as usize];
+            // Everything that the wall sends to the block, in squares of 5 cm.
+            let to_eye = (eye - top).normalize().as_dvec3();
+            let surface = Surface {
+                normal: DVec3::Y,
+                to_eye,
+                color: metal.as_dvec3(),
+                metallic: 1.0,
+                roughness: roughness.into(),
+                coat: 0.0,
+                coat_roughness: 0.0,
+                table: table(to_eye.y, alpha(roughness.into())),
+                coat_table: DVec2::ONE,
+            };
+            let mut sum = DVec3::ZERO;
+            for (i, j) in (0..120).flat_map(|i| (0..60).map(move |j| (i, j))) {
+                let way = Vec3::new(i as f32 * 0.05 - 2.975, j as f32 * 0.05 + 0.025, -3.0) - top;
+                let l = way.normalize();
+                sum += surface.answer(l.as_dvec3(), 0.0) * f64::from(glow * 0.0025 * -l.z / way.length_squared());
+            }
+            let expected = sum.as_vec3();
+            println!("{:6} from {eye}: {is:.1}, {expected:.1} on paper", rig.name);
+            (is, expected)
+        });
+        let [(towards, bright), (away, dark)] = seen;
+        assert!((towards / bright - 1.0).abs().max_element() < 0.3, "{towards} instead of {bright}");
+        // A probe knows the light in lobes as wide as those of something rough, so the dark side isn't quite as dark.
+        assert!(towards.x / away.x > 0.5 * bright.x / dark.x, "{towards} and {away} instead of {bright} and {dark}");
+    });
+}
+
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn glowing_panel_lights_a_room() {

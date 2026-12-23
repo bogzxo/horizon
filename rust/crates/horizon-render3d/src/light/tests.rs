@@ -412,7 +412,7 @@ fn light_masks_never_miss_a_light() {
 }
 
 /// GGX, Smith and Schlick as the papers write them.
-mod reference {
+pub mod reference {
     use super::*;
 
     pub fn alpha(roughness: f64) -> f64 {
