@@ -16,8 +16,7 @@ use crate::shaders::{COMMON, SHADOW, TYPES};
 use crate::view::{self, ViewInputs, instance_rows};
 use crate::{Caps3D, HardwareRaster, Settings3D, SoftwareRaster};
 
-pub const BACKENDS: &[&str] =
-    if cfg!(target_os = "macos") { &["Metal"] } else { &["Vulkan", "DX12 with FXC", "DX12 with DXC"] };
+pub const BACKENDS: &[&str] = if cfg!(target_os = "macos") { &["Metal"] } else { &["Vulkan", "DX12 with FXC", "DX12 with DXC"] };
 const ONLY: &str = "HORIZON_GPU_TEST_ONLY";
 
 /// Runs a test on every backend, each in a process of its own. `HORIZON_GPU_TEST_ONLY` picks one by its name.
@@ -28,7 +27,8 @@ pub fn each(test: &str, run: impl FnOnce(&'static str, Gpu)) {
         let name = BACKENDS.iter().find(|b| **b == only).unwrap_or_else(|| panic!("there is no {only:?}"));
         return run(name, device(name));
     }
-    let backends = BACKENDS.iter().filter(|b| cfg!(windows) || **b == "Vulkan" || **b == "Metal").filter(|b| has_dxc || !b.ends_with("DXC"));
+    let backends =
+        BACKENDS.iter().filter(|b| cfg!(windows) || **b == "Vulkan" || **b == "Metal").filter(|b| has_dxc || !b.ends_with("DXC"));
     let mut failed = vec![];
     for backend in backends {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -57,8 +57,7 @@ pub fn device(name: &str) -> Gpu {
         description.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::DynamicDxc { dxc_path };
     }
     let instance = wgpu::Instance::new(description);
-    let options =
-        wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() };
+    let options = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() };
     let adapter = pollster::block_on(instance.request_adapter(&options)).expect(name);
     let info = adapter.get_info();
     // The limits of core WebGPU, and timestamps for the test that measures.
@@ -128,6 +127,11 @@ pub struct Page {
     pub number: u32,
     pub texels: Vec<f32>,
 }
+
+/// As in store.wgsl.
+const O_DRAWN: u64 = 8192;
+const S_PAIRS: usize = 284;
+const S_UNDER_PAIRS: usize = 644;
 
 pub struct Rig {
     pub name: &'static str,
@@ -329,6 +333,18 @@ impl Rig {
         assert_eq!(state[1], 0, "{}: a list was full", self.name);
         state[3]
     }
+    /// How the last camera drew its pages: whole, over what is still, with that drawn first, and with that copied first.
+    pub fn ways(&self) -> [u32; 4] {
+        let entries: Vec<u32> = read(&self.gpu, &self.pool().orders, O_DRAWN, u64::from(self.drawn()).max(1));
+        let mut ways = [0; 4];
+        entries.iter().take(self.drawn() as usize).for_each(|entry| ways[(entry >> 12) as usize] += 1);
+        ways
+    }
+    /// Pairs of a cluster and a page that the last camera drew.
+    pub fn pairs(&self) -> u32 {
+        let state = self.state();
+        [S_PAIRS, S_UNDER_PAIRS].iter().map(|at| state[*at..at + 4].iter().sum::<u32>()).sum()
+    }
     /// Takes the time of this many frames from now on, with one camera.
     pub fn measure(&mut self, frames: u32) {
         let desc = wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: frames * MARKS };
@@ -364,8 +380,7 @@ impl Rig {
     pub fn times(&self) -> Vec<[f32; 4]> {
         let (set, count) = self.shadow.times.as_ref().unwrap();
         let usage = wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC;
-        let desc =
-            wgpu::BufferDescriptor { label: Some("times"), size: u64::from(*count) * 8, usage, mapped_at_creation: false };
+        let desc = wgpu::BufferDescriptor { label: Some("times"), size: u64::from(*count) * 8, usage, mapped_at_creation: false };
         let output = self.gpu.device.create_buffer(&desc);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         encoder.resolve_query_set(set, 0..*count, &output, 0);
@@ -375,6 +390,16 @@ impl Rig {
         let between = |m: &[u64], a: usize, b: usize| m[b].saturating_sub(m[a]) as f32 * period;
         marks.chunks(MARKS as usize).map(|m| [between(m, 0, 3), between(m, 0, 1), between(m, 1, 2), between(m, 2, 3)]).collect()
     }
+    /// The number a page has when every level of the sun is in its own table. Levels change tables when the sun moves.
+    fn by_level(&self, page: u32) -> u32 {
+        let (camera, table) = (page / CAMERA_PAGES, page % CAMERA_PAGES / LEVEL_PAGES);
+        let Some(clip) = self.shadow.cameras.get(camera as usize).filter(|_| page < LOCAL_PAGES).map(|c| &c.clip) else {
+            return page;
+        };
+        let level = (0..SUN_VIEWS).find(|level| clip.view(*level).table == table as usize).unwrap();
+        camera * CAMERA_PAGES + level as u32 * LEVEL_PAGES + page % LEVEL_PAGES
+    }
+
     /// The virtual pages the last camera has drawn.
     pub fn drawn_pages(&self) -> Vec<u32> {
         let words: Vec<u32> = read(&self.gpu, &self.pool().masks, M_DRAWN, MASK_WORDS.into());
@@ -382,7 +407,7 @@ impl Rig {
             let bits = *bits;
             (0..32).filter(move |b| bits >> b & 1 == 1).map(move |b| word as u32 * 32 + b)
         };
-        words.iter().enumerate().flat_map(bits).collect()
+        words.iter().enumerate().flat_map(bits).map(|page| self.by_level(page)).collect()
     }
 
     /// What the atlas holds for every page that was wanted in the last frame.
@@ -415,7 +440,7 @@ impl Rig {
                 let at = (corner[1] + y) * texture.width() as usize + corner[0];
                 atlas[at..at + PAGE_TEXELS as usize].iter().copied()
             });
-            pages.push(Page { number: page - 1, texels: rows.collect() });
+            pages.push(Page { number: self.by_level(page - 1), texels: rows.collect() });
         }
         pages.sort_unstable_by_key(|p| p.number);
         pages
@@ -450,8 +475,7 @@ impl Rig {
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries });
             pass.set_bind_group(number as u32, &group, &[]);
         }
-        let nothing =
-            device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layouts[2], entries: &[] });
+        let nothing = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layouts[2], entries: &[] });
         pass.set_bind_group(2, &nothing, &[]);
         pass.set_bind_group(3, &self.sampled(&layouts[3]), &[]);
         pass.dispatch_workgroups(size[0], size[1], 1);

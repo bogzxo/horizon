@@ -6,6 +6,8 @@
 // the second occlusion pass, whose answers are final, and what hides a thing is that it touches no page.
 var<private> view: GpuView;
 var<private> looking_through: u32;
+/// MOVER when the thing is one. Then every page that is drawn wants it, and otherwise only those that want what is still.
+var<private> mover: u32;
 
 fn look_through(aim: u32) {
     looking_through = aim;
@@ -28,11 +30,12 @@ fn look_through(aim: u32) {
     view.page_capacity = shadows.page_capacity;
 }
 fn enter(item: GpuWorkItem) -> GpuWorkItem {
-    look_through(item.instance >> VIEW_SHIFT);
+    look_through(aim_in(item.instance));
+    mover = item.instance & MOVER;
     return GpuWorkItem(item.instance & ((1u << VIEW_SHIFT) - 1u), item.index);
 }
 fn leave(item: GpuWorkItem) -> GpuWorkItem {
-    return GpuWorkItem(item.instance | (looking_through << VIEW_SHIFT), item.index);
+    return GpuWorkItem(item.instance | (looking_through << VIEW_SHIFT) | mover, item.index);
 }
 
 /// Whether a box lies in none of the pages that are drawn.
@@ -43,9 +46,10 @@ fn occluded(box: ScreenBox) -> bool {
     if page_views[through].kind != 0u && box.nearest * page_views[through].range < page_views[through].near { return true; }
     let found = touched(which, box.lo, box.hi);
     if !found.any { return true; }
+    let mask = select(DRAWN_STILL, DRAWN_ANY, mover != 0u);
     for (var row = found.lo.y; row <= found.hi.y; row++) {
         let bits = row_bits(which, row, found.lo.x, found.hi.x);
-        if (draw_mask[bits.x / 4u][bits.x % 4u] & bits.y) != 0u { return false; }
+        if (draw_mask[mask + bits.x / 4u][bits.x % 4u] & bits.y) != 0u { return false; }
     }
     return true;
 }
