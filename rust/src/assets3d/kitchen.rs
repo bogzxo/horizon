@@ -316,8 +316,8 @@ impl Kitchen {
         jobs: &Lanes,
     ) -> Result<CookedMesh, CookFailure> {
         // If something is wrong with what the game has brought the model may still be there.
-        if let MeshSource::File(path) = source
-            && let Some(packed) = self.packed_mesh(path)
+        if keep != Keep::Passing
+            && let Some(packed) = self.packed_mesh(source, options)
         {
             return Ok(packed);
         }
@@ -373,8 +373,18 @@ impl Kitchen {
     }
 
     /// A mesh the game has brought.
-    fn packed_mesh(self: &Arc<Self>, path: &AssetPath) -> Option<CookedMesh> {
-        let packed = self.packed.mesh(path)?.clone();
+    fn packed_mesh(self: &Arc<Self>, source: &MeshSource, options: &CookOptions) -> Option<CookedMesh> {
+        let plant = options.plant;
+        let packed = self.packed.mesh(source, plant)?.clone();
+        if let MeshSource::File(path) = source
+            && packed.plant != plant
+        {
+            let wanted = plant.map_or("wind: none".into(), |plant| {
+                format!("wind: {} sway: {}", format!("{:?}", plant.kind).to_lowercase(), plant.sway())
+            });
+            let path = path.as_str();
+            crate::core::log_warning!("{path} moves as it was packed, because no scene has it with `{wanted}`.");
+        }
         let file = self.mesh_file(packed.mesh);
         let open = |file: PathBuf| Some((StreamedMesh::open(&file).ok()?, file));
         let (mesh, file) = open(file.clone()).or_else(|| open(self.mend(&file, || {})?))?;
