@@ -312,6 +312,9 @@ pub struct Shadow {
     /// For tools that measure the passes: false runs them in every frame.
     #[doc(hidden)]
     pub may_rest: bool,
+    /// For tools that measure: a bit for each level of the sun that is drawn again as a whole in every frame.
+    #[doc(hidden)]
+    pub redraw: u32,
     epoch: u64,
     /// [`Stream::loaded`](crate::stream::Stream::loaded) as it was in the last frame.
     meshes: u32,
@@ -469,6 +472,7 @@ impl Shadow {
             still: Still::default(),
             resting: false,
             may_rest: true,
+            redraw: 0,
             epoch: 0,
             meshes: 0,
             instances: 0,
@@ -677,7 +681,7 @@ impl Shadow {
                 shadows.levels[level] =
                     SunLevel { moved: change.moved, inside: view.inside, turned: view.turned.into(), pad: [0; 3] };
                 stale[level / 32] &= !(1 << (level % 32));
-                stale[level / 32] |= u32::from(change.stale || forgotten) << (level % 32);
+                stale[level / 32] |= u32::from(change.stale || forgotten || self.redraw >> level & 1 != 0) << (level % 32);
                 use_view(shadows, level);
             }
         }
