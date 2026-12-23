@@ -12,7 +12,7 @@ use wgpu::ShaderStages;
 
 use super::super::Cull;
 use super::shapes::{detail_of, reference_cut};
-use crate::frame::{FRAME, FrameContext, Occlusion, Step};
+use crate::frame::{ArgsStep, FRAME, FrameContext, Occlusion, Step};
 use crate::pass::*;
 use crate::raster::hardware::{Hardware, rig::Scene as Lists};
 use crate::raster::merge::Merge;
@@ -654,6 +654,28 @@ impl Rig {
         drop(render);
         self.gpu.queue.submit([encoder.finish()]);
         self.image_of(targets)
+    }
+
+    /// The arguments that the shader makes in one step from these counters, after a first view was drawn.
+    pub fn args_from(&mut self, counters: &[u32], step: ArgsStep) -> GpuFrameArgs {
+        self.gpu.queue.write_buffer(&self.scene.counters, 0, bytemuck::cast_slice(counters));
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        let mut ctx = FrameContext {
+            gpu: &self.gpu,
+            encoder: &mut encoder,
+            scene: &mut self.scene,
+            targets: &mut self.views.get_mut(&0).expect("a view was drawn").targets,
+            world: &self.world,
+            view: &View3D::default(),
+            view_index: 0,
+            frame: self.frame,
+            bvh_levels: self.levels,
+            hardware: self.hardware,
+            software: SoftwareRaster::Off,
+        };
+        self.cull.make_args(&mut ctx, step);
+        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.read(&self.scene.frame_args, 0, 1)[0]
     }
 
     pub fn counters(&self) -> Vec<u32> {

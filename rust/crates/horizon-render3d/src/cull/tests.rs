@@ -761,6 +761,40 @@ fn small_clusters_go_to_the_software_list() {
     }
 }
 
+/// Whatever the counters say, no draw and no dispatch reads past the end of its list.
+#[test]
+#[ignore = "needs a GPU"]
+fn arguments_stay_inside_the_lists() {
+    for device in no_features() {
+        let mut rig = room_rig(device, 50);
+        rig.draw(0, view(facing(Vec3::new(-5.5, 1.6, -5.5), Vec3::new(0.0, 1.0, -1.0))));
+        for hardware in [HardwareRaster::VertexPulling, HardwareRaster::MeshShaders] {
+            rig.hardware = hardware;
+            for (listed, before) in
+                [(1_000, 300), (VISIBLE_CAP, 7), (VISIBLE_CAP + 5_000, VISIBLE_CAP - 100), (u32::MAX, u32::MAX)]
+            {
+                let mut counters = vec![u32::MAX; COUNTER_WORDS as usize];
+                for bin in 0..3 {
+                    counters[(C_RASTER + bin) as usize] = listed;
+                    counters[(C_RASTER_P1 + bin) as usize] = before;
+                }
+                let first = rig.args_from(&counters, ArgsStep::FirstClusters);
+                let second = rig.args_from(&counters, ArgsStep::SecondClusters);
+                let there = listed.min(VISIBLE_CAP);
+                for (args, draws, left) in [(first, 0, there), (second, 2, there - before.min(VISIBLE_CAP))] {
+                    assert_eq!(args.software, [left.min(128), left.div_ceil(128), 1, 0], "{}", rig.name);
+                    for draw in &args.draws[draws..][..2] {
+                        match hardware {
+                            HardwareRaster::MeshShaders => assert_eq!(*draw, [left.div_ceil(32), 1, 1, 0]),
+                            HardwareRaster::VertexPulling => assert_eq!(*draw, [MAX_TRIANGLES * 3, left, 0, 0]),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Fills a depth texture with values from the CPU.
 struct DepthWriter {
     pipeline: wgpu::RenderPipeline,
