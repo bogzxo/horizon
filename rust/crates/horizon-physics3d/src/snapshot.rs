@@ -24,12 +24,12 @@ use serde::de::DeserializeOwned;
 
 use crate::contacts::{Contacts, Pair};
 use crate::shapes::{Built, ShapeKey, ShapeRegistry};
-use crate::solver::{Record, Sim, State};
+use crate::solver::{Kind, Record, Sim, State};
 use crate::{Contact3D, ContactPhase3D};
 
 /// The format's name and version, the number of the world, and a checksum of all the rest.
 const HEADER: usize = 24;
-const MAGIC: [u8; 8] = *b"HZPHY3D\x03";
+const MAGIC: [u8; 8] = *b"HZPHY3D\x04";
 
 type Push = (EntityId, Vec3, Option<Vec3>);
 type Change = (bool, EntityId, EntityId, bool, Vec3, Vec3);
@@ -177,6 +177,7 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
         handles.into_iter().map(move |handle| (handle.into_raw_parts(), id))
     };
     let state = State {
+        lively: read.records.iter().filter(|(_, r)| r.kind != Kind::Static || r.arm.is_some()).map(|(id, _)| *id).collect(),
         owners: read.records.iter().flat_map(owner).collect(),
         sim: Sim {
             params: read.params,

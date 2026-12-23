@@ -114,9 +114,6 @@ pub struct Record {
     pub ancestors: Vec<EntityId>,
     /// Whether one of them is moved by physics, and this one goes along.
     pub carried: bool,
-    /// The [`State::movers`] for which that was found out.
-    #[serde(skip)]
-    pub asked: Option<u32>,
     pub place: Place,
     pub body: Option<RigidBodyHandle>,
     pub rigid: Option<RigidBody3D>,
@@ -126,7 +123,8 @@ pub struct Record {
     pub joint: Option<crate::joints::Held>,
     /// The mass of a dynamic body that no collider has.
     pub bare: f32,
-    /// The last [`State::sync`] that found the entity.
+    /// The last [`State::sync`] that brought it up to date.
+    #[serde(skip)]
     pub seen: u32,
 }
 
@@ -140,8 +138,12 @@ pub struct State {
     pub pushes: Vec<(EntityId, Vec3, Option<Vec3>)>,
     pub contacts: Contacts,
     pub syncs: u32,
-    /// How often something that physics moves has come or gone.
-    pub movers: u32,
+    /// What has a [`Record`] that says something new in every step: whatever has a body, and arms.
+    pub lively: BTreeSet<EntityId>,
+    /// What has a collider that isn't there although it should be, because its shape isn't known yet.
+    pub unfinished: BTreeSet<EntityId>,
+    /// A snapshot leaves it out. The next sync looks at the whole world then.
+    pub reading: crate::sync::Reading,
     /// Shapes that are in use, so that equal colliders share one.
     pub built: BTreeMap<Order, SharedShape>,
     pub problems: Vec<crate::Problem3D>,
@@ -161,7 +163,18 @@ pub struct State {
     pub walk: crate::character::Scratch,
 }
 
+impl Source {
+    pub fn is_on(&self) -> bool {
+        !matches!(self, Self::Collider(c) if !c.enabled)
+    }
+}
+
 impl State {
+    /// The records of [`lively`](Self::lively), in the order of the ids.
+    pub fn lively(&self) -> impl Iterator<Item = (EntityId, &Record)> {
+        self.lively.iter().filter_map(|id| Some((*id, self.records.get(id)?)))
+    }
+
     pub fn owner(&self, handle: ColliderHandle) -> Option<EntityId> {
         self.owners.get(&handle.into_raw_parts()).copied()
     }
@@ -182,7 +195,7 @@ impl State {
                 None => body.apply_impulse(vector(impulse), true),
             }
         }
-        for record in self.records.values().filter(|r| r.kind == Kind::Kinematic) {
+        for record in self.lively.iter().filter_map(|id| self.records.get(id)).filter(|r| r.kind == Kind::Kinematic) {
             if let Some(body) = record.body.and_then(|b| self.sim.bodies.get_mut(b)) {
                 body.set_next_kinematic_position(record.place.pose());
             }
@@ -206,7 +219,8 @@ impl State {
                 &self.events,
             );
         });
-        for record in self.records.values_mut().filter(|r| r.kind == Kind::Dynamic) {
+        for id in &self.lively {
+            let Some(record) = self.records.get_mut(id).filter(|r| r.kind == Kind::Dynamic) else { continue };
             let Some(body) = record.body.and_then(|b| self.sim.bodies.get(b)) else {
                 continue;
             };
@@ -221,12 +235,12 @@ impl State {
 
         let mut ids = std::mem::take(&mut self.ids);
         ids.clear();
-        ids.extend(self.records.iter().filter(|(_, r)| r.kind == Kind::Character).map(|(id, _)| *id));
+        ids.extend(self.lively().filter(|(_, r)| r.kind == Kind::Character).map(|(id, _)| id));
         for id in &ids {
             self.step_character(*id, dt);
         }
         ids.clear();
-        ids.extend(self.records.iter().filter(|(_, r)| r.arm.is_some()).map(|(id, _)| *id));
+        ids.extend(self.lively().filter(|(_, r)| r.arm.is_some()).map(|(id, _)| id));
         for id in &ids {
             self.step_arm(*id, dt);
         }
@@ -317,22 +331,33 @@ impl State {
     }
 
     pub fn write_back(&self, world: &mut World) {
-        let depth = self.records.values().map(|r| r.ancestors.len()).max().unwrap_or(0);
+        let depth = self.lively().map(|(_, r)| r.ancestors.len()).max().unwrap_or(0);
         // Parents first, because an entity's children go where it goes.
         for depth in 0..=depth {
-            for (id, record) in self.records.iter().filter(|(_, r)| r.ancestors.len() == depth) {
+            for (id, record) in self.lively().filter(|(_, r)| r.ancestors.len() == depth) {
                 if !matches!(record.kind, Kind::Dynamic | Kind::Character) {
                     continue;
                 }
                 let Place { position, rotation, scale } = record.place;
-                if world.contains(*id) {
-                    set_world_pose(world, *id, Pose3D { position, rotation, scale });
+                let pose = Pose3D { position, rotation, scale };
+                let Some(entity) = world.entity(id) else { continue };
+                // A body that sleeps changes nothing, and nobody has to look at it because of physics.
+                if entity.parent().is_some() || entity.transform3d() != Some(&pose) {
+                    set_world_pose(world, id, pose);
                 }
-                if let (Some(rigid), Some(out)) = (&record.rigid, world.get_mut::<RigidBody3D>(*id)) {
+                if let Some(rigid) = &record.rigid
+                    && world.get::<RigidBody3D>(id).is_some_and(|out| {
+                        out.velocity != rigid.velocity || out.angular_velocity != rigid.angular_velocity
+                    })
+                    && let Some(out) = world.get_mut::<RigidBody3D>(id)
+                {
                     out.velocity = rigid.velocity;
                     out.angular_velocity = rigid.angular_velocity;
                 }
-                if let (Some(walk), Some(out)) = (&record.character, world.get_mut::<CharacterBody3D>(*id)) {
+                if let Some(walk) = &record.character
+                    && world.get::<CharacterBody3D>(id).is_some_and(|out| out.velocity != walk.component.velocity)
+                    && let Some(out) = world.get_mut::<CharacterBody3D>(id)
+                {
                     out.velocity = walk.component.velocity;
                 }
             }
