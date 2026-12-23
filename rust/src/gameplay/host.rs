@@ -412,6 +412,9 @@ pub(crate) struct State {
     suspended: Vec<(Handle<hidl_runtime::Coroutine>, u32)>,
     views: Views,
     order: Vec<EntityId>,
+    /// Those of `order` that have a body for scripts to steer.
+    #[cfg(feature = "gameplay")]
+    bodies: Vec<EntityId>,
     scene_names: Vec<String>,
     tags: Vec<String>,
 }
@@ -1692,6 +1695,7 @@ impl GameplayHost {
             self.build_component_views(world, id)?;
         }
         self.state.order = order;
+        self.note_bodies();
         self.touched.forget();
         self.other_entities = true;
         #[cfg(feature = "nanite")]
@@ -1807,6 +1811,7 @@ impl GameplayHost {
         heap.set_field(view_handle, field, Value::Object(handle))?;
         let own = heap.object(handle)?.iter().len();
         self.touched.forget();
+        let body = ty.is_body;
         if let Some(view) = self.state.views.get_mut(&id) {
             view.comps.push(CompView {
                 field: field.to_owned(),
@@ -1821,7 +1826,21 @@ impl GameplayHost {
                 character: None,
             });
         }
+        if body {
+            self.note_bodies();
+        }
         Ok(())
+    }
+
+    /// Nearly no entity has a body, and each step asks for them twice.
+    fn note_bodies(&mut self) {
+        #[cfg(feature = "gameplay")]
+        {
+            let State { bodies, order, views, .. } = &mut self.state;
+            let has = |id: &&EntityId| views.get(id).is_some_and(|view| view.comps.iter().any(|c| c.ty.is_body));
+            bodies.clear();
+            bodies.extend(order.iter().filter(has));
+        }
     }
 
     /// What is known of the registered component type `type_name`.
@@ -2527,9 +2546,12 @@ impl GameplayHost {
     #[cfg(feature = "gameplay")]
     fn drive_bodies(&mut self, world: &mut World) {
         use horizon_physics2d::{CharacterControllerComponent2D, PhysicsWorld2D};
+        if self.state.bodies.is_empty() {
+            return;
+        }
         let (state, vm) = (&self.state, &self.vm);
         world.with_resource::<PhysicsWorld2D, _>(|world, physics| {
-            for &id in &state.order {
+            for &id in &state.bodies {
                 let Some(comp) = state.views.get(&id).and_then(|v| v.comps.iter().find(|c| c.ty.is_body)) else { continue };
                 if !world.contains(id) || !world.hierarchy_enabled(id) {
                     continue;
@@ -2567,9 +2589,12 @@ impl GameplayHost {
     #[cfg(feature = "gameplay")]
     fn read_bodies(&mut self, world: &mut World) {
         use horizon_physics2d::{CharacterControllerComponent2D, PhysicsWorld2D};
+        if self.state.bodies.is_empty() {
+            return;
+        }
         let (state, vm) = (&mut self.state, &mut self.vm);
         world.with_resource::<PhysicsWorld2D, _>(|world, physics| {
-            for &id in &state.order {
+            for &id in &state.bodies {
                 let Some(view) = state.views.get_mut(&id) else { continue };
                 let Some(body) = view.comps.iter().find(|c| c.ty.is_body).map(|c| c.handle) else { continue };
                 if !world.contains(id) || !world.hierarchy_enabled(id) {
