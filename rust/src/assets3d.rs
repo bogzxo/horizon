@@ -40,6 +40,7 @@ mod texture_set;
 pub use service::{CookService, CookStats};
 pub use texture::{HAS_BC7, TextureFile, TextureKind, TextureSource};
 pub use texture_set::TextureSet;
+pub(crate) use texture_set::in_memory;
 
 /// Where a project can have cooked files of its own, relative to its root.
 pub const CACHE_DIRECTORY: &str = ".hex/cache/nanite";
