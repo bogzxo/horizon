@@ -45,11 +45,16 @@ enum Edit {
     Child(Node),
 }
 
+/// What a text says it is with its first word. Large scenes are asked this before they are read, so it looks no
+/// further than that word.
 pub(super) fn kind(text: &str) -> Option<DocumentKind> {
-    let tokens = lex_lenient(text);
-    let mut words = tokens.iter().filter(|t| t.kind != TokenKind::Comment);
-    let first = words.next()?;
-    match first.text.as_str() {
+    let mut rest = text.trim_start();
+    while let Some(comment) = rest.strip_prefix("//").map(|line| line.split_once('\n'))
+        .or_else(|| rest.strip_prefix("/*").map(|block| block.split_once("*/")))
+    {
+        rest = comment?.1.trim_start();
+    }
+    match rest.split(|c: char| c != '_' && !c.is_alphanumeric()).next()? {
         "scene" => Some(DocumentKind::Scene),
         "prefab" => Some(DocumentKind::Prefab),
         _ => None,
@@ -934,6 +939,18 @@ mod tests {
     #[test]
     fn refuses_duplicates_and_prefab_cycles() {
         assert!(DocumentV2::parse("scene 2d entity x {} entity x {}").is_err());
+        for (text, is) in [
+            ("scene 2d", Some(DocumentKind::Scene)),
+            ("\r\n// scene\r\n /* prefab */ prefab\nentity A {}", Some(DocumentKind::Prefab)),
+            ("prefab{", Some(DocumentKind::Prefab)),
+            ("#define scene\n", None),
+            ("scenes 2d", None),
+            ("// scene", None),
+            ("/* scene", None),
+            ("", None),
+        ] {
+            assert_eq!(kind(text), is, "{text}");
+        }
         assert!(DocumentV2::parse("scene 2d entity x { Text2D a {} Text2D a {} }").is_err());
         for not_a_dimension in ["scene", "scene 4d", "scene 3", "scene 3dx", "prefab 4d entity a {}"] {
             assert!(DocumentV2::parse(not_a_dimension).is_err(), "{not_a_dimension}");
