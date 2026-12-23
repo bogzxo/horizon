@@ -608,6 +608,60 @@ fn tiny_things_fall_between_pixels_only_when_they_miss_them() {
     }
 }
 
+/// The picture of a still camera moves inside the pixel, for TAA. What shows in one of those pictures stays in the list
+/// of every frame, and a door that closes is still found out.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_still_camera_draws_the_same_clusters_in_every_frame() {
+    for device in no_features() {
+        let mut rig = room_rig(device, 600);
+        rig.period = JITTER_FRAMES;
+        let mut came_and_went = 0;
+        for (from, to) in [
+            (Vec3::new(1.5, 1.6, 1.8), Vec3::new(-1.6, 1.0, -3.0)),
+            (Vec3::new(-5.0, 1.6, 1.5), Vec3::new(5.0, 1.0, -4.0)),
+            (Vec3::new(4.0, 1.7, 1.0), Vec3::new(-2.0, 0.5, -5.0)),
+        ] {
+            let mut drawn = |rig: &mut Rig, taa: bool| {
+                let mut shot = view(facing(from, to));
+                shot.settings.taa = taa;
+                let counts: Vec<u32> = (0..40)
+                    .map(|frame| {
+                        let (counters, _) = rig.check(0, shot.clone(), &format!("frame {frame} with TAA {taa}"));
+                        rig.end_frame();
+                        counters[C_VISIBLE as usize]
+                    })
+                    .collect();
+                // The first round only gets to know the pictures.
+                let counts = &counts[10..];
+                (*counts.iter().min().unwrap(), *counts.iter().max().unwrap())
+            };
+            let without = drawn(&mut rig, false);
+            let with = drawn(&mut rig, true);
+            println!("{}: {without:?} clusters without the memory, {with:?} with it", rig.name);
+            assert_eq!(with.0, with.1, "nothing comes and goes");
+            came_and_went += without.1 - without.0;
+        }
+        assert!(came_and_went > 0, "the pictures do differ");
+
+        // A door that closes hides the room behind it once the pictures with the open one are forgotten.
+        let shot = view(facing(Vec3::new(1.5, 1.6, 1.8), Vec3::new(1.6, 1.0, -3.0)));
+        let mut after = |rig: &mut Rig, by: f32| {
+            rig.world.instances[DOOR].world[0][3] += by;
+            let mut last = 0;
+            for frame in 0..3 * JITTER_FRAMES {
+                let (counters, _) = rig.check(0, shot.clone(), &format!("frame {frame} after the door moved by {by}"));
+                rig.end_frame();
+                last = counters[C_VISIBLE as usize];
+            }
+            last
+        };
+        let [closed, open, again] = [0.0, 40.0, -40.0].map(|by| after(&mut rig, by));
+        println!("{}: {closed} clusters with the door closed, {open} open, {again} closed again", rig.name);
+        assert!(open > closed && again == closed);
+    }
+}
+
 /// Views share the queues and lists, and each has its own HZB.
 #[test]
 #[ignore = "needs a GPU"]

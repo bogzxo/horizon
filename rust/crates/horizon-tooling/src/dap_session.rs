@@ -986,9 +986,9 @@ impl DebugClient {
         }
         if kind == HIDL_KIND {
             // Keep fast scripts alive at their final step so the F7 execution heatmap,
-            // inline values, and time-travel scrubber remain inspectable on screen.
+            // inline values, and time-travel scrubber remain inspectable on screen. The heat itself is
+            // asked for when it is shown: counting it at every stop would hold up stepping.
             launch["keepAliveOnExit"] = json!(true);
-            launch["heatmapOnStop"] = json!(true);
         }
         if kind == PYTHON {
             let object = launch.as_object_mut().expect("a launch is an object");

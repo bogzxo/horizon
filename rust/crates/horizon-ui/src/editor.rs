@@ -15,6 +15,7 @@ pub use gutter::{BreakpointMark, LineChange, LineChangeKind};
 pub use horizon_syntax::HidlSwatch;
 use pulse::MatchPulse;
 mod caret;
+mod clipboard;
 mod hosting;
 mod inlays;
 mod modal;
@@ -45,6 +46,7 @@ use horizon_syntax::{
 use horizon_text::{TextDocument, TextPosition};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::commands::CaretReach;
 use crate::scratch::{Digits, Scratch};
 use crate::{Cursor, EventCtx, Paint, Widget};
 
@@ -144,6 +146,8 @@ pub struct CodeEditor {
     pub line_numbers: bool,
     pub highlight: bool,
     pub check_syntax: bool,
+    /// Whether what is wrong with a line is written after its text. The line is tinted when it is not.
+    pub problem_text: bool,
     pub background: Option<Color>,
     syntax_error: RefCell<Option<(u64, Option<horizon_hidl::Error>)>>,
     doc: TextDocument,
@@ -184,6 +188,8 @@ pub struct CodeEditor {
     scroll_ease_y: crate::motion::SmoothScroll,
     /// A jump moved the caret and the next tick with a size brings it into view.
     reveal_pending: bool,
+    /// How many pixels at the top of the view something lies over for the pending jump.
+    reveal_below: f32,
     /// The caret, scroll and view size a jump left, so a view resized right after it keeps the caret in view.
     revealed: Option<(TextPosition, Vec2, Vec2)>,
     scroll_dirty: bool,
@@ -453,6 +459,7 @@ impl CodeEditor {
             line_numbers: true,
             highlight: true,
             check_syntax: false,
+            problem_text: false,
             background: None,
             background_image: None,
             background_opacity: 0.16,
@@ -463,6 +470,7 @@ impl CodeEditor {
             gutter_pad: 10.0,
             scroll: Default::default(),
             reveal_pending: false,
+            reveal_below: 0.,
             revealed: None,
             scroll_ease_y: crate::motion::SmoothScroll::with_omega(
                 crate::motion::ScrollEase::CODE_EDITOR_OMEGA,
@@ -1531,6 +1539,20 @@ impl CodeEditor {
         (end > line).then_some((line, end))
     }
 
+    /// The headers that stay at the top while the rows from `rows` are shown. They cover rows themselves,
+    /// so the line that counts is the first one below them, not the one they hide.
+    fn sticky_above(&self, mut rows: impl Iterator<Item = usize>) -> Vec<usize> {
+        let mut covered = 0;
+        while let Some(line) = rows.next() {
+            let headers = self.sticky_lines(line);
+            if headers.len() <= covered {
+                return headers;
+            }
+            covered += 1;
+        }
+        Vec::new()
+    }
+
     pub fn sticky_lines(&self, first: usize) -> Vec<usize> {
         if !self.sticky_scroll || first == 0 {
             return Vec::new();
@@ -2305,6 +2327,26 @@ impl CodeEditor {
         }
     }
 
+    /// Brings the caret into view after a jump, in the middle when it was out of sight, so that what is
+    /// around it can be read too.
+    pub(super) fn show_place(&mut self, bounds: Rect, font: &Font) {
+        self.sync_inlays();
+        self.reveal_caret_if_folded();
+        let before = self.scroll.get().y;
+        self.ensure_caret_visible(bounds, font);
+        let row_h = self.effective_line_height(font);
+        let top = self.visual_row_of_pos(bounds, font, self.doc.caret()) as f32 * row_h;
+        let covered = self
+            .reveal_below
+            .clamp(0., (bounds.height - row_h * 3.).max(0.));
+        let hidden = covered > 0. && top - self.scroll.get().y < covered;
+        if self.scroll.get().y != before || hidden {
+            let max = self.max_scroll(bounds, font).y;
+            let middle = (covered + bounds.height) * 0.5;
+            self.scroll.get_mut().y = (top + row_h * 0.5 - middle).clamp(0., max);
+        }
+    }
+
     fn ensure_caret_visible(&mut self, bounds: Rect, font: &Font) {
         self.sync_inlays();
         self.reveal_caret_if_folded();
@@ -2318,7 +2360,7 @@ impl CodeEditor {
         if top < self.scroll.get().y + reserve {
             self.scroll.get_mut().y = (top - reserve).max(0.);
         }
-        let view_h = bounds.height.max(row_h);
+        let view_h = (bounds.height - self.level_bar_height(bounds, font)).max(row_h);
         if bottom > self.scroll.get().y + view_h {
             self.scroll.get_mut().y = bottom - view_h;
         }
@@ -2551,7 +2593,7 @@ impl CodeEditor {
                         .find_from(self.find.query.text(), self.find.options(), origin, true)
                     {
                         self.found_selection();
-                        self.ensure_caret_visible(bounds, font);
+                        self.show_place(bounds, font);
                     }
                     self.find.error = self.doc.find_error().map(|s| s.to_owned());
                 } else {
@@ -2560,15 +2602,15 @@ impl CodeEditor {
             }
             FindAction::Find(fwd) => {
                 self.perform_find(fwd);
-                self.ensure_caret_visible(bounds, font);
+                self.show_place(bounds, font);
             }
             FindAction::ReplaceOne => {
                 self.perform_replace();
-                self.ensure_caret_visible(bounds, font);
+                self.show_place(bounds, font);
             }
             FindAction::ReplaceAll => {
                 self.perform_replace_all();
-                self.ensure_caret_visible(bounds, font);
+                self.show_place(bounds, font);
             }
             FindAction::Close => self.close_find(),
         }
@@ -2942,6 +2984,9 @@ impl Widget for CodeEditor {
         };
 
         let error_line = self.syntax_error().map(|e| e.line);
+        let telling = self
+            .services
+            .starts_to_tell(self.doc.version(), self.doc.caret().line);
         ctx.canvas
             .fill_rect(bounds, self.background.unwrap_or(theme.background));
         if let Some(ref img) = self.background_image
@@ -3082,13 +3127,14 @@ impl Widget for CodeEditor {
                             && d.range.start.line <= line
                             && line <= d.range.end.line
                     });
-                if line == caret.line && !has_error_diag {
+                let told = self.problem_text && error_line != Some(line + 1);
+                if line == caret.line && (!has_error_diag || told) {
                     canvas.fill_rect(
                         Rect::new(origin_x, y, text_viewport.width, row_h),
                         theme.text.with_alpha(0.035),
                     );
                 }
-                if has_error_diag {
+                if has_error_diag && !told {
                     let tint = if theme.is_dark() { 0.17 } else { 0.13 };
                     let full_w = (text_viewport.right() - bounds.x).max(text_viewport.width);
                     canvas.fill_rect(
@@ -3592,7 +3638,13 @@ impl Widget for CodeEditor {
                             .last()
                             .filter(|hit| hit.rect.y == y)
                             .map_or(end_x, |hit| hit.rect.right() + 10.0);
-                        self.paint_line_note(c, font, theme, line, note_x, y, row_h);
+                        let right = text_viewport.right();
+                        let quiet = line == caret.line && (!telling || self.prediction.is_some());
+                        if quiet
+                            || !self.paint_problem(c, font, theme, line, note_x, right, y, row_h)
+                        {
+                            self.paint_line_note(c, font, theme, line, note_x, y, row_h);
+                        }
                     }
 
                     if let Some(range) = &vrow.ime {
@@ -3743,8 +3795,9 @@ impl Widget for CodeEditor {
             }
         });
 
-        if let Some(first) = vrows.get((scroll.y / row_h).floor() as usize - first_row) {
-            let headers = self.sticky_lines(first.line);
+        let top_rows = (scroll.y / row_h).floor() as usize - first_row;
+        if let Some(rows) = vrows.get(top_rows..) {
+            let headers = self.sticky_above(rows.iter().map(|row| row.line));
             ctx.canvas.clipped(bounds, |c| {
                 for (i, line) in headers.into_iter().enumerate() {
                     let y = bounds.y + i as f32 * row_h;
@@ -3753,23 +3806,37 @@ impl Widget for CodeEditor {
                         theme.surface,
                     );
                     if self.line_numbers {
-                        c.text(
-                            font,
-                            &(line + 1).to_string(),
-                            Vec2::new(bounds.x + self.gutter_pad, y + text_y_off),
-                            self.font_px,
-                            theme.muted,
-                        );
+                        // Below the numbers of the other lines.
+                        let digits = Digits::of(line + 1);
+                        let gpx = self.gutter_px();
+                        let gy = y + ((row_h - font.line_height(gpx)) * 0.5).max(1.0);
+                        let right = bounds.x + lanes.number_right;
+                        let left = right - font.measure(digits.as_str(), gpx).x;
+                        c.text(font, digits.as_str(), Vec2::new(left, gy), gpx, theme.muted);
                     }
+                    // In the colours it has in its place. More than this is on no screen.
+                    let text = self.doc.line_at(line);
+                    let end = text.floor_char_boundary(1000);
+                    let row = self.shaped_row(font, line, 0, end, None, origin_x - scroll.x);
+                    let cache = self.cache.borrow();
+                    let base = self.line_spans(line);
+                    merged_line_spans(base, &cache.semantic_index, line, text, &mut merged_spans);
+                    let rich = cache.rich_semantic_spans.get(&line);
+                    let key = (1 << 63) | ((line as u64) << 32);
                     c.clipped(text_viewport, |c| {
-                        c.text_with(
-                            font,
-                            self.doc.line_at(line),
-                            Vec2::new(origin_x - scroll.x, y + text_y_off),
-                            self.font_px,
-                            &opts,
-                            theme.text,
-                        );
+                        c.with_quad_key(key, |c| {
+                            row.draw(
+                                c,
+                                font,
+                                self.font_px,
+                                y + text_y_off,
+                                &merged_spans,
+                                rich.map_or(&[], Vec::as_slice),
+                                theme,
+                                &ink,
+                                text_viewport,
+                            );
+                        });
                     });
                 }
             });
@@ -4240,7 +4307,9 @@ impl Widget for CodeEditor {
                 } else {
                     self.accept_prediction()
                 }
-            } else if ctrl && *key == Key::Right {
+            } else if *key == Key::Right
+                && CaretReach::of(*key, event.modifiers) == CaretReach::Word
+            {
                 self.accept_prediction_word()
             } else if ctrl && *key == Key::Down {
                 self.accept_prediction_line()
@@ -4388,12 +4457,11 @@ impl Widget for CodeEditor {
                             bounds,
                             font,
                             (self.scroll.get().y / h) as usize,
-                            1,
+                            5,
                         );
-                        if let Some(first) = visible.first()
-                            && let Some(&line) = self
-                                .sticky_lines(first.line)
-                                .get(((p.position.y - bounds.y) / h) as usize)
+                        if let Some(&line) = self
+                            .sticky_above(visible.iter().map(|row| row.line))
+                            .get(((p.position.y - bounds.y) / h) as usize)
                         {
                             let text = self.doc.line_at(line);
                             self.doc.move_to(
@@ -4634,6 +4702,11 @@ impl Widget for CodeEditor {
                     return;
                 }
 
+                // On a Mac Control is a key of its own there, no other word for Command or Option.
+                if cfg!(target_os = "macos") && mods.control && (ctrl || mods.alt) {
+                    return;
+                }
+
                 if ctrl && *key == Key::M {
                     self.tab_moves_focus = !self.tab_moves_focus;
                     ctx.consume();
@@ -4681,26 +4754,13 @@ impl Widget for CodeEditor {
                     ctx.redraw();
                     return;
                 }
-                if ctrl && *key == Key::C {
-                    let text = if self.doc.has_extra_carets() {
-                        self.doc.selected_text_of_every()
-                    } else {
-                        self.doc.selected_text()
-                    };
-                    ctx.copy_text(text);
+                if ctrl && !mods.alt && *key == Key::C {
+                    ctx.copy_text(self.text_to_copy());
                     ctx.consume();
                     return;
                 }
-                if ctrl && *key == Key::X {
-                    let text = if self.doc.has_extra_carets() {
-                        self.doc.selected_text_of_every()
-                    } else {
-                        self.doc.selected_text()
-                    };
-                    ctx.copy_text(text);
-                    self.doc.delete();
-                    self.sync_snippet_after_edit();
-                    self.reconcile_folds();
+                if ctrl && !mods.alt && !mods.shift && *key == Key::X {
+                    ctx.copy_text(self.cut_text());
                     self.ensure_caret_visible(bounds, font);
                     self.ensure_highlight();
                     self.update_ime_area(ctx, bounds, font);
@@ -4806,7 +4866,7 @@ impl Widget for CodeEditor {
                     }
                     return;
                 }
-                if ctrl && *key == Key::K {
+                if ctrl && !mods.alt && !mods.shift && *key == Key::K {
                     let _ = self.doc.kill_to_line_end();
                     self.sync_snippet_after_edit();
                     self.reconcile_folds();
@@ -4817,7 +4877,7 @@ impl Widget for CodeEditor {
                     ctx.redraw();
                     return;
                 }
-                if ctrl && !mods.shift && *key == Key::T {
+                if ctrl && !mods.alt && !mods.shift && *key == Key::T {
                     self.doc.transpose();
                     self.sync_snippet_after_edit();
                     self.ensure_caret_visible(bounds, font);
@@ -4890,32 +4950,44 @@ impl Widget for CodeEditor {
 
                 let mut edited = false;
                 let mut moved = false;
+                let reach = CaretReach::of(*key, mods);
                 let handled = match *key {
                     Key::Left => {
-                        if ctrl {
-                            self.doc.move_word(-1, mods.shift);
-                        } else {
-                            self.doc.move_horizontally(-1, mods.shift);
+                        match reach {
+                            CaretReach::Word => self.doc.move_word(-1, mods.shift),
+                            CaretReach::Line => self.doc.move_home(mods.shift),
+                            _ => self.doc.move_horizontally(-1, mods.shift),
                         }
                         moved = true;
                         true
                     }
                     Key::Right => {
-                        if ctrl {
-                            self.doc.move_word(1, mods.shift);
-                        } else {
-                            self.doc.move_horizontally(1, mods.shift);
+                        match reach {
+                            CaretReach::Word if cfg!(target_os = "macos") => {
+                                self.doc.move_word_end(mods.shift);
+                            }
+                            CaretReach::Word => self.doc.move_word(1, mods.shift),
+                            CaretReach::Line => self.doc.move_end(mods.shift),
+                            _ => self.doc.move_horizontally(1, mods.shift),
                         }
                         moved = true;
                         true
                     }
                     Key::Up => {
-                        self.move_visual_rows(bounds, font, -1, mods.shift);
+                        if reach == CaretReach::Text {
+                            self.doc.move_to_start(mods.shift);
+                        } else {
+                            self.move_visual_rows(bounds, font, -1, mods.shift);
+                        }
                         moved = true;
                         true
                     }
                     Key::Down => {
-                        self.move_visual_rows(bounds, font, 1, mods.shift);
+                        if reach == CaretReach::Text {
+                            self.doc.move_to_end(mods.shift);
+                        } else {
+                            self.move_visual_rows(bounds, font, 1, mods.shift);
+                        }
                         moved = true;
                         true
                     }
@@ -4952,25 +5024,32 @@ impl Widget for CodeEditor {
                         true
                     }
                     Key::Backspace => {
-                        if ctrl {
-                            self.doc.delete_word(-1);
-                        } else {
-                            self.doc.backspace();
+                        match reach {
+                            CaretReach::Word => self.doc.delete_word(-1),
+                            CaretReach::Line => self.doc.delete_to_line_edge(false),
+                            _ => self.doc.backspace(),
                         }
                         edited = true;
                         true
                     }
                     Key::Delete => {
-                        if ctrl {
-                            self.doc.delete_word(1);
-                        } else {
-                            self.doc.delete();
+                        match reach {
+                            CaretReach::Word if cfg!(target_os = "macos") => {
+                                self.doc.delete_word_end();
+                            }
+                            CaretReach::Word => self.doc.delete_word(1),
+                            CaretReach::Line => self.doc.delete_to_line_edge(true),
+                            _ => self.doc.delete(),
                         }
                         edited = true;
                         true
                     }
                     Key::Enter | Key::KeypadEnter => {
-                        self.doc.new_line();
+                        match (ctrl && !mods.alt, mods.shift) {
+                            (true, false) => self.doc.new_line_below(),
+                            (true, true) => self.doc.new_line_above(),
+                            _ => self.doc.new_line(),
+                        }
                         edited = true;
                         true
                     }
@@ -5046,9 +5125,7 @@ impl Widget for CodeEditor {
                 }
                 self.composition_text.clear();
                 self.composition_cursor = None;
-                self.doc.insert(text);
-                self.sync_snippet_after_edit();
-                self.reconcile_folds();
+                self.paste_text(text);
                 self.ensure_caret_visible(bounds, font);
                 self.ensure_highlight();
                 self.update_ime_area(ctx, bounds, font);

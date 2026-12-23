@@ -173,4 +173,34 @@ impl EditorServices {
         self.written.set((Some(version), writing));
         writing.is_none()
     }
+
+    /// Before the lines are painted: whether the caret's line may say what is wrong with it.
+    pub(crate) fn starts_to_tell(&self, version: u64, line: usize) -> bool {
+        self.told.set(None);
+        self.tells_what_is_wrong(version, line)
+    }
+
+    /// The message of `line` stands whole after its text, so it doesn't come under the caret too.
+    pub(crate) fn told_in_line(&self, line: usize) {
+        self.told.set(Some(line));
+    }
+
+    /// The line of the caret when its message stands whole after the text, as last painted.
+    #[must_use]
+    pub fn told_line(&self) -> Option<usize> {
+        self.told.get()
+    }
+
+    /// The worst that is wrong from `line` on, its errors and warnings.
+    pub(crate) fn problem_of(&self, line: usize) -> Option<(DiagnosticSeverity, &str)> {
+        let here = self.diagnostics.iter().filter(|d| {
+            d.range.start.line == line
+                && matches!(
+                    d.severity,
+                    DiagnosticSeverity::Error | DiagnosticSeverity::Warning
+                )
+        });
+        here.min_by_key(|d| d.severity != DiagnosticSeverity::Error)
+            .map(|d| (d.severity, d.message.as_str()))
+    }
 }

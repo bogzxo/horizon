@@ -105,6 +105,14 @@ impl CodeEditor {
         self.room.open && self.room.focused
     }
 
+    /// Whether a point on the screen is in the room as it was last drawn.
+    #[must_use]
+    pub fn room_contains(&self, point: Vec2) -> bool {
+        let view = self.cache.borrow().painted_view.clone();
+        view.and_then(|(bounds, font)| self.room_shown(bounds, &font))
+            .is_some_and(|(_, visible)| visible.contains(point))
+    }
+
     /// Whether the user closed the room with `Escape`. Taken once.
     pub fn take_room_closed(&mut self) -> bool {
         std::mem::take(&mut self.room.closed)

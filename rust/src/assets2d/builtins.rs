@@ -894,8 +894,8 @@ mod tests {
         #[cfg(feature = "nanite")]
         for name in [
             "NaniteMesh3D", "PrototypeBlock3D", "Material3D", "DirectionalLight3D", "OmniLight3D", "SpotLight3D",
-            "WorldEnvironment3D", "ReflectionProbe3D", "LightProbeVolume3D", "Camera3D", "SpringArm3D", "RigidBody3D", "CharacterBody3D",
-            "Collider3D", "AudioSource3D", "AudioListener3D",
+            "WorldEnvironment3D", "ReflectionProbe3D", "LightProbeVolume3D", "GrassField3D", "Camera3D", "SpringArm3D", "RigidBody3D",
+            "CharacterBody3D", "Collider3D", "AudioSource3D", "AudioListener3D",
         ] {
             assert!(registry.is_registered(name), "{name} does not resolve");
         }

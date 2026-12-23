@@ -139,6 +139,8 @@ pub struct State {
     pub problems: Vec<crate::Problem3D>,
     /// Bodies whose parent's scale has been reported.
     pub uneven: BTreeSet<EntityId>,
+    /// Where something that stands still has changed. A snapshot leaves it out, and begins a new one.
+    pub ground: crate::ground::GroundLog,
     // From here on nothing outlives a step.
     pub ids: Vec<EntityId>,
     pub events: Collector,

@@ -165,9 +165,7 @@ impl Render3D {
             let view = &coarser;
             error_px = view.settings.threshold_px.max(error_px);
             let Choice { hardware, software, sw_max_px } = passes.raster.software.choose(&view.settings, size);
-            // Only TAA makes a still image of the jitter, and what [`Painter`] draws doesn't go through it.
-            let resolved = view.settings.taa && view.debug == DebugView::Lit;
-            let jitter = if resolved { view::jitter(state.age, size) } else { Vec2::ZERO };
+            let jitter = if view::is_jittered(view) { view::jitter(state.age, size) } else { Vec2::ZERO };
             let mut inputs = ViewInputs {
                 frame: self.frame,
                 instance_count: world.instances.len() as u32,
@@ -204,9 +202,9 @@ impl Render3D {
             if view.debug != DebugView::Lit && !Debug::draws(view.debug) {
                 self.painter.get_or_insert_with(|| Painter::new(&self.gpu)).record(&mut ctx);
             }
-            passes.debug.outline(&mut ctx);
+            let picture = passes.debug.outline(&mut ctx);
             self.picks.record(&mut ctx);
-            layers.set(view.layer, targets.layer.view.clone());
+            layers.set(view.layer, picture);
             (state.jitter, state.age) = (jitter, state.age.saturating_add(1));
             (self.stats.hardware, self.stats.software) = (hardware, software);
         }
@@ -216,6 +214,46 @@ impl Render3D {
         self.picks.end(encoder);
         self.stats.instances = world.instances.len() as u32;
         self.stats.error_px = error_px;
+    }
+
+    /// For a world that looks like the last one: answers picks and draws the line round what is marked, both from
+    /// what the last frame left, and leaves the scene undrawn. So it takes next to no time, also while the GPU has
+    /// turned its clock down because nothing moved. `false` when only a whole frame will do, which is so with
+    /// several views, as they share the list of what is visible.
+    pub fn touch_up(&mut self, encoder: &mut wgpu::CommandEncoder, world: &RenderWorld3D, layers: &mut GpuLayers) -> bool {
+        let (Some((scene, passes)), [view], [state]) = (&mut self.scene, &world.views[..], &mut self.views[..]) else {
+            return false;
+        };
+        if state.age == 0 || state.resources.size != view::render_size(view) {
+            return false;
+        }
+        self.uploads.world(&self.gpu, scene, world);
+        self.picks.ask(&self.gpu, world);
+        let bvh_levels = passes.stream.bvh_levels();
+        let mut ctx = FrameContext {
+            gpu: &self.gpu,
+            encoder: &mut *encoder,
+            scene,
+            targets: &mut state.resources,
+            world,
+            view,
+            view_index: 0,
+            frame: self.frame,
+            bvh_levels,
+            hardware: self.stats.hardware,
+            software: self.stats.software,
+        };
+        let picture = passes.debug.outline(&mut ctx);
+        self.picks.record(&mut ctx);
+        layers.set(view.layer, picture);
+        self.picks.end(encoder);
+        true
+    }
+
+    /// Asks for the answers to the picks of the last frame, once that is submitted. [`prepare`](Self::prepare) does
+    /// it too.
+    pub fn receive_picks(&mut self) {
+        self.picks.receive();
     }
 
     /// Lets go of every mesh and texture and starts with the next world as if it were the first, which may
@@ -1161,6 +1199,31 @@ mod tests {
                 self.world.meshes.clear();
             }
 
+            fn touch_up(&mut self) {
+                let mut encoder = self.device.device.create_command_encoder(&Default::default());
+                assert!(self.render.touch_up(&mut encoder, &self.world, &mut self.layers));
+                self.device.queue.submit([encoder.finish()]);
+                self.device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            }
+
+            /// Its rows are a multiple of 256 bytes as they are.
+            fn picture(&self) -> Vec<u8> {
+                let view = self.layers.get(GpuLayer(0)).unwrap();
+                let size = view.texture().size();
+                let row = size.width * 4;
+                let bytes = u64::from(row * size.height);
+                let copy = Late::new(&self.render.gpu, "picture read-back", bytes);
+                let mut encoder = self.device.device.create_command_encoder(&Default::default());
+                let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
+                let into = wgpu::TexelCopyBufferInfo { buffer: &copy.buffer, layout };
+                encoder.copy_texture_to_buffer(view.texture().as_image_copy(), into, size);
+                self.device.queue.submit([encoder.finish()]);
+                copy.state.store(Late::RECORDED, Ordering::Release);
+                copy.map();
+                self.device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                copy.take(<[u8]>::to_vec).unwrap().unwrap()
+            }
+
             fn instances(&self) -> Vec<GpuInstance> {
                 let source = &self.render.scene.as_ref().unwrap().0.instances;
                 let bytes = (self.world.instances.len() * size_of::<GpuInstance>()) as u64;
@@ -1256,6 +1319,46 @@ mod tests {
             assert!((hit.normal.length() - 1.0).abs() < 1e-4 && hit.normal.y > 0.0);
             assert_eq!([sky, outside], [PickAnswer::Nothing; 2]);
             assert_eq!(rig.render.picked(tickets[0]), PickAnswer::Nothing, "a ticket is good for one answer");
+
+            // The same from the picture at rest.
+            let ticket = rig.render.pick(0, [160, 100]);
+            rig.touch_up();
+            rig.render.receive_picks();
+            rig.device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let PickAnswer::Hit(again) = rig.render.picked(ticket) else { panic!("nothing was hit") };
+            assert_eq!((again.instance, again.entity), (hit.instance, hit.entity));
+            // Every frame looks a part of a pixel past the last one.
+            assert!(again.position.distance(hit.position) < 0.1, "{again:?}");
+        }
+
+        /// The line is the same whether the scene was drawn for it or not, and it goes without a trace.
+        #[test]
+        #[ignore = "needs a GPU"]
+        fn a_line_is_drawn_over_a_picture_at_rest() {
+            let mut rig = Rig::new(2);
+            rig.world.views[0].settings.taa = false;
+            rig.world.views[0].settings.auto_exposure = false;
+            for _ in 0..12 {
+                rig.world.epoch += 1;
+                rig.draw();
+            }
+            let plain = rig.picture();
+            let mark = |rig: &mut Rig, user: u32| {
+                rig.world.epoch += 1;
+                (rig.world.moved, rig.world.only_marks) = (vec![0..1], true);
+                rig.world.instances[0].user = user;
+                rig.world.views[0].outline = (user != 0).then_some([1.0, 0.0, 0.0]);
+            };
+            mark(&mut rig, crate::debug::MARKED);
+            rig.touch_up();
+            let lined = rig.picture();
+            assert_ne!(lined, plain);
+            mark(&mut rig, 0);
+            rig.touch_up();
+            assert!(rig.picture() == plain);
+            mark(&mut rig, crate::debug::MARKED);
+            rig.draw();
+            assert!(rig.picture() == lined);
         }
     }
 }

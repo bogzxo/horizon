@@ -9,9 +9,10 @@
 //! a script owns lives in the VM heap, which is what makes a `(World, Vm)` pair checkpointable.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fmt,
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -46,6 +47,11 @@ use crate::physics3d::{CharacterState3D, Contact3D, ContactPhase3D, Physics3D};
 use crate::assets2d::{
     ComponentNames, PrefabOverrides, PropertyKind, Registry, SceneAssets, project_layers, standard_snapshot_codecs,
 };
+
+mod stops;
+pub use stops::Went;
+use stops::{Halt, Stops, Todo};
+use crate::components2d::Hit2DEvent as Hit;
 
 /// The prelude's path. Every user module imports `spawn` and `destroy` from it.
 pub const PRELUDE_PATH: &str = "horizon.hor";
@@ -406,8 +412,6 @@ pub(crate) struct State {
     next_instance: u32,
     instances: Vec<Instance>,
     suspended: Vec<(Handle<hidl_runtime::Coroutine>, u32)>,
-    /// Owners of coroutines the VM resumed along with another, whose next wait it did not report.
-    orphaned: Vec<u32>,
     views: Views,
     order: Vec<EntityId>,
     scene_names: Vec<String>,
@@ -508,6 +512,8 @@ pub struct GameplayHost {
     rebuilt: Option<(String, Vec<u8>)>,
     /// What went wrong and was printed, so that it isn't printed in every tick.
     said: HashSet<String>,
+    /// What a debugger needs to stop in the middle of a tick.
+    stops: Stops,
     #[cfg(feature = "nanite")]
     space: Space,
 }
@@ -1173,6 +1179,7 @@ impl GameplayHost {
             is_3d,
             rebuilt: None,
             said: HashSet::new(),
+            stops: Stops::default(),
             #[cfg(feature = "nanite")]
             space,
         })
@@ -1402,11 +1409,7 @@ impl GameplayHost {
         remember_input(&mut self.last_input, input);
         self.state.tick += 1;
         let result = self.run_tick(world, dt, input);
-        if let Err(fault) = &result {
-            self.fault = Some(fault.clone());
-            self.vm.abandon();
-        }
-        result
+        self.concluded(result)
     }
 
     /// How long the scripts ran since this was asked last, without the copying of the world into their views and
@@ -1420,27 +1423,29 @@ impl GameplayHost {
         if let Some(fault) = &self.fault {
             return Err(fault.clone());
         }
-        let result = (|| {
-            self.sync_structure(world)?;
-            self.refresh_views(world)?;
-            let start = web_time::Instant::now();
-            let ran = self.with_physics(world, |host, world| {
-                host.run_hook_all(world, Lifecycle::Tick, &[Value::F32(dt)])
-            });
-            self.script_time += start.elapsed();
-            ran?;
-            self.wrote_in = Lifecycle::Tick;
-            self.writeback(world)?;
-            self.finish()
-        })();
-        if let Err(fault) = &result {
-            self.fault = Some(fault.clone());
-            self.vm.abandon();
-        }
-        result
+        let result = self.run_frame(world, dt);
+        self.concluded(result)
     }
 
-    fn run_tick(&mut self, world: &mut World, dt: f32, input: &TickInput) -> Result<(), ScriptFault> {
+    fn run_frame(&mut self, world: &mut World, dt: f32) -> Result<(), Halt> {
+        self.stops.in_frame = true;
+        self.sync_structure(world)?;
+        self.refresh_views(world)?;
+        let start = web_time::Instant::now();
+        let ran = self.with_physics(world, |host, world| host.run_hook_all(world, Lifecycle::Tick, 0, dt));
+        self.script_time += start.elapsed();
+        self.or_later(ran, || Todo::EndFrame)?;
+        self.end_frame(world)
+    }
+
+    fn end_frame(&mut self, world: &mut World) -> Result<(), Halt> {
+        self.wrote_in = Lifecycle::Tick;
+        self.writeback(world)?;
+        Ok(self.finish()?)
+    }
+
+    fn run_tick(&mut self, world: &mut World, dt: f32, input: &TickInput) -> Result<(), Halt> {
+        self.stops.in_frame = false;
         // Tasks are stamped with, and held to `within` and `deliver_after` by, the host's ticks.
         self.vm.set_current_tick(self.state.tick);
         let advanced = self.vm.advance_timers(1, Duration::from_secs_f32(dt));
@@ -1450,23 +1455,42 @@ impl GameplayHost {
         self.apply_input(input)?;
         self.refresh_views(world)?;
         let start = web_time::Instant::now();
-        let ran = self.with_physics(world, |host, world| {
-            host.bind_new(world)?;
-            host.deliver_hits(world)?;
-            #[cfg(feature = "nanite")]
-            host.deliver_contacts(world)?;
-            host.deliver_tasks(world)?;
-            host.resume_ready(world)?;
-            host.run_enable_changes(world)?;
-            host.run_hook_all(world, Lifecycle::FixedTick, &[Value::F32(dt)])
-        });
+        let ran = self.with_physics(world, |host, world| host.run_scripts(world, 0, dt));
         self.script_time += start.elapsed();
-        ran?;
+        self.or_later(ran, || Todo::EndScripts)?;
+        self.end_scripts(world)
+    }
+
+    /// Everything of a fixed tick that runs scripts, from its part `from` on.
+    fn run_scripts(&mut self, world: &mut World, from: u8, dt: f32) -> Result<(), Halt> {
+        for part in from..7 {
+            let ran = match part {
+                0 => self.bind_new(world),
+                1 => self.deliver_hits(world, 0, None),
+                #[cfg(feature = "nanite")]
+                2 => self.deliver_contacts(world),
+                3 => self.deliver_tasks(world),
+                4 => self.resume_ready(world),
+                5 => self.run_enable_changes(world, 0),
+                6 => self.run_hook_all(world, Lifecycle::FixedTick, 0, dt),
+                _ => Ok(()),
+            };
+            self.or_later(ran, || Todo::Scripts(part + 1, dt))?;
+        }
+        Ok(())
+    }
+
+    fn end_scripts(&mut self, world: &mut World) -> Result<(), Halt> {
         self.wrote_in = Lifecycle::FixedTick;
         self.writeback(world)?;
-        self.drain_queues(world)?;
+        let ran = self.drain_queues(world);
+        self.or_later(ran, || Todo::EndFixed)?;
+        self.end_fixed(world)
+    }
+
+    fn end_fixed(&mut self, world: &mut World) -> Result<(), Halt> {
         self.drive_bodies(world);
-        self.finish()
+        Ok(self.finish()?)
     }
 
     /// Runs `scripts` with the world's physics in the hands of `physics3d`, where scripts reach it.
@@ -1521,6 +1545,7 @@ impl GameplayHost {
     fn finish(&mut self) -> Result<(), ScriptFault> {
         self.collect_output();
         let tick = self.state.tick;
+        self.stops.finish_tick(&mut self.vm, tick);
         self.vm.finish_tick().map_err(|trap| self.host_fault(tick, trap))
     }
 
@@ -1757,7 +1782,7 @@ impl GameplayHost {
         } else if let Some(maker) = maker {
             let make = self.vm.program().lookup(PRELUDE_PATH, maker);
             if let Some(fn_id) = make {
-                match self.vm.call(fn_id, &[]) {
+                match self.stops.aside(&mut self.vm).call(fn_id, &[]) {
                     Ok(Value::Object(h)) if self.vm.fault().is_none() => Some(h),
                     _ => None,
                 }
@@ -1891,7 +1916,7 @@ impl GameplayHost {
         for name in existing {
             heap.remove_field(nodes, &name)?;
         }
-        let mut queue: std::collections::VecDeque<EntityId> =
+        let mut queue: VecDeque<EntityId> =
             world.children_of(owner).unwrap_or(&[]).iter().copied().collect();
         while let Some(id) = queue.pop_front() {
             if let Some(entity) = world.entity(id) {
@@ -2532,7 +2557,7 @@ impl GameplayHost {
 
     // ---- instances --------------------------------------------------------------------------
 
-    fn bind_new(&mut self, world: &mut World) -> Result<(), ScriptFault> {
+    fn bind_new(&mut self, world: &mut World) -> Result<(), Halt> {
         let mut pending: Vec<(EntityId, String, Vec<(String, Doc)>, u32)> = Vec::new();
         let mut ordinal = 0u32;
         for (entity, binding) in world.query::<ScriptBinding>() {
@@ -2541,8 +2566,18 @@ impl GameplayHost {
                 pending.push((entity, binding.type_name.clone(), binding.authored.clone(), ordinal));
             }
         }
-        for (entity, type_name, authored, _) in pending {
-            self.bind_one(world, entity, &type_name, &authored)?;
+        let pending = pending.into_iter().map(|(entity, name, authored, _)| (entity, name, authored));
+        self.bind_all(world, pending.collect())
+    }
+
+    fn bind_all(
+        &mut self,
+        world: &mut World,
+        mut pending: VecDeque<(EntityId, String, Vec<(String, Doc)>)>,
+    ) -> Result<(), Halt> {
+        while let Some((entity, type_name, authored)) = pending.pop_front() {
+            let bound = self.bind_one(world, entity, &type_name, &authored);
+            self.or_later(bound, || Todo::Bind(pending.clone()))?;
         }
         Ok(())
     }
@@ -2553,7 +2588,7 @@ impl GameplayHost {
         entity: EntityId,
         type_name: &str,
         authored: &[(String, Doc)],
-    ) -> Result<(), ScriptFault> {
+    ) -> Result<(), Halt> {
         let field = world
             .get::<ComponentNames>(entity)
             .and_then(|names| names.name_of(type_name).map(str::to_owned))
@@ -2566,37 +2601,84 @@ impl GameplayHost {
         {
             binding.instance.set(id);
         }
-        let make = self.build_instance(world, entity, id, type_name, &field, authored);
-        let instance = match make {
-            Ok(instance) => instance,
-            Err(mut fault) => {
+        let (instance, constructor, given) = self
+            .prepare_instance(world, entity, id, type_name, &field, authored)
+            .map_err(|mut fault| {
                 fault.entity = Some(entity);
                 fault.type_name = type_name.to_owned();
-                return Err(fault);
-            }
-        };
-        let view_handle = self.state.views[&entity].handle;
+                fault
+            })?;
+        let owner = (id, entity);
+        let made = self.enter("construct", Some(owner), |vm| vm.call(constructor, &given));
+        let made = self.or_later(made, || Todo::Place(Box::new(instance.clone())))?;
+        self.place_instance(world, instance, made)
+    }
+
+    /// Takes a new instance into the game, with what its constructor returned.
+    fn place_instance(
+        &mut self,
+        world: &mut World,
+        mut instance: Instance,
+        made: Value,
+    ) -> Result<(), Halt> {
+        instance.object = self.made(&instance, made)?;
+        let id = instance.id;
+        let view_handle = self.state.views[&instance.entity].handle;
         let anchor = self.globals.anchor;
         let object = instance.object.clone();
         let set = (|| {
             let heap = self.vm.heap_mut();
-            heap.set_field(view_handle, &field, object.clone())?;
+            heap.set_field(view_handle, &instance.field, object.clone())?;
             heap.set_field(anchor, &format!("i{id}"), object)?;
             Ok::<(), Trap>(())
         })();
         self.trap(set, "host", Some(&instance))?;
+        let entity = instance.entity;
         self.state.instances.push(instance);
         let index = self.state.instances.len() - 1;
         if self.state.instances[index].kind == Kind::Behaviour {
             self.state.instances[index].was_enabled = world.hierarchy_enabled(entity);
             self.rebuild_nodes(world, index)
                 .map_err(|t| self.host_fault(self.state.tick, t))?;
-            self.call_hook(index, Lifecycle::Ready, &[])?;
-            self.state.instances[index].ready = true;
+            let ran = self.call_hook(index, Lifecycle::Ready, &[]);
+            self.or_later(ran, || Todo::Ready(id))?;
+            self.now_ready(id);
         }
         Ok(())
     }
 
+    /// The instance `id` has run its `on ready`.
+    fn now_ready(&mut self, id: u32) {
+        if let Some(index) = self.state.instance_index(id) {
+            self.state.instances[index].ready = true;
+        }
+    }
+
+    /// What the instance is, by what its constructor returned.
+    fn made(&mut self, instance: &Instance, made: Value) -> Result<Value, ScriptFault> {
+        let Value::Object(made) = made else {
+            return Err(self.fault_of("construct", Some(instance)));
+        };
+        if instance.kind == Kind::Behaviour {
+            return Ok(Value::Object(made));
+        }
+        // Component records hold live mutable gameplay state (unlike immutable `shape` records), so copy the
+        // validated and defaulted fields from the factory's sealed record into a mutable heap object.
+        let mutable = (|| {
+            let fields = self.vm.heap().object(made)?.iter();
+            let fields: Vec<(String, Value)> =
+                fields.map(|(k, v)| (k.as_str().to_owned(), v.clone())).collect();
+            let heap = self.vm.heap_mut();
+            let mutable = heap.alloc_object()?;
+            for (k, v) in fields {
+                heap.set_field(mutable, &k, v)?;
+            }
+            Ok(Value::Object(mutable))
+        })();
+        self.trap(mutable, "construct", Some(instance))
+    }
+
+    /// A new instance for `on reload`, whose constructor no debugger stops in.
     fn build_instance(
         &mut self,
         world: &World,
@@ -2606,6 +2688,27 @@ impl GameplayHost {
         field: &str,
         authored: &[(String, Doc)],
     ) -> Result<Instance, ScriptFault> {
+        let (mut instance, constructor, given) =
+            self.prepare_instance(world, entity, id, type_name, field, authored)?;
+        let made = self.stops.aside(&mut self.vm).call(constructor, &given);
+        let made = match made {
+            Ok(made) if self.vm.fault().is_none() => made,
+            _ => return Err(self.fault_of("construct", Some(&instance))),
+        };
+        instance.object = self.made(&instance, made)?;
+        Ok(instance)
+    }
+
+    /// An instance without its object, and the call that makes this one.
+    fn prepare_instance(
+        &mut self,
+        world: &World,
+        entity: EntityId,
+        id: u32,
+        type_name: &str,
+        field: &str,
+        authored: &[(String, Doc)],
+    ) -> Result<(Instance, FnId, Vec<Value>), ScriptFault> {
         let tick = self.state.tick;
         let fail = |message: String| ScriptFault {
             tick,
@@ -2704,29 +2807,20 @@ impl GameplayHost {
             heap.set_field(anchor, &format!("n{id}"), Value::Object(world_object.1))
                 .map_err(|t| fail(t.to_string()))?;
             params.push(Value::Object(world_object.0));
-            let result = self.vm.call(behaviour.constructor, &params);
-            let object = match result {
-                Ok(Value::Object(handle)) if self.vm.fault().is_none() => Value::Object(handle),
-                _ => {
-                    let mut f = self.fault_of("construct", None);
-                    f.entity = Some(entity);
-                    f.type_name = type_name.to_owned();
-                    return Err(f);
-                }
-            };
-            return Ok(Instance {
+            let instance = Instance {
                 id,
                 entity,
                 kind: Kind::Behaviour,
                 type_name: type_name.to_owned(),
-                object,
+                object: Value::Null,
                 field: field.to_owned(),
                 nodes: Some(world_object.1),
                 ready: false,
                 was_enabled: true,
                 hooks: self.hooks_of(type_name),
                 authored: authored.to_vec(),
-            });
+            };
+            return Ok((instance, behaviour.constructor, params));
         }
         if let Some(comp_def) = self.catalog.components.iter().find(|c| c.name == type_name) {
             let make = comp_def.factory;
@@ -2744,48 +2838,20 @@ impl GameplayHost {
                     .map_err(|t| fail(t.to_string()))?;
             }
             let arg = Value::Object(object_handle);
-            let result = self.vm.call(make, &[arg]);
-            let object = match result {
-                Ok(Value::Object(sealed)) if self.vm.fault().is_none() => {
-                    // Component records hold live mutable gameplay state (unlike immutable
-                    // `shape` records), so copy the validated and defaulted fields from the
-                    // factory's sealed record into a mutable heap object.
-                    let fields: Vec<(String, Value)> = self
-                        .vm
-                        .heap()
-                        .object(sealed)
-                        .map_err(|t| fail(t.to_string()))?
-                        .iter()
-                        .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
-                        .collect();
-                    let heap = self.vm.heap_mut();
-                    let mutable = heap.alloc_object().map_err(|t| fail(t.to_string()))?;
-                    for (k, v) in fields {
-                        heap.set_field(mutable, &k, v)
-                            .map_err(|t| fail(t.to_string()))?;
-                    }
-                    Value::Object(mutable)
-                }
-                _ => {
-                    let mut f = self.fault_of("construct", None);
-                    f.entity = Some(entity);
-                    f.type_name = type_name.to_owned();
-                    return Err(f);
-                }
-            };
-            return Ok(Instance {
+            let instance = Instance {
                 id,
                 entity,
                 kind: Kind::Component,
                 type_name: type_name.to_owned(),
-                object,
+                object: Value::Null,
                 field: field.to_owned(),
                 nodes: None,
                 ready: true,
                 was_enabled: true,
                 hooks: self.hooks_of(type_name),
                 authored: authored.to_vec(),
-            });
+            };
+            return Ok((instance, make, vec![arg]));
         }
         Err(fail(format!("'{type_name}' is not a behaviour or component of the scripts")))
     }
@@ -2837,7 +2903,7 @@ impl GameplayHost {
         }
     }
 
-    fn call_hook(&mut self, index: usize, hook: Lifecycle, args: &[Value]) -> Result<(), ScriptFault> {
+    fn call_hook(&mut self, index: usize, hook: Lifecycle, args: &[Value]) -> Result<(), Halt> {
         let instance = &self.state.instances[index];
         if instance.kind != Kind::Behaviour {
             return Ok(());
@@ -2845,19 +2911,18 @@ impl GameplayHost {
         let Value::Object(object) = instance.object else { return Ok(()) };
         // Tasks the hook starts belong to the instance, and end with it.
         let owner = (instance.id, instance.entity);
-        self.run_as(Some(owner));
-        let result = self.vm.call_lifecycle(object, hook, args);
-        self.run_as(None);
-        self.after_call(result, hook_name(hook), Some(index)).map(|_| ())
+        self.enter(hook_name(hook), Some(owner), |vm| vm.call_lifecycle(object, hook, args)).map(drop)
     }
 
+    /// Runs `hook` of the instances from `from` on.
     fn run_hook_all(
         &mut self,
         world: &World,
         hook: Lifecycle,
-        args: &[Value],
-    ) -> Result<(), ScriptFault> {
-        for index in 0..self.state.instances.len() {
+        from: usize,
+        dt: f32,
+    ) -> Result<(), Halt> {
+        for index in from..self.state.instances.len() {
             let instance = &self.state.instances[index];
             if instance.kind != Kind::Behaviour
                 || !instance.ready
@@ -2866,13 +2931,14 @@ impl GameplayHost {
             {
                 continue;
             }
-            self.call_hook(index, hook, args)?;
+            let ran = self.call_hook(index, hook, &[Value::F32(dt)]);
+            self.or_later(ran, || Todo::Hooks(hook, index + 1, dt))?;
         }
         Ok(())
     }
 
-    fn run_enable_changes(&mut self, world: &World) -> Result<(), ScriptFault> {
-        for index in 0..self.state.instances.len() {
+    fn run_enable_changes(&mut self, world: &World, from: usize) -> Result<(), Halt> {
+        for index in from..self.state.instances.len() {
             let instance = &self.state.instances[index];
             if instance.kind != Kind::Behaviour || !world.contains(instance.entity) {
                 continue;
@@ -2884,28 +2950,37 @@ impl GameplayHost {
             self.state.instances[index].was_enabled = now;
             let hook = if now { Lifecycle::Enable } else { Lifecycle::Disable };
             if self.state.instances[index].has(hook) {
-                self.call_hook(index, hook, &[])?;
+                let ran = self.call_hook(index, hook, &[]);
+                self.or_later(ran, || Todo::EnableChanges(index + 1))?;
             }
         }
         Ok(())
     }
 
-    /// Hands each hit an entity took since the last tick to its behaviours' `on_hit`.
-    fn deliver_hits(&mut self, world: &World) -> Result<(), ScriptFault> {
-        for index in 0..self.state.instances.len() {
+    /// Hands each hit an entity took since the last tick to its behaviours' `on_hit`, from the instance `from`
+    /// on. `left` are those of the first that were taken already.
+    fn deliver_hits(
+        &mut self,
+        world: &World,
+        from: usize,
+        mut left: Option<VecDeque<Hit>>,
+    ) -> Result<(), Halt> {
+        for index in from..self.state.instances.len() {
+            let left = left.take();
             let instance = &self.state.instances[index];
             if instance.kind != Kind::Behaviour {
                 continue;
             }
             let Value::Object(object) = instance.object else { continue };
-            let hits: Vec<_> = world
+            let taken = || world
                 .entity(instance.entity)
                 .into_iter()
                 .flat_map(|e| e.components::<ScriptBinding>())
                 .filter(|b| b.instance.get() == instance.id)
                 .flat_map(|b| b.inbox.take())
                 .collect();
-            for hit in hits {
+            let mut hits: VecDeque<Hit> = left.unwrap_or_else(taken);
+            while let Some(hit) = hits.pop_front() {
                 let callable = self.vm.heap().object(object).ok().and_then(|f| f.get("on_hit").cloned());
                 let Some(Value::Closure(closure)) = callable else { continue };
                 let event = (|| {
@@ -2921,10 +2996,8 @@ impl GameplayHost {
                 let event = self.trap(event, "on_hit", self.state.instances.get(index))?;
                 let instance = &self.state.instances[index];
                 let owner = (instance.id, instance.entity);
-                self.run_as(Some(owner));
-                let result = self.vm.call_closure(closure, &[event]);
-                self.run_as(None);
-                self.after_call(result, "on_hit", Some(index))?;
+                let ran = self.enter("on_hit", Some(owner), |vm| vm.call_closure(closure, &[event]));
+                self.or_later(ran, || Todo::Hits(index, hits.clone()))?;
             }
         }
         Ok(())
@@ -2932,30 +3005,35 @@ impl GameplayHost {
 
     /// Tells the behaviours of both entities of each contact of the last physics step, in their `on_contact`.
     #[cfg(feature = "nanite")]
-    fn deliver_contacts(&mut self, world: &World) -> Result<(), ScriptFault> {
+    fn deliver_contacts(&mut self, world: &World) -> Result<(), Halt> {
         if !self.is_3d {
             return Ok(());
         }
-        let mut contacts = std::mem::take(&mut self.space.contacts);
-        contacts.clear();
-        contacts.extend_from_slice(self.space.hands.borrow().physics().contacts());
-        let mut result = Ok(());
-        'all: for contact in &contacts {
-            for (own, other, side) in [(contact.a, contact.b, 1.0), (contact.b, contact.a, -1.0)] {
-                for index in 0..self.state.instances.len() {
-                    let instance = &self.state.instances[index];
-                    if instance.entity != own || instance.kind != Kind::Behaviour || !self.is_on(world, own) {
-                        continue;
-                    }
-                    result = self.tell_contact(index, contact, other, side);
-                    if result.is_err() {
-                        break 'all;
-                    }
+        self.space.contacts.clear();
+        self.space.contacts.extend_from_slice(self.space.hands.borrow().physics().contacts());
+        self.tell_contacts(world, 0, 0)
+    }
+
+    /// Goes on with the contacts from `at` on, which counts both sides of each, and there with the instance
+    /// `from`.
+    #[cfg(feature = "nanite")]
+    fn tell_contacts(&mut self, world: &World, at: usize, mut from: usize) -> Result<(), Halt> {
+        for at in at..self.space.contacts.len() * 2 {
+            let contact = self.space.contacts[at / 2].clone();
+            let (own, other, side) = match at % 2 {
+                0 => (contact.a, contact.b, 1.0),
+                _ => (contact.b, contact.a, -1.0),
+            };
+            for index in std::mem::take(&mut from)..self.state.instances.len() {
+                let instance = &self.state.instances[index];
+                if instance.entity != own || instance.kind != Kind::Behaviour || !self.is_on(world, own) {
+                    continue;
                 }
+                let told = self.tell_contact(index, &contact, other, side);
+                self.or_later(told, || Todo::Contacts(at, index + 1))?;
             }
         }
-        self.space.contacts = contacts;
-        result
+        Ok(())
     }
 
     /// `other` touched the entity of the instance `index`, or let go of it. `side` turns the normal so that it
@@ -2967,7 +3045,7 @@ impl GameplayHost {
         contact: &Contact3D,
         other: EntityId,
         side: f32,
-    ) -> Result<(), ScriptFault> {
+    ) -> Result<(), Halt> {
         let instance = &self.state.instances[index];
         let owner = (instance.id, instance.entity);
         let Value::Object(object) = instance.object else { return Ok(()) };
@@ -2985,77 +3063,70 @@ impl GameplayHost {
             Ok::<_, Trap>(Value::Object(event))
         })();
         let event = self.trap(event, "on_contact", self.state.instances.get(index))?;
-        self.run_as(Some(owner));
-        let result = self.vm.call_closure(closure, &[event]);
-        self.run_as(None);
-        self.after_call(result, "on_contact", Some(index)).map(drop)
+        self.enter("on_contact", Some(owner), |vm| vm.call_closure(closure, &[event])).map(drop)
     }
 
     /// Resumes the `await`s of `thread func` tasks that have finished, without waiting for the
     /// ones still running. Coroutines of destroyed entities are cancelled instead.
-    ///
-    /// The VM resumes every waiter of a finished task by itself, and reports what that led to
-    /// only for the one that was polled. So a waiter the host knows is polled, which keeps what
-    /// it waits for next with its owner. Others that finished in the same tick go on without
-    /// one: their next timer is taken up by [`resume_ready`](Self::resume_ready).
-    fn deliver_tasks(&mut self, world: &World) -> Result<(), ScriptFault> {
-        let mut polled = false;
+    fn deliver_tasks(&mut self, world: &World) -> Result<(), Halt> {
         let mut position = 0;
         while position < self.state.suspended.len() {
             let (handle, owner) = self.state.suspended[position];
-            if !self.vm.awaits_task(handle) {
+            if self.owner_index(world, owner).is_some() || !self.vm.awaits_task(handle) {
                 position += 1;
                 continue;
             }
-            let index = self.state.instance_index(owner);
-            if !index.is_some_and(|i| world.contains(self.state.instances[i].entity)) {
-                self.vm.cancel_owner(u64::from(owner));
-                let _ = self.vm.cancel_suspension(handle);
-                self.state.suspended.remove(position);
-                continue;
-            }
-            polled = true;
-            self.run_as(index.map(|i| (owner, self.state.instances[i].entity)));
-            let poll = self.vm.poll_task_waiter(handle);
-            self.run_as(None);
-            match poll {
-                Ok(Some(resumed)) => {
-                    self.state.suspended.remove(position);
-                    self.after_call(resumed, "await", index)?;
-                }
-                Ok(None) => position += 1,
-                Err(trap) => {
-                    return self.trap(Err(trap), "await", index.map(|i| &self.state.instances[i]));
-                }
-            }
+            self.vm.cancel_owner(u64::from(owner));
+            let _ = self.vm.cancel_suspension(handle);
+            self.state.suspended.remove(position);
         }
-        if !polled {
-            // Nothing the host knows is waiting. This still delivers to the rest, and lets
-            // tasks nobody awaits time out and finish.
-            let drained = self.vm.drain_completed_tasks(self.state.tick);
-            self.trap(drained.map(drop), "await", None)?;
+        // This also lets tasks nobody awaits time out and finish.
+        self.vm.deliver_completed_tasks(self.state.tick);
+        self.resume_tasks()
+    }
+
+    /// Resumes what waited for the tasks that were delivered, in the order of the tasks.
+    fn resume_tasks(&mut self) -> Result<(), Halt> {
+        while let Some(handle) = self.vm.due_task() {
+            let suspended = &mut self.state.suspended;
+            let position = suspended.iter().position(|(waiting, _)| *waiting == handle);
+            let owner = position.map(|position| suspended.remove(position).1);
+            let ran = self.resume_one(owner, handle, |vm| vm.resume_task(handle));
+            self.or_later(ran, || Todo::Tasks)?;
         }
-        if self.vm.fault().is_some() {
-            return Err(self.fault_of("await", None));
-        }
-        // The ones resumed along the way are no longer suspended under these handles. What they
-        // wait for next is not reported, so their owners are kept until it shows up.
-        let vm = &self.vm;
-        let orphaned = &mut self.state.orphaned;
-        self.state.suspended.retain(|(handle, owner)| {
-            let waiting = vm.waiting_on(*handle).is_some();
-            if !waiting && !orphaned.contains(owner) {
-                orphaned.push(*owner);
-            }
-            waiting
-        });
         Ok(())
+    }
+
+    /// Where the instance `id` is, if its entity is still there.
+    fn owner_index(&self, world: &World, id: u32) -> Option<usize> {
+        let index = self.state.instance_index(id)?;
+        world.contains(self.state.instances[index].entity).then_some(index)
+    }
+
+    fn resume_one(
+        &mut self,
+        owner: Option<u32>,
+        handle: Handle<hidl_runtime::Coroutine>,
+        run: impl FnOnce(&mut Vm) -> Result<Value, Trap>,
+    ) -> Result<(), Halt> {
+        let index = owner.and_then(|id| self.state.instance_index(id));
+        let owner = index.map(|i| (self.state.instances[i].id, self.state.instances[i].entity));
+        self.stops.resumes(&mut self.vm, handle);
+        self.enter("await", owner, run).map(drop)
     }
 
     /// Resumes every `await wait(..)` / `await next_tick` whose time has come, in the order
     /// the waits were made. Coroutines of destroyed entities are cancelled instead.
-    fn resume_ready(&mut self, world: &World) -> Result<(), ScriptFault> {
+    fn resume_ready(&mut self, world: &World) -> Result<(), Halt> {
         let ready: Vec<_> = self.vm.ready_timers().collect();
+        self.resume_timers(world, &ready)
+    }
+
+    fn resume_timers(
+        &mut self,
+        world: &World,
+        ready: &[Handle<hidl_runtime::Coroutine>],
+    ) -> Result<(), Halt> {
         if ready.is_empty() {
             return Ok(());
         }
@@ -3064,39 +3135,26 @@ impl GameplayHost {
         let mut taken = vec![false; self.state.suspended.len()];
         let mut from = 0;
         let mut result = Ok(());
-        for handle in ready {
+        for (at, &handle) in ready.iter().enumerate() {
             // What a resumed coroutine waits for next is added behind `taken`.
             let suspended = &self.state.suspended;
             let is = |i: &usize| !taken.get(*i).is_some_and(|t| *t) && suspended[*i].0 == handle;
-            let Some(position) = (from..suspended.len()).find(is).or_else(|| (0..from).find(is))
-            else {
-                // The VM resumed this one itself when its task finished, and it now waits on
-                // a timer under a handle the host was never given.
-                if self.vm.waiting_on(handle).is_some()
-                    && let Err(fault) = self.resume_orphan(world, handle)
-                {
-                    result = Err(fault);
-                    break;
+            let position = (from..suspended.len()).find(is).or_else(|| (0..from).find(is));
+            let owner = position.map(|position| suspended[position].1);
+            if let Some(position) = position {
+                from = position + 1;
+                if taken.len() < from {
+                    taken.resize(from, false);
                 }
-                continue;
-            };
-            from = position + 1;
-            if taken.len() < from {
-                taken.resize(from, false);
+                taken[position] = true;
             }
-            taken[position] = true;
-            let owner = self.state.suspended[position].1;
-            let index = self.state.instance_index(owner);
-            let alive = index.is_some_and(|i| world.contains(self.state.instances[i].entity));
-            if !alive {
+            if owner.is_some_and(|owner| self.owner_index(world, owner).is_none()) {
                 let _ = self.vm.cancel_suspension(handle);
                 continue;
             }
-            self.run_as(index.map(|i| (owner, self.state.instances[i].entity)));
-            let resumed = self.vm.resume(handle, Value::Null);
-            self.run_as(None);
-            if let Err(fault) = self.after_call(resumed, "await", index) {
-                result = Err(fault);
+            let ran = self.resume_one(owner, handle, |vm| vm.resume(handle, Value::Null));
+            result = self.or_later(ran, || Todo::Timers(ready[at + 1..].to_vec()));
+            if result.is_err() {
                 break;
             }
         }
@@ -3108,41 +3166,9 @@ impl GameplayHost {
         result
     }
 
-    /// Resumes a due wait whose handle the host was never given. It belongs to one of the
-    /// [orphaned](State::orphaned) owners: with one candidate it is theirs and tracked again, and when
-    /// every candidate's entity is gone it is cancelled.
-    fn resume_orphan(
-        &mut self,
-        world: &World,
-        handle: Handle<hidl_runtime::Coroutine>,
-    ) -> Result<(), ScriptFault> {
-        let alive = |state: &State, owner: u32| {
-            state
-                .instance_index(owner)
-                .filter(|&i| world.contains(state.instances[i].entity))
-        };
-        let candidates = &self.state.orphaned;
-        if !candidates.is_empty() && candidates.iter().all(|&id| alive(&self.state, id).is_none()) {
-            let _ = self.vm.cancel_suspension(handle);
-            return Ok(());
-        }
-        let owner = match candidates.as_slice() {
-            [only] => Some(*only),
-            _ => None,
-        };
-        let index = owner.and_then(|id| alive(&self.state, id));
-        if index.is_some() {
-            self.state.orphaned.clear();
-        }
-        self.vm.set_current_owner(owner.map(u64::from));
-        let resumed = self.vm.resume(handle, Value::Null);
-        self.vm.set_current_owner(None);
-        self.after_call(resumed, "await", index).map(drop)
-    }
-
     // ---- spawn and destroy ------------------------------------------------------------------
 
-    fn drain_queues(&mut self, world: &mut World) -> Result<(), ScriptFault> {
+    fn drain_queues(&mut self, world: &mut World) -> Result<(), Halt> {
         let (spawns, destroys) = self.take_queues().map_err(|t| self.host_fault(self.state.tick, t))?;
         if spawns.is_empty() && destroys.is_empty() {
             return Ok(());
@@ -3154,7 +3180,7 @@ impl GameplayHost {
                 Err(error) => {
                     let mut fault = self.host_fault(self.state.tick, Trap::OutOfBounds);
                     fault.message = format!("spawn {path}: {error}");
-                    return Err(fault);
+                    return Err(fault.into());
                 }
             };
             let (position, position3d) = match at {
@@ -3167,22 +3193,31 @@ impl GameplayHost {
             if !report.is_clean() {
                 let mut fault = self.host_fault(self.state.tick, Trap::OutOfBounds);
                 fault.message = format!("spawn {path}: {report:?}");
-                return Err(fault);
+                return Err(fault.into());
             }
         }
-        if !destroys.is_empty() {
-            for key in destroys {
-                let Some(entity) = self.state.views.entity(key) else {
-                    continue;
-                };
-                self.destroy_entity(world, entity)?;
-            }
-        }
-        // New entities may carry scripts of their own; they become live now so their `on ready`
-        // runs in the tick that spawned them.
+        let ran = self.destroy_all(world, destroys.into());
+        self.or_later(ran, || Todo::Spawned)?;
+        self.spawned(world)
+    }
+
+    /// New entities may carry scripts of their own; they become live now so their `on ready`
+    /// runs in the tick that spawned them.
+    fn spawned(&mut self, world: &mut World) -> Result<(), Halt> {
         self.sync_structure(world)?;
         self.refresh_views(world)?;
         self.with_physics(world, Self::bind_new)
+    }
+
+    fn destroy_all(&mut self, world: &mut World, mut keys: VecDeque<u64>) -> Result<(), Halt> {
+        while let Some(key) = keys.pop_front() {
+            let Some(entity) = self.state.views.entity(key) else {
+                continue;
+            };
+            let destroyed = self.destroy_entity(world, entity);
+            self.or_later(destroyed, || Todo::Destroy(keys.clone()))?;
+        }
+        Ok(())
     }
 
     fn take_queues(&mut self) -> Result<(Vec<(String, Option<At>)>, Vec<u64>), Trap> {
@@ -3272,29 +3307,38 @@ impl GameplayHost {
     }
 
     /// Runs `on disable` and `on destroy`, cancels the entity's coroutines and removes it.
-    fn destroy_entity(&mut self, world: &mut World, entity: EntityId) -> Result<(), ScriptFault> {
-        let doomed: Vec<usize> = (0..self.state.instances.len())
-            .filter(|&i| {
-                let instance = &self.state.instances[i];
-                instance.entity == entity || world.parent_of(instance.entity).flatten() == Some(entity)
-            })
+    fn destroy_entity(&mut self, world: &mut World, entity: EntityId) -> Result<(), Halt> {
+        let doomed: Vec<u32> = self
+            .state
+            .instances
+            .iter()
+            .filter(|i| i.entity == entity || world.parent_of(i.entity).flatten() == Some(entity))
+            .map(|i| i.id)
             .collect();
+        self.end_entity(world, entity, doomed, 0)
+    }
+
+    /// Goes on with the hooks of the instances `doomed`, two of each, from `from` on.
+    fn end_entity(
+        &mut self,
+        world: &mut World,
+        entity: EntityId,
+        doomed: Vec<u32>,
+        from: usize,
+    ) -> Result<(), Halt> {
         self.with_physics(world, |host, _| {
-            for &index in &doomed {
-                if host.state.instances[index].kind != Kind::Behaviour {
-                    continue;
-                }
-                for hook in [Lifecycle::Disable, Lifecycle::Destroy] {
-                    if host.state.instances[index].has(hook) {
-                        host.call_hook(index, hook, &[])?;
-                    }
+            for at in from..doomed.len() * 2 {
+                let hook = [Lifecycle::Disable, Lifecycle::Destroy][at % 2];
+                let index = host.state.instance_index(doomed[at / 2]);
+                if let Some(index) = index.filter(|&i| host.state.instances[i].has(hook)) {
+                    let ran = host.call_hook(index, hook, &[]);
+                    host.or_later(ran, || Todo::EndEntity(entity, doomed.clone(), at + 1))?;
                 }
             }
-            Ok(())
+            Ok::<_, Halt>(())
         })?;
         self.writeback(world)?;
-        let ids: Vec<u32> = doomed.iter().map(|&i| self.state.instances[i].id).collect();
-        self.release_instances(&ids)?;
+        self.release_instances(&doomed)?;
         world.destroy(entity);
         Ok(())
     }
@@ -3344,8 +3388,20 @@ impl GameplayHost {
     /// One complete simulation tick: the scripts, the world's own `fixed_update`, the frame
     /// `on tick` hooks. With recording on, the state before the tick is kept for rewinding.
     pub fn step(&mut self, world: &mut World, dt: f32, input: &TickInput) -> Result<(), ScriptFault> {
-        self.begin_tick(world, input)?;
-        self.fixed_tick(world, dt, input)?;
+        // A tick that a debugger stopped in goes on first.
+        match self.is_stopped() {
+            true => match self.go_on(world)? {
+                Went::Stopped | Went::ToEnd => return Ok(()),
+                Went::ToWorld => {}
+            },
+            false => {
+                self.begin_tick(world, input)?;
+                self.fixed_tick(world, dt, input)?;
+                if self.is_stopped() {
+                    return Ok(());
+                }
+            }
+        }
         world.fixed_update(dt);
         world.capture_transforms();
         self.end_tick(world, dt)
@@ -3356,6 +3412,7 @@ impl GameplayHost {
     /// world step, and finishes with [`end_tick`](Self::end_tick).
     pub fn begin_tick(&mut self, world: &mut World, input: &TickInput) -> Result<(), ScriptFault> {
         self.forget_lines();
+        self.catch_up_with_editor(world);
         self.reap(world);
         if self.state.tick == 0 && self.scene_paths.is_empty() {
             self.note_scene_paths(world);
@@ -3377,7 +3434,20 @@ impl GameplayHost {
         self.read_bodies(world);
         #[cfg(feature = "nanite")]
         self.say_problems(world);
-        self.frame_tick(world, dt)?;
+        if let Some(fault) = &self.fault {
+            return Err(fault.clone());
+        }
+        let ran = self.run_frame(world, dt);
+        let ran = self.or_later(ran, || Todo::EndTick);
+        self.concluded(ran)?;
+        match self.is_stopped() {
+            true => Ok(()),
+            false => self.keep_tick(world),
+        }
+    }
+
+    /// Stores the tick's state in the history.
+    fn keep_tick(&mut self, world: &mut World) -> Result<(), ScriptFault> {
         if self.recording {
             let input = self.last_input.clone();
             self.record(world, &input).map_err(|e| self.host_error(e))?;
@@ -3451,6 +3521,7 @@ impl GameplayHost {
         world: &World,
         input: &TickInput,
     ) -> Result<RingEntry, GameplayError> {
+        self.between_ticks()?;
         let room = std::mem::take(&mut self.ring.room);
         let snapshot = world
             .snapshot_in(self.codecs(), room)
@@ -3471,6 +3542,11 @@ impl GameplayHost {
             vm: checkpoint,
             state: self.state.clone(),
             input: input.clone(),
+            hits: world
+                .query::<ScriptBinding>()
+                .filter(|(_, binding)| !binding.inbox.borrow().is_empty())
+                .map(|(_, binding)| (binding.instance.get(), binding.inbox.borrow().clone()))
+                .collect(),
             lines,
             poses,
         })
@@ -3489,12 +3565,20 @@ impl GameplayHost {
     }
 
     pub(crate) fn restore_entry(&mut self, world: &mut World, entry: &RingEntry) -> Result<(), GameplayError> {
+        self.give_up_tick();
         self.vm.abandon();
         world
             .restore(&entry.world, self.codecs())
             .map_err(|e| GameplayError::Snapshot(e.to_string()))?;
+        for (instance, hits) in &entry.hits {
+            let mut bindings = world.query::<ScriptBinding>();
+            if let Some((_, binding)) = bindings.find(|(_, binding)| binding.instance.get() == *instance) {
+                binding.inbox.replace(hits.clone());
+            }
+        }
         self.vm.restore(&entry.vm)?;
         self.state = entry.state.clone();
+        self.look_again()?;
         self.refresh_hooks();
         self.fault = None;
         #[cfg(feature = "nanite")]
@@ -3648,6 +3732,10 @@ impl GameplayHost {
             return Err(GameplayError::Reload("the VM is paused on a fault".into()));
         }
         self.reloadable()?;
+        if self.is_stopped() {
+            self.reload_later(edits)?;
+            return Ok(ReloadReport::default());
+        }
         let mut sources = self.sources.clone();
         for edit in edits {
             match sources.iter_mut().find(|s| s.path == edit.path) {
@@ -3710,6 +3798,7 @@ impl GameplayHost {
                 .apply_reload(prepared)
                 .map_err(|e| GameplayError::Reload(format!("{e}")))?;
             install_math_effects(&mut self.vm);
+            self.stops.relink(&mut self.vm, None);
             report.migrated += applied.migrated;
             report.retained += applied.retained;
         }
@@ -3783,8 +3872,8 @@ impl GameplayHost {
                 self.state.instances[index].object = rebuilt.object;
                 self.state.instances[index].nodes = rebuilt.nodes;
             }
-            self.call_hook(index, Lifecycle::Reload, &[old])
-                .map_err(|f| GameplayError::Script(f.to_string()))?;
+            let ran = self.quietly(|host| host.call_hook(index, Lifecycle::Reload, &[old]));
+            ran.map_err(|halt| GameplayError::Script(halt.to_string()))?;
             report.reload_hooks += 1;
         }
         for instance in &self.state.instances {
@@ -4031,112 +4120,9 @@ fn canonical_f64(n: f64) -> Value {
 fn install_math_effects(vm: &mut Vm) {
     use super::convert::as_f64;
     let b = vm.bindings_mut();
-    macro_rules! unary {
-        ($name:literal, $f:expr) => {
-            let _ = b.install_stateless_effect($name, &[("x", "f64")], "f64", |_, _, args| {
-                let x = args.first().and_then(as_f64).unwrap_or(0.0);
-                Ok(Value::F32(($f)(x) as f32))
-            });
-        };
-    }
-    // The software `libm` hidl-std uses, at the width of the operand. The platform's own differ
-    // in the last bits between systems, and a replay would with them.
-    macro_rules! pinned {
-        ($name:literal, $wide:path, $narrow:path) => {
-            let _ = b.install_stateless_effect($name, &[("x", "f64")], "f64", |_, _, args| {
-                Ok(match args.first() {
-                    Some(Value::F32(x)) => canonical_f32($narrow(*x)),
-                    x => canonical_f64($wide(x.and_then(as_f64).unwrap_or(0.0))),
-                })
-            });
-        };
-    }
-    pinned!("sin", libm::sin, libm::sinf);
-    pinned!("cos", libm::cos, libm::cosf);
-    pinned!("tan", libm::tan, libm::tanf);
-    let _ = b.install_stateless_effect("atan2", &[("y", "f64"), ("x", "f64")], "f64", |_, _, args| {
-        // An `f32` beside an `f64` makes the sum an `f32` in a script, and this too.
-        let y = args.first().and_then(as_f64).unwrap_or(0.0);
-        let x = args.get(1).and_then(as_f64).unwrap_or(0.0);
-        Ok(if args.iter().any(|v| matches!(v, Value::F32(_))) {
-            canonical_f32(libm::atan2f(y as f32, x as f32))
-        } else {
-            canonical_f64(libm::atan2(y, x))
-        })
-    });
-    unary!("sqrt", f64::sqrt);
-    let _ = b.install_stateless_effect("abs", &[("x", "f64")], "f64", |_, _, args| {
-        if let Some(Value::Int(x)) = args.first() {
-            return Ok(Value::Int(x.wrapping_abs()));
-        }
-        let x = args.first().and_then(as_f64).unwrap_or(0.0);
-        Ok(Value::F32(x.abs() as f32))
-    });
-    unary!("floor", f64::floor);
-    unary!("ceil", f64::ceil);
-    unary!("round", f64::round);
-    let _ = b.install_stateless_effect("min", &[("a", "f64"), ("b", "f64")], "f64", |_, _, args| {
-        if let (Some(Value::Int(a)), Some(Value::Int(c))) = (args.first(), args.get(1)) {
-            return Ok(Value::Int((*a).min(*c)));
-        }
-        let a = args.first().and_then(as_f64).unwrap_or(0.0);
-        let c = args.get(1).and_then(as_f64).unwrap_or(0.0);
-        Ok(Value::F32(a.min(c) as f32))
-    });
-    let _ = b.install_stateless_effect("max", &[("a", "f64"), ("b", "f64")], "f64", |_, _, args| {
-        if let (Some(Value::Int(a)), Some(Value::Int(c))) = (args.first(), args.get(1)) {
-            return Ok(Value::Int((*a).max(*c)));
-        }
-        let a = args.first().and_then(as_f64).unwrap_or(0.0);
-        let c = args.get(1).and_then(as_f64).unwrap_or(0.0);
-        Ok(Value::F32(a.max(c) as f32))
-    });
-    let _ = b.install_stateless_effect(
-        "clamp",
-        &[("x", "f64"), ("lo", "f64"), ("hi", "f64")],
-        "f64",
-        |_, _, args| {
-            if let (Some(Value::Int(x)), Some(Value::Int(lo)), Some(Value::Int(hi))) =
-                (args.first(), args.get(1), args.get(2))
-            {
-                let (lo, hi) = if lo <= hi { (*lo, *hi) } else { (*hi, *lo) };
-                return Ok(Value::Int((*x).clamp(lo, hi)));
-            }
-            let x = args.first().and_then(as_f64).unwrap_or(0.0);
-            let lo = args.get(1).and_then(as_f64).unwrap_or(0.0);
-            let hi = args.get(2).and_then(as_f64).unwrap_or(1.0);
-            let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
-            Ok(Value::F32(x.clamp(lo, hi) as f32))
-        },
-    );
-    let _ = b.install_stateless_effect(
-        "lerp",
-        &[("a", "f64"), ("b", "f64"), ("t", "f64")],
-        "f64",
-        |_, _, args| {
-            let a = args.first().and_then(as_f64).unwrap_or(0.0);
-            let c = args.get(1).and_then(as_f64).unwrap_or(0.0);
-            let t = args.get(2).and_then(as_f64).unwrap_or(0.0);
-            Ok(Value::F32((a + (c - a) * t) as f32))
-        },
-    );
-    let _ = b.install_stateless_effect(
-        "move_toward",
-        &[("current", "f64"), ("target", "f64"), ("delta", "f64")],
-        "f64",
-        |_, _, args| {
-            let current = args.first().and_then(as_f64).unwrap_or(0.0);
-            let target = args.get(1).and_then(as_f64).unwrap_or(0.0);
-            let delta = args.get(2).and_then(as_f64).unwrap_or(0.0).max(0.0);
-            let diff = target - current;
-            let next = if diff.abs() <= delta {
-                target
-            } else {
-                current + diff.signum() * delta
-            };
-            Ok(Value::F32(next as f32))
-        },
-    );
+    // HIDL has the rules of `sqrt`, `clamp` and the like, so compiled scripts calculate them
+    // without a call.
+    let _ = b.install_math();
     let _ = b.install_stateless_effect("vec2", &[("x", "f32"), ("y", "f32")], "vec2", |_, _, args| {
         let x = args.first().and_then(as_f64).unwrap_or(0.0) as f32;
         let y = args.get(1).and_then(as_f64).unwrap_or(0.0) as f32;
