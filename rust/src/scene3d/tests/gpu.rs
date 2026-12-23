@@ -145,9 +145,9 @@ impl Show {
         self.pick(&mut engine, &mut presenter);
         self.time(&mut engine, &mut presenter);
 
-        // Everything on the device is gone, and with a new one the picture is the same.
+        // Everything on the device is gone, and with a new one the picture is the same. Nobody asks the device here how it
+        // is, so the frame finds out from a surface that gives no picture.
         presenter.gpu.device.destroy();
-        presenter.gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let lost = presenter.present(engine.tick(0.0));
         assert!(matches!(lost, Err(RunError::DeviceLost(_))), "{lost:?}");
         drop(presenter);
