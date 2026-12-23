@@ -386,7 +386,10 @@ impl Rig {
         let mut rig = Self::new(device, meshes.iter().map(|mesh| (with_shared_page(mesh), absent)).collect(), instances);
         rig.scene = SceneResources::new(&rig.gpu, Capacity { heap_pages, ..rig.scene.capacity });
         rig.world.meshes = (0..).zip(meshes).map(|(i, mesh)| (MeshHandle(i), Arc::new(mesh.clone()) as _)).collect();
-        rig.stream = Some((Stream::new(&rig.gpu), jobs));
+        let mut stream = Stream::new(&rig.gpu);
+        // The heap keeps the size the test asks for.
+        stream.reserve = 0;
+        rig.stream = Some((stream, jobs));
         rig
     }
 

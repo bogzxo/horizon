@@ -187,7 +187,7 @@ mod on_the_gpu {
             Self {
                 scene: SceneResources::new(&gpu, capacity),
                 targets: ViewResources::new(&gpu, [16, 16], 1),
-                stream: Stream::new(&gpu),
+                stream: Stream { reserve: 0, ..Stream::new(&gpu) },
                 world,
                 gpu,
                 frame: 0,
@@ -255,6 +255,12 @@ mod on_the_gpu {
             bytemuck::pod_collect_to_vec(&copy.get_mapped_range(..).unwrap())
         }
 
+        /// How many are resident, and how many missing.
+        fn pages(&self) -> [u32; 2] {
+            let stats = self.stream.stats();
+            [stats.pages_resident, stats.pages_missing]
+        }
+
         fn record(&self, handle: u32) -> GpuMesh {
             self.read(&self.scene.meshes, handle, 1)[0]
         }
@@ -296,7 +302,7 @@ mod on_the_gpu {
         assert_eq!(bench.present(0, &mesh), [false; 4]);
         let (a, b) = (bench.coarsest(0, &mesh), bench.coarsest(5, &mesh));
         assert!(a != b && a / PAGE_WORDS == b / PAGE_WORDS, "they start at words {a} and {b}");
-        assert_eq!(bench.stream.stats(), StreamStats { pages_resident: 1, pages_missing: 0 });
+        assert_eq!(bench.pages(), [1, 0]);
         assert_eq!((bench.record(5).bvh_base, bench.record(5).cluster_base), (1, 0));
         assert_eq!((bench.record(6).bvh_base, bench.record(6).cluster_base), (3, 14));
         let headers: Vec<GpuClusterHeader> = bench.read(&bench.scene.headers, 14, 14);
@@ -309,7 +315,7 @@ mod on_the_gpu {
         }
         assert_eq!(bench.present(5, &mesh), [true, true, false, true]);
         assert_eq!(bench.present(0, &mesh), [false; 4]);
-        assert_eq!(bench.stream.stats(), StreamStats { pages_resident: 4, pages_missing: 0 });
+        assert_eq!(bench.pages(), [4, 0]);
         assert_eq!(bench.stream.counters(0).unwrap()[C_REQUESTS as usize], 1);
         let error = pollster::block_on(scope.pop());
         assert!(error.is_none(), "{error:?}");
@@ -378,7 +384,22 @@ mod on_the_gpu {
         for mesh in 0..39 {
             bench.coarsest(5 + mesh * 5, &small);
         }
-        assert_eq!(bench.stream.stats(), StreamStats { pages_resident: 3, pages_missing: 2 });
+        assert_eq!(bench.pages(), [3, 2]);
+    }
+
+    /// The preset allows a single page, which would leave one of the two out.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_coarsest_levels_have_room_whatever_the_preset_allows() {
+        let mut bench = Bench::new(|c| c.heap_pages = 1);
+        bench.world.meshes.push((MeshHandle(0), Arc::new(roots_on_two_pages())));
+        bench.world.meshes.push((MeshHandle(1), Arc::new(three_levels())));
+        for _ in 0..5 {
+            bench.frame(&[2]);
+        }
+        assert!([0, 1].iter().all(|handle| bench.record(*handle).bvh_base != 0));
+        assert_eq!((bench.scene.most_heap_pages, bench.stream.stats().pages_free), (3, 0));
+        assert_eq!(bench.pages(), [3, 1]);
     }
 
     #[test]

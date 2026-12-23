@@ -47,6 +47,9 @@ pub const PASSES: &[PassDesc] = &[];
 /// The geometry heap grows by a multiple of these pages, 8 MiB.
 const HEAP_STEP: u32 = 64;
 
+/// Pages the heap has for detail at least, 16 MiB, however little the preset allows and however many meshes there are.
+const RESERVE: u32 = 128;
+
 /// Pages that go to the GPU in one frame, 4 MiB.
 const UPLOADS: usize = 32;
 
@@ -56,6 +59,9 @@ pub struct StreamStats {
     pub pages_resident: u32,
     /// Pages the last frame that reported asked for and that aren't there yet.
     pub pages_missing: u32,
+    /// Slots for pages beyond those in use and on their way: empty ones, those with pages nobody has looked at for some
+    /// frames, and those the heap may still grow by.
+    pub pages_free: u32,
 }
 
 struct Mesh {
@@ -112,6 +118,10 @@ pub struct Stream {
     shared: SharedPages,
     /// Words of the heap that the coarsest levels of all meshes take.
     pinned: u64,
+    /// Pages of the heap that the preset allows.
+    preset: u32,
+    /// [`RESERVE`], and less in tests of a heap that is too small.
+    pub(crate) reserve: u32,
     /// Made with the first frame, when the size of the heap is known.
     residency: Option<Residency<Block>>,
     reader: Reader,
@@ -140,6 +150,8 @@ impl Stream {
             pages: RangePool::default(),
             shared: SharedPages::default(),
             pinned: 0,
+            preset: 0,
+            reserve: RESERVE,
             residency: None,
             reader: Reader::default(),
             readback: ReadBack::default(),
@@ -159,6 +171,7 @@ impl Stream {
     pub fn prepare(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, jobs: &Arc<dyn PageJobs>) {
         if self.residency.is_none() {
             self.residency = Some(Residency::new(scene.capacity.heap_pages));
+            self.preset = scene.most_heap_pages;
             // An instance whose mesh has no record yet has a record of zeros, which leads to node 0. That
             // node is nobody's and has no children.
             self.nodes.take(1, 1);
@@ -172,6 +185,11 @@ impl Stream {
         self.read_reports(gpu);
         self.make_room(gpu, scene);
         self.ask(jobs);
+        self.stats.pages_free = scene.most_heap_pages - scene.capacity.heap_pages;
+        // Counting takes a moment, and as long as the heap can grow nobody has to know.
+        if let Some(residency) = self.residency.as_mut().filter(|_| self.stats.pages_free == 0) {
+            self.stats.pages_free = residency.room(self.frame) as u32;
+        }
     }
 
     /// Makes the geometry heap larger, by a quarter at least, when what is in use and what is asked for doesn't fit.
@@ -286,7 +304,10 @@ impl Stream {
             None => Coarsest::Pages(roots),
         };
         self.pinned += coarsest.words();
+        // What has to stay always has room, and some detail beside it.
         let needed = self.pinned.div_ceil(u64::from(PAGE_WORDS));
+        let most = (binding / PAGE_BYTES as u64).min(needed + u64::from(self.reserve)) as u32;
+        scene.most_heap_pages = self.preset.max(most).max(scene.capacity.heap_pages);
         if needed > u64::from(scene.most_heap_pages) {
             log_warning!(
                 "The geometry heap has {} pages, and the coarsest levels of all meshes need {}. Some will not be drawn.",
