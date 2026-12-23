@@ -8,6 +8,8 @@ mod with_raster;
 mod with_software;
 mod with_stream;
 
+use std::sync::Arc;
+
 use glam::{Quat, Vec3};
 use horizon_nanite::fixtures::three_levels;
 use horizon_nanite::gpu::*;
@@ -17,8 +19,9 @@ use wgpu::ShaderStages;
 use self::rig::{Device, Rig, devices, local_point};
 use self::shapes::*;
 use super::*;
+use crate::forecast::Forecast;
 use crate::resources::{Capacity, storage_buffer};
-use crate::{Camera, Projection3D, RenderWorld3D, Settings3D, SoftwareRaster, View3D};
+use crate::{Camera, MeshHandle, Projection3D, RenderWorld3D, Settings3D, SoftwareRaster, View3D};
 
 const EVERYTHING: &dyn Fn(u32) -> bool = &|_| true;
 
@@ -1018,6 +1021,98 @@ fn overflow_is_reported_and_bounded() {
         rig.world.instances = vec![instance(2, Vec3::ZERO, Quat::from_rotation_y(0.5), Vec3::ONE)];
         rig.check(0, view(camera), "the frame after");
     }
+}
+
+/// Cameras that jump through more meshes than the lists have room for. The first frame at each place must be whole,
+/// and the bound that makes it so must not be far from what is in the lists.
+#[test]
+#[ignore = "needs a GPU"]
+fn no_list_overflows_in_the_first_frame_after_a_jump() {
+    let cooked = cooked();
+    for device in no_features() {
+        let mut rig = Rig::new(device, cooked.iter().map(|mesh| (mesh.clone(), EVERYTHING)).collect(), vec![]);
+        rig.hardware = HardwareRaster::MeshShaders;
+        const COUNT: u32 = 60_000;
+        rig.reserve(COUNT);
+        let mut random = Random(23);
+        rig.world.instances = (0..COUNT)
+            .map(|_| {
+                let at = random.point(Vec3::new(-60.0, -3.0, -60.0), Vec3::new(60.0, 3.0, 60.0));
+                let scale = Vec3::splat(random.float(-3.0, 0.0).exp2());
+                instance(random.below(cooked.len() as u32), at, random.rotation(), scale)
+            })
+            .collect();
+        let mut forecast = Forecast::default();
+        let meshes = (0..).zip(&cooked).map(|(i, mesh)| (MeshHandle(i), Arc::new(mesh.clone()) as _));
+        forecast.learn(&RenderWorld3D { meshes: meshes.collect(), ..Default::default() });
+        let (mut full_without, mut full_with, mut loosest, mut coarsest) = (0, 0, 0.0f32, 1.0f32);
+        for jump in 0..40 {
+            let place = random.point(Vec3::new(-60.0, -2.0, -60.0), Vec3::new(60.0, 8.0, 60.0));
+            let camera = camera(place, random.float(0.0, 6.28), random.float(-0.6, 0.2));
+            let threshold_px = random.float(-3.0, 0.5).exp2();
+            for forecasts in [false, true] {
+                let settings = Settings3D { threshold_px, ..Default::default() };
+                let mut shot = View3D { extent: [2560, 1440], cut: true, settings, ..view(camera) };
+                if forecasts {
+                    let coarser = forecast.coarser(&rig.world, &shot, shot.extent, 64.0);
+                    shot.settings.threshold_px *= coarser;
+                    coarsest = coarsest.max(coarser);
+                }
+                rig.draw(0, shot.clone());
+                let counters = rig.counters();
+                let overflow = counters[C_OVERFLOW as usize];
+                if !forecasts {
+                    full_without += u32::from(overflow != 0);
+                    continue;
+                }
+                full_with += u32::from(overflow != 0);
+                let bound = forecast.of(&rig.world, &shot, shot.extent);
+                let nodes = (C_NODES_P1..C_OCCLUDED_INSTANCES).map(|level| counters[level as usize]).max().unwrap();
+                let clusters = counters[C_CLUSTERS as usize].max(counters[C_CLUSTERS as usize + 1]);
+                let drawn = counters[C_VISIBLE as usize];
+                assert!(
+                    bound.nodes >= nodes.into() && bound.tested >= clusters.into() && bound.drawn >= drawn.into(),
+                    "{}, jump {jump}: {bound:?} for {nodes} nodes, {clusters} clusters and {drawn} drawn",
+                    rig.name
+                );
+                loosest = loosest.max(bound.tested as f32 / clusters.max(1) as f32);
+            }
+        }
+        println!(
+            "{}: {full_without} of 40 first frames were full without the forecast and {full_with} with it, which allowed up to {coarsest:.1} times the error. The bound was at most {loosest:.1} times what was there.",
+            rig.name
+        );
+        assert!(full_without >= 10 && full_with == 0);
+    }
+}
+
+/// How long the processor takes for it.
+#[test]
+#[ignore = "measures"]
+fn time_of_the_forecast_for_300000_instances() {
+    let mesh = Arc::new(cooked().swap_remove(0));
+    let mut world = RenderWorld3D { meshes: vec![(MeshHandle(0), mesh as _)], ..Default::default() };
+    let mut random = Random(5);
+    world.instances = (0..300_000)
+        .map(|_| {
+            let at = random.point(Vec3::new(-100.0, 0.0, -100.0), Vec3::new(100.0, 2.0, 100.0));
+            instance(0, at, Quat::IDENTITY, Vec3::splat(0.2))
+        })
+        .collect();
+    let mut forecast = Forecast::default();
+    let start = std::time::Instant::now();
+    forecast.learn(&world);
+    let learned = start.elapsed();
+    let shot = view(camera(Vec3::new(0.0, 1.7, 90.0), 0.0, 0.0));
+    let mut times: Vec<_> = (0..20)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            std::hint::black_box(forecast.coarser(&world, &shot, [2560, 1440], 64.0));
+            start.elapsed().as_secs_f64() * 1e3
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    println!("{:.2} ms, and {:.2} ms once for a mesh", times[10], learned.as_secs_f64() * 1e3);
 }
 
 /// GPU time of every step with 524,288 clusters in the queue. Run it alone, on an idle GPU.
