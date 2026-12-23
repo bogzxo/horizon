@@ -3,7 +3,11 @@ use glam::Vec2;
 use horizon_core::Rect;
 use horizon_input::{InputEvent, InputState, Key, MouseButton};
 use horizon_text::TextPosition;
-use horizon_ui::{Ui, WidgetId, editor::CodeEditor, editor_services::CompletionItem};
+use horizon_ui::{
+    Ui, WidgetId,
+    editor::CodeEditor,
+    editor_services::{CompletionItem, SignatureHelp},
+};
 
 const SCREEN: Rect = Rect::new(0., 0., 1000., 700.);
 
@@ -182,4 +186,33 @@ fn a_character_that_ends_the_name_takes_the_item_first() {
     bench.typed("(");
     assert!(bench.text().starts_with("clamp("), "{}", bench.text());
     assert!(!bench.text().contains("(("), "{}", bench.text());
+}
+
+#[test]
+fn the_parameters_of_a_call_stay_beside_the_list_and_after_it() {
+    let help = SignatureHelp {
+        label: "clamp(value: float, low: float)".to_owned(),
+        parameters: vec!["value: float".to_owned(), "low: float".to_owned()],
+        active_parameter: Some(0),
+        ..SignatureHelp::default()
+    };
+    let mut bench = Bench::new("clamp(pos|)", items(&["position", "possible"]));
+    // Whichever comes first, neither puts the other away.
+    bench.editor().services_mut().set_signature_help(Some(help));
+    assert_eq!(bench.chosen(), "position");
+    bench.key(Key::Down);
+    assert_eq!(bench.chosen(), "possible");
+    bench.key(Key::Escape);
+    assert!(bench.editor().services().completions().is_empty());
+    assert!(bench.editor().services().visible_popup());
+    bench
+        .editor()
+        .services_mut()
+        .set_completions(items(&["position"]));
+    assert!(bench.editor().services().signature_help().is_some());
+    bench.key(Key::Enter);
+    assert_eq!(bench.text(), "clamp(position)");
+    assert!(bench.editor().services().visible_popup());
+    bench.key(Key::Escape);
+    assert!(!bench.editor().services().visible_popup());
 }

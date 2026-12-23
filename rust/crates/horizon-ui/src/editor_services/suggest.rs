@@ -20,6 +20,7 @@ const NARROWEST: f32 = 260.0;
 const WIDEST: f32 = 560.0;
 const CARD: Vec2 = Vec2::new(420.0, 340.0);
 const NARROWEST_CARD: f32 = 220.0;
+const COMFORTABLE_CARD: f32 = 300.0;
 /// The tallest a picture on the card gets, and the room under it.
 const PICTURE: f32 = 96.0;
 const UNDER_PICTURE: f32 = 8.0;
@@ -32,6 +33,8 @@ pub(super) struct Suggest {
     /// The list only grows while it is up, so that it stays where it is as the word is typed.
     width: Cell<f32>,
     tallest: Cell<f32>,
+    /// The side the card is on, which it keeps while the list is up.
+    card_left: Cell<Option<bool>>,
     /// For which rows the width was found.
     measured: Cell<(u64, usize)>,
     /// The list and the card, as last painted.
@@ -184,7 +187,7 @@ impl EditorServices {
         )
     }
 
-    /// The card beside the list, on the side with more room. Nothing when there is none.
+    /// The card beside the list, on the right wherever it can be read there. Nothing when there is no room.
     fn card_rect(
         &self,
         list: Rect,
@@ -195,14 +198,13 @@ impl EditorServices {
     ) -> Rect {
         let right = container.right() - MARGIN - (list.right() + MARGIN);
         let left = list.x - MARGIN - (container.x + MARGIN);
-        let room = if right >= CARD.x.min(left) {
-            right
-        } else {
-            left
-        };
+        let on_left = self.suggest.card_left.get();
+        let on_left = on_left.unwrap_or(right < COMFORTABLE_CARD && left > right);
+        let room = if on_left { left } else { right };
         if !self.suggest.has_card() || room < NARROWEST_CARD {
             return Rect::ZERO;
         }
+        self.suggest.card_left.set(Some(on_left));
         let width = room.min(CARD.x);
         if self.suggest.card_height.get().0 != width {
             let height = self
@@ -219,10 +221,10 @@ impl EditorServices {
         let height = (self.suggest.card_height.get().1 + 14.0)
             .min(CARD.y)
             .min(container.height - 2.0 * MARGIN);
-        let x = if room == right {
-            list.right() + MARGIN
-        } else {
+        let x = if on_left {
             list.x - MARGIN - width
+        } else {
+            list.right() + MARGIN
         };
         let y = if over { list.bottom() - height } else { list.y };
         let top = container.y + MARGIN;
