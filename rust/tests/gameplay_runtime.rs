@@ -401,6 +401,100 @@ behaviour HeroCtrl(speed: f32 = 180.0) for prefabs.Hero {{
 }
 
 #[test]
+fn what_is_deep_inside_an_entity_goes_with_it() {
+    let behaviours = r#"
+behaviour Ends() {
+    on ready { await 3fr; println($"{me.name} is still there"); }
+    on destroy { println($"{me.name} gone"); }
+}
+behaviour Boss() {
+    var held: dynamic = null;
+    on ready { this.held = scene.Tree; destroy(scene.Tree); println(this.held.enabled); }
+    on tick(dt) { println(this.held.enabled); }
+}
+"#;
+    let source = ScriptSource::new("scripts/All.hor", behaviours);
+    let mut host = GameplayHost::new(vec![source], None, Vec::new()).unwrap();
+    let mut world = World::new();
+    let binding = |name: &str| horizon::gameplay::ScriptBinding::new(name, Vec::new());
+    let mut above = None;
+    for name in ["Tree", "Branch", "Twig", "Leaf"] {
+        let entity = world.spawn(name);
+        world.add(entity, binding("Ends")).unwrap();
+        world.set_parent(entity, above).unwrap();
+        above = Some(entity);
+    }
+    let boss = world.spawn("Boss");
+    world.add(boss, binding("Boss")).unwrap();
+    world.initialize_all();
+    for _ in 0..5 {
+        host.step(&mut world, DT, &TickInput::default()).unwrap();
+    }
+    let gone = "Tree gone\nBranch gone\nTwig gone\nLeaf gone\n";
+    assert_eq!(host.take_output(), format!("true\n{gone}{}", "false\n".repeat(5)));
+}
+
+#[test]
+fn a_game_that_was_given_away_goes_on_without_the_call_that_fails() {
+    let behaviours = r#"
+behaviour Bad() {
+    var ticks: int = 0;
+    var waited: bool = false;
+    on ready {
+        await 2fr;
+        this.waited = true;
+        println("here");
+        println([1][7]);
+    }
+    on fixed_tick(dt) {
+        this.ticks += 1;
+        if this.ticks > 1 { println([1][this.ticks]); }
+        this.ticks += 1;
+    }
+}
+behaviour Unmade() {
+    var list: int = [1][3];
+    on fixed_tick(dt) { println("never"); }
+}
+behaviour Good() {
+    var ticks: int = 0;
+    on fixed_tick(dt) { this.ticks += 1; }
+}
+"#;
+    let run = |goes_on: bool| {
+        let source = ScriptSource::new("scripts/All.hor", behaviours);
+        let mut host = GameplayHost::new(vec![source], None, Vec::new()).unwrap();
+        if goes_on {
+            host.go_on_after_faults();
+        }
+        let mut world = World::new();
+        for name in ["Bad", "Unmade", "Good"] {
+            let entity = world.spawn(name);
+            let binding = horizon::gameplay::ScriptBinding::new(name, Vec::new());
+            world.add(entity, binding).unwrap();
+        }
+        world.initialize_all();
+        let went = (0..5).map(|_| host.step(&mut world, DT, &TickInput::default()).is_ok()).collect::<Vec<_>>();
+        let good = world.find("Good").unwrap();
+        let ticks = host.script_field(good, "good", "ticks");
+        let bad = host.script_field(world.find("Bad").unwrap(), "bad", "waited");
+        (went, ticks, bad, host.take_output())
+    };
+    let (went, ticks, bad, said) = run(true);
+    assert_eq!(went, [true; 5], "{said}");
+    assert!(matches!(ticks, Some(horizon::hidl::Value::Number(5.0))), "{ticks:?}\n{said}");
+    assert!(matches!(bad, Some(horizon::hidl::Value::Bool(true))), "{bad:?}\n{said}");
+    // Each once, although one of them fails in every tick.
+    let lines: Vec<_> = said.lines().collect();
+    assert_eq!(lines.len(), 4, "{said}");
+    for (line, wanted) in lines.iter().zip(["All.hor:18: V003", "All.hor:13: V003", "here", "All.hor:9: V003"]) {
+        assert!(line.contains(wanted), "{wanted}\n{said}");
+    }
+    // Where somebody can look at it, all scripts wait for them.
+    assert_eq!(run(false).0, [false; 5]);
+}
+
+#[test]
 fn fault_rewinds_fifteen_ticks_and_fix_and_resume_continues() {
     let make_script = |fault_at: Option<u32>| -> ScriptSource {
         let body = match fault_at {
@@ -482,6 +576,20 @@ behaviour Counter(speed: f32 = 60.0) for prefabs.Unit {{
     assert!(host.fault().is_none());
     assert_eq!(host.tick(), 20);
     for _ in 21..=25 {
+        host.step(&mut world, DT, &TickInput::default()).unwrap();
+    }
+    let unit = world.find("Unit").unwrap();
+    let score = host.script_field(unit, "counter", "score").unwrap();
+    assert!(matches!(score, horizon::hidl::Value::Number(n) if n == 50.0), "{score:?}");
+
+    // Saving the script is enough. One with a mistake changes nothing.
+    let (mut host, mut world) = make_world(make_script(Some(20)));
+    while host.step(&mut world, DT, &TickInput::default()).is_ok() {}
+    let broken = ScriptSource::new("scripts/Counter.hor", "behaviour Counter( {");
+    assert!(host.reload_scripts(&mut world, &[broken]).is_err());
+    assert!(host.step(&mut world, DT, &TickInput::default()).is_err());
+    host.reload_scripts(&mut world, &[make_script(None)]).unwrap();
+    while host.tick() < 25 {
         host.step(&mut world, DT, &TickInput::default()).unwrap();
     }
     let unit = world.find("Unit").unwrap();

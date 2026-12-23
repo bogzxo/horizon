@@ -1077,6 +1077,9 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         if options.bridge.is_some() {
             host.record_history(256);
             host.await_debugger(options.wait_for_debugger);
+        } else if options.headless_ticks.is_none() {
+            // Nobody is there who could mend a script, so a player goes on playing.
+            host.go_on_after_faults();
         }
         Some(Rc::new(RefCell::new(host)))
     } else {
