@@ -32,6 +32,10 @@ pub struct GpuVolumes {
     /// Columns and rows of the image with the light.
     pub tiles: [u32; 2],
     pad: u32,
+    /// Lux from everywhere but the sky where no volume is. What the probes find is multiplied with `gi_intensity` later, and
+    /// this comes along, so it is divided by it.
+    pub ambient: [f32; 3],
+    pad1: f32,
     volumes: [GpuVolume; MOST_VOLUMES],
 }
 

@@ -29,7 +29,7 @@ fn layouts_match_wgsl() {
         assert_eq!(found, offsets, "{name}: WGSL is on the left");
     };
     check(&PASSES[LOOKUP], "ProbeVolume", size_of::<GpuVolume>(), &[0, 48, 96, 108, 112, 124, 128, 132, 136, 140]);
-    check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16]);
+    check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16, 28, 32]);
     check(&PASSES[LIGHT], "Gather", size_of::<GpuGather>(), &[0, 48, 60, 64, 76, 80, 92]);
     check(&PASSES[LIGHT], "Answer", 48, &[0, 4, 8, 12, 16, 28, 32, 44]);
     assert_eq!(offset_of!(GpuVolumes, tiles), 4);

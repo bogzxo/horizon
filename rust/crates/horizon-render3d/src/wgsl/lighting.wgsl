@@ -185,6 +185,7 @@ fn ambient(p: Point, place: vec2<f32>) -> vec3<f32> {
         // Without probes nothing knows the light that streets and walls send back, and the ambient stands for it.
         var unknown = environment.ambient;
         if inputs.gi >= GI_PROBES && textureDimensions(indirect_map).x > 1u {
+            // They know it, and where no volume is it's in what they give.
             unknown = vec3<f32>(0.0);
             // Of the pixel's own size, so this is the pixel. Alpha is how much of what is around it is sky.
             let found = textureSampleLevel(indirect_map, linear, place, 0.0);

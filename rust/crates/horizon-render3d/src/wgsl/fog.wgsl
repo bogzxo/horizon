@@ -82,7 +82,7 @@ fn fog_light(p: vec3<f32>, wide: f32) -> vec3<f32> {
             around += volume_air(probe_volumes.volumes[i], p).rgb * share;
             rest -= share;
         }
-        around += max(sky_light.sh[0].rgb, vec3<f32>(0.0)) * rest;
+        around += (max(sky_light.sh[0].rgb, vec3<f32>(0.0)) + probe_volumes.ambient) * rest;
         // Without probes the ambient stands for the light that comes back from surfaces.
         sum = around / 3.14159265 * environment.gi_intensity + select(vec3<f32>(0.0), environment.ambient, probe_volumes.count == 0u);
     }
