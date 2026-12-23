@@ -8,9 +8,15 @@
 //! frame already held, and holding or dropping a frame runs no callbacks on any component.
 //!
 //! Nothing here runs unless a host asks for a frame. A world that is never held pays nothing.
+use crate::rounds::HOLD;
 use crate::{Component, ComponentId, DrawContext, EntityId, Resources, Transform2D, World};
 use horizon_core::threading::Blendable;
-use std::{any::Any, fmt, rc::Rc};
+use std::{
+    any::{Any, TypeId},
+    cell::Cell,
+    fmt,
+    rc::Rc,
+};
 
 /// What a component sees while its drawing is being kept for a held frame.
 pub struct CaptureContext<'a> {
@@ -20,6 +26,9 @@ pub struct CaptureContext<'a> {
     /// itself and passes the interpolated pose to [`Captured`] when it is drawn.
     pub transform: Transform2D,
     pub resources: &'a Resources,
+    /// As in [`Context`](crate::Context).
+    pub(crate) kind: TypeId,
+    pub(crate) idle: Cell<bool>,
 }
 
 /// The immutable payload a component keeps for a held frame: what to draw, with everything it
@@ -297,6 +306,8 @@ impl World {
                             component: b.id,
                             transform: pose.current(),
                             resources: &self.resources,
+                            kind: b.type_id,
+                            idle: Cell::new(false),
                         };
                         parts.push(HeldPart {
                             component: b.id,
@@ -322,6 +333,53 @@ impl World {
         held.members = members;
         held.parts = parts;
         held.open = open;
+    }
+
+    /// Like [`World::hold_frame`], for a host that only wants to draw it: the frame has in it those that keep something
+    /// and nobody else, each as if it stood alone. It draws the same. What the world has besides them costs nothing here.
+    pub fn hold_drawn(&mut self) -> HeldFrame {
+        let mut held = HeldFrame::new();
+        self.initialize_all();
+        self.begin();
+        let mut next = 0;
+        while let Some(place) = self.rounds.next(next, HOLD) {
+            next = place + 1;
+            let Some(id) = self.at_place(place) else { continue };
+            if !self.settle(id) || !self.rounds.has(id.index(), HOLD) {
+                continue;
+            }
+            let e = self.entity(id).unwrap();
+            if !e.shown {
+                continue;
+            }
+            let pose = self.pose(id).unwrap_or(HeldPose::still(e.resolved));
+            let start = index(held.parts.len());
+            let mut busy = false;
+            for b in e.components.iter().filter(|b| b.initialized && b.enabled) {
+                let ctx = CaptureContext {
+                    entity: id,
+                    component: b.id,
+                    transform: pose.current(),
+                    resources: &self.resources,
+                    kind: b.type_id,
+                    idle: Cell::new(false),
+                };
+                let draw = Component::capture(&*b.value, &ctx);
+                busy |= !ctx.idle.get();
+                if draw.is_some() {
+                    held.parts.push(HeldPart { component: b.id, draw });
+                }
+            }
+            let parts = (start, index(held.parts.len()));
+            if parts.0 != parts.1 {
+                let end = index(held.members.len() + 1);
+                held.members.push(HeldMember { id, parent: None, end, shown: true, pose, parts });
+            }
+            if !busy {
+                self.rounds.done(id.index(), HOLD);
+            }
+        }
+        held
     }
 
     /// The pose pair of a live entity: the last two captures when they may be blended, else the

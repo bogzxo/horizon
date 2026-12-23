@@ -15,17 +15,19 @@ use crate::{Entity, EntityId, Transform2D};
 pub(crate) const CHANGED: u8 = 1;
 /// Its parent may give it something else.
 pub(crate) const PARENT: u8 = 2;
-/// It has a component that does something in `update`, in `fixed_update` or when it is drawn, or nobody has asked yet.
+/// It has a component that does something in `update`, in `fixed_update`, when it is drawn or when its drawing is kept for
+/// later, or nobody has asked yet.
 pub(crate) const UPDATE: u8 = 4;
 pub(crate) const FIXED: u8 = 8;
 pub(crate) const DRAW: u8 = 16;
 /// The next capture makes a difference.
 pub(crate) const CAPTURE: u8 = 32;
+pub(crate) const HOLD: u8 = 64;
 /// What a component can do.
-pub(crate) const WORK: u8 = UPDATE | FIXED | DRAW;
+pub(crate) const WORK: u8 = UPDATE | FIXED | DRAW | HOLD;
 
 /// The reasons that have a row of bits. Every pass goes to those with the first.
-const ROWS: [u8; 5] = [CHANGED | PARENT, UPDATE, FIXED, DRAW, CAPTURE];
+const ROWS: [u8; 6] = [CHANGED | PARENT, UPDATE, FIXED, DRAW, CAPTURE, HOLD];
 const NOWHERE: u32 = u32::MAX;
 
 #[derive(Default)]

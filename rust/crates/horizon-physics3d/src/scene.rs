@@ -1,4 +1,4 @@
-//! Physics as a part of the scene: components ask for a step, and the world takes it at the end of the tick.
+//! Physics as a part of the scene: components ask for steps, and the world takes one at the end of every tick.
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
@@ -54,18 +54,14 @@ impl Physics3D {
         self.prepare = Some(prepare);
     }
 
-    /// Asks for one step at the end of this tick. Every physical component does, and the first one counts.
-    pub fn request(ctx: &mut Context<'_>, dt: f32) {
-        let physics = ctx.resources.get_or_default::<Self>();
-        if physics.due.replace(dt).is_none() {
-            // A function that captures nothing needs no memory of its own.
-            ctx.commands.after_fixed::<Self>(false, |world| {
-                let due = world.resources.get_mut::<Self>().and_then(|physics| physics.due.take());
-                if let Some(dt) = due {
-                    Self::tick(world, dt);
-                }
-            });
-        }
+    /// Asks for one step at the end of this tick and of every one after it. Every physical component does so once and has
+    /// no turn after that, however many of them there are.
+    pub fn request(ctx: &mut Context<'_>) {
+        ctx.commands.every_fixed::<Self>(|world, dt| {
+            world.resources.get_or_default::<Self>();
+            Self::tick(world, dt);
+        });
+        ctx.rest();
     }
 
     /// Takes a collider away at once when its component is switched off or removed, because it may have been

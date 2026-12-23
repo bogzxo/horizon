@@ -1,6 +1,7 @@
 //! Two worlds live the same random life. In one a pass goes only to those who have a turn, in the other over everything.
 //! Nobody may be able to tell them apart.
 
+use super::rounds::HOLD;
 use super::*;
 
 /// xorshift64*
@@ -56,6 +57,13 @@ impl Component for Watcher {
     }
     fn stays_as_it_is(&self) -> bool {
         true
+    }
+    fn capture(&self, ctx: &CaptureContext<'_>) -> Option<Captured> {
+        let seen = format!("{:?} was at {:?}", ctx.entity, ctx.transform);
+        Some(Captured::new(move |ctx| {
+            let line = format!("{seen}, at {:?}", ctx.transform);
+            ctx.frame.downcast_mut::<Vec<String>>().unwrap().push(line);
+        }))
     }
 }
 
@@ -193,6 +201,7 @@ fn a_pass_leaves_nobody_out_who_has_a_turn() {
         });
         let mut random = Random(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed));
         let mut kept = None;
+        let mut watchers = Holders::<Watcher>::default();
         for step in 0..steps {
             let now = random.clone();
             let looks = worlds.each_mut().map(|world| {
@@ -208,7 +217,14 @@ fn a_pass_leaves_nobody_out_who_has_a_turn() {
                         1 => world.fixed_update(0.1),
                         2 => world.capture_transforms(),
                         3 => world.draw_interpolated(&mut frame, 0.3),
-                        _ => world.hold_frame().draw(&Resources::default(), &mut frame, 0.3),
+                        _ => {
+                            // Who has nothing to draw can be left out, and nobody sees it.
+                            let mut short = Vec::<String>::new();
+                            world.hold_drawn().draw(&Resources::default(), &mut short, 0.3);
+                            let at = frame.len();
+                            world.hold_frame().draw(&Resources::default(), &mut frame, 0.3);
+                            assert_eq!(short, frame[at..], "seed {seed}, step {step}");
+                        }
                     }
                 }
                 if random.below(3) == 0 {
@@ -226,6 +242,12 @@ fn a_pass_leaves_nobody_out_who_has_a_turn() {
                     .collect();
                 (world.snapshot(&codecs).unwrap(), log, frame, blended, describe(world))
             });
+            if random.below(3) == 0 {
+                let known: Vec<_> = watchers.find(&worlds[0]).map(|(id, _)| id).collect();
+                let has = |id: &EntityId| worlds[0].get::<Watcher>(*id).is_some();
+                let there: Vec<_> = worlds[0].iter().map(|(id, _)| id).filter(has).collect();
+                assert_eq!(known, there, "who has a watcher, seed {seed}, step {step}");
+            }
             let [quick, thorough] = looks;
             assert_same("what the components saw", seed, step, &quick.1, &thorough.1);
             assert_same("what was drawn", seed, step, &quick.2, &thorough.2);
@@ -295,26 +317,27 @@ fn who_stands_still_has_no_turn() {
         .collect();
     let turns = |world: &World| {
         let count = |why| std::iter::successors(world.rounds.next(0, why), |at| world.rounds.next(at + 1, why)).count();
-        [UPDATE, FIXED, CAPTURE, DRAW].map(count)
+        [UPDATE, FIXED, CAPTURE, DRAW, HOLD].map(count)
     };
     let tick = |world: &mut World| {
         world.update(0.1);
         world.fixed_update(0.1);
         world.capture_transforms();
         world.draw_interpolated(&mut (), 0.5);
+        world.hold_drawn();
     };
     (0..3).for_each(|_| tick(&mut world));
-    assert_eq!(turns(&world), [0; 4]);
+    assert_eq!(turns(&world), [0; 5]);
     world.add(things[7], Walker(0)).unwrap();
     world.transform_mut(things[8]).unwrap().position.x = 1.0;
     (0..3).for_each(|_| tick(&mut world));
-    assert_eq!(turns(&world), [0, 1, 1, 0]);
+    assert_eq!(turns(&world), [0, 1, 1, 0, 0]);
     // With the root all that is in 2D and below it goes to another place.
     world.transform_mut(root).unwrap().position.x = 1.0;
     world.fixed_update(0.1);
     assert_eq!(turns(&world)[2], 1_001);
     (0..3).for_each(|_| tick(&mut world));
-    assert_eq!(turns(&world), [0, 1, 1, 0]);
+    assert_eq!(turns(&world), [0, 1, 1, 0, 0]);
 }
 
 /// Scripts keep the values of components and only read them again when the world says that something has changed.
@@ -398,4 +421,46 @@ fn a_command_reaches_who_is_below_in_the_same_pass() {
         assert_same("what the components saw", 0, step, &quick.0, &thorough.0);
         assert_same("the state", 0, step, &quick.1, &thorough.1);
     }
+}
+
+/// Physics is wanted in every tick, however many ask for it, and who asks has no turn after that.
+#[test]
+fn who_asked_for_every_tick_rests() {
+    struct Asks;
+    impl Component for Asks {
+        fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
+            ctx.resources.get_or_default::<Log>().0.push("asks".into());
+            ctx.commands.every_fixed::<Asks>(|world, dt| {
+                world.resources.get_or_default::<Log>().0.push(format!("step of {dt}"));
+            });
+            ctx.rest();
+        }
+    }
+    let mut codecs = codecs();
+    codecs.component("asks", |_: &Asks| Ok(vec![]), |_| Ok(Asks)).unwrap();
+    let mut world = World::new();
+    for _ in 0..3 {
+        let id = world.spawn("one");
+        world.add(id, Asks).unwrap();
+    }
+    let tick = |world: &mut World, dt| {
+        world.fixed_update(dt);
+        std::mem::take(&mut world.resources.get_or_default::<Log>().0).join(", ")
+    };
+    assert_eq!(tick(&mut world, 0.5), "asks, asks, asks, step of 0.5");
+    assert_eq!(tick(&mut world, 0.25), "step of 0.25");
+    // It is nothing that is still to be done, so a snapshot can be taken, and everybody asks again after it.
+    let kept = world.snapshot(&codecs).unwrap();
+    assert_eq!(tick(&mut world, 0.5), "step of 0.5");
+    world.restore(&kept, &codecs).unwrap();
+    assert_eq!(tick(&mut world, 0.5), "asks, asks, asks, step of 0.5");
+    assert_eq!(tick(&mut world, 0.5), "step of 0.5");
+    // Somebody who does it another way in this tick takes its place.
+    world.commands.after_fixed::<Asks>(true, |world| {
+        world.resources.get_or_default::<Log>().0.push("another way".into());
+    });
+    assert_eq!(tick(&mut world, 0.5), "another way");
+    assert_eq!(tick(&mut world, 0.5), "step of 0.5");
+    world.clear();
+    assert_eq!(tick(&mut world, 0.5), "");
 }
