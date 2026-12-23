@@ -1326,6 +1326,47 @@ fn other_cooked_bytes_need_another_builder_version() {
     assert_eq!((BUILDER_VERSION, &bytes[..16]), (5, "0fe9ca2c6082c675"));
 }
 
+/// If this fails, something else is read from a model than before, and the caches of all projects still have what was
+/// read then. Figures stood stiff in every game whose cache was older than the bones. Raise `RECORD` in `cache.rs`, then
+/// write the new pair here.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn another_record_of_a_model_needs_another_number() {
+    let project = Project::new();
+    let numbers: [f32; 17] = [0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 1., 0., 0., 0., 0., 2., 0.];
+    project.write("mover.bin", bytemuck::bytes_of(&numbers));
+    let json = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{"uri": "mover.bin", "byteLength": 68}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 36, "byteLength": 8},
+            {"buffer": 0, "byteOffset": 44, "byteLength": 24},
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+            {"bufferView": 2, "componentType": 5126, "count": 2, "type": "VEC3"},
+        ],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        "nodes": [{"name": "Lid", "mesh": 0}],
+        "scenes": [{"nodes": [0]}],
+        "scene": 0,
+        "animations": [{
+            "name": "open",
+            "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}],
+            "samplers": [{"input": 1, "output": 2}],
+        }],
+    });
+    project.write("mover.gltf", json.to_string());
+    let cooked = cook(&mut project.service(), file("mover.gltf")).unwrap();
+    assert_eq!(cooked.mesh.rig().map(|rig| rig.clips.len()), Some(1));
+    let records = project.cached("json");
+    assert_eq!(records.len(), 1);
+    let record = digest(&std::fs::read(&records[0]).unwrap()).to_string();
+    assert_eq!((super::cache::RECORD, &record[..16]), ("record 3", "66f56fdac5b66afa"));
+}
+
 /// A wall of 20 by 3 m with windows of half a metre, the first of them `up` metres over the middle.
 fn windows(count: usize, up: f32) -> MeshSource {
     let block = |size: [f32; 3]| BlockSpec { shape: BlockShape::Box, size: Vec3::from_array(size) };
