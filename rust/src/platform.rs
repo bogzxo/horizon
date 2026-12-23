@@ -2147,7 +2147,17 @@ impl ReportedErrors {
 struct NextDevice {
     tries: u32,
     at: Option<Instant>,
+    /// The card of the lost device and the way to it.
+    before: Option<Card>,
     trial: LostDeviceTrial,
+}
+
+/// A graphics card by its numbers, and the way to it.
+type Card = (wgpu::Backend, u32, u32);
+
+fn card_of(gpu: &GraphicsDevice) -> Card {
+    let info = gpu.adapter.get_info();
+    (info.backend, info.vendor, info.device)
 }
 
 /// `HORIZON_LOSE_DEVICE=8x3` destroys the graphics device after eight seconds and lets the first three tries to get
@@ -2177,9 +2187,15 @@ impl NextDevice {
         Self { trial: trial.unwrap_or_default(), ..Self::default() }
     }
 
+    /// Whether a device on this card will do. While the driver of the old one restarts there may be only another card or
+    /// none but the processor, and whoever took that would stay on it. After 16 seconds the old one is gone for good.
+    fn accepts(&self, card: Card) -> bool {
+        self.tries >= 10 || self.before.is_none_or(|before| before == card)
+    }
+
     /// There is a device again. Returns how many tries came to nothing.
     fn found(&mut self) -> u32 {
-        self.at = None;
+        (self.at, self.before) = (None, None);
         std::mem::take(&mut self.tries)
     }
 
@@ -2483,6 +2499,12 @@ impl<S: Scene> Host<S> {
         event_loop.exit();
     }
     fn ready(&mut self, event_loop: &ActiveEventLoop, result: Result<Presenter, RunError>) {
+        let result = result.and_then(|presenter| {
+            if self.next_device.accepts(card_of(&presenter.gpu)) {
+                return Ok(presenter);
+            }
+            Err(RunError::DeviceLost("its card isn't back yet".into()))
+        });
         match result {
             Ok(mut presenter) => {
                 StartupTrace::mark("graphics ready");
@@ -2632,7 +2654,9 @@ impl<S: Scene> Host<S> {
     /// The device was lost. Its surface and pipeline went with it, the scenes and
     /// their worlds did not, so they carry on over a new presenter.
     fn recover(&mut self, events: &ActiveEventLoop) {
-        self.presenter = None;
+        if let Some(lost) = self.presenter.take() {
+            self.next_device.before = Some(card_of(&lost.gpu));
+        }
         self.last = None;
         if self.next_device.trial.failing > 0 {
             self.next_device.trial.failing -= 1;
@@ -3556,6 +3580,22 @@ mod pacing_tests {
         assert_eq!((next.found(), next.tries, next.at), (6, 0, None));
         next.failed(now);
         assert!(next.is_due(now + Duration::from_millis(250)), "the next loss begins from the start");
+    }
+
+    #[test]
+    fn the_card_of_before_is_waited_for_but_not_forever() {
+        let (card, other_way) = ((wgpu::Backend::Dx12, 0x10de, 1), (wgpu::Backend::Vulkan, 0x10de, 1));
+        let mut next = NextDevice::default();
+        assert!(next.accepts(card), "a start takes what there is");
+        next.before = Some(card);
+        assert!(next.accepts(card) && !next.accepts(other_way) && !next.accepts((wgpu::Backend::Dx12, 0x1414, 0x8c)));
+        for _ in 0..10 {
+            assert!(!next.accepts(other_way));
+            next.failed(Instant::now());
+        }
+        assert!(next.accepts(other_way));
+        next.found();
+        assert_eq!(next.before, None);
     }
 
     #[test]
