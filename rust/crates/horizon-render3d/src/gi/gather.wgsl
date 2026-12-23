@@ -105,6 +105,7 @@ fn cs_probe_sight(@builtin(global_invocation_id) id: vec3<u32>) {
 
 var<workgroup> found: array<vec3<f32>, 64>;      // backs, nearest back, nearest front
 var<workgroup> pixels: array<vec2<u32>, 64>;
+var<workgroup> nearest: vec3<f32>;               // the same of all
 
 fn way_of(pixel: u32) -> vec3<f32> {
     let face = pixel / (SIDE * SIDE);
@@ -113,28 +114,44 @@ fn way_of(pixel: u32) -> vec3<f32> {
     return forward_of(face) + cross(forward_of(face), up_of(face)) * flat_.x - up_of(face) * flat_.y;
 }
 
+/// Between two walls a probe is as far from one as from the other, and rounding would say which of them is the nearest. So of
+/// all that are this much farther than the nearest one, the first counts.
+const AS_NEAR = 1.02;
+
 /// What the processor needs to know to move a probe out of a wall.
 @compute @workgroup_size(64)
 fn cs_probe_place(@builtin(local_invocation_index) local: u32) {
     var mine = vec3<f32>(0.0, NOWHERE, NOWHERE);
-    var at = vec2<u32>(0u);
     for (var pixel = local; pixel < BLOCKS; pixel += 64u) {
         let distance = faces[pixel];
         if distance < 0.0 {
             let long = length(way_of(pixel));
             mine.x += 4.0 / f32(SIDE * SIDE) / (long * long * long);
-            if -distance < mine.y { mine.y = -distance; at.x = pixel; }
-        } else if distance < mine.z { mine.z = distance; at.y = pixel; }
+            mine.y = min(mine.y, -distance);
+        } else {
+            mine.z = min(mine.z, distance);
+        }
     }
     found[local] = mine;
+    workgroupBarrier();
+    if local == 0u {
+        for (var i = 1u; i < 64u; i++) { mine = vec3<f32>(mine.x + found[i].x, min(mine.yz, found[i].yz)); }
+        nearest = mine;
+    }
+    mine = workgroupUniformLoad(&nearest);
+    var at = vec2<u32>(BLOCKS);
+    for (var pixel = local; pixel < BLOCKS; pixel += 64u) {
+        let distance = faces[pixel];
+        if distance < 0.0 {
+            if -distance <= mine.y * AS_NEAR { at.x = min(at.x, pixel); }
+        } else if distance <= mine.z * AS_NEAR { at.y = min(at.y, pixel); }
+    }
     pixels[local] = at;
     workgroupBarrier();
     if local != 0u { return; }
-    for (var i = 1u; i < 64u; i++) {
-        mine.x += found[i].x;
-        if found[i].y < mine.y { mine.y = found[i].y; at.x = pixels[i].x; }
-        if found[i].z < mine.z { mine.z = found[i].z; at.y = pixels[i].y; }
-    }
+    for (var i = 1u; i < 64u; i++) { at = min(at, pixels[i]); }
+    // With nothing on that side there is no way to it either.
+    at = min(at, vec2<u32>(BLOCKS - 1u));
     var light = 0.0;
     var all = 0.0;
     for (var block = 0u; block < 1536u; block++) {
