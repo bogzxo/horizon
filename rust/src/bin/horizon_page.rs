@@ -20,6 +20,8 @@ mod page {
     use super::game::{Files, Game};
 
     const PACK: &str = "game.hpak";
+    /// The canvas in `web/game.html`.
+    const CANVAS: &str = "horizon-canvas";
     /// The largest pack a page takes. It is in memory whole while it is read.
     const MOST_BYTES: usize = 256 << 20;
 
@@ -35,7 +37,9 @@ mod page {
             fetch.fetch(PACK).await?;
             Pack::from_bytes(&fetch.source().read_bytes(PACK)?)?
         };
-        let game = Game::read(Files::of_pack(&pack, None, false)?)?;
+        let mut game = Game::read(Files::of_pack(&pack, None, false)?)?;
+        // Without its name the engine puts a canvas of its own below the page's, and the keys go to the wrong one.
+        game.config.window.canvas_id = Some(CANVAS.into());
         if let Some(scripts) = &game.scripts {
             scripts.borrow_mut().go_on_after_faults();
         }

@@ -61,6 +61,8 @@ Wait for `document.documentElement.dataset.horizonState`. Terminal states are `p
 
 `.\web\build.ps1 horizon-page -Release` builds the page that plays a published game. Hex takes it from `targets/web` beside itself when a game is published for the browser, and puts `game.hpak` and the folder `cooked` beside it. The page takes the scenes, scripts and 2D pictures at once and fetches of the cooked meshes and textures what the picture needs. Its server has to answer requests with a `Range` as well.
 
+Two checks play in Edge with that page, and both need `playwright-core`. `node web/play-keys.cjs <folder of the page>` packs the little game in `web/key-game` by itself and checks that the keys reach it: right after loading, while something else on the page has the focus, without scrolling the page, and let go when the page loses the focus. It also checks that the picture follows the size of the window. `node web/play-game.cjs <folder of a published game> <pictures> "KeyW:8000"` plays any game that Hex published and fails on every error of the page and every missing file. Both draw with a software adapter unless `HORIZON_ADAPTER=card`.
+
 These are packaging targets. Type checking alone does not verify WebGPU, storage, input, or launch behavior.
 
 ## Optional browser verification

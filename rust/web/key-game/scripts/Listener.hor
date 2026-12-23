@@ -1,0 +1,14 @@
+namespace Keys;
+
+/// Prints a line whenever the game hears something else than the tick before.
+behaviour Listener() {
+    var ticks: int = 0;
+    var before: text = "";
+
+    on fixed_tick(dt) {
+        this.ticks += 1;
+        let now = $"x {input.axis(move_x)} y {input.axis(move_y)} jump {input.held(jump)}";
+        if (now != this.before) print($"tick {this.ticks} {now}\n");
+        this.before = now;
+    }
+}

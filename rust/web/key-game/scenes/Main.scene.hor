@@ -1,0 +1,9 @@
+scene 2d
+
+entity Listener {
+    Listener listener {},
+}
+
+entity Cam {
+    Camera2D cam {},
+}

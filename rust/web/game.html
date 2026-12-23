@@ -7,7 +7,8 @@
   <title>Horizon Game</title>
   <style>
     html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #0d1118; color: #e6eefc; font-family: system-ui, sans-serif; }
-    canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; user-select: none; }
+    /* The engine writes the size the canvas has at the start into its style, but it has to go on following the window. */
+    canvas { display: block; width: 100% !important; height: 100% !important; outline: none; touch-action: none; user-select: none; }
     #message { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; }
     #message p { margin: 0; max-width: 60ch; line-height: 1.5; }
     #detail { color: #adc0dc; }
@@ -40,7 +41,21 @@
     window.addEventListener("error", (event) => { if (event.error) broke(event.error); });
     window.addEventListener("unhandledrejection", (event) => broke(event.reason));
     canvas.addEventListener("contextmenu", (event) => event.preventDefault());
-    canvas.addEventListener("pointerdown", () => canvas.focus({ preventScroll: true }));
+
+    // Whoever plays doesn't have to know which part of the page has the focus. A key that lands beside the canvas goes to
+    // the game all the same, and the canvas has the focus from then on. The engine keeps the keys from scrolling the
+    // page, and lets go of all of them when the canvas loses the focus, as it does when the window loses it.
+    const running = () => page.dataset.game === "running";
+    const play = () => { if (running()) canvas.focus({ preventScroll: true }); };
+    function toTheGame(event) {
+      if (!running() || event.target === canvas) return;
+      play();
+      if (!canvas.dispatchEvent(new KeyboardEvent(event.type, event))) event.preventDefault();
+    }
+    window.addEventListener("keydown", toTheGame);
+    window.addEventListener("keyup", toTheGame);
+    window.addEventListener("click", play);
+    window.addEventListener("focus", play);
 
     async function begin() {
       if (location.protocol === "file:") {
@@ -62,7 +77,7 @@
       }
       message.hidden = true;
       page.dataset.game = "running";
-      canvas.focus({ preventScroll: true });
+      play();
     }
     begin();
   </script>
