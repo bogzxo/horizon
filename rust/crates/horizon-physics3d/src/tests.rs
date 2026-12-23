@@ -999,6 +999,48 @@ pub fn counted<T>(run: impl FnOnce() -> T) -> T {
     out.expect("it ran")
 }
 
+/// What a step of the physics costs for each of 32 characters that stand, walk on flat ground, or walk against walls and
+/// over steps. `cargo test --release -p horizon-physics3d -- --ignored --nocapture what_a_character_costs`.
+#[test]
+#[ignore = "a measurement"]
+fn what_a_character_costs() {
+    const WALKERS: usize = 32;
+    for (name, speed, pieces) in [("stands", 0.0, 0), ("on flat ground", 3.0, 0), ("walls and steps", 3.0, 200)] {
+        let mut scene = Scene::default();
+        scene.ground();
+        for i in 0..pieces {
+            let size = if i % 2 == 0 { Vec3::new(1.0, 0.17, 1.0) } else { Vec3::new(0.2, 2.5, 1.5) };
+            scene.block(BlockShape::Box, size, Vec3::new((i % 20) as f32 * 2.0 - 20.0, 0.0, (i / 20) as f32 * 2.5 - 10.0));
+        }
+        let place = |i: usize| Vec3::new((i % 8) as f32 * 4.0 - 14.2, 0.2, (i / 8) as f32 * 4.0 - 6.2);
+        let walkers: Vec<_> = (0..WALKERS).map(|i| scene.character(place(i))).collect();
+        let (mut times, mut alone) = (Vec::new(), Vec::new());
+        for tick in 0..1200 {
+            let turn = tick as f32 * DT * 2.0;
+            for id in &walkers {
+                scene.steer(*id, Vec3::new(turn.cos(), 0.0, turn.sin()) * speed);
+            }
+            scene.physics.sync(&scene.world);
+            let started = std::time::Instant::now();
+            scene.physics.step(DT, GRAVITY);
+            times.push(started.elapsed().as_secs_f64() * 1e6 / WALKERS as f64);
+            // Once more by themselves, without the rest of the step.
+            let started = std::time::Instant::now();
+            for id in &walkers {
+                scene.physics.state_mut().step_character(*id, DT);
+            }
+            alone.push(started.elapsed().as_secs_f64() * 1e6 / WALKERS as f64);
+            scene.physics.write_back(&mut scene.world);
+        }
+        let [all, alone] = [times, alone].map(|mut times| {
+            times.drain(..60);
+            times.sort_by(f64::total_cmp);
+            [times[times.len() / 2], times[times.len() * 99 / 100]]
+        });
+        println!("{name:16}: {:5.2} us of the step, {:5.2} us by itself (worst in a hundred {:5.2})", all[0], alone[0], alone[1]);
+    }
+}
+
 /// Prints what a tick allocates, and holds this crate's part of it to nothing.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

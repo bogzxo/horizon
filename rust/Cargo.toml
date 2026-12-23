@@ -95,8 +95,8 @@ audio = ["dep:horizon-audio", "horizon-audio/device", "horizon-audio/scene"]
 editor = ["dep:horizon-terminal", "horizon-terminal/hidl", "horizon-ui/terminal-hidl", "dep:horizon-syntax", "dep:horizon-docking"]
 effects = ["dep:horizon-tween", "dep:horizon-lighting", "horizon-tilemap?/lighting"]
 gamepad = ["horizon-input/hardware"]
-# The 3D renderer. Off until wave 2 of the Horizon 3D plan is green, then it joins `default`.
-nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-blockout3d", "dep:intel_tex_2"]
+# The 3D renderer. Off by default in the library until the browser build is known. Hex and the player always have it.
+nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-blockout3d", "dep:intel_tex_2", "dep:base64", "dep:flate2"]
 # Builds the window test of the 3D scene as a program, for macOS.
 window-test = ["nanite"]
 
@@ -169,6 +169,8 @@ pollster = "1"
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 # Makes BC7 textures, see src/assets3d/bc7.rs.
+base64 = { version = "0.22", optional = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
 intel_tex_2 = { version = "0.5", optional = true }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dev-dependencies]
@@ -184,7 +186,20 @@ web-sys = { version = "0.3", features = ["Blob", "DataTransfer", "Document", "Dr
 [[bin]]
 name = "horizon-player"
 path = "src/bin/horizon_player.rs"
-required-features = ["assets", "tools"]
+required-features = ["assets", "tools", "nanite"]
+
+# These tests start the player, which is only built with the 3D renderer.
+[[test]]
+name = "gameplay_runtime"
+required-features = ["nanite"]
+
+[[test]]
+name = "gameplay3d_runtime"
+required-features = ["nanite"]
+
+[[test]]
+name = "horizon_player_v2"
+required-features = ["nanite"]
 
 [[test]]
 name = "scene3d_window"

@@ -1,0 +1,90 @@
+//! What stands still, for whatever grows or lies on it. It is looked at with many rays, so whoever does that asks
+//! where something has changed since, and casts them again only there.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use glam::Vec3;
+use rapier3d::geometry::{Collider, ColliderHandle, Ray};
+use rapier3d::pipeline::QueryFilter;
+
+use crate::convert::{vec3, vector};
+use crate::solver::{State, rapier};
+use crate::{Hit3D, Physics3D};
+
+/// More changes than that at once are a new scene, and there everything is looked at again.
+const REMEMBERED: usize = 256;
+
+/// One counter for all worlds, so that a world that was put back to a snapshot is never taken for the one before.
+fn next() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// The boxes in which something that stands still came, went or changed.
+pub struct GroundLog {
+    /// Everything after this is known.
+    since: u64,
+    last: u64,
+    boxes: VecDeque<(u64, Vec3, Vec3)>,
+}
+
+impl Default for GroundLog {
+    fn default() -> Self {
+        let now = next();
+        Self { since: now, last: now, boxes: VecDeque::new() }
+    }
+}
+
+impl State {
+    /// Call it before and after a change of the collider.
+    pub fn note_ground(&mut self, handle: ColliderHandle) {
+        let Some(collider) = self.sim.colliders.get(handle) else { return };
+        if collider.parent().is_some() || collider.is_sensor() {
+            return;
+        }
+        let around = collider.compute_aabb();
+        let log = &mut self.ground;
+        log.last = next();
+        if log.boxes.len() == REMEMBERED
+            && let Some((gone, ..)) = log.boxes.pop_front()
+        {
+            log.since = gone;
+        }
+        log.boxes.push_back((log.last, vec3(around.mins), vec3(around.maxs)));
+    }
+}
+
+impl Physics3D {
+    /// Changes whenever something that stands still comes, goes, moves or gets another shape.
+    pub fn ground_version(&self) -> u64 {
+        self.state().ground.last
+    }
+
+    /// The boxes in which that happened after `version`, lowest and highest corner. `None` when it is too long ago or was
+    /// another world, and then everything may be different.
+    pub fn ground_changes(&self, version: u64) -> Option<impl Iterator<Item = (Vec3, Vec3)> + '_> {
+        let log = &self.state().ground;
+        let after = log.boxes.iter().filter(move |(at, ..)| *at > version);
+        (version >= log.since).then(|| after.map(|(_, low, high)| (*low, *high)))
+    }
+
+    /// The first thing straight below that stands still: no body, no character and no sensor.
+    pub fn ground_below(&self, from: Vec3, distance: f32, mask: u32) -> Option<Hit3D> {
+        let state = self.state();
+        let test = |_: ColliderHandle, collider: &Collider| {
+            collider.parent().is_none()
+                && !collider.is_sensor()
+                && collider.collision_groups().memberships.bits() & mask != 0
+        };
+        let queries = state.sim.queries(QueryFilter::default().predicate(&test));
+        let ray = Ray::new(vector(from), vector(Vec3::NEG_Y));
+        let (handle, hit) = rapier(|| queries.cast_ray_and_get_normal(&ray, distance, true))?;
+        Some(Hit3D {
+            point: from - Vec3::Y * hit.time_of_impact,
+            normal: vec3(hit.normal).try_normalize().unwrap_or(Vec3::Y),
+            distance: hit.time_of_impact,
+            entity: state.owner(handle)?,
+        })
+    }
+}

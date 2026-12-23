@@ -188,6 +188,8 @@ pub struct CodeEditor {
     scroll_ease_y: crate::motion::SmoothScroll,
     /// A jump moved the caret and the next tick with a size brings it into view.
     reveal_pending: bool,
+    /// How many pixels at the top of the view something lies over for the pending jump.
+    reveal_below: f32,
     /// The caret, scroll and view size a jump left, so a view resized right after it keeps the caret in view.
     revealed: Option<(TextPosition, Vec2, Vec2)>,
     scroll_dirty: bool,
@@ -468,6 +470,7 @@ impl CodeEditor {
             gutter_pad: 10.0,
             scroll: Default::default(),
             reveal_pending: false,
+            reveal_below: 0.,
             revealed: None,
             scroll_ease_y: crate::motion::SmoothScroll::with_omega(
                 crate::motion::ScrollEase::CODE_EDITOR_OMEGA,
@@ -2331,11 +2334,16 @@ impl CodeEditor {
         self.reveal_caret_if_folded();
         let before = self.scroll.get().y;
         self.ensure_caret_visible(bounds, font);
-        if self.scroll.get().y != before {
-            let row_h = self.effective_line_height(font);
-            let top = self.visual_row_of_pos(bounds, font, self.doc.caret()) as f32 * row_h;
+        let row_h = self.effective_line_height(font);
+        let top = self.visual_row_of_pos(bounds, font, self.doc.caret()) as f32 * row_h;
+        let covered = self
+            .reveal_below
+            .clamp(0., (bounds.height - row_h * 3.).max(0.));
+        let hidden = covered > 0. && top - self.scroll.get().y < covered;
+        if self.scroll.get().y != before || hidden {
             let max = self.max_scroll(bounds, font).y;
-            self.scroll.get_mut().y = (top + row_h * 0.5 - bounds.height * 0.5).clamp(0., max);
+            let middle = (covered + bounds.height) * 0.5;
+            self.scroll.get_mut().y = (top + row_h * 0.5 - middle).clamp(0., max);
         }
     }
 
@@ -3806,15 +3814,29 @@ impl Widget for CodeEditor {
                         let left = right - font.measure(digits.as_str(), gpx).x;
                         c.text(font, digits.as_str(), Vec2::new(left, gy), gpx, theme.muted);
                     }
+                    // In the colours it has in its place. More than this is on no screen.
+                    let text = self.doc.line_at(line);
+                    let end = text.floor_char_boundary(1000);
+                    let row = self.shaped_row(font, line, 0, end, None, origin_x - scroll.x);
+                    let cache = self.cache.borrow();
+                    let base = self.line_spans(line);
+                    merged_line_spans(base, &cache.semantic_index, line, text, &mut merged_spans);
+                    let rich = cache.rich_semantic_spans.get(&line);
+                    let key = (1 << 63) | ((line as u64) << 32);
                     c.clipped(text_viewport, |c| {
-                        c.text_with(
-                            font,
-                            self.doc.line_at(line),
-                            Vec2::new(origin_x - scroll.x, y + text_y_off),
-                            self.font_px,
-                            &opts,
-                            theme.text,
-                        );
+                        c.with_quad_key(key, |c| {
+                            row.draw(
+                                c,
+                                font,
+                                self.font_px,
+                                y + text_y_off,
+                                &merged_spans,
+                                rich.map_or(&[], Vec::as_slice),
+                                theme,
+                                &ink,
+                                text_viewport,
+                            );
+                        });
                     });
                 }
             });

@@ -148,6 +148,7 @@ impl State {
 
     fn remove_collider(&mut self, id: EntityId, handle: Option<ColliderHandle>) {
         let Some(handle) = handle else { return };
+        self.note_ground(handle);
         self.owners.remove(&handle.into_raw_parts());
         let sim = &mut self.sim;
         let sensor = sim.colliders.get(handle).is_some_and(|c| c.is_sensor());
@@ -280,9 +281,11 @@ impl State {
             // A collider of a body goes along with it. A static one is moved by itself.
             if let (true, Kind::Static, Some(handle)) = (moved, record.kind, handle) {
                 let at = record.place.pose() * local(&source, record.place.scale);
+                self.note_ground(handle);
                 if let Some(collider) = self.sim.colliders.get_mut(handle) {
                     collider.set_position(at);
                 }
+                self.note_ground(handle);
                 self.sim.refresh(handle);
             }
             return;
@@ -292,12 +295,16 @@ impl State {
         let mut next = ColliderRecord { source, handle: None, built: None };
         if let Some((shape, built)) = shape {
             next.built = built;
+            if let Some(handle) = handle {
+                self.note_ground(handle);
+            }
             next.handle = Some(self.put_collider(record, &next.source, handle, shape));
         } else {
             self.remove_collider(id, handle);
         }
         if let Some(handle) = next.handle {
             self.owners.insert(handle.into_raw_parts(), id);
+            self.note_ground(handle);
             self.sim.refresh(handle);
         }
         match record.colliders.get_mut(slot) {
