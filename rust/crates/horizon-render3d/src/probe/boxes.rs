@@ -1,0 +1,538 @@
+//! Reflection probes: boxes that know a picture of what is around their middle, for what rays over the screen don't find.
+//!
+//! A picture takes some frames, a face or a level of it in each, and is made in an image that nobody sees yet. It is made
+//! again when the light changes, when a mesh was loaded or when the box moves. What walks through the room is in none of
+//! them, unless a box asks for a new picture all the time.
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Quat, Vec3};
+use horizon_nanite::gpu::{GpuEnvironment, GpuLight, GpuView};
+use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureUsages, TextureViewDimension};
+
+use crate::capture::{Capture, FACES, Studio};
+use crate::frame::Passes;
+use crate::pass::*;
+use crate::resources::{Gpu, HDR_FORMAT, MAX_LIGHTS, SceneResources, uniform_buffer};
+use crate::shaders::{COMMON, TYPES};
+use crate::sky::atmosphere::linear_sampler;
+use crate::sky::{bind, filtering, texture_smooth};
+use crate::{ReflectionProbe, RenderWorld3D};
+
+/// Boxes that count, as `boxes.wgsl` knows it. The ones of the highest priority stay.
+pub const MOST: usize = 16;
+/// Texels a side of a face.
+const SIDE: u32 = 256;
+/// The last one has 4 texels a side.
+const LEVELS: u32 = 7;
+/// Of a picture: its faces, and then its levels.
+const STEPS: u32 = FACES + LEVELS;
+/// Frames over which a new box comes in.
+const FADE: f32 = 30.0;
+/// Frames that a new picture waits for the light probes, which light what it shows.
+const PATIENCE: u32 = 600;
+/// Frames without a new mesh before a picture is worth its time.
+const CALM: u32 = 4;
+/// Places of `Fill` in their buffer.
+const STRIDE: u64 = 256;
+
+const C: ShaderStages = ShaderStages::COMPUTE;
+const FILL: &str = include_str!("fill.wgsl");
+/// Group 0 of a pass with [`LOOKUP`] has these two, see [`entries`].
+pub const LOOKUP: &str = include_str!("boxes.wgsl");
+pub const fn bindings() -> [BindGroupLayoutEntry; 2] {
+    [uniform::<GpuBoxes>(30, C), texture_smooth(31, C, TextureViewDimension::CubeArray)]
+}
+
+const FACE: usize = 0;
+const SHRINK: usize = 1;
+const BLUR: usize = 2;
+const WRITTEN: BindGroupLayoutEntry = storage_texture(3, C, wgpu::StorageTextureAccess::WriteOnly, HDR_FORMAT);
+
+const fn pass(entry: &'static str, max_storage: u32, groups: &'static [&'static [BindGroupLayoutEntry]]) -> PassDesc {
+    PassDesc { entry, also: &[], kind: PassKind::Compute, max_storage, shader: &[COMMON, TYPES, FILL], groups }
+}
+pub const PASSES: [PassDesc; 3] = [
+    pass(
+        "cs_box_face",
+        1,
+        &[&[
+            texture_load(0, C),
+            texture_depth(1, C),
+            uniform::<GpuFill>(2, C),
+            WRITTEN,
+            texture_uint(8, C),
+            uniform::<GpuView>(9, C),
+            storage(10, C),
+        ]],
+    ),
+    pass("cs_box_shrink", 0, &[&[WRITTEN, texture_load(4, C)]]),
+    pass("cs_box_blur", 0, &[&[uniform::<GpuFill>(2, C), WRITTEN, filtering(5, C), texture_smooth(6, C, TextureViewDimension::Cube)]]),
+];
+
+/// `Fill` in fill.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct GpuFill {
+    face: u32,
+    side: u32,
+    roughness: f32,
+    texels: f32,
+    lamps: u32,
+    pad: [u32; 3],
+}
+
+/// `ReflectionBox` in boxes.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct GpuBox {
+    to_box: [[f32; 4]; 3],
+    half: [f32; 3],
+    blend: f32,
+    center: [f32; 3],
+    layer: u32,
+    share: f32,
+    pad: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct GpuBoxes {
+    count: u32,
+    pad: [u32; 3],
+    boxes: [GpuBox; MOST],
+}
+
+/// What a pass with [`LOOKUP`] binds.
+pub struct Shown {
+    uniform: wgpu::Buffer,
+    images: wgpu::TextureView,
+    /// There are none.
+    empty: bool,
+}
+pub fn entries(shown: &Shown) -> [(u32, BindingResource<'_>); 2] {
+    [(30, shown.uniform.as_entire_binding()), (31, BindingResource::TextureView(&shown.images))]
+}
+
+impl Shown {
+    /// No boxes at all.
+    pub fn new(gpu: &Gpu) -> Self {
+        let uniform = uniform_buffer(gpu, "reflection boxes", size_of::<GpuBoxes>() as u64);
+        Self { uniform, images: whole(&cubes(gpu, "no reflection probes", 1, 1, 1)), empty: true }
+    }
+}
+
+fn cubes(gpu: &Gpu, label: &str, side: u32, levels: u32, count: u32) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: count * FACES },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: HDR_FORMAT,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC | TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+fn whole(texture: &wgpu::Texture) -> wgpu::TextureView {
+    let dimension = Some(TextureViewDimension::CubeArray);
+    texture.create_view(&wgpu::TextureViewDescriptor { dimension, ..Default::default() })
+}
+fn part(texture: &wgpu::Texture, layer: u32, level: u32) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2),
+        base_array_layer: layer,
+        array_layer_count: Some(1),
+        base_mip_level: level,
+        mip_level_count: Some(1),
+        ..Default::default()
+    })
+}
+
+struct Kit {
+    layouts: Vec<Vec<wgpu::BindGroupLayout>>,
+    pipelines: Vec<wgpu::ComputePipeline>,
+    sampler: wgpu::Sampler,
+    /// The picture that is being made, before it is blurred.
+    sharp: wgpu::Texture,
+    /// By level, and in it by face.
+    fills: wgpu::Buffer,
+}
+
+impl Kit {
+    fn new(gpu: &Gpu) -> Self {
+        let layouts: Vec<_> = PASSES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
+        let pipelines = PASSES.iter().zip(&layouts).map(|(pass, layouts)| {
+            let source = wgpu::ShaderSource::Wgsl(pass.source().into());
+            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(pass.entry),
+                layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
+                module: &gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source }),
+                entry_point: Some(pass.entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        });
+        let fills = uniform_buffer(gpu, "faces of a reflection probe", STRIDE * u64::from(LEVELS * FACES));
+        for level in 0..LEVELS {
+            for face in 0..FACES {
+                let roughness = level as f32 / (LEVELS - 1) as f32;
+                let fill = GpuFill { face, side: SIDE >> level, roughness, texels: SIDE as f32, lamps: 0, pad: [0; 3] };
+                gpu.queue.write_buffer(&fills, STRIDE * u64::from(level * FACES + face), bytemuck::bytes_of(&fill));
+            }
+        }
+        Self {
+            pipelines: pipelines.collect(),
+            layouts,
+            sampler: linear_sampler(gpu),
+            sharp: cubes(gpu, "reflection probe in the making", SIDE, LEVELS, 1),
+            fills,
+        }
+    }
+
+    fn fill(&self, level: u32, face: u32) -> BindingResource<'_> {
+        BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: &self.fills,
+            offset: STRIDE * u64::from(level * FACES + face),
+            size: std::num::NonZeroU64::new(size_of::<GpuFill>() as u64),
+        })
+    }
+
+    fn run(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, stage: usize, entries: &[(u32, BindingResource<'_>)], side: u32) {
+        let group = bind(gpu, PASSES[stage].entry, &self.layouts[stage][0], entries);
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("reflection probe"), timestamp_writes: None });
+        pass.set_pipeline(&self.pipelines[stage]);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(side.div_ceil(8), side.div_ceil(8), 1);
+    }
+
+    /// The levels of the sharp picture, once it has all its faces.
+    fn shrink(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
+        for level in 1..LEVELS {
+            for face in 0..FACES {
+                let (from, to) = (part(&self.sharp, face, level - 1), part(&self.sharp, face, level));
+                let entries = [(3, BindingResource::TextureView(&to)), (4, BindingResource::TextureView(&from))];
+                self.run(gpu, encoder, SHRINK, &entries, SIDE >> level);
+            }
+        }
+    }
+
+    fn blur(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, images: &wgpu::Texture, layer: u32, level: u32) {
+        let cube = self.sharp.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::Cube),
+            ..Default::default()
+        });
+        for face in 0..FACES {
+            let to = part(images, layer * FACES + face, level);
+            let entries = [
+                (2, self.fill(level, face)),
+                (3, BindingResource::TextureView(&to)),
+                (5, BindingResource::Sampler(&self.sampler)),
+                (6, BindingResource::TextureView(&cube)),
+            ];
+            self.run(gpu, encoder, BLUR, &entries, SIDE >> level);
+        }
+    }
+}
+
+struct Images {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    count: u32,
+}
+
+/// What a box knows.
+struct Known {
+    probe: ReflectionProbe,
+    /// Its picture, and from where that was taken.
+    picture: Option<(u32, Vec3)>,
+    share: f32,
+    /// There is something new to see, since this many frames.
+    old: Option<u32>,
+}
+
+/// The light a picture was made in.
+#[derive(Default)]
+struct Seen {
+    environment: GpuEnvironment,
+    lights: Vec<GpuLight>,
+    meshes: u32,
+    /// The light probes still changed.
+    probes_change: bool,
+}
+
+#[derive(Default)]
+pub struct Boxes {
+    kit: Option<Kit>,
+    capture: Option<Capture>,
+    images: Option<Images>,
+    /// The first one has the highest priority.
+    known: Vec<Known>,
+    /// The box whose picture is being made, from where, and the next step of it.
+    current: Option<(u32, Vec3, u32)>,
+    /// The last one that got a picture.
+    turn: usize,
+    seen: Seen,
+    calm: u32,
+}
+
+/// Goes on with the pictures of the reflection probes, a step in each frame, and more until every box has one. It submits its
+/// work itself, like the light probes, and has to come after them.
+pub fn draw_boxes(passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, frame: u32) {
+    let mut boxes = std::mem::take(&mut passes.probe.boxes);
+    boxes.draw(passes, gpu, scene, world, frame);
+    passes.probe.boxes = boxes;
+}
+
+impl Boxes {
+    /// Boxes that wait for a picture.
+    pub fn left(&self) -> u32 {
+        self.known.iter().filter(|known| known.old.is_some()).count() as u32
+    }
+
+    fn draw(&mut self, passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, frame: u32) {
+        if world.probes.is_empty() {
+            *self = Self::default();
+            return;
+        }
+        self.meet(&world.probes);
+        self.look(passes, world);
+        // The settings of the light probes say whether anything may be drawn ahead of a frame.
+        let allowed = world.views.iter().any(|view| view.settings.light_probe_faces > 0 || view.settings.gi != crate::GiMode::Probes);
+        if !allowed || passes.stream.is_waiting() || self.calm < CALM || !crate::capture::has_room(world) {
+            return;
+        }
+        let first = self.known.iter().any(|known| known.picture.is_none());
+        self.make_room(gpu);
+        for _ in 0..if first { 2 } else { 1 } {
+            if self.current.is_none() {
+                self.current = self.choose();
+            }
+            let Some((entity, from, step)) = self.current else { return };
+            self.step(passes, gpu, scene, world, frame, (entity, from, step));
+        }
+    }
+
+    /// Takes over what is known of the boxes that are still there.
+    fn meet(&mut self, probes: &[ReflectionProbe]) {
+        let same = self.known.len() == probes.len().min(MOST)
+            && probes.iter().all(|probe| self.known.iter().any(|known| known.probe == *probe));
+        if same {
+            return;
+        }
+        let mut old = std::mem::take(&mut self.known);
+        self.known.extend(probes.iter().map(|probe| {
+            let Some(at) = old.iter().position(|known| known.probe.entity == probe.entity) else {
+                return Known { probe: *probe, picture: None, share: 0.0, old: Some(0) };
+            };
+            let mut known = old.swap_remove(at);
+            if known.probe.position != probe.position {
+                known.old.get_or_insert(0);
+            }
+            known.probe = *probe;
+            known
+        }));
+        // A small box inside of a large one knows more of its place.
+        let size = |known: &Known| known.probe.half_extent.element_product();
+        self.known.sort_by(|a, b| b.probe.priority.cmp(&a.probe.priority).then(size(a).total_cmp(&size(b))));
+        self.known.truncate(MOST);
+        if let Some((entity, ..)) = self.current
+            && !self.known.iter().any(|known| known.probe.entity == entity)
+        {
+            self.current = None;
+        }
+    }
+
+    fn look(&mut self, passes: &Passes, world: &RenderWorld3D) {
+        let environment = crate::gi::light_of(&world.environment);
+        let meshes = passes.stream.loaded();
+        let probes_change = passes.gi.counts()[1] > 0;
+        let seen = &mut self.seen;
+        self.calm = if seen.meshes == meshes { self.calm.saturating_add(1) } else { 0 };
+        let changed = seen.environment != environment
+            || seen.lights != world.lights
+            || seen.meshes != meshes
+            || seen.probes_change && !probes_change;
+        (seen.environment, seen.meshes, seen.probes_change) = (environment, meshes, probes_change);
+        if changed {
+            seen.lights.clone_from(&world.lights);
+        }
+        for known in &mut self.known {
+            match &mut known.old {
+                Some(frames) => *frames += 1,
+                None if changed || known.probe.always => known.old = Some(0),
+                None => {}
+            }
+            if known.picture.is_some() {
+                known.share = (known.share + 1.0 / FADE).min(1.0);
+            }
+        }
+    }
+
+    /// One image for each box, and one that is being made.
+    fn make_room(&mut self, gpu: &Gpu) {
+        let count = self.known.len() as u32 + 1;
+        if self.images.as_ref().is_some_and(|images| images.count >= count) {
+            return;
+        }
+        let texture = cubes(gpu, "reflection probes", SIDE, LEVELS, count);
+        if let Some(old) = &self.images {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            for level in 0..LEVELS {
+                let from = wgpu::TexelCopyTextureInfo { mip_level: level, ..old.texture.as_image_copy() };
+                let to = wgpu::TexelCopyTextureInfo { mip_level: level, ..texture.as_image_copy() };
+                let size = wgpu::Extent3d { width: SIDE >> level, height: SIDE >> level, depth_or_array_layers: old.count * FACES };
+                encoder.copy_texture_to_texture(from, to, size);
+            }
+            gpu.queue.submit([encoder.finish()]);
+        }
+        self.images = Some(Images { view: whole(&texture), texture, count });
+    }
+
+    /// The next box that has something new to show. Those without a picture come first.
+    fn choose(&mut self) -> Option<(u32, Vec3, u32)> {
+        let count = self.known.len();
+        let waits_for_light = self.seen.probes_change;
+        let ready = |known: &Known| known.old.is_some_and(|frames| !waits_for_light || frames > PATIENCE);
+        let mut next = (1..=count).map(|i| (self.turn + i) % count).filter(|at| ready(&self.known[*at]));
+        let at = next.clone().find(|at| self.known[*at].picture.is_none()).or_else(|| next.next())?;
+        self.turn = at;
+        let known = &mut self.known[at];
+        known.old = None;
+        Some((known.probe.entity, known.probe.position, 0))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step(
+        &mut self,
+        passes: &mut Passes,
+        gpu: &Gpu,
+        scene: &mut SceneResources,
+        world: &RenderWorld3D,
+        frame: u32,
+        (entity, from, step): (u32, Vec3, u32),
+    ) {
+        let Some(images) = &self.images else { return };
+        // The image that belongs to no box.
+        let taken = |layer: u32| self.known.iter().any(|known| known.picture.is_some_and(|(own, _)| own == layer));
+        let Some(layer) = (0..images.count).find(|layer| !taken(*layer)) else { return };
+        let kit = self.kit.get_or_insert_with(|| Kit::new(gpu));
+        if step < FACES {
+            let lamps = world.lights.len().min(MAX_LIGHTS as usize) as u32;
+            let at = STRIDE * u64::from(step) + std::mem::offset_of!(GpuFill, lamps) as u64;
+            gpu.queue.write_buffer(&kit.fills, at, bytemuck::bytes_of(&lamps));
+            let lights = scene.lights.clone();
+            let mut studio = Studio { gpu, scene, passes, world, frame };
+            let capture = self.capture.get_or_insert_with(|| Capture::plain(gpu, SIDE, 1));
+            capture.draw(&mut studio, from, step, |encoder, targets| {
+                let to = part(&kit.sharp, step, 0);
+                let entries = [
+                    (0, BindingResource::TextureView(&targets.hdr.view)),
+                    (1, BindingResource::TextureView(&targets.depth.view)),
+                    (2, kit.fill(0, step)),
+                    (3, BindingResource::TextureView(&to)),
+                    (8, BindingResource::TextureView(&targets.gb_normal.view)),
+                    (9, targets.uniform.as_entire_binding()),
+                    (10, lights.as_entire_binding()),
+                ];
+                kit.run(gpu, encoder, FACE, &entries, SIDE);
+            });
+        } else {
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("reflection probe") });
+            if step == FACES {
+                kit.shrink(gpu, &mut encoder);
+            }
+            kit.blur(gpu, &mut encoder, &images.texture, layer, step - FACES);
+            gpu.queue.submit([encoder.finish()]);
+        }
+        self.current = Some((entity, from, step + 1));
+        if step + 1 == STEPS {
+            self.current = None;
+            if let Some(known) = self.known.iter_mut().find(|known| known.probe.entity == entity) {
+                known.picture = Some((layer, from));
+            }
+        }
+    }
+
+    /// Whether a view has the images that there are now.
+    pub fn fits(&self, shown: &Shown) -> bool {
+        self.images.as_ref().map_or(shown.empty, |images| images.view == shown.images)
+    }
+    pub fn shown(&self, gpu: &Gpu) -> Shown {
+        let none = Shown::new(gpu);
+        match &self.images {
+            Some(images) => Shown { images: images.view.clone(), empty: false, ..none },
+            None => none,
+        }
+    }
+
+    /// Writes what a view sees of the boxes, and says how many there are.
+    pub fn show(&self, gpu: &Gpu, shown: &Shown, eye: Vec3) -> u32 {
+        if shown.empty {
+            return 0;
+        }
+        let mut all = GpuBoxes::zeroed();
+        for known in &self.known {
+            let Some((layer, from)) = known.picture.filter(|_| known.share > 0.0) else { continue };
+            let ReflectionProbe { position, rotation, half_extent, blend, .. } = known.probe;
+            all.boxes[all.count as usize] = GpuBox {
+                to_box: to_box(position - eye, rotation),
+                half: half_extent.into(),
+                blend,
+                center: (from - eye).into(),
+                layer,
+                share: known.share,
+                pad: [0.0; 3],
+            };
+            all.count += 1;
+        }
+        gpu.queue.write_buffer(&shown.uniform, 0, bytemuck::bytes_of(&all));
+        all.count
+    }
+}
+
+fn to_box(position: Vec3, rotation: Quat) -> [[f32; 4]; 3] {
+    let to = Mat4::from_rotation_translation(rotation.normalize(), position).inverse();
+    [0, 1, 2].map(|row| to.row(row).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_smaller_box_and_a_higher_priority_come_first() {
+        let probe = |entity: u32, half: f32, priority: i32| ReflectionProbe {
+            entity,
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            half_extent: Vec3::splat(half),
+            blend: 0.5,
+            priority,
+            always: false,
+        };
+        let mut boxes = Boxes::default();
+        boxes.meet(&[probe(1, 9.0, 0), probe(2, 1.0, 0), probe(3, 20.0, 5)]);
+        assert_eq!(boxes.known.iter().map(|k| k.probe.entity).collect::<Vec<_>>(), [3, 2, 1]);
+        boxes.known[1].picture = Some((4, Vec3::ZERO));
+        boxes.known[1].old = None;
+        // It keeps its picture while others go, and wants a new one when it moves.
+        boxes.meet(&[probe(2, 1.0, 0)]);
+        assert_eq!((boxes.known.len(), boxes.known[0].picture, boxes.known[0].old), (1, Some((4, Vec3::ZERO)), None));
+        boxes.meet(&[ReflectionProbe { position: Vec3::X, ..probe(2, 1.0, 0) }]);
+        assert!(boxes.known[0].picture.is_some() && boxes.known[0].old.is_some());
+        let many: Vec<_> = (0..40).map(|i| probe(i, 1.0, i as i32)).collect();
+        boxes.meet(&many);
+        assert_eq!((boxes.known.len(), boxes.known[0].probe.entity), (MOST, 39));
+    }
+
+    #[test]
+    fn a_turned_box_knows_its_places() {
+        let turn = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let rows = to_box(Vec3::new(1.0, 2.0, 3.0), turn).map(glam::Vec4::from);
+        let place = Vec3::new(1.0, 2.0, 3.0) + turn * Vec3::new(0.5, 0.25, -0.125);
+        let at = rows.map(|row| row.dot(place.extend(1.0)));
+        assert!((Vec3::from(at) - Vec3::new(0.5, 0.25, -0.125)).length() < 1e-6, "{at:?}");
+        assert_eq!(size_of::<GpuBoxes>(), 16 + MOST * 96);
+    }
+}

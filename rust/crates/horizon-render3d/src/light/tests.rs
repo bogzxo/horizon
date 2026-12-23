@@ -17,6 +17,7 @@ use crate::raster::hardware::rig::{Random, Rig};
 use crate::shaders::compose;
 use crate::resources::{Capacity, ViewResources, storage_buffer};
 use crate::view::{ViewInputs, gpu_view, instance_rows};
+use crate::wind::Wind;
 use crate::{Camera, GiMode, InlineJobs, MeshHandle, PageJobs, RenderWorld3D, Settings3D, SoftwareRaster};
 
 pub const NOON_LUX: f32 = 90_000.0;
@@ -32,6 +33,7 @@ pub struct Stage {
     pub frame: u32,
     /// Of the next frame and of the one before it, in NDC.
     pub jitter: [Vec2; 2],
+    wind_before: Wind,
 }
 
 impl Stage {
@@ -45,6 +47,7 @@ impl Stage {
             jobs: Arc::new(InlineJobs),
             frame: 0,
             jitter: [Vec2::ZERO; 2],
+            wind_before: Wind::default(),
         }
     }
 
@@ -106,8 +109,13 @@ impl Stage {
         write(&self.scene.materials, bytemuck::cast_slice(&world.materials));
         write(&self.scene.environment, bytemuck::bytes_of(&world.environment));
         crate::gi::draw_probes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
+        crate::probe::draw_boxes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
         write(&self.scene.lights, bytemuck::cast_slice(&lights));
-        write(&self.targets.uniform, bytemuck::bytes_of(&gpu_view(view, &inputs)));
+        let mut uniform = gpu_view(view, &inputs);
+        (uniform.wind, uniform.detail[2]) = (world.wind.table(), world.wind.reach());
+        (uniform.wind_before, uniform.detail[3]) = (self.wind_before.table(), self.wind_before.reach());
+        self.wind_before = world.wind;
+        write(&self.targets.uniform, bytemuck::bytes_of(&uniform));
 
         let mut encoder = rig.device.encoder("lighting test");
         around(0, &mut encoder);

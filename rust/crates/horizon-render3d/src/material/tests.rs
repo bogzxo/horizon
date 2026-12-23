@@ -137,7 +137,7 @@ fn everything_first(scene: &mut Scene) {
 
 /// Runs a compute shader that is joined to `resolve.wgsl`. Its output is `out` at group 0, binding 7.
 fn run_probe(rig: &Rig, code: &str, entry: &str, groups: &dyn Fn(&wgpu::ComputePipeline, &mut wgpu::ComputePass<'_>, &wgpu::Buffer), dispatch: [u32; 2], bytes: u64) -> Vec<f32> {
-    let source = crate::shaders::compose(&[COMMON, TYPES, GEOMETRY, RESOLVE, code]);
+    let source = crate::shaders::compose(&[COMMON, TYPES, GEOMETRY, crate::shaders::WIND, RESOLVE, code]);
     let device = &rig.gpu.device;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(entry),
@@ -1075,6 +1075,10 @@ fn motion_leads_back_to_the_last_frame() {
             scene.instances[i].prev_world = before;
         }
         let mut loaded = rig.load(&scene);
+        // By up to a quarter of a metre.
+        const POWER: u32 = 12;
+        scene.sway(POWER);
+        let mut in_the_wind = rig.load(&scene);
         let still = Camera { position: Vec3::new(100.0, 20.0, -7.0) * 0.01, ..Default::default() };
         let turned = Camera {
             position: still.position + Vec3::new(0.1, 0.05, -0.2),
@@ -1083,7 +1087,7 @@ fn motion_leads_back_to_the_last_frame() {
         };
         let flat = |c: Camera| Camera { projection: Projection3D::Orthographic { height: 9.0 }, ..c };
         for (label, camera, previous) in
-            [("still", still, still), ("moving", still, turned), ("orthographic", flat(still), flat(turned))]
+            [("still", still, still), ("moving", still, turned), ("orthographic", flat(still), flat(turned)), ("wind", still, turned)]
         {
             let view = View3D { extent: [800, 450], camera, previous, cut: false, ..Default::default() };
             let size = Vec2::new(800.0, 450.0);
@@ -1093,8 +1097,13 @@ fn motion_leads_back_to_the_last_frame() {
                 previous_jitter: Vec2::new(-0.2, 0.1) * 2.0 / size,
                 ..Default::default()
             };
-            let uniform = crate::view::gpu_view(&view, &inputs);
-            let image = shade_with(&mut rig, &mut loaded, &view, &uniform, HardwareRaster::MeshShaders);
+            let mut uniform = crate::view::gpu_view(&view, &inputs);
+            let windy = label == "wind";
+            if windy {
+                crate::wind::tests::blow(&mut uniform, 4.0);
+            }
+            let loaded = if windy { &mut in_the_wind } else { &mut loaded };
+            let image = shade_with(&mut rig, loaded, &view, &uniform, HardwareRaster::MeshShaders);
             let matrix = |m: [[f32; 4]; 4]| DMat4::from_cols_array_2d(&m.map(|c| c.map(f64::from)));
             let (now, then) = (matrix(uniform.view_proj), matrix(uniform.prev_view_proj));
             let (eye, eye_then) = (Vec3::from(uniform.camera_pos).as_dvec3(), Vec3::from(uniform.prev_camera_pos).as_dvec3());
@@ -1113,14 +1122,22 @@ fn motion_leads_back_to_the_last_frame() {
                     let instance = &scene.instances[item.instance as usize];
                     moved += usize::from(instance.world != instance.prev_world);
                     let cluster = scene.cluster(item.cluster);
-                    let corners = cluster.triangle(id[1] as usize).vertices.map(|v| cluster.position(v as usize).as_dvec3());
+                    let vertices = cluster.triangle(id[1] as usize).vertices;
+                    let corners_in = |table: &crate::wind::Table| {
+                        vertices.map(|v| {
+                            let steps = |word| crate::wind::tests::steps(word, instance.flags, POWER, table);
+                            let gone = if windy { steps(cluster.last_word(v as usize)) } else { [0; 3] };
+                            cluster.position(v as usize).as_dvec3() + DVec3::from(gone.map(f64::from)) / 16_384.0
+                        })
+                    };
+                    let (corners, corners_before) = (corners_in(&uniform.wind), corners_in(&uniform.wind_before));
                     let place = |rows: [[f32; 4]; 3], p: DVec3| {
                         let r = rows.map(|r| DVec4::from(r.map(f64::from)).dot(p.extend(1.0)));
                         DVec3::from(r)
                     };
                     let clip = corners.map(|c| now * (place(instance.world, c) - eye).extend(1.0));
                     let l = exact_lambda(&clip, ndc);
-                    let local = corners[0] * l.x + corners[1] * l.y + corners[2] * l.z;
+                    let local = corners_before[0] * l.x + corners_before[1] * l.y + corners_before[2] * l.z;
                     (place(instance.prev_world, local) - eye_then).extend(1.0)
                 };
                 let clip = then * before;

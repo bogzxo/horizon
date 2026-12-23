@@ -19,6 +19,7 @@ use horizon_nanite::gpu::GpuView;
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
 pub use self::work::draw_probes;
+pub(crate) use self::work::light_of;
 pub(crate) use self::grid::GpuVolumes;
 use self::ease::{Behind, Easing};
 use self::grid::Grid;

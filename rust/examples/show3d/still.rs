@@ -11,10 +11,10 @@ use crate::scene::{Light, Shot};
 use crate::stage::{Bin, Stage};
 use crate::{Options, Outcome, save};
 
-/// Frames for the antialiasing to become smooth.
-const SETTLE: u32 = 32;
+/// Frames for the antialiasing to come to rest. It counts up to 40 of them, and what it began with has to fade.
+const SETTLE: u32 = 200;
 /// Steps of 255 from which on a change of one pixel is easy to see.
-const SEEN: u8 = 8;
+pub const SEEN: u8 = 8;
 
 /// A part of the picture, in pixels from its upper left corner.
 #[derive(Clone, Debug)]
@@ -44,6 +44,8 @@ impl Region {
 #[derive(Clone, Copy, Debug)]
 pub struct Parts {
     pub taa: bool,
+    /// See `Settings3D::taa_memory`.
+    pub memory: bool,
     pub jitter: bool,
     pub software: bool,
     pub occlusion: bool,
@@ -59,6 +61,7 @@ impl Default for Parts {
     fn default() -> Self {
         Self {
             taa: true,
+            memory: false,
             jitter: true,
             software: true,
             occlusion: true,
@@ -92,6 +95,24 @@ impl Parts {
         }
         Ok(parts)
     }
+
+    /// `with=memory`, for what is off by itself.
+    pub fn with(mut self, names: &str) -> Outcome<Self> {
+        for name in names.split(',') {
+            match name {
+                "memory" => self.memory = true,
+                _ => return Err(format!("there is no {name} to add").into()),
+            }
+        }
+        Ok(self)
+    }
+}
+
+/// Black where nothing changes, then blue, red and yellow, and white from 64 steps on.
+pub fn color(swing: u8) -> [u8; 4] {
+    let ramp = |v: u32, from: u32| (v.saturating_sub(from) * 4).min(255) as u8;
+    let v = u32::from(swing) * 4;
+    [ramp(v, 32), ramp(v, 128), if v < 128 { ramp(v, 0) / 2 } else { ramp(v, 192) }, 255]
 }
 
 /// The darkest and the brightest value of each channel of a pixel, in steps of 255.
@@ -116,13 +137,7 @@ impl Swing {
         (0..3).map(|channel| self.most[pixel][channel] - self.least[pixel][channel]).max().unwrap_or(0)
     }
 
-    /// Black where nothing changes, then blue, red and yellow, and white from 64 steps on.
     fn picture(&self) -> Vec<[u8; 4]> {
-        let ramp = |v: u32, from: u32| (v.saturating_sub(from) * 4).min(255) as u8;
-        let color = |swing: u8| {
-            let v = u32::from(swing) * 4;
-            [ramp(v, 32), ramp(v, 128), if v < 128 { ramp(v, 0) / 2 } else { ramp(v, 192) }, 255]
-        };
         (0..self.least.len()).map(|pixel| color(self.of(pixel))).collect()
     }
 
@@ -143,13 +158,15 @@ impl Swing {
 
 type Lists = BTreeMap<(u32, u32), Bin>;
 
-pub fn still(stage: &mut Stage, name: &str, shot: &Shot, light: &Light, options: &Options, frames: u32) -> Outcome<()> {
+/// The view of a shot without the parts that are left out, with the exposure that the light has there.
+pub fn view_of(stage: &Stage, shot: &Shot, light: &Light, options: &Options) -> View3D {
     let parts = options.parts;
     let mut view: View3D = shot.view(options.size);
     let fill = stage.fill(view.camera.position, light);
     let ev = fill.ev + shot.ev;
     let settings = &mut view.settings;
     settings.taa = parts.taa;
+    settings.taa_memory = parts.memory;
     settings.occlusion_culling = parts.occlusion;
     settings.bloom = parts.bloom;
     settings.gtao = parts.gtao;
@@ -160,6 +177,12 @@ pub fn still(stage: &mut Stage, name: &str, shot: &Shot, light: &Light, options:
     if !ev.is_nan() {
         settings.exposure_ev100 = ev + (1.2f32 * 0.18 / 0.125).log2();
     }
+    view
+}
+
+pub fn still(stage: &mut Stage, name: &str, shot: &Shot, light: &Light, options: &Options, frames: u32) -> Outcome<()> {
+    let parts = options.parts;
+    let view = view_of(stage, shot, light, options);
     let look = |stage: &mut Stage| {
         stage.look(view.clone(), light);
         if !parts.shadows {

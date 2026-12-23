@@ -367,6 +367,12 @@ pub struct WorldEnvironment3D {
     /// Metres from which on meshes get coarser with the distance. 0 leaves it to the renderer's settings.
     #[serde(default)]
     pub detail_distance: f32,
+    /// How strong the wind is that plants sway in, from 0 for none to 1 for a storm.
+    #[serde(default)]
+    pub wind_strength: f32,
+    /// Where it blows to, in degrees around the y axis. 0 is along x, 90 along z.
+    #[serde(default)]
+    pub wind_direction: f32,
 }
 
 impl Default for WorldEnvironment3D {
@@ -397,6 +403,8 @@ impl Default for WorldEnvironment3D {
             detail_error: 0.0,
             triangle_budget: 0,
             detail_distance: 0.0,
+            wind_strength: 0.0,
+            wind_direction: 0.0,
         }
     }
 }

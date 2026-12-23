@@ -35,7 +35,7 @@ pub enum Step {
     /// Clears the counters and copies the argument templates.
     ResetArguments,
     InstanceCull(Occlusion),
-    /// As many dispatches as the deepest mesh has levels.
+    /// A dispatch for every two levels of the deepest mesh.
     NodeCull(Occlusion),
     MakeArgs(ArgsStep),
     ClusterCull(Occlusion),
@@ -285,9 +285,14 @@ impl Passes {
     }
 }
 
-/// Records a whole view.
-pub fn record(passes: &mut Passes, ctx: &mut FrameContext<'_>) {
+/// Records a whole view, and calls `before` ahead of each step.
+pub fn record(
+    passes: &mut Passes,
+    ctx: &mut FrameContext<'_>,
+    before: &mut dyn FnMut(Step, &mut FrameContext<'_>),
+) {
     for step in FRAME {
+        before(*step, ctx);
         ctx.encoder.push_debug_group(step.name());
         passes.step(*step, ctx);
         ctx.encoder.pop_debug_group();

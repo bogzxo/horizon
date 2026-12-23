@@ -28,7 +28,7 @@ fn pull(vertex: u32, instance: u32) -> Drawn {
     if (instances[item.instance].flags & INSTANCE_MIRRORED) != 0u { corner = (3u - corner) % 3u; }
     let data = cluster_data(item.cluster);
     let which = triangle(item.cluster, data, index).vertices[corner];
-    let world = to_world(instances[item.instance].world, position(data, which)) - view.camera_pos;
+    let world = to_world(instances[item.instance].world, bent(item.cluster, data, which, item.instance, false)) - view.camera_pos;
     return Drawn(view.view_proj * vec4<f32>(world, 1.0), visible, index, which);
 }
 

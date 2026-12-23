@@ -10,6 +10,7 @@ use horizon_nanite::MeshAsset;
 use horizon_nanite::gpu::{GpuEnvironment, GpuInstance, GpuLight, GpuMaterial};
 
 use crate::grass::GrassField;
+use crate::wind::Wind;
 use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
 
 /// Written by the simulation, read by the renderer. `Send + Sync`, no `Rc`, no references into the world.
@@ -34,6 +35,8 @@ pub struct RenderWorld3D {
     pub light_probes: Vec<LightProbeVolume>,
     pub grass: Vec<GrassField>,
     pub environment: GpuEnvironment,
+    /// What plants sway in.
+    pub wind: Wind,
     /// New since the last epoch.
     pub meshes: Vec<(MeshHandle, Arc<dyn MeshAsset>)>,
     /// New or changed since the last epoch. The number is the handle of section 6.3, so it names the array and
@@ -60,6 +63,7 @@ impl RenderWorld3D {
         self.meshes.clear();
         self.textures.clear();
         self.environment = GpuEnvironment::default();
+        self.wind = Wind::default();
     }
 }
 
@@ -120,6 +124,9 @@ pub struct View3D {
     pub previous: Camera,
     /// The camera jumped, or time did: history and the last HZB are not used.
     pub cut: bool,
+    /// Since the last frame, for the exposure, which gets used to a new light over time. Without it the renderer looks at the
+    /// clock, and what a picture shows depends on how fast it was drawn. More than a tenth counts as a tenth.
+    pub seconds: Option<f32>,
     pub settings: Settings3D,
     pub debug: DebugView,
     pub freeze_culling: bool,
@@ -136,6 +143,7 @@ impl Default for View3D {
             camera: Camera::default(),
             previous: Camera::default(),
             cut: true,
+            seconds: None,
             settings: Settings3D::default(),
             debug: DebugView::Lit,
             freeze_culling: false,
@@ -196,7 +204,8 @@ pub struct Settings3D {
     /// back to `threshold_px` when there is room. It follows the picture within about a second.
     pub triangle_budget: u32,
     /// Metres from which on the pixel error grows with the distance: twice as far away it is twice as large. 0 for the
-    /// same error everywhere.
+    /// same error everywhere. Leaves don't follow it, because a plant loses them long before its error can be seen, but
+    /// `triangle_budget` makes them coarser like everything else.
     pub detail_distance: f32,
     pub render_scale: f32,
     /// Texels of the shadow atlas.
@@ -219,6 +228,10 @@ pub struct Settings3D {
     pub occlusion_culling: bool,
     pub gtao: bool,
     pub taa: bool,
+    /// TAA remembers for eight frames how far each pixel has jumped. Then what vanishes leaves no ghost, also when nobody
+    /// says `cut`. Without it a mean of the jumps is taken, and a faint ghost can stay for seconds. Off for now, because
+    /// bright lamps flicker with it.
+    pub taa_memory: bool,
     pub bloom: bool,
     pub bloom_intensity: f32,
     pub bloom_threshold: f32,
@@ -258,6 +271,7 @@ impl Default for Settings3D {
             occlusion_culling: true,
             gtao: true,
             taa: true,
+            taa_memory: false,
             bloom: true,
             bloom_intensity: 0.25,
             bloom_threshold: 1.0,
@@ -373,7 +387,8 @@ pub struct Stats3D {
     /// Milliseconds a step, by [`frame::Step::name`](crate::frame::Step::name). Empty without timestamps.
     pub gpu_ms: Vec<(&'static str, f32)>,
     pub light_probes: u32,
-    /// How many of them are still to be drawn. 0 too while nothing can be drawn, because there are four views.
+    /// How many of them are still to be drawn, and how many reflection probes. 0 too while nothing can be drawn, because
+    /// there are four views.
     pub light_probes_left: u32,
     /// Cube faces that were drawn for them ahead of the last frame.
     pub light_probe_faces: u32,

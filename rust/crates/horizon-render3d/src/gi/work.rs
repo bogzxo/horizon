@@ -544,7 +544,7 @@ impl Work {
 }
 
 /// The part of the surroundings that probes see. Fog and what is done with the finished picture is none of it.
-fn light_of(all: &GpuEnvironment) -> GpuEnvironment {
+pub fn light_of(all: &GpuEnvironment) -> GpuEnvironment {
     let GpuEnvironment { sun_direction, sun_cos_radius, sun_color, sky_intensity, ambient, gi_intensity, flags, .. } = *all;
     let default = GpuEnvironment::default();
     GpuEnvironment { sun_direction, sun_cos_radius, sun_color, sky_intensity, ambient, gi_intensity, flags, ..default }

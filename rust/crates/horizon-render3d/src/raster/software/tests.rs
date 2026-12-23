@@ -180,6 +180,8 @@ struct Bench {
     merge: Merge,
     targets: Vec<ViewResources>,
     generations: u64,
+    /// The moment of the wind that the ground sways in.
+    wind: Option<f64>,
 }
 
 /// Lists in GPU memory.
@@ -241,7 +243,7 @@ impl Bench {
 
     fn new(rig: Rig) -> Self {
         let (software, merge) = (Software::new(&rig.gpu), Merge::new(&rig.gpu));
-        Self { rig, software, merge, targets: vec![], generations: 0 }
+        Self { rig, software, merge, targets: vec![], generations: 0, wind: None }
     }
 
     fn tiers(&self) -> Vec<SoftwareRaster> {
@@ -289,7 +291,11 @@ impl Bench {
         let mut encoder = self.rig.device.encoder("software raster test");
         for (view_index, view) in views.iter().enumerate() {
             let targets = &mut self.targets[view_index];
-            self.rig.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform_of(view)));
+            let mut uniform = uniform_of(view);
+            if let Some(time) = self.wind {
+                crate::wind::tests::blow(&mut uniform, time);
+            }
+            self.rig.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
             around(&mut encoder);
             for pass in BOTH {
                 let to = offset_of!(GpuFrameArgs, software) as u64;
@@ -535,6 +541,10 @@ fn chessboards(bench: &mut Bench, seed: u64, sizes: &[[u32; 2]], mut check: impl
         let turn = Quat::from_rotation_z(random.between(0.0, 6.0)) * Quat::from_rotation_x(random.between(-0.3, 0.3));
         let mirror = if round % 4 < 2 { 1.0 } else { -1.0 };
         let instance = scene.place(Vec3::new(0.0, 0.0, -0.6), turn, Vec3::new(mirror, 1.0, 1.0));
+        if bench.wind.is_some() {
+            // By a third of a square at most.
+            scene.sway(4);
+        }
         for cluster in 0..(across * across) as u32 {
             scene.show(BIN_OPAQUE, instance, cluster);
         }
@@ -568,20 +578,32 @@ fn seams(image: &Image, lists: &Lists) -> ([usize; 2], usize) {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn no_holes_between_bins() {
-    Bench::each("no_holes_between_bins", |mut bench| {
-        let sizes = [[1280, 720], [1279, 717], [2560, 1440], [1921, 1081], [1280, 720], [3840, 2160]];
-        chessboards(&mut bench, 43, &sizes, |bench, round, view, lists| {
-            for hardware in bench.paths().iter().copied() {
-                let mut loaded = bench.load(lists, hardware);
-                for tier in bench.tiers() {
-                    let image = bench.draw_with(&mut loaded, view, hardware, tier);
-                    let (both, holes) = seams(&image, lists);
-                    println!("{} {hardware:?} {tier:?}, round {round}: {both:?} px of each bin, {holes} holes", bench.rig.name);
-                    assert!(both.iter().all(|n| n * 4 > image.ids.len()), "{both:?}");
-                    assert_eq!(holes, 0);
-                }
+    Bench::each("no_holes_between_bins", no_holes);
+}
+
+/// The same while the wind moves every vertex.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn no_holes_between_bins_in_the_wind() {
+    Bench::each("no_holes_between_bins_in_the_wind", |mut bench| {
+        bench.wind = Some(12.3);
+        no_holes(bench);
+    });
+}
+
+fn no_holes(mut bench: Bench) {
+    let sizes = [[1280, 720], [1279, 717], [2560, 1440], [1921, 1081], [1280, 720], [3840, 2160]];
+    chessboards(&mut bench, 43, &sizes, |bench, round, view, lists| {
+        for hardware in bench.paths().iter().copied() {
+            let mut loaded = bench.load(lists, hardware);
+            for tier in bench.tiers() {
+                let image = bench.draw_with(&mut loaded, view, hardware, tier);
+                let (both, holes) = seams(&image, lists);
+                println!("{} {hardware:?} {tier:?}, round {round}: {both:?} px of each bin, {holes} holes", bench.rig.name);
+                assert!(both.iter().all(|n| n * 4 > image.ids.len()), "{both:?}");
+                assert_eq!(holes, 0);
             }
-        });
+        }
     });
 }
 

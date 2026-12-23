@@ -786,6 +786,32 @@ mod tests {
         }
     }
 
+    /// The wood of a tree often shows both sides like its leaves, but it does not stand for any of them.
+    #[test]
+    fn two_sided_wood_does_not_grow_for_the_leaves_that_go() {
+        let mut plant = plant();
+        plant.slots[0].raster = RasterClass::Masked;
+        let mesh = cook(&plant, &CookOptions::default(), &WorkScheduler::new(4)).unwrap();
+        let areas = |error: f32| {
+            let mut areas = [0.0f64; 2];
+            for i in mesh.cut_ortho(1.0 / error, &|_| true) {
+                let cluster = ClusterReader::new(mesh.cluster_words(i), &mesh.clusters[i as usize]).unwrap();
+                for face in (0..cluster.triangle_count()).map(|t| cluster.triangle(t)) {
+                    let [a, b, c] = face.vertices.map(|v| cluster.position(v as usize));
+                    areas[face.material_slot as usize] += f64::from((b - a).cross(c - a).length());
+                }
+            }
+            areas
+        };
+        let [wood, leaves] = areas(1e-6);
+        for error in [0.05, 0.1, 0.15, 0.2] {
+            let now = areas(error);
+            println!("{error} m: {:.0} % of the wood, {:.0} % of the leaves", now[0] / wood * 100.0, now[1] / leaves * 100.0);
+            assert!(now[0] <= wood * 1.05, "the wood grew to {} of {wood}", now[0]);
+            assert!((0.95..1.05).contains(&(now[1] / leaves)), "{} of {leaves}", now[1]);
+        }
+    }
+
     #[test]
     fn broken_meshes_cook() {
         let jobs = WorkScheduler::new(4);

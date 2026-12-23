@@ -1,4 +1,4 @@
-//! The renderer's frame, step by step, so that each can be timed and its results read back.
+//! A project drawn by the engine's renderer, with everything it leaves behind read back.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -10,15 +10,18 @@ use glam::{Affine3A, Mat4, Vec2, Vec3};
 use horizon::assets3d::{AssetPath, CookService, CookState, CookTicket, CookedMesh, MeshSource, TextureSet};
 use horizon::core::threading::WorkScheduler;
 use horizon::graphics::GraphicsDevice;
-use horizon::render3d::frame::{FRAME, FrameContext, Passes, Step};
+use horizon::render3d::frame::Step;
 use horizon::render3d::glass::instance_flags;
 use horizon::render3d::grass::GrassField;
 use horizon::render3d::nanite::CookOptions;
 use horizon::render3d::nanite::gpu::*;
 use horizon::render3d::nanite::mesh3d::import::ImportedMaterial;
-use horizon::render3d::resources::{Capacity, Gpu, SceneResources, ViewResources};
-use horizon::render3d::view::{ViewInputs, gpu_view, jitter};
-use horizon::render3d::{InlineJobs, MeshHandle, PageJobs, RenderWorld3D, SoftwareRaster, View3D};
+use horizon::render3d::resources::{SceneResources, ViewResources};
+use horizon::render3d::view::jitter;
+use horizon::render3d::wind::Wind;
+use horizon::render3d::{
+    GpuLayers, HeldStill, InlineJobs, MeshHandle, Render3D, RenderWorld3D, SoftwareRaster, Stats3D, View3D,
+};
 
 use crate::Outcome;
 use crate::scene::{Light, Model, Place, Show};
@@ -29,21 +32,18 @@ pub struct Stage {
     pub name: &'static str,
     pub world: RenderWorld3D,
     device: GraphicsDevice,
-    gpu: Gpu,
-    scene: SceneResources,
-    targets: ViewResources,
-    passes: Passes,
-    jobs: Arc<dyn PageJobs>,
+    render: Render3D,
+    layers: GpuLayers,
     /// At full strength, each with whether it may cast shadows and the light it belongs to.
     lamps: Vec<(GpuLight, bool, Option<String>)>,
     room: Option<Room>,
     /// For each instance, the light it belongs to.
     only_in: Vec<Option<String>>,
     frame: u32,
-    /// Frames since the camera moved.
+    /// Frames since the camera jumped.
     still: u32,
+    /// Moves the picture, in NDC, while it isn't drawn as in a window.
     jitter: Vec2,
-    previous_jitter: Vec2,
     /// Draws as the renderer does for a window, instead of the way that is easiest to compare.
     window: Option<Parts>,
     /// The frame that the noise is made from, while it stands still.
@@ -53,7 +53,7 @@ pub struct Stage {
     /// Of each mesh, as the show and its file call it.
     names: Vec<String>,
     /// What the rasters of the last frame had to draw.
-    kept_list: wgpu::Buffer,
+    kept_list: Option<wgpu::Buffer>,
     texture_bytes: usize,
 }
 
@@ -197,12 +197,12 @@ impl Stage {
         let (device, caps) = pollster::block_on(GraphicsDevice::request_3d(&instance, None))?;
         let info = device.adapter.get_info();
         println!("{} on {:?}, {caps:?}", info.name, info.backend);
-        let gpu = Gpu { device: device.device.clone(), queue: device.queue.clone(), caps };
 
         let Kitchen { work, parts } = Kitchen::new(project, show)?;
         let mut set = TextureSet::new(work, device.device.limits().max_texture_array_layers).with_bc7(caps.bc);
         let mut world = RenderWorld3D::default();
         world.light_probes.extend(show.room.as_ref().and_then(Room::light_probes));
+        world.probes = show.boxes.iter().zip(1..).map(|(one, entity)| one.probe(entity)).collect();
         for (number, Part { cooked: mesh, .. }) in parts.iter().enumerate() {
             for texture in mesh.textures.iter() {
                 set.acquire(texture)?;
@@ -211,26 +211,19 @@ impl Stage {
         }
 
         // Handles are known when a texture has arrived.
-        let first = show.cameras.first().ok_or("show.json has no camera")?.view([64, 64]);
-        let mut scene = SceneResources::new(&gpu, Capacity::new(&first.settings, &caps));
-        let mut passes = Passes::new(&gpu);
         let mut texture_bytes = 0;
         loop {
             let loading = set.is_loading();
-            let mut textures = vec![];
-            set.collect(&mut textures);
-            texture_bytes += textures.iter().flat_map(|(_, t)| &t.mips).map(Vec::len).sum::<usize>();
-            if let Some(error) = passes.material.upload(&gpu, &mut scene, &textures).into_iter().next() {
-                return Err(error.into());
-            }
-            // Gives back what the uploads were staged in.
-            gpu.queue.submit([]);
-            gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+            let first = world.textures.len();
+            set.collect(&mut world.textures);
+            texture_bytes += world.textures[first..].iter().flat_map(|(_, t)| &t.mips).map(Vec::len).sum::<usize>();
             if !loading {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+        let [x, z, strength] = show.wind;
+        world.wind = Wind { direction: Vec2::new(x, z), strength, time: 0.0 };
         for land in &show.grass {
             let words = std::fs::read(project.join(&land.file)).map_err(|e| format!("{}: {e}", land.file))?;
             world.grass.push(GrassField {
@@ -278,10 +271,7 @@ impl Stage {
                 return Err(failure.to_string().into());
             }
         }
-        let write = |buffer: &wgpu::Buffer, bytes: &[u8]| gpu.queue.write_buffer(buffer, 0, bytes);
-        write(&scene.instances, bytemuck::cast_slice(&world.instances));
-        write(&scene.instance_materials, bytemuck::cast_slice(&world.instance_materials));
-        write(&scene.materials, bytemuck::cast_slice(&world.materials));
+        world.epoch = 1;
 
         Ok(Self {
             name: match info.backend {
@@ -291,29 +281,20 @@ impl Stage {
             },
             lamps: show.lamps.iter().map(|lamp| (lamp.gpu(), lamp.shadows, lamp.light.clone())).collect(),
             room: show.room.clone(),
-            targets: ViewResources::new(&gpu, [64, 64], 1 << 32),
-            jobs: Arc::new(InlineJobs),
+            render: Render3D::new(&device, caps, Arc::new(InlineJobs)),
+            layers: GpuLayers::default(),
             frame: 0,
             still: 0,
             jitter: Vec2::ZERO,
-            previous_jitter: Vec2::ZERO,
             window: None,
             noise: None,
-            kept_list: gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("list of the rasters"),
-                size: scene.raster_list.size(),
-                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            kept_list: None,
             triangles: world.meshes.iter().map(|(_, mesh)| mesh.header().source_triangles).collect(),
             names: parts.into_iter().map(|part| part.name).collect(),
             texture_bytes,
             only_in,
             world,
             device,
-            gpu,
-            scene,
-            passes,
         })
     }
 
@@ -336,9 +317,8 @@ impl Stage {
 
     /// Turns to a camera and lets the scene start anew. The answer is the fill light there.
     pub fn look(&mut self, view: View3D, light: &Light) -> Fill {
-        self.targets = ViewResources::new(&self.gpu, view.extent, u64::from(self.frame + 2) << 32);
         self.still = 0;
-        (self.jitter, self.previous_jitter) = (Vec2::ZERO, Vec2::ZERO);
+        self.jitter = Vec2::ZERO;
         let lit = |lamp: &&(GpuLight, bool, Option<String>)| {
             light.lamps > 0.0 && lamp.2.as_ref().is_none_or(|name| *name == light.name)
         };
@@ -354,7 +334,6 @@ impl Stage {
             let there = only_in.as_ref().is_none_or(|name| *name == light.name);
             instance.flags = instance.flags & !INSTANCE_VISIBLE | if there { INSTANCE_VISIBLE } else { 0 };
         }
-        self.gpu.queue.write_buffer(&self.scene.instances, 0, bytemuck::cast_slice(&self.world.instances));
         // As if frames had been left out, so that every instance is looked at again.
         self.world.epoch += 2;
         fill
@@ -373,18 +352,24 @@ impl Stage {
     /// Moves the camera by a step, as in a game, and draws. The answer has the milliseconds from the first call to
     /// the end of the work on the GPU.
     pub fn step(&mut self, view: View3D, light: &Light) -> Outcome<(Fill, f64)> {
+        let fill = self.go(view, light);
+        Ok((fill, self.frame_ms()?))
+    }
+
+    /// Where the next frame is seen from, a step from where the last one was.
+    pub fn go(&mut self, view: View3D, light: &Light) -> Fill {
         let previous = self.world.views[0].camera;
         let fill = self.surround(&view, light);
         self.world.views = vec![View3D { previous, ..view }];
-        Ok((fill, self.frame_ms()?))
+        fill
     }
 
     /// Draws a frame and waits for it. Milliseconds, with what the processor does for it.
     fn frame_ms(&mut self) -> Outcome<f64> {
         let start = Instant::now();
-        let encoder = self.record(|_, _| ());
+        let encoder = self.record();
         self.device.submit(encoder);
-        self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+        self.device.device.poll(wgpu::PollType::wait_indefinitely())?;
         Ok(start.elapsed().as_secs_f64() * 1e3)
     }
 
@@ -396,8 +381,8 @@ impl Stage {
     }
 
     pub fn drawn(&self) -> Outcome<Drawn> {
-        let counters: Vec<u32> = self.buffer(&self.scene.counters, 0, u64::from(COUNTER_WORDS) * 4)?;
-        let stats = self.passes.stream.stats();
+        let counters: Vec<u32> = self.buffer(&self.scene()?.counters, 0, u64::from(COUNTER_WORDS) * 4)?;
+        let stats = self.stats();
         Ok(Drawn {
             clusters: counters[C_VISIBLE as usize],
             triangles: counters[C_TRIANGLES as usize],
@@ -409,74 +394,50 @@ impl Stage {
 
     /// Pages of shadow maps that have a place in the atlas.
     pub fn shadow_pages(&self) -> Outcome<usize> {
-        let table: Vec<u32> = self.buffer(&self.scene.shadow_table, 0, self.scene.shadow_table.size())?;
+        let table: Vec<u32> = self.buffer(&self.scene()?.shadow_table, 0, self.scene()?.shadow_table.size())?;
         // Behind the pages come the first views of the lights.
         let pages = table.len().saturating_sub(horizon::render3d::resources::MAX_LIGHTS as usize);
         Ok(table[..pages].iter().filter(|slot| **slot != 0).count())
     }
 
-    /// Records a frame, and calls `around` before the first step and after each.
-    fn record(&mut self, mut around: impl FnMut(usize, &mut wgpu::CommandEncoder)) -> wgpu::CommandEncoder {
-        let gpu = &self.gpu;
-        self.passes.stream.prepare(gpu, &mut self.scene, &self.world, &self.jobs);
+    fn scene(&self) -> Outcome<&SceneResources> {
+        Ok(self.render.scene().ok_or("nothing was drawn")?)
+    }
+
+    fn targets(&self) -> Outcome<&ViewResources> {
+        Ok(self.render.targets(0).ok_or("nothing was drawn")?)
+    }
+
+    fn stats(&self) -> &Stats3D {
+        self.render.stats()
+    }
+
+    fn record(&mut self) -> wgpu::CommandEncoder {
         self.frame += 1;
         self.still += 1;
-        let world = &self.world;
-        let view = &world.views[0];
-        let near_camera =
-            |l: &GpuLight| GpuLight { position: (Vec3::from(l.position) - view.camera.position).into(), ..*l };
-        let lights: Vec<_> = world.lights.iter().map(near_camera).collect();
-        let (hardware, software, sw_max_px) = match self.window {
-            Some(parts) if parts.software => {
-                let choice = self.passes.raster.software.choose(&view.settings, view.extent);
-                (choice.hardware, choice.software, choice.sw_max_px)
-            }
-            _ => (gpu.caps.raster().0, SoftwareRaster::Off, 0.0),
+        // Without the antialiasing the renderer has no jitter of its own, and with one the picture shows what the
+        // antialiasing has to even out.
+        let view = &self.world.views[0];
+        let jitter = match self.window {
+            None => Some(self.jitter),
+            Some(parts) if !parts.jitter => Some(Vec2::ZERO),
+            Some(_) if view.settings.taa => None,
+            Some(_) => Some(jitter(self.still, view.extent)),
         };
-        if let Some(parts) = self.window {
-            self.previous_jitter = self.jitter;
-            let moves = parts.jitter && view.settings.taa;
-            self.jitter = if moves { jitter(self.still, view.extent) } else { Vec2::ZERO };
-        } else {
-            self.previous_jitter = self.jitter;
+        if self.window.is_some() {
+            self.world.wind.time += 1.0 / 60.0;
         }
-        let inputs = ViewInputs {
-            frame: self.noise.unwrap_or(self.frame),
-            instance_count: world.instances.len() as u32,
-            page_capacity: self.scene.capacity.virtual_pages,
-            size: view.extent,
-            jitter: self.jitter,
-            previous_jitter: self.previous_jitter,
-            hzb_valid: self.still > 1,
-            sw_max_px,
-        };
-        let write = |buffer: &wgpu::Buffer, bytes: &[u8]| gpu.queue.write_buffer(buffer, 0, bytes);
-        write(&self.scene.lights, bytemuck::cast_slice(&lights));
-        write(&self.scene.environment, bytemuck::bytes_of(&world.environment));
-        horizon::render3d::gi::draw_probes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
-        write(&self.targets.uniform, bytemuck::bytes_of(&gpu_view(view, &inputs)));
+        let software = self.window.is_some_and(|parts| parts.software);
+        self.render.hold_still(HeldStill { jitter, noise: self.noise });
+        self.world.views[0].settings.software_raster = (!software).then_some(SoftwareRaster::Off);
+        self.render.prepare(&self.world);
         let mut encoder = self.device.encoder("show");
-        around(0, &mut encoder);
-        for (number, step) in FRAME.iter().enumerate() {
-            let mut ctx = FrameContext {
-                gpu,
-                encoder: &mut encoder,
-                scene: &mut self.scene,
-                targets: &mut self.targets,
-                world,
-                view,
-                view_index: 0,
-                frame: self.frame,
-                bvh_levels: self.passes.stream.bvh_levels(),
-                hardware,
-                software,
-            };
-            self.passes.step(*step, &mut ctx);
-            around(number + 1, &mut encoder);
-        }
+        self.layers.clear();
+        self.render.encode(&mut encoder, &self.world, &mut self.layers);
         self.world.views[0].cut = false;
-        // Each mesh is named once, as the engine does it.
+        // Each mesh and texture is named once, as the engine does it.
         self.world.meshes.clear();
+        self.world.textures.clear();
         encoder
     }
 
@@ -486,18 +447,15 @@ impl Stage {
         // A window gives light probes little of each frame, and nobody watches here.
         let faces = std::mem::replace(&mut self.world.views[0].settings.light_probe_faces, 96);
         for _ in 0..1000 {
-            let encoder = self.record(|_, _| ());
-            self.device.submit(encoder);
-            self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
-            let left = self.passes.gi.counts()[1];
-            quiet = if self.passes.stream.stats().pages_missing == 0 && left == 0 { quiet + 1 } else { 0 };
+            self.frame_ms()?;
+            let stats = self.stats();
+            quiet = if stats.pages_missing == 0 && stats.light_probes_left == 0 { quiet + 1 } else { 0 };
             if self.still > 8 && quiet > 4 {
                 self.world.views[0].settings.light_probe_faces = faces;
                 return Ok(());
             }
         }
-        let left = self.passes.gi.counts()[1];
-        Err(format!("pages or {left} light probes are still missing: {:?}", self.passes.stream.stats()).into())
+        Err(format!("pages or light probes are still missing: {:?}", self.stats()).into())
     }
 
     /// From now on frames are drawn as in a window, without the parts that are left out.
@@ -508,24 +466,34 @@ impl Stage {
 
     /// The next frame as the window shows it.
     pub fn shown(&mut self) -> Outcome<Vec<[u8; 4]>> {
-        // The shadow pages use the list of the rasters for themselves later in the frame.
-        let (list, kept) = (self.scene.raster_list.clone(), self.kept_list.clone());
-        let encoder = self.record(|number, encoder| {
-            if FRAME.get(number) == Some(&Step::ShadowPages) {
-                encoder.copy_buffer_to_buffer(&list, 0, &kept, 0, list.size());
-            }
-        });
-        let texels: Vec<u32> = self.read(encoder, &self.targets.layer.texture)?;
+        if self.kept_list.is_none() {
+            let kept = self.device.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("list of the rasters"),
+                size: self.scene()?.raster_list.size(),
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.kept_list = Some(kept.clone());
+            // The shadow pages use the list of the rasters for themselves later in the frame.
+            self.render.before_steps(Some(Box::new(move |step, encoder, scene| {
+                if step == Step::ShadowPages {
+                    encoder.copy_buffer_to_buffer(&scene.raster_list, 0, &kept, 0, kept.size());
+                }
+            })));
+        }
+        let encoder = self.record();
+        let texels: Vec<u32> = self.read(encoder, &self.targets()?.layer.texture)?;
         let byte = |texel: u32, shift: u32| (((texel >> shift & 1023) * 255 + 511) / 1023) as u8;
         Ok(texels.iter().map(|t| [byte(*t, 0), byte(*t, 10), byte(*t, 20), 255]).collect())
     }
 
     /// The clusters of the last frame by instance and number, with what drew them.
     pub fn list(&self) -> Outcome<BTreeMap<(u32, u32), Bin>> {
-        let counters: Vec<u32> = self.buffer(&self.scene.counters, 0, u64::from(COUNTER_WORDS) * 4)?;
+        let kept = self.kept_list.as_ref().ok_or("no frame was shown")?;
+        let counters: Vec<u32> = self.buffer(&self.scene()?.counters, 0, u64::from(COUNTER_WORDS) * 4)?;
         let size = size_of::<GpuVisibleCluster>() as u64;
         let count = u64::from(counters[C_VISIBLE as usize].clamp(1, VISIBLE_CAP));
-        let visible: Vec<GpuVisibleCluster> = self.buffer(&self.scene.visible_clusters, 0, count * size)?;
+        let visible: Vec<GpuVisibleCluster> = self.buffer(&self.scene()?.visible_clusters, 0, count * size)?;
         let mut list = BTreeMap::new();
         for (number, bin) in [(BIN_OPAQUE, Bin::Opaque), (BIN_MASKED, Bin::Masked), (BIN_SOFTWARE, Bin::Software)] {
             let count = u64::from(counters[(C_RASTER + number) as usize].min(VISIBLE_CAP));
@@ -533,7 +501,7 @@ impl Stage {
                 continue;
             }
             let from = u64::from(number * VISIBLE_CAP) * 4;
-            let places: Vec<u32> = self.buffer(&self.kept_list, from, count * 4)?;
+            let places: Vec<u32> = self.buffer(kept, from, count * 4)?;
             let named = |at: &u32| visible.get(*at as usize).map(|v| ((v.instance, v.cluster), bin));
             list.extend(places.iter().filter_map(named));
         }
@@ -546,32 +514,32 @@ impl Stage {
 
     /// Changes when a page of a shadow map gets another place or loses it.
     pub fn shadow_table_print(&self) -> Outcome<u32> {
-        let table: Vec<u32> = self.buffer(&self.scene.shadow_table, 0, self.scene.shadow_table.size())?;
+        let table: Vec<u32> = self.buffer(&self.scene()?.shadow_table, 0, self.scene()?.shadow_table.size())?;
         Ok(table.iter().fold(0x811c_9dc5, |print, word| (print ^ word).wrapping_mul(0x0100_0193)))
     }
 
     /// The light of a frame in cd/m², with the picture moved by `jitter` pixels.
     pub fn shoot(&mut self, jitter: [f32; 2]) -> Outcome<Vec<Vec3>> {
-        let [width, height] = self.targets.size.map(|size| size as f32);
+        let [width, height] = self.targets()?.size.map(|size| size as f32);
         self.jitter = Vec2::from(jitter) * 2.0 / Vec2::new(width, height);
-        let encoder = self.record(|_, _| ());
-        let texels: Vec<[u32; 2]> = self.read(encoder, &self.targets.hdr.texture)?;
+        let encoder = self.record();
+        let texels: Vec<[u32; 2]> = self.read(encoder, &self.targets()?.hdr.texture)?;
         self.jitter = Vec2::ZERO;
         Ok(texels.into_iter().map(|[a, b]| Vec3::new(half(a & 0xffff), half(a >> 16), half(b & 0xffff))).collect())
     }
 
     /// A colour for each cluster, darker where it turns away from the eye.
     pub fn clusters(&mut self) -> Outcome<Clusters> {
-        let encoder = self.record(|_, _| ());
+        let encoder = self.record();
         self.device.submit(encoder);
         let empty = || self.device.encoder("read back");
-        let ids: Vec<[u32; 2]> = self.read(empty(), &self.targets.visibility.texture)?;
-        let normals: Vec<u32> = self.read(empty(), &self.targets.gb_normal.texture)?;
+        let ids: Vec<[u32; 2]> = self.read(empty(), &self.targets()?.visibility.texture)?;
+        let normals: Vec<u32> = self.read(empty(), &self.targets()?.gb_normal.texture)?;
         let drawn = self.drawn()?;
         let visible = drawn.clusters;
         let size = size_of::<GpuVisibleCluster>() as u64;
         let list: Vec<GpuVisibleCluster> =
-            self.buffer(&self.scene.visible_clusters, 0, u64::from(visible.max(1)) * size)?;
+            self.buffer(&self.scene()?.visible_clusters, 0, u64::from(visible.max(1)) * size)?;
         let eye = self.world.views[0].camera.rotation * Vec3::Z;
         let pixel = |([cluster, _], normal): (&[u32; 2], &u32)| {
             let Some(shown) = cluster.checked_sub(1).and_then(|at| list.get(at as usize)) else {
@@ -589,64 +557,43 @@ impl Stage {
     /// GPU time of each step, the lower quartile of 40 frames.
     pub fn times(&mut self) -> Outcome<String> {
         const RUNS: usize = 40;
-        if !self.gpu.caps.timestamps {
-            return Ok("this device has no timestamps".into());
-        }
-        let count = FRAME.len() as u32 + 1;
-        let description = wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count };
-        let queries = self.gpu.device.create_query_set(&description);
-        let answer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("timestamps"),
-            size: u64::from(count) * 8,
-            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let mut times = vec![vec![]; FRAME.len()];
+        self.render.time_steps(true);
+        let mut times: Vec<(&'static str, Vec<f32>)> = vec![];
         for run in 0..RUNS * 3 / 2 {
-            // A compute pass with nothing in it writes the time at which the work before it is done.
-            let mut encoder = self.record(|number, encoder| {
-                encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: None,
-                    timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
-                        query_set: &queries,
-                        beginning_of_pass_write_index: Some(number as u32),
-                        end_of_pass_write_index: None,
-                    }),
-                });
-            });
-            encoder.resolve_query_set(&queries, 0..count, &answer, 0);
-            self.device.submit(encoder);
-            let ticks: Vec<u64> = self.buffer(&answer, 0, answer.size())?;
+            self.frame_ms()?;
+            let now = &self.stats().gpu_ms;
+            times.resize_with(now.len(), Default::default);
             // The first ones only raise the GPU's clock.
-            if run >= RUNS / 2 {
-                let period = f64::from(self.gpu.queue.get_timestamp_period()) / 1e6;
-                for (times, pair) in times.iter_mut().zip(ticks.windows(2)) {
-                    times.push(pair[1].saturating_sub(pair[0]) as f64 * period);
-                }
+            for (sum, (step, ms)) in times.iter_mut().zip(now).filter(|_| run >= RUNS / 2) {
+                sum.0 = step;
+                sum.1.push(*ms);
             }
         }
-        let quartiles: Vec<f64> = times
-            .into_iter()
-            .map(|mut times| {
-                times.sort_by(f64::total_cmp);
-                times[times.len() / 4]
-            })
-            .collect();
-        if quartiles.iter().all(|ms| *ms == 0.0) {
+        self.render.time_steps(false);
+        if times.is_empty() {
+            return Ok("this device has no timestamps".into());
+        }
+        let quartile = |(step, mut times): (&'static str, Vec<f32>)| {
+            times.sort_by(f32::total_cmp);
+            (step, times[times.len() / 4])
+        };
+        let quartiles: Vec<_> = times.into_iter().map(quartile).collect();
+        if quartiles.iter().all(|(_, ms)| *ms == 0.0) {
             // Metal leaves out a pass with nothing in it.
             return Ok("the timestamps of this device stay 0".into());
         }
-        let shown = FRAME.iter().zip(&quartiles).filter(|(_, ms)| **ms > 0.004);
-        let shown: Vec<_> = shown.map(|(step, ms)| format!("{} {ms:.3}", step.name())).collect();
-        Ok(format!("{:.2} ms on the GPU: {}", quartiles.iter().sum::<f64>(), shown.join(", ")))
+        let shown = quartiles.iter().filter(|(_, ms)| *ms > 0.004);
+        let shown: Vec<_> = shown.map(|(step, ms)| format!("{step} {ms:.3}")).collect();
+        Ok(format!("{:.2} ms on the GPU: {}", quartiles.iter().map(|(_, ms)| ms).sum::<f32>(), shown.join(", ")))
     }
 
     pub fn memory(&self) -> String {
         const MB: f64 = 1e6;
-        let heap = f64::from(self.scene.capacity.heap_pages) * PAGE_BYTES as f64 / MB;
-        let used = f64::from(self.passes.stream.stats().pages_resident) * PAGE_BYTES as f64 / MB;
+        let heap = self.render.scene().map_or(0, |scene| scene.capacity.heap_pages);
+        let heap = f64::from(heap) * PAGE_BYTES as f64 / MB;
+        let used = f64::from(self.stats().pages_resident) * PAGE_BYTES as f64 / MB;
         let textures = self.texture_bytes as f64 / MB;
-        let all = self.gpu.device.generate_allocator_report().map_or("unknown".into(), |report| {
+        let all = self.device.device.generate_allocator_report().map_or("unknown".into(), |report| {
             format!(
                 "{:.0} MB in use of {:.0} MB taken",
                 report.total_allocated_bytes as f64 / MB,
@@ -666,7 +613,7 @@ impl Stage {
         let (width, height) = (texture.width(), texture.height());
         let used = width as usize * size_of::<T>();
         let row = (used as u32).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let staging = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let staging = self.device.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("read back"),
             size: u64::from(row) * u64::from(height),
             usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,

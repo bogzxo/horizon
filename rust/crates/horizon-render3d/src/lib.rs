@@ -22,6 +22,7 @@ pub mod cull;
 pub mod debug;
 pub mod fog;
 pub mod frame;
+mod forecast;
 mod fresh;
 pub mod gi;
 pub mod glass;
@@ -40,7 +41,8 @@ pub mod shadow;
 pub mod sky;
 pub mod stream;
 pub mod view;
+pub mod wind;
 
 pub use api::*;
-pub use renderer::Render3D;
+pub use renderer::{BeforeStep, HeldStill, Render3D};
 pub use seam::{Caps3D, GpuLayer, GpuLayers, HardwareRaster, SoftwareRaster};
