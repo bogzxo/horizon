@@ -302,4 +302,19 @@ mod on_the_gpu {
         assert_ne!(bench.slots(4, &mesh)[0], NONE);
         assert_eq!(bench.stream.stats().pages_resident, 1);
     }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_heap_grows_and_keeps_its_pages() {
+        let mut bench = Bench::new(|c| c.heap_pages = 1);
+        bench.scene.most_heap_pages = 100;
+        let mesh = three_levels();
+        bench.world.meshes.push((MeshHandle(0), Arc::new(mesh.clone())));
+        for _ in 0..5 {
+            bench.frame(&[2, 3]);
+        }
+        // Rounded up to a whole step, but not past the end.
+        assert_eq!(bench.scene.capacity.heap_pages, 100);
+        assert!(bench.slots(0, &mesh).iter().all(|slot| *slot != NONE), "growing loses no page");
+    }
 }

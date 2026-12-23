@@ -16,7 +16,7 @@ use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
 use crate::resources::*;
-use crate::shaders::{CLASSIFY, COMMON, GEOMETRY, PROTOTYPE, RESOLVE, SHADE, TYPES};
+use crate::shaders::{CLASSIFY, COMMON, GEOMETRY, PROTOTYPE, RESOLVE, SHADE, TYPES, WIND};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -52,7 +52,7 @@ const fn shade_pass(entry: &'static str) -> PassDesc {
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 8,
-        shader: &[COMMON, TYPES, GEOMETRY, RESOLVE, PROTOTYPE, SHADE],
+        shader: &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, PROTOTYPE, SHADE],
         groups: SHADE_GROUPS,
     }
 }
@@ -77,7 +77,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 5,
-        shader: &[COMMON, TYPES, GEOMETRY, RESOLVE, PROTOTYPE, SHADE],
+        shader: &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, PROTOTYPE, SHADE],
         groups: &[&[uniform::<GpuView>(0, C), texture_uint(1, C), written(6, MOTION_FORMAT), texture_depth(9, C)], GEOMETRY_GROUP],
     },
 ];

@@ -42,7 +42,7 @@ pub use jobs::{Jobs, SerialJobs};
 use gpu::{BVH_LEAF, GpuBvhNode, GpuClusterHeader, GpuMesh, HMeshHeader, HMeshPage, NONE, PAGE_BYTES, PAGE_WORDS};
 
 /// Part of the cache key of a cooked mesh. Raise it whenever the same input cooks to other bytes.
-pub const BUILDER_VERSION: u32 = 3;
+pub const BUILDER_VERSION: u32 = 4;
 pub const HMESH_MAGIC: [u8; 8] = *b"HZMESH01";
 pub const HMESH_VERSION: u32 = 2;
 /// `parent_error` of a root cluster. Finite, so that it can be multiplied without making a NaN.
@@ -234,8 +234,15 @@ pub fn gpu_mesh(header: &HMeshHeader, cluster_base: u32, bvh_base: u32) -> GpuMe
         cluster_base,
         cluster_count: header.cluster_count,
         material_slots: header.material_slot_count,
-        flags: 0,
+        flags: header.flags & (gpu::CLUSTER_SWAYS | 31 << gpu::SWAY_SHIFT | 31 << gpu::ROOM_SHIFT),
     }
+}
+
+/// The bits of `layout_bits` for a cluster that sways. A vertex with full weights moves by 2 to the power of `steps` steps
+/// on the grid in the strongest wind, and `grid_step` is the size of one.
+pub fn sway_bits(steps: u32, grid_step: f32) -> u32 {
+    let room = (grid_step.log2() + steps.min(31) as f32).ceil() as i32 + 16;
+    gpu::CLUSTER_SWAYS | steps.min(31) << gpu::SWAY_SHIFT | (room.clamp(0, 31) as u32) << gpu::ROOM_SHIFT
 }
 
 /// Where a mesh's pages come from: memory, a file, a range of a pack, or HTTP ranges on the web.

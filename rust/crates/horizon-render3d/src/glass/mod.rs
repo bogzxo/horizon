@@ -20,7 +20,7 @@ use crate::material::textures::map_bindings;
 use crate::pass::*;
 use crate::probe::{LOOKUP, TRACE};
 use crate::resources::*;
-use crate::shaders::{COMMON, GEOMETRY, GI, GLASS, LIGHTING, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES};
+use crate::shaders::{COMMON, GEOMETRY, GI, GLASS, LIGHTING, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES, WIND};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::linear_sampler;
 use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, bind, filtering, texture_smooth};
@@ -111,7 +111,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 8,
-        shader: &[COMMON, TYPES, GEOMETRY, RESOLVE, PROTOTYPE, SHADE, TILES, ON_TILES, SURFACE],
+        shader: &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, PROTOTYPE, SHADE, TILES, ON_TILES, SURFACE],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),

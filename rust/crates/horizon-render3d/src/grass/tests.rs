@@ -4,8 +4,9 @@ use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::primitives;
 
 use super::*;
-use crate::light::tests::{Stage, looking};
+use crate::light::tests::{Stage, half, looking};
 use crate::raster::hardware::rig::Rig;
+use crate::wind::Wind;
 use crate::{Settings3D, View3D};
 
 const SIZE: [u32; 2] = [640, 400];
@@ -43,5 +44,57 @@ fn grass_grows_where_the_map_says() {
         assert!([1, 5, 9].iter().all(|i| draws[*i] > 0 && u64::from(draws[*i]) < ROOM));
         stage.world.grass.clear();
         assert!(stage.shoot(&rig).hdr == bare.hdr, "{}: something of it stays", rig.name);
+    });
+}
+
+/// Without the way a blade came from the antialiasing would smear a meadow in the wind.
+#[test]
+#[ignore = "needs a GPU"]
+fn grass_in_the_wind_knows_where_it_came_from() {
+    Rig::each(module_path!(), "grass_in_the_wind_knows_where_it_came_from", |rig| {
+        let camera = looking(Vec3::new(0.0, 0.6, 0.0), Vec3::new(0.0, 0.0, -3.0));
+        let settings = Settings3D { gtao: false, bloom: false, taa: false, ..Default::default() };
+        let mut stage = Stage::new(&rig, View3D { extent: SIZE, camera, previous: camera, settings, ..Default::default() });
+        stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], ambient: [1.0; 3], ..Zeroable::zeroed() };
+        let samples = (0..40 * 40).map(|_| GrassField::sample(0.0, 1.0)).collect();
+        // Few and wide blades, so that a pixel mostly has the same one before and after.
+        let field = GrassField { origin: Vec2::splat(-10.0), spacing: 0.5, size: [40; 2], samples, blades: 60.0, blade_width: 0.04, ..Default::default() };
+        stage.world.grass.push(field);
+        let mut shoot = |time: f64| {
+            stage.world.wind = Wind { direction: Vec2::new(1.0, 0.3), strength: 1.0, time };
+            let shot = stage.shoot(&rig);
+            let encoder = rig.device.encoder("read back");
+            let motion = rig.read(encoder, &[(&stage.targets.motion.texture, wgpu::TextureAspect::All, 1)]).remove(0);
+            (shot, motion)
+        };
+        let _ = shoot(2.0);
+        let (before, _) = shoot(2.0);
+        let (now, motion) = shoot(2.05);
+        let [width, height] = SIZE.map(|n| n as usize);
+        let (mut there, mut here, mut count, mut moved) = (0.0, 0.0, 0, 0);
+        for y in 0..height {
+            for x in 0..width {
+                let at = y * width + x;
+                if now.depth[at] == 0.0 {
+                    continue;
+                }
+                let by = Vec2::new(half(motion[at] & 0xffff), half(motion[at] >> 16)) * Vec2::new(width as f32, height as f32);
+                if by.length() < 1.0 {
+                    continue;
+                }
+                let from = (Vec2::new(x as f32, y as f32) + 0.5 - by).floor();
+                if from.x < 0.0 || from.y < 0.0 || from.x >= width as f32 || from.y >= height as f32 {
+                    continue;
+                }
+                let off = |place: usize| (before.depth[place] - now.depth[at]).abs() / now.depth[at];
+                there += off(from.y as usize * width + from.x as usize).min(0.2);
+                here += off(at).min(0.2);
+                count += 1;
+                moved += usize::from(by.length() > 3.0);
+            }
+        }
+        let [there, here] = [there, here].map(|sum: f32| sum / count as f32);
+        println!("{}: {count} pixels moved, {moved} by more than 3; depth off by {there:.4} where they came from and {here:.4} where they are", rig.name);
+        assert!(count > 10_000 && there < 0.5 * here, "{}", rig.name);
     });
 }

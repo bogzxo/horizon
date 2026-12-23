@@ -20,6 +20,8 @@ pub const CULL: &str = include_str!("wgsl/cull.wgsl");
 pub const ARGS: &str = include_str!("wgsl/args.wgsl");
 pub const HZB: &str = include_str!("wgsl/hzb.wgsl");
 pub const GEOMETRY: &str = include_str!("wgsl/geometry.wgsl");
+/// Goes with every module that decodes vertices for a camera, which has to have a `view`.
+pub const WIND: &str = include_str!("wgsl/wind.wgsl");
 pub const MESH: &str = include_str!("wgsl/mesh.wgsl");
 pub const RASTER: &str = include_str!("wgsl/raster.wgsl");
 pub const RESOLVE: &str = include_str!("wgsl/resolve.wgsl");

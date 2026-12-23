@@ -198,8 +198,9 @@ fn cs_shade_foliage(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invo
     shade(group, local.xy, FOLIAGE);
 }
 
-/// Whether an instance is where it was in the last frame.
-fn stands(instance: u32) -> bool {
+/// Whether a cluster is where it was in the last frame.
+fn stands(cluster: u32, instance: u32) -> bool {
+    if sways(cluster, instance) { return false; }
     let now = instances[instance].world;
     let before = instances[instance].prev_world;
     return all(now[0] == before[0]) && all(now[1] == before[1]) && all(now[2] == before[2]);
@@ -216,7 +217,7 @@ fn cs_motion(@builtin(global_invocation_id) id: vec3<u32>) {
         // Infinitely far away in a perspective view, where w is 0 and only the camera's turn counts.
         let far = view.inv_view_proj * vec4<f32>(ndc, 0.0, 1.0);
         moved = motion_from(vec4<f32>(far.xyz + far.w * (view.camera_pos - view.prev_camera_pos), far.w), far);
-    } else if stands(visible_clusters[visible.x - 1u].instance) {
+    } else if stands(visible_clusters[visible.x - 1u].cluster, visible_clusters[visible.x - 1u].instance) {
         // Nearly everything. The depth knows the place, so the triangle need not be fetched again.
         let at = view.inv_view_proj * vec4<f32>(ndc, textureLoad(depth_map, pixel, 0), 1.0);
         let now = at.xyz / at.w;

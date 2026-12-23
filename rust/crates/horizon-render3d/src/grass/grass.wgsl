@@ -6,8 +6,8 @@
 //   vs_grass, fs_grass  the blades, straight into the G-buffer and the depth
 //
 // With the distance blades go one by one, always the ones with the highest numbers, and those that stay grow wider.
-// So the ground stays covered alike, and nothing jumps. Put it after common.wgsl, types.wgsl, geometry.wgsl and
-// resolve.wgsl, whose motion it uses.
+// So the ground stays covered alike, and nothing jumps. Put it after common.wgsl, types.wgsl, geometry.wgsl, wind.wgsl
+// and resolve.wgsl, whose motion it uses.
 struct Field {
     origin: vec2<f32>,                // of sample 0, in world space
     spacing: f32,                     // metres between two samples
@@ -92,8 +92,9 @@ fn cs_grass(@builtin(global_invocation_id) id: vec3<u32>) {
     if density <= 0.0 { return; }
     let tall = field.blade_height * 1.5;
     let middle = vec3<f32>(corner.x + 0.5, 0.5 * (low + high + tall), corner.y + 0.5) - view.camera_pos;
-    // Blades lean over the edge of their square by up to their height.
-    let extent = vec3<f32>(0.5 + tall, 0.5 * (high - low + tall), 0.5 + tall);
+    // Blades lean over the edge of their square by up to their height, and the wind carries them further.
+    let over = tall * select(1.0, 1.5, max(view.detail.z, view.detail.w) > 0.0);
+    let extent = vec3<f32>(0.5 + over, 0.5 * (high - low + tall), 0.5 + over);
     for (var i = 0u; i < 5u; i++) {
         let plane = view.planes[i];
         if dot(plane.xyz, middle) + plane.w < -dot(abs(plane.xyz), extent) { return; }
@@ -119,11 +120,17 @@ struct Blade {
     @location(2) up: f32,                 // 0 at the root and 1 at the tip
     @location(3) @interpolate(flat) shade: f32,
     @location(4) @interpolate(flat) open: f32,   // the share of the sky that a root sees
+    @location(5) blown: vec3<f32>,        // from here to where the wind had it in the last frame
+}
+/// How far the wind has carried a tip off. It bends the blade and doesn't make it longer, so the tip comes down.
+fn tip_in_wind(phase: u32, height: f32, before: bool) -> vec3<f32> {
+    let off = carried(phase, 0.6 * height, 0.1 * height, before);
+    return off - vec3<f32>(0.0, 0.5 * dot(off, off) / max(height, 1.0e-4), 0.0);
 }
 
 @vertex
 fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Blade {
-    let nothing = Blade(vec4<f32>(2.0, 2.0, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 0.0, 0.0, 1.0);
+    let nothing = Blade(vec4<f32>(2.0, 2.0, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 0.0, 0.0, 1.0, vec3<f32>(0.0));
     let bends = select(select(0u, 1u, DETAIL == 1u), 2u, DETAIL == 0u);
     let corners = (bends * 2u + 1u) * 3u;
     let bundle = bundles[DETAIL * ROOM + instance];
@@ -150,7 +157,10 @@ fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let lean = height * (0.2 + 0.6 * b.z * clump.z);
     // A quadratic curve from the root over a knee to the tip.
     let knee = vec3<f32>(0.0, height * 0.75, 0.0) + facing * lean * 0.15;
-    let tip = vec3<f32>(0.0, height - lean * 0.25, 0.0) + facing * lean;
+    // A gust goes over the meadow, and neighbours follow it a little apart.
+    let phase = gust_phase(root) + u32(b.x * 8.0);
+    let blown = tip_in_wind(phase, height, false);
+    let tip = vec3<f32>(0.0, height - lean * 0.25, 0.0) + facing * lean + blown;
 
     // Two corners a bend, and one at the tip: the strip as separate triangles.
     let index = (vertex % corners) / 3u;
@@ -174,7 +184,8 @@ fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let own = normalize(cross(across, along));
     let front = own * select(1.0, -1.0, dot(own, eye) > 0.0);
     let normal = normalize(front + across * (edge * 0.5) + ground_here.normal * 1.4);
-    return Blade(view.view_proj * vec4<f32>(position, 1.0), position, normal, t, 0.75 + 0.35 * clump.x + 0.2 * (b.x - 0.5), exp(-1.3 * cover(ground_here.density)));
+    return Blade(view.view_proj * vec4<f32>(position, 1.0), position, normal, t, 0.75 + 0.35 * clump.x + 0.2 * (b.x - 0.5), exp(-1.3 * cover(ground_here.density)),
+        (tip_in_wind(phase, height, true) - blown) * t * t);
 }
 
 @vertex
@@ -226,7 +237,7 @@ fn fs_grass(in: Blade) -> Written {
     out.normal = pack2x16snorm(select(folded, p, n.z >= 0.0));
     out.params = vec4<f32>(0.6, mix(in.open, 1.0, in.up), THROUGH, f32(FOLIAGE) / 255.0);
     out.emissive = vec4<f32>(0.0);
-    let before = in.position + view.camera_pos - view.prev_camera_pos;
+    let before = in.position + in.blown + view.camera_pos - view.prev_camera_pos;
     out.motion = pack2x16float(motion_from(vec4<f32>(before, 1.0), vec4<f32>(in.position, 1.0)));
     return out;
 }
