@@ -212,8 +212,9 @@ mod tests {
         /// Who was opened, and how to say that it is gone.
         opened: Vec<(&'static str, Lost)>,
         plays: bool,
-        /// Whether a stream asks for samples.
+        /// Whether the stream has stopped asking for samples.
         dead: bool,
+        facts: Option<Arc<Facts>>,
     }
 
     #[derive(Clone, Default)]
@@ -223,22 +224,20 @@ mod tests {
         type Stream = ();
 
         fn chosen(&mut self) -> Option<String> {
-            Some(self.0.lock().unwrap().chosen?.into())
+            let system = self.0.lock().unwrap();
+            // Asked at every check, so a living stream has always asked for more since the last one, however slow the
+            // computer is.
+            if let Some(facts) = system.facts.as_ref().filter(|_| !system.dead) {
+                facts.note_asked();
+            }
+            Some(system.chosen?.into())
         }
 
         fn open(&mut self, lost: Lost, facts: &Arc<Facts>) -> Result<((), u32, u16), AudioError> {
             let mut system = self.0.lock().unwrap();
             let name = system.chosen.ok_or_else(|| AudioError::Unsupported("nothing to play on".into()))?;
             system.opened.push((name, lost));
-            let (asks, facts) = (self.0.clone(), Arc::downgrade(facts));
-            std::thread::spawn(move || {
-                while let Some(facts) = facts.upgrade() {
-                    if !asks.lock().unwrap().dead {
-                        facts.note_asked();
-                    }
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-            });
+            system.facts = Some(facts.clone());
             Ok(((), 44_100, 2))
         }
 
