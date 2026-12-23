@@ -188,6 +188,8 @@ pub struct CodeEditor {
     scroll_ease_y: crate::motion::SmoothScroll,
     /// A jump moved the caret and the next tick with a size brings it into view.
     reveal_pending: bool,
+    /// How many pixels at the top of the view something lies over for the pending jump.
+    reveal_below: f32,
     /// The caret, scroll and view size a jump left, so a view resized right after it keeps the caret in view.
     revealed: Option<(TextPosition, Vec2, Vec2)>,
     scroll_dirty: bool,
@@ -468,6 +470,7 @@ impl CodeEditor {
             gutter_pad: 10.0,
             scroll: Default::default(),
             reveal_pending: false,
+            reveal_below: 0.,
             revealed: None,
             scroll_ease_y: crate::motion::SmoothScroll::with_omega(
                 crate::motion::ScrollEase::CODE_EDITOR_OMEGA,
@@ -2331,11 +2334,16 @@ impl CodeEditor {
         self.reveal_caret_if_folded();
         let before = self.scroll.get().y;
         self.ensure_caret_visible(bounds, font);
-        if self.scroll.get().y != before {
-            let row_h = self.effective_line_height(font);
-            let top = self.visual_row_of_pos(bounds, font, self.doc.caret()) as f32 * row_h;
+        let row_h = self.effective_line_height(font);
+        let top = self.visual_row_of_pos(bounds, font, self.doc.caret()) as f32 * row_h;
+        let covered = self
+            .reveal_below
+            .clamp(0., (bounds.height - row_h * 3.).max(0.));
+        let hidden = covered > 0. && top - self.scroll.get().y < covered;
+        if self.scroll.get().y != before || hidden {
             let max = self.max_scroll(bounds, font).y;
-            self.scroll.get_mut().y = (top + row_h * 0.5 - bounds.height * 0.5).clamp(0., max);
+            let middle = (covered + bounds.height) * 0.5;
+            self.scroll.get_mut().y = (top + row_h * 0.5 - middle).clamp(0., max);
         }
     }
 
