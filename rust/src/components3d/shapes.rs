@@ -391,10 +391,15 @@ fn forget_unused(world: &mut World, old: &[ShapeKey]) {
 }
 
 /// Names the collider of a block. Equal blocks have equal names.
-fn block_key(block: &PrototypeBlock3D) -> ShapeKey {
-    let PrototypeBlock3D { shape, size, steps, sides, thickness, opening, angle, radius, .. } = block;
-    let mut bytes = [0; 13 * 4];
-    let numbers = [size.x, size.y, size.z, *thickness, opening.x, opening.y, opening.z, opening.w, *angle, *radius];
+pub(super) fn block_key(block: &PrototypeBlock3D) -> ShapeKey {
+    let PrototypeBlock3D { shape, size, steps, sides, thickness, angle, radius, .. } = block;
+    let mut bytes = [0; 25 * 4];
+    let mut numbers = [0.0; 22];
+    numbers[..6].copy_from_slice(&[size.x, size.y, size.z, *thickness, *angle, *radius]);
+    let openings = [block.opening, block.opening_back, block.opening_left, block.opening_right];
+    for (place, opening) in numbers[6..].as_chunks_mut::<4>().0.iter_mut().zip(openings) {
+        *place = opening.to_array();
+    }
     let words = [*shape as u32, (*steps).into(), (*sides).into()].into_iter().chain(numbers.map(f32::to_bits));
     debug_assert_eq!(size_of_val(&numbers) + 3 * 4, bytes.len());
     for (place, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {

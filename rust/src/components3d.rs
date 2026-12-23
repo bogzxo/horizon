@@ -92,6 +92,10 @@ pub struct PrototypeBlock3D {
     /// x, y, width and height of a hole, from the middle of the wall's bottom edge. A room has it in its
     /// front wall, unless it has no width or height.
     pub opening: Vec4,
+    /// The same for the other walls of a room, seen from outside. Without a width there is none.
+    pub opening_back: Vec4,
+    pub opening_left: Vec4,
+    pub opening_right: Vec4,
     /// How far curved stairs turn.
     pub angle: f32,
     /// Inner radius of curved stairs.
@@ -110,6 +114,9 @@ impl Default for PrototypeBlock3D {
             sides: 32,
             thickness: 0.3,
             opening: Vec4::new(0.0, 0.0, 1.0, 2.0),
+            opening_back: Vec4::ZERO,
+            opening_left: Vec4::ZERO,
+            opening_right: Vec4::ZERO,
             angle: 90.0,
             radius: 1.0,
             csg: BlockCsg3D::None,
@@ -120,6 +127,12 @@ impl Default for PrototypeBlock3D {
 impl PrototypeBlock3D {
     /// The block its mesh, collider and distance function are made from.
     pub fn spec(&self) -> BlockSpec {
+        let walls = [
+            (RoomSide::Front, self.opening),
+            (RoomSide::Back, self.opening_back),
+            (RoomSide::Left, self.opening_left),
+            (RoomSide::Right, self.opening_right),
+        ];
         let Self { steps, sides, thickness, opening, angle, radius, .. } = *self;
         let shape = match self.shape {
             BlockKind3D::Box => BlockShape::Box,
@@ -134,9 +147,10 @@ impl PrototypeBlock3D {
             BlockKind3D::WindowWall => BlockShape::WindowWall { opening },
             BlockKind3D::HollowRoom => BlockShape::HollowRoom {
                 thickness,
-                openings: (opening.z > 0.0 && opening.w > 0.0)
-                    .then_some(RoomOpening { side: RoomSide::Front, opening })
+                openings: walls
                     .into_iter()
+                    .filter(|(_, opening)| opening.z > 0.0 && opening.w > 0.0)
+                    .map(|(side, opening)| RoomOpening { side, opening })
                     .collect(),
             },
             BlockKind3D::Corridor => BlockShape::Corridor { thickness },

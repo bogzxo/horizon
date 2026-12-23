@@ -183,7 +183,10 @@ fn block() -> ComponentType<PrototypeBlock3D> {
     let block = fields!(block; bool: collide; float: thickness, angle, radius;)
         .uint("steps", |c| c.steps.into(), |c, v| c.steps = count(v))
         .uint("sides", |c| c.sides.into(), |c, v| c.sides = count(v))
-        .vec4("opening", |c| c.opening.to_array(), |c, v| c.opening = v.into());
+        .vec4("opening", |c| c.opening.to_array(), |c, v| c.opening = v.into())
+        .vec4("opening_back", |c| c.opening_back.to_array(), |c, v| c.opening_back = v.into())
+        .vec4("opening_left", |c| c.opening_left.to_array(), |c, v| c.opening_left = v.into())
+        .vec4("opening_right", |c| c.opening_right.to_array(), |c, v| c.opening_right = v.into());
     choice!(block, csg: BlockCsg3D { "none" = None, "subtract" = Subtract, "union" = Union })
 }
 
