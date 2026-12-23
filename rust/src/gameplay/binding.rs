@@ -38,6 +38,10 @@ impl Component for ScriptBinding {
             self.inbox.borrow_mut().push(*hit);
         }
     }
+
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
 }
 
 /// Makes `names` (the script's `behaviour` and `component` declarations) valid component types

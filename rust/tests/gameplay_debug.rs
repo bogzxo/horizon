@@ -223,9 +223,10 @@ impl Game {
     }
 }
 
-/// The state after each of `ticks`, of a game nobody disturbs.
+/// The state after each of `ticks`, of a game nobody disturbs, whose host relies on nobody to tell what changed.
 fn undisturbed(in_space: bool, ticks: usize) -> Vec<(String, String)> {
     let mut game = Game::new(in_space);
+    game.host.look_at_everything(true);
     (0..ticks)
         .map(|_| {
             game.step();
@@ -247,6 +248,11 @@ fn a_game_that_stops_anywhere_ends_up_in_the_same_place() {
     const TICKS: usize = 60;
     for in_space in [false, true] {
         let was = undisturbed(in_space, TICKS);
+        let mut game = Game::new(in_space);
+        for (tick, was) in was.iter().enumerate() {
+            game.step();
+            same(tick, &game.state(), was);
+        }
         let mut lines = std::collections::BTreeSet::new();
         for seed in 0..12u64 {
             let mut random = Random(seed * 77 + 5);

@@ -14,7 +14,11 @@ pub struct ComponentNames {
     pub entries: Vec<(String, String)>,
 }
 
-impl Component for ComponentNames {}
+impl Component for ComponentNames {
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
 
 impl ComponentNames {
     /// The full type name an instance name stands for.

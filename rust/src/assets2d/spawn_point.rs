@@ -33,7 +33,11 @@ impl Default for SpawnPoint2D {
     }
 }
 
-impl Component for SpawnPoint2D {}
+impl Component for SpawnPoint2D {
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
 
 impl SpawnPoint2D {
     pub fn new(slot: i32) -> Self {

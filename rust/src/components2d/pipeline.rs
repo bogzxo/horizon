@@ -131,7 +131,11 @@ pub struct PipelineSettings2D {
     pub exposure: f32,
 }
 
-impl Component for PipelineSettings2D {}
+impl Component for PipelineSettings2D {
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
 
 impl Default for PipelineSettings2D {
     fn default() -> Self {

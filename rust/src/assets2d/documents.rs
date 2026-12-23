@@ -31,7 +31,11 @@ pub(super) const NONSPATIAL_PROPERTY: &str = "__horizon_nonspatial";
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EntityLayer(pub i32);
 
-impl Component for EntityLayer {}
+impl Component for EntityLayer {
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
 
 /// A parsed `transform_2d` block.
 #[derive(Debug, Clone, PartialEq)]

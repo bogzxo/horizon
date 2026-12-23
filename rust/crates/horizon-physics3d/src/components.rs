@@ -162,6 +162,9 @@ macro_rules! physical {
             fn fixed_update(&mut self, ctx: &mut Context<'_>, dt: f32) {
                 Physics3D::request(ctx, dt);
             }
+            fn stays_as_it_is(&self) -> bool {
+                true
+            }
             $(fn active_changed(&mut self, owner: EntityId, resources: &mut Resources, active: bool) {
                 if !active {
                     Physics3D::drop_collider(resources, owner, &Source::$source(self.clone()));

@@ -89,7 +89,11 @@ const SPRITE_MAPS: [(&str, &[&str]); 3] = [
     ("EmissivePath", &["EmissivePath", "EmissiveMap", "EmissiveMapPath"]),
 ];
 
-impl Component for SpriteSource {}
+impl Component for SpriteSource {
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
 
 /// Where a text's font came from, kept beside its [`Text2D`] so a scene can be written back.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -97,7 +101,11 @@ pub struct FontSource {
     pub font_path: String,
 }
 
-impl Component for FontSource {}
+impl Component for FontSource {
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
 
 const BLEND_MODES: &[&str] = &["Alpha", "Additive", "Multiply", "Premultiplied", "Replace"];
 const ALIGNMENTS: &[&str] = &["Left", "Center", "Right"];
