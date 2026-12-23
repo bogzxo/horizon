@@ -1588,6 +1588,88 @@ fn the_lit_image_has_the_shadows() {
     });
 }
 
+/// The edge of a plate far above the floor is as soft as the disc of the sun makes it. In the lit image a pixel is as bright
+/// as the part of the disc that rays see from there, for an edge of a few pixels and for one of a hundred.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn soft_edges_are_as_wide_as_the_sun() {
+    crate::raster::hardware::rig::Rig::each(module_path!(), "soft_edges_are_as_wide_as_the_sun", |rig| {
+        let mut world = yard([1280, 720], [8192, 8192]);
+        world.views = vec![looking(Vec3::new(0.5, 5.0, 4.0), Vec3::ZERO, [1280, 720], [8192, 8192])];
+        world.instances.truncate(1);
+        // Its edge throws its shadow through the middle of the picture, at a slant.
+        let sun = Vec3::new(0.3, -1.0, 0.2);
+        let (height, turn) = (30.0, Quat::from_rotation_y(0.4));
+        let middle = turn * Vec3::new(-20.0, 0.0, 0.0) - sun * height;
+        world.instances.push(instance(BOX, middle, turn, Vec3::new(40.0, 0.02, 60.0)));
+        world.environment.sun_direction = sun.normalize().into();
+        world.environment.sun_color = [1000.0; 3];
+        let mut stage = Stage::new(&rig, world.views[0].clone());
+        assert_eq!(stage.cook(&primitives::cuboid(Vec3::ONE)), BOX);
+        stage.world.instances = world.instances.clone();
+        stage.world.materials = vec![GpuMaterial { base_color: [0.8, 0.8, 0.8, 1.0], ..Default::default() }];
+        stage.world.instance_materials = vec![0; 2];
+        let scene = Rays::new(&world);
+        let side = sun.normalize().any_orthonormal_vector();
+        let other = side.cross(sun.normalize());
+        // How far above a surface the shadow map is asked, in parts of the distance to the camera. `sun_gap` takes three pixels
+        // against surfaces that shade themselves.
+        let crate::Projection3D::Perspective { fov } = world.views[0].camera.projection else { panic!("a flat camera") };
+        let lift = 3.0 * 2.0 * (fov.to_radians() * 0.5).tan() / 720.0;
+        let mut found = vec![];
+        for degrees in [0.1f32, 0.265, 1.0] {
+            let slope = degrees.to_radians().tan();
+            world.environment.sun_cos_radius = degrees.to_radians().cos();
+            stage.world.environment = world.environment;
+            stage.settle(&rig);
+            let shaded = stage.shoot(&rig).hdr;
+            stage.world.environment.flags &= !SUN_SHADOWS;
+            let open = stage.shoot(&rig).hdr;
+            let mut random = Random(5);
+            let (mut points, mut sum, mut worst) = (0, 0.0, 0.0f32);
+            for _ in 0..200_000 {
+                let pixel = [1278.0, 718.0].map(|side| 1 + (random.unit() * side) as u32);
+                // The four times four pixels that are counted lie around the corner of this one, and the lift moves all of the
+                // edge by about a pixel. Here it is about how soft the edge is, so the rays start there too.
+                let [Some((position, normal)), Some((next, _))] = [pixel, pixel.map(|p| p + 1)].map(|p| scene.seen(&world, p))
+                else {
+                    continue;
+                };
+                let position = (position + next) * 0.5;
+                let start = position + normal * position.distance(world.views[0].camera.position) * lift;
+                let reached = |radius: f32, angle: f32| {
+                    let way = side * (angle.cos() * radius) + other * (angle.sin() * radius) - sun.normalize();
+                    scene.first(start, way * 1000.0, 1.0).is_none()
+                };
+                // Where the whole rim of the disc is seen, or nothing of it, there is no soft edge.
+                let rim = (0..8).filter(|i| reached(slope, *i as f32 * std::f32::consts::FRAC_PI_4)).count();
+                if rim % 8 == 0 {
+                    continue;
+                }
+                // Evenly over the disc.
+                let open_to = |i: &i32| reached(((*i as f32 + 0.5) / 256.0).sqrt() * slope, *i as f32 * 2.399_963);
+                let right = (0..256).filter(open_to).count() as f32 / 256.0;
+                if !(0.02..0.98).contains(&right) {
+                    continue;
+                }
+                let at = (pixel[1] * 1280 + pixel[0]) as usize;
+                let off = shaded[at].x / open[at].x - right;
+                (points, sum, worst) = (points + 1, sum + off * off, worst.max(off.abs()));
+                if points == 2_000 {
+                    break;
+                }
+            }
+            let error = (sum / points as f32).sqrt();
+            println!("{}, a sun of {degrees} degrees: {error:.3} off at {points} points, at most {worst:.2}", rig.name);
+            found.push((points, error));
+        }
+        // Sixteen pixels with one read each and a search each are 0.08, 0.14 and 0.16 off, and these reads with an endlessly
+        // fine map 0.04, 0.02 and 0.01. The edge of the smallest sun is only some texels wide, and with those it is 0.05.
+        let right = |((points, error), most): (&(i32, f32), f32)| *points >= 1_000 && *error < most;
+        assert!(found.iter().zip([0.06, 0.05, 0.05]).all(right), "{}: {found:?}", rig.name);
+    });
+}
+
 /// A curtain whose lower half is cut away by its map throws the shadow of the upper half, and leaves of a
 /// one-sided material only throw one from their front.
 #[test]

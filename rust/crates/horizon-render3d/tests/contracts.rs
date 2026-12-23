@@ -277,6 +277,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < 16u; i++) {",
         "for (var round = 0u; round < 2u; round++) {",
         "for (var i = 0u; i < SAMPLES; i++) {",
+        "for (var i = 0u; i < LAMP_SUN_BITS; i++) {",
         "for (var probe = 0u; probe < 8u; probe++) {",
         "for (var way = 0u; way < 4u; way++) {",
         "for (var out = 1.0; out < 3.5 && weight <= 0.0; out += 1.0) {",

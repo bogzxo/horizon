@@ -170,7 +170,7 @@ struct SceneGroups {
 }
 
 /// `LAMP_*` in shadow.wgsl.
-const LAMP_SUN: u32 = 31;
+const LAMP_SUN: u32 = 28;
 const LAMP_OPEN: u32 = 32;
 const LAMP_ALONE: u32 = 33;
 
@@ -219,7 +219,7 @@ fn assign_slots(spheres: &[[f32; 4]], slots: &mut Vec<u32>) {
             slots.push(LAMP_OPEN);
             continue;
         }
-        let mut taken = 1 << LAMP_SUN;
+        let mut taken = u32::MAX << LAMP_SUN;
         for (other, slot) in spheres.iter().zip(slots.iter()).filter(|(_, slot)| **slot < LAMP_SUN) {
             let [dx, dy, dz] = [other[0] - x, other[1] - y, other[2] - z];
             let reach = other[3] + range;

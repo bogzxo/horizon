@@ -241,8 +241,9 @@ fn local_shadow(light: u32, light_position: vec3<f32>, source_radius: f32, posit
 // One read for the filter and one that finds how wide it is, for cs_shadow_bits.
 
 /// What `lamp_slots` holds for a light: its bit, `LAMP_OPEN` for one without shadows, or `LAMP_ALONE` when all bits are
-/// taken where it shines. The sun has the last bit.
-const LAMP_SUN = 31u;
+/// taken where it shines. The sun has the last bits, from `LAMP_SUN` on.
+const LAMP_SUN = 28u;
+const LAMP_SUN_BITS = 4u;
 const LAMP_OPEN = 32u;
 const LAMP_ALONE = 33u;
 /// The narrowest filter here, in texels. The pixels it is shared with make it wider.
@@ -320,17 +321,34 @@ fn local_tap(first: u32, source_radius: f32, from_light: vec3<f32>, distance: f3
     return local_ratio(first, from_light + shadow_spread(taps.edge, along, normal) * radius, normal, finest, far_off, level) <= 0.0;
 }
 
-/// Whether the sun reaches a point.
-fn sun_tap(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32, taps: ShadowTaps) -> bool {
-    if !has_sun_shadow() { return true; }
+/// Whether the sun reaches a point, asked at `LAMP_SUN_BITS` places of the filter, with a bit for each. They look for what
+/// throws the shadow together and all take the width it gives. With a search each, those that found nothing drew a hard
+/// edge into the middle of a soft one.
+fn sun_taps(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32, places: array<vec2<f32>, 4>) -> u32 {
+    if !has_sun_shadow() { return (1u << LAMP_SUN_BITS) - 1u; }
+    var taps = places;
     let normal = shadow_facing(shading, direction);
     let level = sun_level(position);
     let sharp = SHADOW_SHARP * shadow_views[level].texel_m;
     let slope = sqrt(max(1.0 - cos_radius * cos_radius, 0.0)) / max(cos_radius, 0.1);
     // Things up to 50 m away soften the edge. The search is as wide as the penumbra those would have.
     let search = max(slope * 50.0, sharp);
-    let gap = sun_gap(sun_filter_level(level, search), position + shadow_spread(taps.search, direction, normal) * search, normal);
+    let search_level = sun_filter_level(level, search);
+    let middle = max(sun_gap(level, position, normal), 0.0);
+    var gaps = middle;
+    var found = select(0.0, 1.0, middle > 0.0);
+    for (var i = 0u; i < LAMP_SUN_BITS; i++) {
+        let gap = max(sun_gap(search_level, position + shadow_spread(taps[i], direction, normal) * search, normal), 0.0);
+        gaps += gap;
+        found += select(0.0, 1.0, gap > 0.0);
+    }
     let axis = max(max(abs(direction.x), abs(direction.y)), abs(direction.z));
-    let radius = clamp(slope * max(gap, 0.0) / axis, sharp, search);
-    return sun_gap(sun_filter_level(level, radius), position + shadow_spread(taps.edge, direction, normal) * radius, normal) <= 0.0;
+    let radius = clamp(slope * gaps / max(found, 1.0) / axis, sharp, search);
+    let edge_level = sun_filter_level(level, radius);
+    var lit = 0u;
+    for (var i = 0u; i < LAMP_SUN_BITS; i++) {
+        let at = position + shadow_spread(taps[i], direction, normal) * radius;
+        lit |= select(0u, 1u << i, sun_gap(edge_level, at, normal) <= 0.0);
+    }
+    return lit;
 }

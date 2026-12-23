@@ -6,6 +6,9 @@
 // The places stay the same from frame to frame. When they turned, the edges crawled in a still picture: neighbouring
 // pixels share most of their places, so TAA took the noise for a change and followed it. A light whose slot is
 // `LAMP_ALONE` found no bit of its own, and lighting asks for its shadow itself.
+//
+// The sun is far brighter than what lies in its shadow, and its edges can be a hundred pixels wide. There one pixel in 16
+// is a step anybody sees. So each pixel reads four places of the filter for the sun, and four bits hold what it found.
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
 @group(0) @binding(2) var<uniform> froxel: GpuFroxelView;
@@ -28,6 +31,25 @@ const TILE = array<vec2<f32>, 16>(
     vec2<f32>(0.4644, 0.3559), vec2<f32>(0.3196, -0.4832), vec2<f32>(-0.3028, 0.6475), vec2<f32>(-0.4947, -0.5613),
     vec2<f32>(-0.4075, -0.3880), vec2<f32>(-0.4444, 0.4859), vec2<f32>(0.6071, -0.1947), vec2<f32>(0.2864, 0.2433),
     vec2<f32>(0.4501, 0.3369), vec2<f32>(0.3015, -0.4866), vec2<f32>(-0.4644, -0.5731), vec2<f32>(-0.4207, 0.6166));
+/// The same for the sun, four places for each pixel of a tile, spread evenly over the disc of the sun. With the clumps of
+/// `TILE` a wide edge had two jumps instead of a slope.
+const SUN_TILE = array<array<vec2<f32>, 4>, 16>(
+    array<vec2<f32>, 4>(vec2<f32>(-0.4289, -0.6815), vec2<f32>(0.0333, 0.9137), vec2<f32>(0.0037, -0.7552), vec2<f32>(-0.7723, -0.0716)),
+    array<vec2<f32>, 4>(vec2<f32>(-0.0632, -0.4880), vec2<f32>(0.9170, 0.3890), vec2<f32>(0.4486, -0.0986), vec2<f32>(-0.1129, 0.1034)),
+    array<vec2<f32>, 4>(vec2<f32>(0.8233, -0.2538), vec2<f32>(0.6258, -0.4750), vec2<f32>(-0.0255, 0.5514), vec2<f32>(-0.2531, 0.6047)),
+    array<vec2<f32>, 4>(vec2<f32>(-0.7335, 0.3764), vec2<f32>(-0.0827, 0.3078), vec2<f32>(0.6010, 0.3159), vec2<f32>(0.1269, 0.4045)),
+    array<vec2<f32>, 4>(vec2<f32>(0.2899, -0.7819), vec2<f32>(-0.6477, -0.6573), vec2<f32>(-0.5058, 0.5467), vec2<f32>(0.7859, 0.2154)),
+    array<vec2<f32>, 4>(vec2<f32>(0.7317, -0.0606), vec2<f32>(0.3794, -0.5901), vec2<f32>(0.0173, -0.1969), vec2<f32>(-0.6014, -0.1918)),
+    array<vec2<f32>, 4>(vec2<f32>(0.3076, 0.5368), vec2<f32>(-0.8902, 0.1109), vec2<f32>(-0.5720, -0.4430), vec2<f32>(0.3179, 0.7809)),
+    array<vec2<f32>, 4>(vec2<f32>(-0.4402, 0.7510), vec2<f32>(0.3811, -0.3792), vec2<f32>(-0.9396, -0.2162), vec2<f32>(-0.1424, 0.7826)),
+    array<vec2<f32>, 4>(vec2<f32>(0.1330, -0.5912), vec2<f32>(0.0884, 0.0000), vec2<f32>(0.1207, 0.7023), vec2<f32>(-0.2738, 0.3894)),
+    array<vec2<f32>, 4>(vec2<f32>(0.1423, 0.1856), vec2<f32>(-0.5225, 0.0216), vec2<f32>(-0.4867, 0.3386), vec2<f32>(0.5871, -0.6897)),
+    array<vec2<f32>, 4>(vec2<f32>(0.2473, -0.1573), vec2<f32>(-0.3561, 0.1470), vec2<f32>(0.1717, -0.3669), vec2<f32>(-0.3824, -0.2216)),
+    array<vec2<f32>, 4>(vec2<f32>(-0.2259, -0.6279), vec2<f32>(0.9300, 0.0476), vec2<f32>(0.1310, -0.9388), vec2<f32>(0.7242, 0.5144)),
+    array<vec2<f32>, 4>(vec2<f32>(-0.6675, 0.1760), vec2<f32>(0.5744, 0.0773), vec2<f32>(0.3883, 0.3272), vec2<f32>(-0.1578, -0.3038)),
+    array<vec2<f32>, 4>(vec2<f32>(-0.4101, -0.8991), vec2<f32>(0.8459, -0.4793), vec2<f32>(0.5422, 0.7874), vec2<f32>(-0.1846, -0.8599)),
+    array<vec2<f32>, 4>(vec2<f32>(-0.2611, -0.0462), vec2<f32>(-0.3025, 0.9324), vec2<f32>(0.5841, -0.2699), vec2<f32>(-0.7243, 0.5985)),
+    array<vec2<f32>, 4>(vec2<f32>(0.5143, 0.5669), vec2<f32>(-0.3626, -0.4345), vec2<f32>(-0.7703, -0.3650), vec2<f32>(0.3423, 0.1250)));
 
 @compute @workgroup_size(8, 8)
 fn cs_shadow_bits(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -49,9 +71,9 @@ fn cs_shadow_bits(@builtin(global_invocation_id) id: vec3<u32>) {
 
     var bits = 0u;
     if (environment.flags & SUN_SHADOWS) != 0u && any(environment.sun_color > vec3<f32>(0.0))
-        && dot(normal, environment.sun_direction) < TURNED_AWAY
-        && sun_tap(position, normal, environment.sun_direction, environment.sun_cos_radius, taps) {
-        bits = 1u << LAMP_SUN;
+        && dot(normal, environment.sun_direction) < TURNED_AWAY {
+        var places = SUN_TILE;
+        bits = sun_taps(position, normal, environment.sun_direction, environment.sun_cos_radius, places[place]) << LAMP_SUN;
     }
     let words = (froxel.light_count + 31u) / 32u;
     if words != 0u {
