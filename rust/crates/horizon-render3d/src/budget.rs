@@ -45,11 +45,13 @@ pub(crate) struct Budget {
     /// mesh.
     share: f32,
     ask: Option<Ask>,
+    /// The triangles the last time.
+    before: u32,
 }
 
 impl Default for Budget {
     fn default() -> Self {
-        Self { coarser: 1.0, share: 1.0, ask: None }
+        Self { coarser: 1.0, share: 1.0, ask: None, before: 0 }
     }
 }
 
@@ -65,6 +67,9 @@ impl Budget {
     /// Finer goes slower than coarser, because too fine costs time and too coarse is only a little less sharp.
     const COARSER: f32 = 0.09;
     const FINER: f32 = 0.06;
+    /// While a view fills up, the error also takes this share of the growth, in powers, before the budget is reached.
+    /// From about 1 on it swings.
+    const GROWTH: f32 = 0.5;
     /// No frame changes the error by more than about an eighth.
     const STEP: f32 = 0.12;
     /// Frames from a picture to its counts.
@@ -99,6 +104,12 @@ impl Budget {
             return;
         }
         let share = triangles as f32 / budget as f32;
+        // Leaves out the first count, and what a jump changed, as the forecast has that.
+        let growth = match (self.before, &self.ask) {
+            (1.., None) => (triangles as f32 / self.before as f32).clamp(1.0, 1.5),
+            _ => 1.0,
+        };
+        self.before = triangles;
         if let Some(ask) = &mut self.ask {
             ask.late = ask.late.saturating_sub(1);
             if ask.late > 0 || triangles == 0 {
@@ -120,11 +131,20 @@ impl Budget {
                 }
             }
         }
-        if triangles == 0 || Self::REST.contains(&share) {
+        // The count is some frames old. Will it be too many if it went on growing as it did?
+        let grows = growth > 1.005 && share * growth.powi(Self::LATE as i32 - 1) > 1.0;
+        if triangles == 0 || Self::REST.contains(&share) && !grows {
             return;
         }
         let away = (share / Self::AIM).ln();
-        let step = if away > 0.0 { away * Self::COARSER } else { away * Self::FINER }.clamp(-Self::STEP, Self::STEP);
+        let step = if grows {
+            away.max(0.0) * Self::COARSER + growth.ln() * Self::GROWTH
+        } else if away > 0.0 {
+            away * Self::COARSER
+        } else {
+            away * Self::FINER
+        };
+        let step = step.clamp(-Self::STEP, Self::STEP);
         if step > 0.0 || !hold {
             self.coarser = (self.coarser * step.exp()).clamp(1.0, Self::MOST);
         }
@@ -303,5 +323,23 @@ mod tests {
         assert_eq!([curve.at(0.5), curve.at(1.0), curve.at(2.0), curve.at(1e9)], [8e6, 8e6, 4e6, 8e6 / Budget::MOST]);
         assert!((curve.at(1.09) - 8e6 / 1.09).abs() < 1e5);
         assert_eq!([curve.coarser_for(8e6), curve.coarser_for(4e6), curve.coarser_for(1.0)], [1.0, 2.0, Budget::MOST]);
+    }
+
+    #[test]
+    fn a_view_that_fills_up_is_met_on_the_way() {
+        for (power, frames, most) in
+            [(0.5, 15, 2.2), (0.5, 60, 1.5), (1.0, 15, 1.7), (1.0, 60, 1.3), (2.0, 15, 1.3), (2.0, 60, 1.15)]
+        {
+            let mut jumps = Jumps { budget: Budget::default(), late: [0; 3] };
+            (0..30).for_each(|_| _ = jumps.frame(4e6, power, 1.0, None));
+            // From under the trees to a view over the forest, with no single step large enough for a forecast.
+            let full = |frame: usize| 4e6 + 17e6 * (frame as f32 / frames as f32).min(1.0);
+            let drawn: Vec<f32> = (0..400).map(|frame| jumps.frame(full(frame), power, 1.0, None)).collect();
+            let peak = drawn.iter().copied().fold(0.0, f32::max) / Jumps::BUDGET as f32;
+            println!("power {power} in {frames} frames: {peak:.2} times the budget");
+            assert!(peak <= most, "power {power} in {frames} frames: {peak:.2} times the budget");
+            assert!((0.85..=1.01).contains(&(drawn[399] / Jumps::BUDGET as f32)));
+            assert!(drawn[300..].iter().all(|triangles| *triangles == drawn[399]), "it still moves with power {power}");
+        }
     }
 }
