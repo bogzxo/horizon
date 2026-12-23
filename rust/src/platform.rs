@@ -2384,6 +2384,9 @@ impl<S: Scene> Host<S> {
         {
             if let Some(window) = &self.window {
                 window.set_visible(false);
+                // A dialog of a hidden window has no button in the taskbar and is easily missed.
+                #[cfg(windows)]
+                crate::ui::platform::PlatformDialogs::set_owner(None::<&Arc<Window>>);
             }
             self.secondary.hide_all();
         }
@@ -2603,6 +2606,10 @@ impl<S: Scene> Host<S> {
             && let Some(window) = &self.window
         {
             window.set_visible(self.engine.config.window.visible);
+            #[cfg(windows)]
+            if self.engine.config.window.visible {
+                crate::ui::platform::PlatformDialogs::set_owner(Some(window));
+            }
             self.start.opened(Instant::now());
             StartupTrace::finish("window shown");
         }

@@ -3,7 +3,6 @@ use std::collections::HashSet;
 
 use horizon_hidl::{SyntaxToken, TokenKind, Value, lex_lenient};
 
-use super::builtins::SCENE_NODE;
 use super::registry::Registry;
 use super::documents::{EntitySpec, MAX_DEPTH, MAX_ENTITIES, PrefabSpec, SCENE_3D, SceneSpec};
 
@@ -48,25 +47,12 @@ enum Edit {
         kind: String,
         name: String,
         fields: Fields,
+        /// The fields that are a name in quotes, with what is wrong if it is one of the known names. Only of a
+        /// component the engine doesn't know, for whoever knows it.
+        quoted: Vec<(String, String)>,
     },
     Remove(String),
     Child(Node),
-}
-
-/// What a text says it is with its first word. Large scenes are asked this before they are read, so it looks no
-/// further than that word.
-pub(super) fn kind(text: &str) -> Option<DocumentKind> {
-    let mut rest = text.trim_start();
-    while let Some(comment) = rest.strip_prefix("//").map(|line| line.split_once('\n'))
-        .or_else(|| rest.strip_prefix("/*").map(|block| block.split_once("*/")))
-    {
-        rest = comment?.1.trim_start();
-    }
-    match rest.split(|c: char| c != '_' && !c.is_alphanumeric()).next()? {
-        "scene" => Some(DocumentKind::Scene),
-        "prefab" => Some(DocumentKind::Prefab),
-        _ => None,
-    }
 }
 
 #[cfg(feature = "scripting")]
@@ -186,12 +172,14 @@ struct Parser<'a> {
     at: usize,
     budget: usize,
     in_3d: bool,
+    /// The fields of the last component that are a name in quotes.
+    quoted: Vec<(String, String)>,
 }
 
 impl<'a> Parser<'a> {
     fn new(source: &'a str) -> Self {
         let tokens = lex_lenient(source).into_iter().filter(|t| t.kind != TokenKind::Comment);
-        Self { source, tokens: tokens.collect(), at: 0, budget: MAX_ENTITIES, in_3d: false }
+        Self { source, tokens: tokens.collect(), at: 0, budget: MAX_ENTITIES, in_3d: false, quoted: Vec::new() }
     }
 
     fn token(&self) -> &SyntaxToken {
@@ -299,7 +287,14 @@ impl<'a> Parser<'a> {
                 return Err(self.error(format!("duplicate field '{name}'")));
             }
             self.expect(":")?;
+            let start = self.at;
             let value = self.value_of(&name, of, depth + 1)?;
+            if depth == 0
+                && of.is_none()
+                && let Some((_, error)) = self.quoted(start)
+            {
+                self.quoted.push((name.clone(), error));
+            }
             fields.push((name, value));
             done = self.ends_entry("}")?;
         }
@@ -436,6 +431,7 @@ impl<'a> Parser<'a> {
                 let start = self.at;
                 let field = self.path()?;
                 if self.take(":") {
+                    not_of_an_entity(&field).map_err(|error| format!("{}: {error}", self.place(start)))?;
                     let (inside, value_at) = (field.contains('.'), self.at);
                     let of = (!inside).then(|| EngineFields::of_entity(self.in_3d));
                     let value = self.value_of(&field, of, 0)?;
@@ -445,6 +441,7 @@ impl<'a> Parser<'a> {
                     let of = EngineFields::of_component(self.in_3d, &field);
                     let of = of.map_err(|error| format!("{}: {error}", self.place(start)))?;
                     let name = self.name()?;
+                    self.quoted.clear();
                     if !instances.insert(name.clone()) {
                         return Err(self.error(format!("duplicate component instance '{name}'")));
                     }
@@ -452,6 +449,7 @@ impl<'a> Parser<'a> {
                         kind: field,
                         name,
                         fields: self.fields(0, of)?,
+                        quoted: std::mem::take(&mut self.quoted),
                     });
                 }
             }
@@ -626,6 +624,8 @@ struct Resolved {
     name: String,
     fields: Fields,
     components: Vec<(String, String, Fields)>,
+    /// Component, field, and what is wrong with the quotes around its value.
+    quoted: Vec<(String, String, String)>,
     children: Vec<Self>,
 }
 
@@ -635,6 +635,16 @@ fn put(fields: &mut Fields, key: String, value: Value) {
     } else {
         fields.push((key, value));
     }
+}
+
+/// The engine before this one had entities of a type, which took properties of their own.
+fn not_of_an_entity(field: &str) -> Result<(), String> {
+    if !matches!(field, "type" | "properties") {
+        return Ok(());
+    }
+    Err(format!(
+        "an entity has no '{field}'. Give it a component, 'Sprite2D look {{ }}', or make it from a prefab, 'entity Coin: prefabs.coin {{ }}'"
+    ))
 }
 
 fn put_path(fields: &mut Fields, path: &[&str], value: Value) -> Result<(), String> {
@@ -663,6 +673,7 @@ impl Resolved {
             quoted.filter(|_| named).map_or(Ok(()), |error| Err(error.to_owned()))
         };
         if let [key] = path {
+            not_of_an_entity(key)?;
             refused(Some(EngineFields::of_entity(in_3d)), key)?;
             return put_path(&mut self.fields, &[*key], value);
         }
@@ -674,7 +685,12 @@ impl Resolved {
             .iter_mut()
             .find(|(name, _, _)| name == path[0])
         {
-            refused(EngineFields::of_component(in_3d, kind)?, path[1])?;
+            let of = EngineFields::of_component(in_3d, kind)?;
+            refused(of, path[1])?;
+            self.quoted.retain(|(component, field, _)| component != path[0] || field != path[1]);
+            if let Some(error) = quoted.filter(|_| of.is_none()) {
+                self.quoted.push((path[0].to_owned(), path[1].to_owned(), error.to_owned()));
+            }
             return put_path(fields, &path[1..], value);
         }
         Err(format!("unknown override target '{}'", path.join(".")))
@@ -702,10 +718,7 @@ impl Resolved {
 
     fn into_value(self, in_3d: bool) -> Value {
         let own_pose = if in_3d { "Transform3D" } else { "Transform2D" };
-        let mut entity = vec![
-            ("name".into(), Value::String(self.name)),
-            ("type".into(), Value::String(SCENE_NODE.into())),
-        ];
+        let mut entity = vec![("name".into(), Value::String(self.name))];
         let mut transform = Fields::new();
         let mut properties = Fields::new();
         for (key, value) in self.fields {
@@ -713,14 +726,6 @@ impl Resolved {
                 "tag" | "layer" | "enabled" | "spatial" => entity.push((key, value)),
                 // Only the view of an editor asks for it.
                 "locked" => {}
-                "type" => put(&mut entity, key, value),
-                "properties" => {
-                    if let Value::Object(fields) = value {
-                        for (key, value) in fields {
-                            put(&mut properties, key, value);
-                        }
-                    }
-                }
                 "at" => put(&mut transform, "pos".into(), value),
                 "rotation" | "size" | "scale" | "origin" | "z_offset" => {
                     put(&mut transform, key, value)
@@ -730,6 +735,8 @@ impl Resolved {
         }
         let mut components = Vec::new();
         for (instance, kind, fields) in self.components {
+            let quoted = self.quoted.iter().filter(|(component, ..)| *component == instance);
+            let quoted: Fields = quoted.map(|(_, field, error)| (field.clone(), Value::String(error.clone()))).collect();
             if kind.strip_prefix("Horizon.Engine.").unwrap_or(&kind) == own_pose {
                 for (key, value) in fields {
                     let key = if key == "at" { "pos".into() } else { key };
@@ -740,6 +747,7 @@ impl Resolved {
                     ("type".into(), Value::String(kind)),
                     ("name".into(), Value::String(instance)),
                     ("properties".into(), Value::Object(fields)),
+                    ("quoted".into(), Value::Object(quoted)),
                 ]));
             }
         }
@@ -818,7 +826,11 @@ where
                     set.map_err(|error| format!("{place}: {error}"))?
                 }
                 Edit::Remove(key) => result.remove(&key.split('.').collect::<Vec<_>>())?,
-                Edit::Component { kind, name, fields } => {
+                Edit::Component { kind, name, fields, quoted } => {
+                    let given = |field: &String| fields.iter().any(|(key, _)| key == field);
+                    result.quoted.retain(|(component, field, _)| component != name || !given(field));
+                    let quoted = quoted.iter().map(|(field, error)| (name.clone(), field.clone(), error.clone()));
+                    result.quoted.extend(quoted);
                     if let Some((_, inherited, properties)) =
                         result.components.iter_mut().find(|(id, _, _)| id == name)
                     {
@@ -935,10 +947,8 @@ fn write_node(out: &mut String, entity: &EntitySpec, depth: usize, in_3d: bool, 
                     }
                 }
                 ("properties", Value::Object(fields)) => {
-                    write_field(out, &inner, "properties", &Value::Object(fields));
+                    fields.iter().for_each(|(key, value)| write_field(out, &inner, key, value));
                 }
-                // Every entity of a document is one of these.
-                ("type", Value::String(ty)) if ty == SCENE_NODE => {}
                 ("enabled", Value::Bool(true)) | ("name" | "components" | "children", _) => {}
                 ("tag" | "layer" | "spatial", value) => write_name(out, &inner, &key, &value),
                 (_, value) => write_field(out, &inner, &key, &value),
@@ -1038,17 +1048,6 @@ mod tests {
     #[test]
     fn refuses_duplicates_and_prefab_cycles() {
         assert!(DocumentV2::parse("scene 2d entity x {} entity x {}").is_err());
-        for (text, is) in [
-            ("scene 2d", Some(DocumentKind::Scene)),
-            ("\r\n// scene\r\n /* prefab */ prefab 2d\nentity A {}", Some(DocumentKind::Prefab)),
-            ("#define scene\n", None),
-            ("scenes 2d", None),
-            ("// scene", None),
-            ("/* scene", None),
-            ("", None),
-        ] {
-            assert_eq!(kind(text), is, "{text}");
-        }
         assert!(DocumentV2::parse("scene 2d entity x { Text2D a {}, Text2D a {} }").is_err());
         for not_a_dimension in ["scene", "scene 4d", "scene 3", "scene 3dx", "prefab 4d entity a {}", "prefab entity a {}", "scene 2d; entity a {}"] {
             assert!(DocumentV2::parse(not_a_dimension).is_err(), "{not_a_dimension}");
@@ -1111,6 +1110,36 @@ mod tests {
         for old in ["let scene = { name: \"a\", entities: [] };", "#define scene\nlet prefab = {};", ""] {
             assert!(DocumentV2::parse(old).unwrap_err().contains("a document starts with 'scene 2d'"), "{old}");
         }
+    }
+
+    #[test]
+    fn an_entity_has_no_type() {
+        let base = "prefab 2d entity Base { entity Arm {}, Mine own {} }";
+        let load = |_: &str, _: &str| Ok(("b".into(), DocumentV2::parse(base)?));
+        for (body, says) in [
+            ("type: Sprite2D", "1:24: an entity has no 'type'. Give it a component"),
+            ("properties: { tint: 0 }", "1:24: an entity has no 'properties'. Give it a component"),
+            ("Arm.type: Sprite2D", "1:24: an entity has no 'type'"),
+            ("entity Arm { type: Sprite2D }", "1:37: an entity has no 'type'"),
+            // What a script calls its own fields is its business.
+            ("own.type: 1, Mine more { type: 2, properties: 3 }", ""),
+        ] {
+            let read = DocumentV2::parse(&format!("scene 2d entity a: b {{ {body} }}"));
+            match read.and_then(|document| document.scene("a", load)) {
+                Ok(_) => assert_eq!(says, "", "{body}"),
+                Err(error) => assert!(!says.is_empty() && error.contains(says), "{body}: {error}"),
+            }
+        }
+    }
+
+    /// A field nothing knows is reported, and saving keeps it where it was.
+    #[test]
+    fn what_an_entity_has_no_use_for_is_reported_and_kept() {
+        let scene = SceneSpec::parse("scene 2d entity a { spatial: none, sped: 3 }").unwrap();
+        let report = scene.apply(&mut horizon_scene::World::new(), &Registry::standard());
+        assert_eq!(report.unknown_properties, ["a: sped"]);
+        let text = scene.to_document().unwrap().serialize_v2();
+        assert!(text.contains("\n    sped: 3,\n") && text.contains("\n    spatial: none,\n"), "{text}");
     }
 
     #[test]

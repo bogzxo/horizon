@@ -1139,23 +1139,14 @@ impl Ui {
         self.tip.dismissed = true;
     }
 
-    fn paint_standalone_tip(&self, canvas: &mut Canvas) {
+    /// The lines of the tip that is up, and the box around them, inside the window.
+    fn standalone_tip_box(&self) -> (horizon_graphics::TextLayout, Rect) {
         let tip = &self.tip;
-        if self.context_menu.is_some() || !tip.id.is_some_and(|id| self.is_visible_enabled(id)) {
-            return;
-        }
-        if tip.shown <= 0.0 || tip.text.is_empty() {
-            return;
-        }
-        const PX: f32 = 12.5;
-        const PAD: Vec2 = Vec2::new(10.0, 8.0);
-        let text_w = self.font.measure(&tip.text, PX).x.min(320.0);
-        let size = Vec2::new(
-            text_w + PAD.x * 2.0,
-            self.font.line_height(PX) + PAD.y * 2.0,
-        );
         let view = self.viewport;
         let margin = 8.0;
+        let room = (view.width - (margin + TIP_PAD.x) * 2.0).max(TIP_PX);
+        let text = crate::compositor::even_lines(&self.font, &tip.text, TIP_PX, room.min(320.0), room);
+        let size = text.size + TIP_PAD * 2.0;
         let mut at = tip.anchor + Vec2::new(14.0, 22.0);
         if at.x + size.x > view.right() - margin {
             at.x = tip.anchor.x - size.x - margin;
@@ -1169,9 +1160,20 @@ impl Ui {
         at.y =
             at.y.min(view.bottom() - margin - size.y)
                 .max(view.y + margin);
+        at.y += (1.0 - tip.shown) * 4.0;
+        (text, Rect::new(at.x.round(), at.y.round(), size.x, size.y))
+    }
+
+    fn paint_standalone_tip(&self, canvas: &mut Canvas) {
+        let tip = &self.tip;
+        if self.context_menu.is_some() || !tip.id.is_some_and(|id| self.is_visible_enabled(id)) {
+            return;
+        }
+        if tip.shown <= 0.0 || tip.text.is_empty() {
+            return;
+        }
+        let (text, rect) = self.standalone_tip_box();
         let t = tip.shown;
-        at.y += (1.0 - t) * 4.0;
-        let rect = Rect::new(at.x.round(), at.y.round(), size.x, size.y);
         let theme = &self.theme;
         canvas.with_opacity(t, |canvas| {
             crate::theme::paint_elevation(
@@ -1182,13 +1184,7 @@ impl Ui {
                 crate::theme::Elevation::E2,
                 theme,
             );
-            canvas.text(
-                &self.font,
-                &tip.text,
-                Vec2::new(rect.x + PAD.x, rect.y + PAD.y),
-                PX,
-                theme.text,
-            );
+            canvas.draw_text(&self.font, &text, rect.min() + TIP_PAD, TIP_PX, 1.0, theme.text);
         });
     }
 
@@ -6128,6 +6124,27 @@ mod tests {
     }
 
     #[test]
+    fn a_long_tip_wraps_and_its_box_holds_all_of_it() {
+        let bounds = Rect::new(0.0, 0.0, 700.0, 400.0);
+        let mut ui = Ui::new();
+        let id = fill_widget(&mut ui, HoverAndMenu { consume_right: false }, bounds);
+        let help = "What the block looks like. The other fields that a shape has no use for do nothing.\nshape: box";
+        for (text, lines) in [("Left", 1), (help, 3)] {
+            ui.tip = StandaloneTip {
+                id: Some(id),
+                text: text.into(),
+                anchor: Vec2::new(690.0, 390.0),
+                shown: 1.0,
+                ..StandaloneTip::default()
+            };
+            let (text, area) = ui.standalone_tip_box();
+            assert_eq!(text.lines.len(), lines);
+            assert!(text.size.x <= 320.0 && area.size() == text.size + TIP_PAD * 2.0);
+            assert!(bounds.contains(area.min()) && bounds.contains(area.max()), "{area:?} is inside the window");
+        }
+    }
+
+    #[test]
     fn coordinate_tooltips_follow_subregions_and_dismiss_on_input_or_hide() {
         use horizon_input::MouseButton;
         let bounds = Rect::new(0.0, 0.0, 200.0, 100.0);
@@ -6329,6 +6346,10 @@ mod tests {
         }
     }
 }
+
+/// The size of a tip's letters and the room around them.
+const TIP_PX: f32 = 12.5;
+const TIP_PAD: Vec2 = Vec2::new(10.0, 8.0);
 
 /// What a standalone tree keeps for its hover help.
 #[derive(Default)]

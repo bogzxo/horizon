@@ -62,7 +62,7 @@ mod store;
 
 pub use builtins::{
     AUDIO_LISTENER, AUDIO_SOURCE, CAMERA_CONTROLLER, FontSource, PARTICLE_EMITTER,
-    PARTICLE_RENDERER, PHYSICS_BODY, SCENE_NODE, SPAWN_POINT, SPRITE_ANIMATOR, RENDER_PIPELINE, SPRITE_RENDERER,
+    PARTICLE_RENDERER, PHYSICS_BODY, SPAWN_POINT, SPRITE_ANIMATOR, RENDER_PIPELINE, SPRITE_RENDERER,
     SpriteSource, TEXT_2D, TILE_MAP,
 };
 pub(crate) use builtins::load_sprite_maps;
@@ -82,7 +82,7 @@ pub use preload::{LoadProgress, Preload};
 pub use props::{PropertyInfo, PropertyKind};
 pub(crate) use registry::Remembered;
 pub use registry::{
-    ComponentInfo, ComponentType, EntityTypeInfo, Factory, Props, RawFields, Registry, ResolveError,
+    ComponentInfo, ComponentType, Factory, Props, RawFields, Registry, ResolveError,
     SpawnContext,
 };
 pub use scope::SceneAssets;

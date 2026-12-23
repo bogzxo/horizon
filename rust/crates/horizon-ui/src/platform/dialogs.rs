@@ -591,6 +591,23 @@ impl PlatformDialogs {
         Self::register(Some(Arc::new(super::native::NativeDialogs)));
     }
 
+    /// The window the native dialogs belong to from now on, so none of them ends up behind it. For the host, once
+    /// its window is on the screen. The window isn't kept alive by this.
+    #[cfg(windows)]
+    pub fn set_owner<W>(window: Option<&Arc<W>>)
+    where
+        W: raw_window_handle::HasWindowHandle
+            + raw_window_handle::HasDisplayHandle
+            + Send
+            + Sync
+            + 'static,
+    {
+        super::native::set_owner(window.map(|window| {
+            let window: std::sync::Weak<W> = Arc::downgrade(window);
+            window as std::sync::Weak<dyn super::native::OwnerWindow>
+        }));
+    }
+
     /// Host opt-in for browser alerts/file integration via `web-sys` + `rfd`.
     #[cfg(target_arch = "wasm32")]
     pub fn register_web() {

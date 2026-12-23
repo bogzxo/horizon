@@ -914,35 +914,12 @@ impl Registered for RawComponent {
     }
 }
 
-enum EntityKind {
-    Raw(Factory),
-    /// Adds these registered components (full names) with the entity's own properties, each
-    /// taking the ones it knows, after setting the transform size.
-    Preset {
-        components: Vec<String>,
-        size: Option<Vec2>,
-        defaults: Vec<(String, Value)>,
-    },
-}
-
-struct EntityType {
-    name: String,
-    kind: EntityKind,
-}
-
 /// A registered component type, for listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComponentInfo {
     pub full_name: String,
     pub short_name: String,
     pub category: String,
-}
-
-/// A registered entity type, for listing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EntityTypeInfo {
-    pub full_name: String,
-    pub short_name: String,
 }
 
 /// Why a type name did not name one type.
@@ -984,9 +961,9 @@ fn resolve<'a>(
     }
 }
 
-fn ambiguous(kind: &str, wanted: &str, names: &[String]) -> String {
+fn ambiguous(wanted: &str, names: &[String]) -> String {
     format!(
-        "{kind} type '{wanted}' could be {}. Use the full name.",
+        "component type '{wanted}' could be {}. Use the full name.",
         names.join(", ")
     )
 }
@@ -996,7 +973,6 @@ fn ambiguous(kind: &str, wanted: &str, names: &[String]) -> String {
 pub struct Registry {
     components: Vec<Box<dyn Registered>>,
     component_aliases: Vec<(String, String)>,
-    entities: Vec<EntityType>,
     layers: Option<Rc<[String]>>,
 }
 
@@ -1074,51 +1050,6 @@ impl Registry {
         self.insert(Box::new(RawComponent { name: type_name.into(), fields, factory: Box::new(factory) }))
     }
 
-    /// An entity `type` (a preset such as `Sprite`): runs on each entity of that type, with the
-    /// entity's own `properties`, after its transform is set.
-    pub fn entity(
-        &mut self,
-        type_name: impl Into<String>,
-        factory: impl Fn(&mut World, EntityId, &Props) -> Result<(), String> + 'static,
-    ) -> &mut Self {
-        self.insert_entity(EntityType {
-            name: type_name.into(),
-            kind: EntityKind::Raw(Box::new(factory)),
-        })
-    }
-
-    /// An entity `type` that adds the registered `components` (full names) and gives the
-    /// entity `size` when it has none authored. `defaults` are properties used when the entity
-    /// does not author them. The entity's `properties` go to every component
-    /// that knows them; one that no component knows is reported.
-    pub fn entity_preset(
-        &mut self,
-        type_name: impl Into<String>,
-        components: &[&str],
-        size: Option<Vec2>,
-        defaults: &[(&str, Value)],
-    ) -> &mut Self {
-        self.insert_entity(EntityType {
-            name: type_name.into(),
-            kind: EntityKind::Preset {
-                components: components.iter().map(|c| (*c).to_owned()).collect(),
-                size,
-                defaults: defaults
-                    .iter()
-                    .map(|(k, v)| ((*k).to_owned(), v.clone()))
-                    .collect(),
-            },
-        })
-    }
-
-    fn insert_entity(&mut self, entity: EntityType) -> &mut Self {
-        match self.entities.iter().position(|e| e.name == entity.name) {
-            Some(i) => self.entities[i] = entity,
-            None => self.entities.push(entity),
-        }
-        self
-    }
-
     /// Adds a short spelling for a registered component type.
     pub fn component_alias(
         &mut self,
@@ -1179,20 +1110,6 @@ impl Registry {
         list
     }
 
-    /// Every registered entity type, by name.
-    pub fn entity_types(&self) -> Vec<EntityTypeInfo> {
-        let mut list: Vec<EntityTypeInfo> = self
-            .entities
-            .iter()
-            .map(|e| EntityTypeInfo {
-                full_name: e.name.clone(),
-                short_name: short_of(&e.name).to_owned(),
-            })
-            .collect();
-        list.sort_by(|a, b| a.full_name.cmp(&b.full_name));
-        list
-    }
-
     /// The properties of a component type, `None` when it is not registered.
     pub fn properties(&self, type_name: &str) -> Option<Vec<PropertyInfo>> {
         let i = self.component_index(type_name).ok()?;
@@ -1228,7 +1145,7 @@ impl Registry {
             Err(ResolveError::Ambiguous(names)) => report.failures.push((
                 entity,
                 type_name.to_owned(),
-                ambiguous("component", type_name, &names),
+                ambiguous(type_name, &names),
             )),
         }
     }
@@ -1252,120 +1169,8 @@ impl Registry {
             Err(ResolveError::Ambiguous(names)) => report.failures.push((
                 entity,
                 type_name.to_owned(),
-                ambiguous("component", type_name, &names),
+                ambiguous(type_name, &names),
             )),
-        }
-    }
-
-    /// Makes the entity `type_name` stands for out of `id`.
-    pub(crate) fn make_entity(
-        &self,
-        world: &mut World,
-        id: EntityId,
-        ctx: &mut SpawnContext<'_>,
-        type_name: &str,
-        authored: &Props,
-        report: &mut SpawnReport,
-    ) {
-        let entity = world.entity(id).map(|e| e.name.clone()).unwrap_or_default();
-        ctx.layers.clone_from(&self.layers);
-        let index = match resolve(self.entities.iter().map(|e| e.name.as_str()), type_name) {
-            Ok(i) => i,
-            Err(ResolveError::Unknown) => {
-                report.unknown_entity_types.push(type_name.to_owned());
-                return;
-            }
-            Err(ResolveError::Ambiguous(names)) => {
-                report.failures.push((
-                    entity,
-                    type_name.to_owned(),
-                    ambiguous("entity", type_name, &names),
-                ));
-                return;
-            }
-        };
-        match &self.entities[index].kind {
-            EntityKind::Raw(factory) => {
-                if let Err(message) = factory(world, id, authored) {
-                    report
-                        .failures
-                        .push((entity, type_name.to_owned(), message));
-                }
-            }
-            EntityKind::Preset {
-                components,
-                size,
-                defaults,
-            } => {
-                if let Some(size) = size {
-                    if let Some(e) = world.entity_mut(id) {
-                        if e.transform_mut().size == Vec2::ONE || e.transform_mut().size == Vec2::ZERO {
-                            e.transform_mut().size = *size;
-                            e.transform_mut().snap();
-                        }
-                    }
-                }
-                let mut merged: Vec<(String, Value)> = defaults
-                    .iter()
-                    .filter(|(k, _)| {
-                        !authored.iter().any(|(a, _)| {
-                            a.eq_ignore_ascii_case(k)
-                                || (k == "BoxSize"
-                                    && a.eq_ignore_ascii_case("Fixtures")
-                                    && components.iter().any(|name| name == super::PHYSICS_BODY))
-                        })
-                    })
-                    .cloned()
-                    .collect();
-                merged.extend(authored.iter().cloned());
-                let mut used = vec![false; authored.len()];
-                for name in components {
-                    let Ok(i) = resolve(self.components.iter().map(|c| c.full_name()), name) else {
-                        report.unknown_components.push(name.clone());
-                        continue;
-                    };
-                    let component = &self.components[i];
-                    for (n, (key, _)) in authored.iter().enumerate() {
-                        used[n] |= component.knows(key);
-                    }
-                    component.add(world, id, ctx, &merged, &entity, false, report);
-                }
-                for ((key, _), used) in authored.iter().zip(used) {
-                    if !used {
-                        report
-                            .unknown_properties
-                            .push(format!("{entity}: {type_name}.{key}"));
-                    }
-                }
-            }
-        }
-    }
-
-    /// Updates existing components of a preset entity `type_name` on `id` during scene reload.
-    pub(crate) fn update_entity(
-        &self,
-        world: &mut World,
-        id: EntityId,
-        ctx: &mut SpawnContext<'_>,
-        type_name: &str,
-        authored: &Props,
-        report: &mut SpawnReport,
-    ) {
-        if authored.is_empty() {
-            return;
-        }
-        let entity = world.entity(id).map(|e| e.name.clone()).unwrap_or_default();
-        ctx.layers.clone_from(&self.layers);
-        let Ok(index) = resolve(self.entities.iter().map(|e| e.name.as_str()), type_name) else {
-            return;
-        };
-        if let EntityKind::Preset { components, .. } = &self.entities[index].kind {
-            for name in components {
-                let Ok(i) = resolve(self.components.iter().map(|c| c.full_name()), name) else {
-                    continue;
-                };
-                self.components[i].update(world, id, ctx, authored, &entity, false, report);
-            }
         }
     }
 
@@ -1505,7 +1310,7 @@ impl Registry {
         let index = self.component_index(type_name).map_err(
             |e| match e {
                 ResolveError::Unknown => format!("no component type '{type_name}' is registered"),
-                ResolveError::Ambiguous(names) => ambiguous("component", type_name, &names),
+                ResolveError::Ambiguous(names) => ambiguous(type_name, &names),
             },
         )?;
         let component = &self.components[index];

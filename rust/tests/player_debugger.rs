@@ -193,16 +193,17 @@ fn a_stopped_player_answers_and_goes_on_where_it_was() {
             std::thread::sleep(Duration::from_millis(100));
             assert_eq!(editor.value("this.ticks"), ticks);
         }
-        let slept = editor.breakpoint("slept", "true");
-        editor.ask("continue", json!({"threadId":1}));
         // The first time the timer runs out after the last stop is in the past or still to come.
         if was.iter().position(|l| l.starts_with("slept")) > was.iter().position(|l| l.starts_with("20 ")) {
-            assert_eq!(editor.stop(), ("breakpoint".into(), slept));
+            let slept = editor.breakpoint("slept", "true");
             editor.ask("continue", json!({"threadId":1}));
+            assert_eq!(editor.stop(), ("breakpoint".into(), slept));
         }
 
-        // Paused in the middle of anything, then left alone.
+        // Paused in the middle of anything, then left alone. The game stands still while the place is set, or it
+        // would be past it.
         editor.breakpoint("this.ticks += 1;", "this.ticks == 59");
+        editor.ask("continue", json!({"threadId":1}));
         editor.stop();
         editor.ask("disconnect", json!({}));
         assert!(!editor.is_paused());

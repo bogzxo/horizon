@@ -1357,22 +1357,22 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
 
 /// A published game that somebody started by hand. Nobody reads there what it prints: its console closes with it, or
 /// there is none. A test, a script and Hex read what it prints and get no window.
-fn started_by_hand(options: &Options, log: bool) -> bool {
+fn started_by_hand(options: &Options, unseen: bool) -> bool {
     use std::io::IsTerminal;
     if options.pack.is_none() || options.bridge.is_some() || options.headless_ticks.is_some() {
         return false;
     }
-    opened_from_desktop(log) || std::io::stderr().is_terminal()
+    opened_from_desktop(unseen) || std::io::stderr().is_terminal()
 }
 
 /// Nothing of what the program prints can be seen anywhere.
-fn opened_from_desktop(log: bool) -> bool {
+fn opened_from_desktop(unseen: bool) -> bool {
     // What the Finder opens belongs to launchd.
     #[cfg(target_os = "macos")]
     if std::os::unix::process::parent_id() == 1 {
         return true;
     }
-    log
+    unseen
 }
 
 /// Tells in a window of the system why the game ended.
@@ -1400,14 +1400,14 @@ fn for_the_player(why: &str, log: Option<&std::path::Path>) -> String {
 
 fn main() -> ExitCode {
     #[cfg(windows)]
-    let log = output::open();
+    let output::Output { log, unseen } = output::open();
     #[cfg(not(windows))]
-    let log: Option<PathBuf> = None;
+    let (log, unseen): (Option<PathBuf>, bool) = (None, false);
     let log = log.as_deref();
     let mut by_hand = false;
     let result = match options() {
         Ok(Some(options)) => {
-            by_hand = started_by_hand(&options, log.is_some());
+            by_hand = started_by_hand(&options, unseen);
             // The fault itself was printed when it happened.
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(options))) {
                 Ok(result) => result,
@@ -1426,7 +1426,7 @@ fn main() -> ExitCode {
         Err(error) => {
             // Only the program was copied and not the file beside it. Who opened it can't do anything with the usage.
             #[cfg(feature = "scripting")]
-            if env::args_os().len() == 1 && opened_from_desktop(log.is_some()) {
+            if env::args_os().len() == 1 && opened_from_desktop(unseen) {
                 tell("The game can't run", &format!("{} (game.hpak is missing)", Pack::DAMAGED), log);
             }
             Err(format!("{error}\n{USAGE}").into())

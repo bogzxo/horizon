@@ -20,7 +20,7 @@ use crate::scene::{ComponentId, EntityId};
 /// entity is turned. Grass grows on what has a collider and stands still.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GrassField3D {
-    /// Of its box, around the entity. The ground is looked for from its top to its bottom.
+    /// Metres. The box around the entity. The ground is looked for from its top to its bottom.
     pub size: Vec3,
     /// Metres from one place where the ground is looked at to the next. Larger in fields with more than 512 of them.
     pub spacing: f32,
@@ -34,14 +34,17 @@ pub struct GrassField3D {
     pub blades: f32,
     /// Metres. They are half to one and a half times as tall.
     pub blade_height: f32,
+    /// Metres, at the ground.
     pub blade_width: f32,
-    /// Metres up to which every blade is there, and where the last one goes.
+    /// Metres up to which every blade is there.
     pub full: f32,
+    /// Metres after which no blade is left.
     pub reach: f32,
-    /// The colour of a blade at the ground and at its tip.
+    /// The colour of a blade at the ground.
     pub root: Color,
+    /// The colour of a blade at its tip.
     pub tip: Color,
-    /// What was painted, as a [`GrassPaint`] writes it.
+    /// What was painted in the view. It is not meant to be written by hand.
     pub painted: String,
 }
 
