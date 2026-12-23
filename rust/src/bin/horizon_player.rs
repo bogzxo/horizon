@@ -760,7 +760,6 @@ impl Scene2DApp for Player {
             if host.is_stopped() {
                 return self.hold(ctx);
             }
-            }
             self.tick_done(&mut host, ctx);
         }
     }
