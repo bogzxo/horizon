@@ -1300,9 +1300,28 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// A published game that somebody started with a double click. Its console closes with it, or there is none, so
+/// nobody could read there why it ended. A test, a script and Hex read what it prints and get no window.
+fn started_by_hand(options: &Options) -> bool {
+    use std::io::IsTerminal;
+    if options.pack.is_none() || options.bridge.is_some() || options.headless_ticks.is_some() {
+        return false;
+    }
+    // What the Finder opens belongs to launchd.
+    #[cfg(target_os = "macos")]
+    if std::os::unix::process::parent_id() == 1 {
+        return true;
+    }
+    std::io::stderr().is_terminal()
+}
+
 fn main() -> ExitCode {
+    let mut by_hand = false;
     let result = match options() {
-        Ok(Some(options)) => run(options),
+        Ok(Some(options)) => {
+            by_hand = started_by_hand(&options);
+            run(options)
+        }
         Ok(None) => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -1313,6 +1332,14 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("horizon-player: {error}");
+            if by_hand {
+                horizon::ui::platform::PlatformDialogs::register_native();
+                let mut said = error.to_string();
+                if let Some(first) = said.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                horizon::ui::platform::PlatformDialogs::show_error("The game can't run", &said);
+            }
             ExitCode::FAILURE
         }
     }
