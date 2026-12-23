@@ -12,9 +12,10 @@ use std::{
 use horizon::{
     assets2d::{Assets2D, SceneAssets},
     content::{ContentStore, DiskSource},
-    gameplay::{DirFiles, GameplayHost, ScriptProject, TickInput, set_scene_gravity},
+    gameplay::{DirFiles, GameplayHost, InputBinder, ScriptProject, TickInput, set_scene_gravity},
     glam::Vec2,
     hidl::Value,
+    input::{InputEvent, InputState, Key},
     physics2d::PhysicsWorld2D,
     scene::{EntityId, World},
 };
@@ -166,4 +167,68 @@ fn the_2d_game_can_be_won() {
     let gate = |game: &Game| game.field("Gate", "gate", "won") == Value::Bool(true);
     game.until("through the gate", 12.0, |_| walk(1.0, false), gate);
     assert_eq!(game.said, "");
+}
+
+#[test]
+fn the_3d_game_can_be_won() {
+    let files = chapter("3d", "5-game-3d.md", 4);
+    let mut game = Game::new("3d-played", &files);
+    let hero = game.find("Hero");
+    game.step(&TickInput::default());
+    let at = |game: &Game| game.world.world_matrix(hero).unwrap().translation;
+    // The camera looks along -Z from the start, so the keys are the directions of the yard.
+    let to = |game: &Game, x: f32, z: f32| {
+        let way = Vec2::new(x - at(game).x, at(game).z - z).clamp_length_max(1.0);
+        TickInput::default().with("move_x", way.x, true, false).with("move_y", way.y, true, false)
+    };
+    let number = |game: &Game, field: &str| match game.field("Door", "door", field) {
+        Value::Number(n) => n,
+        other => panic!("{field} is {other:?}"),
+    };
+    // It says what is missing.
+    let near = |game: &Game| at(game).z < -8.0;
+    game.until("the door", 8.0, |game| to(game, 0.0, -9.0), near);
+    game.step(&TickInput::default().with("interact", 0.0, true, true));
+    assert_eq!(game.field("Door", "door", "news"), Value::String("3 more, please.".into()));
+    for (count, x, z) in [(1.0, -5.0, -6.0), (2.0, 6.0, 0.0), (3.0, -6.0, 4.0)] {
+        game.until(&format!("lamp {count}"), 8.0, |game| to(game, x, z), |game| number(game, "found") == count);
+    }
+    game.until("the door again", 8.0, |game| to(game, 0.0, -9.0), near);
+    game.step(&TickInput::default().with("interact", 0.0, true, true));
+    assert_eq!(game.field("Door", "door", "open"), Value::Bool(true));
+    game.until("out of the yard", 8.0, |game| to(game, 0.0, -13.0), |game| at(game).z < -10.5);
+    assert_eq!(game.said, "");
+}
+
+/// Each key of the table of actions in the reference presses its action, and no other key does.
+#[test]
+fn the_reference_has_the_keys_of_every_action() {
+    let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../hidl/docs/guide/reference.md");
+    let text = fs::read_to_string(guide).unwrap();
+    let table = text.split("## Actions").nth(1).unwrap().split("\n## ").next().unwrap();
+    let mut rows = 0;
+    for row in table.lines().filter(|line| line.starts_with("| `")) {
+        let cells: Vec<_> = row.split('|').map(str::trim).collect();
+        let (flat, spatial) = cells[2].split_once(". In 3D only ").unwrap_or((cells[2], cells[2]));
+        for name in cells[1].split(", ").map(|name| name.trim_matches('`').to_owned()) {
+            if name.starts_with("look") {
+                continue;
+            }
+            for (keys, is_3d) in [(flat, false), (spatial, true)] {
+                let keys: Vec<_> = keys.split(',').map(str::trim).filter(|key| !key.starts_with("and the")).collect();
+                for &key in Key::ALL {
+                    let binder = InputBinder::new(vec![name.clone()]);
+                    let mut binder = if is_3d { binder.in_3d() } else { binder };
+                    let mut input = InputState::default();
+                    input.push(InputEvent::key(key, true));
+                    binder.observe(&input);
+                    let pressed = binder.take_tick_input(&input).actions.iter().any(|action| action.0 == name && action.3);
+                    let written = keys.contains(&format!("{key:?}").as_str());
+                    assert_eq!(pressed, written, "{name}, {key:?}, 3D {is_3d}");
+                }
+            }
+            rows += 1;
+        }
+    }
+    assert!(rows >= 20, "{rows}");
 }
