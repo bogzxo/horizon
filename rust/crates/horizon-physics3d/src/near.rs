@@ -1,10 +1,10 @@
 //! What is around a character. It is looked up once in a step, and then all sweeps, rays and contacts of that step ask
 //! the same short list, instead of searching the whole world each time.
 //!
-//! A sweep against one collider takes a microsecond, and in a crowd nearly every one of them misses. So each collider
-//! comes with planes that part it from the character. As long as the character doesn't move far enough to reach the
-//! plane, it can't reach the collider, and nothing has to be computed. The answers are those of
-//! [`QueryPipeline::cast_shape`].
+//! Boxes, balls and other characters have a sweep of their own, see [`Round`]. For all the rest a sweep takes a
+//! microsecond, and nearly every one of them misses. So each of those comes with planes that part it from the character.
+//! As long as the character doesn't move far enough to reach the plane, it can't reach the collider, and nothing has to
+//! be computed. The answers are those of [`QueryPipeline::cast_shape`].
 
 use horizon_scene::EntityId;
 use rapier3d::geometry::{Aabb, ColliderHandle, Ray, RayIntersection};
@@ -17,6 +17,7 @@ use rapier3d::parry::query::{
 use rapier3d::parry::shape::{Capsule, Shape};
 use rapier3d::pipeline::QueryPipeline;
 
+use crate::round::Round;
 use crate::solver::{Sim, rapier};
 
 /// How much nearer than its plane something may be. It covers what a sweep and a plane are off by rounding.
@@ -33,6 +34,7 @@ pub struct Thing {
     pub handle: ColliderHandle,
     pub owner: Option<EntityId>,
     bounds: Aabb,
+    round: Option<Round>,
     /// Whether a plane can part it from something else.
     convex: bool,
     /// The one between the nearest points, and the one of the last hit.
@@ -135,9 +137,11 @@ impl Near {
         for (handle, collider) in queries.intersect_aabb_conservative(space) {
             let bounds = collider.compute_aabb();
             if bounds.intersects(&space) {
-                let convex = shape_of(sim, handle).is_some_and(|(_, shape)| shape.as_support_map().is_some());
-                let owner = owner(handle);
-                self.things.push(Thing { handle, owner, bounds, convex, planes: [None; 2], probed: false, least: 0.0 });
+                let shape = shape_of(sim, handle);
+                let convex = shape.is_some_and(|(_, shape)| shape.as_support_map().is_some());
+                let round = shape.and_then(|(at, shape)| Round::new(&at, shape));
+                let (owner, planes) = (owner(handle), [None; 2]);
+                self.things.push(Thing { handle, owner, bounds, round, convex, planes, probed: false, least: 0.0 });
             }
         }
         // The same order, however the tree of the world has grown.
@@ -158,9 +162,20 @@ impl Near {
             + Vector::splat(options.target_distance + SLACK);
         let ray = Ray::new(from, way);
         let mut reach = options.max_time_of_impact;
+        let mut best = None;
         for thing in &mut self.things {
             if skip.is_some() && thing.owner == skip {
                 thing.least = f32::MAX;
+                continue;
+            }
+            if let Some(round) = &thing.round
+                && let Ok(hit) = round.cast(shape, (from, way), reach, options.target_distance)
+            {
+                thing.least = f32::MAX;
+                if let Some(hit) = hit.filter(|hit| hit.time_of_impact < reach) {
+                    reach = hit.time_of_impact;
+                    best = Some((thing.handle, hit));
+                }
                 continue;
             }
             thing.least = thing.after(from, way, options.target_distance);
@@ -170,7 +185,6 @@ impl Near {
                 thing.least = thing.least.max(enters);
             }
         }
-        let mut best = None;
         while let Some(thing) =
             self.things.iter_mut().filter(|t| t.least < reach).min_by(|a, b| a.least.total_cmp(&b.least))
         {
@@ -224,6 +238,9 @@ impl Near {
     /// How deep `core` is in the thing, if it is.
     pub fn contact(&mut self, index: usize, sim: &Sim, core: &Capsule, from: Vector) -> Option<Contact> {
         let thing = self.things.get_mut(index)?;
+        if let Some(Ok(contact)) = thing.round.map(|round| round.contact(core, from)) {
+            return contact;
+        }
         if !thing.probed {
             thing.probe(sim, core, from);
         }

@@ -238,6 +238,7 @@ impl State {
         options: rapier3d::parry::query::ShapeCastOptions,
         found: &Option<(ColliderHandle, ShapeCastHit)>,
     ) {
+        use rapier3d::parry::query::{ClosestPoints, details::closest_points_segment_segment};
         if !crate::tests::COMPARE.get() {
             return;
         }
@@ -246,20 +247,45 @@ impl State {
         };
         let queries = self.sim.queries(QueryFilter::default().groups(walk.groups).predicate(&test));
         let expected = queries.cast_shape(&Pose::from_translation(from), way, shape, options);
+        type Hit = (ColliderHandle, ShapeCastHit);
+        let time = |hit: &Option<Hit>| hit.map_or(options.max_time_of_impact, |hit| hit.1.time_of_impact);
+        // How far the skin is from something after a part of the way.
+        let gap = |handle: ColliderHandle, time: f32| {
+            let there = Pose::from_translation(from + way * time);
+            let other = &self.sim.colliders[handle];
+            let between = there.inv_mul(other.position());
+            let free = shape.radius + options.target_distance;
+            if let Some(capsule) = other.shape().as_capsule() {
+                let line = capsule.segment.transformed(&between);
+                let near = closest_points_segment_segment(&Pose::IDENTITY, &shape.segment, &line, f32::MAX);
+                let ClosestPoints::WithinMargin(a, b) = near else { unreachable!() };
+                return a.distance(b) - capsule.radius - free;
+            }
+            let contact = queries.dispatcher.contact(&between, &shape.segment, other.shape(), f32::MAX);
+            contact.unwrap().unwrap().dist - free
+        };
         let kind = match (found, &expected) {
             (None, None) => 0,
-            (Some(a), Some(b)) if a.1.time_of_impact == b.1.time_of_impact => usize::from(a.0 != b.0),
+            // The very end of the way may count or not.
+            (a, b) if (time(a) - time(b)).abs() < 1.0e-4 => usize::from(a.map(|a| a.0) != b.map(|b| b.0)),
             // Rapier's sweep now and then stops too early, by millimetres on a wide floor and at things it only passes.
-            (None, Some((handle, hit))) => {
-                let there = Pose::from_translation(from + way * hit.time_of_impact);
-                let other = &self.sim.colliders[*handle];
-                let between = there.inv_mul(other.position());
-                let contact = queries.dispatcher.contact(&between, &shape.segment, other.shape(), f32::MAX);
-                let gap = contact.unwrap().unwrap().dist - shape.radius - options.target_distance;
-                assert!(gap > 1.0e-5, "a sweep misses {hit:?}, which is {gap} away from the skin");
+            (_, Some((handle, hit))) if hit.time_of_impact < time(found) => {
+                // It may already be inside, and then it must not go deeper.
+                let least = gap(*handle, 0.0).min(0.0) - 1.0e-5;
+                for part in 0..=16 {
+                    let left = time(found) - hit.time_of_impact;
+                    let gap = gap(*handle, hit.time_of_impact + left * part as f32 / 16.0);
+                    assert!(gap > least, "a sweep finds {found:?} and goes {gap} into {hit:?}");
+                }
                 2
             }
-            _ => panic!("a sweep finds {found:?} instead of {expected:?}"),
+            // Or it goes on into something.
+            (Some((handle, hit)), _) => {
+                let gap = gap(*handle, hit.time_of_impact);
+                assert!(gap < 1.0e-4, "a sweep stops at {hit:?}, which is {gap} away, and not at {expected:?}");
+                3
+            }
+            (None, Some(_)) => unreachable!("nothing is as late as the end of the way"),
         };
         crate::tests::CASTS.with_borrow_mut(|casts| casts[kind] += 1);
     }
