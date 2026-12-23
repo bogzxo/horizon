@@ -86,9 +86,13 @@ impl Widget for FocusSpy {
     }
 }
 
-struct MotionGuard(Appearance, bool);
+/// The setting is one for the whole program, and the tests of this file run beside each other.
+static MOTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct MotionGuard(Appearance, bool, std::sync::MutexGuard<'static, ()>);
 impl MotionGuard {
     fn enter(ui: &mut Ui, reduce_motion: bool) -> Self {
+        let alone = MOTION.lock().unwrap_or_else(|e| e.into_inner());
         let prev = Appearance::current();
         let prev_policy = horizon_tween::MotionPolicy::reduced_motion();
         ui.set_appearance(Appearance {
@@ -96,7 +100,7 @@ impl MotionGuard {
             ..prev
         });
         horizon_tween::MotionPolicy::set_reduced_motion(reduce_motion);
-        Self(prev, prev_policy)
+        Self(prev, prev_policy, alone)
     }
 }
 impl Drop for MotionGuard {
