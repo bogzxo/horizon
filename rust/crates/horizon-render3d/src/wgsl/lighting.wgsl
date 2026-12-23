@@ -64,7 +64,12 @@ fn point_at(pixel: vec2<u32>) -> Point {
     let leaf = (packed & 15u) == CLASS_FOLIAGE;
     p.lit = lit_of(n, p.to_eye, color.rgb, color.a, p.roughness, select(params.z, 0.0, leaf), p.coat_roughness, table, coat_table);
     // A leaf gives no more than it gets, so what comes through is at most what it doesn't send back.
-    if leaf { p.through = min(color.rgb * params.z, 1.0 - color.rgb) * (1.0 - color.a); }
+    if leaf {
+        p.through = min(color.rgb * params.z, 1.0 - color.rgb) * (1.0 - color.a);
+        // Leaves have no coat, so its roughness says how much of what they mirror is lost in the shade of others.
+        p.lit.boost *= 1.0 - p.coat_roughness;
+        p.lit.reflected *= 1.0 - p.coat_roughness;
+    }
     return p;
 }
 
