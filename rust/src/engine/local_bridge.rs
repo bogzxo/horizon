@@ -188,7 +188,7 @@ impl LocalBridge {
             message @ (Msg::SetEditorCamera { .. } | Msg::PickAt { .. } | Msg::PickRect { .. }
                 | Msg::SetTransform2D { .. } | Msg::SetComponent { .. } | Msg::SpawnEntity { .. } | Msg::DestroyEntity { .. }
                 | Msg::ReparentEntity { .. } | Msg::GetRuntimeChanges) => {
-                return self.authoring.as_ref().and_then(|authoring| authoring.handle(engine, message));
+                return self.authoring.as_mut().and_then(|authoring| authoring.handle(engine, message));
             }
             _ => return None,
         };
