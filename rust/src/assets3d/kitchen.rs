@@ -297,12 +297,12 @@ impl Kitchen {
     }
 
     fn packed_texture(&self, texture: PackedTexture) -> TextureFile {
-        let PackedTexture { id, name, size, linear } = texture;
+        let PackedTexture { id, name, size, kind } = texture;
         // The picture itself needn't be there, only what is made from it.
         let own = |cache: &PathBuf| cache.join(format!("{id}.png"));
-        let there = |file: &PathBuf| file.exists() || file.with_extension("bc7").exists();
+        let there = |file: &PathBuf| file.exists() || file.with_extension("bc7").exists() || file.with_extension("bc5").exists();
         let file = self.caches.iter().map(own).find(there).unwrap_or_else(|| self.texture_path(id));
-        TextureFile { id, name: name.into(), file, size, linear }
+        TextureFile { id, name: name.into(), file, size, kind }
     }
 
     pub fn outline(&self, path: &AssetPath) -> Result<ModelOutline, CookFailure> {

@@ -174,7 +174,7 @@ pub fn cook_game(
     let pictures: Vec<TextureFile> = pictures.into_values().collect();
     finish_pictures(&pictures, &mut || progress(all, all))?;
     for picture in &pictures {
-        let file = if HAS_BC7 { picture.file.with_extension("bc7") } else { picture.file.clone() };
+        let file = if HAS_BC7 { picture.file.with_extension(if picture.kind == TextureKind::Normal { "bc5" } else { "bc7" }) } else { picture.file.clone() };
         // Where the disk was full the picture itself does as well.
         let file = if file.exists() { file } else { picture.file.clone() };
         let name = file.file_name().unwrap_or_default().to_string_lossy();
