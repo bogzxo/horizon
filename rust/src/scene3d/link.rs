@@ -227,6 +227,34 @@ pub struct SceneRenderer3D {
     looks: Vec<([u32; 2], Settings3D, DebugView)>,
     lines: Vec<Option<[f32; 3]>>,
     shine: Shine,
+    card: Option<CardLog>,
+}
+
+/// Logs what the graphics card holds for the program whenever it changes, with `HORIZON_LOG_MEMORY=1`. Windows
+/// counts it as private memory of the program too, so whoever looks for main memory has to take it off.
+struct CardLog {
+    device: wgpu::Device,
+    asked: Stopwatch,
+    held: u64,
+}
+
+impl CardLog {
+    fn on(device: &GraphicsDevice) -> Option<Self> {
+        let wanted = std::env::var("HORIZON_LOG_MEMORY").is_ok_and(|value| !value.is_empty() && value != "0");
+        wanted.then(|| Self { device: device.device.clone(), asked: Stopwatch::start(), held: 0 })
+    }
+
+    /// At most five times a second, because the answer lists every buffer and texture.
+    fn frame(&mut self) {
+        if self.held != 0 && self.asked.elapsed() < 0.2 {
+            return;
+        }
+        self.asked = Stopwatch::start();
+        let Some(report) = self.device.generate_allocator_report() else { return };
+        if std::mem::replace(&mut self.held, report.total_reserved_bytes) != report.total_reserved_bytes {
+            crate::core::log_info!("[Memory] the graphics card holds {} MiB.", report.total_reserved_bytes >> 20);
+        }
+    }
 }
 
 /// What the last frame's picture was made of beside its shapes, of which the world says itself what is new.
@@ -326,6 +354,7 @@ impl SceneRenderer3D {
             looks: vec![],
             lines: vec![],
             shine: Shine::default(),
+            card: CardLog::on(device),
         }
     }
 
@@ -393,6 +422,9 @@ impl SceneRenderer3D {
     /// Records every view of the frame. Submit `encoder` before the canvas that shows the
     /// [`layers`](Self::layers) is drawn.
     pub fn draw(&mut self, encoder: &mut wgpu::CommandEncoder, frame: &WorldFrame3D) {
+        if let Some(card) = &mut self.card {
+            card.frame();
+        }
         if frame.views.is_empty() {
             return self.rest();
         }
