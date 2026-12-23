@@ -113,7 +113,7 @@ fn seen_around(pixel: vec2<u32>, middle: f32) -> Seen {
 }
 /// The part of a light that arrives, 0 to 1.
 fn open_to(seen: ptr<function, Seen>, slot: u32) -> f32 {
-    let n = vec4<u32>((*seen).planes[0], (*seen).planes[1], (*seen).planes[2], (*seen).planes[3]) >> vec4<u32>(slot) & vec4<u32>(1u);
+    let n = (vec4<u32>((*seen).planes[0], (*seen).planes[1], (*seen).planes[2], (*seen).planes[3]) >> vec4<u32>(slot)) & vec4<u32>(1u);
     return f32((n.x | (n.y << 1u) | (n.z << 2u) | (n.w << 3u)) + ((((*seen).planes[4] >> slot) & 1u) << 4u)) / max((*seen).pixels, 1.0);
 }
 

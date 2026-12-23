@@ -55,6 +55,10 @@ Wait for `document.documentElement.dataset.horizonState`. Terminal states are `p
 
 - `?example=dock_workspace` opens the Explorer, editor and inspector with in-window docking and in-memory layout snapshots. OS popouts remain a native workflow.
 
+`.\web\build.ps1 web3d -Release` builds a small scene for the 3D renderer alone, with meshes that are cooked on the PC and fetched by the page. It isn't in `examples.csv`, because the browser workflow below checks 2D pages. `picture-3d.cjs` opens it in Edge, fails on any error of the page and saves its picture, and `cargo run --features nanite --example web3d -- picture <folder of meshes> <picture.png>` draws the same on the PC. Without `?check=still` the camera goes round the scene, and `?scene=glass,fog,grass` or `evening` adds these to it.
+
+`?scene=scenes/Hall.scene.hor` shows a scene of a project the way a game does. `web3d pack <project> <folder>` cooks a project for it: the scenes, a list of them in `files.txt`, and in `cooked` the meshes and textures with their list `packed.json`. The page fetches the coarsest level of a mesh and the sizes of a texture that are seen, and the rest in parts of files when it is needed. So the web server has to answer requests with a `Range`. One that doesn't sends each file whole again and again.
+
 These are packaging targets. Type checking alone does not verify WebGPU, storage, input, or launch behavior.
 
 ## Optional browser verification

@@ -15,6 +15,9 @@ thiserror = "2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 pollster = "1"
+serde_json = "1"
+# Reads WGSL as strictly as the standard and the browsers do, see tests/web.rs.
+wgsl-parse = "0.6"
 
 [lints]
 workspace = true

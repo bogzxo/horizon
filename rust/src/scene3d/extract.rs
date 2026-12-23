@@ -1384,7 +1384,7 @@ fn settings_of(request: &ViewRequest3D, look: Option<&WorldEnvironment3D>) -> Se
     if let Some(Detail3D { threshold_px, triangle_budget, detail_distance }) = request.detail {
         settings = Settings3D { threshold_px, triangle_budget, detail_distance, ..settings };
     }
-    settings
+    if cfg!(target_arch = "wasm32") { settings.in_a_browser() } else { settings }
 }
 
 /// What the scene decides although it is a setting of the view. A switch that is off in the settings stays

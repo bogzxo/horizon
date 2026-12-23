@@ -301,8 +301,16 @@ pub fn sway_bits(steps: u32, grid_step: f32) -> u32 {
     gpu::CLUSTER_SWAYS | steps.min(31) << gpu::SWAY_SHIFT | (room.clamp(0, 31) as u32) << gpu::ROOM_SHIFT
 }
 
+/// Where bytes go that come later, such as those from the network.
+pub trait Landing: Send {
+    /// What has to be filled, all of it.
+    fn block(&mut self) -> &mut [u8];
+    /// The block is filled, or can't be. Dropping it without this counts as a failure too.
+    fn landed(self: Box<Self>, read: io::Result<()>);
+}
+
 /// Where a mesh's pages come from: memory, a file, a range of a pack, or HTTP ranges on the web.
-/// Called on a worker, never on the render thread.
+/// Called on a worker, never on the render thread, unless it [is remote](Self::is_remote).
 pub trait PageSource: Send + Sync {
     /// Fills `into`, which is [`PAGE_BYTES`] long. The caller checks the hash.
     fn read_page(&self, page: u32, into: &mut [u8]) -> io::Result<()>;
@@ -311,6 +319,17 @@ pub trait PageSource: Send + Sync {
     /// long as cooking the mesh. Returns whether `into` has the right one now.
     fn mend_page(&self, _page: u32, _into: &mut [u8]) -> bool {
         false
+    }
+
+    /// Whether nobody can wait for a page, because there are no threads and it comes over the network. Then
+    /// [`fetch_page`](Self::fetch_page) takes the place of the other two, and is called on the render thread.
+    fn is_remote(&self) -> bool {
+        false
+    }
+
+    /// Begins to read a page and returns at once. The hash is checked where it lands.
+    fn fetch_page(&self, _page: u32, into: Box<dyn Landing>) {
+        into.landed(Err(io::ErrorKind::Unsupported.into()));
     }
 }
 

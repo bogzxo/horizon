@@ -138,6 +138,7 @@ foreach ($ex in $examplesToBuild) {
     if (-not $WithDefaultFeatures -and [string]::IsNullOrWhiteSpace($effectiveFeatures)) {
         $entry = $matrix | Where-Object { $_.example -eq $ex }
         if ($entry) { $effectiveFeatures = $entry.features.Replace('+', ',') }
+        elseif ($ex -eq 'web3d') { $effectiveFeatures = "nanite" }
         else { $effectiveFeatures = "gameplay,assets,tools,audio,editor,effects" }
     }
 
@@ -173,6 +174,17 @@ foreach ($ex in $examplesToBuild) {
     if ($ex -eq 'web_canvas') {
         Copy-Item -LiteralPath (Join-Path $webDir "brush.txt") -Destination $outDir -Force
         Copy-Item -LiteralPath (Join-Path $webDir "canvas") -Destination $outDir -Recurse -Force
+    }
+    if ($ex -eq 'web3d') {
+        # Meshes are cooked here, because the browser has no cooker.
+        & $cargoCmd.Source run --locked --manifest-path $cargoManifest --no-default-features --features $effectiveFeatures --example web3d -- meshes $outDir
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        # And a small project, whose cooked files the page fetches as it needs them.
+        $project = Join-Path $targetRoot "web3d-project"
+        foreach ($step in @(@("make", $project), @("pack", $project, (Join-Path $outDir "game")))) {
+            & $cargoCmd.Source run --locked --manifest-path $cargoManifest --no-default-features --features $effectiveFeatures --example web3d -- @step
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
     }
     $bindgenArgs = @(
         "--target", "web",

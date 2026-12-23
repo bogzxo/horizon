@@ -388,6 +388,21 @@ impl FetchSource {
     }
 }
 
+/// A piece of a file on the network.
+#[cfg(target_arch = "wasm32")]
+pub struct Part {
+    pub bytes: Vec<u8>,
+    /// How long the whole file is.
+    pub whole: u64,
+}
+
+/// Fetches `size` bytes of the file at `url`, from `from` on, or fewer if it ends before that. It asks once and leaves it
+/// to the caller to try again.
+#[cfg(target_arch = "wasm32")]
+pub async fn fetch_part(url: &str, from: u64, size: usize) -> Result<Part, String> {
+    web::fetch_part(url, from, size).await
+}
+
 #[cfg(target_arch = "wasm32")]
 mod web {
     use wasm_bindgen::{JsCast, JsValue};
@@ -404,16 +419,16 @@ mod web {
             .unwrap_or_else(|| "request failed".to_owned())
     }
 
-    pub async fn fetch_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    async fn answer(request: &web_sys::Request) -> Result<web_sys::Response, String> {
         let global = js_sys::global();
-        let request = if let Some(window) = global.dyn_ref::<web_sys::Window>() {
-            window.fetch_with_str(url)
+        let answer = if let Some(window) = global.dyn_ref::<web_sys::Window>() {
+            window.fetch_with_request(request)
         } else if let Some(worker) = global.dyn_ref::<web_sys::WorkerGlobalScope>() {
-            worker.fetch_with_str(url)
+            worker.fetch_with_request(request)
         } else {
             return Err("this environment has no fetch".to_owned());
         };
-        let response = JsFuture::from(request).await.map_err(describe)?;
+        let response = JsFuture::from(answer).await.map_err(describe)?;
         let response: web_sys::Response = response
             .dyn_into()
             .map_err(|_| "fetch did not answer with a Response".to_owned())?;
@@ -424,14 +439,56 @@ mod web {
                 response.status_text()
             ));
         }
+        Ok(response)
+    }
+
+    async fn body(response: &web_sys::Response) -> Result<js_sys::Uint8Array, String> {
+        let buffer = response.array_buffer().map_err(describe)?;
+        let buffer = JsFuture::from(buffer).await.map_err(describe)?;
+        Ok(js_sys::Uint8Array::new(&buffer))
+    }
+
+    /// See [`super::fetch_part`].
+    pub async fn fetch_part(url: &str, from: u64, size: usize) -> Result<super::Part, String> {
+        if size == 0 {
+            return Err("no bytes were asked for".to_owned());
+        }
+        let headers = web_sys::Headers::new().map_err(describe)?;
+        let range = format!("bytes={from}-{}", from + size as u64 - 1);
+        headers.set("Range", &range).map_err(describe)?;
+        let with = web_sys::RequestInit::new();
+        with.set_headers(&headers);
+        // Few requests run at once, so one that never ends would keep its place from the others. A slow line of 32 KB a
+        // second still gets everything.
+        let limit = 30_000 + u32::try_from(size / 32).unwrap_or(u32::MAX).min(600_000);
+        with.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(limit)));
+        let request = web_sys::Request::new_with_str_and_init(url, &with).map_err(describe)?;
+        let response = answer(&request).await?;
+        if response.status() == 206 {
+            // "bytes 0-99/1234". A server on another origin may keep it to itself.
+            let whole = response.headers().get("content-range").ok().flatten();
+            let whole = whole.and_then(|range| range.rsplit('/').next()?.trim().parse().ok());
+            let whole = whole.ok_or("the server does not say how long the file is")?;
+            let bytes = body(&response).await?.to_vec();
+            return Ok(super::Part { bytes, whole });
+        }
+        // This server knows no ranges and sends everything.
+        let all = body(&response).await?;
+        let whole = u64::from(all.length());
+        let end = whole.min(from + size as u64);
+        let bytes = all.subarray(from.min(end) as u32, end as u32).to_vec();
+        Ok(super::Part { bytes, whole })
+    }
+
+    pub async fn fetch_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+        let request = web_sys::Request::new_with_str(url).map_err(describe)?;
+        let response = answer(&request).await?;
         if let Ok(Some(length)) = response.headers().get("content-length") {
             if length.trim().parse::<usize>().is_ok_and(|n| n > max_bytes) {
                 return Err(format!("larger than the {max_bytes} byte file limit"));
             }
         }
-        let buffer = response.array_buffer().map_err(describe)?;
-        let buffer = JsFuture::from(buffer).await.map_err(describe)?;
-        let array = js_sys::Uint8Array::new(&buffer);
+        let array = body(&response).await?;
         if array.length() as usize > max_bytes {
             return Err(format!("larger than the {max_bytes} byte file limit"));
         }

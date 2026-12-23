@@ -2,14 +2,19 @@
 //! player needs neither the models nor the time to cook them.
 
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 use glam::Affine3A;
 use serde::{Deserialize, Serialize};
 
-use super::cache::Key;
+use super::key::Key;
 use super::texture::{TextureFile, TextureKind, TextureSource};
-use super::{AssetPath, CACHE_DIRECTORY, CookId, CookedMesh};
+#[cfg(not(target_arch = "wasm32"))]
+use super::CACHE_DIRECTORY;
+use super::{AssetPath, CookId, CookedMesh, MeshSource};
+use crate::blockout3d::BlockKey;
+use crate::blockout3d::csg::BlockTree;
 use crate::render3d::nanite::mesh3d::import::{ImportedMaterial, ImportedNode, ModelOutline};
 use crate::render3d::nanite::{CookOptions, PlantSway};
 
@@ -23,6 +28,9 @@ pub struct PackedIndex {
     cooker: Option<CookId>,
     /// One for each way in which the wind moves it.
     meshes: BTreeMap<AssetPath, Vec<PackedMesh>>,
+    /// By their keys.
+    blocks: Vec<(BlockKey, PackedMesh)>,
+    cuts: Vec<(BlockTree, PackedMesh)>,
     textures: BTreeMap<String, PackedTexture>,
     outlines: BTreeMap<AssetPath, PackedOutline>,
 }
@@ -58,7 +66,7 @@ struct PackedNode {
 }
 
 fn cooker() -> CookId {
-    Key::new("packed 4").cooker(&CookOptions::default()).finish()
+    Key::new("packed 5").cooker(&CookOptions::default()).finish()
 }
 
 /// A name for what a material asks for.
@@ -77,18 +85,23 @@ impl From<&TextureFile> for PackedTexture {
     }
 }
 
+// Browsers read an index and never write one.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 impl PackedIndex {
     pub fn new() -> Self {
         Self { cooker: Some(cooker()), ..Self::default() }
     }
 
     /// The one in a project's folder, if it has one that this cooker can use.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn read(root: &Path) -> Self {
-        let text = std::fs::read(root.join(CACHE_DIRECTORY).join(PACKED_INDEX)).unwrap_or_default();
-        if text.is_empty() {
-            return Self::default();
-        }
-        match serde_json::from_slice(&text) {
+        let text = super::shipped::read(&root.join(CACHE_DIRECTORY).join(PACKED_INDEX)).unwrap_or_default();
+        if text.is_empty() { Self::default() } else { Self::parse(&text) }
+    }
+
+    /// Empty if another cooker made the files.
+    pub(super) fn parse(text: &[u8]) -> Self {
+        match serde_json::from_slice(text) {
             Ok::<Self, _>(read) if read.cooker == Some(cooker()) => read,
             _ => {
                 crate::core::log_warning!("The cooked models were made by another version of the engine. Publish the game again.");
@@ -101,10 +114,19 @@ impl PackedIndex {
         serde_json::to_vec(self).unwrap_or_default()
     }
 
-    pub fn add_mesh(&mut self, path: &AssetPath, plant: Option<PlantSway>, cooked: &CookedMesh) {
+    pub fn add_mesh(&mut self, source: &MeshSource, plant: Option<PlantSway>, cooked: &CookedMesh) {
         let textures = cooked.textures.iter().map(PackedTexture::from).collect();
         let mesh = PackedMesh { plant, mesh: cooked.id, materials: cooked.materials.to_vec(), textures };
-        self.meshes.entry(path.clone()).or_default().push(mesh);
+        match source {
+            MeshSource::File(path) => self.meshes.entry(path.clone()).or_default().push(mesh),
+            MeshSource::Block(spec) => {
+                let key = spec.canonical().0;
+                if let Err(at) = self.blocks.binary_search_by(|(other, _)| other.cmp(&key)) {
+                    self.blocks.insert(at, (key, mesh));
+                }
+            }
+            MeshSource::Cut(tree) => self.cuts.push((tree.clone(), mesh)),
+        }
     }
 
     pub fn add_texture(&mut self, source: &TextureSource, kind: TextureKind, texture: &TextureFile) {
@@ -123,8 +145,18 @@ impl PackedIndex {
 
     /// The mesh for this wind. A script may ask for one that no scene had when the game was packed. Then it is the
     /// same model for another wind, which is better than nothing.
-    pub(super) fn mesh(&self, path: &AssetPath, plant: Option<PlantSway>) -> Option<&PackedMesh> {
-        let all = self.meshes.get(path)?;
+    pub(super) fn mesh(&self, source: &MeshSource, plant: Option<PlantSway>) -> Option<&PackedMesh> {
+        let all = match source {
+            MeshSource::File(path) => self.meshes.get(path)?,
+            MeshSource::Block(spec) => {
+                let key = spec.canonical().0;
+                let at = self.blocks.binary_search_by(|(other, _)| other.cmp(&key)).ok()?;
+                return Some(&self.blocks[at].1);
+            }
+            MeshSource::Cut(tree) => {
+                return self.cuts.iter().find(|(other, _)| other.is_like(tree)).map(|(_, mesh)| mesh);
+            }
+        };
         let kind = |plant: Option<PlantSway>| plant.map(|plant| plant.kind);
         let same_kind = || all.iter().find(|mesh| kind(mesh.plant) == kind(plant));
         all.iter().find(|mesh| mesh.plant == plant).or_else(same_kind).or(all.first())
@@ -146,5 +178,18 @@ impl PackedIndex {
             skin: None,
         });
         Some(ModelOutline { nodes: nodes.collect(), parts: found.parts.clone() })
+    }
+}
+
+/// Says so if a model came with another wind than the one that is asked for.
+pub(super) fn tell_of_wind(source: &MeshSource, packed: &PackedMesh, plant: Option<PlantSway>) {
+    if let MeshSource::File(path) = source
+        && packed.plant != plant
+    {
+        let wanted = plant.map_or("wind: none".into(), |plant| {
+            format!("wind: {} sway: {}", format!("{:?}", plant.kind).to_lowercase(), plant.sway())
+        });
+        let path = path.as_str();
+        crate::core::log_warning!("{path} moves as it was packed, because no scene has it with `{wanted}`.");
     }
 }

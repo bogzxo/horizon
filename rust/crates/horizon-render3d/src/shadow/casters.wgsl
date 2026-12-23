@@ -55,7 +55,7 @@ fn cs_casters(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
     let moving = now.key != 0u && (!comes || (shadows.flags & FLAG_NEW_MOVE) != 0u);
     let is = select(BOX_STILL, BOX_MOVER, moving);
     moves[index] = select(0u, shadows.frame + 1u, moving);
-    atomicOr(&groups[index / GROUP].changed, 1u | (select(was, 0u, comes) | select(is, 0u, now.key == 0u)) << 1u);
+    atomicOr(&groups[index / GROUP].changed, 1u | ((select(was, 0u, comes) | select(is, 0u, now.key == 0u)) << 1u));
     let count = u32(now.key != 0u) + u32(before.key != 0u);
     // The counter goes on past the end, and then the boxes of groups take the place of these.
     var place = atomicAdd(&state[S_BOXES], count);

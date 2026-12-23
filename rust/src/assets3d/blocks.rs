@@ -1,50 +1,28 @@
 //! Textures in blocks, which take a quarter of the memory: BC7, and BC5 for normal maps. Intel's encoder makes them,
 //! once for each texture.
 //!
-//! The blocks lie next to the cooked PNG with the same name, the levels behind each other, the largest first. Large
-//! levels are made when somebody comes close enough to need them, so until then the file begins with a smaller one. At the
-//! end is a checksum for each level, also for those that aren't there.
+//! The blocks lie next to the cooked PNG with the same name, in the form of [`levels`](super::levels). Large levels are
+//! made when somebody comes close enough to need them, so until then the file begins with a smaller one.
 
 use std::borrow::Cow;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use intel_tex_2::{RgSurface, RgbaSurface, bc5, bc7};
 
-use super::cache::{BC5, BC7, checksum, file_failure, mark_used, save};
+use super::cache::{file_failure, mark_used, save};
+use super::key::checksum;
+use super::levels::{checksums, ending, format, level_sizes, levels_of, whole_from};
 use super::service::Live;
 use super::texture::SIZES;
 use super::{CookFailure, TextureFile, TextureKind};
 use crate::render3d::api::{CookedTexture, TextureFormat3D};
+use crate::render3d::nanite::page::ByteRange;
 
 /// Up to this many pixels a level is small.
 const SMALL: u32 = 128;
 
-fn blocks(size: u32) -> usize {
-    size.div_ceil(4).pow(2) as usize * 16
-}
-
-fn level_sizes(size: u32) -> impl Iterator<Item = u32> {
-    (0..=size.ilog2()).map(move |level| size >> level)
-}
-
-/// Bytes of the levels from this one on.
-fn whole_from(size: u32) -> usize {
-    level_sizes(size).map(blocks).sum()
-}
-
-/// Bytes of the checksums at the end of a file.
-fn checksums(size: u32) -> usize {
-    level_sizes(size).count() * 8
-}
-
 fn path(texture: &TextureFile) -> PathBuf {
-    texture.file.with_extension(if texture.kind == TextureKind::Normal { BC5 } else { BC7 })
-}
-
-fn format(kind: TextureKind) -> TextureFormat3D {
-    if kind == TextureKind::Normal { TextureFormat3D::Bc5 } else { TextureFormat3D::Bc7 }
+    texture.file.with_extension(ending(texture.kind))
 }
 
 /// Takes the blocks from the disk, or makes them from the PNG and leaves them there. Levels larger than `largest` are
@@ -104,26 +82,18 @@ pub fn finished(texture: &TextureFile) -> Option<PathBuf> {
 /// length says how many. `None` too if one of them isn't what was written.
 fn read(path: &Path, texture: &TextureFile, largest: u32) -> Option<CookedTexture> {
     let size = texture.size.min(largest);
-    let mut file = File::open(path).ok()?;
-    let length = file.metadata().ok()?.len();
+    let file = super::shipped::open(path).ok()?;
+    let length = file.size();
     let ends = checksums(texture.size);
     let has = |there: &u32| (whole_from(*there) + ends) as u64 == length;
     level_sizes(texture.size).take_while(|there| *there >= size).find(has)?;
     let mut bytes = vec![0; whole_from(size) + ends];
-    file.seek(SeekFrom::Start(length - bytes.len() as u64)).ok()?;
-    file.read_exact(&mut bytes).ok()?;
-    let (mut rest, ends) = bytes.split_at(whole_from(size));
-    let ends = ends.as_chunks::<8>().0;
-    let mips = level_sizes(size).zip(&ends[ends.len() - level_sizes(size).count()..]).map(|(size, end)| {
-        let (mip, after) = rest.split_at(blocks(size));
-        rest = after;
-        (checksum(mip) == *end).then(|| mip.to_vec())
-    });
-    let Some(mips) = mips.collect::<Option<_>>() else {
+    file.read_at(length - bytes.len() as u64, &mut bytes).ok()?;
+    let levels = levels_of(&bytes, texture.kind, texture.size, size);
+    if levels.is_none() {
         crate::core::log_warning!("{} is damaged. It is made again.", path.display());
-        return None;
-    };
-    Some(CookedTexture { format: format(texture.kind), size, mips })
+    }
+    levels
 }
 
 /// `texture` has to be `Rgba8`.

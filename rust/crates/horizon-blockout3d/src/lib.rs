@@ -73,7 +73,7 @@ impl Default for BlockSpec {
 
 /// Names one cooked block mesh. Lengths are whole millimetres, so equal blocks share a key however they
 /// were typed in. Blocks whose mesh doesn't depend on their size all have `size` of 1000.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct BlockKey {
     /// The place of the shape in [`BlockShape`].
     pub shape: u8,
