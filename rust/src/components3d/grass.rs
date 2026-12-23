@@ -73,13 +73,16 @@ const CELL: f32 = 0.5;
 const FULL: u8 = 15;
 const UNTOUCHED: u8 = 255;
 
-/// Where somebody has painted grass or taken it away. The cells are counted from the middle of the field, so they stay
+/// Where somebody has painted grass, taken it away or mowed it. The cells are counted from the middle of the field, so they stay
 /// where they are when it is made larger or smaller.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GrassPaint {
     /// Cells to each side of the middle.
     half: [u16; 2],
+    /// How much grows in each.
     cells: Vec<u8>,
+    /// How tall it is in each. Empty as long as nobody has mowed.
+    heights: Vec<u8>,
 }
 
 impl GrassPaint {
@@ -91,24 +94,37 @@ impl GrassPaint {
         let packed = STANDARD_NO_PAD.decode(text).ok()?;
         let mut bytes = Vec::new();
         // No more than the largest field has.
-        let most = 4 + u64::from(4 * MOST * MOST);
+        let most = 4 + 2 * u64::from(4 * MOST * MOST);
         flate2::read::DeflateDecoder::new(&packed[..]).take(most).read_to_end(&mut bytes).ok()?;
         let (head, cells) = bytes.split_first_chunk::<4>()?;
         let half = [u16::from_le_bytes([head[0], head[1]]), u16::from_le_bytes([head[2], head[3]])];
-        let paint = Self { half, cells: cells.to_vec() };
-        (paint.cells.len() == paint.columns() * paint.rows()).then_some(paint)
+        let mut paint = Self { half, cells: cells.to_vec(), heights: Vec::new() };
+        let count = paint.columns() * paint.rows();
+        if paint.cells.len() == 2 * count {
+            paint.heights = paint.cells.split_off(count);
+        }
+        (paint.cells.len() == count).then_some(paint)
     }
 
-    /// Base64 of deflated bytes: the cells to each side as two numbers of 16 bits, and then the cells row by row.
+    /// Base64 of deflated bytes: the cells to each side as two numbers of 16 bits, then how much grows in each cell row by
+    /// row, and where somebody has mowed, how tall it is in each.
     pub fn text(&self) -> String {
-        if self.cells.iter().all(|cell| *cell == UNTOUCHED) {
+        if self.touched() == 0 {
             return String::new();
         }
+        let mowed = self.heights.iter().any(|height| *height < FULL);
+        let heights = if mowed { &self.heights[..] } else { &[] };
         let mut out = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
         let head = self.half.map(u16::to_le_bytes);
         // Writing to memory doesn't fail.
-        _ = out.write_all(head.as_flattened()).and_then(|()| out.write_all(&self.cells));
+        _ = out.write_all(head.as_flattened()).and_then(|()| out.write_all(&self.cells)).and_then(|()| out.write_all(heights));
         STANDARD_NO_PAD.encode(out.finish().unwrap_or_default())
+    }
+
+    /// How many cells somebody has painted or mowed.
+    pub fn touched(&self) -> usize {
+        let mowed = |cell: usize| self.heights.get(cell).is_some_and(|height| *height < FULL);
+        self.cells.iter().enumerate().filter(|(cell, density)| **density != UNTOUCHED || mowed(*cell)).count()
     }
 
     fn columns(&self) -> usize {
@@ -131,28 +147,53 @@ impl GrassPaint {
         (cell != UNTOUCHED).then(|| f32::from(cell) / f32::from(FULL))
     }
 
+    /// How tall the grass is at a place, as a share of what it grows to. 1 where nobody has mowed.
+    pub fn height(&self, place: Vec2) -> f32 {
+        let cell = self.cell((place / CELL).floor().as_ivec2().to_array());
+        cell.and_then(|cell| self.heights.get(cell)).map_or(1.0, |height| f32::from(*height) / f32::from(FULL))
+    }
+
     /// Paints a round spot towards `density`. `flow` says how much of the way it goes in its middle, and at the edge it goes none.
     /// `field` is the size of the field, `usual` its own density. Whether anything has changed.
     pub fn dab(&mut self, field: Vec3, usual: f32, middle: Vec2, radius: f32, density: f32, flow: f32) -> bool {
         self.fit(field);
+        let mut cells = std::mem::take(&mut self.cells);
+        let changed = self.spot(&mut cells, usual, middle, radius, density, flow);
+        self.cells = cells;
+        changed
+    }
+
+    /// Mows a round spot down towards `height`, or lets it grow up to that. 1 is as tall as it grows. The rest is as in
+    /// [`dab`](Self::dab).
+    pub fn trim(&mut self, field: Vec3, middle: Vec2, radius: f32, height: f32, flow: f32) -> bool {
+        self.fit(field);
+        let mut heights = std::mem::take(&mut self.heights);
+        heights.resize(self.cells.len(), FULL);
+        let changed = self.spot(&mut heights, 1.0, middle, radius, height, flow);
+        self.heights = heights;
+        changed
+    }
+
+    /// Brings the levels in a round spot closer to `wanted`. `usual` stands for the cells that nobody touched.
+    fn spot(&self, levels: &mut [u8], usual: f32, middle: Vec2, radius: f32, wanted: f32, flow: f32) -> bool {
         let (low, high) = (((middle - radius) / CELL).floor().as_ivec2(), ((middle + radius) / CELL).floor().as_ivec2());
         let reach = IVec2::new(i32::from(self.half[0]), i32::from(self.half[1]));
         let (low, high) = (low.max(-reach), high.min(reach - 1));
+        let level = |share: f32| share.clamp(0.0, 1.0) * f32::from(FULL);
+        let wanted = level(wanted).round();
         let mut changed = false;
         for z in low.y..=high.y {
             for x in low.x..=high.x {
                 let away = (IVec2::new(x, z).as_vec2() + 0.5) * CELL - middle;
                 let part = (1.0 - away.length_squared() / (radius * radius)).max(0.0) * flow.clamp(0.0, 1.0);
                 let Some(cell) = self.cell([x, z]).filter(|_| part > 0.0) else { continue };
-                let old = self.cells[cell];
-                let level = |density: f32| density.clamp(0.0, 1.0) * f32::from(FULL);
+                let old = levels[cell];
                 let now = if old == UNTOUCHED { level(usual) } else { f32::from(old) };
-                let wanted = level(density).round();
                 let exact = now + (wanted - now) * part;
                 // A soft brush would otherwise stop before it is there.
                 let new = if wanted > now { exact.ceil() } else { exact.floor() } as u8;
-                self.cells[cell] = new.min(FULL);
-                changed |= self.cells[cell] != old;
+                levels[cell] = new.min(FULL);
+                changed |= levels[cell] != old;
             }
         }
         changed
@@ -165,15 +206,22 @@ impl GrassPaint {
         if half == self.half {
             return;
         }
-        let old = std::mem::replace(self, Self { half, cells: Vec::new() });
-        self.cells = vec![UNTOUCHED; self.columns() * self.rows()];
+        let old = std::mem::replace(self, Self { half, ..Self::default() });
         let width = old.columns();
-        for (z, row) in old.cells.chunks_exact(width.max(1)).enumerate() {
-            let from = self.cell([-i32::from(old.half[0]), z as i32 - i32::from(old.half[1])]);
-            if let Some(from) = from {
-                self.cells[from..from + width].copy_from_slice(row);
+        let moved = |levels: &[u8], untouched: u8| {
+            let mut new = vec![untouched; self.columns() * self.rows()];
+            for (z, row) in levels.chunks_exact(width.max(1)).enumerate() {
+                let from = self.cell([-i32::from(old.half[0]), z as i32 - i32::from(old.half[1])]);
+                if let Some(from) = from {
+                    new[from..from + width].copy_from_slice(row);
+                }
             }
-        }
+            new
+        };
+        let (cells, heights) = (moved(&old.cells, UNTOUCHED), moved(&old.heights, FULL));
+        self.cells = cells;
+        // Without mowing there is nothing to keep.
+        self.heights = if old.heights.is_empty() { Vec::new() } else { heights };
     }
 }
 
@@ -425,7 +473,8 @@ impl Grown {
             let (x, z) = (index as u32 % self.grid.size[0], index as u32 / self.grid.size[0]);
             let place = Vec2::new(x as f32, z as f32) * self.grid.spacing - middle;
             let density = if ground[1] >= least { self.paint.at(place).unwrap_or(look.density) } else { 0.0 };
-            GrassField::sample(if range > 0.0 { (heights[index] - low) / range } else { 0.0 }, density)
+            let sample = GrassField::sample(if range > 0.0 { (heights[index] - low) / range } else { 0.0 }, density);
+            GrassField::shorter(sample, 1.0 - self.paint.height(place))
         };
         (self.ground.iter().enumerate().map(sample).collect(), low, range)
     }
@@ -507,7 +556,7 @@ mod tests {
         let field = world.resources.get::<Grass3D>().unwrap().of(id).unwrap();
         let place = ((Vec2::new(x, z) - field.origin) / field.spacing).round().as_uvec2();
         let word = field.samples[(place.y * field.size[0] + place.x) as usize];
-        (field.low + (word & 0xFFFF) as f32 / 65535.0 * field.range, (word >> 16) as f32 / 255.0)
+        (field.low + (word & 0xFFFF) as f32 / 65535.0 * field.range, (word >> 16 & 0xFF) as f32 / 255.0)
     }
 
     #[test]
@@ -570,5 +619,45 @@ mod tests {
         settle(&mut world);
         assert_eq!(at(&world, id, 3.0, -2.0).1, 0.0);
         assert!((at(&world, id, -3.0, 2.0).1 - 0.4).abs() < 0.01);
+    }
+
+    #[test]
+    fn mowed_grass_is_kept_and_a_scene_from_before_still_opens() {
+        let size = Vec3::new(20.0, 10.0, 12.0);
+        // 40 by 24 densities and nothing else, with the grass gone around 3 m, -2 m, packed by another program.
+        let packed = "E2HgYfg/RAEvNzcvEcq42dnY2LkJm8bOwsTEwk7QRG42JgYGJjZuaqkj1l5i/UF0uIyCYQIA";
+        let mut paint = GrassPaint::read(packed).unwrap();
+        let before = paint.text();
+        assert_eq!((paint.at(Vec2::new(3.1, -2.1)), paint.height(Vec2::new(3.1, -2.1))), (Some(0.0), 1.0));
+        assert_eq!(GrassPaint::read(&before).unwrap(), paint);
+
+        let (here, beside) = (Vec2::new(-3.1, 1.9), Vec2::new(-7.0, 1.9));
+        let painted = paint.touched();
+        assert!(paint.trim(size, Vec2::new(-3.0, 2.0), 1.0, 0.2, 1.0));
+        while paint.trim(size, Vec2::new(-3.0, 2.0), 1.0, 0.2, 0.5) {}
+        assert_eq!((paint.height(here), paint.height(beside), paint.at(here)), (0.2, 1.0, None));
+        assert!(paint.touched() > painted);
+        let text = paint.text();
+        assert_eq!(GrassPaint::read(&text).unwrap(), paint);
+        // It stays where it is when the field grows.
+        let mut wide = paint.clone();
+        wide.fit(Vec3::new(60.0, 10.0, 60.0));
+        assert_eq!((wide.height(here), wide.height(beside), wide.touched()), (0.2, 1.0, paint.touched()));
+
+        let mut world = World::new();
+        block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 1.0, 20.0), Vec3::ZERO);
+        let id = field(&mut world, GrassField3D { painted: text, ..GrassField3D::default() });
+        settle(&mut world);
+        let off = |x, z| {
+            let field = world.resources.get::<Grass3D>().unwrap().of(id).unwrap();
+            let place = ((Vec2::new(x, z) - field.origin) / field.spacing).round().as_uvec2();
+            field.samples[(place.y * field.size[0] + place.x) as usize] >> 24
+        };
+        assert_eq!((off(-3.0, 2.0), off(-7.0, 2.0)), (204, 0), "four fifths of the blade are gone");
+        assert_eq!(at(&world, id, -3.0, 2.0).1, 1.0, "as many blades as before");
+
+        // When it has grown again nothing is left of it in the scene.
+        while paint.trim(size, Vec2::new(-3.0, 2.0), 2.0, 1.0, 0.5) {}
+        assert_eq!(paint.text(), before);
     }
 }
