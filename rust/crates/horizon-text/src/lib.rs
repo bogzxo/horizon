@@ -153,8 +153,26 @@ struct Snapshot {
 
 const MAX_UNDO: usize = 300;
 
+/// Tells one document from every other of this program. A copy is another document, it goes its own way from there.
+#[derive(Debug)]
+struct Identity(u64);
+
+impl Identity {
+    fn next() -> Self {
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self(LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl Clone for Identity {
+    fn clone(&self) -> Self {
+        Self::next()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TextDocument {
+    identity: Identity,
     lines: Vec<String>,
     caret: TextPosition,
     anchor: TextPosition,
@@ -363,6 +381,7 @@ fn map_inside(old: &str, new: &str, offset: usize) -> (usize, bool) {
 impl TextDocument {
     pub fn new() -> Self {
         Self {
+            identity: Identity::next(),
             lines: vec![String::new()],
             caret: TextPosition::default(),
             anchor: TextPosition::default(),
@@ -522,6 +541,11 @@ impl TextDocument {
     }
     pub fn version(&self) -> u64 {
         self.version
+    }
+    /// The same as long as this document has the same text, and never the same as another document's. What was worked
+    /// out from the text can be kept by it.
+    pub fn text_key(&self) -> (u64, u64) {
+        (self.identity.0, self.version)
     }
     pub fn caret(&self) -> TextPosition {
         self.caret
@@ -3645,6 +3669,65 @@ mod tests {
         let start = at(0, 0);
         let text = text.to_owned();
         assert!(d.apply_edits(&[TextEdit { start, end, text }]));
+    }
+
+    #[test]
+    fn a_changed_text_has_another_key() {
+        type Change = fn(&mut TextDocument);
+        let changes: [Change; 27] = [
+            |d| d.type_char('x'),
+            |d| d.type_char('('),
+            |d| d.type_char(')'),
+            |d| d.type_char('\t'),
+            |d| d.insert("two\nlines"),
+            |d| d.new_line(),
+            |d| d.backspace(),
+            |d| d.delete(),
+            |d| d.delete_word(1),
+            |d| d.delete_word(-1),
+            |d| d.delete_word_end(),
+            |d| d.delete_to_line_edge(true),
+            |d| d.transpose(),
+            |d| d.open_line(),
+            |d| d.new_line_below(),
+            |d| d.new_line_above(),
+            |d| d.indent_lines(),
+            |d| d.outdent(),
+            |d| d.duplicate(),
+            |d| d.copy_lines_dir(1),
+            |d| d.delete_lines(),
+            |d| d.join_lines(),
+            |d| d.move_lines(-1),
+            |d| d.toggle_comment(),
+            |d| d.toggle_block_comment(),
+            |d| d.undo(),
+            |d| d.redo(),
+        ];
+        let mut seen = std::collections::HashMap::new();
+        for carets in [1, 3] {
+            let mut d = TextDocument::from_text("fn a() {\n    b(1);\n    c(2);\n}\nlast line");
+            let mut state = 7usize;
+            for step in 0..4000 {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345) % (1 << 31);
+                if step % 5 == 0 {
+                    let to = at(state % 7, state / 7 % 9);
+                    d.move_to(d.clamp(to), state % 3 == 0);
+                    d.set_extra_carets(Vec::new());
+                    for _ in 1..carets {
+                        d.add_caret_vertically(1);
+                    }
+                }
+                if d.line_count() > 60 {
+                    d.set_text("again\nand again".to_owned());
+                }
+                changes[state / 64 % changes.len()](&mut d);
+                let text = d.text();
+                let known = seen.entry(d.text_key()).or_insert_with(|| text.clone());
+                assert_eq!(*known, text, "step {step} with {carets} carets");
+            }
+        }
+        let d = TextDocument::from_text("one");
+        assert_ne!(d.text_key(), d.clone().text_key());
     }
 
     #[test]
