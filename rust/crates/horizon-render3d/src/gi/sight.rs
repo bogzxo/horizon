@@ -8,7 +8,7 @@ use crate::capture::FACES;
 const SIDE: usize = 4;
 const TILES: usize = FACES as usize * SIDE * SIDE;
 /// A thing of fewer than this many parts of its distance is smaller than a pixel of a face. The probe can miss it anyway.
-const SMALLEST: f32 = 1.0 / 64.0;
+pub const SMALLEST: f32 = 1.0 / 64.0;
 
 /// How far a probe sees at most in each piece of its faces, as `code_of` in gather.wgsl writes it.
 pub type Far = [u8; TILES];

@@ -1,12 +1,15 @@
 //! What stood where, to say which things are others now and where they are.
 
+use std::collections::HashMap;
+
+use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use horizon_nanite::MeshAsset;
 use horizon_nanite::gpu::{GpuInstance, INSTANCE_VISIBLE};
 
 use super::keep::{mesh_name, mixed};
-use super::sight::Ball;
-use crate::RenderWorld3D;
+use super::sight::{Ball, SMALLEST};
+use crate::{LightProbeVolume, RenderWorld3D};
 
 /// Balls that are looked for one by one. More of them are put together, those beside each other in the list.
 const BALLS: usize = 64;
@@ -107,6 +110,69 @@ impl Stood {
     }
 }
 
+/// A thing as a file knows it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct Known {
+    center: [f32; 3],
+    radius: f32,
+    /// The same for the same thing in every run.
+    look: u64,
+}
+
+impl Known {
+    fn ball(&self) -> Ball {
+        Ball { center: self.center.into(), radius: self.radius }
+    }
+}
+
+/// All that can be seen in a world. The numbers of meshes and materials are none of it, because they depend on what was loaded
+/// first.
+pub fn all(world: &RenderWorld3D, shapes: &[Shape]) -> Vec<Known> {
+    let known = |instance: &GpuInstance| {
+        let ball = Thing::of(instance, world, shapes).ball?;
+        let shape = &shapes[instance.mesh as usize];
+        let mut look = mixed(shape.name, bytemuck::bytes_of(&instance.world));
+        let first = instance.material_base as usize;
+        for at in world.instance_materials.iter().skip(first).take(shape.materials.max(1) as usize) {
+            if let Some(material) = world.materials.get(*at as usize) {
+                look = mixed(look, bytemuck::bytes_of(&material.base_color));
+                look = mixed(look, bytemuck::bytes_of(&material.emissive));
+                look = mixed(look, bytemuck::bytes_of(&material.reserved));
+            }
+        }
+        Some(Known { center: ball.center.into(), radius: ball.radius, look })
+    };
+    world.instances.iter().filter_map(known).collect()
+}
+
+/// Those that are large enough for some probe of a volume to see them.
+pub fn seen_from(volume: &LightProbeVolume, all: &[Known]) -> Vec<Known> {
+    let back = volume.rotation.inverse();
+    let far = |thing: &Known| {
+        let to = back * (Vec3::from(thing.center) - volume.position);
+        (to.abs() - volume.half_extent).max(Vec3::ZERO).length()
+    };
+    all.iter().filter(|thing| far(thing) * SMALLEST <= thing.radius).copied().collect()
+}
+
+/// Where the things are that only one of the lists has. The order in them doesn't matter.
+pub fn differences(before: &[Known], now: &[Known]) -> Vec<Ball> {
+    let mut more: HashMap<u64, i32> = HashMap::new();
+    now.iter().for_each(|thing| *more.entry(thing.look).or_default() += 1);
+    before.iter().for_each(|thing| *more.entry(thing.look).or_default() -= 1);
+    let mut balls = vec![];
+    for (list, step) in [(before, 1), (now, -1)] {
+        for thing in list {
+            if let Some(more) = more.get_mut(&thing.look).filter(|more| **more * step < 0) {
+                *more += step;
+                balls.push(thing.ball());
+            }
+        }
+    }
+    together(balls)
+}
+
 /// The same balls, or fewer that hold all of them.
 fn together(balls: Vec<Ball>) -> Vec<Ball> {
     if balls.len() <= BALLS {
@@ -163,6 +229,33 @@ mod tests {
         world.moved = vec![0..1, 2..3];
         assert_eq!(stood.changes(&world, &shapes), [ball(0.0), ball(30.0)]);
         assert_eq!(stood.changes(&world, &shapes), []);
+    }
+
+    #[test]
+    fn a_list_from_a_file_is_compared_whatever_its_order() {
+        let (mut world, shapes, _) = stage();
+        world.instances.push(thing(20.0));
+        let before = all(&world, &shapes);
+        world.instances.rotate_left(1);
+        assert_eq!(differences(&before, &all(&world, &shapes)), []);
+        // One of the two at 20 m goes, and another one comes.
+        world.instances[1] = thing(30.0);
+        assert_eq!(differences(&before, &all(&world, &shapes)), [ball(20.0), ball(30.0)]);
+        world.materials[0].base_color = [0.5; 4];
+        assert_eq!(differences(&all(&stage().0, &shapes), &all(&world, &shapes)).len(), 7);
+        let other = [Shape { name: 8, ..shapes[0] }];
+        assert_eq!(differences(&all(&world, &shapes), &all(&world, &other)).len(), 8);
+        let volume = LightProbeVolume {
+            entity: 0,
+            position: Vec3::ZERO,
+            rotation: glam::Quat::IDENTITY,
+            half_extent: Vec3::ONE,
+            spacing: 1.0,
+            blend: 0.0,
+            priority: 0,
+        };
+        world.instances = [thing(60.0), thing(70.0)].to_vec();
+        assert_eq!(seen_from(&volume, &all(&world, &shapes)).len(), 1);
     }
 
     #[test]
