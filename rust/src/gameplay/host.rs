@@ -1086,7 +1086,7 @@ impl GameplayHost {
         globals: &BTreeMap<String, Global>,
         tier: ScriptTier,
     ) -> Result<Self, GameplayError> {
-        let ScriptProject { scripts: sources, prefabs, is_3d, layers, tags, actions } = project;
+        let ScriptProject { scripts: sources, prefabs, is_3d, layers, tags, actions, .. } = project;
         if is_3d && cfg!(not(feature = "nanite")) {
             return Err(GameplayError::Script("a 3D project needs an engine with its `nanite` feature".into()));
         }
