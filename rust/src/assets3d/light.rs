@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::CACHE_DIRECTORY;
-use super::cache::{Key, mark_used, opened, sealed};
+use super::cache::{Key, LIGHT, mark_used, opened, sealed};
 use crate::core::log_warning;
 use crate::desktop::{DiskStorage, StorageBackend};
 use crate::render3d::LightStore;
@@ -18,7 +18,7 @@ impl LightCache {
     }
 
     fn file(&self, name: &[u8]) -> PathBuf {
-        self.0.join(format!("{}.hlight", Key::new("light").part(name).finish()))
+        self.0.join(format!("{}.hlight", Key::new(LIGHT).part(name).finish()))
     }
 }
 

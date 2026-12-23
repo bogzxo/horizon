@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use intel_tex_2::{RgSurface, RgbaSurface, bc5, bc7};
 
-use super::cache::{checksum, file_failure, mark_used, save};
+use super::cache::{BC5, BC7, checksum, file_failure, mark_used, save};
 use super::service::Live;
 use super::texture::SIZES;
 use super::{CookFailure, TextureFile, TextureKind};
@@ -40,7 +40,7 @@ fn checksums(size: u32) -> usize {
 }
 
 fn path(texture: &TextureFile) -> PathBuf {
-    texture.file.with_extension(if texture.kind == TextureKind::Normal { "bc5" } else { "bc7" })
+    texture.file.with_extension(if texture.kind == TextureKind::Normal { BC5 } else { BC7 })
 }
 
 fn format(kind: TextureKind) -> TextureFormat3D {
