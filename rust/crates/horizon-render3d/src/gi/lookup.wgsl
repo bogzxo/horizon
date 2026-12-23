@@ -45,16 +45,18 @@ fn cs_light_probes(@builtin(global_invocation_id) id: vec3<u32>) {
 
     let params = textureLoad(gb_params, id.xy, 0);
     // Metal scatters nothing, and lighting takes what is found here for its mirror image. So metal gets the light from
-    // where it mirrors, as lighting asks the sky for it. With the light on its own side it would look like painted clay.
-    var towards = bent;
+    // where it mirrors, as lighting asks the sky for it. With the light on its own side it would look like painted clay. The
+    // rougher it is the more it sends on from the sides as well, which a probe doesn't have in the mirrored direction. The
+    // light on its own side in its place comes close to GGX for each roughness from 0.4 on.
+    var light = light_at(p, n, bent);
     let metal = textureLoad(gb_color, id.xy, 0).a;
     if metal > 0.0 {
         let along = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
         let to_eye = normalize(select(-p, along, (view.flags & VIEW_ORTHO) != 0u));
         let mirrored = normalize(mix(reflect(-to_eye, n), n, params.x * params.x * 0.5));
-        towards = normalize(mix(bent, mirrored, metal * metal));
+        let sharp = 1.0 - params.x * params.x * params.x;
+        light = mix(light, light_at(p, n, mirrored), metal * metal * sharp);
     }
-    var light = light_at(p, n, towards);
     if (u32(params.a * 255.0 + 0.5) & 15u) == CLASS_FOLIAGE {
         // Lighting has one light for both sides of a leaf. It gets the mean, each side with its part in what the eye sees.
         let roots = textureLoad(gb_color, id.xy, 0).rgb;

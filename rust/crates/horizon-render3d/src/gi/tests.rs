@@ -1055,9 +1055,11 @@ fn rough_metal_mirrors_the_side_it_faces() {
             (is, expected)
         });
         let [(towards, bright), (away, dark)] = seen;
-        assert!((towards / bright - 1.0).abs().max_element() < 0.3, "{towards} instead of {bright}");
-        // A probe knows the light in lobes as wide as those of something rough, so the dark side isn't quite as dark.
-        assert!(towards.x / away.x > 0.5 * bright.x / dark.x, "{towards} and {away} instead of {bright} and {dark}");
+        // Clay would be as bright from both sides. The probe beside the block says a little less than arrives at it, for both.
+        assert!((towards / bright - 1.0).abs().max_element() < 0.35, "{towards} instead of {bright}");
+        assert!((away / dark - 1.0).abs().max_element() < 0.35, "{away} instead of {dark}");
+        let ratio = towards.x / away.x * dark.x / bright.x;
+        assert!((0.75..1.33).contains(&ratio), "{towards} and {away} instead of {bright} and {dark}");
     });
 }
 
