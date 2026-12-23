@@ -1494,7 +1494,7 @@ behaviour Guard {
         }
     }
 }";
-    let hero = "entity Hero : prefabs.character_controller_3d {\n  at: (0, 0.05, 4),\n}";
+    let hero = "entity Hero: prefabs.character_controller_3d {\n    at: (0, 0.05, 4),\n}";
     let files = |(heroes, apart): (usize, f32), enemies: usize, guards: usize| {
         let mut files = Files::course();
         let scene = String::from_utf8(files.0[COURSE].clone()).unwrap();
@@ -1508,7 +1508,7 @@ behaviour Guard {
             let (x, z) = (((i % 10) as f32 - 4.5) * apart, 4.0 + (i / 10) as f32 * apart);
             // Without a distance six of ten stand in the same place, and have to get out of each other.
             let at = if apart > 0.0 { format!("{x}, 0.05, {z}") } else { format!("{}, 0.05, {}", (i % 10).saturating_sub(5), 4 + i / 10) };
-            scene += &format!("entity Hero{i} : prefabs.character_controller_3d {{ at: ({at}) }}\n");
+            scene += &format!("entity Hero{i}: prefabs.character_controller_3d {{ at: ({at}) }}\n");
         }
         for i in 0..enemies {
             scene += &format!("entity Enemy{i} {{ at: ({}, 0, {}), Enemy enemy {{ speed: {} }} }}\n", i % 20, 10 + i / 20, 2 + i % 3);
