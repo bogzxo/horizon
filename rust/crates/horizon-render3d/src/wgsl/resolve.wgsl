@@ -194,11 +194,16 @@ fn motion_from(before: vec4<f32>, now: vec4<f32>) -> vec2<f32> {
     let motion = ((here.xy / here.w - view.jitter.xy) - (clip.xy / clip.w - view.jitter.zw)) * vec2<f32>(0.5, -0.5);
     return clamp(motion, vec2<f32>(-2.0), vec2<f32>(2.0));
 }
+/// A place relative to an eye. The two large numbers go first, because far from the middle of the world the sum of all
+/// has rounded by as much as a part of a pixel, and not the same for this frame and the last one.
+fn from_eye(m: mat3x4<f32>, p: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(m[0].xyz, p), dot(m[1].xyz, p), dot(m[2].xyz, p)) + (vec3<f32>(m[0].w, m[1].w, m[2].w) - eye);
+}
 fn motion_of(h: Hit) -> vec2<f32> {
     let local = h.local * h.lambda.value;
     var local_before = local;
     if sways(h.cluster, h.instance) { local_before = hit_corners(h, true) * h.lambda.value; }
-    let before = to_world(instances[h.instance].prev_world, local_before) - view.prev_camera_pos;
-    let now = to_world(instances[h.instance].world, local) - view.camera_pos;
+    let before = from_eye(instances[h.instance].prev_world, local_before, view.prev_camera_pos);
+    let now = from_eye(instances[h.instance].world, local, view.camera_pos);
     return motion_from(vec4<f32>(before, 1.0), vec4<f32>(now, 1.0));
 }
