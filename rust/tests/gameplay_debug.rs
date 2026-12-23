@@ -118,14 +118,11 @@ struct Game {
 
 impl Game {
     fn new(in_space: bool) -> Self {
-        Self::of(in_space, SHARED)
-    }
-    fn of(in_space: bool, scripts: &str) -> Self {
         let (scene, by) = match in_space {
             true => (SPACE, "vec3(0.01 * v, 0.0, 0.0)"),
             false => (FLAT, "vec(0.1 * v, 0.0)"),
         };
-        let source = scripts.replace("MOVE", by);
+        let source = SHARED.replace("MOVE", by);
         let drone = if in_space { DRONE.to_owned() } else { DRONE.replace(" 3d", "") };
         let files = [
             ("project.hor", MANIFEST),
@@ -381,9 +378,8 @@ fn a_fault_shows_where_it_is_and_then_ends_the_scripts() {
 
 #[test]
 fn a_rewound_game_goes_the_same_way_again() {
-    let scripts = SHARED.replace("let far = await twice(round);", "let far = round * 2;");
     for in_space in [false, true] {
-        let mut game = Game::of(in_space, &scripts);
+        let mut game = Game::new(in_space);
         let mut was = vec![];
         for _ in 0..40 {
             game.step();
