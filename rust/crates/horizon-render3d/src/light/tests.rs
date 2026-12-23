@@ -212,9 +212,9 @@ pub fn sun_from(elevation: f32, turn: f32) -> [f32; 3] {
     let ((s, c), (t, u)) = (elevation.to_radians().sin_cos(), turn.to_radians().sin_cos());
     [-c * t, -s, -c * u]
 }
-/// Without GTAO, as the references here know no occlusion.
+/// Without GTAO and reflections, as the references here know neither occlusion nor what a surface mirrors of the picture.
 pub fn gi_view(extent: [u32; 2], camera: Camera, gi: GiMode) -> View3D {
-    let settings = Settings3D { gi, gtao: false, ..Default::default() };
+    let settings = Settings3D { gi, gtao: false, reflections: false, ..Default::default() };
     View3D { extent, camera, previous: camera, cut: false, settings, ..Default::default() }
 }
 
