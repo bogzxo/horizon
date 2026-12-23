@@ -91,6 +91,10 @@ impl Surface {
         self.masked[self.vertices[face[0] as usize].slot as usize]
     }
 
+    pub fn slot(&self, face: &Face) -> u32 {
+        self.vertices[face[0] as usize].slot
+    }
+
     pub fn shell(&self, face: &Face) -> u32 {
         self.shells[self.welded[face[0] as usize] as usize]
     }
