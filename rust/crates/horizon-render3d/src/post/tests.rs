@@ -254,6 +254,38 @@ fn taa_converges_to_supersampled_reference() {
     });
 }
 
+/// The mean light of an image and what the eye gets used to in it, in stops, worked out as `exposure.wgsl` says: the mean, or
+/// three stops below the brightest that counts where that would burn out.
+fn metered(image: &[Vec3], [width, height]: [usize; 2]) -> [f32; 2] {
+    const LOWEST: f32 = -8.0;
+    const A_BIN: f32 = 24.0 / 63.0;
+    let every = stride(height as u32) as usize;
+    let mut bins = [0u32; 64];
+    for pixel in (every / 2..height).step_by(every).flat_map(|y| (every / 2..width).step_by(every).map(move |x| y * width + x)) {
+        let light = luma(image[pixel]);
+        if light > LOWEST.exp2() {
+            let at = ((light.log2() - LOWEST) / A_BIN).clamp(0.0, 63.0);
+            let bin = (at as usize).min(62);
+            let upper = ((at - bin as f32) * 16.0 + 0.5) as u32;
+            bins[bin] += 16 - upper;
+            bins[bin + 1] += upper;
+        }
+    }
+    let total = bins.iter().sum::<u32>() as f32;
+    let (mut before, mut sum, mut weights, mut brightest) = (0.0f32, 0.0, 0.0, LOWEST);
+    for (i, count) in bins.into_iter().enumerate() {
+        let stops = LOWEST + i as f32 * A_BIN;
+        let weight = ((before + count as f32).min(0.95 * total) - before.max(0.05 * total)).max(0.0);
+        sum += weight * stops;
+        weights += weight;
+        if weight > 0.0 {
+            brightest = stops;
+        }
+        before += count as f32;
+    }
+    [sum / weights, (sum / weights).max(brightest - 3.0)]
+}
+
 /// After a cut the image is the new frame and nothing else, bit for bit, and what follows is what a view that had never
 /// seen the old place shows. The exposure starts anew too.
 #[test]
@@ -293,7 +325,12 @@ fn camera_cut_leaves_no_ghost() {
                     let plain = halves(&read(&rig, &stage.targets.hdr.texture, 2));
                     assert!(image == plain, "{} run {run}: the frame after a cut is mixed with something", rig.name);
                     let state = counted(&rig, &stage);
-                    assert_eq!(state.mean, state.measured, "the exposure is that of the new place");
+                    let [measured, right] = metered(&image, [960, 540]);
+                    assert!(
+                        (state.measured - measured).abs() < 1e-3 && (state.mean - right).abs() < 1e-3,
+                        "{} run {run}: the exposure is that of the new place, {measured} and {right} stops, not {} and {}",
+                        rig.name, state.measured, state.mean
+                    );
                 }
                 images.push((image, counted(&rig, &stage).exposure, layer(&rig, &stage)));
             }
