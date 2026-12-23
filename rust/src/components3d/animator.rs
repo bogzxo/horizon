@@ -53,11 +53,13 @@ impl AnimationEnds3D {
 /// Plays a clip of the model. The clip is a name in the file, and one the file doesn't have leaves the model at rest.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Animator3D {
+    /// The name of the clip in the file of the model. A name that isn't there leaves the model at rest.
     pub clip: String,
     /// 1 is as fast as the clip was made. Below 0 it goes backwards.
     pub speed: f32,
     /// Starts anew at its end. Otherwise it keeps its last pose.
     pub looping: bool,
+    /// Otherwise it holds the pose it has.
     pub playing: bool,
     /// What is played, the newest last. Each covers those before it more and more.
     layers: Vec<Layer>,
