@@ -261,6 +261,21 @@ fn only_what_is_new_is_calculated() {
     assert!(game.host.script_field(game.hero, "walker", "gold").is_none());
 }
 
+/// What can't change while a game runs has no value of its own to keep, so a new number in a script counts at once.
+#[test]
+fn a_new_number_in_a_const_or_a_let_counts_at_once() {
+    let text = format!("public const PACE: int = 1;\nlet stride: int = 1;\nlet twice: int = stride * 2;\n{COUNTED}")
+        .replace("this.gold = this.purse.gold;", "this.gold = PACE * 100 + stride * 10 + twice;");
+    let mut game = Game::new(&[("Game.hor", &text)]);
+    game.steps(2);
+    assert_eq!((game.walker("gold"), game.walker("before")), (112.0, 1.0));
+    let text = text.replace("PACE: int = 1", "PACE: int = 2").replace("stride: int = 1", "stride: int = 3");
+    game.save(&[("Game.hor", &text)]).unwrap();
+    game.steps(1);
+    // `made` is a `var` and goes on.
+    assert_eq!((game.walker("gold"), game.walker("before")), (236.0, 1.0));
+}
+
 #[test]
 fn a_start_value_that_failed_is_made_when_it_is_corrected() {
     let mut game = Game::new(&[("Game.hor", COUNTED)]);
