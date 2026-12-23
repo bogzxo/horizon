@@ -138,7 +138,7 @@ fn before_and_after_pictures() {
     Rig::each(module_path!(), "before_and_after_pictures", |rig| {
         let size = [1920, 1080];
         let mut stage = Stage::new(&rig, gi_view(size, picture_camera(), GiMode::Sky));
-        stage.passes.post.pace = Some(1.0 / 60.0);
+        stage.world.views[0].seconds = Some(1.0 / 60.0);
         set_scene(&mut stage);
         for scene in SCENES {
             light_up(&mut stage, scene);
@@ -265,7 +265,12 @@ fn camera_cut_leaves_no_ghost() {
         light_up(&mut stage, SCENES[1]);
         stage.world.views[0].camera = here;
         stage.settle(&rig);
-        stage.passes.post.pace = Some(1.0 / 60.0);
+        stage.world.views[0].seconds = Some(1.0 / 60.0);
+        // The jitter asks for pages of the shadows that the settled view never needed. They stay from then on, and this is
+        // about what the passes behind the lighting keep.
+        for frame in 0..16 {
+            film(&rig, &mut stage, here, jitter(frame), frame == 0);
+        }
 
         let mut runs = [vec![], vec![]];
         for (run, images) in runs.iter_mut().enumerate() {
@@ -338,7 +343,7 @@ fn exposure_is_frame_rate_independent() {
                 stage.world.views[0].cut = true;
                 flood(&rig, &mut stage, from, 1);
                 stage.world.views[0].cut = false;
-                stage.passes.post.pace = Some(1.0 / frames as f32);
+                stage.world.views[0].seconds = Some(1.0 / frames as f32);
                 // One second.
                 flood(&rig, &mut stage, to, frames);
                 let state = counted(&rig, &stage);

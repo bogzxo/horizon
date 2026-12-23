@@ -280,5 +280,6 @@ pub fn view(from: Vec3, to: Vec3, fov: f32, extent: [u32; 2]) -> View3D {
     };
     let settings =
         Settings3D { threshold_px: preset.threshold_px, detail_distance: preset.detail_distance, ..settings };
-    View3D { extent, camera, previous: camera, cut: false, settings, ..View3D::default() }
+    let seconds = Some(1.0 / 60.0);
+    View3D { extent, camera, previous: camera, cut: false, seconds, settings, ..View3D::default() }
 }

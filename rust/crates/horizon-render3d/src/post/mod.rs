@@ -25,6 +25,8 @@ use crate::sky::bind;
 use crate::view::ORTHO_FAR;
 use crate::{Projection3D, Settings3D};
 
+/// Seconds. A frame that took longer, because something was loaded, doesn't make the exposure jump.
+const LONGEST: f32 = 0.1;
 /// Metres around a surface that can close it off.
 const OCCLUSION_RADIUS: f32 = 1.5;
 /// The most a slice may reach to each side, as a share of the image's height. Close to the camera the radius shrinks to it.
@@ -119,8 +121,6 @@ pub struct Post {
     black: Target,
     views: Vec<View>,
     clock: MonotonicClock,
-    /// Seconds between two frames, for a test that can't wait for the clock.
-    pub(crate) pace: Option<f32>,
 }
 
 impl Post {
@@ -182,7 +182,6 @@ impl Post {
             black: Target::new(gpu, "no bloom", [1, 1], 1, HDR_FORMAT, TextureUsages::empty()),
             views: vec![],
             clock: MonotonicClock::new(),
-            pace: None,
         }
     }
 
@@ -218,7 +217,7 @@ impl Post {
         let environment = ctx.environment();
         let shortest = ctx.targets.size[0].min(ctx.targets.size[1]);
         let inputs = PostInputs {
-            seconds: self.pace.unwrap_or((now - view.seconds) as f32),
+            seconds: ctx.view.seconds.unwrap_or((now - view.seconds) as f32).clamp(0.0, LONGEST),
             bias: environment.exposure_bias,
             automatic: settings.auto_exposure.into(),
             cut: ctx.view.cut.into(),

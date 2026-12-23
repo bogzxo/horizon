@@ -117,6 +117,9 @@ pub struct View3D {
     pub previous: Camera,
     /// The camera jumped, or time did: history and the last HZB are not used.
     pub cut: bool,
+    /// Since the last frame, for the exposure, which gets used to a new light over time. Without it the renderer looks at the
+    /// clock, and what a picture shows depends on how fast it was drawn. More than a tenth counts as a tenth.
+    pub seconds: Option<f32>,
     pub settings: Settings3D,
     pub debug: DebugView,
     pub freeze_culling: bool,
@@ -133,6 +136,7 @@ impl Default for View3D {
             camera: Camera::default(),
             previous: Camera::default(),
             cut: true,
+            seconds: None,
             settings: Settings3D::default(),
             debug: DebugView::Lit,
             freeze_culling: false,

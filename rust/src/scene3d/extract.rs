@@ -349,6 +349,7 @@ impl Extractor3D {
                     camera,
                     previous,
                     cut: last.is_none(),
+                    seconds: None,
                     settings,
                     debug: request.debug,
                     freeze_culling: request.freeze_culling,
