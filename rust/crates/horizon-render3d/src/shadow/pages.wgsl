@@ -7,8 +7,11 @@
 
 /// Smaller is more important. 0 to 8 for stand-ins, coarse to fine, then the pages pixels want, fine to coarse.
 /// The pages with a light's whole view are few, and nothing stands in for them, so they come early.
+const SPARE_PRIORITY = 20u;
 fn priority_of(view: u32, above: bool) -> u32 {
-    if view >= LEVELS { return select(12u, 2u, above); }
+    if view >= SUN_VIEWS { return select(12u, 2u, above); }
+    // Nobody reads the spare table yet.
+    if view == SPARE { return SPARE_PRIORITY; }
     return select(10u + view, 9u - view, above);
 }
 /// The least important slots go first: free ones, then unused ones by age, then those in use.
@@ -41,27 +44,35 @@ fn cs_above(@builtin(local_invocation_index) row: u32) {
     for (var level = 1u; level < LEVELS; level++) {
         let child = shadows.levels[level - 1u];
         let source = (level - 1u) & 1u;
-        // Where the two were drawn for different directions, a point may lie one page further along.
-        let reach = i32(child.turned);
-        var found = 0u;
-        for (var below = 2 * i32(row) - child.inside.y - reach; below <= 2 * i32(row) - child.inside.y + 1 + reach; below++) {
-            if below < 0 || below > 31 { continue; }
-            var bits = above[source][below];
-            if reach != 0 { bits |= (bits << 1u) | (bits >> 1u); }
-            while bits != 0u {
-                let column = (i32(firstTrailingBit(bits)) + child.inside.x) >> 1u;
-                bits &= bits - 1u;
-                if column >= 0 && column < 32 { found |= 1u << u32(column); }
-            }
-        }
-        if found != 0u {
-            let wrap = page_views[level].wrap.x;
-            let at = row_bits(level, row, 0u, 31u).x;
-            atomicOr(&masks[M_ABOVE + at], (found << wrap) | (found >> ((32u - wrap) & 31u)));
-        }
+        let found = parents(source, row, child.inside, i32(child.turned));
+        stand_in(level, row, found);
+        if level == shadows.spare_level { stand_in(SPARE, row, parents(source, row, shadows.levels[SPARE].inside, 1)); }
         above[1u - source][row] = found | rows_of(level, row);
         workgroupBarrier();
     }
+}
+/// The pages in a row of a level that stand in for what is in `above[source]`. `inside` is the first page there, counted
+/// from twice that of this level. Where the two were drawn for different directions, a point may lie `reach` pages
+/// further along.
+fn parents(source: u32, row: u32, inside: vec2<i32>, reach: i32) -> u32 {
+    var found = 0u;
+    for (var below = 2 * i32(row) - inside.y - reach; below <= 2 * i32(row) - inside.y + 1 + reach; below++) {
+        if below < 0 || below > 31 { continue; }
+        var bits = above[source][below];
+        if reach != 0 { bits |= (bits << 1u) | (bits >> 1u); }
+        while bits != 0u {
+            let column = (i32(firstTrailingBit(bits)) + inside.x) >> 1u;
+            bits &= bits - 1u;
+            if column >= 0 && column < 32 { found |= 1u << u32(column); }
+        }
+    }
+    return found;
+}
+fn stand_in(view: u32, row: u32, found: u32) {
+    if found == 0u { return; }
+    let wrap = page_views[view].wrap.x;
+    let at = row_bits(view, row, 0u, 31u).x;
+    atomicOr(&masks[M_ABOVE + at], (found << wrap) | (found >> ((32u - wrap) & 31u)));
 }
 
 /// A light that is wanted anywhere has the page with the whole view for each of its views, because a filter
@@ -86,7 +97,7 @@ fn has(mask: u32, page: u32) -> bool { return ((atomicLoad(&masks[mask + page / 
 /// Whether the place in the table stands for another piece of ground than in the last frame.
 fn moved_on(view: u32, page: u32) -> bool {
     if ((shadows.stale[view / 128u][view / 32u % 4u] >> (view % 32u)) & 1u) != 0u { return true; }
-    if view >= LEVELS { return false; }
+    if view >= SUN_VIEWS { return false; }
     let before = vec2<i32>(place_of(view, page).xy) + shadows.levels[view].moved;
     return any(before < vec2<i32>(0)) || any(before > vec2<i32>(31));
 }
@@ -96,6 +107,7 @@ const MARK_TURNS = 4u;
 
 /// The level of the sun or of a lamp. Pages of one kind cost about the same.
 fn kind_of_page(view: u32, page: u32) -> u32 {
+    if view == SPARE { return min(shadows.spare_level, LEVELS - 1u); }
     if view < LEVELS { return view; }
     return LEVELS + local_level_of(page - page_views[view].base);
 }
@@ -222,7 +234,7 @@ fn list_pages(word: u32, bits: u32, priority: u32) {
     var at = atomicAdd(&state[S_ASK_NEXT + priority], countOneBits(bits));
     var rest = bits;
     while rest != 0u && at < MOST_SLOTS {
-        orders[O_ASKED + at] = (priority << 16u) | (word * 32u + firstTrailingBit(rest));
+        orders[O_ASKED + at] = (priority << 20u) | (word * 32u + firstTrailingBit(rest));
         rest &= rest - 1u;
         at++;
     }
@@ -250,9 +262,9 @@ fn cs_assign(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoca
     let page = orders[O_ASKED + id.x];
     let at = orders[O_SLOTS + id.x];
     let slot = slots[at];
-    if bucket_in(slot.state) >= 8u && priority_in(slot) <= (page >> 16u) { return; }
+    if bucket_in(slot.state) >= 8u && priority_in(slot) <= (page >> 20u) { return; }
     if slot.page != 0u { pages[slot.page - 1u] = 0u; }
-    slots[at] = Slot((page & 0xffffu) + 1u, shadows.frame, (page >> 16u) | (shadows.frame << 20u), SLOT_STALE | SLOT_FRESH);
+    slots[at] = Slot((page & 0xfffffu) + 1u, shadows.frame, (page >> 20u) | (shadows.frame << 20u), SLOT_STALE | SLOT_FRESH);
     atomicStore(&state[S_WORK + at * 2u], 0u);
     atomicStore(&state[S_WORK + at * 2u + 1u], 0u);
 }
@@ -282,7 +294,10 @@ fn cs_under(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
 
 /// Whether a slot has to be drawn for this camera.
 fn waits(slot: Slot) -> bool {
-    return slot.page != 0u && (slot.state & SLOT_STALE) != 0u && slot.used == shadows.frame && view_of(slot.page - 1u) != NOT_A_PAGE;
+    if slot.page == 0u || (slot.state & SLOT_STALE) == 0u || slot.used != shadows.frame { return false; }
+    let view = view_of(slot.page - 1u);
+    // In the spare table a page is drawn once. What moved there since then waits until somebody can see it.
+    return view != NOT_A_PAGE && (view != SPARE || pages[slot.page - 1u] == 0u);
 }
 /// Whether only movers have to be drawn, over what is kept or can be copied.
 fn only_movers(slot: Slot) -> bool {
@@ -300,11 +315,14 @@ fn work_of(slot: Slot, at: u32) -> u32 {
     if count == 0u { return movers + WORK_GUESS; }
     return movers + atomicLoad(&state[S_KIND_WORK + kind]) / count;
 }
+/// The last one is for the spare table.
+const SPARE_RANK = RANKS - 1u;
 /// Its place in the order of drawing, smaller is sooner. A page whose old shadow is still on show can wait unless it only
 /// needs its movers, but in each frame it does it comes one step nearer, so everything has its turn.
 fn rank_of(slot: Slot) -> u32 {
+    if view_of(slot.page - 1u) == SPARE { return SPARE_RANK; }
     let soon = pages[slot.page - 1u] == 0u || only_movers(slot);
-    let rank = min(priority_in(slot) + select(6u, 0u, soon), RANKS - 1u);
+    let rank = min(priority_in(slot) + select(6u, 0u, soon), SPARE_RANK - 1u);
     return rank - min(rank, slot.state >> 16u);
 }
 @compute @workgroup_size(64)
@@ -351,7 +369,10 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     let view = view_of(page);
     let rank = rank_of(slot);
     let before = sooner[rank] + vec2<u32>(atomicAdd(&state[S_RANK_NEXT + rank], 1u), atomicAdd(&state[S_RANK_WORK_NEXT + rank], work_of(slot, id.x)));
-    if before.x >= budget || before.y >= shadows.work_limit {
+    // The spare table is filled evenly, whatever else there is to do.
+    var late = before.x >= budget || before.y >= shadows.work_limit;
+    if rank == SPARE_RANK { late = (before.x - sooner[rank].x) * shadows.spare_left >= atomicLoad(&state[S_RANK_COUNT + rank]) + shadows.spare_left - 1u; }
+    if late {
         if (slot.state >> 16u) < 255u { slots[id.x].state = slot.state + 65536u; }
         return;
     }

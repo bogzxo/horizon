@@ -18,12 +18,12 @@
 const SUN_LEVELS = 10u;
 const SUN_PAGES = 32u;
 const SHADOW_PAGE = 128u;             // texels a side
-const SHADOW_LIGHT_BASE = 65536u;     // in the table: the first view of each light, 0 for none
+const SHADOW_LIGHT_BASE = 69632u;     // in the table: the first view of each light, 0 for none
 /// In the table: how many levels coarser lamps are asked for because the atlas is full, an f32.
-const SHADOW_COARSER = 66560u;
+const SHADOW_COARSER = 70656u;
 /// In the table, for each page of a local light's view the finest that is there: slot + 1, and its level from bit 16 on.
-const SHADOW_ANSWERS = 66561u;
-const SHADOW_LOCAL_PAGES = 40960u;    // where local views start in the table
+const SHADOW_ANSWERS = 70657u;
+const SHADOW_LOCAL_PAGES = 45056u;    // where local views start in the table
 /// Pages a side of a local view's finest level. Each of the three coarser ones has half as many.
 const LAMP_PAGES = 8u;
 const LAMP_LEVELS = 4u;

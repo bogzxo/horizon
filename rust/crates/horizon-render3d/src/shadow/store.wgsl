@@ -23,12 +23,12 @@ const GROUP_FULL = 1u; const GROUP_MOVES = 2u;
 struct Caster { center: vec3<f32>, key: u32, extent: vec3<f32>, key2: u32 }   // both keys 0: throws no shadow
 
 @group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 9216>;
-@group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>, 18432>;
+@group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>, 19584>;
 @group(3) @binding(18) var<storage, read_write> slots: array<Slot>;
 @group(3) @binding(19) var<storage, read_write> orders: array<u32>;
 /// `shadow_table` of shadow.wgsl. A page is in it only while what the atlas holds is right.
 @group(3) @binding(20) var<storage, read_write> pages: array<u32>;
-const ANSWERS = 66561u;               // in `pages`, `SHADOW_ANSWERS` of shadow.wgsl
+const ANSWERS = 70657u;               // in `pages`, `SHADOW_ANSWERS` of shadow.wgsl
 @group(3) @binding(21) var<storage, read_write> pairs: array<u32>;
 @group(3) @binding(22) var<storage, read_write> boxes: array<CasterBox>;
 @group(3) @binding(23) var<storage, read_write> casters: array<Caster>;
@@ -70,16 +70,16 @@ const WORK_PAGE = 4u; const WORK_FAR = 3u;
 const WORK_GUESS = 100u;
 
 // Masks, a bit a virtual page.
-const MASK = 2048u;                   // words
+const MASK = 2176u;                   // words
 const M_WANTED = 0u;                  // by a pixel
-const M_ABOVE = 2048u;                // to stand in for a finer page
-const M_TOUCHED = 4096u;              // by a change of what is still
-const M_STIRRED = 6144u;              // by a mover
-const M_SETTLED = 8192u;              // by a mover that came to rest
-const M_RESIDENT = 10240u;
-const M_DRAWN = 12288u;               // these three are `draw_mask`
-const M_STILL = 14336u;
-const M_UNDER = 16384u;
+const M_ABOVE = 2176u;                // to stand in for a finer page
+const M_TOUCHED = 4352u;              // by a change of what is still
+const M_STIRRED = 6528u;              // by a mover
+const M_SETTLED = 8704u;              // by a mover that came to rest
+const M_RESIDENT = 10880u;
+const M_DRAWN = 13056u;               // these three are `draw_mask`
+const M_STILL = 15232u;
+const M_UNDER = 17408u;
 
 const SLOT_STALE = 1u;                // has to be drawn before anything reads it
 const SLOT_ROUGH = 2u;                // drawn while finer geometry was missing
@@ -117,8 +117,8 @@ fn page_budget() -> u32 { return min(atomicLoad(&state[S_BUDGET]), shadows.page_
 
 // Instances are looked at in groups of 64. A list in `orders` has the aim, and from bit 0 on the group.
 const GROUP = 64u; const GROUP_SHIFT = 14u;
-const O_GROUPS = 13322u; const GROUP_CAP = 262144u;
-const O_FREE = 275466u;               // places under the movers
+const O_GROUPS = 13323u; const GROUP_CAP = 262144u;
+const O_FREE = 275467u;               // places under the movers
 
 // Four lists of (visible cluster, slot): opaque, masked, then both for clusters that reach far out of the page. What
 // is drawn under the movers has bit 31 and fills each list from its end.

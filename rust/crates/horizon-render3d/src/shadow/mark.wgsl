@@ -72,20 +72,26 @@ fn cs_mark(
     if lit { position = place_at(vec2<f32>(pixel) + 0.5, depth); }
 
     if (shadows.flags & FLAG_SUN) != 0u {
-        var key = NOTHING;
-        if lit {
-            let level = sun_level(position);
-            let around = pages_around(sun_texel(sun_clip(level, position)), SUN_PAGES);
-            key = level << 20u | around.x << 15u | around.y << 10u | around.z << 5u | around.w;
-        }
-        keys[local] = key;
-        workgroupBarrier();
-        // Most pixels want what their neighbours want.
-        let told = (local % 8u != 0u && keys[max(local, 1u) - 1u] == key) || (local >= 8u && keys[max(local, 8u) - 8u] == key);
-        if key != NOTHING && !told {
-            for (var row = (key >> 10u) & 31u; row <= (key & 31u); row++) {
-                let bits = row_bits(key >> 20u, row, (key >> 15u) & 31u, (key >> 5u) & 31u);
-                atomicOr(&masks[M_WANTED + bits.x], bits.y);
+        var level = NO_LEVEL;
+        if lit { level = sun_level(position); }
+        // The level in the spare table wants its pages there too.
+        for (var round = 0u; round < select(1u, 2u, shadows.spare_level != NO_LEVEL); round++) {
+            var key = NOTHING;
+            if lit && (round == 0u || level == shadows.spare_level) {
+                let seen_in = select(level, SPARE, round == 1u);
+                let around = pages_around(sun_texel(sun_clip(seen_in, position)), SUN_PAGES);
+                key = seen_in << 20u | around.x << 15u | around.y << 10u | around.z << 5u | around.w;
+            }
+            workgroupBarrier();
+            keys[local] = key;
+            workgroupBarrier();
+            // Most pixels want what their neighbours want.
+            let told = (local % 8u != 0u && keys[max(local, 1u) - 1u] == key) || (local >= 8u && keys[max(local, 8u) - 8u] == key);
+            if key != NOTHING && !told {
+                for (var row = (key >> 10u) & 31u; row <= (key & 31u); row++) {
+                    let bits = row_bits(key >> 20u, row, (key >> 15u) & 31u, (key >> 5u) & 31u);
+                    atomicOr(&masks[M_WANTED + bits.x], bits.y);
+                }
             }
         }
     }
@@ -169,7 +175,7 @@ fn cs_mark(
                 let at = place * 18u + i;
                 if at >= 288u || at % 64u != local { continue; }
                 let found = atomicLoad(&wanted_pages[at]);
-                if found != 0u { atomicOr(&masks[M_WANTED + (LOCAL_PAGES + (light.first - LEVELS + i / 3u) * LOCAL_STRIDE) / 32u + i % 3u], found); }
+                if found != 0u { atomicOr(&masks[M_WANTED + (LOCAL_PAGES + (light.first - SUN_VIEWS + i / 3u) * LOCAL_STRIDE) / 32u + i % 3u], found); }
             }
             place++;
         }

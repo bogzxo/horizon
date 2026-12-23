@@ -390,6 +390,16 @@ impl Rig {
         let between = |m: &[u64], a: usize, b: usize| m[b].saturating_sub(m[a]) as f32 * period;
         marks.chunks(MARKS as usize).map(|m| [between(m, 0, 3), between(m, 0, 1), between(m, 1, 2), between(m, 2, 3)]).collect()
     }
+    /// The number a page has when every level of the sun is in its own table. Levels change tables when the sun moves.
+    fn by_level(&self, page: u32) -> u32 {
+        let (camera, table) = (page / CAMERA_PAGES, page % CAMERA_PAGES / LEVEL_PAGES);
+        let Some(clip) = self.shadow.cameras.get(camera as usize).filter(|_| page < LOCAL_PAGES).map(|c| &c.clip) else {
+            return page;
+        };
+        let level = (0..SUN_VIEWS).find(|level| clip.view(*level).table == table as usize).unwrap();
+        camera * CAMERA_PAGES + level as u32 * LEVEL_PAGES + page % LEVEL_PAGES
+    }
+
     /// The virtual pages the last camera has drawn.
     pub fn drawn_pages(&self) -> Vec<u32> {
         let words: Vec<u32> = read(&self.gpu, &self.pool().masks, M_DRAWN, MASK_WORDS.into());
@@ -397,7 +407,7 @@ impl Rig {
             let bits = *bits;
             (0..32).filter(move |b| bits >> b & 1 == 1).map(move |b| word as u32 * 32 + b)
         };
-        words.iter().enumerate().flat_map(bits).collect()
+        words.iter().enumerate().flat_map(bits).map(|page| self.by_level(page)).collect()
     }
 
     /// What the atlas holds for every page that was wanted in the last frame.
@@ -430,7 +440,7 @@ impl Rig {
                 let at = (corner[1] + y) * texture.width() as usize + corner[0];
                 atlas[at..at + PAGE_TEXELS as usize].iter().copied()
             });
-            pages.push(Page { number: page - 1, texels: rows.collect() });
+            pages.push(Page { number: self.by_level(page - 1), texels: rows.collect() });
         }
         pages.sort_unstable_by_key(|p| p.number);
         pages

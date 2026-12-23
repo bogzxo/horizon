@@ -34,7 +34,7 @@ use horizon_nanite::MAX_BVH_LEVELS;
 use horizon_nanite::gpu::*;
 use wgpu::{BindGroupEntry, BindGroupLayoutEntry, BindingResource, ShaderStages};
 
-use self::clip::{LEVELS, PAGE_TEXELS, PAGES, SunClip};
+use self::clip::{LEVELS, PAGE_TEXELS, PAGES, SPARE, SunClip};
 use self::local::{Held, LOCAL_VIEWS, LocalViews, SHADOW_LIGHTS};
 use self::passes::{Pipeline, Resources, Stage};
 use self::still::Still;
@@ -62,16 +62,18 @@ pub fn sample_entries(scene: &SceneResources) -> [BindGroupEntry<'_>; 3] {
 }
 
 /// The sun's levels of one camera, then the views of local lights.
-const VIEWS: usize = LEVELS + LOCAL_VIEWS;
+/// Of the sun: its levels, and the spare table.
+const SUN_VIEWS: usize = LEVELS + 1;
+const VIEWS: usize = SUN_VIEWS + LOCAL_VIEWS;
 /// Cameras whose sun levels have a place in the page table. A view past these has no shadows of the sun.
 const CAMERAS: usize = 4;
 const LEVEL_PAGES: u32 = (PAGES * PAGES) as u32;
-const CAMERA_PAGES: u32 = LEVEL_PAGES * LEVELS as u32;
+const CAMERA_PAGES: u32 = LEVEL_PAGES * SUN_VIEWS as u32;
 const LOCAL_PAGES: u32 = CAMERA_PAGES * CAMERAS as u32;
 /// 8 x 8 pages of a view, then 4 x 4, 2 x 2 and 1 with coarser texels.
 const LOCAL_STRIDE: u32 = 96;
 /// Places of the page table.
-const VIRTUAL_PAGES: u32 = 65_536;
+const VIRTUAL_PAGES: u32 = 69_632;
 /// Words of one mask with a bit a page.
 const MASK_WORDS: u32 = VIRTUAL_PAGES / 32;
 const _: () = assert!(LOCAL_PAGES + LOCAL_STRIDE * LOCAL_VIEWS as u32 <= VIRTUAL_PAGES);
@@ -89,7 +91,7 @@ fn check_instance_count(count: usize) {
 }
 const _: () = assert!(AIMS <= 1 << (32 - VIEW_SHIFT));
 /// What pages are drawn for: a level of the sun, or one of the four of a local light's view.
-const AIMS: usize = LEVELS + 4 * LOCAL_VIEWS;
+const AIMS: usize = SUN_VIEWS + 4 * LOCAL_VIEWS;
 /// In the page table behind the lights: how much coarser lamps are asked for, then the answers for their pages.
 const COARSER_AT: u64 = (VIRTUAL_PAGES + MAX_LIGHTS) as u64;
 
@@ -119,7 +121,7 @@ const S_BOXES: u64 = 2;
 const S_COARSER: u64 = 7;
 const S_SLOT_COUNT: u64 = 136;
 const S_CALM: u64 = 504;
-const M_DRAWN: u64 = 12_288;
+const M_DRAWN: u64 = 13_056;
 /// Counters of what goes under the movers.
 const S_UNDER: std::ops::Range<u64> = 640..652;
 /// Work by level and by rank.
@@ -187,7 +189,11 @@ struct Shadows {
     work_limit: u32,
     mark_step: u32,
     mark_at: [u32; 2],
-    levels: [SunLevel; LEVELS],
+    spare_level: u32,
+    spare_left: u32,
+    pad: [u32; 2],
+    levels: [SunLevel; SUN_VIEWS],
+    view_of_table: [[u32; 4]; 3],
     views: [[u32; 4]; 67],
     stale: [[u32; 4]; 3],
     ranges: [[[u32; 2]; 2]; MOVED_RANGES / 2],
@@ -606,6 +612,7 @@ impl Shadow {
         let same = self.still.same(world)
             && !everything
             && !ctx.targets.capture
+            && self.cameras.iter().all(|camera| !wants_sun(world) || camera.clip.is_settled())
             && world.moved.is_empty()
             && world.epoch <= self.epoch.saturating_add(1)
             && world.instances.len() as u32 == self.instances;
@@ -652,10 +659,10 @@ impl Shadow {
         self.locals.update(
             lights,
             |position, range| pixel_near(views, position, range),
-            |view| stale[(LEVELS + view) / 32] |= 1 << ((LEVELS + view) % 32),
+            |view| stale[(SUN_VIEWS + view) / 32] |= 1 << ((SUN_VIEWS + view) % 32),
         );
         for (first, held) in self.scratch.first_views.iter_mut().zip(self.locals.held()) {
-            *first = if held.count == 0 { 0 } else { LEVELS as u32 + held.first };
+            *first = if held.count == 0 { 0 } else { SUN_VIEWS as u32 + held.first };
         }
         ctx.gpu.queue.write_buffer(
             &ctx.scene.shadow_table,
@@ -717,9 +724,12 @@ impl Shadow {
                 state.clip = SunClip::default();
             }
             let changes = state.clip.update(ctx.environment().sun_direction.into(), camera.position);
+            let turn = state.clip.turn();
+            (shadows.spare_level, shadows.spare_left) = turn.map_or((u32::MAX, 1), |(level, left)| (level as u32, left));
             for (level, change) in changes.iter().enumerate() {
                 let view = state.clip.view(level);
-                let base = ctx.view_index as u32 * CAMERA_PAGES + level as u32 * LEVEL_PAGES;
+                let base = ctx.view_index as u32 * CAMERA_PAGES + view.table as u32 * LEVEL_PAGES;
+                shadows.view_of_table[view.table / 4][view.table % 4] = level as u32;
                 let [column, row] = view.wrap;
                 page_views[level] = PageView {
                     view_proj: view.view_proj.to_cols_array_2d(),
@@ -744,7 +754,9 @@ impl Shadow {
                 stale[level / 32] &= !(1 << (level % 32));
                 stale[level / 32] |=
                     u32::from(change.stale || forgotten || self.redraw >> level & 1 != 0) << (level % 32);
-                use_view(shadows, level);
+                if level != SPARE || turn.is_some() {
+                    use_view(shadows, level);
+                }
             }
         }
 
@@ -762,7 +774,7 @@ impl Shadow {
             let Held { first: from, count, .. } = *held;
             for face in 0..count {
                 let view = self.locals.view(held, face);
-                let place = LEVELS + (from + face) as usize;
+                let place = SUN_VIEWS + (from + face) as usize;
                 let base = LOCAL_PAGES + (from + face) * LOCAL_STRIDE;
                 page_views[place] = PageView {
                     view_proj: view.view_proj.to_cols_array_2d(),
@@ -794,7 +806,7 @@ impl Shadow {
             shadows.lights[lights] = MarkLight {
                 position: (Vec3::from(light.position) - camera.position).into(),
                 range: light.range,
-                first: LEVELS as u32 + from,
+                first: SUN_VIEWS as u32 + from,
                 count,
                 candela: Vec3::from(light.color).dot(Vec3::new(0.2126, 0.7152, 0.0722)),
                 source_radius: light.source_radius,
@@ -802,7 +814,7 @@ impl Shadow {
             lights += 1;
         }
         if !first {
-            stale.iter_mut().enumerate().for_each(|(word, s)| *s &= if word == 0 { (1 << LEVELS) - 1 } else { 0 });
+            stale.iter_mut().enumerate().for_each(|(word, s)| *s &= if word == 0 { (1 << SUN_VIEWS) - 1 } else { 0 });
         }
 
         (shadows.frame, shadows.slots) = (self.clock, kit.pool.slot_count());
@@ -982,4 +994,4 @@ impl Shadow {
 }
 
 const _: () = assert!(size_of::<PageView>() == 112 && size_of::<MarkLight>() == 32 && size_of::<SunLevel>() == 32);
-const _: () = assert!(offset_of!(Shadows, levels) == 80 && size_of::<Shadows>() & 15 == 0);
+const _: () = assert!(offset_of!(Shadows, levels) == 96 && size_of::<Shadows>() & 15 == 0);

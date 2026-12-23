@@ -4,10 +4,17 @@
 //! The windows lie on a plane across the axis the sun is nearest to, the ground for a high sun, and points come
 //! there along the light. So the grid stays where it is on the ground when the sun moves, and shadow edges slide
 //! over it instead of crawling with it. A window moves by whole pages, which keep their places in the table.
+//!
+//! When the sun moves, the next version of a level is drawn into a spare table over a few frames. Then the two tables
+//! change places, so a level is never half drawn, and the levels take turns.
 
 use glam::{DVec3, Mat4, Vec3, Vec4};
 
 pub const LEVELS: usize = 10;
+/// The number of the spare table's view, behind the levels.
+pub const SPARE: usize = LEVELS;
+/// Frames in which the spare table is filled. In as many each pixel says once which pages it wants.
+pub const TURN: u32 = 4;
 /// Pages a side.
 pub const PAGES: i32 = 32;
 pub const PAGE_TEXELS: u32 = 128;
@@ -18,8 +25,12 @@ const DEPTH_RANGE: f64 = 8192.0;
 /// The plane moves in steps of this, so that the camera stays within the range.
 const ANCHOR_STEP: f64 = 512.0;
 /// A level is drawn for the sun's place at some time. It is drawn again when the shadow of something this many
-/// metres above the ground would be off by half a texel.
+/// metres above the ground would be off by half a texel, or by a tenth of the sun's width where that is more. An edge is
+/// as soft as the sun is wide, so nobody sees that.
 const TRUE_AT: f64 = 10.0;
+const TENTH_OF_THE_SUN: f64 = 0.000_93;
+/// A sun that is off by this many times as much has jumped. Then a level is hidden until it is drawn again.
+const JUMP: f64 = 8.0;
 /// Texels a drawn cluster may be off.
 pub const LOD_TEXELS: f64 = 1.0;
 
@@ -29,6 +40,7 @@ struct Level {
     direction: DVec3,
     /// Page of the window's corner, counted from the origin of the world. Rows go down.
     first: [i32; 2],
+    table: usize,
 }
 
 /// What changed in one frame.
@@ -51,13 +63,16 @@ pub struct LevelView {
     pub texel: f64,
     pub lod_scale: f32,
     pub wrap: [u32; 2],
-    /// This window's first page, counted from twice that of the next level.
+    /// The number of its table.
+    pub table: usize,
+    /// This window's first page, counted from twice that of the next level. For the spare one it is the first page of the
+    /// next finer level.
     pub inside: [i32; 2],
     /// The next level was drawn for another direction.
     pub turned: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SunClip {
     /// 0 to 2, and whether the light goes up along it. `None` before the first frame.
     axis: Option<(usize, bool)>,
@@ -65,7 +80,17 @@ pub struct SunClip {
     anchor: f64,
     /// The sun of the last frame.
     direction: DVec3,
-    levels: [Level; LEVELS],
+    /// The last one is the spare one.
+    levels: [Level; LEVELS + 1],
+    /// The level that is being drawn in the spare table, and for how many frames more.
+    turn: Option<(usize, u32)>,
+}
+
+impl Default for SunClip {
+    fn default() -> Self {
+        let levels = std::array::from_fn(|table| Level { table, ..Level::default() });
+        Self { axis: None, anchor: 0.0, direction: DVec3::ZERO, levels, turn: None }
+    }
 }
 
 fn page_of(level: usize) -> f64 {
@@ -88,10 +113,10 @@ impl SunClip {
     }
 
     /// Moves the windows to the camera. `direction` is the way the light travels, of any length but 0.
-    pub fn update(&mut self, direction: Vec3, camera: Vec3) -> [Change; LEVELS] {
+    pub fn update(&mut self, direction: Vec3, camera: Vec3) -> [Change; LEVELS + 1] {
         let direction = direction.as_dvec3().normalize();
         let camera = camera.as_dvec3();
-        let mut changes = [Change::default(); LEVELS];
+        let mut changes = [Change::default(); LEVELS + 1];
 
         let main = (0..3).max_by(|a, b| direction[*a].abs().total_cmp(&direction[*b].abs())).unwrap_or(1);
         // It stays while it is good enough, so that a sun between two of them doesn't draw everything again and again.
@@ -105,28 +130,54 @@ impl SunClip {
             self.anchor = (camera[axis.0] / ANCHOR_STEP).round() * ANCHOR_STEP;
             self.levels.iter_mut().for_each(|l| l.direction = direction);
             changes.iter_mut().for_each(|c| c.stale = true);
+            self.turn = None;
         }
 
         let slope = |d: DVec3| d / d[axis.0];
-        let mut catch_up = self.direction == direction;
-        for (number, (level, change)) in self.levels.iter_mut().zip(&mut changes).enumerate() {
-            if level.direction == direction {
-                continue;
+        // Each frame uses up one, and after the last the new version takes the level's place.
+        self.turn = match self.turn {
+            Some((level, 1)) => {
+                self.levels.swap(level, SPARE);
+                None
             }
-            let texel = page_of(number) / f64::from(PAGE_TEXELS);
-            let off = (slope(level.direction) - slope(direction)).length() * TRUE_AT > texel * 0.5;
-            // Once the sun stands still the levels follow, one a frame.
-            if off || catch_up {
-                catch_up &= off;
+            turn => turn.map(|(level, left)| (level, left - 1)),
+        };
+        let allowed = |number: usize| (page_of(number) / f64::from(PAGE_TEXELS) * 0.5).max(TENTH_OF_THE_SUN * TRUE_AT);
+        let off = |d: DVec3, number: usize| (slope(d) - slope(direction)).length() * TRUE_AT / allowed(number);
+        for (number, (level, change)) in self.levels[..LEVELS].iter_mut().zip(&mut changes).enumerate() {
+            if off(level.direction, number) > JUMP {
                 level.direction = direction;
                 change.stale = true;
+                self.turn = self.turn.filter(|turn| turn.0 != number);
+            }
+        }
+        if self.turn.is_none() {
+            let stands = self.direction == direction;
+            // How far it is off when the turn is over. Once the sun stands still all levels follow.
+            let step = if stands { DVec3::ZERO } else { slope(direction) - slope(self.direction) };
+            let then = (slope(direction) + step * f64::from(TURN)).normalize() * direction[axis.0].signum();
+            let late = |number: usize| {
+                let was = self.levels[number].direction;
+                if was == direction { return if stands { 0.0 } else { (slope(was) - slope(then)).length() * TRUE_AT / allowed(number) }; }
+                ((slope(was) - slope(then)).length() * TRUE_AT / allowed(number)).max(f64::MIN_POSITIVE)
+            };
+            let most = (0..LEVELS).max_by(|a, b| late(*a).total_cmp(&late(*b))).unwrap_or(0);
+            if late(most) > if stands { 0.0 } else { 1.0 } {
+                // As far ahead of the sun as it may be, so that it is right for twice as long.
+                let ahead = step.normalize_or_zero() * allowed(most) / TRUE_AT;
+                let ahead = if late(most) < 2.0 { ahead } else { DVec3::ZERO };
+                let next = if stands { direction } else { (slope(then) + ahead).normalize() * direction[axis.0].signum() };
+                self.levels[SPARE] = Level { direction: next, table: self.levels[SPARE].table, first: self.levels[most].first };
+                changes[SPARE].stale = true;
+                self.turn = Some((most, TURN));
             }
         }
         self.direction = direction;
 
         for (number, change) in changes.iter_mut().enumerate() {
-            let Level { direction, first } = self.levels[number];
-            let place = self.on_plane(axis, direction, camera).map(|v| v / page_of(number));
+            let Level { direction, first, .. } = self.levels[number];
+            let Some(size) = self.size_of(number) else { continue };
+            let place = self.on_plane(axis, direction, camera).map(|v| v / page_of(size));
             let next = [0, 1].map(|side| {
                 let middle = f64::from(first[side].saturating_add(PAGES / 2));
                 // A page of slack, so that a camera on a border doesn't move it to and fro.
@@ -138,11 +189,27 @@ impl SunClip {
         changes
     }
 
+    /// The level whose texels a view has. `None` for the spare one while it is empty.
+    fn size_of(&self, number: usize) -> Option<usize> {
+        if number < LEVELS { Some(number) } else { self.turn.map(|turn| turn.0) }
+    }
+
+    /// The level that is being drawn in the spare table, and in how many frames it is used, this one counted.
+    pub fn turn(&self) -> Option<(usize, u32)> {
+        self.turn
+    }
+
+    /// Whether every level is drawn for the sun of the last frame.
+    pub fn is_settled(&self) -> bool {
+        self.turn.is_none() && self.levels[..LEVELS].iter().all(|level| level.direction == self.direction)
+    }
+
     pub fn view(&self, number: usize) -> LevelView {
         let axis = self.axis.unwrap_or((1, false));
         let [s, t] = Self::sides(axis);
-        let Level { direction, first } = self.levels[number];
-        let page = page_of(number);
+        let Level { direction, first, table } = self.levels[number];
+        let size = self.size_of(number).unwrap_or(0);
+        let page = page_of(size);
         let texel = page / f64::from(PAGE_TEXELS);
         let middle = first.map(|f| f64::from(f + PAGES / 2) * page);
         let mut origin = DVec3::ZERO;
@@ -158,13 +225,20 @@ impl SunClip {
         let rows = Mat4::from_cols(row(x, 0.0), row(y, 0.0), row(z, 0.5), Vec4::W);
 
         let next = self.levels[(number + 1).min(LEVELS - 1)];
+        let inside = if number == SPARE {
+            let finer = self.levels[size.saturating_sub(1)].first;
+            [0, 1].map(|side| finer[side] - 2 * first[side])
+        } else {
+            [0, 1].map(|side| first[side] - 2 * next.first[side])
+        };
         LevelView {
             view_proj: rows.transpose(),
             origin,
             texel,
             lod_scale: (1.0 / (texel * direction[axis.0].abs() * LOD_TEXELS)) as f32,
             wrap: first.map(|f| f.rem_euclid(PAGES) as u32),
-            inside: [0, 1].map(|side| first[side] - 2 * next.first[side]),
+            table,
+            inside,
             turned: next.direction != direction,
         }
     }
@@ -280,22 +354,36 @@ mod tests {
         clip.update(at(0), Vec3::ZERO);
         let (ground, top) = (DVec3::new(1.4, 0.0, -0.8), DVec3::new(1.4, 10.0, -0.8));
         let before: Vec<_> = (0..LEVELS).map(|l| world_texel(&clip, l, ground)).collect();
-        let mut drawn = [0; LEVELS];
-        for step in 1..2000 {
-            for (level, change) in clip.update(at(step), Vec3::ZERO).iter().enumerate() {
-                drawn[level] += usize::from(change.stale);
+        let mut drawn = [0u32; LEVELS];
+        for step in 1..8000 {
+            let changes = clip.update(at(step), Vec3::ZERO);
+            assert!(changes[..LEVELS].iter().all(|change| !change.stale), "a level is hidden in step {step}");
+            if changes[SPARE].stale {
+                drawn[clip.turn().unwrap().0] += 1;
+            }
+            for level in 0..LEVELS {
                 let now = world_texel(&clip, level, ground);
                 assert!((0..2).all(|i| (now[i] - before[level][i]).abs() < 0.01), "level {level}");
                 let mut exact = clip.clone();
                 exact.levels[level].direction = at(step).as_dvec3().normalize();
                 let [is, should] = [&clip, &exact].map(|c| world_texel(c, level, top));
-                assert!((0..2).all(|i| (is[i] - should[i]).abs() < 0.52), "level {level}: {is:?} {should:?}");
+                let texel = page_of(level) / f64::from(PAGE_TEXELS);
+                let most = (0.5 * texel).max(TENTH_OF_THE_SUN * TRUE_AT) * 1.1;
+                assert!((0..2).all(|i| (is[i] - should[i]).abs() * texel < most), "level {level}: {is:?} {should:?}");
             }
+            let mut tables: Vec<_> = clip.levels.iter().map(|l| l.table).collect();
+            tables.sort_unstable();
+            assert!(tables.iter().copied().eq(0..=LEVELS));
         }
-        assert!(drawn[0] > drawn[2] && drawn[2] > 0 && drawn[LEVELS - 1] == 0, "{drawn:?}");
-        // It stops, and all of them follow.
-        let after: usize = (0..20).map(|_| clip.update(at(2000), Vec3::ZERO).iter().filter(|c| c.stale).count()).sum();
-        assert!(after >= 1 && clip.levels.iter().all(|l| l.direction == clip.direction), "{after}");
-        assert!(clip.update(at(2000), Vec3::ZERO).iter().all(|c| *c == Change::default()));
+        assert!(drawn[0] > 0 && drawn[0].abs_diff(drawn[2]) <= 1 && drawn[0] > drawn[5] && drawn[LEVELS - 1] == 0, "{drawn:?}");
+        // It stops, and all of them follow, one after the other.
+        let after: usize = (0..60).map(|_| clip.update(at(8000), Vec3::ZERO).iter().filter(|c| c.stale).count()).sum();
+        assert!(after >= 1 && clip.is_settled(), "{after}");
+        assert!(clip.levels[..LEVELS].iter().all(|l| l.direction == clip.direction));
+        // It jumps, and the fine levels don't wait.
+        let far = Vec3::new(0.5, -1.0, 0.2);
+        assert!(clip.update(far, Vec3::ZERO)[..6].iter().all(|change| change.stale));
+        (0..60).for_each(|_| _ = clip.update(far, Vec3::ZERO));
+        assert!(clip.is_settled());
     }
 }

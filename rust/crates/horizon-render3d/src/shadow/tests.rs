@@ -715,7 +715,8 @@ fn edges_slide_when_the_sun_moves_slowly() {
             for number in watch.look(&rig) {
                 let point = &watch.points[number];
                 flips += 1;
-                let reach = 2.5 * sun_texel(&rig.world, point.position);
+                // The levels may also be a tenth of the sun's width ahead or behind.
+                let reach = 2.5 * sun_texel(&rig.world, point.position) + 0.02;
                 jumps += u32::from(scene.light_at(point, sun(step) * -1000.0, reach).is_some());
             }
         }
@@ -736,10 +737,36 @@ fn edges_slide_when_the_sun_moves_slowly() {
         assert_eq!(jumps, 0, "{name}");
         assert!(to_and_fro * 10 < flips, "{name}: {to_and_fro} points flicker");
         // It stops, and the levels settle.
-        (0..12).for_each(|_| rig.draw());
+        (0..60).for_each(|_| rig.draw());
         assert_eq!(rig.drawn(), 0, "{name}");
         let texel = |at: Vec3| sun_texel(&rig.world, at) * 5.0;
         check_receivers(&rig, None, texel, 2_000, "sun after its way");
+    });
+}
+
+/// A day in 20 minutes. The work is spread over the frames, no level is ever missing, and shadows are where they belong
+/// all the time.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_moving_sun_draws_a_little_in_each_frame() {
+    each("a_moving_sun_draws_a_little_in_each_frame", |name, gpu| {
+        let mut rig = Rig::new(name, gpu, &meshes(), yard([1280, 720], POOL));
+        let sun = |step: u32| Quat::from_rotation_z(step as f32 * 0.005f32.to_radians()) * SUN.normalize();
+        rig.draw();
+        let all = rig.drawn();
+        let (mut most, mut sum) = (0, 0);
+        for step in 1..=240 {
+            rig.world.environment.sun_direction = sun(step).to_array();
+            rig.draw();
+            (most, sum) = (most.max(rig.drawn()), sum + rig.drawn());
+            if step % 30 == 7 {
+                // The highest things are 6 m high, and a level may be 0.053 degrees off.
+                let texel = |at: Vec3| sun_texel(&rig.world, at) * 5.0 + 0.02;
+                check_receivers(&rig, None, texel, 2_000, &format!("sun on its way, step {step}"));
+            }
+        }
+        println!("{name}: {all} pages for all, {:.1} a frame, at most {most}", sum as f32 / 240.0);
+        assert!(most * 3 < all && sum > 0, "{name}: at most {most} of {all}");
     });
 }
 
