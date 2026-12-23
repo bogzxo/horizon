@@ -17,8 +17,16 @@ use win32console::{
 /// The process that started this one, for `AttachConsole`.
 const PARENT: u32 = u32::MAX;
 
-/// Gives the program its output. Before anything is printed. Returns the file if it is one.
-pub fn open() -> Option<PathBuf> {
+/// Where the output goes.
+#[derive(Default)]
+pub struct Output {
+    pub log: Option<PathBuf>,
+    /// Nobody sees it, so a reason to end needs a window. Also where not even a file could be made.
+    pub unseen: bool,
+}
+
+/// Gives the program its output. Before anything is printed.
+pub fn open() -> Output {
     let mut wanted = vec![];
     if io::stdout().as_raw_handle().is_null() {
         wanted.push(HandleType::Output);
@@ -27,17 +35,21 @@ pub fn open() -> Option<PathBuf> {
         wanted.push(HandleType::Error);
     }
     if wanted.is_empty() {
-        return None;
+        return Output::default();
     }
     if WinConsole::attach_console(PARENT).is_ok() {
         if let Ok(screen) = OpenOptions::new().read(true).write(true).open("CONOUT$") {
             give(wanted, screen);
         }
-        return None;
+        return Output::default();
     }
-    let folder = horizon::desktop::PlatformPaths::cache("Horizon").ok()?.join("logs");
+    let folder = horizon::desktop::PlatformPaths::cache("Horizon").ok();
+    Output { log: folder.and_then(|folder| write_to(&folder.join("logs"), wanted)), unseen: true }
+}
+
+fn write_to(folder: &Path, wanted: Vec<HandleType>) -> Option<PathBuf> {
     let game = std::env::current_exe().ok()?.file_stem()?.to_string_lossy().into_owned();
-    let (path, file) = new_log(&folder, &game).ok()?;
+    let (path, file) = new_log(folder, &game).ok()?;
     give(wanted, file);
     Some(path)
 }
