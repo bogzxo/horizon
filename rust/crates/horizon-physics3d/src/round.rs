@@ -234,6 +234,7 @@ fn first(start: DVec3, way: DVec3, half: DVec3, round: f64, reach: f64) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rapier3d::parry::query;
     use rapier3d::parry::shape::{Ball, Cuboid};
 
     /// The distance between a point and a capsule or a box, in the world and without any of the above.
@@ -258,6 +259,18 @@ mod tests {
             if to(a) <= to(b) { high = b } else { low = a }
         }
         to(low) - f64::from(round) - f64::from(capsule.radius)
+    }
+
+    /// The same from parry. Its search is off by up to three millimetres between round shapes, so it is asked for the
+    /// distance between their cores, which it finds exactly.
+    fn parry(at: &Pose, shape: &dyn Shape, capsule: &Capsule, from: Vector) -> f32 {
+        let from = Pose::from_translation(from);
+        let (core, round): (&dyn Shape, f32) = match (shape.as_capsule(), shape.as_ball()) {
+            (Some(other), _) => (&other.segment, other.radius),
+            (_, Some(ball)) => (&Ball::new(0.0), ball.radius),
+            _ => (shape, 0.0),
+        };
+        query::distance(at, core, &from, &capsule.segment).unwrap().distance - round - capsule.radius
     }
 
     #[test]
@@ -316,12 +329,16 @@ mod tests {
                     let there = wide(from) + wide(way) * time + wide(hit.normal1) * 0.01;
                     let grown = distance(&at, &*shape, &capsule, there) - f64::from(gap);
                     assert!((grown - 0.01).abs() < 2e-5, "{round}: {grown}");
+                    let parry = parry(&at, &*shape, &capsule, from + way * hit.time_of_impact);
+                    assert!((parry - gap).abs() < 2e-5, "{round}: parry says {parry}");
                     hits += 1;
                 }
                 Some(hit) => assert!(begin < 1e-5 && far(1e-3) < begin + 2e-6, "{round}: {hit:?}"),
                 None if begin <= 0.0 => assert!(far(1e-3) >= begin - 2e-6, "{round}: goes deeper"),
                 None => {
                     assert!((0..=100).all(|part| far(f64::from(part) * 0.08) > -1e-5), "{round}: missed");
+                    let parry = |part: i32| parry(&at, &*shape, &capsule, from + way * (part as f32 * 0.32));
+                    assert!((0..=25).all(|part| parry(part) > gap - 2e-5), "{round}: parry says it hits");
                     misses += 1;
                 }
             }
