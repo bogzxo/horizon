@@ -443,7 +443,8 @@ impl Stage {
 
     /// All light probes, those that are still to be drawn, and the faces that the last frame drew.
     pub fn light_probes(&self) -> [u32; 3] {
-        self.passes.gi.counts()
+        let stats = self.stats();
+        [stats.light_probes, stats.light_probes_left, stats.light_probe_faces]
     }
 
     /// Draws frames until no page is missing and all shadows are drawn.
