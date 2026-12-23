@@ -392,6 +392,8 @@ impl Work {
             self.new = true;
             self.unsaved += 1;
         }
+        // The faces of a probe that goes on in the next frame.
+        self.capture.submit(gpu);
         let at_once = starting || !passes.gi.eases;
         if let Some(field) = passes.gi.field.as_mut().filter(|_| self.faces > 0) {
             field.behind.new_light(at_once);
@@ -579,6 +581,9 @@ impl Work {
                 pass.dispatch_workgroups(workgroups, 1, 1);
             }
         });
+        if last {
+            self.capture.submit(gpu);
+        }
         // It goes with the next submission, which is the first that sees the new light.
         if lit && last {
             gpu.queue.write_buffer(&places, u64::from(index) * 16, bytemuck::bytes_of(&at.extend(1.0)));

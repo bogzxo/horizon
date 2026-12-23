@@ -188,6 +188,15 @@ impl FrameContext<'_> {
     pub fn environment(&self) -> &GpuEnvironment {
         &self.world.environment
     }
+
+    /// Fills the beginning of a buffer that is another one in each view. The faces of a cube share a submission, and all that
+    /// `Queue::write_buffer` writes is there before the first of them. So they get it from a belt, in the order of the commands.
+    pub fn write(&mut self, buffer: &wgpu::Buffer, bytes: &[u8]) {
+        match (&mut self.targets.belt, wgpu::BufferSize::new(bytes.len() as u64)) {
+            (Some(belt), Some(size)) => belt.write_buffer(self.encoder, buffer, 0, size).copy_from_slice(bytes),
+            _ => self.gpu.queue.write_buffer(buffer, 0, bytes),
+        }
+    }
 }
 
 /// The state of every folder: pipelines, bind groups, history.

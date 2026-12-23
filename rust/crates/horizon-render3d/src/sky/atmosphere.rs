@@ -389,7 +389,7 @@ impl Atmosphere {
         {
             inputs = held;
         }
-        ctx.gpu.queue.write_buffer(&view.inputs, 0, bytemuck::bytes_of(&inputs));
+        ctx.write(&view.inputs, bytemuck::bytes_of(&inputs));
 
         let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sky"), timestamp_writes: None });
         let mut run = |stage: usize, output: usize, [x, y]: [u32; 2]| {

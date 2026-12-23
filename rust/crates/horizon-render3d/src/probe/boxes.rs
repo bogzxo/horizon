@@ -437,6 +437,7 @@ impl Boxes {
                 ];
                 kit.run(gpu, encoder, FACE, &entries, SIDE);
             });
+            capture.submit(gpu);
         } else {
             let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("reflection probe") });
             if step == FACES {

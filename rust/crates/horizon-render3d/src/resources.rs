@@ -285,6 +285,8 @@ pub struct ViewResources {
     pub fog: [wgpu::TextureView; 2],
     /// This is a face of a cube, which shows the backs of surfaces too.
     pub capture: bool,
+    /// Where the faces of a cube get their data from, see [`FrameContext::write`](crate::frame::FrameContext::write).
+    pub belt: Option<wgpu::util::StagingBelt>,
 }
 
 fn no_fog(gpu: &Gpu) -> [wgpu::TextureView; 2] {
@@ -323,6 +325,7 @@ impl ViewResources {
             last: None,
             fog: no_fog(gpu),
             capture: false,
+            belt: None,
         }
     }
 

@@ -345,7 +345,7 @@ impl Gi {
         let environment = ctx.environment();
         volumes.ambient = environment.ambient.map(|a| a * std::f32::consts::PI / environment.gi_intensity.max(1.0e-3));
         volumes.tiles = [COLUMNS, field.light.texture.height() / TILE];
-        ctx.gpu.queue.write_buffer(&view.volumes, 0, bytemuck::bytes_of(&volumes));
+        ctx.write(&view.volumes, bytemuck::bytes_of(&volumes));
         let mut pass = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light probes"), timestamp_writes: None });

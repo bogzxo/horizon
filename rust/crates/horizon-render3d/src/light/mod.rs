@@ -392,13 +392,12 @@ impl Light {
         self.refresh(ctx);
         let (Some(scene), Some(view)) = (&self.scene, &self.views[ctx.view_index]) else { return };
         let froxel = froxel_view(ctx.view, ctx.targets.size, ctx.world.lights.len() as u32);
-        let queue = &ctx.gpu.queue;
-        queue.write_buffer(&view.froxel, 0, bytemuck::bytes_of(&froxel));
+        ctx.write(&view.froxel, bytemuck::bytes_of(&froxel));
         let gi = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32);
         // The faces of the light probes come right behind the views of the world.
         let for_probe = ctx.view_index == ctx.world.views.len();
         let capture = if ctx.targets.capture { 1 + u32::from(for_probe) } else { 0 };
-        queue.write_buffer(&view.inputs, 0, bytemuck::bytes_of(&LightingInputs { gi, capture, pad: [0; 2] }));
+        ctx.write(&view.inputs, bytemuck::bytes_of(&LightingInputs { gi, capture, pad: [0; 2] }));
         let size = size_of::<GpuFroxelView>() as u64;
         ctx.encoder.copy_buffer_to_buffer(&view.froxel, 0, &ctx.scene.froxel_view, 0, size);
         let mut pass =

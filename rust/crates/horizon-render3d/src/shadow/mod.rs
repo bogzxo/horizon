@@ -764,7 +764,7 @@ impl Shadow {
     }
 
     /// Fills the uniforms of a camera. Local lights are looked at once a frame, with the first camera.
-    fn write_camera(&mut self, ctx: &FrameContext<'_>, sun: bool, first: bool, everything: bool) {
+    fn write_camera(&mut self, ctx: &mut FrameContext<'_>, sun: bool, first: bool, everything: bool) {
         let gpu = ctx.gpu;
         self.cameras.truncate(view_slots(ctx));
         while self.cameras.len() <= ctx.view_index {
@@ -925,9 +925,9 @@ impl Shadow {
             if whole || self.thorough || self.follows { (2, [0; 2]) } else { (4, turn) };
         bytemuck::cast_slice_mut::<_, u32>(&mut shadows.stale)[..stale.len()].copy_from_slice(&stale);
         state.frame = self.clock;
-        gpu.queue.write_buffer(&state.page_views, 0, bytemuck::bytes_of(&**page_views));
-        gpu.queue.write_buffer(&state.sampled, 0, bytemuck::bytes_of(&**sampled));
-        gpu.queue.write_buffer(&state.shadows, 0, bytemuck::bytes_of(&**shadows));
+        ctx.write(&state.page_views, bytemuck::bytes_of(&**page_views));
+        ctx.write(&state.sampled, bytemuck::bytes_of(&**sampled));
+        ctx.write(&state.shadows, bytemuck::bytes_of(&**shadows));
 
         let maps = &ctx.scene.material_maps;
         let generations = [ctx.scene.generation(), ctx.targets.generation(), maps.generation()];
