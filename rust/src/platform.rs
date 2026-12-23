@@ -510,7 +510,9 @@ impl Presenter {
                 && let Ok(mut slot) = report.lock()
                 && slot.is_none()
             {
-                *slot = Some(format!("{reason:?}: {message}"));
+                let reason = format!("{reason:?}: {message}");
+                crate::core::log_warning!("The graphics device was lost, a new one is made. {reason}");
+                *slot = Some(reason);
                 drop(slot);
                 // A shared secondary may detect the loss while the primary
                 // application is idle. Recovery runs on the host event loop.
