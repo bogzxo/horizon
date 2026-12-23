@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use glam::{Quat, Vec3};
-use hidl_runtime::{Handle, Heap, Object, Trap, Value};
+use hidl_runtime::{Handle, Heap, Object, Trap, Value, vm::closed::close};
 use hidl_std::spatial;
 use horizon_scene::{EntityId, Transform3D, World};
 
@@ -82,6 +82,7 @@ impl View3D {
     /// Adds what a 3D entity has to its view. `pose` is there already.
     pub fn new(heap: &mut Heap, view: Handle<Object>, pose: Handle<Object>) -> Result<Self, Trap> {
         let transform = heap.alloc_object()?;
+        close(heap, transform, "Transform3D")?;
         heap.set_field(view, "transform", Value::Object(transform))?;
         Ok(Self {
             view,

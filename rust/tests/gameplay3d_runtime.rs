@@ -348,22 +348,74 @@ fn the_table_of_the_2d_components_is_what_scripts_find() {
 
 /// The compiler refuses this. It can't know what `query` finds, though, so the game says it as well, once.
 #[test]
-fn a_member_that_is_not_there_is_reported_when_a_script_sets_it() {
-    let script = "behaviour Probe { on fixed_tick(dt) {
-        for (sign in world.query(crate)) { sign.look.order = 3; sign.look.order_in_layer = 4; }
-    } }";
-    let scene = "scene 2d
-        entity Probe { Probe probe {} }
-        entity A { tag: crate, Sprite2D look {} }
-        entity B { tag: crate, Sprite2D look {} }";
-    let files = Files::new(&[("scripts/Probe.hor", script), ("scenes/Main.scene.hor", scene)]);
-    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
-    for _ in 0..3 {
-        game.step();
+fn a_member_that_is_not_there_is_a_fault_when_a_script_sets_or_reads_it() {
+    let flat = "scene 2d
+        entity Probe { Probe probe {}, Purse purse {} }
+        entity A { tag: crate, Sprite2D look {} }";
+    let deep = "scene 3d
+        entity Probe { Probe probe {}, Purse purse {} }
+        entity A { tag: crate, OmniLight3D look {}, Collider3D hull {} }";
+    let at = "has no 'position', it is called 'at'.";
+    for (scene, line, why) in [
+        (flat, "it.look.order = 3;", "Sprite2D has no member 'order'. Did you mean 'order_in_layer'?"),
+        (flat, "this.seen = it.look.tnit;", "Sprite2D has no member 'tnit'. Did you mean 'tint'?"),
+        (flat, "it.position = vec2(1, 1);", &format!("'A' {at}")),
+        (flat, "it.pose.position = vec2(1, 1);", &format!("Pose {at}")),
+        (flat, "it.score = 1;", "'A' has no member 'score'."),
+        (flat, "scene.score = 1;", "scene has no member 'score'."),
+        (flat, "nodes.score = 1;", "nodes has no member 'score'."),
+        (flat, "var pad = input; pad.jump = true;", "input has no member 'jump'."),
+        (flat, "var all = world; all.score = 1;", "world has no member 'score'."),
+        (flat, "scene.Probe.purse.coisn = 1;", "Purse has no member 'coisn'. Did you mean 'coins'?"),
+        (deep, "it.transform.position = vec3(3, 1, 0);", &format!("Transform3D {at}")),
+        (deep, "this.seen = it.transform.position;", &format!("Transform3D {at}")),
+        (deep, "it.world_positon = vec3(3, 1, 0);", "'A' has no member 'world_positon'. Did you mean 'world_position'?"),
+        (deep, "it.look.brightness = 3;", "OmniLight3D has no member 'brightness'."),
+        (deep, "it.hull.radus = 3;", "Collider3D has no member 'radus'. Did you mean 'radius'?"),
+    ] {
+        let script = format!(
+            "behaviour Purse {{ var coins = 0; }}
+            behaviour Probe {{ var seen = null; on fixed_tick(dt) {{ for (it in world.query(crate)) {{ {line} }} }} }}"
+        );
+        let files = Files::new(&[("scripts/Probe.hor", &script), ("scenes/Main.scene.hor", scene)]);
+        let native = |project, assets| GameplayHost::for_project(project, assets).unwrap();
+        for mut game in [
+            boot(&files, "scenes/Main.scene.hor", on_the_vm),
+            boot(&files, "scenes/Main.scene.hor", native),
+        ] {
+            let fault = game.host.fixed_tick(&mut game.world, DT, &TickInput::default()).expect_err(line);
+            assert!(fault.message.contains(why), "{line} {}", fault.message);
+        }
     }
-    assert_eq!(game.host.take_output(), "'look' has no 'order' that a script can set. Setting it does nothing.\n");
-    let sprite = game.host.registry().read_component(&game.world, game.entity("B"), "Sprite2D").unwrap();
-    assert!(sprite.contains(&("OrderInLayer".into(), Value::Number(4.0))), "{sprite:?}");
+}
+
+#[test]
+fn a_member_that_the_engine_surely_does_not_have_stops_the_build() {
+    let deep = "scene 3d entity Probe { Probe probe {} }";
+    let flat = "scene 2d entity Probe { Probe probe {} }";
+    let at = "has no 'position', it is called 'at'.";
+    let cases: [(&str, &str, &str); 13] = [
+        (deep, "me.transform.position = vec3(3, 1, 0);", &format!("P007 'me.transform' {at}")),
+        (deep, "this.seen = me.transform.position;", &format!("P007 'me.transform' {at}")),
+        (deep, "let pose = me.transform; pose.position = vec3(3, 1, 0);", &format!("P007 'pose' {at}")),
+        (deep, "me.position = vec3(3, 1, 0);", &format!("P007 'me' {at}")),
+        (deep, "scene.Probe.position = vec3(3, 1, 0);", &format!("P007 'scene.Probe' {at}")),
+        (deep, "me.transform.scael = vec3(1, 1, 1);", "T019 'me.transform' has no member 'scael'. Did you mean 'scale'?"),
+        (deep, "me.transform.forward = vec3(1, 0, 0);", "T010 'forward' can only be read."),
+        (deep, "this.seen = physics3d.gravity;", "T019 'physics3d' has no member 'gravity'."),
+        (deep, "input.capture(true);", "T019 'input' has no member 'capture'. Did you mean 'capture_mouse'?"),
+        (deep, "pipeline3d.exposure = 1.0;", "T010 Pipeline3DView has no member 'exposure'. Did you mean 'exposure_bias'?"),
+        (flat, "me.position = vec2(3, 1);", &format!("P007 'me' {at}")),
+        (flat, "me.pose.position = vec2(3, 1);", &format!("P007 'me.pose' {at}")),
+        (flat, "let on = input.is_down(\"jump\");", "T019 'input' has no member 'is_down'. It has axis, down, held, pressed."),
+    ];
+    for (scene, line, why) in cases {
+        let script = format!("behaviour Probe {{ var seen = null; on fixed_tick(dt) {{ {line} }} }}");
+        let files = Files::new(&[("scripts/Probe.hor", &script), ("scenes/Main.scene.hor", scene)]);
+        let made = GameplayHost::for_project(files.project(), Some(files.assets("scenes/Main.scene.hor")));
+        let error = made.err().unwrap_or_else(|| panic!("{line} was accepted")).to_string();
+        assert!(error.contains(why), "{line} {error}");
+    }
 }
 
 fn load(registry: &Registry, text: &str) -> (World, SpawnReport) {

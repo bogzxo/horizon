@@ -21,14 +21,14 @@ use hidl_compiler::bytecode::CompileError;
 use hidl_compiler::{
     Module, Profile, Program,
     build::{Recipe, Target, choose},
-    gameplay::{Behaviour, Lifecycle, WorldSchema, schema},
+    gameplay::{Behaviour, Lifecycle, WorldSchema, schema::{self, ACTIONS, ACTIONS_3D}},
     mir::{FnId, Global},
     types::TypingMode,
 };
 use hidl_runtime::vm::reload::Error as Refused;
 use hidl_runtime::{
     Fields, Handle, Heap, List, Object, Text, Trap, Value, Vm,
-    vm::{Limits, LineCount},
+    vm::{Limits, LineCount, closed::close},
 };
 use horizon_hidl::Value as Doc;
 use horizon_scene::{EntityId, SnapshotCodecs, Transform3D, World};
@@ -259,8 +259,6 @@ struct CompView {
     /// For each field of the heap object, in its order, the shadow property it stands for.
     /// Checked against the object as it is read, and made again when the two do not line up.
     fields: Rc<Vec<(Text, Option<usize>)>>,
-    /// How many fields the host gave the heap object. What comes after them a script added.
-    own: usize,
     /// Up to where `shadow` says what the heap object holds.
     seen: Seen,
     /// Whether the component alone says what its properties are, as far as is known.
@@ -1079,6 +1077,12 @@ impl GameplayHost {
                 hidl_debug::describe_reason(&fault.reason)
             )));
         }
+        let mut actions = actions;
+        for name in ACTIONS.iter().chain(ACTIONS_3D.iter().filter(|_| is_3d)) {
+            if !actions.iter().any(|own| own == name) {
+                actions.push((*name).to_owned());
+            }
+        }
         let names = [("layers", &layers[..]), ("tags", &tags[..]), ("actions", &actions[..])];
         let globals = Self::globals(&mut vm, globals, &prefabs, names, is_3d)?;
         // Put the VM at a clean tick boundary so `record_history()` can checkpoint tick 0.
@@ -1177,12 +1181,21 @@ impl GameplayHost {
                 heap.set_field(table, &lower, Value::Text(path.as_str().into()))?;
             }
         }
+        close(heap, table, "prefabs")?;
         heap.set_field(anchor, "prefabs", Value::Object(table))?;
         // The tag index is a real map whatever its declared element type compiles to.
         let by_tag = heap.alloc_map()?;
         heap.set_field(world_view, "by_tag", Value::Map(by_tag))?;
         let scene = heap.alloc_object()?;
+        close(heap, scene, "scene")?;
         heap.set_field(anchor, "scene", Value::Object(scene))?;
+        close(heap, world_view, "world")?;
+        close(heap, input, "input")?;
+        close(heap, pipeline, "pipeline")?;
+        #[cfg(feature = "nanite")]
+        if let Some(pipeline3d) = pipeline3d {
+            close(heap, pipeline3d, "pipeline3d")?;
+        }
         let empty: (&str, &[String]) = ("assets", &[]);
         for (name, entries) in std::iter::once(empty).chain(names_of) {
             // `layers.actors` is the text "actors", and so on.
@@ -1190,6 +1203,7 @@ impl GameplayHost {
             for entry in entries {
                 heap.set_field(object, entry, Value::Text(entry.as_str().into()))?;
             }
+            close(heap, object, name)?;
             heap.set_field(anchor, name, Value::Object(object))?;
         }
         Ok(Globals {
@@ -1530,7 +1544,10 @@ impl GameplayHost {
                     .map(|file| file.path.clone())
                     .unwrap_or_default(),
                 f.line,
-                format!("{} {}{}", f.reason.code(), hidl_debug::describe_reason(&f.reason), self.several(&f.reason, instance)),
+                {
+                    let several = self.several(&f.reason, instance);
+                    format!("{} {}", f.reason.code(), several.unwrap_or_else(|| hidl_debug::describe_reason(&f.reason)))
+                },
             ),
             None => (String::new(), 0, "script trapped".into()),
         };
@@ -1545,14 +1562,11 @@ impl GameplayHost {
         }
     }
 
-    /// What to add when a script asked for a name that several entities below its own have.
-    fn several(&self, reason: &hidl_runtime::vm::Reason, instance: Option<&Instance>) -> String {
-        let (hidl_runtime::vm::Reason::Member(name), Some(instance)) = (reason, instance) else { return String::new() };
-        let ways = self.names.ways(instance.entity, name);
-        if ways.len() < 2 {
-            return String::new();
-        }
-        format!(". {}", hidl_compiler::gameplay::several(name, &ways))
+    /// What to say when a script asked for a name that several entities below its own have.
+    fn several(&self, reason: &hidl_runtime::vm::Reason, instance: Option<&Instance>) -> Option<String> {
+        let hidl_runtime::vm::Reason::Missing { name, .. } = reason else { return None };
+        let ways = self.names.ways(instance?.entity, name);
+        (ways.len() > 1).then(|| hidl_compiler::gameplay::several(name, &ways))
     }
 
     /// Checks the VM after a script entry: a fault, or a suspension to remember for `owner`.
@@ -1670,6 +1684,8 @@ impl GameplayHost {
             heap.set_field(handle, "enabled", Value::Bool(true))?;
             heap.set_field(handle, "tag", Value::Text("".into()))?;
             heap.set_field(handle, "pose", Value::Object(pose))?;
+            close(heap, handle, "Entity")?;
+            close(heap, pose, if self.is_3d { "Pose3D" } else { "Pose" })?;
             self.state.views.insert(
                 id,
                 View {
@@ -1812,7 +1828,8 @@ impl GameplayHost {
             ty.names(name, |names| mirror(heap, handle, names, value))?;
         }
         heap.set_field(view_handle, field, Value::Object(handle))?;
-        let own = heap.object(handle)?.iter().len();
+        // The view of the pipeline is a part and a name of its own.
+        close(heap, handle, self.registry.written_name(type_name))?;
         let body = ty.is_body;
         if let Some(view) = self.state.views.get_mut(&id) {
             view.comps.push(CompView {
@@ -1821,7 +1838,6 @@ impl GameplayHost {
                 handle,
                 shadow: props,
                 fields: Rc::default(),
-                own,
                 seen: Seen::default(),
                 own_values: false,
                 #[cfg(feature = "nanite")]
@@ -2261,10 +2277,7 @@ impl GameplayHost {
                 continue;
             }
             let Ok(fields) = heap.object(comp.handle) else { continue };
-            comp.line_up(fields, &mut |part, name| {
-                let problem = format!("'{part}' has no '{name}' that a script can set. Setting it does nothing.");
-                say(&mut self.output, &mut self.said, problem);
-            });
+            comp.line_up(fields);
             let before = comp_writes.len();
             for ((_, property), (_, value)) in comp.fields.iter().zip(fields.iter()) {
                 let Some(property) = *property else { continue };
@@ -2746,6 +2759,7 @@ impl GameplayHost {
             for (k, v) in fields {
                 heap.set_field(mutable, &k, v)?;
             }
+            close(heap, mutable, "")?;
             Ok(Value::Object(mutable))
         })();
         self.trap(mutable, "construct", Some(instance))
@@ -2854,6 +2868,7 @@ impl GameplayHost {
                 }
                 (bindings, nodes)
             };
+            close(heap, world_object.1, "nodes").map_err(|t| fail(t.to_string()))?;
             heap.set_field(anchor, &format!("n{id}"), Value::Object(world_object.1))
                 .map_err(|t| fail(t.to_string()))?;
             params.push(Value::Object(world_object.0));
@@ -3075,9 +3090,9 @@ impl GameplayHost {
                     let event = heap.alloc_object()?;
                     heap.set_field(event, "damage", Value::Int(i64::from(hit.damage)))?;
                     heap.set_field(event, "knockback", vec2(hit.knockback))?;
-                    if let Some(view) = self.state.views.get(&hit.source) {
-                        heap.set_field(event, "source", Value::Object(view.handle))?;
-                    }
+                    let source = self.state.views.get(&hit.source).map(|view| Value::Object(view.handle));
+                    heap.set_field(event, "source", source.unwrap_or(Value::Null))?;
+                    close(heap, event, "")?;
                     Ok::<_, Trap>(Value::Object(event))
                 })();
                 let event = self.trap(event, "on_hit", self.state.instances.get(index))?;
@@ -3147,6 +3162,7 @@ impl GameplayHost {
             heap.set_field(event, "sensor", Value::Bool(contact.sensor))?;
             heap.set_field(event, "point", view3d::vec3(contact.point))?;
             heap.set_field(event, "normal", view3d::vec3(contact.normal * -side))?;
+            close(heap, event, "")?;
             Ok::<_, Trap>(Value::Object(event))
         })();
         let event = self.trap(event, "on_contact", self.state.instances.get(index))?;
@@ -4194,9 +4210,8 @@ impl CompView {
         true
     }
 
-    /// Makes `self.fields` match the heap object again if it does not. `stranger` gets the name of the part and
-    /// each name that scripts added to it and that stands for nothing.
-    fn line_up(&mut self, object: &Fields, stranger: &mut dyn FnMut(&str, &str)) {
+    /// Makes `self.fields` match the heap object again if it does not.
+    fn line_up(&mut self, object: &Fields) {
         let same = |((a, _), (b, _)): (&(Text, Option<usize>), (&Text, &Value))| a.shares_storage(b) || a == b;
         if self.fields.len() == object.iter().len() && self.fields.iter().zip(object.iter()).all(same) {
             return;
@@ -4205,11 +4220,7 @@ impl CompView {
             let stands_for = |k: &str| self.ty.names(k, |names| names.shown == field);
             self.shadow.iter().position(|(k, _)| stands_for(k))
         };
-        let fields: Vec<_> = object.iter().map(|(name, _)| (name.clone(), property(name.as_str()))).collect();
-        for (name, _) in fields.iter().skip(self.own).filter(|(_, property)| property.is_none()) {
-            stranger(&self.field, name.as_str());
-        }
-        self.fields = Rc::new(fields);
+        self.fields = Rc::new(object.iter().map(|(name, _)| (name.clone(), property(name.as_str()))).collect());
     }
 }
 
