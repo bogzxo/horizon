@@ -2323,6 +2323,12 @@ impl GameEngine {
         }
     }
 
+    /// Whether a model in one of the scenes is still being read or cooked, as far as the last frame has asked for it.
+    #[cfg(feature = "nanite")]
+    pub fn is_loading_models(&self) -> bool {
+        self.scenes.layers.iter().any(|layer| layer.scene3d.is_loading_models())
+    }
+
     /// The entity a pick in the engine's own view hit, unless it is gone.
     #[cfg(feature = "nanite")]
     pub fn entity_at(&self, pick: &crate::render3d::Pick3D) -> Option<crate::scene::EntityId> {

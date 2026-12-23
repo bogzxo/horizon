@@ -113,8 +113,6 @@ pub struct Physics3D {
     /// Only away while a tick has it, see [`tick`](Self::tick).
     state: Option<Box<solver::State>>,
     gravity: Vec3,
-    /// The length of the step that is asked for in this tick.
-    due: Option<f32>,
     prepare: Option<fn(&mut World)>,
 }
 
@@ -124,7 +122,6 @@ impl Default for Physics3D {
             shapes: ShapeRegistry::default(),
             state: Some(Box::default()),
             gravity: Vec3::new(0.0, -9.81, 0.0),
-            due: None,
             prepare: None,
         }
     }

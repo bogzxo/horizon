@@ -10,7 +10,7 @@ mod transform3d;
 use changes::ChangeLog;
 use rounds::{CAPTURE, CHANGED, DRAW, FIXED, Given, PARENT, Rounds, UPDATE, WORK, same};
 use glam::{Affine3, Vec2};
-pub use changes::SeenChanges;
+pub use changes::{Holders, SeenChanges};
 pub use held::{CaptureContext, Captured, HeldChildren, HeldFrame, HeldPose};
 pub use snapshot::{decode_snapshot_state, encode_snapshot_state,
     MAX_COLLECTION_LEN, MAX_PAYLOAD_BYTES, MAX_SNAPSHOT_BYTES, MAX_TAG_BYTES, SnapshotCodecs,
@@ -215,7 +215,14 @@ type Command = Box<dyn FnOnce(&mut World)>;
 /// component is initialized before its first turn, even when added by another
 /// component's initializer.
 #[derive(Default)]
-pub struct Commands(VecDeque<Command>, VecDeque<FixedCommand>);
+pub struct Commands(VecDeque<Command>, VecDeque<FixedCommand>, Vec<Standing>);
+
+/// What runs at the end of every fixed tick.
+#[derive(Clone, Copy)]
+struct Standing {
+    key: TypeId,
+    run: fn(&mut World, f32),
+}
 
 struct FixedCommand {
     key: TypeId,
@@ -229,6 +236,17 @@ impl Commands {
     /// The first request of equal priority wins.
     pub fn after_fixed<T: Any>(&mut self, explicit: bool, f: impl FnOnce(&mut World) + 'static) {
         self.schedule_fixed(TypeId::of::<T>(), explicit, false, Box::new(f));
+    }
+
+    /// From now on runs `f` at the end of every fixed tick, before what [`after_fixed`](Self::after_fixed) was asked for.
+    /// An explicit driver of the same type takes its place in the ticks it comes in. Nobody has to ask again, so a
+    /// component that would do nothing else can [`rest`](Context::rest), until the world is emptied or goes back to a
+    /// snapshot. Then every component has its turns again.
+    pub fn every_fixed<T: Any>(&mut self, f: fn(&mut World, f32)) {
+        let key = TypeId::of::<T>();
+        if !self.2.iter().any(|standing| standing.key == key) {
+            self.2.push(Standing { key, run: f });
+        }
     }
 
     /// Runs once after fixed operations that modify simulation state, such as physics.
@@ -311,6 +329,12 @@ pub struct Context<'a> {
     idle: bool,
 }
 impl Context<'_> {
+    /// Says in `update` or `fixed_update` that the component does nothing in this callback from now on. It is called again
+    /// after a component of the entity was added, moved here or switched on, and in a world that went back to a snapshot.
+    /// As long as another component of the entity does something in the callback, this one is called as well.
+    pub fn rest(&mut self) {
+        self.idle = true;
+    }
     pub fn destroy(&mut self) {
         self.commands.destroy(self.entity)
     }
@@ -425,7 +449,9 @@ pub trait Component: Any {
     /// component has been removed, switched off or changed. Called once per held frame for a
     /// component that is set up and on, on a shown entity. `None`, the default, keeps nothing:
     /// the component still counts as having taken part in the frame but draws nothing from it.
-    fn capture(&self, _ctx: &CaptureContext<'_>) -> Option<Captured> {
+    /// A component that leaves this as it is here costs nothing in [`World::hold_drawn`].
+    fn capture(&self, ctx: &CaptureContext<'_>) -> Option<Captured> {
+        ctx.idle.set(Any::type_id(self) == ctx.kind);
         None
     }
     fn removed(&mut self, _owner: EntityId, _resources: &mut Resources) {}
@@ -1156,6 +1182,7 @@ impl World {
         self.waiting.clear();
         self.commands.0.clear();
         self.commands.1.clear();
+        self.commands.2.clear();
         self.order.clear();
         if let Some(panic) = panic {
             resume_unwind(panic);
@@ -1634,6 +1661,14 @@ impl World {
     pub fn fixed_update(&mut self, dt: f32) {
         self.with_pass(|this| {
             this.advance(Phase::Fixed(dt), FIXED);
+            let mut next = 0;
+            while let Some(Standing { key, run }) = this.commands.2.get(next).copied() {
+                next += 1;
+                if !this.commands.1.iter().any(|entry| entry.key == key && entry.explicit) {
+                    run(this, dt);
+                    this.flush();
+                }
+            }
             let count = this.commands.1.len();
             for _ in 0..count {
                 let Some(operation) = this.commands.1.pop_front() else {

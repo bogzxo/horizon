@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use horizon_scene::{ComponentId, EntityId, World};
+use horizon_scene::{ComponentId, EntityId, Holders, World};
 use horizon_ui::layout_script::{LayoutDocument, LayoutScope, LayoutTree, Reading};
 
 use crate::assets2d::SceneAssets;
@@ -22,6 +22,8 @@ const PATIENCE: u32 = 120;
 #[derive(Default)]
 pub struct SceneLayouts {
     layers: Vec<Layer>,
+    /// Who has a layer, kept from frame to frame.
+    holders: Holders<CanvasLayer>,
     /// The frames that went by without scripts.
     waited: u32,
     /// Whether scripts run, so that somebody says what is in the game.
@@ -137,7 +139,7 @@ impl SceneLayouts {
     /// Brings the list of the layers up to what is in the world.
     fn find(&mut self, world: &World) {
         let mut known: HashMap<_, _> = self.layers.drain(..).map(|layer| (layer.id, layer)).collect();
-        for (entity, parts) in world.iter() {
+        for (entity, parts) in self.holders.find(world) {
             for info in parts.component_infos() {
                 let Some(layer) = world.component::<CanvasLayer>(info.id) else { continue };
                 if layer.layout_path.is_empty() {
