@@ -1155,6 +1155,33 @@ impl TextDocument {
         let next = self.word_from(self.caret, direction);
         self.move_to(next, selecting);
     }
+    /// The end of the word after `from`, where macOS stops. [`Self::move_word`] stops where the next begins.
+    fn word_end_from(&self, from: TextPosition) -> TextPosition {
+        let from = self.snap_grapheme(from, false);
+        let line = &self.lines[from.line];
+        let blank = line[from.column..].len() - line[from.column..].trim_start().len();
+        let word = TextPosition::new(from.line, from.column + blank);
+        if word.column == line.len() {
+            return if blank > 0 { word } else { self.step(from, 1) };
+        }
+        let next = self.word_from(word, 1);
+        let end = if next.line == from.line {
+            next.column
+        } else {
+            line.len()
+        };
+        let end = word.column + line[word.column..end].trim_end().len();
+        TextPosition::new(from.line, end)
+    }
+    /// To the end of the word after every caret.
+    pub fn move_word_end(&mut self, selecting: bool) {
+        if !self.extra_carets.is_empty() && !self.batching {
+            self.move_at_every(|d| d.move_word_end(selecting));
+            return;
+        }
+        let end = self.word_end_from(self.caret);
+        self.move_to(end, selecting);
+    }
     pub fn move_home(&mut self, selecting: bool) {
         if !self.extra_carets.is_empty() && !self.batching {
             self.move_at_every(|d| d.move_home(selecting));
@@ -1788,9 +1815,19 @@ impl TextDocument {
             self.edit_at_every(EditKind::Deleting, |d| d.delete_word(direction));
             return;
         }
+        self.delete_word_to(self.word_from(self.caret, direction));
+    }
+    /// Deletes to the end of the word after every caret.
+    pub fn delete_word_end(&mut self) {
+        if !self.extra_carets.is_empty() && !self.batching {
+            self.edit_at_every(EditKind::Deleting, |d| d.delete_word_end());
+            return;
+        }
+        self.delete_word_to(self.word_end_from(self.caret));
+    }
+    fn delete_word_to(&mut self, target: TextPosition) {
         self.record(EditKind::Deleting);
         if !self.delete_selection_raw() {
-            let target = self.word_from(self.caret, direction);
             let (from, to) = if target < self.caret {
                 (target, self.caret)
             } else {
@@ -1802,6 +1839,31 @@ impl TextDocument {
         }
         self.preferred_column = self.grapheme_column(self.caret);
         self.last_kind = EditKind::Deleting;
+        self.touch();
+    }
+    /// Deletes from every caret to the start of its line, or to its end when `forward`. A caret that is
+    /// there already takes the line break, a selection only itself.
+    pub fn delete_to_line_edge(&mut self, forward: bool) {
+        if !self.extra_carets.is_empty() && !self.batching {
+            self.edit_at_every(EditKind::Deleting, |d| d.delete_to_line_edge(forward));
+            return;
+        }
+        self.record(EditKind::Other);
+        if !self.delete_selection_raw() {
+            let line = self.caret.line;
+            let edge = TextPosition::new(line, if forward { self.lines[line].len() } else { 0 });
+            let target = if edge == self.caret {
+                self.step(self.caret, if forward { 1 } else { -1 })
+            } else {
+                edge
+            };
+            let (from, to) = (target.min(self.caret), target.max(self.caret));
+            self.delete_raw(from, to);
+            self.caret = from;
+            self.anchor = from;
+        }
+        self.preferred_column = self.grapheme_column(self.caret);
+        self.last_kind = EditKind::Other;
         self.touch();
     }
     pub fn kill_to_line_end(&mut self) -> String {
@@ -3495,6 +3557,32 @@ mod tests {
         d.move_to(TextPosition::new(line, column), false);
         d
     }
+    #[test]
+    fn the_end_of_a_word_and_the_edge_of_a_line() {
+        let mut d = doc("one  two.x\nnext", 0, 0);
+        let mut stops = Vec::new();
+        for _ in 0..6 {
+            d.move_word_end(false);
+            stops.push((d.caret().line, d.caret().column));
+        }
+        assert_eq!(stops, [(0, 3), (0, 8), (0, 9), (0, 10), (1, 0), (1, 4)]);
+
+        let mut d = doc("one  two.x\nnext", 0, 3);
+        d.delete_word_end();
+        assert_eq!(d.text(), "one.x\nnext");
+        d.undo();
+        assert_eq!(d.text(), "one  two.x\nnext");
+        d.delete_to_line_edge(true);
+        assert_eq!(d.text(), "one\nnext");
+        d.delete_to_line_edge(true);
+        assert_eq!(d.text(), "onenext");
+        d.delete_to_line_edge(false);
+        assert_eq!(d.text(), "next");
+        d.undo();
+        d.undo();
+        assert_eq!(d.text(), "one\nnext");
+    }
+
     fn type_text(d: &mut TextDocument, text: &str) {
         for ch in text.chars() {
             d.type_char(ch);
