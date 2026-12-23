@@ -63,7 +63,8 @@ const server = http.createServer((request, response) => {
         });
         page.on('pageerror', error => fail(String(error.stack ?? error)));
         await page.goto(`http://127.0.0.1:${server.address().port}/index.html?example=web3d&check=still&scene=${parts ?? ''}`);
-        const settled = page.waitForFunction(() => document.getElementById('horizon-canvas')?.dataset.settled, null, { timeout: 200_000 });
+        const settled = page.waitForFunction(() => document.getElementById('horizon-canvas')?.dataset.settled, null, { timeout: 200_000 })
+            .catch(error => fail(error.message));
         // What goes wrong is said at once, not after the long wait.
         while (!errors.length && !(await Promise.race([settled.then(() => true), new Promise(next => setTimeout(next, 500, false))])));
         const said = await page.evaluate(() => ({ ...document.getElementById('horizon-canvas')?.dataset }));

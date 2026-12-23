@@ -6,6 +6,7 @@ use std::sync::Arc;
 use horizon::assets2d::{Assets2D, Registry, SceneAssets};
 use horizon::assets3d::CookService;
 use horizon::content::{ContentSource, ContentStore};
+use horizon::core::threading::WorkScheduler;
 use horizon::graphics::GraphicsDevice;
 use horizon::render3d::GpuLayer;
 use horizon::scene::World;
@@ -28,6 +29,7 @@ pub struct SceneStage {
     extractor: Extractor3D,
     world: World,
     blitter: TextureBlitter,
+    work: Arc<WorkScheduler>,
     frame: u32,
     quiet: u32,
 }
@@ -46,6 +48,7 @@ impl SceneStage {
         scope
             .scene_spec(scene)?
             .apply_with(&mut world, &Registry::standard(), Some(&scope));
+        let work = meshes.work().clone();
         let mut extractor = Extractor3D::default();
         extractor.set_library(Some(&Meshes3D::new(meshes)));
         Ok(Self {
@@ -54,6 +57,7 @@ impl SceneStage {
             gpu,
             extractor,
             world,
+            work,
             frame: 0,
             quiet: 0,
         })
@@ -67,6 +71,8 @@ impl Shown for SceneStage {
 
     /// The scene has a camera of its own, which stays where it is.
     fn draw(&mut self, onto: &wgpu::TextureView, extent: [u32; 2], _turn: f32) {
+        // A game's engine does this before each frame. In a browser nothing runs beside the page.
+        self.work.pump();
         let view = ViewRequest3D {
             extent,
             ..Default::default()
@@ -93,9 +99,11 @@ impl Shown for SceneStage {
 
     fn report(&self) -> String {
         format!(
-            "frame {}, loading {}, {:?}",
+            "frame {}, loading {}, sharpening {}, another frame {}, {:?}",
             self.frame,
             self.extractor.is_loading(),
+            self.extractor.is_sharpening(),
+            self.renderer.wants_frame(),
             self.renderer.render().stats()
         )
     }

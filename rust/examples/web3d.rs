@@ -453,6 +453,9 @@ mod browser {
             }
             frames += 1;
             say("data-frame", frames.to_string());
+            if frames % 16 == 0 {
+                say("data-now", stage.report());
+            }
             if !settled && stage.is_settled() {
                 settled = true;
                 say("data-settled", stage.report());
