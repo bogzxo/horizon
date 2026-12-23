@@ -1,5 +1,5 @@
 //! The welded surface that every step of the cooker works on, and its clusters of at most 64 vertices
-//! and 124 triangles (plan section 4.1). The remapping and the clusters are meshoptimizer's.
+//! and 124 triangles (plan section 4.1). The clusters are meshoptimizer's.
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::collections::HashMap;
@@ -11,7 +11,7 @@ use meshopt::{SimplifyVertex, VertexDataAdapter};
 
 use crate::gpu::{MAX_TRIANGLES, MAX_VERTICES};
 use crate::payload::{GRID_MAX, from_octahedral, octahedral};
-use crate::{CookError, CookOptions, MIN_GRID_STEP, leaves};
+use crate::{CookError, CookOptions, Jobs, MIN_GRID_STEP, leaves, same};
 
 /// Positions further out than this, in metres, leave no room between real errors and
 /// [`ROOT_ERROR`](crate::ROOT_ERROR).
@@ -22,7 +22,7 @@ pub(crate) type Face = [u32; 3];
 
 /// Everything that makes two vertices different, as `repr(C)` words, so equal vertices have equal bytes.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Zeroable, NoUninit)]
+#[derive(Clone, Copy, Debug, PartialEq, Zeroable, NoUninit)]
 pub(crate) struct Vertex {
     pub grid: [u32; 3],
     /// Octahedral, as in the payload.
@@ -33,6 +33,8 @@ pub(crate) struct Vertex {
     /// and a face's slot is that of its vertices.
     pub slot: u32,
 }
+
+const VERTEX_WORDS: usize = size_of::<Vertex>() / 4;
 
 impl Vertex {
     pub fn normal(&self) -> Vec3 {
@@ -66,6 +68,8 @@ pub(crate) struct Surface {
     pub shell_sizes: Vec<f64>,
     /// By shell: whether it is a leaf. `None` if there are none.
     pub leaves: Option<Vec<bool>>,
+    /// By vertex: how the wind moves it, see [`sway_word`](crate::payload::sway_word). Empty if it is no plant.
+    pub sways: Vec<u32>,
     /// The two corners of the box around the source, in grid steps. No level leaves it.
     pub room: [DVec3; 2],
 }
@@ -89,6 +93,10 @@ impl Surface {
 
     pub fn is_masked(&self, face: &Face) -> bool {
         self.masked[self.vertices[face[0] as usize].slot as usize]
+    }
+
+    pub fn slot(&self, face: &Face) -> u32 {
+        self.vertices[face[0] as usize].slot
     }
 
     pub fn shell(&self, face: &Face) -> u32 {
@@ -179,12 +187,35 @@ fn vertex_count(faces: &[Face]) -> usize {
 }
 
 fn meshlets(surface: &Surface, faces: &[Face], triangles: usize) -> Vec<Vec<Face>> {
-    let places = adapter(&surface.places);
-    let meshlets = meshopt::build_meshlets(faces.as_flattened(), &places, MAX_VERTICES as usize, triangles, 0.0);
+    let (vertices, faces) = own_numbers(faces);
+    let places: Vec<[f32; 3]> = vertices.iter().map(|v| surface.places[*v as usize]).collect();
+    let most = MAX_VERTICES as usize;
+    let meshlets = meshopt::build_meshlets(faces.as_flattened(), &adapter(&places), most, triangles, 0.0);
     let faces = |m: meshopt::Meshlet| {
-        m.triangles.as_chunks::<3>().0.iter().map(|t| t.map(|v| m.vertices[v as usize])).collect()
+        m.triangles.as_chunks::<3>().0.iter().map(|t| t.map(|v| vertices[m.vertices[v as usize] as usize])).collect()
     };
     meshlets.iter().map(faces).collect()
+}
+
+/// Some faces with numbers of their own for their vertices, in the order in which they come, and what the numbers
+/// stand for. meshoptimizer asks for memory for every vertex there is, and this way that is only those of the faces.
+pub(crate) fn own_numbers(faces: &[Face]) -> (Vec<u32>, Vec<Face>) {
+    const NEW: u32 = u32::MAX;
+    let mut sorted = faces.as_flattened().to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut numbers = vec![NEW; sorted.len()];
+    let mut vertices = Vec::with_capacity(sorted.len());
+    let mut number = |v: u32| {
+        let number = &mut numbers[sorted.partition_point(|s| *s < v)];
+        if *number == NEW {
+            *number = vertices.len() as u32;
+            vertices.push(v);
+        }
+        *number
+    };
+    let faces = faces.iter().map(|f| f.map(&mut number)).collect();
+    (vertices, faces)
 }
 
 /// The origin and step of the mesh's grid. The step is the smallest power of two that the mesh fits, and
@@ -209,7 +240,7 @@ fn grid_for(lo: Vec3, hi: Vec3, finest: f32) -> Result<(Vec3, f32), CookError> {
 }
 
 /// Snaps a mesh to its grid, joins equal vertices, and leaves out the triangles that have nothing to show.
-pub(crate) fn weld(mesh: &TriMesh, options: &CookOptions) -> Result<(Surface, Vec<Face>), CookError> {
+pub(crate) fn weld(mesh: &TriMesh, options: &CookOptions, jobs: &dyn Jobs) -> Result<(Surface, Vec<Face>), CookError> {
     if mesh.is_empty() {
         return Err(CookError::Empty);
     }
@@ -249,16 +280,39 @@ pub(crate) fn weld(mesh: &TriMesh, options: &CookOptions) -> Result<(Surface, Ve
             }
         }
     }
-    let (count, remap) = meshopt::generate_vertex_remap(&vertices, Some(faces.as_flattened()));
-    let indices = meshopt::remap_index_buffer(Some(faces.as_flattened()), count, &remap);
-    let vertices = meshopt::remap_vertex_buffer(&vertices, count, &remap);
+    // Each vertex once, in the order in which the faces need them.
+    let firsts =
+        same::firsts(vertices.iter().map(|v| bytemuck::cast::<Vertex, [u32; VERTEX_WORDS]>(*v)).collect(), jobs)?;
+    let mut numbers = vec![UNUSED; vertices.len()];
+    let mut needed = Vec::with_capacity(vertices.len());
+    for corner in faces.as_flattened_mut() {
+        let first = firsts[*corner as usize] as usize;
+        if numbers[first] == UNUSED {
+            numbers[first] = needed.len() as u32;
+            needed.push(vertices[first]);
+        }
+        *corner = numbers[first];
+    }
+    let vertices = needed;
 
     // Faces with two corners at one place, and second copies of a face in the same material.
-    let keys: Vec<[u32; 4]> = vertices.iter().map(|v| [v.grid[0], v.grid[1], v.grid[2], v.slot]).collect();
-    let indices = meshopt::filter_index_buffer(&indices, &keys);
+    let alike = same::firsts(vertices.iter().map(|v| [v.grid[0], v.grid[1], v.grid[2], v.slot]).collect(), jobs)?;
+    faces.retain(|f| {
+        let [a, b, c] = f.map(|v| alike[v as usize]);
+        a != b && b != c && c != a
+    });
+    let turned = |f: &Face| {
+        let mut corners = f.map(|v| alike[v as usize]);
+        // The lowest one first, which leaves the side that the face shows.
+        let lowest = (0..3).min_by_key(|i| corners[*i]).unwrap_or(0);
+        corners.rotate_left(lowest);
+        corners
+    };
+    let mut copies = (0..).zip(same::firsts(faces.iter().map(turned).collect(), jobs)?);
+    faces.retain(|_| copies.next().is_none_or(|(face, first): (u32, u32)| face == first));
 
     let places: Vec<[f32; 3]> = vertices.iter().map(|v| v.grid.map(|g| g as f32)).collect();
-    let welded = meshopt::generate_position_remap(&adapter(&places));
+    let welded = same::firsts(vertices.iter().map(|v| v.grid).collect(), jobs)?;
     let seams = [true, false].map(|uvs| {
         let mut protect = vec![SimplifyVertex::None; vertices.len()];
         for (vertex, first) in vertices.iter().zip(&welded) {
@@ -285,9 +339,10 @@ pub(crate) fn weld(mesh: &TriMesh, options: &CookOptions) -> Result<(Surface, Ve
         shells,
         shell_sizes,
         leaves: None,
+        sways: vec![],
         room: [DVec3::ZERO; 2],
     };
-    let faces = without_loose_slivers(&surface, indices.as_chunks::<3>().0.to_vec());
+    let faces = without_loose_slivers(&surface, faces);
     find_shells(&mut surface, &faces);
     surface.leaves = leaves::find(&surface, &faces);
     surface.room = faces

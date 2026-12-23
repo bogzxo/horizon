@@ -21,8 +21,8 @@ use hidl_compiler::{
 use serde::{Deserialize, Serialize};
 
 use super::host::{
-    BehaviourDef, Catalog, ComponentDef, GameplayError, PRELUDE_PATH, ScriptSource, catalog_of,
-    compile_texts, prelude, transform_sources,
+    BehaviourDef, Catalog, ComponentDef, GameplayError, PRELUDE_PATH, Rules, ScriptSource, catalog_of,
+    compile_texts, prelude, prelude_globals, transform_sources,
 };
 use super::project::{META, ProjectFiles, ScriptProject, safe_name};
 
@@ -179,12 +179,7 @@ impl Declarations {
                     fields: c.fields,
                 })
                 .collect(),
-            globals: program
-                .global_names()
-                .iter()
-                .filter(|(_, (file, _))| *file == 0)
-                .map(|(id, (_, name))| (name.clone(), id.0))
-                .collect(),
+            globals: prelude_globals(program).into_iter().map(|(name, id)| (name, id.0)).collect(),
         }
     }
 
@@ -239,24 +234,24 @@ impl Declarations {
 /// [`GameplayHost::with_native_image`](super::GameplayHost::with_native_image). It belongs in a
 /// pack or project folder at [`native_entry`].
 pub fn build_native_image(sources: &[ScriptSource]) -> Result<NativeBuild, GameplayError> {
-    platform::build(&image_program(sources, false)?)
+    platform::build(&image_program(sources, &Rules::default())?)
 }
 
 /// [`build_native_image`] of the scripts of `project`, for
 /// [`GameplayHost::for_project_with_image`](super::GameplayHost::for_project_with_image).
 pub fn build_native_image_for(project: &ScriptProject) -> Result<NativeBuild, GameplayError> {
-    platform::build(&image_program(&project.scripts, project.is_3d)?)
+    platform::build(&image_program(&project.scripts, &Rules::of(project))?)
 }
 
 /// An image of `project` in the place of `bytes`, which could not be used, and its own bytes.
 pub(super) fn rebuild(bytes: &[u8], project: &ScriptProject) -> Result<(NativeImage, Vec<u8>), String> {
-    let program = image_program(&project.scripts, project.is_3d).map_err(|e| e.to_string())?;
+    let program = image_program(&project.scripts, &Rules::of(project)).map_err(|e| e.to_string())?;
     let bytes = platform::rebuild(bytes, &program)?;
     Ok((NativeImage::load(&bytes, project)?, bytes))
 }
 
-fn image_program(sources: &[ScriptSource], is_3d: bool) -> Result<Program, GameplayError> {
-    let program = compile_for_image(transform_sources(sources, is_3d), is_3d)?;
+fn image_program(sources: &[ScriptSource], rules: &Rules) -> Result<Program, GameplayError> {
+    let program = compile_for_image(transform_sources(sources, rules), rules)?;
     if !reads_back(&program) {
         return Err(GameplayError::Native(
             "the program cannot be read back from its MIR text".into(),
@@ -271,16 +266,16 @@ fn reads_back(program: &Program) -> bool {
     read.is_some_and(|read| read == *program.mir())
 }
 
-fn compile_for_image(mut texts: Vec<(String, String)>, is_3d: bool) -> Result<Program, GameplayError> {
+fn compile_for_image(mut texts: Vec<(String, String)>, rules: &Rules) -> Result<Program, GameplayError> {
     // Only the Dev profile keeps the names of globals. Functions and globals are numbered before
     // the profile matters, and a comment at the end of a file moves nothing.
-    let named = compile_texts(&texts, Profile::Dev, is_3d)?;
+    let named = compile_texts(&texts, Profile::Dev, rules)?;
     let declarations = serde_json::to_string(&Declarations::of(&named))
         .map_err(|e| GameplayError::Native(e.to_string()))?;
     texts[0].1.push_str(DECLARATIONS);
     texts[0].1.push_str(&declarations);
     texts[0].1.push('\n');
-    let program = compile_texts(&texts, Profile::Release, is_3d)?;
+    let program = compile_texts(&texts, Profile::Release, rules)?;
     if program.gameplay() != named.gameplay() {
         return Err(GameplayError::Native("the Dev and Release programs differ".into()));
     }
@@ -302,8 +297,7 @@ impl NativeImage {
         let files = &program.mir().files;
         let own = files
             .values()
-            .next()
-            .filter(|file| file.path == PRELUDE_PATH)
+            .find(|file| file.path == PRELUDE_PATH)
             .ok_or("it lacks the gameplay prelude (make it with horizon-player --emit-hni)")?;
         let declarations = own
             .text
@@ -311,13 +305,11 @@ impl NativeImage {
             .and_then(|rest| rest.strip_prefix(DECLARATIONS))
             .ok_or("it was built by another version of the engine")?;
         // The sources are what the game is and what the VM would run. An image of others is stale.
-        let texts = transform_sources(&project.scripts, project.is_3d);
+        let texts = transform_sources(&project.scripts, &Rules::of(project));
         let same = files.len() == texts.len()
-            && files
-                .values()
-                .zip(&texts)
-                .skip(1)
-                .all(|(file, (path, text))| file.path == *path && file.text == *text);
+            && texts[1..]
+                .iter()
+                .all(|(path, text)| files.values().any(|file| file.path == *path && file.text == *text));
         if !same {
             return Err("it was built from other sources".into());
         }

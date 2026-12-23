@@ -16,9 +16,12 @@ use crate::components3d::{Collider3D, ColliderShape3D, NaniteMesh3D};
 use crate::core::threading::WorkScheduler;
 use crate::physics3d::{Filter, Physics3D};
 use crate::render3d::api::{CookedTexture, TextureFormat3D};
+use crate::render3d::nanite::format::hash_matches;
+use crate::render3d::nanite::gpu::PAGE_BYTES;
 use crate::render3d::nanite::mesh3d::import::{ImportedImage, ImportedMesh, ImportedModel, ImportedNode};
 use crate::render3d::nanite::mesh3d::primitives;
-use crate::render3d::nanite::{BUILDER_VERSION, CookOptions, NaniteMesh};
+use crate::render3d::nanite::page::root_pages;
+use crate::render3d::nanite::{BUILDER_VERSION, CookOptions, MeshAsset, NaniteMesh};
 use crate::scene::World;
 
 /// A project of its own for each test.
@@ -182,13 +185,145 @@ fn a_damaged_cache_is_cooked_again() {
     let whole = cook(&mut project.service(), file("a.obj")).unwrap();
     let bytes = std::fs::read(&whole.file).unwrap();
     drop(whole);
-    for (extension, content) in [("hmesh", &bytes[..5000]), ("json", b"{}"), ("png", b"")] {
+    let mut record = std::fs::read(&project.cached("json")[0]).unwrap();
+    // Another warning or name would still be a record.
+    let last = record.len() - 12;
+    record[last] ^= 1;
+    for (extension, content) in [("hmesh", &bytes[..5000]), ("json", b"{}"), ("json", &record), ("png", b"")] {
         std::fs::write(&project.cached(extension)[0], content).unwrap();
         let mut service = project.service();
         let again = cook(&mut service, file("a.obj")).unwrap();
         assert_eq!(service.stats().imported, 1, "{extension}");
         assert_eq!(std::fs::read(&again.file).unwrap(), bytes);
         again.textures[0].load().unwrap();
+    }
+}
+
+/// Turns over some bits in a file, without changing its size.
+fn spoil(file: &Path, places: impl IntoIterator<Item = usize>) {
+    let mut bytes = std::fs::read(file).unwrap();
+    places.into_iter().for_each(|at| bytes[at] ^= 0x55);
+    std::fs::write(file, bytes).unwrap();
+}
+
+/// Reads a page like the renderer does. Returns whether it was damaged, and whether it is right in the end.
+fn read_page(mesh: &dyn MeshAsset, page: usize) -> (bool, bool) {
+    let mut block = vec![0; PAGE_BYTES];
+    let record = &mesh.pages()[page];
+    let whole = mesh.read_page(page as u32, &mut block).is_ok() && hash_matches(record, &block);
+    (!whole, whole || mesh.mend_page(page as u32, &mut block) && hash_matches(record, &block))
+}
+
+/// The places of all pages in their file that aren't in memory from the start.
+fn far_pages(mesh: &dyn MeshAsset) -> Vec<(usize, usize)> {
+    let roots = root_pages(mesh);
+    let pages = mesh.pages().iter().enumerate().filter(|(page, _)| !roots.contains(&(*page as u32)));
+    pages.map(|(page, record)| (page, record.offset as usize)).collect()
+}
+
+#[test]
+fn damaged_pages_are_cooked_again_while_the_mesh_is_in_use() {
+    let project = Project::new();
+    project.write("a.obj", field(150, 0.1, ""));
+    let whole = cook(&mut project.service(), file("a.obj")).unwrap();
+    let (path, pages) = (whole.file.clone(), far_pages(&*whole.mesh));
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(pages.len() > 1, "{} pages", whole.mesh.pages().len());
+    drop(whole);
+    spoil(&path, pages.iter().map(|(_, offset)| offset + 1000));
+    let mut service = project.service();
+    let again = cook(&mut service, file("a.obj")).unwrap();
+    assert_eq!((service.stats().imported, service.stats().meshes_cooked), (0, 0), "nobody has seen it yet");
+    assert_eq!(read_page(&*again.mesh, pages[0].0), (true, true));
+    assert_eq!(read_page(&*again.mesh, pages[1].0), (false, true), "all of the file is new");
+    assert_eq!((service.stats().imported, service.stats().meshes_cooked), (1, 1));
+    assert!(std::fs::read(&path).unwrap() == bytes);
+
+    // The model is another one by now, so nobody can make this mesh again.
+    spoil(&path, [pages[0].1]);
+    let mut service = project.service();
+    let old = cook(&mut service, file("a.obj")).unwrap();
+    project.write("a.obj", field(3, 0.1, ""));
+    assert_eq!(read_page(&*old.mesh, pages[0].0), (true, false));
+}
+
+#[test]
+fn damaged_textures_are_cooked_again_when_they_are_read() {
+    let project = Project::new();
+    project.write("a.obj", field(8, 0.1, "mtllib a.mtl\nusemtl m"));
+    project.write("a.mtl", "newmtl m\nmap_Kd a.png\n");
+    project.write("a.png", png(64, [1, 2, 3, 255]));
+    project.write("b.png", png(64, [4, 5, 6, 255]));
+    let mut service = project.service();
+    let of_model = cook(&mut service, file("a.obj")).unwrap().textures[0].clone();
+    let ticket = service.request_texture(TextureSource::File(AssetPath::new("b.png")), TextureKind::Color);
+    let of_material = wait("a texture", || ended(service.texture_update(ticket))).unwrap();
+    for texture in [of_model, of_material] {
+        let (picture, blocks) = (texture.load().unwrap().mips, texture.load_bc7().unwrap().mips);
+        let made = service.stats().textures_cooked;
+        let length = std::fs::metadata(&texture.file).unwrap().len() as usize;
+        spoil(&texture.file, [length / 2]);
+        assert!(texture.load().unwrap().mips == picture);
+        assert_eq!(service.stats().textures_cooked, made + 1);
+        // The blocks come from the picture, so nothing is cooked for them.
+        if let Some(finished) = texture.finished_blocks() {
+            let whole = std::fs::read(&finished).unwrap();
+            let length = whole.len();
+            for at in [0, length / 2, length - 1] {
+                spoil(&finished, [at]);
+                assert!(texture.load_bc7().unwrap().mips == blocks);
+                assert!(std::fs::read(&finished).unwrap() == whole, "the file is mended too");
+            }
+        }
+        assert_eq!(service.stats().textures_cooked, made + 1);
+    }
+}
+
+/// A finished game has no models, so its files have to come out of the game again.
+#[test]
+fn a_game_brings_its_damaged_files_again() {
+    let (project, game) = (Project::new(), Project::new());
+    project.write("a.obj", field(150, 0.1, "mtllib a.mtl\nusemtl m"));
+    project.write("a.mtl", "newmtl m\nmap_Kd a.png\n");
+    project.write("a.png", png(64, [1, 2, 3, 255]));
+    let path = AssetPath::new("a.obj");
+    let cooked_here = cook(&mut project.service(), file("a.obj")).unwrap();
+    let texture = &cooked_here.textures[0];
+    let blocks = texture.load_bc7().unwrap().mips;
+    let picture = texture.finished_blocks().unwrap_or_else(|| texture.file.clone());
+    let mut index = packed::PackedIndex::new();
+    index.add_mesh(&path, &cooked_here);
+    game.write(&format!("{CACHE_DIRECTORY}/{PACKED_INDEX}"), index.to_json());
+    let files = [cooked_here.file.clone(), picture];
+    let of_game = |file: &Path| game.0.join(CACHE_DIRECTORY).join(file.file_name().unwrap());
+    files.iter().for_each(|file| _ = std::fs::copy(file, of_game(file)).unwrap());
+    let from = project.0.join(CACHE_DIRECTORY);
+    let brought: Vec<_> = files.iter().map(|file| file.file_name().unwrap().to_owned()).collect();
+    let bring = move |file: &Path| {
+        let name = file.file_name().unwrap().to_owned();
+        brought.contains(&name) && std::fs::copy(from.join(name), file).is_ok()
+    };
+    let start = || CookService::of_game(&game.0, WorkScheduler::new(3), bring.clone());
+    let pages = far_pages(&*cooked_here.mesh);
+
+    // One is damaged where it is read later, and the next time where it is read first. Then they are gone.
+    for round in 0..3 {
+        match round {
+            0 => {
+                spoil(&of_game(&files[0]), [pages[0].1]);
+                spoil(&of_game(&files[1]), [100]);
+            }
+            1 => spoil(&of_game(&files[0]), [600]),
+            _ => files.iter().for_each(|file| std::fs::remove_file(of_game(file)).unwrap()),
+        }
+        let mut service = start();
+        let mesh = cook(&mut service, file("a.obj")).unwrap();
+        assert_eq!(read_page(&*mesh.mesh, pages[0].0), (round == 0, true), "{round}");
+        assert!(mesh.textures[0].load_bc7().unwrap().mips == blocks, "{round}");
+        for file in &files {
+            assert!(std::fs::read(file).unwrap() == std::fs::read(of_game(file)).unwrap(), "{round}");
+        }
+        assert_eq!((service.stats().imported, service.stats().meshes_cooked), (0, 0));
     }
 }
 
@@ -419,8 +554,8 @@ fn cancel_leaves_no_partial_file() {
     assert!(matches!(result, Err(CookFailure::Cancelled)));
     assert_eq!(files(), 0);
 
-    // Half-way through a cook, at several places.
-    project.write("a.obj", field(90, 0.1, ""));
+    // Half-way through a cook, at several places. A smaller mesh is done before anybody sees that it was at 0.9.
+    project.write("a.obj", field(300, 0.1, ""));
     let mut service = project.service();
     for progress in [0.0, 0.3, 0.6, 0.9] {
         let ticket = service.request(file("a.obj"), CookOptions::default());
@@ -536,7 +671,10 @@ fn a_changed_texture_does_not_cook_the_mesh_again() {
     assert_eq!((wall.name.as_str(), wall.normal_map), ("wall", None));
     let color = &first.textures[wall.base_color_map.unwrap()];
     let orm = &first.textures[wall.orm_map.unwrap()];
-    assert_eq!((color.size, color.linear, orm.linear, first.textures.len()), (512, false, true, 2));
+    assert_eq!(
+        (color.size, color.kind, orm.kind, first.textures.len()),
+        (512, TextureKind::Color, TextureKind::Data, 2)
+    );
     assert_eq!(color.load().unwrap().mips[9], [10, 20, 30, 255]);
     assert_eq!(orm.load().unwrap().mips[0][..3], [255, 10, 255]);
 
@@ -683,6 +821,25 @@ fn mips_are_made_for_what_a_picture_means() {
     let ridges = picture(512, 512, |x, _| [if x % 2 == 0 { 218 } else { 37 }, 128, 218, 255]);
     let normal = &make(&ridges, TextureKind::Normal)[4][(16 * 32 + 16) * 4..][..3];
     assert!(normal[2] >= 254 && normal[0].abs_diff(128) <= 1, "{normal:?}");
+    // Noise comes out as the crate `image` would make it, which takes ten times as long.
+    // Between rows and columns it cuts off what is darker than black or brighter than white, and `image` does not. So
+    // the noise stays far enough from both.
+    let noise = picture(700, 300, |x, y| {
+        let bytes = digest(&[x.to_le_bytes(), y.to_le_bytes()].concat()).0;
+        std::array::from_fn(|i| 64 + bytes[i] / 2)
+    });
+    let wide = noise.pixels.iter().map(|byte| u16::from(*byte) * 257).collect();
+    let mut wanted = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_raw(700, 300, wide).unwrap();
+    wanted = image::imageops::resize(&wanted, 512, 512, image::imageops::CatmullRom);
+    for (level, mip) in make(&noise, TextureKind::Data).iter().enumerate() {
+        if level > 0 {
+            let side = 512 >> level;
+            wanted = image::imageops::resize(&wanted, side, side, image::imageops::Triangle);
+        }
+        let off = |(found, wanted): (&u8, &u16)| (f32::from(*found) - f32::from(*wanted) / 257.0).abs();
+        let worst = mip.iter().zip(wanted.as_raw()).map(off).fold(0.0, f32::max);
+        assert!(worst <= 1.0, "level {level} is off by {worst}");
+    }
     let stop = texture::mips(&every, 512, TextureKind::Data, &|| Err(CookFailure::Cancelled));
     assert!(matches!(stop, Err(CookFailure::Cancelled)));
 }
@@ -711,9 +868,9 @@ fn a_texture_layer_is_used_again_after_a_whole_frame() {
         set.collect(&mut sent);
         (!set.is_loading()).then_some(())
     });
-    assert_eq!((set.handle(color.id), set.handle(data.id)), (0x8000, 0xC000));
+    assert_eq!((set.handle(color.id), set.handle(data.id)), (0x8000, 0xA000));
     let of = |handle| &sent.iter().find(|(sent, _)| *sent == handle).unwrap().1.mips[9];
-    assert_eq!((sent.len(), of(0x8000)[0], of(0xC000)[0]), (2, 1, 2));
+    assert_eq!((sent.len(), of(0x8000)[0], of(0xA000)[0]), (2, 1, 2));
 
     // Two layers, and one of them has two users.
     set.acquire(&others[0]).unwrap();
@@ -754,19 +911,24 @@ fn a_texture_layer_is_used_again_after_a_whole_frame() {
     });
     let mut handles: Vec<_> = sent.iter().map(|(handle, _)| *handle).collect();
     handles.sort_unstable();
-    assert_eq!(handles, [0x8000, 0x8001, 0xC000]);
+    assert_eq!(handles, [0x8000, 0x8001, 0xA000]);
     assert!(!set.collect(&mut sent));
 }
 
-/// The largest and the mean difference of a level in BC7 from what it was made of.
-fn bc7_error(blocks: &[u8], mip: &[u8], size: usize) -> (u8, f64) {
+/// The largest and the mean difference of a level in BC7 from what it was made of, or of its red and green in BC5.
+fn block_error(blocks: &[u8], mip: &[u8], size: usize, two: bool) -> (u8, f64) {
     assert_eq!(blocks.len(), size.div_ceil(4).pow(2) * 16);
     let (mut most, mut sum) = (0, 0.0);
     for (number, block) in blocks.chunks(16).enumerate() {
         let mut texels = [0; 64];
-        bcdec_rs::bc7(block, &mut texels, 16);
+        let channels = if two { 2 } else { 4 };
+        if two {
+            bcdec_rs::bc5(block, &mut texels[..32], 8, false);
+        } else {
+            bcdec_rs::bc7(block, &mut texels, 16);
+        }
         let (left, top) = (number % size.div_ceil(4) * 4, number / size.div_ceil(4) * 4);
-        for (at, texel) in texels.chunks(4).enumerate() {
+        for (at, texel) in texels.chunks(channels).take(16).enumerate() {
             let (x, y) = (left + at % 4, top + at / 4);
             if x < size && y < size {
                 for (found, wanted) in texel.iter().zip(&mip[(y * size + x) * 4..]) {
@@ -776,11 +938,11 @@ fn bc7_error(blocks: &[u8], mip: &[u8], size: usize) -> (u8, f64) {
             }
         }
     }
-    (most, sum / (size * size * 4) as f64)
+    (most, sum / (size * size * if two { 2 } else { 4 }) as f64)
 }
 
 #[test]
-fn bc7_looks_like_the_picture_and_is_made_once() {
+fn blocks_look_like_the_picture_and_are_made_once() {
     let project = Project::new();
     let mut service = project.service();
     // Slopes of colour, once opaque and once with a hole in the alpha.
@@ -798,7 +960,7 @@ fn bc7_looks_like_the_picture_and_is_made_once() {
         let made = file.load_bc7().unwrap();
         assert_eq!((made.format, made.size, made.mips.len()), (TextureFormat3D::Bc7, 512, 10));
         for (level, (blocks, mip)) in made.mips.iter().zip(&plain.mips).enumerate() {
-            let (most, mean) = bc7_error(blocks, mip, 512 >> level);
+            let (most, mean) = block_error(blocks, mip, 512 >> level, false);
             // Small levels have as many colours in a block as large ones have in a hundred.
             assert!(
                 level > 2 || (most <= 12 && mean < 1.5),
@@ -809,24 +971,177 @@ fn bc7_looks_like_the_picture_and_is_made_once() {
         // The next start finds it. A file that was cut short is made again.
         let kept = file.file.with_extension("bc7");
         let bytes = std::fs::read(&kept).unwrap();
-        assert_eq!(bytes, made.mips.concat());
+        assert!(bytes.starts_with(&made.mips.concat()));
         std::fs::remove_file(&file.file).unwrap();
         assert_eq!(file.load_bc7().unwrap().mips, made.mips);
+        assert!(!file.file.exists(), "the picture isn't needed");
+        std::fs::write(&kept, &bytes[..bytes.len() - 1]).unwrap();
+        assert_eq!(file.load_bc7().unwrap().mips, made.mips);
+        assert!(std::fs::read(&kept).unwrap() == bytes);
+        [&file.file, &project.0.join(name)].map(|file| std::fs::remove_file(file).unwrap());
         std::fs::write(&kept, &bytes[..bytes.len() - 1]).unwrap();
         assert!(matches!(file.load_bc7(), Err(CookFailure::File { .. })), "the picture is gone too");
+        picture(hole).save(project.0.join(name)).unwrap();
     }
+
+    // Bumps all over, down to the levels where a block has only a few texels.
+    let bumps = image::RgbImage::from_fn(512, 512, |x, y| {
+        let slope = |at: u32| (at as f32 * 0.05).sin() * 0.6;
+        let normal = Vec3::new(slope(x), slope(y), 1.0).normalize();
+        image::Rgb((normal * 127.5 + 127.5).round().to_array().map(|v| v as u8))
+    });
+    bumps.save(project.0.join("bumps.png")).unwrap();
+    let ticket = service.request_texture(TextureSource::File(AssetPath::new("bumps.png")), TextureKind::Normal);
+    let normals = wait("the texture", || ended(service.texture_state(ticket))).unwrap();
+    let (plain, made) = (normals.load().unwrap(), normals.load_bc7().unwrap());
+    assert_eq!((made.format, made.size, made.mips.len()), (TextureFormat3D::Bc5, 512, 10));
+    for (level, (blocks, mip)) in made.mips.iter().zip(&plain.mips).enumerate() {
+        let (most, mean) = block_error(blocks, mip, 512 >> level, true);
+        // Eight steps between the lowest and the highest of a block, and a slope is twice as steep on each level.
+        assert!(level > 2 || (most <= 4 && mean < 1.0), "level {level}: {most} at most, {mean:.2} on average");
+        assert!(mean < 6.0, "level {level}: {mean:.2} on average");
+    }
+    std::fs::remove_file(&normals.file).unwrap();
+    assert_eq!(normals.load_bc7().unwrap().mips, made.mips);
 
     // A set loads all of its textures in the format it was made for.
     let ticket = service.request_texture(TextureSource::File(AssetPath::new("opaque.png")), TextureKind::Data);
     let file = wait("the texture", || ended(service.texture_state(ticket))).unwrap();
     let mut set = TextureSet::new(WorkScheduler::new(2), 256).with_bc7(true);
     set.acquire(&file).unwrap();
+    set.acquire(&normals).unwrap();
     let mut sent = vec![];
     wait("loading", || {
         set.collect(&mut sent);
         (!set.is_loading()).then_some(())
     });
-    assert_eq!((sent.len(), sent[0].1.format), (1, TextureFormat3D::Bc7));
+    sent.sort_by_key(|(handle, _)| *handle);
+    let formats: Vec<_> = sent.iter().map(|(handle, texture)| (*handle, texture.format)).collect();
+    assert_eq!(formats, [(0xA000, TextureFormat3D::Bc7), (0xC000, TextureFormat3D::Bc5)]);
+}
+
+/// With a budget a texture is as large as it is seen.
+#[test]
+fn textures_grow_and_shrink_with_what_is_seen() {
+    let project = Project::new();
+    let mut service = project.service();
+    let mut cooked = |name: &str, value: u8| {
+        image::RgbaImage::from_pixel(2048, 2048, image::Rgba([value; 4])).save(project.0.join(name)).unwrap();
+        let ticket = service.request_texture(TextureSource::File(AssetPath::new(name)), TextureKind::Data);
+        wait("the texture", || ended(service.texture_state(ticket))).unwrap()
+    };
+    let (near, far) = (cooked("near.png", 1), cooked("far.png", 2));
+    let mut set = TextureSet::new(WorkScheduler::new(2), 256);
+    set.set_budget(Some(1 << 30));
+    let mut sent = vec![];
+    let settled = |set: &mut TextureSet, sent: &mut Vec<(u16, Arc<CookedTexture>)>| {
+        wait("loading", || {
+            set.collect(sent);
+            (!set.is_busy()).then_some(())
+        });
+    };
+    let sizes = |sent: &mut Vec<(u16, Arc<CookedTexture>)>| {
+        let mut sizes: Vec<_> =
+            sent.drain(..).map(|(handle, t)| (handle, t.size, t.mips.len(), t.mips[0][0])).collect();
+        sizes.sort_unstable();
+        sizes
+    };
+    set.acquire(&near).unwrap();
+    set.acquire(&far).unwrap();
+    settled(&mut set, &mut sent);
+    // Both are there at once, small, and are replaced only when there is something better.
+    assert_eq!(sizes(&mut sent), [(0xA000, 512, 10, 1), (0xA001, 512, 10, 2)]);
+    let before = set.version();
+    let see = |set: &mut TextureSet, texels: [f32; 2]| {
+        set.see(near.id, 3.0);
+        set.see(near.id, texels[0]);
+        set.see(far.id, texels[1]);
+        set.settle();
+    };
+    see(&mut set, [1500.0, 400.0]);
+    assert_eq!(set.handle(near.id), 0xA000);
+    settled(&mut set, &mut sent);
+    assert_eq!(sizes(&mut sent), [(0xB000, 2048, 12, 1)]);
+    assert_eq!((set.handle(near.id), set.handle(far.id)), (0xB000, 0xA001));
+    assert!(set.changed_since(near.id, before) && !set.changed_since(far.id, before));
+    // Its old layer is free two frames later. The array of the large ones has room for one.
+    set.collect(&mut sent);
+    set.collect(&mut sent);
+    assert_eq!(set.layers(), [0, 0, 0, 0, 16, 0, 1, 0, 0, 0, 0, 0]);
+
+    // Looking away for a moment changes nothing.
+    see(&mut set, [200.0, 700.0]);
+    settled(&mut set, &mut sent);
+    assert_eq!(sizes(&mut sent), [(0xA800, 1024, 11, 2)]);
+    assert_eq!(set.handle(near.id), 0xB000);
+    // With too little room all are less sharp, and what is too large goes at once.
+    set.set_budget(Some(40 << 20));
+    see(&mut set, [2000.0, 2000.0]);
+    settled(&mut set, &mut sent);
+    (0..3).for_each(|_| _ = set.collect(&mut sent));
+    assert_eq!(sizes(&mut sent), [(0xA801, 1024, 11, 1)]);
+    assert!(set.taken() <= 40 << 20, "{:?}", set.layers());
+    // Nothing is smaller than the first size.
+    set.set_budget(Some(1 << 20));
+    see(&mut set, [2000.0, 2000.0]);
+    settled(&mut set, &mut sent);
+    (0..3).for_each(|_| _ = set.collect(&mut sent));
+    let mut small: Vec<_> = sizes(&mut sent).into_iter().map(|(_, size, _, value)| (value, size)).collect();
+    small.sort_unstable();
+    assert_eq!(small, [(1, 512), (2, 512)]);
+
+    // Another device gets the size that they have now.
+    set.set_budget(Some(1 << 30));
+    see(&mut set, [2000.0, 10.0]);
+    settled(&mut set, &mut sent);
+    sent.clear();
+    set.reload();
+    assert!(set.is_loading() && set.handle(near.id) == 0);
+    settled(&mut set, &mut sent);
+    let again: Vec<_> = sizes(&mut sent).into_iter().map(|(_, size, _, value)| (value, size)).collect();
+    assert_eq!(again, [(2, 512), (1, 2048)]);
+    let mut fresh = near.load_bc7_from(1024).unwrap();
+    assert_eq!((fresh.size, fresh.mips.len()), (1024, 11));
+    let whole = near.load_bc7().unwrap();
+    assert_eq!((whole.size, &whole.mips[1..]), (2048, &fresh.mips[..]));
+    fresh = near.load_bc7_from(512).unwrap();
+    assert_eq!(whole.mips[2..], fresh.mips[..]);
+    // The cooker makes the blocks of the small levels, and a larger one is made when it is wanted.
+    let plain = near.load().unwrap();
+    super::blocks::begin(&near, &plain.mips).unwrap();
+    let kept = near.file.with_extension("bc7");
+    // A checksum for each of the 12 levels is at the end.
+    let length = || std::fs::metadata(&kept).unwrap().len() - 12 * 8;
+    assert_eq!(length(), fresh.mips.concat().len() as u64);
+    // Without what it was made from it can't be made again.
+    let picture = std::fs::read(&near.file).unwrap();
+    [&near.file, &project.0.join("near.png")].map(|file| std::fs::remove_file(file).unwrap());
+    assert_eq!(near.load_bc7_from(512).unwrap().mips, fresh.mips);
+    assert!(near.load_bc7_from(1024).is_err(), "the picture is gone and nobody made this level");
+    std::fs::write(&near.file, picture).unwrap();
+    assert_eq!(near.load_bc7_from(1024).unwrap().mips[..], whole.mips[1..]);
+    assert_eq!(length(), whole.mips[1..].concat().len() as u64);
+    assert_eq!(near.finished_blocks(), None, "a game with this file alone would miss the largest level");
+    near.load_bc7().unwrap();
+    assert_eq!(near.finished_blocks(), Some(kept));
+}
+
+/// The renderer hears of all of them before the first has arrived, so its arrays grow once.
+#[test]
+fn a_texture_set_says_how_many_layers_it_gave_out() {
+    let file = |number: u32, size, kind| TextureFile {
+        id: digest(&number.to_le_bytes()),
+        name: "a".into(),
+        file: "missing.png".into(),
+        size,
+        kind,
+        mender: Mender::default(),
+    };
+    let mut set = TextureSet::new(WorkScheduler::new(1), 256);
+    (0..129).for_each(|number| set.acquire(&file(number, 2048, TextureKind::Color)).unwrap());
+    (200..203).for_each(|number| set.acquire(&file(number, 512, TextureKind::Normal)).unwrap());
+    set.collect(&mut vec![]);
+    assert_eq!(set.layers(), [0, 0, 137, 0, 0, 0, 0, 0, 16, 0, 0, 0]);
 }
 
 #[test]
@@ -888,7 +1203,7 @@ fn other_cooked_bytes_need_another_builder_version() {
     let sphere = BlockSpec { shape: BlockShape::Sphere { sides: 48 }, size: Vec3::ONE };
     let cooked = cook(&mut service, MeshSource::Block(sphere)).unwrap();
     let bytes = digest(&std::fs::read(&cooked.file).unwrap()).to_string();
-    assert_eq!((BUILDER_VERSION, &bytes[..16]), (3, "d042160e1a44098c"));
+    assert_eq!((BUILDER_VERSION, &bytes[..16]), (5, "0fe9ca2c6082c675"));
 }
 
 /// A wall of 20 by 3 m with windows of half a metre, the first of them `up` metres over the middle.
@@ -1165,16 +1480,16 @@ fn speed_of_a_texture() {
         std::fs::write(&file, &png).unwrap();
         lap("PNG to the disk");
         let made = CookedTexture { format: TextureFormat3D::Rgba8, size, mips };
-        std::hint::black_box(super::bc7::encode(&made));
-        lap("BC7");
+        std::hint::black_box(super::blocks::encode(&made, kind));
+        lap("blocks");
         let id = digest(&[]);
-        let cooked = TextureFile { id, name: "a".into(), file, size, linear: kind != TextureKind::Color };
+        let cooked = TextureFile { id, name: "a".into(), file, size, kind, mender: Mender::default() };
         cooked.load().unwrap();
         lap("PNG back");
         cooked.load_bc7().unwrap();
-        lap("PNG back, BC7 and to the disk");
+        lap("PNG back, blocks and to the disk");
         cooked.load_bc7().unwrap();
-        lap("BC7 back");
+        lap("blocks back");
     }
     let count = pictures.split(';').count() as f64;
     sums.iter().for_each(|(name, sum)| println!("{:8.1} ms {name}", sum / count));

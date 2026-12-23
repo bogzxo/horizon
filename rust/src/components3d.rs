@@ -406,6 +406,9 @@ impl Quality3D {
             glass_layers: own.glass_layers,
             reflections: own.reflections && settings.reflections,
             geometry_heap_bytes: own.geometry_heap_bytes.min(Self::MESH_ROOM),
+            coarser_leaves: own.coarser_leaves,
+            shadow_work_limit: own.shadow_work_limit,
+            texture_budget_bytes: own.texture_budget_bytes,
             ..settings.clone()
         };
     }
@@ -473,6 +476,12 @@ pub struct WorldEnvironment3D {
     /// Metres from which on meshes get coarser with the distance. 0 leaves it to the renderer's settings.
     #[serde(default)]
     pub detail_distance: f32,
+    /// How strong the wind is that plants sway in, from 0 for none to 1 for a storm.
+    #[serde(default)]
+    pub wind_strength: f32,
+    /// Where it blows to, in degrees around the y axis. 0 is along x, 90 along z.
+    #[serde(default)]
+    pub wind_direction: f32,
     /// How much of the graphics card the scene is meant to use. A script's `pipeline3d.set_preset` goes before it.
     #[serde(default)]
     pub quality: Quality3D,
@@ -519,6 +528,8 @@ impl Default for WorldEnvironment3D {
             detail_error: 0.0,
             triangle_budget: 0,
             detail_distance: 0.0,
+            wind_strength: 0.0,
+            wind_direction: 0.0,
             quality: Quality3D::Auto,
             ambient_occlusion: true,
             antialiasing: true,

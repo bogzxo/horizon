@@ -23,7 +23,6 @@ fn cs_sizes() {
                 }
             }
             atomicStore(&state[S_BUSY], busy);
-            atomicMin(&state[S_DRAWN], page_budget());
             let calm = atomicLoad(&state[S_DRAWN]) == 0u && atomicLoad(&state[S_UNREST]) == 0u;
             atomicStore(&state[S_CALM], select(0u, atomicLoad(&state[S_CALM]) + 1u, calm));
             args[A_GROUPS] = rows((busy * shadows.group_count + 63u) / 64u);
@@ -31,7 +30,11 @@ fn cs_sizes() {
         case 2u: { args[A_CLUSTERS] = rows((min(atomicLoad(&counters[C_CLUSTERS + 1u]), CLUSTER_CAP) + 63u) / 64u); }
         case 3u: { args[A_EXPAND] = rows((min(atomicLoad(&counters[C_VISIBLE]), VISIBLE_CAP) + 63u) / 64u); }
         case 4u: {
-            args[A_TRIANGLES] = rows(min(atomicLoad(&state[S_PAIRS + 2u]), pairs_cap(2u)) + min(atomicLoad(&state[S_PAIRS + 3u]), pairs_cap(3u)));
+            var far = 0u;
+            for (var bin = 2u; bin < 4u; bin++) {
+                far += min(atomicLoad(&state[S_PAIRS + bin]), pairs_cap(bin)) + min(atomicLoad(&state[S_UNDER_PAIRS + bin]), pairs_cap(bin));
+            }
+            args[A_TRIANGLES] = rows(far);
         }
         case 6u: { args[A_INSTANCES] = rows(min(atomicLoad(&state[S_GROUPS]), GROUP_CAP)); }
         default: {
@@ -40,13 +43,20 @@ fn cs_sizes() {
             if atomicLoad(&state[S_GROUPS]) > GROUP_CAP { overflow |= 32u; }
             for (var bin = 0u; bin < 4u; bin++) {
                 let count = atomicLoad(&state[S_PAIRS + bin]);
-                if count > pairs_cap(bin) { overflow |= 8u; }
-                if bin < 2u { args[A_DRAWS + bin] = vec4<u32>(372u, min(count, pairs_cap(bin)), 0u, 0u); }
+                let under = atomicLoad(&state[S_UNDER_PAIRS + bin]);
+                if count + under > pairs_cap(bin) { overflow |= 8u; }
+                if bin < 2u {
+                    args[A_DRAWS + bin] = vec4<u32>(372u, min(count, pairs_cap(bin)), 0u, 0u);
+                    args[A_UNDER_DRAWS + bin] = vec4<u32>(372u, min(under, pairs_cap(bin)), 0u, 0u);
+                }
             }
             for (var list = 0u; list < 4u; list++) {
                 let count = atomicLoad(&state[S_TRIANGLES + list]);
-                if count > LIST_TRIANGLES { overflow |= 16u; }
-                args[A_DRAWS + 2u + list] = vec4<u32>(select(15u, 3u, list < 2u) * min(count, LIST_TRIANGLES), 1u, 0u, 0u);
+                let under = atomicLoad(&state[S_UNDER_TRIANGLES + list]);
+                if count + under > LIST_TRIANGLES { overflow |= 16u; }
+                let corners = select(15u, 3u, list < 2u);
+                args[A_DRAWS + 2u + list] = vec4<u32>(corners * min(count, LIST_TRIANGLES), 1u, 0u, 0u);
+                args[A_UNDER_DRAWS + 2u + list] = vec4<u32>(corners * min(under, LIST_TRIANGLES), 1u, 0u, 0u);
             }
             atomicStore(&state[S_OVERFLOW], overflow);
         }

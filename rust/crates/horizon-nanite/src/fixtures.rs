@@ -5,10 +5,8 @@ use std::collections::BTreeMap;
 use bytemuck::Zeroable;
 use glam::{Vec2, Vec3};
 
-use crate::gpu::{
-    GpuBvhChild, GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage, NONE, PAGE_WORDS, bvh_leaf,
-};
-use crate::payload::{PayloadTriangle, PayloadVertex, attribute_words, write_cluster};
+use crate::gpu::{GpuBvhChild, GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage, NONE, PAGE_WORDS, bvh_leaf};
+use crate::payload::{PayloadTriangle, PayloadVertex, vertex_layout, write_cluster};
 use crate::{CollisionMesh, CookedSlot, HMESH_MAGIC, HMESH_VERSION, MIN_GRID_STEP, NaniteMesh, ROOT_ERROR, SdfVolume};
 
 /// Quads of the finest level along X and Z.
@@ -223,8 +221,8 @@ fn stitch(outer: &[Point], inner: &[Point], into: &mut Vec<Face>) {
     let offset = |row: &[Point], p: Point| along(p) * 2 - along(row[0]) - along(row[row.len() - 1]);
     let (mut o, mut i) = (0, 0);
     while o + 1 < outer.len() || i + 1 < inner.len() {
-        let take_outer = i + 1 == inner.len()
-            || (o + 1 < outer.len() && offset(outer, outer[o + 1]) <= offset(inner, inner[i + 1]));
+        let take_outer =
+            i + 1 == inner.len() || (o + 1 < outer.len() && offset(outer, outer[o + 1]) <= offset(inner, inner[i + 1]));
         let next = if take_outer { outer[o + 1] } else { inner[i + 1] };
         let face = [outer[o], inner[i], next];
         into.push(if area2(&face) < 0 { face } else { [face[0], face[2], face[1]] });
@@ -314,7 +312,7 @@ fn make_cluster(faces: Vec<Face>, level: u8, from: Option<([f32; 4], f32)>, chil
         })
         .collect();
     let mut words = vec![];
-    write_cluster(grid_origin().into(), MIN_GRID_STEP, &vertices, &triangles, false, &mut words);
+    write_cluster(grid_origin().into(), MIN_GRID_STEP, &vertices, &triangles, false, &[], &mut words);
 
     let at: Vec<Vec3> = points.iter().map(|p| position(*p)).collect();
     let lo = at.iter().copied().fold(Vec3::MAX, Vec3::min);
@@ -333,7 +331,7 @@ fn make_cluster(faces: Vec<Face>, level: u8, from: Option<([f32; 4], f32)>, chil
             cone: cone(axis.normalize(), &normals),
             child_page,
             counts: [vertices.len() as u8, triangles.len() as u8, level, 0],
-            layout_bits: attribute_words(false),
+            layout_bits: vertex_layout(false, false),
             ..Zeroable::zeroed()
         },
         words,
@@ -423,7 +421,8 @@ mod tests {
         assert_eq!(bvh_levels(&mesh.bvh), 2);
         assert_eq!(mesh.header.source_triangles, 784);
         for level in 0..3 {
-            let triangles: u32 = mesh.clusters.iter().filter(|c| c.counts[2] == level).map(|c| u32::from(c.counts[1])).sum();
+            let triangles: u32 =
+                mesh.clusters.iter().filter(|c| c.counts[2] == level).map(|c| u32::from(c.counts[1])).sum();
             println!("level {level}: {triangles} triangles");
         }
         let record = gpu_mesh(&mesh.header, 5, 7);
@@ -445,7 +444,9 @@ mod tests {
                 let page = mesh.pages[c.child_page as usize];
                 let children = &mesh.clusters[page.first_cluster as usize..][..page.cluster_count as usize];
                 assert!(children.iter().all(|k| k.parent_error == c.self_error && k.parent_sphere == c.lod_sphere));
-                assert!(mesh.page_parents[page.first_parent as usize..][..page.parent_count as usize].contains(&c.page));
+                assert!(
+                    mesh.page_parents[page.first_parent as usize..][..page.parent_count as usize].contains(&c.page)
+                );
             }
         }
     }

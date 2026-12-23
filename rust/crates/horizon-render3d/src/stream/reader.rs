@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use horizon_nanite::MeshAsset;
-use horizon_nanite::format::hash_matches;
+use horizon_nanite::format::page_is_sound;
 use horizon_nanite::gpu::PAGE_BYTES;
 
 use super::residency::{Fault, MAX_READS, Read};
@@ -39,7 +39,7 @@ impl Reader {
             // Moves the whole value in. A closure takes single fields otherwise, and those don't report.
             let mut running = running;
             if asset.read_page(read.local, &mut running.block).is_ok() {
-                let whole = hash_matches(&asset.pages()[read.local as usize], &running.block);
+                let whole = page_is_sound(&*asset, read.local, &running.block);
                 running.fault = (!whole).then_some(Fault::Damaged);
             }
         }));

@@ -12,8 +12,10 @@ fn occluded(box: ScreenBox) -> bool {
     // Outside the image nothing is known.
     if any(box.hi < vec2<f32>(0.0)) || any(box.lo > view.viewport.xy) { return false; }
     let last = view.viewport.xy - 1.0;
-    let lo = vec2<u32>(clamp(floor(box.lo) - 1.0, vec2<f32>(0.0), last));
-    let hi = vec2<u32>(clamp(floor(box.hi) + 1.0, vec2<f32>(0.0), last));
+    // In whole numbers once more: a box that is no number has to end up on the screen as well.
+    let end = vec2<u32>(view.viewport.xy) - 1u;
+    let lo = min(vec2<u32>(clamp(floor(box.lo) - 1.0, vec2<f32>(0.0), last)), end);
+    let hi = min(vec2<u32>(clamp(floor(box.hi) + 1.0, vec2<f32>(0.0), last)), end);
     let span = max(max(hi.x - lo.x, hi.y - lo.y), 1u);
     let mip = min(firstLeadingBit(span), view.hzb_mips - 1u);
     let a = lo >> vec2<u32>(mip + 1u);

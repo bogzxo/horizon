@@ -22,6 +22,7 @@ mod meshes;
 mod pack;
 mod ring;
 mod textures;
+mod uses;
 #[cfg(test)]
 mod tests;
 #[cfg(all(target_os = "macos", feature = "window-test"))]

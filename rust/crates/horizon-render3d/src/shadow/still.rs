@@ -52,6 +52,13 @@ impl Still {
         (self.since, self.skipped) = (clock, 0);
     }
 
+    /// Nothing has been new for a while, and the GPU had nothing left to draw in any of the frames since then.
+    pub fn is_calm(&self) -> bool {
+        let answer = self.answer.load(Ordering::Acquire);
+        let (at, count) = ((answer >> 32) as u32, answer as u32);
+        at >= self.since.saturating_add(CALM) && count >= CALM * self.views.len() as u32
+    }
+
     /// Whether this frame needs no passes. `clock` is the last recorded frame, and `calm` the word of `state` that counts.
     pub fn rests(&mut self, gpu: &Gpu, calm: wgpu::BufferSlice<'_>, clock: u32) -> bool {
         if self.asked != clock {
@@ -65,10 +72,7 @@ impl Still {
                 }
             });
         }
-        let answer = self.answer.load(Ordering::Acquire);
-        let (at, count) = ((answer >> 32) as u32, answer as u32);
-        let at_rest = at >= self.since.saturating_add(CALM) && count >= CALM * self.views.len() as u32;
-        let rests = at_rest && self.skipped < LOOK_AGAIN;
+        let rests = self.is_calm() && self.skipped < LOOK_AGAIN;
         self.skipped = if rests { self.skipped + 1 } else { 0 };
         rests
     }

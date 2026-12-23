@@ -1,7 +1,7 @@
 //! What a job does: read the source, look into the cache, and cook what is not there.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -9,12 +9,12 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use serde::{Deserialize, Serialize};
 
-use super::cache::{Digests, Key, digest, file_failure, mark_used, remove_unused, save};
+use super::cache::{self, Digests, Key, digest, file_failure, mark_used, opened, remove_unused, sealed};
 use super::flatten::flatten;
 use super::packed::{PackedIndex, PackedTexture};
 use super::service::{CookStats, Lanes, Live, locked};
 use super::texture::{self, TextureFile, TextureKind, TextureSource};
-use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, MeshSource, SHARED_CACHE};
+use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, Mender, MeshSource, SHARED_CACHE};
 use crate::blockout3d::shape;
 use crate::desktop::PlatformPaths;
 use crate::render3d::nanite::mesh3d::TriMesh;
@@ -22,7 +22,7 @@ use crate::render3d::nanite::mesh3d::import::{
     self, FolderFiles, ImportError, ImportFiles, ImportedImage, ImportedMaterial, ModelOutline, OpenModel,
     PackedMaterial,
 };
-use crate::render3d::nanite::page::StreamedMesh;
+use crate::render3d::nanite::page::{ByteRange, FileRange, StreamedMesh};
 use crate::render3d::nanite::{self, CookOptions, HMeshError, MeshAsset};
 
 /// Shares of the progress. Clusters take by far the longest.
@@ -41,6 +41,8 @@ fn count(counter: &AtomicUsize) {
     counter.fetch_add(1, Ordering::Relaxed);
 }
 
+type Bring = dyn Fn(&Path) -> bool + Send + Sync;
+
 /// The project's folder and the caches.
 pub(super) struct Kitchen {
     root: PathBuf,
@@ -52,6 +54,12 @@ pub(super) struct Kitchen {
     counts: Counts,
     /// Held while a file is marked as used, or looked at and removed.
     cleaning: Mutex<()>,
+    /// Files that somebody couldn't read. They count as missing until they are written again.
+    damaged: Mutex<HashSet<PathBuf>>,
+    /// Those that were made again, or couldn't be. Held while one is.
+    mended: Mutex<HashSet<PathBuf>>,
+    /// See [`bringing`](Self::bringing).
+    bring: Option<Box<Bring>>,
     digests: Digests,
     /// How often a source file has changed.
     changes: AtomicU64,
@@ -136,7 +144,7 @@ struct RecordedTexture {
     id: CookId,
     name: String,
     size: u32,
-    linear: bool,
+    kind: TextureKind,
 }
 
 /// Reads the files of the project for one job, and remembers which.
@@ -192,10 +200,19 @@ impl Kitchen {
             root,
             counts: Counts::default(),
             cleaning: Mutex::new(()),
+            damaged: Mutex::default(),
+            mended: Mutex::default(),
+            bring: None,
             digests: Digests::default(),
             changes: AtomicU64::new(0),
             shelves: Mutex::default(),
         }
+    }
+
+    /// `bring` writes a cooked file again that came with a finished game.
+    pub fn bringing(mut self, bring: impl Fn(&Path) -> bool + Send + Sync + 'static) -> Self {
+        self.bring = Some(Box::new(bring));
+        self
     }
 
     /// Where the parts of a file find it open. The same one for all of them.
@@ -229,13 +246,57 @@ impl Kitchen {
     /// Where a cooked file is, or where it has to go if no cache has it.
     fn cache_file(&self, name: &str) -> PathBuf {
         let mut places = self.caches.iter().map(|cache| cache.join(name));
-        places.find(|file| file.exists()).unwrap_or_else(|| self.caches[0].join(name))
+        places.find(|file| self.is_there(file)).unwrap_or_else(|| self.caches[0].join(name))
+    }
+
+    fn is_there(&self, file: &Path) -> bool {
+        file.exists() && !locked(&self.damaged).contains(file)
+    }
+
+    /// Writes a cooked file. If it was damaged it isn't any more.
+    fn save(
+        &self,
+        file: &Path,
+        live: &Live,
+        write: impl FnOnce(&mut dyn io::Write) -> Result<(), CookFailure>,
+    ) -> Result<(), CookFailure> {
+        cache::save(file, live, write)?;
+        locked(&self.damaged).remove(file);
+        Ok(())
+    }
+
+    /// Gets a file that can't be read from another cache or from the game, or else calls `cook`, which has to do again
+    /// what the file came from. That happens once for a file. Returns where it is now.
+    ///
+    /// `cook` must not come back here.
+    fn mend(&self, file: &Path, cook: impl FnOnce()) -> Option<PathBuf> {
+        let name = file.file_name()?.to_str()?;
+        let now = || Some(self.cache_file(name)).filter(|file| self.is_there(file));
+        let mut mended = locked(&self.mended);
+        if mended.insert(file.into()) {
+            crate::core::log_warning!("{} is damaged or gone. It is made again.", file.display());
+            locked(&self.damaged).insert(file.into());
+            if now().is_none() {
+                if self.bring.as_ref().is_some_and(|bring| bring(file)) {
+                    locked(&self.damaged).remove(file);
+                } else {
+                    cook();
+                }
+            }
+        }
+        now()
+    }
+
+    /// Mends files by doing the job again that they came from. It finds in the cache what is still whole.
+    fn mender(self: &Arc<Self>, again: impl Fn(&Arc<Self>, &Arc<Live>) + Send + Sync + 'static) -> Mender {
+        let kitchen = self.clone();
+        Mender::new(move |file| kitchen.mend(file, || again(&kitchen, &Arc::default())))
     }
 
     /// Whether a cached file is there. If so it is safe from [`clean`](Self::clean) from now on.
     fn has(&self, file: &Path) -> bool {
         let _cleaning = locked(&self.cleaning);
-        mark_used(file)
+        self.is_there(file) && mark_used(file)
     }
 
     pub fn stats(&self) -> CookStats {
@@ -252,21 +313,43 @@ impl Kitchen {
         live: &Arc<Live>,
         jobs: &Lanes,
     ) -> Result<CookedMesh, CookFailure> {
+        // If something is wrong with what the game has brought the model may still be there.
+        if let MeshSource::File(path) = source
+            && let Some(packed) = self.packed_mesh(path)
+        {
+            return Ok(packed);
+        }
+        self.cook(source, options, keep, live, jobs)
+    }
+
+    fn cook(
+        self: &Arc<Self>,
+        source: &MeshSource,
+        options: &CookOptions,
+        keep: Keep,
+        live: &Arc<Live>,
+        jobs: &Lanes,
+    ) -> Result<CookedMesh, CookFailure> {
+        let (from, with, lanes) = (source.clone(), options.clone(), jobs.later());
+        let mender = self.mender(move |kitchen, live| {
+            if let Some(jobs) = lanes(live)
+                && let Err(why) = kitchen.cook(&from, &with, Keep::Final, live, &jobs)
+            {
+                crate::core::log_warning!("It couldn't be made again. {why}");
+            }
+        });
         match source {
             MeshSource::Block(spec) => {
                 shape::check(spec)?;
-                self.block(&shape::canonical_spec(spec).mesh(), options, keep, live, jobs)
+                self.block(&shape::canonical_spec(spec).mesh(), options, keep, live, jobs, &mender)
             }
             MeshSource::Cut(tree) => {
                 let mesh = tree.mesh()?;
                 live.check()?;
-                self.block(&mesh, options, keep, live, jobs)
-            }
-            MeshSource::File(path) if self.packed.mesh(path).is_some() => {
-                self.packed_mesh(path).map_or_else(|| self.model(path, options, live, jobs), Ok)
+                self.block(&mesh, options, keep, live, jobs, &mender)
             }
             MeshSource::File(path) if is_cooked(path.file()) => self.cooked_file(path, live),
-            MeshSource::File(path) => self.model(path, options, live, jobs),
+            MeshSource::File(path) => self.model(path, options, live, jobs, &mender),
         }
     }
 
@@ -277,32 +360,36 @@ impl Kitchen {
         keep: Keep,
         live: &Live,
         jobs: &Lanes,
+        mender: &Mender,
     ) -> Result<CookedMesh, CookFailure> {
         if keep == Keep::Passing {
-            return self.passing(mesh, options, live, jobs);
+            return self.passing(mesh, options, live, jobs, mender);
         }
         let (id, mesh) = self.geometry(mesh, "", options, live, jobs)?;
         let slots = mesh.slots().len();
-        Ok(self.serve(id, self.mesh_file(id), mesh, vec![None; slots], vec![], vec![]))
+        Ok(self.serve(id, self.mesh_file(id), mesh, vec![None; slots], vec![], vec![], mender))
     }
 
-    /// A mesh the game has brought. If something is wrong with it the model may still be there.
-    fn packed_mesh(&self, path: &AssetPath) -> Option<CookedMesh> {
+    /// A mesh the game has brought.
+    fn packed_mesh(self: &Arc<Self>, path: &AssetPath) -> Option<CookedMesh> {
         let packed = self.packed.mesh(path)?.clone();
         let file = self.mesh_file(packed.mesh);
-        let mesh = StreamedMesh::open(&file).ok()?;
+        let open = |file: PathBuf| Some((StreamedMesh::open(&file).ok()?, file));
+        let (mesh, file) = open(file.clone()).or_else(|| open(self.mend(&file, || {})?))?;
         count(&self.counts.hits);
-        let textures = packed.textures.into_iter().map(|texture| self.packed_texture(texture)).collect();
-        Some(self.serve(packed.mesh, file, mesh, packed.materials, textures, vec![]))
+        let mender = self.mender(|_, _| {});
+        let textures = packed.textures.into_iter().map(|texture| self.packed_texture(texture, &mender)).collect();
+        Some(self.serve(packed.mesh, file, mesh, packed.materials, textures, vec![], &mender))
     }
 
-    fn packed_texture(&self, texture: PackedTexture) -> TextureFile {
-        let PackedTexture { id, name, size, linear } = texture;
-        // The picture itself needn't be there, only what is made from it.
+    fn packed_texture(&self, texture: PackedTexture, mender: &Mender) -> TextureFile {
+        let PackedTexture { id, name, size, kind } = texture;
+        // The picture itself needn't be there, only what is made from it. If that is gone too, it was in the game's own.
         let own = |cache: &PathBuf| cache.join(format!("{id}.png"));
-        let there = |file: &PathBuf| file.exists() || file.with_extension("bc7").exists();
-        let file = self.caches.iter().map(own).find(there).unwrap_or_else(|| self.texture_path(id));
-        TextureFile { id, name: name.into(), file, size, linear }
+        let there = |file: &PathBuf| ["png", "bc7", "bc5"].iter().any(|kind| file.with_extension(kind).exists());
+        let file = self.caches.iter().map(own).find(there);
+        let file = file.unwrap_or_else(|| self.root.join(CACHE_DIRECTORY).join(format!("{id}.png")));
+        TextureFile { id, name: name.into(), file, size, kind, mender: mender.clone() }
     }
 
     pub fn outline(&self, path: &AssetPath) -> Result<ModelOutline, CookFailure> {
@@ -314,15 +401,24 @@ impl Kitchen {
     }
 
     pub fn texture(
-        &self,
+        self: &Arc<Self>,
         source: &TextureSource,
         kind: TextureKind,
         live: &Arc<Live>,
     ) -> Result<TextureFile, CookFailure> {
         if let Some(texture) = self.packed.texture(source, kind) {
             count(&self.counts.hits);
-            return Ok(self.packed_texture(texture.clone()));
+            return Ok(self.packed_texture(texture.clone(), &self.mender(|_, _| {})));
         }
+        self.cook_picture(source, kind, live)
+    }
+
+    fn cook_picture(
+        self: &Arc<Self>,
+        source: &TextureSource,
+        kind: TextureKind,
+        live: &Arc<Live>,
+    ) -> Result<TextureFile, CookFailure> {
         let read = |path: &AssetPath| -> Result<ImportedImage, CookFailure> {
             let (_, name, bytes) = self.main_file(path, live)?;
             import::read_image(&name, &bytes).map_err(import_failure)
@@ -344,7 +440,13 @@ impl Kitchen {
         };
         live.report(0.3);
         let made = self.cook_texture(&image, kind, live)?;
-        Ok(self.texture_file(made))
+        let from = source.clone();
+        let mender = self.mender(move |kitchen, live| {
+            if let Err(why) = kitchen.cook_picture(&from, kind, live) {
+                crate::core::log_warning!("It couldn't be made again. {why}");
+            }
+        });
+        Ok(self.texture_file(made, &mender))
     }
 
     /// Opens a file that came from somewhere else. It is not copied into the cache.
@@ -367,7 +469,7 @@ impl Kitchen {
             .part(bytemuck::cast_slice(&mesh.sdf().distances));
         let id = mesh.slots().iter().fold(id, |id, slot| id.part(slot.name.as_bytes())).finish();
         let slots = mesh.slots().len();
-        Ok(self.serve(id, file, mesh, vec![None; slots], vec![], vec![]))
+        Ok(self.serve(id, file, mesh, vec![None; slots], vec![], vec![], &Mender::default()))
     }
 
     fn reader<'a>(&'a self, path: &AssetPath, live: &'a Live) -> Result<Reader<'a>, CookFailure> {
@@ -393,6 +495,7 @@ impl Kitchen {
         options: &CookOptions,
         live: &Arc<Live>,
         jobs: &Lanes,
+        mender: &Mender,
     ) -> Result<CookedMesh, CookFailure> {
         let (file, part) = path.split();
         let file = AssetPath::new(file);
@@ -406,7 +509,7 @@ impl Kitchen {
         let recorded = reader.content(&name).and_then(|content| self.recorded(&record_file_of(content), &reader));
         if let Some((record, mesh)) = recorded {
             count(&self.counts.hits);
-            return Ok(self.serve_record(record, mesh));
+            return Ok(self.serve_record(record, mesh, mender));
         }
         live.check()?;
         let refuse = |message| import_failure(ImportError::Damaged { name: name.clone(), message });
@@ -461,9 +564,9 @@ impl Kitchen {
         let source = name.rsplit('/').next().unwrap_or_default();
         let (id, cooked) = self.geometry(&mesh, source, options, live, jobs)?;
         let record = Record { files, mesh: id, materials, textures, warnings };
-        let json = serde_json::to_vec(&record).map_err(|e| file_failure(&record_file, e))?;
-        save(&record_file, live, |out| out.write_all(&json).map_err(|e| file_failure(&record_file, e)))?;
-        Ok(self.serve_record(record, cooked))
+        let json = sealed(serde_json::to_vec(&record).map_err(|e| file_failure(&record_file, e))?);
+        self.save(&record_file, live, |out| out.write_all(&json).map_err(|e| file_failure(&record_file, e)))?;
+        Ok(self.serve_record(record, cooked, mender))
     }
 
     /// The record of a model, if all it stands on is still the same and in the cache.
@@ -471,7 +574,7 @@ impl Kitchen {
         if !self.has(file) {
             return None;
         }
-        let record: Record = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+        let record: Record = serde_json::from_slice(&opened(std::fs::read(file).ok()?)?).ok()?;
         if record.files.iter().any(|(path, content)| reader.content(path) != *content) {
             return None;
         }
@@ -609,10 +712,15 @@ impl Kitchen {
             count(&self.counts.hits);
         } else {
             let mips = texture::mips(image, size, kind, &|| live.check())?;
-            save(&file, live, |out| texture::write(size, &mips, out).map_err(|e| file_failure(&file, e)))?;
+            self.save(&file, live, |out| texture::write(size, &mips, out).map_err(|e| file_failure(&file, e)))?;
             count(&self.counts.textures);
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if size > texture::SIZES[0] {
+                let name = image.name.as_str().into();
+                super::blocks::begin(&TextureFile { id, name, file, size, kind, mender: Mender::default() }, &mips)?;
+            }
         }
-        Ok(RecordedTexture { id, name: image.name.clone(), size, linear: kind != TextureKind::Color })
+        Ok(RecordedTexture { id, name: image.name.clone(), size, kind })
     }
 
     /// Takes the clusters of a triangle mesh from the cache, or makes them.
@@ -633,7 +741,7 @@ impl Kitchen {
         live.check()?;
         cooked.source = source.into();
         let file = self.mesh_file(id);
-        save(&file, live, |mut out| cooked.write(&mut out).map_err(|e| file_failure(&file, e)))?;
+        self.save(&file, live, |mut out| cooked.write(&mut out).map_err(|e| file_failure(&file, e)))?;
         count(&self.counts.meshes);
         drop(cooked);
         let failure = |source: HMeshError| CookFailure::HMesh { path: file.clone(), source: Arc::new(source) };
@@ -655,11 +763,12 @@ impl Kitchen {
         options: &CookOptions,
         live: &Live,
         jobs: &Lanes,
+        mender: &Mender,
     ) -> Result<CookedMesh, CookFailure> {
         let id = geometry_id(mesh, "", options);
         if let Some(cooked) = self.cached_geometry(id) {
             let slots = cooked.slots().len();
-            return Ok(self.serve(id, self.mesh_file(id), cooked, vec![None; slots], vec![], vec![]));
+            return Ok(self.serve(id, self.mesh_file(id), cooked, vec![None; slots], vec![], vec![], mender));
         }
         live.check()?;
         let cooked = nanite::cook(mesh, options, jobs)?;
@@ -671,6 +780,7 @@ impl Kitchen {
             collision: Arc::new(cooked.collision.clone()),
             sdf: Arc::new(cooked.sdf.clone()),
             slots: cooked.slots.iter().map(|slot| slot.name.clone()).collect(),
+            texture_metres: cooked.slots.iter().map(|slot| slot.texture_metres).collect(),
             materials: vec![None; cooked.slots.len()].into(),
             mesh: Arc::new(cooked),
             textures: [].into(),
@@ -686,16 +796,17 @@ impl Kitchen {
         self.cache_file(&format!("{id}.png"))
     }
 
-    fn texture_file(&self, texture: RecordedTexture) -> TextureFile {
-        let RecordedTexture { id, name, size, linear } = texture;
-        TextureFile { id, name: name.into(), file: self.texture_path(id), size, linear }
+    fn texture_file(&self, texture: RecordedTexture, mender: &Mender) -> TextureFile {
+        let RecordedTexture { id, name, size, kind } = texture;
+        TextureFile { id, name: name.into(), file: self.texture_path(id), size, kind, mender: mender.clone() }
     }
 
-    fn serve_record(&self, record: Record, mesh: StreamedMesh) -> CookedMesh {
-        let textures = record.textures.into_iter().map(|texture| self.texture_file(texture)).collect();
-        self.serve(record.mesh, self.mesh_file(record.mesh), mesh, record.materials, textures, record.warnings)
+    fn serve_record(&self, record: Record, mesh: StreamedMesh, mender: &Mender) -> CookedMesh {
+        let textures = record.textures.into_iter().map(|texture| self.texture_file(texture, mender)).collect();
+        self.serve(record.mesh, self.mesh_file(record.mesh), mesh, record.materials, textures, record.warnings, mender)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "they are the fields of what it returns")]
     fn serve(
         &self,
         id: CookId,
@@ -704,13 +815,20 @@ impl Kitchen {
         materials: Vec<Option<ImportedMaterial>>,
         textures: Vec<TextureFile>,
         warnings: Vec<String>,
+        mender: &Mender,
     ) -> CookedMesh {
+        let (at, mender) = (file.clone(), mender.clone());
+        let mesh = mesh.with_mender(move || {
+            let again = FileRange::open(&mender.mend(&at)?).ok()?;
+            Some(Box::new(again) as Box<dyn ByteRange>)
+        });
         CookedMesh {
             id,
             file,
             collision: Arc::new(mesh.collision().clone()),
             sdf: Arc::new(mesh.sdf().clone()),
             slots: mesh.slots().iter().map(|slot| slot.name.clone()).collect(),
+            texture_metres: mesh.slots().iter().map(|slot| slot.texture_metres).collect(),
             mesh: Arc::new(mesh),
             materials: materials.into(),
             textures: textures.into(),

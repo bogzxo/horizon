@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::assets3d::{AssetPath, CookId, CookState, CookTicket, TextureFile, TextureKind, TextureSet, TextureSource};
 use crate::core::log_warning;
-use crate::render3d::CookedTexture;
+use crate::render3d::{CookedTexture, TEXTURE_ARRAYS};
 
 use super::meshes::Meshes3D;
 
@@ -13,12 +13,20 @@ use super::meshes::Meshes3D;
 const LAYERS: u32 = 256;
 
 /// One use of a texture by a material. Give it back with [`TextureTable::release`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum TextureUse {
     /// Named by a component, a place in `TextureTable::named`.
     Named(u32),
     /// Came with a model.
     File(CookId),
+}
+
+/// A texture on a slot of a mesh.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Used {
+    pub texture: TextureUse,
+    /// What one repeat covers where the mesh has a scale of 1.
+    pub metres: f32,
 }
 
 /// A picture that a component names. It is cooked first.
@@ -32,6 +40,8 @@ struct Named {
     /// The file could not be cooked or has no room.
     failed: bool,
     users: u32,
+    /// The table's version since which `current` is what it is.
+    changed: u32,
 }
 
 /// A picture that came with a model.
@@ -48,12 +58,14 @@ pub(super) struct TextureTable {
     set: Option<TextureSet>,
     /// Whether everything in `set` is BC7.
     bc7: bool,
+    /// What the renderer's arrays may take.
+    budget: Option<u64>,
     /// By model, whether `set` has them or not.
     files: HashMap<CookId, Model>,
     named: Vec<Named>,
     by_key: HashMap<(AssetPath, TextureKind), u32>,
     free: Vec<u32>,
-    /// Goes up when a handle changes, so that materials have to be written again.
+    /// Goes up when a handle changes, see [`changed_since`](Self::changed_since).
     pub version: u32,
     /// Handed over in an epoch that the renderer hasn't taken yet.
     sent: Vec<(u64, u16, Arc<CookedTexture>)>,
@@ -66,23 +78,25 @@ impl TextureTable {
     /// Comes after everything that was acquired from the old library is given back or forgotten.
     pub fn set_library(&mut self, library: Option<&Meshes3D>) {
         if !Meshes3D::is_same(self.library.as_ref(), library) {
-            let version = self.version.wrapping_add(1);
+            let (version, budget) = (self.version.wrapping_add(1), self.budget);
             *self = Self::default();
-            (self.library, self.version) = (library.cloned(), version);
+            (self.library, self.version, self.budget) = (library.cloned(), version, budget);
         }
     }
 
     /// Starts with an empty set, for a device that reads BC7 or one that doesn't.
     fn choose(&mut self, bc7: bool) {
         let Some(work) = self.library.as_ref().and_then(|library| library.lock().work()) else { return };
-        let mut set = TextureSet::new(work, LAYERS).with_bc7(bc7);
+        let version = self.version.wrapping_add(1);
+        let mut set = TextureSet::new(work, LAYERS).with_bc7(bc7).with_version(version);
+        set.set_budget(self.budget);
         self.files.values().for_each(|model| acquire(&mut set, &model.file));
         for named in &mut self.named {
             // They are looked up again.
-            (named.current, named.next, named.failed) = (None, None, false);
+            (named.current, named.next, named.failed, named.changed) = (None, None, false, version);
         }
         self.sent.clear();
-        (self.set, self.bc7, self.version) = (Some(set), bc7, self.version.wrapping_add(1));
+        (self.set, self.bc7, self.version) = (Some(set), bc7, version);
     }
 
     /// Before the materials of a frame are looked at. The renderer has all textures up to epoch `taken`, and
@@ -99,7 +113,6 @@ impl TextureTable {
             self.sent.clear();
             if let Some(set) = &mut self.set {
                 set.reload();
-                self.version = self.version.wrapping_add(1);
             }
         }
         self.taken = taken;
@@ -142,9 +155,7 @@ impl TextureTable {
         }
 
         let Some(set) = &mut self.set else { return };
-        if set.collect(&mut self.scratch) {
-            self.version = self.version.wrapping_add(1);
-        }
+        set.collect(&mut self.scratch);
         self.sent.extend(self.scratch.drain(..).map(|(handle, texture)| (epoch, handle, texture)));
         for named in self.named.iter_mut().filter(|named| named.next.is_some()) {
             if let (Some(why), Some(next)) = (named.next.and_then(|next| set.failure(next)), named.next) {
@@ -156,11 +167,14 @@ impl TextureTable {
             // The old picture stays until the new one is there.
             if let Some(next) = named.next
                 && (named.current.is_none() || set.handle(next) != 0)
-                && let Some(old) = std::mem::replace(&mut named.current, named.next.take())
             {
-                set.release(old);
+                named.changed = set.next_version();
+                if let Some(old) = std::mem::replace(&mut named.current, named.next.take()) {
+                    set.release(old);
+                }
             }
         }
+        self.version = set.version();
     }
 
     /// A picture that a component names. `None` for an empty path.
@@ -173,7 +187,7 @@ impl TextureTable {
             self.named[*at as usize].users += 1;
             return Some(TextureUse::Named(*at));
         }
-        let named = Named { key: key.clone(), ticket: None, current: None, next: None, failed: false, users: 1 };
+        let named = Named { key: key.clone(), ticket: None, current: None, next: None, failed: false, users: 1, changed: self.version };
         let at = match self.free.pop() {
             Some(at) => {
                 self.named[at as usize] = named;
@@ -205,11 +219,63 @@ impl TextureTable {
 
     /// What goes into the material. 0, which is no texture, until the renderer gets it.
     pub fn handle(&self, texture: TextureUse) -> u32 {
-        let id = match texture {
+        self.picture(texture).zip(self.set.as_ref()).map_or(0, |(id, set)| set.handle(id).into())
+    }
+
+    /// Which picture the handle is of, whatever its size. `None` while there is no handle.
+    pub fn shown(&self, texture: TextureUse) -> Option<CookId> {
+        self.picture(texture).filter(|_| self.handle(texture) != 0)
+    }
+
+    fn picture(&self, texture: TextureUse) -> Option<CookId> {
+        match texture {
             TextureUse::Named(at) => self.named[at as usize].current,
             TextureUse::File(id) => Some(id),
-        };
-        id.zip(self.set.as_ref()).map_or(0, |(id, set)| set.handle(id).into())
+        }
+    }
+
+    /// Whether [`handle`](Self::handle) says something else since [`version`](Self::version) was that.
+    pub fn changed_since(&self, texture: TextureUse, version: u32) -> bool {
+        let of = |id: CookId| self.set.as_ref().is_some_and(|set| set.changed_since(id, version));
+        match texture {
+            TextureUse::File(id) => of(id),
+            TextureUse::Named(at) => {
+                let named = &self.named[at as usize];
+                named.changed.wrapping_sub(version) as i32 > 0 || named.current.is_some_and(of)
+            }
+        }
+    }
+
+    /// What the renderer's arrays may take.
+    pub fn set_budget(&mut self, bytes: u64) {
+        self.budget = Some(bytes);
+        if let Some(set) = &mut self.set {
+            set.set_budget(self.budget);
+        }
+    }
+
+    /// Somebody sees it with this many texels each way, if it had them. After all of them comes [`settle`](Self::settle).
+    pub fn see(&mut self, texture: TextureUse, texels: f32) {
+        let Some(set) = &mut self.set else { return };
+        match texture {
+            TextureUse::File(id) => set.see(id, texels),
+            TextureUse::Named(at) => {
+                let named = &self.named[at as usize];
+                [named.current, named.next].into_iter().flatten().for_each(|id| set.see(id, texels));
+            }
+        }
+    }
+
+    /// Starts to load what is seen larger or smaller than it is.
+    pub fn settle(&mut self) {
+        if let Some(set) = &mut self.set {
+            set.settle();
+        }
+    }
+
+    /// Whether a texture is on its way, also one that is there already in another size.
+    pub fn is_busy(&self) -> bool {
+        self.is_loading() || self.set.as_ref().is_some_and(TextureSet::is_busy)
     }
 
     /// Acquire what replaces it first, so that a texture in both stays where it is.
@@ -244,11 +310,15 @@ impl TextureTable {
     }
 
     pub fn is_loading(&self) -> bool {
-        let cooking = |named: &Named| {
-            named.users > 0 && !named.failed && (named.current.is_none() || named.next.is_some())
-        };
+        let cooking =
+            |named: &Named| named.users > 0 && !named.failed && (named.current.is_none() || named.next.is_some());
         let files = self.set.as_ref().map_or(!self.files.is_empty(), TextureSet::is_loading);
         files || self.named.iter().any(cooking)
+    }
+
+    /// Layers that each of the renderer's arrays has to have.
+    pub fn layers(&self) -> [u16; TEXTURE_ARRAYS] {
+        self.set.as_ref().map(TextureSet::layers).unwrap_or_default()
     }
 
     /// Everything the renderer has not said it took.

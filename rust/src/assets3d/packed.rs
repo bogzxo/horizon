@@ -38,7 +38,7 @@ pub(super) struct PackedTexture {
     pub id: CookId,
     pub name: String,
     pub size: u32,
-    pub linear: bool,
+    pub kind: TextureKind,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -56,7 +56,7 @@ struct PackedNode {
 }
 
 fn cooker() -> CookId {
-    Key::new("packed").cooker(&CookOptions::default()).finish()
+    Key::new("packed 2").cooker(&CookOptions::default()).finish()
 }
 
 /// A name for what a material asks for.
@@ -71,7 +71,7 @@ fn texture_key(source: &TextureSource, kind: TextureKind) -> String {
 
 impl From<&TextureFile> for PackedTexture {
     fn from(texture: &TextureFile) -> Self {
-        Self { id: texture.id, name: texture.name.to_string(), size: texture.size, linear: texture.linear }
+        Self { id: texture.id, name: texture.name.to_string(), size: texture.size, kind: texture.kind }
     }
 }
 

@@ -73,7 +73,7 @@ fn invisible(v: vec3<u32>) -> bool {
 
 /// The clip position of a vertex. Leaves its place on the screen for `invisible`.
 fn put_vertex(item: GpuVisibleCluster, data: u32, index: u32) -> vec4<f32> {
-    let world = to_world(instances[item.instance].world, position(data, index)) - view.camera_pos;
+    let world = to_world(instances[item.instance].world, bent(item.cluster, data, index, item.instance, false)) - view.camera_pos;
     let clip = view.view_proj * vec4<f32>(world, 1.0);
     let px = (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy;
     let near = clip.w < view.near || any(abs(px) > vec2<f32>(4000000.0));

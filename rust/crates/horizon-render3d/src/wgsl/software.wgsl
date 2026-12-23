@@ -106,7 +106,7 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
     let data = cluster_data(item.cluster);
     atomicStore(&edges[local], 0u);
     if local < vertex_count(item.cluster) {
-        let clip = clip_position(instances[item.instance].world, position(data, local));
+        let clip = clip_position(instances[item.instance].world, bent(item.cluster, data, local, item.instance, false));
         let snapped = snap(clip);
         corners[local] = vec4<f32>(snapped.xy, divide(clip.zz, clip.w).x, snapped.z);
     }

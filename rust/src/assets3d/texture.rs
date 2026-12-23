@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{AssetPath, CookFailure, CookId};
+use super::{AssetPath, CookFailure, CookId, Mender};
 use crate::render3d::api::CookedTexture;
 
 /// The sizes the renderer has arrays for.
@@ -53,21 +53,41 @@ pub struct TextureFile {
     pub file: PathBuf,
     /// Width and height of the largest mip.
     pub size: u32,
-    /// Whether the numbers are used as they are. Otherwise they are sRGB.
-    pub linear: bool,
+    pub kind: TextureKind,
+    /// For when the file turns out to be damaged.
+    pub mender: Mender,
 }
 
-/// Whether [`TextureFile::load_bc7`] can make BC7 here. Telephones and browsers get their textures as they are.
+/// Whether [`TextureFile::load_bc7`] can make blocks here. Telephones and browsers get their textures as they are.
 pub const HAS_BC7: bool = cfg!(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")));
 
 impl TextureFile {
-    /// Reads all mips in BC7, for a device that has it. The first time it makes them, which takes longer. Slow, so
-    /// call it on a worker. Without [`HAS_BC7`] it is the same as [`load`](Self::load).
+    /// Reads all mips in BC7, or BC5 for a normal map, for a device that has them. The first time it makes them,
+    /// which takes longer. Slow, so call it on a worker. Without [`HAS_BC7`] it is the same as [`load`](Self::load).
     pub fn load_bc7(&self) -> Result<CookedTexture, CookFailure> {
+        self.load_bc7_from(self.size)
+    }
+
+    /// The same with the levels up to `largest` pixels only.
+    pub fn load_bc7_from(&self, largest: u32) -> Result<CookedTexture, CookFailure> {
         #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
-        return super::bc7::load(self);
+        return super::blocks::load(self, largest);
         #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
-        self.load()
+        self.load_from(largest)
+    }
+
+    /// The file with every level in blocks. `None` as long as only the small ones are made, see
+    /// [`load_bc7`](Self::load_bc7), or none can be made here.
+    pub fn finished_blocks(&self) -> Option<PathBuf> {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+        return super::blocks::finished(self);
+        #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+        None
+    }
+
+    /// Reads the levels up to `largest` pixels, see [`load`](Self::load).
+    pub fn load_from(&self, largest: u32) -> Result<CookedTexture, CookFailure> {
+        Ok(self.load()?.from(largest))
     }
 }
 
@@ -88,9 +108,11 @@ mod native {
     use std::path::Path;
     use std::sync::LazyLock;
 
+    use fast_image_resize::images::TypedImage;
+    use fast_image_resize::pixels::U16x4;
+    use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
     use image::codecs::png::PngEncoder;
-    use image::imageops::{self, FilterType};
-    use image::{ExtendedColorType, ImageBuffer, ImageEncoder, ImageReader, Rgba};
+    use image::{ExtendedColorType, ImageEncoder, ImageReader};
 
     use super::*;
     use crate::assets3d::cache::file_failure;
@@ -98,7 +120,7 @@ mod native {
     use crate::render3d::nanite::mesh3d::import::ImportedImage;
 
     /// Linear numbers. 16 bits are enough to give every sRGB value back as it was.
-    type Picture = ImageBuffer<Rgba<u16>, Vec<u16>>;
+    type Picture = TypedImage<'static, U16x4>;
 
     fn to_linear(value: f32) -> f32 {
         if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
@@ -126,42 +148,60 @@ mod native {
         kind: TextureKind,
         check: &dyn Fn() -> Result<(), CookFailure>,
     ) -> Result<Vec<Vec<u8>>, CookFailure> {
-        let wide = |(at, byte): (usize, &u8)| match kind {
-            TextureKind::Color if at % 4 < 3 => LINEAR[usize::from(*byte)],
-            _ => u16::from(*byte) * 257,
+        let failure = |e: &dyn std::fmt::Display| file_failure(Path::new(&image.name), e.to_string());
+        let plain = |byte: u8| u16::from(byte) * 257;
+        let texels = image.pixels.as_chunks::<4>().0.iter();
+        let texels: Vec<U16x4> = match kind {
+            TextureKind::Color => {
+                let linear = &*LINEAR;
+                let color = |byte: u8| linear[usize::from(byte)];
+                texels.map(|[r, g, b, a]| U16x4::new([color(*r), color(*g), color(*b), plain(*a)])).collect()
+            }
+            _ => texels.map(|texel| U16x4::new(texel.map(plain))).collect(),
         };
-        let pixels: Vec<u16> = image.pixels.iter().enumerate().map(wide).collect();
-        let Some(mut level) = Picture::from_raw(image.width, image.height, pixels) else {
-            return Err(file_failure(Path::new(&image.name), "the picture has too few pixels for its size"));
+        let mut level = Picture::from_pixels(image.width, image.height, texels).map_err(|e| failure(&e))?;
+        let mut resizer = Resizer::new();
+        // Alpha is a number like the others here. Colours that nobody sees still have to be good, next to a hole.
+        let mut resize = |from: &Picture, side: u32, filter: FilterType| {
+            let mut to = Picture::new(side, side);
+            let how = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter)).use_alpha(false);
+            resizer.resize_typed(from, &mut to, &how).map_err(|e| failure(&e)).map(|()| to)
         };
-        if level.dimensions() != (size, size) {
-            level = imageops::resize(&level, size, size, FilterType::CatmullRom);
+        if (image.width, image.height) != (size, size) {
+            level = resize(&level, size, FilterType::CatmullRom)?;
         }
-        let mut mips = vec![narrow(&level, kind)];
-        while level.width() > 1 {
+        let mut mips = vec![narrow(level.pixels(), kind)];
+        for shift in 1..=size.ilog2() {
             check()?;
-            level = imageops::resize(&level, level.width() / 2, level.height() / 2, FilterType::Triangle);
-            mips.push(narrow(&level, kind));
+            level = resize(&level, size >> shift, FilterType::Bilinear)?;
+            mips.push(narrow(level.pixels(), kind));
         }
         Ok(mips)
     }
 
-    fn narrow(level: &Picture, kind: TextureKind) -> Vec<u8> {
-        let plain = |value: u16| (f32::from(value) / 257.0).round() as u8;
-        let pixel = |[r, g, b, a]: &[u16; 4]| match kind {
+    fn narrow(level: &[U16x4], kind: TextureKind) -> Vec<u8> {
+        // The nearest number of 8 bits.
+        let plain = |value: u16| ((u32::from(value) + 128) / 257) as u8;
+        let mut bytes = vec![0; level.len() * 4];
+        let pixels = level.iter().map(|texel| texel.0).zip(bytes.as_chunks_mut::<4>().0);
+        match kind {
             TextureKind::Color => {
-                let [r, g, b] = [r, g, b].map(|v| SRGB[usize::from(*v)]);
-                [r, g, b, plain(*a)]
+                let srgb = &SRGB[..];
+                pixels.for_each(|([r, g, b, a], to)| {
+                    let [r, g, b] = [r, g, b].map(|v| srgb[usize::from(v)]);
+                    *to = [r, g, b, plain(a)];
+                });
             }
-            TextureKind::Data => [r, g, b, a].map(|v| plain(*v)),
-            TextureKind::Normal => {
-                let direction = glam::Vec3::from_array([r, g, b].map(|v| f32::from(*v) / 32767.5 - 1.0));
+            TextureKind::Data => pixels.for_each(|(texel, to)| *to = texel.map(plain)),
+            TextureKind::Normal => pixels.for_each(|([r, g, b, a], to)| {
+                let direction = glam::Vec3::from_array([r, g, b].map(|v| f32::from(v) / 32767.5 - 1.0));
                 let direction = direction.try_normalize().unwrap_or(glam::Vec3::Z);
-                let [x, y, z] = direction.to_array().map(|v| ((v + 1.0) * 127.5).round() as u8);
-                [x, y, z, plain(*a)]
-            }
-        };
-        level.as_raw().as_chunks::<4>().0.iter().flat_map(pixel).collect()
+                // Adding a half and cutting off is rounding here, where nothing is below 0.
+                let [x, y, z] = direction.to_array().map(|v| ((v + 1.0) * 127.5 + 0.5) as u8);
+                *to = [x, y, z, plain(a)];
+            }),
+        }
+        bytes
     }
 
     /// Rows of all mips below each other.
@@ -188,13 +228,21 @@ mod native {
     }
 
     impl TextureFile {
-        /// Reads all mips. Slow, so call it on a worker.
+        /// Reads all mips, and cooks a damaged file again. Slow, so call it on a worker.
         pub fn load(&self) -> Result<CookedTexture, CookFailure> {
-            let failure = |e: image::ImageError| file_failure(&self.file, e);
-            let reader = ImageReader::open(&self.file).map_err(|e| file_failure(&self.file, e))?;
+            // A PNG has checksums of its own.
+            self.read(&self.file).or_else(|why| {
+                let again = self.mender.mend(&self.file);
+                again.and_then(|file| self.read(&file).ok()).ok_or(why)
+            })
+        }
+
+        fn read(&self, file: &Path) -> Result<CookedTexture, CookFailure> {
+            let failure = |e: image::ImageError| file_failure(file, e);
+            let reader = ImageReader::open(file).map_err(|e| file_failure(file, e))?;
             let sheet = reader.decode().map_err(failure)?.into_rgba8();
             if !SIZES.contains(&self.size) || sheet.dimensions() != (self.size, height(self.size)) {
-                return Err(file_failure(&self.file, "this is not the texture that was cooked"));
+                return Err(file_failure(file, "this is not the texture that was cooked"));
             }
             let row = self.size as usize * 4;
             let mut rows = sheet.as_raw().chunks_exact(row);

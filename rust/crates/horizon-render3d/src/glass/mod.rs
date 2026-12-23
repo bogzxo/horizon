@@ -2,7 +2,8 @@
 //!
 //! Glass is drawn from the masked bin. The passes of the opaque image and of the shadows throw its triangles away, and
 //! here they are drawn into a visibility buffer of their own: first the nearest layer, then what is nearest behind that.
-//! Each layer becomes a surface as in `shade.wgsl`, and one triangle over the view lights them and lays them over the image.
+//! Each layer becomes a surface as in `shade.wgsl`, and one pass lights them and lays them over the image. After the draw,
+//! everything runs only over the tiles of 8 x 8 pixels where a layer shows, as most views have little glass.
 //!
 //! An instance with a material of the class [`CLASS_GLASS`] has the flags [`instance_flags`] gives. Without them its
 //! glass is missing, or is drawn as something opaque without a shader.
@@ -19,12 +20,12 @@ use crate::late::Late;
 use crate::light::{BRDF, FROXEL_GRID};
 use crate::material::textures::map_bindings;
 use crate::pass::*;
-use crate::probe::TRACE;
+use crate::probe::{LOOKUP, TRACE};
 use crate::resources::*;
-use crate::shaders::{COMMON, GEOMETRY, GI, GLASS, LIGHTING, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES};
+use crate::shaders::{COMMON, GEOMETRY, GI, GLASS, LIGHTING, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES, WIND};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::linear_sampler;
-use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, begin_over_hdr, bind, filtering, over_hdr, texture_smooth};
+use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, bind, filtering, texture_smooth};
 
 /// The most layers a view can have, as `glass.wgsl` has room for.
 pub const MAX_LAYERS: u32 = 4;
@@ -43,6 +44,13 @@ const LIST: &str = include_str!("list.wgsl");
 const DRAW: &str = include_str!("draw.wgsl");
 const SURFACE: &str = include_str!("surface.wgsl");
 const AROUND: &str = include_str!("around.wgsl");
+const TILES: &str = include_str!("tiles.wgsl");
+const FIND: &str = include_str!("find.wgsl");
+const ON_TILES: &str = include_str!("on_tiles.wgsl");
+/// Pixels of a tile each way, as the shaders know it.
+const TILE: u32 = 8;
+/// Before the places of the tiles.
+const TILES_HEAD: [u32; 4] = [0, 8, 1, 0];
 
 const fn geometry(stages: ShaderStages) -> [BindGroupLayoutEntry; 5] {
     [storage(0, stages), storage(1, stages), storage(2, stages), storage(3, stages), storage(4, stages)]
@@ -58,6 +66,8 @@ const SURFACE_STAGE: usize = 3;
 const BLUR_STAGE: usize = 4;
 const AROUND_STAGE: usize = 5;
 const OVER_STAGE: usize = 6;
+const FIND_STAGE: usize = 7;
+const BEHIND_STAGE: usize = 8;
 
 /// The next smaller level of a picture, for reflections too.
 pub const BLUR: PassDesc = PassDesc {
@@ -101,11 +111,17 @@ pub const PASSES: &[PassDesc] = &[
     PassDesc {
         entry: "cs_glass_surface",
         also: &[],
-        kind: PassKind::Compute,
-        max_storage: 7,
-        shader: &[COMMON, TYPES, GEOMETRY, RESOLVE, PROTOTYPE, SHADE, SURFACE],
+        kind: PassKind::IndirectCompute,
+        max_storage: 8,
+        shader: &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, PROTOTYPE, SHADE, TILES, ON_TILES, SURFACE],
         groups: &[
-            &[uniform::<GpuView>(0, C), texture_uint(1, C), written(7, COLOR_FORMAT), written(8, DATA_FORMAT)],
+            &[
+                uniform::<GpuView>(0, C),
+                texture_uint(1, C),
+                written(7, COLOR_FORMAT),
+                written(8, DATA_FORMAT),
+                storage(10, C),
+            ],
             &geometry(C),
             &[storage(0, C), storage(1, C)],
             &map_bindings(C),
@@ -115,9 +131,9 @@ pub const PASSES: &[PassDesc] = &[
     PassDesc {
         entry: "cs_glass_around",
         also: &[],
-        kind: PassKind::Compute,
-        max_storage: 2,
-        shader: &[COMMON, TYPES, SKY_LIGHT, GI, AROUND],
+        kind: PassKind::IndirectCompute,
+        max_storage: 3,
+        shader: &[COMMON, TYPES, SKY_LIGHT, GI, TILES, ON_TILES, AROUND],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -125,35 +141,56 @@ pub const PASSES: &[PassDesc] = &[
                 texture_uint(2, C),
                 uniform::<GpuSkyLight>(3, C),
                 written(4, HDR_FORMAT),
+                storage(10, C),
             ],
             &crate::gi::probe_bindings(C),
         ],
     },
     PassDesc {
-        entry: "vs_glass_over",
-        also: &["fs_glass_over"],
-        kind: PassKind::Draw,
-        max_storage: 4,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, BRDF, SKY_LIGHT, LIGHTING, TRACE, GLASS],
+        entry: "cs_glass_over",
+        also: &[],
+        kind: PassKind::IndirectCompute,
+        max_storage: 5,
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, BRDF, SKY_LIGHT, LIGHTING, TRACE, LOOKUP, TILES, ON_TILES, GLASS],
         groups: &[
             &[
-                uniform::<GpuView>(0, F),
-                uniform::<GpuEnvironment>(1, F),
-                uniform::<GpuFroxelView>(2, F),
-                uniform::<[u32; 4]>(3, F),
-                texture_depth(4, F),
-                texture(16, F, wgpu::TextureSampleType::Depth, ARRAY),
-                texture(17, F, wgpu::TextureSampleType::Float { filterable: false }, ARRAY),
-                texture(18, F, wgpu::TextureSampleType::Uint, ARRAY),
-                texture_smooth(19, F, FLAT),
-                filtering(20, F),
-                texture(21, F, wgpu::TextureSampleType::Float { filterable: false }, ARRAY),
-                texture_load(22, F),
+                uniform::<GpuView>(0, C),
+                uniform::<GpuEnvironment>(1, C),
+                uniform::<GpuFroxelView>(2, C),
+                uniform::<[u32; 4]>(3, C),
+                texture_depth(4, C),
+                texture(16, C, wgpu::TextureSampleType::Depth, ARRAY),
+                texture(17, C, wgpu::TextureSampleType::Float { filterable: false }, ARRAY),
+                texture(18, C, wgpu::TextureSampleType::Uint, ARRAY),
+                texture_smooth(19, C, FLAT),
+                filtering(20, C),
+                texture(21, C, wgpu::TextureSampleType::Float { filterable: false }, ARRAY),
+                texture_load(22, C),
+                written(23, HDR_FORMAT),
+                storage(10, C),
+                crate::probe::bindings()[0],
+                crate::probe::bindings()[1],
             ],
-            &[storage(0, F), storage(1, F), texture_smooth(2, F, FLAT), filtering(3, F)],
-            &[uniform::<GpuSkyLight>(0, F), texture_smooth(1, F, FLAT)],
-            &sample_bindings(F),
+            &[storage(0, C), storage(1, C), texture_smooth(2, C, FLAT), filtering(3, C)],
+            &[uniform::<GpuSkyLight>(0, C), texture_smooth(1, C, FLAT)],
+            &sample_bindings(C),
         ],
+    },
+    PassDesc {
+        entry: "cs_glass_find",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 1,
+        shader: &[TILES, FIND],
+        groups: &[&[texture_uint(1, C), storage_mut(2, C)]],
+    },
+    PassDesc {
+        entry: "cs_glass_find_behind",
+        also: &[],
+        kind: PassKind::IndirectCompute,
+        max_storage: 2,
+        shader: &[TILES, FIND],
+        groups: &[&[texture_uint(1, C), storage_mut(2, C), storage(3, C)]],
     },
 ];
 
@@ -179,6 +216,9 @@ struct ViewState {
     /// By layer: the depth to draw into, the inputs of the draw, and those of the surface.
     depths: Vec<wgpu::TextureView>,
     draws: Vec<wgpu::BindGroup>,
+    /// The tiles where it shows, and what finds them.
+    tiles: Vec<wgpu::Buffer>,
+    finds: Vec<wgpu::BindGroup>,
     surfaces: Vec<wgpu::BindGroup>,
     /// By layer, with light probes.
     around: Vec<wgpu::BindGroup>,
@@ -197,10 +237,9 @@ struct ViewState {
 /// Made with the first glass, so a world without any pays nothing.
 struct Kit {
     layouts: Vec<Vec<wgpu::BindGroupLayout>>,
-    /// By stage. The draws have none.
-    compute: [Option<wgpu::ComputePipeline>; 6],
+    /// By stage. The draw has none.
+    compute: [Option<wgpu::ComputePipeline>; PASSES.len()],
     draw: wgpu::RenderPipeline,
-    over: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     /// The same as lighting has, see brdf_table.wgsl.
     table: wgpu::TextureView,
@@ -302,7 +341,6 @@ impl Kit {
         let both_sides = wgpu::PrimitiveState::default();
         let layout = pass.pipeline_layout(&gpu.device, &layouts[DRAW_STAGE]);
         let draw = crate::raster::vertex::pipeline(gpu, pass, &layout, &module(pass), both_sides);
-        let (always, nothing) = (wgpu::CompareFunction::Always, wgpu::BlendFactor::Zero);
         let args = |label| {
             use wgpu::BufferUsages as U;
             let usage = U::STORAGE | U::INDIRECT;
@@ -310,9 +348,8 @@ impl Kit {
         };
         let no_layer = make_texture(gpu, "no glass", [1; 2], [1; 2], DEPTH_FORMAT, wgpu::TextureUsages::empty());
         Self {
-            compute: [ARGS_STAGE, LIST_STAGE, DRAW_STAGE, SURFACE_STAGE, BLUR_STAGE, AROUND_STAGE].map(compute),
+            compute: std::array::from_fn(compute),
             draw,
-            over: over_hdr(gpu, &PASSES[OVER_STAGE], &layouts[OVER_STAGE], always, nothing),
             sampler: linear_sampler(gpu),
             table: brdf_table(gpu),
             no_layer: no_layer.create_view(&Default::default()),
@@ -350,9 +387,33 @@ impl Kit {
             let before = if layer == 0 { &self.no_layer } else { &depths[layer - 1] };
             group(DRAW_STAGE, 0, &[uniform(), (1, TextureView(&targets.depth.view)), (2, TextureView(before))])
         });
+        let most = size.map(|v| u64::from(v.div_ceil(TILE))).iter().product::<u64>();
+        let tiles: Vec<_> = (0..layers)
+            .map(|_| {
+                use wgpu::BufferUsages as U;
+                let (label, usage) = (Some("tiles with glass"), U::STORAGE | U::INDIRECT | U::COPY_DST);
+                let size = (TILES_HEAD.len() as u64 + most) * 4;
+                gpu.device.create_buffer(&wgpu::BufferDescriptor { label, size, usage, mapped_at_creation: false })
+            })
+            .collect();
+        let finds = (0..layers as usize).map(|layer| {
+            let mut entries = vec![(1, TextureView(&visibility)), (2, tiles[layer].as_entire_binding())];
+            if layer == 0 {
+                return group(FIND_STAGE, 0, &entries);
+            }
+            entries.push((3, tiles[layer - 1].as_entire_binding()));
+            group(BEHIND_STAGE, 0, &entries)
+        });
+        let finds: Vec<_> = finds.collect();
         let surfaces = (0..layers).map(|layer| {
             let (color, data) = (part(&color, layer, 0), part(&data, layer, 0));
-            let entries = [uniform(), (1, TextureView(&visibility)), (7, TextureView(&color)), (8, TextureView(&data))];
+            let entries = [
+                uniform(),
+                (1, TextureView(&visibility)),
+                (7, TextureView(&color)),
+                (8, TextureView(&data)),
+                (10, tiles[layer as usize].as_entire_binding()),
+            ];
             group(SURFACE_STAGE, 0, &entries)
         });
         let blurs = (1..levels).map(|level| {
@@ -363,7 +424,7 @@ impl Kit {
 
         // One texel stands for no probes.
         let probes = targets.probes.is_some();
-        let [around_size, around_layers] = if probes { [size, [layers, 1]] } else { [[1; 2], [1; 2]] };
+        let [around_size, around_layers] = if probes { [size.map(|v| v.div_ceil(2)), [layers, 1]] } else { [[1; 2], [1; 2]] };
         let around_image = make_texture(gpu, "around the glass", around_size, around_layers, HDR_FORMAT, U::STORAGE_BINDING);
         let around = (0..if probes { layers } else { 0 }).map(|layer| {
             let (data, image) = (part(&data, layer, 0), part(&around_image, layer, 0));
@@ -373,6 +434,7 @@ impl Kit {
                 (2, TextureView(&data)),
                 (3, scene.sky.light.as_entire_binding()),
                 (4, TextureView(&image)),
+                (10, tiles[layer as usize].as_entire_binding()),
             ];
             group(AROUND_STAGE, 0, &entries)
         });
@@ -381,6 +443,7 @@ impl Kit {
         let (all_depths, all_colors, all_data) = (whole(&depth), whole(&color), whole(&data));
         let all_around = whole(&around_image);
         let whole_behind = behind.create_view(&Default::default());
+        let [boxes, box_images] = crate::probe::entries(&targets.boxes);
         let over = [
             group(
                 OVER_STAGE,
@@ -398,6 +461,10 @@ impl Kit {
                     (20, Sampler(&self.sampler)),
                     (21, TextureView(&all_around)),
                     (22, TextureView(&targets.nearest)),
+                    (23, TextureView(&targets.hdr.view)),
+                    (10, tiles[0].as_entire_binding()),
+                    boxes,
+                    box_images,
                 ],
             ),
             group(
@@ -446,6 +513,8 @@ impl Kit {
             visibility,
             behind,
             depths,
+            tiles,
+            finds,
         }
     }
 }
@@ -490,8 +559,11 @@ impl Glass {
         let state = state.get_or_insert_with(|| kit.view_state(ctx, made_for, layers));
         let gi = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32);
         ctx.gpu.queue.write_buffer(&state.inputs, 0, bytemuck::bytes_of(&[gi, 0, 0, 0]));
+        for tiles in &state.tiles {
+            ctx.gpu.queue.write_buffer(tiles, 0, bytemuck::bytes_of(&TILES_HEAD));
+        }
 
-        let [columns, rows] = ctx.targets.size.map(|v| v.div_ceil(8));
+        let [columns, rows] = ctx.targets.size.map(|v| v.div_ceil(TILE));
         let encoder = &mut *ctx.encoder;
         // Two passes, because the arguments of the second are written in the first.
         let compute = |encoder: &mut wgpu::CommandEncoder, record: &dyn Fn(&mut wgpu::ComputePass<'_>)| {
@@ -534,18 +606,27 @@ impl Glass {
             pass.set_bind_group(2, &state.draw_materials, &[]);
             pass.draw_indirect(&kit.draw_args, 0);
             drop(pass);
+            let tiles = &state.tiles[layer];
+            compute(encoder, &|pass| {
+                pipeline(pass, if layer == 0 { FIND_STAGE } else { BEHIND_STAGE });
+                pass.set_bind_group(0, &state.finds[layer], &[]);
+                match layer {
+                    0 => pass.dispatch_workgroups(columns, rows, 1),
+                    _ => pass.dispatch_workgroups_indirect(&state.tiles[layer - 1], 0),
+                }
+            });
             compute(encoder, &|pass| {
                 pipeline(pass, SURFACE_STAGE);
                 pass.set_bind_group(0, &state.surfaces[layer], &[]);
                 pass.set_bind_group(1, &state.surface_geometry, &[]);
                 pass.set_bind_group(2, &state.surface_materials, &[]);
                 pass.set_bind_group(3, &state.maps, &[]);
-                pass.dispatch_workgroups(columns, rows, 1);
+                pass.dispatch_workgroups_indirect(tiles, 0);
                 if let (Some(around), Some(probes)) = (state.around.get(layer), &ctx.targets.probes) {
                     pipeline(pass, AROUND_STAGE);
                     pass.set_bind_group(0, around, &[]);
                     pass.set_bind_group(1, probes, &[]);
-                    pass.dispatch_workgroups(columns, rows, 1);
+                    pass.dispatch_workgroups_indirect(tiles, 0);
                 }
             });
         }
@@ -565,11 +646,12 @@ impl Glass {
                 }
             });
         }
-        let mut pass = begin_over_hdr(encoder, ctx.targets, "glass");
-        pass.set_pipeline(&kit.over);
-        for (number, group) in (0..).zip(&state.over) {
-            pass.set_bind_group(number, group, &[]);
-        }
-        pass.draw(0..3, 0..1);
+        compute(encoder, &|pass| {
+            pipeline(pass, OVER_STAGE);
+            for (number, group) in (0..).zip(&state.over) {
+                pass.set_bind_group(number, group, &[]);
+            }
+            pass.dispatch_workgroups_indirect(&state.tiles[0], 0);
+        });
     }
 }

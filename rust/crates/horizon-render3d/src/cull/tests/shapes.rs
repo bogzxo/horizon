@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use glam::{Quat, Vec2, Vec3};
 use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::{MaterialSlot, RasterClass, TriMesh, primitives};
-use horizon_nanite::payload::{PayloadTriangle, PayloadVertex, attribute_words, write_cluster};
+use horizon_nanite::payload::{PayloadTriangle, PayloadVertex, vertex_layout, write_cluster};
 use horizon_nanite::{HMESH_MAGIC, HMESH_VERSION, NaniteMesh, ROOT_ERROR};
 
 use crate::view::instance_rows;
@@ -24,7 +24,9 @@ pub fn reference_cut(
 /// What decides over the detail of an instance, in its own space: the scale of its errors, and 1 over the distance
 /// from which on more error is allowed.
 pub fn detail_of(uniform: &GpuView, instance: &GpuInstance) -> [f32; 2] {
-    [uniform.lod_scale / instance_coarser(instance.flags), uniform.detail[0] * instance.max_scale]
+    let leaves = instance.flags & INSTANCE_LEAVES != 0 && uniform.flags & VIEW_COARSER_LEAVES == 0;
+    let falloff = if leaves { 0.0 } else { uniform.detail[0] };
+    [uniform.lod_scale / instance_coarser(instance.flags), falloff * instance.max_scale]
 }
 
 /// Repeatable numbers.
@@ -87,14 +89,14 @@ pub fn one_level(clusters: &[Vec<Triangle>], group: usize, fan: usize, masked: b
         }
         let page_left = PAGE_WORDS as usize - words.len() % PAGE_WORDS as usize;
         let start = words.len();
-        write_cluster(lo.into(), STEP, &vertices, &faces, false, &mut words);
+        write_cluster(lo.into(), STEP, &vertices, &faces, false, &[], &mut words);
         if words.len() - start > page_left {
             // Doesn't fit any more, so it starts the next page.
             let cluster = words.split_off(start);
             words.resize(start + page_left, 0);
             words.extend(cluster);
         }
-        let start = words.len() - horizon_nanite::payload::cluster_words(vertices.len(), faces.len(), false);
+        let start = words.len() - horizon_nanite::payload::cluster_words(vertices.len(), faces.len(), 2);
         let low = at.iter().copied().fold(Vec3::MAX, Vec3::min);
         let high = at.iter().copied().fold(Vec3::MIN, Vec3::max);
         let center = (low + high) * 0.5;
@@ -114,7 +116,7 @@ pub fn one_level(clusters: &[Vec<Triangle>], group: usize, fan: usize, masked: b
             data_offset: (start % PAGE_WORDS as usize) as u32,
             counts: [vertices.len() as u8, faces.len() as u8, 0, 0],
             group: 0,
-            layout_bits: attribute_words(false) | if masked { CLUSTER_MASKED } else { 0 },
+            layout_bits: vertex_layout(false, false) | if masked { CLUSTER_MASKED } else { 0 },
         });
     }
     let pages = words.len().div_ceil(PAGE_WORDS as usize);
@@ -277,6 +279,23 @@ pub fn panel() -> NaniteMesh {
         })
         .collect();
     one_level(&clusters, 8, 8, false)
+}
+
+/// The same mesh with weights for the wind, every cluster in a page of its own. A full weight and the strongest wind move
+/// a vertex by `power` as a power of two of steps on the grid.
+pub fn in_the_wind(mut mesh: NaniteMesh, power: u32) -> NaniteMesh {
+    let mut words = vec![];
+    for (page, cluster) in mesh.clusters.iter_mut().enumerate() {
+        let from = &mesh.page_data[cluster.page as usize * PAGE_WORDS as usize + cluster.data_offset as usize..];
+        words.extend(crate::wind::tests::with_weights(from, cluster, power));
+        (cluster.page, cluster.data_offset) = (page as u32, 0);
+        words.resize((page + 1) * PAGE_WORDS as usize, 0);
+    }
+    mesh.header.flags = horizon_nanite::sway_bits(power, mesh.header.grid_step);
+    mesh.header.page_count = mesh.clusters.len() as u32;
+    mesh.pages = vec![bytemuck::Zeroable::zeroed(); mesh.clusters.len()];
+    mesh.page_data = words;
+    mesh
 }
 
 pub fn instance(mesh: u32, position: Vec3, rotation: Quat, scale: Vec3) -> GpuInstance {

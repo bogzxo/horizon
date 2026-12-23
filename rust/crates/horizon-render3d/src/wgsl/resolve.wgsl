@@ -6,29 +6,33 @@
 @group(3) @binding(1) var color_maps_1024: texture_2d_array<f32>;
 @group(3) @binding(2) var color_maps_2048: texture_2d_array<f32>;
 @group(3) @binding(3) var color_maps_4096: texture_2d_array<f32>;
-@group(3) @binding(4) var linear_maps_512: texture_2d_array<f32>;    // normal, and occlusion, roughness, metallic
+@group(3) @binding(4) var linear_maps_512: texture_2d_array<f32>;    // occlusion, roughness, metallic
 @group(3) @binding(5) var linear_maps_1024: texture_2d_array<f32>;
 @group(3) @binding(6) var linear_maps_2048: texture_2d_array<f32>;
 @group(3) @binding(7) var linear_maps_4096: texture_2d_array<f32>;
-@group(3) @binding(8) var map_sampler: sampler;
+@group(3) @binding(8) var normal_maps_512: texture_2d_array<f32>;    // red and green, the rest may be missing
+@group(3) @binding(9) var normal_maps_1024: texture_2d_array<f32>;
+@group(3) @binding(10) var normal_maps_2048: texture_2d_array<f32>;
+@group(3) @binding(11) var normal_maps_4096: texture_2d_array<f32>;
+@group(3) @binding(12) var map_sampler: sampler;
 /// A bit for each layer of each array: whether its texture has arrived.
-@group(3) @binding(9) var<uniform> maps_ready: array<vec4<u32>, 16>;
+@group(3) @binding(13) var<uniform> maps_ready: array<vec4<u32>, 24>;
 
 const MATERIAL_SLOPE_ACCENT = 1u; const MATERIAL_TRIPLANAR = 2u; const MATERIAL_TWO_SIDED = 4u;
 const MAP_LAYERS = 256u;
 
 fn has_map(handle: u32) -> bool {
-    let layer = handle & 4095u;
+    let layer = handle & 2047u;
     if (handle & 0x8000u) == 0u || layer >= MAP_LAYERS { return false; }
-    let bit = ((handle >> 12u) & 7u) * MAP_LAYERS + layer;
+    let bit = ((handle >> 11u) & 15u) * MAP_LAYERS + layer;
     return ((maps_ready[bit >> 7u][(bit >> 5u) & 3u] >> (bit & 31u)) & 1u) != 0u;
 }
 /// `neutral` stands for a map that a material lacks or that hasn't arrived. With bindless textures only this
 /// function would differ.
 fn sample_map(handle: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, neutral: vec4<f32>) -> vec4<f32> {
     if !has_map(handle) { return neutral; }
-    let layer = handle & 4095u;
-    switch (handle >> 12u) & 7u {
+    let layer = handle & 2047u;
+    switch (handle >> 11u) & 15u {
         case 0u: { return textureSampleGrad(color_maps_512, map_sampler, uv, layer, dx, dy); }
         case 1u: { return textureSampleGrad(color_maps_1024, map_sampler, uv, layer, dx, dy); }
         case 2u: { return textureSampleGrad(color_maps_2048, map_sampler, uv, layer, dx, dy); }
@@ -36,7 +40,11 @@ fn sample_map(handle: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, neutral:
         case 4u: { return textureSampleGrad(linear_maps_512, map_sampler, uv, layer, dx, dy); }
         case 5u: { return textureSampleGrad(linear_maps_1024, map_sampler, uv, layer, dx, dy); }
         case 6u: { return textureSampleGrad(linear_maps_2048, map_sampler, uv, layer, dx, dy); }
-        default: { return textureSampleGrad(linear_maps_4096, map_sampler, uv, layer, dx, dy); }
+        case 7u: { return textureSampleGrad(linear_maps_4096, map_sampler, uv, layer, dx, dy); }
+        case 8u: { return textureSampleGrad(normal_maps_512, map_sampler, uv, layer, dx, dy); }
+        case 9u: { return textureSampleGrad(normal_maps_1024, map_sampler, uv, layer, dx, dy); }
+        case 10u: { return textureSampleGrad(normal_maps_2048, map_sampler, uv, layer, dx, dy); }
+        default: { return textureSampleGrad(normal_maps_4096, map_sampler, uv, layer, dx, dy); }
     }
 }
 
@@ -74,6 +82,11 @@ struct Hit {
     world: mat3x3<f32>,               // camera-relative
     lambda: Lambda,
 }
+/// The corners of its triangle in the space of the mesh, bent by the wind of this frame or of the last one.
+fn hit_corners(h: Hit, before: bool) -> mat3x3<f32> {
+    return mat3x3<f32>(bent(h.cluster, h.data, h.vertices.x, h.instance, before),
+        bent(h.cluster, h.data, h.vertices.y, h.instance, before), bent(h.cluster, h.data, h.vertices.z, h.instance, before));
+}
 fn hit_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {
     var h: Hit;
     let item = visible_clusters[visible.x - 1u];
@@ -83,7 +96,7 @@ fn hit_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {
     let t = triangle(item.cluster, h.data, visible.y);
     h.vertices = t.vertices;
     h.material_slot = t.material_slot;
-    h.local = mat3x3<f32>(position(h.data, t.vertices.x), position(h.data, t.vertices.y), position(h.data, t.vertices.z));
+    h.local = hit_corners(h, false);
     let m = instances[item.instance].world;
     h.world = mat3x3<f32>(to_world(m, h.local[0]) - view.camera_pos, to_world(m, h.local[1]) - view.camera_pos,
         to_world(m, h.local[2]) - view.camera_pos);
@@ -159,13 +172,15 @@ fn surface_of(h: Hit) -> Surface {
     let across = cross(s.normal, s.tangent);
     s.bitangent = across * select(1.0, -1.0, dot(across, along_v) > 0.0);
 
-    // An instance without a tint has 0 there, and a cluster without colours two attribute words.
+    // An instance without a tint has 0 there. A cluster has two attribute words, one more for colours and a last one for
+    // the wind.
     let tint = instances[h.instance].tint;
     s.color = select(unpack4x8unorm(tint), vec4<f32>(1.0), tint == 0u);
-    if attribute_words(h.cluster) > 2u {
+    let words = attribute_words(h.cluster);
+    if words - ((headers[h.cluster].layout_bits / CLUSTER_SWAYS) & 1u) > 2u {
         let at = h.data + PREFIX_WORDS + vertex_count(h.cluster) * 2u + 2u;
-        s.color *= unpack4x8unorm(geometry_heap[at + v.x * 3u]) * l.value.x + unpack4x8unorm(geometry_heap[at + v.y * 3u]) * l.value.y
-            + unpack4x8unorm(geometry_heap[at + v.z * 3u]) * l.value.z;
+        s.color *= unpack4x8unorm(geometry_heap[at + v.x * words]) * l.value.x + unpack4x8unorm(geometry_heap[at + v.y * words]) * l.value.y
+            + unpack4x8unorm(geometry_heap[at + v.z * words]) * l.value.z;
     }
     s.material_slot = h.material_slot;
     s.instance = h.instance;
@@ -187,9 +202,16 @@ fn motion_from(before: vec4<f32>, now: vec4<f32>) -> vec2<f32> {
     let motion = ((here.xy / here.w - view.jitter.xy) - (clip.xy / clip.w - view.jitter.zw)) * vec2<f32>(0.5, -0.5);
     return clamp(motion, vec2<f32>(-2.0), vec2<f32>(2.0));
 }
+/// A place relative to an eye. The two large numbers go first, because far from the middle of the world the sum of all
+/// has rounded by as much as a part of a pixel, and not the same for this frame and the last one.
+fn from_eye(m: mat3x4<f32>, p: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(m[0].xyz, p), dot(m[1].xyz, p), dot(m[2].xyz, p)) + (vec3<f32>(m[0].w, m[1].w, m[2].w) - eye);
+}
 fn motion_of(h: Hit) -> vec2<f32> {
     let local = h.local * h.lambda.value;
-    let before = to_world(instances[h.instance].prev_world, local) - view.prev_camera_pos;
-    let now = to_world(instances[h.instance].world, local) - view.camera_pos;
+    var local_before = local;
+    if sways(h.cluster, h.instance) { local_before = hit_corners(h, true) * h.lambda.value; }
+    let before = from_eye(instances[h.instance].prev_world, local_before, view.prev_camera_pos);
+    let now = from_eye(instances[h.instance].world, local, view.camera_pos);
     return motion_from(vec4<f32>(before, 1.0), vec4<f32>(now, 1.0));
 }

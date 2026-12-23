@@ -118,11 +118,12 @@ struct Game {
 
 impl Game {
     fn new(in_space: bool) -> Self {
-        let (scene, by) = match in_space {
-            true => (SPACE, "vec3(0.01 * v, 0.0, 0.0)"),
-            false => (FLAT, "(0.1 * v, 0.0)"),
-        };
-        let source = SHARED.replace("MOVE", by);
+        let by = if in_space { "vec3(0.01 * v, 0.0, 0.0)" } else { "(0.1 * v, 0.0)" };
+        Self::of(in_space, &SHARED.replace("MOVE", by))
+    }
+    fn of(in_space: bool, source: &str) -> Self {
+        let scene = if in_space { SPACE } else { FLAT };
+        let source = source.to_owned();
         let drone = if in_space { DRONE.to_owned() } else { DRONE.replace("3d", "2d") };
         let files = [
             ("project.hor", MANIFEST),
@@ -362,6 +363,54 @@ fn a_rewind_to_before_the_debugger_came_keeps_it() {
     same(5, &game.state(), &states[4]);
 }
 
+/// Its name comes before all others, so every file and variable of the scripts gets another number.
+#[test]
+fn a_new_script_leaves_the_breakpoints_and_the_history_alone() {
+    for in_space in [false, true] {
+        let mut game = Game::new(in_space);
+        game.attach();
+        game.breakpoints(&[game.line("this.seen +=")]);
+        game.step();
+        let there = ("breakpoint".into(), game.line("this.seen +="));
+        assert_eq!(game.stop(), there);
+        while game.host.is_stopped() {
+            game.ask("continue", json!({"threadId":1}));
+            game.host.go_on(&mut game.world).unwrap();
+        }
+        let first = game.host.tick();
+        // The editor can know a script and its breakpoints before the game does.
+        let source = json!({"path":r"\\?\C:\games\one\A\first.hor"});
+        let early = game.ask("setBreakpoints", json!({"source":source,"breakpoints":[{"line":3}]}));
+        assert_eq!(early["breakpoints"][0]["verified"], false);
+        let new = ScriptSource::new("a/First.hor", "var most: int = 3;\nfunc least(): int {\n    return 1;\n}\n");
+        game.host.reload_scripts(&mut game.world, &[new]).unwrap();
+        game.step();
+        let told = game.said.iter().find(|m| m["event"] == "breakpoint").expect("the breakpoint is there now");
+        let set = &told["body"]["breakpoint"];
+        assert_eq!((&set["id"], &set["verified"]), (&early["breakpoints"][0]["id"], &json!(true)));
+        game.breakpoints(&[]);
+        game.ask("continue", json!({"threadId":1}));
+        game.step();
+        game.breakpoints(&[game.line("this.seen +=")]);
+        for back in [false, true] {
+            if back {
+                game.host.rewind_to_tick(&mut game.world, first).unwrap();
+            }
+            game.said.clear();
+            game.step();
+            assert!(game.host.is_stopped(), "back: {back}");
+            assert_eq!(game.stop(), there);
+            assert_eq!(game.value("this.stride + total * 0"), "2");
+            game.breakpoints(&[]);
+            game.ask("continue", json!({"threadId":1}));
+            for _ in 0..12 {
+                game.step();
+            }
+            game.breakpoints(&[game.line("this.seen +=")]);
+        }
+    }
+}
+
 #[test]
 fn a_fault_shows_where_it_is_and_then_ends_the_scripts() {
     let mut game = Game::new(false);
@@ -377,6 +426,28 @@ fn a_fault_shows_where_it_is_and_then_ends_the_scripts() {
     assert_eq!(game.value("this.count"), "4");
     assert!(game.host.fault().is_none());
     game.ask("continue", json!({"threadId":1}));
+    let fault = game.host.step(&mut game.world, DT, &TickInput::default()).unwrap_err();
+    assert_eq!((fault.hook, fault.line), ("on tick", game.line("this.seen +=")));
+    assert!(game.host.fault().is_some() && !game.host.is_stopped());
+}
+
+/// Nobody is there any more who could let it go on.
+#[test]
+fn a_fault_after_the_debugger_left_does_not_stop_the_game() {
+    let mut game = Game::new(false);
+    let fails = "let left = 4 - this.count; this.seen += this.count / left;";
+    let source = game.source.replace("this.seen += note(this.seen) % 7;", &fails.replace("; ", ";\n"));
+    let source = source.replace("this.count = note(this.stride + this.begun);", "this.count = 0;");
+    game.source = source.clone();
+    game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Game.hor", source)]).unwrap();
+    for _ in 0..3 {
+        game.step();
+    }
+    game.attach();
+    game.breakpoints(&[game.line("let left")]);
+    game.step();
+    assert_eq!(game.stop(), ("breakpoint".into(), game.line("let left")));
+    game.ask("disconnect", json!({}));
     let fault = game.host.step(&mut game.world, DT, &TickInput::default()).unwrap_err();
     assert_eq!((fault.hook, fault.line), ("on tick", game.line("this.seen +=")));
     assert!(game.host.fault().is_some() && !game.host.is_stopped());
@@ -398,5 +469,259 @@ fn a_rewound_game_goes_the_same_way_again() {
                 same(tick + 1, &game.state(), &was[tick]);
             }
         }
+    }
+}
+
+/// Messages of one of several debuggers that follow each other on one line, as `bridge::debug::over` numbers them.
+struct Client(u64, u64);
+impl Client {
+    fn send(&mut self, game: &mut Game, command: &str, arguments: Json) -> u64 {
+        self.1 += 1;
+        let message = json!({"type":"request","seq":self.1,"command":command,"arguments":arguments,"session":self.0});
+        game.host.debug_message(Some("/games/one"), &message);
+        self.1
+    }
+    /// All that a debugger says before the game may stop for it.
+    fn come(&mut self, game: &mut Game, line: usize) {
+        self.send(game, "initialize", json!({}));
+        self.send(game, "attach", json!({}));
+        let source = json!({"path":"/games/one/scripts/Game.hor"});
+        self.send(game, "setBreakpoints", json!({"source":source,"breakpoints":[{"line":line}]}));
+        self.send(game, "configurationDone", json!({}));
+    }
+    /// What it hears: only its own.
+    fn hears<'a>(&self, game: &'a Game) -> Vec<&'a Json> {
+        game.said.iter().filter(|m| m["session"] == self.0).collect()
+    }
+    fn assert_all_answered(&self, game: &Game) {
+        let said = self.hears(game);
+        for seq in 1..=self.1 {
+            let mut answers = said.iter().filter(|m| m["type"] == "response" && m["request_seq"] == seq);
+            let answer = answers.next().unwrap_or_else(|| panic!("no answer to {seq} in {said:?}"));
+            assert_eq!(answer["success"], true, "{answer}");
+            assert!(answers.next().is_none(), "two answers to {seq}");
+        }
+    }
+    fn ends(&self, game: &Game) -> usize {
+        self.hears(game).iter().filter(|m| m["event"] == "terminated").count()
+    }
+}
+
+/// The old one says goodbye in time, too late, or never, while a script stands still and while none does.
+#[test]
+fn a_debugger_that_comes_when_another_leaves_stops_where_it_wants() {
+    for in_space in [false, true] {
+        for stopped in [false, true] {
+            for goodbye in ["before", "among", "after", "late", "never"] {
+                let what = format!("stopped {stopped}, goodbye {goodbye}");
+                let mut game = Game::new(in_space);
+                let (tick, seen) = (game.line("this.count += 1;"), game.line("this.seen +="));
+                let (mut old, mut new) = (Client(4, 0), Client(5, 0));
+                old.come(&mut game, if stopped { tick } else { 1 });
+                game.step();
+                assert_eq!(game.host.is_stopped(), stopped);
+                if goodbye == "before" {
+                    old.send(&mut game, "disconnect", json!({}));
+                }
+                new.send(&mut game, "initialize", json!({}));
+                if goodbye == "among" {
+                    old.send(&mut game, "disconnect", json!({}));
+                }
+                new.send(&mut game, "attach", json!({}));
+                let source = json!({"path":"/games/one/scripts/Game.hor"});
+                new.send(&mut game, "setBreakpoints", json!({"source":source,"breakpoints":[{"line":seen}]}));
+                new.send(&mut game, "configurationDone", json!({}));
+                if goodbye == "after" {
+                    old.send(&mut game, "disconnect", json!({}));
+                }
+                // The tick that stopped may be over before the new one is heard.
+                game.step();
+                if !game.host.is_stopped() {
+                    game.step();
+                }
+                assert!(game.host.is_stopped(), "{what}");
+                if goodbye == "late" {
+                    old.send(&mut game, "disconnect", json!({}));
+                }
+                game.step();
+                assert!(game.host.is_stopped(), "{what}");
+                let said = new.hears(&game);
+                let stop = said.iter().find(|m| m["event"] == "stopped").unwrap_or_else(|| panic!("{what}: {said:?}"));
+                assert_eq!(stop["body"]["hidl"]["line"], seen, "{what}");
+                assert!(game.said.iter().all(|m| m["session"] == 4 || m["session"] == 5), "{:?}", game.said);
+                old.assert_all_answered(&game);
+                new.assert_all_answered(&game);
+                assert_eq!((old.ends(&game), new.ends(&game)), (1, 0), "{what}");
+
+                new.send(&mut game, "disconnect", json!({}));
+                for _ in 0..3 {
+                    game.step();
+                    assert!(!game.host.is_stopped());
+                }
+                assert!(!game.host.is_debugged());
+                assert_eq!(new.ends(&game), 1);
+            }
+        }
+    }
+}
+
+/// One that is gone again before the game could hear it, and what a debugger asks after its end.
+#[test]
+fn a_debugger_that_is_not_the_newest_gets_an_answer_and_changes_nothing() {
+    let mut game = Game::new(false);
+    let (tick, seen) = (game.line("this.count += 1;"), game.line("this.seen +="));
+    let (mut first, mut second, mut third) = (Client(1, 0), Client(2, 0), Client(3, 0));
+    first.come(&mut game, tick);
+    game.step();
+    assert!(game.host.is_stopped());
+    first.send(&mut game, "disconnect", json!({}));
+    second.come(&mut game, tick);
+    third.come(&mut game, seen);
+    let late = first.send(&mut game, "setBreakpoints", json!({"source":{"path":"/games/one/scripts/Game.hor"},"breakpoints":[]}));
+    let later = second.send(&mut game, "continue", json!({"threadId":1}));
+    for _ in 0..3 {
+        game.step();
+    }
+    for (client, seq) in [(&first, late), (&second, later)] {
+        let said = client.hears(&game);
+        let answers: Vec<_> = said.iter().filter(|m| m["request_seq"] == seq).collect();
+        assert!(matches!(answers[..], [one] if one["success"] == false), "{answers:?}");
+    }
+    assert!(second.hears(&game).iter().all(|m| m["event"] != "stopped"));
+    assert!((1..=second.1).all(|seq| second.hears(&game).iter().any(|m| m["request_seq"] == seq)));
+    third.assert_all_answered(&game);
+    let stops: Vec<_> = third.hears(&game).iter().filter(|m| m["event"] == "stopped").map(|m| m["body"]["hidl"]["line"].clone()).collect();
+    assert_eq!(stops, [json!(seen)]);
+}
+/// What somebody wants to know of a script that stands still.
+#[test]
+fn a_stopped_script_shows_what_it_has_and_answers_questions() {
+    for in_space in [false, true] {
+        let source = Game::new(in_space).source.replace(
+            "component Marks {",
+            r#"const LIMIT: int = 9;
+enum Mood { calm, angry(level: int) }
+struct Point { x: int = 1, y: float = 2.5 }
+class Bag { var items: list<int> = [1, 2]; var weight: float = 1.5; }
+component Marks {"#,
+        );
+        let source = source.replace("var seen: int = 0;", "var seen: int = 0; var bag: Bag = Bag(); var spot: Point = Point {}; var mood: Mood = Mood.angry(3); var friend: dynamic = null;");
+        let source = source.replace("let v = note(this.count) % 5;", "let v = note(this.count) % 5; let place = me.at; let twice_v = (n: int) => n * 2 + v; this.friend = scene.Lamp;");
+        let source = source.replace("    func on_hit(hit)", "    func reset(n: int): int { this.seen = n; return this.seen; }\n    func on_hit(hit)");
+        let mut game = Game::of(in_space, &source);
+        game.attach();
+        let when = json!([{"line":game.line("me.at = me.at + "),"condition":"me.name == \"Hero\""}]);
+        game.ask("setBreakpoints", json!({"source":{"path":"/games/one/scripts/Game.hor"},"breakpoints":when}));
+        game.step();
+        assert!(game.host.is_stopped());
+        let count = game.value("this.count");
+        let trace = game.ask("stackTrace", json!({"threadId":1}));
+        assert_eq!(trace["stackFrames"][0]["name"], "Walker.fixed_tick");
+        let scopes = game.ask("scopes", json!({"frameId":trace["stackFrames"][0]["id"]}));
+        let locals = scopes["scopes"][0]["variablesReference"].clone();
+        let part = |game: &mut Game, of: &Json, name: &str| {
+            let all = game.ask("variables", json!({"variablesReference":of}));
+            let all = all["variables"].as_array().unwrap().clone();
+            let found = all.iter().find(|v| v["name"] == name).cloned();
+            found.unwrap_or_else(|| panic!("no {name} in {all:?}"))
+        };
+        let this = part(&mut game, &locals, "this");
+        assert_eq!(this["type"], "Walker");
+        let text = this["value"].as_str().unwrap();
+        assert!(text.starts_with(&format!("Walker {{ stride: 2, begun: 12, count: {count}, seen: ")), "{text}");
+        let fields = game.ask("variables", json!({"variablesReference":this["variablesReference"]}));
+        let names: Vec<_> = fields["variables"].as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["stride", "begun", "count", "seen", "bag", "spot", "mood", "friend"]);
+        assert!(part(&mut game, &locals, "me")["value"].as_str().unwrap().starts_with("\"Hero\" {"));
+
+        for (question, answer) in [
+            ("this.count", count.as_str()),
+            ("this.bag", "Bag { items: [1, 2], weight: 1.5 }"),
+            ("this.bag.items[1]", "2"),
+            ("this.bag.items.length", "2"),
+            ("this.spot", "Point { x: 1, y: 2.5 }"),
+            ("this.mood", "Mood.angry(3)"),
+            ("this.mood == Mood.calm", "false"),
+            ("this.friend.name", "\"Lamp\""),
+            ("scene.Lamp.enabled", "true"),
+            ("world.query(drone).length < 9", "true"),
+            ("LIMIT + 1", "10"),
+            ("LIMIT > 5 ? 1 : 2", "1"),
+            ("clamp(100, 0, LIMIT)", "9"),
+            ("$\"{LIMIT}!\"", "\"9!\""),
+            ("twice_v(10) - v", "20"),
+            ("Point { x: 7 }", "Point { x: 7, y: 2.5 }"),
+            ("[1, 2, 3]", "[1, 2, 3]"),
+            ("me.marks.count", "2"),
+        ] {
+            assert_eq!(game.value(question), answer, "{question}");
+        }
+        // It may call what changes things, and nothing changes.
+        let before = game.value("total");
+        assert_ne!(game.value("note(1)"), before);
+        assert_eq!(game.value("total"), before);
+        let seen = game.value("this.seen");
+        assert_eq!(game.value("this.reset(7)"), "7");
+        assert_eq!((game.value("this.reset(7) + 1"), game.value("this.seen")), ("8".into(), seen));
+        let frame = trace["stackFrames"][0]["id"].clone();
+        for (question, why) in [
+            ("nothere", "Unknown name 'nothere'"),
+            ("this.nothere", "No member 'nothere' on this value"),
+            ("this.count = 3", "a watch changes nothing, set the value of the variable instead"),
+            ("1 +", "Expected an expression"),
+            ("LIMIT / 0", "Division by zero: 9 / 0"),
+        ] {
+            let answer = game.answer("evaluate", json!({"expression":question,"frameId":frame}));
+            assert_eq!(answer["message"], why, "{question}");
+        }
+
+        // Setting is for real, with the types the script has.
+        let set = |game: &mut Game, of: &Json, name: &str, value: &str| {
+            let answer = game.answer("setVariable", json!({"variablesReference":of,"name":name,"value":value}));
+            answer["body"]["value"].as_str().or(answer["message"].as_str()).unwrap().to_owned()
+        };
+        let object = this["variablesReference"].clone();
+        assert_eq!(set(&mut game, &object, "count", "9 * 5 - 5"), "40");
+        assert_eq!(set(&mut game, &object, "count", "\"x\""), "Field 'count' of Walker is int, not text");
+        assert_eq!(set(&mut game, &object, "mood", "Mood.calm"), "a new object exists only for the watch, not in the script");
+        assert_eq!(game.value("this.count"), "40");
+        let bag = part(&mut game, &object, "bag")["variablesReference"].clone();
+        assert_eq!(set(&mut game, &bag, "weight", "3"), "3");
+        let items = part(&mut game, &bag, "items")["variablesReference"].clone();
+        assert_eq!(set(&mut game, &items, "1", "50"), "50");
+        assert_eq!(game.value("this.bag"), "Bag { items: [1, 50], weight: 3 }");
+        let spot = part(&mut game, &object, "spot")["variablesReference"].clone();
+        assert!(set(&mut game, &spot, "x", "5").contains("set the variable that has it"));
+        assert_eq!(set(&mut game, &locals, "v", "4"), "4");
+        assert_eq!(set(&mut game, &locals, "v", "\"four\""), "the variable has a value of type int, not text");
+        let place = if in_space { ("(1, 2, 3)", "vec3(1, 2, 3)") } else { ("(1, 2)", "vec2(1, 2)") };
+        assert_eq!(set(&mut game, &locals, "place", place.0), place.1);
+        game.breakpoints(&[]);
+        game.ask("continue", json!({"threadId":1}));
+        game.step();
+        game.step();
+        assert!(game.said.iter().all(|m| m["event"] != "stopped" || m["body"]["reason"] == "breakpoint"));
+    }
+}
+
+#[test]
+fn a_breakpoint_asks_whatever_the_script_could() {
+    for in_space in [false, true] {
+        let source = Game::new(in_space).source;
+        let source = source.replace("component Marks", "func half(n: int): int { total = 0; return n / 2; }\ncomponent Marks");
+        let mut game = Game::of(in_space, &source);
+        game.attach();
+        let when = json!([{"line":game.line("this.seen +="),"condition":"half(this.count) > 0 && me.name == \"Lamp\""}]);
+        game.ask("setBreakpoints", json!({"source":{"path":"/games/one/scripts/Game.hor"},"breakpoints":when}));
+        for _ in 0..200 {
+            game.step();
+            if game.host.is_stopped() {
+                break;
+            }
+        }
+        assert!(game.host.is_stopped());
+        assert_eq!(game.value("me.name"), "\"Lamp\"");
+        assert_ne!(game.value("total"), "0");
+        assert!(game.said.iter().all(|m| m["event"] != "output"), "{:?}", game.said);
     }
 }

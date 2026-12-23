@@ -31,7 +31,7 @@ pub(super) struct Shelf {
 
 pub(super) fn ready(mesh: Arc<dyn MeshAsset>) -> ReadyMesh3D {
     let slots = ["left".to_string(), "right".to_string()];
-    ReadyMesh3D { mesh, slots: slots.into(), materials: [None].into(), textures: [].into() }
+    ReadyMesh3D { mesh, slots: slots.into(), texture_metres: [].into(), materials: [None].into(), textures: [].into() }
 }
 
 impl MeshLibrary3D for Shelf {
@@ -84,7 +84,7 @@ impl MeshLibrary3D for Shelf {
     fn outline(&self, _: &AssetPath) -> Option<ModelOutline> {
         let node = |i: usize| ImportedNode {
             name: String::new(),
-            parent: (i > 0).then_some(i - 1),
+            parent: i.checked_sub(1),
             transform: Affine3A::from_translation(if i > 0 { Vec3::X } else { Vec3::ZERO }),
             mesh: Some(usize::from(i > 0)),
         };

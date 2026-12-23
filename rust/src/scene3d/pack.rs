@@ -17,7 +17,9 @@ use crate::assets3d::{
 };
 use crate::components3d::{Material3D, NaniteMesh3D, PrototypeBlock3D, block_tree};
 use crate::content::{ContentStore, DiskSource};
-use crate::render3d::nanite::CookOptions;
+use crate::render3d::nanite::format::hash_matches;
+use crate::render3d::nanite::gpu::PAGE_BYTES;
+use crate::render3d::nanite::{CookOptions, MeshAsset};
 use crate::scene::World;
 
 /// What a finished game brings.
@@ -131,7 +133,17 @@ pub fn cook_game(
     let all = meshes.len() + named.len();
     let mut done = 0;
     for (source, ticket) in meshes {
-        match wait(|| service.state(ticket), &mut || progress(done, all))? {
+        let mut ticket = ticket;
+        let mut answer = wait(|| service.state(ticket), &mut || progress(done, all))?;
+        if let Ok(cooked) = &answer
+            && !has_whole_pages(&*cooked.mesh)
+        {
+            // It is cooked again by now, or can't be. The new one may be in another cache.
+            service.release(ticket);
+            ticket = service.request(source.clone(), options.clone());
+            answer = wait(|| service.state(ticket), &mut || progress(done, all))?;
+        }
+        match answer {
             Ok(cooked) => {
                 let name = cooked.file.file_name().unwrap_or_default().to_string_lossy();
                 game.files.insert(format!("{CACHE_DIRECTORY}/{name}"), cooked.file.clone());
@@ -174,14 +186,26 @@ pub fn cook_game(
     let pictures: Vec<TextureFile> = pictures.into_values().collect();
     finish_pictures(&pictures, &mut || progress(all, all))?;
     for picture in &pictures {
-        let file = if HAS_BC7 { picture.file.with_extension("bc7") } else { picture.file.clone() };
-        // Where the disk was full the picture itself does as well.
-        let file = if file.exists() { file } else { picture.file.clone() };
+        // Where the disk was full the picture itself does as well. Then the blocks may only have the small levels.
+        let file = picture.finished_blocks().unwrap_or_else(|| picture.file.clone());
         let name = file.file_name().unwrap_or_default().to_string_lossy();
         game.files.insert(format!("{CACHE_DIRECTORY}/{name}"), file.clone());
     }
     game.index = (format!("{CACHE_DIRECTORY}/{PACKED_INDEX}"), index.to_json());
     Some(game)
+}
+
+/// Whether the file of a mesh is all right, so that no game gets a page that can't be drawn. Has it cooked again if not.
+fn has_whole_pages(mesh: &dyn MeshAsset) -> bool {
+    let mut block = vec![0; PAGE_BYTES];
+    let mut whole = true;
+    for (page, record) in (0..).zip(mesh.pages()) {
+        if !mesh.read_page(page, &mut block).is_ok_and(|()| hash_matches(record, &block)) {
+            whole = false;
+            mesh.mend_page(page, &mut block);
+        }
+    }
+    whole
 }
 
 /// Makes the blocks a graphics card reads for all pictures, a few at a time.

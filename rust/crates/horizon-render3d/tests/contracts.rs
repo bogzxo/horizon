@@ -59,7 +59,7 @@ fn gpu_layouts_match_wgsl() {
     same_layout!(m, GpuView {
         view_proj, inv_view_proj, prev_view_proj, camera_pos, near, prev_camera_pos, lod_scale, planes, viewport,
         jitter, hzb_size, hzb_mips, flags, frame, instance_count, page_capacity, sw_max_px,
-        detail,
+        detail, wind, wind_before,
     });
     same_layout!(m, GpuInstance {
         world, prev_world, mesh, material_base, flags, entity, max_scale, prev_max_scale, tint, user,
@@ -123,8 +123,8 @@ fn gpu_constants_match_wgsl() {
     }
     macro_rules! constants { ($($name:ident),* $(,)?) => { [$((stringify!($name), gpu::$name)),*] } }
     let rust = constants![
-        NONE, VIEW_ORTHO, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, INSTANCE_VISIBLE, INSTANCE_MIRRORED, INSTANCE_NO_CONE,
-        INSTANCE_FORCE_MASKED, INSTANCE_NO_SHADOW, INSTANCE_NO_HOLES, INSTANCE_GLASS, INSTANCE_COARSER_SHIFT, INSTANCE_PART,
+        NONE, VIEW_ORTHO, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_COARSER_LEAVES, INSTANCE_VISIBLE, INSTANCE_MIRRORED, INSTANCE_NO_CONE,
+        INSTANCE_FORCE_MASKED, INSTANCE_NO_SHADOW, INSTANCE_NO_HOLES, INSTANCE_GLASS, INSTANCE_LEAVES, INSTANCE_SWAYS, INSTANCE_PHASE_SHIFT, INSTANCE_TURN_SHIFT, CLUSTER_SWAYS, SWAY_SHIFT, ROOM_SHIFT, INSTANCE_COARSER_SHIFT, INSTANCE_PART,
         INSTANCE_WHOLE, CLUSTER_MASKED, CLUSTER_BRICKS, PAGE_WORDS, MAX_TRIANGLES, QUEUE_CAP, CLUSTER_CAP, VISIBLE_CAP, REQUEST_CAP,
         C_NODES_P1, C_NODES_P2, C_OCCLUDED_INSTANCES, C_CLUSTERS, C_VISIBLE, C_RASTER, C_RASTER_P1, C_OVERFLOW,
         C_REQUESTS, C_TRIANGLES, BIN_OPAQUE, BIN_MASKED, BIN_SOFTWARE,
@@ -236,6 +236,65 @@ fn check_bindings(pass: &PassDesc, module: &naga::Module, info: &naga::valid::Fu
         };
         assert!(fits, "{place}, and the layout has {:?} there", slot.ty);
     }
+}
+
+/// The shaders that go through `own_shader` have no counter in their loops, so each loop has to end by itself. Whoever
+/// adds one here, or a file that calls `own_shader`, has looked for what ends it whatever is in the buffers. Section 5.6
+/// of the plan has the reasons.
+#[test]
+fn every_loop_of_our_own_shaders_is_known_to_end() {
+    const MAKERS: [&str; 4] = ["cull/mod.rs", "raster/hardware.rs", "raster/merge.rs", "raster/software.rs"];
+    const LOOPS: [&str; 11] = [
+        // Both ends are cut to the view.
+        "for (var y = lo.y; y <= hi.y; y++) {",
+        "for (var x = lo.x; x <= hi.x; x++) {",
+        // A fixed number of planes, corners, lists and bins, and the bits of a byte.
+        "for (var i = 0u; i < 5u; i++) {",
+        "for (var i = 0u; i < 8u; i++) {",
+        "for (var kind = 0u; kind < 4u; kind++) {",
+        "for (var bin = 0u; bin < 3u; bin++) {",
+        "for (var bit = 0u; bit < 8u; bit++) {",
+        // The clusters of a leaf, whose count has 5 bits.
+        "for (var i = 0u; i < found.count; i++) {",
+        // At most one node from each of the 64 invocations.
+        "for (var first = 0u; first < count; first += 8u) {",
+        // Both counts are 8 bits of the header.
+        "for (var index = local; index < vertices; index += 32u) {",
+        "for (var index = local; index < triangles; index += 32u) {",
+    ];
+    fn callers(folder: &std::path::Path, root: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                callers(&path, root, found);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && std::fs::read_to_string(&path).unwrap().contains("own_shader(")
+            {
+                found.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = vec![];
+    callers(&root, &root, &mut found);
+    found.sort();
+    assert_eq!(found, MAKERS);
+
+    use horizon_render3d::{cull, raster};
+    let passes = [cull::PASSES, raster::mesh::PASSES, raster::vertex::PASSES, raster::software::PASSES, raster::merge::PASSES];
+    let mut seen = [false; LOOPS.len()];
+    for pass in passes.into_iter().flatten() {
+        for line in pass.shader.iter().flat_map(|part| part.lines()) {
+            let code = line.split("//").next().unwrap();
+            let mut words = code.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+            if !words.any(|word| ["for", "while", "loop"].contains(&word)) {
+                continue;
+            }
+            let known = LOOPS.iter().position(|head| code.trim().starts_with(head));
+            seen[known.unwrap_or_else(|| panic!("{} has a loop nobody looked at: {line}", pass.entry))] = true;
+        }
+    }
+    assert_eq!(seen, [true; LOOPS.len()], "a loop that is gone can leave the list");
 }
 
 /// Every module's text parses with its neighbours, and none is left out of [`shaders`].

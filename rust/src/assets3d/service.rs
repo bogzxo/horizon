@@ -64,6 +64,17 @@ impl CookService {
         Self::with_kitchen(Kitchen::new(root.into()), work)
     }
 
+    /// For a finished game, whose cooked files came with it and can't be cooked again: `bring` writes the one of this
+    /// path again and says whether it could. It is called on a worker for a file that is damaged or gone.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn of_game(
+        root: impl Into<PathBuf>,
+        work: Arc<WorkScheduler>,
+        bring: impl Fn(&Path) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_kitchen(Kitchen::new(root.into()).bringing(bring), work)
+    }
+
     pub(super) fn with_kitchen(kitchen: Kitchen, work: Arc<WorkScheduler>) -> Self {
         let kitchen = Arc::new(kitchen);
         let cleaned = kitchen.clone();
@@ -274,7 +285,8 @@ impl CookService {
 
 /// Equal requests have equal keys.
 fn request_key(source: &MeshSource, options: &CookOptions, keep: Keep) -> String {
-    let options = (options.collision_error.to_bits(), options.sdf_resolution, options.min_grid_step.to_bits());
+    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant } = options;
+    let options = (collision_error.to_bits(), min_grid_step.to_bits(), plant);
     let source = match source {
         MeshSource::File(path) => format!("{path:?}"),
         MeshSource::Block(spec) => match spec.canonical().0 {
@@ -666,18 +678,17 @@ fn start<T: Clone + Send + 'static>(title: &str, order: &Order<T>, queue: &Arc<Q
     job
 }
 
-/// Runs the cooker's jobs on a few of the workers, and turns them into progress. The cooker asks for one batch for
-/// the clusters of the source and then for one after the other with ever fewer triangles, without saying how many.
-/// So the first batch counts for a third and each one after it for half of what is left.
+/// Runs the cooker's jobs on a few of the workers, and passes on what it says about its progress.
 pub(super) struct Lanes {
     queue: Arc<Queue>,
     live: Arc<Live>,
-    from: Mutex<Option<f32>>,
+    /// The progress at which the cooker began.
+    from: OnceLock<f32>,
 }
 
 impl Lanes {
     pub fn new(queue: Arc<Queue>, live: Arc<Live>) -> Self {
-        Self { queue, live, from: Mutex::new(None) }
+        Self { queue, live, from: OnceLock::new() }
     }
 
     /// Calls `lane` on as many threads as this cook may have now, the caller's among them.
@@ -693,11 +704,42 @@ impl Lanes {
 // Only the kitchen asks for it, and there is none on the web.
 #[cfg(not(target_arch = "wasm32"))]
 impl Lanes {
+    /// Lanes for the same cook at another time, `None` if the service is gone by then.
+    pub fn later(&self) -> impl Fn(&Arc<Live>) -> Option<Lanes> + Send + Sync + 'static {
+        let queue = Arc::downgrade(&self.queue);
+        move |live| Some(Lanes::new(queue.upgrade()?, live.clone()))
+    }
+
     /// Calls `job` once with each number below `count`, on all lanes, and returns when all are done.
     pub fn each(&self, count: usize, job: impl Fn(usize) + Send + Sync + 'static) {
-        let next = AtomicUsize::new(0);
+        let (next, job) = (Arc::new(AtomicUsize::new(0)), Arc::new(job));
+        loop {
+            let left = count.saturating_sub(next.load(Ordering::Relaxed));
+            if left == 0 {
+                return;
+            }
+            // Other cooks may end while this one goes on. Then all lanes stop, to go on as twice as many.
+            let lanes = self.queue.lanes().min(left);
+            let (queue, next, job) = (self.queue.clone(), next.clone(), job.clone());
+            self.spread(lanes, move |_| {
+                while queue.lanes() < lanes * 2 || left < lanes * 2 {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= count {
+                        return;
+                    }
+                    job(index);
+                }
+            });
+        }
+    }
+}
+
+impl Jobs for Lanes {
+    fn run(&self, count: usize, job: Arc<dyn Fn(usize) + Send + Sync>) {
+        let (live, next) = (self.live.clone(), AtomicUsize::new(0));
         let lane = move |_| {
-            loop {
+            // What is skipped here makes the cooker stop as well.
+            while !live.is_cancelled() {
                 let index = next.fetch_add(1, Ordering::Relaxed);
                 if index >= count {
                     return;
@@ -707,33 +749,10 @@ impl Lanes {
         };
         self.spread(count, lane);
     }
-}
 
-impl Jobs for Lanes {
-    fn run(&self, count: usize, job: Arc<dyn Fn(usize) + Send + Sync>) {
-        let (from, share) = {
-            let mut from = locked(&self.from);
-            let (start, share) = match *from {
-                None => (self.live.progress(), (1.0 - self.live.progress()) / 3.0),
-                Some(start) => (start, (1.0 - start) / 2.0),
-            };
-            *from = Some(start + share);
-            (start, share)
-        };
-        let (live, next, done) = (self.live.clone(), AtomicUsize::new(0), AtomicUsize::new(0));
-        let lane = move |_| {
-            // What is skipped here makes the cooker stop as well.
-            while !live.is_cancelled() {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                if index >= count {
-                    return;
-                }
-                job(index);
-                let done = done.fetch_add(1, Ordering::Relaxed) + 1;
-                live.report(from + share * done as f32 / count as f32);
-            }
-        };
-        self.spread(count, lane);
+    fn reached(&self, share: f32) {
+        let from = *self.from.get_or_init(|| self.live.progress());
+        self.live.report(from + (1.0 - from) * share);
     }
 }
 

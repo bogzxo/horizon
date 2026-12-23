@@ -3,6 +3,7 @@
 
 use std::mem::offset_of;
 
+use horizon_graphics::own_shader;
 use horizon_nanite::gpu::{BIN_SOFTWARE, GpuFrameArgs, GpuRasterParams, GpuView};
 use wgpu::{BindGroupLayoutEntry, ShaderStages, StorageTextureAccess, TextureFormat};
 
@@ -10,7 +11,7 @@ use crate::frame::{FrameContext, Occlusion};
 use crate::pass::*;
 use crate::raster::geometry_bindings;
 use crate::resources::{Gpu, uniform_buffer};
-use crate::shaders::{BRICK, COMMON, GEOMETRY, SOFTWARE, SOFTWARE32, SOFTWARE64, SOFTWARE64_TEXTURE};
+use crate::shaders::{BRICK, COMMON, GEOMETRY, SOFTWARE, SOFTWARE32, SOFTWARE64, SOFTWARE64_TEXTURE, WIND};
 use crate::{Caps3D, HardwareRaster, Settings3D, SoftwareRaster};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -29,17 +30,17 @@ const fn variant(
 
 /// S64, S64T and S32, in this order.
 pub const PASSES: &[PassDesc] = &[
-    variant(&[], &[COMMON, GEOMETRY, SOFTWARE, BRICK, SOFTWARE64], &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)]]),
+    variant(&[], &[COMMON, GEOMETRY, WIND, SOFTWARE, BRICK, SOFTWARE64], &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)]]),
     variant(
         &["cs_forget"],
-        &[COMMON, GEOMETRY, SOFTWARE, BRICK, SOFTWARE64_TEXTURE],
+        &[COMMON, GEOMETRY, WIND, SOFTWARE, BRICK, SOFTWARE64_TEXTURE],
         &[
             VIEW,
             &geometry_bindings(C, C),
             &[storage_texture(0, C, StorageTextureAccess::Atomic, TextureFormat::R64Uint)],
         ],
     ),
-    variant(&[], &[COMMON, GEOMETRY, SOFTWARE, BRICK, SOFTWARE32], &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)]]),
+    variant(&[], &[COMMON, GEOMETRY, WIND, SOFTWARE, BRICK, SOFTWARE32], &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)]]),
 ];
 
 /// Bytes a pixel takes, whichever way it is kept.
@@ -172,10 +173,8 @@ impl Variant {
     fn with(gpu: &Gpu, desc: &PassDesc, source: String) -> Self {
         let layouts = desc.bind_group_layouts(&gpu.device);
         let layout = desc.pipeline_layout(&gpu.device, &layouts);
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(desc.entry),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
+        let source = wgpu::ShaderSource::Wgsl(source.into());
+        let module = own_shader(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(desc.entry), source });
         let fused = u8::from(gpu.device.adapter_info().backend == wgpu::Backend::Dx12);
         let constants = [("FUSED_WORLD", f64::from(fused))];
         let pipeline = |entry: &str| {

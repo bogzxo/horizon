@@ -5,12 +5,17 @@
 /// Texels a cluster may reach past a page. The fragments there are thrown away, which costs less than cutting
 /// the triangles. Clusters that reach further are cut.
 const GUARD = 128.0;
+/// More than all rounding in the comparison of an error with its limit.
+const ROUGHLY = 1.001;
 
-/// Whether the cluster stands in for a finer one that isn't in memory yet.
+/// Whether the cluster stands in for a finer one that isn't in memory yet. Only the culling decides which geometry is
+/// asked for, and its stamp says that it did so in this frame. Without the stamp a rounding here that differs from the one
+/// there would leave a page waiting for geometry that nobody asks for. The error only sorts out what others asked for.
 fn is_rough(c: GpuClusterHeader, instance: u32, aim: u32) -> bool {
     let view = view_of_aim(aim);
     if c.child_page == NONE || page_slots[c.child_page] != NONE { return false; }
-    let error = c.self_error * instances[instance].max_scale * lod_scale_of(aim);
+    if page_slots[shadows.page_capacity + c.child_page] != shadows.stamp { return false; }
+    let error = c.self_error * instances[instance].max_scale * lod_scale_of(aim) * ROUGHLY;
     if page_views[view].kind == 0u { return error > 1.0; }
     let away = length(to_world(instances[instance].world, c.lod_sphere.xyz) - page_views[view].origin);
     return error > max(away - c.lod_sphere.w * instances[instance].max_scale, page_views[view].near);
@@ -23,9 +28,9 @@ fn bin_of(foot: Footprint, place: vec2<u32>, masked: u32) -> u32 {
 
 // FXC can't write to a place in a vector or an array that is only known at run time, in a loop.
 fn one_in(bin: u32) -> vec4<u32> { return vec4<u32>(vec4<u32>(bin) == vec4<u32>(0u, 1u, 2u, 3u)); }
-fn take_pairs(bin: u32, count: u32) -> u32 {
+fn take_pairs(counter: u32, count: u32) -> u32 {
     if count == 0u { return 0u; }
-    return atomicAdd(&state[S_PAIRS + bin], count);
+    return atomicAdd(&state[counter], count);
 }
 
 @compute @workgroup_size(64)
@@ -33,7 +38,9 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     let at = number(group, local);
     if at >= min(counters[C_VISIBLE], VISIBLE_CAP) { return; }
     let item = visible_clusters[at];
-    let aim = item.instance >> VIEW_SHIFT;
+    let aim = aim_in(item.instance);
+    let moves = (item.instance & MOVER) != 0u;
+    let wants = select(DRAWN_STILL, DRAWN_ANY, moves);
     let instance = item.instance & ((1u << VIEW_SHIFT) - 1u);
     let c = headers[item.cluster];
     let world = instances[instance].world;
@@ -49,24 +56,34 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     let is_masked = (flags & INSTANCE_NO_HOLES) == 0u && (((c.layout_bits >> 8u) & 1u) != 0u || (flags & INSTANCE_FORCE_MASKED) != 0u);
     let masked = select(BIN_OPAQUE, BIN_MASKED, is_masked);
     var next = vec4<u32>(0u);
+    var next_under = vec4<u32>(0u);
     // Counts, takes its places, and then fills them.
     for (var round = 0u; round < 2u; round++) {
         for (var row = found.lo.y; row <= found.hi.y; row++) {
             for (var column = found.lo.x; column <= found.hi.x; column++) {
                 let page = page_at(aim, vec2<u32>(column, row));
-                if !is_drawn(page) { continue; }
+                if !is_drawn(wants, page) { continue; }
                 let bin = bin_of(foot, vec2<u32>(column, row), masked);
-                if round == 1u { put_pair(bin, next[bin], at, page, rough); }
-                next += one_in(bin);
+                let under = !moves && is_drawn(DRAWN_UNDER, page);
+                if round == 1u { put_pair(bin, select(next[bin], next_under[bin], under), at, page, rough, under, moves); }
+                if under { next_under += one_in(bin); } else { next += one_in(bin); }
             }
         }
         if round == 0u {
-            next = vec4<u32>(take_pairs(0u, next.x), take_pairs(1u, next.y), take_pairs(2u, next.z), take_pairs(3u, next.w));
+            next = vec4<u32>(take_pairs(S_PAIRS, next.x), take_pairs(S_PAIRS + 1u, next.y), take_pairs(S_PAIRS + 2u, next.z),
+                take_pairs(S_PAIRS + 3u, next.w));
+            next_under = vec4<u32>(take_pairs(S_UNDER_PAIRS, next_under.x), take_pairs(S_UNDER_PAIRS + 1u, next_under.y),
+                take_pairs(S_UNDER_PAIRS + 2u, next_under.z), take_pairs(S_UNDER_PAIRS + 3u, next_under.w));
         }
     }
 }
-fn put_pair(bin: u32, at: u32, visible: u32, page: u32, rough: bool) {
+fn put_pair(bin: u32, at: u32, visible: u32, page: u32, rough: bool, under: bool, moves: bool) {
     let slot = pages[page] - 1u;
-    if at < pairs_cap(bin) { pairs[pairs_from(bin) + at] = visible | (slot << 19u); }
+    let cap = pairs_cap(bin);
+    if at < cap {
+        pairs[pairs_from(bin) + select(at, cap - 1u - at, under)] = visible | (slot << PAIR_SLOT) | select(0u, PAIR_UNDER, under);
+    }
+    atomicAdd(&state[S_WORK + slot * 2u + u32(moves)], select(1u, WORK_FAR, bin >= 2u));
+    if moves { atomicOr(&state[S_MIXED + slot / 32u], 1u << (slot % 32u)); }
     if rough { atomicOr(&state[S_ROUGH + slot / 32u], 1u << (slot % 32u)); }
 }

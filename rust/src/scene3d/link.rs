@@ -15,6 +15,7 @@ use crate::core::Stopwatch;
 use crate::graphics::GraphicsDevice;
 use crate::render3d::grass::GrassField;
 use crate::render3d::nanite::gpu::{GpuEnvironment, GpuLight, GpuMaterial};
+use crate::render3d::wind::Wind;
 use crate::render3d::{
     Caps3D, DebugView, GpuLayers, LightStore, PageJobs, PickAnswer, PickTicket, Render3D, RenderWorld3D, Settings3D,
     Stats3D, View3D,
@@ -227,6 +228,7 @@ pub struct SceneRenderer3D {
     looks: Vec<([u32; 2], Settings3D, DebugView)>,
     lines: Vec<Option<[f32; 3]>>,
     shine: Shine,
+    wind: Option<Wind>,
     card: Option<CardLog>,
 }
 
@@ -354,6 +356,7 @@ impl SceneRenderer3D {
             looks: vec![],
             lines: vec![],
             shine: Shine::default(),
+            wind: None,
             card: CardLog::on(device),
         }
     }
@@ -440,7 +443,9 @@ impl SceneRenderer3D {
             // One that never got here may have brought anything.
             || frame.epoch > frame.link.drawn() + 1
             || !frame.views.iter().all(still)
-            || self.shine.changes(frame);
+            || self.shine.changes(frame)
+            // What sways is somewhere else at every moment.
+            || self.wind.replace(frame.wind).is_some_and(|before| before != frame.wind && (before.blows() || frame.wind.blows()));
         let look = |view: &View3D| (view.extent, view.settings.clone(), view.debug);
         let same = !switched && self.looks.iter().cloned().eq(frame.views.iter().map(look));
         if !same {

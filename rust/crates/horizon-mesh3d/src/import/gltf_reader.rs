@@ -21,12 +21,13 @@ use crate::TriMesh;
 use crate::weld::{fill_flat_normals, fill_normals};
 
 /// Extensions a file may require. The others change what the mesh is, so without them it would be wrong.
-const KNOWN_EXTENSIONS: [&str; 7] = [
+const KNOWN_EXTENSIONS: [&str; 8] = [
     "KHR_materials_clearcoat",
     "KHR_materials_emissive_strength",
     "KHR_materials_ior",
     "KHR_materials_transmission",
     "KHR_materials_unlit",
+    "KHR_materials_volume",
     "KHR_mesh_quantization",
     "KHR_texture_transform",
 ];
@@ -684,6 +685,17 @@ fn read_material(material: &json::Material, index: usize, textures: Textures) ->
         clearcoat.and_then(|c| c.get(field)).and_then(serde_json::Value::as_f64).map_or(0.0, |v| share(v as f32, 0.0))
     };
 
+    // A body of glass or of a liquid colours what goes through it, the more the thicker it is.
+    let volume = extensions.and_then(|e| e.others.get("KHR_materials_volume")).filter(|_| transmission > 0.0);
+    let volume_number = |field: &str| volume?.get(field)?.as_f64().map(|v| v as f32).filter(|v| *v > 0.0);
+    let thickness = volume_number("thicknessFactor");
+    if let (Some(thickness), Some(distance)) = (thickness, volume_number("attenuationDistance")) {
+        let color = volume.and_then(|v| v.get("attenuationColor")).and_then(serde_json::Value::as_array);
+        for (channel, color) in base_color.as_mut().iter_mut().zip(color.into_iter().flatten().take(3)) {
+            *channel *= share(color.as_f64().unwrap_or(1.0) as f32, 1.0).powf((thickness / distance).min(1e6));
+        }
+    }
+
     // A plain scale stays a number the artist can change. Anything more goes into the mesh's own UVs.
     let transform = textures.transform.unwrap_or(UvTransform::PLAIN);
     let only_scale = transform.offset == Vec2::ZERO && transform.rotation == 0.0;
@@ -707,6 +719,7 @@ fn read_material(material: &json::Material, index: usize, textures: Textures) ->
         clearcoat: clearcoat("clearcoatFactor"),
         clearcoat_roughness: clearcoat("clearcoatRoughnessFactor"),
         opacity: opacity * (1.0 - transmission),
+        filled: if thickness.is_some() { 1.0 } else { 0.0 },
         ior: extensions.and_then(|e| e.ior.as_ref()).map_or(1.5, |i| number(i.ior.0, 1.0, 5.0, 1.5)),
         alpha_cutout: if mode == AlphaMode::Mask {
             share(material.alpha_cutoff.unwrap_or_default().0, 0.5)

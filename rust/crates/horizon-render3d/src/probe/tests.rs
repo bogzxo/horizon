@@ -64,3 +64,89 @@ fn reflections_can_be_switched_off() {
         assert_eq!(width(&stage.targets), (1, 1));
     });
 }
+
+/// A mirror ball stands beside the middle of a room whose walls have two colours each. With only a reflection probe, whose
+/// picture was taken from the middle, it shows every wall where the ray meets it. A window in the box is the sky's.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_ball_mirrors_the_room_of_its_box() {
+    const HALF: Vec3 = Vec3::new(3.0, 2.0, 4.0);
+    const SPLIT: f32 = 0.6;
+    // Of the wall across an axis, on its near or far side, below or above the split of the next axis.
+    let color = |axis: usize, far: bool, above: bool| {
+        let mut color = Vec3::splat(if above { 0.15 } else { 0.4 });
+        color[axis] = if far { 0.9 } else { 0.6 };
+        color
+    };
+    Rig::each(module_path!(), "a_ball_mirrors_the_room_of_its_box", |rig| {
+        let (ball, radius) = (Vec3::new(1.2, -0.5, -1.5), 0.4);
+        let camera = looking(Vec3::new(-0.6, 0.3, 0.8), ball);
+        let settings = Settings3D { gtao: false, bloom: false, taa: false, reflections: false, ..Default::default() };
+        let mut stage = Stage::new(&rig, View3D { extent: SIZE, camera, previous: camera, cut: false, settings, ..Default::default() });
+        stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], ..Zeroable::zeroed() };
+        let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+        for (axis, far, above) in (0..12).map(|i| (i / 4, i & 1 == 1, i & 2 == 2)) {
+            let next = (axis + 1) % 3;
+            let (mut lo, mut hi) = (-HALF - 0.2, HALF + 0.2);
+            if far { lo[axis] = HALF[axis] } else { hi[axis] = -HALF[axis] }
+            if above { lo[next] = SPLIT } else { hi[next] = SPLIT }
+            let [r, g, b] = color(axis, far, above).into();
+            let unlit = GpuMaterial { base_color: [r, g, b, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+            stage.place(cube, (lo + hi) * 0.5, Quat::IDENTITY, hi - lo, unlit);
+        }
+        let round = stage.cook(&primitives::sphere(radius, 256));
+        let mirror = GpuMaterial { base_color: [1.0; 4], metallic: 1.0, roughness: 0.0, ..Default::default() };
+        stage.place(round, ball, Quat::IDENTITY, Vec3::ONE, mirror);
+        stage.settle(&rig);
+        let dark = stage.shoot(&rig);
+
+        // The box is turned, and so are its sides, so the room stays the same.
+        let turn = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        stage.world.probes.push(crate::ReflectionProbe {
+            entity: 1,
+            position: Vec3::ZERO,
+            rotation: turn,
+            half_extent: Vec3::new(HALF.z, HALF.y, HALF.x),
+            blend: 0.01,
+            priority: 0,
+            always: false,
+        });
+        for _ in 0..80 {
+            stage.shoot(&rig);
+        }
+        assert_eq!(stage.passes.probe.left(), 0, "{}: the picture is still not there", rig.name);
+        let shot = stage.shoot(&rig);
+
+        let back = crate::view::view_projection(&camera, 1.6, glam::Vec2::ZERO).inverse();
+        let first = |from: Vec3, way: Vec3, center: Vec3, radius: f32| {
+            let (b, c) = ((from - center).dot(way), (from - center).length_squared() - radius * radius);
+            (b * b > c).then(|| -b - (b * b - c).sqrt()).filter(|t| *t > 0.0)
+        };
+        let (mut seen, mut off, mut was) = (0, 0, 0.0f32);
+        for (i, (light, before)) in shot.hdr.iter().zip(&dark.hdr).enumerate() {
+            let ndc = Vec3::new((i % 640) as f32 + 0.5, (i / 640) as f32 + 0.5, 0.0) / Vec3::new(320.0, -200.0, 1.0) + Vec3::new(-1.0, 1.0, 0.5);
+            let way = back.project_point3(ndc).normalize();
+            let Some(far) = first(camera.position, way, ball, radius) else { continue };
+            let p = camera.position + way * far;
+            let n = (p - ball) / radius;
+            if n.dot(-way) < 0.25 {
+                continue;
+            }
+            let mirrored = way - n * 2.0 * way.dot(n);
+            let walls = (HALF * mirrored.signum() - p) / mirrored;
+            let hit = p + mirrored * walls.min_element();
+            // The ball stands in the picture too, and its edge.
+            if first(Vec3::ZERO, hit.normalize(), ball, radius * 1.15).is_some() {
+                continue;
+            }
+            let axis = (0..3).find(|a| walls[*a] == walls.min_element()).unwrap();
+            let want = color(axis, mirrored[axis] > 0.0, hit[(axis + 1) % 3] > SPLIT);
+            seen += 1;
+            off += u32::from(light.distance(want) > 0.05);
+            was = was.max(before.max_element());
+        }
+        println!("{}: {off} of {seen} pixels show another wall, without the box at most {was:.3}", rig.name);
+        assert!(seen > 4_000 && was < 0.01, "{}", rig.name);
+        assert!((off as f32) < seen as f32 * 0.04, "{}: {off} of {seen} pixels", rig.name);
+    });
+}

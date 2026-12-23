@@ -50,8 +50,8 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
         if clip.w <= 0.0 || clip.z >= clip.w || clip.z <= 0.0 { continue; }
         let at = (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy;
         let reach = min(half_cell / clip.w, MOST_CELL_PX);
-        // Far off the screen the numbers would not fit an i32.
-        if any(at < vec2<f32>(-MOST_CELL_PX)) || any(at > view.viewport.xy + MOST_CELL_PX) { continue; }
+        // Far off the screen the numbers would not fit an i32. Asked this way round, what is no number stays out too.
+        if !(all(at >= vec2<f32>(-MOST_CELL_PX)) && all(at <= view.viewport.xy + MOST_CELL_PX)) { continue; }
         let lo = max(vec2<i32>(ceil(at - reach - 0.5)), vec2<i32>(0));
         let hi = min(vec2<i32>(ceil(at + reach - 0.5)) - 1, last);
         let depth = bitcast<u32>(clip.z / clip.w);

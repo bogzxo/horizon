@@ -19,6 +19,7 @@ use horizon_nanite::gpu::GpuView;
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
 pub use self::work::draw_probes;
+pub(crate) use self::work::light_of;
 pub(crate) use self::grid::GpuVolumes;
 use self::ease::{Behind, Easing};
 use self::grid::Grid;
@@ -339,6 +340,8 @@ impl Gi {
         let mut volumes = GpuVolumes::zeroed();
         // A face sees no light at all where the probes have none yet. The sky would come through the walls.
         volumes.fill(&field.grids, ctx.view.camera.position, ctx.targets.capture);
+        let environment = ctx.environment();
+        volumes.ambient = environment.ambient.map(|a| a * std::f32::consts::PI / environment.gi_intensity.max(1.0e-3));
         volumes.tiles = [COLUMNS, field.light.texture.height() / TILE];
         ctx.gpu.queue.write_buffer(&view.volumes, 0, bytemuck::bytes_of(&volumes));
         let mut pass = ctx

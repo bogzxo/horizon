@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use bytemuck::Zeroable;
 use horizon_core::log_warning;
+use horizon_nanite::format::check_tables;
 use horizon_nanite::gpu::*;
 use horizon_nanite::page::root_pages;
 use horizon_nanite::{MeshAsset, bvh_levels, gpu_mesh};
@@ -36,6 +37,9 @@ use residency::{Change, Fault, Residency};
 
 /// Streaming records copies only.
 pub const PASSES: &[PassDesc] = &[];
+
+/// The geometry heap grows by a multiple of these pages, 8 MiB.
+const HEAP_STEP: u32 = 64;
 
 /// Pages that go to the GPU in one frame, 4 MiB.
 const UPLOADS: usize = 32;
@@ -81,6 +85,8 @@ pub struct Stream {
     readback: ReadBack,
     arrivals: Vec<Arrival>,
     requests: Vec<[u32; 2]>,
+    /// What [`want`](Self::want) was given since.
+    wanted: Vec<[u32; 2]>,
     counters: Vec<[u32; COUNTER_WORDS as usize]>,
     stats: StreamStats,
     levels: u32,
@@ -105,6 +111,7 @@ impl Stream {
             readback: ReadBack::default(),
             arrivals: vec![],
             requests: vec![],
+            wanted: vec![],
             counters: vec![],
             stats: StreamStats::default(),
             levels: 0,
@@ -129,7 +136,29 @@ impl Stream {
         }
         self.receive();
         self.read_reports(gpu);
+        self.make_room(gpu, scene);
         self.ask(jobs);
+    }
+
+    /// Makes the geometry heap larger, by a quarter at least, when what is in use and what is asked for doesn't fit.
+    fn make_room(&mut self, gpu: &Gpu, scene: &mut SceneResources) {
+        let Some(residency) = &mut self.residency else { return };
+        let (now, most) = (scene.capacity.heap_pages, scene.most_heap_pages);
+        if now >= most || self.pending.is_empty() && self.requests.is_empty() {
+            return;
+        }
+        // Coarsest levels that aren't there yet count too, because they all have to come.
+        let absent = self.pending.iter().filter_map(|id| self.meshes[*id as usize].as_ref());
+        let absent = absent.flat_map(|mesh| &mesh.roots).filter(|page| !residency.is_resident(**page)).count();
+        let needed = residency.needed(self.frame) + absent + residency::MAX_READS;
+        if needed <= now as usize {
+            return;
+        }
+        let wanted = (needed as u32).max(now + now / 4).next_multiple_of(HEAP_STEP).min(most);
+        resize(gpu, &mut scene.geometry_heap, "geometry heap", PAGE_BYTES, now, wanted);
+        scene.capacity.heap_pages = wanted;
+        scene.changed();
+        residency.grow(wanted);
     }
 
     fn register(&mut self, gpu: &Gpu, scene: &mut SceneResources, handle: u32, asset: &Arc<dyn MeshAsset>) {
@@ -145,6 +174,9 @@ impl Stream {
         let counts = [asset.clusters().len(), asset.bvh().len(), asset.pages().len()];
         if counts.contains(&0) {
             return refuse("it is empty");
+        }
+        if let Err(error) = check_tables(&**asset) {
+            return refuse(&error.to_string());
         }
         let [clusters, nodes, pages] = counts.map(|count| u32::try_from(count).unwrap_or(u32::MAX));
         let limits = gpu.device.limits();
@@ -198,10 +230,10 @@ impl Stream {
             residency.register(id as u32, pages.start, asset.pages(), asset.page_parents(), &roots);
         }
         self.pinned += roots.len();
-        if self.pinned > scene.capacity.heap_pages as usize {
+        if self.pinned > scene.most_heap_pages as usize {
             log_warning!(
                 "The geometry heap has {} pages, and the coarsest levels of all meshes need {}. Some will not be drawn.",
-                scene.capacity.heap_pages,
+                scene.most_heap_pages,
                 self.pinned
             );
         }
@@ -271,6 +303,7 @@ impl Stream {
             stats.pages_missing =
                 report.requests[..asked].iter().filter(|[page, _]| !residency.is_resident(*page)).count() as u32;
         });
+        requests.append(&mut self.wanted);
         // The largest error first. All errors are positive, so their bits are in the same order.
         requests.sort_unstable_by_key(|[page, error]| (std::cmp::Reverse(*error), *page));
     }
@@ -342,6 +375,21 @@ impl Stream {
         self.readback.record(ctx, self.pages.end());
     }
 
+    /// Asks for pages that something else than a view of this world misses, with the bits of their errors.
+    pub fn want(&mut self, pages: &[[u32; 2]]) {
+        self.wanted.extend_from_slice(pages);
+    }
+
+    /// Whether any page is on its way.
+    pub fn is_reading(&self) -> bool {
+        !self.wanted.is_empty() || self.residency.as_ref().is_some_and(Residency::is_reading)
+    }
+
+    /// Pages that ever came. If it is the same as before, nothing looks finer than it did.
+    pub fn came(&self) -> u64 {
+        self.residency.as_ref().map_or(0, Residency::came)
+    }
+
     /// Levels of the deepest hierarchy that is registered.
     pub fn bvh_levels(&self) -> u32 {
         self.levels
@@ -396,15 +444,20 @@ fn grow(gpu: &Gpu, buffer: &mut wgpu::Buffer, label: &str, size: usize, capacity
     while wanted < u64::from(needed) {
         wanted *= 2;
     }
-    let wanted = wanted.min(most);
-    let larger = storage_buffer(gpu, label, wanted * size as u64);
+    let wanted = wanted.min(most) as u32;
+    resize(gpu, buffer, label, size, *capacity, wanted);
+    *capacity = wanted;
+    true
+}
+
+/// Replaces a buffer by a larger one and keeps what is in it.
+fn resize(gpu: &Gpu, buffer: &mut wgpu::Buffer, label: &str, size: usize, old: u32, new: u32) {
+    let larger = storage_buffer(gpu, label, u64::from(new) * size as u64);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    encoder.copy_buffer_to_buffer(buffer, 0, &larger, 0, u64::from(*capacity) * size as u64);
+    encoder.copy_buffer_to_buffer(buffer, 0, &larger, 0, u64::from(old) * size as u64);
     // Writes to the old buffer that are still in the queue go before this.
     gpu.queue.submit([encoder.finish()]);
     *buffer = larger;
-    *capacity = wanted as u32;
-    true
 }
 
 #[cfg(test)]

@@ -19,13 +19,14 @@ use crate::frame::FrameContext;
 use crate::late::Late;
 use crate::pass::*;
 use crate::resources::*;
-use crate::shaders::{COMMON, GEOMETRY, RESOLVE, TYPES};
+use crate::shaders::{COMMON, GEOMETRY, RESOLVE, TYPES, WIND};
 use crate::sky::bind;
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 const V: ShaderStages = ShaderStages::VERTEX;
+const F: ShaderStages = ShaderStages::FRAGMENT;
 const VF: ShaderStages = ShaderStages::VERTEX_FRAGMENT;
-const SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, RESOLVE, include_str!("grass.wgsl")];
+const SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, include_str!("grass.wgsl")];
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
@@ -43,6 +44,14 @@ pub const PASSES: &[PassDesc] = &[
         max_storage: 2,
         shader: SHADER,
         groups: &[DRAW_GROUP],
+    },
+    PassDesc {
+        entry: "vs_grass_ground",
+        also: &["fs_grass_ground"],
+        kind: PassKind::Draw,
+        max_storage: 1,
+        shader: SHADER,
+        groups: &[&[uniform::<GpuView>(0, F), uniform::<GpuField>(1, F), storage(2, F), texture_depth(6, F)]],
     },
 ];
 const DRAW_GROUP: &[BindGroupLayoutEntry] = &[uniform::<GpuView>(0, VF), uniform::<GpuField>(1, VF), storage(2, V), storage(5, V)];
@@ -63,7 +72,7 @@ pub struct GrassField {
     pub spacing: f32,
     /// Samples in a row, and rows.
     pub size: [u32; 2],
-    /// See [`GrassField::sample`]. A new `Arc` is uploaded, and the same one is not looked at again.
+    /// See [`GrassField::sample`] and [`GrassField::shorter`]. A new `Arc` is uploaded, and the same one is not looked at again.
     pub samples: Arc<[u32]>,
     /// The height of the lowest sample, and from there to the highest, in metres.
     pub low: f32,
@@ -90,8 +99,8 @@ impl Default for GrassField {
             low: 0.0,
             range: 0.0,
             blade_height: 0.35,
-            blade_width: 0.008,
-            blades: 300.0,
+            blade_width: 0.01,
+            blades: 600.0,
             full: 8.0,
             reach: 80.0,
             root: [0.03, 0.06, 0.015],
@@ -105,6 +114,11 @@ impl GrassField {
     pub fn sample(height: f32, density: f32) -> u32 {
         let part = |v: f32, most: f32| (v.clamp(0.0, 1.0) * most + 0.5) as u32;
         part(height, 65535.0) | part(density, 255.0) << 16
+    }
+
+    /// The same place with shorter blades. `by` is the share that is taken off, so 0 leaves them as they are.
+    pub fn shorter(sample: u32, by: f32) -> u32 {
+        sample & 0x00ff_ffff | ((by.clamp(0.0, 1.0) * 255.0 + 0.5) as u32) << 24
     }
 
     /// Whether there is anything to draw. A field with too few samples has nothing.
@@ -154,8 +168,9 @@ impl From<&GrassField> for GpuField {
 
 /// Made with the first grass, so a world without any pays nothing.
 struct Kit {
-    layouts: [wgpu::BindGroupLayout; 2],
+    layouts: [wgpu::BindGroupLayout; 3],
     pick: wgpu::ComputePipeline,
+    darken: wgpu::RenderPipeline,
     /// By detail.
     draw: [wgpu::RenderPipeline; 3],
 }
@@ -166,11 +181,13 @@ struct Patch {
     made_for: u64,
     /// The samples that were uploaded, held so that no other ones can get their address.
     samples: Arc<[u32]>,
+    land: wgpu::Buffer,
     uniform: wgpu::Buffer,
     /// Arguments of the three draws.
     draws: wgpu::Buffer,
     pick: wgpu::BindGroup,
     draw: wgpu::BindGroup,
+    darken: wgpu::BindGroup,
 }
 
 #[derive(Default)]
@@ -182,7 +199,7 @@ pub struct Grass {
 
 impl Kit {
     fn new(gpu: &Gpu) -> Self {
-        let layouts = [0, 1].map(|at| {
+        let layouts = [0, 1, 2].map(|at| {
             let [layout] = PASSES[at].bind_group_layouts(&gpu.device).try_into().expect("each pass has one group");
             layout
         });
@@ -225,7 +242,35 @@ impl Kit {
                 cache: None,
             })
         });
-        Self { layouts, pick, draw }
+        use wgpu::BlendFactor::{Dst, One, SrcAlpha, Zero};
+        let blend = |src_factor, dst_factor| wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add };
+        // The colour is laid over the ground's, and the parameters are multiplied.
+        let over = wgpu::BlendState { color: blend(One, SrcAlpha), alpha: blend(Zero, One) };
+        let times = wgpu::BlendState { color: blend(Dst, Zero), alpha: blend(Dst, Zero) };
+        let targets = [(GB_COLOR_FORMAT, over), (GB_PARAMS_FORMAT, times)]
+            .map(|(format, blend)| Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL }));
+        let darken = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(PASSES[2].entry),
+            layout: Some(&layout(2)),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some(PASSES[2].entry),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some(PASSES[2].also[0]),
+                compilation_options: Default::default(),
+                targets: &targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { layouts, pick, draw, darken }
     }
 
     fn patch(&self, ctx: &FrameContext<'_>, field: &GrassField) -> Patch {
@@ -251,12 +296,16 @@ impl Kit {
             (3, draws.as_entire_binding()),
             (4, bundles.as_entire_binding()),
         ];
+        let depth = wgpu::BindingResource::TextureView(&ctx.targets.depth.view);
+        let darken = [(0, view.clone()), (1, given.clone()), (2, land.clone()), (6, depth)];
         let draw = [(0, view), (1, given), (2, land), (5, bundles.as_entire_binding())];
         Patch {
             made_for: ctx.targets.generation(),
             samples: field.samples.clone(),
+            land: buffer.clone(),
             pick: bind(gpu, PASSES[0].entry, &self.layouts[0], &pick),
             draw: bind(gpu, PASSES[1].entry, &self.layouts[1], &draw),
+            darken: bind(gpu, PASSES[2].entry, &self.layouts[2], &darken),
             uniform,
             draws,
         }
@@ -294,9 +343,15 @@ impl Grass {
         }
         let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
         for (at, field) in fields.iter().enumerate() {
-            let fits = |p: &Patch| p.made_for == ctx.targets.generation() && Arc::ptr_eq(&p.samples, &field.samples);
-            match patches.get(at) {
-                Some(patch) if fits(patch) => {}
+            let fits = |p: &Patch| p.made_for == ctx.targets.generation() && p.samples.len() == field.samples.len();
+            match patches.get_mut(at) {
+                Some(patch) if fits(patch) => {
+                    // Grass that is being painted is new many times a second.
+                    if !Arc::ptr_eq(&patch.samples, &field.samples) {
+                        ctx.gpu.queue.write_buffer(&patch.land, 0, bytemuck::cast_slice(&field.samples));
+                        patch.samples = field.samples.clone();
+                    }
+                }
                 Some(_) => patches[at] = kit.patch(ctx, field),
                 None => patches.push(kit.patch(ctx, field)),
             }
@@ -321,6 +376,18 @@ impl Grass {
             let ops = wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store };
             Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops })
         };
+        // Before the blades, which have a depth of their own.
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ground under grass"),
+            color_attachments: &[&t.gb_color.view, &t.gb_params.view].map(load),
+            ..Default::default()
+        });
+        pass.set_pipeline(&kit.darken);
+        for patch in patches.iter() {
+            pass.set_bind_group(0, &patch.darken, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        drop(pass);
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("grass"),
             color_attachments: &[&t.gb_color.view, &t.gb_normal.view, &t.gb_params.view, &t.hdr.view, &t.motion.view].map(load),

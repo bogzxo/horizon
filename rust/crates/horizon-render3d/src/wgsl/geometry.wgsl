@@ -20,12 +20,15 @@ fn heap_vec4(at: u32) -> vec4<f32> {
     return bitcast<vec4<f32>>(vec4<u32>(geometry_heap[at], geometry_heap[at + 1u], geometry_heap[at + 2u], geometry_heap[at + 3u]));
 }
 /// 21 bits an axis on the mesh's own grid: a vertex decodes to the same bits in every cluster and LOD.
-fn position(data: u32, vertex: u32) -> vec3<f32> {
+fn position(data: u32, vertex: u32) -> vec3<f32> { return on_grid(data, vec3<f32>(grid_place(data, vertex))); }
+fn on_grid(data: u32, place: vec3<f32>) -> vec3<f32> {
     let grid = heap_vec4(data);
+    return grid.xyz + place * grid.w;
+}
+fn grid_place(data: u32, vertex: u32) -> vec3<u32> {
     let a = geometry_heap[data + PREFIX_WORDS + vertex * 2u];
     let b = geometry_heap[data + PREFIX_WORDS + vertex * 2u + 1u];
-    let q = vec3<u32>(a & 0x1fffffu, (a >> 21u) | ((b & 0x3ffu) << 11u), (b >> 10u) & 0x1fffffu);
-    return grid.xyz + vec3<f32>(q) * grid.w;
+    return vec3<u32>(a & 0x1fffffu, (a >> 21u) | ((b & 0x3ffu) << 11u), (b >> 10u) & 0x1fffffu);
 }
 fn triangle(cluster: u32, data: u32, index: u32) -> Triangle {
     let words = vertex_count(cluster) * (2u + attribute_words(cluster));

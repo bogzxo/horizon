@@ -20,7 +20,7 @@ use crate::render3d::nanite::mesh3d::import::{ImportError, ImportedMaterial, Mod
 use crate::render3d::nanite::{CollisionMesh, CookError, HMeshError, MeshAsset, SdfVolume};
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
-mod bc7;
+mod blocks;
 pub mod builtin;
 #[cfg(not(target_arch = "wasm32"))]
 mod cache;
@@ -32,11 +32,14 @@ mod kitchen;
 mod light;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod packed;
+#[cfg(not(target_arch = "wasm32"))]
 pub use packed::PACKED_INDEX;
+mod mend;
 mod service;
 mod texture;
 mod texture_set;
 
+pub use mend::Mender;
 pub use service::{CookService, CookStats};
 pub use texture::{HAS_BC7, TextureFile, TextureKind, TextureSource};
 pub use texture_set::TextureSet;
@@ -166,6 +169,8 @@ pub struct CookedMesh {
     pub sdf: Arc<SdfVolume>,
     /// Names of the material slots, in the order of an instance's materials.
     pub slots: Arc<[String]>,
+    /// By slot: metres that a texture covers with one repeat, see [`CookedSlot::texture_metres`].
+    pub texture_metres: Arc<[f32]>,
     /// By slot: the material the model came with. Its maps are places in `textures`. Blocks, `.hmesh` files and
     /// slots without a material have none.
     pub materials: Arc<[Option<ImportedMaterial>]>,

@@ -4,6 +4,7 @@
 
 use std::mem::offset_of;
 
+use horizon_graphics::own_shader;
 use horizon_nanite::gpu::{BIN_MASKED, BIN_OPAQUE, GpuFrameArgs, GpuRasterParams};
 use wgpu::{BindGroupLayoutEntry, ShaderStages};
 
@@ -90,10 +91,8 @@ impl Path {
         pipeline: MakePipeline,
     ) -> Self {
         let layouts = passes[BIN_MASKED as usize].bind_group_layouts(&gpu.device);
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(passes[0].entry),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
+        let source = wgpu::ShaderSource::Wgsl(source.into());
+        let module = own_shader(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(passes[0].entry), source });
         let pipelines = BINS.map(|bin| {
             let desc = &passes[bin as usize];
             let layout = desc.pipeline_layout(&gpu.device, &layouts[..desc.groups.len()]);
@@ -260,7 +259,7 @@ pub(crate) mod rig {
     use glam::{Quat, Vec2, Vec3};
     use horizon_graphics::GraphicsDevice;
     use horizon_nanite::gpu::*;
-    use horizon_nanite::payload::{ClusterReader, PayloadTriangle, PayloadVertex, attribute_words, write_cluster};
+    use horizon_nanite::payload::{ClusterReader, PayloadTriangle, PayloadVertex, vertex_layout, write_cluster};
 
     use super::*;
     use crate::material::Material;
@@ -443,13 +442,13 @@ pub(crate) mod rig {
                 let colors = number % 2 == 1 || !shape.colors.is_empty();
                 // Something in front of the cluster, so that `data_offset` counts.
                 let mut words = vec![0xdead_beef; number * 3];
-                write_cluster([ORIGIN; 3], STEP, &vertices, &triangles, colors, &mut words);
+                write_cluster([ORIGIN; 3], STEP, &vertices, &triangles, colors, &[], &mut words);
                 scene.pages.push(words);
                 scene.headers.push(GpuClusterHeader {
                     counts: [vertices.len() as u8, triangles.len() as u8, 0, 0],
                     page: number as u32,
                     data_offset: number as u32 * 3,
-                    layout_bits: attribute_words(colors),
+                    layout_bits: vertex_layout(colors, false),
                     ..Zeroable::zeroed()
                 });
             }
@@ -462,6 +461,19 @@ pub(crate) mod rig {
                 headers: mesh.clusters.clone(),
                 pages: (0..mesh.pages.len()).map(|page| mesh.page_words(page as u32).to_vec()).collect(),
                 ..Self::new(&[])
+            }
+        }
+
+        /// Gives every cluster weights for the wind and lets every instance sway.
+        pub fn sway(&mut self, power: u32) {
+            for header in &mut self.headers {
+                let page = &mut self.pages[header.page as usize];
+                let made = crate::wind::tests::with_weights(&page[header.data_offset as usize..], header, power);
+                page.truncate(header.data_offset as usize);
+                page.extend(made);
+            }
+            for (i, instance) in (0u32..).zip(&mut self.instances) {
+                instance.flags |= crate::wind::tests::swaying(i * 5, i * 3);
             }
         }
 

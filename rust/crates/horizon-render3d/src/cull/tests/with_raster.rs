@@ -156,12 +156,24 @@ fn culled_crowd_equals_the_lists_of_the_cpu() {
         for path in PATHS {
             rig.hardware = path;
             let wall = rig.world.instances.len() - 1;
-            for (frame, moved) in [0.0, 0.0, 30.0, -30.0].into_iter().enumerate() {
+            // A still camera remembers the farthest depth of up to two rounds of the jitter. The second time the wall
+            // goes away, it has stood there for longer than that.
+            let long = 2 * JITTER_FRAMES as usize + 1;
+            for (frame, moved) in [0.0, 0.0, 30.0, -30.0, 30.0, -30.0].into_iter().enumerate() {
+                if frame == 4 {
+                    for _ in 0..long {
+                        rig.draw(0, shot.clone());
+                        rig.end_frame();
+                    }
+                }
                 rig.world.instances[wall].world[0][3] += moved;
-                let drawn = check(&mut rig, shot.clone(), &format!("frame {frame}"));
+                // Without a cut it would still know what it saw past the wall with the other hardware path.
+                let shot = View3D { cut: frame == 0, ..shot.clone() };
+                // Compares the picture of this very frame with one that nothing was culled from.
+                let drawn = check(&mut rig, shot, &format!("frame {frame}"));
                 rig.end_frame();
-                println!("{} {path:?}, frame {frame}: {drawn:?}", rig.name);
-                if frame == 2 {
+                println!("{} {path:?}, frame {frame}, wall moved by {moved}: {drawn:?}", rig.name);
+                if moved > 0.0 {
                     assert!(drawn.second.iter().all(|n| *n > 20_000), "what the wall hid comes in the second pass");
                 }
             }
@@ -189,5 +201,37 @@ fn culling_that_leaves_nothing_draws_nothing() {
             assert_eq!(check(0.0, 0), 0);
             assert!(check(0.0, 1) > 0);
         }
+    });
+}
+
+/// Things that sway by up to half their size are drawn like those that nothing has culled, though their clusters leave
+/// the boxes they were cooked with.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_sways_is_culled_where_it_is() {
+    RasterRig::each(module_path!(), "what_sways_is_culled_where_it_is", |raster| {
+        let mut meshes = room_meshes();
+        let ball = meshes[BALL as usize].clone();
+        meshes[BALL as usize] = in_the_wind(ball, 11);
+        let mut rig = with_real_raster(&raster, meshes, rooms(1_500));
+        rig.adjust = Some(|view| crate::wind::tests::blow(view, f64::from(view.frame) * 0.05));
+        for (i, instance) in (0u32..).zip(&mut rig.world.instances) {
+            if instance.mesh == BALL {
+                instance.flags |= crate::wind::tests::swaying(i * 5, i * 3);
+            }
+        }
+        let mut second = 0;
+        for frame in 0..24 {
+            rig.hardware = PATHS[frame % 2];
+            let along = frame as f32 / 23.0;
+            let position = Vec3::new(-3.5, 1.7, -3.0).lerp(Vec3::new(2.5, 1.5, -1.8), along);
+            let mut shot = view(facing(position, Vec3::new(5.0, 1.2, -4.0 + 6.0 * along)));
+            shot.extent = [960, 540];
+            let drawn = check(&mut rig, shot, &format!("frame {frame}"));
+            rig.end_frame();
+            second += drawn.second.iter().sum::<u32>();
+        }
+        println!("{}: 24 frames, {second} clusters in the second pass", rig.name);
+        assert!(second > 100, "{second}");
     });
 }

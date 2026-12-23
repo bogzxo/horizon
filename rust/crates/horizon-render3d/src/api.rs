@@ -10,7 +10,11 @@ use horizon_nanite::MeshAsset;
 use horizon_nanite::gpu::{GpuEnvironment, GpuInstance, GpuLight, GpuMaterial};
 
 use crate::grass::GrassField;
+use crate::wind::Wind;
 use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
+
+/// Four sizes for each kind of map.
+pub const TEXTURE_ARRAYS: usize = 12;
 
 /// Written by the simulation, read by the renderer. `Send + Sync`, no `Rc`, no references into the world.
 #[derive(Default)]
@@ -34,14 +38,19 @@ pub struct RenderWorld3D {
     pub light_probes: Vec<LightProbeVolume>,
     pub grass: Vec<GrassField>,
     pub environment: GpuEnvironment,
+    /// What plants sway in.
+    pub wind: Wind,
     /// New since the last epoch.
     pub meshes: Vec<(MeshHandle, Arc<dyn MeshAsset>)>,
     /// New or changed since the last epoch. The number is the handle of section 6.3, so it names the array and
-    /// layer: `1 << 15 | class << 12 | layer`, where `class` is `size_index + 4 * linear`. The size index is 0
-    /// to 3 for 512, 1024, 2048 and 4096. Base colour and emissive maps are sRGB, normal and ORM maps linear.
-    /// Layers count from 0 and none is reserved. A handle of 0 in a material means no map. All textures of one
+    /// layer: `1 << 15 | class << 11 | layer`, where `class` is `size_index + 4 * kind`. The size index is 0
+    /// to 3 for 512, 1024, 2048 and 4096. The kind is 0 for base colour and emissive maps, which are sRGB, 1 for
+    /// ORM maps and 2 for normal maps, which are linear. Layers count from 0 and none is reserved. A handle of 0 in a material means no map. All textures of one
     /// array have the same format.
     pub textures: Vec<(u16, Arc<CookedTexture>)>,
+    /// Layers that each texture array has to have, whether their textures have arrived or not. So it grows once and
+    /// not again and again while a scene loads, and gives back what it no longer needs. All 0 if nobody knows.
+    pub texture_layers: [u16; TEXTURE_ARRAYS],
 }
 
 impl RenderWorld3D {
@@ -59,7 +68,9 @@ impl RenderWorld3D {
         self.grass.clear();
         self.meshes.clear();
         self.textures.clear();
+        self.texture_layers = [0; TEXTURE_ARRAYS];
         self.environment = GpuEnvironment::default();
+        self.wind = Wind::default();
     }
 }
 
@@ -71,10 +82,23 @@ pub struct CookedTexture {
     pub mips: Vec<Vec<u8>>,
 }
 
+impl CookedTexture {
+    /// Without the levels that are larger.
+    pub fn from(mut self, largest: u32) -> Self {
+        while self.size > largest && self.mips.len() > 1 {
+            self.mips.remove(0);
+            self.size /= 2;
+        }
+        self
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextureFormat3D {
     Rgba8,
     Bc7,
+    /// Red and green only, each as fine as 8 bits. For normal maps.
+    Bc5,
 }
 
 /// The number of a mesh, given out by the simulation and never used twice while a mesh is alive.
@@ -120,6 +144,9 @@ pub struct View3D {
     pub previous: Camera,
     /// The camera jumped, or time did: history and the last HZB are not used.
     pub cut: bool,
+    /// Since the last frame, for the exposure, which gets used to a new light over time. Without it the renderer looks at the
+    /// clock, and what a picture shows depends on how fast it was drawn. More than a tenth counts as a tenth.
+    pub seconds: Option<f32>,
     pub settings: Settings3D,
     pub debug: DebugView,
     pub freeze_culling: bool,
@@ -136,6 +163,7 @@ impl Default for View3D {
             camera: Camera::default(),
             previous: Camera::default(),
             cut: true,
+            seconds: None,
             settings: Settings3D::default(),
             debug: DebugView::Lit,
             freeze_culling: false,
@@ -183,6 +211,7 @@ pub enum GiMode {
     Sky,
     #[default]
     Probes,
+    /// Not there yet. It is drawn as `Probes`, and no preset asks for it.
     RadianceCache,
 }
 
@@ -196,14 +225,21 @@ pub struct Settings3D {
     /// back to `threshold_px` when there is room. It follows the picture within about a second.
     pub triangle_budget: u32,
     /// Metres from which on the pixel error grows with the distance: twice as far away it is twice as large. 0 for the
-    /// same error everywhere.
+    /// same error everywhere. Leaves only follow it with `coarser_leaves`, but `triangle_budget` makes them coarser
+    /// like everything else.
     pub detail_distance: f32,
+    /// Whether `detail_distance` counts for leaves too. A plant then loses them long before its error can be seen. With
+    /// a small `triangle_budget` that happens anyway, and this keeps more for the plants nearby.
+    pub coarser_leaves: bool,
     pub render_scale: f32,
     /// Texels of the shadow atlas.
     pub shadow_pool: [u32; 2],
     /// Pages of the shadow atlas a view may draw in one frame, 0 for no limit. The others show their old shadow for a few
     /// frames, the least important ones longest. The first frame and one after a cut have no limit.
     pub shadow_page_limit: u32,
+    /// The work a view may put into pages of the shadow atlas in one frame, 0 for no limit. It counts pairs of a cluster of
+    /// triangles and a page it is drawn into, and goes by what each page cost the last time. The rest waits as above.
+    pub shadow_work_limit: u32,
     /// The most that may run. The scene's own `gi_mode` can ask for less.
     pub gi: GiMode,
     pub glass_layers: u32,
@@ -213,12 +249,17 @@ pub struct Settings3D {
     /// card, and 0 without 64-bit atomics.
     pub sw_max_px: Option<f32>,
     pub geometry_heap_bytes: u64,
+    /// What the textures may take. With less than they need all of them are less sharp than the picture could show.
+    pub texture_budget_bytes: u64,
     /// `None` takes what the device does best.
     pub hardware_raster: Option<HardwareRaster>,
     pub software_raster: Option<SoftwareRaster>,
     pub occlusion_culling: bool,
     pub gtao: bool,
     pub taa: bool,
+    /// TAA lets go of what was there when a pixel hasn't stood out from the ones around it for all eight places of the jitter.
+    /// Then what vanishes leaves no ghost, also when nobody says `cut`. Without it a faint one can stay for seconds.
+    pub taa_memory: bool,
     pub bloom: bool,
     pub bloom_intensity: f32,
     pub bloom_threshold: f32,
@@ -245,19 +286,23 @@ impl Default for Settings3D {
             threshold_px: 1.0,
             triangle_budget: 0,
             detail_distance: 0.0,
+            coarser_leaves: false,
             render_scale: 1.0,
             shadow_pool: [4096, 4096],
             shadow_page_limit: 256,
+            shadow_work_limit: 12_000,
             gi: GiMode::Probes,
             glass_layers: 2,
             reflections: true,
             sw_max_px: None,
             geometry_heap_bytes: 128 << 20,
+            texture_budget_bytes: 512 << 20,
             hardware_raster: None,
             software_raster: None,
             occlusion_culling: true,
             gtao: true,
             taa: true,
+            taa_memory: true,
             bloom: true,
             bloom_intensity: 0.25,
             bloom_threshold: 1.0,
@@ -274,15 +319,18 @@ impl Settings3D {
     pub fn low() -> Self {
         Self {
             threshold_px: 2.0,
-            triangle_budget: 1_000_000,
+            triangle_budget: 2_000_000,
             detail_distance: 60.0,
+            coarser_leaves: true,
             render_scale: 0.67,
             shadow_pool: [2048, 2048],
             shadow_page_limit: 128,
+            shadow_work_limit: 6_000,
             gi: GiMode::Sky,
             glass_layers: 1,
             reflections: false,
             geometry_heap_bytes: 64 << 20,
+            texture_budget_bytes: 256 << 20,
             ..Self::default()
         }
     }
@@ -301,9 +349,10 @@ impl Settings3D {
             detail_distance: 250.0,
             shadow_pool: [8192, 4096],
             shadow_page_limit: 512,
-            gi: GiMode::RadianceCache,
+            shadow_work_limit: 24_000,
             glass_layers: 4,
             geometry_heap_bytes: 2 << 30,
+            texture_budget_bytes: 1 << 30,
             ..Self::default()
         }
     }
@@ -373,10 +422,14 @@ pub struct Stats3D {
     /// Milliseconds a step, by [`frame::Step::name`](crate::frame::Step::name). Empty without timestamps.
     pub gpu_ms: Vec<(&'static str, f32)>,
     pub light_probes: u32,
-    /// How many of them are still to be drawn. 0 too while nothing can be drawn, because there are four views.
+    /// How many of them are still to be drawn, and how many reflection probes. 0 too while nothing can be drawn, because
+    /// there are four views.
     pub light_probes_left: u32,
     /// Cube faces that were drawn for them ahead of the last frame.
     pub light_probe_faces: u32,
+    /// Shadows may still get finer or appear, because they are drawn within `Settings3D::shadow_work_limit`. So it is while
+    /// anything moves too. Whoever compares pictures, or shows a level only when it is complete, waits for `false`.
+    pub shadows_waiting: bool,
 }
 
 impl Default for Stats3D {
@@ -397,6 +450,7 @@ impl Default for Stats3D {
             light_probes: 0,
             light_probes_left: 0,
             light_probe_faces: 0,
+            shadows_waiting: false,
         }
     }
 }

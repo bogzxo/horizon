@@ -1460,6 +1460,9 @@ fn the_controller_in_rust_walks_the_course_like_the_script() {
 /// `cargo test --release --features nanite --test gameplay3d_runtime -- --ignored --nocapture the_cost`.
 /// "DEV" is a game started from its sources, as while it is being worked on. `PROF=DEV` runs one tier alone and
 /// `TICKS=100000` for longer, for a profiler.
+/// The character of the course, which the measurements take out to put in their own.
+const HERO: &str = "entity Hero: prefabs.character_controller_3d {\n    at: (0, 0.05, 4),\n}";
+
 #[test]
 #[ignore = "a measurement"]
 fn the_cost_of_a_controller_tick() {
@@ -1468,12 +1471,11 @@ fn the_cost_of_a_controller_tick() {
     const HEROES: usize = 32;
     let mut files = Files::course();
     let scene = String::from_utf8(files.0[COURSE].clone()).unwrap();
-    let hero = "entity Hero: prefabs.character_controller_3d {\n  at: (0, 0.05, 4),\n}";
-    assert!(scene.contains(hero));
+    assert!(scene.contains(HERO));
     let many: String = (0..HEROES)
         .map(|i| format!("entity Hero{i}: prefabs.character_controller_3d {{ at: ({}, 0.05, {}) }}\n", i % 8 - 4, 4 + i / 8))
         .collect();
-    let empty = scene.replace(hero, "");
+    let empty = scene.replace(HERO, "");
     files.0.insert(COURSE.into(), format!("{empty}{many}").into_bytes());
     let developed = |project, assets| {
         let mut host = GameplayHost::for_project(project, assets).unwrap();
@@ -1587,12 +1589,11 @@ behaviour Guard {
         }
     }
 }";
-    let hero = "entity Hero : prefabs.character_controller_3d {\n  at: (0, 0.05, 4),\n}";
     let files = |(heroes, apart): (usize, f32), enemies: usize, guards: usize| {
         let mut files = Files::course();
         let scene = String::from_utf8(files.0[COURSE].clone()).unwrap();
-        assert!(scene.contains(hero));
-        let mut scene = scene.replace(hero, "").replace("size: (24, 0.2, 24)", "size: (160, 0.2, 160)");
+        assert!(scene.contains(HERO));
+        let mut scene = scene.replace(HERO, "").replace("size: (24, 0.2, 24)", "size: (160, 0.2, 160)");
         // The enemies always have somebody to hunt.
         if heroes == 0 {
             scene += "entity Hero0 { at: (0, 0.05, 4) }\n";
@@ -1601,7 +1602,7 @@ behaviour Guard {
             let (x, z) = (((i % 10) as f32 - 4.5) * apart, 4.0 + (i / 10) as f32 * apart);
             // Without a distance six of ten stand in the same place, and have to get out of each other.
             let at = if apart > 0.0 { format!("{x}, 0.05, {z}") } else { format!("{}, 0.05, {}", (i % 10).saturating_sub(5), 4 + i / 10) };
-            scene += &format!("entity Hero{i} : prefabs.character_controller_3d {{ at: ({at}) }}\n");
+            scene += &format!("entity Hero{i}: prefabs.character_controller_3d {{ at: ({at}) }}\n");
         }
         for i in 0..enemies {
             scene += &format!("entity Enemy{i} {{ at: ({}, 0, {}), Enemy enemy {{ speed: {} }} }}\n", i % 20, 10 + i / 20, 2 + i % 3);
