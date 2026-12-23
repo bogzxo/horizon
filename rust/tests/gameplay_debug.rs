@@ -78,15 +78,15 @@ behaviour Patrol(pace: int = 3) {
 }
 "#;
 const FLAT: &str = r#"scene 2d
-entity Hero { at: (100, 50) Walker walker { stride: 2 }, Marks marks {}, Hurtbox2D body { size: (20, 20), layer: 2, mask: 1 } }
-entity Claw { at: (100, 50) Patrol patrol {}, Hitbox2D claw { size: (90, 20), layer: 1, mask: 2 } }
+entity Hero { at: (100, 50), Walker walker { stride: 2 }, Marks marks {}, Hurtbox2D body { size: (20, 20), layer: 2, mask: 1 } }
+entity Claw { at: (100, 50), Patrol patrol {}, Hitbox2D claw { size: (90, 20), layer: 1, mask: 2 } }
 entity Lamp { Patrol patrol { pace: 5 }, Walker walker {} }
 "#;
 const SPACE: &str = r#"scene 3d
-entity Floor { at: (0, -0.5, 0) layer: world PrototypeBlock3D block { size: (40, 1, 40) } }
-entity Hero { at: (0, 0.6, 0) Walker walker { stride: 2 } Marks marks {} RigidBody3D body {} Collider3D hull {} }
-entity Guard { at: (3, 1, 0) Patrol patrol {} RigidBody3D body {} Collider3D hull {} }
-entity Lamp { at: (0, 9, 0) Patrol patrol { pace: 5 } Walker walker {} }
+entity Floor { at: (0, -0.5, 0) layer: world, PrototypeBlock3D block { size: (40, 1, 40) } }
+entity Hero { at: (0, 0.6, 0), Walker walker { stride: 2 } Marks marks {} RigidBody3D body {} Collider3D hull {} }
+entity Guard { at: (3, 1, 0), Patrol patrol {} RigidBody3D body {} Collider3D hull {} }
+entity Lamp { at: (0, 9, 0), Patrol patrol { pace: 5 } Walker walker {} }
 "#;
 const DRONE: &str = "prefab 3d\nentity Drone { tag: \"drone\", Patrol patrol { pace: 7 }, Walker walker { stride: 4 } }\n";
 

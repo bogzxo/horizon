@@ -158,9 +158,9 @@ fn a_script_sees_the_camera_at_the_end_of_its_arm() {
     }
 }
 "#;
-    let scene = "entity Probe { at: (0, 2, 0) Probe probe {}
+    let scene = "entity Probe { at: (0, 2, 0), Probe probe {}
         entity Arm { SpringArm3D arm { length: 4 radius: 0.1 } entity Eye { Camera3D camera {} } } }
-      entity Back { at: (0, 2, 3) PrototypeBlock3D wall { size: (4, 4, 0.2) } }";
+      entity Back { at: (0, 2, 3), PrototypeBlock3D wall { size: (4, 4, 0.2) } }";
     let mut game = Game::new(script, scene);
     let seen = |game: &Game| match game.field("Probe", "seen") {
         Value::Vector(v) => Vec3::from_slice(&v),
@@ -256,11 +256,11 @@ fn whole_table() -> Files {
         };
         use_members(&mut body, on, shape.members, shape.name);
     }
-    let mut scene = String::from("entity Floor { layer: world PrototypeBlock3D block { size: (40, 0.2, 40) } }\n");
-    let _ = writeln!(scene, "entity Probe {{ at: (0, 6, 0) tag: player Probe probe {{}} entity Child {{ tag: crate }} }}");
+    let mut scene = String::from("entity Floor { layer: world, PrototypeBlock3D block { size: (40, 0.2, 40) } }\n");
+    let _ = writeln!(scene, "entity Probe {{ at: (0, 6, 0) tag: player, Probe probe {{}} entity Child {{ tag: crate }} }}");
     for component in D3.components {
         let name = component.name;
-        let _ = writeln!(scene, "entity Has{name} {{ at: (0, 9, 0) tag: crate {name} part {{}} }}");
+        let _ = writeln!(scene, "entity Has{name} {{ at: (0, 9, 0) tag: crate, {name} part {{}} }}");
         use_members(&mut body, &format!("scene.Has{name}.part"), component.members, name);
     }
     let script = format!(
@@ -355,8 +355,8 @@ fn a_member_that_is_not_there_is_reported_when_a_script_sets_it() {
     } }";
     let scene = "scene 2d
         entity Probe { Probe probe {} }
-        entity A { tag: crate Sprite2D look {} }
-        entity B { tag: crate Sprite2D look {} }";
+        entity A { tag: crate, Sprite2D look {} }
+        entity B { tag: crate, Sprite2D look {} }";
     let files = Files::new(&[("scripts/Probe.hor", script), ("scenes/Main.scene.hor", scene)]);
     let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
     for _ in 0..3 {
@@ -431,7 +431,7 @@ fn the_table_and_the_registry_have_the_same_components() {
 
 // ---- what scripts ask for -------------------------------------------------------------------
 
-const FLOOR: &str = "entity Floor { at: (0, -0.5, 0) layer: world PrototypeBlock3D block { size: (40, 1, 40) } }\n";
+const FLOOR: &str = "entity Floor { at: (0, -0.5, 0) layer: world, PrototypeBlock3D block { size: (40, 1, 40) } }\n";
 
 #[test]
 fn physics_steps_once_per_tick_with_the_gravity_of_the_scene() {
@@ -439,7 +439,7 @@ fn physics_steps_once_per_tick_with_the_gravity_of_the_scene() {
         "behaviour Probe { var ticks: int = 0; on fixed_tick(dt) { this.ticks += 1; } }",
         "settings { gravity: (0, -6, 3) }
         entity Probe { Probe probe {} }
-        entity Ball { at: (0, 100, 0) RigidBody3D body {} Collider3D hull { shape: sphere } }",
+        entity Ball { at: (0, 100, 0), RigidBody3D body {} Collider3D hull { shape: sphere } }",
     );
     assert_eq!(game.world.resources.get::<Physics3D>().unwrap().gravity(), Vec3::new(0.0, -6.0, 3.0));
     for _ in 0..60 {
@@ -457,9 +457,9 @@ fn physics_steps_once_per_tick_with_the_gravity_of_the_scene() {
 #[test]
 fn queries_take_layers_by_name_and_leave_the_asker_out() {
     const SCENE: &str = "
-        entity Probe { at: (0, 1, 0) layer: actors Probe probe {} Collider3D hull { layer: actors } }
-        entity Shelf { at: (0, 5, 0) Collider3D hull { layer: camera_blockers size: (4, 1, 4) } }
-        entity Crate { at: (6, 1, 0) tag: crate Collider3D hull { layer: [actors, camera_blockers] } }";
+        entity Probe { at: (0, 1, 0) layer: actors, Probe probe {} Collider3D hull { layer: actors } }
+        entity Shelf { at: (0, 5, 0), Collider3D hull { layer: camera_blockers size: (4, 1, 4) } }
+        entity Crate { at: (6, 1, 0) tag: crate, Collider3D hull { layer: [actors, camera_blockers] } }";
     let mut game = Game::new(
         r#"behaviour Probe {
     var down: text = "";
@@ -507,9 +507,9 @@ fn a_layer_that_is_not_there_stops_the_script_with_the_names_there_are() {
 fn script_order_does_not_change_queries() {
     let mut scene = String::from(FLOOR);
     for index in 0..12 {
-        let _ = writeln!(scene, "entity P{index} {{ at: ({index}, 9, 0) Probe probe {{}} }}");
+        let _ = writeln!(scene, "entity P{index} {{ at: ({index}, 9, 0), Probe probe {{}} }}");
     }
-    scene.push_str("entity Crate { at: (0, 1, 0) RigidBody3D body { kind: kinematic } Collider3D hull { layer: actors } }");
+    scene.push_str("entity Crate { at: (0, 1, 0), RigidBody3D body { kind: kinematic } Collider3D hull { layer: actors } }");
     let mut game = Game::new(
         "behaviour Probe { var seen: vec3 = vec3(0.0, 0.0, 0.0); on fixed_tick(dt) {
             let hit = physics3d.raycast(vec3(-20.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), 40.0, \"actors\");
@@ -541,8 +541,8 @@ fn contacts_name_the_entity_on_the_other_side() {
 }"#,
         &format!(
             "{FLOOR}
-            entity Probe {{ at: (0, 4, 0) Probe probe {{}} RigidBody3D body {{}} Collider3D hull {{}} }}
-            entity Zone {{ at: (0, 2.4, 0) Collider3D zone {{ sensor: true size: (2, 0.2, 2) }} }}"
+            entity Probe {{ at: (0, 4, 0), Probe probe {{}} RigidBody3D body {{}} Collider3D hull {{}} }}
+            entity Zone {{ at: (0, 2.4, 0), Collider3D zone {{ sensor: true size: (2, 0.2, 2) }} }}"
         ),
     );
     for _ in 0..90 {
@@ -571,7 +571,7 @@ fn what_physics_finds_wrong_is_printed_once() {
 fn a_property_the_registry_refuses_is_printed_and_keeps_its_value() {
     let mut game = Game::new(
         "behaviour Probe { on fixed_tick(dt) { scene.Crate.hull.mask = \"wrold\"; me.position = vec3(0.0/0.0, 0.0, 0.0); } }",
-        "entity Probe { at: (1, 2, 3) Probe probe {} } entity Crate { Collider3D hull { mask: actors } }",
+        "entity Probe { at: (1, 2, 3), Probe probe {} } entity Crate { Collider3D hull { mask: actors } }",
     );
     for _ in 0..3 {
         game.step();
@@ -602,7 +602,7 @@ fn a_prefab_is_spawned_at_a_point_and_moves_with_its_parent() {
         "behaviour Probe { var left: int = 1; on fixed_tick(dt) {
             if (this.left > 0) { this.left -= 1; spawn(prefabs.shot, at: nodes.Muzzle.world_position); }
         } }",
-        "entity Probe { at: (1, 2, 3) rotation: (0, 90, 0) Probe probe {} entity Muzzle { at: (0, 0, -2) } }",
+        "entity Probe { at: (1, 2, 3) rotation: (0, 90, 0), Probe probe {} entity Muzzle { at: (0, 0, -2) } }",
     );
     files.0.insert("prefabs/shot.prefab.hor".into(), b"prefab 3d\nentity Shot { Camera3D eye { fov: 33 } }".to_vec());
     let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
@@ -630,7 +630,7 @@ fn transforms_read_and_write_under_all_their_names() {
     }
     on tick(dt) { this.turn = nodes.A.transform.rotation; this.ahead = nodes.B.transform.forward; }
 }"#,
-        "entity Probe { rotation: (0, 90, 0) Probe probe {} entity A {} entity B {} entity C {} }",
+        "entity Probe { rotation: (0, 90, 0), Probe probe {} entity A {} entity B {} entity C {} }",
     );
     game.step();
     game.step();
@@ -737,7 +737,7 @@ fn a_script_pushes_bodies_plays_sounds_and_takes_the_mouse() {
 }"#,
         "settings { gravity: (0, 0, 0) }
         entity Probe { Probe probe {} }
-        entity Ball { at: (0, 5, 0) RigidBody3D body { mass: 2 } Collider3D hull { shape: sphere } }
+        entity Ball { at: (0, 5, 0), RigidBody3D body { mass: 2 } Collider3D hull { shape: sphere } }
         entity Horn { AudioSource3D sound { audio: \"a.ogg\" } }",
     );
     game.step();
@@ -961,9 +961,9 @@ fn the_player_runs_a_3d_project() {
 fn a_steady_3d_tick_does_not_allocate() {
     let mut scene = String::from(FLOOR);
     for index in 0..100 {
-        let _ = writeln!(scene, "entity P{index} {{ at: ({index}, 9, 0) Probe probe {{}} Material3D paint {{}} }}");
-        let _ = writeln!(scene, "entity B{index} {{ at: ({}, 90, 20) RigidBody3D body {{ angular_velocity: (0, 1, 0) }} Collider3D hull {{}} }}", index * 3);
-        let _ = writeln!(scene, "entity C{index} {{ at: ({index}, 9, 9) CharacterBody3D body {{}} Collider3D hull {{}} }}");
+        let _ = writeln!(scene, "entity P{index} {{ at: ({index}, 9, 0), Probe probe {{}} Material3D paint {{}} }}");
+        let _ = writeln!(scene, "entity B{index} {{ at: ({}, 90, 20), RigidBody3D body {{ angular_velocity: (0, 1, 0) }} Collider3D hull {{}} }}", index * 3);
+        let _ = writeln!(scene, "entity C{index} {{ at: ({index}, 9, 9), CharacterBody3D body {{}} Collider3D hull {{}} }}");
     }
     for (index, component) in D3.components.iter().enumerate() {
         let _ = writeln!(scene, "entity K{index} {{ at: ({index}, 0, 40) {} it {{}} }}", component.name);

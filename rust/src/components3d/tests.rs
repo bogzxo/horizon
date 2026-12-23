@@ -446,7 +446,7 @@ fn layers_are_written_by_name() {
     let (world, report) = load(
         r#"scene 3d
         entity Wall { Collider3D hull { layer: "camera_blockers" mask: [actors, 1] } }
-        entity Hero { layer: actors  Collider3D hull { layer: [world, "actors"] mask: all } }"#,
+        entity Hero { layer: actors, Collider3D hull { layer: [world, "actors"] mask: all } }"#,
     );
     assert!(report.is_clean(), "{report:?}");
     let collider = |name: &str| world.get::<Collider3D>(world.find(name).unwrap()).unwrap();
@@ -459,8 +459,8 @@ fn layers_are_written_by_name() {
 
     let (world, report) = load(
         "scene 2d
-        entity Coin { layer: actors  SpriteRendererComponent sprite {} }
-        entity Sign { layer: actors  SpriteRendererComponent sprite { sorting_layer: camera_blockers } }
+        entity Coin { layer: actors, SpriteRendererComponent sprite {} }
+        entity Sign { layer: actors, SpriteRendererComponent sprite { sorting_layer: camera_blockers } }
         entity Hurt { Hurtbox2D box { layer: actors mask: [world, camera_blockers] } }",
     );
     assert!(report.is_clean(), "{report:?}");
@@ -572,10 +572,10 @@ const WALL: &str = "scene 3d
 entity Wall {
   at: (10, 0, 0)
   PrototypeBlock3D b { size: (8, 4, 1) }
-  entity Door { at: (0, -1, 0) PrototypeBlock3D b { size: (2, 2, 2) csg: subtract } }
-  entity Pillar { at: (3, 0, 1) PrototypeBlock3D b { size: (1, 4, 2) csg: union } }
-  entity Curtain { at: (-3, 0, 1) PrototypeBlock3D b { size: (1, 4, 2) csg: union collide: false } }
-  entity Lamp { at: (0, 6, 0) PrototypeBlock3D b {} }
+  entity Door { at: (0, -1, 0), PrototypeBlock3D b { size: (2, 2, 2) csg: subtract } }
+  entity Pillar { at: (3, 0, 1), PrototypeBlock3D b { size: (1, 4, 2) csg: union } }
+  entity Curtain { at: (-3, 0, 1), PrototypeBlock3D b { size: (1, 4, 2) csg: union collide: false } }
+  entity Lamp { at: (0, 6, 0), PrototypeBlock3D b {} }
 }";
 
 /// How far into the wall a ray along Z comes.
@@ -753,14 +753,14 @@ entity Ramp {
 fn playground(squares: u32) -> World {
     let (mut world, report) = load(
         r#"scene 3d
-entity Floor { at: (0, -0.5, 0) PrototypeBlock3D block { size: (40, 1, 40) } }
-entity Stairs { at: (4, 0, 0) PrototypeBlock3D block { shape: linear_stairs size: (2, 1.7, 2.8) steps: 10 } }
-entity Ground { at: (0, 0.1, 0) NaniteMesh3D mesh { asset: "ground.glb" } Collider3D hull { shape: mesh } }
+entity Floor { at: (0, -0.5, 0), PrototypeBlock3D block { size: (40, 1, 40) } }
+entity Stairs { at: (4, 0, 0), PrototypeBlock3D block { shape: linear_stairs size: (2, 1.7, 2.8) steps: 10 } }
+entity Ground { at: (0, 0.1, 0), NaniteMesh3D mesh { asset: "ground.glb" } Collider3D hull { shape: mesh } }
 entity Hero {
   at: (-3, 1.2, 0)
   CharacterBody3D body { velocity: (1, 0, 0) }
   Collider3D hull { shape: capsule radius: 0.3 height: 1.8 }
-  entity Pivot { at: (0, 0.7, 0) SpringArm3D arm {} }
+  entity Pivot { at: (0, 0.7, 0), SpringArm3D arm {} }
 }"#,
     );
     assert!(report.is_clean(), "{report:?}");

@@ -38,11 +38,11 @@ behaviour Faller(weight: int = 3) {
 "#;
 const FLAT: &str = r#"scene 2d
 settings { gravity: (0, -980), tick_rate: 60 }
-entity Stone { at: (0, 60) Faller faller {} RigidBody2D body { SimulationType: "Dynamic" } Collider2D box { Size: (16, 16) } }
+entity Stone { at: (0, 60), Faller faller {} RigidBody2D body { SimulationType: "Dynamic" } Collider2D box { Size: (16, 16) } }
 "#;
 const SPACE: &str = r#"scene 3d
 settings { tick_rate: 60 }
-entity Stone { at: (0, 60, 0) Faller faller {} RigidBody3D body {} Collider3D hull {} }
+entity Stone { at: (0, 60, 0), Faller faller {} RigidBody3D body {} Collider3D hull {} }
 "#;
 
 fn project(name: &str, scene: &str) -> PathBuf {

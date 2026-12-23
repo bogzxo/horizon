@@ -237,10 +237,21 @@ impl Parser<'_> {
             }
             self.expect(":")?;
             fields.push((name, self.value(depth + 1)?));
-            self.take(",");
-            self.take(";");
+            self.end_of_field()?;
         }
         Ok(fields)
+    }
+
+    /// The rule and the words of HIDL's parser. A value may be a name, and what follows it on the same line may start
+    /// with one too, so a comma or a new line stands between them, unless it is another `name: value`.
+    fn end_of_field(&mut self) -> Result<(), String> {
+        let (before, next) = (&self.tokens[self.at - 1], self.token());
+        let new_line = self.source[before.index + before.length..next.index].contains(['\n', '\r']);
+        let is_field = next.kind == TokenKind::Identifier
+            && self.tokens.get(self.at + 1).is_some_and(|after| after.kind == TokenKind::Colon);
+        let ends = matches!(next.kind, TokenKind::CloseCurly | TokenKind::EndOfFile);
+        let separated = self.take(",") | self.take(";");
+        if separated || new_line || is_field || ends { Ok(()) } else { Err(self.error("Expected ','")) }
     }
 
     fn value(&mut self, depth: usize) -> Result<Value, String> {
@@ -371,6 +382,8 @@ impl Parser<'_> {
                 let field = self.path()?;
                 if self.take(":") {
                     edits.push(Edit::Field(field, self.value(0)?));
+                    self.end_of_field()?;
+                    continue;
                 } else {
                     let name = self.name()?;
                     if !instances.insert(name.clone()) {
@@ -1060,7 +1073,7 @@ entity Character {
   scale: (1, 1, 1)
   CharacterBody3D body { step_height: 0.35 }
   Script controller { sprint_speed: 6 }
-  entity Head { at: (0, 1.6, 0) Camera3D camera { fov: 70 } }
+  entity Head { at: (0, 1.6, 0), Camera3D camera { fov: 70 } }
 }";
 
     fn loads(source: &'static str) -> impl Fn(&str, &str) -> Result<(String, DocumentV2), String> {

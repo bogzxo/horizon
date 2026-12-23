@@ -497,7 +497,7 @@ entity Root {
     layer: 3
     entity Group {
         spatial: none
-        entity Hand { at: (3, 5) CanvasLayer hud { layout_path: "layouts/hud.layout.hor" order: 10 } }
+        entity Hand { at: (3, 5), CanvasLayer hud { layout_path: "layouts/hud.layout.hor" order: 10 } }
     }
 }
 entity Plain { enabled: false }
@@ -636,7 +636,7 @@ entity Plain {
                 at: (0.1, -2, 3.5)
                 rotation: (-38, 32, 0)
                 scale: (1.2, 1, 1)
-                entity Group { spatial: none entity Lamp { rotation: (12.5, 0, 179.5) } }
+                entity Group { spatial: none, entity Lamp { rotation: (12.5, 0, 179.5) } }
                 CanvasLayer hud { order: 10 }
             }
             entity Plain {}"#,

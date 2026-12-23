@@ -43,6 +43,9 @@ fn both_parsers_accept_the_documents_of_the_samples_and_of_the_plan() {
     // The plan's own examples, which HIDL's checker is tested with.
     documents(&root.join("../../hidl/rust/crates/hidl-cli/tests/fixtures/world3d"), &mut found);
     assert_eq!(found.len(), 2);
+    documents(&root.join("tests"), &mut found);
+    // HIDL's parser doesn't know the `namespace` line yet, which only the converter from the old format writes.
+    found.retain(|(_, source)| !source.lines().any(|line| line.starts_with("namespace ")));
     // Not on every machine.
     for samples in [root.join("../../hex/samples"), r"D:\Dev\rust\hex\samples".into()] {
         documents(&samples, &mut found);
@@ -67,6 +70,15 @@ fn both_parsers_agree_about_a_header_and_about_broken_documents() {
     let prefab = PrefabSpec::parse(&format!("prefab 2d\n{body}")).unwrap();
     let written = prefab.migrate_v2().unwrap().serialize_v2();
     assert!(written.starts_with("prefab") && !written.contains("2d"), "{written}");
+    for whole in [
+        "entity A { at: (0, 1, 0), B b { shape: box } }",
+        "entity A {\n  at: (0, 1, 0)\n  B b { shape: box } C c {} entity D {} tag: x }",
+        "entity A { tag: x // why\n  B b { shape: box size: (1, 2, 1), steps: 3 } }",
+    ] {
+        compare(whole, &format!("prefab 3d\n{whole}"), Some(true));
+    }
+    let said = DocumentV2::parse("prefab 3d\nentity A {\n  at: (0, 1, 0) B b {} }").unwrap_err();
+    assert_eq!(said, "3:17: Expected ','");
     // What only looks like a document, such as `at (0, 1, 0)` or `length: 2 + 2`, HIDL's parser takes and its
     // checker refuses. `hidl-cli/tests/world3d.rs` has those.
     for broken in [
@@ -76,6 +88,9 @@ fn both_parsers_agree_about_a_header_and_about_broken_documents() {
         "prefab 3d\nentity A {",
         "prefab 3d\nentity {}",
         "prefab 3d\nentity A { at: }",
+        "prefab 3d\nentity A { at: (0, 1, 0) B b { shape: box } }",
+        "prefab 3d\nentity A { tag: x B b { shape: box } }",
+        "prefab 3d\nentity A { tag: x entity C {} }",
         "prefab 3d\nentity A { B b { shape: box size } }",
         "prefab 3d\nentity A { B b { shape: box 3 } }",
         "prefab 3d\nentity A { B b { size: (1, 2 } }",
@@ -84,10 +99,10 @@ fn both_parsers_agree_about_a_header_and_about_broken_documents() {
     ] {
         compare(broken, broken, Some(false));
     }
-    // Horizon also takes a component or an entity right after a field on one line. HIDL wants a comma or a
-    // new line there, which Horizon takes as well, so nothing that checks clean fails to load.
+    // A component or an entity right after a field on one line wants a comma or a new line before it, and both
+    // parsers say so in the same words.
     for stricter in ["prefab 3d\nentity A { tag: x B b {} }", "prefab 3d\nentity A { tag: x entity B {} }"] {
-        assert!(DocumentV2::parse(stricter).is_ok(), "{stricter}");
+        assert!(DocumentV2::parse(stricter).unwrap_err().ends_with(": Expected ','"), "{stricter}");
         assert_eq!(hidl_errors(stricter), ["P002 Expected ','"], "{stricter}");
         compare(stricter, &stricter.replace("tag: x", "tag: x,"), Some(true));
         compare(stricter, &stricter.replace("tag: x", "tag: x\n"), Some(true));
