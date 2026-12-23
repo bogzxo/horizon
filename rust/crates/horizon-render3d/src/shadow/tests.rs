@@ -354,6 +354,47 @@ fn work_over_the_limit_waits() {
     });
 }
 
+/// So many heavy pages wait that they fit neither limit by far. Every frame still draws about as much as the limits allow,
+/// and not only the few pages that come early in both.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_crowd_that_waits_uses_the_whole_limit() {
+    each("a_crowd_that_waits_uses_the_whole_limit", |name, gpu| {
+        const LIMIT: u32 = 3_000;
+        let mut world = yard([1280, 720], [8192, 8192]);
+        world.lights = lamps();
+        let first = world.instances.len();
+        let mut random = Random(7);
+        // Spread over the yard, so that every page has some of them.
+        for _ in 0..4_000 {
+            let place = Vec3::new(random.between(-14.0, 14.0), random.between(0.2, 5.0), random.between(-16.0, 9.0));
+            world.instances.push(instance(BOX, place, random.rotation(), Vec3::splat(0.15)));
+        }
+        world.views[0].cut = false;
+        let settings = &mut world.views[0].settings;
+        (settings.shadow_page_limit, settings.shadow_work_limit) = (64, LIMIT);
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        let (wanted, all) = (rig.pages().len(), rig.pairs());
+        let movers: Vec<_> = (first as u32..first as u32 + 4_000).collect();
+        let (mut fewest, mut pairs) = (u32::MAX, 0);
+        const FRAMES: u32 = 40;
+        for frame in 0..FRAMES + 10 {
+            shift(&mut rig, &movers, Vec3::new(0.01, 0.0, 0.01));
+            rig.draw();
+            // The first frames know little of what a page costs.
+            if frame >= 10 {
+                fewest = fewest.min(rig.drawn());
+                pairs += rig.pairs();
+            }
+        }
+        let pairs = pairs / FRAMES;
+        println!("{name}: {wanted} pages with {all} pairs, {pairs} of {LIMIT} pairs a frame, at least {fewest} pages");
+        assert!(wanted > 256 && all > 10 * LIMIT, "{name}: too little to do, {wanted} pages, {all} pairs");
+        assert!(fewest > 0 && pairs > LIMIT / 3 && pairs < 2 * LIMIT, "{name}: {pairs} pairs a frame, {fewest} pages");
+    });
+}
+
 /// Draws a sun that jumps to and fro in every frame, and then until every page is there. Says how many pages were hidden
 /// at most, and how many frames the last ones took. `hidden` fails when nothing answers for one.
 fn jump_and_wait(rig: &mut Rig) -> (usize, usize) {
