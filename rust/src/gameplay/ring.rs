@@ -12,6 +12,8 @@ use web_time::Instant;
 use hidl_runtime::vm::{Checkpoint, LineCount};
 use horizon_scene::{EntityId, Transform3D, World, WorldSnapshot};
 
+use crate::components2d::Hit2DEvent;
+
 use super::host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, State, TickInput, ReloadReport};
 
 /// How long lines are counted after the last [`GameplayHost::heatmap`].
@@ -24,6 +26,8 @@ pub(crate) struct RingEntry {
     pub state: State,
     /// The input the tick that *ended* here consumed (the next tick's is in the entry after).
     pub input: TickInput,
+    /// Hits of the last step of the world that the scripts hear of in the next tick, by instance.
+    pub(crate) hits: Vec<(u32, Vec<Hit2DEvent>)>,
     pub lines: Vec<LineCount>,
     /// Where every entity with a pose was, in world space, for trails. The last is of one in 3D.
     pub poses: Vec<(EntityId, Vec2, f32, Option<Transform3D>)>,
@@ -175,6 +179,7 @@ impl GameplayHost {
             vm: entry.vm.clone(),
             state: entry.state.clone(),
             input: entry.input.clone(),
+            hits: entry.hits.clone(),
             lines: entry.lines.clone(),
             poses: Vec::new(),
         };

@@ -3542,6 +3542,11 @@ impl GameplayHost {
             vm: checkpoint,
             state: self.state.clone(),
             input: input.clone(),
+            hits: world
+                .query::<ScriptBinding>()
+                .filter(|(_, binding)| !binding.inbox.borrow().is_empty())
+                .map(|(_, binding)| (binding.instance.get(), binding.inbox.borrow().clone()))
+                .collect(),
             lines,
             poses,
         })
@@ -3565,6 +3570,12 @@ impl GameplayHost {
         world
             .restore(&entry.world, self.codecs())
             .map_err(|e| GameplayError::Snapshot(e.to_string()))?;
+        for (instance, hits) in &entry.hits {
+            let mut bindings = world.query::<ScriptBinding>();
+            if let Some((_, binding)) = bindings.find(|(_, binding)| binding.instance.get() == *instance) {
+                binding.inbox.replace(hits.clone());
+            }
+        }
         self.vm.restore(&entry.vm)?;
         self.state = entry.state.clone();
         self.look_again()?;
