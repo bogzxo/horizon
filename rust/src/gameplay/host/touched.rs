@@ -174,7 +174,8 @@ impl GameplayHost {
         };
         slots.clear();
         slots.extend(changes);
-        // The world may not have taken what a script wrote.
+        // The world may not have taken what a script wrote in the last tick, and then the script has to see the value
+        // of the world again. No test covers `touched.changed` here: without it they all pass.
         slots.extend(restless.iter().chain(&self.touched.changed).map(|id| id.index()));
         while let Some(slot) = slots.pop() {
             let Some((id, entity)) = world.entity_in(slot) else { continue };
