@@ -2,7 +2,7 @@
 //! `HORIZON_DXC` can name a `dxcompiler.dll`, and then DX12 is tested with both of its compilers.
 
 mod rig;
-mod shapes;
+pub(crate) mod shapes;
 mod with_parts;
 mod with_raster;
 mod with_software;

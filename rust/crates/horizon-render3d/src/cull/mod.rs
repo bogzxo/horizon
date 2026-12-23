@@ -26,7 +26,7 @@ use crate::view::{JITTER_FRAMES, is_jittered};
 use crate::{HardwareRaster, View3D};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
+pub(crate) mod tests;
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 /// What `cull.wgsl` culls for here. The shadow pages put another file in its place.

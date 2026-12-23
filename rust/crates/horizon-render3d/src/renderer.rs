@@ -21,7 +21,6 @@ use wgpu::ShaderStages;
 use crate::budget::Budget;
 use crate::debug::Debug;
 use crate::forecast::Forecast;
-use crate::wind::Table;
 use crate::frame::{self, FRAME, FrameContext, Passes, Step};
 use crate::pass::{self, PassDesc, PassKind};
 use crate::raster::software::Choice;
@@ -30,6 +29,7 @@ use crate::resources::{
 };
 use crate::shaders::{COMMON, GEOMETRY, TYPES};
 use crate::view::{self, ViewInputs};
+use crate::wind::Table;
 use crate::{
     Caps3D, DebugView, GpuLayers, LightStore, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
 };
@@ -62,6 +62,8 @@ pub struct Render3D {
     scene: Option<(SceneResources, Passes)>,
     uploads: Uploads,
     views: Vec<ViewState>,
+    /// Of views whose first frame comes now, with their numbers.
+    firsts: Vec<(usize, Budget)>,
     generations: u64,
     frame: u32,
     pressure: Pressure,
@@ -85,6 +87,7 @@ impl Render3D {
             scene: None,
             uploads: Uploads::default(),
             views: vec![],
+            firsts: vec![],
             generations: 0,
             frame: 0,
             pressure: Pressure::default(),
@@ -153,19 +156,29 @@ impl Render3D {
         let hold = stream.pages_missing > 0 || self.pressure.coarser() > 1.0;
         for (number, (state, view)) in self.views.iter_mut().zip(&world.views).enumerate() {
             let triangles = passes.stream.counters(number).map_or(0, |counters| counters[C_TRIANGLES as usize]);
-            state.budget.update(triangles, view.settings.triangle_budget, hold);
+            state.budget.update(triangles, view.settings.triangle_budget, hold, self.pressure.coarser());
         }
         (self.stats.pages_resident, self.stats.pages_missing) = (stream.pages_resident, stream.pages_missing);
 
         self.forecast.learn(world);
+        self.firsts.clear();
         for (number, view) in world.views.iter().enumerate() {
-            let known = self.views.get(number);
-            if known.is_none() || Forecast::is_sudden(view) {
-                let mut now = view.clone();
-                now.settings.threshold_px *= known.map_or(1.0, |state| state.budget.coarser);
-                let coarser = self.forecast.coarser(world, &now, view::render_size(view), Pressure::MOST);
-                self.pressure.expect(coarser, view.cut && world.views.len() == 1);
+            let is_first = self.views.len() <= number;
+            if !is_first && !Forecast::is_sudden(view) {
+                continue;
             }
+            if is_first {
+                self.firsts.push((number, Budget::default()));
+            }
+            let known = self.views.get_mut(number).map(|state| &mut state.budget);
+            let Some(budget) = known.or_else(|| self.firsts.last_mut().map(|(_, budget)| budget)) else { continue };
+            self.forecast.look(world, view, view::render_size(view));
+            if view.settings.triangle_budget > 0 {
+                budget.expect(self.forecast.triangles(), view.settings.triangle_budget, view.cut || is_first);
+            }
+            // What the lists need beyond what the budget already does for them.
+            let coarser = (self.forecast.lists(Pressure::MOST) / budget.coarser).max(1.0);
+            self.pressure.expect(coarser, view.cut && world.views.len() == 1);
         }
     }
 
@@ -202,7 +215,9 @@ impl Render3D {
             if self.views.get(view_index).is_none_or(|v| v.resources.size != size) {
                 self.generations += 1 << 32;
                 let resources = ViewResources::new(&self.gpu, size, self.generations);
-                let mut made = ViewState { resources, jitter: Vec2::ZERO, age: 0, budget: Budget::default() };
+                let first = self.firsts.iter().position(|(number, _)| *number == view_index);
+                let budget = first.map(|at| self.firsts.swap_remove(at).1).unwrap_or_default();
+                let mut made = ViewState { resources, jitter: Vec2::ZERO, age: 0, budget };
                 if view_index < self.views.len() {
                     std::mem::swap(&mut made.budget, &mut self.views[view_index].budget);
                     self.views[view_index] = made;
@@ -283,7 +298,12 @@ impl Render3D {
     /// what the last frame left, and leaves the scene undrawn. So it takes next to no time, also while the GPU has
     /// turned its clock down because nothing moved. `false` when only a whole frame will do, which is so with
     /// several views, as they share the list of what is visible.
-    pub fn touch_up(&mut self, encoder: &mut wgpu::CommandEncoder, world: &RenderWorld3D, layers: &mut GpuLayers) -> bool {
+    pub fn touch_up(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        world: &RenderWorld3D,
+        layers: &mut GpuLayers,
+    ) -> bool {
         let (Some((scene, passes)), [view], [state]) = (&mut self.scene, &world.views[..], &mut self.views[..]) else {
             return false;
         };

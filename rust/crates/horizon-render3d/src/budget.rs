@@ -1,14 +1,55 @@
 //! Keeps the triangles of a view near `Settings3D::triangle_budget` by changing how far a cluster may be from the
 //! source. It is a target and not a limit: the counts come from the GPU and are two or three frames old.
+//!
+//! After a jump of the camera they are of another picture. Then an estimate of the forecast counts until the first
+//! answer is there, which also says how much of the estimate is really drawn and not hidden.
+
+use crate::forecast::PER_DOUBLING;
+
+/// Steps of the error in a [`Curve`], up to [`Budget::MOST`].
+pub(crate) const STEPS: usize = 25;
+
+/// How many triangles a view has when its error is 2^(step / 4) times as large as its settings ask for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Curve(pub [f32; STEPS]);
+
+impl Curve {
+    /// Between two steps, a line.
+    fn at(&self, coarser: f32) -> f32 {
+        let step = (coarser.max(1.0).log2() * PER_DOUBLING).min((STEPS - 1) as f32);
+        let first = (step as usize).min(STEPS - 2);
+        self.0[first] + (self.0[first + 1] - self.0[first]) * (step - first as f32)
+    }
+
+    /// The finest error with which at most `triangles` are left, or the coarsest there is.
+    fn coarser_for(&self, triangles: f32) -> f32 {
+        let step = self.0.iter().position(|count| *count <= triangles).unwrap_or(STEPS - 1);
+        (step as f32 / PER_DOUBLING).exp2()
+    }
+}
+
+/// A view that jumped, until its counts are there.
+struct Ask {
+    curve: Curve,
+    /// Frames whose counts still are of something else.
+    late: u32,
+    cut: bool,
+    /// The error was set for it, so counts of something else must not change it.
+    waits: bool,
+}
 
 /// How much coarser a view is drawn than its settings ask for.
 pub(crate) struct Budget {
     pub coarser: f32,
+    /// How much of a forecast was drawn the last time. The rest was hidden, or farther than the nearest point of its
+    /// mesh.
+    share: f32,
+    ask: Option<Ask>,
 }
 
 impl Default for Budget {
     fn default() -> Self {
-        Self { coarser: 1.0 }
+        Self { coarser: 1.0, share: 1.0, ask: None }
     }
 }
 
@@ -26,15 +67,59 @@ impl Budget {
     const FINER: f32 = 0.06;
     /// No frame changes the error by more than about an eighth.
     const STEP: f32 = 0.12;
+    /// Frames from a picture to its counts.
+    const LATE: u32 = 4;
+    /// Less of a forecast than this is drawn only while pages are missing or the camera looks at a wall.
+    const LEAST: f32 = 0.05;
+
+    /// The view shows something else from the next frame on, with this many triangles. After a cut nothing is known to
+    /// be hidden, and nothing of the old error matters any more.
+    pub fn expect(&mut self, curve: Curve, budget: u32, cut: bool) {
+        if budget == 0 {
+            return;
+        }
+        let share = if cut { 1.0 } else { self.share };
+        let needed = curve.coarser_for(budget as f32 * Self::AIM / share);
+        let raised = needed > self.coarser;
+        if cut || raised {
+            self.coarser = needed;
+        }
+        // A camera that keeps turning must not put off the answer for ever.
+        if cut || raised || self.ask.is_none() {
+            self.ask = Some(Ask { curve, late: Self::LATE, cut, waits: cut || raised });
+        }
+    }
 
     /// `triangles` are those of the last frame that is known, and 0 when none is. With `hold` it gets no finer:
     /// pages are still on their way, and what stands in for them has fewer triangles, or the lists are nearly full.
-    pub fn update(&mut self, triangles: u32, budget: u32, hold: bool) {
+    /// `lists` is how much coarser than this the view was drawn for their sake.
+    pub fn update(&mut self, triangles: u32, budget: u32, hold: bool, lists: f32) {
         if budget == 0 {
-            self.coarser = 1.0;
+            *self = Self::default();
             return;
         }
         let share = triangles as f32 / budget as f32;
+        if let Some(ask) = &mut self.ask {
+            ask.late = ask.late.saturating_sub(1);
+            if ask.late > 0 || triangles == 0 {
+                if ask.waits {
+                    return;
+                }
+            } else if let Some(ask) = self.ask.take() {
+                // With pages missing the count says little about what will be there.
+                if !hold {
+                    let all = ask.curve.at(self.coarser * lists).max(1.0);
+                    self.share = (triangles as f32 / all).clamp(Self::LEAST, 1.0);
+                }
+                let needed = ask.curve.coarser_for(budget as f32 * Self::AIM / self.share);
+                // Right after a cut nobody sees the detail change. After a turn it comes back step by step.
+                let finer = ask.cut && !hold && share < *Self::REST.start();
+                if share > *Self::REST.end() && needed > self.coarser || finer && needed < self.coarser {
+                    self.coarser = needed;
+                    return;
+                }
+            }
+        }
         if triangles == 0 || Self::REST.contains(&share) {
             return;
         }
@@ -63,7 +148,7 @@ mod tests {
         }
         /// Draws a view that has `full` triangles without a budget.
         fn frame(&mut self, full: f32, budget: u32) -> f32 {
-            self.budget.update(self.late[0], budget, false);
+            self.budget.update(self.late[0], budget, false, 1.0);
             let drawn = full * self.budget.coarser.powf(-self.power);
             self.late = [self.late[1], self.late[2], drawn as u32];
             drawn
@@ -113,15 +198,110 @@ mod tests {
     #[test]
     fn it_never_leaves_its_range_and_can_be_turned_off() {
         let mut budget = Budget::default();
-        (0..200).for_each(|_| budget.update(1_000_000, 1, false));
+        (0..200).for_each(|_| budget.update(1_000_000, 1, false, 1.0));
         assert_eq!(budget.coarser, Budget::MOST);
-        budget.update(10, 1_000, true);
+        budget.update(10, 1_000, true, 1.0);
         assert_eq!(budget.coarser, Budget::MOST, "it waits for the pages");
-        budget.update(0, 1_000, false);
+        budget.update(0, 1_000, false, 1.0);
         assert_eq!(budget.coarser, Budget::MOST, "no answer says nothing");
-        budget.update(10, 1_000, false);
+        budget.update(10, 1_000, false, 1.0);
         assert!(budget.coarser < Budget::MOST);
-        budget.update(10, 0, false);
+        budget.update(10, 0, false, 1.0);
         assert_eq!(budget.coarser, 1.0);
+    }
+
+    /// What a camera sees that jumps, with counts three frames late. `hidden` is the share nobody draws.
+    struct Jumps {
+        budget: Budget,
+        late: [u32; 3],
+    }
+
+    impl Jumps {
+        const BUDGET: u32 = 6_000_000;
+
+        fn curve(full: f32, power: f32) -> Curve {
+            Curve(std::array::from_fn(|step| full * (step as f32 / PER_DOUBLING).exp2().powf(-power)))
+        }
+
+        /// The triangles of the next frame. `jump` says whether the renderer notices that the view is another one.
+        fn frame(&mut self, full: f32, power: f32, seen: f32, jump: Option<bool>) -> f32 {
+            self.budget.update(self.late[0], Self::BUDGET, false, 1.0);
+            if let Some(cut) = jump {
+                self.budget.expect(Self::curve(full, power), Self::BUDGET, cut);
+            }
+            let drawn = full * self.budget.coarser.powf(-power) * seen;
+            self.late = [self.late[1], self.late[2], drawn as u32];
+            drawn
+        }
+    }
+
+    #[test]
+    fn a_jump_to_a_full_view_stays_near_the_budget() {
+        for power in [0.5, 1.0, 2.0] {
+            for cut in [false, true] {
+                let mut jumps = Jumps { budget: Budget::default(), late: [0; 3] };
+                (0..60).for_each(|_| _ = jumps.frame(2e6, power, 1.0, None));
+                assert_eq!(jumps.budget.coarser, 1.0);
+                let drawn: Vec<f32> =
+                    (0..200).map(|frame| jumps.frame(21.4e6, power, 1.0, (frame == 0).then_some(cut))).collect();
+                let most = drawn.iter().copied().fold(0.0, f32::max);
+                assert!(most <= 6e6, "power {power}, cut {cut}: {most} triangles");
+                assert!(drawn[199] >= 4.8e6, "power {power}, cut {cut}: {} are left", drawn[199]);
+                // The counts alone notice it only frames later.
+                let mut late = Jumps { budget: Budget::default(), late: [0; 3] };
+                let most = (0..200).map(|_| late.frame(21.4e6, power, 1.0, None)).fold(0.0, f32::max);
+                assert!(most > 20e6, "power {power}: {most} triangles");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_hidden_after_a_cut_comes_back_with_the_first_answer() {
+        let mut jumps = Jumps { budget: Budget::default(), late: [0; 3] };
+        // A wall hides three quarters, which the forecast can't know.
+        let drawn: Vec<f32> =
+            (0..200).map(|frame| jumps.frame(20e6, 1.0, 0.25, (frame == 0).then_some(true))).collect();
+        assert!(drawn[0] < 2e6, "the first frame is careful");
+        assert!(drawn[..=Budget::LATE as usize + 1].last().unwrap() >= &4e6, "{:?}", &drawn[..8]);
+        assert!(drawn.iter().all(|triangles| *triangles <= 6e6));
+        // The next turn knows it.
+        let error = jumps.budget.coarser;
+        jumps.frame(20e6, 1.0, 0.25, Some(false));
+        assert_eq!(jumps.budget.coarser, error);
+    }
+
+    #[test]
+    fn a_camera_that_jumps_every_frame_keeps_its_budget() {
+        let mut jumps = Jumps { budget: Budget::default(), late: [0; 3] };
+        let (mut over, mut sum) = (0, 0.0);
+        for frame in 0..600 {
+            // Through a forest and over a hill, with half of everything hidden.
+            let full = 14e6 + 12e6 * (frame as f32 / 40.0).sin();
+            let drawn = jumps.frame(full, 1.0, 0.5, Some(false));
+            over += usize::from(drawn > 6.6e6);
+            sum += drawn.min(full * 0.5) / (full * 0.5).min(6e6);
+        }
+        assert_eq!(over, 0);
+        assert!(sum / 600.0 > 0.6, "only {:.2} of what is allowed is drawn", sum / 600.0);
+    }
+
+    #[test]
+    fn missing_pages_say_nothing_about_a_view() {
+        let mut budget = Budget::default();
+        let curve = Jumps::curve(24e6, 1.0);
+        budget.expect(curve, Jumps::BUDGET, true);
+        let careful = budget.coarser;
+        (0..Budget::LATE).for_each(|_| budget.update(50_000, Jumps::BUDGET, true, 1.0));
+        assert_eq!((budget.coarser, budget.share), (careful, 1.0));
+        budget.expect(curve, 0, true);
+        assert_eq!(budget.coarser, careful, "without a budget nothing is expected");
+    }
+
+    #[test]
+    fn a_curve_is_read_between_its_steps() {
+        let curve = Jumps::curve(8e6, 1.0);
+        assert_eq!([curve.at(0.5), curve.at(1.0), curve.at(2.0), curve.at(1e9)], [8e6, 8e6, 4e6, 8e6 / Budget::MOST]);
+        assert!((curve.at(1.09) - 8e6 / 1.09).abs() < 1e5);
+        assert_eq!([curve.coarser_for(8e6), curve.coarser_for(4e6), curve.coarser_for(1.0)], [1.0, 2.0, Budget::MOST]);
     }
 }
