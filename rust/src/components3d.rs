@@ -52,7 +52,7 @@ pub struct NaniteMesh3D {
     /// Multiplies the colour of all its materials.
     pub tint: Color,
     pub wind: WindKind3D,
-    /// How far the wind moves it, in times of what is usual for `wind`, up to [`PlantSway::MOST`] in twentieths.
+    /// How far `wind` moves it, from 0 for not at all to 4. 1 is usual, 2 twice as far.
     pub sway: f32,
 }
 
