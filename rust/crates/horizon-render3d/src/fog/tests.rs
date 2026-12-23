@@ -1,4 +1,5 @@
-//! The four rules of fog: what it hides, where the sun reaches it, that it stands still, and that a closed room is dark.
+//! The rules of fog: what it hides, where the sun reaches it, near and far, that it stands still, and that a
+//! closed room is dark.
 
 use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
 use horizon_nanite::gpu::*;
@@ -118,6 +119,39 @@ fn light_shaft_stops_at_a_shadow() {
         println!("{:6} the shaft has {lit:.3}, {expected:.3} on paper, beside it {left:.4} and {right:.4}", rig.name);
         assert!((lit / expected - 1.0).abs() < 0.15, "{lit} instead of {expected}");
         assert!(left.max(right) < lit * 0.02, "{left} and {right} beside {lit}");
+    });
+}
+
+/// From under a roof of 100 m, a wall stands 1500 m away in the sun. The haze between has the light of the sun, not half of
+/// it as the air in the volume.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn haze_behind_the_volume_has_its_own_light() {
+    Rig::each(module_path!(), "haze_behind_the_volume_has_its_own_light", |rig| {
+        let (density, edge, wall) = (0.0008f32, 100.0f32, 1500.0f32);
+        let blocks = [
+            (Vec3::new(-150.0, 20.0, -edge), Vec3::new(150.0, 21.0, 60.0)),
+            (Vec3::new(-900.0, -900.0, -wall - 10.0), Vec3::new(900.0, 900.0, -wall)),
+        ];
+        let environment = GpuEnvironment {
+            sun_direction: [0.0, -1.0, 0.0],
+            sun_cos_radius: 0.265f32.to_radians().cos(),
+            sun_color: [SUN; 3],
+            flags: SUN_SHADOWS,
+            fog_color: [1.0; 3],
+            fog_density: density,
+            fog_height: 10_000.0,
+            ..Default::default()
+        };
+        let mut stage = black(&rig, looking(Vec3::ZERO, Vec3::new(0.0, 0.0, -10.0)), &blocks, environment);
+        run(&rig, &mut stage, 60);
+        let shot = stage.shoot(&rig);
+        let middle = |y: u32| (150..170).map(move |x| (y * SIZE[0] + x) as usize);
+        let is = (85..95).flat_map(middle).map(|i| shot.hdr[i].x).sum::<f32>() / 200.0;
+        let left = |metres: f32| (-density * metres).exp();
+        let expected = SUN / (4.0 * std::f32::consts::PI) * (left(edge) - left(wall));
+        println!("{:6} the haze has {is:.2}, {expected:.2} on paper", rig.name);
+        assert!((is / expected - 1.0).abs() < 0.08, "{is} instead of {expected}");
     });
 }
 

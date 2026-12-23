@@ -49,4 +49,5 @@ pub const PROBE: &str = include_str!("wgsl/probe.wgsl");
 pub const REFLECT: &str = include_str!("wgsl/reflect.wgsl");
 pub const GLASS: &str = include_str!("wgsl/glass.wgsl");
 pub const FOG: &str = include_str!("wgsl/fog.wgsl");
+pub const FOG_LOOK: &str = include_str!("wgsl/fog_look.wgsl");
 pub const DEBUG: &str = include_str!("wgsl/debug.wgsl");
