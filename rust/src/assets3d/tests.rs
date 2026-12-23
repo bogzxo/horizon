@@ -687,7 +687,12 @@ fn mips_are_made_for_what_a_picture_means() {
     let normal = &make(&ridges, TextureKind::Normal)[4][(16 * 32 + 16) * 4..][..3];
     assert!(normal[2] >= 254 && normal[0].abs_diff(128) <= 1, "{normal:?}");
     // Noise comes out as the crate `image` would make it, which takes ten times as long.
-    let noise = picture(700, 300, |x, y| digest(&[x.to_le_bytes(), y.to_le_bytes()].concat()).0[..4].try_into().unwrap());
+    // Between rows and columns it cuts off what is darker than black or brighter than white, and `image` does not. So
+    // the noise stays far enough from both.
+    let noise = picture(700, 300, |x, y| {
+        let bytes = digest(&[x.to_le_bytes(), y.to_le_bytes()].concat()).0;
+        std::array::from_fn(|i| 64 + bytes[i] / 2)
+    });
     let wide = noise.pixels.iter().map(|byte| u16::from(*byte) * 257).collect();
     let mut wanted = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_raw(700, 300, wide).unwrap();
     wanted = image::imageops::resize(&wanted, 512, 512, image::imageops::CatmullRom);
@@ -895,7 +900,8 @@ fn textures_grow_and_shrink_with_what_is_seen() {
         });
     };
     let sizes = |sent: &mut Vec<(u16, Arc<CookedTexture>)>| {
-        let mut sizes: Vec<_> = sent.drain(..).map(|(handle, t)| (handle, t.size, t.mips.len(), t.mips[0][0])).collect();
+        let mut sizes: Vec<_> =
+            sent.drain(..).map(|(handle, t)| (handle, t.size, t.mips.len(), t.mips[0][0])).collect();
         sizes.sort_unstable();
         sizes
     };
@@ -932,8 +938,16 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     see(&mut set, [2000.0, 2000.0]);
     settled(&mut set, &mut sent);
     (0..3).for_each(|_| _ = set.collect(&mut sent));
-    assert_eq!(sizes(&mut sent), [(0xA000, 512, 10, 1), (0xA001, 512, 10, 2)]);
+    assert_eq!(sizes(&mut sent), [(0xA801, 1024, 11, 1)]);
     assert!(set.taken() <= 40 << 20, "{:?}", set.layers());
+    // Nothing is smaller than the first size.
+    set.set_budget(Some(1 << 20));
+    see(&mut set, [2000.0, 2000.0]);
+    settled(&mut set, &mut sent);
+    (0..3).for_each(|_| _ = set.collect(&mut sent));
+    let mut small: Vec<_> = sizes(&mut sent).into_iter().map(|(_, size, _, value)| (value, size)).collect();
+    small.sort_unstable();
+    assert_eq!(small, [(1, 512), (2, 512)]);
 
     // Another device gets the size that they have now.
     set.set_budget(Some(1 << 30));
@@ -943,13 +957,27 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     set.reload();
     assert!(set.is_loading() && set.handle(near.id) == 0);
     settled(&mut set, &mut sent);
-    assert_eq!(sizes(&mut sent), [(0xA001, 512, 10, 2), (0xB000, 2048, 12, 1)]);
+    let again: Vec<_> = sizes(&mut sent).into_iter().map(|(_, size, _, value)| (value, size)).collect();
+    assert_eq!(again, [(2, 512), (1, 2048)]);
     let mut fresh = near.load_bc7_from(1024).unwrap();
     assert_eq!((fresh.size, fresh.mips.len()), (1024, 11));
     let whole = near.load_bc7().unwrap();
     assert_eq!((whole.size, &whole.mips[1..]), (2048, &fresh.mips[..]));
     fresh = near.load_bc7_from(512).unwrap();
     assert_eq!(whole.mips[2..], fresh.mips[..]);
+    // The cooker makes the blocks of the small levels, and a larger one is made when it is wanted.
+    let plain = near.load().unwrap();
+    super::blocks::begin(&near, &plain.mips).unwrap();
+    let kept = near.file.with_extension("bc7");
+    let length = || std::fs::metadata(&kept).unwrap().len();
+    assert_eq!(length(), fresh.mips.concat().len() as u64);
+    let picture = std::fs::read(&near.file).unwrap();
+    std::fs::remove_file(&near.file).unwrap();
+    assert_eq!(near.load_bc7_from(512).unwrap().mips, fresh.mips);
+    assert!(near.load_bc7_from(1024).is_err(), "the picture is gone and nobody made this level");
+    std::fs::write(&near.file, picture).unwrap();
+    assert_eq!(near.load_bc7_from(1024).unwrap().mips[..], whole.mips[1..]);
+    assert_eq!(length(), whole.mips[1..].concat().len() as u64);
 }
 
 /// The renderer hears of all of them before the first has arrived, so its arrays grow once.
@@ -1028,7 +1056,7 @@ fn other_cooked_bytes_need_another_builder_version() {
     let sphere = BlockSpec { shape: BlockShape::Sphere { sides: 48 }, size: Vec3::ONE };
     let cooked = cook(&mut service, MeshSource::Block(sphere)).unwrap();
     let bytes = digest(&std::fs::read(&cooked.file).unwrap()).to_string();
-    assert_eq!((BUILDER_VERSION, &bytes[..16]), (4, "d042160e1a44098c"));
+    assert_eq!((BUILDER_VERSION, &bytes[..16]), (5, "0fe9ca2c6082c675"));
 }
 
 /// A wall of 20 by 3 m with windows of half a metre, the first of them `up` metres over the middle.

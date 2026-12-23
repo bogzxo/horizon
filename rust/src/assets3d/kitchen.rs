@@ -578,6 +578,10 @@ impl Kitchen {
             let mips = texture::mips(image, size, kind, &|| live.check())?;
             save(&file, live, |out| texture::write(size, &mips, out).map_err(|e| file_failure(&file, e)))?;
             count(&self.counts.textures);
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if size > texture::SIZES[0] {
+                super::blocks::begin(&TextureFile { id, name: image.name.as_str().into(), file, size, kind }, &mips)?;
+            }
         }
         Ok(RecordedTexture { id, name: image.name.clone(), size, kind })
     }

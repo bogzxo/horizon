@@ -1,7 +1,8 @@
 //! Textures in blocks, which take a quarter of the memory: BC7, and BC5 for normal maps. Intel's encoder makes them,
 //! once for each texture.
 //!
-//! The blocks lie next to the cooked PNG with the same name, all levels behind each other, the largest first.
+//! The blocks lie next to the cooked PNG with the same name, the levels behind each other, the largest first. Large
+//! levels are made when somebody comes close enough to need them, so until then the file begins with a smaller one.
 
 use std::borrow::Cow;
 use std::fs::File;
@@ -12,6 +13,7 @@ use intel_tex_2::{RgSurface, RgbaSurface, bc5, bc7};
 
 use super::cache::{file_failure, mark_used, save};
 use super::service::Live;
+use super::texture::SIZES;
 use super::{CookFailure, TextureFile, TextureKind};
 use crate::render3d::api::{CookedTexture, TextureFormat3D};
 
@@ -35,44 +37,56 @@ fn format(kind: TextureKind) -> TextureFormat3D {
 }
 
 /// Takes the blocks from the disk, or makes them from the PNG and leaves them there. Levels larger than `largest` are
-/// left out, and nothing of them is read.
+/// left out, and nothing of them is read or made.
 pub fn load(texture: &TextureFile, largest: u32) -> Result<CookedTexture, CookFailure> {
     let file = path(texture);
-    let whole: usize = level_sizes(texture.size).map(blocks).sum();
-    // The length is all there is to check. The name stands for the content, and a file is written as a whole.
+    // The name stands for the content, and a file is written as a whole.
     if mark_used(&file)
-        && let Some(bytes) = read(&file, whole, level_sizes(texture.size).filter(|size| *size > largest).map(blocks).sum())
+        && let Some(kept) = read(&file, texture, largest)
     {
-        let size = texture.size.min(largest);
-        let mut rest = &bytes[..];
-        let mips = level_sizes(size).map(|size| {
-            let (mip, after) = rest.split_at(blocks(size));
-            rest = after;
-            mip.to_vec()
-        });
-        return Ok(CookedTexture { format: format(texture.kind), size, mips: mips.collect() });
+        return Ok(kept);
     }
-    let made = encode(&texture.load()?, texture.kind);
-    let written = save(&file, &Live::default(), |out| {
-        made.mips.iter().try_for_each(|mip| out.write_all(mip)).map_err(|e| file_failure(&file, e))
-    });
-    if let Err(failure) = written {
+    let made = encode(&texture.load()?.from(largest), texture.kind);
+    if let Err(failure) = keep(&file, &made) {
         // The texture is good all the same. The next start has to make it again.
         crate::core::log_warning!("A texture in blocks could not be kept: {failure}");
     }
-    Ok(made.from(largest))
+    Ok(made)
 }
 
-/// What a file of `whole` bytes has behind the first `skip` of them.
-fn read(file: &Path, whole: usize, skip: usize) -> Option<Vec<u8>> {
+/// Makes the blocks of the levels that every texture starts with. `mips` are those that were just cooked, so nobody
+/// has to read the PNG again for a texture that never comes close.
+pub fn begin(texture: &TextureFile, mips: &[Vec<u8>]) -> Result<(), CookFailure> {
+    let size = texture.size.min(SIZES[0]);
+    let mips = mips[(texture.size / size).ilog2() as usize..].to_vec();
+    let small = CookedTexture { format: TextureFormat3D::Rgba8, size, mips };
+    keep(&path(texture), &encode(&small, texture.kind))
+}
+
+fn keep(file: &Path, made: &CookedTexture) -> Result<(), CookFailure> {
+    save(file, &Live::default(), |out| {
+        made.mips.iter().try_for_each(|mip| out.write_all(mip)).map_err(|e| file_failure(file, e))
+    })
+}
+
+/// The levels up to `largest`, if the file has them. Those that nobody needed yet are missing at its start, and its
+/// length says how many.
+fn read(file: &Path, texture: &TextureFile, largest: u32) -> Option<CookedTexture> {
+    let whole = |size| level_sizes(size).map(blocks).sum::<usize>();
+    let size = texture.size.min(largest);
     let mut file = File::open(file).ok()?;
-    if file.metadata().ok()?.len() != whole as u64 {
-        return None;
-    }
-    let mut bytes = vec![0; whole - skip];
-    file.seek(SeekFrom::Start(skip as u64)).ok()?;
+    let length = file.metadata().ok()?.len();
+    level_sizes(texture.size).take_while(|there| *there >= size).find(|there| whole(*there) as u64 == length)?;
+    let mut bytes = vec![0; whole(size)];
+    file.seek(SeekFrom::Start(length - bytes.len() as u64)).ok()?;
     file.read_exact(&mut bytes).ok()?;
-    Some(bytes)
+    let mut rest = &bytes[..];
+    let mips = level_sizes(size).map(|size| {
+        let (mip, after) = rest.split_at(blocks(size));
+        rest = after;
+        mip.to_vec()
+    });
+    Some(CookedTexture { format: format(texture.kind), size, mips: mips.collect() })
 }
 
 /// `texture` has to be `Rgba8`.

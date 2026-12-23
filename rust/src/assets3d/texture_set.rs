@@ -386,7 +386,10 @@ impl TextureSet {
             for entry in self.entries.values() {
                 layers[array_of(entry.file.kind, fits(entry.seen / coarser, entry.most))] += 1;
             }
-            if self.cost(|array| if layers[array] == 0 { 0 } else { grown(array % SIZES.len(), 0, layers[array], self.most_layers) }) <= budget {
+            if self.cost(|array| {
+                if layers[array] == 0 { 0 } else { grown(array % SIZES.len(), 0, layers[array], self.most_layers) }
+            }) <= budget
+            {
                 break;
             }
             coarser *= std::f32::consts::SQRT_2;
@@ -416,7 +419,8 @@ impl TextureSet {
         }
         changes.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         for (_, id, size) in changes.into_iter().take(CHANGES.saturating_sub(on_the_way)) {
-            let Some((kind, old)) = self.entries.get(&id).and_then(|entry| Some((entry.file.kind, entry.place?.size())))
+            let Some((kind, old)) =
+                self.entries.get(&id).and_then(|entry| Some((entry.file.kind, entry.place?.size())))
             else {
                 continue;
             };
