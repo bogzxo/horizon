@@ -793,7 +793,7 @@ fn transform(source: &ScriptSource, rules: &Rules) -> String {
             && name.chars().all(|c| c.is_alphanumeric() || c == '_')
         {
             factories.push_str(&format!(
-                "\nfunc __make_{name}(o: dynamic): {name} {{ let h: {name} = {{ ...o }}; h }}"
+                "\nfunc __make_{name}(o: dynamic): {name} => o as {name};"
             ));
         }
     }
