@@ -57,7 +57,7 @@ fn project(name: &str, scene: &str) -> PathBuf {
 fn player(root: &Path, more: &[&str]) -> Child {
     let mut command = Command::new(env!("CARGO_BIN_EXE_horizon-player"));
     command.arg("--project").arg(root).args(["--scene", "scenes/Main.scene.hor"]).args(more);
-    command.stdout(Stdio::piped()).spawn().unwrap()
+    command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
 }
 /// What the scripts printed, without what the player says itself.
 fn printed(mut child: Child) -> Vec<String> {
@@ -208,15 +208,59 @@ fn a_stopped_player_answers_and_goes_on_where_it_was() {
     }
 }
 
-#[test]
-fn a_player_is_let_go_when_its_editor_is_gone() {
-    let root = project("gone", FLAT);
-    let (mut child, editor) = debugged(&root);
-    editor.link.close();
+fn first_line(child: &mut Child) -> String {
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    if line.is_empty() {
+        child.stderr.take().unwrap().read_to_string(&mut line).unwrap();
+    }
+    line
+}
+
+/// An editor that never says where to stop. It can still come later.
+#[test]
+fn a_player_waits_for_its_debugger_no_longer_than_ten_seconds() {
+    let root = project("late", FLAT);
+    let begun = Instant::now();
+    let (mut child, mut editor) = debugged(&root);
+    editor.ask("initialize", json!({}));
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert!(line.starts_with("1 3 "), "{line}");
+    let waited = begun.elapsed().as_secs_f32();
+    assert!((9.9..40.0).contains(&waited), "{waited}");
+    // What it prints has to go somewhere.
+    let reader = std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
+
+    editor.ask("attach", json!({}));
+    let count = editor.breakpoint("this.ticks += 1;", "true");
+    editor.ask("configurationDone", json!({}));
+    assert_eq!(editor.stop(), ("breakpoint".into(), count));
+    assert!(editor.is_paused());
     child.kill().unwrap();
     child.wait().unwrap();
-    assert!(line.starts_with("1 3 "), "{line}");
+    reader.join().unwrap().unwrap();
+    let mut said = String::new();
+    child.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+    assert_eq!(said.matches("no debugger came within 10 s").count(), 1, "{said}");
     let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_player_is_let_go_when_its_editor_is_gone() {
+    // While it still loads, and while it waits.
+    for waits in [false, true] {
+        let root = project("gone", FLAT);
+        let (mut child, mut editor) = debugged(&root);
+        if waits {
+            editor.is_paused();
+        }
+        editor.link.close();
+        let line = first_line(&mut child);
+        assert!(line.starts_with("1 3 "), "{line}");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let _ = fs::remove_dir_all(root);
+    }
 }

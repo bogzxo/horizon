@@ -32,7 +32,7 @@ use horizon::{
     scene2d::{EditorCamera2D, Pick, Pick2D},
 };
 
-const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--vm | --no-aot] [--wait-for-debugger] [--emit-hni FILE]\n  --vm, --no-aot  run the scripts on the bytecode VM, not from the game's NativeAOT image\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni";
+const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--vm | --no-aot] [--wait-for-debugger] [--emit-hni FILE]\n  --vm, --no-aot  run the scripts on the bytecode VM, not from the game's NativeAOT image\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni";
 
 #[derive(Clone)]
 struct Options {
@@ -594,6 +594,10 @@ fn clean_window_title(project_name: Option<&str>, scene_name: &str) -> String {
     "Horizon Player".to_owned()
 }
 
+/// How long a game waits for the debugger it was started for.
+#[cfg(feature = "scripting")]
+const DEBUGGER_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 struct Player {
     title: String,
     assets: SceneAssets,
@@ -1052,7 +1056,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     }
     if let Some(endpoint) = &options.bridge {
         let mut link = bridge::spawn_io_pump(bridge::connect_endpoint(endpoint)?)?;
-        link.send(&BridgeMessage::Hello(HelloMessage {
+        let hello = link.send(&BridgeMessage::Hello(HelloMessage {
             protocol_version: bridge::PROTOCOL_VERSION,
             pid: std::process::id() as i32,
             process_name: "horizon-player".into(),
@@ -1062,14 +1066,30 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
             external_memory_kind: None,
             hdr: None,
             debugger: Some("hidl".into()),
-        }))?;
+        }));
+        if let Err(e) = hello {
+            eprintln!("horizon-player: the editor left while the game loaded: {e}");
+        }
         let local = LocalBridge::new(link).with_authoring();
         #[cfg(feature = "scripting")]
         let local = if let Some(host_rc) = gameplay.clone() {
             let (scripts, root) = (host_rc.clone(), options.project.clone());
             let root = root.and_then(|root| Some(root.canonicalize().ok()?.to_str()?.trim_start_matches(r"\\?\").to_owned()));
+            let mut began = None;
             let local = local.with_debugger(move |engine, message| {
                 let mut host = scripts.borrow_mut();
+                if host.awaits_debugger() {
+                    let waited = began.get_or_insert_with(std::time::Instant::now).elapsed();
+                    match DEBUGGER_LIMIT.checked_sub(waited) {
+                        // No frame comes by itself while the game stands still.
+                        Some(rest) => engine.scenes.commands.request_redraw_after(rest),
+                        None => {
+                            let limit = DEBUGGER_LIMIT.as_secs();
+                            eprintln!("horizon-player: no debugger came within {limit} s, the game starts without waiting");
+                            host.await_debugger(false);
+                        }
+                    }
+                }
                 if let Some(message) = message {
                     host.debug_message(root.as_deref(), message);
                 }
