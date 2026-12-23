@@ -933,3 +933,112 @@ fn line_endings_are_normalised_and_written_back_as_they_came() {
     assert!(d.text_equals("a\nb\nc\n"));
     assert!(!d.text_equals("a\nb\nc"));
 }
+
+#[test]
+fn a_copy_follows_the_text_and_keeps_its_own_place() {
+    let text = (0..40)
+        .map(|line| format!("line {line} of the text"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut real = doc(&text, 10, 4);
+    let mut copy = real.clone();
+    let mut at = real.version();
+    let mut follow = |copy: &mut TextDocument, real: &TextDocument| {
+        copy.follow(real, at);
+        at = real.version();
+        assert_eq!(copy.text(), real.text());
+        assert!(!copy.can_undo() && !copy.can_redo());
+    };
+
+    copy.set_caret(pos(20, 8), pos(20, 5));
+    copy.fold(FoldRange {
+        start_line: 30,
+        end_line: 33,
+        collapsed: true,
+    });
+    type_text(&mut real, "new");
+    real.new_line();
+    follow(&mut copy, &real);
+    assert_eq!((copy.caret(), copy.anchor()), (pos(21, 8), pos(21, 5)));
+    assert_eq!(copy.folds()[0].start_line, 31);
+
+    // On the line that is written on, what stands before the change stays and what comes after moves.
+    real.move_to(pos(21, 3), false);
+    type_text(&mut real, "ab");
+    follow(&mut copy, &real);
+    assert_eq!(copy.caret(), pos(21, 10));
+    real.move_to(pos(21, 20), false);
+    type_text(&mut real, "ab");
+    follow(&mut copy, &real);
+    assert_eq!(copy.caret(), pos(21, 10));
+
+    for _ in 0..3 {
+        real.undo();
+    }
+    follow(&mut copy, &real);
+    real.redo();
+    follow(&mut copy, &real);
+
+    // More at once than is remembered, and a text that is another one altogether.
+    for _ in 0..300 {
+        real.new_line();
+        real.type_char('x');
+    }
+    follow(&mut copy, &real);
+    real.set_text("\u{1f44d}\u{1f3fd} short".to_owned());
+    follow(&mut copy, &real);
+    real.set_text("\u{1f44d} short".to_owned());
+    follow(&mut copy, &real);
+    real.set_text(String::new());
+    follow(&mut copy, &real);
+}
+
+#[test]
+fn a_copy_follows_whatever_is_done_to_the_text() {
+    let mut seed = 7_u64;
+    let mut next = move |below: usize| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % below
+    };
+    let mut real = doc("a\nb\u{e4}\nccc\n\nlast one", 0, 0);
+    let mut copy = real.clone();
+    let mut at = real.version();
+    for _ in 0..4000 {
+        for _ in 0..next(4) {
+            let from = pos(next(real.line_count()), next(12));
+            let to = pos(next(real.line_count()), next(12));
+            match next(11) {
+                0 => real.new_line(),
+                1 => real.backspace(),
+                2 => real.undo(),
+                3 => real.redo(),
+                4 => real.insert("one\n\u{e4}\u{1f44d}two"),
+                5 => real.select(from, to),
+                6 => real.move_lines(1),
+                7 => real.duplicate(),
+                8 => real.add_caret(from),
+                9 if real.line_count() > 30 => real.delete_lines(),
+                _ => real.type_char(['a', '\u{308}', '\u{1f3fd}', '('][next(4)]),
+            }
+        }
+        let place = pos(next(copy.line_count()), next(12));
+        copy.move_to(place, false);
+        copy.follow(&real, at);
+        at = real.version();
+        assert_eq!(copy.text(), real.text());
+        let caret = copy.caret();
+        assert_eq!(copy.clamp(caret), caret);
+    }
+}
+
+#[test]
+fn views_of_the_same_text_change_places() {
+    let mut a = doc("one\ntwo\nthree", 0, 1);
+    let mut b = a.clone();
+    b.set_caret(pos(2, 4), pos(1, 0));
+    a.swap_view(&mut b);
+    assert_eq!((a.caret(), a.anchor()), (pos(2, 4), pos(1, 0)));
+    assert_eq!(b.caret(), pos(0, 1));
+}

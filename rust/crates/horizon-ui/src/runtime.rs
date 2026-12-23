@@ -88,6 +88,8 @@ struct Node {
     preserve_focus: bool,
     /// What the widget reported when it was last laid out, to tell from the outside that it has changed since.
     laid: Option<Laid>,
+    /// Its own face instead of the one of all widgets, see [`Ui::set_font`].
+    font: Option<Font>,
 }
 
 /// What a widget said about its layout when it was laid out.
@@ -1362,6 +1364,7 @@ impl Ui {
         let node = Node {
             queued_for_measure: false,
             queued_for_style: false,
+            font: None,
             generation: 0,
             widget: Box::new(widget),
             parent: None,
@@ -1640,7 +1643,10 @@ impl Ui {
                 && let Some(node) = slot.node.as_mut()
             {
                 node.queued_for_measure = false;
-                if node.widget.prepare_measure(&self.font) {
+                if node
+                    .widget
+                    .prepare_measure(node.font.as_ref().unwrap_or(&self.font))
+                {
                     self.invalidate();
                 }
                 self.check_layout(id);
@@ -1690,7 +1696,7 @@ impl Ui {
     ) -> Option<Laid> {
         let node = self.node(id)?;
         let intrinsic =
-            intrinsic.unwrap_or_else(|| node.widget.measure(&self.font, inner_available));
+            intrinsic.unwrap_or_else(|| node.widget.measure(self.font_of(node), inner_available));
         Some(Laid {
             inner_available,
             intrinsic,
@@ -1764,14 +1770,14 @@ impl Ui {
             }
         }
         let mut inner_available = (outer - style.padding.size()).max(Vec2::ZERO);
-        let mut intrinsic = node.widget.measure(&self.font, inner_available);
+        let mut intrinsic = node.widget.measure(self.font_of(node), inner_available);
         // Font-dependent chrome (e.g. a collapsible header) becomes known
         // during measure. Use it on the first pass, including through a skin.
         let measured_insets = node.widget.child_insets();
         if measured_insets != insets {
             style.padding = node.style.padding + measured_insets;
             inner_available = (outer - style.padding.size()).max(Vec2::ZERO);
-            intrinsic = node.widget.measure(&self.font, inner_available);
+            intrinsic = node.widget.measure(self.font_of(node), inner_available);
         }
         let show_children = node.widget.shows_children();
         let mut items = Scratch::<Item>::new();
@@ -2021,13 +2027,13 @@ impl Ui {
     fn paint_ctx<'a>(
         &'a self,
         id: WidgetId,
-        node: &Node,
+        node: &'a Node,
         canvas: &'a mut Canvas,
         theme: &'a Theme,
     ) -> Paint<'a> {
         Paint {
             canvas,
-            font: &self.font,
+            font: self.font_of(node),
             theme,
             bounds: node.bounds,
             viewport: self.viewport,
@@ -2466,7 +2472,7 @@ impl Ui {
                 && node.hit_visible
                 && node
                     .widget
-                    .contains_hit_point(node.bounds, &self.font, point)
+                    .contains_hit_point(node.bounds, self.font_of(node), point)
                 && (node.widget.hit_test_visible() || self.tooltip_at(id, point).is_some())
         })
         .map(|_| id)
@@ -2970,7 +2976,7 @@ impl Ui {
             self.hovered == Some(id),
             self.capture == Some(id),
             self.enabled_chain(id),
-            self.font.clone(),
+            self.font_of(node).clone(),
         );
         ctx.text_focus = self.ime_enabled();
         Some(ctx)
@@ -4994,6 +5000,26 @@ impl Ui {
             cur = self.node(id)?.parent;
         }
         None
+    }
+
+    fn font_of<'a>(&'a self, node: &'a Node) -> &'a Font {
+        node.font.as_ref().unwrap_or(&self.font)
+    }
+
+    /// Gives a widget a face of its own, as code needs one among other widgets. `None` for the one
+    /// of all widgets.
+    pub fn set_font(&mut self, id: WidgetId, font: Option<Font>) {
+        let shared = self.font.clone();
+        let Some(node) = self.node_mut(id) else {
+            return;
+        };
+        if node.font.as_ref().map(Font::id) == font.as_ref().map(Font::id) {
+            return;
+        }
+        node.font = font;
+        node.widget
+            .prepare_measure(node.font.as_ref().unwrap_or(&shared));
+        self.invalidate();
     }
 
     /// Give a widget help text, `None` to take it away (what the widget says itself shows again).

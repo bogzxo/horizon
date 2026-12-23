@@ -86,17 +86,24 @@ impl Widget for FocusSpy {
     }
 }
 
-struct MotionGuard(Appearance, bool);
+/// The setting is one for the whole program, and the tests of this file run beside each other.
+static MOTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct MotionGuard(Appearance, bool, std::sync::MutexGuard<'static, ()>);
 impl MotionGuard {
     fn enter(ui: &mut Ui, reduce_motion: bool) -> Self {
+        let alone = MOTION.lock().unwrap_or_else(|e| e.into_inner());
         let prev = Appearance::current();
         let prev_policy = horizon_tween::MotionPolicy::reduced_motion();
-        ui.set_appearance(Appearance {
-            reduce_motion,
-            ..prev
-        });
+        publish(
+            ui,
+            Appearance {
+                reduce_motion,
+                ..prev
+            },
+        );
         horizon_tween::MotionPolicy::set_reduced_motion(reduce_motion);
-        Self(prev, prev_policy)
+        Self(prev, prev_policy, alone)
     }
 }
 impl Drop for MotionGuard {
@@ -111,9 +118,17 @@ trait PublishCompat {
 }
 impl PublishCompat for Appearance {
     fn publish_for_test(&self) {
-        let mut ui = Ui::new();
-        ui.set_appearance(*self);
+        publish(&mut Ui::new(), *self);
     }
+}
+
+/// A `Ui` only passes on what is new to it, and what another one said before it does not know.
+fn publish(ui: &mut Ui, appearance: Appearance) {
+    ui.set_appearance(Appearance {
+        reduce_motion: !appearance.reduce_motion,
+        ..appearance
+    });
+    ui.set_appearance(appearance);
 }
 
 fn send_tab(ui: &mut Ui, shift: bool) {

@@ -22,6 +22,7 @@ mod modal;
 mod prediction;
 mod reading;
 mod shaped;
+mod twin;
 pub use caret::{CaretStyle, FastCaret};
 pub(crate) use inlays::InlaySource;
 pub use modal::{ModalDialect, ModalMode};
@@ -214,6 +215,8 @@ pub struct CodeEditor {
     find: FindState,
     pub sticky_scroll: bool,
     folded: Vec<(usize, usize)>,
+    /// The state of the editor whose text this one shows, see `follow`.
+    followed: Option<twin::Followed>,
     external_folds_dirty: bool,
     snippet: Option<crate::snippets::SnippetSession>,
     services: crate::editor_services::EditorServices,
@@ -493,6 +496,7 @@ impl CodeEditor {
             find: FindState::default(),
             sticky_scroll: true,
             folded: Vec::new(),
+            followed: None,
             external_folds_dirty: false,
             snippet: None,
             services,
@@ -2871,7 +2875,7 @@ impl Widget for CodeEditor {
         if self.annotation_cursor(point) || self.swatch_cursor(point) {
             return Some(Cursor::Pointer);
         }
-        if let Some((_, font)) = self.cache.borrow().painted_view.clone()
+        if let Some((_, font)) = self.painted()
             && self.gutter_cursor(bounds, &font, point)
         {
             return Some(Cursor::Pointer);
@@ -5174,6 +5178,20 @@ mod tests {
             modifiers: Modifiers::default(),
             mouse: Vec2::ZERO,
         }
+    }
+
+    #[test]
+    fn the_strip_of_marks_has_a_cursor_with_wrapped_lines() {
+        let mut ed = CodeEditor::new("one\ntwo\nthree");
+        ed.set_word_wrap(true);
+        ed.cache.get_mut().painted_view = Some((bounds(), Font::mono()));
+        ed.on_gutter_pressed = Some(Box::new(|_| {}));
+        assert_eq!(
+            ed.cursor(bounds(), Vec2::new(3.0, 5.0)),
+            Some(Cursor::Pointer)
+        );
+        // A room is as high as the wrapped lines leave it.
+        assert!(ed.open_room_space(1, 60.0));
     }
 
     #[test]

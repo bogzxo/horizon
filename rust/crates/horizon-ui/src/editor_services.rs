@@ -490,6 +490,16 @@ impl EditorServices {
     pub fn diagnostics(&self) -> &[DiagnosticDecoration] {
         &self.diagnostics
     }
+    pub(crate) fn same_diagnostics(&self, other: &Self) -> bool {
+        let same = |(a, b): (&DiagnosticDecoration, &DiagnosticDecoration)| {
+            a.range == b.range && a.severity == b.severity && a.message == b.message
+        };
+        self.diagnostics.len() == other.diagnostics.len()
+            && self.diagnostics.iter().zip(&other.diagnostics).all(same)
+    }
+    pub(crate) fn take_diagnostics_of(&mut self, other: &Self) {
+        self.diagnostics.clone_from(&other.diagnostics);
+    }
     pub fn clear_diagnostics(&mut self) {
         self.diagnostics.clear();
     }
