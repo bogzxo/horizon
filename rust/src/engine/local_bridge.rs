@@ -10,12 +10,15 @@ type Reload = Box<dyn FnMut(&mut GameEngine, &str) -> Result<usize, String>>;
 type TimeTravelHandler =
     Box<dyn FnMut(&mut GameEngine, &str, &bridge::json::Value) -> Result<bridge::json::Value, String>>;
 
+type Debugger = Box<dyn FnMut(&mut GameEngine, Option<&bridge::json::Value>) -> Vec<bridge::json::Value>>;
+
 /// Install in engine resources. Native callers may pass the link returned by
 /// bridge::spawn_io_pump. Keep the application in charge of endpoints and reload permissions.
 pub struct LocalBridge {
     link: MemoryLink,
     reload: Option<Reload>,
     time_travel: Option<TimeTravelHandler>,
+    debugger: Option<Debugger>,
     authoring: Option<authoring::Authoring>,
     #[cfg(feature = "audio")]
     unmute: Option<(Arc<horizon_audio::AudioMixer>, f32)>,
@@ -26,6 +29,7 @@ impl LocalBridge {
             link,
             reload: None,
             time_travel: None,
+            debugger: None,
             authoring: None,
             #[cfg(feature = "audio")]
             unmute: None,
@@ -38,6 +42,15 @@ impl LocalBridge {
             + 'static,
     ) -> Self {
         self.time_travel = Some(Box::new(handler));
+        self
+    }
+    /// Takes what a debugger sends (see [`bridge::debug`]), and gives what there is to tell it. Also called
+    /// without a message every frame, for what happened by itself.
+    pub fn with_debugger(
+        mut self,
+        handler: impl FnMut(&mut GameEngine, Option<&bridge::json::Value>) -> Vec<bridge::json::Value> + 'static,
+    ) -> Self {
+        self.debugger = Some(Box::new(handler));
         self
     }
     /// Enables live world edits for a trusted local editor.
@@ -75,6 +88,23 @@ impl LocalBridge {
         if let Some(authoring) = &mut self.authoring {
             authoring.observe(engine);
         }
+        self.answer(engine)?;
+        self.debug(engine, None)
+    }
+    fn debug(
+        &mut self,
+        engine: &mut GameEngine,
+        message: Option<&bridge::json::Value>,
+    ) -> Result<(), bridge::BridgeMessageError> {
+        let Some(debugger) = &mut self.debugger else {
+            return Ok(());
+        };
+        for packet in debugger(engine, message) {
+            self.link.send(&bridge::debug::message(packet))?;
+        }
+        Ok(())
+    }
+    fn answer(&mut self, engine: &mut GameEngine) -> Result<(), bridge::BridgeMessageError> {
         for _ in 0..64 {
             if self.link.pending_outbound() >= 128 {
                 return Ok(());
@@ -82,6 +112,10 @@ impl LocalBridge {
             let Some(msg) = self.link.try_read_message()? else {
                 return Ok(());
             };
+            if let Some(packet) = bridge::debug::packet(&msg) {
+                self.debug(engine, Some(packet))?;
+                continue;
+            }
             if let Some(reply) = self.respond(engine, msg) {
                 self.link.send(&reply)?;
             }
@@ -219,7 +253,13 @@ impl GameEngine {
         if let Some(waker) = &self.waker {
             session.link.set_waker(Some(waker.clone()));
         }
-        session.pump(self)?;
+        let pumped = session.pump(self);
+        if pumped.is_err() || session.link.is_finished() {
+            // Nobody is left who could let a stopped script go on.
+            let leave = bridge::json::json!({ "type": "request", "seq": 0, "command": "disconnect" });
+            let _ = session.debug(self, Some(&leave));
+        }
+        pumped?;
         if !session.link.is_finished() && !self.resources.contains::<LocalBridge>() {
             self.resources.insert(session);
         }
