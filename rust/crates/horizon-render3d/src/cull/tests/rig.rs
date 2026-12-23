@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytemuck::Pod;
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use horizon_nanite::gpu::*;
 use horizon_nanite::page::is_root;
 use horizon_nanite::{MeshAsset, NaniteMesh, bvh_levels, gpu_mesh};
@@ -563,9 +563,13 @@ impl Rig {
         assert!(!ortho || uniform.lod_scale > 1e6, "the reference has no orthographic error, so ask for the leaves");
         let near = uniform.near / instance.max_scale;
         if instance.pose != 0 {
-            // One distance for all of it, and errors that grow with the bones.
+            // One distance for all of it, and errors that grow with the bones. It is taken in the world, because the space
+            // of a mesh that is squashed has other distances.
             let [[x, y, z, radius], [.., stretch], _] = self.world.instances[instance.pose as usize].world;
-            let nearest = (camera.distance(Vec3::new(x, y, z)) - radius).max(near);
+            let middle = Vec4::new(x, y, z, 1.0);
+            let middle = Vec3::from(instance.world.map(|row| Vec4::from(row).dot(middle)));
+            let away = middle.distance(uniform.camera_pos.into()) / instance.max_scale;
+            let nearest = (away - radius).max(near);
             let [scale, falloff] = detail_of(uniform, instance);
             let scale = scale * stretch / (nearest * (nearest * falloff).max(1.0));
             let cut = mesh.cut_ortho(scale, &|page| resident[page as usize]);

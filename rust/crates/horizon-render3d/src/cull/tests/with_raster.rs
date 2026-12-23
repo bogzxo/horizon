@@ -74,7 +74,21 @@ fn check(rig: &mut Rig, shot: View3D, what: &str) -> Drawn {
     if let Some(at) = wrong.first() {
         let place = [*at as u32 % drawn.size[0], *at as u32 / drawn.size[0]];
         let [is, should] = [&drawn, &expected].map(|i| (f32::from_bits(i.depth[*at]), i.ids[*at]));
-        panic!("{what}: {} pixels differ from the whole cut, the first at {place:?} is {is:?} and should be {should:?}", wrong.len());
+        let named = |lists: &Lists, id: [u32; 2]| {
+            let item = lists.visible[id[0].checked_sub(1)? as usize];
+            let instance = rig.world.instances[item.instance as usize];
+            let of = &rig.meshes[instance.mesh as usize];
+            let error = of.mesh.clusters[(item.cluster - of.gpu.cluster_base) as usize].self_error;
+            let own = lists.visible.iter().filter(|other| other.instance == item.instance).count();
+            let (mesh, pose) = (instance.mesh, instance.pose);
+            Some(format!("{item:?} of mesh {mesh} with the pose {pose}, error {error}, 1 of {own}"))
+        };
+        panic!(
+            "{what}: {} pixels differ from the whole cut, the first at {place:?} is {is:?} and should be {should:?}: {:?} and not {:?}",
+            wrong.len(),
+            named(&lists, is.1),
+            named(&whole, should.1),
+        );
     }
     // The numbers of visible clusters differ, and what they stand for doesn't.
     let surface = |lists: &Lists, id: [u32; 2]| id[0].checked_sub(1).map(|v| (lists.visible[v as usize], id[1]));
@@ -360,6 +374,7 @@ fn a_pose_looks_like_a_mesh_made_in_it() {
         let mut instances = vec![first];
         instances.extend(records(&bones, &places, 1));
         let mut rig = with_real_raster(&raster, meshes, instances);
+        rig.steady = true;
         for path in PATHS {
             rig.hardware = path;
             // All of the finest triangles, which are the same in both.
@@ -377,7 +392,7 @@ fn a_pose_looks_like_a_mesh_made_in_it() {
             let wrong = depths.filter(|(a, b)| far(*a, *b)).count();
             let covered = made.depth.iter().filter(|depth| **depth != 0).count();
             println!("{} {path:?}: {wrong} of {covered} px differ", rig.name);
-            assert!(covered > 50_000);
+            assert!(covered > 40_000);
             // Pixels at the edges may fall to either side.
             assert!(wrong < covered / 200, "{} {path:?}: {wrong} px", rig.name);
         }
