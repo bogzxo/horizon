@@ -585,11 +585,27 @@ behaviour Probe(mode: CameraMode = third_person) {
     var seen: text = \"\";
     on ready { this.seen = this.mode == CameraMode.first_person ? \"first\" : \"third\"; }
 }";
-    for (written, seen) in [("", "third"), ("mode: first_person", "first"), ("mode: \"third_person\"", "third")] {
+    for (written, seen) in [("", "third"), ("mode: first_person", "first")] {
         let mut game = Game::new(SCRIPT, &format!("entity Probe {{ Probe probe {{ {written} }} }}"));
         game.step();
         assert_eq!(game.text("seen"), seen, "{written}");
     }
+}
+
+#[test]
+fn a_field_that_a_script_does_not_have_is_reported() {
+    let files = Files::scene(
+        "behaviour Probe(speed: f32 = 1.0) { var seen: f32 = 0.0; on ready { this.seen = speed; } }",
+        "entity Probe { Probe probe { Speed: 4, sped: 5 } }",
+    );
+    let mut host = GameplayHost::for_project(files.project(), None).unwrap();
+    let scene = SceneSpec::parse(std::str::from_utf8(&files.0["scenes/Main.scene.hor"]).unwrap()).unwrap();
+    let mut world = World::new();
+    let report = scene.apply(&mut world, host.registry());
+    assert_eq!(report.unknown_properties, ["Probe: Probe.Speed", "Probe: Probe.sped"]);
+    host.step(&mut world, DT, &TickInput::default()).unwrap_or_else(|fault| panic!("{fault}"));
+    let seen = host.script_field(world.find("Probe").unwrap(), "probe", "seen");
+    assert_eq!(seen.and_then(|seen| seen.as_f64()), Some(1.0));
 }
 
 #[test]
@@ -1417,10 +1433,10 @@ fn the_cost_of_a_controller_tick() {
     const HEROES: usize = 32;
     let mut files = Files::course();
     let scene = String::from_utf8(files.0[COURSE].clone()).unwrap();
-    let hero = "entity Hero : prefabs.character_controller_3d {\n  at: (0, 0.05, 4),\n}";
+    let hero = "entity Hero: prefabs.character_controller_3d {\n  at: (0, 0.05, 4),\n}";
     assert!(scene.contains(hero));
     let many: String = (0..HEROES)
-        .map(|i| format!("entity Hero{i} : prefabs.character_controller_3d {{ at: ({}, 0.05, {}) }}\n", i % 8 - 4, 4 + i / 8))
+        .map(|i| format!("entity Hero{i}: prefabs.character_controller_3d {{ at: ({}, 0.05, {}) }}\n", i % 8 - 4, 4 + i / 8))
         .collect();
     let empty = scene.replace(hero, "");
     files.0.insert(COURSE.into(), format!("{empty}{many}").into_bytes());

@@ -5,7 +5,7 @@ use std::{any::Any, cell::{Cell, RefCell}};
 use horizon_hidl::Value;
 use horizon_scene::{Component, Context, SnapshotCodecs, SnapshotError};
 
-use crate::assets2d::Registry;
+use crate::assets2d::{RawFields, Registry};
 use crate::components2d::Hit2DEvent;
 
 /// A script declaration attached to an entity by a `.scene.hor` / `.prefab.hor` document, with
@@ -45,14 +45,15 @@ impl Component for ScriptBinding {
 }
 
 /// Makes `names` (the script's `behaviour` and `component` declarations) valid component types
-/// in `registry`, so documents can write `PlayerController pc { speed: 300 }`.
+/// in `registry`, so documents can write `PlayerController pc { speed: 300 }`. With each name comes
+/// what the script says of its fields.
 pub fn register_script_types<'a>(
     registry: &mut Registry,
-    names: impl IntoIterator<Item = &'a str>,
+    names: impl IntoIterator<Item = (&'a str, RawFields)>,
 ) {
-    for name in names {
+    for (name, fields) in names {
         let type_name = name.to_owned();
-        registry.component(name, move |world, id, props| {
+        registry.component_with_fields(name, fields, move |world, id, props| {
             world.add(id, ScriptBinding::new(type_name.clone(), props.to_vec()));
             Ok(())
         });

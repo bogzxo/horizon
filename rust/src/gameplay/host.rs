@@ -45,7 +45,7 @@ use super::{
 #[cfg(feature = "nanite")]
 use crate::physics3d::{CharacterState3D, Contact3D, ContactPhase3D, Physics3D};
 use crate::assets2d::{
-    ComponentNames, PrefabOverrides, PropertyKind, Registry, SceneAssets, project_layers, standard_snapshot_codecs,
+    ComponentNames, PrefabOverrides, PropertyKind, RawFields, Registry, SceneAssets, project_layers, standard_snapshot_codecs,
 };
 
 mod hud;
@@ -1108,14 +1108,23 @@ impl GameplayHost {
             // `new` isn't told the names, but the project's own files have them.
             registry.set_layers(project_layers(&manifest));
         }
-        register_script_types(
-            &mut registry,
-            catalog
-                .behaviours
-                .iter()
-                .map(|b| b.name.as_str())
-                .chain(catalog.components.iter().map(|c| c.name.as_str())),
-        );
+        let enums = vm.program().enums();
+        let takes_names = |ty: &Option<String>| {
+            let ty = ty.as_deref().unwrap_or_default().trim().trim_end_matches('?');
+            matches!(ty, "tag" | "layer" | "layers") || enums.iter().any(|e| e.name == ty)
+        };
+        let behaviours = catalog.behaviours.iter().map(|behaviour| {
+            let fields = &behaviour.def.parameters;
+            let all = fields.iter().map(|field| field.name.clone()).collect();
+            let named = fields.iter().filter(|field| takes_names(&field.ty)).map(|field| field.name.clone());
+            (behaviour.name.as_str(), RawFields { all: Some(all), named: named.collect() })
+        });
+        // What a component has from its base isn't listed here.
+        let components = catalog.components.iter().map(|component| {
+            let named = component.fields.iter().filter(|(_, ty)| takes_names(ty)).map(|(name, _)| name.clone());
+            (component.name.as_str(), RawFields { all: None, named: named.collect() })
+        });
+        register_script_types(&mut registry, behaviours.chain(components));
         vm.heap_mut().seed_random(1);
         install_math_effects(&mut vm);
         install_standard_library(&mut vm)?;
@@ -2772,7 +2781,7 @@ impl GameplayHost {
                 .parameters
                 .iter()
                 .map(|parameter| {
-                    let given = authored.iter().find(|(k, _)| k.eq_ignore_ascii_case(&parameter.name));
+                    let given = authored.iter().find(|(k, _)| *k == parameter.name);
                     match (parameter.ty.as_deref(), given) {
                         (Some(ty), Some((_, value))) => self.enum_case(ty, value),
                         _ => Ok(None),
@@ -2784,9 +2793,7 @@ impl GameplayHost {
             let mut params = Vec::new();
             let mut supplied = Vec::new();
             for (parameter, case) in behaviour.parameters.iter().zip(cases) {
-                let given = authored
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(&parameter.name));
+                let given = authored.iter().find(|(k, _)| *k == parameter.name);
                 match given {
                     Some(_) if let Some(case) = case => {
                         let value = heap.alloc_object().map_err(|t| fail(t.to_string()))?;
@@ -2866,7 +2873,7 @@ impl GameplayHost {
             for (name, value) in authored {
                 let ty = field_types
                     .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .find(|(k, _)| k == name)
                     .and_then(|(_, ty)| ty.as_deref());
                 let converted =
                     to_vm(heap, value, ty).map_err(|t| fail(format!("{name}: {t}")))?;
