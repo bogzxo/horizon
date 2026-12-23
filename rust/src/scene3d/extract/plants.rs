@@ -103,10 +103,13 @@ impl Extractor3D {
             return;
         };
         // The wind moves a mesh by where its own ground is, and a part doesn't know where that of the whole is.
-        let (Shape::Mesh(NaniteMesh3D { asset, wind: WindKind3D::None, .. }), Some(mesh)) = (&slot.shape, slot.mesh)
-        else {
+        let (Shape::Mesh(model), Some(mesh)) = (&slot.shape, slot.mesh) else {
             return;
         };
+        if model.plant().is_some() {
+            return;
+        }
+        let asset = &model.asset;
         let (version, ready) = self.meshes.get(mesh);
         if slot.plant.as_ref().is_none_or(|plant| plant.version != version) {
             let Some(ready) = ready else { return };

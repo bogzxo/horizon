@@ -11,7 +11,7 @@ use super::cache::Key;
 use super::texture::{TextureFile, TextureKind, TextureSource};
 use super::{AssetPath, CACHE_DIRECTORY, CookId, CookedMesh};
 use crate::render3d::nanite::mesh3d::import::{ImportedMaterial, ImportedNode, ModelOutline};
-use crate::render3d::nanite::{CookOptions, PlantKind};
+use crate::render3d::nanite::{CookOptions, PlantSway};
 
 /// Its place in the project of the finished game, beside the cooked files.
 pub const PACKED_INDEX: &str = "packed.json";
@@ -29,7 +29,7 @@ pub struct PackedIndex {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct PackedMesh {
-    pub plant: Option<PlantKind>,
+    pub plant: Option<PlantSway>,
     pub mesh: CookId,
     pub materials: Vec<Option<ImportedMaterial>>,
     pub textures: Vec<PackedTexture>,
@@ -101,7 +101,7 @@ impl PackedIndex {
         serde_json::to_vec(self).unwrap_or_default()
     }
 
-    pub fn add_mesh(&mut self, path: &AssetPath, plant: Option<PlantKind>, cooked: &CookedMesh) {
+    pub fn add_mesh(&mut self, path: &AssetPath, plant: Option<PlantSway>, cooked: &CookedMesh) {
         let textures = cooked.textures.iter().map(PackedTexture::from).collect();
         let mesh = PackedMesh { plant, mesh: cooked.id, materials: cooked.materials.to_vec(), textures };
         self.meshes.entry(path.clone()).or_default().push(mesh);
@@ -123,9 +123,11 @@ impl PackedIndex {
 
     /// The mesh for this wind. A script may ask for one that no scene had when the game was packed. Then it is the
     /// same model for another wind, which is better than nothing.
-    pub(super) fn mesh(&self, path: &AssetPath, plant: Option<PlantKind>) -> Option<&PackedMesh> {
+    pub(super) fn mesh(&self, path: &AssetPath, plant: Option<PlantSway>) -> Option<&PackedMesh> {
         let all = self.meshes.get(path)?;
-        all.iter().find(|mesh| mesh.plant == plant).or(all.first())
+        let kind = |plant: Option<PlantSway>| plant.map(|plant| plant.kind);
+        let same_kind = || all.iter().find(|mesh| kind(mesh.plant) == kind(plant));
+        all.iter().find(|mesh| mesh.plant == plant).or_else(same_kind).or(all.first())
     }
 
     pub(super) fn texture(&self, source: &TextureSource, kind: TextureKind) -> Option<&PackedTexture> {

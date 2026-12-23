@@ -10,7 +10,7 @@ use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::{BlockKey, BlockSpec};
 use crate::core::threading::WorkScheduler;
 use crate::render3d::nanite::mesh3d::import::{ImportedMaterial, ModelOutline};
-use crate::render3d::nanite::{CookOptions, MeshAsset, PlantKind};
+use crate::render3d::nanite::{CookOptions, MeshAsset, PlantSway};
 use crate::render3d::{LightStore, MeshHandle};
 use crate::scene::{ComponentId, World};
 
@@ -38,7 +38,7 @@ pub enum MeshState3D {
 /// Finds meshes for the extraction. [`CookService`] is one.
 pub trait MeshLibrary3D: Send {
     /// `plant` says how the wind moves the mesh, if it does.
-    fn request(&mut self, source: MeshSource, plant: Option<PlantKind>) -> CookTicket;
+    fn request(&mut self, source: MeshSource, plant: Option<PlantSway>) -> CookTicket;
     /// Lets the ticket stand for something else. [`state`](Self::state) gives the old mesh until the new one is
     /// ready, and for good if it fails. `false`, with nothing changed, while the last change isn't done.
     fn replace(&mut self, ticket: CookTicket, source: MeshSource, keep: Keep) -> bool;
@@ -74,7 +74,7 @@ pub trait MeshLibrary3D: Send {
 }
 
 impl MeshLibrary3D for CookService {
-    fn request(&mut self, source: MeshSource, plant: Option<PlantKind>) -> CookTicket {
+    fn request(&mut self, source: MeshSource, plant: Option<PlantSway>) -> CookTicket {
         CookService::request(self, source, CookOptions { plant, ..CookOptions::default() })
     }
 
@@ -179,14 +179,14 @@ const MOST_NEW: usize = 512;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
-    File(AssetPath, Option<PlantKind>),
+    File(AssetPath, Option<PlantSway>),
     Block(BlockKey),
     /// Each cut block has a mesh of its own, so that it can change in place.
     Cut(ComponentId),
 }
 
 impl Key {
-    fn plant(&self) -> Option<PlantKind> {
+    fn plant(&self) -> Option<PlantSway> {
         match self {
             Key::File(_, plant) => *plant,
             Key::Block(_) | Key::Cut(_) => None,
@@ -288,7 +288,7 @@ impl MeshTable {
         true
     }
 
-    pub fn file(&mut self, path: &AssetPath, plant: Option<PlantKind>) -> Option<MeshHandle> {
+    pub fn file(&mut self, path: &AssetPath, plant: Option<PlantSway>) -> Option<MeshHandle> {
         if path.is_empty() {
             return None;
         }

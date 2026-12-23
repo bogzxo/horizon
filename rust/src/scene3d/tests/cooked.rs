@@ -294,9 +294,9 @@ fn a_model_gets_its_wind_without_a_gap() {
     stage.extractor.set_library(Some(&project.library()));
     let floor = stage.mesh(Vec3::ZERO);
     let mut renderer = FakeRenderer::default();
-    let mut wind = |stage: &mut Stage, kind: WindKind3D| {
+    let mut wind = |stage: &mut Stage, kind: WindKind3D, sway: f32| {
         let mesh = stage.world.get_mut::<NaniteMesh3D>(floor).unwrap();
-        (mesh.asset, mesh.wind) = (AssetPath::new("floor.obj"), kind);
+        (mesh.asset, mesh.wind, mesh.sway) = (AssetPath::new("floor.obj"), kind, sway);
         let mut shown = false;
         until("the mesh for this wind", || {
             let frame = stage.frame();
@@ -310,12 +310,14 @@ fn a_model_gets_its_wind_without_a_gap() {
         let frame = stage.frame();
         (frame.instances[0].mesh, frame.instances[0].flags & INSTANCE_SWAYS != 0)
     };
-    let still = wind(&mut stage, WindKind3D::None);
-    let grass = wind(&mut stage, WindKind3D::Grass);
-    let tree = wind(&mut stage, WindKind3D::Tree);
-    assert_eq!([still.1, grass.1, tree.1], [false, true, true]);
-    assert!(still.0 != grass.0 && grass.0 != tree.0);
-    assert_eq!(wind(&mut stage, WindKind3D::None), still, "and stands still again");
+    let still = wind(&mut stage, WindKind3D::None, 1.0);
+    let grass = wind(&mut stage, WindKind3D::Grass, 1.0);
+    let tree = wind(&mut stage, WindKind3D::Tree, 1.0);
+    let far = wind(&mut stage, WindKind3D::Tree, 2.0);
+    assert_eq!([still.1, grass.1, tree.1, far.1], [false, true, true, true]);
+    assert!(still.0 != grass.0 && grass.0 != tree.0 && tree.0 != far.0);
+    assert_eq!(wind(&mut stage, WindKind3D::Tree, 0.0), still, "not moved at all is the still mesh");
+    assert_eq!(wind(&mut stage, WindKind3D::None, 1.0), still);
 }
 
 /// A trunk of 3 metres with a branch to the right, both flat and seen from the front.

@@ -13,7 +13,7 @@ use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
     AudioListener3D, AudioSource3D, BlockCsg3D, Camera3D, DirectionalLight3D, Exposure3D, Grass3D, GrassField3D,
     LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
-    ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WindKind3D, WorldEnvironment3D, behind_the_pivot, block_tree,
+    ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WorldEnvironment3D, behind_the_pivot, block_tree,
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
@@ -1217,7 +1217,7 @@ fn is_shown(world: &World, id: EntityId) -> bool {
 
 fn mesh_of(meshes: &mut MeshTable, id: ComponentId, shape: &Shape) -> (Option<MeshHandle>, Vec3) {
     match shape {
-        Shape::Mesh(mesh) => (meshes.file(&mesh.asset, mesh.wind.plant()), Vec3::ONE),
+        Shape::Mesh(mesh) => (meshes.file(&mesh.asset, mesh.plant()), Vec3::ONE),
         Shape::Block(block) => meshes.block(&block.spec()).map_or((None, Vec3::ONE), |(mesh, scale)| (Some(mesh), scale)),
         Shape::Cut(cut) => (meshes.cut(id, &cut.tree), Vec3::ONE),
     }

@@ -18,7 +18,7 @@ pub use crate::physics3d::{
 pub use crate::render3d::{GiMode, Projection3D};
 use crate::physics3d::{Physics3D, place};
 use crate::render3d::Settings3D;
-use crate::render3d::nanite::PlantKind;
+use crate::render3d::nanite::{PlantKind, PlantSway};
 use crate::scene::{Component, Context, EntityId, World};
 
 mod grass;
@@ -42,6 +42,15 @@ pub struct NaniteMesh3D {
     pub lod_bias: f32,
     pub tint: Color,
     pub wind: WindKind3D,
+    /// How far the wind moves it, in times of what is usual for `wind`, up to [`PlantSway::MOST`] in twentieths.
+    pub sway: f32,
+}
+
+impl NaniteMesh3D {
+    /// How the wind moves it, if it does.
+    pub fn plant(&self) -> Option<PlantSway> {
+        PlantSway::new(self.wind.kind()?, self.sway)
+    }
 }
 
 impl Default for NaniteMesh3D {
@@ -53,12 +62,13 @@ impl Default for NaniteMesh3D {
             lod_bias: 0.0,
             tint: Color::WHITE,
             wind: WindKind3D::None,
+            sway: 1.0,
         }
     }
 }
 
 /// How a mesh moves in the wind of [`WorldEnvironment3D::wind_strength`]. Each kind is a cook of its own.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WindKind3D {
     /// It stands still.
     #[default]
@@ -72,7 +82,7 @@ pub enum WindKind3D {
 }
 
 impl WindKind3D {
-    pub fn plant(self) -> Option<PlantKind> {
+    fn kind(self) -> Option<PlantKind> {
         match self {
             Self::None => None,
             Self::Grass => Some(PlantKind::Grass),
