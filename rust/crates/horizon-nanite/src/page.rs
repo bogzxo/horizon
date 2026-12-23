@@ -165,7 +165,7 @@ impl PageSource for StreamedMesh {
         let Some(mender) = &self.mender else { return false };
         let mut mended = self.mended.lock().unwrap_or_else(PoisonError::into_inner);
         let mut is_whole =
-            || self.read_page(page, into).is_ok() && hash_matches(&self.tables.pages[page as usize], into);
+            || self.read_page(page, into).is_ok() && page_is_sound(self, page, into);
         // Several pages can be damaged, and the first of them that was read has mended them all.
         if is_whole() {
             return true;
@@ -199,6 +199,7 @@ impl MeshAsset for StreamedMesh {
 
 #[cfg(test)]
 mod tests {
+    use crate::format::hash_matches;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
