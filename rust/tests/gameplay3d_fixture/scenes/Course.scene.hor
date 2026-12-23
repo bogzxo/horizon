@@ -1,35 +1,56 @@
 scene 3d
 settings {
-  gravity: (0, -20, 0)
-  tick_rate: 60
+    gravity: (0, -20, 0),
+    tick_rate: 60,
 }
 
 // The hero starts at z = 4 and looks along -Z: first a step up at z = -2, then a wall at z = -6.
 entity Course {
-  entity Floor {
-    at: (0, -0.1, 0)
-    layer: world
-    PrototypeBlock3D block { shape: box size: (24, 0.2, 24) material: "slate" }
-  }
-  entity Step {
-    at: (0, 0.15, -5)
-    layer: world
-    PrototypeBlock3D block { shape: box size: (6, 0.3, 6) material: "orange" }
-  }
-  entity Wall {
-    at: (0, 2, -6.5)
-    layer: world
-    PrototypeBlock3D block { shape: box size: (6, 4, 1) material: "putty" }
-  }
+    entity Floor {
+        at: (0, -0.1, 0),
+        layer: world,
+        PrototypeBlock3D block {
+            shape: box,
+            size: (24, 0.2, 24),
+            material: "slate",
+        },
+    },
+    entity Step {
+        at: (0, 0.15, -5),
+        layer: world,
+        PrototypeBlock3D block {
+            shape: box,
+            size: (6, 0.3, 6),
+            material: "orange",
+        },
+    },
+    entity Wall {
+        at: (0, 2, -6.5),
+        layer: world,
+        PrototypeBlock3D block {
+            shape: box,
+            size: (6, 4, 1),
+            material: "putty",
+        },
+    },
 }
 
 entity Crate {
-  at: (8, 3, 0)
-  PrototypeBlock3D block { shape: box size: (1, 1, 1) material: "blue" collide: false }
-  RigidBody3D body { mass: 10 }
-  Collider3D hull { shape: box }
+    at: (8, 3, 0),
+    PrototypeBlock3D block {
+        shape: box,
+        size: (1, 1, 1),
+        material: "blue",
+        collide: false,
+    },
+    RigidBody3D body {
+        mass: 10,
+    },
+    Collider3D hull {
+        shape: box,
+    },
 }
 
-entity Hero : prefabs.character_controller_3d {
-  at: (0, 0.05, 4)
+entity Hero: prefabs.character_controller_3d {
+    at: (0, 0.05, 4),
 }
