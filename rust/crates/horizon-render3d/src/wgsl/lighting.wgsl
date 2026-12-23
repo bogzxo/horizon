@@ -88,8 +88,9 @@ fn seen_around(pixel: vec2<u32>, middle: f32) -> Seen {
         textureLoad(depth, at + vec2<i32>(0, 1), 0) - middle, middle - textureLoad(depth, at - vec2<i32>(0, 1), 0));
     let slope = select(sides.yw, sides.xz, abs(sides.xz) < abs(sides.yw));
     let off = 0.003 * middle + 0.5 * (abs(slope.x) + abs(slope.y));
-    // The middle of an even number of pixels is on one side or the other.
-    let first = select(vec2<i32>(-1), vec2<i32>(-2), (vec2<u32>(view.frame, view.frame >> 1u) & vec2<u32>(1u)) != vec2<u32>(0u));
+    // The middle of an even number of pixels is half a pixel off, and it stays there. If it changed sides from frame to frame,
+    // the edges of shadows would swing wherever no TAA takes the mean.
+    let first = vec2<i32>(-1);
     for (var i = 0; i < 4; i++) {
         let corner = first + vec2<i32>(i & 1, i >> 1u) * 2;
         let place = vec2<f32>(at + corner + 1) * view.viewport.zw;
