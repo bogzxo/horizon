@@ -21,8 +21,6 @@ pub(super) struct Touched {
     marks: Vec<bool>,
     /// The indices of the entities to look at.
     marked: Vec<u32>,
-    /// By the index of an entity, its place in the order of the world.
-    places: Vec<u32>,
     /// The entities of the last time, for its memory.
     pub changed: Vec<EntityId>,
 }
@@ -33,21 +31,6 @@ impl Touched {
     /// The next time every entity is looked at.
     pub fn forget(&mut self) {
         self.timeline = None;
-    }
-
-    /// Entities came or went, and these are the ones there are.
-    pub fn arrange(&mut self, order: &[EntityId]) {
-        self.places.clear();
-        for (place, id) in order.iter().enumerate() {
-            if self.places.len() <= id.index() {
-                self.places.resize(id.index() + 1, NOBODY);
-            }
-            self.places[id.index()] = place as u32;
-        }
-    }
-
-    fn place(&self, index: usize) -> usize {
-        self.places.get(index).map_or(usize::MAX, |place| *place as usize)
     }
 
     pub fn mark(&mut self, id: EntityId) {
@@ -146,6 +129,7 @@ impl GameplayHost {
     pub(super) fn forget_what_is_known(&mut self) {
         self.touched.forget();
         self.changes.seen = SeenChanges::default();
+        self.names.forget_what_is_shown();
         for (_, view) in self.state.views.0.iter_mut().flatten() {
             view.known = None;
             view.seen.iter_mut().for_each(Seen::forget);
@@ -199,8 +183,7 @@ impl GameplayHost {
                 slots.extend(entity.children().iter().map(|child| child.index()));
             }
         }
-        let touched = &self.touched;
-        ids.sort_unstable_by_key(|id| touched.place(id.index()));
+        ids.sort_unstable();
         ids.dedup();
         restless.retain(|id| world.contains(*id));
     }
@@ -208,6 +191,7 @@ impl GameplayHost {
     /// Compares every view with the world as if nobody had told what changed.
     #[cfg(debug_assertions)]
     pub(super) fn nothing_is_stale(&mut self, world: &World) {
+        self.names_are_right(world);
         for id in &self.state.order {
             let (Some(entity), Some(view)) = (world.entity(*id), self.state.views.get(id)) else { continue };
             let name = &entity.name;
@@ -233,6 +217,35 @@ impl GameplayHost {
         }
     }
 
+    #[cfg(debug_assertions)]
+    fn names_are_right(&self, world: &World) {
+        use hidl_runtime::Value;
+        use std::collections::BTreeMap;
+
+        let heap = self.vm.heap();
+        let view = |id: &EntityId| self.state.views.get(id).map(|view| Value::Object(view.handle));
+        let field = |object, name| heap.object(object).ok().and_then(|fields| fields.get(name)).cloned();
+        let (mut names, mut tags) = (BTreeMap::new(), BTreeMap::<_, Vec<_>>::new());
+        for (id, entity) in world.iter() {
+            names.entry(entity.name.as_str()).or_insert_with(|| view(&id));
+            tags.entry(entity.tag.as_str()).or_default().extend(view(&id));
+        }
+        names.remove("");
+        tags.remove("");
+        let Some(Value::Object(scene)) = field(self.globals.anchor, "scene") else { panic!("there is no scene") };
+        let shown = heap.object(scene).expect("it is alive").iter();
+        let shown: BTreeMap<_, _> = shown.map(|(name, value)| (name.as_str(), Some(value.clone()))).collect();
+        assert_eq!(shown, names, "the names that scripts find in the scene");
+        let Some(Value::Map(by_tag)) = field(self.globals.world_view, "by_tag") else { panic!("there are no tags") };
+        let list = |value: &Value| match value {
+            Value::List(list) => heap.list(*list).expect("it is alive").to_vec(),
+            other => panic!("{other:?} is no list"),
+        };
+        let shown = heap.map(by_tag).expect("it is alive").iter();
+        let shown: BTreeMap<_, _> = shown.map(|(tag, value)| (tag.as_str(), list(value))).collect();
+        assert_eq!(shown, tags, "what scripts find by a tag");
+    }
+
     /// The entities whose views may have changed, in the order of the world.
     pub(super) fn find_touched(&mut self) -> Vec<EntityId> {
         let heap = self.vm.heap_mut();
@@ -250,7 +263,6 @@ impl GameplayHost {
             touched.timeline = Some(heap.timeline());
             heap.take_touched(|_| {});
             touched.owners.clear();
-            touched.arrange(&self.state.order);
             for (id, view) in self.state.views.0.iter().flatten() {
                 touched.adopt(*id, view);
             }
@@ -258,11 +270,11 @@ impl GameplayHost {
         let mut found = std::mem::take(&mut touched.changed);
         found.clear();
         let mut marked = std::mem::take(&mut touched.marked);
-        marked.sort_unstable_by_key(|index| touched.place(*index as usize));
+        marked.sort_unstable();
         for index in marked.drain(..) {
             touched.marks[index as usize] = false;
             // Something may have been written to what is left of one that is gone.
-            found.extend(self.state.order.get(touched.place(index as usize)).filter(|id| id.index() == index as usize));
+            found.extend(self.state.views.0.get(index as usize).into_iter().flatten().map(|(id, _)| *id));
         }
         touched.marked = marked;
         #[cfg(debug_assertions)]

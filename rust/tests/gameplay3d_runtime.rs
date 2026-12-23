@@ -1138,6 +1138,8 @@ fn copying_what_changed_misses_nothing_in_a_random_run() {
         for (other in things) {
             this.seen += $"{other.name},{other.world_position},{other.rotation},{other.scale},{other.enabled},{other.hull.layer},{other.hull.size};";
         }
+        // The list is the script's to change, and the next one is whole again.
+        if (this.below(5) == 0) things.pop();
         if (things.len() == 0) return;
         for (i in 0..3) {
             let it = things[this.below(things.len())];
@@ -1188,7 +1190,7 @@ fn copying_what_changed_misses_nothing_in_a_random_run() {
                 }
                 let [id, other] = [(); 2].map(|_| alive[below(alive.len())]);
                 let n = below(5);
-                match below(9) {
+                match below(10) {
                     0 | 1 => {
                         let pose = world.entity_mut(id).unwrap().transform3d_mut().unwrap();
                         (pose.position.y, pose.scale.x) = (n as f32, 1.0 + (n % 2) as f32);
@@ -1203,6 +1205,7 @@ fn copying_what_changed_misses_nothing_in_a_random_run() {
                             (hull.layer, hull.size.x) = (1 << n, 1.0 + n as f32);
                         }
                     }
+                    8 => world.entity_mut(id).unwrap().name = ["T1", "T2", "New", ""][n % 4].into(),
                     7 if alive.len() > 20 => drop(world.destroy(id)),
                     _ => {}
                 }

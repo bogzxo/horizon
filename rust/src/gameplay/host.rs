@@ -59,6 +59,8 @@ use stops::{Halt, Stops, Todo};
 mod touched;
 pub(super) use touched::Shelter;
 use touched::{Above, Changes, Touched};
+mod names;
+use names::Names;
 use crate::components2d::Hit2DEvent as Hit;
 use crate::layouts::SceneLayouts;
 
@@ -317,7 +319,6 @@ struct View {
     /// The pose of an entity in 3D. `shadow` has none then.
     spatial: Option<Box<View3D>>,
     comps: Vec<CompView>,
-    key: String,
     /// The tick and hook in which a script last moved or turned the entity, or set its body going.
     moved: Option<(u64, Lifecycle)>,
 }
@@ -390,11 +391,11 @@ impl Views {
     }
 
     /// Takes out the views of entities that are gone.
-    fn take_gone(&mut self, world: &World) -> Vec<View> {
+    fn take_gone(&mut self, world: &World) -> Vec<EntityId> {
         self.0
             .iter_mut()
             .filter(|slot| slot.as_ref().is_some_and(|(id, _)| !world.contains(*id)))
-            .filter_map(|slot| slot.take().map(|(_, view)| view))
+            .filter_map(|slot| slot.take().map(|(id, _)| id))
             .collect()
     }
 }
@@ -419,8 +420,6 @@ pub(crate) struct State {
     /// Those of `order` that have a body for scripts to steer.
     #[cfg(feature = "gameplay")]
     bodies: Vec<EntityId>,
-    scene_names: Vec<String>,
-    tags: Vec<String>,
 }
 
 impl State {
@@ -521,6 +520,7 @@ pub struct GameplayHost {
     touched: Touched,
     above: Above,
     changes: Changes,
+    names: Names,
     /// See [`Self::look_at_everything`].
     everything: bool,
     /// Whether entities came or went since the layouts were last shown.
@@ -1116,6 +1116,7 @@ impl GameplayHost {
             touched: Touched::default(),
             above: Above::default(),
             changes: Changes::default(),
+            names: Names::default(),
             everything: false,
             other_entities: true,
             stops: Stops::default(),
@@ -1581,7 +1582,6 @@ impl GameplayHost {
             return Ok(());
         }
         if world.iter().map(|(id, _)| id).eq(self.state.order.iter().copied()) {
-            self.touched.arrange(&self.state.order);
             self.changes.population = population;
             return Ok(());
         }
@@ -1594,18 +1594,31 @@ impl GameplayHost {
 
     fn rebuild_structure(&mut self, world: &World, order: Vec<EntityId>) -> Result<(), Trap> {
         let anchor = self.globals.anchor;
-        for view in self.state.views.take_gone(world) {
-            self.vm.heap_mut().remove_field(anchor, &view.key)?;
+        let heap = self.vm.heap_mut();
+        // What keeps the views alive, by the index of the entity. A field for each would have to be looked for.
+        let alive = match heap.object(anchor)?.get("views") {
+            Some(Value::List(list)) => *list,
+            _ => {
+                let list = heap.alloc_list()?;
+                heap.set_field(anchor, "views", Value::List(list))?;
+                list
+            }
+        };
+        for id in self.state.views.take_gone(world) {
+            heap.list_set(alive, id.index(), Value::Null)?;
+            self.names.gone(id);
+        }
+        for _ in heap.list(alive)?.len()..=order.last().map_or(0, |last| last.index()) {
+            heap.push(alive, Value::Null)?;
         }
         for &id in &order {
             if self.state.views.get(&id).is_some() {
                 continue;
             }
-            let key = format!("v{}", entity_key(id));
             let heap = self.vm.heap_mut();
             let handle = heap.alloc_object()?;
             let pose = heap.alloc_object()?;
-            heap.set_field(anchor, &key, Value::Object(handle))?;
+            heap.list_set(alive, id.index(), Value::Object(handle))?;
             heap.set_field(handle, "id", Value::Int(entity_key(id) as i64))?;
             let name = world.entity(id).map(|e| e.name.clone()).unwrap_or_default();
             heap.set_field(handle, "name", Value::Text(name.as_str().into()))?;
@@ -1631,7 +1644,6 @@ impl GameplayHost {
                         ..Shadow::default()
                     },
                     comps: Vec::new(),
-                    key,
                     moved: None,
                 },
             );
@@ -1640,7 +1652,6 @@ impl GameplayHost {
                 self.touched.adopt(id, view);
             }
         }
-        self.touched.arrange(&order);
         self.state.order = order;
         self.note_bodies();
         self.other_entities = true;
@@ -1814,53 +1825,21 @@ impl GameplayHost {
         Some(ty)
     }
 
-    fn rebuild_indexes(&mut self, world: &World) -> Result<(), Trap> {
-        let anchor = self.globals.anchor;
+    /// Puts the entities that came, went or have another name or tag now where scripts look for them.
+    fn show_names(&mut self) -> Result<(), Trap> {
         let heap = self.vm.heap_mut();
-        // `scene`: every named entity, the first of a name winning.
-        let Some(Value::Object(scene)) = heap.object(anchor)?.get("scene").cloned() else {
+        let Some(Value::Object(scene)) = heap.object(self.globals.anchor)?.get("scene").cloned() else {
             return Err(Trap::ExpectedReference);
         };
-        for name in std::mem::take(&mut self.state.scene_names) {
-            heap.remove_field(scene, &name)?;
-        }
-        let mut names = Vec::new();
-        let mut seen = HashSet::new();
-        for &id in &self.state.order {
-            let Some(entity) = world.entity(id) else { continue };
-            if entity.name.is_empty() || !seen.insert(entity.name.as_str()) {
-                continue;
-            }
-            let handle = self.state.views[&id].handle;
-            heap.set_field(scene, &entity.name, Value::Object(handle))?;
-            names.push(entity.name.clone());
-        }
-        self.state.scene_names = names;
-        // `world.query(tag)`.
         let by_tag = match heap.object(self.globals.world_view)?.get("by_tag") {
             Some(Value::Map(h)) => *h,
             _ => return Err(Trap::OutOfBounds),
         };
-        for tag in std::mem::take(&mut self.state.tags) {
-            heap.map_remove(by_tag, &tag)?;
-        }
-        let mut groups: Vec<(String, Vec<Value>)> = Vec::new();
-        for &id in &self.state.order {
-            let Some(entity) = world.entity(id) else { continue };
-            if entity.tag.is_empty() {
-                continue;
-            }
-            let handle = Value::Object(self.state.views[&id].handle);
-            match groups.iter_mut().find(|(tag, _)| *tag == entity.tag) {
-                Some((_, views)) => views.push(handle),
-                None => groups.push((entity.tag.clone(), vec![handle])),
-            }
-        }
-        for (tag, views) in groups {
-            let list = heap.list_from(views)?;
-            heap.map_insert(by_tag, &tag, Value::List(list))?;
-            self.state.tags.push(tag);
-        }
+        self.names.show(heap, &self.state.views, scene, by_tag)
+    }
+
+    fn rebuild_indexes(&mut self, world: &World) -> Result<(), Trap> {
+        let heap = self.vm.heap_mut();
         heap.set_field(
             self.globals.world_view,
             "count",
@@ -1943,7 +1922,7 @@ impl GameplayHost {
         }
         self.find_changed(world);
         let changed = std::mem::take(&mut self.changes.ids);
-        let result = self.refresh_inner(world, &changed);
+        let result = self.refresh_inner(world, &changed).and_then(|()| self.show_names());
         self.changes.ids = changed;
         #[cfg(debug_assertions)]
         if result.is_ok() {
@@ -1956,6 +1935,7 @@ impl GameplayHost {
         let heap = self.vm.heap_mut();
         for &id in changed {
             let Some(entity) = world.entity(id) else { continue };
+            self.names.note(id, entity);
             let Some(view) = self.state.views.get_mut(&id) else { continue };
             let above = entity.parent().map(|parent| self.above.get(world, parent));
             let now = world.changed(id);
@@ -3643,6 +3623,7 @@ impl GameplayHost {
         self.state = entry.state.clone();
         self.touched.forget();
         self.changes = Changes::default();
+        self.names = Names::default();
         self.look_again()?;
         // The scripts may have been others then. `sources` stay what was saved last, as the next save is on
         // top of that.
