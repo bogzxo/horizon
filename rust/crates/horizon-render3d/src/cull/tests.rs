@@ -239,7 +239,7 @@ fn gpu_cut_equals_reference_cut_of_cooked_meshes() {
         rig.reserve(32);
         let mut random = Random(11);
         let mut by_level = vec![0u32; levels];
-        let mut asked = 0;
+        let (mut asked, mut ties) = (0, 0);
         for frame in 0..200 {
             let mut camera = camera(random.point(Vec3::splat(-300.0), Vec3::splat(300.0)), 0.0, 0.0);
             camera.rotation = random.rotation();
@@ -277,7 +277,30 @@ fn gpu_cut_equals_reference_cut_of_cooked_meshes() {
             }
             let mut found: Vec<_> = rig.visible().iter().map(|v| [v.instance, v.cluster]).collect();
             found.sort_unstable();
-            assert!(found == expected, "{}, camera {frame}: {} clusters, not {}", rig.name, found.len(), expected.len());
+            if found != expected {
+                // The shader measures distances in the world and the reference in the space of the mesh, so a group at
+                // its very threshold may fall on either side. A slightly finer or coarser reference draws the same then.
+                for (at, instance) in (0u32..).zip(&rig.world.instances) {
+                    let of = |list: &[[u32; 2]]| list.iter().filter(|c| c[0] == at).map(|c| c[1]).collect::<Vec<_>>();
+                    let (is, should) = (of(&found), of(&expected));
+                    let position = Vec3::from(instance.world.map(|row| row[3]));
+                    let away = position.distance(camera.position);
+                    let rounding = 8.0 * f32::EPSILON * (position.length() + camera.position.length()) / away;
+                    let near_by = [1.0 - rounding, 1.0 + rounding].map(|part| {
+                        rig.expected(&GpuView { lod_scale: uniform.lod_scale * part, ..uniform }, instance)
+                    });
+                    assert!(
+                        is == should || near_by.contains(&is),
+                        "{}, camera {frame}, instance {at}, {away} m away: {} clusters, not {}, and not within {rounding:e}",
+                        rig.name,
+                        is.len(),
+                        should.len()
+                    );
+                }
+                // Another cut asks for other pages, so the requests of these few cameras go unchecked.
+                ties += 1;
+                continue;
+            }
 
             wanted.sort_unstable();
             wanted.dedup();
@@ -288,7 +311,8 @@ fn gpu_cut_equals_reference_cut_of_cooked_meshes() {
             assert_eq!(pages, wanted, "{}, requests of camera {frame}", rig.name);
             asked += pages.len();
         }
-        println!("{}: cooked clusters drawn by level {by_level:?}, {asked} page requests", rig.name);
+        println!("{}: cooked clusters drawn by level {by_level:?}, {asked} page requests, {ties} ties", rig.name);
+        assert!(ties < 4, "{ties} of 200 cameras are at a threshold");
         assert!(by_level.iter().all(|n| *n > 0) && asked > 100, "the cameras see every case");
     }
 }

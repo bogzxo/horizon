@@ -11,7 +11,7 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAc
 
 use self::textures::{MapArrays, MapError, map_bindings};
 use crate::at_once::at_once;
-use crate::CookedTexture;
+use crate::{CookedTexture, TEXTURE_ARRAYS};
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
@@ -273,6 +273,16 @@ impl Material {
         let errors = self.arrays.upload(gpu, textures);
         scene.material_maps = self.arrays.maps().clone();
         errors
+    }
+
+    /// Takes in `RenderWorld3D::texture_layers`, before [`upload`](Self::upload).
+    pub fn expect(&mut self, layers: [u16; TEXTURE_ARRAYS]) {
+        self.arrays.expect(layers);
+    }
+
+    /// Layers of each texture array now, in the order of [`map_handle`](textures::map_handle)'s classes.
+    pub fn map_layers(&self) -> [u32; TEXTURE_ARRAYS] {
+        self.arrays.layers()
     }
 
     /// The rig of the tests draws many scenes with the same maps.

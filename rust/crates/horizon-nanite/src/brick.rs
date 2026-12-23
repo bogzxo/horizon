@@ -22,7 +22,7 @@ use crate::cluster::morton;
 use crate::dag::enclose;
 use crate::format::parents_of;
 use crate::gpu::{CLUSTER_BRICKS, GpuBvhChild, GpuClusterHeader, HMeshPage, NONE, PAGE_WORDS, bvh_leaf};
-use crate::payload::{GRID_MAX, PayloadTriangle, PayloadVertex, attribute_words, write_cluster};
+use crate::payload::{GRID_MAX, PayloadTriangle, PayloadVertex, vertex_layout, write_cluster};
 use crate::{CookError, NaniteMesh, ROOT_ERROR};
 
 /// Bricks of a cluster. Each takes 4 of its 64 vertices.
@@ -341,7 +341,7 @@ fn make(cooked: &NaniteMesh, cell: f32, bricks: &[Brick], colors: bool) -> Made 
         }
     }
     let mut words = vec![];
-    write_cluster(header.grid_origin, step, &vertices, &triangles, colors, &mut words);
+    write_cluster(header.grid_origin, step, &vertices, &triangles, colors, &[], &mut words);
     words.extend(lo.extend(cell).to_array().map(f32::to_bits));
     for brick in bricks {
         let at = brick.at.as_uvec3();
@@ -363,7 +363,7 @@ fn make(cooked: &NaniteMesh, cell: f32, bricks: &[Brick], colors: bool) -> Made 
             // Seen from every side.
             cone: [0, 0, 0, 127],
             counts: [vertices.len() as u8, triangles.len() as u8, 0, 0],
-            layout_bits: attribute_words(colors) | CLUSTER_BRICKS,
+            layout_bits: vertex_layout(colors, false) | CLUSTER_BRICKS,
             child_page: NONE,
             ..Zeroable::zeroed()
         },
@@ -372,7 +372,10 @@ fn make(cooked: &NaniteMesh, cell: f32, bricks: &[Brick], colors: bool) -> Made 
 }
 
 fn cluster_words(bricks: usize, colors: bool) -> usize {
-    crate::payload::cluster_words(bricks * 4, bricks * BRICK_TRIANGLES, colors) + LATTICE_WORDS + bricks * BRICK_WORDS
+    let attributes = vertex_layout(colors, false) & 255;
+    crate::payload::cluster_words(bricks * 4, bricks * BRICK_TRIANGLES, attributes)
+        + LATTICE_WORDS
+        + bricks * BRICK_WORDS
 }
 
 /// Gives every cluster the page of the finer cluster next to it to ask for, and every one of those pages somebody who

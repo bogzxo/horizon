@@ -14,6 +14,8 @@ use crate::simplify::Locks;
 const PIECES: usize = 16;
 /// A leaf has no more triangles than this, on average over the mesh.
 const TRIANGLES: usize = 32;
+/// A leaf that touches another group can't grow, so it stays as it was if the simplifier left less of it than this.
+const KEPT: f64 = 0.95;
 /// How much larger one step can make a piece. A step takes away half, and that needs the root of two.
 const GROWTH: f64 = 2.0;
 
@@ -78,23 +80,45 @@ pub(crate) fn thin(
     let mut pieces: HashMap<u32, (Piece, bool)> = HashMap::new();
     for face in before.iter().filter(|f| is_leaf(f)) {
         let shell = surface.shell(face);
-        let new = || (Piece { shell, slot: surface.slot(face), faces: vec![], area: 0.0, wanted: 0.0, at: morton(surface.at(face[0])) }, false);
+        let new = || {
+            (
+                Piece {
+                    shell,
+                    slot: surface.slot(face),
+                    faces: vec![],
+                    area: 0.0,
+                    wanted: 0.0,
+                    at: morton(surface.at(face[0])),
+                },
+                false,
+            )
+        };
         let (piece, held) = pieces.entry(shell).or_insert_with(new);
         piece.wanted += area(face);
         *held |= surface.welded(face).iter().any(|v| locks.holds(*v));
     }
-    let mut left = after.len();
     let mut out = vec![];
     for face in after {
         match pieces.get_mut(&surface.shell(&face)) {
-            Some((piece, false)) if is_leaf(&face) => {
+            Some((piece, _)) if is_leaf(&face) => {
                 piece.area += area(&face);
                 piece.faces.push(face);
             }
             _ => out.push(face),
         }
     }
-    let mut pieces: Vec<Piece> = pieces.into_values().filter(|(_, held)| !held).map(|(piece, _)| piece).collect();
+    let is_cut = |(piece, held): &(Piece, bool)| *held && piece.area < piece.wanted * KEPT;
+    for face in before.iter().filter(|f| is_leaf(f)) {
+        if pieces.get(&surface.shell(face)).is_some_and(is_cut) {
+            out.push(*face);
+        }
+    }
+    let (held, free): (Vec<_>, Vec<_>) = pieces.into_values().partition(|(_, held)| *held);
+    let mut held: Vec<Piece> = held.into_iter().filter(|piece| !is_cut(piece)).map(|(piece, _)| piece).collect();
+    held.sort_by_key(|piece| piece.shell);
+    held.into_iter().for_each(|piece| out.extend(piece.faces));
+    let mut pieces: Vec<Piece> = free.into_iter().map(|(piece, _)| piece).collect();
+    let mut left = out.len() + pieces.iter().map(|piece| piece.faces.len()).sum::<usize>();
     // Along this curve the next one is close by. A flower does not stand for a leaf.
     pieces.sort_by_key(|p| (p.slot, p.at, p.shell));
     while left > target && pieces.len() > 1 {
@@ -117,6 +141,17 @@ pub(crate) fn thin(
             pieces[stays].wanted += std::mem::take(&mut pieces[gone].wanted);
         }
         pieces.retain(|p| p.wanted > 0.0);
+    }
+    // What the simplifier took away whole covered something too.
+    for of_slot in pieces.chunk_by_mut(|a, b| a.slot == b.slot) {
+        let Some(mut stays) = of_slot.iter().position(|p| p.area > 0.0) else { continue };
+        for i in 0..of_slot.len() {
+            if of_slot[i].area > 0.0 {
+                stays = i;
+            } else {
+                of_slot[stays].wanted += std::mem::take(&mut of_slot[i].wanted);
+            }
+        }
     }
 
     let mut moved = vec![];
@@ -169,6 +204,9 @@ impl Surface {
             vertex.grid = m.grid;
             self.vertices.push(vertex);
             self.places.push(place);
+            if !self.sways.is_empty() {
+                self.sways.push(self.sways[from]);
+            }
             self.shells.push(self.shells[from]);
             self.seams.iter_mut().for_each(|s| s.push(s[from]));
             self.welded.push(own[&self.welded[from]]);

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use glam::{Quat, Vec2, Vec3};
 use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::{MaterialSlot, RasterClass, TriMesh, primitives};
-use horizon_nanite::payload::{PayloadTriangle, PayloadVertex, attribute_words, write_cluster};
+use horizon_nanite::payload::{PayloadTriangle, PayloadVertex, vertex_layout, write_cluster};
 use horizon_nanite::{HMESH_MAGIC, HMESH_VERSION, NaniteMesh, ROOT_ERROR};
 
 use crate::view::instance_rows;
@@ -88,14 +88,14 @@ pub fn one_level(clusters: &[Vec<Triangle>], group: usize, fan: usize, masked: b
         }
         let page_left = PAGE_WORDS as usize - words.len() % PAGE_WORDS as usize;
         let start = words.len();
-        write_cluster(lo.into(), STEP, &vertices, &faces, false, &mut words);
+        write_cluster(lo.into(), STEP, &vertices, &faces, false, &[], &mut words);
         if words.len() - start > page_left {
             // Doesn't fit any more, so it starts the next page.
             let cluster = words.split_off(start);
             words.resize(start + page_left, 0);
             words.extend(cluster);
         }
-        let start = words.len() - horizon_nanite::payload::cluster_words(vertices.len(), faces.len(), false);
+        let start = words.len() - horizon_nanite::payload::cluster_words(vertices.len(), faces.len(), 2);
         let low = at.iter().copied().fold(Vec3::MAX, Vec3::min);
         let high = at.iter().copied().fold(Vec3::MIN, Vec3::max);
         let center = (low + high) * 0.5;
@@ -115,7 +115,7 @@ pub fn one_level(clusters: &[Vec<Triangle>], group: usize, fan: usize, masked: b
             data_offset: (start % PAGE_WORDS as usize) as u32,
             counts: [vertices.len() as u8, faces.len() as u8, 0, 0],
             group: 0,
-            layout_bits: attribute_words(false) | if masked { CLUSTER_MASKED } else { 0 },
+            layout_bits: vertex_layout(false, false) | if masked { CLUSTER_MASKED } else { 0 },
         });
     }
     let pages = words.len().div_ceil(PAGE_WORDS as usize);

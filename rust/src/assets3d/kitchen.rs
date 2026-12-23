@@ -136,7 +136,7 @@ struct RecordedTexture {
     id: CookId,
     name: String,
     size: u32,
-    linear: bool,
+    kind: TextureKind,
 }
 
 /// Reads the files of the project for one job, and remembers which.
@@ -611,8 +611,12 @@ impl Kitchen {
             let mips = texture::mips(image, size, kind, &|| live.check())?;
             save(&file, live, |out| texture::write(size, &mips, out).map_err(|e| file_failure(&file, e)))?;
             count(&self.counts.textures);
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if size > texture::SIZES[0] {
+                super::blocks::begin(&TextureFile { id, name: image.name.as_str().into(), file, size, kind }, &mips)?;
+            }
         }
-        Ok(RecordedTexture { id, name: image.name.clone(), size, linear: kind != TextureKind::Color })
+        Ok(RecordedTexture { id, name: image.name.clone(), size, kind })
     }
 
     /// Takes the clusters of a triangle mesh from the cache, or makes them.
@@ -671,6 +675,7 @@ impl Kitchen {
             collision: Arc::new(cooked.collision.clone()),
             sdf: Arc::new(cooked.sdf.clone()),
             slots: cooked.slots.iter().map(|slot| slot.name.clone()).collect(),
+            texture_metres: cooked.slots.iter().map(|slot| slot.texture_metres).collect(),
             materials: vec![None; cooked.slots.len()].into(),
             mesh: Arc::new(cooked),
             textures: [].into(),
@@ -687,8 +692,8 @@ impl Kitchen {
     }
 
     fn texture_file(&self, texture: RecordedTexture) -> TextureFile {
-        let RecordedTexture { id, name, size, linear } = texture;
-        TextureFile { id, name: name.into(), file: self.texture_path(id), size, linear }
+        let RecordedTexture { id, name, size, kind } = texture;
+        TextureFile { id, name: name.into(), file: self.texture_path(id), size, kind }
     }
 
     fn serve_record(&self, record: Record, mesh: StreamedMesh) -> CookedMesh {
@@ -711,6 +716,7 @@ impl Kitchen {
             collision: Arc::new(mesh.collision().clone()),
             sdf: Arc::new(mesh.sdf().clone()),
             slots: mesh.slots().iter().map(|slot| slot.name.clone()).collect(),
+            texture_metres: mesh.slots().iter().map(|slot| slot.texture_metres).collect(),
             mesh: Arc::new(mesh),
             materials: materials.into(),
             textures: textures.into(),

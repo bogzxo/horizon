@@ -10,6 +10,9 @@ use horizon_core::threading::WorkScheduler;
 /// stack without unsafe code. Put what a job reads and writes behind an `Arc` as well.
 pub trait Jobs: Sync {
     fn run(&self, count: usize, job: Arc<dyn Fn(usize) + Send + Sync>);
+
+    /// The cooker calls it now and then to say how much of its work is done, from 0 to 1.
+    fn reached(&self, _share: f32) {}
 }
 
 /// One job after the other on the caller's thread, for the web and for tests.

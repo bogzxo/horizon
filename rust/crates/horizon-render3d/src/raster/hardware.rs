@@ -260,7 +260,7 @@ pub(crate) mod rig {
     use glam::{Quat, Vec2, Vec3};
     use horizon_graphics::GraphicsDevice;
     use horizon_nanite::gpu::*;
-    use horizon_nanite::payload::{ClusterReader, PayloadTriangle, PayloadVertex, attribute_words, write_cluster};
+    use horizon_nanite::payload::{ClusterReader, PayloadTriangle, PayloadVertex, vertex_layout, write_cluster};
 
     use super::*;
     use crate::material::Material;
@@ -443,13 +443,13 @@ pub(crate) mod rig {
                 let colors = number % 2 == 1 || !shape.colors.is_empty();
                 // Something in front of the cluster, so that `data_offset` counts.
                 let mut words = vec![0xdead_beef; number * 3];
-                write_cluster([ORIGIN; 3], STEP, &vertices, &triangles, colors, &mut words);
+                write_cluster([ORIGIN; 3], STEP, &vertices, &triangles, colors, &[], &mut words);
                 scene.pages.push(words);
                 scene.headers.push(GpuClusterHeader {
                     counts: [vertices.len() as u8, triangles.len() as u8, 0, 0],
                     page: number as u32,
                     data_offset: number as u32 * 3,
-                    layout_bits: attribute_words(colors),
+                    layout_bits: vertex_layout(colors, false),
                     ..Zeroable::zeroed()
                 });
             }

@@ -7,7 +7,7 @@
 //!          HMeshPage[], and right behind it the u32[] of page parents
 //!          collision    u32 positions, u32 triangles, 2 × 0, f32x3[], u32x3[]
 //!          sdf          u32x3 size, f32 voxel, f32x3 origin, f32 range, i8[]
-//!          strings      a slot: u32 raster class, u32 length, UTF-8 padded to 4 bytes
+//!          strings      a slot: u32 raster class, f32 metres of a texture, u32 length, UTF-8 padded to 4 bytes
 //!                       the source: u32 length, UTF-8 padded to 4 bytes
 //!          BLAKE3 of every byte before it
 //! 4096-aligned          pages, 128 KiB each
@@ -27,8 +27,9 @@ use bytemuck::{AnyBitPattern, NoUninit, Pod, Zeroable};
 use crate::gpu::{
     BVH_LEAF, GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage, MAX_TRIANGLES, MAX_VERTICES, NONE, PAGE_BYTES,
 };
+use crate::gpu::{CLUSTER_COLORS, CLUSTER_SWAYS};
 use crate::mesh3d::RasterClass;
-use crate::payload::{ClusterReader, cluster_words};
+use crate::payload::{ClusterReader, cluster_words, vertex_layout};
 use crate::{
     CollisionMesh, CookedSlot, HMESH_MAGIC, HMESH_VERSION, HMeshError, MAX_BVH_LEVELS, NaniteMesh, ROOT_ERROR,
     SdfVolume,
@@ -102,7 +103,7 @@ pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<(
 
     header.strings_offset = start_section(&mut file);
     for slot in &mesh.slots {
-        push(&mut file, &[u32::from(slot.raster == RasterClass::Masked)]);
+        push(&mut file, &[u32::from(slot.raster == RasterClass::Masked), slot.texture_metres.to_bits()]);
         push_text(&mut file, &slot.name);
     }
     push_text(&mut file, &mesh.source);
@@ -222,7 +223,11 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
             1 => RasterClass::Masked,
             other => return Err(damaged("names", format!("no raster class {other}"))),
         };
-        slots.push(CookedSlot { name: from.text("names")?, raster });
+        let texture_metres = f32::from_bits(from.word("names")?);
+        if !(0.0..f32::INFINITY).contains(&texture_metres) {
+            return Err(damaged("names", format!("a texture covers {texture_metres} m")));
+        }
+        slots.push(CookedSlot { name: from.text("names")?, raster, texture_metres });
     }
     let source = from.text("names")?;
 
@@ -338,13 +343,14 @@ fn check_clusters(clusters: &[GpuClusterHeader], pages: &[HMeshPage], page_paren
             }
             let [vertices, triangles, ..] = c.counts;
             let attributes = c.layout_bits & 255;
+            let known = vertex_layout(c.layout_bits & CLUSTER_COLORS != 0, c.layout_bits & CLUSTER_SWAYS != 0);
             if u32::from(vertices) > MAX_VERTICES
                 || u32::from(triangles) > MAX_TRIANGLES
-                || !(2..=3).contains(&attributes)
+                || c.layout_bits & (255 | CLUSTER_COLORS | CLUSTER_SWAYS) != known
             {
                 return wrong("has a layout this version does not know");
             }
-            let words = cluster_words(vertices.into(), triangles.into(), attributes == 3) as u64;
+            let words = cluster_words(vertices.into(), triangles.into(), attributes) as u64;
             if (u64::from(c.data_offset) + words) * 4 > u64::from(page.bytes) {
                 return wrong("runs past the end of its page");
             }
@@ -611,7 +617,7 @@ pub(crate) mod tests {
         let mut old = bytes.clone();
         old[8..12].copy_from_slice(&1u32.to_le_bytes());
         let refused = NaniteMesh::read(&old).unwrap_err();
-        assert_eq!(refused.to_string(), "the file has version 1, this build reads version 2");
+        assert_eq!(refused.to_string(), "the file has version 1, this build reads version 3");
         assert!(matches!(changed(200), Err(HMeshError::Damaged { section: "tables", .. })));
         assert!(matches!(changed(bytes.len() - 5), Err(HMeshError::PageHash { page: 3 })));
     }
@@ -690,8 +696,7 @@ pub(crate) mod tests {
         let whole = file();
         let mesh = NaniteMesh::read(&whole).unwrap();
         let header = mesh.clusters[0];
-        let last =
-            header.data_offset as usize + cluster_words(header.counts[0].into(), header.counts[1].into(), false) - 1;
+        let last = header.data_offset as usize + cluster_words(header.counts[0].into(), header.counts[1].into(), 2) - 1;
         for word in [63, 200 << 18] {
             let mut broken = mesh.clone();
             broken.page_data[last] = word;

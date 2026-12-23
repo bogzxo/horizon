@@ -16,7 +16,7 @@ use crate::render3d::material::PrototypePreset;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
 
-use super::textures::{TextureTable, TextureUse};
+use super::textures::{TextureTable, TextureUse, Used};
 
 /// The bytes of a [`GpuMaterial`], which unlike its floats can be a key.
 type Bytes = [u32; 32];
@@ -188,40 +188,52 @@ impl MaterialTable {
     }
 }
 
-/// Gives a material its maps: base colour, normal, ORM and emission. `uses` gets each one it took.
+/// Gives a material its maps: base colour, normal, ORM and emission. `uses` gets each one it took. `metres` is what one
+/// repeat covers at a scale of 1.
 fn with_maps(
     mut to: GpuMaterial,
     maps: [Option<TextureUse>; 4],
+    metres: f32,
     textures: &TextureTable,
-    uses: &mut Vec<TextureUse>,
+    uses: &mut Vec<Used>,
 ) -> GpuMaterial {
-    uses.extend(maps.iter().flatten());
+    let repeats = to.uv_scale[0].abs().min(to.uv_scale[1].abs()).max(1e-3);
+    // From three sides it lies in metres of the world.
+    let metres = if to.flags & MATERIAL_TRIPLANAR != 0 { 1.0 } else { metres } / repeats;
+    uses.extend(maps.iter().flatten().map(|texture| Used { texture: *texture, metres }));
     let [base_color, normal, orm, emissive] = maps.map(|map| map.map_or(0, |map| textures.handle(map)));
     (to.base_color_map, to.normal_map, to.orm_map, to.emissive_map) = (base_color, normal, orm, emissive);
     to
 }
 
 /// A component's material and its textures.
-pub(super) fn textured(from: &Material3D, textures: &mut TextureTable, uses: &mut Vec<TextureUse>) -> GpuMaterial {
+pub(super) fn textured(
+    from: &Material3D,
+    metres: f32,
+    textures: &mut TextureTable,
+    uses: &mut Vec<Used>,
+) -> GpuMaterial {
     let maps = [
         textures.named(&from.base_color_map, Colors),
         textures.named(&from.normal_map, Normal),
         textures.named(&from.orm_map, Data),
         textures.named(&from.emissive_map, Colors),
     ];
-    with_maps(material(from), maps, textures, uses)
+    with_maps(material(from), maps, metres, textures, uses)
 }
 
 /// The material a model came with and its textures. Its colours are linear already.
 pub(super) fn imported(
     from: &ImportedMaterial,
     files: &[TextureFile],
+    metres: f32,
     textures: &mut TextureTable,
-    uses: &mut Vec<TextureUse>,
+    uses: &mut Vec<Used>,
 ) -> GpuMaterial {
     let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
     let maps = maps.map(|map| textures.file(files.get(map?)?));
     let translucency = if is_leaf(from) { LEAF } else { 0.0 };
+    let class = class(from.unlit, from.opacity, from.clearcoat, translucency);
     let to = GpuMaterial {
         base_color: from.base_color.into(),
         emissive: (from.emissive * from.emissive_strength).into(),
@@ -233,14 +245,15 @@ pub(super) fn imported(
         clearcoat: from.clearcoat,
         clearcoat_roughness: from.clearcoat_roughness,
         uv_scale: from.uv_scale.into(),
-        shader_class: class(from.unlit, from.opacity, from.clearcoat, translucency),
+        shader_class: class,
         flags: if from.two_sided { MATERIAL_TWO_SIDED } else { 0 },
         opacity: from.opacity,
         ior: from.ior,
-        reserved: [translucency, 0.0, 0.0, 0.0],
+        // Glass has something else there.
+        reserved: [if class == CLASS_GLASS { from.filled } else { translucency }, 0.0, 0.0, 0.0],
         ..Default::default()
     };
-    with_maps(to, maps, textures, uses)
+    with_maps(to, maps, metres, textures, uses)
 }
 
 /// How much light comes through the leaves of a model, whose file can't say it.

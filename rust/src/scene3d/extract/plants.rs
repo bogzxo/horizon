@@ -53,7 +53,7 @@ struct Shared {
     /// Of the mesh the materials were chosen for.
     version: u32,
     materials: Option<RunId>,
-    textures: Vec<TextureUse>,
+    textures: Vec<Used>,
     raster: u32,
 }
 
@@ -125,10 +125,10 @@ impl Extractor3D {
         let Some(Slot { plant: Some(plant), overrides, made_for, .. }) = &mut self.slots[at] else {
             return;
         };
-        let same_textures = std::mem::replace(&mut plant.textures, self.textures.version) == self.textures.version;
+        let since = std::mem::replace(&mut plant.textures, self.textures.version);
         for shared in &mut plant.shared {
             let (version, ready) = self.meshes.get(shared.mesh);
-            if shared.version == version && (same_textures || shared.textures.is_empty()) {
+            if shared.version == version && !shared.textures.iter().any(|used| self.textures.changed_since(used.texture, since)) {
                 continue;
             }
             (shared.version, *made_for) = (version, None);
@@ -138,11 +138,13 @@ impl Extractor3D {
                 let count = (ready.mesh.header().material_slot_count as usize).max(1);
                 let run = self.materials.acquire((0..count).map(|i| {
                     let name = ready.slots.get(i).map_or("", String::as_str);
+                    // The whole has the same textures, and says how large they are seen.
+                    let metres = 0.0;
                     // A material without a name is for the first slot of the whole, which no part can know.
                     if let Some(from) = overrides.iter().rfind(|m| !m.slot.is_empty() && m.slot == name) {
-                        textured(from, &mut self.textures, &mut shared.textures)
+                        textured(from, metres, &mut self.textures, &mut shared.textures)
                     } else if let Some(from) = own(i) {
-                        imported(from, &ready.textures, &mut self.textures, &mut shared.textures)
+                        imported(from, &ready.textures, metres, &mut self.textures, &mut shared.textures)
                     } else {
                         GpuMaterial::default()
                     }
@@ -154,7 +156,7 @@ impl Extractor3D {
             if let Some(run) = old.0 {
                 self.materials.release(run);
             }
-            old.1.into_iter().for_each(|texture| self.textures.release(texture));
+            old.1.into_iter().for_each(|used| self.textures.release(used.texture));
         }
     }
 
@@ -209,7 +211,7 @@ impl Extractor3D {
             if let Some(run) = shared.materials {
                 self.materials.release(run);
             }
-            shared.textures.into_iter().for_each(|texture| self.textures.release(texture));
+            shared.textures.into_iter().for_each(|used| self.textures.release(used.texture));
         }
         for at in plant.at {
             self.write(at as usize, GpuInstance::zeroed());

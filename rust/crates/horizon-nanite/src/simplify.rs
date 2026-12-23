@@ -7,13 +7,13 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap, HashSet};
 use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
 use meshopt::{SimplifyOptions, SimplifyVertex, simplify_with_attributes_and_locks};
 
-use crate::cluster::{Face, Surface, Vertex, adapter, edge_keys};
+use crate::cluster::{Face, Surface, Vertex, adapter, edge_key, edge_keys, own_numbers};
 use crate::leaves::{Mean, probes};
 use crate::near::{Found, Near};
 
@@ -41,172 +41,290 @@ pub(crate) fn channels(surface: &Surface) -> Vec<f32> {
 
 /// What a group has to leave alone, for the whole surface.
 pub(crate) struct Locks {
-    /// The seams of [`Surface::seams`] together with the borders of the groups.
-    flags: [Vec<SimplifyVertex>; 2],
     /// By welded vertex: where its groups start in `groups`. One entry more than there are vertices.
     first: Vec<u32>,
     groups: Vec<u32>,
-    /// By round: all edges there were, by [`edge_key`](crate::cluster::edge_key), sorted.
-    edges: Vec<Arc<Vec<u64>>>,
+    /// By round: all edges there were.
+    edges: Vec<Arc<Edges>>,
+}
+
+/// Edges by [`edge_key`], in order, and split by their first vertex so that several threads can make them.
+pub(crate) struct Edges {
+    /// How many first vertices each part has.
+    pub size: usize,
+    pub parts: Vec<Vec<u64>>,
+}
+
+impl Edges {
+    /// The edges of one part, from lists that are in order.
+    pub fn part<'a>(number: usize, size: usize, lists: impl Iterator<Item = &'a [u64]>) -> Vec<u64> {
+        let from = |number: usize| ((number * size) as u64) << 32;
+        let (first, last) = (from(number), from(number + 1));
+        let own = |list: &'a [u64]| &list[list.partition_point(|e| *e < first)..list.partition_point(|e| *e < last)];
+        let mut edges: Vec<u64> = lists.flat_map(own).copied().collect();
+        edges.sort_unstable();
+        edges.dedup();
+        edges
+    }
+    fn has(&self, edge: u64) -> bool {
+        self.parts.get((edge >> 32) as usize / self.size).is_some_and(|part| part.binary_search(&edge).is_ok())
+    }
 }
 
 impl Locks {
-    /// `users` has every welded vertex with each group that uses it, in order and without repeats.
-    pub fn new(surface: &Surface, users: &[(u32, u32)], edges: Vec<Arc<Vec<u64>>>) -> Self {
-        let mut first = vec![0; surface.vertices.len() + 1];
-        users.iter().for_each(|(v, _)| first[*v as usize + 1] += 1);
+    /// `users` has the number of each group with the welded vertices it uses, each of them once. The numbers go up.
+    pub fn new<'a>(
+        vertices: usize,
+        users: impl Iterator<Item = (u32, &'a [u32])> + Clone,
+        edges: Vec<Arc<Edges>>,
+    ) -> Self {
+        let mut first = vec![0; vertices + 1];
+        users.clone().flat_map(|(_, used)| used).for_each(|v| first[*v as usize + 1] += 1);
         let mut sum = 0;
         first.iter_mut().for_each(|n| {
             sum += *n;
             *n = sum;
         });
-        let lock = |flags: &Vec<SimplifyVertex>| {
-            let mut flags = flags.clone();
-            for (flag, welded) in flags.iter_mut().zip(&surface.welded) {
-                if first[*welded as usize + 1] - first[*welded as usize] > 1 {
-                    *flag |= SimplifyVertex::Lock;
-                }
+        let (mut next, mut groups) = (first.clone(), vec![0; sum as usize]);
+        for (group, used) in users {
+            for v in used {
+                let next = &mut next[*v as usize];
+                groups[*next as usize] = group;
+                *next += 1;
             }
-            flags
-        };
-        let flags = surface.seams.each_ref().map(lock);
-        Self { flags, first, groups: users.iter().map(|(_, group)| *group).collect(), edges }
+        }
+        Self { first, groups, edges }
     }
+    /// More than one group uses it.
     pub fn holds(&self, welded: u32) -> bool {
-        self.flags[0][welded as usize].contains(SimplifyVertex::Lock)
+        self.first[welded as usize + 1] - self.first[welded as usize] > 1
     }
     fn groups(&self, welded: u32) -> &[u32] {
         &self.groups[self.first[welded as usize] as usize..self.first[welded as usize + 1] as usize]
     }
-    /// A new edge between two locked vertices could be there twice in a cut: once in this group, and once
-    /// in another that has both vertices, or in a finer or coarser level of the surface next to it.
-    fn could_repeat(&self, edge: u64, [a, b]: [u32; 2]) -> bool {
+    /// A new edge between two locked vertices would be there twice in a cut if it is or was somewhere else: in
+    /// another group, or in a finer or coarser level of the surface next to it.
+    fn has(&self, edge: u64) -> bool {
+        self.edges.iter().any(|round| round.has(edge))
+    }
+    /// Another group could make the same edge, because it has both vertices as well.
+    fn could_repeat(&self, edge: u64) -> bool {
+        let [a, b] = ends(edge);
         self.groups(a).iter().filter(|g| self.groups(b).contains(g)).count() > 1
-            || self.edges.iter().any(|round| round.binary_search(&edge).is_ok())
     }
 }
 
+/// Which new edges a group may not have between two of its locked vertices, besides those that are or were there.
+#[derive(Clone)]
+pub(crate) enum Banned {
+    /// In order.
+    These(Vec<u64>),
+    /// All that another group could have too.
+    Shared,
+}
+
 /// Collapses edges until `target` faces are left or nothing more can go. `attributes` scales the weights
-/// of normals, UVs and colours. `None` if no result was found that keeps the surface whole.
+/// of normals, UVs and colours. The second list has the new edges between locked vertices, by [`edge_key`]. No other
+/// group may have made one of them. `None` if no result was found that keeps the surface whole.
 pub(crate) fn simplify(
     surface: &Surface,
     channels: &[f32],
     faces: &[Face],
     locks: &Locks,
+    banned: &Banned,
     target: usize,
     attributes: f32,
-) -> Option<Vec<Face>> {
-    let mut extra: Vec<u32> = vec![];
-    let mut more: Vec<u32> = vec![];
+) -> Option<(Vec<Face>, Vec<u64>)> {
+    let mut patch = Patch::new(surface, channels, faces, locks, attributes);
+    let before = patch.edges(&patch.faces);
     let mut near = None;
     for attempt in 0..ATTEMPTS {
-        let mut best = collapse(surface, channels, faces, &locks.flags[0], &extra, target, attributes);
+        let mut best = patch.collapse(0, target);
         if best.len() > target {
             // The seams of the UVs are in the way.
-            let freer = collapse(surface, channels, faces, &locks.flags[1], &extra, target, attributes);
+            let freer = patch.collapse(1, target);
             if freer.len() < best.len() {
                 best = freer;
             }
         }
-        let torn = torn(surface, faces, &best, locks);
+        let (torn, new) = patch.torn(&before, &patch.edges(&best), locks, banned);
         if torn.is_empty() {
-            return Some(best);
+            let whole = |face: Face| face.map(|v| patch.vertices[v as usize]);
+            return Some((best.into_iter().map(whole).collect(), new));
         }
-        let near = near.get_or_insert_with(|| neighbours(surface, faces));
+        let near: &Neighbours = near.get_or_insert_with(|| Neighbours::new(&before));
+        let mut more: Vec<u32> = vec![];
         for [a, b] in torn {
-            let around = |v: u32| near.range((v, 0)..=(v, u32::MAX)).map(|(_, n)| *n);
             // A vertex next to both ends moved onto one of them, and took its edge to the other along.
-            let between = || around(a).filter(|v| near.contains(&(b, *v)));
-            let free = |v: &u32| !locks.holds(*v) && extra.binary_search(v).is_err();
+            let between = || near.of(a).filter(|v| near.are(b, *v));
+            let free = |v: &u32| !patch.is_locked(*v);
             if attempt < ATTEMPTS / 2 && between().any(|v| free(&v)) {
-                between().filter(free).for_each(|v| more.push(v));
+                more.extend(between().filter(free));
             } else {
-                more.extend(around(a).chain(around(b)).chain([a, b]));
+                more.extend(near.of(a).chain(near.of(b)).chain([a, b]));
             }
         }
-        extra.append(&mut more);
-        extra.sort_unstable();
-        extra.dedup();
+        patch.lock(&more);
     }
     None
 }
 
-/// One run of the simplifier. Its own estimate of the error isn't used, because it mixes attributes with
-/// distances and is a mean over planes, so it can be more or less than the distance.
-/// [`Source`] and [`Coarse`] say what the result really is.
-fn collapse(
-    surface: &Surface,
-    channels: &[f32],
-    faces: &[Face],
-    flags: &[SimplifyVertex],
-    extra: &[u32],
-    target: usize,
-    attributes: f32,
-) -> Vec<Face> {
-    let corners = || faces.iter().flatten().map(|v| &surface.vertices[*v as usize]);
-    let (lo, hi) = corners().fold((Vec2::MAX, Vec2::MIN), |(lo, hi), v| (lo.min(v.uv()), hi.max(v.uv())));
-    let uv_size = (hi - lo).max_element();
-    let uv = if uv_size > 0.0 { UV_WEIGHT * attributes / uv_size } else { 0.0 };
-    let normal = NORMAL_WEIGHT * attributes;
-    let color = if surface.colors { COLOR_WEIGHT * attributes } else { 0.0 };
-
-    let mut owned;
-    let mut flags = flags;
-    if !extra.is_empty() {
-        owned = flags.to_vec();
-        extra.iter().for_each(|v| owned[*v as usize] |= SimplifyVertex::Lock);
-        flags = &owned;
-    }
-    let out = simplify_with_attributes_and_locks(
-        faces.as_flattened(),
-        // The surface can have grown since the locks were made. A group has none of the new vertices.
-        &adapter(&surface.places[..flags.len()]),
-        &channels[..flags.len() * CHANNELS],
-        &[normal, normal, normal, uv, uv, color, color, color],
-        CHANNELS * size_of::<f32>(),
-        flags,
-        target * 3,
-        f32::MAX,
-        SimplifyOptions::Sparse
-            | SimplifyOptions::ErrorAbsolute
-            | SimplifyOptions::ErrorClamped
-            | SimplifyOptions::Permissive,
-        None,
-    );
-    out.as_chunks::<3>().0.to_vec()
+/// A group by itself, with numbers of its own for its vertices. The simplifier runs several times for a group,
+/// and this way none of the runs has to look at the rest of the mesh.
+struct Patch {
+    /// By own number: the vertex of the surface, in the order in which the faces have them.
+    vertices: Vec<u32>,
+    /// By own number: what the whole surface knows its place by.
+    welded: Vec<u32>,
+    /// By own number: the first of the group's vertices at the same place.
+    first: Vec<u32>,
+    faces: Vec<Face>,
+    places: Vec<[f32; 3]>,
+    channels: Vec<f32>,
+    /// As in [`Locks`], with those that were locked since.
+    flags: [Vec<SimplifyVertex>; 2],
+    /// By own number: whether the group has to leave it alone from the start.
+    held: Vec<bool>,
+    weights: [f32; CHANNELS],
 }
 
-/// Every welded vertex with each of those it shares an edge with.
-fn neighbours(surface: &Surface, faces: &[Face]) -> BTreeSet<(u32, u32)> {
-    let edges = faces.iter().map(|f| surface.welded(f)).flat_map(|[a, b, c]| [(a, b), (b, c), (c, a)]);
-    edges.flat_map(|(a, b)| [(a, b), (b, a)]).collect()
-}
-
-/// The edges at which `after` no longer fits together, or no longer fits its neighbours.
-fn torn(surface: &Surface, before: &[Face], after: &[Face], locks: &Locks) -> Vec<[u32; 2]> {
-    let mut uses: HashMap<u64, [u32; 2]> = HashMap::with_capacity(before.len() * 2);
-    for (side, faces) in [before, after].into_iter().enumerate() {
-        for edge in faces.iter().flat_map(|f| edge_keys(surface.welded(f))) {
-            uses.entry(edge).or_default()[side] += 1;
+impl Patch {
+    fn new(surface: &Surface, channels: &[f32], faces: &[Face], locks: &Locks, attributes: f32) -> Self {
+        let (vertices, faces) = own_numbers(faces);
+        // Those at one place come together, the lowest number first.
+        let welded: Vec<u32> = vertices.iter().map(|v| surface.welded[*v as usize]).collect();
+        let mut places: Vec<(u32, u32)> = welded.iter().copied().zip(0..).collect();
+        places.sort_unstable();
+        let mut first = vec![0; vertices.len()];
+        for same in places.chunk_by(|a, b| a.0 == b.0) {
+            same.iter().for_each(|(_, v)| first[*v as usize] = same[0].1);
+        }
+        let held: Vec<bool> = welded.iter().map(|v| locks.holds(*v)).collect();
+        let all = || vertices.iter().map(|v| *v as usize);
+        let uvs = || all().map(|v| surface.vertices[v].uv());
+        let (lo, hi) = uvs().fold((Vec2::MAX, Vec2::MIN), |(lo, hi), uv| (lo.min(uv), hi.max(uv)));
+        let uv_size = (hi - lo).max_element();
+        let uv = if uv_size > 0.0 { UV_WEIGHT * attributes / uv_size } else { 0.0 };
+        let normal = NORMAL_WEIGHT * attributes;
+        let color = if surface.colors { COLOR_WEIGHT * attributes } else { 0.0 };
+        Self {
+            places: all().map(|v| surface.places[v]).collect(),
+            channels: all().flat_map(|v| &channels[v * CHANNELS..(v + 1) * CHANNELS]).copied().collect(),
+            flags: surface.seams.each_ref().map(|seams| {
+                let lock = |held: &bool| if *held { SimplifyVertex::Lock } else { SimplifyVertex::None };
+                all().zip(&held).map(|(v, held)| seams[v] | lock(held)).collect()
+            }),
+            held,
+            weights: [normal, normal, normal, uv, uv, color, color, color],
+            vertices,
+            welded,
+            first,
+            faces,
         }
     }
-    let ends = |edge: u64| [(edge >> 32) as u32, edge as u32];
-    // Two for a surface. The two sides of a leaf lie on each other and make it four.
-    let most = uses.values().map(|[before, _]| *before).max().unwrap_or(0).max(2);
-    // An edge between two locked vertices can be another group's as well.
-    let shared = |edge: u64| ends(edge).iter().all(|v| locks.holds(*v));
-    let closed = uses.iter().all(|(edge, [before, _])| before % 2 == 0 || shared(*edge));
-    let mut torn: Vec<[u32; 2]> = uses
-        .iter()
-        .filter(|(edge, [before, after])| {
-            let new = shared(**edge)
-                && (before % 2 != after % 2 || *before == 0 && *after > 0 && locks.could_repeat(**edge, ends(**edge)));
-            *after > most || new || closed && !shared(**edge) && after % 2 != 0
-        })
-        .map(|(edge, _)| ends(*edge))
-        .collect();
-    torn.sort_unstable();
-    torn
+
+    /// One run of the simplifier. Its own estimate of the error isn't used, because it mixes attributes with
+    /// distances and is a mean over planes, so it can be more or less than the distance.
+    /// [`Source`] and [`Coarse`] say what the result really is.
+    fn collapse(&self, seams: usize, target: usize) -> Vec<Face> {
+        let out = simplify_with_attributes_and_locks(
+            self.faces.as_flattened(),
+            &adapter(&self.places),
+            &self.channels,
+            &self.weights,
+            CHANNELS * size_of::<f32>(),
+            &self.flags[seams],
+            target * 3,
+            f32::MAX,
+            SimplifyOptions::ErrorAbsolute | SimplifyOptions::ErrorClamped | SimplifyOptions::Permissive,
+            None,
+        );
+        out.as_chunks::<3>().0.to_vec()
+    }
+
+    /// All edges with how often they are there, in order. Vertices at one place count as the first of them.
+    fn edges(&self, faces: &[Face]) -> Vec<(u64, u32)> {
+        let welded = |f: &Face| f.map(|v| self.first[v as usize]);
+        let mut edges: Vec<u64> = faces.iter().flat_map(|f| edge_keys(welded(f))).collect();
+        edges.sort_unstable();
+        edges.chunk_by(|a, b| a == b).map(|same| (same[0], same.len() as u32)).collect()
+    }
+
+    /// The edges at which `after` no longer fits together, or no longer fits its neighbours, and the new ones
+    /// between locked vertices by the numbers of the whole surface.
+    fn torn(
+        &self,
+        before: &[(u64, u32)],
+        after: &[(u64, u32)],
+        locks: &Locks,
+        banned: &Banned,
+    ) -> (Vec<[u32; 2]>, Vec<u64>) {
+        // Two for a surface. The two sides of a leaf lie on each other and make it four.
+        let most = before.iter().map(|(_, uses)| *uses).max().unwrap_or(0).max(2);
+        // An edge between two locked vertices can be another group's as well.
+        let shared = |edge: u64| ends(edge).iter().all(|v| self.held[*v as usize]);
+        let closed = before.iter().all(|(edge, uses)| uses % 2 == 0 || shared(*edge));
+        let taken = |edge: u64| {
+            let banned = match banned {
+                Banned::These(edges) => edges.binary_search(&edge).is_ok(),
+                Banned::Shared => locks.could_repeat(edge),
+            };
+            banned || locks.has(edge)
+        };
+        let (mut torn, mut made) = (vec![], vec![]);
+        let (mut old, mut new) = (before.iter().peekable(), after.iter().peekable());
+        while let Some(edge) = old.peek().into_iter().chain(new.peek()).map(|(edge, _)| *edge).min() {
+            let before = old.next_if(|(e, _)| *e == edge).map_or(0, |(_, uses)| *uses);
+            let after = new.next_if(|(e, _)| *e == edge).map_or(0, |(_, uses)| *uses);
+            let bad = if shared(edge) {
+                let [a, b] = ends(edge).map(|v| self.welded[v as usize]);
+                let new = (before == 0 && after > 0).then_some(edge_key(a, b));
+                made.extend(new);
+                before % 2 != after % 2 || new.is_some_and(taken)
+            } else {
+                closed && after % 2 != 0
+            };
+            if after > most || bad {
+                torn.push(ends(edge));
+            }
+        }
+        (torn, made)
+    }
+
+    fn is_locked(&self, first: u32) -> bool {
+        self.flags[0][first as usize].contains(SimplifyVertex::Lock)
+    }
+
+    /// Locks everything at some places, which are given by the first vertex there.
+    fn lock(&mut self, places: &[u32]) {
+        let mut chosen = vec![false; self.first.len()];
+        places.iter().for_each(|v| chosen[*v as usize] = true);
+        for (v, _) in self.first.iter().enumerate().filter(|(_, first)| chosen[**first as usize]) {
+            self.flags.iter_mut().for_each(|flags| flags[v] |= SimplifyVertex::Lock);
+        }
+    }
+}
+
+fn ends(edge: u64) -> [u32; 2] {
+    [(edge >> 32) as u32, edge as u32]
+}
+
+/// Which vertices share an edge.
+struct Neighbours(Vec<(u32, u32)>);
+
+impl Neighbours {
+    fn new(edges: &[(u64, u32)]) -> Self {
+        let mut all: Vec<(u32, u32)> =
+            edges.iter().map(|(edge, _)| ends(*edge)).flat_map(|[a, b]| [(a, b), (b, a)]).collect();
+        all.sort_unstable();
+        Self(all)
+    }
+    fn of(&self, v: u32) -> impl Iterator<Item = u32> {
+        self.0[self.0.partition_point(|(a, _)| *a < v)..].iter().take_while(move |(a, _)| *a == v).map(|(_, b)| *b)
+    }
+    fn are(&self, a: u32, b: u32) -> bool {
+        self.0.binary_search(&(a, b)).is_ok()
+    }
 }
 
 /// A place on the source and the face that is nearest to it on the current level.
@@ -224,9 +342,8 @@ pub(crate) struct Sample {
 pub(crate) struct Source(Near);
 
 impl Source {
-    pub fn new(surface: &Surface, faces: &[Face]) -> Option<Self> {
-        let places = |f: &Face| f.map(|v| Vec3::from(surface.places[v as usize]));
-        Near::new(&faces.iter().map(places).collect::<Vec<_>>()).map(Self)
+    pub fn new(tree: Near) -> Self {
+        Self(tree)
     }
 
     /// How far some leaves are from the source, in grid steps.
@@ -318,6 +435,7 @@ pub(crate) struct Coarse {
     pub leaves: Vec<[Vec3; 3]>,
     /// By triangle: which of the clusters has it, and where.
     owner: Vec<(u32, u32)>,
+    pub clusters: usize,
     /// The samples of the group before, whose faces are still those before.
     pub samples: Vec<Sample>,
     /// By face of the group before: how large its shell is on the source, if nothing is left of that here,
@@ -329,7 +447,7 @@ pub(crate) struct Coarse {
 
 impl Coarse {
     /// `faces` and `samples` are those of the group, and `clusters` what replaces them.
-    pub fn new(surface: &Surface, faces: &[Face], samples: &[Sample], clusters: &[Vec<Face>]) -> Option<Self> {
+    pub fn new(surface: &Surface, faces: &[Face], samples: Vec<Sample>, clusters: &[Vec<Face>]) -> Option<Self> {
         let places = |f: &Face| f.map(|v| Vec3::from(surface.places[v as usize]));
         let triangles: Vec<[Vec3; 3]> = clusters.iter().flatten().map(places).collect();
         let origin = triangles.first()?[0];
@@ -352,7 +470,8 @@ impl Coarse {
             triangles: rigid,
             leaves,
             owner: (0..).zip(clusters).flat_map(faces_of).collect(),
-            samples: samples.to_vec(),
+            clusters: clusters.len(),
+            samples,
             gone: faces.iter().map(|f| gone(surface.shell(f))).collect(),
             leaf: if has_leaves { faces.iter().map(|f| surface.is_leaf(f)).collect() } else { vec![] },
         })

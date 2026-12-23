@@ -13,6 +13,9 @@ use crate::grass::GrassField;
 use crate::wind::Wind;
 use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
 
+/// Four sizes for each kind of map.
+pub const TEXTURE_ARRAYS: usize = 12;
+
 /// Written by the simulation, read by the renderer. `Send + Sync`, no `Rc`, no references into the world.
 #[derive(Default)]
 pub struct RenderWorld3D {
@@ -40,11 +43,14 @@ pub struct RenderWorld3D {
     /// New since the last epoch.
     pub meshes: Vec<(MeshHandle, Arc<dyn MeshAsset>)>,
     /// New or changed since the last epoch. The number is the handle of section 6.3, so it names the array and
-    /// layer: `1 << 15 | class << 12 | layer`, where `class` is `size_index + 4 * linear`. The size index is 0
-    /// to 3 for 512, 1024, 2048 and 4096. Base colour and emissive maps are sRGB, normal and ORM maps linear.
-    /// Layers count from 0 and none is reserved. A handle of 0 in a material means no map. All textures of one
+    /// layer: `1 << 15 | class << 11 | layer`, where `class` is `size_index + 4 * kind`. The size index is 0
+    /// to 3 for 512, 1024, 2048 and 4096. The kind is 0 for base colour and emissive maps, which are sRGB, 1 for
+    /// ORM maps and 2 for normal maps, which are linear. Layers count from 0 and none is reserved. A handle of 0 in a material means no map. All textures of one
     /// array have the same format.
     pub textures: Vec<(u16, Arc<CookedTexture>)>,
+    /// Layers that each texture array has to have, whether their textures have arrived or not. So it grows once and
+    /// not again and again while a scene loads, and gives back what it no longer needs. All 0 if nobody knows.
+    pub texture_layers: [u16; TEXTURE_ARRAYS],
 }
 
 impl RenderWorld3D {
@@ -62,6 +68,7 @@ impl RenderWorld3D {
         self.grass.clear();
         self.meshes.clear();
         self.textures.clear();
+        self.texture_layers = [0; TEXTURE_ARRAYS];
         self.environment = GpuEnvironment::default();
         self.wind = Wind::default();
     }
@@ -75,10 +82,23 @@ pub struct CookedTexture {
     pub mips: Vec<Vec<u8>>,
 }
 
+impl CookedTexture {
+    /// Without the levels that are larger.
+    pub fn from(mut self, largest: u32) -> Self {
+        while self.size > largest && self.mips.len() > 1 {
+            self.mips.remove(0);
+            self.size /= 2;
+        }
+        self
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextureFormat3D {
     Rgba8,
     Bc7,
+    /// Red and green only, each as fine as 8 bits. For normal maps.
+    Bc5,
 }
 
 /// The number of a mesh, given out by the simulation and never used twice while a mesh is alive.
@@ -225,6 +245,8 @@ pub struct Settings3D {
     /// card, and 0 without 64-bit atomics.
     pub sw_max_px: Option<f32>,
     pub geometry_heap_bytes: u64,
+    /// What the textures may take. With less than they need all of them are less sharp than the picture could show.
+    pub texture_budget_bytes: u64,
     /// `None` takes what the device does best.
     pub hardware_raster: Option<HardwareRaster>,
     pub software_raster: Option<SoftwareRaster>,
@@ -270,6 +292,7 @@ impl Default for Settings3D {
             reflections: true,
             sw_max_px: None,
             geometry_heap_bytes: 128 << 20,
+            texture_budget_bytes: 512 << 20,
             hardware_raster: None,
             software_raster: None,
             occlusion_culling: true,
@@ -302,6 +325,7 @@ impl Settings3D {
             glass_layers: 1,
             reflections: false,
             geometry_heap_bytes: 64 << 20,
+            texture_budget_bytes: 256 << 20,
             ..Self::default()
         }
     }
@@ -324,6 +348,7 @@ impl Settings3D {
             gi: GiMode::RadianceCache,
             glass_layers: 4,
             geometry_heap_bytes: 2 << 30,
+            texture_budget_bytes: 1 << 30,
             ..Self::default()
         }
     }
