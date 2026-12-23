@@ -666,18 +666,17 @@ fn start<T: Clone + Send + 'static>(title: &str, order: &Order<T>, queue: &Arc<Q
     job
 }
 
-/// Runs the cooker's jobs on a few of the workers, and turns them into progress. The cooker asks for one batch for
-/// the clusters of the source and then for one after the other with ever fewer triangles, without saying how many.
-/// So the first batch counts for a third and each one after it for half of what is left.
+/// Runs the cooker's jobs on a few of the workers, and passes on what it says about its progress.
 pub(super) struct Lanes {
     queue: Arc<Queue>,
     live: Arc<Live>,
-    from: Mutex<Option<f32>>,
+    /// The progress at which the cooker began.
+    from: OnceLock<f32>,
 }
 
 impl Lanes {
     pub fn new(queue: Arc<Queue>, live: Arc<Live>) -> Self {
-        Self { queue, live, from: Mutex::new(None) }
+        Self { queue, live, from: OnceLock::new() }
     }
 
     /// Calls `lane` on as many threads as this cook may have now, the caller's among them.
@@ -711,16 +710,7 @@ impl Lanes {
 
 impl Jobs for Lanes {
     fn run(&self, count: usize, job: Arc<dyn Fn(usize) + Send + Sync>) {
-        let (from, share) = {
-            let mut from = locked(&self.from);
-            let (start, share) = match *from {
-                None => (self.live.progress(), (1.0 - self.live.progress()) / 3.0),
-                Some(start) => (start, (1.0 - start) / 2.0),
-            };
-            *from = Some(start + share);
-            (start, share)
-        };
-        let (live, next, done) = (self.live.clone(), AtomicUsize::new(0), AtomicUsize::new(0));
+        let (live, next) = (self.live.clone(), AtomicUsize::new(0));
         let lane = move |_| {
             // What is skipped here makes the cooker stop as well.
             while !live.is_cancelled() {
@@ -729,11 +719,14 @@ impl Jobs for Lanes {
                     return;
                 }
                 job(index);
-                let done = done.fetch_add(1, Ordering::Relaxed) + 1;
-                live.report(from + share * done as f32 / count as f32);
             }
         };
         self.spread(count, lane);
+    }
+
+    fn reached(&self, share: f32) {
+        let from = *self.from.get_or_init(|| self.live.progress());
+        self.live.report(from + (1.0 - from) * share);
     }
 }
 

@@ -33,6 +33,7 @@ pub mod page;
 pub mod parts;
 pub mod payload;
 pub mod reference;
+mod same;
 pub mod sdf;
 pub mod simplify;
 pub mod skin;

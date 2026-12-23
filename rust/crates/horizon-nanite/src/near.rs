@@ -4,8 +4,13 @@
 //! Every step is a plain operation on numbers of 32 bits, in a fixed order, so all machines find the same.
 #![cfg(not(target_arch = "wasm32"))]
 
+use std::sync::{Mutex, PoisonError};
+
 use glam::Vec3;
 use wide::f32x8;
+
+use crate::dag::collect;
+use crate::{CookError, Jobs};
 
 const WIDE: usize = 8;
 
@@ -60,39 +65,105 @@ pub(crate) struct Found {
     pub face: u32,
 }
 
-impl Near {
-    /// `None` if there is no triangle.
-    pub fn new(triangles: &[[Vec3; 3]]) -> Option<Self> {
-        if triangles.is_empty() {
-            return None;
-        }
-        let mut order: Vec<(Vec3, u32)> =
-            (0..).zip(triangles).map(|(face, [a, b, c])| ((a + b + c) / 3.0, face)).collect();
-        // So many levels that the leaves are enough.
-        let count = triangles.len().div_ceil(WIDE);
-        let (mut depth, mut room) = (1, WIDE);
-        while room < count {
-            (depth, room) = (depth + 1, room * WIDE);
-        }
-        arrange(&mut order, room * WIDE);
-        let corners = |face: u32| triangles[face as usize];
-        let leaves: Vec<Triangles> = order
-            .chunks(WIDE)
-            .map(|chunk| {
-                // The last one stands for those that are missing.
-                let faces: [u32; WIDE] = std::array::from_fn(|i| chunk[i.min(chunk.len() - 1)].1);
-                let corner = |k: usize| faces.map(|face| corners(face)[k]);
-                let a = Places::new(corner(0));
-                Triangles { a, ab: Places::new(corner(1)).minus(a), ac: Places::new(corner(2)).minus(a), faces }
-            })
-            .collect();
-        let bounds = |chunk: &[(Vec3, u32)]| {
+/// A triangle's middle and its number.
+pub(crate) type Middle = (Vec3, u32);
+
+pub(crate) fn middle([a, b, c]: [Vec3; 3]) -> Vec3 {
+    (a + b + c) / 3.0
+}
+
+/// How many levels a tree over some triangles has, and how many of them it has room for. A power of two.
+fn size_for(triangles: usize) -> (u32, usize) {
+    let (mut depth, mut room) = (1, WIDE * WIDE);
+    while room < triangles {
+        (depth, room) = (depth + 1, room * WIDE);
+    }
+    (depth, room)
+}
+
+/// A share of a tree that one thread makes.
+pub(crate) struct Share {
+    leaves: Vec<Triangles>,
+    bounds: Vec<(Vec3, Vec3)>,
+}
+
+impl Share {
+    fn new(mut order: Vec<Middle>, room: usize, corners: impl Fn(u32) -> [Vec3; 3]) -> Self {
+        arrange(&mut order, room);
+        let leaf = |chunk: &[Middle]| {
+            // The last one stands for those that are missing.
+            let faces: [u32; WIDE] = std::array::from_fn(|i| chunk[i.min(chunk.len() - 1)].1);
+            let all = faces.map(&corners);
+            let corner = |k: usize| all.map(|corners| corners[k]);
+            let a = Places::new(corner(0));
+            Triangles { a, ab: Places::new(corner(1)).minus(a), ac: Places::new(corner(2)).minus(a), faces }
+        };
+        let bounds = |chunk: &[Middle]| {
             let places = chunk.iter().flat_map(|(_, face)| corners(*face));
             places.fold((Vec3::MAX, Vec3::MIN), |(low, high), p| (low.min(p), high.max(p)))
         };
-        let mut below: Vec<(Vec3, Vec3)> = order.chunks(WIDE).map(bounds).collect();
+        Self { leaves: order.chunks(WIDE).map(leaf).collect(), bounds: order.chunks(WIDE).map(bounds).collect() }
+    }
+}
+
+/// Triangles in compact pieces for several threads.
+pub(crate) struct Pieces {
+    pub lists: Vec<Vec<Middle>>,
+    count: usize,
+    /// How many triangles each of them has room for. All but the last are full.
+    room: usize,
+}
+
+impl Pieces {
+    /// Pieces of `most` triangles, which is a power of two, or fewer.
+    pub fn new(order: Vec<Middle>, most: usize, jobs: &dyn Jobs) -> Result<Self, CookError> {
+        let count = order.len();
+        let (mut lists, mut room) = (vec![order], size_for(count).1);
+        while room > most {
+            room /= 2;
+            let before: Vec<Mutex<Vec<Middle>>> = lists.into_iter().map(Mutex::new).collect();
+            let count = before.len();
+            let halve = move |list: usize| {
+                let mut first = std::mem::take(&mut *before[list].lock().unwrap_or_else(PoisonError::into_inner));
+                if first.len() <= room {
+                    return vec![first];
+                }
+                halve(&mut first, room);
+                let second = first.split_off(room);
+                vec![first, second]
+            };
+            lists = collect(jobs, count, halve)?.into_iter().flatten().collect();
+        }
+        Ok(Self { lists, count, room })
+    }
+    pub fn share(&self, list: usize, corners: impl Fn(u32) -> [Vec3; 3]) -> Share {
+        Share::new(self.lists[list].clone(), self.room, corners)
+    }
+    /// The tree over all of them. `None` without any triangles.
+    pub fn join(&self, shares: Vec<Share>) -> Option<Near> {
+        Near::join(self.count, shares)
+    }
+}
+
+impl Near {
+    /// `None` if there is no triangle.
+    pub fn new(triangles: &[[Vec3; 3]]) -> Option<Self> {
+        let order = triangles.iter().map(|t| middle(*t)).zip(0..).collect();
+        let room = size_for(triangles.len()).1;
+        Self::join(triangles.len(), vec![Share::new(order, room, |face| triangles[face as usize])])
+    }
+
+    fn join(triangles: usize, shares: Vec<Share>) -> Option<Self> {
+        if triangles == 0 {
+            return None;
+        }
+        let (mut leaves, mut below) = (vec![], vec![]);
+        for share in shares {
+            leaves.extend(share.leaves);
+            below.extend(share.bounds);
+        }
         let mut levels = vec![];
-        for _ in 0..depth {
+        for _ in 0..size_for(triangles).0 {
             let whole = |chunk: &[(Vec3, Vec3)]| {
                 chunk.iter().fold((Vec3::MAX, Vec3::MIN), |(low, high), (l, h)| (low.min(*l), high.max(*h)))
             };
@@ -160,7 +231,7 @@ impl Near {
 }
 
 /// Puts what is near together, so that each eighth of `room`, each eighth of that and so on is a compact piece.
-fn arrange(order: &mut [(Vec3, u32)], room: usize) {
+fn arrange(order: &mut [Middle], room: usize) {
     if order.len() <= WIDE {
         return;
     }
@@ -168,12 +239,17 @@ fn arrange(order: &mut [(Vec3, u32)], room: usize) {
     if order.len() <= half {
         return arrange(order, half);
     }
-    let (low, high) = order.iter().fold((Vec3::MAX, Vec3::MIN), |(low, high), (p, _)| (low.min(*p), high.max(*p)));
-    let axis = (high - low).max_position();
-    order.select_nth_unstable_by(half, |(p, m), (q, n)| p[axis].total_cmp(&q[axis]).then(m.cmp(n)));
+    halve(order, half);
     let (left, right) = order.split_at_mut(half);
     arrange(left, half);
     arrange(right, half);
+}
+
+/// Puts the first `half` along the longest side of the box around them all in front.
+fn halve(order: &mut [Middle], half: usize) {
+    let (low, high) = order.iter().fold((Vec3::MAX, Vec3::MIN), |(low, high), (p, _)| (low.min(*p), high.max(*p)));
+    let axis = (high - low).max_position();
+    order.select_nth_unstable_by(half, |(p, m), (q, n)| p[axis].total_cmp(&q[axis]).then(m.cmp(n)));
 }
 
 impl Boxes {
@@ -285,5 +361,26 @@ mod tests {
             }
         }
         assert!(Near::new(&[]).is_none());
+    }
+
+    /// Shares of several threads make the same tree.
+    #[test]
+    fn pieces_make_the_same_tree() {
+        let mut dice = dice();
+        let mut place = || Vec3::new(dice(), dice() * 3.0, dice()) * 100.0;
+        for count in [3, 64, 500, 4097] {
+            let triangles: Vec<[Vec3; 3]> =
+                (0..count).map(|_| place()).map(|p| [p, p + Vec3::X, p + Vec3::Y]).collect();
+            let order = triangles.iter().map(|t| middle(*t)).zip(0..).collect();
+            let pieces = Pieces::new(order, 256, &crate::SerialJobs).unwrap();
+            assert!(pieces.lists.len() >= count / 256 && pieces.lists.iter().all(|l| l.len() <= 512));
+            let shares = (0..pieces.lists.len()).map(|l| pieces.share(l, |face| triangles[face as usize])).collect();
+            let (whole, joined) = (Near::new(&triangles).unwrap(), pieces.join(shares).unwrap());
+            for _ in 0..200 {
+                let at = place();
+                let (a, b) = (whole.find(at, f32::MAX), joined.find(at, f32::MAX));
+                assert_eq!((a.away, a.face), (b.away, b.face));
+            }
+        }
     }
 }

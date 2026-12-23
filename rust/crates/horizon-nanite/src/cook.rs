@@ -41,11 +41,13 @@ mod native {
 
     pub(crate) fn cook(mesh: &TriMesh, options: &CookOptions, jobs: &dyn Jobs) -> Result<NaniteMesh, CookError> {
         mesh.validate()?;
-        let (surface, faces) = weld(mesh, options)?;
+        let (surface, faces) = weld(mesh, options, jobs)?;
+        jobs.reached(0.05);
         let (surface, dag) = dag::build(surface, &faces, jobs)?;
         if dag.nodes.len() >= MAX_CLUSTERS {
             return Err(CookError::TooLarge { what: format!("{} clusters", dag.nodes.len()) });
         }
+        jobs.reached(0.9);
         let collision = collision(&surface, &dag, options.collision_error);
         let sdf = sdf::build(mesh, options.sdf_resolution, jobs);
         let layout = lay_out(&dag, mesh.colors.is_some());
@@ -157,7 +159,7 @@ mod native {
                 .nodes
                 .iter()
                 .map(|n| &dag.nodes[*n as usize])
-                .map(|n| cluster_words(vertices_of(&n.faces).len(), n.faces.len(), colors) as u32)
+                .map(|n| cluster_words(n.vertices, n.faces.len(), colors) as u32)
                 .collect();
             let mut used = layout.page_words.pop().unwrap_or(0);
             if used + sizes.iter().sum::<u32>() > PAGE_WORDS {
@@ -240,7 +242,7 @@ mod native {
                         page,
                         child_page: n.from.map_or(NONE, |g| page_of(dag.groups[g as usize].children[0])),
                         data_offset: layout.offset[*node as usize],
-                        counts: [vertices_of(&n.faces).len() as u8, n.faces.len() as u8, n.level, 0],
+                        counts: [n.vertices as u8, n.faces.len() as u8, n.level, 0],
                         group: set_number,
                         layout_bits: attribute_words(colors) | if n.masked { CLUSTER_MASKED } else { 0 },
                     });
@@ -320,7 +322,7 @@ mod native {
         let mut places = vec![NONE; surface.vertices.len()];
         let mut out = CollisionMesh::default();
         for node in dag.nodes.iter().filter(|n| n.self_error <= error && error < n.parent_error) {
-            for face in &node.faces {
+            for face in node.faces.iter() {
                 out.indices.push(surface.welded(face).map(|p| {
                     let place = &mut places[p as usize];
                     if *place == NONE {
