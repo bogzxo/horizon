@@ -1089,6 +1089,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     }
     if let Some(endpoint) = &options.bridge {
         let mut link = bridge::spawn_io_pump(bridge::connect_endpoint(endpoint)?)?;
+        end_with_the_editor(link.clone());
         let hello = link.send(&BridgeMessage::Hello(HelloMessage {
             protocol_version: bridge::PROTOCOL_VERSION,
             pid: std::process::id() as i32,
@@ -1190,6 +1191,18 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         fixed_ticks,
         dt,
     })
+}
+
+/// The game of an editor that crashed or was ended has nobody who could stop it. A thread looks, because
+/// the game may be paused, wait for a debugger or hang in a script. A debugger that leaves keeps the link.
+fn end_with_the_editor(link: bridge::MemoryLink) {
+    std::thread::spawn(move || {
+        while !link.is_closed() {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::process::exit(0);
+    });
 }
 
 /// Writes the NativeAOT image of a game's scripts.
