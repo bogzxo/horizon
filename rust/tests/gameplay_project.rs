@@ -147,7 +147,7 @@ fn a_name_nobody_has_is_said_with_its_file() {
 #[test]
 fn a_game_plays_in_every_typing() {
     for typing in ["loose", "checked", "strict"] {
-        for walker in [WALKER.to_owned(), format!("// Free.\nversion 2\nloose;\n\n{WALKER}")] {
+        for walker in [WALKER.to_owned(), format!("// Free.\nloose;\n\n{WALKER}")] {
             for engine in ["2d", "3d"] {
                 let manifest = MANIFEST.replace("checked", typing);
                 let mut project = ScriptProject::scan(&Folder(vec![]));
@@ -161,4 +161,73 @@ fn a_game_plays_in_every_typing() {
             }
         }
     }
+}
+
+const SWITCHED: &str = r#"namespace Game;
+@if(target.os == "web") func how_many(): int => 1;
+@if(target.os != "web") func how_many(): int => 2;
+func cheating(): bool {
+    @if(config.cheats) return true;
+    false
+}
+behaviour Switched() {
+    var keys: int = 0;
+    var cheats: bool = false;
+    var debug: bool = false;
+    on ready {
+        this.keys = how_many();
+        this.cheats = cheating();
+        @if(profile.debug) this.debug = true;
+    }
+}
+"#;
+
+/// `@if(…)` leaves out what isn't for this system, for this project or for what is given away, also after a change
+/// and in machine code.
+#[test]
+fn a_game_has_what_its_conditions_ask_for() {
+    let files = |manifest, script| Folder(vec![("project.hor", manifest), ("scripts/Switched.hor", script)]);
+    let start = |host: &mut GameplayHost| {
+        let mut world = World::new();
+        let hero = world.spawn("Hero");
+        world.add(hero, ScriptBinding::new("Switched", Vec::new())).unwrap();
+        world.initialize_all();
+        host.step(&mut world, 1.0 / 60.0, &TickInput::default()).unwrap();
+        (world, hero)
+    };
+    let field = |host: &GameplayHost, hero, name: &str| host.script_field(hero, "switched", name).unwrap();
+    const CHEATS: &str = "project { name: \"Game\", namespace: Game, version: 0.1.0, options: { cheats: true } }";
+    const FAIR: &str = "project { name: \"Game\", namespace: Game, version: 0.1.0, options: { cheats: false } }";
+    for (manifest, published) in [(CHEATS, false), (FAIR, true)] {
+        let mut project = ScriptProject::scan(&files(manifest, SWITCHED));
+        assert!(!project.published, "a folder is being worked on");
+        project.published = published;
+        let mut hosts = vec![GameplayHost::for_project(project.clone(), None).unwrap()];
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        {
+            let image = build_native_image_for(&project).unwrap().image;
+            hosts.push(GameplayHost::for_project_with_image(project, None, &image).unwrap());
+            assert!(matches!(hosts[1].tier(), ScriptTier::Native { .. }), "{:?}", hosts[1].tier());
+        }
+        for host in &mut hosts {
+            let (mut world, hero) = start(host);
+            assert_eq!(field(host, hero, "keys"), Value::Number(2.0));
+            assert_eq!(field(host, hero, "cheats"), Value::Bool(!published));
+            assert_eq!(field(host, hero, "debug"), Value::Bool(!published));
+            if !published && matches!(host.tier(), ScriptTier::Vm) {
+                // The other side counts after the change.
+                let edit = SWITCHED
+                    .replace("!= \"web\") func how_many(): int => 2;", "!= \"web\") func how_many(): int => 3;");
+                let edit =
+                    edit.replace("    on ready {", "    on tick(dt) { this.keys = how_many(); }\n    on ready {");
+                host.reload_scripts(&mut world, &[ScriptSource::new("scripts/Switched.hor", edit)]).unwrap();
+                host.step(&mut world, 1.0 / 60.0, &TickInput::default()).unwrap();
+                assert_eq!(field(host, hero, "keys"), Value::Number(3.0));
+            }
+        }
+    }
+    let wrong = SWITCHED.replace("config.cheats", "config.cheets");
+    let project = ScriptProject::scan(&files(FAIR, Box::leak(wrong.into_boxed_str())));
+    let error = GameplayHost::for_project(project, None).err().unwrap().to_string();
+    assert!(error.contains("scripts/Switched.hor:5: C005") && error.contains("'cheets'"), "{error}");
 }

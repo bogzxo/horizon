@@ -251,7 +251,7 @@ pub(super) fn rebuild(bytes: &[u8], project: &ScriptProject) -> Result<(NativeIm
 }
 
 fn image_program(sources: &[ScriptSource], rules: &Rules) -> Result<Program, GameplayError> {
-    let program = compile_for_image(transform_sources(sources, rules), rules)?;
+    let program = compile_for_image(transform_sources(sources, rules)?, rules)?;
     if !reads_back(&program) {
         return Err(GameplayError::Native(
             "the program cannot be read back from its MIR text".into(),
@@ -305,7 +305,7 @@ impl NativeImage {
             .and_then(|rest| rest.strip_prefix(DECLARATIONS))
             .ok_or("it was built by another version of the engine")?;
         // The sources are what the game is and what the VM would run. An image of others is stale.
-        let texts = transform_sources(&project.scripts, &Rules::of(project));
+        let texts = transform_sources(&project.scripts, &Rules::of(project)).map_err(|e| e.to_string())?;
         let same = files.len() == texts.len()
             && texts[1..]
                 .iter()
