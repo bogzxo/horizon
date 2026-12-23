@@ -30,6 +30,8 @@ pub(super) struct Link {
     drawn: AtomicU64,
     /// So many pictures in a row brought nothing new and lacked no geometry.
     whole: AtomicU32,
+    /// How many pages of geometry the renderer held after the last picture, and how many it lacked.
+    pages: [AtomicU32; 2],
     /// Whether the renderer's device reads BC7: 0 until one has drawn, then 1 for no and 2 for yes.
     bc7: AtomicU8,
     /// Whether a frame that would look like the last one is left undrawn.
@@ -129,6 +131,10 @@ impl Link {
     const WHOLE: u32 = 8;
     pub(super) fn is_whole(&self) -> bool {
         self.whole.load(Ordering::Acquire) >= Self::WHOLE
+    }
+    /// Pages of geometry the renderer holds, and those the last picture lacked.
+    pub(super) fn pages(&self) -> [u32; 2] {
+        self.pages.each_ref().map(|pages| pages.load(Ordering::Acquire))
     }
     fn drew(&self, lacks: bool) {
         let before = self.whole.load(Ordering::Acquire);
@@ -499,7 +505,9 @@ impl SceneRenderer3D {
         }
         self.receiver.drew(frame);
         let brings = !frame.meshes.is_empty() || !frame.textures.is_empty();
-        frame.link.drew(brings || self.render.stats().pages_missing > 0 || self.reads.load(Ordering::Acquire) > 0);
+        let pages = [self.render.stats().pages_resident, self.render.stats().pages_missing];
+        frame.link.pages.iter().zip(pages).for_each(|(link, pages)| link.store(pages, Ordering::Release));
+        frame.link.drew(brings || pages[1] > 0 || self.reads.load(Ordering::Acquire) > 0);
         if let Some(stats) = &mut frame.link.talk().stats {
             stats.clone_from(self.render.stats());
         }

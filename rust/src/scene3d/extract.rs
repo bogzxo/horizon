@@ -310,6 +310,11 @@ impl Extractor3D {
         self.was_drawn() && self.link.is_whole() && !self.is_loading()
     }
 
+    /// How many pages of geometry the renderer holds, and how many the last picture lacked.
+    pub fn pages(&self) -> [u32; 2] {
+        self.link.pages()
+    }
+
     /// Asks what is under a pixel of a view, counted in [`ViewRequest3D::extent`], for a caller who has no hold of
     /// the renderer. It is drawn with the next frame and answered a few frames later, see [`picked`](Self::picked).
     pub fn pick(&self, view: usize, pixel: [u32; 2]) -> PickTicket {
