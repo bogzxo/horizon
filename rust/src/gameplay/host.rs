@@ -1029,7 +1029,9 @@ impl GameplayHost {
             registry.set_layers(project_layers(&manifest));
         }
         register_scripts(&mut registry, &catalog, vm.program());
-        vm.heap_mut().seed_random(1);
+        // Every new game throws its dice differently. The row of numbers belongs to the state of the scripts, so
+        // checkpoints, rewinding and a replay give the same ones, and `random.seed` starts one that is known.
+        vm.heap_mut().seed_random(hidl_std::math::any_seed());
         install_math_effects(&mut vm);
         install_standard_library(&mut vm)?;
         #[cfg(feature = "nanite")]

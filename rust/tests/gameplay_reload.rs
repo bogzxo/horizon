@@ -203,7 +203,9 @@ fn a_new_field_that_fails_is_told() {
     println!("{said}");
     assert!(said.contains("Game.hor:7"), "{said}");
     // It is 0 until then, so a hook that calculates with it goes on.
-    let uses = GAME.replace(FIELD, "var late: int = 0; var extra: int = 5 / (speed - 7);").replace(COUNTS, "this.count += 1 + this.extra;");
+    let uses = GAME
+        .replace(FIELD, "var late: int = 0; var extra: int = 5 / (speed - 7);")
+        .replace(COUNTS, "this.count += 1 + this.extra;");
     game.save(&[("Game.hor", &uses)]).unwrap();
     game.steps(1);
     assert_eq!((game.walker("count"), game.walker("extra")), (4.0, 0.0));
@@ -240,10 +242,15 @@ fn only_what_is_new_is_calculated() {
     assert_eq!((game.walker("count"), game.walker("speed"), game.walker("before")), (31.0, 10.0, 1.0));
     let text = COUNTED
         .replace("var gold: int = 5;", "var gold: int = 5;\n    var silver: int = this.gold * 100 + next();")
-        .replace("var gold: int = 0;", "var gold: int = 0;\n    var half: int = this.count - 1;\n    var given: int = speed;")
+        .replace(
+            "var gold: int = 0;",
+            "var gold: int = 0;\n    var half: int = this.count - 1;\n    var given: int = speed;",
+        )
         .replace("this.purse.gold;", "this.purse.silver;");
     // One that goes at the same time changes nothing about it.
-    let text = text.replace("Purse = Purse();", "Purse = Purse();\n    var more: int = next();").replace("    var gold: int = 0;\n", "");
+    let text = text
+        .replace("Purse = Purse();", "Purse = Purse();\n    var more: int = next();")
+        .replace("    var gold: int = 0;\n", "");
     let text = text.replace("this.gold = this.purse.silver;", "this.before = this.purse.silver;");
     game.save(&[("Game.hor", &text)]).unwrap();
     assert_eq!(game.host.take_output(), "");
@@ -258,7 +265,9 @@ fn only_what_is_new_is_calculated() {
 fn a_start_value_that_failed_is_made_when_it_is_corrected() {
     let mut game = Game::new(&[("Game.hor", COUNTED)]);
     game.steps(3);
-    let with = |value: &str| COUNTED.replace("var gold: int = 0;", &format!("var gold: int = 0;\n    var part: int = {value};"));
+    let with = |value: &str| {
+        COUNTED.replace("var gold: int = 0;", &format!("var gold: int = 0;\n    var part: int = {value};"))
+    };
     game.save(&[("Game.hor", &with("60 / (this.gold - 5)"))]).unwrap();
     let said = game.host.take_output();
     assert!(said.contains("Game.hor:14"), "{said}");
@@ -289,4 +298,35 @@ fn a_field_that_changes_its_type_under_a_routine_leaves_the_game_running() {
         assert_eq!(game.host.script_field(game.hero, "walker", "late"), Some(now));
         assert_eq!(game.walker("count"), 7.0);
     }
+}
+
+#[test]
+fn every_game_throws_its_dice_differently_and_a_rewound_one_the_same_way() {
+    let dice = |seed: &str| {
+        let mut game = Game::new(&[(
+            "Game.hor",
+            &GAME
+                .replace("this.late = this.count;", "")
+                .replace(COUNTS, "this.late = random.int(1, 1000000000);")
+                .replace("on ready {", &format!("on ready {{ {seed}")),
+        )]);
+        game.host.record_history(60);
+        game.steps(8);
+        game
+    };
+    let throws = |game: &mut Game| {
+        let one = |game: &mut Game| {
+            game.steps(1);
+            game.walker("late")
+        };
+        [(); 4].map(|()| one(game))
+    };
+    let mut game = dice("");
+    let there = game.host.tick();
+    let first = throws(&mut game);
+    game.host.rewind_to_tick(&mut game.world, there).unwrap();
+    assert_eq!(throws(&mut game), first, "after going back");
+    assert_ne!(throws(&mut dice("")), first, "in a new game");
+    let known = throws(&mut dice("random.seed(7);"));
+    assert_eq!(throws(&mut dice("random.seed(7);")), known, "with a seed of its own");
 }
