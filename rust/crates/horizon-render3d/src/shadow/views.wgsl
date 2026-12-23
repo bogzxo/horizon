@@ -18,7 +18,8 @@ struct PageView {                     // 112 bytes
     base: u32, side: u32,             // the first virtual page, pages a side
     wrap: vec2<u32>,                  // the column and row in the table of the window's first page
     kind: u32,                        // 0 sun, 1 local
-    near: f32, range: f32, pad: f32,
+    near: f32, range: f32,
+    light: u32,                       // the number of the light, for a local one
 }
 struct SunLevel {                     // 32 bytes
     moved: vec2<i32>,                 // pages the window went since the last frame
@@ -37,6 +38,9 @@ struct Shadows {
     spare_level: u32, spare_left: u32,                         // the level in the spare table, NO_LEVEL for none, and frames until it is used
     stamp: u32,                       // the renderer's number of this frame. `frame` stands still while the passes rest
     finish_in: u32,                   // frames until all pages have to be drawn, whatever the limits say, 0 for no hurry
+    next_view: u32, next_count: u32,  // the views of a lamp that has moved and comes first
+    pad0: u32, pad1: u32,
+    later: array<vec4<u32>, 2>,       // a bit for each view of a lamp that has moved and whose turn has not come
     levels: array<SunLevel, 11>,      // of the spare one `inside` is where the window of the next finer level begins in it
     view_of_table: array<vec4<u32>, 3>,
     views: array<vec4<u32>, 67>,      // the views in use, `view_count` numbers

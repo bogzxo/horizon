@@ -337,19 +337,28 @@ fn cost_of(slot: Slot, at: u32) -> u32 {
 }
 /// The last one is for the spare table.
 const SPARE_RANK = RANKS - 1u;
+/// Of the lamp that comes first, behind what stands in for pages of the sun.
+const NEXT_RANK = 9u;
+/// Whether a page is for a lamp that has moved and whose turn has not come (`later` in local.rs). It doesn't move up while it
+/// waits, or the turns would mix and each of them take longer.
+fn comes_later(page: u32) -> bool {
+    let view = view_of(page) - SUN_VIEWS;
+    return view < LOCAL_VIEWS && ((shadows.later[view / 128u][view / 32u % 4u] >> (view % 32u)) & 1u) != 0u;
+}
 /// Its place in the order of drawing, smaller is sooner. A page whose old shadow is still on show can wait unless it only
 /// needs its movers, but in each frame it does it comes one step nearer, so everything has its turn.
 fn rank_of(slot: Slot) -> u32 {
     if view_of(slot.page - 1u) == SPARE { return SPARE_RANK; }
     let soon = pages[slot.page - 1u] == 0u || only_movers(slot);
-    let rank = min(priority_in(slot) + select(6u, 0u, soon), SPARE_RANK - 1u);
+    let comes_first = soon && view_of(slot.page - 1u) - shadows.next_view < shadows.next_count;
+    let rank = min(priority_in(slot) + select(6u, 0u, soon), select(SPARE_RANK - 1u, NEXT_RANK, comes_first));
     return rank - min(rank, slot.state >> 16u);
 }
 @compute @workgroup_size(64)
 fn cs_rank(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= shadows.slots { return; }
     let slot = slots[id.x];
-    if !waits(slot) { return; }
+    if !waits(slot) || comes_later(slot.page - 1u) { return; }
     let rank = rank_of(slot);
     atomicAdd(&state[S_RANK_COUNT + rank], 1u);
     atomicAdd(&state[S_RANK_WORK + rank], cost_of(slot, id.x));
@@ -396,6 +405,10 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     if !waits(slot) { return; }
     let page = slot.page - 1u;
     let view = view_of(page);
+    if comes_later(page) {
+        if pages[page] == 0u { atomicOr(&state[S_LATE + (view - SUN_VIEWS) / 32u], 1u << ((view - SUN_VIEWS) % 32u)); }
+        return;
+    }
     let rank = rank_of(slot);
     var late = sooner[rank] + atomicAdd(&state[S_RANK_WORK_NEXT + rank], cost_of(slot, id.x)) >= budget;
     // The spare table is filled evenly, whatever else there is to do.
@@ -427,6 +440,25 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     if how.x == DRAW_BUILD { atomicOr(&masks[M_UNDER + page / 32u], bit); }
     let aim = aim_of(view, page);
     atomicOr(&state[S_AIM_BITS + aim / 32u], 1u << (aim % 32u));
+}
+
+/// Shows the next views of a lamp that has moved from the first frame on in which nothing is missing in them.
+@compute @workgroup_size(64)
+fn cs_follow(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= shadows.light_count { return; }
+    let light = shadows.lights[id.x];
+    if light.candela >= 0.0 { return; }
+    let word = S_SHOWN + (light.first - SUN_VIEWS) / 32u;
+    let bit = 1u << ((light.first - SUN_VIEWS) % 32u);
+    // They are new in this frame.
+    if ((shadows.stale[light.first / 128u][light.first / 32u % 4u] >> (light.first % 32u)) & 1u) != 0u { atomicAnd(&state[word], ~bit); }
+    var late = 0u;
+    for (var i = 0u; i < light.count; i++) {
+        let view = light.first - SUN_VIEWS + i;
+        late |= (atomicLoad(&state[S_LATE + view / 32u]) >> (view % 32u)) & 1u;
+    }
+    if late == 0u { atomicOr(&state[word], bit); }
+    if (atomicLoad(&state[word]) & bit) != 0u { pages[LIGHT_BASE + page_views[light.first].light] = light.first; }
 }
 
 /// Writes for each page of a local light's view the finest page that is there, itself or one with coarser texels. So

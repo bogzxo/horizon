@@ -15,7 +15,7 @@ use horizon_nanite::mesh3d::primitives;
 use self::rig::*;
 use self::room::{near_joints, room};
 use self::yard::*;
-use super::{BOX_CAP, Held, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES};
+use super::{BOX_CAP, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES};
 use crate::light::tests::Stage;
 use crate::material::textures::{MapArrays, MapKind, map_handle};
 use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D};
@@ -485,7 +485,7 @@ fn lamps_that_move_keep_their_shadows() {
             view.settings.shadow_work_limit = limit;
             // The hurry after the opening is over.
             (0..2 * super::OPENS_IN).for_each(|_| rig.draw());
-            let (mut most, mut furthest) = (0, 0.0_f32);
+            let (mut most, mut behind) = (0, [0.0_f32; 2]);
             let (mut firsts, mut turns) = ([0; 2], [vec![], vec![]]);
             for frame in 0..60 {
                 for light in &mut rig.world.lights {
@@ -495,9 +495,8 @@ fn lamps_that_move_keep_their_shadows() {
                 most = most.max(rig.pairs());
                 for light in 0..2 {
                     let there = rig.world.lights[light].position;
-                    let Held { first, .. } = rig.shadow.locals.held()[light];
-                    let shown = rig.shadow.locals.held()[light].position();
-                    furthest = furthest.max(shown.distance(there.into()) / STEP.length());
+                    let (first, shown) = rig.lamp_on_show(light);
+                    behind[light] = behind[light].max(shown.distance(there.into()) / STEP.length());
                     if std::mem::replace(&mut firsts[light], first) != first {
                         turns[light].push(frame);
                     }
@@ -510,13 +509,17 @@ fn lamps_that_move_keep_their_shadows() {
                     }
                 }
             }
-            println!("{name}: {all} pairs for all, limit {limit}, at most {most}, at most {furthest:.1} frames behind");
+            println!("{name}: {all} pairs for all, limit {limit}, at most {most}, at most {behind:.1?} frames behind");
             println!("{name}: new shadows in frames {turns:?}");
             assert!(most < 2 * limit, "{name}: {most} pairs in a frame");
-            // Drawing takes at most twice as long as with full frames, and the answer that all is there three frames. The
-            // shadow on show is from the turn before.
-            let turn = if part == 1 { 1 } else { 2 * part } + 3;
-            assert!(furthest > 0.0 && furthest <= 2.0 * turn as f32, "{name}: {furthest} frames behind");
+            // With room for all of it a lamp is behind by the frame it is drawn in and the one in which the renderer hears of
+            // it. Drawn side by side with an eighth of the room, both were up to 32 frames behind. Now the one that looks larger
+            // is at least a quarter better than that, and the other one no worse.
+            let sizes = [0, 1].map(|light| rig.shadow.locals.size(light));
+            let near = usize::from(sizes[1] > sizes[0]);
+            let bounds = if part == 1 { [2.1; 2] } else { [24.1, 32.1] };
+            assert!(behind[near] <= bounds[0], "{name}: the near lamp is {} frames behind", behind[near]);
+            assert!(behind[1 - near] <= bounds[1], "{name}: the far lamp is {} frames behind", behind[1 - near]);
             let mut frames = 0;
             while rig.shadow.locals.is_late() || rig.drawn() > 0 {
                 rig.draw();

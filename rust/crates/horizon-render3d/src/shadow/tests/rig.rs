@@ -509,6 +509,14 @@ impl Rig {
         }
     }
 
+    /// The first view of a lamp's shadow that pixels read, and where the lamp was for it.
+    pub fn lamp_on_show(&self, light: usize) -> (u32, Vec3) {
+        let first: u32 = read(&self.gpu, &self.scene.shadow_table, u64::from(VIRTUAL_PAGES) + light as u64, 1)[0];
+        let mut views = self.shadow.locals.all().filter(|(number, ..)| *number == light);
+        let held = views.find(|(_, held, _)| SUN_VIEWS as u32 + held.first == first);
+        (first, held.unwrap_or_else(|| panic!("{}: view {first} isn't one of light {light}", self.name)).1.position())
+    }
+
     /// What the atlas holds for every page that was wanted in the last frame.
     pub fn pages(&self) -> Vec<Page> {
         let pool = self.pool();
