@@ -205,7 +205,13 @@ mod on_the_gpu {
             self.stream.read_back(&mut ctx);
             self.gpu.queue.submit([encoder.finish()]);
             // Only the test waits, so that the next frame has this one's report.
-            self.gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            self.wait();
+        }
+
+        /// Not for ever, because a GPU that hangs would keep the test from failing.
+        fn wait(&self) {
+            let timeout = Some(std::time::Duration::from_secs(60));
+            self.gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout }).expect("the GPU answers");
         }
 
         fn read<T: bytemuck::Pod>(&self, buffer: &wgpu::Buffer, first: u32, count: usize) -> Vec<T> {
@@ -220,7 +226,7 @@ mod on_the_gpu {
             encoder.copy_buffer_to_buffer(buffer, u64::from(first) * size_of::<T>() as u64, &copy, 0, bytes);
             self.gpu.queue.submit([encoder.finish()]);
             copy.map_async(wgpu::MapMode::Read, .., Result::unwrap);
-            self.gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            self.wait();
             bytemuck::pod_collect_to_vec(&copy.get_mapped_range(..).unwrap())
         }
 
