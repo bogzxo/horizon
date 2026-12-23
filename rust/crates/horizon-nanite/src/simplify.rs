@@ -447,7 +447,7 @@ pub(crate) struct Coarse {
 
 impl Coarse {
     /// `faces` and `samples` are those of the group, and `clusters` what replaces them.
-    pub fn new(surface: &Surface, faces: &[Face], samples: &[Sample], clusters: &[Vec<Face>]) -> Option<Self> {
+    pub fn new(surface: &Surface, faces: &[Face], samples: Vec<Sample>, clusters: &[Vec<Face>]) -> Option<Self> {
         let places = |f: &Face| f.map(|v| Vec3::from(surface.places[v as usize]));
         let triangles: Vec<[Vec3; 3]> = clusters.iter().flatten().map(places).collect();
         let origin = triangles.first()?[0];
@@ -471,7 +471,7 @@ impl Coarse {
             leaves,
             owner: (0..).zip(clusters).flat_map(faces_of).collect(),
             clusters: clusters.len(),
-            samples: samples.to_vec(),
+            samples,
             gone: faces.iter().map(|f| gone(surface.shell(f))).collect(),
             leaf: if has_leaves { faces.iter().map(|f| surface.is_leaf(f)).collect() } else { vec![] },
         })
