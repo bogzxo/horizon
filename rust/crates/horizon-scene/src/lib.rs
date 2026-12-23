@@ -3,10 +3,12 @@
 //! entity's handle can never address a replacement in the same slot.
 mod changes;
 mod held;
+mod rounds;
 mod snapshot;
 mod transform;
 mod transform3d;
 use changes::ChangeLog;
+use rounds::{CAPTURE, CHANGED, DRAW, FIXED, Given, PARENT, Rounds, UPDATE, WORK, same};
 use glam::{Affine3, Vec2};
 pub use changes::SeenChanges;
 pub use held::{CaptureContext, Captured, HeldChildren, HeldFrame, HeldPose};
@@ -304,6 +306,9 @@ pub struct Context<'a> {
     before: &'a [Binding],
     after: &'a [Binding],
     entity_name: &'a str,
+    /// The kind of the component, and whether it has said that it does nothing here.
+    kind: TypeId,
+    idle: bool,
 }
 impl Context<'_> {
     pub fn destroy(&mut self) {
@@ -387,6 +392,9 @@ pub struct DrawContext<'a> {
     pub transform: Transform2D,
     pub resources: &'a Resources,
     pub frame: &'a mut dyn Any,
+    /// As in [`Context`].
+    pub(crate) kind: TypeId,
+    pub(crate) idle: bool,
 }
 pub trait Component: Any {
     /// Effective enabled state changed after initialization, including through an ancestor.
@@ -394,14 +402,23 @@ pub trait Component: Any {
     fn active_changed(&mut self, _owner: EntityId, _resources: &mut Resources, _active: bool) {}
 
     fn initialize(&mut self, _ctx: &mut Context<'_>) {}
-    fn update(&mut self, _ctx: &mut Context<'_>, _dt: f32) {}
-    fn fixed_update(&mut self, _ctx: &mut Context<'_>, _dt: f32) {}
+    /// Once a frame. A component that leaves this, [`fixed_update`](Self::fixed_update) or [`draw`](Self::draw) as it is
+    /// here costs nothing there, however many of them a world has.
+    fn update(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        // Not so when another component passes its own turn on to this one.
+        ctx.idle = Any::type_id(self) == ctx.kind;
+    }
+    fn fixed_update(&mut self, ctx: &mut Context<'_>, _dt: f32) {
+        ctx.idle = Any::type_id(self) == ctx.kind;
+    }
     /// Whether `update` and `fixed_update` change neither this component nor anything else on
     /// its entity. [`World::changed`] then does not count them as a change. The default is no.
     fn stays_as_it_is(&self) -> bool {
         false
     }
-    fn draw(&self, _ctx: &mut DrawContext<'_>) {}
+    fn draw(&self, ctx: &mut DrawContext<'_>) {
+        ctx.idle = Any::type_id(self) == ctx.kind;
+    }
     fn message(&mut self, _ctx: &mut Context<'_>, _message: &dyn Any) {}
     /// Keeps what this component draws for a held frame ([`World::hold_frame`]): an immutable
     /// payload that owns or shares everything it needs, so the frame can draw it after this
@@ -564,6 +581,14 @@ enum Phase<'a> {
     Message(&'a dyn Any),
 }
 struct WorldIdentity(u64);
+
+/// See [`World::population`]. The default is that of no world.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Population {
+    world: u64,
+    count: u64,
+}
+
 impl Default for WorldIdentity {
     fn default() -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -592,8 +617,16 @@ pub struct World {
     /// because who asks goes over all of them.
     changes: u64,
     changed: Vec<u64>,
+    /// For [`World::population`].
+    population: u64,
     /// For [`World::changes_since`].
     log: ChangeLog,
+    rounds: Rounds,
+    /// Commands of a callback are running.
+    flushing: bool,
+    /// For tests, every pass goes over everything.
+    #[cfg(test)]
+    thorough: bool,
     waiting: VecDeque<ComponentId>,
     commands: Commands,
     pub resources: Resources,
@@ -607,6 +640,11 @@ impl World {
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+    /// Another one after an entity came or went or the world went back to a snapshot, and never that of another world. As long
+    /// as it stays the same, [`iter`](Self::iter) gives the same entities.
+    pub fn population(&self) -> Population {
+        Population { world: self.identity.0, count: self.population }
     }
     pub fn roots(&self) -> &[EntityId] {
         &self.roots
@@ -623,6 +661,7 @@ impl World {
             });
             self.changed.push(0);
             self.log.grow();
+            self.rounds.grow();
             index
         });
         let s = &mut self.slots[slot as usize];
@@ -632,6 +671,7 @@ impl World {
             generation: s.generation,
         };
         s.entity = Some(Entity::new(name.into()));
+        self.population += 1;
         s.prev = TransformSample::default();
         s.curr = TransformSample::default();
         self.note_change(id);
@@ -659,14 +699,17 @@ impl World {
             .as_ref()
     }
     pub fn entity_mut(&mut self, id: EntityId) -> Option<&mut Entity> {
-        let slot = self
-            .slots
-            .get_mut(id.index())
-            .filter(|s| id.world == self.identity.0 && s.generation == id.generation)?;
+        if self.slots.get(id.index())?.generation != id.generation || id.world != self.identity.0 {
+            return None;
+        }
         self.changes += 1;
         self.changed[id.index()] = self.changes;
         self.log.note(id.index());
-        slot.entity.as_mut()
+        self.rounds.add(id.index(), CHANGED);
+        if self.flushing {
+            self.wake_below(id);
+        }
+        self.slots[id.index()].entity.as_mut()
     }
     /// A number that is another one after anybody could have changed the entity itself, its own
     /// pose or one of its components, so who remembers it need not compare them. It says nothing
@@ -681,6 +724,22 @@ impl World {
         self.changes += 1;
         self.changed[id.index()] = self.changes;
         self.log.note(id.index());
+        self.rounds.add(id.index(), CHANGED);
+        if self.flushing {
+            self.wake_below(id);
+        }
+    }
+    /// A callback has changed `id`, which may have had its turn. Who is below it and still has one sees that at once.
+    fn wake_below(&mut self, id: EntityId) {
+        let mut below = IdStack::default();
+        below.push(id);
+        while let Some(id) = below.pop() {
+            let children = self.slots.get(id.index()).and_then(|slot| slot.entity.as_ref()).map(Entity::children);
+            for &child in children.unwrap_or_default() {
+                self.rounds.add(child.index(), PARENT);
+                below.push(child);
+            }
+        }
     }
     pub fn contains(&self, id: EntityId) -> bool {
         self.entity(id).is_some()
@@ -730,6 +789,7 @@ impl World {
         });
         self.next += 1;
         self.waiting.push_back(id);
+        self.rounds.add(owner.index(), WORK);
         Some(id)
     }
     pub fn get<T: Component>(&self, id: EntityId) -> Option<&T> {
@@ -848,6 +908,7 @@ impl World {
                     self.changes += 1;
                     self.changed[id.index()] = self.changes;
                     self.log.note(id.index());
+                    self.rounds.add(id.index(), CHANGED);
                     visit(id, a, b);
                 }
             }
@@ -862,6 +923,7 @@ impl World {
             return false;
         };
         b.enabled = enabled;
+        self.rounds.add(id.owner.index(), WORK);
         let active = self.hierarchy_enabled(id.owner);
         let e = self.slots[id.owner.index()].entity.as_mut().unwrap();
         if let Some(b) = e.components.iter_mut().find(|b| b.id == id) {
@@ -918,6 +980,7 @@ impl World {
         b.initialized = false;
         self.entity_mut(new_owner)?.components.push(b);
         self.waiting.push_back(new_id);
+        self.rounds.add(new_owner.index(), WORK);
         if let Some(panic) = panic {
             resume_unwind(panic);
         }
@@ -1066,7 +1129,9 @@ impl World {
             s.prev = TransformSample::default();
             s.curr = TransformSample::default();
             self.free.push(id.slot);
+            self.population += 1;
             self.log.note(id.index());
+            self.rounds.leave(id.index());
             for mut b in entity.components {
                 // One component's panic does not leave the others, or the rest of the
                 // subtree, without their last callbacks. The first panic is raised at the end.
@@ -1191,6 +1256,7 @@ impl World {
             };
             s.curr.epoch = epoch;
             s.curr.valid = false;
+            self.rounds.add(next.index(), PARENT | CAPTURE);
             if let Some(e) = &mut s.entity {
                 if let Pose::D3(pose) = &mut e.spatial {
                     pose.forget_captures();
@@ -1211,6 +1277,7 @@ impl World {
             self.order.push(id);
             stack.extend(self.entity(id).unwrap().children.iter().rev().copied());
         }
+        self.rounds.arrange(&self.order);
         self.order_dirty = false;
     }
     pub fn hierarchy_enabled(&self, id: EntityId) -> bool {
@@ -1287,7 +1354,52 @@ impl World {
         }
         active
     }
-    fn dispatch(&mut self, id: EntityId, i: usize, phase: Phase<'_>) {
+    /// [`resolve`](Self::resolve) for an entity that has a turn. Its children get one if it gives them something else.
+    fn settle(&mut self, id: EntityId) -> bool {
+        let slot = id.index();
+        let Some(entity) = self.entity(id) else {
+            return false;
+        };
+        if !self.rounds.has(slot, CHANGED | PARENT) {
+            return entity.active;
+        }
+        let before = Given::by(entity);
+        let active = self.resolve(id);
+        let entity = self.slots[slot].entity.as_ref().unwrap();
+        if self.rounds.has(slot, CHANGED) || !before.is(entity) {
+            self.rounds.add(slot, CAPTURE);
+            for &child in &entity.children {
+                self.rounds.add(child.index(), PARENT);
+            }
+        }
+        self.rounds.done(slot, CHANGED | PARENT);
+        active
+    }
+    /// The entity at a place in the order, unless it is gone.
+    fn at_place(&self, place: usize) -> Option<EntityId> {
+        self.order.get(place).copied().filter(|id| self.contains(*id))
+    }
+    /// Before a pass, and before anybody reads what one leaves behind.
+    fn begin(&mut self) {
+        self.prepare();
+        #[cfg(test)]
+        if self.thorough {
+            (0..self.slots.len()).for_each(|slot| self.rounds.add(slot, CHANGED | WORK | CAPTURE));
+        }
+    }
+    /// Everybody's state follows from what they and their parents are now.
+    pub(crate) fn settle_all(&mut self) {
+        self.begin();
+        let mut next = 0;
+        while let Some(place) = self.rounds.next(next, CHANGED | PARENT) {
+            next = place + 1;
+            if let Some(id) = self.at_place(place) {
+                self.settle(id);
+            }
+        }
+    }
+    /// Returns whether the component does something in this phase.
+    fn dispatch(&mut self, id: EntityId, i: usize, phase: Phase<'_>) -> bool {
         let parent_id = self.slots[id.index()].entity.as_ref().unwrap().parent;
         let parent_resolved = parent_id.and_then(|p| {
             if self.commands_flushed_in_advance
@@ -1329,8 +1441,14 @@ impl World {
             before,
             after,
             entity_name,
+            kind: b.type_id,
+            idle: false,
         };
         let quiet = matches!(phase, Phase::Update(_) | Phase::Fixed(_)) && b.value.stays_as_it_is();
+        if !quiet {
+            // Now, because the callback may panic.
+            self.rounds.add(id.index(), CHANGED);
+        }
         match phase {
             Phase::Initialize => {
                 b.initialized = true;
@@ -1340,20 +1458,24 @@ impl World {
             Phase::Fixed(dt) => b.value.fixed_update(&mut ctx, dt),
             Phase::Message(value) => b.value.message(&mut ctx, value),
         }
+        let idle = ctx.idle;
         if matches!(e.spatial, Pose::None) && local != Transform2D::default() {
             e.spatial = Pose::D2(local);
         }
-        if !quiet {
+        if !quiet && !idle {
             self.note_change(id);
         }
+        !idle
     }
     fn flush(&mut self) {
         if !self.commands.0.is_empty() {
             self.commands_flushed_in_advance = true;
         }
+        let outer = std::mem::replace(&mut self.flushing, self.active_depth > 0);
         while let Some(f) = self.commands.0.pop_front() {
             f(self)
         }
+        self.flushing = outer;
     }
     /// Flushes any deferred [`Commands`] currently pending on this world.
     pub fn flush_commands(&mut self) {
@@ -1420,25 +1542,30 @@ impl World {
                     owner.components[i].sync_active(&mut self.resources, active);
                 }
                 self.note_change(id.owner);
+                self.rounds.add(id.owner.index(), WORK);
                 self.flush();
             }
         }
     }
-    fn visit(&mut self, id: EntityId, phase: Phase<'_>) {
+    /// Returns whether it has anything to do in this phase as long as nobody changes its components.
+    fn visit(&mut self, id: EntityId, phase: Phase<'_>) -> bool {
+        let mut busy = false;
         let end = self.next;
         let mut i = 0;
         while let Some(e) = self.entity(id) {
             let Some(b) = e.components.get(i) else { break };
             let key = b.id.sequence;
             if key >= end || !e.enabled {
-                break;
+                return true;
             }
             i += 1;
             if !b.enabled || !b.initialized {
                 continue;
             }
-            self.dispatch(id, i - 1, phase);
+            busy |= self.dispatch(id, i - 1, phase);
             if !self.commands.0.is_empty() {
+                // They may do anything to it.
+                busy = true;
                 self.flush();
                 let Some(entity) = self.entity(id) else { break };
                 if !self.hierarchy_enabled(id) {
@@ -1447,16 +1574,17 @@ impl World {
                 i = entity.components.partition_point(|b| b.id.sequence <= key);
             }
         }
+        busy
     }
     /// One pass over the hierarchy, parents before children, each entity at most once. The
     /// order is read from the world as it goes (a panic in a callback leaves it whole), and
     /// when a callback reparents or reorders entities the rest of the pass follows the new
     /// order, skipping those that already had their turn. Entities spawned during the pass
-    /// have nothing set up yet and so do nothing until the next one.
-    fn advance(&mut self, phase: Phase<'_>) {
+    /// have nothing set up yet and so do nothing until the next one. It only goes to those who have a turn.
+    fn advance(&mut self, phase: Phase<'_>, work: u8) {
         self.with_pass(|this| {
             this.initialize_all_inner();
-            this.prepare();
+            this.begin();
             this.commands_flushed_in_advance = false;
             this.restructured = false;
             this.pass = this.pass.wrapping_add(1);
@@ -1467,9 +1595,10 @@ impl World {
                 this.pass = 1;
             }
             let pass = this.pass;
-            let mut i = 0;
-            while let Some(&id) = this.order.get(i) {
-                i += 1;
+            let mut next = 0;
+            while let Some(place) = this.rounds.next(next, work) {
+                next = place + 1;
+                let id = this.order[place];
                 match this.slots.get_mut(id.index()) {
                     Some(s) if s.generation == id.generation && s.entity.is_some() => {
                         if s.visited == pass {
@@ -1479,25 +1608,32 @@ impl World {
                     }
                     _ => continue,
                 }
-                if this.resolve(id) {
-                    this.visit(id, phase);
-                    this.resolve(id);
+                if this.settle(id) && this.rounds.has(id.index(), work) {
+                    if !this.visit(id, phase) {
+                        this.rounds.done(id.index(), work);
+                    }
+                    this.settle(id);
                 }
                 if this.restructured {
                     this.restructured = false;
+                    // Those that had nothing to do have had their turn as well. It is the slot that had it, so whoever was
+                    // just made in the slot of one of them waits for the next pass.
+                    for id in &this.order[..next] {
+                        this.slots[id.index()].visited = pass;
+                    }
                     this.prepare();
-                    i = 0;
+                    next = 0;
                 }
             }
             this.commands_flushed_in_advance = false;
         });
     }
     pub fn update(&mut self, dt: f32) {
-        self.advance(Phase::Update(dt))
+        self.advance(Phase::Update(dt), UPDATE)
     }
     pub fn fixed_update(&mut self, dt: f32) {
         self.with_pass(|this| {
-            this.advance(Phase::Fixed(dt));
+            this.advance(Phase::Fixed(dt), FIXED);
             let count = this.commands.1.len();
             for _ in 0..count {
                 let Some(operation) = this.commands.1.pop_front() else {
@@ -1511,7 +1647,7 @@ impl World {
     pub fn send(&mut self, id: EntityId, message: &dyn Any) {
         self.with_pass(|this| {
             if this.hierarchy_enabled(id) {
-                this.visit(id, Phase::Message(message))
+                this.visit(id, Phase::Message(message));
             }
         });
     }
@@ -1523,11 +1659,18 @@ impl World {
     /// Call after simulation/update ticks. For [`changed`](Self::changed) this is no change of an entity.
     pub fn capture_transforms(&mut self) {
         self.initialize_all();
-        self.prepare();
+        self.begin();
         // Nothing here can put the entities into another order.
-        for i in 0..self.order.len() {
-            let id = self.order[i];
-            if !self.resolve(id) {
+        let mut next = 0;
+        while let Some(place) = self.rounds.next(next, CAPTURE) {
+            next = place + 1;
+            let Some(id) = self.at_place(place) else { continue };
+            let active = self.settle(id);
+            if !self.rounds.has(id.index(), CAPTURE) {
+                continue;
+            }
+            if !active {
+                self.rounds.done(id.index(), CAPTURE);
                 continue;
             }
             let Some(e) = self.slots[id.index()].entity.as_mut() else {
@@ -1537,6 +1680,9 @@ impl World {
                 // Nearly everything in a world stands still.
                 if pose.capture() {
                     self.log.note(id.index());
+                }
+                if pose.is_settled() {
+                    self.rounds.done(id.index(), CAPTURE);
                 }
                 continue;
             }
@@ -1563,6 +1709,10 @@ impl World {
                 epoch,
                 valid: true,
             };
+            // Another capture of the same would leave the two as they are.
+            if s.prev.epoch == s.curr.epoch && same(&s.prev.value, &s.curr.value) {
+                self.rounds.done(id.index(), CAPTURE);
+            }
         }
         self.captured = !self.order.is_empty();
     }
@@ -1573,10 +1723,12 @@ impl World {
 
     pub fn draw_interpolated<T: Any>(&mut self, frame: &mut T, alpha: f32) {
         self.initialize_all();
-        self.prepare();
-        for i in 0..self.order.len() {
-            let id = self.order[i];
-            if !self.resolve(id) {
+        self.begin();
+        let mut next = 0;
+        while let Some(place) = self.rounds.next(next, DRAW) {
+            next = place + 1;
+            let Some(id) = self.at_place(place) else { continue };
+            if !self.settle(id) || !self.rounds.has(id.index(), DRAW) {
                 continue;
             }
             let e = self.entity(id).unwrap();
@@ -1589,11 +1741,19 @@ impl World {
                 transform,
                 resources: &self.resources,
                 frame,
+                kind: TypeId::of::<()>(),
+                idle: false,
             };
+            let mut busy = false;
             for b in &e.components {
                 if b.initialized && b.enabled {
-                    b.value.draw(&mut ctx)
+                    (ctx.kind, ctx.idle) = (b.type_id, false);
+                    b.value.draw(&mut ctx);
+                    busy |= !ctx.idle;
                 }
+            }
+            if !busy {
+                self.rounds.done(id.index(), DRAW);
             }
         }
     }
@@ -1620,5 +1780,7 @@ fn guarded(first: &mut Option<Box<dyn Any + Send>>, f: impl FnOnce()) {
 mod held_tests;
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod rounds_tests;
 #[cfg(test)]
 mod tests;
