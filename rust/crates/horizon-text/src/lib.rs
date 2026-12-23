@@ -197,6 +197,8 @@ pub struct TextDocument {
     // Per-document structural changes for independent excerpt consumers. No source text is retained.
     line_changes: std::collections::VecDeque<(u64, usize, isize)>,
     changes_floor: u64,
+    /// For every late version the first line it changed and how many lines after the change stayed as they were.
+    changed_lines: std::collections::VecDeque<(u64, usize, usize)>,
     splices: Option<(u64, Vec<TextSplice>)>,
     recent_edit: Option<EditRange>,
     dirty_from_line: Option<usize>,
@@ -404,6 +406,7 @@ impl TextDocument {
             folds: Vec::new(),
             last_edit: None,
             line_changes: Default::default(),
+            changed_lines: std::collections::VecDeque::new(),
             changes_floor: 0,
             splices: None,
             recent_edit: None,
@@ -465,6 +468,7 @@ impl TextDocument {
         self.folds.clear();
         self.last_edit = None;
         self.line_changes.clear();
+        self.changed_lines.clear();
         self.splices = None;
         self.changes_floor = self.version.wrapping_add(1);
         self.recent_edit = None;
@@ -866,6 +870,93 @@ impl TextDocument {
         }
         self.line_changes.push_back((revision, at, delta));
     }
+    /// The first line that changed since `version` and how many lines at the end did not. `None` when the record
+    /// does not go back that far.
+    fn changed_since(&self, version: u64) -> Option<(usize, usize)> {
+        let steps = usize::try_from(self.version.checked_sub(version)?).ok()?;
+        let from = self.changed_lines.len().checked_sub(steps)?;
+        let mut range = (usize::MAX, usize::MAX);
+        for (step, &(of, start, after)) in self.changed_lines.range(from..).enumerate() {
+            if of != version + step as u64 + 1 {
+                return None;
+            }
+            range = (range.0.min(start), range.1.min(after));
+        }
+        Some(range)
+    }
+    /// Makes this text the one of `other`, of which it was a copy at `version`. Carets, selections and folds stay
+    /// with the text they were at. Nothing is kept to undo it. `other` has the history.
+    pub fn follow(&mut self, other: &Self, version: u64) {
+        let most = self.lines.len().min(other.lines.len());
+        let known = other
+            .changed_since(version)
+            .filter(|&(start, after)| start < most && after < most - start);
+        let (start, after) = known.unwrap_or_else(|| {
+            let same = |(a, b): &(&String, &String)| a == b;
+            let start = self.lines.iter().zip(&other.lines).take_while(same).count();
+            let start = start.min(most - 1);
+            let ends = self.lines.iter().rev().zip(other.lines.iter().rev());
+            (start, ends.take(most - 1 - start).take_while(same).count())
+        });
+        let old_last = self.lines.len() - 1 - after;
+        let new_last = other.lines.len() - 1 - after;
+        // Only what differs between the first and the last changed line, so a caret beside it stays.
+        let (old, new) = (&self.lines[start], &other.lines[start]);
+        let letters = old.char_indices().zip(new.chars());
+        let from = letters
+            .take_while(|((_, a), b)| a == b)
+            .last()
+            .map_or(0, |((at, a), _)| at + a.len_utf8());
+        let (old, new) = (&self.lines[old_last], &other.lines[new_last]);
+        let old_room = old.len() - if old_last == start { from } else { 0 };
+        let new_room = new.len() - if new_last == start { from } else { 0 };
+        let mut same = 0;
+        for (a, b) in old.chars().rev().zip(new.chars().rev()) {
+            let next = same + a.len_utf8();
+            if a != b || next > old_room.min(new_room) {
+                break;
+            }
+            same = next;
+        }
+        let begin = TextPosition::new(start, from);
+        let edit = TextEdit {
+            start: begin,
+            end: TextPosition::new(old_last, old.len() - same),
+            text: other.text_between(begin, TextPosition::new(new_last, new.len() - same)),
+        };
+        if (edit.start != edit.end || !edit.text.is_empty())
+            && !self.apply_edits(std::slice::from_ref(&edit))
+        {
+            // The change begins or ends inside a letter of several signs: whole lines have no such places.
+            let whole = TextEdit {
+                start: TextPosition::new(start, 0),
+                end: TextPosition::new(old_last, self.lines[old_last].len()),
+                text: other.text_between(
+                    TextPosition::new(start, 0),
+                    TextPosition::new(new_last, other.lines[new_last].len()),
+                ),
+            };
+            self.apply_edits(std::slice::from_ref(&whole));
+        }
+        self.undo.clear();
+        self.redo.clear();
+    }
+    /// Exchanges what belongs to a view of the text and not to the text: carets, selections and folds. For two
+    /// documents with the same text.
+    pub fn swap_view(&mut self, other: &mut Self) {
+        use std::mem::swap;
+        swap(&mut self.caret, &mut other.caret);
+        swap(&mut self.anchor, &mut other.anchor);
+        swap(&mut self.preferred_column, &mut other.preferred_column);
+        swap(&mut self.extra_carets, &mut other.extra_carets);
+        swap(&mut self.folds, &mut other.folds);
+        for document in [self, other] {
+            document.box_made = None;
+            document.last_kind = EditKind::Other;
+            (document.caret, document.anchor) =
+                document.snap_selection(document.caret, document.anchor);
+        }
+    }
     /// Start a bounded, text-free record of insertions and deletions for a
     /// consumer borrowing this document mutably. No storage until requested.
     pub fn begin_splice_tracking(&mut self) {
@@ -921,6 +1012,12 @@ impl TextDocument {
             new_end_line,
         };
         self.recent_edit = Some(e);
+        if self.changed_lines.len() == 256 {
+            self.changed_lines.pop_front();
+        }
+        let after = self.lines.len().saturating_sub(1 + new_end_line);
+        self.changed_lines
+            .push_back((self.version, start_line, after));
         let delta = new_end_line as isize - old_end_line as isize;
         if delta != 0 {
             self.folds.retain_mut(|f| {

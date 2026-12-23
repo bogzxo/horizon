@@ -135,7 +135,7 @@ fn ranked(items: &[CompletionItem], typed: &str) -> Vec<usize> {
 }
 
 impl CodeEditor {
-    fn painted(&self) -> Option<(Rect, Font)> {
+    pub(super) fn painted(&self) -> Option<(Rect, Font)> {
         self.cache.borrow().painted_view.clone()
     }
 

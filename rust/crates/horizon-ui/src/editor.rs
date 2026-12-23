@@ -22,6 +22,7 @@ mod modal;
 mod prediction;
 mod reading;
 mod shaped;
+mod twin;
 pub use caret::{CaretStyle, FastCaret};
 pub(crate) use inlays::InlaySource;
 pub use modal::{ModalDialect, ModalMode};
@@ -214,6 +215,8 @@ pub struct CodeEditor {
     find: FindState,
     pub sticky_scroll: bool,
     folded: Vec<(usize, usize)>,
+    /// The state of the editor whose text this one shows, see `follow`.
+    followed: Option<twin::Followed>,
     external_folds_dirty: bool,
     snippet: Option<crate::snippets::SnippetSession>,
     services: crate::editor_services::EditorServices,
@@ -493,6 +496,7 @@ impl CodeEditor {
             find: FindState::default(),
             sticky_scroll: true,
             folded: Vec::new(),
+            followed: None,
             external_folds_dirty: false,
             snippet: None,
             services,

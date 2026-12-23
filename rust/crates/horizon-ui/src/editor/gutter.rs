@@ -279,6 +279,31 @@ impl Gutter {
         }
     }
 
+    /// Whether the marks that belong to the text are those of another gutter.
+    pub(super) fn same_marks(&self, other: &Self) -> bool {
+        self.marks == other.marks
+            && self.changes == other.changes
+            && self.exec_marker == other.exec_marker
+            && self.heat == other.heat
+            && self.worker_heat == other.worker_heat
+            && self.line_values == other.line_values
+    }
+
+    pub(super) fn take_marks_of(&mut self, other: &Self) {
+        self.marks.clone_from(&other.marks);
+        self.changes.clone_from(&other.changes);
+        self.changed.clone_from(&other.changed);
+        self.deleted.clone_from(&other.deleted);
+        self.exec_marker = other.exec_marker;
+        self.heat.clone_from(&other.heat);
+        self.heat_max = other.heat_max;
+        self.worker_heat.clone_from(&other.worker_heat);
+        self.worker_heat_max = other.worker_heat_max;
+        self.heat_labels.clone_from(&other.heat_labels);
+        self.line_values.clone_from(&other.line_values);
+        self.redraw = true;
+    }
+
     pub(super) fn take_redraw(&mut self) -> bool {
         std::mem::take(&mut self.redraw)
     }
