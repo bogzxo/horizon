@@ -3,7 +3,6 @@ use std::collections::HashSet;
 
 use horizon_hidl::{SyntaxToken, TokenKind, Value, lex_lenient};
 
-use super::builtins::SCENE_NODE;
 use super::registry::Registry;
 use super::documents::{EntitySpec, MAX_DEPTH, MAX_ENTITIES, PrefabSpec, SCENE_3D, SceneSpec};
 
@@ -432,6 +431,7 @@ impl<'a> Parser<'a> {
                 let start = self.at;
                 let field = self.path()?;
                 if self.take(":") {
+                    not_of_an_entity(&field).map_err(|error| format!("{}: {error}", self.place(start)))?;
                     let (inside, value_at) = (field.contains('.'), self.at);
                     let of = (!inside).then(|| EngineFields::of_entity(self.in_3d));
                     let value = self.value_of(&field, of, 0)?;
@@ -637,6 +637,16 @@ fn put(fields: &mut Fields, key: String, value: Value) {
     }
 }
 
+/// The engine before this one had entities of a type, which took properties of their own.
+fn not_of_an_entity(field: &str) -> Result<(), String> {
+    if !matches!(field, "type" | "properties") {
+        return Ok(());
+    }
+    Err(format!(
+        "an entity has no '{field}'. Give it a component, 'Sprite2D look {{ }}', or make it from a prefab, 'entity Coin: prefabs.coin {{ }}'"
+    ))
+}
+
 fn put_path(fields: &mut Fields, path: &[&str], value: Value) -> Result<(), String> {
     if let [key] = path {
         put(fields, (*key).into(), value);
@@ -663,6 +673,7 @@ impl Resolved {
             quoted.filter(|_| named).map_or(Ok(()), |error| Err(error.to_owned()))
         };
         if let [key] = path {
+            not_of_an_entity(key)?;
             refused(Some(EngineFields::of_entity(in_3d)), key)?;
             return put_path(&mut self.fields, &[*key], value);
         }
@@ -707,10 +718,7 @@ impl Resolved {
 
     fn into_value(self, in_3d: bool) -> Value {
         let own_pose = if in_3d { "Transform3D" } else { "Transform2D" };
-        let mut entity = vec![
-            ("name".into(), Value::String(self.name)),
-            ("type".into(), Value::String(SCENE_NODE.into())),
-        ];
+        let mut entity = vec![("name".into(), Value::String(self.name))];
         let mut transform = Fields::new();
         let mut properties = Fields::new();
         for (key, value) in self.fields {
@@ -718,14 +726,6 @@ impl Resolved {
                 "tag" | "layer" | "enabled" | "spatial" => entity.push((key, value)),
                 // Only the view of an editor asks for it.
                 "locked" => {}
-                "type" => put(&mut entity, key, value),
-                "properties" => {
-                    if let Value::Object(fields) = value {
-                        for (key, value) in fields {
-                            put(&mut properties, key, value);
-                        }
-                    }
-                }
                 "at" => put(&mut transform, "pos".into(), value),
                 "rotation" | "size" | "scale" | "origin" | "z_offset" => {
                     put(&mut transform, key, value)
@@ -947,10 +947,8 @@ fn write_node(out: &mut String, entity: &EntitySpec, depth: usize, in_3d: bool, 
                     }
                 }
                 ("properties", Value::Object(fields)) => {
-                    write_field(out, &inner, "properties", &Value::Object(fields));
+                    fields.iter().for_each(|(key, value)| write_field(out, &inner, key, value));
                 }
-                // Every entity of a document is one of these.
-                ("type", Value::String(ty)) if ty == SCENE_NODE => {}
                 ("enabled", Value::Bool(true)) | ("name" | "components" | "children", _) => {}
                 ("tag" | "layer" | "spatial", value) => write_name(out, &inner, &key, &value),
                 (_, value) => write_field(out, &inner, &key, &value),
@@ -1112,6 +1110,36 @@ mod tests {
         for old in ["let scene = { name: \"a\", entities: [] };", "#define scene\nlet prefab = {};", ""] {
             assert!(DocumentV2::parse(old).unwrap_err().contains("a document starts with 'scene 2d'"), "{old}");
         }
+    }
+
+    #[test]
+    fn an_entity_has_no_type() {
+        let base = "prefab 2d entity Base { entity Arm {}, Mine own {} }";
+        let load = |_: &str, _: &str| Ok(("b".into(), DocumentV2::parse(base)?));
+        for (body, says) in [
+            ("type: Sprite2D", "1:24: an entity has no 'type'. Give it a component"),
+            ("properties: { tint: 0 }", "1:24: an entity has no 'properties'. Give it a component"),
+            ("Arm.type: Sprite2D", "1:24: an entity has no 'type'"),
+            ("entity Arm { type: Sprite2D }", "1:37: an entity has no 'type'"),
+            // What a script calls its own fields is its business.
+            ("own.type: 1, Mine more { type: 2, properties: 3 }", ""),
+        ] {
+            let read = DocumentV2::parse(&format!("scene 2d entity a: b {{ {body} }}"));
+            match read.and_then(|document| document.scene("a", load)) {
+                Ok(_) => assert_eq!(says, "", "{body}"),
+                Err(error) => assert!(!says.is_empty() && error.contains(says), "{body}: {error}"),
+            }
+        }
+    }
+
+    /// A field nothing knows is reported, and saving keeps it where it was.
+    #[test]
+    fn what_an_entity_has_no_use_for_is_reported_and_kept() {
+        let scene = SceneSpec::parse("scene 2d entity a { spatial: none, sped: 3 }").unwrap();
+        let report = scene.apply(&mut horizon_scene::World::new(), &Registry::standard());
+        assert_eq!(report.unknown_properties, ["a: sped"]);
+        let text = scene.to_document().unwrap().serialize_v2();
+        assert!(text.contains("\n    sped: 3,\n") && text.contains("\n    spatial: none,\n"), "{text}");
     }
 
     #[test]

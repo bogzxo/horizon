@@ -9,9 +9,8 @@ use horizon_core::Origin;
 use horizon_hidl::{HidlObject, Value};
 use horizon_scene::{EntityId, Spatial, Transform2D, Transform3D, World};
 
-use super::builtins::SCENE_NODE;
 use super::documents::{
-    ComponentSpec, EntityLayer, EntitySpec, MAX_DEPTH, MAX_ENTITIES, NONSPATIAL_PROPERTY, PrefabSpec, SceneSpec,
+    ComponentSpec, EntityLayer, EntitySpec, MAX_DEPTH, MAX_ENTITIES, PrefabSpec, SceneSpec,
     Transform3DSpec, TransformSpec,
 };
 use super::props::{number_value, vec2_value, vec3_value};
@@ -157,7 +156,6 @@ impl EntitySpec {
             .collect();
         Some(EntitySpec {
             name: entity.name.clone(),
-            type_name: SCENE_NODE.to_owned(),
             tag: entity.tag.clone(),
             layer: world.get::<EntityLayer>(id).map_or(0, |l| l.0),
             layer_name: None,
@@ -167,11 +165,8 @@ impl EntitySpec {
                 Spatial::D2(transform) => Some(TransformSpec::capture(&transform)),
             },
             transform3d: entity.transform3d().map(Transform3DSpec::capture),
-            properties: if matches!(entity.spatial(), Spatial::None) {
-                vec![(NONSPATIAL_PROPERTY.into(), Value::Bool(true))]
-            } else {
-                Vec::new()
-            },
+            nowhere: matches!(entity.spatial(), Spatial::None),
+            properties: Vec::new(),
             components,
             children,
         })
@@ -181,7 +176,6 @@ impl EntitySpec {
     pub fn to_object(&self) -> HidlObject {
         let mut object = HidlObject::new()
             .add("name", self.name.as_str())
-            .add("type", self.type_name.as_str())
             .add("enabled", self.enabled);
         if !self.tag.is_empty() {
             object = object.add("tag", self.tag.as_str());
@@ -197,13 +191,11 @@ impl EntitySpec {
         if let Some(transform) = self.transform3d {
             object = object.add("transform_3d", transform.to_object());
         }
-        if self.property(NONSPATIAL_PROPERTY).and_then(Value::as_bool) == Some(true) {
+        if self.nowhere {
             object = object.add("spatial", "none");
         }
-        let properties = self.properties.iter().filter(|(name, _)| name != NONSPATIAL_PROPERTY)
-            .cloned().collect::<Vec<_>>();
-        if !properties.is_empty() {
-            object = object.add("properties", Value::Object(properties));
+        if !self.properties.is_empty() {
+            object = object.add("properties", Value::Object(self.properties.clone()));
         }
         if !self.components.is_empty() {
             object = object.add(

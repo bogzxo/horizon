@@ -166,8 +166,6 @@ fn required<'a>(props: &'a [(String, Value)], key: &str) -> Result<&'a str, Stri
 pub fn registry(textures: &Rc<Textures>) -> Registry {
     let mut registry = Registry::new();
 
-    registry.entity("Horizon.Engine.SceneNode2D", |_, _, _| Ok(()));
-
     registry.component("DungeonRules", |world, id, props| {
         world.add(
             id,

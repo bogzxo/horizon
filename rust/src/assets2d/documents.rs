@@ -22,9 +22,6 @@ pub(super) const MAX_ENTITIES: usize = 100_000;
 /// The `scene_type` of a `scene 3d`.
 pub(super) const SCENE_3D: &str = "Scene3D";
 
-// Kept internal to EntitySpec so callers constructing legacy specs do not need a new field.
-pub(super) const NONSPATIAL_PROPERTY: &str = "__horizon_nonspatial";
-
 /// The `layer` an entity was authored with (C# `Entity.Layer`), which the Rust entity has no
 /// field for. Only entities with a layer other than zero have one; a captured scene writes it
 /// back.
@@ -207,10 +204,9 @@ impl ComponentSpec {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntitySpec {
     pub name: String,
-    pub type_name: String,
     pub tag: String,
     /// The C# entity `layer`. Kept on the Rust entity as an [`EntityLayer`] component (when not
-    /// zero), and the starting sorting layer of the renderers the entity's type makes.
+    /// zero), and the starting sorting layer of its renderers.
     pub layer: i32,
     /// The same by name, as the file has it. The [`Registry`] knows the number when the entity is made.
     pub layer_name: Option<String>,
@@ -218,6 +214,9 @@ pub struct EntitySpec {
     pub transform: Option<TransformSpec>,
     /// Set on every entity of a 3D document that is somewhere, `None` in 2D.
     pub transform3d: Option<Transform3DSpec>,
+    /// It is nowhere, as `spatial: none` says.
+    pub nowhere: bool,
+    /// Fields that an entity doesn't have. Spawning reports them.
     pub properties: Vec<(String, Value)>,
     pub components: Vec<ComponentSpec>,
     pub children: Vec<EntitySpec>,
@@ -232,13 +231,6 @@ impl EntitySpec {
     /// Whether this entity or one under it is in 3D.
     pub(super) fn has_3d(&self) -> bool {
         self.transform3d.is_some() || self.children.iter().any(EntitySpec::has_3d)
-    }
-
-    pub fn property(&self, key: &str) -> Option<&Value> {
-        self.properties
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(key))
-            .map(|(_, v)| v)
     }
 }
 
@@ -266,7 +258,7 @@ pub struct PrefabOverrides {
     pub position: Option<Vec2>,
     /// Of a 3D prefab. A 2D one has no use for it.
     pub position3d: Option<Vec3>,
-    /// Replace or add root properties (what a registered entity factory reads).
+    /// Go to each component of the root that knows them.
     pub properties: Vec<(String, Value)>,
 }
 
@@ -355,7 +347,6 @@ impl EntitySpec {
         };
         let mut spec = Self {
             name: text(object, "name"),
-            type_name: text(object, "type"),
             tag: text(object, "tag"),
             layer,
             layer_name,
@@ -372,13 +363,11 @@ impl EntitySpec {
                 .map(Transform3DSpec::parse)
                 .transpose()
                 .map_err(|error| format!("entity '{}': {error}", text(object, "name")))?,
+            nowhere: field(object, "spatial").and_then(Value::as_str) == Some("none"),
             properties: properties(object, "properties"),
             components: Vec::new(),
             children: Vec::new(),
         };
-        if field(object, "spatial").and_then(Value::as_str) == Some("none") {
-            spec.properties.push((NONSPATIAL_PROPERTY.into(), Value::Bool(true)));
-        }
         for item in field(object, "components")
             .and_then(Value::as_array)
             .unwrap_or_default()
@@ -537,28 +526,23 @@ impl PrefabSpec {
                 .get_or_insert_with(TransformSpec::default)
                 .position = position;
         }
-        let capture_node = root.type_name.is_empty()
-            || root.type_name.eq_ignore_ascii_case(super::SCENE_NODE);
         for (key, value) in &overrides.properties {
             let mut routed = false;
-            if capture_node && !root.components.is_empty() {
-                // Captured prefabs use SceneNode2D with properties stored under components.
-                for component in &mut root.components {
-                    let already_has = component
+            for component in &mut root.components {
+                let already_has = component
+                    .properties
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case(key));
+                if already_has || registry.component_knows(&component.type_name, key) {
+                    match component
                         .properties
-                        .iter()
-                        .any(|(k, _)| k.eq_ignore_ascii_case(key));
-                    if already_has || registry.component_knows(&component.type_name, key) {
-                        match component
-                            .properties
-                            .iter_mut()
-                            .find(|(k, _)| k.eq_ignore_ascii_case(key))
-                        {
-                            Some(slot) => slot.1 = value.clone(),
-                            None => component.properties.push((key.clone(), value.clone())),
-                        }
-                        routed = true;
+                        .iter_mut()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                    {
+                        Some(slot) => slot.1 = value.clone(),
+                        None => component.properties.push((key.clone(), value.clone())),
                     }
+                    routed = true;
                 }
             }
             if !routed {
@@ -586,11 +570,10 @@ pub struct SpawnReport {
     pub spawned: usize,
     /// Entities that already existed at their level and were updated (scenes only).
     pub merged: usize,
-    /// Entity `type` names with nothing registered (the entity is still made, bare).
-    pub unknown_entity_types: Vec<String>,
     /// Component `type` names with nothing registered (the component is skipped).
     pub unknown_components: Vec<String>,
-    /// Properties a registered type does not have: `entity: Type.Property`.
+    /// Properties a registered type does not have, `entity: Type.Property`, and fields an entity does not have,
+    /// `entity: field`.
     pub unknown_properties: Vec<String>,
     /// A property that could not be read, a type name that is ambiguous, an asset that did not
     /// load, a factory that returned an error: `(entity name, type or type.property, message)`.
@@ -599,8 +582,7 @@ pub struct SpawnReport {
 
 impl SpawnReport {
     pub fn is_clean(&self) -> bool {
-        self.unknown_entity_types.is_empty()
-            && self.unknown_components.is_empty()
+        self.unknown_components.is_empty()
             && self.unknown_properties.is_empty()
             && self.failures.is_empty()
     }
@@ -702,16 +684,10 @@ fn spawn(
     if let Some(transform) = &spec.transform3d {
         transform.apply(world, id);
     }
-    let nonspatial = spec.property(NONSPATIAL_PROPERTY).and_then(Value::as_bool) == Some(true);
-    let authored;
-    let entity_properties = if nonspatial {
+    if spec.nowhere {
         world.set_spatial(id, Spatial::None);
-        authored = spec.properties.iter().filter(|(name, _)| name != NONSPATIAL_PROPERTY)
-            .cloned().collect::<Vec<_>>();
-        authored.as_slice()
-    } else {
-        spec.properties.as_slice()
-    };
+    }
+    report.unknown_properties.extend(spec.properties.iter().map(|(key, _)| format!("{}: {key}", spec.name)));
     if !created {
         world.set_entity_enabled(id, spec.enabled);
     }
@@ -737,48 +713,13 @@ fn spawn(
     }
     ctx.set_entity_layer(world.get::<EntityLayer>(id).map_or(0, |layer| layer.0));
     if created {
-        // A preset with an explicit body describes one body. Explicit fields
-        // override entity defaults without duplicating a second simulation link.
-        let body = if ["PhysicsBody2D", "RigidBody2D"]
-            .iter()
-            .any(|name| spec.type_name.eq_ignore_ascii_case(name))
-        {
-            spec.components.iter().position(|c| {
-                registry.resolve_component(&c.type_name).ok() == Some(super::PHYSICS_BODY)
-            })
-        } else {
-            None
-        };
-        if !spec.type_name.is_empty() {
-            let mut merged;
-            let properties = if let Some(index) = body {
-                let explicit = &spec.components[index].properties;
-                merged = entity_properties
-                    .iter()
-                    .filter(|(key, _)| !explicit.iter().any(|(k, _)| key.eq_ignore_ascii_case(k)))
-                    .cloned()
-                    .collect::<Vec<_>>();
-                merged.extend_from_slice(explicit);
-                &merged
-            } else {
-                entity_properties
-            };
-            registry.make_entity(world, id, ctx, &spec.type_name, properties, report);
-        }
-        for (index, component) in spec.components.iter().enumerate() {
-            if Some(index) == body {
-                continue;
-            }
+        for component in &spec.components {
             let properties = component.plain_properties(&spec.name, registry, report);
             registry.add_component(world, id, ctx, &component.type_name, &properties, report);
             super::names::record(world, id, registry, component);
         }
     } else {
-        // Scene reload/merge updates existing preset and explicit components in place and adds
-        // missing explicit components (matching C# HidlScene.LoadInto).
-        if !spec.type_name.is_empty() && !entity_properties.is_empty() {
-            registry.update_entity(world, id, ctx, &spec.type_name, entity_properties, report);
-        }
+        // Reading a scene again updates the components that are there and adds the ones that are missing.
         for component in &spec.components {
             let properties = component.plain_properties(&spec.name, registry, report);
             registry.update_or_add_component(world, id, ctx, &component.type_name, &properties, report);
