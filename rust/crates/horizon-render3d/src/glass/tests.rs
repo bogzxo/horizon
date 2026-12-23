@@ -5,7 +5,7 @@ use horizon_nanite::mesh3d::primitives;
 use super::*;
 use crate::light::tests::{Shot, Stage, looking};
 use crate::raster::hardware::rig::Rig;
-use crate::{Settings3D, View3D};
+use crate::{GiMode, Settings3D, View3D};
 
 const SIZE: [u32; 2] = [320, 200];
 
@@ -221,6 +221,30 @@ fn one_mesh_can_have_glass_and_stone() {
         println!("{}: {counts:?} pixels of stone, wall and glass", rig.name);
         assert!(counts.iter().all(|c| *c > 1_000), "{}: {counts:?}", rig.name);
         assert!(shots[0].hdr == shots[1].hdr, "{}: the bin of the mesh changes the image", rig.name);
+    });
+}
+
+/// A pane that no volume of light probes reaches gets the same light as in a scene without volumes.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_pane_outside_of_all_probes_keeps_the_ambient_light() {
+    Rig::each(module_path!(), "a_pane_outside_of_all_probes_keeps_the_ambient_light", |rig| {
+        let shot = |volumes: Vec<crate::LightProbeVolume>| {
+            let (mut stage, cube) = stage(&rig, 2);
+            stage.world.views[0].settings.gi = GiMode::Probes;
+            stage.world.environment.gi_mode = GiMode::Probes as u32;
+            stage.world.environment.gi_intensity = 1.0;
+            put(&mut stage, cube, [-9.0, -9.0, -3.2], [9.0, 9.0, -3.0], unlit([0.1; 3]));
+            put(&mut stage, cube, [-1.5, -1.0, 0.0], [1.5, 1.0, 0.02], glass([0.9; 3], 0.5));
+            stage.world.light_probes = volumes;
+            stage.settle(&rig);
+            at(&stage.shoot(&rig), 0.0, 0.03)
+        };
+        let far = Vec3::new(0.0, 0.0, 30.0);
+        let [without, with] = [vec![], vec![crate::gi::tests::volume(far - 2.0, far + 2.0)]].map(shot);
+        println!("{}: a pane without volumes {without:.4}, beside a volume it is not in {with:.4}", rig.name);
+        assert!(without.min_element() > 0.4, "{}: the pane has no light of its own", rig.name);
+        assert!((with - without).abs().max_element() < 0.01, "{}: {with} instead of {without}", rig.name);
     });
 }
 
