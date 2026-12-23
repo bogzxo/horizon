@@ -14,6 +14,7 @@ use crate::api::RenderWorld3D;
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::gi::{Gi, GpuVolumes, probe_bindings};
+use crate::late::Late;
 use crate::light::{FROXEL_GRID, froxel_view};
 use crate::pass::*;
 use crate::resources::{Gpu, HDR_FORMAT, storage_buffer, uniform_buffer};
@@ -279,25 +280,27 @@ fn jitter(frame: u32) -> [f32; 3] {
 }
 
 pub struct Fog {
-    tools: Option<Tools>,
+    tools: Late<Tools>,
     views: Vec<Option<ViewState>>,
 }
 
 impl Fog {
     pub fn new(_gpu: &Gpu) -> Self {
-        Self { tools: None, views: vec![] }
+        Self { tools: Late::default(), views: vec![] }
     }
 
     /// The pipelines, ahead of the first frame, if it has fog or `always`.
     pub fn make(&mut self, gpu: &Gpu, sampler: &wgpu::Sampler, world: &RenderWorld3D, always: bool) {
-        if always || world.environment.fog_density > 0.0 {
-            self.tools.get_or_insert_with(|| Tools::new(gpu, sampler));
-        }
+        self.tools.prepare(always || world.environment.fog_density > 0.0, || Tools::new(gpu, sampler));
     }
 
     #[cfg(test)]
     pub fn is_made(&self) -> bool {
-        self.tools.is_some()
+        self.tools.is_made()
+    }
+
+    pub fn is_making(&self) -> bool {
+        self.tools.is_making()
     }
 
     /// Leaves `ViewResources::fog` and lays it over the HDR colour.
@@ -310,7 +313,8 @@ impl Fog {
             }
             return;
         }
-        let tools = self.tools.get_or_insert_with(|| Tools::new(ctx.gpu, &ctx.scene.sky.sampler));
+        let sampler = ctx.scene.sky.sampler.clone();
+        let Some(tools) = self.tools.get(ctx.gpu, move |gpu| Tools::new(gpu, &sampler)) else { return };
         let state = slot.get_or_insert_with(|| ViewState::new(ctx.gpu));
         let [even, odd] = &state.volumes;
         if ctx.targets.fog != [odd.clone(), even.clone()] {

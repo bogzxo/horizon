@@ -388,7 +388,8 @@ impl SceneRenderer3D {
             let make = move || {
                 let mut made = Self::on(&device);
                 let started = Stopwatch::start();
-                // Only an editor's view rests, and there a scene with glass may be opened after one without.
+                // Only an editor's view rests, and there a scene with glass may be opened after one without. A game gets
+                // the pipelines of its glass on another thread when its first pane is there.
                 made.render.make(&frame, frame.link.rests.load(Ordering::Acquire));
                 let pipelines = started.elapsed();
                 // Some drivers go on compiling when something is first drawn.
@@ -452,8 +453,8 @@ impl SceneRenderer3D {
             self.lines.clear();
             self.lines.extend(lines);
         }
-        let probes = self.render.stats().light_probes_left > 0;
-        if changed || !same || probes || self.reads.load(Ordering::Acquire) > 0 {
+        let unfinished = self.render.stats().light_probes_left > 0 || self.render.is_making();
+        if changed || !same || unfinished || self.reads.load(Ordering::Acquire) > 0 {
             (self.quiet, self.since) = (0, Stopwatch::start());
         } else {
             self.quiet = self.quiet.saturating_add(1);

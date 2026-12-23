@@ -16,6 +16,7 @@ use wgpu::{BindGroupLayoutEntry, ShaderStages};
 
 use crate::api::RenderWorld3D;
 use crate::frame::FrameContext;
+use crate::late::Late;
 use crate::pass::*;
 use crate::resources::*;
 use crate::shaders::{COMMON, GEOMETRY, RESOLVE, TYPES};
@@ -174,7 +175,7 @@ struct Patch {
 
 #[derive(Default)]
 pub struct Grass {
-    kit: Option<Kit>,
+    kit: Late<Kit>,
     /// By view, and then by field.
     views: Vec<Vec<Patch>>,
 }
@@ -269,14 +270,16 @@ impl Grass {
 
     /// The pipelines, ahead of the first frame, if it has grass or `always`.
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
-        if always || world.grass.iter().any(|field| field.grows()) {
-            self.kit.get_or_insert_with(|| Kit::new(gpu));
-        }
+        self.kit.prepare(always || world.grass.iter().any(|field| field.grows()), || Kit::new(gpu));
     }
 
     #[cfg(test)]
     pub fn is_made(&self) -> bool {
-        self.kit.is_some()
+        self.kit.is_made()
+    }
+
+    pub fn is_making(&self) -> bool {
+        self.kit.is_making()
     }
 
     /// Draws all fields over the G-buffer, the depth and the motion.
@@ -289,7 +292,7 @@ impl Grass {
         if fields.is_empty() {
             return;
         }
-        let kit = self.kit.get_or_insert_with(|| Kit::new(ctx.gpu));
+        let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
         for (at, field) in fields.iter().enumerate() {
             let fits = |p: &Patch| p.made_for == ctx.targets.generation() && Arc::ptr_eq(&p.samples, &field.samples);
             match patches.get(at) {

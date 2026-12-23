@@ -12,6 +12,7 @@ use wgpu::{BindingResource, ShaderStages, StorageTextureAccess, TextureUsages, T
 use crate::api::View3D;
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
+use crate::late::Late;
 use crate::pass::*;
 use crate::resources::{Gpu, HDR_FORMAT, HZB_FORMAT, Target};
 use crate::shaders::{COMMON, REFLECT};
@@ -110,7 +111,7 @@ struct ViewState {
 
 #[derive(Default)]
 pub struct Probe {
-    kit: Option<Kit>,
+    kit: Late<Kit>,
     views: Vec<ViewState>,
 }
 
@@ -199,14 +200,16 @@ impl Probe {
 
     /// The pipelines, ahead of the first frame, if it has reflections or `always`.
     pub fn make(&mut self, gpu: &Gpu, view: &View3D, always: bool) {
-        if always || view.settings.reflections {
-            self.kit.get_or_insert_with(|| Kit::new(gpu));
-        }
+        self.kit.prepare(always || view.settings.reflections, || Kit::new(gpu));
     }
 
     #[cfg(test)]
     pub fn is_made(&self) -> bool {
-        self.kit.is_some()
+        self.kit.is_made()
+    }
+
+    pub fn is_making(&self) -> bool {
+        self.kit.is_making()
     }
 
     /// Leaves `ViewResources::reflections`, and `ViewResources::nearest` for the glass.
@@ -223,7 +226,7 @@ impl Probe {
             }
             return;
         }
-        let kit = self.kit.get_or_insert_with(|| Kit::new(ctx.gpu));
+        let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
         // What this makes itself changes the generation too, so it is looked at first and noted last.
         if state.near.as_ref().is_none_or(|near| near.made_for != ctx.targets.generation()) {
             *state = ViewState::default();
