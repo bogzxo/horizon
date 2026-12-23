@@ -106,6 +106,7 @@ impl Stage {
         write(&self.scene.materials, bytemuck::cast_slice(&world.materials));
         write(&self.scene.environment, bytemuck::bytes_of(&world.environment));
         crate::gi::draw_probes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
+        crate::probe::draw_boxes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
         write(&self.scene.lights, bytemuck::cast_slice(&lights));
         write(&self.targets.uniform, bytemuck::bytes_of(&gpu_view(view, &inputs)));
 

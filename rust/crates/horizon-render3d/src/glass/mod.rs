@@ -18,7 +18,7 @@ use crate::frame::FrameContext;
 use crate::light::{BRDF, FROXEL_GRID};
 use crate::material::textures::map_bindings;
 use crate::pass::*;
-use crate::probe::TRACE;
+use crate::probe::{LOOKUP, TRACE};
 use crate::resources::*;
 use crate::shaders::{COMMON, GEOMETRY, GI, GLASS, LIGHTING, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES};
 use crate::shadow::{sample_bindings, sample_entries};
@@ -149,7 +149,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 5,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, BRDF, SKY_LIGHT, LIGHTING, TRACE, TILES, ON_TILES, GLASS],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, BRDF, SKY_LIGHT, LIGHTING, TRACE, LOOKUP, TILES, ON_TILES, GLASS],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -166,6 +166,8 @@ pub const PASSES: &[PassDesc] = &[
                 texture_load(22, C),
                 written(23, HDR_FORMAT),
                 storage(10, C),
+                crate::probe::bindings()[0],
+                crate::probe::bindings()[1],
             ],
             &[storage(0, C), storage(1, C), texture_smooth(2, C, FLAT), filtering(3, C)],
             &[uniform::<GpuSkyLight>(0, C), texture_smooth(1, C, FLAT)],
@@ -439,6 +441,7 @@ impl Kit {
         let (all_depths, all_colors, all_data) = (whole(&depth), whole(&color), whole(&data));
         let all_around = whole(&around_image);
         let whole_behind = behind.create_view(&Default::default());
+        let [boxes, box_images] = crate::probe::entries(&targets.boxes);
         let over = [
             group(
                 OVER_STAGE,
@@ -458,6 +461,8 @@ impl Kit {
                     (22, TextureView(&targets.nearest)),
                     (23, TextureView(&targets.hdr.view)),
                     (10, tiles[0].as_entire_binding()),
+                    boxes,
+                    box_images,
                 ],
             ),
             group(

@@ -60,7 +60,7 @@ pub fn sample_entries(scene: &SceneResources) -> [BindGroupEntry<'_>; 3] {
 /// The sun's levels of one camera, then the views of local lights.
 const VIEWS: usize = LEVELS + LOCAL_VIEWS;
 /// Cameras whose sun levels have a place in the page table. A view past these has no shadows of the sun.
-const CAMERAS: usize = 4;
+pub(crate) const CAMERAS: usize = 4;
 const LEVEL_PAGES: u32 = (PAGES * PAGES) as u32;
 const CAMERA_PAGES: u32 = LEVEL_PAGES * LEVELS as u32;
 const LOCAL_PAGES: u32 = CAMERA_PAGES * CAMERAS as u32;
@@ -686,7 +686,7 @@ impl Shadow {
         let (pixel, flat) = pixel_size(camera, ctx.targets.size[1]);
         let geometry = pixel * ctx.view.settings.threshold_px;
         // The filter of a shadow is a few pixels wide. In a cube face that is more than a wall, and the sun would come in.
-        let pixel = if ctx.targets.capture { pixel / crate::capture::FINER_SHADOWS } else { pixel };
+        let pixel = if ctx.targets.capture { pixel / crate::capture::finer_shadows(ctx.targets.size[0]) } else { pixel };
         (sampled[0].light, sampled[1].light) = (pixel.to_bits(), flat.into());
         sampled[2].light = geometry.to_bits();
         state.geometry = geometry;

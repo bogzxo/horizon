@@ -374,7 +374,8 @@ pub struct Stats3D {
     /// Milliseconds a step, by [`frame::Step::name`](crate::frame::Step::name). Empty without timestamps.
     pub gpu_ms: Vec<(&'static str, f32)>,
     pub light_probes: u32,
-    /// How many of them are still to be drawn. 0 too while nothing can be drawn, because there are four views.
+    /// How many of them are still to be drawn, and how many reflection probes. 0 too while nothing can be drawn, because
+    /// there are four views.
     pub light_probes_left: u32,
     /// Cube faces that were drawn for them ahead of the last frame.
     pub light_probe_faces: u32,

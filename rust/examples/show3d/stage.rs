@@ -203,6 +203,7 @@ impl Stage {
         let mut set = TextureSet::new(work, device.device.limits().max_texture_array_layers).with_bc7(caps.bc);
         let mut world = RenderWorld3D::default();
         world.light_probes.extend(show.room.as_ref().and_then(Room::light_probes));
+        world.probes = show.boxes.iter().zip(1..).map(|(one, entity)| one.probe(entity)).collect();
         for (number, Part { cooked: mesh, .. }) in parts.iter().enumerate() {
             for texture in mesh.textures.iter() {
                 set.acquire(texture)?;
@@ -460,6 +461,7 @@ impl Stage {
         write(&self.scene.lights, bytemuck::cast_slice(&lights));
         write(&self.scene.environment, bytemuck::bytes_of(&world.environment));
         horizon::render3d::gi::draw_probes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
+        horizon::render3d::probe::draw_boxes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
         write(&self.targets.uniform, bytemuck::bytes_of(&gpu_view(view, &inputs)));
         let mut encoder = self.device.encoder("show");
         around(0, &mut encoder);
@@ -496,7 +498,8 @@ impl Stage {
             self.device.submit(encoder);
             self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
             let left = self.passes.gi.counts()[1];
-            quiet = if self.passes.stream.stats().pages_missing == 0 && left == 0 { quiet + 1 } else { 0 };
+            let boxes = self.passes.probe.left();
+            quiet = if self.passes.stream.stats().pages_missing == 0 && left == 0 && boxes == 0 { quiet + 1 } else { 0 };
             if self.still > 8 && quiet > 4 {
                 self.world.views[0].settings.light_probe_faces = faces;
                 return Ok(());

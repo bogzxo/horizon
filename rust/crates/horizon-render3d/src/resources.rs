@@ -261,6 +261,8 @@ pub struct ViewResources {
     pub reflections: wgpu::TextureView,
     /// The nearest depth below each texel, with the layout of the HZB, for rays over the screen. One texel without reflections.
     pub nearest: wgpu::TextureView,
+    /// The reflection probes, for every pass with `probe::LOOKUP`.
+    pub boxes: crate::probe::Shown,
     /// The light of the last frame that was finished before the tone map, and which frame that was.
     pub last: Option<(u32, wgpu::TextureView)>,
     /// Volume of scattered light in rgb and opacity in alpha (4C). Even frames have the first of them and odd ones the other,
@@ -301,6 +303,7 @@ impl ViewResources {
             probes: None,
             reflections: input("reflections", flat),
             nearest: single_texel(gpu, "no nearest depths", HZB_FORMAT, flat),
+            boxes: crate::probe::Shown::new(gpu),
             last: None,
             fog: no_fog(gpu),
             capture: false,

@@ -1,5 +1,5 @@
 // glass.wgsl: lights the layers of glass and lays them over the image, the furthest first (plan section 7.8). Goes after
-// lighting.wgsl, whose lights and shadows it uses.
+// lighting.wgsl, whose lights and shadows it uses, and after on_tiles.wgsl and boxes.wgsl.
 //
 // A layer is a thin pane: both of its sides reflect, and what is behind it is seen a little to the side. Its opaque part
 // answers light like any other surface, with the tint as its colour. The less opaque glass is, the more its tint also
@@ -104,6 +104,7 @@ fn pane_direct(p: Point, least: f32) -> vec3<f32> {
             let i = word * 32u + firstTrailingBit(bits);
             bits &= bits - 1u;
             let to_light = lights[i].position - p.position;
+            if dot(p.lit.normal, to_light) <= 0.0 { continue; }
             let part = arriving(lights[i], to_light);
             if part <= 0.0 { continue; }
             let distance = max(length(to_light), 1.0e-6);
@@ -166,6 +167,8 @@ fn around(p: Point, pixel: vec2<u32>, layer: u32) -> vec3<f32> {
             mirrored = sky * found.a + found.rgb / PI * (1.0 - found.a);
         }
     }
+    let boxed = boxed_light(p.position, reflect(-p.to_eye, p.lit.normal), p.roughness, smooth_sampler);
+    mirrored = mirrored * (1.0 - boxed.a) + boxed.rgb;
     // What the screen shows takes the place of the sky and the probes. Glass is not in the picture yet. Only the nearest layer
     // follows a ray, as what the others mirror has to come through it.
     if layer == 0u && p.roughness < 0.4 && p.lit.reflected.x > 0.0 {

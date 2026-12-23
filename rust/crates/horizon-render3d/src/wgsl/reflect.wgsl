@@ -1,10 +1,11 @@
 // reflect.wgsl: screen-space reflections (plan section 7.4). What a smooth surface mirrors comes from the last frame,
-// where the screen shows it. Lighting fills the rest from the light probes, and from the sky outside of their volumes.
+// where the screen shows it, and what is off the screen from the boxes with a reflection probe. Lighting fills the rest from
+// the light probes, and from the sky outside of their volumes.
 //
 //   cs_near_first, cs_near_next   the pyramid of the nearest depths, which has the layout of the HZB
 //   cs_reflect                    one ray a pixel, without noise. A rough surface takes a smaller level of the image
 //
-// Put it after common.wgsl and trace.wgsl.
+// Put it after common.wgsl, trace.wgsl and boxes.wgsl.
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var depth: texture_depth_2d;
 @group(0) @binding(2) var near_depth: texture_2d<f32>;               // of the passes for it, the level before
@@ -17,10 +18,14 @@
 @group(0) @binding(8) var last_smaller: texture_2d<f32>;
 @group(0) @binding(9) var linear: sampler;
 @group(0) @binding(10) var reflections: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(11) var occlusion_map: texture_2d<f32>;
 
 /// Rougher surfaces show no picture of what is around them. The first one is where that begins to fade.
 const ROUGH_FROM = 0.3;
 const ROUGH_TO = 0.4;
+/// The same for the boxes. From there on the light probes say as much.
+const BOXED_FROM = 0.6;
+const BOXED_TO = 0.9;
 const CLASS_UNLIT = 3u;
 
 fn depth_or_far(at: vec2<u32>) -> f32 {
@@ -51,20 +56,9 @@ fn normal_at(pixel: vec2<u32>) -> vec3<f32> {
     return normalize(n);
 }
 
-fn mirrored_at(pixel: vec2<u32>) -> vec4<f32> {
-    let z = textureLoad(depth, pixel, 0);
-    if z <= 0.0 { return vec4<f32>(0.0); }
-    let params = textureLoad(gb_params, pixel, 0);
-    let roughness = params.x;
-    if roughness >= ROUGH_TO || (u32(params.a * 255.0 + 0.5) & 15u) == CLASS_UNLIT { return vec4<f32>(0.0); }
-    let ndc = (vec2<f32>(pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
-    let at = view.inv_view_proj * vec4<f32>(ndc, z, 1.0);
-    let p = at.xyz / at.w;
-    let along = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
-    let to_eye = normalize(select(-p, along, (view.flags & VIEW_ORTHO) != 0u));
-    let n = normal_at(pixel);
-    // As lighting leans it.
-    let way = normalize(mix(reflect(-to_eye, n), n, roughness * roughness * 0.5));
+/// What a ray over the screen finds, times how sure it is, which is in alpha.
+fn on_screen(p: vec3<f32>, n: vec3<f32>, way: vec3<f32>, roughness: f32) -> vec4<f32> {
+    if roughness >= ROUGH_TO || textureDimensions(last).x == 1u { return vec4<f32>(0.0); }
     let found = trace(p + n * (0.002 + 0.002 * length(p)), way);
     if found.share <= 0.0 { return vec4<f32>(0.0); }
     let there = min(vec2<u32>(found.pixel), textureDimensions(depth) - 1u);
@@ -78,6 +72,33 @@ fn mirrored_at(pixel: vec2<u32>) -> vec4<f32> {
     if level > 0.0 { light = mix(light, textureSampleLevel(last_smaller, linear, before, max(level - 1.0, 0.0)).rgb, min(level, 1.0)); }
     let share = found.share * (1.0 - smoothstep(ROUGH_FROM, ROUGH_TO, roughness));
     return vec4<f32>(min(light, vec3<f32>(60000.0)) * share, share);
+}
+
+fn mirrored_at(pixel: vec2<u32>) -> vec4<f32> {
+    let z = textureLoad(depth, pixel, 0);
+    if z <= 0.0 { return vec4<f32>(0.0); }
+    let params = textureLoad(gb_params, pixel, 0);
+    let roughness = params.x;
+    let boxed = reflection_boxes.count != 0u;
+    if roughness >= select(ROUGH_TO, BOXED_TO, boxed) || (u32(params.a * 255.0 + 0.5) & 15u) == CLASS_UNLIT { return vec4<f32>(0.0); }
+    let place = (vec2<f32>(pixel) + 0.5) * view.viewport.zw;
+    let at = view.inv_view_proj * vec4<f32>(place * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), z, 1.0);
+    let p = at.xyz / at.w;
+    let along = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
+    let to_eye = normalize(select(-p, along, (view.flags & VIEW_ORTHO) != 0u));
+    let n = normal_at(pixel);
+    // As lighting leans it.
+    let way = normalize(mix(reflect(-to_eye, n), n, roughness * roughness * 0.5));
+    var light = on_screen(p, n, way, roughness);
+    if boxed && light.a < 1.0 {
+        // A picture from the middle of the room knows nothing of the dark below a cupboard, so it is dimmed there, as lighting
+        // dims the sky.
+        let open = params.y * (1.0 - textureSampleLevel(occlusion_map, linear, place, 0.0).a);
+        let clear = clamp(pow(max(dot(n, to_eye), 0.0) + open, exp2(-16.0 * roughness - 1.0)) - 1.0 + open, 0.0, 1.0);
+        let known = boxed_light(p, way, roughness, linear) * (1.0 - smoothstep(BOXED_FROM, BOXED_TO, roughness)) * (1.0 - light.a);
+        light += vec4<f32>(known.rgb * clear, known.a);
+    }
+    return light;
 }
 @compute @workgroup_size(8, 8)
 fn cs_reflect(@builtin(global_invocation_id) id: vec3<u32>) {
