@@ -168,7 +168,7 @@ pub fn instance(mesh: u32, position: Vec3, rotation: Quat, scale: Vec3) -> GpuIn
     let (world, max_scale) = instance_rows(position, rotation, scale);
     let mirrored = scale.x * scale.y * scale.z < 0.0;
     let flags = INSTANCE_VISIBLE | if mirrored { INSTANCE_MIRRORED } else { 0 };
-    GpuInstance { world, prev_world: world, mesh, flags, max_scale, prev_max_scale: max_scale, ..Zeroable::zeroed() }
+    GpuInstance { world, prev_world: world, mesh, flags, max_scale, pose: 0, ..Zeroable::zeroed() }
 }
 
 impl Rig {

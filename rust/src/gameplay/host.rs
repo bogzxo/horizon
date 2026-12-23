@@ -26,7 +26,7 @@ use hidl_compiler::{
 };
 use hidl_runtime::vm::reload::Error as Refused;
 use hidl_runtime::{
-    Fields, Handle, Heap, Object, Text, Trap, Value, Vm,
+    Closure, Fields, Handle, Heap, Object, Text, Trap, Value, Vm,
     vm::{Limits, LineCount},
 };
 use horizon_hidl::Value as Doc;
@@ -45,6 +45,8 @@ use super::{
     physics3d::{self, Hands, Kind3D, SoundRequest3D},
     pipeline3d,
 };
+#[cfg(feature = "nanite")]
+use crate::components3d::{AnimationEnds3D, Animator3D};
 #[cfg(feature = "nanite")]
 use crate::physics3d::{CharacterState3D, Contact3D, ContactPhase3D, Physics3D};
 use crate::assets2d::{
@@ -265,6 +267,9 @@ struct CompView {
     /// Of a `CharacterBody3D`, where it stood when its view was last refreshed.
     #[cfg(feature = "nanite")]
     character: Option<CharacterState3D>,
+    /// Of an `Animator3D`, the time its view showed last.
+    #[cfg(feature = "nanite")]
+    time: Option<f32>,
 }
 
 /// Where the fixed fields of a view sit in its heap objects, as last seen. A guess: [`peek`] and
@@ -542,6 +547,8 @@ struct Space {
     capture_mouse: Option<bool>,
     cut: bool,
     contacts: Vec<Contact3D>,
+    /// The clips that ended in the last step, with the entity of their `Animator3D`.
+    finished: Vec<(EntityId, String)>,
 }
 
 /// Where the header of a script ends, which is what stands before the first `using`, `import` or declaration, and
@@ -793,7 +800,7 @@ fn transform(source: &ScriptSource, rules: &Rules) -> String {
             && name.chars().all(|c| c.is_alphanumeric() || c == '_')
         {
             factories.push_str(&format!(
-                "\nfunc __make_{name}(o: dynamic): {name} {{ let h: {name} = {{ ...o }}; h }}"
+                "\nfunc __make_{name}(o: dynamic): {name} => o as {name};"
             ));
         }
     }
@@ -1374,16 +1381,18 @@ impl GameplayHost {
 
     /// Everything of a fixed tick that runs scripts, from its part `from` on.
     fn run_scripts(&mut self, world: &mut World, from: u8, dt: f32) -> Result<(), Halt> {
-        for part in from..7 {
+        for part in from..8 {
             let ran = match part {
                 0 => self.bind_new(world),
                 1 => self.deliver_hits(world, 0, None),
                 #[cfg(feature = "nanite")]
                 2 => self.deliver_contacts(world),
-                3 => self.deliver_tasks(world),
-                4 => self.resume_ready(world),
-                5 => self.run_enable_changes(world, 0),
-                6 => self.run_hook_all(world, Lifecycle::FixedTick, 0, dt),
+                #[cfg(feature = "nanite")]
+                3 => self.deliver_finished(world),
+                4 => self.deliver_tasks(world),
+                5 => self.resume_ready(world),
+                6 => self.run_enable_changes(world, 0),
+                7 => self.run_hook_all(world, Lifecycle::FixedTick, 0, dt),
                 _ => Ok(()),
             };
             self.or_later(ran, || Todo::Scripts(part + 1, dt))?;
@@ -1731,6 +1740,8 @@ impl GameplayHost {
                 own_values: false,
                 #[cfg(feature = "nanite")]
                 character: None,
+                #[cfg(feature = "nanite")]
+                time: None,
             });
         }
         if body {
@@ -1995,6 +2006,13 @@ impl GameplayHost {
                     let now = physics.character(id).unwrap_or_default();
                     physics3d::show_character(heap, comp.handle, &mut comp.character, now)?;
                 }
+                #[cfg(feature = "nanite")]
+                if self.is_3d
+                    && comp.ty.kind3d == Some(Kind3D::Animator)
+                    && let Some(animator) = world.get::<Animator3D>(id)
+                {
+                    physics3d::show_animation(heap, comp.handle, &mut comp.time, animator.time())?;
+                }
                 let slot = comp.ty.slot;
                 if same && comp.own_values {
                     debug_assert_ne!(self.registry.component_unchanged(world, id, slot, &comp.shadow), Some(false));
@@ -2054,6 +2072,11 @@ impl GameplayHost {
             if posed {
                 self.writeback_3d(world, id);
             }
+            #[cfg(feature = "nanite")]
+            if self.is_3d {
+                let result = self.animate(world, id);
+                self.trap(result, "Animator3D", None)?;
+            }
             self.writeback_one(world, id, posed);
             if posed && let Some(view) = self.state.views.get_mut(&id) {
                 view.note(self.vm.heap_mut());
@@ -2066,6 +2089,25 @@ impl GameplayHost {
             self.trap(result, "requests", None)?;
         }
         self.touched.changed = changed;
+        Ok(())
+    }
+
+    /// Starts the animations the scripts asked for on this entity.
+    #[cfg(feature = "nanite")]
+    fn animate(&mut self, world: &mut World, id: EntityId) -> Result<(), Trap> {
+        let Some(view) = self.state.views.get_mut(&id) else { return Ok(()) };
+        for comp in view.comps.iter_mut().filter(|comp| comp.ty.kind3d == Some(Kind3D::Animator)) {
+            let started = physics3d::animate(self.vm.heap_mut(), comp.handle, &mut comp.time, world, id)?;
+            let Some(clip) = started else { continue };
+            // The component has these now. Written once more they would start the clip without its fade.
+            for (name, value) in &mut comp.shadow {
+                match name.as_str() {
+                    "clip" => *value = Doc::String(clip.clone()),
+                    "playing" => *value = Doc::Bool(true),
+                    _ => {}
+                }
+            }
+        }
         Ok(())
     }
 
@@ -3055,6 +3097,48 @@ impl GameplayHost {
         })();
         let event = self.trap(event, "on_contact", self.state.instances.get(index))?;
         self.enter("on_contact", Some(owner), |vm| vm.call_closure(closure, &[event])).map(drop)
+    }
+
+    /// Tells the behaviours whose animation reached its end in the last step, in their `on_finished`.
+    #[cfg(feature = "nanite")]
+    fn deliver_finished(&mut self, world: &World) -> Result<(), Halt> {
+        self.space.finished.clear();
+        if self.is_3d && let Some(ends) = world.resources.get::<AnimationEnds3D>() {
+            self.space.finished.extend_from_slice(&ends.0);
+        }
+        self.tell_finished(world, 0, 0)
+    }
+
+    /// Goes on with the clips from `at` on, and there with the instance `from`.
+    #[cfg(feature = "nanite")]
+    fn tell_finished(&mut self, world: &World, at: usize, mut from: usize) -> Result<(), Halt> {
+        for at in at..self.space.finished.len() {
+            let (entity, clip) = self.space.finished[at].clone();
+            let from = std::mem::take(&mut from);
+            // The model is often an entity below the one with the script.
+            let mut above = std::iter::successors(Some(entity), |&id| world.entity(id)?.parent());
+            let told = above.find(|&id| self.state.instances.iter().any(|it| it.entity == id && self.hears(it).is_some()));
+            let Some(own) = told.filter(|&own| self.is_on(world, own)) else { continue };
+            for index in from..self.state.instances.len() {
+                let instance = &self.state.instances[index];
+                let Some(closure) = self.hears(instance).filter(|_| instance.entity == own) else { continue };
+                let owner = (instance.id, own);
+                let clip = Value::Text(clip.as_str().into());
+                let ran = self.enter("on_finished", Some(owner), |vm| vm.call_closure(closure, &[clip]));
+                self.or_later(ran.map(drop), || Todo::Finished(at, index + 1))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The `on_finished` of a behaviour, if it has one.
+    #[cfg(feature = "nanite")]
+    fn hears(&self, instance: &Instance) -> Option<Handle<Closure>> {
+        let Value::Object(object) = instance.object else { return None };
+        match self.vm.heap().object(object).ok()?.get("on_finished") {
+            Some(Value::Closure(closure)) if instance.kind == Kind::Behaviour => Some(*closure),
+            _ => None,
+        }
     }
 
     /// Resumes the `await`s of `thread func` tasks that have finished, without waiting for the

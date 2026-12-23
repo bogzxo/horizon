@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytemuck::Pod;
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use horizon_nanite::gpu::*;
 use horizon_nanite::page::is_root;
 use horizon_nanite::{MeshAsset, NaniteMesh, bvh_levels, gpu_mesh};
@@ -535,7 +535,7 @@ impl Rig {
     /// The simulation goes on: what was drawn becomes the last transform. Call it after all views.
     pub fn end_frame(&mut self) {
         for i in &mut self.world.instances {
-            (i.prev_world, i.prev_max_scale) = (i.world, i.max_scale);
+            i.prev_world = i.world;
         }
     }
 
@@ -562,6 +562,19 @@ impl Rig {
         let ortho = uniform.flags & VIEW_ORTHO != 0;
         assert!(!ortho || uniform.lod_scale > 1e6, "the reference has no orthographic error, so ask for the leaves");
         let near = uniform.near / instance.max_scale;
+        if instance.pose != 0 {
+            // One distance for all of it, and errors that grow with the bones. It is taken in the world, because the space
+            // of a mesh that is squashed has other distances.
+            let [[x, y, z, radius], [.., stretch], _] = self.world.instances[instance.pose as usize].world;
+            let middle = Vec4::new(x, y, z, 1.0);
+            let middle = Vec3::from(instance.world.map(|row| Vec4::from(row).dot(middle)));
+            let away = middle.distance(uniform.camera_pos.into()) / instance.max_scale;
+            let nearest = (away - radius).max(near);
+            let [scale, falloff] = detail_of(uniform, instance);
+            let scale = scale * stretch / (nearest * (nearest * falloff).max(1.0));
+            let cut = mesh.cut_ortho(scale, &|page| resident[page as usize]);
+            return cut.into_iter().map(|c| c + gpu.cluster_base).collect();
+        }
         let cut = reference_cut(mesh, camera, near, detail_of(uniform, instance), &|page| resident[page as usize]);
         cut.into_iter().map(|c| c + gpu.cluster_base).collect()
     }

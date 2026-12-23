@@ -122,6 +122,7 @@ pub fn three_levels() -> NaniteMesh {
         all.reduce(|a, b| [0, 1, 2].map(|i| pick(a[i], b[i]))).unwrap_or_default()
     };
     NaniteMesh {
+        rig: None,
         header: HMeshHeader {
             magic: HMESH_MAGIC,
             version: HMESH_VERSION,

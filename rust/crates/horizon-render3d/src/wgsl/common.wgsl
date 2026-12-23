@@ -18,7 +18,7 @@ struct GpuInstance {                  // 128 bytes
     world: mat3x4<f32>,               // three ROWS of the affine matrix; p' = vec4(p, 1) * world
     prev_world: mat3x4<f32>,
     mesh: u32, material_base: u32, flags: u32, entity: u32,
-    max_scale: f32, prev_max_scale: f32, tint: u32, user: u32,
+    max_scale: f32, pose: u32, tint: u32, user: u32,
 }
 struct GpuMesh {                      // 64 bytes
     bounds_center: vec3<f32>, bounds_radius: f32,
@@ -53,6 +53,7 @@ const INSTANCE_LEAVES = 4194304u; const INSTANCE_SWAYS = 512u;
 const INSTANCE_PHASE_SHIFT = 10u; const INSTANCE_TURN_SHIFT = 16u;
 const CLUSTER_SWAYS = 1024u; const SWAY_SHIFT = 16u; const ROOM_SHIFT = 21u;            // of layout_bits and of the flags of a mesh
 const CLUSTER_MASKED = 256u; const CLUSTER_BRICKS = 512u;      // of layout_bits
+const CLUSTER_BONES = 4096u;          // of layout_bits and of the flags of a mesh
 const PAGE_WORDS = 32768u;            // 128 KiB
 const MAX_TRIANGLES = 124u;
 const QUEUE_CAP = 262144u; const CLUSTER_CAP = 1048576u;

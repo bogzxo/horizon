@@ -8,11 +8,14 @@
 //! are filled by their own slots.
 #![forbid(unsafe_code)]
 
+use std::sync::Arc;
+
 use glam::{Vec2, Vec3};
 
 pub mod generate;
 pub mod import;
 pub mod primitives;
+pub mod rig;
 pub mod weld;
 
 /// How a slot's triangles reach the screen. The cooker never mixes the two in one cluster.
@@ -47,6 +50,10 @@ pub struct TriMesh {
     /// One slot a triangle, an index into `slots`.
     pub triangle_slots: Vec<u8>,
     pub slots: Vec<MaterialSlot>,
+    /// By vertex, the bones it goes with. Empty for a mesh that doesn't move in itself.
+    pub influences: Vec<rig::Influence>,
+    /// What `influences` name, and how it can move.
+    pub rig: Option<Arc<rig::Rig>>,
 }
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -83,6 +90,10 @@ impl TriMesh {
                 return Err(MeshError::AttributeCount { what, positions, count });
             }
         }
+        let bones = if self.influences.is_empty() { positions } else { self.influences.len() };
+        if bones != positions {
+            return Err(MeshError::AttributeCount { what: "influences", positions, count: bones });
+        }
         if self.triangle_slots.len() != self.indices.len() {
             return Err(MeshError::SlotCount { triangles: self.indices.len(), slots: self.triangle_slots.len() });
         }
@@ -115,6 +126,7 @@ mod tests {
             indices: vec![[0, 1, 2]],
             triangle_slots: vec![0],
             slots: vec![MaterialSlot::opaque("Default")],
+            ..TriMesh::default()
         }
     }
 

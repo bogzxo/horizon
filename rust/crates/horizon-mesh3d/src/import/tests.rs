@@ -6,6 +6,7 @@ use glam::{Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::*;
+use crate::rig;
 
 /// Files in memory. Also remembers what was asked for.
 #[derive(Default)]
@@ -850,4 +851,105 @@ fn the_parts_of_an_open_model_are_the_same_and_read_it_once() {
     }
     assert!(open.materials_of("Lamp").is_err() && open.part("Lamp", &[]).is_err());
     assert!(OpenModel::open("a.obj", b"v 0 0 0", &files).is_err());
+}
+
+/// The square with its left side on a hip and its right side on an arm, which turns by a quarter within a second.
+fn waving_square() -> (Value, Vec<u8>) {
+    let (mut json, mut blob) = square();
+    let mut add = |bytes: Vec<u8>, component: u32, count: usize, kind: &str| {
+        blob.resize(blob.len().next_multiple_of(4), 0);
+        let view = json!({"buffer": 0, "byteOffset": blob.len(), "byteLength": bytes.len()});
+        blob.extend(bytes);
+        let views = json["bufferViews"].as_array_mut().unwrap();
+        views.push(view);
+        let accessor = json!({"bufferView": views.len() - 1, "componentType": component, "count": count, "type": kind});
+        let accessors = json["accessors"].as_array_mut().unwrap();
+        accessors.push(accessor);
+        accessors.len() - 1
+    };
+    let joints = add([[0, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [0, 0, 0, 0u8]].concat(), 5121, 4, "VEC4");
+    let weights = add(floats(&[1.0, 0.0, 0.0, 0.0].repeat(4)), 5126, 4, "VEC4");
+    let back = |x: f32| [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., x, -1., 0., 1.];
+    let binds = add(floats(&[back(0.0), back(-1.0)].concat()), 5126, 2, "MAT4");
+    let times = add(floats(&[0.0, 1.0]), 5126, 2, "SCALAR");
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let turns = add(floats(&[0., 0., 0., 1., 0., 0., half, half]), 5126, 2, "VEC4");
+    json["buffers"][0]["byteLength"] = blob.len().into();
+    json["meshes"][0]["primitives"][0]["attributes"]["JOINTS_0"] = joints.into();
+    json["meshes"][0]["primitives"][0]["attributes"]["WEIGHTS_0"] = weights.into();
+    json["skins"] = json!([{"joints": [2, 1], "inverseBindMatrices": binds}]);
+    // The arm comes before its parent in the file.
+    json["nodes"] = json!([
+        {"mesh": 0, "skin": 0, "translation": [50, 0, 0]},
+        {"name": "arm", "translation": [1, 0, 0]},
+        {"name": "hip", "translation": [0, 1, 0], "children": [1]},
+    ]);
+    json["scenes"][0]["nodes"] = json!([0, 2]);
+    json["animations"] = json!([{
+        "name": "Wave",
+        "samplers": [{"input": times, "output": turns}],
+        "channels": [{"sampler": 0, "target": {"node": 1, "path": "rotation"}}],
+    }]);
+    (json, blob)
+}
+
+#[test]
+fn skins_and_clips_are_read() {
+    let (json, blob) = waving_square();
+    let model = load(&json, &blob).unwrap();
+    check(&model);
+    assert!(model.warnings.is_empty(), "{:?}", model.warnings);
+    let skin = &model.skins[model.nodes.iter().find_map(|node| node.skin).unwrap()];
+    let names: Vec<_> = skin.joints.iter().map(|(node, _)| model.nodes[*node].name.as_str()).collect();
+    assert_eq!(names, ["hip", "arm"]);
+    assert_eq!(skin.joints[1].1.translation, glam::Vec3A::new(-1.0, -1.0, 0.0));
+    let mesh = &model.meshes[0].mesh;
+    for (point, influence) in mesh.positions.iter().zip(&mesh.influences) {
+        assert_eq!(*influence, rig::Influence::stiff(point.x as u8), "{point}");
+    }
+    let clip = &model.clips[0];
+    assert_eq!((clip.name.as_str(), clip.seconds, clip.tracks.len()), ("Wave", 1.0, 1));
+    assert_eq!(model.nodes[clip.tracks[0].0 as usize].name, "arm");
+}
+
+#[test]
+fn broken_skins_and_clips_give_errors_or_stand_still() {
+    let far = json!(1_000_000);
+    for (path, value) in [
+        ("/skins/0/joints/1", far.clone()),
+        ("/skins/0/inverseBindMatrices", far.clone()),
+        ("/skins/0/inverseBindMatrices", json!(0)),
+        ("/animations/0/channels/0/target/node", far.clone()),
+        ("/animations/0/channels/0/sampler", far.clone()),
+        ("/animations/0/samplers/0/input", far.clone()),
+        ("/animations/0/samplers/0/output", json!(1)),
+        ("/animations/0/samplers/0/input", json!(0)),
+        ("/nodes/0/skin", far.clone()),
+        ("/meshes/0/primitives/0/attributes/JOINTS_0", json!(0)),
+        ("/meshes/0/primitives/0/attributes/WEIGHTS_0", json!(1)),
+        ("/accessors/3/count", json!(3)),
+    ] {
+        let (mut json, blob) = waving_square();
+        *json.pointer_mut(path).unwrap() = value;
+        if let Ok(model) = load(&json, &blob) {
+            check(&model);
+            for (_, track) in model.clips.iter().flat_map(|clip| &clip.tracks) {
+                let whole = match track {
+                    rig::Track::Rotation(keys) => keys.is_whole(),
+                    rig::Track::Translation(keys) | rig::Track::Scale(keys) => keys.is_whole(),
+                };
+                assert!(whole, "{path}");
+            }
+        }
+    }
+    // Numbers that are none, or joints there are none of.
+    let (json, blob) = waving_square();
+    for at in (92..blob.len() - 4).step_by(4) {
+        let mut blob = blob.clone();
+        blob[at..at + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        if let Ok(model) = load(&json, &blob) {
+            check(&model);
+            assert!(model.skins.iter().flat_map(|skin| &skin.joints).all(|(_, bind)| bind.is_finite()), "{at}");
+        }
+    }
 }

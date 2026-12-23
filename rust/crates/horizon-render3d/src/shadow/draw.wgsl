@@ -112,14 +112,14 @@ const OUTSIDE = vec4<f32>(2.0, 2.0, 0.0, 1.0);
 fn whole(pulled: Pulled, corner: u32) -> PageOut {
     if pulled.data == NONE { return PageOut(OUTSIDE, vec2<u32>(0u)); }
     let window = window_of(pulled);
-    let world = to_world(instances[pulled.item.instance].world, position(pulled.data, pulled.corners[corner]));
+    let world = to_world(instances[pulled.item.instance].world, placed(pulled.item.cluster, pulled.data, pulled.corners[corner], pulled.item.instance));
     return PageOut(into_atlas(window, world), window.corner);
 }
 fn whole_masked(pulled: Pulled, corner: u32) -> MaskedPageOut {
     if pulled.data == NONE { return MaskedPageOut(OUTSIDE, vec2<u32>(0u), 0u, vec2<f32>(0.0)); }
     let window = window_of(pulled);
     let which = pulled.corners[corner];
-    let world = to_world(instances[pulled.item.instance].world, position(pulled.data, which));
+    let world = to_world(instances[pulled.item.instance].world, placed(pulled.item.cluster, pulled.data, which, pulled.item.instance));
     return MaskedPageOut(into_atlas(window, world), window.corner, pulled.material, uv_of(pulled.item.cluster, pulled.data, which));
 }
 
@@ -194,7 +194,7 @@ fn cut_triangle(corners: array<Corner, 3>, window: Window, wanted: u32) -> Corne
 fn corners_of(pulled: Pulled, window: Window, with_uv: bool) -> array<Corner, 3> {
     var corners: array<Corner, 3>;
     for (var i = 0u; i < 3u; i++) {
-        let world = to_world(instances[pulled.item.instance].world, position(pulled.data, pulled.corners[i]));
+        let world = to_world(instances[pulled.item.instance].world, placed(pulled.item.cluster, pulled.data, pulled.corners[i], pulled.item.instance));
         corners[i].clip = into_atlas(window, world);
         if with_uv { corners[i].uv = uv_of(pulled.item.cluster, pulled.data, pulled.corners[i]); }
     }

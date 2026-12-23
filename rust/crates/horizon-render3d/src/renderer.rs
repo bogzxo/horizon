@@ -1510,7 +1510,7 @@ mod tests {
                 flags: INSTANCE_VISIBLE,
                 entity: 100 + i,
                 max_scale: 1.0,
-                prev_max_scale: 1.0,
+                pose: 0,
                 ..Zeroable::zeroed()
             }
         }

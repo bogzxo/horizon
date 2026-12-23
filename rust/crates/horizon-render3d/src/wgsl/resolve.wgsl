@@ -82,7 +82,7 @@ struct Hit {
     world: mat3x3<f32>,               // camera-relative
     lambda: Lambda,
 }
-/// The corners of its triangle in the space of the mesh, bent by the wind of this frame or of the last one.
+/// The corners of its triangle in the space of the mesh, bent by the wind or the bones of this frame or of the last one.
 fn hit_corners(h: Hit, before: bool) -> mat3x3<f32> {
     return mat3x3<f32>(bent(h.cluster, h.data, h.vertices.x, h.instance, before),
         bent(h.cluster, h.data, h.vertices.y, h.instance, before), bent(h.cluster, h.data, h.vertices.z, h.instance, before));
@@ -139,8 +139,8 @@ fn surface_of(h: Hit) -> Surface {
     let e1 = h.world[1] - h.world[0];
     let e2 = h.world[2] - h.world[0];
     s.face = normalize(cross(e1, e2)) * mirrored;
-    let n = mat3x3<f32>(normal_of(h.cluster, h.data, v.x), normal_of(h.cluster, h.data, v.y),
-        normal_of(h.cluster, h.data, v.z)) * l.value;
+    let n = mat3x3<f32>(posed_normal(h.cluster, h.data, v.x, h.instance), posed_normal(h.cluster, h.data, v.y, h.instance),
+        posed_normal(h.cluster, h.data, v.z, h.instance)) * l.value;
     // Cofactors give the inverse transpose: right for any non-uniform scale, with no second matrix stored.
     let r = instances[h.instance].world;
     let k = 1.0 / instances[h.instance].max_scale;                   // or the squares of small scales vanish
@@ -172,12 +172,13 @@ fn surface_of(h: Hit) -> Surface {
     let across = cross(s.normal, s.tangent);
     s.bitangent = across * select(1.0, -1.0, dot(across, along_v) > 0.0);
 
-    // An instance without a tint has 0 there. A cluster has two attribute words, one more for colours and a last one for
-    // the wind.
+    // An instance without a tint has 0 there. A cluster has two attribute words, one more for colours and last
+    // one for the wind or two for bones.
     let tint = instances[h.instance].tint;
     s.color = select(unpack4x8unorm(tint), vec4<f32>(1.0), tint == 0u);
     let words = attribute_words(h.cluster);
-    if words - ((headers[h.cluster].layout_bits / CLUSTER_SWAYS) & 1u) > 2u {
+    let bits = headers[h.cluster].layout_bits;
+    if words - ((bits / CLUSTER_SWAYS) & 1u) - ((bits / CLUSTER_BONES) & 1u) * 2u > 2u {
         let at = h.data + PREFIX_WORDS + vertex_count(h.cluster) * 2u + 2u;
         s.color *= unpack4x8unorm(geometry_heap[at + v.x * words]) * l.value.x + unpack4x8unorm(geometry_heap[at + v.y * words]) * l.value.y
             + unpack4x8unorm(geometry_heap[at + v.z * words]) * l.value.z;
@@ -210,7 +211,7 @@ fn from_eye(m: mat3x4<f32>, p: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
 fn motion_of(h: Hit) -> vec2<f32> {
     let local = h.local * h.lambda.value;
     var local_before = local;
-    if sways(h.cluster, h.instance) { local_before = hit_corners(h, true) * h.lambda.value; }
+    if sways(h.cluster, h.instance) || is_posed(h.cluster, h.instance) { local_before = hit_corners(h, true) * h.lambda.value; }
     let before = from_eye(instances[h.instance].prev_world, local_before, view.prev_camera_pos);
     let now = from_eye(instances[h.instance].world, local, view.camera_pos);
     return motion_from(vec4<f32>(before, 1.0), vec4<f32>(now, 1.0));
