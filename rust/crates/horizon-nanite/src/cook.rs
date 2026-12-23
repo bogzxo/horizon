@@ -43,13 +43,27 @@ mod native {
         mesh.validate()?;
         let (mut surface, faces) = weld(mesh, options, jobs)?;
         let mut sway = 0;
-        if let Some(kind) = options.plant {
-            let (whole, words) = crate::wind::weigh(surface, &faces, kind, jobs)?;
+        if let Some(plant) = options.plant {
+            let (whole, words, leaf) = crate::wind::weigh(surface, &faces, plant.kind, jobs)?;
             surface = whole;
-            surface.sways = words;
-            // A twentieth of the height, rounded down to a power of two.
             let height = (surface.room[1].y - surface.room[0].y).max(20.0);
-            sway = crate::sway_bits(((height / 20.0) as u32).ilog2(), surface.step);
+            // How far the strongest gust of a storm carries the top, the end of a branch and the tip of a large leaf.
+            let far = match plant.kind {
+                crate::PlantKind::Grass => [0.6 * height, 0.0, 0.06 * height],
+                crate::PlantKind::Bush => [0.25 * height, 0.1 * height, 0.35 * leaf],
+                crate::PlantKind::Tree => [0.08 * height, 0.05 * height, 0.35 * leaf],
+            }
+            .map(|far| far * f64::from(plant.sway()));
+            let steps = far.into_iter().fold(1.0, f64::max).log2().ceil();
+            let [stem, branch, leaf] = far.map(|far| far / steps.exp2());
+            let part = |weight: u32, share: f64| (f64::from(weight) * share).round() as u32;
+            let scaled = |word: u32| {
+                let of = read_sway_word(word);
+                let (stem, branch, leaf) = (part(of.stem, stem), part(of.branch, branch), part(of.leaf, leaf));
+                crate::payload::sway_word(crate::payload::SwayWord { stem, branch, leaf, ..of })
+            };
+            surface.sways = words.into_iter().map(scaled).collect();
+            sway = crate::sway_bits(steps as u32, surface.step);
         }
         let words = vertex_layout(mesh.colors.is_some(), options.plant.is_some());
         jobs.reached(0.05);
@@ -843,7 +857,7 @@ mod tests {
     /// Coarser levels take leaves away and let others grow, and still no seam may open in the wind.
     #[test]
     fn all_levels_of_a_plant_sway_alike() {
-        let options = CookOptions { plant: Some(PlantKind::Tree), ..CookOptions::default() };
+        let options = CookOptions { plant: Some(PlantKind::Tree.into()), ..CookOptions::default() };
         let mesh = cook(&plant(), &options, &WorkScheduler::new(4)).unwrap();
         let mut words = HashMap::new();
         for (id, header) in mesh.clusters.iter().enumerate() {
@@ -860,7 +874,8 @@ mod tests {
         let (steps, room) = (mesh.header.flags >> SWAY_SHIFT & 31, mesh.header.flags >> ROOM_SHIFT & 31);
         let metres = mesh.header.grid_step * (1u32 << steps) as f32;
         let height = mesh.header.bounds_max[1] - mesh.header.bounds_min[1];
-        assert!((height / 41.0..=height / 19.0).contains(&metres), "{metres} m of {height}");
+        // The top of a tree goes the farthest, a twelfth of the height, and that is rounded up to a power of two.
+        assert!((height * 0.079..height * 0.161).contains(&metres), "{metres} m of {height}");
         assert!(metres <= 2f32.powi(room as i32 - 16) && metres > 2f32.powi(room as i32 - 18));
     }
 

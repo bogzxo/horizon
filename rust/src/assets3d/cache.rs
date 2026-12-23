@@ -54,7 +54,7 @@ impl Key {
             .number(HMESH_VERSION)
             .number(collision_error.to_bits())
             .number(min_grid_step.to_bits())
-            .number(plant.map_or(0, |kind| kind as u32 + 1))
+            .number(plant.map_or(0, |plant| plant.number()))
     }
 
     pub fn finish(self) -> CookId {
