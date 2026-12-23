@@ -1,14 +1,15 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use horizon_atlas::{AsepriteFile, SpriteSheetDefinition};
 use horizon_content::source::ListenerId;
 use horizon_content::{
-    AssetCache, AssetScope, ContentError, ContentStore, FoundContent, ReloadWatcher, run_script,
+    AssetCache, AssetScope, ContentError, ContentStore, FoundContent, ReloadWatcher,
 };
 use horizon_graphics::{Filter, FloatImage, Font, Image};
-use horizon_hidl::Value;
+use horizon_ui::layout_script::LayoutDocument;
 
 use super::catalog::{CatalogError, GameSceneCatalog};
 use super::documents::{PrefabSpec, SceneSpec};
@@ -39,6 +40,10 @@ struct Inner {
     definitions: AssetCache<SpriteSheetDefinition>,
     scenes: AssetCache<SceneSpec>,
     prefabs: AssetCache<PrefabSpec>,
+    /// Also those with a mistake, which is said once and not looked for in every tick.
+    layouts: AssetCache<Result<Arc<LayoutDocument>, String>>,
+    /// How often something was taken out because its file changed.
+    changes: AtomicU64,
     /// Included file (canonical path) to the documents that read it.
     dependents: Mutex<HashMap<String, HashSet<String>>>,
     watcher: Mutex<Option<ReloadWatcher>>,
@@ -84,8 +89,10 @@ impl Inner {
                 + self.fonts.invalidate_path(path)
                 + self.definitions.invalidate_path(path)
                 + self.scenes.invalidate_path(path)
-                + self.prefabs.invalidate_path(path);
+                + self.prefabs.invalidate_path(path)
+                + self.layouts.invalidate_path(path);
         }
+        self.changes.fetch_add(1, Ordering::Relaxed);
         dropped
     }
 }
@@ -157,6 +164,8 @@ impl Assets2D {
             definitions: AssetCache::new(),
             scenes: AssetCache::new(),
             prefabs: AssetCache::new(),
+            layouts: AssetCache::new(),
+            changes: AtomicU64::new(0),
             dependents: Mutex::new(HashMap::new()),
             watcher: Mutex::new(cfg!(not(target_arch = "wasm32")).then(ReloadWatcher::new)),
             listener: Mutex::new(None),
@@ -217,6 +226,7 @@ impl Assets2D {
             + i.definitions.len()
             + i.scenes.len()
             + i.prefabs.len()
+            + i.layouts.len()
     }
 
     /// Releases everything only `scope` used and runs its finalizers. Idempotent.
@@ -229,7 +239,8 @@ impl Assets2D {
             + i.fonts.release_scope(scope)
             + i.definitions.release_scope(scope)
             + i.scenes.release_scope(scope)
-            + i.prefabs.release_scope(scope);
+            + i.prefabs.release_scope(scope)
+            + i.layouts.release_scope(scope);
         ReleaseReport {
             freed,
             finalizers: scope.finalize(),
@@ -477,7 +488,7 @@ impl Assets2D {
         ))
     }
 
-    /// A parsed `.scene.hor` (its `scene` object). Spawn it with [`SceneSpec::apply`].
+    /// A parsed `.scene.hor` (one that starts with `scene 2d` or `scene 3d`). Spawn it with [`SceneSpec::apply`].
     pub fn scene_spec(
         &self,
         path: &str,
@@ -485,18 +496,11 @@ impl Assets2D {
     ) -> Result<Arc<SceneSpec>, AssetError> {
         self.cached(&self.inner.scenes, "scene", path, scope, |found| {
             let text = self.read_text(found)?;
-            if super::documents_v2::kind(&text).is_some() {
-                return self.read_v2(found, &text, AssetKind::Scene, |document, path, load| {
-                    document.scene(path, load)
-                });
-            }
-            let value = self.document(found, "scene", AssetKind::Scene)?;
-            SceneSpec::from_value(&value)
-                .map_err(|e| AssetError::decode(&found.path, AssetKind::Scene, e))
+            self.read_v2(found, &text, AssetKind::Scene, |document, path, load| document.scene(path, load))
         })
     }
 
-    /// A parsed `.prefab.hor` (its `prefab` object). Spawn it with [`PrefabSpec::instantiate`].
+    /// A parsed `.prefab.hor` (one that starts with `prefab 2d` or `prefab 3d`). Spawn it with [`PrefabSpec::instantiate`].
     pub fn prefab_spec(
         &self,
         path: &str,
@@ -504,14 +508,7 @@ impl Assets2D {
     ) -> Result<Arc<PrefabSpec>, AssetError> {
         self.cached(&self.inner.prefabs, "prefab", path, scope, |found| {
             let text = self.read_text(found)?;
-            if super::documents_v2::kind(&text).is_some() {
-                return self.read_v2(found, &text, AssetKind::Prefab, |document, path, load| {
-                    document.prefab(path, load)
-                });
-            }
-            let value = self.document(found, "prefab", AssetKind::Prefab)?;
-            PrefabSpec::from_value(&value)
-                .map_err(|e| AssetError::decode(&found.path, AssetKind::Prefab, e))
+            self.read_v2(found, &text, AssetKind::Prefab, |document, path, load| document.prefab(path, load))
         })
     }
 
@@ -520,6 +517,21 @@ impl Assets2D {
     pub(crate) fn scene_from_text(&self, path: &str, text: &str) -> Result<SceneSpec, AssetError> {
         let found = self.store().find(path);
         self.expand_v2(&found, text, AssetKind::Scene, |document, path, load| document.scene(path, load)).0
+    }
+
+    /// A layout, `*.layout.hor`. The error says what is wrong with it and where.
+    pub fn layout(&self, path: &str, scope: Option<&AssetScope>) -> Result<Arc<LayoutDocument>, String> {
+        let layout = self.cached(&self.inner.layouts, "layout", path, scope, |found| {
+            let text = self.read_text(found)?;
+            Ok(LayoutDocument::parse(&text).map(Arc::new).map_err(|error| error.to_string()))
+        });
+        let layout = layout.map_err(|error| error.to_string())?;
+        (*layout).clone().map_err(|error| format!("{path}:{error}"))
+    }
+
+    /// Another number whenever something that was loaded has to be loaded again.
+    pub(crate) fn changes(&self) -> u64 {
+        self.inner.changes.load(Ordering::Relaxed)
     }
 
     fn read_v2<T>(
@@ -567,12 +579,7 @@ impl Assets2D {
             };
             let found = self.store().find(&path);
             let text = self.read_text(&found).map_err(|error| error.to_string())?;
-            let doc = if super::documents_v2::kind(&text).is_some() {
-                super::DocumentV2::parse(&text)?
-            } else {
-                let value = self.document(&found, "prefab", AssetKind::Prefab).map_err(|error| error.to_string())?;
-                super::PrefabSpec::from_value(&value)?.to_document()?
-            };
+            let doc = super::DocumentV2::parse(&text)?;
             dependencies.push(found.path.clone());
             Ok((found.path, doc))
         };
@@ -580,26 +587,6 @@ impl Assets2D {
             .and_then(|document| expand(document, &found.path, &mut load))
             .map_err(|error| AssetError::decode(&found.path, kind, error));
         (output, dependencies)
-    }
-
-    /// Runs a document script and takes its `name` global, tracking what it included.
-    fn document(
-        &self,
-        found: &FoundContent,
-        name: &str,
-        kind: AssetKind,
-    ) -> Result<Value, AssetError> {
-        let run = run_script(self.store(), &found.path, |call, _| {
-            Err(format!("`{call}` is not available in a {name} document"))
-        })?;
-        self.depend(&found.path, &run.includes);
-        run.global(name).cloned().ok_or_else(|| {
-            AssetError::decode(
-                &found.path,
-                kind,
-                format!("the file must declare `let {name} = {{ ... }};`"),
-            )
-        })
     }
 
     /// The project's [`GameSceneCatalog`]: the `scenes.hor` in `directory` (empty for the root of
@@ -611,6 +598,11 @@ impl Assets2D {
     /// A text file, uncached.
     pub fn text(&self, path: &str) -> Result<String, AssetError> {
         self.read_text(&self.store().find(path))
+    }
+
+    /// The bytes of a file, uncached.
+    pub(crate) fn bytes(&self, path: &str) -> Result<Vec<u8>, AssetError> {
+        self.read_limited(&self.store().find(path))
     }
 
     fn read_text(&self, found: &FoundContent) -> Result<String, AssetError> {

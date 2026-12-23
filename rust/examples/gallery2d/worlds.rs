@@ -81,11 +81,16 @@ pub(super) fn load(cellar: bool) -> Result<Room, String> {
     let assets = Assets2D::new(Arc::new(ContentStore::new(Arc::new(src))));
     let mut world = World::new();
     let scope = SceneAssets::install(&mut world, &assets, "gallery");
-    let spec=SceneSpec::parse(&r#"let scene={name:"gallery",entities:[
-{name:"room",type:"TileMap",properties:{Asset:"town.tmx",Collision:false,CastShadows:true,EmitLights:true,SilhouetteShadows:true}},
-{name:"eye",type:"Camera"},
-{name:"listener",type:"Horizon.Audio.AudioListener2D"},
-{name:"pulse",type:"Audio"}]};"#.replace("town.tmx",if cellar{"cellar.tmx"}else{"town.tmx"})).map_err(|e|format!("{e:?}"))?;
+    let spec=SceneSpec::parse(&r#"scene 2d
+entity room {
+    Tilemap2D map {
+        asset: "town.tmx", collision: false, cast_shadows: true, emit_lights: true, silhouette_shadows: true,
+    },
+}
+entity eye { Camera2D camera {} }
+entity listener { AudioListener2D listener {} }
+entity pulse { AudioSource2D sound {} }
+"#.replace("town.tmx",if cellar{"cellar.tmx"}else{"town.tmx"})).map_err(|e|format!("{e:?}"))?;
     let report = spec.apply_with(&mut world, &Registry::standard(), Some(&scope));
     if !report.is_clean() {
         return Err(format!("{report:?}"));

@@ -88,7 +88,7 @@ entity Hero { at: (0, 0.6, 0), Walker walker { stride: 2 }, Marks marks {}, Rigi
 entity Guard { at: (3, 1, 0), Patrol patrol {}, RigidBody3D body {}, Collider3D hull {} }
 entity Lamp { at: (0, 9, 0), Patrol patrol { pace: 5 }, Walker walker {} }
 "#;
-const DRONE: &str = "prefab 3d\nentity Drone { tag: \"drone\", Patrol patrol { pace: 7 }, Walker walker { stride: 4 } }\n";
+const DRONE: &str = "prefab 3d\nentity Drone { tag: drone, Patrol patrol { pace: 7 }, Walker walker { stride: 4 } }\n";
 
 struct Files(BTreeMap<String, Vec<u8>>);
 impl ProjectFiles for Files {

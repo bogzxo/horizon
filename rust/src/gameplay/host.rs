@@ -48,6 +48,7 @@ use crate::assets2d::{
     ComponentNames, PrefabOverrides, PropertyKind, Registry, SceneAssets, project_layers, standard_snapshot_codecs,
 };
 
+mod hud;
 mod stops;
 pub use stops::Went;
 use stops::{Halt, Stops, Todo};
@@ -55,6 +56,7 @@ mod touched;
 pub(super) use touched::Shelter;
 use touched::{Above, Touched};
 use crate::components2d::Hit2DEvent as Hit;
+use crate::layouts::SceneLayouts;
 
 /// The prelude's path. Every user module imports `spawn` and `destroy` from it.
 pub const PRELUDE_PATH: &str = "horizon.hor";
@@ -512,6 +514,8 @@ pub struct GameplayHost {
     above: Above,
     /// See [`Self::look_at_everything`].
     everything: bool,
+    /// Whether entities came or went since the layouts were last shown.
+    other_entities: bool,
     /// What a debugger needs to stop in the middle of a tick.
     stops: Stops,
     #[cfg(feature = "nanite")]
@@ -1166,6 +1170,7 @@ impl GameplayHost {
             touched: Touched::default(),
             above: Above::default(),
             everything: false,
+            other_entities: true,
             stops: Stops::default(),
             #[cfg(feature = "nanite")]
             space,
@@ -1679,6 +1684,7 @@ impl GameplayHost {
         }
         self.state.order = order;
         self.touched.forget();
+        self.other_entities = true;
         #[cfg(feature = "nanite")]
         self.note_entities();
         self.rebuild_indexes(world)
@@ -3483,6 +3489,7 @@ impl GameplayHost {
         self.reap(world);
         if self.state.tick == 0 && self.scene_paths.is_empty() {
             self.note_scene_paths(world);
+            SceneLayouts::play(world);
             // The first scripts can ask about the world as it was loaded.
             #[cfg(feature = "nanite")]
             if self.is_3d {
@@ -3507,10 +3514,11 @@ impl GameplayHost {
         let ran = self.run_frame(world, dt);
         let ran = self.or_later(ran, || Todo::EndTick);
         self.concluded(ran)?;
-        match self.is_stopped() {
-            true => Ok(()),
-            false => self.keep_tick(world),
+        if self.is_stopped() {
+            return Ok(());
         }
+        self.show_layouts(world);
+        self.keep_tick(world)
     }
 
     /// Stores the tick's state in the history.
@@ -3654,6 +3662,8 @@ impl GameplayHost {
             self.note_entities();
             self.space.cut = true;
         }
+        self.other_entities = true;
+        self.show_layouts(world);
         Ok(())
     }
 

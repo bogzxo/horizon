@@ -161,57 +161,57 @@ fn required<'a>(props: &'a [(String, Value)], key: &str) -> Result<&'a str, Stri
         .ok_or_else(|| format!("`{key}` is needed"))
 }
 
-/// Qualified scene references resolve exactly. Register the authored names
-/// so the dungeon's custom factories handle their own properties.
+/// What the components of the dungeon's scene are. Their names are the example's own, so nothing of the engine
+/// is meant by them.
 pub fn registry(textures: &Rc<Textures>) -> Registry {
     let mut registry = Registry::new();
 
     registry.entity("Horizon.Engine.SceneNode2D", |_, _, _| Ok(()));
 
-    registry.component("Gameplay2D.DungeonRules", |world, id, props| {
+    registry.component("DungeonRules", |world, id, props| {
         world.add(
             id,
             DungeonRules {
-                pixel: number(props, "Pixel", 3.0).max(0.1),
-                max_health: number(props, "MaxHealth", 5.0).round() as i32,
-                mercy: number(props, "Mercy", 1.1),
-                slime_sight: number(props, "SlimeSight", 105.0),
-                slime_hop: number(props, "SlimeHop", 92.0),
-                slime_rest: number(props, "SlimeRest", 0.85),
-                spark_speed: number(props, "SparkSpeed", 215.0),
-                spark_life: number(props, "SparkLife", 1.3),
-                spark_every: number(props, "SparkEvery", 0.26),
-                blast: number(props, "Blast", 46.0),
-                blast_push: number(props, "BlastPush", 150.0),
-                kindle: number(props, "Kindle", 24.0),
-                burst: number(props, "Burst", 20.0),
+                pixel: number(props, "pixel", 3.0).max(0.1),
+                max_health: number(props, "max_health", 5.0).round() as i32,
+                mercy: number(props, "mercy", 1.1),
+                slime_sight: number(props, "slime_sight", 105.0),
+                slime_hop: number(props, "slime_hop", 92.0),
+                slime_rest: number(props, "slime_rest", 0.85),
+                spark_speed: number(props, "spark_speed", 215.0),
+                spark_life: number(props, "spark_life", 1.3),
+                spark_every: number(props, "spark_every", 0.26),
+                blast: number(props, "blast", 46.0),
+                blast_push: number(props, "blast_push", 150.0),
+                kindle: number(props, "kindle", 24.0),
+                burst: number(props, "burst", 20.0),
             },
         );
         Ok(())
     });
 
-    registry.component("Horizon.Physics.PhysicsWorld", |world, id, props| {
+    registry.component("DungeonFloor", |world, id, props| {
         let physics = world.resources.get_or_default::<PhysicsWorld2D>();
         physics
             .world
-            .set_gravity(pair(props, "Gravity", Vec2::new(0.0, -980.0)));
+            .set_gravity(pair(props, "gravity", Vec2::new(0.0, -980.0)));
         physics
             .world
-            .set_bodies_push(flag(props, "BodiesPush", false));
-        let hz = number(props, "StepHz", 120.0).max(1.0);
+            .set_bodies_push(flag(props, "bodies_push", false));
+        let hz = number(props, "step_hz", 120.0).max(1.0);
         world.add(id, PhysicsStep2D::new(1.0 / hz));
         Ok(())
     });
 
     registry.component(
-        "Horizon.Physics.CharacterController2D",
+        "Walker",
         |world, id, props| {
-            let size = pair(props, "Size", Vec2::new(10.0, 8.0));
+            let size = pair(props, "size", Vec2::new(10.0, 8.0));
             let mut controller =
-                CharacterControllerComponent2D::new(size, flag(props, "TopDown", false));
-            controller.max_speed = number(props, "MaxSpeed", controller.max_speed);
-            controller.acceleration = number(props, "Acceleration", controller.acceleration);
-            controller.deceleration = number(props, "Deceleration", controller.deceleration);
+                CharacterControllerComponent2D::new(size, flag(props, "top_down", false));
+            controller.max_speed = number(props, "max_speed", controller.max_speed);
+            controller.acceleration = number(props, "acceleration", controller.acceleration);
+            controller.deceleration = number(props, "deceleration", controller.deceleration);
             world.add(id, controller);
             Ok(())
         },
@@ -219,14 +219,14 @@ pub fn registry(textures: &Rc<Textures>) -> Registry {
 
     let for_sprites = Rc::clone(textures);
     registry.component(
-        "Horizon.Rendering.Spriting.SpriteRenderer",
+        "Picture",
         move |world, id, props| {
-            let texture = for_sprites.get(required(props, "Image")?)?;
-            let cell = pair(props, "Cell", texture.size());
+            let texture = for_sprites.get(required(props, "image")?)?;
+            let cell = pair(props, "cell", texture.size());
             let first = SpriteFrame::new(texture, Rect::new(0.0, 0.0, cell.x, cell.y));
             let mut sprite =
-                SpriteRenderer::new(first).layer(number(props, "Layer", 0.0).round() as i32);
-            sprite.offset = pair(props, "Offset", Vec2::ZERO);
+                SpriteRenderer::new(first).layer(number(props, "layer", 0.0).round() as i32);
+            sprite.offset = pair(props, "offset", Vec2::ZERO);
             world.add(id, sprite);
             Ok(())
         },
@@ -234,12 +234,12 @@ pub fn registry(textures: &Rc<Textures>) -> Registry {
 
     let for_clips = Rc::clone(textures);
     registry.component(
-        "Horizon.Rendering.Spriting.SpriteAnimator",
+        "PictureClips",
         move |world, id, props| {
-            let texture = for_clips.get(required(props, "Image")?)?;
-            let cell = pair(props, "Cell", texture.size());
+            let texture = for_clips.get(required(props, "image")?)?;
+            let cell = pair(props, "cell", texture.size());
             let mut animator = SpriteAnimator::new();
-            for clip in find(props, "Clips")
+            for clip in find(props, "clips")
                 .and_then(Value::as_array)
                 .unwrap_or_default()
             {
@@ -266,17 +266,17 @@ pub fn registry(textures: &Rc<Textures>) -> Registry {
         },
     );
 
-    registry.component("Horizon.Rendering.Lighting.Light2D", |world, id, props| {
+    registry.component("Lamp", |world, id, props| {
         let defaults = Light2D::default();
         let light = Light2D {
-            color: triple(props, "Color", defaults.color),
-            radius: number(props, "Radius", defaults.radius),
-            intensity: number(props, "Intensity", defaults.intensity),
-            size: number(props, "Size", defaults.size),
-            flicker: number(props, "Flicker", defaults.flicker),
-            sprite_shadow: number(props, "SpriteShadow", defaults.sprite_shadow),
-            glow: number(props, "Glow", defaults.glow),
-            enabled: flag(props, "Enabled", true),
+            color: triple(props, "color", defaults.color),
+            radius: number(props, "radius", defaults.radius),
+            intensity: number(props, "intensity", defaults.intensity),
+            size: number(props, "size", defaults.size),
+            flicker: number(props, "flicker", defaults.flicker),
+            sprite_shadow: number(props, "sprite_shadow", defaults.sprite_shadow),
+            glow: number(props, "glow", defaults.glow),
+            enabled: flag(props, "enabled", true),
             ..defaults
         };
         world.add(id, GameLight { light });

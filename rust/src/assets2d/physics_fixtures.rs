@@ -183,17 +183,20 @@ mod tests {
     use crate::assets2d::{Registry, SceneSpec};
     #[test]
     fn fixture_factories_roundtrip_before_and_after_registration() {
-        let input=SceneSpec::parse(r#"let scene={name:"Arena",entities:[
-            {name:"mixed",type:"RigidBody2D",properties:{Mass:2,Friction:0.25,Layer:16,Mask:4294967295},
-              components:[{type:"PhysicsBodyComponent2D",properties:{Offset:(3,4),Fixtures:[
-                {Shape:"Rectangle",Position:(-4,-2),Size:(8,4),OneWay:true},
-                {Shape:"Circle",Offset:(2,3),Radius:4,Tag:"hurt",Trigger:true},
-                {Shape:"Capsule",Center:(0,3),Width:2,Height:5},
-                {Shape:"Polygon",Vertices:[(0,0),(0,2),(2,0)]},
-                {Shape:"Edge",Vertices:[(-3,0),(4,2)],Thickness:1},
-                {Shape:"Outline",Points:[(0,0),(1,1)]}
-              ]}}]}
-        ]};"#).unwrap();
+        let input=SceneSpec::parse(r#"scene 2d
+            namespace Arena;
+            entity mixed {
+                RigidBody2D body {
+                    mass: 2, friction: 0.25, layer: 16, mask: 4294967295, offset: (3, 4), fixtures: [
+                        { shape: rectangle, at: (-4, -2), size: (8, 4), one_way: true },
+                        { shape: circle, offset: (2, 3), radius: 4, tag: hurt, trigger: true },
+                        { shape: capsule, center: (0, 3), width: 2, height: 5 },
+                        { shape: polygon, vertices: [(0, 0), (0, 2), (2, 0)] },
+                        { shape: edge, vertices: [(-3, 0), (4, 2)], thickness: 1 },
+                        { shape: outline, points: [(0, 0), (1, 1)] },
+                    ],
+                },
+            }"#).unwrap();
         let registry = Registry::standard();
         let mut world = World::new();
         let report = input.apply(&mut world, &registry);

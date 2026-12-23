@@ -1605,7 +1605,7 @@ fn scripts_change_the_render_pipeline_and_the_surface_of_a_sprite() {
     let root = temp_dir("pipeline");
     let (mut host, mut world) = pipeline_project(
         &root,
-        r#"entity Look2D { RenderPipeline2D settings { exposure: 1.2, preset: "pathtraced", gi_rays: 16 } }"#,
+        r#"entity Look2D { RenderPipeline2D settings { exposure: 1.2, preset: pathtraced, gi_rays: 16 } }"#,
         LOOK,
     );
     let hero = hero(&world);

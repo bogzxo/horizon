@@ -1,7 +1,7 @@
 use glam::{Quat, Vec2, Vec3, Vec4};
 
 use super::*;
-use crate::assets2d::{ComponentNames, EntityLayer, Registry, SceneSpec, SpawnReport, standard_snapshot_codecs};
+use crate::assets2d::{EntityLayer, Registry, SceneSpec, SpawnReport, standard_snapshot_codecs};
 use crate::components2d::{Hurtbox2D, SpriteRenderer};
 use crate::physics3d::{Filter, Hit3D};
 use crate::render3d::nanite::CollisionMesh;
@@ -234,9 +234,7 @@ fn load(document: &str) -> (World, SpawnReport) {
 
 fn save(world: &World) -> String {
     let saved = SceneSpec::capture(world, &Registry::standard(), "", "");
-    // The names a document gives its components count as skipped, in 2D as well.
-    let names = world.iter().map(|(_, entity)| entity.components::<ComponentNames>().count()).sum::<usize>();
-    assert_eq!(saved.skipped_components, names);
+    assert_eq!(saved.skipped_components, 0);
     saved.spec.to_document().unwrap().serialize_v2()
 }
 
@@ -448,8 +446,8 @@ fn layers_are_written_by_name() {
     };
     let (world, report) = load(
         r#"scene 3d
-        entity Wall { Collider3D hull { layer: "camera_blockers", mask: [actors, 1] } }
-        entity Hero { layer: actors,  Collider3D hull { layer: [world, "actors"], mask: all } }"#,
+        entity Wall { Collider3D hull { layer: camera_blockers, mask: [actors, 1] } }
+        entity Hero { layer: actors,  Collider3D hull { layer: [world, actors], mask: all } }"#,
     );
     assert!(report.is_clean(), "{report:?}");
     let collider = |name: &str| world.get::<Collider3D>(world.find(name).unwrap()).unwrap();
