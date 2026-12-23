@@ -41,30 +41,30 @@ let scene = {
       type: "Horizon.Engine.SceneNode2D",
       components: [
         // One world for everything and nothing pulling on any of it, things lean on each other
-        { type: "Horizon.Physics.PhysicsWorld", properties: { Gravity: vec(0, 0), BodiesPush: true, StepHz: 120 } }
+        { type: "Horizon.Physics.PhysicsWorld", properties: { Gravity: (0, 0), BodiesPush: true, StepHz: 120 } }
       ]
     },
     {
       name: "Blob",
       type: "Horizon.Engine.SceneNode2D",
       tag: "player",
-      transform_2d: { pos: vec(0, 0), origin: "center" },
+      transform_2d: { pos: (0, 0), origin: "center" },
       components: [
         // A body seen from above, the box of him that bumps into things is around his middle
         {
           type: "Horizon.Physics.CharacterController2D",
-          properties: { Size: vec(10, 8), TopDown: true, MaxSpeed: 76.0, Acceleration: 520.0, Deceleration: 600.0 }
+          properties: { Size: (10, 8), TopDown: true, MaxSpeed: 76.0, Acceleration: 520.0, Deceleration: 600.0 }
         },
         // The sprite stands on his feet, five pixels under the middle of the box, so it is lifted three
         {
           type: "Horizon.Rendering.Spriting.SpriteRenderer",
-          properties: { Image: "Assets/examples/sprites/blob.png", Cell: vec(16, 16), Offset: vec(0, 3), Layer: 3 }
+          properties: { Image: "Assets/examples/sprites/blob.png", Cell: (16, 16), Offset: (0, 3), Layer: 3 }
         },
         {
           type: "Horizon.Rendering.Spriting.SpriteAnimator",
           properties: {
             Image: "Assets/examples/sprites/blob.png",
-            Cell: vec(16, 16),
+            Cell: (16, 16),
             Clips: [
               { name: "idle", column: 0, row: 0, frames: 4, frame_time: 0.18 },
               { name: "hop", column: 0, row: 1, frames: 6, frame_time: 0.10 },
@@ -79,11 +79,11 @@ let scene = {
           // in the middle of the one that carries it
           name: "Lantern",
           type: "Horizon.Engine.SceneNode2D",
-          transform_2d: { pos: vec(0, 3) },
+          transform_2d: { pos: (0, 3) },
           components: [
             {
               type: "Horizon.Rendering.Lighting.Light2D",
-              properties: { Color: vec(1.0, 0.82, 0.55), Radius: 96.0, Intensity: 0.9, Size: 3.0, Flicker: 0.06, SpriteShadow: 0.0 }
+              properties: { Color: (1.0, 0.82, 0.55), Radius: 96.0, Intensity: 0.9, Size: 3.0, Flicker: 0.06, SpriteShadow: 0.0 }
             }
           ]
         }

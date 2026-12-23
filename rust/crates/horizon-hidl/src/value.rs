@@ -550,7 +550,7 @@ fn show(out: &mut String, v: &V, depth: usize) {
             out.push(']');
         }
         V::Vec(vector) => {
-            out.push_str("vec(");
+            out.push('(');
             for (i, n) in vector.as_slice().iter().enumerate() {
                 if i > 0 {
                     out.push_str(", ");

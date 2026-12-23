@@ -46,12 +46,12 @@ behaviour Walker(stride: int = 1) {
     on fixed_tick(dt) {
         this.count += 1;
         let v = note(this.count) % 5;
-        me.position = me.position + MOVE;
+        me.at = me.at + MOVE;
         if (this.count % 9 == 4) { scene.Lamp.enabled = false; }
         if (this.count % 9 == 7) { scene.Lamp.enabled = true; }
-        if (this.count % 8 == 1 && world.query("drone").length < 4) { spawn(prefabs.Drone, at: me.position); }
+        if (this.count % 8 == 1 && world.query(drone).length < 4) { spawn(prefabs.Drone, at: me.at); }
         if (this.count % 8 == 5) {
-            let all = world.query("drone");
+            let all = world.query(drone);
             if (all.length > 0) { destroy(all[0]); }
         }
     }
@@ -78,15 +78,15 @@ behaviour Patrol(pace: int = 3) {
 }
 "#;
 const FLAT: &str = r#"scene 2d
-entity Hero { at: (100, 50) Walker walker { stride: 2 }, Marks marks {}, Hurtbox2D body { size: (20, 20), layer: 2, mask: 1 } }
-entity Claw { at: (100, 50) Patrol patrol {}, Hitbox2D claw { size: (90, 20), layer: 1, mask: 2 } }
+entity Hero { at: (100, 50), Walker walker { stride: 2 }, Marks marks {}, Hurtbox2D body { size: (20, 20), layer: 2, mask: 1 } }
+entity Claw { at: (100, 50), Patrol patrol {}, Hitbox2D claw { size: (90, 20), layer: 1, mask: 2 } }
 entity Lamp { Patrol patrol { pace: 5 }, Walker walker {} }
 "#;
 const SPACE: &str = r#"scene 3d
-entity Floor { at: (0, -0.5, 0) layer: world PrototypeBlock3D block { size: (40, 1, 40) } }
-entity Hero { at: (0, 0.6, 0) Walker walker { stride: 2 } Marks marks {} RigidBody3D body {} Collider3D hull {} }
-entity Guard { at: (3, 1, 0) Patrol patrol {} RigidBody3D body {} Collider3D hull {} }
-entity Lamp { at: (0, 9, 0) Patrol patrol { pace: 5 } Walker walker {} }
+entity Floor { at: (0, -0.5, 0), layer: world, PrototypeBlock3D block { size: (40, 1, 40) } }
+entity Hero { at: (0, 0.6, 0), Walker walker { stride: 2 }, Marks marks {}, RigidBody3D body {}, Collider3D hull {} }
+entity Guard { at: (3, 1, 0), Patrol patrol {}, RigidBody3D body {}, Collider3D hull {} }
+entity Lamp { at: (0, 9, 0), Patrol patrol { pace: 5 }, Walker walker {} }
 "#;
 const DRONE: &str = "prefab 3d\nentity Drone { tag: \"drone\", Patrol patrol { pace: 7 }, Walker walker { stride: 4 } }\n";
 
@@ -120,10 +120,10 @@ impl Game {
     fn new(in_space: bool) -> Self {
         let (scene, by) = match in_space {
             true => (SPACE, "vec3(0.01 * v, 0.0, 0.0)"),
-            false => (FLAT, "vec(0.1 * v, 0.0)"),
+            false => (FLAT, "(0.1 * v, 0.0)"),
         };
         let source = SHARED.replace("MOVE", by);
-        let drone = if in_space { DRONE.to_owned() } else { DRONE.replace(" 3d", "") };
+        let drone = if in_space { DRONE.to_owned() } else { DRONE.replace("3d", "2d") };
         let files = [
             ("project.hor", MANIFEST),
             ("scripts/Game.hor", source.as_str()),

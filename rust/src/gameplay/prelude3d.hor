@@ -1,9 +1,12 @@
 // What a 3D project has besides. The host fills these objects before the scripts run and carries out
 // afterwards what they asked for, which they leave in the fields that begin with `_`.
 class InputFrame3D {
-    var axes: map<text, f32> = {};
-    var _held: map<text, bool> = {};
-    var edges: map<text, bool> = {};
+    var axes: map<text,
+    f32> = {};
+    var _held: map<text,
+    bool> = {};
+    var edges: map<text,
+    bool> = {};
     var _capture: dynamic = null;
     func axis(action: text): f32 => this.axes[action] ?? (0.0 as f32);
     func down(action: text): bool => this._held[action] ?? false;

@@ -4,7 +4,7 @@
 //! | `type` | Rust | properties |
 //! |---|---|---|
 //! | `Horizon.Engine.SpawnPoint2D` | [`SpawnPoint2D`] | `Slot`, `Facing`, `Active` |
-//! | `Horizon.Rendering.Spriting.Components.SpriteRendererComponent` | [`SpriteRenderer`] | `AssetPath`, `SpriteName`, `Smooth`, `Tint`, `SortingLayer`, `OrderInLayer`, `YSort`, `FlipX`, `FlipY`, `BlendMode`, `NineSliceBorder`, `Tiled`, `CastsShadows`, `ShadowFootprint`, `FlashLights`, `NormalPath` (also `NormalMap`), `OrmPath` (also `MaskPath`, `RoughnessPath`), `EmissivePath`, `Roughness`, `Metallic`, `NormalStrength`, `Emissive`, `EmissiveStrength` |
+//! | `Horizon.Rendering.Spriting.Components.SpriteRendererComponent` | [`SpriteRenderer`] | `Asset`, `SpriteName`, `Smooth`, `Tint`, `SortingLayer`, `OrderInLayer`, `YSort`, `FlipX`, `FlipY`, `BlendMode`, `NineSliceBorder`, `Tiled`, `CastsShadows`, `ShadowFootprint`, `FlashLights`, `NormalPath` (also `NormalMap`), `OrmPath` (also `MaskPath`, `RoughnessPath`), `EmissivePath`, `Roughness`, `Metallic`, `NormalStrength`, `Emissive`, `EmissiveStrength` |
 //! | `Horizon.Rendering.RenderPipeline2D` (also `LightingSettings2D`) | [`PipelineSettings2D`](crate::components2d::PipelineSettings2D) (feature `effects`) | `Preset`, `LightingMode`, `Ambient`, `AmbientIntensity`, `Shadows`, `ShadowSoftness`, `GiRays`, `GiBounces`, `GiIntensity`, `GiScale`, `Bloom`, `BloomIntensity`, `BloomThreshold`, `Tonemap`, `Exposure` |
 //! | `Horizon.Rendering.Spriting.Components.SpriteAnimatorComponent` | [`SpriteAnimator`] | `Speed`, `Playing` |
 //! | `Horizon.Rendering.Text.Text2DComponent` | [`Text2D`] | `Text`, `FontPath`, `Scale`, `Size`, `Color`, `Alignment`, `SortingLayer`, `OrderInLayer`, `Offset` |
@@ -47,7 +47,7 @@ pub const SCENE_NODE: &str = "Horizon.Engine.SceneNode2D";
 const TEXT_BASE_SIZE: f32 = 16.0;
 
 /// Where a sprite's picture came from, kept beside its renderer so a scene can be written back
-/// with the same `AssetPath` and `SpriteName`.
+/// with the same `Asset` and `SpriteName`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpriteSource {
     pub asset_path: String,
@@ -70,24 +70,17 @@ impl SpriteSource {
     /// Every text of it by the property that has it.
     fn texts(&self) -> [(&'static str, &str); 5] {
         [
-            ("AssetPath", &self.asset_path),
+            ("Asset", &self.asset_path),
             ("SpriteName", &self.sprite_name),
-            ("NormalPath", &self.normal_path),
-            ("OrmPath", &self.orm_path),
-            ("EmissivePath", &self.emissive_path),
+            ("NormalMap", &self.normal_path),
+            ("OrmMap", &self.orm_path),
+            ("EmissiveMap", &self.emissive_path),
         ]
     }
 }
 
-/// The map properties of a sprite, each with every name a file may give it.
-const SPRITE_MAPS: [(&str, &[&str]); 3] = [
-    ("NormalPath", &["NormalPath", "NormalMap", "NormalMapPath"]),
-    (
-        "OrmPath",
-        &["OrmPath", "OrmMap", "MaskPath", "MaskMap", "RoughnessPath", "RoughnessMap"],
-    ),
-    ("EmissivePath", &["EmissivePath", "EmissiveMap", "EmissiveMapPath"]),
-];
+/// The map properties of a sprite, as `SpriteSource` has them.
+const SPRITE_MAPS: [&str; 3] = ["NormalMap", "OrmMap", "EmissiveMap"];
 
 impl Component for SpriteSource {
     fn stays_as_it_is(&self) -> bool {
@@ -107,10 +100,10 @@ impl Component for FontSource {
     }
 }
 
-const BLEND_MODES: &[&str] = &["Alpha", "Additive", "Multiply", "Premultiplied", "Replace"];
-const ALIGNMENTS: &[&str] = &["Left", "Center", "Right"];
+const BLEND_MODES: &[&str] = &["alpha", "additive", "multiply", "premultiplied", "replace"];
+const ALIGNMENTS: &[&str] = &["left", "center", "right"];
 #[cfg(feature = "gameplay")]
-const SIMULATION_TYPES: &[&str] = &["Static", "Dynamic", "Kinematic"];
+const SIMULATION_TYPES: &[&str] = &["static", "dynamic", "kinematic"];
 
 fn blend_index(mode: BlendMode) -> usize {
     match mode {
@@ -248,18 +241,12 @@ fn spawn_point() -> ComponentType<SpawnPoint2D> {
 }
 
 fn sprite_renderer() -> ComponentType<SpriteRenderer> {
-    let mut sprite = ComponentType::new(SPRITE_RENDERER, || {
+    ComponentType::new(SPRITE_RENDERER, || {
         let mut renderer = SpriteRenderer::default();
         // C# sprites are drawn at the size of their entity's transform.
         renderer.size = SpriteSize::Entity;
         renderer
-    });
-    for (name, spellings) in SPRITE_MAPS {
-        for alias in &spellings[1..] {
-            sprite = sprite.alias(alias, name);
-        }
-    }
-    sprite
+    })
     .category("Rendering 2D")
     .color("Tint", |s| s.tint, |s, v| s.tint = v)
     .int("SortingLayer", |s| s.layer, |s, v| s.layer = v)
@@ -267,13 +254,13 @@ fn sprite_renderer() -> ComponentType<SpriteRenderer> {
     .int("OrderInLayer", |s| s.order, |s, v| s.order = v)
     .bool("YSort", |s| s.y_sort, |s, v| s.y_sort = v)
     .bool(
-        "CastsShadows",
+        "CastShadows",
         |s| s.casts_shadows,
         |s, v| s.casts_shadows = v,
     )
     .float("ShadowFootprint", |s| s.shadow_footprint, |s, v| s.shadow_footprint = v)
     .bool("FlashLights", |s| s.flash_lights, |s, v| s.flash_lights = v)
-    .float("Emissive", |s| s.emissive, |s, v| s.emissive = v)
+    .color("Emissive", |s| s.emissive, |s, v| s.emissive = v)
     .float("EmissiveStrength", |s| s.emissive_strength, |s, v| s.emissive_strength = v)
     .float("Roughness", |s| s.roughness, |s, v| s.roughness = v)
     .float(
@@ -303,25 +290,23 @@ fn sprite_renderer() -> ComponentType<SpriteRenderer> {
                 (l != 0.0 || t != 0.0 || r != 0.0 || b != 0.0).then(|| Insets::new(l, t, r, b));
         },
     )
-    .accepts("AssetPath", PropertyKind::Text)
+    .accepts("Asset", PropertyKind::Text)
     .accepts("SpriteName", PropertyKind::Text)
     .accepts("Smooth", PropertyKind::Bool)
-    .accepts("NormalPath", PropertyKind::Text)
-    .accepts("OrmPath", PropertyKind::Text)
-    .accepts("EmissivePath", PropertyKind::Text)
+    .accepts("NormalMap", PropertyKind::Text)
+    .accepts("OrmMap", PropertyKind::Text)
+    .accepts("EmissiveMap", PropertyKind::Text)
     .finish(load_sprite)
     .attach_loading(|world, id, ctx, authored| {
-        let written = |names: &[&str]| {
-            names
-                .iter()
-                .find_map(|name| props::find(authored, name))
+        let written = |name: &str| {
+            props::find(authored, name)
                 .and_then(|value| props::read_text(value).ok())
                 .map(|text| text.trim().to_owned())
         };
-        let asset_path = written(&["AssetPath"]);
-        let sprite_name = written(&["SpriteName"]);
+        let asset_path = written("Asset");
+        let sprite_name = written("SpriteName");
         let smooth = props::find(authored, "Smooth").and_then(|v| props::read_bool(v).ok());
-        let maps = SPRITE_MAPS.map(|(_, names)| written(names));
+        let maps = SPRITE_MAPS.map(written);
         let named = asset_path.is_some() || sprite_name.is_some() || smooth.is_some();
         if !named && maps.iter().all(Option::is_none) {
             return Ok(());
@@ -365,14 +350,14 @@ fn sprite_renderer() -> ComponentType<SpriteRenderer> {
             }
             return Ok(());
         }
-        load_sprite_maps(world, id, ctx.require_assets("NormalPath")?)
+        load_sprite_maps(world, id, ctx.require_assets("NormalMap")?)
     })
     .extra(|world, id, _, out| {
         let Some(source) = world.get::<SpriteSource>(id) else {
             return;
         };
         for (name, text) in source.texts() {
-            if name == "AssetPath" || !text.is_empty() {
+            if name == "Asset" || !text.is_empty() {
                 out.push((name.to_owned(), Value::String(text.to_owned())));
             }
         }
@@ -395,7 +380,7 @@ fn sprite_renderer() -> ComponentType<SpriteRenderer> {
         }) && texts
             .iter()
             .all(|(name, text)| {
-                text.is_empty() && *name != "AssetPath" || last.iter().any(|(k, _)| k == name)
+                text.is_empty() && *name != "Asset" || last.iter().any(|(k, _)| k == name)
             })
             && (!source.smooth || last.iter().any(|(k, _)| k == "Smooth"))
     })
@@ -439,7 +424,7 @@ fn text_of<'a>(authored: &'a Props, key: &str) -> &'a str {
 
 fn sprite_source(authored: &Props) -> SpriteSource {
     SpriteSource {
-        asset_path: text_of(authored, "AssetPath").to_owned(),
+        asset_path: text_of(authored, "Asset").to_owned(),
         sprite_name: text_of(authored, "SpriteName").to_owned(),
         smooth: props::find(authored, "Smooth")
             .and_then(|v| props::read_bool(v).ok())
@@ -448,7 +433,7 @@ fn sprite_source(authored: &Props) -> SpriteSource {
     }
 }
 
-/// Turns `AssetPath` (and `SpriteName`) into the renderer's frame, loading through the scene's
+/// Turns `Asset` (and `SpriteName`) into the renderer's frame, loading through the scene's
 /// assets: a `.hor` sheet or `.aseprite` file gives the first frame of the named sprite (the
 /// sheet's first sprite when none is named), anything else is an image shown whole.
 fn load_sprite(
@@ -473,7 +458,7 @@ fn load_frame(
     }
     let path = source.asset_path.as_str();
     let filter = filter_for(source.smooth);
-    let assets = ctx.require_assets("AssetPath")?;
+    let assets = ctx.require_assets("Asset")?;
     let lower = path.to_ascii_lowercase();
     let frame = if [".hor", ".aseprite", ".ase"]
         .iter()
@@ -541,25 +526,25 @@ fn text_2d() -> ComponentType<Text2D> {
     .layered("SortingLayer", LayerUse::Number)
     .int("OrderInLayer", |t| t.order, |t, v| t.order = v)
     .vec2("Offset", |t| t.offset, |t, v| t.offset = v)
-    .accepts("FontPath", PropertyKind::Text)
+    .accepts("Font", PropertyKind::Text)
     .finish(|text, ctx, authored| {
         if props::find(authored, "SortingLayer").is_none() {
             text.layer = ctx.entity_layer();
         }
-        let path = text_of(authored, "FontPath");
+        let path = text_of(authored, "Font");
         if !path.is_empty() {
             text.font = ctx
-                .require_assets("FontPath")?
+                .require_assets("Font")?
                 .font(path)
                 .map_err(|e| e.to_string())?;
         }
         Ok(())
     })
     .attach(|world, id, authored| {
-        if props::find(authored, "FontPath").is_none() {
+        if props::find(authored, "Font").is_none() {
             return;
         }
-        let path = text_of(authored, "FontPath");
+        let path = text_of(authored, "Font");
         if let Some(existing) = world.get_mut::<FontSource>(id) {
             existing.font_path = path.to_owned();
         } else if !path.is_empty() {
@@ -574,7 +559,7 @@ fn text_2d() -> ComponentType<Text2D> {
     .extra(|world, id, _, out| {
         if let Some(source) = world.get::<FontSource>(id) {
             out.push((
-                "FontPath".to_owned(),
+                "Font".to_owned(),
                 Value::String(source.font_path.clone()),
             ));
         }
@@ -587,7 +572,7 @@ fn physics_body() -> ComponentType<horizon_physics2d::RigidBody2D> {
     ComponentType::new(PHYSICS_BODY, || RigidBody2D::new(BodyKind::Dynamic))
         .category("Physics 2D")
         .choice(
-            "SimulationType",
+            "Kind",
             SIMULATION_TYPES,
             |b| match b.kind {
                 BodyKind::Static => 0,
@@ -611,7 +596,7 @@ fn physics_body() -> ComponentType<horizon_physics2d::RigidBody2D> {
         .extra(|world, _, body, out| super::physics_fixtures::capture(world, body, out))
         .float("Mass", |b| b.mass, |b, v| b.mass = v)
         .float("Restitution", |b| b.restitution, |b, v| b.restitution = v)
-        .float("LinearDrag", |b| b.linear_drag, |b, v| b.linear_drag = v)
+        .float("LinearDamping", |b| b.linear_drag, |b, v| b.linear_drag = v)
         .float(
             "GravityScale",
             |b| b.gravity_scale,
@@ -625,7 +610,7 @@ fn physics_body() -> ComponentType<horizon_physics2d::RigidBody2D> {
         .bool("StopsFlush", |b| b.stops_flush, |b, v| b.stops_flush = v)
         .float("Friction", |b| b.friction, |b, v| b.friction = v)
         .bool(
-            "ContinuousCollision",
+            "Continuous",
             |b| b.continuous_collision,
             |b, v| b.continuous_collision = v,
         )
@@ -640,13 +625,13 @@ fn physics_body() -> ComponentType<horizon_physics2d::RigidBody2D> {
             |b, v| b.filter.group = v,
         )
         .uint(
-            "CollisionLayer",
+            "Layer",
             |b| b.filter.layer,
             |b, v| b.filter.layer = v,
         )
-        .uint("CollisionMask", |b| b.filter.mask, |b, v| b.filter.mask = v)
-        .layered("CollisionLayer", LayerUse::Bits)
-        .layered("CollisionMask", LayerUse::Bits)
+        .uint("Mask", |b| b.filter.mask, |b, v| b.filter.mask = v)
+        .layered("Layer", LayerUse::Bits)
+        .layered("Mask", LayerUse::Bits)
 }
 
 fn camera_controller() -> ComponentType<horizon_camera::Camera2DControllerComponent> {
@@ -657,14 +642,9 @@ fn camera_controller() -> ComponentType<horizon_camera::Camera2DControllerCompon
     .category("Camera")
     .bool("Active", |s| s.active, |s, v| s.active = v)
     .vec2(
-        "Position",
+        "At",
         |s| s.camera.position,
         |s, v| s.camera.position = v,
-    )
-    .vec2(
-        "ViewSize",
-        |s| s.camera.view_size,
-        |s, v| s.camera.view_size = v,
     )
     .vec2(
         "Viewport",
@@ -724,7 +704,7 @@ fn camera_controller() -> ComponentType<horizon_camera::Camera2DControllerCompon
         |s, v| s.controller.shake_frequency = v,
     )
     .attach(|world, id, props| {
-        if props::find(props, "Position").is_none()
+        if props::find(props, "At").is_none()
             && let Some(transform) = world.transform(id)
             && let Some(camera) = world.get_mut::<Camera2DControllerComponent>(id)
         {
@@ -741,7 +721,7 @@ fn audio_source() -> ComponentType<horizon_audio::SceneAudioSource2D> {
     })
     .category("Audio")
     .text(
-        "SoundPath",
+        "Audio",
         |s| s.sound_path.clone(),
         |s, v| {
             s.sound_path = v.to_owned();
@@ -750,7 +730,7 @@ fn audio_source() -> ComponentType<horizon_audio::SceneAudioSource2D> {
     )
     .choice(
         "Bus",
-        &["Music", "Effects", "Interface"],
+        &["music", "effects", "interface"],
         |s| s.source.bus as usize,
         |s, v| s.source.bus = [AudioBus::Music, AudioBus::Effects, AudioBus::Interface][v],
     )
@@ -779,7 +759,7 @@ fn audio_source() -> ComponentType<horizon_audio::SceneAudioSource2D> {
     )
     .choice(
         "Rolloff",
-        &["Linear", "Logarithmic"],
+        &["linear", "logarithmic"],
         |s| s.source.rolloff as usize,
         |s, v| s.source.rolloff = [AudioRolloffMode::Linear, AudioRolloffMode::Logarithmic][v],
     )
@@ -801,11 +781,10 @@ fn tile_map() -> ComponentType<crate::components2d::TileMapComponent> {
     ComponentType::new(TILE_MAP, TileMapComponent::default)
         .category("Rendering 2D")
         .text(
-            "AssetPath",
+            "Asset",
             |s| s.asset_path.clone(),
             |s, v| s.asset_path = v.into(),
         )
-        .accepts("Path", PropertyKind::Text)
         .vec2("Origin", |s| s.origin, |s, v| s.origin = v)
         .float("Opacity", |s| s.opacity, |s, v| s.opacity = v)
         .bool(
@@ -839,9 +818,8 @@ fn tile_map() -> ComponentType<crate::components2d::TileMapComponent> {
         .accepts("GeometryOcclusionStrength", PropertyKind::Float)
         .accepts("ParallaxOrigin", PropertyKind::Vec2)
         .finish(|s, ctx, props| {
-            let path = props::find(props, "AssetPath")
-                .or_else(|| props::find(props, "Path"))
-                .ok_or("TileMap requires AssetPath")?;
+            let path = props::find(props, "Asset")
+                .ok_or("a Tilemap2D needs `asset`")?;
             s.asset_path = props::read_text(path)?.to_owned();
             s.parallax_origin = props::find(props, "ParallaxOrigin")
                 .map(props::read_vec2)
@@ -910,11 +888,11 @@ mod tests {
     }
 
     #[test]
-    fn registered_sprite_distinguishes_numeric_multiply_from_named_replace() {
+    fn registered_sprite_reads_its_blend_mode_by_name() {
         let spec = SceneSpec::parse(
             r#"let scene = { name: "stage", entities: [
-            {name:"shade",type:"Sprite2D",properties:{BlendMode:2}},
-            {name:"copy",type:"Sprite2D",properties:{BlendMode:"Replace"}}
+            {name:"shade",type:"Sprite2D",properties:{BlendMode:"multiply"}},
+            {name:"copy",type:"Sprite2D",properties:{BlendMode: "replace"}}
         ] };"#,
         )
         .unwrap();
@@ -969,7 +947,7 @@ mod tests {
         world.add(node, SceneAudioListener2D::new(Vec2::ZERO));
         let capture = SceneSpec::capture(&world, &registry, "stage", "Test");
         assert_eq!(capture.skipped_components, 0);
-        let parsed = SceneSpec::parse(&capture.spec.to_hidl().unwrap()).unwrap();
+        let parsed = SceneSpec::parse(&capture.spec.to_document().map(|document| document.serialize_v2()).unwrap()).unwrap();
         let mut copy = World::new();
         let report = parsed.apply(&mut copy, &registry);
         assert!(report.is_clean(), "{report:?}");
@@ -1017,7 +995,7 @@ mod tests {
         assert!(spec.apply(&mut world, &registry).is_clean());
         let text = SceneSpec::capture(&world, &registry, "stage", "Test")
             .spec
-            .to_hidl()
+            .to_document().map(|document| document.serialize_v2())
             .unwrap();
         let mut copy = World::new();
         let report = SceneSpec::parse(&text).unwrap().apply(&mut copy, &registry);
@@ -1044,7 +1022,7 @@ mod tests {
         let assets = Assets2D::new(Arc::new(ContentStore::new(Arc::new(source))));
         let scope = SceneAssets::new(&assets, "stage");
         let spec = SceneSpec::parse(r#"let scene = { name: "stage", entities: [
-            {name:"room",type:"TileMap",properties:{AssetPath:"room.tmx",Origin:vec(4,8),Collision:true}}
+            {name:"room",type:"TileMap",properties:{Asset:"room.tmx",Origin:(4,8),Collision:true}}
         ] };"#).unwrap();
         let mut world = World::new();
         let registry = Registry::standard();
@@ -1060,7 +1038,7 @@ mod tests {
         assert_eq!(map.time, 0.25);
         let capture = SceneSpec::capture(&world, &registry, "stage", "Test");
         assert_eq!(capture.skipped_components, 0);
-        assert!(capture.spec.to_hidl().unwrap().contains("room.tmx"));
+        assert!(capture.spec.to_document().map(|document| document.serialize_v2()).unwrap().contains("room.tmx"));
         #[cfg(feature = "gameplay")]
         {
             use horizon_physics2d::PhysicsWorld2D;
@@ -1087,15 +1065,18 @@ fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::Pa
         .category("Particles")
         .accepts("Maximum", PropertyKind::Int)
         .accepts("Seed", PropertyKind::Text)
-        .accepts("AssetPath", PropertyKind::Text)
-        .accepts("Emissive", PropertyKind::Float)
+        .accepts("Asset", PropertyKind::Text)
         .float(
             "Rate",
             |s| s.emitter.rate,
             |s, v| s.emitter.rate = v.max(0.),
         )
         .float("Speed", |s| s.emitter.speed, |s, v| s.emitter.speed = v)
-        .float("Spread", |s| s.emitter.spread, |s, v| s.emitter.spread = v)
+        .float(
+            "Spread",
+            |s| s.emitter.spread.to_degrees(),
+            |s, v| s.emitter.spread = v.to_radians(),
+        )
         .vec2(
             "Direction",
             |s| s.emitter.direction,
@@ -1106,14 +1087,9 @@ fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::Pa
         .bool("Visible", |s| s.visible, |s, v| s.visible = v)
         .choice(
             "Space",
-            &["World", "Local"],
+            &["world", "local"],
             |s| s.space as usize,
             |s, v| s.space = [ParticleSpace::World, ParticleSpace::Local][v],
-        )
-        .float(
-            "MaxAge",
-            |s| s.simulator().max_age(),
-            |s, v| s.simulator_mut().set_max_age(v),
         )
         .float(
             "Lifetime",
@@ -1147,11 +1123,11 @@ fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::Pa
             |s, v| s.style.end_color = v,
         )
         .float(
-            "StartEmissive",
+            "StartEmissiveStrength",
             |s| s.start_emissive,
             |s, v| s.start_emissive = v,
         )
-        .float("EndEmissive", |s| s.end_emissive, |s, v| s.end_emissive = v)
+        .float("EndEmissiveStrength", |s| s.end_emissive, |s, v| s.end_emissive = v)
         .bool("Lights", |s| s.lights, |s, v| s.lights = v)
         .int("SortingLayer", |s| s.layer, |s, v| s.layer = v)
         .layered("SortingLayer", LayerUse::Number)
@@ -1180,19 +1156,10 @@ fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::Pa
             if seed != s.seed() || capacity != s.simulator().maximum() {
                 s.reset_pool(capacity, seed);
             }
-            if let Some(value) = props::find(p, "Emissive") {
-                let amount = props::read_float(value)?;
-                if props::find(p, "StartEmissive").is_none() {
-                    s.start_emissive = amount;
-                }
-                if props::find(p, "EndEmissive").is_none() {
-                    s.end_emissive = amount;
-                }
-            }
             if props::find(p, "SortingLayer").is_none() {
                 s.layer = ctx.entity_layer();
             }
-            if let Some(value) = props::find(p, "AssetPath") {
+            if let Some(value) = props::find(p, "Asset") {
                 s.texture_path = props::read_text(value)?.to_owned();
                 if !s.texture_path.is_empty() {
                     s.style.texture = Some(
@@ -1211,7 +1178,7 @@ fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::Pa
             ));
             out.push(("Seed".into(), Value::String(s.seed().to_string())));
             if !s.texture_path.is_empty() {
-                out.push(("AssetPath".into(), Value::String(s.texture_path.clone())));
+                out.push(("Asset".into(), Value::String(s.texture_path.clone())));
             }
         })
 }
@@ -1229,9 +1196,9 @@ mod emitter_tests {
         let spec = SceneSpec::parse(
             r#"let scene={name:"Smoke",entities:[
             {name:"sparks",type:"ParticleRenderer2D",properties:{
-                Maximum:32,Seed:"18446744073709551615",Rate:60,Speed:50,Direction:vec(1,0),
-                Gravity:vec(0,-12),MaxAge:2,Space:"Local",StartColor:vec(1,0.5,0),
-                EndColor:vec(0,0,1,0),Emissive:0.5,EndEmissive:0,BlendMode:"Additive",SortingLayer:7
+                Maximum:32,Seed:"18446744073709551615",Rate:60,Speed:50,Direction:(1,0),
+                Gravity:(0,-12),Lifetime:2,Space:"local",StartColor:(1,0.5,0),
+                EndColor:(0,0,1,0),StartEmissiveStrength:0.5,EndEmissiveStrength:0,BlendMode:"additive",SortingLayer:7
             }}
         ]};"#,
         )
@@ -1251,7 +1218,7 @@ mod emitter_tests {
         let captured = SceneSpec::capture(&world, &registry, "Smoke", "Test");
         assert_eq!(captured.skipped_components, 0);
         let mut copy = World::new();
-        let report = SceneSpec::parse(&captured.spec.to_hidl().unwrap())
+        let report = SceneSpec::parse(&captured.spec.to_document().map(|document| document.serialize_v2()).unwrap())
             .unwrap()
             .apply(&mut copy, &registry);
         assert!(report.is_clean(), "{report:?}");

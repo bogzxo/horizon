@@ -20,23 +20,26 @@ fn plain(name: &str) -> String {
 fn type_name(kind: PropertyKind) -> &'static [&'static str] {
     match kind {
         PropertyKind::Float => &["float", "angle"],
-        PropertyKind::Int => &["int"],
+        PropertyKind::Int => &["int", "layer", "layers"],
         PropertyKind::Bool => &["bool"],
-        PropertyKind::Text | PropertyKind::Asset => &["text"],
+        PropertyKind::Text | PropertyKind::Asset => &["text", "asset"],
         PropertyKind::Vec2 => &["vec2"],
         PropertyKind::Vec3 | PropertyKind::Euler => &["vec3"],
         PropertyKind::Vec4 => &["vec4"],
         PropertyKind::Array => &["list"],
-        PropertyKind::Color => &["Color"],
-        PropertyKind::Choice(_) => &["text"],
+        PropertyKind::Color => &["color"],
+        PropertyKind::Choice(_) => &["choice"],
     }
 }
 
-/// The numbers in a value. White is `0xffffff` in the table and `vec(1, 1, 1, 1)` in the engine.
+/// The numbers in a value. White is `0xffffff` in the table and four times 1 in the engine.
 fn numbers(text: &str) -> Vec<f64> {
     match text.strip_prefix("0x") {
-        Some("ffffff") => return vec![1.0; 4],
-        Some(digits) => return vec![i64::from_str_radix(digits, 16).unwrap_or(-1) as f64],
+        Some(digits) => {
+            let rgb = u32::from_str_radix(digits, 16).unwrap_or_default();
+            let part = |shift: u32| f64::from(rgb >> shift & 0xff) / 255.0;
+            return vec![part(16), part(8), part(0), 1.0];
+        }
         None => {}
     }
     text.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-')))
@@ -45,7 +48,12 @@ fn numbers(text: &str) -> Vec<f64> {
 }
 
 fn same_value(member: &Member, engine: &str) -> bool {
-    let table = member.default;
+    // Layers are bits in the engine.
+    let table = match member.default {
+        "all" => "4294967295",
+        "[1]" => "1",
+        other => other,
+    };
     if table == engine || table.trim_matches('"') == engine.trim_matches('"') {
         return true;
     }

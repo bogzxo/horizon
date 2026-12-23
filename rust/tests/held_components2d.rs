@@ -343,7 +343,7 @@ fn sprite_material_depth_and_surface_data_are_held_verbatim() {
         back.flash_color = Color::rgb(0.2, 0.8, 1.0);
         back.flash_amount = 0.4;
         back.flash_lights = true;
-        back.emissive = 0.6;
+        back.emissive = Color::rgb(0.6, 0.3, 0.1);
         back.surface_map = Some(surface);
         back.casts_shadows = true;
         back.shadow_opacity = 0.8;
@@ -387,7 +387,7 @@ fn sprite_material_depth_and_surface_data_are_held_verbatim() {
             s.scale = Vec2::splat(3.0);
             s.rotation = 90.0;
             s.flash_amount = 0.0;
-            s.emissive = 0.0;
+            s.emissive = Color::BLACK;
             s.surface_map = None;
             s.nine_slice = None;
             s.blend = horizon::graphics::BlendMode::Alpha;

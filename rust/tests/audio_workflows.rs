@@ -109,10 +109,10 @@ const STAGE: &str = r#"
 let scene = {
   name: "stage",
   entities: [
-    { name: "rig", transform_2d: { pos: vec(0, 0) },
+    { name: "rig", transform_2d: { pos: (0, 0) },
       children: [ { name: "ear", type: "Horizon.Audio.AudioListener2D" } ] },
-    { name: "bell", type: "Horizon.Audio.AudioSource2D", transform_2d: { pos: vec(300, 0) },
-      properties: { SoundPath: "sounds/hit_light_0.ogg", Loop: true, MinDistance: 0, MaxDistance: 600, PanSpread: 300 } }
+    { name: "bell", type: "Horizon.Audio.AudioSource2D", transform_2d: { pos: (300, 0) },
+      properties: { Audio: "sounds/hit_light_0.ogg", Loop: true, MinDistance: 0, MaxDistance: 600, PanSpread: 300 } }
   ]
 };
 "#;
@@ -243,8 +243,8 @@ fn a_looping_source_outlives_its_clip_and_a_one_shot_ends_with_it() {
     let one_shot = r#"
 let scene = { name: "s", entities: [
   { name: "ear", type: "Horizon.Audio.AudioListener2D" },
-  { name: "once", type: "Horizon.Audio.AudioSource2D", properties: { SoundPath: "sounds/hit_light_0.ogg", Spatialize: false } },
-  { name: "again", type: "Horizon.Audio.AudioSource2D", properties: { SoundPath: "sounds/step_0.ogg", Loop: true, Spatialize: false } } ] };
+  { name: "once", type: "Horizon.Audio.AudioSource2D", properties: { Audio: "sounds/hit_light_0.ogg", Spatialize: false } },
+  { name: "again", type: "Horizon.Audio.AudioSource2D", properties: { Audio: "sounds/step_0.ogg", Loop: true, Spatialize: false } } ] };
 "#;
     let mut engine = engine(&[("s.hor", one_shot)]);
     load(&mut engine, "s.hor", false);

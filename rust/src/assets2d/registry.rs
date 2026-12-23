@@ -132,7 +132,6 @@ pub struct ComponentType<T: Component> {
     properties: Vec<Property<T>>,
     virtuals: Vec<PropertyInfo>,
     /// Other names a property goes by in a file, and the property.
-    aliases: Vec<(&'static str, &'static str)>,
     /// The property that is set before all others, wherever the file has it.
     leading: Option<&'static str>,
     finish: Option<Finish<T>>,
@@ -154,7 +153,7 @@ impl<T: Component> ComponentType<T> {
         let mut enabled = None;
         let leads = |name: &str| {
             self.leading
-                .is_some_and(|leading| property_name_eq(leading, self.canonical(name)))
+                .is_some_and(|leading| property_name_eq(leading, name))
         };
         let first = authored.iter().filter(|(name, _)| leads(name));
         let rest = authored.iter().filter(|(name, _)| !leads(name));
@@ -173,7 +172,7 @@ impl<T: Component> ComponentType<T> {
             match self
                 .properties
                 .iter()
-                .find(|p| property_name_eq(p.info.name, self.canonical(name)))
+                .find(|p| property_name_eq(p.info.name, name))
             {
                 Some(p) => {
                     if let Err(message) = p.assign(value, v, ctx.layers.as_deref()) {
@@ -210,27 +209,12 @@ impl<T: Component> ComponentType<T> {
             make: Box::new(make),
             properties: Vec::new(),
             virtuals: Vec::new(),
-            aliases: Vec::new(),
             leading: None,
             finish: None,
             attach: None,
             extra: None,
             extra_same: None,
         }
-    }
-
-    /// The registered name of a property a file may write by an alias.
-    fn canonical<'a>(&self, name: &'a str) -> &'a str {
-        self.aliases
-            .iter()
-            .find(|(alias, _)| property_name_eq(alias, name))
-            .map_or(name, |(_, property)| property)
-    }
-
-    /// Another name files may give the property `name`. It is written back by its own.
-    pub fn alias(mut self, alias: &'static str, name: &'static str) -> Self {
-        self.aliases.push((alias, name));
-        self
     }
 
     /// The property that stands for several others and so is set before them, wherever in the
@@ -479,7 +463,7 @@ impl<T: Component> ComponentType<T> {
         )
     }
 
-    /// One of `names`, written as its name, read by name (any case) or by position.
+    /// One of `names`, written as its name, read by its name.
     pub fn choice(
         self,
         name: &'static str,
@@ -499,29 +483,6 @@ impl<T: Component> ComponentType<T> {
             },
             move |t, v| props::read_choice(v, names).map(|i| set(t, i)),
         )
-    }
-
-    /// As [`choice`](Self::choice), read by `parse`, which knows more spellings than the names.
-    pub(super) fn choice_with(
-        self,
-        name: &'static str,
-        names: &'static [&'static str],
-        parse: impl Fn(&str) -> Option<usize> + 'static,
-        get: impl Fn(&T) -> usize + 'static,
-        set: impl Fn(&mut T, usize) + 'static,
-    ) -> Self {
-        let set = Rc::new(set);
-        let place = set.clone();
-        let mut out = self.choice(name, names, get, move |t, i| set(t, i));
-        if let Some(property) = out.properties.last_mut() {
-            property.set = Box::new(move |t, v| {
-                let known = props::read_text(v).ok().and_then(&parse);
-                known
-                    .map_or_else(|| props::read_choice(v, names), Ok)
-                    .map(|i| place(t, i))
-            });
-        }
-        out
     }
 
     /// A property the type accepts in a file but does not keep in the component itself: read by
@@ -584,6 +545,9 @@ trait Registered {
     fn category(&self) -> &str;
     fn properties(&self) -> Vec<PropertyInfo>;
     fn knows(&self, property: &str) -> bool;
+    fn takes_names(&self, _: &str) -> bool {
+        false
+    }
     fn add(
         &self,
         world: &mut World,
@@ -651,12 +615,18 @@ impl<T: Component> Registered for ComponentType<T> {
     }
 
     fn knows(&self, property: &str) -> bool {
-        let property = self.canonical(property);
         self.properties
             .iter()
             .map(|p| p.info)
             .chain(self.virtuals.iter().copied())
             .any(|p| property_name_eq(p.name, property))
+    }
+
+    fn takes_names(&self, property: &str) -> bool {
+        self.properties.iter().any(|p| {
+            property_name_eq(p.info.name, property)
+                && (p.layers.is_some() || matches!(p.info.kind, PropertyKind::Choice(_)))
+        })
     }
 
     fn add(
@@ -831,7 +801,7 @@ impl<T: Component> Registered for ComponentType<T> {
         let Some(p) = self
             .properties
             .iter()
-            .find(|p| property_name_eq(p.info.name, self.canonical(property)))
+            .find(|p| property_name_eq(p.info.name, property))
         else {
             // Every component can be switched off, as a scene file can.
             if property.eq_ignore_ascii_case("Enabled") && !self.knows(property) {
@@ -1144,6 +1114,18 @@ impl Registry {
         let name = self.component_aliases.iter().find(|(alias, _)| alias.eq_ignore_ascii_case(type_name))
             .map_or(type_name, |(_, full_name)| full_name);
         resolve(self.components.iter().map(|c| c.full_name()), name)
+    }
+
+    /// What a document calls a component type: `Sprite2D`, say, and not its full name.
+    pub(crate) fn written_name<'a>(&'a self, type_name: &'a str) -> &'a str {
+        let Ok(full) = self.resolve_component(type_name) else { return type_name };
+        let mut aliases = self.component_aliases.iter();
+        aliases.find(|(_, name)| name == full).map_or_else(|| short_of(full), |(alias, _)| alias)
+    }
+
+    /// Whether a property is one of a few names or a layer, which documents write without quotes.
+    pub(crate) fn takes_names(&self, type_name: &str, property: &str) -> bool {
+        self.component_index(type_name).is_ok_and(|i| self.components[i].takes_names(property))
     }
 
     /// Whether `type_name` (full, or an unambiguous short name) is a registered component type.

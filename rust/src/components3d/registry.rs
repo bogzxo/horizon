@@ -266,11 +266,8 @@ fn collider() -> ComponentType<Collider3D> {
 fn audio_source() -> ComponentType<AudioSource3D> {
     let source = component::<AudioSource3D>("Audio", "AudioSource3D", "Audio")
         .asset("audio", |c: &AudioSource3D| c.clip.as_str().to_owned(), |c, v| c.clip = AssetPath::new(v))
-        .alias("clip", "audio")
         // As the 2D component has it.
-        .alias("sound_path", "audio")
-        .bool("loop", |c| c.looping, |c, v| c.looping = v)
-        .alias("looping", "loop");
+        .bool("loop", |c| c.looping, |c, v| c.looping = v);
     let source = choice!(source, bus: AudioBus3D { "music" = Music, "effects" = Effects, "interface" = Interface });
     let source = choice!(source, rolloff: AudioRolloff3D { "linear" = Linear, "logarithmic" = Logarithmic });
     fields!(source; float: volume, pitch, min_distance, max_distance, fade_in, cone_angle; bool: spatialize, autoplay;)

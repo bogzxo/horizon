@@ -36,10 +36,10 @@ fn engine_with_scene() -> (GameEngine, Sound) {
 let scene = {
   name: "stage",
   entities: [
-    { name: "rig", transform_2d: { pos: vec(0, 0) },
+    { name: "rig", transform_2d: { pos: (0, 0) },
       children: [ { name: "ear", type: "Horizon.Audio.AudioListener2D" } ] },
-    { name: "bell", type: "Horizon.Audio.AudioSource2D", transform_2d: { pos: vec(300, 0) },
-      properties: { SoundPath: "sounds/hit_light_0.ogg", Loop: true, MinDistance: 0, MaxDistance: 600, PanSpread: 300 } }
+    { name: "bell", type: "Horizon.Audio.AudioSource2D", transform_2d: { pos: (300, 0) },
+      properties: { Audio: "sounds/hit_light_0.ogg", Loop: true, MinDistance: 0, MaxDistance: 600, PanSpread: 300 } }
   ]
 };
 "#;

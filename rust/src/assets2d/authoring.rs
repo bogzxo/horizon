@@ -6,7 +6,7 @@ use crate::components2d::{CanvasLayer, CombatShape2D, HitShape2D, Hitbox2D, Hurt
 use super::layers::LayerUse;
 use super::{ComponentType, Registry, props};
 
-const SHAPES: &[&str] = &["Aabb", "Circle"];
+const SHAPES: &[&str] = &["box", "circle"];
 
 fn shape_index(shape: HitShape2D) -> usize {
     usize::from(shape == HitShape2D::Circle)
@@ -67,12 +67,12 @@ pub(super) fn register(registry: &mut Registry) {
             let mut transform = *entity.transform();
             for (key, value) in fields {
                 match key.to_ascii_lowercase().as_str() {
-                    "at" | "position" | "pos" => transform.position = props::read_vec2(value)?,
+                    "at" => transform.position = props::read_vec2(value)?,
                     "rotation" => transform.rotation = props::read_float(value)?,
                     "scale" => transform.scale = props::read_vec2(value)?,
                     "size" => transform.size = props::read_vec2(value)?,
-                    "zoffset" | "z_offset" => transform.z_offset = props::read_float(value)?,
-                    "inheritparent" | "inherit_parent" => {
+                    "z_offset" => transform.z_offset = props::read_float(value)?,
+                    "inherit_parent" => {
                         transform.inherit_parent = props::read_bool(value)?
                     }
                     _ => return Err(format!("unknown transform property '{key}'")),
@@ -101,7 +101,7 @@ pub(super) fn register(registry: &mut Registry) {
             ComponentType::new("Horizon.UI.CanvasLayer", CanvasLayer::default)
                 .category("UI")
                 .text(
-                    "LayoutPath",
+                    "Layout",
                     |c| c.layout_path.clone(),
                     |c, v| c.layout_path = v.to_owned(),
                 )
@@ -172,7 +172,7 @@ pub(super) fn register(registry: &mut Registry) {
                 .category("Lighting")
                 .choice(
                     "Type",
-                    &["Point", "Spot", "Directional"],
+                    &["point", "spot", "directional"],
                     |c| c.0.light_type as usize,
                     |c, v| {
                         c.0.light_type =
@@ -182,15 +182,13 @@ pub(super) fn register(registry: &mut Registry) {
                 .vec2("Offset", |c| c.0.position, |c, v| c.0.position = v)
                 .float("Radius", |c| c.0.radius, |c, v| c.0.radius = v)
                 .float("Intensity", |c| c.0.intensity, |c, v| c.0.intensity = v)
-                .float("Direction", |c| c.0.direction, |c, v| c.0.direction = v)
-                .float("Aperture", |c| c.0.aperture, |c, v| c.0.aperture = v)
+                .float("Direction", |c| c.0.direction.to_degrees(), |c, v| c.0.direction = v.to_radians())
+                .float("Aperture", |c| c.0.aperture.to_degrees(), |c, v| c.0.aperture = v.to_radians())
                 .float("ConeSoftness", |c| c.0.cone_softness, |c, v| c.0.cone_softness = v)
                 .float("Reach", |c| c.0.reach, |c, v| c.0.reach = v)
                 .float("Height", |c| c.0.height, |c, v| c.0.height = v)
-                .alias("ZHeight", "Height")
                 // The size of the lamp, which is what makes the edge of a shadow soft.
                 .float("Softness", |c| c.0.size, |c, v| c.0.size = v)
-                .alias("ShadowSoftness", "Softness")
                 .float("Bounce", |c| c.0.bounce, |c, v| c.0.bounce = v)
                 .float("Glow", |c| c.0.glow, |c, v| c.0.glow = v)
                 .float("Flicker", |c| c.0.flicker, |c, v| c.0.flicker = v)
@@ -227,30 +225,24 @@ fn render_pipeline() -> ComponentType<crate::components2d::PipelineSettings2D> {
     ComponentType::new(super::RENDER_PIPELINE, PipelineSettings2D::default)
         .category("Lighting")
         .leading("Preset")
-        .choice_with(
+        .choice(
             "Preset",
             PipelinePreset2D::NAMES,
-            |name| PipelinePreset2D::parse(name).map(|p| p as usize),
             |p| p.preset as usize,
             |p, i| p.apply_preset(PipelinePreset2D::ALL[i]),
         )
-        .choice_with(
+        .choice(
             "LightingMode",
             LightingMode2D::NAMES,
-            |name| LightingMode2D::parse(name).map(|m| m as usize),
             |p| p.lighting_mode as usize,
             |p, i| p.lighting_mode = LightingMode2D::ALL[i],
         )
-        .alias("Mode", "LightingMode")
         .color("Ambient", |p| p.ambient, |p, v| p.ambient = v)
-        .alias("AmbientColor", "Ambient")
         .float("AmbientIntensity", |p| p.ambient_intensity, |p, v| p.ambient_intensity = v)
         .bool("Shadows", |p| p.shadows, |p, v| p.shadows = v)
         .float("ShadowSoftness", |p| p.shadow_softness, |p, v| p.shadow_softness = v)
         .uint("GiRays", |p| p.gi_rays, |p, v| p.gi_rays = v)
-        .alias("Rays", "GiRays")
         .uint("GiBounces", |p| p.gi_bounces, |p, v| p.gi_bounces = v)
-        .alias("Bounces", "GiBounces")
         .float("GiIntensity", |p| p.gi_intensity, |p, v| p.gi_intensity = v)
         .float("GiScale", |p| p.gi_scale, |p, v| p.gi_scale = v)
         .bool("Bloom", |p| p.bloom, |p, v| p.bloom = v)

@@ -85,7 +85,7 @@ entity Character {
         SpringArm3D arm {
             length: 4,
             radius: 0.2,
-            layer: "camera_blockers",
+            layer: camera_blockers,
             return_speed: 8,
         },
         entity Eye {
