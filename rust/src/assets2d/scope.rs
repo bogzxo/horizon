@@ -137,6 +137,11 @@ impl SceneAssets {
         self.owner.assets.scene_spec(path, self.scope_ref())
     }
 
+    /// See [`Assets2D::layout`].
+    pub fn layout(&self, path: &str) -> Result<Arc<horizon_ui::layout_script::LayoutDocument>, String> {
+        self.owner.assets.layout(path, self.scope_ref())
+    }
+
     pub fn prefab_spec(&self, path: &str) -> Result<Arc<PrefabSpec>, AssetError> {
         self.owner.assets.prefab_spec(path, self.scope_ref())
     }

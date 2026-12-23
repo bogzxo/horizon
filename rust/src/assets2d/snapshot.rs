@@ -133,6 +133,7 @@ pub fn standard_snapshot_codecs(
     codecs.host_resource::<crate::scene2d::EditorCamera2D>();
     codecs.host_resource::<crate::components2d::DebugDraw2D>();
     codecs.host_resource::<std::sync::Arc<crate::content::ContentStore>>();
+    codecs.host_resource::<crate::layouts::SceneLayouts>();
     #[cfg(feature = "audio")]
     codecs
         .host_resource::<std::sync::Arc<horizon_audio::AudioMixer>>()

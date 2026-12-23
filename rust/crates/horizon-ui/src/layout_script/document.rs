@@ -58,7 +58,11 @@ pub trait LayoutScope {
         let _ = tag;
         None
     }
-    /// The layout an `include` names.
+    /// Told of every value a path leads to, so that a later evaluation can go without the game.
+    fn read(&self, path: &str, value: &Reading) {
+        let _ = (path, value);
+    }
+    /// The layout an `include` names, from the folder of the first one.
     fn file(&self, path: &str) -> Result<Arc<LayoutDocument>, String> {
         Err(format!("'{path}' can't be read here"))
     }
@@ -210,7 +214,7 @@ impl LayoutDocument {
     /// The layout with the values `scope` has now. `Err` if the layout itself is wrong.
     pub fn evaluate(&self, scope: &dyn LayoutScope) -> Result<LayoutTree, String> {
         let mut problems = vec![];
-        let root = self.root_part(scope, String::new(), &mut problems, 0)?;
+        let root = self.root_part(scope, String::new(), &mut problems, 0, "")?;
         Ok(LayoutTree { root, problems })
     }
 
@@ -232,8 +236,9 @@ impl LayoutDocument {
         key: String,
         problems: &mut Vec<String>,
         files: usize,
+        folder: &str,
     ) -> Result<TreePart, String> {
-        let mut eval = Eval { doc: self, scope, locals: vec![], problems, parts: 0, files };
+        let mut eval = Eval { doc: self, scope, locals: vec![], problems, parts: 0, files, folder };
         let part = eval.part(self.root, key, 0);
         part.map_err(|stop| self.say(&stop))
     }
@@ -252,7 +257,7 @@ impl LayoutDocument {
         let nothing = |_: &str| Err(String::new());
         let scope = Preview { document: self, files: &nothing };
         let mut problems = vec![];
-        let mut eval = Eval { doc: self, scope: &scope, locals: vec![], problems: &mut problems, parts: 0, files: 0 };
+        let mut eval = Eval { doc: self, scope: &scope, locals: vec![], problems: &mut problems, parts: 0, files: 0, folder: "" };
         eval.entries(body)
     }
 }
@@ -273,6 +278,8 @@ struct Eval<'a> {
     problems: &'a mut Vec<String>,
     parts: usize,
     files: usize,
+    /// Where this layout is, seen from the first one, with its `/`.
+    folder: &'a str,
 }
 
 /// What the body of a part comes to, before the part is made.
@@ -353,8 +360,10 @@ impl<'a> Eval<'a> {
         if self.files >= 16 {
             return wrong(at, format!("'{file}' includes itself"));
         }
-        let document = self.scope.file(file).or_else(|error| wrong(at, format!("'{file}': {error}")))?;
-        let part = document.root_part(self.scope, key, self.problems, self.files + 1);
+        let file = format!("{}{file}", self.folder);
+        let folder = file.rfind('/').map_or("", |end| &file[..=end]);
+        let document = self.scope.file(&file).or_else(|error| wrong(at, format!("'{file}': {error}")))?;
+        let part = document.root_part(self.scope, key, self.problems, self.files + 1, folder);
         let mut part = part.or_else(|error| wrong(at, format!("{file}:{error}")))?;
         for (key, value) in made.properties.into_iter().filter(|(key, _)| key != "file") {
             part.properties.retain(|(own, _)| *own != key);
@@ -549,11 +558,8 @@ impl<'a> Eval<'a> {
                 _ => wrong(at, format!("'{name}' is one of {}", property.words.join(", "))),
             };
         }
-        if let Reading::Word(word) = &value {
-            return match property.ty {
-                "text" => wrong(at, format!("Write a text in quotes, \"{word}\"")),
-                _ => wrong(at, format!("Nothing here is called '{word}'")),
-            };
+        if let (Reading::Word(word), false) = (&value, property.ty == "text") {
+            return wrong(at, format!("Nothing here is called '{word}'"));
         }
         if property.ty == "text" {
             return match format(&value) {
@@ -605,14 +611,23 @@ impl<'a> Eval<'a> {
     fn eval(&mut self, id: NodeId, property: Option<&Property>) -> Out<Reading> {
         let doc = self.doc;
         let node = &doc.ast.nodes[id];
+        let path = matches!(node.kind, N::Member | N::Name | N::Call | N::Index).then(|| self.text(id));
+        if let Some(known) = path.and_then(|path| self.scope.known(path)) {
+            return Ok(known);
+        }
+        let read = self.work_out(id, property)?;
+        if let Some(path) = path.filter(|path| path.starts_with("scene.") || path.starts_with("world.")) {
+            self.scope.read(path, &read);
+        }
+        Ok(read)
+    }
+
+    fn work_out(&mut self, id: NodeId, property: Option<&Property>) -> Out<Reading> {
+        let doc = self.doc;
+        let node = &doc.ast.nodes[id];
         let at = node.span;
         let children = &node.children;
         let operator = node.operator.and_then(|op| op.text(doc.ast.source())).unwrap_or_default();
-        if matches!(node.kind, N::Member | N::Name | N::Call | N::Index)
-            && let Some(known) = self.scope.known(self.text(id))
-        {
-            return Ok(known);
-        }
         match node.kind {
             N::Literal => self.literal(id, property),
             N::Interpolation => self.template(id),
@@ -973,7 +988,8 @@ fn format(value: &Reading) -> Option<String> {
         Reading::Int(value) => value.to_string(),
         Reading::F32(value) => float(f64::from(*value), value.to_string()),
         Reading::F64(value) => float(*value, value.to_string()),
-        Reading::Text(text) => text.clone(),
+        // The name of a case.
+        Reading::Text(text) | Reading::Word(text) => text.clone(),
         _ => return None,
     })
 }
